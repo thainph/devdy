@@ -607,8 +607,14 @@ const dayTimer = setInterval(() => { todayKey.value = dayKey(Date.now()) }, 60_0
 
 const bcp47 = computed(() => intlLocale(locale.value))
 
+// Memo dep for an entry's divider: its time, and today's date while it has
+// one (the label is relative). Empty when the entry has no divider.
+function dividerDep(entry: StreamEntry): string {
+  const ts = dividers.value.get(keyOf(entry))
+  return ts === undefined ? '' : `${ts}:${todayKey.value}`
+}
+
 function dividerLabel(ts: number): string {
-  void todayKey.value
   const label = dayLabel(ts, Date.now(), bcp47.value)
   if (label.kind === 'today') return t('streamLog.today')
   if (label.kind === 'yesterday') return t('streamLog.yesterday')
@@ -833,50 +839,60 @@ function toolResult(e: StreamEntry): unknown {
 
 <template>
   <div ref="rootEl" class="stream-log space-y-3">
-    <template v-for="(entry, i) in entries" :key="keyOf(entry)">
-      <!-- v-memo: freeze a finalized entry so a streamed update to the LAST
-           entry (or a tool result attaching, a toggle, a copy flash) never
-           re-renders the whole history. Deps list every reactive value this
-           entry's markup reads: the entry itself, its late-attached result,
-           and the per-entry toggle/flash/collapse state, plus `fileMatcher`
-           (the project file list loads after the first render; file links
-           must appear once it does). The text entry being
-           revealed swaps `entry` for `shownLength`: its deltas replace the
-           object every flush, but only a reveal tick should re-render it.
-           A user turn also depends on its index — `data-user-turn` carries
-           it, and a history prepend shifts it without touching the entry. -->
-      <!-- `stream-entry` opts the entry into `content-visibility: auto` so WebKit
-           skips layout+paint while it is off-screen, keeping the reflow cost of
-           each streamed chunk proportional to what's on screen. It takes effect
-           only once `v-entry-size` has measured the entry (so the skipped entry
-           reserves the height it really had) and only WHILE THE RUN IS LIVE.
-           Reading a finished run is pure scrolling: content that stays laid out
-           costs a paint to scroll past, whereas a skipped entry has to be laid
-           out again from scratch in the frame it re-enters the viewport — so
-           skipping is a loss there, and that stutter is what the reader feels.
-           The last entry is excluded while streaming: it's always in view and
-           its height changes every chunk, which makes the placeholder thrash. -->
-      <!-- `data-user-turn` marks the reader's landmarks: the turn navigator in
-           RunView walks these to jump between the user's own messages. On the
-           wrapper, not the bubble, so the jump lands on the top of the turn. -->
-      <!-- Day divider: outside the memoized wrapper so "Today" / the locale stay
-           live, and outside the step timeline (never between two steps). -->
+    <!-- v-memo: freeze a finalized entry so a streamed update to the LAST
+         entry (or a tool result attaching, a toggle, a copy flash) never
+         re-renders the whole history. It sits on the v-for element itself — the
+         only place Vue keeps one memo per item. The deps list every reactive
+         value this entry's markup reads:
+         - the entry (replaced, never mutated, on a delta or a tool result) and
+           its late-attached result;
+         - the per-entry toggle / flash / collapse / show-all state;
+         - `fileMatcher` (the project file list loads after the first render;
+           file links must appear once it does);
+         - the text entry being revealed swaps `entry` for `shownLength`: its
+           deltas replace the object every flush, but only a reveal tick should
+           re-render it;
+         - a user turn's index (`data-user-turn`; a history prepend shifts it
+           without touching the entry) and whether it is the latest turn (that
+           one never collapses);
+         - the `stream-entry` class and the "last entry while running" flag;
+         - the day divider (its time, plus today's date for Today/Yesterday)
+           and the locale (every t() label and formatted time). -->
+    <!-- `stream-entry` opts the entry into `content-visibility: auto` so WebKit
+         skips layout+paint while it is off-screen, keeping the reflow cost of
+         each streamed chunk proportional to what's on screen. It takes effect
+         only once `v-entry-size` has measured the entry (so the skipped entry
+         reserves the height it really had) and only WHILE THE RUN IS LIVE.
+         Reading a finished run is pure scrolling: content that stays laid out
+         costs a paint to scroll past, whereas a skipped entry has to be laid
+         out again from scratch in the frame it re-enters the viewport — so
+         skipping is a loss there, and that stutter is what the reader feels.
+         The last entry is excluded while streaming: it's always in view and
+         its height changes every chunk, which makes the placeholder thrash. -->
+    <!-- `data-user-turn` marks the reader's landmarks: the turn navigator in
+         RunView walks these to jump between the user's own messages. On the
+         wrapper, not the bubble, so the jump lands on the top of the turn. -->
+    <div
+      v-for="(entry, i) in entries"
+      :key="keyOf(entry)"
+      v-memo="[i === streamingTextIndex ? -1 : entry, toolResult(entry), expanded[keyOf(entry)], expandedCompacts.has(keyOf(entry)), copiedCmd[keyOf(entry)], fullOutput.has(keyOf(entry)), fileMatcher, entry.kind === 'user' ? i : -1, entry.kind === 'user' && keyOf(entry) === lastUserKey, running && i !== entries.length - 1, running && i === entries.length - 1, i === streamingTextIndex ? shownLength : -1, dividerDep(entry), locale]"
+      v-entry-size
+      :data-user-turn="entry.kind === 'user' ? i : undefined"
+      :class="{ 'stream-entry': running && i !== entries.length - 1 }"
+      :data-step="entry.kind === 'tool' || entry.kind === 'thinking' ? entry.kind : undefined"
+      :style="entry.kind === 'tool' ? { '--step-color': entry.result?.is_error ? 'hsl(var(--destructive))' : toolStyle(entry.name).dot } : undefined"
+    >
+      <!-- Day divider, inside the entry so it shares its memo. Only chat
+           entries get one (see `dividers`), so it never sits inside a
+           timeline step. -->
       <div
         v-if="dividers.has(keyOf(entry))"
-        class="flex items-center gap-2 text-[11px] text-muted-foreground"
+        class="mb-3 flex items-center gap-2 text-[11px] text-muted-foreground"
       >
         <span class="h-px flex-1 bg-border" />
         <time :title="fullTime(dividers.get(keyOf(entry))!)">{{ dividerLabel(dividers.get(keyOf(entry))!) }}</time>
         <span class="h-px flex-1 bg-border" />
       </div>
-      <div
-        v-entry-size
-        :data-user-turn="entry.kind === 'user' ? i : undefined"
-        :class="{ 'stream-entry': running && i !== entries.length - 1 }"
-        :data-step="entry.kind === 'tool' || entry.kind === 'thinking' ? entry.kind : undefined"
-        :style="entry.kind === 'tool' ? { '--step-color': entry.result?.is_error ? 'hsl(var(--destructive))' : toolStyle(entry.name).dot } : undefined"
-        v-memo="[i === streamingTextIndex ? -1 : entry, toolResult(entry), expanded[keyOf(entry)], expandedCompacts.has(keyOf(entry)), copiedCmd[keyOf(entry)], fullOutput.has(keyOf(entry)), fileMatcher, entry.kind === 'user' ? i : -1, entry.kind === 'user' && keyOf(entry) === lastUserKey, running && i === entries.length - 1, i === streamingTextIndex ? shownLength : -1, entry.kind === 'user' || entry.kind === 'result' ? bcp47 : '']"
-      >
       <!-- System init banner -->
       <div
         v-if="entry.kind === 'system'"
@@ -1578,8 +1594,7 @@ function toolResult(e: StreamEntry): unknown {
         <AlertTriangle class="h-3 w-3 mt-0.5 shrink-0" :stroke-width="1.75" />
         <span class="whitespace-pre-wrap">{{ entry.text }}</span>
       </div>
-      </div><!-- /v-memo per-entry wrapper -->
-    </template>
+    </div><!-- /v-memo per-entry wrapper -->
 
     <!-- Running indicator -->
     <div
