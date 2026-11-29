@@ -32,8 +32,9 @@ const props = withDefaults(
     target: FileTarget | null
     /** Offer New file / New folder — only where a target folder is known. */
     showCreate?: boolean
+    showOpenActions?: boolean
   }>(),
-  { showCreate: false },
+  { showCreate: false, showOpenActions: true },
 )
 
 const emit = defineEmits<{
@@ -120,23 +121,25 @@ async function onDelete() {
     </DropdownItem>
 
     <!-- Open elsewhere -->
-    <DropdownSeparator />
-    <DropdownItem @click="actions.revealInFolder(projectPath, target)">
-      <FolderOpen class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
-      {{ t('files.tree.revealInFinder') }}
-    </DropdownItem>
-    <DropdownItem @click="actions.openInDefaultApp(projectPath, target)">
-      <ExternalLink class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
-      {{ t('files.tree.openInDefaultApp') }}
-    </DropdownItem>
-    <DropdownItem @click="actions.openInVscode(projectPath, target)">
-      <Code class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
-      {{ t('files.tree.openInVscode') }}
-    </DropdownItem>
-    <DropdownItem @click="actions.openInChrome(projectPath, target)">
-      <Chrome class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
-      {{ t('files.tree.openInChrome') }}
-    </DropdownItem>
+    <template v-if="showOpenActions">
+      <DropdownSeparator />
+      <DropdownItem @click="actions.revealInFolder(projectPath, target)">
+        <FolderOpen class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+        {{ t('files.tree.revealInFinder') }}
+      </DropdownItem>
+      <DropdownItem @click="actions.openInDefaultApp(projectPath, target)">
+        <ExternalLink class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+        {{ t('files.tree.openInDefaultApp') }}
+      </DropdownItem>
+      <DropdownItem @click="actions.openInVscode(projectPath, target)">
+        <Code class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+        {{ t('files.tree.openInVscode') }}
+      </DropdownItem>
+      <DropdownItem @click="actions.openInChrome(projectPath, target)">
+        <Chrome class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+        {{ t('files.tree.openInChrome') }}
+      </DropdownItem>
+    </template>
     <DropdownItem @click="actions.mentionInChat(projectPath, target)">
       <AtSign class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
       {{ t('files.tree.mentionInChat') }}

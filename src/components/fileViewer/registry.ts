@@ -1,4 +1,5 @@
 import { defineAsyncComponent } from 'vue'
+import type { RendererId } from '@/lib/fileKind'
 export const registry = {
   structured: defineAsyncComponent(() => import('./renderers/StructuredRenderer.vue')),
   diff: defineAsyncComponent(() => import('./renderers/DiffRenderer.vue')),
@@ -19,9 +20,33 @@ export const registry = {
 }
 
 export const supportedModes = {
-  structured: ['preview', 'code'], diff: ['preview', 'code'],
-  svg: ['preview', 'code'], mermaid: ['preview', 'code'],
-  code: ['code'], markdown: ['preview', 'code'], html: ['preview', 'code'], csv: ['preview', 'code'],
-  notebook: ['preview', 'code'], font: ['preview'], quicklook: ['preview'],
-  image: ['preview'], video: ['preview'], audio: ['preview'], pdf: ['preview'], fallback: ['preview'],
+  code: ['code'],
+  markdown: ['preview', 'code'],
+  html: ['preview', 'code'],
+  csv: ['preview', 'code'],
+  structured: ['preview', 'code'],
+  diff: ['preview', 'code'],
+  svg: ['preview', 'code'],
+  mermaid: ['preview', 'code'],
+  notebook: ['preview', 'code'],
+  font: ['preview'],
+  quicklook: ['preview'],
+  image: ['preview'],
+  video: ['preview'],
+  audio: ['preview'],
+  pdf: ['preview'],
+  fallback: ['preview'],
 } as const
+
+// Missing entries default to false so new binary renderers never read text by accident.
+export const needsContent: Partial<Record<RendererId, boolean>> = {
+  code: true,
+  markdown: true,
+  html: true,
+  csv: true,
+  structured: true,
+  diff: true,
+  svg: true,
+  mermaid: true,
+  notebook: true,
+}
