@@ -473,6 +473,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::file_preview::probe::probe_file,
             set_app_menu,
             set_tray_menu,
             commands::autostart::autostart_get,

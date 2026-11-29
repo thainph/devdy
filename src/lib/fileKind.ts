@@ -1,0 +1,63 @@
+export type RendererId = 'code' | 'markdown' | 'html' | 'csv' | 'image' | 'video' | 'audio' | 'pdf' | 'fallback' | 'largeText' | 'hex' | 'structured' | 'notebook' | 'diff' | 'font' | 'archive' | 'sqlite' | 'quicklook'
+export interface FileProbe { size: number; mtimeMs: number; sniffed: string | null; isText: boolean; encoding: string | null; shebang: string | null }
+export interface Classification { renderer: RendererId; lang: string | null; defaultMode: 'preview' | 'code'; editable: boolean }
+
+const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif', 'apng']
+const VIDEO_EXT = ['mp4', 'webm', 'mov', 'm4v', 'ogv', 'mkv']
+const AUDIO_EXT = ['mp3', 'wav', 'ogg', 'oga', 'flac', 'm4a', 'aac']
+const OTHER_EXT = [
+  'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'rtf', 'pages', 'numbers', 'key',
+  'zip', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'rar', '7z',
+  'exe', 'dmg', 'pkg', 'app', 'msi', 'deb', 'bin', 'so', 'dylib', 'dll', 'o', 'a', 'class', 'jar', 'wasm',
+  'ttf', 'otf', 'woff', 'woff2', 'eot', 'psd', 'ai', 'sketch', 'fig', 'xcf', 'heic', 'tiff', 'tif', 'raw',
+]
+function extOf(path: string): string {
+  const base = (path.split('/').pop() ?? path).toLowerCase()
+  return base.includes('.') ? base.slice(base.lastIndexOf('.') + 1) : ''
+}
+const LANG_BY_EXT: Record<string, string> = {
+  ts: 'typescript', tsx: 'tsx', mts: 'typescript', cts: 'typescript',
+  js: 'javascript', jsx: 'jsx', mjs: 'javascript', cjs: 'javascript',
+  vue: 'vue', svelte: 'svelte',
+  rs: 'rust', go: 'go', py: 'python', rb: 'ruby', php: 'php',
+  java: 'java', kt: 'kotlin', kts: 'kotlin', swift: 'swift', scala: 'scala',
+  c: 'c', h: 'c', cpp: 'cpp', cc: 'cpp', cxx: 'cpp', hpp: 'cpp', hh: 'cpp',
+  cs: 'csharp', m: 'objective-c', mm: 'objective-cpp',
+  json: 'json', jsonc: 'jsonc', json5: 'json5',
+  yaml: 'yaml', yml: 'yaml', toml: 'toml', ini: 'ini',
+  xml: 'xml', html: 'html', htm: 'html',
+  css: 'css', scss: 'scss', sass: 'sass', less: 'less',
+  sh: 'bash', bash: 'bash', zsh: 'bash', fish: 'fish',
+  sql: 'sql', graphql: 'graphql', gql: 'graphql',
+  lua: 'lua', dart: 'dart', r: 'r', pl: 'perl',
+  md: 'markdown', markdown: 'markdown', mdx: 'mdx',
+  proto: 'proto', diff: 'diff', patch: 'diff',
+}
+export function langFromPath(path: string): string | null {
+  const base = (path.split('/').pop() ?? path).toLowerCase()
+  if (base === 'dockerfile') return 'docker'
+  if (base === 'makefile') return 'make'
+  const ext = base.includes('.') ? base.slice(base.lastIndexOf('.') + 1) : ''
+  return LANG_BY_EXT[ext] ?? null
+}
+export function classify(path: string, probe: FileProbe | null): Classification {
+  const ext = extOf(path)
+  let renderer: RendererId = 'code'
+  if (OTHER_EXT.includes(ext)) renderer = 'fallback'
+  else if (probe?.sniffed?.startsWith('image/') && probe.sniffed !== 'image/tiff' && probe.sniffed !== 'image/heic') renderer = 'image'
+  else if (probe?.sniffed === 'application/pdf') renderer = 'pdf'
+  else if (IMAGE_EXT.includes(ext)) renderer = 'image'
+  else if (VIDEO_EXT.includes(ext)) renderer = 'video'
+  else if (AUDIO_EXT.includes(ext)) renderer = 'audio'
+  else if (ext === 'pdf') renderer = 'pdf'
+  else if (['md', 'markdown', 'mdx'].includes(ext)) renderer = 'markdown'
+  else if (['html', 'htm', 'xhtml'].includes(ext)) renderer = 'html'
+  else if (['csv', 'tsv'].includes(ext)) renderer = 'csv'
+  const editable = ['code', 'markdown', 'html', 'csv'].includes(renderer)
+  const base = (path.split('/').pop() ?? path).toLowerCase()
+  const special = base === 'dockerfile' || base === 'makefile' || base.startsWith('.env')
+  const command = probe?.shebang?.match(/^#!\s*(?:\S*\/env\s+(?:-S\s+)?|\S*\/)([\w.+-]+)/)?.[1]?.toLowerCase()
+  const shebangLang: Record<string, string> = { python: 'python', python3: 'python', node: 'javascript', nodejs: 'javascript', bash: 'bash', sh: 'bash', zsh: 'bash', ruby: 'ruby', perl: 'perl' }
+  const lang = (special ? langFromPath(path) : (command && shebangLang[command]) || langFromPath(path)) || null
+  return { renderer, lang, defaultMode: ['markdown', 'html', 'csv'].includes(renderer) ? 'preview' : 'code', editable }
+}
