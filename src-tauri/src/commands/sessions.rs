@@ -489,7 +489,9 @@ pub(crate) async fn upsert_session_run_core(
             .fetch_optional(db)
             .await
             .map_err(|e| e.to_string())?;
-        if status_now.as_deref().is_none_or(|s| s == "running") {
+        // A launch under way hasn't written `running` yet (that happens at
+        // registration), but its drain is about to append to this log.
+        if status_now.as_deref().is_none_or(|s| s == "running") || crate::runs::is_launching(&id) {
             return Ok(SyncOutcome::Skipped);
         }
         let parsed = blocking(move || -> Result<ParsedTranscript, String> {

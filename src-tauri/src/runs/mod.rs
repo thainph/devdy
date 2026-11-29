@@ -134,6 +134,16 @@ pub fn cancel_launch(_locked: &HashMap<String, RunHandles>, run_id: &str) -> boo
         .is_some()
 }
 
+/// Whether a start/resume of `run_id` is claimed but not yet registered. Its
+/// status only flips to `running` at registration, so code that skips running
+/// runs (the transcript mirror rewriting a run's log) checks this too.
+pub fn is_launching(run_id: &str) -> bool {
+    LAUNCHING
+        .lock()
+        .map(|set| set.contains_key(run_id))
+        .unwrap_or(false)
+}
+
 /// Claim `run_id` for a launch: None while it is live or another launch of it
 /// is under way. Checked under the registry lock, so it can't slip between a
 /// launch registering and releasing its claim.

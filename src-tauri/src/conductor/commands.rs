@@ -272,6 +272,11 @@ pub async fn start_conductor(
     if let Err(e) =
         start_run_inner(app, db.inner().clone(), registry.inner().clone(), payload).await
     {
+        // Refused because another launch of this run is live or under way: that
+        // one owns the session's status, so don't mark it failed.
+        if e == "Run is already active" {
+            return Err(e);
+        }
         let _ = sqlx::query("UPDATE conductor_sessions SET status = 'failed', finished_at = ? WHERE id = ?")
             .bind(chrono::Utc::now().to_rfc3339())
             .bind(&run_id)

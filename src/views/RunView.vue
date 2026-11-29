@@ -2315,9 +2315,20 @@ async function preflightBudget(engine: string): Promise<boolean | null> {
   return proceed ? true : null
 }
 
+// A second click while the first start is still awaiting (budget check, launch)
+// would be refused by the backend as "already active" — and reset the live view.
+let startingRun = false
 async function handleStartRun() {
-  if (!currentRunId.value) return
-  const id = currentRunId.value
+  if (!currentRunId.value || startingRun) return
+  startingRun = true
+  try {
+    await startRunOnce(currentRunId.value)
+  } finally {
+    startingRun = false
+  }
+}
+
+async function startRunOnce(id: string) {
   const engine = effectiveEngine.value
 
   const override = await preflightBudget(engine)
@@ -2348,6 +2359,11 @@ async function handleStartRun() {
       override,
     )
   } catch (e) {
+    // Another surface (phone, conductor) launched it first: that turn is live.
+    if (String(e).includes('Run is already active')) {
+      setLocalRunStatus(id, 'running', engine)
+      return
+    }
     live.setStatus(id, 'failed')
     setLocalRunStatus(id, 'failed')
     live.appendOutput(id, `Error: ${String(e)}`)
