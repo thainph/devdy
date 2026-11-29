@@ -88,7 +88,18 @@ import { getVersion } from '@tauri-apps/api/app'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { useRunsStore } from '@/stores/runs'
 import { useConductorStore } from '@/stores/conductor'
-import { refreshTray, buildSessionItems, TRAY_OPEN_RUN, type TrayOpenRun } from '@/lib/tray'
+import {
+  refreshTray,
+  buildTrayItems,
+  parseTrayAction,
+  setNotificationPause,
+  trayClock,
+  TRAY_ACTION,
+  TRAY_OPEN_RUN,
+  type TrayOpenRun,
+} from '@/lib/tray'
+import { refreshForeground, usePermissionDecisions } from '@/composables/usePermissionDecisions'
+import { useGoogleCalendarStore } from '@/stores/googleCalendar'
 import { focusSessionWindow } from '@/lib/sessionWindow'
 import { useBackgroundProcessesStore } from '@/stores/backgroundProcesses'
 import { EVT_TRAY_OPEN } from '@/lib/backgroundProcesses'
@@ -182,15 +193,15 @@ if (isSessionWindow && SESSION_WINDOW_RUN_ID) {
   )
 }
 
-// Main window owns the menu-bar badge (the running-session count) and the tray's
-// running-session section. Refresh the tray whenever either changes — sessions
-// starting / finishing / blocking on a permission, or being renamed — even for
-// runs that were never popped out into their own window. Debounced: a burst of
-// stream events shouldn't rebuild the native menu on every one.
+// Main window owns the menu-bar badge (`⚠N` waiting / the running count) and
+// the tray's body. Refresh the tray whenever either changes — sessions starting /
+// finishing / blocking on a permission, or being renamed (even runs never popped
+// out into their own window), counts moving, the clock passing a minute.
+// Debounced: a burst of stream events shouldn't rebuild the native menu on every one.
 if (!isPopoutWindow && !isSessionWindow) {
   let trayTimer: ReturnType<typeof setTimeout> | null = null
   watch(
-    () => `${live.runningIds.length}|${JSON.stringify(buildSessionItems())}`,
+    () => `${live.runningIds.length}|${JSON.stringify(buildTrayItems())}`,
     () => {
       if (trayTimer) clearTimeout(trayTimer)
       trayTimer = setTimeout(() => {
@@ -199,6 +210,10 @@ if (!isPopoutWindow && !isSessionWindow) {
       }, 150)
     },
   )
+  // "in 25m", today's todos and the pause deadline are time-relative.
+  setInterval(() => {
+    trayClock.value = Date.now()
+  }, 30_000)
 
   // A session whose `run:done` was missed would stay "running" forever and keep
   // the badge lit; poll the backend's live runs while any session claims to run.
@@ -243,6 +258,30 @@ async function openRunFromTray(runId: string, projectHint?: string) {
     .catch(() => {})
 }
 
+// A tray session row: open the run and, when it waits on a permission / question,
+// bring that prompt up too (its in-app card once this window is in front).
+const permissionDecisions = usePermissionDecisions()
+async function openRunFromTrayRow(runId: string) {
+  await openRunFromTray(runId)
+  if (!live.sessions.get(runId)?.permissionQueue.length) return
+  await refreshForeground()
+  permissionDecisions.focusRun(runId)
+}
+
+// A `tray:act:` row of the menu-bar dropdown (lib/tray.ts).
+async function onTrayAction(raw: string) {
+  const action = parseTrayAction(raw)
+  if (!action) return
+  if (action.kind === 'new-session') {
+    await startSessionIn(action.projectId)
+  } else if (action.kind === 'event') {
+    const ev = useGoogleCalendarStore().reminderEvents.find((x) => x.id === action.eventId)
+    void openSurface('calendar', {}, { calendarEvent: ev })
+  } else {
+    await setNotificationPause(action.mode).catch((e) => toast.error(String(e)))
+  }
+}
+
 // A router-less pop-out (Slack threads / PR Inbox / Delivery Radar window) asked to show an app
 // screen: bring this window forward and navigate. Only in-app paths.
 async function openRouteFromWindow(path: string | undefined) {
@@ -268,25 +307,33 @@ async function newSessionFromWindow({ projectId, text, target }: WindowNewSessio
   if (newSessionPending.has(key)) return
   newSessionPending.add(key)
   try {
-    let runId: string
-    try {
-      runId = (await runsStore.createSessionRun(projectId)).id
-    } catch (e) {
-      toast.error(t('run.createSessionFailed', { error: String(e) }))
-      return
-    }
-    draftsStore.set(runId, { text, images: [], files: [] })
-    try {
-      await linkTargetRun(target, runId, createdFromSource(target.kind))
-    } catch (e) {
-      // Best-effort: the session and its prefilled composer still open.
-      console.warn('[links] linking the new session failed', e)
-    }
-    await runsStore.refreshMeta(projectId).catch(() => {})
-    await openRunFromTray(runId, projectId)
+    await startSessionIn(projectId, async (runId) => {
+      draftsStore.set(runId, { text, images: [], files: [] })
+      try {
+        await linkTargetRun(target, runId, createdFromSource(target.kind))
+      } catch (e) {
+        // Best-effort: the session and its prefilled composer still open.
+        console.warn('[links] linking the new session failed', e)
+      }
+    })
   } finally {
     newSessionPending.delete(key)
   }
+}
+
+// Create a fresh session in `projectId` and open it here (the tray's "New
+// session" too). `prepare` runs between creating and opening it.
+async function startSessionIn(projectId: string, prepare?: (runId: string) => Promise<void>) {
+  let runId: string
+  try {
+    runId = (await runsStore.createSessionRun(projectId)).id
+  } catch (e) {
+    toast.error(t('run.createSessionFailed', { error: String(e) }))
+    return
+  }
+  await prepare?.(runId)
+  await runsStore.refreshMeta(projectId).catch(() => {})
+  await openRunFromTray(runId, projectId)
 }
 
 const isRunRoute = computed(
@@ -530,8 +577,10 @@ function openSurfaceFocused(kind: SurfaceKind, params: Record<string, unknown> =
 // store (see onMounted). Torn down on unmount to avoid a dangling subscription.
 let unlistenActivated: UnlistenFn | null = null
 
-// Listener for a session row clicked in the menu-bar switcher (see lib/tray.ts).
+// Listeners for a session row / a `tray:act:` row clicked in the menu-bar
+// dropdown (see lib/tray.ts).
 let unlistenTrayRun: UnlistenFn | null = null
+let unlistenTrayAction: UnlistenFn | null = null
 let unlistenFocusOpen: UnlistenFn | null = null
 let unlistenPrInboxOpen: UnlistenFn | null = null
 
@@ -717,8 +766,8 @@ watch(
   },
 )
 
-// Rebuild the tray on language change so its static labels (Main Window / Quit)
-// follow the app language, matching the app menu above.
+// Rebuild the tray on language change so its labels follow the app language,
+// matching the app menu above.
 watch(locale, () => {
   if (isSessionWindow) return
   void refreshTray()
@@ -738,6 +787,8 @@ onBeforeUnmount(() => {
   unlistenActivated = null
   unlistenTrayRun?.()
   unlistenTrayRun = null
+  unlistenTrayAction?.()
+  unlistenTrayAction = null
   unlistenFocusOpen?.()
   unlistenFocusOpen = null
   unlistenPrInboxOpen?.()
@@ -887,8 +938,8 @@ onMounted(async () => {
   }
   applyAppMenu(menuState())
 
-  // Populate the menu-bar window switcher (just the main window at first; session
-  // pop-outs re-send as they open — see lib/tray.ts / lib/sessionWindow.ts).
+  // Populate the menu-bar dropdown (pop-outs re-send the window list as they
+  // open — see lib/tray.ts / lib/sessionWindow.ts).
   void refreshTray()
 
   // Attach per-run listeners for any run the backend reports as active — even
@@ -941,7 +992,10 @@ onMounted(async () => {
 
   try {
     unlistenTrayRun = await listen<TrayOpenRun>(TRAY_OPEN_RUN, (e) => {
-      if (e.payload?.runId) void openRunFromTray(e.payload.runId)
+      if (e.payload?.runId) void openRunFromTrayRow(e.payload.runId)
+    })
+    unlistenTrayAction = await listen<string>(TRAY_ACTION, (e) => {
+      if (typeof e.payload === 'string') void onTrayAction(e.payload)
     })
   } catch {
     // Ignore (e.g. running outside the Tauri shell during dev in a browser).

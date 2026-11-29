@@ -1,31 +1,37 @@
-// macOS menu-bar (system tray) window + session switcher.
+// macOS menu-bar (system tray) dropdown.
 //
 // The tray icon is created in Rust (see src-tauri/src/commands/tray.rs); its menu
 // is described here and pushed down via `set_tray_menu`, mirroring how the app
 // menu bar works (appMenu.ts). That keeps labels on the app language and lets each
-// session pop-out show its own run title.
+// session show its own run title. Layout, top to bottom (a section or row with
+// nothing to show is left out):
 //
-// On top sit two quick actions (New Todo… / New Note…), routed to the same
-// handlers as the app menu's File items.
+//   ⚠ Waiting for you (N)   sessions blocked on a permission / question — a click
+//                           opens the run and brings up its prompt
+//   ● Running (N)           the other live sessions; a conductor with running
+//                           workers is a submenu ("No running sessions" when idle)
+//   ──
+//   next calendar event today, "Todos: N overdue · N today", PR review (N),
+//   Mentions (N)
+//   ──
+//   New session ▸ (recent projects), New Todo…, New Note…, Quick search…
+//   ──
+//   Open Devdy, Other windows ▸ (pop-outs), Background processes (N)
+//   ──
+//   Pause notifications ▸ / Resume notifications, Settings…, Quit (added by Rust)
 //
-// The menu lists every open window: the main window first, then each pop-out
-// (session, delivery radar, file viewer, item editor). Clicking a row focuses that window;
-// Rust maps the item id (the window label) back to the window. The mascot pet is
-// skipped — it isn't a window you'd "switch to".
+// Two parts with different owners, sent separately and cached by Rust: the menu
+// body (`items`), which only the main window builds — it alone sees every live run
+// and keeps the boards loaded — and the open-window list (`windows`), which ANY
+// window resends as windows come and go. Rust puts the list where the body has its
+// "Other windows" placeholder, and in the app menu's Window submenu. So a pop-out's
+// refresh never touches the body.
 //
-// Below the windows, the main window adds every running session (streaming or
-// awaiting a permission). A conductor with active workers becomes a submenu so a
-// big fan-out doesn't stretch the menu. Clicking a session is routed back to the
-// main window (`tray://open-run`), which focuses the run's pop-out if it has one
-// or shows the run in itself (see `openRunFromTray` callers in App.vue).
-//
-// The two sections are sent separately and Rust caches each (see tray.rs): any
-// window may resend the window list, but only the main window knows every live
-// run, so a pop-out's refresh must not touch the session section.
-//
-// Re-sent whenever the window set changes: on startup, when a session window opens
-// or closes, and when a run is renamed (which updates the pop-out's OS title). The
-// main window also re-sends whenever the session section's contents change.
+// Re-sent whenever the window set changes: on startup, when a pop-out opens or
+// closes, and when a run is renamed (which updates the pop-out's OS title). The
+// main window also re-sends whenever the body's contents change (App.vue watches
+// `buildTrayItems`, which reads reactive state).
+import { ref } from 'vue'
 import {
   getAllWebviewWindows,
   getCurrentWebviewWindow,
@@ -39,12 +45,27 @@ import { useProjectsStore } from '@/stores/projects'
 import { useBackgroundProcessesStore } from '@/stores/backgroundProcesses'
 import { TRAY_PROCS_ID, trayCount } from '@/lib/backgroundProcesses'
 import { useFocusStore } from '@/stores/focus'
-import { TRAY_FOCUS_ID, trayBadge } from '@/lib/focusTray'
+import { TRAY_FOCUS_ID, trayBadge, trayTodoCounts } from '@/lib/focusTray'
+import { useGoogleCalendarStore } from '@/stores/googleCalendar'
+import { usePrInboxStore } from '@/stores/prInbox'
+import { useGithubMentionsStore } from '@/stores/githubMentions'
+import { useAppSettingsStore } from '@/stores/appSettings'
+import {
+  activePause,
+  clockTime,
+  hoursMinutes,
+  nextEventToday,
+  pauseUntil,
+  recentProjects,
+  MORNING_HOUR,
+} from '@/lib/trayModel'
 
 type TrayItem =
   | { kind: 'item'; id: string; label: string }
   | { kind: 'header'; label: string }
   | { kind: 'submenu'; label: string; items: TrayItem[] }
+  // Where Rust puts the "Other windows" submenu (the cached pop-outs; nothing when none).
+  | { kind: 'otherWindows'; label: string }
   | { kind: 'separator' }
 
 /**
@@ -65,16 +86,59 @@ export function trackWindowForTray(win: WebviewWindow): void {
 // Menu ids share a `tray:` namespace so the Rust app-menu handler ignores them
 // (both handlers see every click — see tray.rs). `tray:win:<label>` focuses a
 // window; `tray:run:<runId>` opens a session; `tray:procs` opens the Processes
-// screen; Quit is appended by Rust.
+// screen; `tray:focus` the Todos; Quit is appended by Rust.
 const winId = (label: string) => `tray:win:${label}`
 const runId = (id: string) => `tray:run:${id}`
-// `tray:menu:<id>` runs app-menu action `<id>` in the main window (see tray.rs).
+// `tray:menu:<id>` runs app-menu action `<id>` in the main window; `tray:show:<id>`
+// raises the main window first (for actions that show in it, see tray.rs).
 const menuActionId = (id: string) => `tray:menu:${id}`
+const showActionId = (id: string) => `tray:show:${id}`
+// `tray:act:<action>` comes back to the main window as `TRAY_ACTION` (see
+// `parseTrayAction`).
+const trayActionId = (action: string) => `tray:act:${action}`
 
 /** Emitted by Rust to the main window when a session row is clicked. */
 export const TRAY_OPEN_RUN = 'tray://open-run'
 export interface TrayOpenRun {
   runId: string
+}
+
+/** Emitted by Rust to the main window for a `tray:act:` row; the payload is the action. */
+export const TRAY_ACTION = 'tray://action'
+export type TrayAction =
+  | { kind: 'new-session'; projectId: string }
+  | { kind: 'event'; eventId: string }
+  | { kind: 'pause'; mode: 'hour' | 'morning' | 'off' }
+
+/** Decode a `TRAY_ACTION` payload (`new-session:<projectId>`, `event:<id>`, `pause:<mode>`). */
+export function parseTrayAction(raw: string): TrayAction | null {
+  const i = raw.indexOf(':')
+  if (i < 0) return null
+  const kind = raw.slice(0, i)
+  const arg = raw.slice(i + 1)
+  if (!arg) return null
+  if (kind === 'new-session') return { kind, projectId: arg }
+  if (kind === 'event') return { kind, eventId: arg }
+  if (kind === 'pause' && (arg === 'hour' || arg === 'morning' || arg === 'off')) return { kind, mode: arg }
+  return null
+}
+
+/**
+ * Minute clock of the tray body ("in 25m", the pause deadline, today's todos).
+ * The main window ticks it (App.vue) so time-relative rows stay true.
+ */
+export const trayClock = ref(Date.now())
+
+/**
+ * Pause banner notifications (`hour` / `morning`) or resume them (`off`), and
+ * keep the main window's settings copy in step so the tray row flips at once.
+ */
+export async function setNotificationPause(mode: 'hour' | 'morning' | 'off'): Promise<void> {
+  const until = mode === 'off' ? 0 : pauseUntil(mode, Date.now())
+  await invoke('set_notifications_paused_until', { untilMs: until })
+  const settings = useAppSettingsStore().settings
+  if (settings) settings.notifications_paused_until = until ? String(until) : ''
+  trayClock.value = Date.now()
 }
 
 function t(key: string, named?: Record<string, unknown>): string {
@@ -128,6 +192,8 @@ interface ActiveRun {
   runId: string
   projectId: string
   pending: number
+  /** Tool of the head pending request ("" when none). */
+  tool: string
 }
 
 // Same naming everywhere: issue/PR runs by number, sessions by title,
@@ -157,122 +223,199 @@ export function runDisplayName(runId: string, projectId: string): { name: string
   return { name, project }
 }
 
-// ⚠ = blocked on a permission / question, ● = streaming.
-const mark = (pending: number) => (pending > 0 ? '⚠ ' : '● ')
-
 /**
- * The running-session section, built from the main window's stores (only it sees
- * every live run). Reads reactive state, so App.vue also uses it as a watch
- * source to resend the menu whenever the section's contents change.
+ * The menu body, built from the main window's stores (only it sees every live
+ * run). Reads reactive state, so App.vue also uses it as a watch source to
+ * resend the menu whenever its contents change.
  */
-export function buildSessionItems(): TrayItem[] {
-  return [...buildFocusItems(), ...buildRunItems(), ...buildProcessItems()]
+export function buildTrayItems(): TrayItem[] {
+  const sections = [
+    buildSessionSection(),
+    buildAgendaSection(),
+    buildActionSection(),
+    buildWindowSection(),
+    buildFooterSection(),
+  ].filter((section) => section.length > 0)
+  return sections.flatMap((section, i) => (i ? [{ kind: 'separator' } as TrayItem, ...section] : section))
 }
 
-// "Todos (N overdue)": opens the Todos window (Rust asks this window to, via
-// `focus:open-window`). Lives in the main-window-owned section because only
-// the main window keeps the board loaded.
-function buildFocusItems(): TrayItem[] {
-  const overdue = useFocusStore().overdueCount
-  return [
-    {
-      kind: 'item',
-      id: TRAY_FOCUS_ID,
-      label: overdue > 0 ? t('tray.focusOverdue', { count: overdue }) : t('tray.focus'),
-    },
-    { kind: 'separator' },
-  ]
-}
-
-// "Background processes (N)": sessions plus processes left behind, so stray dev
-// servers stay reachable from the menu bar. Last in the session section, which
-// Rust renders right before Quit; a click comes back as `tray:open-processes`.
-function buildProcessItems(): TrayItem[] {
-  const n = trayCount(useBackgroundProcessesStore().counts)
-  if (n <= 0) return []
-  return [
-    { kind: 'separator' },
-    { kind: 'item', id: TRAY_PROCS_ID, label: t('tray.backgroundProcesses', { count: n }) },
-  ]
-}
-
-function buildRunItems(): TrayItem[] {
-  const live = useLiveRunsStore()
-  const runs = useRunsStore()
-
+/** Every live session (streaming or awaiting the user), in the store's order. */
+function activeRuns(): ActiveRun[] {
   const active: ActiveRun[] = []
-  live.sessions.forEach((s) => {
+  useLiveRunsStore().sessions.forEach((s) => {
     const pending = s.permissionQueue.length
     if (s.status === 'running' || pending > 0) {
-      active.push({ runId: s.runId, projectId: s.projectId, pending })
+      active.push({ runId: s.runId, projectId: s.projectId, pending, tool: s.permissionQueue[0]?.tool_name ?? '' })
     }
   })
+  return active
+}
 
-  const header: TrayItem = {
-    kind: 'header',
-    label: active.length
-      ? t('tray.runningSessions', { count: active.length })
-      : t('tray.noRunningSessions'),
+/** Sessions with a pending permission / question — the `⚠N` of the badge. */
+function waitingCount(): number {
+  return activeRuns().filter((r) => r.pending > 0).length
+}
+
+// "⚠ Waiting for you" (every blocked run, workers included, flat — each needs an
+// answer) above "● Running" (the rest, workers folded under their conductor).
+function buildSessionSection(): TrayItem[] {
+  const runs = useRunsStore()
+  const active = activeRuns()
+  const waiting = active.filter((r) => r.pending > 0)
+  const running = active.filter((r) => r.pending === 0)
+  if (!active.length) return [{ kind: 'header', label: t('tray.noRunningSessions') }]
+
+  const items: TrayItem[] = []
+  if (waiting.length) {
+    items.push({ kind: 'header', label: `⚠ ${t('tray.waiting', { count: waiting.length })}` })
+    for (const r of waiting) {
+      const label = r.tool ? `${runLabel(r)}  · ${r.tool}` : runLabel(r)
+      items.push({ kind: 'item', id: runId(r.runId), label: clip(label) })
+    }
   }
-  if (!active.length) return [header]
+  if (!running.length) return items
 
-  // Workers are folded into a submenu under the conductor that spawned them.
+  items.push({ kind: 'header', label: `● ${t('tray.running', { count: running.length })}` })
+  // Running workers are folded into a submenu under the conductor that spawned
+  // them — even one that is itself waiting or has finished its own turn.
   const workersByConductor = new Map<string, ActiveRun[]>()
-  for (const r of active) {
+  for (const r of running) {
     const parent = runs.runMeta.get(r.runId)?.conductor_run_id
     if (!parent) continue
     const list = workersByConductor.get(parent) ?? []
     list.push(r)
     workersByConductor.set(parent, list)
   }
-
-  type Top = { pending: number; item: TrayItem }
-  const tops: Top[] = []
-  const seen = new Set<string>()
-  const pushGroup = (conductor: ActiveRun, workers: ActiveRun[]) => {
-    const pending = conductor.pending + workers.reduce((n, w) => n + w.pending, 0)
-    workers.sort((a, b) => b.pending - a.pending)
-    tops.push({
-      pending,
-      item: {
-        kind: 'submenu',
-        label: `${mark(pending)}${runLabel(conductor)} (${workers.length})`,
-        items: [
-          { kind: 'item', id: runId(conductor.runId), label: runLabel(conductor) },
-          { kind: 'separator' },
-          ...workers.map(
-            (w): TrayItem => ({ kind: 'item', id: runId(w.runId), label: `${mark(w.pending)}${runLabel(w)}` }),
-          ),
-        ],
-      },
-    })
+  const conductorRow = (conductorId: string, workers: ActiveRun[]): TrayItem => {
+    const conductor = active.find((r) => r.runId === conductorId) ?? {
+      runId: conductorId,
+      projectId: runs.runMeta.get(conductorId)?.project_id ?? workers[0].projectId,
+      pending: 0,
+      tool: '',
+    }
+    return {
+      kind: 'submenu',
+      label: `▸ ${runLabel(conductor)} (${workers.length})`,
+      items: [
+        { kind: 'item', id: runId(conductor.runId), label: runLabel(conductor) },
+        { kind: 'separator' },
+        ...workers.map((w): TrayItem => ({ kind: 'item', id: runId(w.runId), label: runLabel(w) })),
+      ],
+    }
   }
-
-  for (const r of active) {
+  const grouped = new Set<string>()
+  for (const r of running) {
+    if (grouped.has(r.runId)) continue
     const parent = runs.runMeta.get(r.runId)?.conductor_run_id
     if (parent && workersByConductor.has(parent)) continue
     const workers = workersByConductor.get(r.runId)
     if (workers) {
-      pushGroup(r, workers)
-      seen.add(r.runId)
+      items.push(conductorRow(r.runId, workers))
+      grouped.add(r.runId)
     } else {
-      tops.push({
-        pending: r.pending,
-        item: { kind: 'item', id: runId(r.runId), label: `${mark(r.pending)}${runLabel(r)}` },
-      })
+      items.push({ kind: 'item', id: runId(r.runId), label: runLabel(r) })
     }
   }
-  // A conductor can finish its own turn while its workers keep running; still
-  // group those workers under it rather than letting them vanish.
+  // Workers whose conductor isn't running itself (waiting, or between turns).
   for (const [conductorId, workers] of workersByConductor) {
-    if (seen.has(conductorId)) continue
-    const meta = runs.runMeta.get(conductorId)
-    pushGroup({ runId: conductorId, projectId: meta?.project_id ?? workers[0].projectId, pending: 0 }, workers)
+    if (!grouped.has(conductorId)) items.push(conductorRow(conductorId, workers))
+  }
+  return items
+}
+
+// Today at a glance: the next calendar event, the Todos, PRs to review and
+// mentions to answer. Each row only when there is something to show; the counts
+// are the ones the stores already poll for the sidebar.
+function buildAgendaSection(): TrayItem[] {
+  const now = trayClock.value
+  const items: TrayItem[] = []
+
+  // The reminder window CalendarReminder keeps loaded (to the end of today); empty
+  // when no Google account is connected or reminders are off.
+  const next = nextEventToday(useGoogleCalendarStore().reminderEvents, now)
+  if (next) {
+    const { h, m } = hoursMinutes(next.minutes)
+    const rel = h ? (m ? t('tray.inHoursMinutes', { h, m }) : t('tray.inHours', { h })) : t('tray.inMinutes', { m })
+    const title = next.event.title || t('tray.untitledEvent')
+    items.push({
+      kind: 'item',
+      id: trayActionId(`event:${next.event.id}`),
+      label: clip(t('tray.nextEvent', { time: clockTime(next.start), title, rel })),
+    })
   }
 
-  // Runs awaiting the user first; otherwise keep a stable order.
-  tops.sort((a, b) => Number(b.pending > 0) - Number(a.pending > 0))
-  return [header, ...tops.map((x) => x.item)]
+  const focus = useFocusStore()
+  const todos = trayTodoCounts(focus.items, Math.max(focus.now, now))
+  const parts = [
+    todos.overdue ? t('tray.todosOverdue', { count: todos.overdue }) : '',
+    todos.today ? t('tray.todosToday', { count: todos.today }) : '',
+  ].filter(Boolean)
+  if (parts.length) {
+    items.push({ kind: 'item', id: TRAY_FOCUS_ID, label: t('tray.todos', { parts: parts.join(' · ') }) })
+  }
+
+  const prs = usePrInboxStore().pendingCount
+  if (prs > 0) items.push({ kind: 'item', id: menuActionId('go./pr-inbox'), label: t('tray.prReview', { count: prs }) })
+  const mentions = useGithubMentionsStore().pendingCount
+  if (mentions > 0) {
+    items.push({ kind: 'item', id: menuActionId('go./github-mentions'), label: t('tray.mentions', { count: mentions }) })
+  }
+  return items
+}
+
+// Start something: a session in a recent project, a todo / note, or a search.
+function buildActionSection(): TrayItem[] {
+  const items: TrayItem[] = []
+  const projects = recentProjects(useProjectsStore().projects)
+  if (projects.length) {
+    items.push({
+      kind: 'submenu',
+      label: t('tray.newSession'),
+      items: projects.map((p): TrayItem => ({ kind: 'item', id: trayActionId(`new-session:${p.id}`), label: clip(p.name) })),
+    })
+  }
+  // Quick capture without bringing up the main window first.
+  items.push(
+    { kind: 'item', id: menuActionId('file.newTodo'), label: t('menu.newTodo') },
+    { kind: 'item', id: menuActionId('file.newNote'), label: t('menu.newNote') },
+    { kind: 'item', id: showActionId('palette.open'), label: t('tray.quickSearch') },
+  )
+  return items
+}
+
+// "Background processes (N)": sessions plus processes left behind, so stray dev
+// servers stay reachable from the menu bar; a click comes back as
+// `tray:open-processes`.
+function buildWindowSection(): TrayItem[] {
+  const items: TrayItem[] = [
+    { kind: 'item', id: winId('main'), label: t('tray.openDevdy') },
+    { kind: 'otherWindows', label: t('tray.otherWindows') },
+  ]
+  const n = trayCount(useBackgroundProcessesStore().counts)
+  if (n > 0) items.push({ kind: 'item', id: TRAY_PROCS_ID, label: t('tray.backgroundProcesses', { count: n }) })
+  return items
+}
+
+// Pause banner notifications (permission prompts still show), then Settings…;
+// Rust appends Quit.
+function buildFooterSection(): TrayItem[] {
+  const now = trayClock.value
+  const paused = activePause(useAppSettingsStore().settings?.notifications_paused_until, now)
+  const pause: TrayItem = paused
+    ? { kind: 'item', id: trayActionId('pause:off'), label: t('tray.resumeNotifications', { time: clockTime(new Date(paused)) }) }
+    : {
+        kind: 'submenu',
+        label: t('tray.pauseNotifications'),
+        items: [
+          { kind: 'item', id: trayActionId('pause:hour'), label: t('tray.pauseHour') },
+          {
+            kind: 'item',
+            id: trayActionId('pause:morning'),
+            label: t('tray.pauseMorning', { time: clockTime(new Date(2000, 0, 1, MORNING_HOUR)) }),
+          },
+        ],
+      }
+  return [pause, { kind: 'item', id: showActionId('go./settings'), label: t('tray.settings') }]
 }
 
 // Serialize refreshes: several triggers (open + title-set + destroyed) can fire in
@@ -280,7 +423,7 @@ function buildRunItems(): TrayItem[] {
 let refreshing = false
 let queued = false
 
-/** Rebuild the tray menu from the currently open windows and push it to Rust. */
+/** Rebuild the tray menu (window list, plus the body in the main window) and push it to Rust. */
 export async function refreshTray(): Promise<void> {
   if (refreshing) {
     queued = true
@@ -289,13 +432,14 @@ export async function refreshTray(): Promise<void> {
   refreshing = true
   try {
     const wins = await getAllWebviewWindows()
-    const items: TrayItem[] = [{ kind: 'header', label: t('tray.windows') }]
+    const windows: TrayItem[] = []
 
-    // Main window pinned first; every other Devdy window follows (except the
-    // hidden ones above), sorted by label so the order stays stable across
-    // refreshes rather than following getAllWebviewWindows' arbitrary order.
+    // Main window pinned first (the app menu's Window submenu lists it; the
+    // tray's "Other windows" leaves it out); every other Devdy window follows
+    // (except the hidden ones above), sorted by label so the order stays stable
+    // across refreshes rather than following getAllWebviewWindows' arbitrary order.
     if (wins.some((w) => w.label === 'main')) {
-      items.push({ kind: 'item', id: winId('main'), label: t('tray.mainWindow') })
+      windows.push({ kind: 'item', id: winId('main'), label: t('tray.mainWindow') })
     }
 
     const others = wins
@@ -308,27 +452,19 @@ export async function refreshTray(): Promise<void> {
       } catch {
         /* window may be mid-teardown */
       }
-      items.push({ kind: 'item', id: winId(w.label), label: labelFor(w.label, title) })
+      windows.push({ kind: 'item', id: winId(w.label), label: labelFor(w.label, title) })
     }
 
-    // The badge = every running session (including ones never popped out into
-    // their own window), so it must come from the main window's store — each
-    // pop-out only tracks its own run. Same for the session section. Other
-    // windows omit `title` / `sessions` entirely so they can't clobber what the
-    // main window set (see tray.rs).
-    // Quick capture without bringing up the main window first.
-    const actions: TrayItem[] = [
-      { kind: 'item', id: menuActionId('file.newTodo'), label: t('menu.newTodo') },
-      { kind: 'item', id: menuActionId('file.newNote'), label: t('menu.newNote') },
-    ]
-
+    // The badge and the body need every live run, so they must come from the
+    // main window's stores — each pop-out only tracks its own run. Other windows
+    // omit `title` / `items` entirely so they can't clobber what the main window
+    // set (see tray.rs).
     const spec: {
-      actions: TrayItem[]
       windows: TrayItem[]
-      sessions?: TrayItem[]
+      items?: TrayItem[]
       quitLabel: string
       title?: string
-    } = { actions, windows: items, quitLabel: t('tray.quit') }
+    } = { windows, quitLabel: t('tray.quit') }
     let isMain = false
     try {
       isMain = getCurrentWebviewWindow().label === 'main'
@@ -336,9 +472,8 @@ export async function refreshTray(): Promise<void> {
       /* outside the Tauri shell */
     }
     if (isMain) {
-      // Running-session count beside the glyph.
-      spec.title = trayBadge(useLiveRunsStore().runningIds.length)
-      spec.sessions = buildSessionItems()
+      spec.title = trayBadge(useLiveRunsStore().runningIds.length, waitingCount())
+      spec.items = buildTrayItems()
     }
 
     await invoke('set_tray_menu', { spec })

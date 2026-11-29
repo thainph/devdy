@@ -31,10 +31,14 @@ const SAFETY_MARGIN_MS = 5 * 60 * 1000 // extra buffer so a late/failed fetch ca
 
 /** How far ahead each fetch must look: enough to cover up to the next refetch
  *  plus the lead time (+ margin), so every reminder due before the next fetch is
- *  already loaded. Kept small on purpose — the huge window was redundant given
- *  the periodic refetch. */
+ *  already loaded — and at least to the end of today, for the tray's "next event
+ *  today" row (lib/tray.ts). Kept small on purpose — the huge window was
+ *  redundant given the periodic refetch. */
 function lookaheadMs(): number {
-  return Math.max(0, store.reminderLeadMin) * 60 * 1000 + FETCH_INTERVAL_MS + SAFETY_MARGIN_MS
+  const reminders = Math.max(0, store.reminderLeadMin) * 60 * 1000 + FETCH_INTERVAL_MS + SAFETY_MARGIN_MS
+  const endOfToday = new Date()
+  endOfToday.setHours(24, 0, 0, 0)
+  return Math.max(reminders, endOfToday.getTime() - Date.now())
 }
 
 // Resettable timer for the next network refetch. Reset whenever the reminder

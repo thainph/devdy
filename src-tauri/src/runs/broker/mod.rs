@@ -761,10 +761,14 @@ fn notify_sso_login_required(app: Option<&AppHandle>, project_id: &str) {
 
 /// Debounced (per `key`) OS notification for a cloud session that needs a new
 /// sign-in. No-op without an `AppHandle` (unit tests).
+/// Dropped while notifications are paused (the tray's "Pause notifications").
 fn notify_login_required(app: Option<&AppHandle>, key: &str, title: &str, body: &str) {
     let Some(app) = app else {
         return;
     };
+    if crate::commands::notifications::notifications_paused() {
+        return;
+    }
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};

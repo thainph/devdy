@@ -66,6 +66,8 @@ export interface AppSettings {
   permission_float_when_background: string
   /** "true" (default) | "false": while the main window is split, the sidebar shows icons only. */
   split_compact_sidebar: string
+  /** Banner notifications are paused until this Unix-ms moment ("" = not paused). Set from the tray. */
+  notifications_paused_until: string
 }
 
 export const useAppSettingsStore = defineStore('appSettings', () => {
