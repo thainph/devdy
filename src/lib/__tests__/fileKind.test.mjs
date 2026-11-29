@@ -19,4 +19,6 @@ test('recognizes known magic without treating office documents as archives', () 
 
 test('detects an interpreter from a shebang', () => {
   assert.equal(classify('script', { ...probe(null, true), shebang: '#!/usr/bin/env python3' }).lang, 'python')
+  assert.equal(classify('script.md', { ...probe(null, true), shebang: '#!/bin/bash' }).renderer, 'code')
+  assert.equal(classify('file.txt', probe('image/heif')).renderer, 'code')
 })

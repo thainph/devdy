@@ -44,7 +44,7 @@ export function classify(path: string, probe: FileProbe | null): Classification 
   const ext = extOf(path)
   let renderer: RendererId = 'code'
   if (OTHER_EXT.includes(ext)) renderer = 'fallback'
-  else if (probe?.sniffed?.startsWith('image/') && probe.sniffed !== 'image/tiff' && probe.sniffed !== 'image/heic') renderer = 'image'
+  else if (probe?.sniffed && ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml', 'image/bmp', 'image/x-icon', 'image/vnd.microsoft.icon', 'image/avif', 'image/apng'].includes(probe.sniffed)) renderer = 'image'
   else if (probe?.sniffed === 'application/pdf') renderer = 'pdf'
   else if (IMAGE_EXT.includes(ext)) renderer = 'image'
   else if (VIDEO_EXT.includes(ext)) renderer = 'video'
@@ -59,5 +59,6 @@ export function classify(path: string, probe: FileProbe | null): Classification 
   const command = probe?.shebang?.match(/^#!\s*(?:\S*\/env\s+(?:-S\s+)?|\S*\/)([\w.+-]+)/)?.[1]?.toLowerCase()
   const shebangLang: Record<string, string> = { python: 'python', python3: 'python', node: 'javascript', nodejs: 'javascript', bash: 'bash', sh: 'bash', zsh: 'bash', ruby: 'ruby', perl: 'perl' }
   const lang = (special ? langFromPath(path) : (command && shebangLang[command]) || langFromPath(path)) || null
+  if (!special && command && shebangLang[command] && editable) renderer = 'code'
   return { renderer, lang, defaultMode: ['markdown', 'html', 'csv'].includes(renderer) ? 'preview' : 'code', editable }
 }

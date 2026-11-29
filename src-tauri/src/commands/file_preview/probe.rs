@@ -109,6 +109,11 @@ mod tests {
         assert_eq!(db.sniffed.as_deref(), Some("application/vnd.sqlite3"));
         std::fs::write(dir.join("utf16"), [0xff, 0xfe, b'a', 0]).unwrap();
         assert!(probe(root, "utf16").unwrap().is_text);
+        std::fs::write(dir.join("script"), format!("#!{}\nbody", "x".repeat(300))).unwrap();
+        let shebang = probe(root, "script").unwrap().shebang.unwrap();
+        assert_eq!(shebang.chars().count(), 200);
+        assert!(shebang.starts_with("#!"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -122,5 +127,6 @@ mod tests {
         let root = dir.to_str().unwrap();
         assert!(probe(root, ".").is_err());
         assert!(probe(root, "missing").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
