@@ -114,6 +114,41 @@ function out(obj) {
 }
 function ctrl(type, extra = {}) { out({ type, ...extra }) }
 
+// Exit once stdout has drained. On macOS a pipe to the broker is async, so a
+// bare process.exit() drops whatever the broker has not read yet (the turn's
+// last messages, `_devdy_closed`) whenever it lags. The hard timer still ends
+// the process if nobody reads at all.
+const EXIT_FLUSH_TIMEOUT_MS = 5000
+let exiting = false
+function exitAfterFlush(code) {
+  if (exiting) return
+  exiting = true
+  process.exitCode = code
+  setTimeout(() => process.exit(code), EXIT_FLUSH_TIMEOUT_MS)
+  process.stdout.write('', () => process.exit(code))
+}
+
+// Feed `onLine` each newline-terminated line of a stream. setEncoding keeps a
+// multi-byte UTF-8 character split across two chunks intact, and every chunk
+// is scanned once (a long line arriving in many chunks is joined only when its
+// newline shows up). Returns a function that takes the unterminated rest.
+function onLines(stream, onLine) {
+  stream.setEncoding('utf8')
+  let partial = []
+  stream.on('data', (chunk) => {
+    let start = 0
+    let nl
+    while ((nl = chunk.indexOf('\n', start)) >= 0) {
+      let line = chunk.slice(start, nl)
+      if (partial.length) { partial.push(line); line = partial.join(''); partial = [] }
+      start = nl + 1
+      onLine(line)
+    }
+    if (start < chunk.length) partial.push(chunk.slice(start))
+  })
+  return () => { const rest = partial.join(''); partial = []; return rest }
+}
+
 // --- Global safety net -------------------------------------------------------
 // Surface EVERY failure to the user as a friendly `_devdy_error` (which the
 // broker forwards to the run log as an error line) instead of letting Node
@@ -123,8 +158,8 @@ function reportFatal(err, context) {
   const msg = String(err?.stack || err?.message || err)
   try { ctrl('_devdy_error', { error: context ? `${context}: ${msg}` : msg }) } catch {}
 }
-process.on('uncaughtException', (err) => { reportFatal(err, 'Uncaught exception'); setTimeout(() => process.exit(1), 50) })
-process.on('unhandledRejection', (err) => { reportFatal(err, 'Unhandled rejection'); setTimeout(() => process.exit(1), 50) })
+process.on('uncaughtException', (err) => { reportFatal(err, 'Uncaught exception'); exitAfterFlush(1) })
+process.on('unhandledRejection', (err) => { reportFatal(err, 'Unhandled rejection'); exitAfterFlush(1) })
 
 // Liveness heartbeat ({type:"_devdy_heartbeat"} every 30s, declared in
 // `_devdy_ready.capabilities`), independent of any
@@ -422,14 +457,30 @@ ensureKeychainRules(mcpConfig.env || process.env)
 const SHELL_ARGS = ['-c', 'allow_login_shell=false']
 
 const codex = spawn(CODEX_BIN, [...mcpConfig.args, ...SHELL_ARGS, 'app-server'], { cwd: CWD, stdio: ['pipe', 'pipe', 'pipe'], env: mcpConfig.env })
+// A write after codex died fails with EPIPE; its 'exit' handler reports that.
+codex.stdin.on('error', () => {})
+let codexExited = false
 let rpcId = 1
-const pending = new Map() // request id → resolve
+const pending = new Map() // request id → settle(response)
+// Every request we send is answered right away (turn/start returns the turn id
+// at once; the outcome comes later as notifications), so a silent app-server
+// is stuck, not busy. Resolves (never rejects) with a JSON-RPC-shaped error,
+// which callers already handle.
+const RPC_TIMEOUT_MS = Math.max(50, Number(process.env.DEVDY_CODEX_RPC_TIMEOUT_MS) || 90_000)
+const rpcFailure = (message) => ({ error: { message } })
 function request(method, params) {
+  if (codexExited) return Promise.resolve(rpcFailure('codex app-server is not running'))
   const id = rpcId++
   return new Promise((resolve) => {
-    pending.set(id, resolve)
+    const timer = setTimeout(() => {
+      if (pending.delete(id)) resolve(rpcFailure(`no response from codex app-server after ${Math.round(RPC_TIMEOUT_MS / 1000)}s`))
+    }, RPC_TIMEOUT_MS)
+    pending.set(id, (msg) => { clearTimeout(timer); resolve(msg) })
     codex.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
   })
+}
+function failAllPending(message) {
+  for (const [id, settle] of pending) { pending.delete(id); settle(rpcFailure(message)) }
 }
 
 function rpcResult(response, method) {
@@ -875,8 +926,8 @@ function onServerMessage(msg) {
 
   // response to one of our RPC requests
   if (msg.id != null && ('result' in msg || 'error' in msg)) {
-    const resolve = pending.get(msg.id)
-    if (resolve) { pending.delete(msg.id); resolve(msg) }
+    const settle = pending.get(msg.id)
+    if (settle) { pending.delete(msg.id); settle(msg) }
     return
   }
 
@@ -898,6 +949,9 @@ function onServerMessage(msg) {
       // budget badge / settings panel refresh mid-run, like Claude's /usage.
       case 'account/rateLimits/updated':
         emitCodexRateLimits(p)
+        break
+      case 'turn/started':
+        if (p.turn?.id) currentTurnId = p.turn.id
         break
       case 'turn/completed': {
         const result = { type: 'result', subtype: 'success', num_turns: 1 }
@@ -923,41 +977,54 @@ function onServerMessage(msg) {
 }
 
 // ── codex stdout framing (newline-delimited JSON) ─────────────────────────
-let rbuf = ''
-codex.stdout.on('data', (chunk) => {
-  rbuf += chunk.toString()
-  let nl
-  while ((nl = rbuf.indexOf('\n')) >= 0) {
-    const line = rbuf.slice(0, nl).trim()
-    rbuf = rbuf.slice(nl + 1)
-    if (!line) continue
-    let msg
-    try { msg = JSON.parse(line) } catch { continue }
-    try { onServerMessage(msg) } catch (e) { ctrl('_devdy_error', { error: String(e?.stack || e) }) }
-  }
+onLines(codex.stdout, (raw) => {
+  const line = raw.trim()
+  if (!line) return
+  let msg
+  try { msg = JSON.parse(line) } catch { return }
+  try { onServerMessage(msg) } catch (e) { ctrl('_devdy_error', { error: String(e?.stack || e) }) }
 })
-let estderrBuf = ''
-codex.stderr.on('data', (d) => {
-  estderrBuf += d.toString()
-  let nl
-  while ((nl = estderrBuf.indexOf('\n')) >= 0) {
-    classifyStderrLine(estderrBuf.slice(0, nl))
-    estderrBuf = estderrBuf.slice(nl + 1)
-  }
-})
+const takeStderrRest = onLines(codex.stderr, classifyStderrLine)
+function flushStderr() {
+  const rest = takeStderrRest()
+  if (rest.trim()) classifyStderrLine(rest)
+}
+
+// Report how the session ended (once) and exit after stdout drained.
+let closedSent = false
+function finish(code, signal) {
+  if (closedSent) return
+  closedSent = true
+  flushStderr()
+  ctrl('_devdy_closed', { code, signal })
+  exitAfterFlush(code ?? (signal ? 1 : 0))
+}
 // Report how the session ended. Node gives `code: null` when codex died by a
 // signal; that is a failure (exit non-zero). The one exception is OUR kill in
 // shutdown() (SIGTERM, or codex exiting on it) after a clean end — the turn
 // completed, or no turn was running — which is how a session normally ends.
 // Anything else (our kill mid-turn, another signal) reports what happened.
 codex.on('exit', (code, signal) => {
-  const ourKill = shutdownCode !== null && (signal === 'SIGTERM' || signal == null)
+  codexExited = true
+  clearTimeout(killTimer)
+  failAllPending('codex app-server exited')
+  const ourKill = shutdownCode !== null &&
+    (signal === 'SIGTERM' || signal == null || (forceKilled && signal === 'SIGKILL'))
   if (ourKill && (shutdownCode !== 0 || turnCompleted || !turnActive)) {
-    ctrl('_devdy_closed', { code: shutdownCode, signal: null })
-    process.exit(shutdownCode)
+    finish(shutdownCode, null)
+    return
   }
-  ctrl('_devdy_closed', { code, signal: signal ?? null })
-  process.exit(code ?? (signal ? 1 : 0))
+  finish(code, signal ?? null)
+})
+// Spawn failure (e.g. codex not found): no 'exit' follows, so end here.
+// Any other error (a failed kill) is only reported.
+codex.on('error', (err) => {
+  ctrl('_devdy_error', { error: `codex app-server: ${err?.message || err}` })
+  if (codex.pid === undefined) {
+    codexExited = true
+    failAllPending('codex app-server failed to start')
+    finish(1, null)
+  }
 })
 
 // ── session bring-up ──────────────────────────────────────────────────────
@@ -967,6 +1034,8 @@ let turnStartedAt = null
 let turnActive = false
 // A turn/completed was observed: the session reached its terminal state.
 let turnCompleted = false
+// The running turn's id (from turn/start or turn/started), for turn/interrupt.
+let currentTurnId = null
 // The broker closed our stdin: no prompt or permission answer can arrive.
 let inputClosed = false
 const promptQueue = []
@@ -1089,25 +1158,20 @@ async function startTurn(text, images) {
     ctrl('_devdy_error', { error: `turn/start failed: ${res.error.message || JSON.stringify(res.error)}` })
     if (inputClosed) shutdown(1)
     if (seed) SEED_FRAMING = seed // not delivered — retry on the next turn
-  } else if (seed) {
+  } else {
+    if (res?.result?.turn?.id) currentTurnId = res.result.turn.id
     // Accepted: the framing is now in the thread history. Seed only once.
-    ctrl('_devdy_framing_seeded')
+    if (seed) ctrl('_devdy_framing_seeded')
   }
 }
 
 // ── stdin from the broker ─────────────────────────────────────────────────
-let sbuf = ''
-process.stdin.on('data', (chunk) => {
-  sbuf += chunk.toString()
-  let nl
-  while ((nl = sbuf.indexOf('\n')) >= 0) {
-    const line = sbuf.slice(0, nl).trim()
-    sbuf = sbuf.slice(nl + 1)
-    if (!line) continue
-    let cmd
-    try { cmd = JSON.parse(line) } catch { continue }
-    handleCommand(cmd)
-  }
+onLines(process.stdin, (raw) => {
+  const line = raw.trim()
+  if (!line) return
+  let cmd
+  try { cmd = JSON.parse(line) } catch { return }
+  handleCommand(cmd)
 })
 // stdin closed by the broker = no more input. That must NOT kill a turn in
 // flight (mirrors the Claude sidecar): decline the prompts nobody can answer
@@ -1136,7 +1200,15 @@ function handleCommand(cmd) {
       settleWaiter(cmd.requestId, cmd.decision === 'allow', { answers: cmd.answers, remember: cmd.remember })
       break
     case 'interrupt':
-      if (threadId) rpcNotify('turn/interrupt', { threadId }).catch?.(() => {})
+      // turn/interrupt is a request ({threadId, turnId}); codex then ends the
+      // turn with turn/completed (status "interrupted").
+      if (threadId && currentTurnId) {
+        request('turn/interrupt', { threadId, turnId: currentTurnId }).then((r) => {
+          if (r?.error) note(`[codex] interrupt failed: ${r.error.message || JSON.stringify(r.error)}`, 'warn')
+        })
+      } else {
+        note('[codex] interrupt ignored: no turn is running', 'debug')
+      }
       break
     case 'abort':
       shutdown(0)
@@ -1149,12 +1221,24 @@ function handleCommand(cmd) {
 // Whether codex dying from our kill() is "expected" also depends on the turn
 // state below (see the codex 'exit' handler).
 let shutdownCode = null
+// Grace period for codex to exit on SIGTERM before it is SIGKILLed.
+const CODEX_KILL_GRACE_MS = 3000
+let killTimer = null
+let forceKilled = false
 
+// Stop codex; its 'exit' handler then reports `_devdy_closed` and exits.
 function shutdown(code) {
   if (shutdownCode === null) shutdownCode = code
-  if (estderrBuf.trim()) { classifyStderrLine(estderrBuf); estderrBuf = '' }
+  flushStderr()
+  if (codexExited) { finish(shutdownCode, null); return }
+  if (killTimer) return
   try { codex.kill() } catch {}
-  setTimeout(() => process.exit(code), 50)
+  killTimer = setTimeout(() => {
+    forceKilled = true
+    try { codex.kill('SIGKILL') } catch {}
+    // 'exit' normally follows the SIGKILL at once; never hang if it doesn't.
+    setTimeout(() => finish(shutdownCode, null), 1000)
+  }, CODEX_KILL_GRACE_MS)
 }
 
 if (process.env.DEVDY_CODEX_USAGE_PROBE === '1') {

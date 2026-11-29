@@ -56,11 +56,13 @@ export function ask(sockPath, req) {
       }
       fn(arg)
     }
+    // Decode as a stream: a multi-byte character split across chunks stays intact.
+    conn.setEncoding('utf8')
     conn.on('connect', () => {
       conn.write(JSON.stringify(req) + '\n')
     })
     conn.on('data', (d) => {
-      buf += d.toString('utf8')
+      buf += d
       const nl = buf.indexOf('\n')
       if (nl >= 0) {
         try {
@@ -396,6 +398,11 @@ export async function run(tool) {
     stdio: watchMfa ? ['inherit', 'inherit', 'pipe'] : 'inherit',
     env: childEnv,
   })
+  // Pass termination on to the real binary (a kill aimed at the shim alone
+  // would otherwise orphan it); its exit then ends the shim.
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    process.on(sig, () => child.kill(sig))
+  }
   let mfaRequired = false
   if (watchMfa) {
     let tail = ''

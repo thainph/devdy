@@ -1,10 +1,14 @@
 // Project-context helpers for the current run's working directory
 // (DEVDY_PROJECT_PATH): a bounded file tree and read-only git introspection.
-// Git calls shell out to the `git` binary with a hard timeout and never mutate.
+// Git calls shell out to the `git` binary with a hard timeout and never mutate;
+// they run async so a slow repo doesn't stall the server's other tools.
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 const SKIP_DIRS = new Set([
   'node_modules', '.git', 'target', 'dist', 'build', '.next', '.nuxt',
@@ -62,33 +66,33 @@ export function fileTree({ subpath = '', maxDepth = 3, maxEntries = 400 } = {}) 
   return out;
 }
 
-function git(args) {
+async function git(args) {
   try {
-    return execFileSync('git', args, {
+    const { stdout } = await execFileAsync('git', args, {
       cwd: projectRoot(),
       encoding: 'utf8',
       timeout: 10000,
       maxBuffer: 4 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    }).trim();
+    });
+    return stdout.trim();
   } catch (e) {
     const msg = (e && (e.stderr || e.message)) || String(e);
     throw new Error(`git ${args[0]} failed: ${String(msg).split('\n')[0]}`);
   }
 }
 
-export function gitStatus() {
-  const branch = git(['rev-parse', '--abbrev-ref', 'HEAD']);
-  const status = git(['status', '--short', '--branch']);
-  const lastCommits = git(['log', '-5', '--oneline', '--no-decorate']);
+export async function gitStatus() {
+  const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
+  const status = await git(['status', '--short', '--branch']);
+  const lastCommits = await git(['log', '-5', '--oneline', '--no-decorate']);
   return `Branch: ${branch}\n\n## git status\n${status || '(clean)'}\n\n## recent commits\n${lastCommits || '(none)'}`;
 }
 
-export function gitDiff({ staged = false, stat = false, maxChars = 12000 } = {}) {
+export async function gitDiff({ staged = false, stat = false, maxChars = 12000 } = {}) {
   const args = ['diff'];
   if (staged) args.push('--cached');
   if (stat) args.push('--stat');
-  let out = git(args);
+  let out = await git(args);
   if (!out) return staged ? '(no staged changes)' : '(no unstaged changes)';
   if (out.length > maxChars) out = `${out.slice(0, maxChars)}\n… [diff truncated, ${out.length - maxChars} more chars — use stat=true for an overview]`;
   return out;

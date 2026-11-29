@@ -20,7 +20,7 @@
 
 import * as store from './lib/store.mjs';
 import * as projectsStore from './lib/projects-store.mjs';
-import { readRunTranscript, renderTranscript, findSnippet } from './lib/transcript.mjs';
+import { readRunTranscript, renderTranscript, searchRunTranscript } from './lib/transcript.mjs';
 import { fileTree, gitStatus, gitDiff } from './lib/project.mjs';
 import { runOnServer } from './lib/ssh.mjs';
 import { slackThreadTools } from './lib/slack-thread-tools.mjs';
@@ -317,7 +317,9 @@ const tools = {
       },
       required: ['query'],
     },
-    handler: (a) => {
+    // Async + streaming: scanning hundreds of logs must not block the other
+    // devdy tools (the server handles one stdin line at a time).
+    handler: async (a) => {
       const query = String(a.query || '').trim();
       if (!query) throw new Error('query is required');
       const limit = Math.max(1, Math.min(50, Number(a.limit) || 20));
@@ -326,10 +328,10 @@ const tools = {
       const matches = [];
       let scanned = 0;
       for (const r of runs) {
-        const t = readRunTranscript(r, r.project_path);
+        const t = await searchRunTranscript(r, r.project_path, query);
         if (!t) continue;
         scanned += 1;
-        const hit = findSnippet(t.messages, query);
+        const hit = t.hit;
         if (hit) {
           matches.push(
             `- [${r.id}] ${titleOf(r)} · ${r.engine}${a.scope === 'all' ? ` · ${r.project_name}` : ''} (${r.created_at})\n    ${hit.role}: ${hit.snippet}`,
@@ -522,13 +524,13 @@ const tools = {
   project_info: {
     description: 'Summarise the current Devdy project (name, path, linked git repo) plus git branch/status.',
     inputSchema: { type: 'object', properties: {} },
-    handler: () => {
+    handler: async () => {
       const p = store.currentProject();
       if (!p) return 'No current project (this run is not scoped to a Devdy project).';
       const repo = p.github_owner && p.github_repo ? `${p.github_owner}/${p.github_repo}` : '(none)';
       let head = `# ${p.name}\n- path: ${p.path}\n- repo: ${repo}\n- default engine: ${p.default_engine || 'inherit'}\n`;
       try {
-        head += `\n${gitStatus()}`;
+        head += `\n${await gitStatus()}`;
       } catch (e) {
         head += `\n(git unavailable: ${e.message})`;
       }
@@ -757,10 +759,10 @@ const tools = {
       },
       required: ['server_id', 'command'],
     },
-    handler: (a) => {
+    handler: async (a) => {
       const server = store.getServer(a.server_id);
       if (!server) return `Server not found: ${a.server_id}`;
-      const r = runOnServer(server, a.command, {
+      const r = await runOnServer(server, a.command, {
         timeoutMs: Math.max(1000, Math.min(120000, Number(a.timeout_ms) || 30000)),
       });
       return `${r.ok ? '✓' : '✗'} ${server.label} (${server.host})\n\n${r.output}`;
@@ -1122,16 +1124,24 @@ function handle(msg) {
   }
 }
 
-let buffer = '';
+// Each chunk is scanned once; an unterminated tail waits in `partial` until its
+// newline arrives (no rescanning / re-slicing a growing buffer).
+let partial = [];
 let inflight = 0;
 let stdinEnded = false;
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => {
-  buffer += chunk;
+  let start = 0;
   let nl;
-  while ((nl = buffer.indexOf('\n')) >= 0) {
-    const line = buffer.slice(0, nl).trim();
-    buffer = buffer.slice(nl + 1);
+  while ((nl = chunk.indexOf('\n', start)) >= 0) {
+    let raw = chunk.slice(start, nl);
+    start = nl + 1;
+    if (partial.length) {
+      partial.push(raw);
+      raw = partial.join('');
+      partial = [];
+    }
+    const line = raw.trim();
     if (!line) continue;
     let msg;
     try {
@@ -1147,6 +1157,7 @@ process.stdin.on('data', (chunk) => {
       if (msg && msg.id != null) replyError(msg.id, -32603, 'Internal error');
     }
   }
+  if (start < chunk.length) partial.push(chunk.slice(start));
 });
 process.stdin.on('end', () => {
   stdinEnded = true;
@@ -1154,5 +1165,8 @@ process.stdin.on('end', () => {
 });
 process.on('SIGTERM', () => process.exit(0));
 process.on('SIGINT', () => process.exit(0));
+// A stray error in one tool must not take every devdy tool down with it.
+process.on('uncaughtException', (e) => log('uncaught exception:', e && e.stack ? e.stack : e));
+process.on('unhandledRejection', (e) => log('unhandled rejection:', e && e.stack ? e.stack : e));
 
 log(`ready (project=${process.env.DEVDY_PROJECT_ID || 'none'})`);

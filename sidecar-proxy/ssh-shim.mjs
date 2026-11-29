@@ -75,6 +75,10 @@ export function run(tool) {
 
   // stdio inherited so interactive/streamed remote output flows through.
   const child = spawn(realBin, buildArgs(config, argv), { stdio: 'inherit' })
+  // Pass termination on to the real binary; its exit then ends the shim.
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    process.on(sig, () => child.kill(sig))
+  }
   child.on('error', () => {
     process.stderr.write(`devdy: failed to exec ${tool}\n`)
     process.exit(EXIT_EXEC_FAILED)
