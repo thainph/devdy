@@ -193,6 +193,7 @@ pub fn run() {
         // The menu itself is installed by the frontend (see `set_app_menu`), so
         // its labels follow the app language; this only routes clicks back.
         .on_menu_event(commands::app_menu::on_menu_event)
+        .manage(commands::file_preview::range::LargeFileCache::default())
         .manage(commands::app_menu::AppMenuState::default())
         .manage(commands::focus_ai::FocusAiState::default())
         .setup(|app| {
@@ -473,6 +474,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::file_preview::range::index_lines,
+            commands::file_preview::range::read_lines,
+            commands::file_preview::range::search_file,
+            commands::file_preview::range::read_bytes,
             set_app_menu,
             set_tray_menu,
             commands::autostart::autostart_get,

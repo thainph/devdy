@@ -73,6 +73,7 @@ encoding_rs = "0.8"
 chardetng = "0.1"
 infer = "0.16"
 memchr = "2"
+regex = "1"
 tar = "0.4"
 drag = "2.1.1"
 
