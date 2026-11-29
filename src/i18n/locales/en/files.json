@@ -1,5 +1,13 @@
 {
   "viewer": {
+    "notebookOutput": "Output {number}",
+    "fontSize": "Size",
+    "fontTry": "Type to try",
+    "fontGlyphs": "Glyphs",
+    "fontStyle": "Style",
+    "fontSampleEn": "The quick brown fox jumps over the lazy dog.",
+    "fontSampleVi": "Tiếng Việt có dấu: Trăm năm trong cõi người ta.",
+    "fontSampleJa": "日本語の文字を表示します。",
     "preview": "Preview",
     "raw": "Raw",
     "smallerFont": "Smaller font",

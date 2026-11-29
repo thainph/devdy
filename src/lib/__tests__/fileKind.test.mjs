@@ -31,3 +31,11 @@ test('fallback chain tries text only when the probe says it is text', () => {
   assert.equal(nextRenderer('code', probe(null, true)), 'fallback')
   assert.equal(nextRenderer('fallback', probe(null, true)), null)
 })
+
+test('classifies notebooks and fonts', () => {
+  assert.deepEqual(classify('lesson.IPYNB', null), { renderer: 'notebook', lang: 'json', defaultMode: 'preview', editable: false })
+  for (const ext of ['ttf', 'otf', 'woff', 'woff2']) {
+    assert.equal(classify(`sample.${ext}`, probe(null)).renderer, 'font')
+    assert.equal(classify(`sample.${ext}`, null).defaultMode, 'preview')
+  }
+})
