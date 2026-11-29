@@ -157,6 +157,12 @@ pub(crate) async fn start_run_inner(
     // per-run scratch files stay under the project root either way.
     let run_cwd: String = run_row.get("run_cwd");
     require_worktree(&project_path, &run_cwd)?;
+    // A live run is never relaunched over itself: its sidecar would be orphaned
+    // and both turns' drains would fight over one registry entry. (Re-checked
+    // atomically at registration, see `register_spawned`.)
+    if registry.lock().await.contains_key(&payload.run_id) {
+        return Err("Run is already active".to_string());
+    }
     let existing_claude_account_id: Option<String> = run_row.get("claude_account_id");
     let stored_instruction: Option<String> = run_row.get("system_instruction");
 
@@ -368,26 +374,6 @@ pub(crate) async fn start_run_inner(
     fs::create_dir_all(&runs_dir).map_err(|e| e.to_string())?;
     let log_path = runs_dir.join(format!("{}.log", payload.run_id));
 
-    // Update run status to running. Persist the resolved model so the History
-    // list and composer can show which model the session actually runs on
-    // (NULL means the engine's own default was used).
-    let started_at = chrono::Utc::now().to_rfc3339();
-    sqlx::query(
-        // A fresh start is a fresh Codex thread, re-seeded by its own thread/start
-        // developer instructions (the sidecar reports `_devdy_framing_seeded`).
-        "UPDATE runs SET status = 'running', engine = ?, model = ?, started_at = ?, last_activity_at = ?, framing_seeded = 0 WHERE id = ?",
-    )
-    .bind(&engine)
-    .bind(&model)
-    .bind(&started_at)
-    .bind(&started_at)
-    .bind(&payload.run_id)
-    .execute(db)
-    .await
-    .map_err(|e| e.to_string())?;
-    // A new (or restarted) run moves to the top of the phone's run browser too.
-    crate::remote::live_lists::emit_runs_changed(&app);
-
     // Build extra args vec
     let extra: Vec<String> = extra_args
         .split_whitespace()
@@ -448,6 +434,22 @@ pub(crate) async fn start_run_inner(
         detach_sidecar_process_group(&mut cmd);
         cmd.kill_on_drop(true);
 
+        // Inject the project's enabled MCP servers for the ACTUAL run engine
+        // (QĐ-2). Claude gets the full 3-transport map via options.mcpServers;
+        // MCP tools still flow through the existing canUseTool permission path.
+        // Resolved before the spawn: nothing fallible may follow it.
+        let (mcp, _skipped) = assemble_run_mcp(
+            &app,
+            &db_pool,
+            "claude",
+            &node_bin,
+            &project_id,
+            &run_cwd,
+            &payload.run_id,
+            conductor_token.is_some(),
+        )
+        .await?;
+
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("Failed to spawn sidecar ({}): {}", node_bin, e))?;
@@ -497,20 +499,6 @@ pub(crate) async fn start_run_inner(
                 options["allowedTools"] =
                     serde_json::json!([crate::conductor::CONDUCTOR_TOOLS_ALLOW]);
             }
-            // Inject the project's enabled MCP servers for the ACTUAL run engine
-            // (QĐ-2). Claude gets the full 3-transport map via options.mcpServers;
-            // MCP tools still flow through the existing canUseTool permission path.
-            let (mcp, _skipped) = assemble_run_mcp(
-                &app,
-                &db_pool,
-                "claude",
-                &node_bin,
-                &project_id,
-                &run_cwd,
-                &payload.run_id,
-                conductor_token.is_some(),
-            )
-            .await?;
             if !mcp.is_null() {
                 options["mcpServers"] = mcp;
             }
@@ -531,26 +519,29 @@ pub(crate) async fn start_run_inner(
             buf.push('\n');
         }
 
-        {
-            let mut reg = registry.lock().await;
-            reg.insert(
-                payload.run_id.clone(),
-                RunHandles {
-                    proc: crate::procs::track(
-                        crate::procs::ProcSpec::new(crate::procs::ProcKind::Run, "Session")
-                            .run(&payload.run_id, &project_id),
-                        child.id(),
-                    ),
-                    pgid: child.id(),
-                    child,
-                    stdin: input.clone(),
-                    session_id: session_id.clone(),
-                    log_buf: log_buf.clone(),
-                    broker_run: Some(broker_run),
-                    ssh_access,
-                },
-            );
-        }
+        // Spawned: only now is the run `running` (a failed launch never sticks).
+        mark_start_running(&app, db, &payload.run_id, &engine, &model, &mut child).await?;
+        let generation = crate::runs::next_generation();
+        register_spawned(
+            registry,
+            &payload.run_id,
+            RunHandles {
+                generation,
+                proc: crate::procs::track(
+                    crate::procs::ProcSpec::new(crate::procs::ProcKind::Run, "Session")
+                        .run(&payload.run_id, &project_id),
+                    child.id(),
+                ),
+                pgid: child.id(),
+                child,
+                stdin: input.clone(),
+                session_id: session_id.clone(),
+                log_buf: log_buf.clone(),
+                broker_run: Some(broker_run),
+                ssh_access,
+            },
+        )
+        .await?;
 
         tokio::spawn(drain_sidecar(
             app,
@@ -564,6 +555,7 @@ pub(crate) async fn start_run_inner(
             log_buf,
             log_path,
             false,
+            generation,
         ));
         // Registered and drained: now hand the first turn to the writer.
         queue_first_prompt(input.as_ref(), first_line);
@@ -677,26 +669,28 @@ pub(crate) async fn start_run_inner(
         }
     }
 
-    {
-        let mut reg = registry.lock().await;
-        reg.insert(
-            payload.run_id.clone(),
-            RunHandles {
-                proc: crate::procs::track(
-                    crate::procs::ProcSpec::new(crate::procs::ProcKind::Run, "Session")
-                        .run(&payload.run_id, &project_id),
-                    child.id(),
-                ),
-                pgid: child.id(),
-                child,
-                stdin: input.clone(),
-                session_id: session_id.clone(),
-                log_buf: log_buf.clone(),
-                broker_run: Some(broker_run),
-                ssh_access,
-            },
-        );
-    }
+    mark_start_running(&app, db, &payload.run_id, &engine, &model, &mut child).await?;
+    let generation = crate::runs::next_generation();
+    register_spawned(
+        registry,
+        &payload.run_id,
+        RunHandles {
+            generation,
+            proc: crate::procs::track(
+                crate::procs::ProcSpec::new(crate::procs::ProcKind::Run, "Session")
+                    .run(&payload.run_id, &project_id),
+                child.id(),
+            ),
+            pgid: child.id(),
+            child,
+            stdin: input.clone(),
+            session_id: session_id.clone(),
+            log_buf: log_buf.clone(),
+            broker_run: Some(broker_run),
+            ssh_access,
+        },
+    )
+    .await?;
 
     tokio::spawn(drain_sidecar(
         app,
@@ -710,10 +704,74 @@ pub(crate) async fn start_run_inner(
         log_buf,
         log_path,
         false,
+        generation,
     ));
     // Registered and drained: now hand the first turn to the writer.
     queue_first_prompt(input.as_ref(), first_line);
     Ok(())
+}
+
+/// Mark a fresh start `running`, once its sidecar is spawned — so a launch that
+/// fails earlier never leaves the run stuck `running`. Persists the resolved
+/// model so the History list and composer can show which model the session
+/// actually runs on (NULL means the engine's own default was used). On failure
+/// the just-spawned sidecar is killed.
+async fn mark_start_running(
+    app: &AppHandle,
+    db: &Db,
+    run_id: &str,
+    engine: &str,
+    model: &Option<String>,
+    child: &mut tokio::process::Child,
+) -> Result<(), String> {
+    let started_at = chrono::Utc::now().to_rfc3339();
+    let marked = sqlx::query(
+        // A fresh start is a fresh Codex thread, re-seeded by its own thread/start
+        // developer instructions (the sidecar reports `_devdy_framing_seeded`).
+        "UPDATE runs SET status = 'running', engine = ?, model = ?, started_at = ?, last_activity_at = ?, framing_seeded = 0 WHERE id = ?",
+    )
+    .bind(engine)
+    .bind(model)
+    .bind(&started_at)
+    .bind(&started_at)
+    .bind(run_id)
+    .execute(db)
+    .await;
+    if let Err(e) = marked {
+        abort_spawned(child);
+        return Err(e.to_string());
+    }
+    // A new (or restarted) run moves to the top of the phone's run browser too.
+    crate::remote::live_lists::emit_runs_changed(app);
+    Ok(())
+}
+
+/// Kill a sidecar spawned for a launch that then failed, with its group.
+fn abort_spawned(child: &mut tokio::process::Child) {
+    if let Some(pgid) = child.id() {
+        kill_process_group(pgid);
+    }
+    let _ = child.start_kill();
+}
+
+/// Register a spawned run's handles — refused, killing that sidecar, while
+/// another spawn of the run is live. Taken under the handover gate so this
+/// turn's `run:activated` follows the previous turn's `run:done`.
+async fn register_spawned(
+    registry: &RunRegistry,
+    run_id: &str,
+    handles: RunHandles,
+) -> Result<(), String> {
+    let _gate = crate::runs::handover_gate().lock().await;
+    let refused = crate::runs::try_register(&mut *registry.lock().await, run_id, handles);
+    let Some(mut refused) = refused else {
+        return Ok(());
+    };
+    // The live spawn's broker registration shares this run id: dropping this
+    // guard would deregister it and fail its permission prompts closed.
+    std::mem::forget(refused.broker_run.take());
+    abort_spawned(&mut refused.child);
+    Err("Run is already active".to_string())
 }
 
 /// Resolve the effective model from a per-run override and the per-engine
@@ -1883,7 +1941,10 @@ pub async fn get_run_log_revision(
     run_id: String,
 ) -> Result<RunLogRevision, String> {
     let row = fetch_run_log_row(db.inner(), &run_id).await?;
-    Ok(build_revision(&row, &run_id))
+    // Stats (and a possible transcript lookup) are blocking file I/O.
+    tokio::task::spawn_blocking(move || build_revision(&row, &run_id))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// One window of log records, newest-last.
@@ -2126,31 +2187,36 @@ pub async fn get_run_log_page(
     const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
     let row = fetch_run_log_row(db.inner(), &run_id).await?;
-    let revision = build_revision(&row, &run_id);
-    let Some(path) = revision.path.as_ref().map(PathBuf::from) else {
-        return Ok(RunLogPage {
-            records: Vec::new(),
-            cursor: 0,
-            has_more: false,
-            preamble: None,
+    // Blocking file reads: off the async workers (like `get_run_tool_records`).
+    tokio::task::spawn_blocking(move || {
+        let revision = build_revision(&row, &run_id);
+        let Some(path) = revision.path.as_ref().map(PathBuf::from) else {
+            return Ok(RunLogPage {
+                records: Vec::new(),
+                cursor: 0,
+                has_more: false,
+                preamble: None,
+                revision,
+            });
+        };
+
+        let limit = limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+        let before = before.unwrap_or(revision.size);
+        let (records, cursor) = read_records_backwards(&path, before, limit, MAX_BYTES)
+            .map_err(|e| format!("read log: {}", e))?;
+        let has_more = cursor > 0;
+        let preamble = if has_more { read_preamble(&path) } else { None };
+
+        Ok(RunLogPage {
+            records,
+            cursor,
+            has_more,
+            preamble,
             revision,
-        });
-    };
-
-    let limit = limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
-    let before = before.unwrap_or(revision.size);
-    let (records, cursor) = read_records_backwards(&path, before, limit, MAX_BYTES)
-        .map_err(|e| format!("read log: {}", e))?;
-    let has_more = cursor > 0;
-    let preamble = if has_more { read_preamble(&path) } else { None };
-
-    Ok(RunLogPage {
-        records,
-        cursor,
-        has_more,
-        preamble,
-        revision,
+        })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// One window of log records reading FORWARD from `after` (a cursor from an
@@ -2169,33 +2235,38 @@ pub async fn get_run_log_forward(
     const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
     let row = fetch_run_log_row(db.inner(), &run_id).await?;
-    let revision = build_revision(&row, &run_id);
-    let Some(path) = revision.path.as_ref().map(PathBuf::from) else {
-        return Ok(RunLogPage {
-            records: Vec::new(),
-            cursor: after,
-            has_more: false,
+    // Blocking file reads: off the async workers (like `get_run_tool_records`).
+    tokio::task::spawn_blocking(move || {
+        let revision = build_revision(&row, &run_id);
+        let Some(path) = revision.path.as_ref().map(PathBuf::from) else {
+            return Ok(RunLogPage {
+                records: Vec::new(),
+                cursor: after,
+                has_more: false,
+                preamble: None,
+                revision,
+            });
+        };
+
+        let limit = limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+        let (records, cursor) = read_records_forward(&path, after, limit, MAX_BYTES)
+            .map_err(|e| format!("read log: {}", e))?;
+        // `cursor` is the offset past the last record; anything beyond it is older
+        // content still on disk. The preamble (model id) is only needed by a tail
+        // window that can't see the top of the file — a forward window above it will
+        // already carry `system.init`, and a mid-file jump is seeded by the caller.
+        let has_more = cursor < revision.size;
+
+        Ok(RunLogPage {
+            records,
+            cursor,
+            has_more,
             preamble: None,
             revision,
-        });
-    };
-
-    let limit = limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
-    let (records, cursor) = read_records_forward(&path, after, limit, MAX_BYTES)
-        .map_err(|e| format!("read log: {}", e))?;
-    // `cursor` is the offset past the last record; anything beyond it is older
-    // content still on disk. The preamble (model id) is only needed by a tail
-    // window that can't see the top of the file — a forward window above it will
-    // already carry `system.init`, and a mid-file jump is seeded by the caller.
-    let has_more = cursor < revision.size;
-
-    Ok(RunLogPage {
-        records,
-        cursor,
-        has_more,
-        preamble: None,
-        revision,
+        })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Records the "files changed" list needs, reduced to the fields it reads.
@@ -3975,27 +4046,19 @@ pub(crate) async fn resume_run_with(
     } else {
         "COALESCE(last_activity_at, finished_at, started_at, created_at, ?)"
     };
+    // Run once the sidecar is spawned (so a failed launch never sticks
+    // `running`), as a compare-and-set: of two racing resumes only one wins.
     let mark_running = if transcript_available {
         format!(
-            "UPDATE runs SET status = 'running', model = ?, started_at = ?, finished_at = NULL, last_activity_at = {activity} WHERE id = ?"
+            "UPDATE runs SET status = 'running', model = ?, started_at = ?, finished_at = NULL, last_activity_at = {activity} \
+             WHERE id = ? AND status != 'running'"
         )
     } else {
         format!(
             "UPDATE runs SET status = 'running', model = ?, started_at = ?, finished_at = NULL, last_activity_at = {activity}, \
-             transcript_path = NULL, transcript_synced_size = NULL, framing_seeded = 0 WHERE id = ?"
+             transcript_path = NULL, transcript_synced_size = NULL, framing_seeded = 0 WHERE id = ? AND status != 'running'"
         )
     };
-    sqlx::query(&mark_running)
-        .bind(&model)
-        .bind(&started_at)
-        .bind(&started_at)
-        .bind(&run_id)
-        .execute(db.inner())
-        .await
-        .map_err(|e| e.to_string())?;
-    if stamp_activity {
-        crate::remote::live_lists::emit_runs_changed(&app);
-    }
 
     let (node_bin, sidecar_script) = if engine == "codex" {
         resolve_codex_sidecar(&app, &node_path, &codex_sidecar_path)?
@@ -4127,6 +4190,27 @@ pub(crate) async fn resume_run_with(
         .spawn()
         .map_err(|e| format!("Failed to spawn sidecar ({}): {}", node_bin, e))?;
 
+    let marked = sqlx::query(&mark_running)
+        .bind(&model)
+        .bind(&started_at)
+        .bind(&started_at)
+        .bind(&run_id)
+        .execute(db.inner())
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| {
+            (r.rows_affected() > 0)
+                .then_some(())
+                .ok_or_else(|| "Run is already active".to_string())
+        });
+    if let Err(e) = marked {
+        abort_spawned(&mut child);
+        return Err(e);
+    }
+    if stamp_activity {
+        crate::remote::live_lists::emit_runs_changed(&app);
+    }
+
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     // The first prompt of a resume arrives later via send_user_message (through
@@ -4154,27 +4238,28 @@ pub(crate) async fn resume_run_with(
         }
     }
 
-    {
-        let mut reg = registry.lock().await;
-        reg.insert(
-            run_id.clone(),
-            RunHandles {
-                proc: crate::procs::track(
-                    crate::procs::ProcSpec::new(crate::procs::ProcKind::Run, "Session")
-                        .run(&run_id, &project_id),
-                    child.id(),
-                ),
-                pgid: child.id(),
-                child,
-                stdin: stdin_handle
-                    .map(|w| SidecarInput::spawn(w, input_stall_hook(&app, &run_id))),
-                session_id: session_id_state.clone(),
-                log_buf: log_buf.clone(),
-                broker_run,
-                ssh_access,
-            },
-        );
-    }
+    let generation = crate::runs::next_generation();
+    register_spawned(
+        registry.inner(),
+        &run_id,
+        RunHandles {
+            generation,
+            proc: crate::procs::track(
+                crate::procs::ProcSpec::new(crate::procs::ProcKind::Run, "Session")
+                    .run(&run_id, &project_id),
+                child.id(),
+            ),
+            pgid: child.id(),
+            child,
+            stdin: stdin_handle
+                .map(|w| SidecarInput::spawn(w, input_stall_hook(&app, &run_id))),
+            session_id: session_id_state.clone(),
+            log_buf: log_buf.clone(),
+            broker_run,
+            ssh_access,
+        },
+    )
+    .await?;
 
     let db_pool = db.inner().clone();
     let registry_arc = registry.inner().clone();
@@ -4191,6 +4276,7 @@ pub(crate) async fn resume_run_with(
         log_buf,
         log_path,
         true,
+        generation,
     ));
 
     Ok(())
@@ -4638,6 +4724,7 @@ mod startup_input_tests {
         registry.lock().await.insert(
             "r1".to_string(),
             RunHandles {
+                generation: crate::runs::next_generation(),
                 proc: None,
                 pgid: Some(pgid),
                 child,

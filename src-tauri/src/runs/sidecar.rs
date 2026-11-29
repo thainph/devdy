@@ -21,7 +21,7 @@ use crate::runs::liveness::{
     Action as LivenessAction, Liveness, SIDECAR_EXIT_GRACE, WATCHDOG_TICK,
 };
 use crate::runs::permission::PermissionRequestEvent;
-use crate::runs::RunRegistry;
+use crate::runs::{RunRegistry, TurnEnd};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -222,15 +222,9 @@ fn probe_shell_env() -> &'static (Option<String>, Option<String>) {
         let script = "printf '__DEVDY_NODE__:'; \
              node -e 'process.stdout.write(process.execPath)' 2>/dev/null; \
              printf '\\n__DEVDY_PATH__:%s\\n' \"$PATH\"";
-        let out = std::process::Command::new(&shell)
-            .args(["-lic", script])
-            .output()
-            .ok()
-            .filter(|o| o.status.success());
-        let Some(out) = out else {
+        let Some(s) = run_shell_probe(&shell, script, SHELL_PROBE_TIMEOUT) else {
             return (None, None);
         };
-        let s = String::from_utf8_lossy(&out.stdout);
         let extract = |marker: &str| -> Option<String> {
             let idx = s.find(marker)? + marker.len();
             let line = s[idx..].lines().next().unwrap_or("").trim();
@@ -238,6 +232,59 @@ fn probe_shell_env() -> &'static (Option<String>, Option<String>) {
         };
         (extract("__DEVDY_NODE__:"), extract("__DEVDY_PATH__:"))
     })
+}
+
+/// How long the login-shell probe may take. An rc file that prompts or hangs
+/// (an update check, a slow network mount) must not stall every run start.
+const SHELL_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Run `shell -lic script` and return its stdout, or None when it fails or
+/// outlives `timeout` (the shell is then killed).
+fn run_shell_probe(shell: &str, script: &str, timeout: std::time::Duration) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = std::process::Command::new(shell)
+        .args(["-lic", script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    // Read on a thread so a chatty rc file can't fill the pipe and block the
+    // shell; a channel (not a join) so a descendant holding the pipe can't
+    // block us either.
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Ok(Some(_)) => return None,
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let out = rx.recv_timeout(std::time::Duration::from_secs(1)).ok()?;
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Run the login-shell probe in the background at startup, so the first run
+/// start doesn't pay for it (or block an async worker on it).
+pub fn prewarm_shell_env() {
+    std::thread::spawn(|| {
+        probe_shell_env();
+    });
 }
 
 /// Resolve an absolute `node` binary. Honors an explicit configured path; else
@@ -548,9 +595,22 @@ pub async fn drain_sidecar(
     log_buf: Arc<TokioMutex<String>>,
     log_path: PathBuf,
     merge_existing_log: bool,
+    // This spawn's `RunHandles::generation`: the drain only ever touches its own
+    // handles, never those of a newer turn of the same run.
+    generation: u64,
 ) {
-    let mut stdout_reader = BufReader::new(stdout).lines();
+    // Raw bytes, decoded lossily per line: one invalid UTF-8 byte must not read
+    // as EOF and end the run.
+    let mut stdout_reader = BufReader::new(stdout);
+    let mut stdout_buf: Vec<u8> = Vec::new();
     let mut stderr_reader = BufReader::new(stderr).lines();
+    // stderr reached EOF (or failed): stop polling it, or `select!` would spin
+    // on its instant `None` until stdout closes.
+    let mut stderr_done = false;
+    // The sidecar's process group, kept here: cancel/resume replace the
+    // registry entry, but the notices below are about THIS spawn.
+    let pgid = crate::runs::own_handles(&mut *registry.lock().await, &run_id, generation)
+        .and_then(|h| h.pgid);
     // A turn of a todo's session is under way (start, resume or follow-up).
     crate::focus::sync_todo_with_run(&app, &db_pool, &run_id, true).await;
 
@@ -803,11 +863,13 @@ pub async fn drain_sidecar(
                 apply_liveness(actions, &app, &log_buf, &remote_bus, &run_id).await;
 
                 if exit_deadline.is_none() {
+                    // No handles of ours any more: cancel_run killed and reaped
+                    // the sidecar, so it has exited too.
                     let exited = {
                         let mut reg = registry.lock().await;
-                        reg.get_mut(&run_id)
+                        crate::runs::own_handles(&mut reg, &run_id, generation)
                             .map(|h| matches!(h.child.try_wait(), Ok(Some(_))))
-                            .unwrap_or(false)
+                            .unwrap_or(true)
                     };
                     if exited {
                         exit_deadline = Some(tokio::time::Instant::now() + SIDECAR_EXIT_GRACE);
@@ -827,7 +889,7 @@ pub async fn drain_sidecar(
                 drain_close_deadline = None;
                 if drain_should_close_stdin(live_bg_tasks, user_turn_ended_once, turn_active) {
                     let mut reg = registry.lock().await;
-                    if let Some(handles) = reg.get_mut(&run_id) {
+                    if let Some(handles) = crate::runs::own_handles(&mut reg, &run_id, generation) {
                         handles.stdin.take();
                     }
                 }
@@ -843,13 +905,19 @@ pub async fn drain_sidecar(
                     None => std::future::pending::<()>().await,
                 }
             } => {
-                let pgid = registry.lock().await.get(&run_id).and_then(|h| h.pgid);
                 events.flush(&app, &run_id);
                 watchdog_line(&app, &log_buf, &remote_bus, &run_id, "warn", &detach_notice(pgid)).await;
                 detached = true;
                 break;
             }
-            line = stdout_reader.next_line() => {
+            read = stdout_reader.read_until(b'\n', &mut stdout_buf) => {
+                // `read_until` keeps a partial line in `stdout_buf` when another
+                // branch wins, so nothing is lost across iterations.
+                let line = match read {
+                    Ok(0) if stdout_buf.is_empty() => Ok(None),
+                    Ok(_) => Ok(Some(take_line(&mut stdout_buf))),
+                    Err(e) => Err(e),
+                };
                 match line {
                     Ok(Some(l)) => {
                         let parsed = serde_json::from_str::<Value>(&l).ok();
@@ -1061,7 +1129,7 @@ pub async fn drain_sidecar(
                                     .and_then(|c| c.as_str())
                                     .map(str::to_string);
                                 let mut reg = registry.lock().await;
-                                if let Some(handles) = reg.get_mut(&run_id) {
+                                if let Some(handles) = crate::runs::own_handles(&mut reg, &run_id, generation) {
                                     handles.stdin.take();
                                 }
                                 drop(reg);
@@ -1199,7 +1267,7 @@ pub async fn drain_sidecar(
                                     }
                                     if result_should_close_stdin(v, live_bg_tasks, user_turn_ended_once) {
                                         let mut reg = registry.lock().await;
-                                        if let Some(handles) = reg.get_mut(&run_id) {
+                                        if let Some(handles) = crate::runs::own_handles(&mut reg, &run_id, generation) {
                                             handles.stdin.take();
                                         }
                                     } else if let Some(cst) = app.try_state::<crate::conductor::ConductorState>() {
@@ -1273,8 +1341,17 @@ pub async fn drain_sidecar(
                     _ => break,
                 }
             }
-            line = stderr_reader.next_line() => {
-                if let Ok(Some(l)) = line {
+            line = stderr_reader.next_line(), if !stderr_done => {
+                let l = match line {
+                    Ok(Some(l)) => l,
+                    // A line that isn't UTF-8 is skipped, not taken for EOF.
+                    Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue,
+                    _ => {
+                        stderr_done = true;
+                        continue;
+                    }
+                };
+                {
                     events.flush(&app, &run_id);
                     let actions = liveness.on_output(tokio::time::Instant::now());
                     apply_liveness(actions, &app, &log_buf, &remote_bus, &run_id).await;
@@ -1307,7 +1384,6 @@ pub async fn drain_sidecar(
         drain_trailing_lines(&mut stderr_reader, SIDECAR_EXIT_GRACE).await
     };
     if !stderr_complete {
-        let pgid = registry.lock().await.get(&run_id).and_then(|h| h.pgid);
         watchdog_line(
             &app,
             &log_buf,
@@ -1340,18 +1416,15 @@ pub async fn drain_sidecar(
     // Final persist (anything appended since the last periodic flush).
     flush_log_off_thread(&mut log_file, &log_buf).await;
 
-    // The sidecar is gone, so any request it was blocked on can never be answered.
-    crate::runs::permission::clear_pending(&run_id);
-
     // How the sidecar process ended. stdout EOF usually lands just before the
     // exit, so poll briefly — without holding the registry lock across the wait.
     let mut exit_status: Option<std::process::ExitStatus> = None;
     for _ in 0..60 {
         let polled = {
             let mut reg = registry.lock().await;
-            match reg.get_mut(&run_id) {
+            match crate::runs::own_handles(&mut reg, &run_id, generation) {
                 Some(h) => h.child.try_wait().ok().flatten().map(Some),
-                None => Some(None), // cancelled: removed by cancel_run
+                None => Some(None), // cancelled (removed by cancel_run) or superseded
             }
         };
         if let Some(status) = polled {
@@ -1361,16 +1434,24 @@ pub async fn drain_sidecar(
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
 
-    // Hold the registry lock until `run:done` is emitted. A resume (e.g. a
-    // conductor `session_send` that sees the DB status flip) needs this lock to
-    // register the next turn, so its `run:activated` can never overtake this
-    // turn's `run:done` — otherwise the webview applies them out of order and
-    // shows the live worker as finished.
-    let mut reg = registry.lock().await;
-    // Cancelled iff the entry was already removed by cancel_run.
-    let was_cancelled = reg.remove(&run_id).is_none();
+    // Hold the handover gate until `run:done` is emitted. A resume (e.g. a
+    // conductor `session_send` that sees the DB status flip) needs it to register
+    // the next turn, so its `run:activated` can never overtake this turn's
+    // `run:done` — otherwise the webview applies them out of order and shows the
+    // live worker as finished. The registry lock itself is only held to
+    // unregister: it is not held across the DB write, so a slow write never
+    // stalls input, cancels or permission answers of every other run.
+    let gate = crate::runs::handover_gate().lock().await;
+    let turn_end = crate::runs::end_turn(&mut *registry.lock().await, &run_id, generation);
+    if turn_end == TurnEnd::Superseded {
+        // This turn was cancelled and a newer one already took over the run: its
+        // status, events and pending prompts are no longer this drain's to touch.
+        return;
+    }
+    // The sidecar is gone, so any request it was blocked on can never be answered.
+    crate::runs::permission::clear_pending(&run_id);
     let final_status = final_run_status(
-        was_cancelled,
+        turn_end == TurnEnd::Cancelled,
         unresolved_error,
         closed_code,
         closed_signal.as_deref(),
@@ -1387,21 +1468,23 @@ pub async fn drain_sidecar(
         .as_deref(),
     );
     let finished_at = chrono::Utc::now().to_rfc3339();
+    let _ = sqlx::query("UPDATE runs SET output_path = ? WHERE id = ?")
+        .bind(log_path.to_string_lossy().as_ref())
+        .bind(&run_id)
+        .execute(&db_pool)
+        .await;
     // A turn finishing is not user activity, so it must not float the run in
     // History. last_activity_at is only pinned to the run's existing sort key
     // (old row values) so the new finished_at can't take over the COALESCE.
-    let _ = sqlx::query(
-        "UPDATE runs SET status = ?, finished_at = ?, \
-         last_activity_at = COALESCE(last_activity_at, finished_at, started_at, created_at, ?), \
-         output_path = ? WHERE id = ?",
-    )
-    .bind(final_status)
-    .bind(&finished_at)
-    .bind(&finished_at)
-    .bind(log_path.to_string_lossy().as_ref())
-    .bind(&run_id)
-    .execute(&db_pool)
-    .await;
+    // After a cancel, cancel_run has written the status: a row back at
+    // `running` is a resume already under way, which must not be overwritten.
+    let _ = sqlx::query(final_status_sql(turn_end))
+        .bind(final_status)
+        .bind(&finished_at)
+        .bind(&finished_at)
+        .bind(&run_id)
+        .execute(&db_pool)
+        .await;
 
     if let Some(bus) = &remote_bus {
         bus.publish(crate::remote::RemoteRunEvent::Done {
@@ -1413,7 +1496,7 @@ pub async fn drain_sidecar(
         &format!("run:done:{}", run_id),
         serde_json::json!({ "run_id": run_id, "status": final_status }),
     );
-    drop(reg);
+    drop(gate);
     // Done, failed or stopped: the outcome waits for the user either way.
     crate::focus::sync_todo_with_run(&app, &db_pool, &run_id, false).await;
 
@@ -1427,6 +1510,34 @@ pub async fn drain_sidecar(
     if let Some(cst) = app.try_state::<crate::conductor::ConductorState>() {
         cst.notify_run_finished(run_id.clone());
     }
+}
+
+/// The final status write of a turn that was not superseded (binds: status,
+/// finished_at, finished_at, run id).
+fn final_status_sql(turn_end: TurnEnd) -> &'static str {
+    if turn_end == TurnEnd::Cancelled {
+        "UPDATE runs SET status = ?, finished_at = ?, \
+         last_activity_at = COALESCE(last_activity_at, finished_at, started_at, created_at, ?) \
+         WHERE id = ? AND status != 'running'"
+    } else {
+        "UPDATE runs SET status = ?, finished_at = ?, \
+         last_activity_at = COALESCE(last_activity_at, finished_at, started_at, created_at, ?) \
+         WHERE id = ?"
+    }
+}
+
+/// One stdout line out of `buf` (emptied), without its `\n` / `\r\n`; invalid
+/// UTF-8 is replaced rather than failing the read.
+fn take_line(buf: &mut Vec<u8>) -> String {
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+        if buf.last() == Some(&b'\r') {
+            buf.pop();
+        }
+    }
+    let line = String::from_utf8_lossy(buf).into_owned();
+    buf.clear();
+    line
 }
 
 /// Grace window after a background task drains to 0 before the deferred
@@ -2475,6 +2586,81 @@ mod turn_end_tests {
         }
         let _ = std::fs::remove_file(&pid_file);
         drop(stdout);
+    }
+
+    #[test]
+    fn shell_probe_is_bounded() {
+        let out = run_shell_probe("/bin/sh", "printf ok", std::time::Duration::from_secs(5));
+        assert_eq!(out.as_deref(), Some("ok"));
+        let started = std::time::Instant::now();
+        let out = run_shell_probe("/bin/sh", "sleep 30", std::time::Duration::from_millis(200));
+        assert!(out.is_none());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn stdout_lines_survive_invalid_utf8() {
+        let mut buf = b"{\"a\":1}\r\n".to_vec();
+        assert_eq!(take_line(&mut buf), "{\"a\":1}");
+        assert!(buf.is_empty());
+        let mut buf = vec![b'x', 0xff, b'y', b'\n'];
+        assert_eq!(take_line(&mut buf), "x\u{fffd}y");
+        // A last line without a newline (EOF) is kept whole.
+        let mut buf = b"tail".to_vec();
+        assert_eq!(take_line(&mut buf), "tail");
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_turn_never_overwrites_a_resume_under_way() {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE runs (id TEXT PRIMARY KEY, status TEXT, finished_at TEXT, \
+             last_activity_at TEXT, started_at TEXT, created_at TEXT)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let status = |id: &'static str| {
+            let db = db.clone();
+            async move {
+                sqlx::query_scalar::<_, String>("SELECT status FROM runs WHERE id = ?")
+                    .bind(id)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap()
+            }
+        };
+        let finish = |id: &'static str, end: TurnEnd, st: &'static str| {
+            let db = db.clone();
+            async move {
+                sqlx::query(final_status_sql(end))
+                    .bind(st)
+                    .bind("t")
+                    .bind("t")
+                    .bind(id)
+                    .execute(&db)
+                    .await
+                    .unwrap();
+            }
+        };
+        sqlx::query("INSERT INTO runs (id, status) VALUES ('resumed', 'running'), ('stopped', 'cancelled'), ('own', 'running')")
+            .execute(&db)
+            .await
+            .unwrap();
+
+        // Cancelled, and a resume already marked the row running again: kept.
+        finish("resumed", TurnEnd::Cancelled, "cancelled").await;
+        assert_eq!(status("resumed").await, "running");
+        // Cancelled, nothing after: the (redundant) cancelled status lands.
+        finish("stopped", TurnEnd::Cancelled, "cancelled").await;
+        assert_eq!(status("stopped").await, "cancelled");
+        // Its own turn ended: the final status always lands.
+        finish("own", TurnEnd::Finished, "done").await;
+        assert_eq!(status("own").await, "done");
     }
 
     #[test]
