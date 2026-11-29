@@ -139,7 +139,7 @@ export const useProjectsStore = defineStore('projects', () => {
   const conflicts = ref<SyncConflict[]>([])
   const ruleConflicts = ref<RuleSyncConflict[]>([])
 
-  async function fetchProjects() {
+  async function loadProjects() {
     loading.value = true
     error.value = null
     try {
@@ -149,6 +149,25 @@ export const useProjectsStore = defineStore('projects', () => {
     } finally {
       loading.value = false
     }
+  }
+
+  // Many screens / windows ask at once on startup: one request at a time. A
+  // call made while one runs may follow a change that one predates, so it gets
+  // one more fetch after it, shared by every caller that asked meanwhile.
+  let inflight: Promise<void> | null = null
+  let queued: Promise<void> | null = null
+  function fetchProjects(): Promise<void> {
+    if (inflight) {
+      queued ??= inflight.then(() => {
+        queued = null
+        return fetchProjects()
+      })
+      return queued
+    }
+    inflight = loadProjects().finally(() => {
+      inflight = null
+    })
+    return inflight
   }
 
   /** Move the project at `from` to `to` (drag-and-drop reorder), then persist. */

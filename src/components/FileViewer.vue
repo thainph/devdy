@@ -10,9 +10,6 @@ import {
   FileCode2, AArrowDown, AArrowUp, ExternalLink, FileQuestion, FileWarning, FolderOpen, RotateCw, Code2, Languages, Pencil, Save, X, Search, ChevronUp, ChevronDown, ZoomIn, ZoomOut, MoreHorizontal, Columns2,
 } from 'lucide-vue-next'
 import { convertFileSrc } from '@tauri-apps/api/core'
-import * as pdfjsLib from 'pdfjs-dist'
-import PdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
-pdfjsLib.GlobalWorkerOptions.workerSrc = PdfWorkerUrl
 import { openPath, revealItemInDir } from '@tauri-apps/plugin-opener'
 import type MarkdownIt from 'markdown-it'
 import { Button, DropdownMenu, SegmentedControl } from '@/components/ui'
@@ -219,6 +216,25 @@ function onWindowResize() { viewportHeight.value = window.innerHeight }
 const pdfPageCount = ref(0)
 const pdfLoading = ref(false)
 const pdfError = ref<string | null>(null)
+// pdf.js (~1MB) is only fetched the first time a PDF is opened, not with every
+// window that can show a file.
+let pdfjsPromise: Promise<typeof import('pdfjs-dist')> | null = null
+function loadPdfjs(): Promise<typeof import('pdfjs-dist')> {
+  if (!pdfjsPromise) {
+    pdfjsPromise = Promise.all([
+      import('pdfjs-dist'),
+      import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+    ]).then(([lib, worker]) => {
+      lib.GlobalWorkerOptions.workerSrc = worker.default
+      return lib
+    })
+    // A failed chunk load may succeed on the next PDF: don't cache the failure.
+    pdfjsPromise.catch(() => {
+      pdfjsPromise = null
+    })
+  }
+  return pdfjsPromise
+}
 let pdfDoc: import('pdfjs-dist').PDFDocumentProxy | null = null
 let pdfLoadingTask: import('pdfjs-dist').PDFDocumentLoadingTask | null = null
 const pdfCanvases = new Map<number, HTMLCanvasElement>()
@@ -257,7 +273,7 @@ async function loadPdf(url: string) {
     // Fetch bytes on the webview thread (where the asset URL already resolves for
     // images/iframes) and hand the data to pdf.js, sidestepping range-request and
     // cross-origin quirks of streaming the URL from the worker.
-    const buf = await (await fetch(url)).arrayBuffer()
+    const [pdfjsLib, buf] = await Promise.all([loadPdfjs(), fetch(url).then((r) => r.arrayBuffer())])
     const task = pdfjsLib.getDocument({ data: new Uint8Array(buf) })
     pdfLoadingTask = task
     const doc = await task.promise
@@ -328,6 +344,7 @@ async function renderPdfTextLayer(
   container.style.setProperty('--scale-round-y', '1px')
   const textContentSource = await page.getTextContent()
   if (pdfRerenderQueued) return // a newer zoom / file restarted the render
+  const pdfjsLib = await loadPdfjs()
   const textLayer = new pdfjsLib.TextLayer({ textContentSource, container, viewport })
   await textLayer.render()
 }

@@ -8,7 +8,8 @@
 // background-processes snapshot; what has no source stays empty.
 //
 // Performance: the cards never read the stream directly. `sessions` is a
-// summary rebuilt at most once a second (and right after a poll or an action).
+// summary rebuilt at most once a second (and right after a poll or an action),
+// replaced only when a row actually changed.
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useI18n } from 'vue-i18n'
@@ -262,14 +263,37 @@ export function useRuntimeDashboard() {
     }
   }
 
+  // Content signature of each row handed out, to tell an unchanged rebuild apart.
+  const rowSignature = new WeakMap<RtSession, string>()
+
+  /**
+   * Rebuild the summaries. Runs every second (time-based state: idle after a
+   * quiet spell, the activity buckets), but a row whose content did not move
+   * keeps its object and `sessions` is only replaced when a row changed, so the
+   * cards don't re-render every second: the elapsed labels tick off `now`.
+   */
   function rebuild() {
     const t0 = Date.now()
     now.value = t0
     const snap = new Map((snapshot.value?.runs ?? []).map((r) => [r.runId, r]))
     const bg = bgByRun()
-    const out = activeRuns.value.map((ar) => buildRun(ar, snap, bg, t0))
+    const prev = sessions.value
+    const prevById = new Map(prev.map((row) => [row.id, row]))
+    let changed = activeRuns.value.length !== prev.length
+    const out = activeRuns.value.map((ar, i) => {
+      const row = buildRun(ar, snap, bg, t0)
+      const sig = JSON.stringify(row)
+      const old = prevById.get(row.id)
+      if (old && rowSignature.get(old) === sig) {
+        if (prev[i] !== old) changed = true
+        return old
+      }
+      rowSignature.set(row, sig)
+      changed = true
+      return row
+    })
     for (const id of tracks.keys()) if (!activeRuns.value.some((r) => r.run_id === id)) tracks.delete(id)
-    sessions.value = out
+    if (changed) sessions.value = out
   }
 
   // ── Resources / today ───────────────────────────────────────────────────

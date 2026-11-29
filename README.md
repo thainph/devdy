@@ -187,7 +187,7 @@ OS Keychain                    # GitHub/GitLab PATs + MCP env/header secret valu
 
 | Layer | Technology |
 |-------|------------|
-| Frontend | Vue 3, Pinia, TanStack Query, Vue Router, Tailwind v4, CodeMirror 6, Shiki, markdown-it, Mermaid, Chart.js, lucide-vue-next |
+| Frontend | Vue 3, Pinia, Vue Router, Tailwind v4, CodeMirror 6, Shiki, markdown-it, Mermaid, Chart.js, lucide-vue-next |
 | Backend | Rust, Tauri 2, sqlx (SQLite), `keyring` (OS Keychain), `notify` (file watcher) |
 | Sidecar | Node.js (≥ 22), `@anthropic-ai/claude-agent-sdk`, `codex app-server` |
 | Storage | Local SQLite + stream-json log files + OS Keychain |

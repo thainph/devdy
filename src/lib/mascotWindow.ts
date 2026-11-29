@@ -1,7 +1,7 @@
 // Manages the standalone "desktop pet" window for the DY Cyber Fox: a frameless,
 // transparent, always-on-top OS window that floats the mascot on the desktop
-// (outside the main app window). It loads the same SPA at
-// `index.html?mascotWindow=1`; App.vue detects the flag and renders MascotWindow.
+// (outside the main app window). It loads its own slim entry, `mascot.html`
+// (src/mascot/main.ts), which mounts only MascotWindow.
 //
 // State sync: the main window is the source of truth. CyberFoxHost computes the
 // mascot phase from the live-runs store and pushes it here via emitMascotState;

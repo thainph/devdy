@@ -36,10 +36,10 @@ function buildMessages(files: LocaleFiles): Record<string, unknown> {
 }
 
 /** Register the namespaces in `files` (Vite glob results) for each locale. */
-export function registerMessages(files: Record<Locale, LocaleFiles>): void {
+export function registerMessages(files: Partial<Record<Locale, LocaleFiles>>): void {
   for (const locale of Object.keys(files) as Locale[]) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    i18n.global.mergeLocaleMessage(locale, buildMessages(files[locale]) as any)
+    i18n.global.mergeLocaleMessage(locale, buildMessages(files[locale]!) as any)
   }
 }
 
