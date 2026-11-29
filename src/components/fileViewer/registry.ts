@@ -1,5 +1,7 @@
 import { defineAsyncComponent } from 'vue'
 export const registry = {
+  largeText: defineAsyncComponent(() => import('./renderers/LargeTextRenderer.vue')),
+  hex: defineAsyncComponent(() => import('./renderers/HexRenderer.vue')),
   code: defineAsyncComponent(() => import('./renderers/CodeRenderer.vue')),
   markdown: defineAsyncComponent(() => import('./renderers/MarkdownRenderer.vue')),
   html: defineAsyncComponent(() => import('./renderers/HtmlRenderer.vue')),
@@ -12,6 +14,6 @@ export const registry = {
 }
 
 export const supportedModes = {
-  code: ['code'], markdown: ['preview', 'code'], html: ['preview', 'code'], csv: ['preview', 'code'],
+  largeText: ['code'], hex: ['preview'], code: ['code'], markdown: ['preview', 'code'], html: ['preview', 'code'], csv: ['preview', 'code'],
   image: ['preview'], video: ['preview'], audio: ['preview'], pdf: ['preview'], fallback: ['preview'],
 } as const

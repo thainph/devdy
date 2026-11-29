@@ -68,3 +68,12 @@ test('ignores malformed and unsupported SGR without throwing', () => {
   assert.doesNotThrow(() => parseAnsi('\x1b[38;5;999mA\x1b[38;2;1;2mB\x1b[?25lC'))
   assert.equal(stripAnsi('\x1b[38;5;999mA\x1b[?25lB'), 'AB')
 })
+
+test('restores parser state at a page boundary', () => {
+  const parser = createAnsiParser()
+  parser.parse('\x1b[31mred')
+  const checkpoint = parser.snapshot()
+  parser.parse('\x1b[0mnormal')
+  parser.restore(checkpoint)
+  assert.equal(parser.parse('still red')[0].style.fgIndex, 1)
+})

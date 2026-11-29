@@ -1,0 +1,13 @@
+.ansi-view {
+  --ansi-0: #30343b; --ansi-1: #aa1d1d; --ansi-2: #12652e; --ansi-3: #765000;
+  --ansi-4: #164ca3; --ansi-5: #8b168d; --ansi-6: #006875; --ansi-7: #545b66;
+  --ansi-8: #545b66; --ansi-9: #b62424; --ansi-10: #176d37; --ansi-11: #765000;
+  --ansi-12: #1955ae; --ansi-13: #951b98; --ansi-14: #006b78; --ansi-15: #30343b;
+  --ansi-default-fg: hsl(var(--foreground)); --ansi-default-bg: hsl(var(--card));
+}
+.dark .ansi-view {
+  --ansi-0: #a8b0bb; --ansi-1: #f87171; --ansi-2: #4ade80; --ansi-3: #facc15;
+  --ansi-4: #60a5fa; --ansi-5: #e879f9; --ansi-6: #22d3ee; --ansi-7: #d1d5db;
+  --ansi-8: #a8b0bb; --ansi-9: #fca5a5; --ansi-10: #86efac; --ansi-11: #fde047;
+  --ansi-12: #93c5fd; --ansi-13: #f0abfc; --ansi-14: #67e8f9; --ansi-15: #f9fafb;
+}

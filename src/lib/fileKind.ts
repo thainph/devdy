@@ -60,7 +60,10 @@ export function classify(path: string, probe: FileProbe | null): Classification 
   const shebangLang: Record<string, string> = { python: 'python', python3: 'python', node: 'javascript', nodejs: 'javascript', bash: 'bash', sh: 'bash', zsh: 'bash', ruby: 'ruby', perl: 'perl' }
   const lang = (special ? langFromPath(path) : (command && shebangLang[command]) || langFromPath(path)) || null
   if (!special && command && shebangLang[command] && editable) renderer = 'code'
-  return { renderer, lang, defaultMode: ['markdown', 'html', 'csv'].includes(renderer) ? 'preview' : 'code', editable }
+  if (probe && !probe.isText && renderer === 'code') renderer = 'hex'
+  if (probe?.isText && probe.size > 2 * 1024 * 1024 && ['code', 'markdown', 'html'].includes(renderer)) renderer = 'largeText'
+  const large = renderer === 'hex' || renderer === 'largeText' || (renderer === 'csv' && !!probe && probe.size > 2 * 1024 * 1024)
+  return { renderer, lang, defaultMode: ['markdown', 'html', 'csv', 'hex'].includes(renderer) ? 'preview' : 'code', editable: editable && !large }
 }
 
 /** Return the next available renderer, or null when the chain is exhausted. */

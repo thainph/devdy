@@ -33,7 +33,17 @@
     "nextMatch": "Next match",
     "closeSearch": "Close search",
     "pin": "Pin above other windows",
-    "unpin": "Unpin (float only while focused)"
+    "unpin": "Unpin (float only while focused)",
+    "tailMode": "Tail mode",
+    "autoScroll": "Auto-scroll to end",
+    "showRawCodes": "Show raw codes",
+    "hexInfo": "{size} bytes · {type} · {mtime}",
+    "hexOffset": "Hex offset",
+    "goToOffset": "Go to offset",
+    "csvLoaded": "Loaded {loaded} / {total} rows",
+    "viewAsText": "View as text",
+    "lineNumber": "Line number",
+    "goToLine": "Go to line"
   },
   "tree": {
     "newFile": "New File",

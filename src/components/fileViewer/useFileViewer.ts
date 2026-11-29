@@ -157,7 +157,7 @@ const editContent = ref('')
 const saving = ref(false)
 const saveError = ref<string | null>(null)
 const editable = computed(() =>
-  kind.value === 'text' && !truncated.value && !error.value && !loading.value,
+  kind.value === 'text' && selectedRenderer.value !== 'largeText' && !(isCsv.value && (probe.value?.size ?? 0) > 2 * 1024 * 1024) && !truncated.value && !error.value && !loading.value,
 )
 const dirty = computed(() => editing.value && editContent.value !== content.value)
 
@@ -368,13 +368,18 @@ async function load() {
   const classification = classify(path, fileProbe)
   selectedRenderer.value = classification.renderer
   mode.value = props.line ? 'code' : classification.defaultMode
-  const k: FileKind = classification.renderer === 'fallback' ? 'other' : ['image', 'video', 'audio', 'pdf'].includes(classification.renderer) ? classification.renderer as FileKind : 'text'
+  const k: FileKind = ['fallback', 'hex'].includes(classification.renderer) ? 'other' : ['image', 'video', 'audio', 'pdf'].includes(classification.renderer) ? classification.renderer as FileKind : 'text'
   kind.value = k
 
   if (k !== 'pdf') destroyPdf()
   if (k !== 'text') {
     if (k !== 'other') assetUrl.value = mediaUrl(abs)
     if (k === 'pdf') loadPdf(assetUrl.value)
+    loading.value = false
+    return
+  }
+
+  if (classification.renderer === 'largeText' || (classification.renderer === 'csv' && (fileProbe?.size ?? 0) > 2 * 1024 * 1024)) {
     loading.value = false
     return
   }
@@ -526,6 +531,11 @@ const matchCount = ref(0)
 const currentMatch = ref(0) // 1-based; 0 when there are no matches
 const MAX_MATCHES = 5000
 let searchRanges: Range[] = []
+let largeMatches: { line: number; col: number }[] = []
+let largeSearchSequence = 0
+let scrollLargeLine: ((line: number) => void) | null = null
+function registerLargeScroll(handler: ((line: number) => void) | null) { scrollLargeLine = handler }
+function isLargeSearch() { return selectedRenderer.value === 'largeText' || (isCsv.value && mode.value === 'code' && (probe.value?.size ?? 0) > 2 * 1024 * 1024) }
 
 // Collect visible text nodes inside the body, skipping the line-number gutter
 // (marked `.search-skip`) so its digits don't pollute results.
@@ -563,7 +573,23 @@ function paintHighlights() {
   }
 }
 
-function runSearch() {
+async function runSearch() {
+  const sequence = ++largeSearchSequence
+  if (isLargeSearch()) {
+    clearHighlights()
+    largeMatches = []
+    if (searchQuery.value) {
+      try {
+        const matches = await invoke<{ line: number; col: number }[]>('search_file', { projectPath: props.projectPath, filePath: curPath.value, query: searchQuery.value, regex: false, caseSensitive: false, limit: MAX_MATCHES })
+        if (sequence !== largeSearchSequence) return
+        largeMatches = matches
+      } catch { if (sequence !== largeSearchSequence) return }
+    }
+    matchCount.value = largeMatches.length
+    currentMatch.value = largeMatches.length ? 1 : 0
+    scrollToMatch()
+    return
+  }
   searchRanges = []
   const q = searchQuery.value
   const root = viewerBodyEl.value
@@ -601,6 +627,7 @@ function rendererReady() {
 }
 
 function scrollToMatch() {
+  if (isLargeSearch()) { const match = largeMatches[currentMatch.value - 1]; if (match) scrollLargeLine?.(match.line); return }
   const range = searchRanges[currentMatch.value - 1]
   if (!range) return
   const el = (range.startContainer.parentElement as HTMLElement | null)
@@ -707,5 +734,5 @@ watch(() => [props.projectPath, props.path, props.line], () => {
 })
 
 
-return { t, promptRename, imageCompare, startCompare, menuTarget, curPath, curLine, content, truncated, loading, error, reloading, kind, assetUrl, absPath, bodyEl, ZOOM_MIN, ZOOM_MAX, zoom, panning, imageBoxEl, imageBoxStyle, imageTransform, onImageLoad, onImageWheel, onImageDblClick, onPanStart, onPanMove, onPanEnd, resetZoom, zoomIn, zoomOut, pdfPageCount, pdfLoading, pdfError, setPdfCanvas, setPdfTextLayer, scheduleRenderPdf, viewerBodyEl, lines, isMarkdown, isHtml, isCsv, previewable, csvRows, csvColumnCount, mode, htmlPreview, editing, editContent, saving, saveError, editable, dirty, startEdit, cancelEdit, saveEdit, fontSize, FONT_MIN, FONT_MAX, bumpFontSize, renderMarkdownFile, vFileLinks, onProseClick, highlightedLines, onOpenInApp, onRevealInFolder, onOpenInVscode, reload, translateTrigger, activeTranslation, defaultTranslateLang, clearTranslateTrigger, openTranslate, closeTranslate, searchOpen, searchQuery, searchInputEl, matchCount, currentMatch, gotoMatch, openSearch, closeSearch, rootEl, probe, selectedRenderer, fallbackToText, showFallback, rendererReady }
+return { t, promptRename, imageCompare, startCompare, menuTarget, curPath, curLine, content, truncated, loading, error, reloading, kind, assetUrl, absPath, bodyEl, ZOOM_MIN, ZOOM_MAX, zoom, panning, imageBoxEl, imageBoxStyle, imageTransform, onImageLoad, onImageWheel, onImageDblClick, onPanStart, onPanMove, onPanEnd, resetZoom, zoomIn, zoomOut, pdfPageCount, pdfLoading, pdfError, setPdfCanvas, setPdfTextLayer, scheduleRenderPdf, viewerBodyEl, lines, isMarkdown, isHtml, isCsv, previewable, csvRows, csvColumnCount, parseDelimited, mode, htmlPreview, editing, editContent, saving, saveError, editable, dirty, startEdit, cancelEdit, saveEdit, fontSize, FONT_MIN, FONT_MAX, bumpFontSize, renderMarkdownFile, vFileLinks, onProseClick, highlightedLines, onOpenInApp, onRevealInFolder, onOpenInVscode, reload, translateTrigger, activeTranslation, defaultTranslateLang, clearTranslateTrigger, openTranslate, closeTranslate, searchOpen, searchQuery, searchInputEl, matchCount, currentMatch, gotoMatch, openSearch, closeSearch, rootEl, probe, selectedRenderer, fallbackToText, showFallback, rendererReady, registerLargeScroll }
 }

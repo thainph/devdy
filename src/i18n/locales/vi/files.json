@@ -33,7 +33,17 @@
     "nextMatch": "Kết quả tiếp theo",
     "closeSearch": "Đóng tìm kiếm",
     "pin": "Ghim nổi trên cùng",
-    "unpin": "Bỏ ghim (chỉ nổi khi đang dùng)"
+    "unpin": "Bỏ ghim (chỉ nổi khi đang dùng)",
+    "tailMode": "Theo dõi tệp",
+    "autoScroll": "Tự cuộn xuống cuối",
+    "showRawCodes": "Hiện mã gốc",
+    "hexInfo": "{size} byte · {type} · {mtime}",
+    "hexOffset": "Vị trí hệ 16",
+    "goToOffset": "Đến vị trí",
+    "csvLoaded": "Đã tải {loaded} / {total} dòng",
+    "viewAsText": "Xem dạng văn bản",
+    "lineNumber": "Số dòng",
+    "goToLine": "Đến dòng"
   },
   "tree": {
     "newFile": "Tệp mới",

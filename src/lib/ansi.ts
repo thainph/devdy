@@ -137,6 +137,11 @@ export function createAnsiParser() {
   }
   return {
     parse,
+    snapshot() { return { state: { ...state }, inverse } },
+    restore(snapshot: { state: AnsiStyle; inverse: boolean }) {
+      state = { ...snapshot.state }
+      inverse = snapshot.inverse
+    },
     reset() {
       state = {}
       inverse = false
