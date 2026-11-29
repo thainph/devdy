@@ -71,6 +71,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     id: 'session',
     items: [
+      { id: 'stopRun', keys: [['Mod', 'Shift', '.']] },
       { id: 'send', keys: [['Enter']] },
       { id: 'newline', keys: [['Shift', 'Enter']] },
       { id: 'slash', keys: [['/']] },

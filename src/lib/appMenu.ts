@@ -5,7 +5,7 @@ import { i18n } from '@/i18n'
 import { NAV_ROUTES } from '@/lib/navigation'
 
 /**
- * Native menu bar (File / Edit / View / Go / Window / Help).
+ * Native menu bar (File / Edit / View / Session / Go / Tab / Window / Help).
  *
  * Tauri ships a default menu with nothing app-specific in it. This module
  * replaces it: the spec below is sent to the `set_app_menu` command, and Rust
@@ -15,7 +15,7 @@ import { NAV_ROUTES } from '@/lib/navigation'
  *
  * Labels are built from vue-i18n, so `applyAppMenu()` must be re-run whenever
  * the language — or any state baked into the menu, like "Hide" vs "Show
- * Sidebar" or whether New Session is available — changes.
+ * Sidebar" or which Session items apply (see `menuBindingKey`) — changes.
  */
 
 /** Event name emitted by the Rust side; must match `MENU_ACTION_EVENT`. */
@@ -83,7 +83,7 @@ function goMenuItems(): ItemSpec[] {
 }
 
 // Command palette (components/CommandPalette.vue). Rust only dispatches the
-// `palette.*` / `tabs.*` ids while no pop-out has the focus (see
+// `palette.*` / `tabs.*` / `session.*` ids while no pop-out has the focus (see
 // `is_main_window_only` in app_menu.rs): on macOS the menu bar — and so its
 // accelerators — is app-wide, and these act on the main window alone.
 function paletteItem(): ItemSpec {
@@ -94,15 +94,13 @@ function quickOpenItem(): ItemSpec {
   return { kind: 'item', id: 'palette.quickOpen', label: t('menu.quickOpen'), accelerator: 'CmdOrCtrl+P' }
 }
 
-/** Tab strip of the main window (lib/tabActions). */
+/** Tab strip of the main window (lib/tabActions): the Tab menu, as in Safari / Chrome. */
 function tabItems(): ItemSpec[] {
   return [
     // ⌘W stays Close Window (the OS item in File), so closing a tab takes ⇧.
     { kind: 'item', id: 'tabs.prev', label: t('menu.prevTab'), accelerator: 'CmdOrCtrl+Shift+BracketLeft' },
     { kind: 'item', id: 'tabs.next', label: t('menu.nextTab'), accelerator: 'CmdOrCtrl+Shift+BracketRight' },
-    { kind: 'item', id: 'tabs.close', label: t('menu.closeTab'), accelerator: 'CmdOrCtrl+Shift+W' },
-    { kind: 'item', id: 'tabs.toggleSplit', label: t('menu.toggleSplit'), accelerator: 'CmdOrCtrl+Backslash' },
-    { kind: 'item', id: 'tabs.popOut', label: t('menu.popOutTab') },
+    SEPARATOR,
     {
       kind: 'submenu',
       label: t('menu.goToTab'),
@@ -118,7 +116,56 @@ function tabItems(): ItemSpec[] {
         { kind: 'item', id: 'tabs.goto.9', label: t('menu.lastTab'), accelerator: 'CmdOrCtrl+9' },
       ],
     },
+    SEPARATOR,
+    { kind: 'item', id: 'tabs.toggleSplit', label: t('menu.toggleSplit'), accelerator: 'CmdOrCtrl+Backslash' },
+    { kind: 'item', id: 'tabs.popOut', label: t('menu.popOutTab') },
+    SEPARATOR,
+    { kind: 'item', id: 'tabs.close', label: t('menu.closeTab'), accelerator: 'CmdOrCtrl+Shift+W' },
   ]
+}
+
+/**
+ * Items acting on the session in view in the main window. Each is bound by the
+ * RunView on screen only while it applies (a running turn to stop, a pending
+ * permission to answer…), so an unbound item is greyed out. `file.newSession`
+ * is not here: it is always enabled (App.vue binds a project-picker fallback).
+ */
+export const SESSION_MENU_IDS = [
+  'session.stop',
+  'session.approve',
+  'session.deny',
+  'session.popOut',
+  'session.copyId',
+  'session.revealLog',
+] as const
+
+function sessionItem(id: (typeof SESSION_MENU_IDS)[number], labelKey: string, accelerator?: string): ItemSpec {
+  return { kind: 'item', id, label: t(labelKey), accelerator, enabled: isMenuActionBound(id) }
+}
+
+function sessionItems(): ItemSpec[] {
+  return [
+    // ⌘. is Focus mode; ⇧⌘. reads as "stop" without touching text editing.
+    sessionItem('session.stop', 'menu.stopRun', 'CmdOrCtrl+Shift+Period'),
+    SEPARATOR,
+    // No accelerators: a focused permission prompt already takes ↩ / Esc, and a
+    // global key could answer a request the user hasn't read.
+    sessionItem('session.approve', 'menu.approvePermission'),
+    sessionItem('session.deny', 'menu.denyPermission'),
+    SEPARATOR,
+    sessionItem('session.popOut', 'menu.popOutSession'),
+    SEPARATOR,
+    sessionItem('session.copyId', 'menu.copySessionId'),
+    sessionItem('session.revealLog', 'menu.revealSessionLog'),
+  ]
+}
+
+/**
+ * Changes whenever a binding-gated item turns on or off, so the menu can be
+ * rebuilt (App.vue watches it). Reactive.
+ */
+export function menuBindingKey(): string {
+  return SESSION_MENU_IDS.map((id) => (isMenuActionBound(id) ? '1' : '0')).join('')
 }
 
 function buildSpec(state: MenuState): MenuSpec {
@@ -164,10 +211,9 @@ function buildSpec(state: MenuState): MenuSpec {
         kind: 'item',
         id: 'file.newSession',
         label: t('menu.newSession'),
+        // The project screen starts it in its project; anywhere else App.vue's
+        // fallback asks for the project first (command palette, project mode).
         accelerator: 'CmdOrCtrl+N',
-        // Only the project screen can start a session (it needs the project);
-        // greyed out elsewhere instead of silently doing nothing.
-        enabled: isMenuActionBound('file.newSession'),
       },
       { kind: 'item', id: 'file.newTodo', label: t('menu.newTodo'), accelerator: 'CmdOrCtrl+Alt+N' },
       { kind: 'item', id: 'file.newNote', label: t('menu.newNote') },
@@ -230,7 +276,13 @@ function buildSpec(state: MenuState): MenuSpec {
     ],
   })
 
+  // Session sits next to View: like View it acts on what's on screen, while
+  // Go / Tab / Window stay together as the navigation menus (Chrome's order).
+  submenus.push({ label: t('menu.session'), items: sessionItems() })
+
   submenus.push({ label: t('menu.go'), items: [quickOpenItem(), SEPARATOR, ...goMenuItems()] })
+
+  submenus.push({ label: t('menu.tab'), items: tabItems() })
 
   submenus.push({
     label: t('menu.window'),
@@ -241,8 +293,6 @@ function buildSpec(state: MenuState): MenuSpec {
       // Its own window by design (the vault only opens there); Todos / Notes /
       // Slack threads moved to Go — they open as tabs or windows per Settings.
       { kind: 'item', id: 'window.secretNotes', label: t('menu.secretNotes') },
-      SEPARATOR,
-      ...tabItems(),
       SEPARATOR,
       { kind: 'windowList' },
       ...(IS_MAC ? [SEPARATOR, os('bringAllToFront', 'menu.bringAllToFront')] : []),
@@ -285,18 +335,28 @@ export async function applyAppMenu(state: MenuState): Promise<void> {
 type MenuHandler = () => void
 
 // Reactive so the menu can grey out an item whose screen isn't mounted (see
-// `isMenuActionBound`).
-const handlers = shallowReactive(new Map<string, MenuHandler>())
+// `isMenuActionBound`). Each id keeps a stack of handlers: the top one runs,
+// and unbinding it hands the id back to the one below — e.g. RunView's New
+// Session over App.vue's project-picker fallback. Arrays are replaced, never
+// mutated, so the shallow reactivity sees every change.
+const handlers = shallowReactive(new Map<string, MenuHandler[]>())
 
 /**
  * Bind an action id to a handler for as long as a component is alive. Returns
  * the unbind function. Used for actions only one screen can perform — e.g. only
- * RunView can start a new session.
+ * RunView can stop the session in view. A `fallback` goes to the bottom of the
+ * stack, so it only runs while nothing else is bound — whatever the mount order
+ * (App.vue mounts after the screens inside it).
  */
-export function registerMenuAction(id: string, handler: MenuHandler): () => void {
-  handlers.set(id, handler)
+export function registerMenuAction(id: string, handler: MenuHandler, opts: { fallback?: boolean } = {}): () => void {
+  const stack = handlers.get(id) ?? []
+  handlers.set(id, opts.fallback ? [handler, ...stack] : [...stack, handler])
   return () => {
-    if (handlers.get(id) === handler) handlers.delete(id)
+    const stack = handlers.get(id)
+    if (!stack?.includes(handler)) return
+    const rest = stack.filter((h) => h !== handler)
+    if (rest.length) handlers.set(id, rest)
+    else handlers.delete(id)
   }
 }
 
@@ -307,7 +367,8 @@ export function isMenuActionBound(id: string): boolean {
 
 /** Run a bound action as if its menu item was clicked (e.g. from the command palette). */
 export function triggerMenuAction(id: string): void {
-  handlers.get(id)?.()
+  const stack = handlers.get(id)
+  stack?.[stack.length - 1]?.()
 }
 
 /** Subscribe to menu clicks coming from Rust. Returns an unlisten function. */

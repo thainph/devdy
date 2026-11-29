@@ -2,7 +2,9 @@
   "file": "Tệp",
   "edit": "Sửa",
   "view": "Hiển thị",
+  "session": "Phiên",
   "go": "Điều hướng",
+  "tab": "Tab",
   "window": "Cửa sổ",
   "help": "Trợ giúp",
   "newSession": "Phiên mới",
@@ -52,5 +54,11 @@
   "nextTab": "Tab sau",
   "showList": "Hiện danh sách",
   "hideList": "Ẩn danh sách",
-  "shortcuts": "Phím tắt"
+  "shortcuts": "Phím tắt",
+  "stopRun": "Dừng phiên đang chạy",
+  "approvePermission": "Cho phép yêu cầu đang chờ",
+  "denyPermission": "Từ chối yêu cầu đang chờ",
+  "popOutSession": "Mở phiên trong cửa sổ riêng",
+  "copySessionId": "Sao chép ID phiên",
+  "revealSessionLog": "Hiện file log phiên trong thư mục"
 }
