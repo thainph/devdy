@@ -13,7 +13,7 @@ pub mod ssh_access;
 pub mod stdin_writer;
 pub mod usage_cost;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use tokio::process::Child;
@@ -89,9 +89,10 @@ pub fn handover_gate() -> &'static Mutex<()> {
     &GATE
 }
 
-/// Run ids a start/resume is currently launching (claimed, not yet registered).
-static LAUNCHING: LazyLock<StdMutex<HashSet<String>>> =
-    LazyLock::new(|| StdMutex::new(HashSet::new()));
+/// Run ids a start/resume is currently launching (claimed, not yet
+/// registered), each with whether a cancel arrived meanwhile.
+static LAUNCHING: LazyLock<StdMutex<HashMap<String, bool>>> =
+    LazyLock::new(|| StdMutex::new(HashMap::new()));
 
 /// Exclusive right to launch a run, held from before any per-run resource is
 /// set up (broker registration, SSH dir — both keyed by run id) until its
@@ -108,6 +109,31 @@ impl Drop for RunClaim {
     }
 }
 
+impl RunClaim {
+    /// A cancel arrived for the run while this launch was under way. Read under
+    /// the registry lock (see [`cancel_launch`]) to decide atomically with the
+    /// registration.
+    pub fn cancelled(&self) -> bool {
+        LAUNCHING
+            .lock()
+            .ok()
+            .and_then(|set| set.get(&self.run_id).copied())
+            .unwrap_or(false)
+    }
+}
+
+/// Cancel a launch of `run_id` that is claimed but not yet registered, so it
+/// aborts instead of starting a run the user already stopped. Takes the locked
+/// registry to make it atomic with the launch's registration. Returns whether
+/// a launch was under way.
+pub fn cancel_launch(_locked: &HashMap<String, RunHandles>, run_id: &str) -> bool {
+    LAUNCHING
+        .lock()
+        .ok()
+        .and_then(|mut set| set.get_mut(run_id).map(|c| *c = true))
+        .is_some()
+}
+
 /// Claim `run_id` for a launch: None while it is live or another launch of it
 /// is under way. Checked under the registry lock, so it can't slip between a
 /// launch registering and releasing its claim.
@@ -121,7 +147,11 @@ fn claim_unless_live(reg: &HashMap<String, RunHandles>, run_id: &str) -> Option<
         return None;
     }
     let mut set = LAUNCHING.lock().ok()?;
-    set.insert(run_id.to_string()).then(|| RunClaim {
+    if set.contains_key(run_id) {
+        return None;
+    }
+    set.insert(run_id.to_string(), false);
+    Some(RunClaim {
         run_id: run_id.to_string(),
     })
 }
@@ -286,6 +316,19 @@ mod generation_tests {
         // A failed launch (claim dropped, nothing registered) frees the id.
         registry.lock().await.clear();
         assert!(claim_run(&registry, "claim-r").await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_cancel_reaches_a_launch_in_flight() {
+        let registry = new_registry();
+        let claim = claim_run(&registry, "cancel-r").await.unwrap();
+        assert!(!claim.cancelled());
+        assert!(cancel_launch(&*registry.lock().await, "cancel-r"));
+        assert!(claim.cancelled());
+        drop(claim);
+        // Nothing launching any more: nothing to cancel, and a new claim is clean.
+        assert!(!cancel_launch(&*registry.lock().await, "cancel-r"));
+        assert!(!claim_run(&registry, "cancel-r").await.unwrap().cancelled());
     }
 
     #[tokio::test]

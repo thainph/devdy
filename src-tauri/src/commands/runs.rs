@@ -520,7 +520,8 @@ pub(crate) async fn start_run_inner(
         }
 
         let generation = crate::runs::next_generation();
-        register_spawned(
+        let registered = register_spawned(
+            db,
             registry,
             claim,
             &payload.run_id,
@@ -544,6 +545,9 @@ pub(crate) async fn start_run_inner(
         .await?;
         // A new (or restarted) run moves to the top of the phone's run browser too.
         crate::remote::live_lists::emit_runs_changed(&app);
+        if !registered {
+            return Ok(());
+        }
 
         tokio::spawn(drain_sidecar(
             app,
@@ -672,7 +676,8 @@ pub(crate) async fn start_run_inner(
     }
 
     let generation = crate::runs::next_generation();
-    register_spawned(
+    let registered = register_spawned(
+        db,
         registry,
         claim,
         &payload.run_id,
@@ -695,6 +700,9 @@ pub(crate) async fn start_run_inner(
     )
     .await?;
     crate::remote::live_lists::emit_runs_changed(&app);
+    if !registered {
+        return Ok(());
+    }
 
     tokio::spawn(drain_sidecar(
         app,
@@ -755,24 +763,50 @@ fn abort_spawned(child: &mut tokio::process::Child) {
 /// handover gate, so the previous turn's final status write can't land on top
 /// of this one and its `run:done` precedes this turn's `run:activated`. On
 /// failure the just-spawned sidecar is killed.
+///
+/// Returns false when a cancel arrived during the launch: the sidecar is then
+/// killed and the run left `cancelled` — exactly as if it had been stopped
+/// before it started — and the caller must not drain or prompt it.
 async fn register_spawned(
+    db: &Db,
     registry: &RunRegistry,
     claim: crate::runs::RunClaim,
     run_id: &str,
     mut handles: RunHandles,
     mark: impl std::future::Future<Output = Result<(), String>>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let _gate = crate::runs::handover_gate().lock().await;
+    if claim.cancelled() {
+        abort_spawned(&mut handles.child);
+        return Ok(false);
+    }
     if let Err(e) = mark.await {
         abort_spawned(&mut handles.child);
         return Err(e);
     }
-    let refused = crate::runs::try_register(&mut *registry.lock().await, run_id, handles);
+    let mut reg = registry.lock().await;
+    // Decided under the registry lock, which `cancel_launch` also takes: a cancel
+    // either flagged this launch already, or comes after and finds it registered.
+    if claim.cancelled() {
+        drop(reg);
+        abort_spawned(&mut handles.child);
+        // `mark` may have landed after the cancel's own status write.
+        let _ = sqlx::query(
+            "UPDATE runs SET status = 'cancelled', finished_at = COALESCE(finished_at, ?) WHERE id = ?",
+        )
+        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(run_id)
+        .execute(db)
+        .await;
+        return Ok(false);
+    }
+    let refused = crate::runs::try_register(&mut reg, run_id, handles);
+    drop(reg);
     // Registered (the entry now keeps other launches out) or refused: either way
     // this launch is over.
     drop(claim);
     match refused {
-        None => Ok(()),
+        None => Ok(true),
         // Unreachable while the claim is held; kept as a last line of defence.
         Some(mut refused) => {
             abort_spawned(&mut refused.child);
@@ -1297,7 +1331,15 @@ pub async fn cancel_run(
 /// Remove a run from the registry and kill its sidecar; false when it was not
 /// live here. Writes nothing: the drain sees the missing entry as a cancel.
 pub(crate) async fn stop_local_sidecar(registry: &RunRegistry, run_id: &str) -> bool {
-    let handle = registry.lock().await.remove(run_id);
+    let handle = {
+        let mut reg = registry.lock().await;
+        let handle = reg.remove(run_id);
+        if handle.is_none() {
+            // Not live yet but maybe launching: that launch must not start it.
+            crate::runs::cancel_launch(&reg, run_id);
+        }
+        handle
+    };
     let Some(mut handles) = handle else { return false };
     // Its open prompts die with it. Cleared here, not left to its drain: a
     // resume may register the next turn first, and that drain then leaves the
@@ -4243,7 +4285,8 @@ pub(crate) async fn resume_run_with(
                     .ok_or_else(|| "Run is already active".to_string())
             })
     };
-    register_spawned(
+    let registered = register_spawned(
+        db.inner(),
         registry.inner(),
         claim,
         &run_id,
@@ -4268,6 +4311,9 @@ pub(crate) async fn resume_run_with(
     .await?;
     if stamp_activity {
         crate::remote::live_lists::emit_runs_changed(&app);
+    }
+    if !registered {
+        return Ok(());
     }
 
     let db_pool = db.inner().clone();
@@ -4774,6 +4820,79 @@ mod startup_input_tests {
             !crate::runs::sidecar::kill_process_group(pgid),
             "the sidecar group was killed"
         );
+    }
+}
+
+#[cfg(test)]
+mod launch_cancel_tests {
+    use super::*;
+    use std::time::Duration;
+
+    // Stop pressed while a launch is between its claim and its registration:
+    // the cancel finds no live run, but the launch must still not start it.
+    #[tokio::test]
+    async fn a_cancel_during_launch_is_not_lost() {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE runs (id TEXT PRIMARY KEY, status TEXT, finished_at TEXT, last_activity_at TEXT, \
+             engine TEXT, model TEXT, started_at TEXT, framing_seeded INTEGER)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO runs (id, status) VALUES ('lc1', 'fetched')")
+            .execute(&db)
+            .await
+            .unwrap();
+        let registry = crate::runs::new_registry();
+
+        let claim = crate::runs::claim_run(&registry, "lc1").await.unwrap();
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30");
+        crate::runs::sidecar::detach_process_group(&mut cmd);
+        let child = cmd.spawn().unwrap();
+        let pgid = child.id().unwrap();
+
+        cancel_run_inner(&registry, &db, "lc1", true).await.unwrap();
+
+        let registered = register_spawned(
+            &db,
+            &registry,
+            claim,
+            "lc1",
+            RunHandles {
+                generation: crate::runs::next_generation(),
+                proc: None,
+                pgid: Some(pgid),
+                child,
+                stdin: None,
+                session_id: Arc::new(TokioMutex::new(None)),
+                log_buf: Arc::new(TokioMutex::new(String::new())),
+                broker_run: None,
+                ssh_access: None,
+            },
+            mark_start_running(&db, "lc1", "claude", &None),
+        )
+        .await
+        .unwrap();
+        assert!(!registered, "the cancelled launch must not register");
+        assert!(registry.lock().await.is_empty());
+        let status: String = sqlx::query_scalar("SELECT status FROM runs WHERE id = 'lc1'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(status, "cancelled");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !crate::runs::sidecar::kill_process_group(pgid),
+            "the launched sidecar was killed"
+        );
+        // The id is free again for a later start.
+        assert!(crate::runs::claim_run(&registry, "lc1").await.is_some());
     }
 }
 

@@ -1080,7 +1080,14 @@ pub async fn drain_sidecar(
                                         }
                                     });
                                 } else {
+                                    let request_id = evt.request_id.clone();
                                     surface_permission_request(&app, &remote_bus, evt);
+                                    // A cancel that slipped in since the check above
+                                    // has already cleared the run's prompts: don't
+                                    // leave this one behind.
+                                    if crate::runs::own_handles(&mut *registry.lock().await, &run_id, generation).is_none() {
+                                        crate::runs::permission::resolve_pending(&run_id, &request_id);
+                                    }
                                 }
                             }
                             // ---- control: diagnostic log (codex tracing / notes) -
