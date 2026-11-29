@@ -33,7 +33,13 @@
     "nextMatch": "Kết quả tiếp theo",
     "closeSearch": "Đóng tìm kiếm",
     "pin": "Ghim nổi trên cùng",
-    "unpin": "Bỏ ghim (chỉ nổi khi đang dùng)"
+    "unpin": "Bỏ ghim (chỉ nổi khi đang dùng)",
+    "treeSearch": "Tìm khóa và giá trị",
+    "expandLevel": "Mở đến cấp",
+    "copyPath": "Sao chép đường dẫn",
+    "copyValue": "Sao chép giá trị",
+    "diffEmpty": "Không tìm thấy tệp diff.",
+    "binaryDiff": "Tệp nhị phân"
   },
   "tree": {
     "newFile": "Tệp mới",

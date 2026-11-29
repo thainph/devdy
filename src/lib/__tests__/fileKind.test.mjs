@@ -31,3 +31,15 @@ test('fallback chain tries text only when the probe says it is text', () => {
   assert.equal(nextRenderer('code', probe(null, true)), 'fallback')
   assert.equal(nextRenderer('fallback', probe(null, true)), null)
 })
+
+test('classifies structured, diff, SVG and Mermaid files as editable previews', () => {
+  for (const ext of ['json', 'jsonl', 'ndjson', 'yaml', 'yml', 'toml']) {
+    assert.deepEqual([classify(`file.${ext}`, null).renderer, classify(`file.${ext}`, null).defaultMode], ['structured', 'preview'])
+  }
+  for (const [ext, renderer] of [['diff', 'diff'], ['patch', 'diff'], ['svg', 'svg'], ['mmd', 'mermaid'], ['mermaid', 'mermaid']]) {
+    const result = classify(`file.${ext}`, null)
+    assert.equal(result.renderer, renderer)
+    assert.equal(result.defaultMode, 'preview')
+    assert.equal(result.editable, true)
+  }
+})

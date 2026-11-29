@@ -101,7 +101,7 @@ const isMarkdown = computed(() => selectedRenderer.value === 'markdown')
 const isHtml = computed(() => selectedRenderer.value === 'html')
 const isCsv = computed(() => selectedRenderer.value === 'csv')
 // Markdown, HTML and CSV are text files that also offer a rendered view.
-const previewable = computed(() => isMarkdown.value || isHtml.value || isCsv.value)
+const previewable = computed(() => isMarkdown.value || isHtml.value || isCsv.value || ['structured', 'diff', 'svg', 'mermaid'].includes(selectedRenderer.value))
 
 // ── CSV / TSV parsing ───────────────────────────────────────────────────────
 // A small RFC 4180-style parser: it honours quoted fields (which may contain the

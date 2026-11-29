@@ -33,7 +33,13 @@
     "nextMatch": "Next match",
     "closeSearch": "Close search",
     "pin": "Pin above other windows",
-    "unpin": "Unpin (float only while focused)"
+    "unpin": "Unpin (float only while focused)",
+    "treeSearch": "Search keys and values",
+    "expandLevel": "Expand to level",
+    "copyPath": "Copy path",
+    "copyValue": "Copy value",
+    "diffEmpty": "No diff files found.",
+    "binaryDiff": "Binary file"
   },
   "tree": {
     "newFile": "New File",

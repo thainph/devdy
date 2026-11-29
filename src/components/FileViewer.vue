@@ -15,7 +15,7 @@ provide(viewerKey, reactive(viewer))
 const { t, promptRename, imageCompare, startCompare, menuTarget, curPath, content, truncated, loading, error, reloading, kind, absPath, ZOOM_MIN, ZOOM_MAX, zoom, resetZoom, zoomIn, zoomOut, viewerBodyEl, previewable, isHtml, mode, htmlPreview, editing, editContent, saving, saveError, editable, dirty, startEdit, cancelEdit, saveEdit, fontSize, FONT_MIN, FONT_MAX, bumpFontSize, onOpenInApp, onRevealInFolder, onOpenInVscode, reload, translateTrigger, activeTranslation, defaultTranslateLang, clearTranslateTrigger, openTranslate, closeTranslate, searchOpen, searchQuery, searchInputEl, matchCount, currentMatch, gotoMatch, openSearch, closeSearch, rootEl, probe, selectedRenderer, fallbackToText, showFallback } = viewer
 const activeComponent = computed(() => {
   const id = selectedRenderer.value
-  if (mode.value === 'code' && ['markdown', 'html', 'csv'].includes(id)) return registry.code
+  if (mode.value === 'code' && ['markdown', 'html', 'csv', 'structured', 'diff', 'svg', 'mermaid'].includes(id)) return registry.code
   return registry[id as keyof typeof registry] ?? registry.fallback
 })
 function onUnsupported(reason: string) {
