@@ -481,6 +481,7 @@ pub fn run() {
             commands::file_preview::range::read_bytes,
             commands::file_preview::quicklook::quicklook_preview,
             commands::file_preview::quicklook::quicklook_open,
+            commands::file_preview::probe::probe_file,
             set_app_menu,
             set_tray_menu,
             commands::autostart::autostart_get,
