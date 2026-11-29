@@ -232,7 +232,7 @@
     text-rendering: optimizeLegibility;
   }
 
-  /* Desktop-pet window (`?mascotWindow=1`): make the whole document transparent
+  /* Desktop-pet window (mascot.html): make the whole document transparent
      so only the floating fox is painted over the desktop — no panel background,
      no aurora scene. Toggled by MascotWindow via <html class="mascot-window">. */
   html.mascot-window,
@@ -310,6 +310,11 @@
 @media (prefers-reduced-motion: reduce) {
   body::before { animation: none; }
 }
+/* "Animated background" off: the drift is a full-window repaint under every
+   .glass blur, so it stops with the rest of the motion. A hidden window
+   (`data-page-hidden`, set by App.vue) holds it where it is. */
+html[data-animated-bg='false'] body::before { animation: none; }
+html[data-page-hidden='true'] body::before { animation-play-state: paused; }
 
 /* ---------------------------------------------------------------------------
  * Loading skeletons + entrance animation.

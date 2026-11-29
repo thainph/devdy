@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Bare, transparent host for the DY Cyber Fox "desktop pet" window (opened via
-// openMascotWindow / `?mascotWindow=1`). It renders ONLY the fox — no app chrome
+// openMascotWindow → mascot.html). It renders ONLY the fox — no app chrome
 // — on a fully transparent, frameless, always-on-top OS window that floats on
 // the desktop. Phase/size/streams are pushed from the main window over the
 // `mascot:state` event (the main window owns the live-runs store); this window

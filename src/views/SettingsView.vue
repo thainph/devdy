@@ -35,6 +35,7 @@ import AwsProfilePicker from '@/components/AwsProfilePicker.vue'
 import AzureAccountsSettings from '@/components/AzureAccountsSettings.vue'
 import ColorThemePicker from '@/components/ColorThemePicker.vue'
 import { applySystemAccent } from '@/lib/systemAccent'
+import { applyTheme } from '@/lib/appTheme'
 import { useAzureAccountsStore } from '@/stores/azureAccounts'
 import { useClaudeAccountsStore, type ClaudeValidation } from '@/stores/claudeAccounts'
 import { useAppSettingsStore } from '@/stores/appSettings'
@@ -1228,17 +1229,6 @@ onUnmounted(() => {
     flushSavedPrompts()
   }
 })
-
-function applyTheme(theme: string) {
-  if (theme === 'dark') {
-    document.documentElement.classList.add('dark')
-  } else if (theme === 'light') {
-    document.documentElement.classList.remove('dark')
-  } else {
-    const dark = window.matchMedia('(prefers-color-scheme: dark)').matches
-    document.documentElement.classList.toggle('dark', dark)
-  }
-}
 
 function applyColorTheme(theme: string) {
   const t = theme && theme !== 'default' ? theme : ''

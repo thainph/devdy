@@ -51,6 +51,7 @@ import { useToast } from '@/composables/useToast'
 import { useFloatingWindow } from '@/composables/useFloatingWindow'
 import { requestDock } from '@/lib/surfaceDock'
 import { useDockAll } from '@/composables/useDockAll'
+import { useFocusRefresh } from '@/composables/useFocusRefresh'
 import { refreshTray } from '@/lib/tray'
 import { projectOptionsForIds } from '@/lib/projectOptions'
 import { createSeenGuard } from '@/lib/slackThreadUtils'
@@ -452,7 +453,17 @@ function dock() {
 }
 useDockAll(dock, !props.embedded)
 
+// MCP sidecar writes (rename / delete / set_project) emit no Tauri event.
+useFocusRefresh(reloadAll, { standalone: !props.embedded })
+
 let unlisten: UnlistenFn[] = []
+// Each listener is registered after an await: torn down at once if the view
+// was unmounted meanwhile, instead of leaking.
+let disposed = false
+function keep(off: UnlistenFn) {
+  if (disposed) off()
+  else unlisten.push(off)
+}
 
 onMounted(async () => {
   void projects.fetchProjects()
@@ -461,7 +472,7 @@ onMounted(async () => {
   // One at a time, each unlisten kept as soon as it exists: if a later listen()
   // fails, the earlier ones are still torn down on unmount.
   try {
-    unlisten.push(
+    keep(
       await listen<SlackThreadsChanged>(SLACK_THREADS_CHANGED, (e) => {
         const p = e.payload
         if (p?.action === 'deleted' && p.id) store.onDeleted(p.id)
@@ -469,31 +480,27 @@ onMounted(async () => {
         if (!p?.id || p.id === store.selectedId) scheduleView()
       }),
     )
-    unlisten.push(
+    keep(
       await listen<SlackThreadProgress>(SLACK_THREADS_PROGRESS, (e) => {
         if (e.payload) store.applyProgress(e.payload)
       }),
     )
-    unlisten.push(
+    keep(
       await listen<SlackWindowSelect>(SLACK_WINDOW_SELECT, (e) => {
         if (e.payload?.id) void select(e.payload.id)
       }),
     )
-    unlisten.push(
+    keep(
       await listen<SlackWindowAdd>(SLACK_WINDOW_ADD, (e) => {
         openAdd(e.payload?.projectId ?? null)
-      }),
-    )
-    // MCP sidecar writes (rename / delete / set_project) emit no Tauri event.
-    unlisten.push(
-      await getCurrentWindow().onFocusChanged(({ payload: focused }) => {
-        if (focused) void reloadAll()
       }),
     )
   } catch {
     /* running outside the Tauri shell */
   }
+  if (disposed) return
   await store.fetchList()
+  if (disposed) return
   // An event may already have selected a thread meanwhile; keep it. Embedded,
   // the store is the main window's and may still hold a previous tab's thread.
   const first =
@@ -502,6 +509,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  disposed = true
   for (const timer of [searchTimer, listTimer, viewTimer, seenTimer]) if (timer) clearTimeout(timer)
   unlisten.forEach((off) => off())
   unlisten = []

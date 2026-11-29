@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'radix-vue'
@@ -12,8 +12,9 @@ import { useLastSync } from '@/composables/useLastSync'
 import { useRemoteControlStore } from '@/stores/remoteControl'
 import { REMOTE_DOT_CLASS, isControlled, phoneControlled, remoteTone } from '@/lib/remoteIndicator'
 import { nextSetupStep } from '@/lib/remoteDevice'
-import RemoteSessionModal from '@/components/remote/RemoteSessionModal.vue'
-import DeviceSyncDialog from '@/components/deviceSync/DeviceSyncDialog.vue'
+// Opened on demand: fetched with their first use, not with every window.
+const RemoteSessionModal = defineAsyncComponent(() => import('@/components/remote/RemoteSessionModal.vue'))
+const DeviceSyncDialog = defineAsyncComponent(() => import('@/components/deviceSync/DeviceSyncDialog.vue'))
 
 /**
  * Remote Control dot (sidebar footer): colour = state, tooltip = summary. The popover

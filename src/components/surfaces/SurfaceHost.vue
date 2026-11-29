@@ -3,18 +3,21 @@
 // inside the main window: one per open tab in the left pane (App.vue shows the
 // routed one) or in the right half of a split. The same views as the pop-out
 // windows, in their in-app mode.
-import { computed } from 'vue'
+import { computed, defineAsyncComponent } from 'vue'
 import router from '@/router'
+import ErrorBoundary from '@/components/ErrorBoundary.vue'
 import { surfaceLocation, surfaceTabId, type SurfaceKind, type SurfaceParams } from '@/lib/surfaces'
 import { closeSurfaceTab, openSurface, surfaceTabIdOfRoute } from '@/lib/surfaceOpen'
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
-import PrInboxView from '@/views/PrInboxView.vue'
-import GithubMentionsView from '@/views/GithubMentionsView.vue'
-import CalendarView from '@/views/CalendarView.vue'
-import DeliveryRadarView from '@/views/DeliveryRadarView.vue'
-import ItemListWindow from '@/views/ItemListWindow.vue'
-import SlackThreadsWindow from '@/views/SlackThreadsWindow.vue'
-import FileViewerWindow from '@/views/FileViewerWindow.vue'
+
+// Each surface's screen is its own chunk, fetched the first time such a tab opens.
+const PrInboxView = defineAsyncComponent(() => import('@/views/PrInboxView.vue'))
+const GithubMentionsView = defineAsyncComponent(() => import('@/views/GithubMentionsView.vue'))
+const CalendarView = defineAsyncComponent(() => import('@/views/CalendarView.vue'))
+const DeliveryRadarView = defineAsyncComponent(() => import('@/views/DeliveryRadarView.vue'))
+const ItemListWindow = defineAsyncComponent(() => import('@/views/ItemListWindow.vue'))
+const SlackThreadsWindow = defineAsyncComponent(() => import('@/views/SlackThreadsWindow.vue'))
+const FileViewerWindow = defineAsyncComponent(() => import('@/views/FileViewerWindow.vue'))
 
 const props = defineProps<{
   surface: SurfaceKind
@@ -50,37 +53,39 @@ function onRenamed(path: string) {
 
 <template>
   <div class="flex h-full min-h-0 flex-col">
-    <PrInboxView v-if="surface === 'prInbox'" class="min-h-0 flex-1" />
-    <GithubMentionsView v-else-if="surface === 'mentions'" class="min-h-0 flex-1" />
-    <CalendarView v-else-if="surface === 'calendar'" class="min-h-0 flex-1" />
-    <DeliveryRadarView v-else-if="surface === 'radar'" :project="params.project" class="min-h-0 flex-1" />
-    <ItemListWindow
-      v-else-if="surface === 'todos' || surface === 'notes'"
-      :key="surface"
-      embedded
-      :kind="surface === 'todos' ? 'todo' : 'note'"
-      :initial-id="params.id ?? null"
-      :project-id="params.projectId ?? null"
-      class="min-h-0 flex-1"
-    />
-    <SlackThreadsWindow
-      v-else-if="surface === 'slack'"
-      embedded
-      :initial-id="params.id ?? null"
-      :project-id="params.projectId ?? null"
-      class="min-h-0 flex-1"
-    />
-    <FileViewerWindow
-      v-else-if="surface === 'file'"
-      :key="`${params.projectPath}|${params.path}`"
-      embedded
-      :project-path="params.projectPath ?? ''"
-      :path="params.path ?? ''"
-      :line="line"
-      class="min-h-0 flex-1"
-      @close="onFileClose"
-      @open-file="onOpenFile"
-      @renamed="onRenamed"
-    />
+    <ErrorBoundary>
+      <PrInboxView v-if="surface === 'prInbox'" class="min-h-0 flex-1" />
+      <GithubMentionsView v-else-if="surface === 'mentions'" class="min-h-0 flex-1" />
+      <CalendarView v-else-if="surface === 'calendar'" class="min-h-0 flex-1" />
+      <DeliveryRadarView v-else-if="surface === 'radar'" :project="params.project" class="min-h-0 flex-1" />
+      <ItemListWindow
+        v-else-if="surface === 'todos' || surface === 'notes'"
+        :key="surface"
+        embedded
+        :kind="surface === 'todos' ? 'todo' : 'note'"
+        :initial-id="params.id ?? null"
+        :project-id="params.projectId ?? null"
+        class="min-h-0 flex-1"
+      />
+      <SlackThreadsWindow
+        v-else-if="surface === 'slack'"
+        embedded
+        :initial-id="params.id ?? null"
+        :project-id="params.projectId ?? null"
+        class="min-h-0 flex-1"
+      />
+      <FileViewerWindow
+        v-else-if="surface === 'file'"
+        :key="`${params.projectPath}|${params.path}`"
+        embedded
+        :project-path="params.projectPath ?? ''"
+        :path="params.path ?? ''"
+        :line="line"
+        class="min-h-0 flex-1"
+        @close="onFileClose"
+        @open-file="onOpenFile"
+        @renamed="onRenamed"
+      />
+    </ErrorBoundary>
   </div>
 </template>

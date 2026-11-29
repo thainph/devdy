@@ -1,3 +1,10 @@
+<script lang="ts">
+// Truly module-level (a plain <script>, not <script setup>, whose top-level
+// variables are per instance), so it survives remounts for the whole life of
+// this webview (see the startup probe below).
+let startupProbed = false
+</script>
+
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -6,6 +13,7 @@ import { AlertTriangle, RefreshCw } from 'lucide-vue-next'
 import { useBudgetStore } from '@/stores/budget'
 import { useAppSettingsStore } from '@/stores/appSettings'
 import { useClaudeAccountsStore, type ClaudeAccount } from '@/stores/claudeAccounts'
+import { IS_SESSION_WINDOW } from '@/lib/windowMode'
 
 const { t } = useI18n()
 const budget = useBudgetStore()
@@ -257,9 +265,6 @@ function titleFor(v: ProviderView): string {
   return t('misc.budget.usageStatusTitle', { label: v.label })
 }
 
-// Module-level, so it survives remounts for the whole app session (see below).
-let startupProbed = false
-
 let timer: ReturnType<typeof setInterval> | null = null
 let clockTimer: ReturnType<typeof setInterval> | null = null
 let unlistenPlanUsage: UnlistenFn | null = null
@@ -310,8 +315,11 @@ onMounted(async () => {
   // Guarded by a module-level flag because this badge now lives in RunView, not
   // the sidebar: it mounts again on every project switch, and a forced probe
   // shells out to the `claude` / `codex` CLI. Without the guard, hopping
-  // between projects would re-probe both providers every time.
-  if (!startupProbed) {
+  // between projects would re-probe both providers every time. A session pop-out
+  // never probes: each is its own webview (a fresh flag), so opening sessions
+  // would otherwise shell out to both CLIs every time. It reads the snapshots
+  // the main window's probe and every run's capture write.
+  if (!startupProbed && !IS_SESSION_WINDOW) {
     startupProbed = true
     budget.refreshPlanUsage({ reason: 'startup', force: true })
     budget.refreshCodexPlanUsage({ reason: 'startup', force: true })

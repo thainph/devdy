@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onBeforeUnmount, reactive, ref, watch, watchEffect } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onBeforeUnmount, reactive, ref, watch, watchEffect } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useProjectsStore } from '@/stores/projects'
@@ -16,27 +16,12 @@ import { useI18n } from 'vue-i18n'
 import { setLocale } from '@/i18n'
 import { Columns2, ListTodo, LockKeyhole, Minimize2, Slack, StickyNote } from 'lucide-vue-next'
 import { activeListPaneHidden, toggleActiveListPane } from '@/composables/useListPane'
-import PermissionNotifier from '@/components/PermissionNotifier.vue'
-import PermissionWindowManager from '@/components/PermissionWindowManager.vue'
-import CalendarReminder from '@/components/CalendarReminder.vue'
 import WorkspaceTabs from '@/components/WorkspaceTabs.vue'
 import PendingApprovalsPill from '@/components/PendingApprovalsPill.vue'
-import CommandPalette, { type PaletteMode } from '@/components/CommandPalette.vue'
+import type { PaletteMode } from '@/components/CommandPalette.vue'
 import RemoteIndicator from '@/components/RemoteIndicator.vue'
-import FileViewerWindow from '@/views/FileViewerWindow.vue'
-import PermissionWindow from '@/views/PermissionWindow.vue'
-import ThemeDecorations from '@/components/ThemeDecorations.vue'
 import { Button, ConfirmModal, PromptModal, ToastHost } from '@/components/ui'
-import ImageCompareHost from '@/components/ImageCompareHost.vue'
-import CyberFoxHost from '@/components/CyberFoxHost.vue'
-import MascotWindow from '@/views/MascotWindow.vue'
-import ItemListWindow from '@/views/ItemListWindow.vue'
-import SecretNotesWindow from '@/views/SecretNotesWindow.vue'
-import SlackThreadsWindow from '@/views/SlackThreadsWindow.vue'
-import PrInboxWindow from '@/views/PrInboxWindow.vue'
-import GithubMentionsWindow from '@/views/GithubMentionsWindow.vue'
 import { PR_INBOX_OPEN_WINDOW, PR_INBOX_WINDOW_OPEN_ROUTE, type PrInboxWindowOpenRoute } from '@/lib/prInboxWindow'
-import CalendarWindow from '@/views/CalendarWindow.vue'
 import { CALENDAR_WINDOW_OPEN_ROUTE, type CalendarWindowOpenRoute } from '@/lib/calendarWindow'
 import { DELIVERY_RADAR_OPEN_ROUTE, type DeliveryRadarOpenRoute } from '@/lib/deliveryRadarWindow'
 import {
@@ -59,6 +44,7 @@ import { useChatDraftsStore } from '@/stores/chatDrafts'
 import { useToast } from '@/composables/useToast'
 import { useAgentAmbient } from '@/composables/useAgentAmbient'
 import { applySystemAccent } from '@/lib/systemAccent'
+import { applyTheme } from '@/lib/appTheme'
 import { openItemCreate } from '@/lib/itemWindow'
 import { openSecretNotesWindow } from '@/lib/secretNotesWindow'
 import { applyAppMenu, IS_MAC, listenMenuActions, menuBindingKey, registerMenuAction } from '@/lib/appMenu'
@@ -81,9 +67,8 @@ import { monitorCount } from '@/lib/surfacePlacement'
 import { cleanParams, shouldDockOnMonitorChange, SURFACE_PATHS, surfaceForPath, surfaceTabId, type SurfaceKind } from '@/lib/surfaces'
 import { clampRatio, DEFAULT_SPLIT_RATIO, SPLIT_MIN_LEFT, SPLIT_MIN_RIGHT } from '@/lib/workspaceState'
 import SurfaceHost from '@/components/surfaces/SurfaceHost.vue'
-import PaneRouterView from '@/components/PaneRouterView.vue'
+import ErrorBoundary from '@/components/ErrorBoundary.vue'
 import { IS_SESSION_WINDOW, SESSION_WINDOW_PROJECT_ID, SESSION_WINDOW_RUN_ID } from '@/lib/windowMode'
-import DeliveryRadarView from '@/views/DeliveryRadarView.vue'
 import { getVersion } from '@tauri-apps/api/app'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { useRunsStore } from '@/stores/runs'
@@ -104,8 +89,6 @@ import { focusSessionWindow } from '@/lib/sessionWindow'
 import { useBackgroundProcessesStore } from '@/stores/backgroundProcesses'
 import { EVT_TRAY_OPEN } from '@/lib/backgroundProcesses'
 import BackgroundProcessesDock from '@/components/processes/BackgroundProcessesDock.vue'
-import OrphanProcessesPrompt from '@/components/processes/OrphanProcessesPrompt.vue'
-import QuitProcessesDialog from '@/components/processes/QuitProcessesDialog.vue'
 
 // Pop-out windows load the same SPA with a query flag; render a bare,
 // chrome-less host (no sidebar / nav / background work) in those cases.
@@ -118,7 +101,6 @@ const isSlackWindow = new URLSearchParams(window.location.search).get('slackWind
 const isPrInboxWindow = new URLSearchParams(window.location.search).get('prInboxWindow') === '1'
 const isGithubMentionsWindow = new URLSearchParams(window.location.search).get('githubMentionsWindow') === '1'
 const isCalendarWindow = new URLSearchParams(window.location.search).get('calendarWindow') === '1'
-const isMascotWindow = new URLSearchParams(window.location.search).get('mascotWindow') === '1'
 // A session pop-out is different from the bare pop-outs above: it reuses the full
 // RunView (routed to one run) with the app chrome hidden, so it still needs the
 // stores + router — only the sidebar / nav / docks / app-wide notifiers are cut.
@@ -135,8 +117,32 @@ const isPopoutWindow =
   isSlackWindow ||
   isPrInboxWindow ||
   isGithubMentionsWindow ||
-  isCalendarWindow ||
-  isMascotWindow
+  isCalendarWindow
+
+// Each pop-out's screen is its own chunk: a window loads only the one it shows,
+// and the main window none of them (the desktop pet has its own entry,
+// mascot.html).
+const FileViewerWindow = defineAsyncComponent(() => import('@/views/FileViewerWindow.vue'))
+const PermissionWindow = defineAsyncComponent(() => import('@/views/PermissionWindow.vue'))
+const ItemListWindow = defineAsyncComponent(() => import('@/views/ItemListWindow.vue'))
+const SecretNotesWindow = defineAsyncComponent(() => import('@/views/SecretNotesWindow.vue'))
+const SlackThreadsWindow = defineAsyncComponent(() => import('@/views/SlackThreadsWindow.vue'))
+const PrInboxWindow = defineAsyncComponent(() => import('@/views/PrInboxWindow.vue'))
+const GithubMentionsWindow = defineAsyncComponent(() => import('@/views/GithubMentionsWindow.vue'))
+const CalendarWindow = defineAsyncComponent(() => import('@/views/CalendarWindow.vue'))
+const DeliveryRadarView = defineAsyncComponent(() => import('@/views/DeliveryRadarView.vue'))
+// The main window's overlays and headless services (and the session window's
+// few): chunks of their own too, so the bare pop-outs above never load them.
+const PermissionNotifier = defineAsyncComponent(() => import('@/components/PermissionNotifier.vue'))
+const PermissionWindowManager = defineAsyncComponent(() => import('@/components/PermissionWindowManager.vue'))
+const CalendarReminder = defineAsyncComponent(() => import('@/components/CalendarReminder.vue'))
+const CommandPalette = defineAsyncComponent(() => import('@/components/CommandPalette.vue'))
+const ThemeDecorations = defineAsyncComponent(() => import('@/components/ThemeDecorations.vue'))
+const ImageCompareHost = defineAsyncComponent(() => import('@/components/ImageCompareHost.vue'))
+const CyberFoxHost = defineAsyncComponent(() => import('@/components/CyberFoxHost.vue'))
+const PaneRouterView = defineAsyncComponent(() => import('@/components/PaneRouterView.vue'))
+const OrphanProcessesPrompt = defineAsyncComponent(() => import('@/components/processes/OrphanProcessesPrompt.vue'))
+const QuitProcessesDialog = defineAsyncComponent(() => import('@/components/processes/QuitProcessesDialog.vue'))
 
 const route = useRoute()
 const router = useRouter()
@@ -367,6 +373,12 @@ window.addEventListener('focus', () => applySystemAccent(document.documentElemen
 watchEffect(() => {
   document.documentElement.dataset.animatedBg = appSettings.settings?.animated_background === 'false' ? 'false' : 'true'
 })
+// A hidden window pauses the aurora drift (base.css).
+function syncPageHidden() {
+  document.documentElement.dataset.pageHidden = document.hidden ? 'true' : 'false'
+}
+syncPageHidden()
+document.addEventListener('visibilitychange', syncPageHidden)
 
 // Force a clean RunView remount only when the *project* changes (heavy stream
 // state survives in the liveRuns store); switching runs within a project is
@@ -633,7 +645,11 @@ function startMonitorWatch() {
     if (n > 0) toast.info(t('surfaces.toast.docked', { n }, n))
   }
   void check()
-  monitorTimer = setInterval(() => void check(), 5000)
+  // A hidden (minimised / closed-to-tray) main window has no tabs on screen to
+  // dock into view; the next visible tick still sees the change.
+  monitorTimer = setInterval(() => {
+    if (!document.hidden) void check()
+  }, 5000)
 }
 
 // True when the event target is a text-entry surface where Backspace/navigation
@@ -895,26 +911,6 @@ const navItems = computed(() =>
     surface: r.surface,
   })),
 )
-
-const isDark = ref(false)
-
-function applyTheme(theme: string) {
-  if (theme === 'dark') {
-    document.documentElement.classList.add('dark')
-    isDark.value = true
-  } else if (theme === 'light') {
-    document.documentElement.classList.remove('dark')
-    isDark.value = false
-  } else {
-    const dark = window.matchMedia('(prefers-color-scheme: dark)').matches
-    document.documentElement.classList.toggle('dark', dark)
-    isDark.value = dark
-    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => {
-      document.documentElement.classList.toggle('dark', e.matches)
-      isDark.value = e.matches
-    })
-  }
-}
 
 // Named color palette. Sets the `data-theme` attribute on <html> (see base.css);
 // the default (indigo) theme uses no attribute so it falls back to :root/.dark.
@@ -1203,9 +1199,6 @@ onMounted(async () => {
     <ToastHost />
   </div>
 
-  <!-- Desktop-pet window: transparent, frameless host that floats only the fox. -->
-  <MascotWindow v-else-if="isMascotWindow" />
-
   <!-- Session pop-out: one run in its own OS window. Reuses the full RunView via
        the router, but with no sidebar / nav / docks / app-wide notifiers — just
        the conversation, its toolbar and composer. -->
@@ -1218,9 +1211,11 @@ onMounted(async () => {
       <div class="flex-1 min-w-0 overflow-auto">
         <!-- Same key as the main window: hopping from a conductor to a worker in
              another project remounts RunView on that project. -->
-        <RouterView v-slot="{ Component }">
-          <component :is="Component" :key="routeKey" />
-        </RouterView>
+        <ErrorBoundary>
+          <RouterView v-slot="{ Component }">
+            <component :is="Component" :key="routeKey" />
+          </RouterView>
+        </ErrorBoundary>
       </div>
     </main>
     <!-- Overlay hosts the run screen relies on; NOT PermissionNotifier /
@@ -1434,11 +1429,13 @@ onMounted(async () => {
             :style="tabsStore.isSplit ? { flex: `${splitRatio} 1 0`, minWidth: `min(${SPLIT_MIN_LEFT}px, 50%)` } : undefined"
             @pointerdown.capture="tabsStore.focusedPane = 'left'"
           >
-            <RouterView v-slot="{ Component }">
-              <KeepAlive :include="CACHED_VIEWS" :max="8">
-                <component :is="Component" :key="routeKey" />
-              </KeepAlive>
-            </RouterView>
+            <ErrorBoundary>
+              <RouterView v-slot="{ Component }">
+                <KeepAlive :include="CACHED_VIEWS" :max="8">
+                  <component :is="Component" :key="routeKey" />
+                </KeepAlive>
+              </RouterView>
+            </ErrorBoundary>
             <template v-for="tab in hostedSurfaceTabs" :key="tab.id">
               <Teleport defer to="#devdy-split-body" :disabled="tab.id !== tabsStore.splitId">
                 <KeepAlive>
@@ -1484,7 +1481,9 @@ onMounted(async () => {
           >
             <div v-show="rightEntry?.type === 'surface'" id="devdy-split-body" class="min-h-0 flex-1 overflow-auto" />
             <div v-if="rightLocation" class="min-h-0 flex-1 overflow-auto">
-              <PaneRouterView :key="rightRoutedKey" :location="rightLocation" @navigate="navigateRightPane" />
+              <ErrorBoundary>
+                <PaneRouterView :key="rightRoutedKey" :location="rightLocation" @navigate="navigateRightPane" />
+              </ErrorBoundary>
             </div>
             <div
               v-if="tabsStore.isSplit && !rightEntry && !rightLocation"

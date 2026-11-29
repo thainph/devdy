@@ -30,5 +30,10 @@
   "sortByName": "Tên (A–Z)",
   "sortByUpdated": "Mới sửa gần đây",
   "sortByAdded": "Mới thêm gần đây",
-  "dockIntoMain": "Gắn vào cửa sổ chính"
+  "dockIntoMain": "Gắn vào cửa sổ chính",
+  "errorBoundary": {
+    "title": "Màn hình này gặp lỗi",
+    "body": "Đã có lỗi khi hiển thị. Thử lại để tải lại màn hình.",
+    "retry": "Thử lại"
+  }
 }

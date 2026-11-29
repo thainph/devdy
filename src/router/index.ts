@@ -1,19 +1,25 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
-import SkillsView from '../views/SkillsView.vue'
-import RulesView from '../views/RulesView.vue'
-import McpServersView from '../views/McpServersView.vue'
-import ServersView from '../views/ServersView.vue'
-import ProjectsView from '../views/ProjectsView.vue'
-import DashboardView from '../views/DashboardView.vue'
 import SurfaceRouteView from '../views/SurfaceRouteView.vue'
 import { SURFACE_PATHS, type SurfaceKind } from '../lib/surfaces'
-import ProjectDetailView from '../views/ProjectDetailView.vue'
-import RunView from '../views/RunView.vue'
-import SettingsView from '../views/SettingsView.vue'
-import StatsView from '../views/StatsView.vue'
-import AboutView from '../views/AboutView.vue'
-import BackgroundProcessesView from '../views/BackgroundProcessesView.vue'
 import { IS_SESSION_WINDOW } from '../lib/windowMode'
+
+// Every screen is its own chunk, loaded on first visit: the pop-out windows
+// (permission prompt, file viewer, Slack…) share this entry and must not pay
+// for chart.js, CodeMirror or the run screen. The router resolves a lazy
+// component before it commits a navigation, so nothing half-renders, and
+// KeepAlive still matches the loaded component's name.
+const DashboardView = () => import('../views/DashboardView.vue')
+const SkillsView = () => import('../views/SkillsView.vue')
+const RulesView = () => import('../views/RulesView.vue')
+const McpServersView = () => import('../views/McpServersView.vue')
+const ServersView = () => import('../views/ServersView.vue')
+const ProjectsView = () => import('../views/ProjectsView.vue')
+const ProjectDetailView = () => import('../views/ProjectDetailView.vue')
+const RunView = () => import('../views/RunView.vue')
+const SettingsView = () => import('../views/SettingsView.vue')
+const StatsView = () => import('../views/StatsView.vue')
+const AboutView = () => import('../views/AboutView.vue')
+const BackgroundProcessesView = () => import('../views/BackgroundProcessesView.vue')
 
 // Skills / Rules / MCP / Servers edit in their list's detail pane now; the old
 // editor URLs redirect there so stale links keep working.
