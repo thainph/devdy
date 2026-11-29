@@ -6,6 +6,10 @@
 // unable to render swap it for the fallback; one from a click handler, a watcher
 // or an async hook leaves the screen usable and goes on to the app's
 // errorHandler instead.
+//
+// And only for the screen itself (`isScreenLevel`): a component deeper inside
+// it that fails to render is dropped by Vue on its own (one broken bubble of a
+// conversation), the rest of the screen stays usable.
 
 const FATAL = new Set([
   '0', 'setup function',
@@ -28,4 +32,32 @@ export function describeError(err: unknown): string {
   } catch {
     return String(err)
   }
+}
+
+/** The bits of a Vue component instance the screen check walks. */
+export interface ComponentNode {
+  type: object
+  parent: ComponentNode | null
+}
+
+// Components between a boundary and its screen that render nothing of their own.
+const TRANSPARENT = new Set(['RouterView', 'KeepAlive', 'PaneRouterView'])
+
+function isWrapper(type: object): boolean {
+  const t = type as { name?: string; __name?: string; __asyncLoader?: unknown; __isKeepAlive?: unknown }
+  return !!t.__asyncLoader || !!t.__isKeepAlive || TRANSPARENT.has(t.name ?? t.__name ?? '')
+}
+
+/**
+ * True when `node` is the boundary's screen: the component reached from
+ * `boundary` through wrappers only (RouterView, KeepAlive, an async component,
+ * the split pane's router), or one of those wrappers itself (a chunk that
+ * failed to load).
+ */
+export function isScreenLevel(node: ComponentNode, boundary: ComponentNode): boolean {
+  for (let cur = node.parent; cur; cur = cur.parent) {
+    if (cur === boundary) return true
+    if (!isWrapper(cur.type)) return false
+  }
+  return false
 }

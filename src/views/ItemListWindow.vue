@@ -597,7 +597,7 @@ async function reloadAll() {
 }
 
 // MCP sidecar writes (notes_* / todos_*) emit no Tauri event.
-useFocusRefresh(reloadAll, { standalone: !props.embedded, canRefresh: () => !editing.value })
+useFocusRefresh(reloadAll, { canRefresh: () => !editing.value })
 
 let reloadTimer: ReturnType<typeof setTimeout> | null = null
 function scheduleReload() {

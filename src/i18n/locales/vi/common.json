@@ -34,6 +34,7 @@
   "errorBoundary": {
     "title": "Màn hình này gặp lỗi",
     "body": "Đã có lỗi khi hiển thị. Thử lại để tải lại màn hình.",
-    "retry": "Thử lại"
+    "retry": "Thử lại",
+    "loadFailed": "Không tải được màn hình này: {error}"
   }
 }

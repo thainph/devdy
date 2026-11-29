@@ -454,7 +454,7 @@ function dock() {
 useDockAll(dock, !props.embedded)
 
 // MCP sidecar writes (rename / delete / set_project) emit no Tauri event.
-useFocusRefresh(reloadAll, { standalone: !props.embedded })
+useFocusRefresh(reloadAll)
 
 let unlisten: UnlistenFn[] = []
 // Each listener is registered after an await: torn down at once if the view

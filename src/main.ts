@@ -6,11 +6,18 @@ import './assets/main.css'
 import App from './App.vue'
 import { installHomeEndKeys } from './lib/homeEndKeys'
 import { installGlobalErrorLogging } from './lib/globalErrors'
+import { describeError } from './lib/errorBoundary'
+import { useToast } from './composables/useToast'
 
 installHomeEndKeys()
 
 const app = createApp(App)
 installGlobalErrorLogging(app, 'app', router)
+// A screen whose chunk failed to load (or a guard that threw) leaves the
+// navigation where it was: say so instead of a click that does nothing.
+router.onError((err) => {
+  useToast().toast.error(i18n.global.t('common.errorBoundary.loadFailed', { error: describeError(err) }))
+})
 app.use(createPinia())
 app.use(router)
 app.use(i18n)

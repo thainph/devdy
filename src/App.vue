@@ -1211,7 +1211,7 @@ onMounted(async () => {
       <div class="flex-1 min-w-0 overflow-auto">
         <!-- Same key as the main window: hopping from a conductor to a worker in
              another project remounts RunView on that project. -->
-        <ErrorBoundary>
+        <ErrorBoundary :reset-key="route.fullPath">
           <RouterView v-slot="{ Component }">
             <component :is="Component" :key="routeKey" />
           </RouterView>
@@ -1429,7 +1429,7 @@ onMounted(async () => {
             :style="tabsStore.isSplit ? { flex: `${splitRatio} 1 0`, minWidth: `min(${SPLIT_MIN_LEFT}px, 50%)` } : undefined"
             @pointerdown.capture="tabsStore.focusedPane = 'left'"
           >
-            <ErrorBoundary>
+            <ErrorBoundary :reset-key="route.fullPath">
               <RouterView v-slot="{ Component }">
                 <KeepAlive :include="CACHED_VIEWS" :max="8">
                   <component :is="Component" :key="routeKey" />
@@ -1481,7 +1481,7 @@ onMounted(async () => {
           >
             <div v-show="rightEntry?.type === 'surface'" id="devdy-split-body" class="min-h-0 flex-1 overflow-auto" />
             <div v-if="rightLocation" class="min-h-0 flex-1 overflow-auto">
-              <ErrorBoundary>
+              <ErrorBoundary :reset-key="rightLocation">
                 <PaneRouterView :key="rightRoutedKey" :location="rightLocation" @navigate="navigateRightPane" />
               </ErrorBoundary>
             </div>

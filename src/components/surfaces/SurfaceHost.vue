@@ -53,7 +53,7 @@ function onRenamed(path: string) {
 
 <template>
   <div class="flex h-full min-h-0 flex-col">
-    <ErrorBoundary>
+    <ErrorBoundary :reset-key="tabId">
       <PrInboxView v-if="surface === 'prInbox'" class="min-h-0 flex-1" />
       <GithubMentionsView v-else-if="surface === 'mentions'" class="min-h-0 flex-1" />
       <CalendarView v-else-if="surface === 'calendar'" class="min-h-0 flex-1" />

@@ -20,6 +20,10 @@
 // Views reading the router singleton (`import router from '@/router'`) would
 // bypass this — screens that can show here use `useRouter()` / `useRoute()`.
 import { computed, provide, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { RotateCw } from 'lucide-vue-next'
+import { Button } from '@/components/ui'
+import { describeError } from '@/lib/errorBoundary'
 import {
   NavigationFailureType,
   RouterView,
@@ -88,22 +92,26 @@ function isLazy(c: unknown): boolean {
 function componentsLoaded(r: RouteLocationNormalizedLoaded): boolean {
   return r.matched.every((rec) => Object.values(rec.components ?? {}).every((c) => !isLazy(c)))
 }
+const { t } = useI18n()
 const loadTick = ref(0)
+/** The screen's chunk failed to load (offer a retry rather than a blank pane). */
+const loadError = ref<string | null>(null)
 const ready = computed(() => {
   void loadTick.value
   return componentsLoaded(paneRoute.value)
 })
-watch(
-  paneRoute,
-  (r) => {
-    if (componentsLoaded(r)) return
-    loadRouteLocation(r).then(
-      () => loadTick.value++,
-      (e) => console.error('[PaneRouterView] loading the screen failed', e),
-    )
-  },
-  { immediate: true },
-)
+function loadScreen(r: RouteLocationNormalizedLoaded) {
+  loadError.value = null
+  if (componentsLoaded(r)) return
+  loadRouteLocation(r).then(
+    () => loadTick.value++,
+    (e) => {
+      console.error('[PaneRouterView] loading the screen failed', e)
+      if (paneRoute.value.fullPath === r.fullPath) loadError.value = describeError(e)
+    },
+  )
+}
+watch(paneRoute, loadScreen, { immediate: true })
 
 // `useRoute()` inside the pane: a reactive view of the pane's location, built
 // the way vue-router builds the app-level one (a getter per route key).
@@ -169,4 +177,11 @@ provide(routerViewLocationKey, paneRoute)
 
 <template>
   <RouterView v-if="ready" :route="paneRoute" />
+  <div v-else-if="loadError" role="alert" class="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+    <p class="max-w-md break-words text-xs text-muted-foreground">{{ t('common.errorBoundary.loadFailed', { error: loadError }) }}</p>
+    <Button variant="outline" size="sm" @click="loadScreen(paneRoute)">
+      <RotateCw class="h-3.5 w-3.5" :stroke-width="2" />
+      {{ t('common.errorBoundary.retry') }}
+    </Button>
+  </div>
 </template>

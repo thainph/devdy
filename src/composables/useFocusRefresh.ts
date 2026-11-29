@@ -3,21 +3,21 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 
 /**
  * Resync a list whose data can change with no event to say so (MCP sidecar
- * writes go straight to the DB): on window focus in its own OS window, on
- * re-show as a tab of the main window. Throttled on the last attempt, so
- * flicking between windows doesn't re-read everything each time.
+ * writes go straight to the DB): on focus of its window, and on re-show as a
+ * tab of the main window. A tab kept alive while hidden skips the focus
+ * refresh (nobody is looking at it) and catches up when shown again.
  *
- * A tab never listens to the main window's focus: kept alive while hidden, it
- * would reload on every focus of the app for a list nobody is looking at.
- * Re-showing the tab refreshes it instead.
+ * The throttle (on the last attempt) is only there to absorb bursts — a focus
+ * landing together with a re-show, quick window flicking — so an agent's write
+ * still shows up on the next look.
  *
  * `canRefresh` vetoes a refresh (e.g. while an edit is open).
  */
 export function useFocusRefresh(
   refresh: () => void | Promise<void>,
-  opts: { standalone: boolean; minIntervalMs?: number; canRefresh?: () => boolean },
+  opts: { minIntervalMs?: number; canRefresh?: () => boolean } = {},
 ) {
-  const minIntervalMs = opts.minIntervalMs ?? 60_000
+  const minIntervalMs = opts.minIntervalMs ?? 4_000
   // The view loads its data on mount: that counts as the first attempt.
   let last = Date.now()
   let shown = true
@@ -29,16 +29,16 @@ export function useFocusRefresh(
     void refresh()
   }
 
-  // Inside <KeepAlive> (a tab): activated on mount too, which the throttle absorbs.
+  // Only inside <KeepAlive> (a tab): activated on mount too, which the
+  // throttle absorbs.
   onActivated(() => {
     shown = true
-    if (!opts.standalone) maybeRefresh()
+    maybeRefresh()
   })
   onDeactivated(() => {
     shown = false
   })
 
-  if (!opts.standalone) return
   let off: (() => void) | null = null
   let disposed = false
   onMounted(async () => {

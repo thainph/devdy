@@ -34,6 +34,7 @@
   "errorBoundary": {
     "title": "This screen hit an error",
     "body": "Something went wrong while showing it. Retry to load it again.",
-    "retry": "Retry"
+    "retry": "Retry",
+    "loadFailed": "Couldn't load this screen: {error}"
   }
 }
