@@ -64,7 +64,8 @@ pub async fn set_file_tree_watch(
         }
     }
 
-    let mut map = state.0.lock().unwrap();
+    // A panic elsewhere while holding the lock leaves the map usable.
+    let mut map = state.0.lock().unwrap_or_else(|e| e.into_inner());
 
     // Lazily create the watcher + its debounce/emit consumer thread on first use.
     if !map.contains_key(&project_path) {
@@ -99,9 +100,20 @@ pub async fn set_file_tree_watch(
 /// Stop watching a project's file tree entirely. Called when the Files tab is
 /// hidden, the project changes, or the panel unmounts. Dropping the watcher lets
 /// its consumer thread exit (the event channel sender is dropped with it).
+/// Async so tearing the OS watcher down never runs on the main thread.
 #[tauri::command]
-pub fn stop_file_tree_watch(project_path: String, state: State<'_, FileTreeWatchers>) {
-    state.0.lock().unwrap().remove(&project_path);
+pub async fn stop_file_tree_watch(
+    project_path: String,
+    state: State<'_, FileTreeWatchers>,
+) -> Result<(), String> {
+    let removed = state
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&project_path);
+    // Torn down after the lock is released.
+    drop(removed);
+    Ok(())
 }
 
 /// Own the event channel: block for a change, drain a short debounce window, then

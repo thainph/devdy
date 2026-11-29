@@ -94,6 +94,9 @@ pub async fn serve(config: Config) -> std::io::Result<(RelayHandle, impl std::fu
                 }
                 Err(e) => {
                     tracing::warn!(event = "accept_error", error = %e);
+                    // e.g. EMFILE: retrying at once would spin a core and
+                    // flood the log until a descriptor frees up.
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 }
             }
         }

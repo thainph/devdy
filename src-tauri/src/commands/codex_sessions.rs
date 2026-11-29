@@ -20,8 +20,10 @@ use crate::db::Db;
 use chrono::TimeZone;
 use serde_json::Value;
 use std::fs;
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use tauri::State;
 
 /// `~/.codex/sessions`, the root of the rollout store.
@@ -55,6 +57,39 @@ pub(crate) fn rollout_meta(file: &Path) -> Option<(String, String)> {
     let cwd = p.get("cwd").and_then(|x| x.as_str())?.to_string();
     let id = p.get("id").and_then(|x| x.as_str())?.to_string();
     Some((cwd, id))
+}
+
+/// `rollout_meta` answers by path. A rollout's first line never changes once
+/// written, so a found `(cwd, id)` stays valid; a `None` (subagent/fork, or a
+/// first line not fully written yet) is re-read once the file's size changes.
+static ROLLOUT_META: LazyLock<Mutex<HashMap<PathBuf, MetaEntry>>> = LazyLock::new(Mutex::default);
+
+/// File size when read, and what `rollout_meta` found.
+type MetaEntry = (u64, Option<(String, String)>);
+
+/// Bound on remembered rollouts (paths, not contents); past it the caches are
+/// reset, which only costs one more read of each file.
+const MAX_CACHED_ROLLOUTS: usize = 20_000;
+
+/// [`rollout_meta`], remembered per file (see [`ROLLOUT_META`]): the History
+/// reconcile on every run view otherwise re-opens every rollout in the store.
+pub(crate) fn rollout_meta_cached(file: &Path) -> Option<(String, String)> {
+    let len = fs::metadata(file).ok()?.len();
+    {
+        let cache = ROLLOUT_META.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((seen_len, meta)) = cache.get(file) {
+            if meta.is_some() || *seen_len == len {
+                return meta.clone();
+            }
+        }
+    }
+    let meta = rollout_meta(file);
+    let mut cache = ROLLOUT_META.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= MAX_CACHED_ROLLOUTS {
+        cache.clear();
+    }
+    cache.insert(file.to_path_buf(), (len, meta.clone()));
+    meta
 }
 
 /// The rollout's first line when it is a `session_meta` record. Only that line
@@ -139,18 +174,41 @@ fn all_rollout_files(root: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Rollout path by thread id, as of the last tree walk in [`codex_session_file`].
+static ROLLOUT_PATHS: LazyLock<Mutex<HashMap<String, PathBuf>>> = LazyLock::new(Mutex::default);
+
 /// Locate the rollout file for a thread id. The id is the filename suffix
 /// (`rollout-<ts>-<id>.jsonl`), so match on that rather than reading every file.
+/// A walk of the whole store records every rollout's path, so later lookups
+/// (each run open / resume) skip it while the file is still there.
 pub(crate) fn codex_session_file(session_id: &str) -> Option<PathBuf> {
+    let cached = ROLLOUT_PATHS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session_id)
+        .cloned();
+    if let Some(path) = cached.filter(|p| p.is_file()) {
+        return Some(path);
+    }
     let root = codex_sessions_root()?;
     let suffix = format!("-{}.jsonl", session_id);
-    all_rollout_files(&root)
-        .into_iter()
-        .find(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with(&suffix))
-        })
+    let files = all_rollout_files(&root);
+    {
+        let mut paths = ROLLOUT_PATHS.lock().unwrap_or_else(|e| e.into_inner());
+        paths.clear();
+        if files.len() <= MAX_CACHED_ROLLOUTS {
+            for file in &files {
+                if let Some(id) = thread_id_from_rollout_name(file) {
+                    paths.insert(id, file.clone());
+                }
+            }
+        }
+    }
+    files.into_iter().find(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(&suffix))
+    })
 }
 
 /// Map a Codex `function_call` to a Devdy tool_use `(name, input)`. Shell execs
@@ -384,7 +442,7 @@ pub async fn reconcile_codex_sessions(
             all_rollout_files(&root)
                 .into_iter()
                 .filter_map(|file| {
-                    let (cwd, thread_id) = rollout_meta(&file)?;
+                    let (cwd, thread_id) = rollout_meta_cached(&file)?;
                     (cwd == project_path).then_some((file, thread_id))
                 })
                 .collect::<Vec<_>>()

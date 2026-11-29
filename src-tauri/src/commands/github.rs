@@ -1390,16 +1390,22 @@ async fn fetch_account_review_requests(
         // backoff before giving up on the account. Without this a single flaky
         // response silently drops ALL of the account's PRs until the next manual
         // refresh — the root cause of PRs intermittently vanishing from the inbox.
+        // The later pages count as part of the attempt: a failed one is retried
+        // too, never turned into an empty list.
         let mut last_err: Option<String> = None;
         for attempt in 0u32..3 {
-            match client
+            let fetched = match client
                 .get::<octocrab::Page<SearchPrItem>, _, _>(
                     "/search/issues",
                     Some(&[("q", query), ("per_page", "100")]),
                 )
                 .await
             {
-                Ok(p) => return Ok(client.all_pages(p).await.unwrap_or_default()),
+                Ok(p) => client.all_pages(p).await,
+                Err(e) => Err(e),
+            };
+            match fetched {
+                Ok(items) => return Ok(items),
                 Err(e) => {
                     last_err = Some(e.to_string());
                     // 300ms, 600ms backoff between the 3 attempts.

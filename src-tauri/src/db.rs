@@ -22,14 +22,19 @@ pub async fn init_db(db_path: &Path) -> Result<Db> {
     drop_sync_triggers(&pool).await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
     reconcile_interrupted_runs(&pool).await?;
-    // Best effort: a failed ledger repair must not keep the app from starting.
-    if let Err(e) = crate::runs::usage_cost::repair_cumulative_costs(&pool).await {
+    Ok(pool)
+}
+
+/// One-time / per-pricing-version fixes of the usage ledger. Not needed to
+/// start the app, so it runs in the background after startup (see `lib.rs`).
+/// Best effort: a failure is logged and never stops the app.
+pub async fn repair_usage_ledger(pool: &Db) {
+    if let Err(e) = crate::runs::usage_cost::repair_cumulative_costs(pool).await {
         eprintln!("[db] run_usage cumulative-cost repair failed: {e}");
     }
-    if let Err(e) = crate::runs::usage_cost::reprice_estimates(&pool).await {
+    if let Err(e) = crate::runs::usage_cost::reprice_estimates(pool).await {
         eprintln!("[db] run_usage estimate re-pricing failed: {e}");
     }
-    Ok(pool)
 }
 
 /// Two-way sync (removed) installed change-capture triggers on most tables at
@@ -58,11 +63,30 @@ async fn drop_sync_triggers(pool: &Db) -> Result<()> {
 /// leaving them stuck forever. Their processes did NOT necessarily die with the
 /// app: the background-process tracker (`procs::startup_sweep`) finds and stops
 /// or lists whatever is still alive.
+///
+/// Conductor sessions still marked `running` are closed the same way, with
+/// their run's outcome: none of their runs is live any more (the in-process
+/// end of a run never touched this row), and `reconnect_running` only restores
+/// sessions of live runs — a stopped one is re-registered on its next resume.
 async fn reconcile_interrupted_runs(pool: &Db) -> Result<()> {
+    let now = chrono::Utc::now().to_rfc3339();
     sqlx::query("UPDATE runs SET status = 'cancelled', finished_at = ? WHERE status = 'running'")
-        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(&now)
         .execute(pool)
         .await?;
+    sqlx::query(
+        "UPDATE conductor_sessions SET
+           status = CASE (SELECT r.status FROM runs r WHERE r.id = conductor_sessions.id)
+                      WHEN 'done' THEN 'done'
+                      WHEN 'failed' THEN 'failed'
+                      WHEN 'error' THEN 'failed'
+                      ELSE 'cancelled' END,
+           finished_at = COALESCE((SELECT r.finished_at FROM runs r WHERE r.id = conductor_sessions.id), ?)
+         WHERE status = 'running'",
+    )
+    .bind(&now)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -72,6 +96,48 @@ mod tests {
 
     async fn count(pool: &Db, sql: &str) -> i64 {
         sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+    }
+
+    /// Startup closes the conductor sessions left `running`, with their run's
+    /// outcome, so `reconnect_running` restores none of them.
+    #[tokio::test]
+    async fn reconcile_closes_conductor_sessions_of_stopped_runs() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        sqlx::query("INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'P', '/tmp/p1', 'x')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (id, status) in [("live", "running"), ("ok", "done"), ("bad", "failed")] {
+            sqlx::query(
+                "INSERT INTO runs (id, project_id, type, status, engine, created_at, finished_at)
+                 VALUES (?, 'p1', 'session', ?, 'claude', 'c', CASE WHEN ? = 'running' THEN NULL ELSE 'f' END)",
+            )
+            .bind(id)
+            .bind(status)
+            .bind(status)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO conductor_sessions (id, project_id, status, created_at) VALUES (?, 'p1', 'running', 'c')",
+            )
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        reconcile_interrupted_runs(&pool).await.unwrap();
+        let rows: Vec<(String, String, Option<String>)> =
+            sqlx::query_as("SELECT id, status, finished_at FROM conductor_sessions ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(rows[0].0, "bad");
+        assert_eq!((rows[0].1.as_str(), rows[0].2.as_deref()), ("failed", Some("f")));
+        assert_eq!(rows[1].1, "cancelled", "the interrupted run's session");
+        assert!(rows[1].2.is_some());
+        assert_eq!((rows[2].1.as_str(), rows[2].2.as_deref()), ("done", Some("f")));
     }
 
     /// A DB that had sync installed (migrated up to 0072, a runtime capture
