@@ -1,12 +1,17 @@
 //! Text encoding detection and loss-aware conversion.
 use encoding_rs::{Encoding, UTF_16BE, UTF_16LE, UTF_8};
 
+/// Detected encoding, confidence, and leading byte-order mark length.
 pub struct Detected {
+    /// Encoding selected for decoding.
     pub encoding: &'static Encoding,
+    /// Whether detection is confident.
     pub confident: bool,
+    /// Number of bytes occupied by the byte-order mark.
     pub bom_len: usize,
 }
 
+/// Resolve a standard encoding label.
 pub fn by_label(label: &str) -> Option<&'static Encoding> {
     Encoding::for_label(label.trim().as_bytes())
 }
@@ -39,6 +44,7 @@ pub fn html_encoding(bytes: &[u8]) -> Option<&'static Encoding> {
     None
 }
 
+/// Detect a text encoding, honoring BOMs and HTML declarations.
 pub fn detect(bytes: &[u8], is_html: bool) -> Detected {
     if let Some((encoding, bom_len)) = Encoding::for_bom(bytes) {
         return Detected {
@@ -93,6 +99,7 @@ pub fn detect(bytes: &[u8], is_html: bool) -> Detected {
     }
 }
 
+/// Decode bytes and remove a matching byte-order mark.
 pub fn decode(bytes: &[u8], enc: &'static Encoding) -> String {
     let bytes = match Encoding::for_bom(bytes) {
         Some((bom_enc, len)) if bom_enc == enc => &bytes[len..],
@@ -101,6 +108,7 @@ pub fn decode(bytes: &[u8], enc: &'static Encoding) -> String {
     enc.decode_without_bom_handling(bytes).0.into_owned()
 }
 
+/// Encode text without silently replacing unmappable characters.
 pub fn encode(text: &str, enc: &'static Encoding, with_bom: bool) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     if enc == UTF_16LE || enc == UTF_16BE {
@@ -137,22 +145,86 @@ pub fn encode(text: &str, enc: &'static Encoding, with_bom: bool) -> Result<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn detects_and_roundtrips_encodings() {
+    fn shift_jis_csv() {
         let sjis = by_label("shift_jis").unwrap();
-        let csv = "名前,値\r\n東京,大阪\r\n";
-        let bytes = encode(csv, sjis, false).unwrap();
+        let bytes = encode("名前,値\r\n東京,大阪\r\n", sjis, false).unwrap();
         assert_eq!(detect(&bytes, false).encoding, sjis);
-        assert_eq!(decode(&bytes, sjis), csv);
-        assert!(encode("😀", sjis, false).unwrap_err().contains("UTF-8"));
+    }
+
+    #[test]
+    fn utf16le_with_bom() {
+        let bytes = encode("hello world", UTF_16LE, true).unwrap();
+        let found = detect(&bytes, false);
+        assert_eq!((found.encoding, found.bom_len), (UTF_16LE, 2));
+    }
+
+    #[test]
+    fn utf16le_without_bom() {
+        let bytes = encode("hello world", UTF_16LE, false).unwrap();
+        let found = detect(&bytes, false);
+        assert_eq!((found.encoding, found.bom_len), (UTF_16LE, 0));
+    }
+
+    #[test]
+    fn utf16be() {
         for bom in [true, false] {
-            let bytes = encode("hello world", UTF_16LE, bom).unwrap();
-            let detected = detect(&bytes, false);
-            assert_eq!(detected.encoding, UTF_16LE);
-            assert_eq!(detected.bom_len, if bom { 2 } else { 0 });
-            assert_eq!(decode(&bytes, detected.encoding), "hello world");
+            let bytes = encode("hello world", UTF_16BE, bom).unwrap();
+            let found = detect(&bytes, false);
+            assert_eq!(found.encoding, UTF_16BE);
+            assert_eq!(found.bom_len, if bom { 2 } else { 0 });
         }
-        assert_eq!(detect(b"\xef\xbb\xbfhello", false).bom_len, 3);
-        assert_eq!(detect(b"<meta charset=shift_jis>", true).encoding, sjis);
+    }
+
+    #[test]
+    fn utf8_bom() {
+        let found = detect(b"\xef\xbb\xbfhello", false);
+        assert_eq!((found.encoding, found.bom_len), (UTF_8, 3));
+        assert_eq!(decode(b"\xef\xbb\xbfhello", found.encoding), "hello");
+    }
+
+    #[test]
+    fn html_meta_charset() {
+        assert_eq!(
+            detect(b"<meta charset=shift_jis>", true).encoding,
+            by_label("shift_jis").unwrap()
+        );
+    }
+
+    #[test]
+    fn html_meta_http_equiv() {
+        assert_eq!(
+            detect(
+                b"<meta http-equiv=\"Content-Type\" content=\"text/html; charset=Shift_JIS\">",
+                true
+            )
+            .encoding,
+            by_label("shift_jis").unwrap()
+        );
+    }
+
+    #[test]
+    fn shift_jis_roundtrip() {
+        let sjis = by_label("shift_jis").unwrap();
+        let text = "名前,値\r\n東京,大阪\r\n";
+        assert_eq!(decode(&encode(text, sjis, false).unwrap(), sjis), text);
+    }
+
+    #[test]
+    fn emoji_cannot_be_encoded_as_shift_jis() {
+        assert!(encode("😀", by_label("shift_jis").unwrap(), false)
+            .unwrap_err()
+            .contains("UTF-8"));
+    }
+
+    #[test]
+    fn utf16_roundtrip() {
+        for enc in [UTF_16LE, UTF_16BE] {
+            for bom in [true, false] {
+                let text = "Hello 日本語 😀";
+                assert_eq!(decode(&encode(text, enc, bom).unwrap(), enc), text);
+            }
+        }
     }
 }

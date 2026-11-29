@@ -827,6 +827,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn writes_and_reads_shift_jis() {
+        let path = std::env::temp_dir().join(format!("devdy-sjis-{}-{}.csv", std::process::id(), rand::random::<u64>()));
+        let filename = path.to_str().unwrap();
+        let project = env!("CARGO_MANIFEST_DIR");
+        let sjis = encoding::by_label("shift_jis").unwrap();
+        std::fs::write(&path, encoding::encode("名前,値\r\n東京,大阪\r\n", sjis, false).unwrap()).unwrap();
+        let text = "名前,値\r\n大阪,東京\r\n";
+        write_within(project, filename, text, Some("shift_jis")).unwrap();
+        assert_eq!(read_within(project, filename, Some("shift_jis")).unwrap().content, text);
+        assert_eq!(std::fs::read(&path).unwrap(), encoding::encode(text, sjis, false).unwrap());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn preserves_encoding_and_bom_on_write() {
         let path = std::env::temp_dir().join(format!("devdy-encoding-{}-{}.txt", std::process::id(), rand::random::<u64>()));
         let project = env!("CARGO_MANIFEST_DIR");

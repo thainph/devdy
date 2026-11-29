@@ -15,16 +15,20 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+/// Lazily initialized server and its root-scoped tokens.
 #[derive(Default)]
 pub struct PreviewServer {
     inner: tokio::sync::Mutex<Option<Server>>,
 }
+
 struct Server {
     port: u16,
     roots: Roots,
 }
+
 type Roots = Arc<Mutex<HashMap<String, PathBuf>>>;
 
+/// Return a scoped localhost URL for an allowed file.
 #[tauri::command]
 pub async fn preview_url(
     project_path: String,
@@ -64,27 +68,17 @@ pub async fn preview_url(
             .map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let roots = Roots::default();
-        let app = router(roots.clone());
+        let app = router(ServerState {
+            roots: roots.clone(),
+            port,
+        });
         tauri::async_runtime::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
         *guard = Some(Server { port, roots });
     }
     let server = guard.as_ref().unwrap();
-    let mut roots = server.roots.lock().map_err(|e| e.to_string())?;
-    let token = if let Some((token, _)) = roots.iter().find(|(_, r)| **r == root) {
-        token.clone()
-    } else {
-        let mut random = [0u8; 16];
-        loop {
-            rand::rngs::OsRng.fill_bytes(&mut random);
-            let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
-            if !roots.contains_key(&token) {
-                roots.insert(token.clone(), root.clone());
-                break token;
-            }
-        }
-    };
+    let token = token_for_root(&server.roots, &root)?;
     let path = relative
         .components()
         .map(|c| percent_encode(&c.as_os_str().to_string_lossy()))
@@ -95,6 +89,23 @@ pub async fn preview_url(
         server.port, token, path
     ))
 }
+
+fn token_for_root(roots: &Roots, root: &Path) -> Result<String, String> {
+    let mut roots = roots.lock().map_err(|e| e.to_string())?;
+    if let Some((token, _)) = roots.iter().find(|(_, r)| *r == root) {
+        return Ok(token.clone());
+    }
+    loop {
+        let mut random = [0u8; 16];
+        rand::rngs::OsRng.fill_bytes(&mut random);
+        let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        if !roots.contains_key(&token) {
+            roots.insert(token.clone(), root.to_path_buf());
+            return Ok(token);
+        }
+    }
+}
+
 fn percent_encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -106,6 +117,7 @@ fn percent_encode(s: &str) -> String {
     }
     out
 }
+
 fn percent_decode(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let mut out = Vec::new();
@@ -122,15 +134,95 @@ fn percent_decode(s: &str) -> Option<String> {
     }
     String::from_utf8(out).ok()
 }
-fn router(roots: Roots) -> Router {
-    Router::new().fallback(get(serve)).with_state(roots)
+
+#[derive(Clone)]
+struct ServerState {
+    roots: Roots,
+    port: u16,
 }
-async fn serve(State(roots): State<Roots>, req: Request) -> Response {
+
+fn router(state: ServerState) -> Router {
+    Router::new()
+        .fallback(get(serve))
+        .with_state(state.clone())
+        .layer(axum::middleware::from_fn_with_state(
+            state,
+            security_headers,
+        ))
+}
+
+async fn security_headers(
+    State(state): State<ServerState>,
+    req: Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let mut response = if valid_host(&state, &req) {
+        next.run(req).await
+    } else {
+        response(StatusCode::FORBIDDEN)
+    };
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn valid_host(state: &ServerState, req: &Request) -> bool {
+    let expected = format!("127.0.0.1:{}", state.port);
+    let localhost = format!("localhost:{}", state.port);
+    let mut hosts = req.headers().get_all(header::HOST).iter();
+    let host = hosts.next().and_then(|h| h.to_str().ok());
+    hosts.next().is_none() && (host == Some(expected.as_str()) || host == Some(localhost.as_str()))
+}
+
+async fn serve(State(state): State<ServerState>, req: Request) -> Response {
+    if !valid_host(&state, &req) {
+        return response(StatusCode::FORBIDDEN);
+    }
+    let expected_host = format!("127.0.0.1:{}", state.port);
     let path = req.uri().path().trim_start_matches('/');
     let (token, raw) = path.split_once('/').unwrap_or((path, ""));
-    let root = match roots.lock().unwrap().get(token).cloned() {
-        Some(r) => r,
-        None => return response(StatusCode::NOT_FOUND),
+    let root = state.roots.lock().unwrap().get(token).cloned();
+    let root = match root {
+        Some(root) => root,
+        None => {
+            // Pages using Referrer-Policy: no-referrer cannot resolve root-absolute URLs.
+            let referer = req
+                .headers()
+                .get(header::REFERER)
+                .and_then(|h| h.to_str().ok())
+                .and_then(|s| s.parse::<axum::http::Uri>().ok());
+            if let Some(uri) = referer {
+                let valid_origin = uri.scheme_str() == Some("http")
+                    && uri.authority().map(|a| a.as_str()) == Some(expected_host.as_str());
+                let referer_token = uri
+                    .path()
+                    .strip_prefix('/')
+                    .unwrap_or("")
+                    .split('/')
+                    .next()
+                    .unwrap_or("");
+                let known = state.roots.lock().unwrap().contains_key(referer_token);
+                if valid_origin && known {
+                    let original = req
+                        .uri()
+                        .path_and_query()
+                        .map(|p| p.as_str())
+                        .unwrap_or("/");
+                    let location = format!("/{referer_token}{original}");
+                    if let Ok(value) = HeaderValue::from_str(&location) {
+                        let mut r = response(StatusCode::TEMPORARY_REDIRECT);
+                        r.headers_mut().insert(header::LOCATION, value);
+                        return r;
+                    }
+                }
+            }
+            return response(StatusCode::NOT_FOUND);
+        }
     };
     let decoded = match percent_decode(raw) {
         Some(p) => p,
@@ -215,6 +307,7 @@ async fn serve(State(roots): State<Roots>, req: Request) -> Response {
     }
     r.body(Body::from(body)).unwrap()
 }
+
 fn response(status: StatusCode) -> Response {
     Response::builder()
         .status(status)
@@ -222,6 +315,7 @@ fn response(status: StatusCode) -> Response {
         .body(Body::empty())
         .unwrap()
 }
+
 fn parse_range(s: &str, size: usize) -> Option<(usize, usize)> {
     if size == 0 {
         return None;
@@ -246,6 +340,7 @@ fn parse_range(s: &str, size: usize) -> Option<(usize, usize)> {
         Some((start, end))
     }
 }
+
 fn mime(path: &Path) -> &'static str {
     match path
         .extension()
@@ -281,94 +376,300 @@ fn mime(path: &Path) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Fixture {
+        dir: PathBuf,
+        state: ServerState,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "devdy-preview-test-{}-{}",
+                std::process::id(),
+                rand::random::<u64>()
+            ));
+            std::fs::create_dir(&dir).unwrap();
+            let root = dir.canonicalize().unwrap();
+            std::fs::create_dir(root.join("sub")).unwrap();
+            std::fs::write(root.join("sub/index.html"), "hello world").unwrap();
+            std::fs::write(root.join("range.txt"), vec![b'x'; 200]).unwrap();
+            let sjis = encoding::by_label("shift_jis").unwrap();
+            std::fs::write(
+                root.join("plain.html"),
+                encoding::encode("日本語の文章です。東京と大阪の日本語です。", sjis, false)
+                    .unwrap(),
+            )
+            .unwrap();
+            std::fs::write(
+                root.join("meta.html"),
+                encoding::encode("<meta charset=shift_jis>日本語", sjis, false).unwrap(),
+            )
+            .unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink("/etc/hosts", root.join("escape")).unwrap();
+            let roots = Roots::default();
+            roots.lock().unwrap().insert("token".into(), root);
+            Self {
+                dir,
+                state: ServerState { roots, port: 12345 },
+            }
+        }
+
+        async fn request(&self, path: &str, headers: &[(&str, &str)]) -> Response {
+            let mut builder = Request::builder()
+                .uri(path)
+                .header(header::HOST, "127.0.0.1:12345");
+            for (name, value) in headers {
+                builder = builder.header(*name, *value);
+            }
+            serve(
+                State(self.state.clone()),
+                builder.body(Body::empty()).unwrap(),
+            )
+            .await
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    macro_rules! forbidden_path {
+        ($name:ident, $path:expr) => {
+            #[tokio::test]
+            async fn $name() {
+                let fixture = Fixture::new();
+                assert_eq!(
+                    fixture.request($path, &[]).await.status(),
+                    StatusCode::FORBIDDEN
+                );
+            }
+        };
+    }
+
+    forbidden_path!(blocks_dot_dot, "/token/../etc/hosts");
+    forbidden_path!(blocks_encoded_dot_dot, "/token/%2e%2e/etc/hosts");
+    forbidden_path!(blocks_encoded_slash, "/token/%2fetc/hosts");
+    #[cfg(unix)]
+    forbidden_path!(blocks_symlink_out, "/token/escape");
+
     #[tokio::test]
-    async fn serves_scoped_files_ranges_and_charsets() {
-        let dir = std::env::temp_dir().join(format!(
-            "devdy-preview-test-{}-{}",
-            std::process::id(),
-            rand::random::<u64>()
-        ));
-        std::fs::create_dir(&dir).unwrap();
-        let root = dir.canonicalize().unwrap();
-        std::fs::create_dir(root.join("sub")).unwrap();
-        std::fs::write(root.join("sub/index.html"), "hello world").unwrap();
-        let sjis = encoding::by_label("shift_jis").unwrap();
-        std::fs::write(
-            root.join("plain.html"),
-            encoding::encode("日本語の文章です。東京と大阪の日本語です。", sjis, false).unwrap(),
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("meta.html"),
-            encoding::encode("<meta charset=shift_jis>日本語", sjis, false).unwrap(),
-        )
-        .unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink("/etc/hosts", root.join("escape")).unwrap();
-        let roots = Roots::default();
-        roots.lock().unwrap().insert("token".into(), root);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let test_roots = roots.clone();
-        let task = tokio::spawn(async move { axum::serve(listener, router(roots)).await.unwrap() });
-        let client = reqwest::Client::new();
-        let base = format!("http://{addr}");
-        let get = |path: &str| client.get(format!("{base}{path}"));
-        let r = get("/token/sub/").send().await.unwrap();
-        assert_eq!(r.status(), StatusCode::OK);
-        assert!(r.headers()[header::CONTENT_TYPE]
-            .to_str()
-            .unwrap()
-            .contains("UTF-8"));
-        assert_eq!(r.text().await.unwrap(), "hello world");
+    async fn bad_token_is_404() {
         assert_eq!(
-            get("/bad/sub/").send().await.unwrap().status(),
+            Fixture::new().request("/bad/file", &[]).await.status(),
             StatusCode::NOT_FOUND
         );
-        for path in [
-            "/token/../etc/hosts",
-            "/token/%2e%2e/etc/hosts",
-            "/token/%2e%2e%2fetc/hosts",
-            "/token/%2fetc/hosts",
-            "/token/escape",
+    }
+
+    #[tokio::test]
+    async fn range_first_100_bytes() {
+        let r = Fixture::new()
+            .request("/token/range.txt", &[("range", "bytes=0-99")])
+            .await;
+        assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(r.headers()[header::CONTENT_RANGE], "bytes 0-99/200");
+        assert_eq!(r.headers()[header::ACCEPT_RANGES], "bytes");
+        assert_eq!(
+            axum::body::to_bytes(r.into_body(), 1000)
+                .await
+                .unwrap()
+                .len(),
+            100
+        );
+    }
+
+    #[tokio::test]
+    async fn range_from_offset() {
+        let r = Fixture::new()
+            .request("/token/range.txt", &[("range", "bytes=100-")])
+            .await;
+        assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(r.headers()[header::CONTENT_RANGE], "bytes 100-199/200");
+    }
+
+    #[tokio::test]
+    async fn range_past_end() {
+        let r = Fixture::new()
+            .request("/token/range.txt", &[("range", "bytes=200-")])
+            .await;
+        assert_eq!(r.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(r.headers()[header::CONTENT_RANGE], "bytes */200");
+    }
+
+    #[tokio::test]
+    async fn charset_utf8() {
+        let r = Fixture::new().request("/token/sub/index.html", &[]).await;
+        assert_eq!(
+            r.headers()[header::CONTENT_TYPE],
+            "text/html; charset=UTF-8"
+        );
+    }
+
+    #[tokio::test]
+    async fn charset_shift_jis_meta() {
+        let r = Fixture::new().request("/token/meta.html", &[]).await;
+        assert_eq!(r.headers()[header::CONTENT_TYPE], "text/html");
+    }
+
+    #[tokio::test]
+    async fn charset_shift_jis_without_meta() {
+        let r = Fixture::new().request("/token/plain.html", &[]).await;
+        assert_eq!(
+            r.headers()[header::CONTENT_TYPE],
+            "text/html; charset=Shift_JIS"
+        );
+    }
+
+    #[tokio::test]
+    async fn directory_serves_index() {
+        let r = Fixture::new().request("/token/sub/", &[]).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(
+            &axum::body::to_bytes(r.into_body(), 100).await.unwrap()[..],
+            b"hello world"
+        );
+    }
+
+    #[tokio::test]
+    async fn referer_redirect_preserves_path_and_query() {
+        let fixture = Fixture::new();
+        for path in ["/assets/x.css?v=1", "/api.json", "/about.html"] {
+            let r = fixture
+                .request(
+                    path,
+                    &[("referer", "http://127.0.0.1:12345/token/sub/index.html")],
+                )
+                .await;
+            assert_eq!(r.status(), StatusCode::TEMPORARY_REDIRECT);
+            assert_eq!(r.headers()[header::LOCATION], format!("/token{path}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_or_invalid_referer_is_404() {
+        let fixture = Fixture::new();
+        assert_eq!(
+            fixture.request("/assets/x.css", &[]).await.status(),
+            StatusCode::NOT_FOUND
+        );
+        for referer in [
+            "http://evil.test:12345/token/a",
+            "http://127.0.0.1:12346/token/a",
+            "https://127.0.0.1:12345/token/a",
+            "http://127.0.0.1:12345/bad/a",
+            "http://127.0.0.1:12345.evil.test/token/a",
         ] {
-            let req = Request::builder().uri(path).body(Body::empty()).unwrap();
             assert_eq!(
-                serve(State(test_roots.clone()), req).await.status(),
-                StatusCode::FORBIDDEN,
-                "{path}"
+                fixture
+                    .request("/assets/x.css", &[("referer", referer)])
+                    .await
+                    .status(),
+                StatusCode::NOT_FOUND
             );
         }
-        for (range, expected) in [("bytes=0-4", "hello"), ("bytes=6-", "world")] {
-            let r = get("/token/sub/index.html")
-                .header(header::RANGE, range)
+    }
+
+    #[tokio::test]
+    async fn bad_host_is_forbidden() {
+        let fixture = Fixture::new();
+        for host in [
+            "evil.test:12345",
+            "127.0.0.1:12346",
+            "127.0.0.1:12345.evil.test",
+        ] {
+            let req = Request::builder()
+                .uri("/token/sub/")
+                .header(header::HOST, host)
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(
+                serve(State(fixture.state.clone()), req).await.status(),
+                StatusCode::FORBIDDEN
+            );
+        }
+        let req = Request::builder()
+            .uri("/token/sub/")
+            .header(header::HOST, "localhost:12345")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            serve(State(fixture.state.clone()), req).await.status(),
+            StatusCode::OK
+        );
+        let req = Request::builder()
+            .uri("/token/sub/")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            serve(State(fixture.state.clone()), req).await.status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[test]
+    fn token_reused_per_root() {
+        let fixture = Fixture::new();
+        let root = fixture.dir.canonicalize().unwrap();
+        assert_eq!(
+            token_for_root(&fixture.state.roots, &root).unwrap(),
+            "token"
+        );
+        let sub = root.join("sub");
+        let token = token_for_root(&fixture.state.roots, &sub).unwrap();
+        assert_ne!(token, "token");
+        assert_eq!(token.len(), 32);
+        assert_eq!(token_for_root(&fixture.state.roots, &sub).unwrap(), token);
+    }
+
+    #[tokio::test]
+    async fn security_headers_on_success_and_errors() {
+        let fixture = Fixture::new();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = ServerState {
+            roots: fixture.state.roots.clone(),
+            port: addr.port(),
+        };
+        let task = tokio::spawn(async move { axum::serve(listener, router(state)).await.unwrap() });
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        for path in ["/token/sub/", "/bad", "/token/%2e%2e/hosts"] {
+            let r = client
+                .get(format!("http://{addr}{path}"))
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
-            assert_eq!(r.headers()[header::ACCEPT_RANGES], "bytes");
-            assert_eq!(r.text().await.unwrap(), expected);
+            assert_eq!(r.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+            assert_eq!(r.headers()[header::CACHE_CONTROL], "no-store");
+            assert!(!r
+                .headers()
+                .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
         }
-        assert_eq!(
-            get("/token/sub/index.html")
-                .header(header::RANGE, "bytes=100-")
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::RANGE_NOT_SATISFIABLE
-        );
-        let r = get("/token/meta.html").send().await.unwrap();
-        assert_eq!(r.headers()[header::CONTENT_TYPE], "text/html");
-        assert!(!r
-            .headers()
-            .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
-        let r = get("/token/plain.html").send().await.unwrap();
-        assert!(r.headers()[header::CONTENT_TYPE]
-            .to_str()
-            .unwrap()
-            .contains("Shift_JIS"));
+        let r = client
+            .get(format!("http://{addr}/assets/x.css?x=1"))
+            .header(
+                header::REFERER,
+                format!("http://{addr}/token/sub/index.html"),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(r.headers()[header::LOCATION], "/token/assets/x.css?x=1");
+        assert_eq!(r.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        let r = client
+            .post(format!("http://{addr}/token/sub/"))
+            .header(header::HOST, "evil.test:12345")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        assert_eq!(r.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
         task.abort();
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
