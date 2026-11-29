@@ -62,30 +62,22 @@ function loadListDensity(): ListDensity {
 }
 
 /**
- * Worker-panel timeline: collapsed to a one-line header by default; when open,
- * its height (px) is user-resizable. Both persist across restarts.
+ * The run view's right-hand side panel (Worker, Messages, Changed files, Bash
+ * commands…) that is open, global across sessions and persisted. `undefined`
+ * means the user never picked one: the run view then opens Worker for a
+ * session that has workers. An explicit close is stored as `'none'`.
  */
-const TIMELINE_OPEN_KEY = 'devdy.workerTimelineOpen'
-const TIMELINE_HEIGHT_KEY = 'devdy.workerTimelineHeight'
-export const TIMELINE_MIN_HEIGHT = 80
-const TIMELINE_DEFAULT_HEIGHT = 192
+const SIDE_PANEL_KEY = 'devdy.sidePanel'
+// The worker timeline these panels replaced; its flags are cleared once.
+const LEGACY_TIMELINE_KEYS = ['devdy.workerTimelineOpen', 'devdy.workerTimelineHeight']
 
-function loadTimelineOpen(): boolean {
+function loadSidePanel(): string | undefined {
   try {
-    return localStorage.getItem(TIMELINE_OPEN_KEY) === '1'
+    for (const k of LEGACY_TIMELINE_KEYS) localStorage.removeItem(k)
+    return localStorage.getItem(SIDE_PANEL_KEY) ?? undefined
   } catch {
-    return false
+    return undefined
   }
-}
-
-function loadTimelineHeight(): number {
-  try {
-    const n = Number(localStorage.getItem(TIMELINE_HEIGHT_KEY))
-    if (Number.isFinite(n) && n >= TIMELINE_MIN_HEIGHT) return Math.round(n)
-  } catch {
-    /* storage unavailable — fall through to the default */
-  }
-  return TIMELINE_DEFAULT_HEIGHT
 }
 
 function loadSidebarHidden(): boolean {
@@ -146,24 +138,13 @@ export const useUILayoutStore = defineStore('uiLayout', () => {
     }
   }
 
-  const timelineOpen = ref(loadTimelineOpen())
-  const timelineHeight = ref(loadTimelineHeight())
+  const sidePanel = ref<string | undefined>(loadSidePanel())
 
-  function setTimelineOpen(open: boolean) {
-    timelineOpen.value = open
+  /** `null` closes the panel (remembered as an explicit close). */
+  function setSidePanel(id: string | null) {
+    sidePanel.value = id ?? 'none'
     try {
-      if (open) localStorage.setItem(TIMELINE_OPEN_KEY, '1')
-      else localStorage.removeItem(TIMELINE_OPEN_KEY)
-    } catch {
-      /* storage unavailable — the in-memory flag still works for this session */
-    }
-  }
-
-  /** Callers clamp the upper bound (it depends on the panel's height). */
-  function setTimelineHeight(px: number) {
-    timelineHeight.value = Math.max(TIMELINE_MIN_HEIGHT, Math.round(px))
-    try {
-      localStorage.setItem(TIMELINE_HEIGHT_KEY, String(timelineHeight.value))
+      localStorage.setItem(SIDE_PANEL_KEY, sidePanel.value)
     } catch {
       /* storage unavailable — the in-memory value still works for this session */
     }
@@ -180,9 +161,7 @@ export const useUILayoutStore = defineStore('uiLayout', () => {
     toggleSidebar,
     listDensity,
     setListDensity,
-    timelineOpen,
-    setTimelineOpen,
-    timelineHeight,
-    setTimelineHeight,
+    sidePanel,
+    setSidePanel,
   }
 })

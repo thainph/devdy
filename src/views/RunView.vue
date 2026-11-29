@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, shallowRef, computed, onMounted, onBeforeUnmount, onUnmounted, onActivated, onDeactivated, watch, nextTick, type ComponentPublicInstance } from 'vue'
+import { ref, shallowRef, markRaw, computed, onMounted, onBeforeUnmount, onUnmounted, onActivated, onDeactivated, watch, nextTick, type ComponentPublicInstance } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { useProjectsStore, type Repo } from '@/stores/projects'
@@ -33,14 +33,14 @@ import {
   Play, Square, GitPullRequest, Bug,
   Cpu, Terminal, FileText, RotateCcw,
   Send, MessageSquare, Trash2, Settings, Code2, FolderClosed, FolderOpen, Sparkles,
-  ChevronDown, ChevronUp, Maximize2, Minimize2,
+  ChevronDown, Maximize2, Minimize2,
   X, Paperclip,
   ShieldQuestion, MessageCircleQuestion,
   Pin, Shield, Pencil, Check, Github, Gitlab, UserCircle,
   HardDrive, Cloud, CloudCog, Languages, StickyNote, ListTodo, FolderTree, Loader2,
-  Network, GitBranch, ChevronLeft, ChevronRight,
+  Network, GitBranch, FilePen, SquareTerminal,
   Plus, ArrowUpDown,
-  KeyRound, SquareArrowOutUpRight, History, SlidersHorizontal, MoreHorizontal, Minus
+  KeyRound, SquareArrowOutUpRight, History
 } from 'lucide-vue-next'
 import { onClickOutside } from '@vueuse/core'
 import AppSelect from '@/components/AppSelect.vue'
@@ -53,7 +53,6 @@ import { linkTargetRun, type LinkTarget } from '@/lib/sessionLinks'
 import SavedPromptPicker from '@/components/SavedPromptPicker.vue'
 import StreamLog from '@/components/StreamLog.vue'
 import TranslatePopover from '@/components/TranslatePopover.vue'
-import MentionedFiles from '@/components/MentionedFiles.vue'
 import ContextMeter from '@/components/ContextMeter.vue'
 import BudgetBadge from '@/components/BudgetBadge.vue'
 import RunAttentionBanner from '@/components/RunAttentionBanner.vue'
@@ -66,7 +65,14 @@ import {
 import { runRefLine } from '@/lib/runRef'
 import FileTree from '@/components/FileTree.vue'
 import { nativeDropPoint, treeDropTargetAt } from '@/lib/fileTreeDnd'
-import ConductorWorkerPanel from '@/components/conductor/ConductorWorkerPanel.vue'
+import SidePanelStrip from '@/components/sidePanels/SidePanelStrip.vue'
+import WorkerSidePanel from '@/components/sidePanels/WorkerSidePanel.vue'
+import MessagesSidePanel from '@/components/sidePanels/MessagesSidePanel.vue'
+import FilesSidePanel from '@/components/sidePanels/FilesSidePanel.vue'
+import BashSidePanel from '@/components/sidePanels/BashSidePanel.vue'
+import type { SidePanelDef } from '@/components/sidePanels/types'
+import { changedFiles } from '@/lib/toolFiles'
+import { bashHistory } from '@/lib/bashHistory'
 import WorkerBulkSettingsModal from '@/components/conductor/WorkerBulkSettingsModal.vue'
 import { useConductorStore } from '@/stores/conductor'
 import { Button, Input, Badge, Modal, ContextMenu, DropdownMenu, DropdownItem, DropdownSeparator } from '@/components/ui'
@@ -715,6 +721,21 @@ async function loadHistoryToolEntries(runId: string) {
   }
 }
 
+// Bash / BashOutput entries covering the whole persisted run, WITH their
+// output (capped by the backend) and result timestamps — the Bash commands
+// panel's source for a persisted run. Same fire-and-forget contract as
+// `loadHistoryToolEntries`; a live run reads `liveEntries` instead.
+const historyBashEntries = shallowRef<StreamEntry[]>([])
+async function loadHistoryBashEntries(runId: string) {
+  try {
+    const records = await runsStore.getRunBashRecords(runId)
+    if (viewingLogRunId.value !== runId) return
+    historyBashEntries.value = parseStreamLogWindow(records).entries
+  } catch {
+    if (viewingLogRunId.value === runId) historyBashEntries.value = []
+  }
+}
+
 // Load the window just older than what's on screen and prepend it, preserving
 // the viewport: older entries push everything down, so bump scrollTop by exactly
 // the height they added (measured across the next frame) and the content the
@@ -922,7 +943,6 @@ async function onWorkerSettingsApplied() {
 // at a glance. (Distinct from `conductorMaxWorkers`, the launch default applied
 // when a fresh session sends its first message.)
 const conductorWorkerCap = computed(() => conductorStore.detail?.session?.max_workers ?? 0)
-const conductorEvents = computed(() => conductorStore.detail?.events ?? [])
 // The conductor the worker panel is anchored to for the open run: the run itself
 // when it's a conductor, otherwise its parent conductor when the open run is a
 // worker (so viewing a worker in-place keeps the panel + its sibling list alive).
@@ -933,38 +953,13 @@ const conductorAnchorId = computed<string | null>(() => {
   const meta = runsStore.runMeta.get(id) ?? runsStore.runs.find((r) => r.id === id)
   return meta?.conductor_run_id ?? id
 })
-// ── Worker panel open/rail ──────────────────────────────────────────────────
-// Auto: a session with no workers sits as the thin rail; it opens by itself
-// once a worker appears. A manual toggle is remembered per session (anchor id)
-// for this app run and then always wins — it never auto-flips back.
 // The worker count also reads the run list (stable across session switches),
-// so the panel doesn't flash to the rail while the new detail is loading.
-const workerPanelChoice = ref(new Map<string, boolean>())
+// so the side panel's default doesn't flip while the new detail is loading.
 const anchorWorkerCount = computed(() => {
   const id = conductorAnchorId.value
   const fromRuns = id ? runsStore.runs.filter((r) => r.conductor_run_id === id).length : 0
   return Math.max(conductorWorkers.value.length, fromRuns)
 })
-// While the body is narrow the panel floats over the chat when expanded, so it
-// starts on the rail there and its open state is not remembered.
-const workerOverlay = ref(false)
-watch(bodyNarrow, () => {
-  workerOverlay.value = false
-})
-const workerPanelOpen = computed(() => {
-  if (bodyNarrow.value) return workerOverlay.value
-  const id = conductorAnchorId.value
-  const manual = id ? workerPanelChoice.value.get(id) : undefined
-  return manual ?? anchorWorkerCount.value > 0
-})
-function setWorkerPanelOpen(open: boolean) {
-  if (bodyNarrow.value) {
-    workerOverlay.value = open
-    return
-  }
-  const id = conductorAnchorId.value
-  if (id) workerPanelChoice.value.set(id, open)
-}
 
 // Conductor ids that currently have at least one worker streaming. A conductor's
 // own status can be 'done' (it finished planning) while its workers keep running,
@@ -1364,6 +1359,14 @@ const isViewingHistory = computed(() => !!viewingLogRunId.value)
 const mentionedFileEntries = computed(() =>
   isViewingHistory.value ? historyToolEntries.value : liveEntries.value,
 )
+const sessionChangedFiles = computed(() => changedFiles(mentionedFileEntries.value))
+// The Bash panel's commands: same live-vs-persisted split, but a persisted run
+// reads its own scan, which keeps the output `get_run_tool_records` strips.
+const sessionBashCommands = computed(() =>
+  bashHistory(isViewingHistory.value ? historyBashEntries.value : liveEntries.value, {
+    live: !isViewingHistory.value && currentStatus.value === 'running',
+  }),
+)
 const hasLiveOutput = computed(
   () => liveOutputLines.value.length > 0 || liveEntries.value.length > 0 || currentStatus.value === 'running'
 )
@@ -1566,7 +1569,7 @@ const {
 // scanned from the log in Rust and parsed with the SAME parser (see
 // `loadSessionTurns`); empty until that resolves, when we fall back to the
 // loaded turns.
-type SessionTurn = { label: string; offset: number }
+type SessionTurn = { label: string; offset: number; ts?: number }
 const sessionTurns = shallowRef<SessionTurn[]>([])
 
 async function loadSessionTurns(runId: string) {
@@ -1590,7 +1593,7 @@ async function loadSessionTurns(runId: string) {
       const last = state.entries[state.entries.length - 1]
       if (last && last.kind === 'user' && last !== lastUser) {
         lastUser = last
-        turns.push({ label: turnLabel(last.text), offset: r.offset })
+        turns.push({ label: turnLabel(last.text), offset: r.offset, ts: last.ts })
       }
     }
     sessionTurns.value = turns
@@ -1613,10 +1616,13 @@ watch(
 // The list that actually drives the navigator: the whole-session scan when it's
 // at least as complete as what's loaded, otherwise the loaded turns (covers a
 // live run that just produced a prompt the scan predates, and the pre-scan gap).
-const navTurns = computed<{ label: string; offset?: number }[]>(() =>
+const navTurns = computed<{ label: string; offset?: number; ts?: number }[]>(() =>
   sessionTurns.value.length >= promptTurns.value.length && sessionTurns.value.length > 0
     ? sessionTurns.value
-    : promptTurns.value.map((t) => ({ label: t.label })),
+    : promptTurns.value.map((t) => {
+        const e = turnEntries.value[t.entryIndex]
+        return { label: t.label, ts: e?.kind === 'user' ? e.ts : undefined }
+      }),
 )
 
 // Session-prompt index of the loaded window's first turn. While more content
@@ -1663,9 +1669,10 @@ const showTurnNav = computed(
 )
 
 // Which prompt (as an index into the full `navTurns`) the reader is parked on,
-// marked in the jump list. Resolved when the menu opens: keeping it live would
-// mean reading every turn's layout on every scroll, which is exactly the cost
-// the output pane works to avoid.
+// marked in the Messages panel. Resolved when the panel opens, after a jump and
+// once scrolling settles while the panel is open — never per scroll frame:
+// that would read every turn's layout on every scroll, which is exactly the
+// cost the output pane works to avoid.
 const activeTurnSeq = ref(-1)
 function loadedTurnIndexOf(entryIndex: number): number {
   return promptTurns.value.findIndex((t) => t.entryIndex === entryIndex)
@@ -1676,8 +1683,8 @@ function activeSessionSeq(): number {
   const li = loadedTurnIndexOf(activeEntryIndex())
   return li < 0 ? -1 : loadedTurnOffset.value + li
 }
-function onTurnMenuToggle(open: boolean) {
-  if (open) activeTurnSeq.value = activeSessionSeq()
+function refreshActiveTurn() {
+  activeTurnSeq.value = activeSessionSeq()
 }
 
 // Jumping away from the bottom has to release the auto-follow pin, or the next
@@ -1690,6 +1697,8 @@ function afterTurnJump() {
 function goToTurn(entryIndex: number, smooth = false) {
   scrollToTurn(entryIndex, smooth)
   afterTurnJump()
+  const li = loadedTurnIndexOf(entryIndex)
+  if (li >= 0) activeTurnSeq.value = loadedTurnOffset.value + li
 }
 
 // Jump to a prompt by its position in the WHOLE session. `smooth` glides to the
@@ -1733,17 +1742,22 @@ async function jumpToSessionTurn(seq: number, smooth = false) {
   if (turn) goToTurn(turn.entryIndex, smooth)
 }
 
+// -1 means the reader is above the first loaded turn — prev steps to the one
+// just before the loaded window, next to its first.
+function prevTurnTarget(cur: number): number {
+  return cur < 0 ? loadedTurnOffset.value - 1 : cur - 1
+}
+function nextTurnTarget(cur: number): number {
+  return cur < 0 ? loadedTurnOffset.value : cur + 1
+}
+
 function prevTurn() {
-  const cur = activeSessionSeq()
-  // -1 means the reader is above the first loaded turn — step to the one just
-  // before the loaded window.
-  const target = cur < 0 ? loadedTurnOffset.value - 1 : cur - 1
+  const target = prevTurnTarget(activeSessionSeq())
   if (target >= 0) void jumpToSessionTurn(target)
 }
 
 function nextTurn() {
-  const cur = activeSessionSeq()
-  const target = cur < 0 ? loadedTurnOffset.value : cur + 1
+  const target = nextTurnTarget(activeSessionSeq())
   if (target < navTurns.value.length) void jumpToSessionTurn(target)
 }
 
@@ -1757,6 +1771,163 @@ function onTurnNavKey(e: KeyboardEvent) {
   e.preventDefault()
   if (e.key === 'ArrowUp') prevTurn()
   else nextTurn()
+}
+
+// ── Side panels ─────────────────────────────────────────────────────────────
+// The strip on the run view's right edge: one icon button per panel, ONE panel
+// open at a time. The open panel is a global, persisted choice (uiLayout);
+// before the user ever picks one, Worker opens for a session that has workers.
+// While the body is narrow the panel floats over the chat, starts closed and
+// its open state isn't remembered.
+const sideOverlay = ref<string | null>(null)
+watch(bodyNarrow, () => {
+  sideOverlay.value = null
+})
+const WORKER_PANEL = markRaw(WorkerSidePanel)
+const MESSAGES_PANEL = markRaw(MessagesSidePanel)
+const FILES_PANEL = markRaw(FilesSidePanel)
+const BASH_PANEL = markRaw(BashSidePanel)
+// Messages / Changed files / Bash follow the run on screen — the session
+// itself or the worker opened in its place.
+const sidePanelSession = computed(() => (currentRun.value ? runLabel(currentRun.value) : null))
+const sidePanels = computed<SidePanelDef[]>(() => {
+  const panels: SidePanelDef[] = []
+  if (showWorkerPanel.value) {
+    panels.push({
+      id: 'workers',
+      labelKey: 'sidePanels.workers.name',
+      icon: Network,
+      count: conductorWorkers.value.length,
+      component: WORKER_PANEL,
+      props: {
+        workers: conductorWorkers.value,
+        activeWorkerId: currentRunId.value,
+        conductorRunId: conductorStore.selectedId,
+        cap: shownWorkerCap.value,
+        savingCap: savingWorkerCap.value,
+        preLaunch: pendingConductor.value,
+      },
+      on: {
+        openSession: (id: string) => void openSession(id),
+        backToConductor: () => void openSession(conductorStore.selectedId ?? ''),
+        menu: openWorkerMenu,
+        stepCap: stepWorkerCap,
+        openSettings: () => {
+          workerSettingsOpen.value = true
+        },
+      },
+    })
+  }
+  const turns = navTurns.value
+  panels.push({
+    id: 'messages',
+    labelKey: 'sidePanels.messages.name',
+    icon: MessageSquare,
+    count: turns.length,
+    component: MESSAGES_PANEL,
+    props: {
+      turns,
+      activeSeq: activeTurnSeq.value,
+      canPrev: showTurnNav.value && prevTurnTarget(activeTurnSeq.value) >= 0,
+      canNext: showTurnNav.value && nextTurnTarget(activeTurnSeq.value) < turns.length,
+      session: sidePanelSession.value,
+    },
+    on: {
+      jump: (seq: number) => void jumpToSessionTurn(seq, true),
+      prev: prevTurn,
+      next: nextTurn,
+    },
+  })
+  panels.push({
+    id: 'files',
+    labelKey: 'sidePanels.files.name',
+    icon: FilePen,
+    count: sessionChangedFiles.value.length,
+    component: FILES_PANEL,
+    props: { files: sessionChangedFiles.value, session: sidePanelSession.value },
+    on: { openFile: (path: string) => openFile(path) },
+  })
+  const bash = sessionBashCommands.value
+  panels.push({
+    id: 'bash',
+    labelKey: 'sidePanels.bash.name',
+    icon: SquareTerminal,
+    count: bash.length,
+    alert: bash.some((c) => c.status === 'failed'),
+    component: BASH_PANEL,
+    props: { commands: bash, session: sidePanelSession.value },
+    on: { showInChat: (id: string) => void showToolInChat(id) },
+  })
+  return panels
+})
+const sidePanelOpenId = computed<string | null>(() => {
+  let id: string | null
+  if (bodyNarrow.value) id = sideOverlay.value
+  else {
+    const chosen = uiLayout.sidePanel
+    if (chosen === undefined) id = showWorkerPanel.value && anchorWorkerCount.value > 0 ? 'workers' : null
+    else id = chosen === 'none' ? null : chosen
+  }
+  return id && sidePanels.value.some((p) => p.id === id) ? id : null
+})
+function setSidePanel(id: string | null) {
+  if (bodyNarrow.value) sideOverlay.value = id
+  else uiLayout.setSidePanel(id)
+}
+
+// Keep the Messages panel's highlight on the prompt in view: on open, when the
+// prompt list changes, and once scrolling settles.
+watch(
+  () => [sidePanelOpenId.value === 'messages', navTurns.value.length, turnScrollEl.value] as const,
+  async ([open]) => {
+    if (!open) return
+    await nextTick()
+    refreshActiveTurn()
+  },
+)
+let turnScrollTimer: ReturnType<typeof setTimeout> | null = null
+function onTurnScrollSettle() {
+  if (sidePanelOpenId.value !== 'messages') return
+  if (turnScrollTimer) clearTimeout(turnScrollTimer)
+  turnScrollTimer = setTimeout(() => {
+    turnScrollTimer = null
+    refreshActiveTurn()
+  }, 150)
+}
+watch(turnScrollEl, (el, prev) => {
+  prev?.removeEventListener('scroll', onTurnScrollSettle)
+  el?.addEventListener('scroll', onTurnScrollSettle, { passive: true })
+}, { immediate: true })
+onBeforeUnmount(() => {
+  turnScrollEl.value?.removeEventListener('scroll', onTurnScrollSettle)
+  if (turnScrollTimer) clearTimeout(turnScrollTimer)
+})
+
+// Bash panel → "Show in chat": scroll the chat to that tool step and flash it.
+// A persisted run only holds a window of its log, so page back until the step
+// is in (like a jump to an early prompt).
+const TOOL_FLASH = ['ring-2', 'ring-primary/40', 'rounded-md']
+async function showToolInChat(toolId: string) {
+  const find = () =>
+    turnScrollEl.value?.querySelector<HTMLElement>(`[data-tool-id="${CSS.escape(toolId)}"]`) ?? null
+  let el = find()
+  let guard = 0
+  while (!el && isViewingHistory.value && historyHasMore.value && !historyLoadingMore.value && guard < 200) {
+    await showEarlierHistory()
+    await nextTick()
+    el = find()
+    guard++
+  }
+  if (!el) {
+    toast.info(t('sidePanels.bash.notInChat'))
+    return
+  }
+  const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  el.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' })
+  afterTurnJump()
+  const target = el
+  target.classList.add(...TOOL_FLASH)
+  setTimeout(() => target.classList.remove(...TOOL_FLASH), 1200)
 }
 
 // While the user is actively interacting with the output — holding the mouse
@@ -2185,6 +2356,7 @@ function clearHistoryView() {
   historyPreambleModel.value = null
   historyRevision.value = null
   historyToolEntries.value = []
+  historyBashEntries.value = []
   historyAwayFromBottom.value = false
 }
 
@@ -3881,6 +4053,7 @@ async function loadRunLog(runId: string, opts: { preferDisk?: boolean; force?: b
     historyPreambleModel.value = null
     historyRevision.value = null
     historyToolEntries.value = []
+    historyBashEntries.value = []
     historyAwayFromBottom.value = false
     viewingLog.value = ''
     historyLoading.value = true
@@ -3918,8 +4091,9 @@ async function loadRunLog(runId: string, opts: { preferDisk?: boolean; force?: b
       historyPreambleModel.value = seedModel
       historyRevision.value = page.revision
       viewingLog.value = ''
-      // Whole-run scan for the "files changed" list, off the critical path.
+      // Whole-run scans for the changed-files and Bash panels, off the critical path.
       void loadHistoryToolEntries(runId)
+      void loadHistoryBashEntries(runId)
       const logSize = page.revision.size
       nextTick(async () => {
         if (!historyEl.value) return
@@ -4776,8 +4950,8 @@ function handleRefInput(val: string) {
             <div class="relative flex-1 flex flex-col overflow-hidden min-w-0 min-h-0">
             <div class="run-titlebar bg-card border-b border-border shrink-0">
               <!-- Title row: shows the current run / session title. Fixed h-8
-                   (= rail tab bar height) so the header never grows when the
-                   mentioned-files / re-dock controls appear. -->
+                   (= rail tab bar height) so the header never grows when its
+                   controls appear. -->
               <div class="flex items-center gap-2 px-3 h-8 min-w-0">
                 <!-- History out of sight (narrow pane, or hidden): open it over
                      the chat from here; an orange dot while a session waits. -->
@@ -4813,64 +4987,6 @@ function handleRefInput(val: string) {
                   {{ runRefText(currentRun) }}
                 </span>
                 <div class="ml-auto flex items-center gap-1.5 shrink-0">
-                  <!-- Prompt navigator: step between the user's own messages or
-                       pick one from the list. Lives in the toolbar (not floating
-                       over the chat) so it never covers the conversation. Only
-                       worth showing once there is more than one prompt. -->
-                  <div
-                    v-if="showTurnNav"
-                    class="flex items-center h-6 rounded border border-border text-[11px] font-mono text-foreground/70"
-                  >
-                    <button
-                      type="button"
-                      class="flex items-center h-full rounded-l px-1 transition-colors hover:bg-accent/60 hover:text-foreground cursor-pointer"
-                      :title="t('run.prevPrompt')"
-                      @click="prevTurn"
-                    >
-                      <ChevronUp class="h-3.5 w-3.5" :stroke-width="2" />
-                    </button>
-                    <DropdownMenu align="right" @update:open="onTurnMenuToggle">
-                      <template #trigger>
-                        <button
-                          type="button"
-                          class="flex items-center gap-1 h-full border-x border-border px-1.5 transition-colors hover:bg-accent/60 hover:text-foreground cursor-pointer"
-                          :title="t('run.promptList')"
-                        >
-                          <MessageSquare class="h-3.5 w-3.5" :stroke-width="1.75" />
-                          {{ navTurns.length }}
-                        </button>
-                      </template>
-                      <div class="max-h-96 w-[24rem] max-w-[80vw] overflow-y-auto">
-                        <div class="px-2.5 pt-1 pb-1.5 text-[10px] font-medium uppercase tracking-wide text-foreground/40">
-                          {{ t('run.promptList') }}
-                        </div>
-                        <DropdownItem
-                          v-for="(turn, ti) in navTurns"
-                          :key="ti"
-                          :variant="ti === activeTurnSeq ? 'primary' : 'default'"
-                          class="!items-start"
-                          @click="jumpToSessionTurn(ti, true)"
-                        >
-                          <span
-                            class="mt-px flex h-4 min-w-4 shrink-0 items-center justify-center rounded px-1 text-[10px] font-mono tabular-nums"
-                            :class="ti === activeTurnSeq ? 'bg-primary/15 text-primary' : 'bg-muted text-foreground/45'"
-                          >{{ ti + 1 }}</span>
-                          <span
-                            class="min-w-0 flex-1 whitespace-normal break-words leading-snug line-clamp-2"
-                            :class="turn.label ? '' : 'italic text-foreground/40'"
-                          >{{ turn.label || t('run.promptNoText') }}</span>
-                        </DropdownItem>
-                      </div>
-                    </DropdownMenu>
-                    <button
-                      type="button"
-                      class="flex items-center h-full rounded-r px-1 transition-colors hover:bg-accent/60 hover:text-foreground cursor-pointer"
-                      :title="t('run.nextPrompt')"
-                      @click="nextTurn"
-                    >
-                      <ChevronDown class="h-3.5 w-3.5" :stroke-width="2" />
-                    </button>
-                  </div>
                   <!-- Issue / PR runs only: opens the fetched Content as a left
                        split column. Sessions have no Content to show. -->
                   <button
@@ -4886,7 +5002,6 @@ function handleRefInput(val: string) {
                     <FileText class="h-3.5 w-3.5" :stroke-width="1.75" />
                     <span class="hidden @[30rem]/run:inline">{{ t('run.content') }}</span>
                   </button>
-                  <MentionedFiles :entries="mentionedFileEntries" @open-file="openFile" />
                 </div>
               </div>
             </div>
@@ -5370,126 +5485,15 @@ function handleRefInput(val: string) {
         </div>
       </div>
 
-      <!-- Conductor worker sidebar: for a live conductor, and also for a
-           fresh session / issue / PR not yet launched (so its worker limit can be
-           set before the goal is sent). The conductor itself is just this
-           session; this panel adds its worker tree + control-plane timeline,
-           collapsible to a thin rail. -->
-      <aside
-        v-if="showWorkerPanel"
-        class="run-workers shrink-0 border-l border-border/60 flex flex-col overflow-hidden transition-[width]"
-        :class="workerPanelOpen
-          ? bodyNarrow ? 'is-floating absolute inset-y-0 right-0 z-30 w-80 max-w-[85%] bg-card shadow-2xl shadow-black/20' : 'w-80 bg-card/20'
-          : 'w-9 bg-card/20'"
-      >
-        <div class="flex items-center gap-1.5 px-2 h-8 border-b border-border/60 shrink-0">
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            :title="workerPanelOpen ? t('conductor.collapse') : t('conductor.expand')"
-            :aria-label="workerPanelOpen ? t('conductor.collapse') : t('conductor.expand')"
-            @click="setWorkerPanelOpen(!workerPanelOpen)"
-          >
-            <component :is="workerPanelOpen ? ChevronRight : ChevronLeft" class="h-3.5 w-3.5" :stroke-width="2" />
-          </Button>
-          <template v-if="workerPanelOpen">
-            <Network class="h-3.5 w-3.5 text-foreground/40 shrink-0" :stroke-width="1.75" />
-            <span class="text-xs font-medium text-foreground/90 truncate">{{ t('conductor.workers') }}</span>
-            <span
-              class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground"
-              :title="t('conductor.workerCount', { n: conductorWorkers.length, max: shownWorkerCap })"
-            ><span class="text-foreground/90">{{ conductorWorkers.length }}</span>/{{ shownWorkerCap }}</span>
-            <span class="min-w-0 flex-1" />
-            <!-- One ⋯ for the panel's settings: the worker limit (−/+, applied
-                 live once launched, seeding the launch cap before) and the Claude
-                 account applied to every worker. -->
-            <DropdownMenu align="right" class="shrink-0">
-              <template #trigger="{ open }">
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  :class="open && 'bg-accent text-foreground'"
-                  :title="t('conductor.settings')"
-                  :aria-label="t('conductor.settings')"
-                  :aria-expanded="open"
-                  aria-haspopup="menu"
-                >
-                  <component
-                    :is="savingWorkerCap ? Loader2 : MoreHorizontal"
-                    class="h-3.5 w-3.5"
-                    :class="{ 'animate-spin': savingWorkerCap }"
-                    :stroke-width="1.75"
-                  />
-                </Button>
-              </template>
-              <div class="px-2 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                {{ t('conductor.maxWorkersLabel') }}
-              </div>
-              <div class="flex items-center gap-2 px-2 pb-1.5" :title="t('conductor.editMaxWorkers')" @click.stop>
-                <span class="min-w-0 flex-1 text-xs text-muted-foreground">{{ t('conductor.maxWorkersHint') }}</span>
-                <Button
-                  variant="outline"
-                  size="icon-xs"
-                  :disabled="shownWorkerCap <= 1"
-                  :aria-label="t('conductor.fewerWorkers')"
-                  @click="stepWorkerCap(-1)"
-                >
-                  <Minus class="h-3 w-3" :stroke-width="2" />
-                </Button>
-                <span class="w-6 text-center font-mono text-xs tabular-nums">{{ shownWorkerCap }}</span>
-                <Button
-                  variant="outline"
-                  size="icon-xs"
-                  :disabled="shownWorkerCap >= 100"
-                  :aria-label="t('conductor.moreWorkers')"
-                  @click="stepWorkerCap(1)"
-                >
-                  <Plus class="h-3 w-3" :stroke-width="2" />
-                </Button>
-              </div>
-              <template v-if="conductorWorkers.length">
-                <DropdownSeparator />
-                <DropdownItem @click="workerSettingsOpen = true">
-                  <SlidersHorizontal class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
-                  {{ t('conductor.workerSettingsMenu') }}
-                </DropdownItem>
-              </template>
-            </DropdownMenu>
-          </template>
-        </div>
-        <!-- Rail: the worker count stays visible; clicking expands the panel
-             (the limit is set from its ⋯ menu). -->
-        <button
-          v-if="!workerPanelOpen"
-          type="button"
-          class="mx-auto mt-1.5 flex shrink-0 flex-col items-center gap-0.5 rounded-md px-1 py-1 font-mono text-[10px] leading-none text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
-          :title="t('conductor.workerCount', { n: conductorWorkers.length, max: shownWorkerCap })"
-          :aria-label="t('conductor.expand')"
-          @click="setWorkerPanelOpen(true)"
-        >
-          <Network class="h-3 w-3" :stroke-width="1.75" />
-          <span><span class="text-foreground/90">{{ conductorWorkers.length }}</span>/{{ shownWorkerCap }}</span>
-        </button>
-        <!-- Pre-launch: no workers/timeline yet — guide the user to set the limit
-             and send the goal, rather than showing an empty worker tree. -->
-        <div
-          v-if="workerPanelOpen && pendingConductor"
-          class="p-3 text-[11px] leading-relaxed text-muted-foreground"
-        >
-          {{ t('conductor.preLaunchHint') }}
-        </div>
-        <ConductorWorkerPanel
-          v-else
-          :collapsed="!workerPanelOpen"
-          :workers="conductorWorkers"
-          :events="conductorEvents"
-          :active-worker-id="currentRunId"
-          :conductor-run-id="conductorStore.selectedId"
-          @open-session="openSession"
-          @back-to-conductor="openSession(conductorStore.selectedId ?? '')"
-          @menu="openWorkerMenu"
-        />
-      </aside>
+      <!-- Side panels: Worker (a live conductor, or a fresh session / issue /
+           PR not launched yet, so its worker limit can be set before the goal
+           is sent), Messages, Changed files, Bash commands. -->
+      <SidePanelStrip
+        :panels="sidePanels"
+        :open-id="sidePanelOpenId"
+        :floating="bodyNarrow"
+        @update:open-id="setSidePanel"
+      />
     </div>
 
     <!-- Right-click menu of a History row or a conductor's worker (teleported,

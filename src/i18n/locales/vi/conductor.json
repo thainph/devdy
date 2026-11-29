@@ -15,18 +15,8 @@
   "noWorkers": "Chưa có worker nào được tạo.",
   "needsPermission": "Cần duyệt quyền",
   "backToConductor": "Quay lại session",
-  "collapse": "Thu gọn",
-  "expand": "Mở rộng",
-  "timeline": "Dòng thời gian",
-  "noEvents": "Chưa có sự kiện điều phối nào.",
-  "event": {
-    "spawn": "Đã tạo {role} ({id})",
-    "send": "Gửi thêm cho {id}",
-    "cancel": "Đã hủy {id}"
-  },
   "justStarted": "<1m",
   "runningSince": "Đang chạy từ {time}",
-  "resizeTimeline": "Kéo để chỉnh chiều cao dòng thời gian",
   "settings": "Cài đặt worker",
   "maxWorkersLabel": "Giới hạn worker",
   "maxWorkersHint": "Tối đa cùng lúc",

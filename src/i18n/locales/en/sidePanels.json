@@ -1,0 +1,51 @@
+{
+  "strip": "Side panels",
+  "open": "Open {name}",
+  "close": "Close {name}",
+  "session": "Session",
+  "workers": {
+    "name": "Workers"
+  },
+  "messages": {
+    "name": "Messages",
+    "title": "Your messages",
+    "prev": "Previous message (⌘/Ctrl+⌥+↑)",
+    "next": "Next message (⌘/Ctrl+⌥+↓)",
+    "noText": "(no text)",
+    "empty": "No messages in this session yet."
+  },
+  "files": {
+    "name": "Changed files",
+    "created": "Created",
+    "edited": "Edited",
+    "times": "edited ×{n}",
+    "empty": "This session hasn't changed any files yet."
+  },
+  "bash": {
+    "name": "Bash commands",
+    "failedCount": "{n} failed",
+    "search": "Search commands or output",
+    "filter": "Filter",
+    "show": "Show",
+    "onlyFailed": "Only failed",
+    "hideBackground": "Hide background",
+    "running": "running",
+    "background": "in background",
+    "interrupted": "no result",
+    "exit": "exit {code}",
+    "failed": "failed",
+    "runningOutput": "Still running — the output shows once it finishes.",
+    "noOutput": "(no output)",
+    "lines": "{n} line | {n} lines",
+    "omitted": "… {n} characters omitted — open the full output …",
+    "copy": "Copy",
+    "copied": "Copied the command and its output",
+    "copyFailed": "Couldn't copy to the clipboard",
+    "showInChat": "Show in chat",
+    "notInChat": "That step isn't loaded in the chat.",
+    "fullOutput": "Open the full output",
+    "empty": "This session hasn't run any commands yet.",
+    "noMatch": "No command matches the filter.",
+    "footer": "{count} commands · {failed} failed · total {total}"
+  }
+}
