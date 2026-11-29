@@ -77,11 +77,13 @@ export async function getAccessToken({ refresh = false } = {}) {
   return resp.token;
 }
 
-// Per-request deadline (it covers reading the body too). Uploads and
-// downloads (media/export/attachments, or a raw Response read by the caller)
-// get longer than plain API calls.
+// Per-request deadline. It covers reading the body too, and fetch reports no
+// upload progress to reset an idle timer on, so uploads and downloads
+// (media/export/attachments, or a raw Response read by the caller) get a
+// generous total: a large Drive file on a slow link must not be cut off. Plain
+// API calls stay short.
 export const API_TIMEOUT_MS = 30_000;
-export const TRANSFER_TIMEOUT_MS = 5 * 60_000;
+export const TRANSFER_TIMEOUT_MS = 30 * 60_000;
 const TRANSFER_URL = /[?&]uploadType=|[?&]alt=media|\/export\?|\/attachments\//;
 
 /** Authenticated fetch against a Google API. Throws on non-2xx with a trimmed

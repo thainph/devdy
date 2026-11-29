@@ -36,8 +36,9 @@ export async function runOnServer(server, command, { timeoutMs = 30000 } = {}) {
     const { stdout } = await child;
     return { ok: true, output: stdout.trim() || '(no output)' };
   } catch (e) {
-    // execFile kills the command on timeout (killed + signal set).
-    if (e && e.killed && e.signal && e.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+    // execFile kills the command on timeout (`killed`). ssh traps SIGTERM and
+    // exits 255, so `signal` is not set then.
+    if (e && e.killed && e.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
       return { ok: false, output: `Timed out after ${timeoutMs / 1000}s` };
     }
     // execFile attaches stdout/stderr of the failed command.

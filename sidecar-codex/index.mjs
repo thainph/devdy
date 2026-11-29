@@ -1193,6 +1193,13 @@ process.stdin.on('end', () => {
 function handleCommand(cmd) {
   switch (cmd.type) {
     case 'prompt':
+      // The session is winding down (turn over, waiting for codex to exit): a
+      // late follow-up can't run here. Drop it calmly, like the Claude sidecar
+      // does once its session ended — the broker resumes in a fresh sidecar.
+      if (shutdownCode !== null) {
+        note('⚠ A prompt arrived while the session was closing and was not run; send it again to continue.', 'warn')
+        break
+      }
       if (!ready) promptQueue.push({ text: cmd.text, images: cmd.images })
       else startTurn(cmd.text, cmd.images)
       break

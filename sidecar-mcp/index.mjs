@@ -20,7 +20,7 @@
 
 import * as store from './lib/store.mjs';
 import * as projectsStore from './lib/projects-store.mjs';
-import { readRunTranscript, renderTranscript, searchRunTranscript } from './lib/transcript.mjs';
+import { readRunTranscript, renderTranscript, searchRunTranscript, SEARCH_MAX_BYTES } from './lib/transcript.mjs';
 import { fileTree, gitStatus, gitDiff } from './lib/project.mjs';
 import { runOnServer } from './lib/ssh.mjs';
 import { slackThreadTools } from './lib/slack-thread-tools.mjs';
@@ -327,10 +327,12 @@ const tools = {
       const runs = store.recentRuns({ scope: a.scope, limit: maxRuns });
       const matches = [];
       let scanned = 0;
+      let truncated = 0;
       for (const r of runs) {
         const t = await searchRunTranscript(r, r.project_path, query);
         if (!t) continue;
         scanned += 1;
+        if (t.truncated) truncated += 1;
         const hit = t.hit;
         if (hit) {
           matches.push(
@@ -339,8 +341,11 @@ const tools = {
           if (matches.length >= limit) break;
         }
       }
-      if (!matches.length) return `No matches for "${query}" (scanned ${scanned} transcripts).`;
-      return `${matches.length} match(es) for "${query}":\n${matches.join('\n')}`;
+      const cap = truncated
+        ? ` (${truncated} transcript(s) only searched in their first ${SEARCH_MAX_BYTES / (1024 * 1024)} MB)`
+        : '';
+      if (!matches.length) return `No matches for "${query}" (scanned ${scanned} transcripts)${cap}.`;
+      return `${matches.length} match(es) for "${query}"${cap}:\n${matches.join('\n')}`;
     },
   },
 

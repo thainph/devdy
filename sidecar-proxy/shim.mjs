@@ -25,6 +25,7 @@ import net from 'node:net'
 import { spawn, execFileSync } from 'node:child_process'
 import path from 'node:path'
 import fs from 'node:fs'
+import { constants as osConstants } from 'node:os'
 import { scanTerraformExternalCode, terraformWorkDir } from './terraform-scan.mjs'
 
 // Distinct exit codes so failures are debuggable without leaking anything.
@@ -398,11 +399,7 @@ export async function run(tool) {
     stdio: watchMfa ? ['inherit', 'inherit', 'pipe'] : 'inherit',
     env: childEnv,
   })
-  // Pass termination on to the real binary (a kill aimed at the shim alone
-  // would otherwise orphan it); its exit then ends the shim.
-  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-    process.on(sig, () => child.kill(sig))
-  }
+  forwardTermination(child, { forward: tool !== 'terraform' })
   let mfaRequired = false
   if (watchMfa) {
     let tail = ''
@@ -420,9 +417,51 @@ export async function run(tool) {
   // 'close' (not 'exit') so the piped stderr is fully drained first.
   child.on('close', (code, signal) => {
     if (mfaRequired) process.stderr.write(AZURE_MFA_HINT)
-    // Propagate the real binary's exit code; a signal maps to a generic non-zero.
-    process.exit(signal ? 1 : code ?? 1)
+    exitLikeChild(code, signal)
   })
+}
+
+const TERMINATION_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP']
+export const FORWARD_DELAY_MS = 1000
+
+/**
+ * Keep the shim alive on SIGINT/SIGTERM/SIGHUP until the real binary exits,
+ * and pass the signal on only when it was aimed at the shim alone. The child
+ * shares the shim's process group, so a group/tree kill (Ctrl-C, a run being
+ * stopped) already reaches it: forwarding at once would deliver a second copy,
+ * which terraform takes as "exit now" (stale state lock, half-applied plan).
+ * So forward only if the child is still running after FORWARD_DELAY_MS, and
+ * never when `forward` is false (terraform).
+ * @param {import('node:child_process').ChildProcess} child
+ * @param {{forward?: boolean, delayMs?: number}} [opts]
+ */
+export function forwardTermination(child, { forward = true, delayMs = FORWARD_DELAY_MS } = {}) {
+  for (const sig of TERMINATION_SIGNALS) {
+    process.on(sig, () => {
+      if (!forward) return
+      setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) child.kill(sig)
+      }, delayMs).unref()
+    })
+  }
+}
+
+/**
+ * Exit the way the real binary did: its exit code, or — when a signal killed
+ * it — die by that same signal (so callers see 130/143, not a plain 1).
+ * @param {number|null} code
+ * @param {NodeJS.Signals|null} signal
+ */
+export function exitLikeChild(code, signal) {
+  if (!signal) process.exit(code ?? 1)
+  process.removeAllListeners(signal)
+  try {
+    process.kill(process.pid, signal)
+  } catch {
+    // fall through to the conventional 128+n
+  }
+  // Ignored/unsupported signal: exit with the shell's convention instead.
+  setTimeout(() => process.exit(128 + (osConstants.signals[signal] || 0)), 100)
 }
 
 /**

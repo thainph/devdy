@@ -138,7 +138,9 @@ async function searchFile(file, query, maxBytes) {
  * searching many runs without blocking the server: same candidate order (the
  * first candidate holding any message is the run's transcript), but reads only
  * up to the first match and at most `maxBytes` per file. Resolves
- * {hit, source} (hit null when no match) or null when there is no transcript.
+ * {hit, source, truncated} (hit null when no match; truncated when there was no
+ * match and the file goes on past `maxBytes`) or null when there is no
+ * transcript.
  */
 export async function searchRunTranscript(run, projectPath, query, maxBytes = SEARCH_MAX_BYTES) {
   const candidates = [];
@@ -149,9 +151,9 @@ export async function searchRunTranscript(run, projectPath, query, maxBytes = SE
   for (const file of candidates) {
     try {
       if (!file) continue;
-      await fs.promises.access(file);
+      const { size } = await fs.promises.stat(file);
       const r = await searchFile(file, query, maxBytes);
-      if (r.hasMessages) return { hit: r.hit, source: file };
+      if (r.hasMessages) return { hit: r.hit, source: file, truncated: !r.hit && size > maxBytes };
     } catch {
       // Missing or unreadable candidate — try the next one.
     }

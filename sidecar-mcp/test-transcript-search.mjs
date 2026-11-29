@@ -61,7 +61,10 @@ await check('a log without messages falls back to transcript_path; none at all â
 await check('reads at most maxBytes of a file', async () => {
   const filler = line('assistant', 'x'.repeat(1000));
   write('.devdy/runs/r3.log', [...Array(200).fill(filler), line('assistant', 'needle at the end')]);
-  assert.equal((await searchRunTranscript({ id: 'r3' }, dir, 'needle', 64 * 1024)).hit, null);
+  const capped = await searchRunTranscript({ id: 'r3' }, dir, 'needle', 64 * 1024);
+  assert.equal(capped.hit, null);
+  assert.equal(capped.truncated, true);
+  assert.equal((await searchRunTranscript({ id: 'r3' }, dir, 'xxxx', 64 * 1024)).truncated, false);
   assert.ok((await searchRunTranscript({ id: 'r3' }, dir, 'needle')).hit);
 });
 
