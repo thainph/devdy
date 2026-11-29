@@ -1,9 +1,18 @@
 {
   "viewer": {
+    "notebookOutput": "Output {number}",
+    "fontSize": "Size",
+    "fontTry": "Type to try",
+    "fontGlyphs": "Glyphs",
+    "fontStyle": "Style",
+    "fontSampleEn": "The quick brown fox jumps over the lazy dog.",
+    "fontSampleVi": "Tiếng Việt có dấu: Trăm năm trong cõi người ta.",
+    "fontSampleJa": "日本語の文字を表示します。",
     "preview": "Preview",
     "raw": "Raw",
     "smallerFont": "Smaller font",
     "largerFont": "Larger font",
+    "openInBrowser": "Open in browser",
     "openInDefaultApp": "Open in default app",
     "reloadFromDisk": "Reload from disk",
     "moreActions": "More actions",
@@ -22,6 +31,10 @@
     "tooLargeHint": "This file is larger than 2 MB. Open it in an external editor to view the full contents.",
     "openInVscode": "Open in VS Code",
     "pdfPreview": "PDF preview",
+    "quickLookFull": "View full in Quick Look",
+    "quickLookLoading": "Loading Quick Look preview…",
+    "quickLookFirstPage": "Quick Look preview — first page only",
+    "quickLookOpenError": "Could not open the full Quick Look preview.",
     "loadingPdf": "Loading PDF…",
     "htmlPreview": "HTML preview",
     "csvEmpty": "This file has no data to show as a table.",
@@ -43,7 +56,14 @@
     "csvLoaded": "Loaded {loaded} / {total} rows",
     "viewAsText": "View as text",
     "lineNumber": "Line number",
-    "goToLine": "Go to line"
+    "goToLine": "Go to line",
+    "treeSearch": "Search keys and values",
+    "expandLevel": "Expand to level",
+    "copyPath": "Copy path",
+    "copyValue": "Copy value",
+    "diffEmpty": "No diff files found.",
+    "binaryDiff": "Binary file"
+
   },
   "tree": {
     "newFile": "New File",

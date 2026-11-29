@@ -1,22 +1,100 @@
 <script setup lang="ts">
 import { computed, provide, reactive } from 'vue'
-import { FileCode2, AArrowDown, AArrowUp, ExternalLink, FileQuestion, FileWarning, FolderOpen, RotateCw, Code2, Languages, Pencil, Save, X, Search, ChevronUp, ChevronDown, ZoomIn, ZoomOut, MoreHorizontal, Columns2 } from 'lucide-vue-next'
-import { Button, DropdownMenu, SegmentedControl } from '@/components/ui'
+import {
+  FileCode2, AArrowDown, AArrowUp, ExternalLink, FileQuestion, FileWarning, FolderOpen,
+  RotateCw, Code2, Languages, Pencil, Save, X, Search, ChevronUp, ChevronDown,
+  ZoomIn, ZoomOut, MoreHorizontal, Columns2,
+} from 'lucide-vue-next'
+import { Button, DropdownItem, DropdownMenu, DropdownSeparator, SegmentedControl } from '@/components/ui'
 import FileActionsMenu from '@/components/FileActionsMenu.vue'
 import TranslatePopover from '@/components/TranslatePopover.vue'
 import { useFileViewer } from './fileViewer/useFileViewer'
 import { viewerKey } from './fileViewer/context'
 import { registry } from './fileViewer/registry'
 import { nextRenderer } from '@/lib/fileKind'
-const props = withDefaults(defineProps<{ projectPath: string; path: string; line?: number | null; canCompare?: boolean }>(), { line: null, canCompare: false })
-const emit = defineEmits<{ 'open-file': [path: string, line: number | null, newWindow: boolean]; 'open-url': [url: string]; renamed: [path: string]; deleted: [] }>()
+const props = withDefaults(defineProps<{
+  projectPath: string
+  path: string
+  line?: number | null
+  canCompare?: boolean
+}>(), { line: null, canCompare: false })
+const emit = defineEmits<{
+  'open-file': [path: string, line: number | null, newWindow: boolean]
+  'open-url': [url: string]
+  renamed: [path: string]
+  deleted: []
+}>()
 const viewer = useFileViewer(props, emit)
 provide(viewerKey, reactive(viewer))
-const { t, promptRename, imageCompare, startCompare, menuTarget, curPath, content, truncated, loading, error, reloading, kind, absPath, ZOOM_MIN, ZOOM_MAX, zoom, resetZoom, zoomIn, zoomOut, viewerBodyEl, previewable, isHtml, mode, htmlPreview, editing, editContent, saving, saveError, editable, dirty, startEdit, cancelEdit, saveEdit, fontSize, FONT_MIN, FONT_MAX, bumpFontSize, onOpenInApp, onRevealInFolder, onOpenInVscode, reload, translateTrigger, activeTranslation, defaultTranslateLang, clearTranslateTrigger, openTranslate, closeTranslate, searchOpen, searchQuery, searchInputEl, matchCount, currentMatch, gotoMatch, openSearch, closeSearch, rootEl, probe, selectedRenderer, fallbackToText, showFallback } = viewer
+const {
+  t,
+  promptRename,
+  imageCompare,
+  startCompare,
+  menuTarget,
+  curPath,
+  content,
+  truncated,
+  loading,
+  error,
+  reloading,
+  kind,
+  absPath,
+  ZOOM_MIN,
+  ZOOM_MAX,
+  zoom,
+  resetZoom,
+  zoomIn,
+  zoomOut,
+  viewerBodyEl,
+  previewable,
+  isHtml,
+  mode,
+  htmlPreview,
+  editing,
+  editContent,
+  saving,
+  saveError,
+  editable,
+  dirty,
+  startEdit,
+  cancelEdit,
+  saveEdit,
+  fontSize,
+  FONT_MIN,
+  FONT_MAX,
+  bumpFontSize,
+  onOpenInApp,
+  onRevealInFolder,
+  onOpenInVscode,
+  reload,
+  translateTrigger,
+  activeTranslation,
+  defaultTranslateLang,
+  clearTranslateTrigger,
+  openTranslate,
+  closeTranslate,
+  searchOpen,
+  searchQuery,
+  searchInputEl,
+  matchCount,
+  currentMatch,
+  gotoMatch,
+  openSearch,
+  closeSearch,
+  rootEl,
+  probe,
+  selectedRenderer,
+  fallbackToText,
+  showFallback,
+  onOpenInBrowser,
+  rendererMenuItems,
+} = viewer
 const activeComponent = computed(() => {
   const id = selectedRenderer.value
   if (mode.value === 'code' && id === 'csv' && (probe.value?.size ?? 0) > 2 * 1024 * 1024) return registry.largeText
-  if (mode.value === 'code' && ['markdown', 'html', 'csv'].includes(id)) return registry.code
+  if (mode.value === 'code' && ['markdown', 'html', 'csv', 'notebook', 'structured', 'diff', 'svg', 'mermaid'].includes(id)) return registry.code
+
   return registry[id as keyof typeof registry] ?? registry.fallback
 })
 function onUnsupported(reason: string) {
@@ -182,7 +260,33 @@ defineExpose({ onRevealInFolder, onOpenInApp })
             <MoreHorizontal class="h-3.5 w-3.5" :stroke-width="1.75" />
           </Button>
         </template>
+        <DropdownItem @click="onOpenInApp">
+          <ExternalLink class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+          {{ t('files.viewer.openInDefaultApp') }}
+        </DropdownItem>
+        <DropdownItem @click="onRevealInFolder">
+          <FolderOpen class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+          {{ t('files.tree.revealInFinder') }}
+        </DropdownItem>
+        <DropdownItem v-if="probe?.isText ?? kind === 'text'" @click="onOpenInVscode">
+          <Code2 class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+          {{ t('files.viewer.openInVscode') }}
+        </DropdownItem>
+        <DropdownItem v-if="isHtml" @click="onOpenInBrowser">
+          <ExternalLink class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+          {{ t('files.viewer.openInBrowser') }}
+        </DropdownItem>
+        <DropdownItem
+          v-for="item in rendererMenuItems"
+          :key="item.id"
+          @click="item.action"
+        >
+          {{ item.label }}
+        </DropdownItem>
+        <slot name="renderer-actions" />
+        <DropdownSeparator />
         <FileActionsMenu
+          :show-open-actions="false"
           :project-path="projectPath"
           :target="menuTarget"
           @rename="promptRename"

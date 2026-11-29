@@ -1,9 +1,18 @@
 {
   "viewer": {
+    "notebookOutput": "Kết quả {number}",
+    "fontSize": "Cỡ chữ",
+    "fontTry": "Nhập để thử",
+    "fontGlyphs": "Các ký tự",
+    "fontStyle": "Kiểu chữ",
+    "fontSampleEn": "The quick brown fox jumps over the lazy dog.",
+    "fontSampleVi": "Tiếng Việt có dấu: Trăm năm trong cõi người ta.",
+    "fontSampleJa": "日本語の文字を表示します。",
     "preview": "Xem trước",
     "raw": "Thô",
     "smallerFont": "Thu nhỏ chữ",
     "largerFont": "Phóng to chữ",
+    "openInBrowser": "Mở trong trình duyệt",
     "openInDefaultApp": "Mở bằng ứng dụng mặc định",
     "reloadFromDisk": "Tải lại từ ổ đĩa",
     "moreActions": "Thao tác khác",
@@ -22,6 +31,10 @@
     "tooLargeHint": "Tệp này lớn hơn 2 MB. Hãy mở bằng trình soạn thảo ngoài để xem toàn bộ nội dung.",
     "openInVscode": "Mở bằng VS Code",
     "pdfPreview": "Xem trước PDF",
+    "quickLookFull": "Xem toàn bộ bằng Quick Look",
+    "quickLookLoading": "Đang tải bản xem trước Quick Look…",
+    "quickLookFirstPage": "Xem trước Quick Look — chỉ trang đầu tiên",
+    "quickLookOpenError": "Không thể mở bản xem đầy đủ bằng Quick Look.",
     "loadingPdf": "Đang tải PDF…",
     "htmlPreview": "Xem trước HTML",
     "csvEmpty": "Tệp không có dữ liệu để hiển thị dạng bảng.",
@@ -43,7 +56,14 @@
     "csvLoaded": "Đã tải {loaded} / {total} dòng",
     "viewAsText": "Xem dạng văn bản",
     "lineNumber": "Số dòng",
-    "goToLine": "Đến dòng"
+    "goToLine": "Đến dòng",
+    "treeSearch": "Tìm khóa và giá trị",
+    "expandLevel": "Mở đến cấp",
+    "copyPath": "Sao chép đường dẫn",
+    "copyValue": "Sao chép giá trị",
+    "diffEmpty": "Không tìm thấy tệp diff.",
+    "binaryDiff": "Tệp nhị phân"
+
   },
   "tree": {
     "newFile": "Tệp mới",

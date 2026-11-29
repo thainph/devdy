@@ -5,6 +5,7 @@
 //! reads any mentioned path through its Read tool since the run's cwd is the
 //! project root, so we only need to surface paths — not file contents.
 
+use super::file_preview::encoding;
 use ignore::WalkBuilder;
 use serde::Serialize;
 use std::collections::HashSet;
@@ -38,12 +39,15 @@ pub async fn list_project_files(project_path: String) -> Result<Vec<ProjectEntry
 
 /// Contents of a single project file, for the RunView file viewer.
 #[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 pub struct FileContent {
     /// Relative POSIX path from the project root (what the UI shows).
     pub path: String,
     pub content: String,
     /// True when the file was longer than MAX_FILE_BYTES and got cut off.
     pub truncated: bool,
+    pub encoding: String,
+    pub encoding_confident: bool,
 }
 
 /// Read a file referenced by the AI (tool call or prose mention) so the UI can
@@ -55,8 +59,9 @@ pub struct FileContent {
 pub async fn read_project_file(
     project_path: String,
     file_path: String,
+    encoding: Option<String>,
 ) -> Result<FileContent, String> {
-    tokio::task::spawn_blocking(move || read_within(&project_path, &file_path))
+    tokio::task::spawn_blocking(move || read_within(&project_path, &file_path, encoding.as_deref()))
         .await
         .map_err(|e| format!("join error: {e}"))?
 }
@@ -118,7 +123,7 @@ pub(crate) fn preview_allows(root: &Path, path: &Path) -> bool {
         || temp_root_allows(path)
 }
 
-fn read_within(project_path: &str, file_path: &str) -> Result<FileContent, String> {
+fn read_within(project_path: &str, file_path: &str, override_encoding: Option<&str>) -> Result<FileContent, String> {
     let root = Path::new(project_path)
         .canonicalize()
         .map_err(|e| format!("invalid project path: {e}"))?;
@@ -147,13 +152,18 @@ fn read_within(project_path: &str, file_path: &str) -> Result<FileContent, Strin
     }
 
     let bytes = std::fs::read(&canonical).map_err(|e| format!("read {file_path}: {e}"))?;
-    // Reject binary files (NUL byte heuristic) — the viewer renders text only.
-    if bytes.iter().take(8000).any(|&b| b == 0) {
-        return Err("Binary file — cannot preview".to_string());
-    }
     let truncated = bytes.len() > MAX_FILE_BYTES;
     let slice = if truncated { &bytes[..MAX_FILE_BYTES] } else { &bytes[..] };
-    let content = String::from_utf8_lossy(slice).into_owned();
+    let is_html = canonical.extension().is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
+    let detected = encoding::detect(slice, is_html);
+    let enc = match override_encoding {
+        Some(label) => encoding::by_label(label).ok_or_else(|| format!("Unknown encoding: {label}"))?,
+        None => detected.encoding,
+    };
+    if enc != encoding_rs::UTF_16LE && enc != encoding_rs::UTF_16BE && slice.iter().take(8000).any(|&b| b == 0) {
+        return Err("Binary file — cannot preview".to_string());
+    }
+    let content = encoding::decode(slice, enc);
 
     // Display path relative to the root when possible, else the original input.
     let rel = canonical
@@ -161,7 +171,7 @@ fn read_within(project_path: &str, file_path: &str) -> Result<FileContent, Strin
         .map(|p| p.to_string_lossy().replace('\\', "/"))
         .unwrap_or_else(|_| file_path.to_string());
 
-    Ok(FileContent { path: rel, content, truncated })
+    Ok(FileContent { path: rel, content, truncated, encoding: enc.name().to_string(), encoding_confident: override_encoding.is_some() || detected.confident })
 }
 
 /// Overwrite a project text file with new contents from the in-app editor.
@@ -175,13 +185,14 @@ pub async fn write_project_file(
     project_path: String,
     file_path: String,
     content: String,
+    encoding: Option<String>,
 ) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || write_within(&project_path, &file_path, &content))
+    tokio::task::spawn_blocking(move || write_within(&project_path, &file_path, &content, encoding.as_deref()))
         .await
         .map_err(|e| format!("join error: {e}"))?
 }
 
-fn write_within(project_path: &str, file_path: &str, content: &str) -> Result<(), String> {
+fn write_within(project_path: &str, file_path: &str, content: &str, override_encoding: Option<&str>) -> Result<(), String> {
     let root = Path::new(project_path)
         .canonicalize()
         .map_err(|e| format!("invalid project path: {e}"))?;
@@ -206,7 +217,15 @@ fn write_within(project_path: &str, file_path: &str, content: &str) -> Result<()
         return Err(format!("{file_path} is a directory, not a file"));
     }
 
-    std::fs::write(&canonical, content).map_err(|e| format!("write {file_path}: {e}"))?;
+    let original = std::fs::read(&canonical).map_err(|e| format!("read {file_path}: {e}"))?;
+    let is_html = canonical.extension().is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
+    let detected = encoding::detect(&original, is_html);
+    let enc = match override_encoding {
+        Some(label) => encoding::by_label(label).ok_or_else(|| format!("Unknown encoding: {label}"))?,
+        None => detected.encoding,
+    };
+    let bytes = encoding::encode(content, enc, detected.bom_len > 0)?;
+    std::fs::write(&canonical, bytes).map_err(|e| format!("write {file_path}: {e}"))?;
     Ok(())
 }
 
@@ -807,6 +826,35 @@ fn base64_encode(input: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn writes_and_reads_shift_jis() {
+        let path = std::env::temp_dir().join(format!("devdy-sjis-{}-{}.csv", std::process::id(), rand::random::<u64>()));
+        let filename = path.to_str().unwrap();
+        let project = env!("CARGO_MANIFEST_DIR");
+        let sjis = encoding::by_label("shift_jis").unwrap();
+        std::fs::write(&path, encoding::encode("名前,値\r\n東京,大阪\r\n", sjis, false).unwrap()).unwrap();
+        let text = "名前,値\r\n大阪,東京\r\n";
+        write_within(project, filename, text, Some("shift_jis")).unwrap();
+        assert_eq!(read_within(project, filename, Some("shift_jis")).unwrap().content, text);
+        assert_eq!(std::fs::read(&path).unwrap(), encoding::encode(text, sjis, false).unwrap());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn preserves_encoding_and_bom_on_write() {
+        let path = std::env::temp_dir().join(format!("devdy-encoding-{}-{}.txt", std::process::id(), rand::random::<u64>()));
+        let project = env!("CARGO_MANIFEST_DIR");
+        let filename = path.to_str().unwrap();
+        let original = encoding::encode("hello world", encoding_rs::UTF_16LE, true).unwrap();
+        std::fs::write(&path, original).unwrap();
+        let read = read_within(project, filename, None).unwrap();
+        assert_eq!(read.content, "hello world");
+        assert_eq!(read.encoding, "UTF-16LE");
+        write_within(project, filename, "updated", None).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), encoding::encode("updated", encoding_rs::UTF_16LE, true).unwrap());
+        std::fs::remove_file(path).unwrap();
+    }
+
     /// A file the AI dropped in the system temp dir (`/tmp/commitment.md`) must
     /// open in the viewer even though it lives outside every project root.
     #[test]
@@ -815,7 +863,7 @@ mod tests {
         std::fs::write(&path, "# commitment\n").unwrap();
 
         let project = env!("CARGO_MANIFEST_DIR");
-        let res = read_within(project, path.to_str().unwrap());
+        let res = read_within(project, path.to_str().unwrap(), None);
         let _ = std::fs::remove_file(&path);
 
         let res = res.expect("temp-dir file should be readable");
@@ -831,7 +879,7 @@ mod tests {
         let path = Path::new("/tmp").join(&name);
         std::fs::write(&path, "ok\n").unwrap();
 
-        let res = read_within(env!("CARGO_MANIFEST_DIR"), path.to_str().unwrap());
+        let res = read_within(env!("CARGO_MANIFEST_DIR"), path.to_str().unwrap(), None);
         let _ = std::fs::remove_file(&path);
 
         assert_eq!(res.expect("/tmp file should be readable").content, "ok\n");
@@ -841,7 +889,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn refuses_a_system_file() {
-        let err = read_within(env!("CARGO_MANIFEST_DIR"), "/etc/hosts").unwrap_err();
+        let err = read_within(env!("CARGO_MANIFEST_DIR"), "/etc/hosts", None).unwrap_err();
         assert!(err.contains("outside the project"), "unexpected error: {err}");
     }
 }
