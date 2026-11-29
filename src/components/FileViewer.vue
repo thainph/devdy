@@ -7,6 +7,7 @@ import TranslatePopover from '@/components/TranslatePopover.vue'
 import { useFileViewer } from './fileViewer/useFileViewer'
 import { viewerKey } from './fileViewer/context'
 import { registry } from './fileViewer/registry'
+import { nextRenderer } from '@/lib/fileKind'
 const props = withDefaults(defineProps<{ projectPath: string; path: string; line?: number | null; canCompare?: boolean }>(), { line: null, canCompare: false })
 const emit = defineEmits<{ 'open-file': [path: string, line: number | null, newWindow: boolean]; 'open-url': [url: string]; renamed: [path: string]; deleted: [] }>()
 const viewer = useFileViewer(props, emit)
@@ -18,14 +19,11 @@ const activeComponent = computed(() => {
   return registry[id as keyof typeof registry] ?? registry.fallback
 })
 function onUnsupported(reason: string) {
-  if (selectedRenderer.value === 'fallback') return
-  if (probe.value?.isText && selectedRenderer.value !== 'code') {
-    selectedRenderer.value = 'code'
-    void fallbackToText()
-  } else {
-    selectedRenderer.value = 'fallback'
-    showFallback()
-  }
+  const next = nextRenderer(selectedRenderer.value, probe.value)
+  if (!next) return
+  selectedRenderer.value = next
+  if (next === 'code') void fallbackToText()
+  else showFallback()
   void reason
 }
 defineExpose({ onRevealInFolder, onOpenInApp })

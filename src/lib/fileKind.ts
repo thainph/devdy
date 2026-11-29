@@ -62,3 +62,10 @@ export function classify(path: string, probe: FileProbe | null): Classification 
   if (!special && command && shebangLang[command] && editable) renderer = 'code'
   return { renderer, lang, defaultMode: ['markdown', 'html', 'csv'].includes(renderer) ? 'preview' : 'code', editable }
 }
+
+/** Return the next available renderer, or null when the chain is exhausted. */
+export function nextRenderer(current: RendererId, probe: FileProbe | null): RendererId | null {
+  if (current === 'fallback') return null
+  if (probe?.isText && current !== 'code') return 'code'
+  return 'fallback'
+}
