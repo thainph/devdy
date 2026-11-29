@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onBeforeUnmount, type Component } from 'vue'
+import { ref, computed, onBeforeUnmount, toRaw, type Component } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Files, FilePen, FilePlus2, ChevronDown } from 'lucide-vue-next'
 import type { StreamEntry } from '@/lib/streamEvents'
@@ -8,6 +8,7 @@ import type { StreamEntry } from '@/lib/streamEvents'
 // here because only writing tools reach it (search tools, where `path` means a
 // directory, are filtered out by `writeActionOf` first).
 import { toolFileTargets } from '@/lib/toolFiles'
+import { memoByEntry } from '@/lib/entryCache'
 
 const { t } = useI18n()
 
@@ -47,16 +48,26 @@ const ACTION_STYLE = computed<Record<Action, { icon: Component; iconClass: strin
   write: { icon: FilePlus2, iconClass: 'text-rose-500 dark:text-rose-300', label: t('misc.mentionedFiles.write') },
 }))
 
+// What one entry wrote, or null. Cached per entry object (a tool result
+// replaces the entry, so a newly failed call is re-derived): `files` re-runs on
+// every streamed flush, and re-parsing every patch in the run each time added up.
+const writesOf = memoByEntry((e: StreamEntry): { action: Action; paths: string[] } | null => {
+  if (e.kind !== 'tool') return null
+  const action = writeActionOf(e.name)
+  if (!action) return null
+  // A rejected or failed write never reached the disk. A still-running call
+  // has no result yet, so it stays listed (optimistic while streaming).
+  if (e.result?.is_error) return null
+  return { action, paths: toolFileTargets(e.input) }
+})
+
 const files = computed<MentionedFile[]>(() => {
   const map = new Map<string, MentionedFile>()
   for (const e of props.entries) {
-    if (e.kind !== 'tool') continue
-    const action = writeActionOf(e.name)
-    if (!action) continue
-    // A rejected or failed write never reached the disk. A still-running call
-    // has no result yet, so it stays listed (optimistic while streaming).
-    if (e.result?.is_error) continue
-    for (const path of toolFileTargets(e.input)) {
+    const writes = writesOf(toRaw(e))
+    if (!writes) continue
+    const { action, paths } = writes
+    for (const path of paths) {
       const existing = map.get(path)
       if (existing) {
         existing.count++

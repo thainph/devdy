@@ -1,5 +1,5 @@
 // Unit tests for lib/streamEvents.ts stable entry keys (StreamLog's v-for key)
-// and image-block placeholders in tool results.
+// image-block placeholders in tool results, and folded diagnostic lines.
 // Run: node --test src/lib/__tests__/streamEventsKeys.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -17,7 +17,8 @@ register(
         }
       }`),
 )
-const { applyStreamEvent, createStreamState, entryKey, settlePartials } = await import('../streamEvents.ts')
+const { applyStreamEvent, createStreamState, entryKey, settlePartials, pushLogLine, LOG_FOLD_LINES, parseStreamLogWindow } =
+  await import('../streamEvents.ts')
 
 const delta = (text) => ({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } })
 
@@ -77,4 +78,32 @@ test('image blocks in a tool result become a placeholder, not base64', () => {
     },
   })
   assert.equal(s.entries[0].result.content, 'see:\n[image image/png]\n[image]')
+})
+
+test('diagnostic lines of one level fold into the tail entry, keeping its key', () => {
+  const entries = []
+  pushLogLine(entries, 'info', 'a')
+  const k = entryKey(entries[0])
+  pushLogLine(entries, 'info', 'b')
+  assert.equal(entries.length, 1)
+  assert.deepEqual([entries[0].kind, entries[0].level, entries[0].text, entries[0].lines], ['log', 'info', 'a\nb', 2])
+  assert.equal(entryKey(entries[0]), k)
+  // Another level, or anything in between, starts a new entry.
+  pushLogLine(entries, 'warn', 'c')
+  entries.push({ kind: 'error', text: 'boom' })
+  pushLogLine(entries, 'warn', 'd')
+  assert.deepEqual(entries.map((e) => e.text), ['a\nb', 'c', 'boom', 'd'])
+})
+
+test('a folded log entry holds at most LOG_FOLD_LINES lines', () => {
+  const entries = []
+  for (let i = 0; i < LOG_FOLD_LINES + 1; i++) pushLogLine(entries, 'debug', String(i))
+  assert.equal(entries.length, 2)
+  assert.equal(entries[0].lines, LOG_FOLD_LINES)
+  assert.equal(entries[1].text, String(LOG_FOLD_LINES))
+})
+
+test('saved logs fold diagnostic lines the same way', () => {
+  const s = parseStreamLogWindow(['[log:info] one', '[log:info] two', '[stderr] oops'])
+  assert.deepEqual(s.entries.map((e) => [e.kind, e.text]), [['log', 'one\ntwo'], ['error', 'oops']])
 })

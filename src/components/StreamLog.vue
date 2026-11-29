@@ -12,9 +12,11 @@ import { vCopyCode } from '@/lib/copyCode'
 import { diffStats } from '@/lib/diff'
 import { toolFileTarget, toolFileTargets, codexEditParts, type DiffPart } from '@/lib/toolFiles'
 import IdeContextChip from './IdeContextChip.vue'
+import StreamText from './StreamText.vue'
 import DiffView from './DiffView.vue'
 import { Button, CollapsibleMessage } from '@/components/ui'
 import { clockTime, dayDividers, dayKey, dayLabel, fullDateTime, turnDuration } from '@/lib/chatTime'
+import { memoByEntry, unseenAtEnds } from '@/lib/entryCache'
 import { intlLocale } from '@/lib/dateValue'
 import { shortModelId } from '@/lib/runDisplay'
 
@@ -436,12 +438,19 @@ const lastUserKey = computed(() => {
 
 const expanded = ref<Record<number, boolean>>({})
 
+// A tool card's initial open state is decided the first time its entry is
+// seen. Only the unseen entries at either end are visited (`unseenAtEnds`) —
+// that is where new ones arrive — rather than the whole log on every flush.
+const seenKeys = new Set<number>()
 watch(
-  () => props.entries.length,
+  [() => props.entries, () => props.entries.length],
   () => {
-    for (const e of props.entries) {
-      if (e.kind !== 'tool') continue
+    const list = props.entries
+    for (const i of unseenAtEnds(list, (e) => seenKeys.has(keyOf(e)))) {
+      const e = list[i]
       const k = keyOf(e)
+      seenKeys.add(k)
+      if (e.kind !== 'tool') continue
       if (expanded.value[k] === undefined) {
         // Plans are meant to be read — show them open; other tools start collapsed
         // unless they errored.
@@ -596,14 +605,13 @@ function formatTokens(n?: number): string {
 // change between messages. Only chat entries carry a divider: a tool step
 // keeps its place in the (Tahoe) step timeline.
 const DIVIDER_KINDS = new Set<StreamEntry['kind']>(['user', 'text', 'result'])
-const dividers = computed(() =>
-  dayDividers(
-    props.entries.map((e) => ({
-      key: keyOf(e),
-      ts: DIVIDER_KINDS.has(e.kind) ? (e as { ts?: number }).ts : undefined,
-    })),
-  ),
-)
+// Re-run on every flush, so each entry's key/time/day is derived once and
+// cached on the entry object rather than rebuilt (a Date per entry) each time.
+const dividerItem = memoByEntry((e: StreamEntry) => {
+  const ts = DIVIDER_KINDS.has(e.kind) ? (e as { ts?: number }).ts : undefined
+  return { key: keyOf(e), ts, day: ts === undefined ? undefined : dayKey(ts) }
+})
+const dividers = computed(() => dayDividers(props.entries.map((e) => dividerItem(toRaw(e)))))
 
 // "Today" / "Yesterday" must roll over at midnight on a log left open.
 const todayKey = ref(dayKey(Date.now()))
@@ -763,67 +771,17 @@ onMounted(() => {
   widthObserver.observe(el)
 })
 
-// ── Typewriter smoothing ────────────────────────────────────────────────────
-// Partial deltas land in bursts (a frame's flush can carry several), so the text
-// entry being streamed reveals its text at an adaptive pace instead of in
-// chunks: each tick shows a share of what is still hidden, so it never trails
-// far behind. Settled entries always render in full.
-//
-// Each reveal re-parses the WHOLE growing message with markdown-it and swaps
-// its innerHTML, so ticks are throttled (~12 Hz, slower still for very long
-// messages) rather than run every frame — at 60 Hz a long reply spent most of
-// each frame re-parsing itself. The entry's own deltas don't re-render it
-// either (see the v-memo deps): only a reveal tick, or settling, does.
-const REVEAL_MS = 80
-const REVEAL_MAX_MS = 250
-function revealInterval(len: number): number {
-  // +1ms per 200 chars: a 20k-char message re-renders ~5×/s instead of 12×.
-  return Math.min(REVEAL_MAX_MS, REVEAL_MS + Math.floor(len / 200))
-}
-const streamingTextIndex = computed(() => {
-  const list = props.entries
-  for (let i = list.length - 1; i >= Math.max(0, list.length - 50); i--) {
-    const e = list[i]
-    if (e.kind === 'text' && e.streaming) return i
-  }
-  return -1
+// Memo dep for markdown output: `renderText` falls back to escaped plain text
+// until markdown-it has loaded, and frozen entries would otherwise keep that
+// fallback forever. Calling it here tracks whatever reactive state it reads
+// (the renderer's readiness), so this ticks once when that changes.
+let rendererEpoch = 0
+const renderEpoch = computed(() => {
+  props.renderText('')
+  return ++rendererEpoch
 })
-const streamingTextLength = computed(() => {
-  const e = props.entries[streamingTextIndex.value]
-  return e?.kind === 'text' ? e.text.length : 0
-})
-const shownLength = ref(0)
-const reduceMotion = typeof window !== 'undefined'
-  && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-let revealTimer: ReturnType<typeof setTimeout> | undefined
-
-function revealTick() {
-  revealTimer = undefined
-  const len = streamingTextLength.value
-  const hidden = len - shownLength.value
-  if (hidden <= 0) return
-  // Half of what's hidden per tick ≈ the old 1/8-per-frame pace at 60 Hz.
-  // Reduced motion reveals everything at once, but on the same throttle.
-  shownLength.value += reduceMotion ? hidden : Math.max(8, Math.ceil(hidden / 2))
-  if (shownLength.value < len) revealTimer = setTimeout(revealTick, revealInterval(len))
-}
-
-watch(streamingTextIndex, () => { shownLength.value = 0 })
-watch(streamingTextLength, (len) => {
-  if (len < shownLength.value) shownLength.value = len
-  else if (revealTimer === undefined) revealTimer = setTimeout(revealTick, revealInterval(len))
-})
-
-function displayText(e: { text: string }, i: number): string {
-  return i === streamingTextIndex.value ? e.text.slice(0, shownLength.value) : e.text
-}
-
-function isStreamingText(e: { streaming?: boolean }, i: number): boolean {
-  return i === streamingTextIndex.value || !!e.streaming
-}
 
 onBeforeUnmount(() => {
-  clearTimeout(revealTimer)
   clearInterval(dayTimer)
   widthObserver?.disconnect()
   widthObserver = null
@@ -842,7 +800,7 @@ function toolResult(e: StreamEntry): unknown {
 </script>
 
 <template>
-  <div ref="rootEl" class="stream-log space-y-3">
+  <div ref="rootEl" class="stream-log space-y-3" :class="{ 'stream-log--live': running }">
     <!-- v-memo: freeze a finalized entry so a streamed update to the LAST
          entry (or a tool result attaching, a toggle, a copy flash) never
          re-renders the whole history. It sits on the v-for element itself — the
@@ -853,17 +811,18 @@ function toolResult(e: StreamEntry): unknown {
          - the per-entry toggle / flash / collapse / show-all state;
          - `fileMatcher` (the project file list loads after the first render;
            file links must appear once it does);
-         - the text entry being revealed swaps `entry` for `shownLength`: its
-           deltas replace the object every flush, but only a reveal tick should
-           re-render it;
+         - `renderEpoch` (markdown-it finished loading: re-render the plain-text
+           fallback entries rendered before it);
+         - the text entry being streamed re-renders per delta, but that only
+           patches its StreamText child, which owns the typewriter reveal and
+           re-parses markdown on a reveal tick alone;
          - a user turn's index (`data-user-turn`; a history prepend shifts it
            without touching the entry) and whether it is the latest turn (that
            one never collapses);
-         - the `stream-entry` class and the "last entry while running" flag;
          - whether a user message offers "Edit & resend" (`canEditMessages`);
          - the day divider (its time, plus today's date for Today/Yesterday)
            and the locale (every t() label and formatted time). -->
-    <!-- `stream-entry` opts the entry into `content-visibility: auto` so WebKit
+    <!-- `stream-log--live` opts the entries into `content-visibility: auto` so WebKit
          skips layout+paint while it is off-screen, keeping the reflow cost of
          each streamed chunk proportional to what's on screen. It takes effect
          only once `v-entry-size` has measured the entry (so the skipped entry
@@ -873,17 +832,20 @@ function toolResult(e: StreamEntry): unknown {
          out again from scratch in the frame it re-enters the viewport — so
          skipping is a loss there, and that stutter is what the reader feels.
          The last entry is excluded while streaming: it's always in view and
-         its height changes every chunk, which makes the placeholder thrash. -->
+         its height changes every chunk, which makes the placeholder thrash.
+         Both are decided in CSS (container class + `:nth-last-child`, see the
+         style block), not per entry, so a turn starting, ending or appending
+         an entry never invalidates every entry's memo. -->
     <!-- `data-user-turn` marks the reader's landmarks: the turn navigator in
          RunView walks these to jump between the user's own messages. On the
          wrapper, not the bubble, so the jump lands on the top of the turn. -->
     <div
       v-for="(entry, i) in entries"
       :key="keyOf(entry)"
-      v-memo="[i === streamingTextIndex ? -1 : entry, entry.kind === 'user' && canEditMessages, toolResult(entry), expanded[keyOf(entry)], expandedCompacts.has(keyOf(entry)), copiedCmd[keyOf(entry)], fullOutput.has(keyOf(entry)), fileMatcher, entry.kind === 'user' ? i : -1, entry.kind === 'user' && keyOf(entry) === lastUserKey, running && i !== entries.length - 1, running && i === entries.length - 1, i === streamingTextIndex ? shownLength : -1, dividerDep(entry), locale]"
+      v-memo="[entry, entry.kind === 'user' && canEditMessages, toolResult(entry), expanded[keyOf(entry)], expandedCompacts.has(keyOf(entry)), copiedCmd[keyOf(entry)], fullOutput.has(keyOf(entry)), fileMatcher, renderEpoch, entry.kind === 'user' ? i : -1, entry.kind === 'user' && keyOf(entry) === lastUserKey, dividerDep(entry), locale]"
       v-entry-size
+      data-entry
       :data-user-turn="entry.kind === 'user' ? i : undefined"
-      :class="{ 'stream-entry': running && i !== entries.length - 1 }"
       :data-step="entry.kind === 'tool' || entry.kind === 'thinking' ? entry.kind : undefined"
       :style="entry.kind === 'tool' ? { '--step-color': entry.result?.is_error ? 'hsl(var(--destructive))' : toolStyle(entry.name).dot } : undefined"
     >
@@ -1052,23 +1014,26 @@ function toolResult(e: StreamEntry): unknown {
         />
       </div>
 
-      <!-- Assistant text — always rendered in full, never collapsed.
-           renderText's 2nd arg skips the markdown memo while this entry is the
-           one being streamed: its text grows every chunk, so each render is a
-           new cache key that will never be read again and only serves to evict
-           the finalized entries that DO get re-read on scroll.
+      <!-- Assistant text — always rendered in full, never collapsed. StreamText
+           reveals a streaming entry gradually and renders the markdown.
            Diagrams and copy buttons wait until the entry settles: its source
            is incomplete and its innerHTML is replaced on every reveal tick. -->
-      <div v-else-if="entry.kind === 'text'">
+      <StreamText
+        v-else-if="entry.kind === 'text'"
+        v-slot="{ html, streaming }"
+        :text="entry.text"
+        :streaming="!!entry.streaming"
+        :render-text="renderText"
+      >
         <div
           v-file-links
-          v-mermaid="!isStreamingText(entry, i)"
-          v-copy-code="!isStreamingText(entry, i)"
-          v-html="renderText(displayText(entry, i), (running && i === entries.length - 1) || !!entry.streaming)"
+          v-mermaid="!streaming"
+          v-copy-code="!streaming"
+          v-html="html"
           class="markdown-output text-sm leading-relaxed text-foreground"
           @click="onProseClick"
         />
-      </div>
+      </StreamText>
 
       <!-- Thinking -->
       <div
@@ -1638,6 +1603,20 @@ function toolResult(e: StreamEntry): unknown {
     </div>
   </div>
 </template>
+
+<style>
+/* `content-visibility: auto` for StreamLog entries while the run is live, on
+   every entry but the last — see the template. Replaces the per-entry
+   `.stream-entry` class (base.css) so it needs no per-entry render state. An
+   entry only opts in once its real height has been MEASURED (`data-measured`,
+   `--stream-entry-h` from the size observer), so the placeholder it leaves is
+   the size it really had and scrollHeight never jumps. Unscoped: Vue's scoped
+   rewrite doesn't handle the `of S` selector argument. */
+.stream-log--live > [data-entry][data-measured]:nth-last-child(n + 2 of [data-entry]) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto var(--stream-entry-h);
+}
+</style>
 
 <style scoped>
 /* Icon: gentle breathing glow + subtle rotation to feel "alive". */
