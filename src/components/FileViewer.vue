@@ -27,6 +27,10 @@ const emit = defineEmits<{
 const viewer = useFileViewer(props, emit)
 provide(viewerKey, reactive(viewer))
 const {
+  archiveStack,
+  backToArchive,
+  viewAsArchive,
+  rendererVersion,
   t,
   fileEncoding, encodingConfident, encodingOptions, changeEncoding, htmlRevision, openHtmlInBrowser,
   promptRename,
@@ -114,6 +118,9 @@ defineExpose({ onRevealInFolder, onOpenInApp })
   <div ref="rootEl" data-file-viewer class="relative flex flex-col h-full min-h-0 bg-card">
     <!-- Toolbar -->
     <div class="sticky top-0 z-10 flex items-center gap-2 border-b border-border bg-card px-4 py-3 shrink-0">
+      <Button v-if="archiveStack.length" size="xs" variant="outline" @click="backToArchive">
+        {{ t('files.viewer.archive.back') }}
+      </Button>
       <FileCode2 class="h-4 w-4 text-primary shrink-0" :stroke-width="1.75" />
       <span class="text-xs font-mono text-foreground/90 truncate flex-1" :title="curPath">{{ curPath }}</span>
       <!-- Raw / rendered toggle, only meaningful for markdown and HTML files -->
@@ -305,6 +312,9 @@ defineExpose({ onRevealInFolder, onOpenInApp })
         >
           {{ item.label }}
         </DropdownItem>
+        <DropdownItem v-if="/\.(docx|xlsx|pptx|jar|apk)$/i.test(curPath)" @click="viewAsArchive">
+          {{ t('files.viewer.archive.viewAsArchive') }}
+        </DropdownItem>
         <slot name="renderer-actions" />
         <DropdownSeparator />
 
@@ -428,7 +438,7 @@ defineExpose({ onRevealInFolder, onOpenInApp })
       <component
         :is="activeComponent"
         v-else
-        :key="isHtml ? `${curPath}-${htmlRevision}-${mode}` : curPath"
+        :key="isHtml ? `${absPath}:${rendererVersion}:${htmlRevision}:${mode}` : `${absPath}:${rendererVersion}`"
         :abs-path="absPath"
         :rel-path="curPath"
         :project-path="projectPath"

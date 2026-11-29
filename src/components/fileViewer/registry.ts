@@ -19,6 +19,8 @@ export const registry = {
   pdf: defineAsyncComponent(() => import('./renderers/PdfRenderer.vue')),
   notebook: defineAsyncComponent(() => import('./renderers/NotebookRenderer.vue')),
   font: defineAsyncComponent(() => import('./renderers/FontRenderer.vue')),
+  archive: defineAsyncComponent(() => import('./renderers/ArchiveRenderer.vue')),
+  sqlite: defineAsyncComponent(() => import('./renderers/SqliteRenderer.vue')),
   fallback: defineAsyncComponent(() => import('./renderers/FallbackRenderer.vue')),
 }
 
@@ -41,7 +43,8 @@ export const supportedModes = {
   audio: ['preview'],
   pdf: ['preview'],
   fallback: ['preview'],
-
+  archive: ['preview'],
+  sqlite: ['preview'],
 } as const
 
 // Missing entries default to false so new binary renderers never read text by accident.

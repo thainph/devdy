@@ -66,8 +66,30 @@
     "copyPath": "Copy path",
     "copyValue": "Copy value",
     "diffEmpty": "No diff files found.",
-    "binaryDiff": "Binary file"
-
+    "binaryDiff": "Binary file",
+    "archive": {
+      "back": "Back to archive",
+      "viewAsArchive": "View as archive",
+      "openGzip": "Open decompressed file",
+      "empty": "This archive is empty.",
+      "name": "Name",
+      "size": "Size (bytes)",
+      "modified": "Modified"
+    },
+    "sqlite": {
+      "objects": "Tables and views",
+      "empty": "No tables or views.",
+      "table": "table",
+      "view": "view",
+      "rows": "Rows",
+      "schema": "Schema",
+      "noRows": "No rows.",
+      "previous": "Previous",
+      "next": "Next",
+      "range": "{start}–{end} of {total}",
+      "truncatedTitle": "Truncated text",
+      "truncatedHint": "Only the first 10,000 characters are available."
+    }
   },
   "tree": {
     "newFile": "New File",

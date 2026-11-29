@@ -29,10 +29,8 @@ const OTHER_EXT = [
   'exe', 'dmg', 'pkg', 'app', 'msi', 'deb', 'bin', 'so', 'dylib', 'dll', 'o', 'a', 'class', 'jar', 'wasm',
   'eot', 'fig', 'xcf',
 ]
-// Archives and fonts keep their existing destination until dedicated renderers land.
-const DEFERRED_EXT = [
-  'zip', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'rar', '7z', 'jar', 'eot',
-]
+// Compressed formats without a dedicated renderer keep the generic fallback screen.
+const DEFERRED_EXT = ['bz2', 'xz', 'rar', '7z', 'eot']
 const IMAGE_MIME = [
   'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml', 'image/bmp',
   'image/x-icon', 'image/vnd.microsoft.icon', 'image/avif', 'image/apng',
@@ -91,6 +89,16 @@ export function classify(path: string, probe: FileProbe | null, isMac = isMacPla
   else if (['diff', 'patch'].includes(ext)) renderer = 'diff'
   else if (['mmd', 'mermaid'].includes(ext)) renderer = 'mermaid'
   else if (QUICKLOOK_EXT.includes(ext)) renderer = isMac ? 'quicklook' : 'hex'
+  else if (
+    ['zip', 'tar', 'gz', 'tgz'].includes(ext)
+    || (
+      // Packaged formats (jar, apk) are zips too; they keep the Quick Look / hex
+      // route and offer "View as archive" from the menu instead.
+      !['jar', 'apk'].includes(ext)
+      && ['application/zip', 'application/x-tar', 'application/gzip', 'application/x-gzip'].includes(probe?.sniffed ?? '')
+    )
+  ) renderer = 'archive'
+  else if (['db', 'sqlite', 'sqlite3'].includes(ext) || probe?.sniffed === 'application/vnd.sqlite3') renderer = 'sqlite'
   else if (OTHER_EXT.includes(ext)) {
     renderer = probe && !probe.isText && !DEFERRED_EXT.includes(ext)
       ? (isMac ? 'quicklook' : 'hex')
@@ -112,6 +120,7 @@ export function classify(path: string, probe: FileProbe | null, isMac = isMacPla
 
   const previewDefault: RendererId[] = [
     'markdown', 'html', 'csv', 'notebook', 'font', 'structured', 'diff', 'svg', 'mermaid',
+    'archive', 'sqlite',
   ]
   const editableRenderers: RendererId[] = [
     'code', 'markdown', 'html', 'csv', 'structured', 'diff', 'svg', 'mermaid',
