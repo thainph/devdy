@@ -1,16 +1,49 @@
-export type RendererId = 'code' | 'markdown' | 'html' | 'csv' | 'image' | 'video' | 'audio' | 'pdf' | 'fallback' | 'largeText' | 'hex' | 'structured' | 'notebook' | 'diff' | 'font' | 'archive' | 'sqlite' | 'quicklook'
-export interface FileProbe { size: number; mtimeMs: number; sniffed: string | null; isText: boolean; encoding: string | null; shebang: string | null }
-export interface Classification { renderer: RendererId; lang: string | null; defaultMode: 'preview' | 'code'; editable: boolean }
+export type RendererId =
+  | 'code' | 'markdown' | 'html' | 'csv' | 'image' | 'video' | 'audio' | 'pdf' | 'fallback'
+  | 'largeText' | 'hex' | 'structured' | 'notebook' | 'diff' | 'font' | 'archive' | 'sqlite' | 'quicklook'
+export interface FileProbe {
+  size: number
+  mtimeMs: number
+  sniffed: string | null
+  isText: boolean
+  encoding: string | null
+  shebang: string | null
+}
+export interface Classification {
+  renderer: RendererId
+  lang: string | null
+  defaultMode: 'preview' | 'code'
+  editable: boolean
+}
 
-const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif', 'apng']
+const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif', 'apng', 'heic', 'heif', 'tif', 'tiff']
 const VIDEO_EXT = ['mp4', 'webm', 'mov', 'm4v', 'ogv', 'mkv']
 const AUDIO_EXT = ['mp3', 'wav', 'ogg', 'oga', 'flac', 'm4a', 'aac']
+const QUICKLOOK_EXT = [
+  'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'rtf',
+  'pages', 'numbers', 'key', 'psd', 'ai', 'sketch', 'eps', 'raw', 'cr2', 'nef', 'arw', 'usdz',
+]
 const OTHER_EXT = [
-  'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'rtf', 'pages', 'numbers', 'key',
   'zip', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'rar', '7z',
   'exe', 'dmg', 'pkg', 'app', 'msi', 'deb', 'bin', 'so', 'dylib', 'dll', 'o', 'a', 'class', 'jar', 'wasm',
-  'ttf', 'otf', 'woff', 'woff2', 'eot', 'psd', 'ai', 'sketch', 'fig', 'xcf', 'heic', 'tiff', 'tif', 'raw',
+  'ttf', 'otf', 'woff', 'woff2', 'eot', 'fig', 'xcf',
 ]
+// Archives and fonts keep their existing destination until dedicated renderers land.
+const DEFERRED_EXT = [
+  'zip', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'rar', '7z', 'jar',
+  'ttf', 'otf', 'woff', 'woff2', 'eot',
+]
+const IMAGE_MIME = [
+  'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml', 'image/bmp',
+  'image/x-icon', 'image/vnd.microsoft.icon', 'image/avif', 'image/apng',
+  'image/heic', 'image/heif', 'image/tiff',
+]
+
+/** The explicit argument makes platform-dependent classification easy to test. */
+export function isMacPlatform(): boolean {
+  return typeof navigator !== 'undefined' && /Macintosh|Mac OS X/i.test(navigator.userAgent)
+}
+
 function extOf(path: string): string {
   const base = (path.split('/').pop() ?? path).toLowerCase()
   return base.includes('.') ? base.slice(base.lastIndexOf('.') + 1) : ''
@@ -40,32 +73,54 @@ export function langFromPath(path: string): string | null {
   const ext = base.includes('.') ? base.slice(base.lastIndexOf('.') + 1) : ''
   return LANG_BY_EXT[ext] ?? null
 }
-export function classify(path: string, probe: FileProbe | null): Classification {
+export function classify(path: string, probe: FileProbe | null, isMac = isMacPlatform()): Classification {
   const ext = extOf(path)
+  const base = (path.split('/').pop() ?? path).toLowerCase()
+  const special = base === 'dockerfile' || base === 'makefile' || base.startsWith('.env')
+  const command = probe?.shebang
+    ?.match(/^#!\s*(?:\S*\/env\s+(?:-S\s+)?|\S*\/)([\w.+-]+)/)?.[1]
+    ?.toLowerCase()
+  const shebangLang: Record<string, string> = {
+    python: 'python', python3: 'python', node: 'javascript', nodejs: 'javascript',
+    bash: 'bash', sh: 'bash', zsh: 'bash', ruby: 'ruby', perl: 'perl',
+  }
+  const lang = (special ? langFromPath(path) : (command && shebangLang[command]) || langFromPath(path)) || null
   let renderer: RendererId = 'code'
-  if (OTHER_EXT.includes(ext)) renderer = 'fallback'
-  else if (probe?.sniffed && ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml', 'image/bmp', 'image/x-icon', 'image/vnd.microsoft.icon', 'image/avif', 'image/apng'].includes(probe.sniffed)) renderer = 'image'
+
+  if (QUICKLOOK_EXT.includes(ext)) renderer = isMac ? 'quicklook' : 'hex'
+  else if (OTHER_EXT.includes(ext)) {
+    renderer = probe && !probe.isText && !DEFERRED_EXT.includes(ext)
+      ? (isMac ? 'quicklook' : 'hex')
+      : 'fallback'
+  } else if (probe?.sniffed && IMAGE_MIME.includes(probe.sniffed)) renderer = 'image'
   else if (probe?.sniffed === 'application/pdf') renderer = 'pdf'
   else if (IMAGE_EXT.includes(ext)) renderer = 'image'
   else if (VIDEO_EXT.includes(ext)) renderer = 'video'
   else if (AUDIO_EXT.includes(ext)) renderer = 'audio'
   else if (ext === 'pdf') renderer = 'pdf'
+  else if (probe && !probe.isText) renderer = isMac ? 'quicklook' : 'hex'
+  else if (!special && command && shebangLang[command]) renderer = 'code'
   else if (['md', 'markdown', 'mdx'].includes(ext)) renderer = 'markdown'
   else if (['html', 'htm', 'xhtml'].includes(ext)) renderer = 'html'
   else if (['csv', 'tsv'].includes(ext)) renderer = 'csv'
-  const editable = ['code', 'markdown', 'html', 'csv'].includes(renderer)
-  const base = (path.split('/').pop() ?? path).toLowerCase()
-  const special = base === 'dockerfile' || base === 'makefile' || base.startsWith('.env')
-  const command = probe?.shebang?.match(/^#!\s*(?:\S*\/env\s+(?:-S\s+)?|\S*\/)([\w.+-]+)/)?.[1]?.toLowerCase()
-  const shebangLang: Record<string, string> = { python: 'python', python3: 'python', node: 'javascript', nodejs: 'javascript', bash: 'bash', sh: 'bash', zsh: 'bash', ruby: 'ruby', perl: 'perl' }
-  const lang = (special ? langFromPath(path) : (command && shebangLang[command]) || langFromPath(path)) || null
-  if (!special && command && shebangLang[command] && editable) renderer = 'code'
-  return { renderer, lang, defaultMode: ['markdown', 'html', 'csv'].includes(renderer) ? 'preview' : 'code', editable }
+
+  return {
+    renderer,
+    lang,
+    defaultMode: ['markdown', 'html', 'csv'].includes(renderer) ? 'preview' : 'code',
+    editable: ['code', 'markdown', 'html', 'csv'].includes(renderer),
+  }
 }
 
-/** Return the next available renderer, or null when the chain is exhausted. */
-export function nextRenderer(current: RendererId, probe: FileProbe | null): RendererId | null {
-  if (current === 'fallback') return null
-  if (probe?.isText && current !== 'code') return 'code'
-  return 'fallback'
+/** Quick Look and Hex can be registered independently without changing the chain. */
+export function nextRenderer(
+  current: RendererId,
+  probe: FileProbe | null,
+  isMac = isMacPlatform(),
+): RendererId | null {
+  if (current === 'hex' || current === 'fallback') return null
+  if (current === 'code') return 'hex'
+  if (current !== 'quicklook' && isMac) return 'quicklook'
+  if (probe?.isText) return 'code'
+  return 'hex'
 }

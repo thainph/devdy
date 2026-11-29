@@ -4,6 +4,7 @@
     "raw": "Raw",
     "smallerFont": "Smaller font",
     "largerFont": "Larger font",
+    "openInBrowser": "Open in browser",
     "openInDefaultApp": "Open in default app",
     "reloadFromDisk": "Reload from disk",
     "moreActions": "More actions",

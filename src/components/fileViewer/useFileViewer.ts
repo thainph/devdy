@@ -19,8 +19,10 @@ import { matchProjectFile, parseLineRef, decorateFileLinks, resolveRelativeLink 
 import { splitFrontmatter, frontmatterHtml } from '@/lib/markdownFrontmatter'
 
 
-import { classify, type FileProbe, type RendererId } from '@/lib/fileKind'
+import { classify, isMacPlatform, type FileProbe, type RendererId } from '@/lib/fileKind'
+import { needsContent } from './registry'
 
+export type RendererMenuItem = { id: string; label: string; action: () => void }
 export interface ViewerProps { projectPath: string; path: string; line: number | null; canCompare: boolean }
 export type ViewerEmit = { (event: 'open-file', path: string, line: number | null, newWindow: boolean): void; (event: 'open-url', url: string): void; (event: 'renamed', path: string): void; (event: 'deleted'): void }
 
@@ -74,6 +76,11 @@ type FileKind = 'text' | 'image' | 'video' | 'audio' | 'pdf' | 'other'
 // ── Viewer state ──────────────────────────────────────────────────────────
 const probe = ref<FileProbe | null>(null)
 const selectedRenderer = ref<RendererId>('code')
+// Renderers can register actions while mounted; switching renderer or file clears them.
+const rendererMenuItems = ref<RendererMenuItem[]>([])
+function setRendererMenuItems(items: RendererMenuItem[]) {
+  rendererMenuItems.value = items
+}
 const curPath = ref('')
 const curLine = ref<number | null>(null)
 const content = ref('')
@@ -145,6 +152,9 @@ const csvColumnCount = computed(() =>
   csvRows.value.reduce((max, r) => Math.max(max, r.length), 0),
 )
 const mode = ref<'code' | 'preview'>('code')
+watch([selectedRenderer, mode, () => props.path, () => props.projectPath], () => {
+  rendererMenuItems.value = []
+}, { flush: 'sync' })
 // The HTML preview lives in an iframe, out of reach of the font-size control,
 // the in-page search and the selection-translate trigger.
 const htmlPreview = computed(() => isHtml.value && mode.value === 'preview')
@@ -368,11 +378,14 @@ async function load() {
   const classification = classify(path, fileProbe)
   selectedRenderer.value = classification.renderer
   mode.value = props.line ? 'code' : classification.defaultMode
-  const k: FileKind = classification.renderer === 'fallback' ? 'other' : ['image', 'video', 'audio', 'pdf'].includes(classification.renderer) ? classification.renderer as FileKind : 'text'
+  const renderer = classification.renderer
+  const k: FileKind = ['image', 'video', 'audio', 'pdf'].includes(renderer)
+    ? renderer as FileKind
+    : needsContent[renderer] ? 'text' : 'other'
   kind.value = k
 
   if (k !== 'pdf') destroyPdf()
-  if (k !== 'text') {
+  if (!needsContent[renderer]) {
     if (k !== 'other') assetUrl.value = mediaUrl(abs)
     if (k === 'pdf') loadPdf(assetUrl.value)
     loading.value = false
@@ -393,7 +406,14 @@ async function load() {
     // plus an external-editor button replaces the misleadingly incomplete text.
     content.value = res.truncated ? '' : res.content
   } catch (e) {
-    if (sequence === loadSequence) error.value = String(e)
+    if (sequence === loadSequence) {
+      if (String(e).includes('Binary file')) {
+        selectedRenderer.value = isMacPlatform() ? 'quicklook' : 'hex'
+        showFallback()
+      } else {
+        error.value = String(e)
+      }
+    }
   } finally {
     if (sequence === loadSequence) loading.value = false
   }
@@ -405,6 +425,8 @@ async function load() {
 
 function showFallback() {
   destroyPdf()
+  content.value = ''
+  truncated.value = false
   kind.value = 'other'
 }
 
@@ -420,7 +442,14 @@ async function fallbackToText() {
     truncated.value = res.truncated
     content.value = res.truncated ? '' : res.content
   } catch (e) {
-    if (sequence === loadSequence) error.value = String(e)
+    if (sequence === loadSequence) {
+      if (String(e).includes('Binary file')) {
+        selectedRenderer.value = 'hex'
+        showFallback()
+      } else {
+        error.value = String(e)
+      }
+    }
   } finally {
     if (sequence === loadSequence) loading.value = false
   }
@@ -432,6 +461,12 @@ function onOpenInApp() {
 function onRevealInFolder() {
   if (absPath.value) revealItemInDir(absPath.value).catch(() => { /* opener unavailable */ })
 }
+// This hook currently opens the file itself; the preview server can replace it later.
+function onOpenInBrowser() {
+  if (absPath.value) {
+    void invoke('open_in_chrome', { path: absPath.value }).catch((e) => toast.error(String(e)))
+  }
+}
 function onOpenInVscode() {
   if (absPath.value) projectsStore.openInVscode(absPath.value).catch(() => { /* VS Code unavailable */ })
 }
@@ -442,7 +477,7 @@ async function reload() {
   const projPath = props.projectPath
   const path = props.path
   if (!projPath || !path || reloading.value) return
-  if (kind.value !== 'text') {
+  if (!needsContent[selectedRenderer.value]) {
     // Re-resolve the asset URL so updated media re-fetches from disk.
     if (kind.value !== 'other') assetUrl.value = mediaUrl(absPath.value)
     if (kind.value === 'pdf') loadPdf(assetUrl.value)
@@ -460,7 +495,12 @@ async function reload() {
     truncated.value = res.truncated
     content.value = res.truncated ? '' : res.content
   } catch (e) {
-    error.value = String(e)
+    if (String(e).includes('Binary file')) {
+      selectedRenderer.value = isMacPlatform() ? 'quicklook' : 'hex'
+      showFallback()
+    } else {
+      error.value = String(e)
+    }
   } finally {
     reloading.value = false
   }
@@ -707,5 +747,98 @@ watch(() => [props.projectPath, props.path, props.line], () => {
 })
 
 
-return { t, promptRename, imageCompare, startCompare, menuTarget, curPath, curLine, content, truncated, loading, error, reloading, kind, assetUrl, absPath, bodyEl, ZOOM_MIN, ZOOM_MAX, zoom, panning, imageBoxEl, imageBoxStyle, imageTransform, onImageLoad, onImageWheel, onImageDblClick, onPanStart, onPanMove, onPanEnd, resetZoom, zoomIn, zoomOut, pdfPageCount, pdfLoading, pdfError, setPdfCanvas, setPdfTextLayer, scheduleRenderPdf, viewerBodyEl, lines, isMarkdown, isHtml, isCsv, previewable, csvRows, csvColumnCount, mode, htmlPreview, editing, editContent, saving, saveError, editable, dirty, startEdit, cancelEdit, saveEdit, fontSize, FONT_MIN, FONT_MAX, bumpFontSize, renderMarkdownFile, vFileLinks, onProseClick, highlightedLines, onOpenInApp, onRevealInFolder, onOpenInVscode, reload, translateTrigger, activeTranslation, defaultTranslateLang, clearTranslateTrigger, openTranslate, closeTranslate, searchOpen, searchQuery, searchInputEl, matchCount, currentMatch, gotoMatch, openSearch, closeSearch, rootEl, probe, selectedRenderer, fallbackToText, showFallback, rendererReady }
+return {
+  t,
+  promptRename,
+  imageCompare,
+  startCompare,
+  menuTarget,
+  curPath,
+  curLine,
+  content,
+  truncated,
+  loading,
+  error,
+  reloading,
+  kind,
+  assetUrl,
+  absPath,
+  bodyEl,
+  ZOOM_MIN,
+  ZOOM_MAX,
+  zoom,
+  panning,
+  imageBoxEl,
+  imageBoxStyle,
+  imageTransform,
+  onImageLoad,
+  onImageWheel,
+  onImageDblClick,
+  onPanStart,
+  onPanMove,
+  onPanEnd,
+  resetZoom,
+  zoomIn,
+  zoomOut,
+  pdfPageCount,
+  pdfLoading,
+  pdfError,
+  setPdfCanvas,
+  setPdfTextLayer,
+  scheduleRenderPdf,
+  viewerBodyEl,
+  lines,
+  isMarkdown,
+  isHtml,
+  isCsv,
+  previewable,
+  csvRows,
+  csvColumnCount,
+  mode,
+  htmlPreview,
+  editing,
+  editContent,
+  saving,
+  saveError,
+  editable,
+  dirty,
+  startEdit,
+  cancelEdit,
+  saveEdit,
+  fontSize,
+  FONT_MIN,
+  FONT_MAX,
+  bumpFontSize,
+  renderMarkdownFile,
+  vFileLinks,
+  onProseClick,
+  highlightedLines,
+  onOpenInApp,
+  onRevealInFolder,
+  onOpenInVscode,
+  reload,
+  translateTrigger,
+  activeTranslation,
+  defaultTranslateLang,
+  clearTranslateTrigger,
+  openTranslate,
+  closeTranslate,
+  searchOpen,
+  searchQuery,
+  searchInputEl,
+  matchCount,
+  currentMatch,
+  gotoMatch,
+  openSearch,
+  closeSearch,
+  rootEl,
+  probe,
+  selectedRenderer,
+  fallbackToText,
+  showFallback,
+  rendererReady,
+  rendererMenuItems,
+  setRendererMenuItems,
+  onOpenInBrowser,
+}
 }

@@ -2,32 +2,58 @@ import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
 import { classify, nextRenderer } from '../fileKind.ts'
 
-const probe = (sniffed, isText = false) => ({ size: 10, mtimeMs: 0, sniffed, isText, encoding: null, shebang: null })
-
-test('classifies existing extensions without a probe', () => {
-  assert.equal(classify('README.MD', null).renderer, 'markdown')
-  assert.equal(classify('photo.PNG', null).renderer, 'image')
-  assert.equal(classify('file.docx', null).renderer, 'fallback')
-  assert.equal(classify('.env.local', null).renderer, 'code')
-  assert.equal(classify('Dockerfile', null).lang, 'docker')
+const probe = (sniffed, isText = false) => ({
+  size: 10, mtimeMs: 0, sniffed, isText, encoding: null, shebang: null,
 })
 
-test('recognizes known magic without treating office documents as archives', () => {
-  assert.equal(classify('image.txt', probe('image/png')).renderer, 'image')
-  assert.equal(classify('document.docx', probe('application/zip')).renderer, 'fallback')
+test('classifies existing text and media extensions without a probe', () => {
+  assert.equal(classify('README.MD', null, true).renderer, 'markdown')
+  assert.equal(classify('photo.PNG', null, true).renderer, 'image')
+  assert.equal(classify('.env.local', null, true).renderer, 'code')
+  assert.equal(classify('Dockerfile', null, true).lang, 'docker')
+  for (const ext of ['heic', 'heif', 'tif', 'tiff']) {
+    assert.equal(classify(`photo.${ext.toUpperCase()}`, null, true).renderer, 'image')
+  }
+})
+
+test('routes Quick Look formats by platform before recognizing ZIP magic', () => {
+  for (const ext of ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp',
+    'rtf', 'pages', 'numbers', 'key', 'psd', 'ai', 'sketch', 'eps', 'raw', 'cr2', 'nef', 'arw', 'usdz']) {
+    assert.equal(classify(`file.${ext}`, probe('application/zip'), true).renderer, 'quicklook')
+    assert.equal(classify(`file.${ext}`, probe('application/zip'), false).renderer, 'hex')
+  }
+  assert.equal(classify('archive.zip', probe('application/zip'), true).renderer, 'fallback')
+  assert.equal(classify('font.woff', probe(null), true).renderer, 'fallback')
+})
+
+test('recognizes magic and routes unknown binary files', () => {
+  assert.equal(classify('image.txt', probe('image/png'), true).renderer, 'image')
+  assert.equal(classify('file.txt', probe('image/heif'), true).renderer, 'image')
+  assert.equal(classify('unknown', probe(null), true).renderer, 'quicklook')
+  assert.equal(classify('unknown', probe(null), false).renderer, 'hex')
+  assert.equal(classify('program.exe', probe(null), true).renderer, 'quicklook')
+  assert.equal(classify('program.exe', probe(null), false).renderer, 'hex')
+  assert.equal(classify('program.exe', null, false).renderer, 'fallback')
+  assert.equal(classify('wrong.md', probe(null), true).renderer, 'quicklook')
+  assert.equal(classify('unknown', null, true).renderer, 'code')
 })
 
 test('detects an interpreter from a shebang', () => {
-  assert.equal(classify('script', { ...probe(null, true), shebang: '#!/usr/bin/env python3' }).lang, 'python')
-  assert.equal(classify('script.md', { ...probe(null, true), shebang: '#!/bin/bash' }).renderer, 'code')
-  assert.equal(classify('file.txt', probe('image/heif')).renderer, 'code')
+  assert.equal(classify('script', { ...probe(null, true), shebang: '#!/usr/bin/env python3' }, true).lang, 'python')
+  assert.equal(classify('script.md', { ...probe(null, true), shebang: '#!/bin/bash' }, true).renderer, 'code')
 })
 
-
-test('fallback chain tries text only when the probe says it is text', () => {
-  assert.equal(nextRenderer('image', probe('image/png', true)), 'code')
-  assert.equal(nextRenderer('image', probe('image/png')), 'fallback')
-  assert.equal(nextRenderer('image', null), 'fallback')
-  assert.equal(nextRenderer('code', probe(null, true)), 'fallback')
-  assert.equal(nextRenderer('fallback', probe(null, true)), null)
+test('fallback chain proceeds from specialised to Quick Look, text, then hex', () => {
+  const text = probe(null, true)
+  const binary = probe(null)
+  assert.equal(nextRenderer('image', text, true), 'quicklook')
+  assert.equal(nextRenderer('image', binary, true), 'quicklook')
+  assert.equal(nextRenderer('quicklook', text, true), 'code')
+  assert.equal(nextRenderer('quicklook', binary, true), 'hex')
+  assert.equal(nextRenderer('image', text, false), 'code')
+  assert.equal(nextRenderer('image', binary, false), 'hex')
+  assert.equal(nextRenderer('image', null, false), 'hex')
+  assert.equal(nextRenderer('code', text, true), 'hex')
+  assert.equal(nextRenderer('hex', text, true), null)
+  assert.equal(nextRenderer('fallback', text, true), null)
 })
