@@ -40,7 +40,7 @@ import {
   HardDrive, Cloud, CloudCog, Languages, StickyNote, ListTodo, FolderTree, Loader2,
   Network, GitBranch, ChevronLeft, ChevronRight,
   Plus, ArrowUpDown,
-  KeyRound, SquareArrowOutUpRight, History, UserRound, UserRoundCog
+  KeyRound, SquareArrowOutUpRight, History, UserRound, MoreHorizontal, Minus
 } from 'lucide-vue-next'
 import { onClickOutside } from '@vueuse/core'
 import AppSelect from '@/components/AppSelect.vue'
@@ -1016,43 +1016,41 @@ const conductorIdsWithRunningWorker = computed(() => {
 //  • running/finished conductor — the cap is raised/lowered live: the backend
 //    clamps to [1,100], persists it, and the next session_spawn enforces it.
 // The draft is a separate ref so the 2s detail poll can't clobber it mid-edit.
-// Emitted value from <Input> is a string, so we parse on commit.
-const editingWorkerCap = ref(false)
-const workerCapDraft = ref<string | number>(0)
 const savingWorkerCap = ref(false)
-function beginEditWorkerCap() {
-  workerCapDraft.value = effectiveWorkerCap.value || 1
-  editingWorkerCap.value = true
+/** The ⋯ menu's −/+ stepper: shown at once, applied once the clicks settle. */
+const workerCapDraft = ref(0)
+const workerCapPending = ref(false)
+let workerCapTimer: ReturnType<typeof setTimeout> | null = null
+const shownWorkerCap = computed(() => (workerCapPending.value ? workerCapDraft.value : effectiveWorkerCap.value))
+function stepWorkerCap(delta: number) {
+  workerCapDraft.value = Math.min(100, Math.max(1, (shownWorkerCap.value || 1) + delta))
+  workerCapPending.value = true
+  if (workerCapTimer) clearTimeout(workerCapTimer)
+  workerCapTimer = setTimeout(() => {
+    workerCapTimer = null
+    void applyWorkerCap(workerCapDraft.value)
+  }, 400)
 }
-// The rail's cap pill: expand the panel (a manual open) and edit the cap there.
-function editWorkerCapFromRail() {
-  setWorkerPanelOpen(true)
-  beginEditWorkerCap()
-}
-function cancelEditWorkerCap() {
-  editingWorkerCap.value = false
-}
-async function commitWorkerCap() {
-  if (!editingWorkerCap.value) return
-  editingWorkerCap.value = false
-  const parsed = Math.round(Number(workerCapDraft.value))
-  if (!Number.isFinite(parsed)) return
-  const next = Math.min(100, Math.max(1, parsed))
-  // Pre-launch conductor: no session row yet, so just remember the launch cap.
-  if (!isConductor.value) {
-    conductorMaxWorkers.value = next
-    return
-  }
-  // Target the anchored conductor — the open run may be one of its workers.
-  const id = conductorStore.selectedId
-  if (!id || next === conductorWorkerCap.value) return
-  savingWorkerCap.value = true
+async function applyWorkerCap(next: number) {
   try {
-    await conductorStore.setMaxWorkers(id, next)
-  } catch (e) {
-    toast.error(t('conductor.setMaxWorkersFailed', { error: String(e) }))
+    // Pre-launch conductor: no session row yet, so just remember the launch cap.
+    if (!isConductor.value) {
+      conductorMaxWorkers.value = next
+      return
+    }
+    // Target the anchored conductor — the open run may be one of its workers.
+    const id = conductorStore.selectedId
+    if (!id || next === conductorWorkerCap.value) return
+    savingWorkerCap.value = true
+    try {
+      await conductorStore.setMaxWorkers(id, next)
+    } catch (e) {
+      toast.error(t('conductor.setMaxWorkersFailed', { error: String(e) }))
+    } finally {
+      savingWorkerCap.value = false
+    }
   } finally {
-    savingWorkerCap.value = false
+    if (!workerCapTimer) workerCapPending.value = false
   }
 }
 
@@ -5384,93 +5382,88 @@ function handleRefInput(val: string) {
           <template v-if="workerPanelOpen">
             <Network class="h-3.5 w-3.5 text-foreground/40 shrink-0" :stroke-width="1.75" />
             <span class="text-xs font-medium text-foreground/90 truncate">{{ t('conductor.workers') }}</span>
-            <!-- Live count / editable cap. Click the cap to raise or lower the
-                 worker limit — before launch it seeds the launch cap, after it
-                 changes the running conductor's limit live. Rendered as a compact
-                 pill (running / limit) with the pencil revealed on hover. -->
-            <div
-              v-if="editingWorkerCap"
-              class="ml-auto flex items-center gap-1 shrink-0 rounded-md border border-border bg-background pl-1.5 pr-1 h-6"
-            >
-              <Cpu class="h-3 w-3 text-muted-foreground shrink-0" :stroke-width="1.75" />
-              <span class="text-[11px] font-mono text-muted-foreground">{{ conductorWorkers.length }}/</span>
-              <Input
-                v-model="workerCapDraft"
-                type="number"
-                min="1"
-                max="100"
-                autofocus
-                class="h-5 w-10 px-1 text-center text-[11px]"
-                @keyup.enter="commitWorkerCap"
-                @keyup.esc="cancelEditWorkerCap"
-                @blur="commitWorkerCap"
-              />
-            </div>
-            <button
-              v-else
-              type="button"
-              class="group/cap ml-auto flex items-center gap-1 shrink-0 rounded-md border border-transparent px-1.5 h-6 text-[11px] font-mono text-muted-foreground hover:text-foreground hover:border-border hover:bg-accent/60 transition-colors cursor-pointer disabled:opacity-50"
-              :title="t('conductor.editMaxWorkers')"
-              :aria-label="t('conductor.editMaxWorkers')"
-              :disabled="savingWorkerCap"
-              @click="beginEditWorkerCap"
-            >
-              <Cpu class="h-3 w-3 shrink-0" :stroke-width="1.75" />
-              <span :title="t('conductor.workerCount', { n: conductorWorkers.length, max: effectiveWorkerCap })">
-                <span class="text-foreground/90">{{ conductorWorkers.length }}</span>/{{ effectiveWorkerCap }}
-              </span>
-              <component
-                :is="savingWorkerCap ? Loader2 : Pencil"
-                class="h-2.5 w-2.5 shrink-0 opacity-0 transition-opacity group-hover/cap:opacity-100"
-                :class="{ 'animate-spin !opacity-100': savingWorkerCap }"
-                :stroke-width="1.75"
-              />
-            </button>
-            <DropdownMenu v-if="claudeWorkers.length && claudeStore.accounts.length" align="right" class="shrink-0">
+            <span
+              class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground"
+              :title="t('conductor.workerCount', { n: conductorWorkers.length, max: shownWorkerCap })"
+            ><span class="text-foreground/90">{{ conductorWorkers.length }}</span>/{{ shownWorkerCap }}</span>
+            <span class="min-w-0 flex-1" />
+            <!-- One ⋯ for the panel's settings: the worker limit (−/+, applied
+                 live once launched, seeding the launch cap before) and the Claude
+                 account applied to every worker. -->
+            <DropdownMenu align="right" class="shrink-0">
               <template #trigger="{ open }">
                 <Button
                   variant="ghost"
                   size="icon-xs"
-                  :disabled="applyingWorkerAccount"
-                  :title="t('conductor.workerAccountMenu')"
-                  :aria-label="t('conductor.workerAccountMenu')"
+                  :class="open && 'bg-accent text-foreground'"
+                  :title="t('conductor.settings')"
+                  :aria-label="t('conductor.settings')"
                   :aria-expanded="open"
                   aria-haspopup="menu"
                 >
                   <component
-                    :is="applyingWorkerAccount ? Loader2 : UserRoundCog"
+                    :is="savingWorkerCap || applyingWorkerAccount ? Loader2 : MoreHorizontal"
                     class="h-3.5 w-3.5"
-                    :class="{ 'animate-spin': applyingWorkerAccount }"
+                    :class="{ 'animate-spin': savingWorkerCap || applyingWorkerAccount }"
                     :stroke-width="1.75"
                   />
                 </Button>
               </template>
-              <div class="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                {{ t('conductor.workerAccountMenu') }}
+              <div class="px-2 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                {{ t('conductor.maxWorkersLabel') }}
               </div>
-              <DropdownItem
-                v-for="acc in claudeStore.accounts"
-                :key="acc.id"
-                @click="applyAccountToWorkers(acc.id)"
-              >
-                <UserRound class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
-                {{ acc.label }}
-              </DropdownItem>
+              <div class="flex items-center gap-2 px-2 pb-1.5" :title="t('conductor.editMaxWorkers')" @click.stop>
+                <span class="min-w-0 flex-1 text-xs text-muted-foreground">{{ t('conductor.maxWorkersHint') }}</span>
+                <Button
+                  variant="outline"
+                  size="icon-xs"
+                  :disabled="shownWorkerCap <= 1"
+                  :aria-label="t('conductor.fewerWorkers')"
+                  @click="stepWorkerCap(-1)"
+                >
+                  <Minus class="h-3 w-3" :stroke-width="2" />
+                </Button>
+                <span class="w-6 text-center font-mono text-xs tabular-nums">{{ shownWorkerCap }}</span>
+                <Button
+                  variant="outline"
+                  size="icon-xs"
+                  :disabled="shownWorkerCap >= 100"
+                  :aria-label="t('conductor.moreWorkers')"
+                  @click="stepWorkerCap(1)"
+                >
+                  <Plus class="h-3 w-3" :stroke-width="2" />
+                </Button>
+              </div>
+              <template v-if="claudeWorkers.length && claudeStore.accounts.length">
+                <DropdownSeparator />
+                <div class="px-2 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  {{ t('conductor.workerAccountMenu') }}
+                </div>
+                <DropdownItem
+                  v-for="acc in claudeStore.accounts"
+                  :key="acc.id"
+                  :disabled="applyingWorkerAccount"
+                  @click="applyAccountToWorkers(acc.id)"
+                >
+                  <UserRound class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+                  {{ acc.label }}
+                </DropdownItem>
+              </template>
             </DropdownMenu>
           </template>
         </div>
-        <!-- Rail: the worker cap stays reachable (notably before launch, when
-             no worker exists yet) — clicking expands the panel into the editor. -->
+        <!-- Rail: the worker count stays visible; clicking expands the panel
+             (the limit is set from its ⋯ menu). -->
         <button
           v-if="!workerPanelOpen"
           type="button"
           class="mx-auto mt-1.5 flex shrink-0 flex-col items-center gap-0.5 rounded-md px-1 py-1 font-mono text-[10px] leading-none text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
-          :title="pendingConductor ? t('conductor.preLaunchHint') : t('conductor.editMaxWorkers')"
-          :aria-label="t('conductor.editMaxWorkers')"
-          @click="editWorkerCapFromRail"
+          :title="t('conductor.workerCount', { n: conductorWorkers.length, max: shownWorkerCap })"
+          :aria-label="t('conductor.expand')"
+          @click="setWorkerPanelOpen(true)"
         >
-          <Cpu class="h-3 w-3" :stroke-width="1.75" />
-          <span><span class="text-foreground/90">{{ conductorWorkers.length }}</span>/{{ effectiveWorkerCap }}</span>
+          <Network class="h-3 w-3" :stroke-width="1.75" />
+          <span><span class="text-foreground/90">{{ conductorWorkers.length }}</span>/{{ shownWorkerCap }}</span>
         </button>
         <!-- Pre-launch: no workers/timeline yet — guide the user to set the limit
              and send the goal, rather than showing an empty worker tree. -->

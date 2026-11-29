@@ -22,5 +22,10 @@
   },
   "justStarted": "<1m",
   "runningSince": "Đang chạy từ {time}",
-  "resizeTimeline": "Kéo để chỉnh chiều cao dòng thời gian"
+  "resizeTimeline": "Kéo để chỉnh chiều cao dòng thời gian",
+  "settings": "Cài đặt worker",
+  "maxWorkersLabel": "Giới hạn worker",
+  "maxWorkersHint": "Tối đa cùng lúc",
+  "fewerWorkers": "Giảm số worker",
+  "moreWorkers": "Tăng số worker"
 }

@@ -22,5 +22,10 @@
   },
   "justStarted": "<1m",
   "runningSince": "Running since {time}",
-  "resizeTimeline": "Drag to resize the timeline"
+  "resizeTimeline": "Drag to resize the timeline",
+  "settings": "Worker settings",
+  "maxWorkersLabel": "Worker limit",
+  "maxWorkersHint": "At most at once",
+  "fewerWorkers": "Fewer workers",
+  "moreWorkers": "More workers"
 }
