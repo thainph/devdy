@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, provide, reactive } from 'vue'
 import { FileCode2, AArrowDown, AArrowUp, ExternalLink, FileQuestion, FileWarning, FolderOpen, RotateCw, Code2, Languages, Pencil, Save, X, Search, ChevronUp, ChevronDown, ZoomIn, ZoomOut, MoreHorizontal, Columns2 } from 'lucide-vue-next'
-import { Button, DropdownMenu, SegmentedControl } from '@/components/ui'
+import { Button, DropdownItem, DropdownMenu, SegmentedControl } from '@/components/ui'
 import FileActionsMenu from '@/components/FileActionsMenu.vue'
 import TranslatePopover from '@/components/TranslatePopover.vue'
 import { useFileViewer } from './fileViewer/useFileViewer'
@@ -12,7 +12,7 @@ const props = withDefaults(defineProps<{ projectPath: string; path: string; line
 const emit = defineEmits<{ 'open-file': [path: string, line: number | null, newWindow: boolean]; 'open-url': [url: string]; renamed: [path: string]; deleted: [] }>()
 const viewer = useFileViewer(props, emit)
 provide(viewerKey, reactive(viewer))
-const { t, promptRename, imageCompare, startCompare, menuTarget, curPath, content, truncated, loading, error, reloading, kind, absPath, ZOOM_MIN, ZOOM_MAX, zoom, resetZoom, zoomIn, zoomOut, viewerBodyEl, previewable, isHtml, mode, htmlPreview, editing, editContent, saving, saveError, editable, dirty, startEdit, cancelEdit, saveEdit, fontSize, FONT_MIN, FONT_MAX, bumpFontSize, onOpenInApp, onRevealInFolder, onOpenInVscode, reload, translateTrigger, activeTranslation, defaultTranslateLang, clearTranslateTrigger, openTranslate, closeTranslate, searchOpen, searchQuery, searchInputEl, matchCount, currentMatch, gotoMatch, openSearch, closeSearch, rootEl, probe, selectedRenderer, fallbackToText, showFallback } = viewer
+const { archiveStack, backToArchive, viewAsArchive, rendererVersion, t, promptRename, imageCompare, startCompare, menuTarget, curPath, content, truncated, loading, error, reloading, kind, absPath, ZOOM_MIN, ZOOM_MAX, zoom, resetZoom, zoomIn, zoomOut, viewerBodyEl, previewable, isHtml, mode, htmlPreview, editing, editContent, saving, saveError, editable, dirty, startEdit, cancelEdit, saveEdit, fontSize, FONT_MIN, FONT_MAX, bumpFontSize, onOpenInApp, onRevealInFolder, onOpenInVscode, reload, translateTrigger, activeTranslation, defaultTranslateLang, clearTranslateTrigger, openTranslate, closeTranslate, searchOpen, searchQuery, searchInputEl, matchCount, currentMatch, gotoMatch, openSearch, closeSearch, rootEl, probe, selectedRenderer, fallbackToText, showFallback } = viewer
 const activeComponent = computed(() => {
   const id = selectedRenderer.value
   if (mode.value === 'code' && ['markdown', 'html', 'csv'].includes(id)) return registry.code
@@ -33,6 +33,9 @@ defineExpose({ onRevealInFolder, onOpenInApp })
   <div ref="rootEl" data-file-viewer class="relative flex flex-col h-full min-h-0 bg-card">
     <!-- Toolbar -->
     <div class="sticky top-0 z-10 flex items-center gap-2 border-b border-border bg-card px-4 py-3 shrink-0">
+      <Button v-if="archiveStack.length" size="xs" variant="outline" @click="backToArchive">
+        {{ t('files.viewer.archive.back') }}
+      </Button>
       <FileCode2 class="h-4 w-4 text-primary shrink-0" :stroke-width="1.75" />
       <span class="text-xs font-mono text-foreground/90 truncate flex-1" :title="curPath">{{ curPath }}</span>
       <!-- Raw / rendered toggle, only meaningful for markdown and HTML files -->
@@ -181,6 +184,9 @@ defineExpose({ onRevealInFolder, onOpenInApp })
             <MoreHorizontal class="h-3.5 w-3.5" :stroke-width="1.75" />
           </Button>
         </template>
+        <DropdownItem v-if="/\.(docx|xlsx|pptx|jar|apk)$/i.test(curPath)" @click="viewAsArchive">
+          {{ t('files.viewer.archive.viewAsArchive') }}
+        </DropdownItem>
         <FileActionsMenu
           :project-path="projectPath"
           :target="menuTarget"
@@ -295,6 +301,7 @@ defineExpose({ onRevealInFolder, onOpenInApp })
       </div>
       <component
         :is="activeComponent"
+        :key="`${absPath}:${rendererVersion}`"
         v-else
         :abs-path="absPath"
         :rel-path="curPath"

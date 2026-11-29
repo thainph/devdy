@@ -43,7 +43,11 @@ export function langFromPath(path: string): string | null {
 export function classify(path: string, probe: FileProbe | null): Classification {
   const ext = extOf(path)
   let renderer: RendererId = 'code'
-  if (OTHER_EXT.includes(ext)) renderer = 'fallback'
+  if (['docx', 'xlsx', 'pptx', 'jar', 'apk'].includes(ext)) renderer = 'fallback'
+  else if (['zip', 'tar', 'gz', 'tgz'].includes(ext) ||
+    ['application/zip', 'application/x-tar', 'application/gzip', 'application/x-gzip'].includes(probe?.sniffed ?? '')) renderer = 'archive'
+  else if (['db', 'sqlite', 'sqlite3'].includes(ext) || probe?.sniffed === 'application/vnd.sqlite3') renderer = 'sqlite'
+  else if (OTHER_EXT.includes(ext)) renderer = 'fallback'
   else if (probe?.sniffed && ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml', 'image/bmp', 'image/x-icon', 'image/vnd.microsoft.icon', 'image/avif', 'image/apng'].includes(probe.sniffed)) renderer = 'image'
   else if (probe?.sniffed === 'application/pdf') renderer = 'pdf'
   else if (IMAGE_EXT.includes(ext)) renderer = 'image'
@@ -60,7 +64,7 @@ export function classify(path: string, probe: FileProbe | null): Classification 
   const shebangLang: Record<string, string> = { python: 'python', python3: 'python', node: 'javascript', nodejs: 'javascript', bash: 'bash', sh: 'bash', zsh: 'bash', ruby: 'ruby', perl: 'perl' }
   const lang = (special ? langFromPath(path) : (command && shebangLang[command]) || langFromPath(path)) || null
   if (!special && command && shebangLang[command] && editable) renderer = 'code'
-  return { renderer, lang, defaultMode: ['markdown', 'html', 'csv'].includes(renderer) ? 'preview' : 'code', editable }
+  return { renderer, lang, defaultMode: ['markdown', 'html', 'csv', 'archive', 'sqlite'].includes(renderer) ? 'preview' : 'code', editable }
 }
 
 /** Return the next available renderer, or null when the chain is exhausted. */

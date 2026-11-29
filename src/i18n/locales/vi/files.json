@@ -33,7 +33,30 @@
     "nextMatch": "Kết quả tiếp theo",
     "closeSearch": "Đóng tìm kiếm",
     "pin": "Ghim nổi trên cùng",
-    "unpin": "Bỏ ghim (chỉ nổi khi đang dùng)"
+    "unpin": "Bỏ ghim (chỉ nổi khi đang dùng)",
+    "archive": {
+      "back": "Quay lại tệp nén",
+      "viewAsArchive": "Xem như tệp nén",
+      "openGzip": "Mở tệp đã giải nén",
+      "empty": "Tệp nén trống.",
+      "name": "Tên",
+      "size": "Kích thước (byte)",
+      "modified": "Ngày sửa"
+    },
+    "sqlite": {
+      "objects": "Bảng và khung nhìn",
+      "empty": "Không có bảng hoặc khung nhìn.",
+      "table": "bảng",
+      "view": "khung nhìn",
+      "rows": "Dữ liệu",
+      "schema": "Cấu trúc",
+      "noRows": "Không có dòng dữ liệu.",
+      "previous": "Trước",
+      "next": "Sau",
+      "range": "{start}–{end} trong {total}",
+      "truncatedTitle": "Văn bản đã cắt",
+      "truncatedHint": "Chỉ có 10.000 ký tự đầu tiên."
+    }
   },
   "tree": {
     "newFile": "Tệp mới",

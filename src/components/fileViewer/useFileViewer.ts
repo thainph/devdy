@@ -75,6 +75,43 @@ type FileKind = 'text' | 'image' | 'video' | 'audio' | 'pdf' | 'other'
 const probe = ref<FileProbe | null>(null)
 const selectedRenderer = ref<RendererId>('code')
 const curPath = ref('')
+const navigationPath = ref<string | null>(null)
+const archiveStack = ref<{ path: string; forced: boolean }[]>([])
+const forcedArchive = ref(false)
+const openedGzip = new Set<string>()
+const rendererVersion = ref(0)
+
+function openArchiveFile(path: string) {
+  archiveStack.value.push({ path: curPath.value, forced: forcedArchive.value })
+  navigationPath.value = path
+  forcedArchive.value = false
+  void load()
+}
+
+function backToArchive() {
+  const previous = archiveStack.value.pop()
+  if (!previous) return
+  navigationPath.value = previous.path
+  forcedArchive.value = previous.forced
+  void load()
+}
+
+function viewAsArchive() {
+  forcedArchive.value = true
+  selectedRenderer.value = 'archive'
+  kind.value = 'other'
+  mode.value = 'preview'
+  error.value = null
+  truncated.value = false
+  rendererVersion.value++
+}
+
+function claimGzip(path: string) {
+  if (openedGzip.has(path)) return false
+  openedGzip.add(path)
+  return true
+}
+
 const curLine = ref<number | null>(null)
 const content = ref('')
 const truncated = ref(false)
@@ -343,11 +380,11 @@ let loadSequence = 0
 async function load() {
   const sequence = ++loadSequence
   const projPath = props.projectPath
-  const path = props.path
+  const path = navigationPath.value ?? props.path
   if (!projPath || !path) return
   const abs = path.startsWith('/') ? path : `${projPath}/${path}`
   curPath.value = path
-  curLine.value = props.line ?? null
+  curLine.value = navigationPath.value ? null : props.line ?? null
   absPath.value = abs
   // Markdown / HTML / CSV open rendered by default unless a specific line was
   // requested (the line-numbered raw view is what can scroll to it).
@@ -366,9 +403,13 @@ async function load() {
   if (sequence !== loadSequence) return
   probe.value = fileProbe
   const classification = classify(path, fileProbe)
-  selectedRenderer.value = classification.renderer
-  mode.value = props.line ? 'code' : classification.defaultMode
-  const k: FileKind = classification.renderer === 'fallback' ? 'other' : ['image', 'video', 'audio', 'pdf'].includes(classification.renderer) ? classification.renderer as FileKind : 'text'
+  selectedRenderer.value = forcedArchive.value ? 'archive' : classification.renderer
+  mode.value = curLine.value ? 'code' : forcedArchive.value ? 'preview' : classification.defaultMode
+  const k: FileKind = ['archive', 'sqlite'].includes(selectedRenderer.value) || classification.renderer === 'fallback'
+    ? 'other'
+    : ['image', 'video', 'audio', 'pdf'].includes(classification.renderer)
+      ? classification.renderer as FileKind
+      : 'text'
   kind.value = k
 
   if (k !== 'pdf') destroyPdf()
@@ -414,7 +455,7 @@ async function fallbackToText() {
   mode.value = 'code'
   loading.value = true
   try {
-    const res = await runsStore.readProjectFile(props.projectPath, props.path)
+    const res = await runsStore.readProjectFile(props.projectPath, navigationPath.value ?? props.path)
     if (sequence !== loadSequence) return
     curPath.value = res.path
     truncated.value = res.truncated
@@ -440,8 +481,12 @@ function onOpenInVscode() {
 // scroll position (unlike load(), which resets them on a fresh open).
 async function reload() {
   const projPath = props.projectPath
-  const path = props.path
+  const path = navigationPath.value ?? props.path
   if (!projPath || !path || reloading.value) return
+  if (['archive', 'sqlite'].includes(selectedRenderer.value)) {
+    rendererVersion.value++
+    return
+  }
   if (kind.value !== 'text') {
     // Re-resolve the asset URL so updated media re-fetches from disk.
     if (kind.value !== 'other') assetUrl.value = mediaUrl(absPath.value)
@@ -702,10 +747,14 @@ onUnmounted(() => {
 // Re-render the PDF at the new scale whenever the shared zoom changes.
 watch(zoom, () => { if (kind.value === 'pdf') scheduleRenderPdf() })
 watch(() => [props.projectPath, props.path, props.line], () => {
+  navigationPath.value = null
+  archiveStack.value = []
+  forcedArchive.value = false
+  openedGzip.clear()
   loadProjectFiles()
   load()
 })
 
 
-return { t, promptRename, imageCompare, startCompare, menuTarget, curPath, curLine, content, truncated, loading, error, reloading, kind, assetUrl, absPath, bodyEl, ZOOM_MIN, ZOOM_MAX, zoom, panning, imageBoxEl, imageBoxStyle, imageTransform, onImageLoad, onImageWheel, onImageDblClick, onPanStart, onPanMove, onPanEnd, resetZoom, zoomIn, zoomOut, pdfPageCount, pdfLoading, pdfError, setPdfCanvas, setPdfTextLayer, scheduleRenderPdf, viewerBodyEl, lines, isMarkdown, isHtml, isCsv, previewable, csvRows, csvColumnCount, mode, htmlPreview, editing, editContent, saving, saveError, editable, dirty, startEdit, cancelEdit, saveEdit, fontSize, FONT_MIN, FONT_MAX, bumpFontSize, renderMarkdownFile, vFileLinks, onProseClick, highlightedLines, onOpenInApp, onRevealInFolder, onOpenInVscode, reload, translateTrigger, activeTranslation, defaultTranslateLang, clearTranslateTrigger, openTranslate, closeTranslate, searchOpen, searchQuery, searchInputEl, matchCount, currentMatch, gotoMatch, openSearch, closeSearch, rootEl, probe, selectedRenderer, fallbackToText, showFallback, rendererReady }
+return { archiveStack, openArchiveFile, backToArchive, viewAsArchive, claimGzip, rendererVersion, t, promptRename, imageCompare, startCompare, menuTarget, curPath, curLine, content, truncated, loading, error, reloading, kind, assetUrl, absPath, bodyEl, ZOOM_MIN, ZOOM_MAX, zoom, panning, imageBoxEl, imageBoxStyle, imageTransform, onImageLoad, onImageWheel, onImageDblClick, onPanStart, onPanMove, onPanEnd, resetZoom, zoomIn, zoomOut, pdfPageCount, pdfLoading, pdfError, setPdfCanvas, setPdfTextLayer, scheduleRenderPdf, viewerBodyEl, lines, isMarkdown, isHtml, isCsv, previewable, csvRows, csvColumnCount, mode, htmlPreview, editing, editContent, saving, saveError, editable, dirty, startEdit, cancelEdit, saveEdit, fontSize, FONT_MIN, FONT_MAX, bumpFontSize, renderMarkdownFile, vFileLinks, onProseClick, highlightedLines, onOpenInApp, onRevealInFolder, onOpenInVscode, reload, translateTrigger, activeTranslation, defaultTranslateLang, clearTranslateTrigger, openTranslate, closeTranslate, searchOpen, searchQuery, searchInputEl, matchCount, currentMatch, gotoMatch, openSearch, closeSearch, rootEl, probe, selectedRenderer, fallbackToText, showFallback, rendererReady }
 }

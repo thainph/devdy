@@ -31,3 +31,14 @@ test('fallback chain tries text only when the probe says it is text', () => {
   assert.equal(nextRenderer('code', probe(null, true)), 'fallback')
   assert.equal(nextRenderer('fallback', probe(null, true)), null)
 })
+
+
+test('classifies archive and SQLite formats while preserving packaged formats', () => {
+  for (const path of ['a.zip', 'a.tar', 'a.tar.gz', 'a.tgz', 'a.gz']) assert.equal(classify(path, null).renderer, 'archive')
+  for (const mime of ['application/zip', 'application/x-tar', 'application/gzip']) assert.equal(classify('unknown', probe(mime)).renderer, 'archive')
+  for (const path of ['a.db', 'a.sqlite', 'a.sqlite3']) assert.equal(classify(path, null).renderer, 'sqlite')
+  assert.equal(classify('unknown', probe('application/vnd.sqlite3')).renderer, 'sqlite')
+  for (const ext of ['docx', 'xlsx', 'pptx', 'jar', 'apk']) assert.equal(classify(`a.${ext}`, probe('application/zip')).renderer, 'fallback')
+  for (const ext of ['rar', '7z']) assert.equal(classify(`a.${ext}`, null).renderer, 'fallback')
+  assert.equal(classify('a.zip', null).defaultMode, 'preview')
+})
