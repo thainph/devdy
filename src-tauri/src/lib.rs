@@ -193,6 +193,7 @@ pub fn run() {
         // The menu itself is installed by the frontend (see `set_app_menu`), so
         // its labels follow the app language; this only routes clicks back.
         .on_menu_event(commands::app_menu::on_menu_event)
+        .manage(preview_server::PreviewServer::default())
         .manage(commands::app_menu::AppMenuState::default())
         .manage(commands::focus_ai::FocusAiState::default())
         .setup(|app| {
@@ -689,6 +690,7 @@ pub fn run() {
             list_dir,
             set_file_tree_watch,
             stop_file_tree_watch,
+            preview_server::preview_url,
             read_project_file,
             write_project_file,
             read_file_base64,
