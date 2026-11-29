@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import {
   ChevronRight, Wrench, Sparkles, CheckCircle2, XCircle, Cpu, Brain, AlertTriangle, Info,
   Terminal, FilePen, FilePlus2, FileText, Search, Globe, ListTodo, Archive, Copy, Check,
-  Bot, MessageCircleQuestion, Circle, CircleDot, ClipboardList, Server, BookOpen, BellRing, Pencil,
+  Bot, MessageCircleQuestion, Circle, CircleDot, ClipboardList, Server, BookOpen, BellRing, Pencil, Clock,
 } from 'lucide-vue-next'
 import { entryKey, type ImageAttachment, type StreamEntry } from '@/lib/streamEvents'
 import { vMermaid } from '@/lib/mermaid'
@@ -1576,16 +1576,25 @@ function toolResult(e: StreamEntry): unknown {
             @click="onProseClick"
           />
         </div>
+        <!-- A pill of its own (not a bare text line) so the turn's end — and
+             when it happened — stands apart from the reply above it. -->
         <div
           v-if="!entry.is_error && (entry.model || entry.ts || entry.duration_ms)"
-          class="turn-meta flex items-center gap-1.5 text-[10.5px] tabular-nums text-muted-foreground/70"
-          :class="entry.text ? 'mt-1.5' : ''"
+          class="turn-meta mb-1 inline-flex max-w-full items-center gap-1.5 rounded-full border border-border/70 bg-muted/50 px-2 py-0.5 text-[10.5px] tabular-nums text-muted-foreground"
+          :class="entry.text ? 'mt-2' : 'mt-1'"
         >
-          <span v-if="entry.model" :title="entry.model">{{ shortModelId(entry.model) }}</span>
-          <span v-if="entry.model && entry.ts" aria-hidden="true">·</span>
-          <time v-if="entry.ts" :datetime="new Date(entry.ts).toISOString()" :title="fullTime(entry.ts)">{{ clockTime(entry.ts) }}</time>
-          <span v-if="(entry.model || entry.ts) && turnDuration(entry.duration_ms)" aria-hidden="true">·</span>
-          <span v-if="turnDuration(entry.duration_ms)">{{ turnDuration(entry.duration_ms) }}</span>
+          <template v-if="entry.ts">
+            <Clock class="h-3 w-3 shrink-0" :stroke-width="1.75" />
+            <time
+              class="font-medium text-foreground/80"
+              :datetime="new Date(entry.ts).toISOString()"
+              :title="fullTime(entry.ts)"
+            >{{ clockTime(entry.ts) }}</time>
+          </template>
+          <span v-if="entry.ts && entry.model" aria-hidden="true">·</span>
+          <span v-if="entry.model" class="truncate" :title="entry.model">{{ shortModelId(entry.model) }}</span>
+          <span v-if="(entry.ts || entry.model) && turnDuration(entry.duration_ms)" aria-hidden="true">·</span>
+          <span v-if="turnDuration(entry.duration_ms)" class="shrink-0">{{ turnDuration(entry.duration_ms) }}</span>
         </div>
       </div>
 
