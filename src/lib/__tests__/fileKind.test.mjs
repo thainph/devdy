@@ -39,3 +39,15 @@ test('classifies notebooks and fonts', () => {
     assert.equal(classify(`sample.${ext}`, null).defaultMode, 'preview')
   }
 })
+
+test('classifies structured, diff, SVG and Mermaid files as editable previews', () => {
+  for (const ext of ['json', 'jsonl', 'ndjson', 'yaml', 'yml', 'toml']) {
+    assert.deepEqual([classify(`file.${ext}`, null).renderer, classify(`file.${ext}`, null).defaultMode], ['structured', 'preview'])
+  }
+  for (const [ext, renderer] of [['diff', 'diff'], ['patch', 'diff'], ['svg', 'svg'], ['mmd', 'mermaid'], ['mermaid', 'mermaid']]) {
+    const result = classify(`file.${ext}`, null)
+    assert.equal(result.renderer, renderer)
+    assert.equal(result.defaultMode, 'preview')
+    assert.equal(result.editable, true)
+  }
+})

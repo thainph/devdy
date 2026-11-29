@@ -1,5 +1,9 @@
 import { defineAsyncComponent } from 'vue'
 export const registry = {
+  structured: defineAsyncComponent(() => import('./renderers/StructuredRenderer.vue')),
+  diff: defineAsyncComponent(() => import('./renderers/DiffRenderer.vue')),
+  svg: defineAsyncComponent(() => import('./renderers/SvgRenderer.vue')),
+  mermaid: defineAsyncComponent(() => import('./renderers/MermaidRenderer.vue')),
   code: defineAsyncComponent(() => import('./renderers/CodeRenderer.vue')),
   markdown: defineAsyncComponent(() => import('./renderers/MarkdownRenderer.vue')),
   html: defineAsyncComponent(() => import('./renderers/HtmlRenderer.vue')),
@@ -15,6 +19,8 @@ export const registry = {
 }
 
 export const supportedModes = {
+  structured: ['preview', 'code'], diff: ['preview', 'code'],
+  svg: ['preview', 'code'], mermaid: ['preview', 'code'],
   code: ['code'], markdown: ['preview', 'code'], html: ['preview', 'code'], csv: ['preview', 'code'],
   notebook: ['preview', 'code'], font: ['preview'], quicklook: ['preview'],
   image: ['preview'], video: ['preview'], audio: ['preview'], pdf: ['preview'], fallback: ['preview'],
