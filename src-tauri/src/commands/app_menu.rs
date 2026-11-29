@@ -1,4 +1,5 @@
-//! Native application menu (File / Edit / View / Go / Window / Help).
+//! Native application menu (File / Edit / View / Session / Go / Tab / Window /
+//! Help).
 //!
 //! The menu's *contents* are described by the frontend and sent down here as a
 //! spec, rather than hardcoded in Rust. Two reasons:
@@ -47,7 +48,7 @@ pub enum ItemSpec {
         label: String,
         /// e.g. "CmdOrCtrl+B". The OS handles it; no webview keydown involved.
         accelerator: Option<String>,
-        /// Greyed out when false (e.g. "New Session" outside a project).
+        /// Greyed out when false (e.g. "Stop" with no running session in view).
         #[serde(default = "default_true")]
         enabled: bool,
     },
@@ -218,16 +219,20 @@ pub fn set_app_menu<R: Runtime>(app: AppHandle<R>, spec: MenuSpec) -> Result<(),
 }
 
 /// Items that act on the main window's own UI — the command palette and its tab
-/// strip (`palette.*`, `tabs.*`), the list pane and Focus (`view.toggleList`,
-/// `view.toggleFocus`). Their accelerators (⌘K, ⌘P, ⌘1…⌘9, ⌘⇧W, `⌘\`)
-/// belong to the main window only, but the macOS menu bar is app-wide: pressed
-/// in a pop-out they would yank the main window forward and switch or close a
-/// tab the user isn't looking at. So they're dropped while another window has
-/// the focus.
+/// strip (`palette.*`, `tabs.*`), the session in view (`session.*`), the list
+/// pane and Focus (`view.toggleList`, `view.toggleFocus`). Their accelerators
+/// (⌘K, ⌘P, ⌘1…⌘9, ⌘⇧W, `⌘\`, ⌘⇧.) belong to the main window only, but the
+/// macOS menu bar is app-wide: pressed in a pop-out they would yank the main
+/// window forward and switch or close a tab — or stop a session — the user isn't
+/// looking at. So they're dropped while another window has the focus.
 fn is_main_window_only(id: &str) -> bool {
     // ⌘B / ⌘. too: a pop-out's own editor would lose ⌘B, and neither should
     // reach for the main window's list or Focus from another window.
-    id.starts_with("palette.") || id.starts_with("tabs.") || id == "view.toggleList" || id == "view.toggleFocus"
+    id.starts_with("palette.")
+        || id.starts_with("tabs.")
+        || id.starts_with("session.")
+        || id == "view.toggleList"
+        || id == "view.toggleFocus"
 }
 
 fn other_window_focused<R: Runtime>(app: &AppHandle<R>) -> bool {
@@ -273,20 +278,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn palette_and_tab_items_are_main_window_only() {
+    fn palette_tab_and_session_items_are_main_window_only() {
         assert!(is_main_window_only("palette.open"));
         assert!(is_main_window_only("tabs.goto.9"));
+        assert!(is_main_window_only("session.stop"));
+        assert!(is_main_window_only("session.approve"));
         assert!(is_main_window_only("view.toggleList"));
         assert!(is_main_window_only("view.toggleFocus"));
         assert!(!is_main_window_only("go./settings"));
         assert!(!is_main_window_only("file.newTodo"));
+        assert!(!is_main_window_only("file.newSession"));
     }
 
     #[test]
     fn deserializes_frontend_spec() {
         let spec: MenuSpec = serde_json::from_str(
             r#"{"submenus":[{"label":"Window","items":[
-                {"kind":"item","id":"file.newSession","label":"New Session","enabled":false},
+                {"kind":"item","id":"session.stop","label":"Stop","enabled":false},
                 {"kind":"item","id":"go./settings","label":"Settings…","accelerator":"CmdOrCtrl+,"},
                 {"kind":"predefined","role":"copy","label":"Copy"},
                 {"kind":"submenu","label":"Developer","items":[{"kind":"item","id":"help.reload","label":"Reload"}]},

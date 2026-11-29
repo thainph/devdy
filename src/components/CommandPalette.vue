@@ -1,7 +1,9 @@
 <script setup lang="ts">
-// Command palette of the main window. Two modes:
+// Command palette of the main window. Three modes:
 //  - 'all' (⌘K): open tabs, recent sessions, screens and actions;
-//  - 'quick' (⌘P): open tabs, recent sessions and the files open as tabs.
+//  - 'quick' (⌘P): open tabs, recent sessions and the files open as tabs;
+//  - 'project': pick a project to start a new session in (File → New Session
+//    away from a project screen); emits `new-session` with the project id.
 // Opened from the title-bar search button and the View / Go menu items (whose
 // accelerators are the shortcuts — see lib/appMenu). Matching and ranking live
 // in lib/paletteSearch (accent-insensitive, so "lich" finds "Lịch").
@@ -12,6 +14,7 @@ import { useRouter } from 'vue-router'
 import {
   Columns2,
   ExternalLink,
+  FolderOpen,
   ListTodo,
   MessageSquare,
   PanelRightClose,
@@ -28,7 +31,7 @@ import { runActivityAt, useRunsStore, type RunRecord } from '@/stores/runs'
 import { useLiveRunsStore } from '@/stores/liveRuns'
 import { NAV_ROUTES } from '@/lib/navigation'
 import { SURFACE_META } from '@/lib/surfaceMeta'
-import { IS_MAC, isMenuActionBound, triggerMenuAction } from '@/lib/appMenu'
+import { IS_MAC, triggerMenuAction } from '@/lib/appMenu'
 import { rankItems } from '@/lib/paletteSearch'
 import { focusSessionWindow } from '@/lib/sessionWindow'
 import {
@@ -40,10 +43,10 @@ import {
   toggleSplit,
 } from '@/lib/tabActions'
 
-export type PaletteMode = 'all' | 'quick'
+export type PaletteMode = 'all' | 'quick' | 'project'
 
 const props = defineProps<{ mode: PaletteMode | null }>()
-const emit = defineEmits<{ 'update:mode': [value: PaletteMode | null] }>()
+const emit = defineEmits<{ 'update:mode': [value: PaletteMode | null]; 'new-session': [projectId: string] }>()
 
 const { t } = useI18n()
 const router = useRouter()
@@ -52,7 +55,7 @@ const projectsStore = useProjectsStore()
 const runsStore = useRunsStore()
 const live = useLiveRunsStore()
 
-type GroupId = 'tabs' | 'sessions' | 'files' | 'screens' | 'actions'
+type GroupId = 'tabs' | 'sessions' | 'files' | 'screens' | 'actions' | 'projects'
 type SessionState = 'running' | 'pending' | 'idle'
 
 interface PaletteItem {
@@ -73,6 +76,7 @@ interface PaletteItem {
 const GROUP_ORDER: Record<PaletteMode, GroupId[]> = {
   all: ['tabs', 'sessions', 'screens', 'actions'],
   quick: ['tabs', 'sessions', 'files'],
+  project: ['projects'],
 }
 const MAX_SESSIONS = 30
 // With nothing typed, ⌘K shows a few recent sessions so the screens and
@@ -187,18 +191,30 @@ function screenItems(): PaletteItem[] {
   return [...routes, ...lists]
 }
 
+function projectItems(): PaletteItem[] {
+  return projectsStore.projects.map((p) => ({
+    key: `project:${p.id}`,
+    group: 'projects',
+    label: p.name,
+    detail: p.path,
+    icon: FolderOpen,
+    run: () => emit('new-session', p.id),
+  }))
+}
+
 function actionItems(): PaletteItem[] {
   const out: PaletteItem[] = []
-  if (isMenuActionBound('file.newSession')) {
-    out.push({
+  out.push(
+    {
+      // The project screen starts it there; anywhere else this palette comes
+      // back in 'project' mode to ask where (File → New Session, see App.vue).
       key: 'action:newSession',
       group: 'actions',
       label: t('palette.actions.newSession'),
       icon: Plus,
+      shortcut: `${MOD}N`,
       run: () => triggerMenuAction('file.newSession'),
-    })
-  }
-  out.push(
+    },
     {
       key: 'action:newTodo',
       group: 'actions',
@@ -257,6 +273,7 @@ function actionItems(): PaletteItem[] {
 const items = computed<PaletteItem[]>(() => {
   const mode = props.mode
   if (!mode) return []
+  if (mode === 'project') return projectItems()
   const tabs: PaletteItem[] = []
   const files: PaletteItem[] = []
   tabsStore.entries.forEach((e, i) => {
@@ -318,7 +335,11 @@ watch(
       query.value = ''
       active.value = 0
     }
-    void loadSessions()
+    if (mode === 'project') {
+      if (projectsStore.projects.length === 0) void projectsStore.fetchProjects().catch(() => {})
+    } else {
+      void loadSessions()
+    }
     await nextTick()
     inputRef.value?.focus()
     inputRef.value?.select()
@@ -382,7 +403,13 @@ const STATE_DOT: Record<SessionState, string> = {
           v-model="query"
           type="text"
           class="flex-1 min-w-0 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
-          :placeholder="mode === 'quick' ? t('palette.quickPlaceholder') : t('palette.placeholder')"
+          :placeholder="
+            mode === 'quick'
+              ? t('palette.quickPlaceholder')
+              : mode === 'project'
+                ? t('palette.projectPlaceholder')
+                : t('palette.placeholder')
+          "
           :aria-label="t('palette.open')"
           role="combobox"
           aria-autocomplete="list"

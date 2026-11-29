@@ -9,7 +9,7 @@
       "general": "General",
       "tabs": "Tabs & windows",
       "layout": "Layout",
-      "session": "Session composer",
+      "session": "Session",
       "editing": "Editing & viewing",
       "create": "Create"
     },
@@ -37,8 +37,9 @@
       "shortcuts": "This list of shortcuts",
       "prevNextTab": "Previous / next tab",
       "toggleSidebar": "Hide / show the sidebar",
-      "newSession": "New session (on a project screen)",
-      "newTodo": "New todo"
+      "newSession": "New session (asks for the project outside a project screen)",
+      "newTodo": "New todo",
+      "stopRun": "Stop the running session in view"
     }
   }
 }

@@ -2,6 +2,7 @@
   "open": "Search",
   "placeholder": "Search tabs, sessions, screens and actions…",
   "quickPlaceholder": "Go to a tab, session or file…",
+  "projectPlaceholder": "Start a new session in which project?",
   "empty": "No results",
   "loadingSessions": "Loading sessions…",
   "groups": {
@@ -9,7 +10,8 @@
     "sessions": "Sessions",
     "files": "Files",
     "screens": "Screens",
-    "actions": "Actions"
+    "actions": "Actions",
+    "projects": "Projects"
   },
   "kind": {
     "tab": "Tab",
@@ -19,7 +21,7 @@
     "action": "Action"
   },
   "actions": {
-    "newSession": "New session in this project",
+    "newSession": "New session…",
     "newTodo": "New todo",
     "newNote": "New note",
     "popOut": "Move “{name}” to its own window",

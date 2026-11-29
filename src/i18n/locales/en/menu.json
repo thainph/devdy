@@ -2,7 +2,9 @@
   "file": "File",
   "edit": "Edit",
   "view": "View",
+  "session": "Session",
   "go": "Go",
+  "tab": "Tab",
   "window": "Window",
   "help": "Help",
   "newSession": "New Session",
@@ -52,5 +54,11 @@
   "nextTab": "Next Tab",
   "showList": "Show List",
   "hideList": "Hide List",
-  "shortcuts": "Keyboard Shortcuts"
+  "shortcuts": "Keyboard Shortcuts",
+  "stopRun": "Stop Run",
+  "approvePermission": "Approve Pending Request",
+  "denyPermission": "Deny Pending Request",
+  "popOutSession": "Open Session in Its Own Window",
+  "copySessionId": "Copy Session ID",
+  "revealSessionLog": "Show Session Log in Folder"
 }

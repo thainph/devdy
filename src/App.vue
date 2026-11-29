@@ -61,7 +61,7 @@ import { useAgentAmbient } from '@/composables/useAgentAmbient'
 import { applySystemAccent } from '@/lib/systemAccent'
 import { openItemCreate } from '@/lib/itemWindow'
 import { openSecretNotesWindow } from '@/lib/secretNotesWindow'
-import { applyAppMenu, IS_MAC, isMenuActionBound, listenMenuActions, registerMenuAction } from '@/lib/appMenu'
+import { applyAppMenu, IS_MAC, listenMenuActions, menuBindingKey, registerMenuAction } from '@/lib/appMenu'
 import {
   closeCurrentTab,
   goToTabNumber,
@@ -619,12 +619,35 @@ function togglePalette(mode: PaletteMode) {
   paletteMode.value = paletteMode.value === mode ? null : mode
 }
 
+// File → New Session away from a project screen: the palette asks which
+// project ('project' mode), then the session is created and opened like one
+// started from the tray.
+async function newSessionInProject(projectId: string) {
+  let runId: string
+  try {
+    runId = (await runsStore.createSessionRun(projectId)).id
+  } catch (e) {
+    toast.error(t('run.createSessionFailed', { error: String(e) }))
+    return
+  }
+  await runsStore.refreshMeta(projectId).catch(() => {})
+  await openRunFromTray(runId, projectId)
+}
+
 // ── Native menu bar ─────────────────────────────────────────────────────────
 // Every menu action that isn't screen-specific is bound here, at the app root,
-// so it works from any route. RunView binds `file.newSession` itself — starting
-// a session needs a project, which only that screen has.
+// so it works from any route. RunView stacks its own `file.newSession` (in its
+// project) over the picker fallback below, and binds the `session.*` items
+// while they apply to the session it shows.
 function bindGlobalMenuActions() {
   const unbinds = [
+    registerMenuAction(
+      'file.newSession',
+      () => {
+        paletteMode.value = 'project'
+      },
+      { fallback: true },
+    ),
     // A NEW todo / note is captured in the Todos / Notes screen's detail pane,
     // from every entry point — menu, shortcut, mascot, run screen (lib/itemWindow).
     registerMenuAction('file.newTodo', () =>
@@ -690,8 +713,9 @@ let unbindMenuActions: (() => void) | null = null
 let unlistenMenu: UnlistenFn | null = null
 
 // Labels carry both the language AND the current layout state ("Hide" vs "Show
-// Sidebar"), and New Session is greyed out unless a project screen is mounted, so
-// the menu is rebuilt whenever any of those moves. Watching the i18n
+// Sidebar"), and the Session items are greyed out unless the session in view
+// can take them (`menuBindingKey`), so the menu is rebuilt whenever any of those
+// moves. Watching the i18n
 // locale rather than the settings row avoids rebuilding with stale labels: the
 // setting is what *drives* the switch, `locale` is what has actually applied.
 // The View menu's list item also names the state of the screen in view, read
@@ -705,7 +729,7 @@ watch(
       locale.value,
       uiLayout.sidebarHidden,
       uiLayout.focusMode,
-      isMenuActionBound('file.newSession'),
+      menuBindingKey(),
       route.fullPath,
       uiLayout.hiddenPanes.join(),
       tabsStore.focusedPane,
@@ -1443,7 +1467,7 @@ onMounted(async () => {
     <QuitProcessesDialog />
 
     <!-- ⌘K / ⌘P command palette (title-bar search button, View / Go menu) -->
-    <CommandPalette v-model:mode="paletteMode" />
+    <CommandPalette v-model:mode="paletteMode" @new-session="newSessionInProject" />
 
     <!-- App-wide confirm dialog host (see useConfirm) -->
     <ConfirmModal />

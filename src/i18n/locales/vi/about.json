@@ -9,7 +9,7 @@
       "general": "Chung",
       "tabs": "Tab & cửa sổ",
       "layout": "Bố cục",
-      "session": "Ô chat của session",
+      "session": "Session",
       "editing": "Soạn & xem",
       "create": "Tạo mới"
     },
@@ -37,8 +37,9 @@
       "shortcuts": "Bảng phím tắt này",
       "prevNextTab": "Tab trước / tab sau",
       "toggleSidebar": "Ẩn / hiện sidebar",
-      "newSession": "Session mới (khi đang ở màn project)",
-      "newTodo": "Todo mới"
+      "newSession": "Session mới (ngoài màn project thì hỏi chọn project)",
+      "newTodo": "Todo mới",
+      "stopRun": "Dừng session đang chạy trên màn hình"
     }
   }
 }

@@ -2,6 +2,7 @@
   "open": "Tìm kiếm",
   "placeholder": "Tìm tab, phiên, màn hình và thao tác…",
   "quickPlaceholder": "Đi tới tab, phiên hoặc tệp…",
+  "projectPlaceholder": "Bắt đầu phiên mới trong dự án nào?",
   "empty": "Không có kết quả",
   "loadingSessions": "Đang tải phiên…",
   "groups": {
@@ -9,7 +10,8 @@
     "sessions": "Phiên",
     "files": "Tệp",
     "screens": "Màn hình",
-    "actions": "Thao tác"
+    "actions": "Thao tác",
+    "projects": "Dự án"
   },
   "kind": {
     "tab": "Tab",
@@ -19,7 +21,7 @@
     "action": "Thao tác"
   },
   "actions": {
-    "newSession": "Phiên mới trong dự án này",
+    "newSession": "Phiên mới…",
     "newTodo": "Công việc mới",
     "newNote": "Ghi chú mới",
     "popOut": "Tách “{name}” ra cửa sổ riêng",
