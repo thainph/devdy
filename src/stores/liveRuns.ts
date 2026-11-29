@@ -550,6 +550,9 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
       await listen<{ run_id: string; line: string; is_stderr: boolean; level?: string }>(
         `run:output:${runId}`,
         (event) => {
+          // A superseded call (see `owns`) must not buffer — nor claim the
+          // run's flush slot from the call that replaced it.
+          if (!owns()) return
           const { line, is_stderr, level } = event.payload
           eventBuffer.push(new BufferedOutput(line, is_stderr, level))
           scheduleFlush()
@@ -560,6 +563,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
     // The backend coalesces a run's stream events (~40ms) into one array.
     fns.push(
       await listen<unknown[]>(`run:events:${runId}`, (event) => {
+        if (!owns()) return
         const batch = event.payload
         if (!Array.isArray(batch) || !batch.length) return
         for (const payload of batch) eventBuffer.push(payload)

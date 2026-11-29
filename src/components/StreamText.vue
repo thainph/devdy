@@ -22,6 +22,13 @@ const props = defineProps<{
   text: string
   streaming: boolean
   renderText: (md: string, skipCache?: boolean) => string
+  /**
+   * Anything the slot's markup reads from the PARENT's scope (StreamLog's
+   * `fileMatcher`, read by its `v-file-links` directive). The slot compiles as
+   * stable, so only a prop change re-renders it — without this, file links in a
+   * settled message would never appear once the project file list loads.
+   */
+  slotDeps?: unknown
 }>()
 
 defineSlots<{

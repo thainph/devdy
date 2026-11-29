@@ -1446,10 +1446,16 @@ function renderLiveLegacy() {
     session.value?.status === 'running',
   )
 }
-watch([session, liveHasStream, mdReady], renderLiveLegacy, { immediate: true })
-watch(() => liveOutputLines.value.length, () => {
-  legacyRenderTimer ??= setTimeout(renderLiveLegacy, LEGACY_RENDER_MS)
-})
+// Status too: a finished run re-renders at once, with the memo back on.
+watch([session, liveHasStream, mdReady, () => session.value?.status], renderLiveLegacy, { immediate: true })
+// Keyed on the newest line OBJECT, not the length: once the buffer is at its
+// cap, a push and its trim leave the length unchanged.
+watch(
+  () => liveOutputLines.value[liveOutputLines.value.length - 1],
+  () => {
+    legacyRenderTimer ??= setTimeout(renderLiveLegacy, LEGACY_RENDER_MS)
+  },
+)
 onBeforeUnmount(() => clearTimeout(legacyRenderTimer))
 const historyLegacyHtml = computed(() => historyHasStream.value ? '' : renderText(viewingLog.value))
 

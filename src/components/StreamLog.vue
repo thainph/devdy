@@ -1024,6 +1024,7 @@ function toolResult(e: StreamEntry): unknown {
         :text="entry.text"
         :streaming="!!entry.streaming"
         :render-text="renderText"
+        :slot-deps="fileMatcher"
       >
         <div
           v-file-links
