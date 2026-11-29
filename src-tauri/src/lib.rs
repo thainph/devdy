@@ -197,6 +197,7 @@ pub fn run() {
         .manage(commands::app_menu::AppMenuState::default())
         .manage(commands::focus_ai::FocusAiState::default())
         .setup(|app| {
+            std::thread::spawn(commands::file_preview::quicklook::cleanup_cache);
             use tauri::Manager;
             let app_data_dir = app
                 .path()
@@ -478,6 +479,8 @@ pub fn run() {
             commands::file_preview::range::read_lines,
             commands::file_preview::range::search_file,
             commands::file_preview::range::read_bytes,
+            commands::file_preview::quicklook::quicklook_preview,
+            commands::file_preview::quicklook::quicklook_open,
             set_app_menu,
             set_tray_menu,
             commands::autostart::autostart_get,
