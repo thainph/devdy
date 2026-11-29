@@ -49,10 +49,11 @@ const RUN_PREFIX: &str = "tray:run:";
 /// open their own window or tab, e.g. `file.newTodo`, `go./calendar`).
 const MENU_PREFIX: &str = "tray:menu:";
 /// Prefix for app-menu actions that need the main window in front first (the
-/// command palette, the Settings screen).
+/// Settings screen).
 const SHOW_PREFIX: &str = "tray:show:";
 /// Prefix for tray-only actions the main window handles (`new-session:<projectId>`,
-/// `pause:<mode>`); the suffix is sent as the [`ACTION_EVENT`] payload.
+/// `pause:<mode>`, `palette:open`, …); the suffix is sent as the [`ACTION_EVENT`]
+/// payload.
 const ACTION_PREFIX: &str = "tray:act:";
 /// Event sent to the main window for [`ACTION_PREFIX`] rows.
 const ACTION_EVENT: &str = "tray://action";

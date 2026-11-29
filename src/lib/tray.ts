@@ -11,8 +11,8 @@
 //   ● Running (N)           the other live sessions; a conductor with running
 //                           workers is a submenu ("No running sessions" when idle)
 //   ──
-//   next calendar event today, "Todos: N overdue · N today", PR review (N),
-//   Mentions (N)
+//   next calendar event today, Todos (always; "Todos: N overdue · N today" when
+//   any), PR review (N), Mentions (N)
 //   ──
 //   New session ▸ (recent projects), New Todo…, New Note…, Quick search…
 //   ──
@@ -90,7 +90,7 @@ export function trackWindowForTray(win: WebviewWindow): void {
 const winId = (label: string) => `tray:win:${label}`
 const runId = (id: string) => `tray:run:${id}`
 // `tray:menu:<id>` runs app-menu action `<id>` in the main window; `tray:show:<id>`
-// raises the main window first (for actions that show in it, see tray.rs).
+// raises the main window first (Settings…, see tray.rs).
 const menuActionId = (id: string) => `tray:menu:${id}`
 const showActionId = (id: string) => `tray:show:${id}`
 // `tray:act:<action>` comes back to the main window as `TRAY_ACTION` (see
@@ -109,8 +109,12 @@ export type TrayAction =
   | { kind: 'new-session'; projectId: string }
   | { kind: 'event'; eventId: string }
   | { kind: 'pause'; mode: 'hour' | 'morning' | 'off' }
+  | { kind: 'palette' }
 
-/** Decode a `TRAY_ACTION` payload (`new-session:<projectId>`, `event:<id>`, `pause:<mode>`). */
+/**
+ * Decode a `TRAY_ACTION` payload (`new-session:<projectId>`, `event:<id>`,
+ * `pause:<mode>`, `palette:open`).
+ */
 export function parseTrayAction(raw: string): TrayAction | null {
   const i = raw.indexOf(':')
   if (i < 0) return null
@@ -120,6 +124,7 @@ export function parseTrayAction(raw: string): TrayAction | null {
   if (kind === 'new-session') return { kind, projectId: arg }
   if (kind === 'event') return { kind, eventId: arg }
   if (kind === 'pause' && (arg === 'hour' || arg === 'morning' || arg === 'off')) return { kind, mode: arg }
+  if (kind === 'palette' && arg === 'open') return { kind }
   return null
 }
 
@@ -350,9 +355,12 @@ function buildAgendaSection(): TrayItem[] {
     todos.overdue ? t('tray.todosOverdue', { count: todos.overdue }) : '',
     todos.today ? t('tray.todosToday', { count: todos.today }) : '',
   ].filter(Boolean)
-  if (parts.length) {
-    items.push({ kind: 'item', id: TRAY_FOCUS_ID, label: t('tray.todos', { parts: parts.join(' · ') }) })
-  }
+  // Always shown: the tray's only way to the Focus board.
+  items.push({
+    kind: 'item',
+    id: TRAY_FOCUS_ID,
+    label: parts.length ? t('tray.todosCounts', { parts: parts.join(' · ') }) : t('tray.todos'),
+  })
 
   const prs = usePrInboxStore().pendingCount
   if (prs > 0) items.push({ kind: 'item', id: menuActionId('go./pr-inbox'), label: t('tray.prReview', { count: prs }) })
@@ -363,7 +371,8 @@ function buildAgendaSection(): TrayItem[] {
   return items
 }
 
-// Start something: a session in a recent project, a todo / note, or a search.
+// Start something: a session in a recent project, a todo / note, or a search
+// (`palette:open` always opens the palette — ⌘K's `palette.open` toggles it).
 function buildActionSection(): TrayItem[] {
   const items: TrayItem[] = []
   const projects = recentProjects(useProjectsStore().projects)
@@ -378,7 +387,7 @@ function buildActionSection(): TrayItem[] {
   items.push(
     { kind: 'item', id: menuActionId('file.newTodo'), label: t('menu.newTodo') },
     { kind: 'item', id: menuActionId('file.newNote'), label: t('menu.newNote') },
-    { kind: 'item', id: showActionId('palette.open'), label: t('tray.quickSearch') },
+    { kind: 'item', id: trayActionId('palette:open'), label: t('tray.quickSearch') },
   )
   return items
 }

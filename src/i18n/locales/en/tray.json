@@ -15,7 +15,7 @@
   "inMinutes": "{m}m",
   "inHours": "{h}h",
   "inHoursMinutes": "{h}h {m}m",
-  "todos": "Todos: {parts}",
+  "todos": "Todos",
   "todosOverdue": "{count} overdue",
   "todosToday": "{count} today",
   "prReview": "PR review ({count})",
@@ -28,5 +28,6 @@
   "pauseHour": "1 hour",
   "pauseMorning": "Until tomorrow morning ({time})",
   "resumeNotifications": "Resume notifications (paused until {time})",
-  "settings": "Settings…"
+  "settings": "Settings…",
+  "todosCounts": "Todos: {parts}"
 }

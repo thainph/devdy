@@ -274,6 +274,17 @@ async function onTrayAction(raw: string) {
   if (!action) return
   if (action.kind === 'new-session') {
     await startSessionIn(action.projectId)
+  } else if (action.kind === 'palette') {
+    // Open, never toggle closed (unlike ⌘K): raise this window, then show it.
+    try {
+      const win = getCurrentWebviewWindow()
+      await win.unminimize()
+      await win.show()
+      await win.setFocus()
+    } catch {
+      /* best-effort focus */
+    }
+    paletteMode.value = 'all'
   } else if (action.kind === 'event') {
     const ev = useGoogleCalendarStore().reminderEvents.find((x) => x.id === action.eventId)
     void openSurface('calendar', {}, { calendarEvent: ev })
