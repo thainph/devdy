@@ -8,10 +8,13 @@ export const registry = {
   video: defineAsyncComponent(() => import('./renderers/MediaRenderer.vue')),
   audio: defineAsyncComponent(() => import('./renderers/MediaRenderer.vue')),
   pdf: defineAsyncComponent(() => import('./renderers/PdfRenderer.vue')),
+  notebook: defineAsyncComponent(() => import('./renderers/NotebookRenderer.vue')),
+  font: defineAsyncComponent(() => import('./renderers/FontRenderer.vue')),
   fallback: defineAsyncComponent(() => import('./renderers/FallbackRenderer.vue')),
 }
 
 export const supportedModes = {
   code: ['code'], markdown: ['preview', 'code'], html: ['preview', 'code'], csv: ['preview', 'code'],
+  notebook: ['preview', 'code'], font: ['preview'],
   image: ['preview'], video: ['preview'], audio: ['preview'], pdf: ['preview'], fallback: ['preview'],
 } as const

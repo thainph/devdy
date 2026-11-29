@@ -101,7 +101,7 @@ const isMarkdown = computed(() => selectedRenderer.value === 'markdown')
 const isHtml = computed(() => selectedRenderer.value === 'html')
 const isCsv = computed(() => selectedRenderer.value === 'csv')
 // Markdown, HTML and CSV are text files that also offer a rendered view.
-const previewable = computed(() => isMarkdown.value || isHtml.value || isCsv.value)
+const previewable = computed(() => isMarkdown.value || isHtml.value || isCsv.value || selectedRenderer.value === 'notebook')
 
 // ── CSV / TSV parsing ───────────────────────────────────────────────────────
 // A small RFC 4180-style parser: it honours quoted fields (which may contain the
@@ -157,7 +157,7 @@ const editContent = ref('')
 const saving = ref(false)
 const saveError = ref<string | null>(null)
 const editable = computed(() =>
-  kind.value === 'text' && !truncated.value && !error.value && !loading.value,
+  kind.value === 'text' && selectedRenderer.value !== 'notebook' && !truncated.value && !error.value && !loading.value,
 )
 const dirty = computed(() => editing.value && editContent.value !== content.value)
 
@@ -368,7 +368,7 @@ async function load() {
   const classification = classify(path, fileProbe)
   selectedRenderer.value = classification.renderer
   mode.value = props.line ? 'code' : classification.defaultMode
-  const k: FileKind = classification.renderer === 'fallback' ? 'other' : ['image', 'video', 'audio', 'pdf'].includes(classification.renderer) ? classification.renderer as FileKind : 'text'
+  const k: FileKind = ['fallback', 'font'].includes(classification.renderer) ? 'other' : ['image', 'video', 'audio', 'pdf'].includes(classification.renderer) ? classification.renderer as FileKind : 'text'
   kind.value = k
 
   if (k !== 'pdf') destroyPdf()

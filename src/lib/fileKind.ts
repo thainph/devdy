@@ -9,7 +9,7 @@ const OTHER_EXT = [
   'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'rtf', 'pages', 'numbers', 'key',
   'zip', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'rar', '7z',
   'exe', 'dmg', 'pkg', 'app', 'msi', 'deb', 'bin', 'so', 'dylib', 'dll', 'o', 'a', 'class', 'jar', 'wasm',
-  'ttf', 'otf', 'woff', 'woff2', 'eot', 'psd', 'ai', 'sketch', 'fig', 'xcf', 'heic', 'tiff', 'tif', 'raw',
+  'eot', 'psd', 'ai', 'sketch', 'fig', 'xcf', 'heic', 'tiff', 'tif', 'raw',
 ]
 function extOf(path: string): string {
   const base = (path.split('/').pop() ?? path).toLowerCase()
@@ -50,6 +50,8 @@ export function classify(path: string, probe: FileProbe | null): Classification 
   else if (VIDEO_EXT.includes(ext)) renderer = 'video'
   else if (AUDIO_EXT.includes(ext)) renderer = 'audio'
   else if (ext === 'pdf') renderer = 'pdf'
+  else if (ext === 'ipynb') renderer = 'notebook'
+  else if (['ttf', 'otf', 'woff', 'woff2'].includes(ext)) renderer = 'font'
   else if (['md', 'markdown', 'mdx'].includes(ext)) renderer = 'markdown'
   else if (['html', 'htm', 'xhtml'].includes(ext)) renderer = 'html'
   else if (['csv', 'tsv'].includes(ext)) renderer = 'csv'
@@ -58,9 +60,9 @@ export function classify(path: string, probe: FileProbe | null): Classification 
   const special = base === 'dockerfile' || base === 'makefile' || base.startsWith('.env')
   const command = probe?.shebang?.match(/^#!\s*(?:\S*\/env\s+(?:-S\s+)?|\S*\/)([\w.+-]+)/)?.[1]?.toLowerCase()
   const shebangLang: Record<string, string> = { python: 'python', python3: 'python', node: 'javascript', nodejs: 'javascript', bash: 'bash', sh: 'bash', zsh: 'bash', ruby: 'ruby', perl: 'perl' }
-  const lang = (special ? langFromPath(path) : (command && shebangLang[command]) || langFromPath(path)) || null
+  const lang = ext === 'ipynb' ? 'json' : (special ? langFromPath(path) : (command && shebangLang[command]) || langFromPath(path)) || null
   if (!special && command && shebangLang[command] && editable) renderer = 'code'
-  return { renderer, lang, defaultMode: ['markdown', 'html', 'csv'].includes(renderer) ? 'preview' : 'code', editable }
+  return { renderer, lang, defaultMode: ['markdown', 'html', 'csv', 'notebook', 'font'].includes(renderer) ? 'preview' : 'code', editable }
 }
 
 /** Return the next available renderer, or null when the chain is exhausted. */
