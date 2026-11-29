@@ -431,13 +431,12 @@ pub(crate) async fn upsert_session_run_core(
             return Ok(SyncOutcome::Skipped);
         }
         let conv_path = runs_dir.join(format!("{}.log", id));
-        // Size check, parse and log rewrite all touch the filesystem (the parse
-        // reads the whole transcript), so do them together off the runtime.
+        // Size check and parse touch the filesystem (the parse reads the whole
+        // transcript), so do them off the runtime.
         let snapshot = {
-            let (file, conv_path, runs_dir, project_path) = (
+            let (file, conv_path, project_path) = (
                 file.to_path_buf(),
                 conv_path.clone(),
-                runs_dir.clone(),
                 project_path.to_string(),
             );
             blocking(move || -> Result<Option<TranscriptSnapshot>, String> {
@@ -466,8 +465,6 @@ pub(crate) async fn upsert_session_run_core(
                 let Some(parsed) = parse(&file, &project_path) else {
                     return Ok(None);
                 };
-                fs::create_dir_all(&runs_dir).map_err(|e| e.to_string())?;
-                fs::write(&conv_path, &parsed.log).map_err(|e| e.to_string())?;
                 Ok(Some(TranscriptSnapshot {
                     parsed,
                     size: cur_size,
@@ -484,6 +481,23 @@ pub(crate) async fn upsert_session_run_core(
         else {
             return Ok(SyncOutcome::Skipped);
         };
+        // The run may have been resumed while the transcript was parsed: its
+        // drain now appends to this log, which the rewrite would clobber.
+        // (Or deleted meanwhile.)
+        let status_now: Option<String> = sqlx::query_scalar("SELECT status FROM runs WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?;
+        if status_now.as_deref().is_none_or(|s| s == "running") {
+            return Ok(SyncOutcome::Skipped);
+        }
+        let parsed = blocking(move || -> Result<ParsedTranscript, String> {
+            fs::create_dir_all(&runs_dir).map_err(|e| e.to_string())?;
+            fs::write(&conv_path, &parsed.log).map_err(|e| e.to_string())?;
+            Ok(parsed)
+        })
+        .await??;
         // Re-tally usage from the now-larger transcript so stats track the turns
         // added outside Devdy. created_at = transcript mtime.
         let created_at = rfc3339_or_now(mtime);

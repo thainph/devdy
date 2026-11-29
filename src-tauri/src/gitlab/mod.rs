@@ -11,6 +11,9 @@
 use serde_json::Value;
 
 const USER_AGENT: &str = "devdy/0.1";
+/// Upper bound on pages `get_json_paged` follows (100 items each), so a huge
+/// thread or a server that keeps answering `X-Next-Page` cannot loop forever.
+const MAX_PAGES: u32 = 50;
 
 /// Everything needed to talk to one GitLab project's REST API.
 pub struct GitlabClient {
@@ -47,7 +50,7 @@ impl GitlabClient {
             }
         };
         Ok(Self {
-            client: reqwest::Client::new(),
+            client: crate::http::client(),
             api_base,
             project_ref,
             pat,
@@ -81,7 +84,8 @@ impl GitlabClient {
             .map_err(|_| "GitLab trả về dữ liệu không hợp lệ.".to_string())
     }
 
-    /// GET a paginated JSON array, following `X-Next-Page` until exhausted (INT-005).
+    /// GET a paginated JSON array, following `X-Next-Page` until exhausted
+    /// (INT-005) or [`MAX_PAGES`] pages were read.
     async fn get_json_paged(&self, url: &str) -> Result<Vec<Value>, String> {
         let mut out = Vec::new();
         let mut page: u32 = 1;
@@ -119,7 +123,7 @@ impl GitlabClient {
             }
 
             match next_page {
-                Some(n) if n > page => page = n,
+                Some(n) if n > page && n <= MAX_PAGES => page = n,
                 _ => break,
             }
         }

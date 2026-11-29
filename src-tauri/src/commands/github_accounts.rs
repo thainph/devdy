@@ -46,7 +46,7 @@ fn row_to_account(row: &sqlx::sqlite::SqliteRow) -> GithubAccount {
 
 /// Validate a raw PAT against the GitHub API, returning the login + token scopes.
 async fn validate_token(pat: &str) -> Result<PatValidation, String> {
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let resp = client
         .get("https://api.github.com/user")
         .header("Authorization", format!("Bearer {}", pat))

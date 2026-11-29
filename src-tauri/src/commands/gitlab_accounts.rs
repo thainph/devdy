@@ -64,7 +64,7 @@ fn normalize_host(host: Option<&str>) -> String {
 /// tokens. Unlike GitHub, `GET /api/v4/user` does not expose the token scopes,
 /// so `scopes` is intentionally left empty in phase 1.
 async fn validate_token(host: &str, pat: &str) -> Result<PatValidation, String> {
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let pat = pat.trim();
     let resp = client
         .get(format!("{}/api/v4/user", host))

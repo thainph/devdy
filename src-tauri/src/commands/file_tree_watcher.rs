@@ -28,6 +28,8 @@ const DEBOUNCE: Duration = Duration::from_millis(400);
 struct ProjectWatcher {
     watcher: RecommendedWatcher,
     watched: HashSet<PathBuf>,
+    /// The panel instance that last synced it (see `stop_file_tree_watch`).
+    owner: Option<String>,
 }
 
 /// Managed state: at most one [`ProjectWatcher`] per project path.
@@ -38,10 +40,12 @@ pub struct FileTreeWatchers(Mutex<HashMap<String, ProjectWatcher>>);
 /// directories the panel currently shows expanded (POSIX relative, `""` = root);
 /// the watcher is synced to exactly that set — new dirs are watched, dirs no longer
 /// expanded are unwatched. Idempotent: safe to call on every expand/collapse.
+/// `owner` identifies the calling panel instance and claims the watcher for it.
 #[tauri::command]
 pub async fn set_file_tree_watch(
     project_path: String,
     rel_dirs: Vec<String>,
+    owner: Option<String>,
     app: AppHandle,
     state: State<'_, FileTreeWatchers>,
 ) -> Result<(), String> {
@@ -64,7 +68,8 @@ pub async fn set_file_tree_watch(
         }
     }
 
-    let mut map = state.0.lock().unwrap();
+    // A panic elsewhere while holding the lock leaves the map usable.
+    let mut map = state.0.lock().unwrap_or_else(|e| e.into_inner());
 
     // Lazily create the watcher + its debounce/emit consumer thread on first use.
     if !map.contains_key(&project_path) {
@@ -79,6 +84,7 @@ pub async fn set_file_tree_watch(
             ProjectWatcher {
                 watcher,
                 watched: HashSet::new(),
+                owner: None,
             },
         );
     }
@@ -93,15 +99,38 @@ pub async fn set_file_tree_watch(
         let _ = pw.watcher.unwatch(dir);
     }
     pw.watched = desired;
+    pw.owner = owner;
     Ok(())
 }
 
 /// Stop watching a project's file tree entirely. Called when the Files tab is
 /// hidden, the project changes, or the panel unmounts. Dropping the watcher lets
 /// its consumer thread exit (the event channel sender is dropped with it).
+/// Async so tearing the OS watcher down never runs on the main thread.
+///
+/// With an `owner`, only a watcher that owner still holds is stopped: async
+/// commands are not ordered, so an unmounting panel's stop can land after a
+/// remounted panel's start for the same project — that one must survive.
 #[tauri::command]
-pub fn stop_file_tree_watch(project_path: String, state: State<'_, FileTreeWatchers>) {
-    state.0.lock().unwrap().remove(&project_path);
+pub async fn stop_file_tree_watch(
+    project_path: String,
+    owner: Option<String>,
+    state: State<'_, FileTreeWatchers>,
+) -> Result<(), String> {
+    let removed = {
+        let mut map = state.0.lock().unwrap_or_else(|e| e.into_inner());
+        let held = map
+            .get(&project_path)
+            .is_some_and(|pw| owner.is_none() || pw.owner == owner);
+        if held {
+            map.remove(&project_path)
+        } else {
+            None
+        }
+    };
+    // Torn down after the lock is released.
+    drop(removed);
+    Ok(())
 }
 
 /// Own the event channel: block for a change, drain a short debounce window, then

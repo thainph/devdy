@@ -9,6 +9,7 @@
 //! shim over the socket; it is never logged, never put in error messages, never
 //! traced.
 
+use crate::blocking::off_worker;
 use crate::db::Db;
 use crate::secrets;
 use sqlx::Row;
@@ -141,8 +142,9 @@ pub struct PatTokenProvider;
 impl TokenProvider for PatTokenProvider {
     fn fetch(&self, scope: &TokenScope) -> Result<Option<ProviderToken>, TokenError> {
         let res = match scope.provider_kind.as_str() {
-            "github" => secrets::get_account_pat(&scope.account_id),
-            "gitlab" => secrets::get_gitlab_account_pat(&scope.account_id),
+            // Keychain-backed: the store's first load can block on a prompt.
+            "github" => off_worker(|| secrets::get_account_pat(&scope.account_id)),
+            "gitlab" => off_worker(|| secrets::get_gitlab_account_pat(&scope.account_id)),
             _ => return Ok(None),
         };
         match res {

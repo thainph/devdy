@@ -14,7 +14,7 @@
 //! project work.
 
 use crate::commands::codex_sessions::{
-    rollout_meta, tail_rate_limits, thread_id_from_rollout_name, upsert_codex_session_file,
+    rollout_meta_cached, tail_rate_limits, thread_id_from_rollout_name, upsert_codex_session_file,
     RateLimitTail,
 };
 use crate::commands::sessions::{blocking, encode_project_dir, upsert_claude_session_file, SyncOutcome};
@@ -27,6 +27,12 @@ use tauri::{AppHandle, Emitter};
 
 /// Coalesce the burst of events the engines emit while appending to a transcript.
 const DEBOUNCE: Duration = Duration::from_millis(400);
+
+/// Fewest seconds between two passes over the same transcript. A pass re-parses
+/// the whole file and rewrites the run's log, and an external session appends
+/// every few hundred ms; changes inside the window fold into one trailing pass,
+/// so the final state is still mirrored.
+const MIN_RESYNC: Duration = Duration::from_millis(2500);
 
 /// Start watching the Claude and Codex transcript stores for changes. Spawns a
 /// background thread that owns the OS watcher and a batching loop; returns
@@ -95,8 +101,9 @@ pub fn start(db: Pool<Sqlite>, app: AppHandle) {
             }
 
             for path in files {
-                // At most one pass per file at a time: a change landing while a
-                // pass runs only marks it dirty, and that pass reruns once.
+                // At most one pass per file at a time (and per MIN_RESYNC): a
+                // change landing while a pass runs only marks it dirty, and that
+                // pass reruns once.
                 {
                     let mut map = in_flight.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(dirty) = map.get_mut(&path) {
@@ -115,7 +122,11 @@ pub fn start(db: Pool<Sqlite>, app: AppHandle) {
                         armed: true,
                     };
                     loop {
+                        let started = std::time::Instant::now();
                         handle_change(&db, &app, &path).await;
+                        // Keep the path claimed for the rest of MIN_RESYNC:
+                        // changes meanwhile only mark it dirty (trailing pass).
+                        tokio::time::sleep(MIN_RESYNC.saturating_sub(started.elapsed())).await;
                         if !take_rerun(&in_flight, &path) {
                             break;
                         }
@@ -202,7 +213,7 @@ async fn handle_change(db: &Pool<Sqlite>, app: &AppHandle, path: &Path) {
         // hold the file path, so pass it through (no tree walk to locate it).
         let meta = {
             let path = path.to_path_buf();
-            blocking(move || rollout_meta(&path)).await
+            blocking(move || rollout_meta_cached(&path)).await
         };
         let Ok(Some((cwd, thread_id))) = meta else {
             return;

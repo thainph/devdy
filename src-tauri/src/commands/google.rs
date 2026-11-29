@@ -277,7 +277,7 @@ async fn run_oauth(
         .ok_or_else(|| "No authorization code in redirect.".to_string())?;
 
     // Exchange the code for tokens.
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let token: TokenResponse = client
         .post(TOKEN_ENDPOINT)
         // Bounded like the redirect wait above: the login never hangs for good.
@@ -496,7 +496,7 @@ pub async fn validate_google_account(
         }
     };
 
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let resp = client
         .post(TOKEN_ENDPOINT)
         .form(&[

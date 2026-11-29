@@ -105,7 +105,7 @@ async fn google_token(req: &BrokerRequest, db: &Db) -> Result<BrokerResponse, St
         return Err(format!("unknown Google account; connected: {}", labels.join(", ")));
     };
     let id: String = row.get("id");
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let token = crate::commands::gcalendar::access_token_for(&client, &id, req.refresh)
         .await
         // The messages name the failing step only, never a credential.
@@ -128,7 +128,11 @@ async fn user_server(req: &BrokerRequest, db: &Db, id: &str) -> Result<BrokerRes
     if row.is_none() {
         return Err("MCP server is not enabled for this project".into());
     }
-    let secret = secrets::get_mcp_secrets(id);
+    // Keychain-backed (may block on the first load): off the async worker.
+    let id = id.to_string();
+    let secret = tokio::task::spawn_blocking(move || secrets::get_mcp_secrets(&id))
+        .await
+        .map_err(|_| "MCP secret lookup failed".to_string())?;
     Ok(BrokerResponse::allow_mcp(secret.env, secret.headers))
 }
 
