@@ -6,6 +6,7 @@ import {
   extractContextTokens,
   extractTurnTotalTokens,
   isCompactBoundary,
+  pushLogLine,
   scanNewEntries,
   settlePartials,
   type StreamEntry,
@@ -457,7 +458,12 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
     // run); without this reservation both pass the guard above before either
     // reaches the final `unlisteners.set`, each registers a full listener set,
     // and every `run:event` is then processed twice → duplicated chat entries.
-    unlisteners.set(runId, [])
+    // The reserved array doubles as this call's ownership token: a discard +
+    // restart while we await below installs a NEW slot, and only the call whose
+    // slot is still in place may keep its listeners.
+    const slot: UnlistenFn[] = []
+    unlisteners.set(runId, slot)
+    const owns = () => unlisteners.get(runId) === slot
     const runsStore = useRunsStore()
     const s = ensure(runId, projectId)
     const toolIndex = toolIndexes.get(runId)!
@@ -483,7 +489,9 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
           const { line, isStderr, level } = payload
           pushOutputLine(s, line, isStderr)
           if (s.hasStreamEvents) {
-            if (level && level !== 'error') s.entries.push({ kind: 'log', level, text: line })
+            // Diagnostics fold into runs (`pushLogLine`); stderr lines stay one
+            // entry each — they are the ones a user needs to read.
+            if (level && level !== 'error') pushLogLine(s.entries, level, line)
             else if (isStderr) s.entries.push({ kind: 'error', text: line })
           }
           continue
@@ -542,6 +550,9 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
       await listen<{ run_id: string; line: string; is_stderr: boolean; level?: string }>(
         `run:output:${runId}`,
         (event) => {
+          // A superseded call (see `owns`) must not buffer — nor claim the
+          // run's flush slot from the call that replaced it.
+          if (!owns()) return
           const { line, is_stderr, level } = event.payload
           eventBuffer.push(new BufferedOutput(line, is_stderr, level))
           scheduleFlush()
@@ -552,6 +563,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
     // The backend coalesces a run's stream events (~40ms) into one array.
     fns.push(
       await listen<unknown[]>(`run:events:${runId}`, (event) => {
+        if (!owns()) return
         const batch = event.payload
         if (!Array.isArray(batch) || !batch.length) return
         for (const payload of batch) eventBuffer.push(payload)
@@ -561,6 +573,9 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
 
     fns.push(
       await listen<{ run_id: string; status: string }>(`run:done:${runId}`, (event) => {
+        // A superseded call's listener (alive only until its awaits finish)
+        // must not settle — or stop — the session that replaced it.
+        if (!owns()) return
         flushEvents() // drain any events still buffered this frame before stopping
         settlePartials(s.entries) // a sidecar that died mid-block sent no `result`
         activeRunIds.delete(runId)
@@ -670,11 +685,11 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
       s.permissionQueue.push(req)
     }
 
-    permissionHandlers.set(runId, handlePermissionRequest)
+    if (owns()) permissionHandlers.set(runId, handlePermissionRequest)
 
     fns.push(
       await listen<PermissionRequest>(`run:permission_request:${runId}`, (event) => {
-        handlePermissionRequest(event.payload)
+        if (owns()) handlePermissionRequest(event.payload)
       }),
     )
 
@@ -717,20 +732,21 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
     )
 
     // If stopListening ran while we were awaiting the listen() calls, its slot
-    // was deleted — honor that and tear down what we just created rather than
-    // resurrecting a stale listener set.
-    if (!unlisteners.has(runId)) {
+    // was deleted (or replaced by a newer call's) — honor that and tear down
+    // what we just created rather than resurrecting a stale listener set.
+    if (!owns()) {
       fns.forEach((f) => f())
+      if (dirtyRuns.get(runId) === flushEvents) dirtyRuns.delete(runId)
       return
     }
-    unlisteners.set(runId, fns)
+    slot.push(...fns)
 
     // Recover prompts emitted before this listener existed (e.g. the session
     // was evicted and re-created mid-run). Without this the sidecar stays
     // blocked on a request no window ever received.
     try {
       const pending = await runsStore.listPendingPermissions(runId)
-      if (unlisteners.has(runId)) pending.forEach(handlePermissionRequest)
+      if (owns()) pending.forEach(handlePermissionRequest)
     } catch {
       /* run not live / backend unavailable — nothing to recover */
     }

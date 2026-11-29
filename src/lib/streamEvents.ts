@@ -214,7 +214,8 @@ export type StreamEntry =
       ts?: number
     }
   | { kind: 'error'; text: string }
-  | { kind: 'log'; level: string; text: string }
+  /** `lines`: how many diagnostic lines were folded into `text` (see `pushLogLine`). */
+  | { kind: 'log'; level: string; text: string; lines?: number }
 
 /**
  * `entries` must only ever change by slot writes (`entries[i] = …`) and array
@@ -258,6 +259,26 @@ function carryEntryKey(from: StreamEntry | undefined, to: StreamEntry): StreamEn
   const k = (from as (StreamEntry & Keyed) | undefined)?.[ENTRY_KEY]
   if (k !== undefined) (to as StreamEntry & Keyed)[ENTRY_KEY] = k
   return to
+}
+
+/** Most diagnostic lines folded into one `log` entry before a new one starts. */
+export const LOG_FOLD_LINES = 50
+
+/**
+ * Append a diagnostic (`[log:*]`) line. Consecutive lines of one level fold into
+ * the last entry (replaced, never mutated) rather than one entry each: a chatty
+ * engine trace otherwise grows the transcript by thousands of entries, all of
+ * them rendered. Nothing is dropped, and only the tail entry is ever replaced,
+ * so tool indices stay valid.
+ */
+export function pushLogLine(entries: StreamEntry[], level: string, text: string): void {
+  const i = entries.length - 1
+  const last = entries[i]
+  if (last?.kind === 'log' && last.level === level && (last.lines ?? 1) < LOG_FOLD_LINES) {
+    entries[i] = { ...last, text: `${last.text}\n${text}`, lines: (last.lines ?? 1) + 1 }
+    return
+  }
+  entries.push({ kind: 'log', level, text })
 }
 
 export function createStreamState(): StreamState {
@@ -798,7 +819,7 @@ export function parseStreamLogWindow(
   for (const line of lines) {
     const logMatch = line.match(/^\[log:([a-z]+)\]\s?([\s\S]*)$/)
     if (logMatch) {
-      state.entries.push({ kind: 'log', level: logMatch[1], text: logMatch[2] })
+      pushLogLine(state.entries, logMatch[1], logMatch[2])
       continue
     }
     if (line.startsWith('[stderr]')) {
