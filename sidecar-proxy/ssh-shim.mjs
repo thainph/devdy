@@ -18,6 +18,7 @@
 import { spawn } from 'node:child_process'
 import path from 'node:path'
 import fs from 'node:fs'
+import { forwardTermination, exitLikeChild } from './shim.mjs'
 
 const EXIT_REAL_NOT_FOUND = 96 // real ssh/scp not on PATH
 const EXIT_EXEC_FAILED = 95 // spawning the real binary failed
@@ -75,11 +76,10 @@ export function run(tool) {
 
   // stdio inherited so interactive/streamed remote output flows through.
   const child = spawn(realBin, buildArgs(config, argv), { stdio: 'inherit' })
+  forwardTermination(child)
   child.on('error', () => {
     process.stderr.write(`devdy: failed to exec ${tool}\n`)
     process.exit(EXIT_EXEC_FAILED)
   })
-  child.on('exit', (code, signal) => {
-    process.exit(signal ? 1 : code ?? 1)
-  })
+  child.on('exit', (code, signal) => exitLikeChild(code, signal))
 }

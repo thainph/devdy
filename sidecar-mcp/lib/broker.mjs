@@ -21,9 +21,11 @@ export function askBroker(req, { timeoutMs = 30_000 } = {}) {
       fn(arg);
     };
     conn.setTimeout(timeoutMs, () => done(reject, new Error('credential broker timed out')));
+    // Decode as a stream: a multi-byte character split across chunks stays intact.
+    conn.setEncoding('utf8');
     conn.on('connect', () => conn.write(`${JSON.stringify(req)}\n`));
     conn.on('data', (d) => {
-      buf += d.toString('utf8');
+      buf += d;
       const nl = buf.indexOf('\n');
       if (nl < 0) return;
       try {

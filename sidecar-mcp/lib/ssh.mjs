@@ -4,9 +4,14 @@
 // protected keys must be loaded into ssh-agent (Devdy keeps passphrases in the
 // Keychain, out of reach of this separate process — by design).
 
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 
-export function runOnServer(server, command, { timeoutMs = 30000 } = {}) {
+const execFileAsync = promisify(execFile);
+
+// Async: a command may run for up to two minutes, and the MCP server must keep
+// answering its other tools meanwhile.
+export async function runOnServer(server, command, { timeoutMs = 30000 } = {}) {
   const cmd = String(command || '').trim();
   if (!cmd) throw new Error('command is required');
 
@@ -22,18 +27,21 @@ export function runOnServer(server, command, { timeoutMs = 30000 } = {}) {
   args.push(`${server.username}@${server.host}`, cmd);
 
   try {
-    const out = execFileSync('ssh', args, {
+    const child = execFileAsync('ssh', args, {
       encoding: 'utf8',
       timeout: timeoutMs,
       maxBuffer: 4 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'pipe'],
     });
-    return { ok: true, output: out.trim() || '(no output)' };
+    child.child.stdin?.end(); // no input: like stdio 'ignore', ssh never waits on it
+    const { stdout } = await child;
+    return { ok: true, output: stdout.trim() || '(no output)' };
   } catch (e) {
-    if (e && e.code === 'ETIMEDOUT') {
+    // execFile kills the command on timeout (`killed`). ssh traps SIGTERM and
+    // exits 255, so `signal` is not set then.
+    if (e && e.killed && e.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
       return { ok: false, output: `Timed out after ${timeoutMs / 1000}s` };
     }
-    // execFileSync attaches stdout/stderr of the failed command.
+    // execFile attaches stdout/stderr of the failed command.
     const stdout = e && e.stdout ? String(e.stdout) : '';
     const stderr = e && e.stderr ? String(e.stderr) : '';
     const tail = `${stdout}${stderr}`.trim() || (e && e.message) || 'ssh failed';

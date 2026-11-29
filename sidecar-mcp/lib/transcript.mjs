@@ -11,6 +11,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import readline from 'node:readline';
 
 /** Flatten a message `content` (string | block[]) into plain text. */
 function blockText(content) {
@@ -86,6 +87,75 @@ export function readRunTranscript(run, projectPath) {
       }
     } catch {
       // Unreadable candidate — try the next one.
+    }
+  }
+  return null;
+}
+
+/** How much of one transcript file `searchRunTranscript` reads at most. */
+export const SEARCH_MAX_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Stream one transcript file looking for `query`. Stops at the first match and
+ * after `maxBytes`. Resolves {hasMessages, hit} (hit as from findSnippet).
+ */
+async function searchFile(file, query, maxBytes) {
+  const q = query.toLowerCase();
+  // A JSON line can only hold a message containing `q` if the raw line holds it
+  // too — when `q` is plain printable ASCII that no JSON encoder escapes and
+  // that can't span blockText's own labels/joins or re-serialized tool input.
+  // Then skip JSON.parse on lines that can't match (most of them).
+  const prefilter = /^[\x20-\x7e]+$/.test(q) && !/["\\:,{}[\]<>&]/.test(q);
+  const input = fs.createReadStream(file, { encoding: 'utf8', start: 0, end: maxBytes - 1 });
+  const rl = readline.createInterface({ input, crlfDelay: Infinity });
+  let hasMessages = false;
+  try {
+    for await (const line of rl) {
+      const s = line.trim();
+      if (!s) continue;
+      if (hasMessages && prefilter && !s.toLowerCase().includes(q)) continue;
+      let obj;
+      try {
+        obj = JSON.parse(s);
+      } catch {
+        continue;
+      }
+      const msg = extractMessage(obj);
+      if (!msg) continue;
+      hasMessages = true;
+      const hit = findSnippet([msg], query);
+      if (hit) return { hasMessages, hit };
+    }
+  } finally {
+    rl.close();
+    input.destroy();
+  }
+  return { hasMessages, hit: null };
+}
+
+/**
+ * Async, streaming counterpart of `readRunTranscript` + `findSnippet` for
+ * searching many runs without blocking the server: same candidate order (the
+ * first candidate holding any message is the run's transcript), but reads only
+ * up to the first match and at most `maxBytes` per file. Resolves
+ * {hit, source, truncated} (hit null when no match; truncated when there was no
+ * match and the file goes on past `maxBytes`) or null when there is no
+ * transcript.
+ */
+export async function searchRunTranscript(run, projectPath, query, maxBytes = SEARCH_MAX_BYTES) {
+  const candidates = [];
+  if (projectPath) {
+    candidates.push(path.join(projectPath, '.devdy', 'runs', `${run.id}.log`));
+  }
+  if (run.transcript_path) candidates.push(run.transcript_path);
+  for (const file of candidates) {
+    try {
+      if (!file) continue;
+      const { size } = await fs.promises.stat(file);
+      const r = await searchFile(file, query, maxBytes);
+      if (r.hasMessages) return { hit: r.hit, source: file, truncated: !r.hit && size > maxBytes };
+    } catch {
+      // Missing or unreadable candidate — try the next one.
     }
   }
   return null;

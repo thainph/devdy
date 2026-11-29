@@ -10,7 +10,7 @@
 // reorganising a calendar should not silently email attendees. Callers opt in
 // per call with `notify: true`.
 
-import { accountCtx, gapi, getAccessToken } from '../google.mjs';
+import { accountCtx, API_TIMEOUT_MS, gapi, getAccessToken } from '../google.mjs';
 
 const BASE = 'https://www.googleapis.com/calendar/v3';
 const enc = encodeURIComponent;
@@ -415,7 +415,7 @@ export const tools = {
       const token = await getAccessToken();
       const res = await fetch(
         `${BASE}/calendars/${calPath(a.calendar_id)}/events/${enc(a.event_id)}?sendUpdates=${sendUpdates(a)}`,
-        { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } },
+        { method: 'DELETE', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(API_TIMEOUT_MS) },
       );
       if (res.status === 410 || res.status === 404) return `Event ${a.event_id} was already deleted.`;
       if (!res.ok) {
