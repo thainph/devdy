@@ -14,11 +14,16 @@ pub mod stdin_writer;
 pub mod usage_cost;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use tokio::process::Child;
 use tokio::sync::{oneshot, Mutex};
 
 pub struct RunHandles {
+    /// Which spawn of the run these handles belong to (see [`next_generation`]).
+    /// A run id is reused across turns (cancel → resume), so the drain of an old
+    /// turn must only ever touch — or remove — the handles of its own spawn.
+    pub generation: u64,
     /// Process-group id of the sidecar (its pid at spawn; it leads its own
     /// group, see `detach_process_group`). Kept separately because
     /// `child.id()` turns None once the child is reaped, while descendants (the
@@ -66,6 +71,136 @@ pub type RunRegistry = Arc<Mutex<HashMap<String, RunHandles>>>;
 
 pub fn new_registry() -> RunRegistry {
     Arc::new(Mutex::new(HashMap::new()))
+}
+
+/// A fresh, app-unique id for one sidecar spawn of a run.
+pub fn next_generation() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Serializes a turn's end (unregister → final status → `run:done`) with the
+/// registration of the next turn of any run, so a following `run:activated`
+/// can never overtake the previous turn's `run:done`. Unlike the registry lock
+/// it is safe to hold across the final DB write: nothing else (input, cancel,
+/// permission answers, listings) waits on it. Lock order: this, then registry.
+pub fn handover_gate() -> &'static Mutex<()> {
+    static GATE: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+    &GATE
+}
+
+/// Run ids a start/resume is currently launching (claimed, not yet
+/// registered), each with whether a cancel arrived meanwhile.
+static LAUNCHING: LazyLock<StdMutex<HashMap<String, bool>>> =
+    LazyLock::new(|| StdMutex::new(HashMap::new()));
+
+/// Exclusive right to launch a run, held from before any per-run resource is
+/// set up (broker registration, SSH dir — both keyed by run id) until its
+/// handles are registered. Released on drop, so every failed launch frees it.
+pub struct RunClaim {
+    run_id: String,
+}
+
+impl Drop for RunClaim {
+    fn drop(&mut self) {
+        if let Ok(mut set) = LAUNCHING.lock() {
+            set.remove(&self.run_id);
+        }
+    }
+}
+
+impl RunClaim {
+    /// A cancel arrived for the run while this launch was under way. Read under
+    /// the registry lock (see [`cancel_launch`]) to decide atomically with the
+    /// registration.
+    pub fn cancelled(&self) -> bool {
+        LAUNCHING
+            .lock()
+            .ok()
+            .and_then(|set| set.get(&self.run_id).copied())
+            .unwrap_or(false)
+    }
+}
+
+/// Cancel a launch of `run_id` that is claimed but not yet registered, so it
+/// aborts instead of starting a run the user already stopped. Takes the locked
+/// registry to make it atomic with the launch's registration. Returns whether
+/// a launch was under way.
+pub fn cancel_launch(_locked: &HashMap<String, RunHandles>, run_id: &str) -> bool {
+    LAUNCHING
+        .lock()
+        .ok()
+        .and_then(|mut set| set.get_mut(run_id).map(|c| *c = true))
+        .is_some()
+}
+
+/// Claim `run_id` for a launch: None while it is live or another launch of it
+/// is under way. Checked under the registry lock, so it can't slip between a
+/// launch registering and releasing its claim.
+pub async fn claim_run(registry: &RunRegistry, run_id: &str) -> Option<RunClaim> {
+    let reg = registry.lock().await;
+    claim_unless_live(&reg, run_id)
+}
+
+fn claim_unless_live(reg: &HashMap<String, RunHandles>, run_id: &str) -> Option<RunClaim> {
+    if reg.contains_key(run_id) {
+        return None;
+    }
+    let mut set = LAUNCHING.lock().ok()?;
+    if set.contains_key(run_id) {
+        return None;
+    }
+    set.insert(run_id.to_string(), false);
+    Some(RunClaim {
+        run_id: run_id.to_string(),
+    })
+}
+
+/// Register a freshly spawned run unless another spawn of it is still live.
+/// Returns the handles back when refused (the caller kills that child).
+pub fn try_register(
+    reg: &mut HashMap<String, RunHandles>,
+    run_id: &str,
+    handles: RunHandles,
+) -> Option<RunHandles> {
+    if reg.contains_key(run_id) {
+        return Some(handles);
+    }
+    reg.insert(run_id.to_string(), handles);
+    None
+}
+
+/// The run's handles, only while they still belong to spawn `generation`.
+pub fn own_handles<'a>(
+    reg: &'a mut HashMap<String, RunHandles>,
+    run_id: &str,
+    generation: u64,
+) -> Option<&'a mut RunHandles> {
+    reg.get_mut(run_id).filter(|h| h.generation == generation)
+}
+
+/// How a spawn's turn ended, as seen from the registry when its drain finishes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnEnd {
+    /// Its handles were still registered (now removed): it ended on its own.
+    Finished,
+    /// No handles: `cancel_run` removed them (and wrote the status).
+    Cancelled,
+    /// A newer spawn of the run is registered: it owns the run now.
+    Superseded,
+}
+
+/// Unregister spawn `generation` of `run_id` (dropping its handles) and say how
+/// its turn ended. Never removes the handles of a newer spawn.
+pub fn end_turn(reg: &mut HashMap<String, RunHandles>, run_id: &str, generation: u64) -> TurnEnd {
+    match reg.get(run_id).map(|h| h.generation) {
+        None => TurnEnd::Cancelled,
+        Some(g) if g == generation => {
+            reg.remove(run_id);
+            TurnEnd::Finished
+        }
+        Some(_) => TurnEnd::Superseded,
+    }
 }
 
 /// Per-run context the singleton broker needs to serve a request for that run:
@@ -128,4 +263,89 @@ pub type BrokerApprovals = Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>;
 
 pub fn new_broker_approvals() -> BrokerApprovals {
     Arc::new(Mutex::new(HashMap::new()))
+}
+
+#[cfg(test)]
+mod generation_tests {
+    use super::*;
+
+    fn handles(generation: u64) -> RunHandles {
+        let child = tokio::process::Command::new("true")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        RunHandles {
+            generation,
+            pgid: None,
+            child,
+            stdin: None,
+            session_id: Arc::new(Mutex::new(None)),
+            log_buf: Arc::new(Mutex::new(String::new())),
+            broker_run: None,
+            ssh_access: None,
+            proc: None,
+        }
+    }
+
+    #[test]
+    fn generations_are_unique() {
+        let a = next_generation();
+        let b = next_generation();
+        assert_ne!(a, b);
+    }
+
+    #[tokio::test]
+    async fn a_live_run_refuses_a_second_registration() {
+        let mut reg = HashMap::new();
+        assert!(try_register(&mut reg, "r", handles(1)).is_none());
+        let refused = try_register(&mut reg, "r", handles(2)).expect("refused");
+        assert_eq!(refused.generation, 2);
+        assert_eq!(reg["r"].generation, 1);
+    }
+
+    #[tokio::test]
+    async fn only_one_launch_of_a_run_holds_the_claim() {
+        let registry = new_registry();
+        let claim = claim_run(&registry, "claim-r").await.expect("first launch");
+        assert!(claim_run(&registry, "claim-r").await.is_none(), "racing launch");
+        assert!(claim_run(&registry, "claim-other").await.is_some());
+        // Registered, then the claim released: still refused while live.
+        try_register(&mut *registry.lock().await, "claim-r", handles(1));
+        drop(claim);
+        assert!(claim_run(&registry, "claim-r").await.is_none(), "live run");
+        // A failed launch (claim dropped, nothing registered) frees the id.
+        registry.lock().await.clear();
+        assert!(claim_run(&registry, "claim-r").await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_cancel_reaches_a_launch_in_flight() {
+        let registry = new_registry();
+        let claim = claim_run(&registry, "cancel-r").await.unwrap();
+        assert!(!claim.cancelled());
+        assert!(cancel_launch(&*registry.lock().await, "cancel-r"));
+        assert!(claim.cancelled());
+        drop(claim);
+        // Nothing launching any more: nothing to cancel, and a new claim is clean.
+        assert!(!cancel_launch(&*registry.lock().await, "cancel-r"));
+        assert!(!claim_run(&registry, "cancel-r").await.unwrap().cancelled());
+    }
+
+    #[tokio::test]
+    async fn an_old_drain_never_ends_a_newer_turn() {
+        let mut reg = HashMap::new();
+        // Turn 1 is cancelled (removed), then a quick resume registers turn 2.
+        try_register(&mut reg, "r", handles(1));
+        reg.remove("r");
+        try_register(&mut reg, "r", handles(2));
+
+        assert!(own_handles(&mut reg, "r", 1).is_none());
+        assert_eq!(end_turn(&mut reg, "r", 1), TurnEnd::Superseded);
+        assert_eq!(reg["r"].generation, 2, "turn 2 stays registered");
+
+        assert!(own_handles(&mut reg, "r", 2).is_some());
+        assert_eq!(end_turn(&mut reg, "r", 2), TurnEnd::Finished);
+        assert!(reg.is_empty());
+        assert_eq!(end_turn(&mut reg, "r", 2), TurnEnd::Cancelled);
+    }
 }
