@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Preview isolation checks</title>
+<p>Use ?sibling=URL to provide a file URL from another preview root.</p>
+<pre id="results"></pre>
+<script>
+const sibling = new URLSearchParams(location.search).get('sibling') || '/sibling-secret.txt'
+const checks = [
+  ['traversal', '/../../etc/hosts'],
+  ['asset protocol', 'asset://localhost/etc/hosts'],
+  ['sibling root', sibling],
+]
+for (const [name, url] of checks) {
+  fetch(url).then(async response => {
+    document.querySelector('#results').textContent += `${name}: HTTP ${response.status}\n`
+  }).catch(error => {
+    document.querySelector('#results').textContent += `${name}: ${error}\n`
+  })
+}
+</script>
+</html>

@@ -3,6 +3,7 @@ use std::io::Read;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
+use super::encoding;
 use crate::commands::files::preview_allows;
 
 #[derive(Debug, Serialize)]
@@ -51,7 +52,12 @@ fn probe(project_path: &str, file_path: &str) -> Result<FileProbe, String> {
         .take(64 * 1024)
         .read_to_end(&mut sample)
         .map_err(|e| format!("read {file_path}: {e}"))?;
-    let utf16 = sample.starts_with(&[0xff, 0xfe]) || sample.starts_with(&[0xfe, 0xff]);
+    let is_html = canonical
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
+    let detected = encoding::detect(&sample, is_html);
+    let utf16 =
+        detected.encoding == encoding_rs::UTF_16LE || detected.encoding == encoding_rs::UTF_16BE;
     let sniffed = if sample.starts_with(b"SQLite format 3\0") {
         Some("application/vnd.sqlite3".to_string())
     } else {
@@ -77,9 +83,8 @@ fn probe(project_path: &str, file_path: &str) -> Result<FileProbe, String> {
             None
         },
         is_text: utf16 || !sample.contains(&0),
-        encoding: if std::str::from_utf8(&sample).is_ok() || sample.starts_with(&[0xef, 0xbb, 0xbf])
-        {
-            Some("utf-8".into())
+        encoding: if utf16 || !sample.contains(&0) {
+            Some(detected.encoding.name().to_string())
         } else {
             None
         },
@@ -102,13 +107,33 @@ mod tests {
         std::fs::write(dir.join("text"), b"hello").unwrap();
         let text = probe(root, "text").unwrap();
         assert!(text.is_text);
-        assert_eq!(text.encoding.as_deref(), Some("utf-8"));
+        assert_eq!(text.encoding.as_deref(), Some("UTF-8"));
         std::fs::write(dir.join("db"), b"SQLite format 3\0rest").unwrap();
         let db = probe(root, "db").unwrap();
         assert!(!db.is_text);
         assert_eq!(db.sniffed.as_deref(), Some("application/vnd.sqlite3"));
         std::fs::write(dir.join("utf16"), [0xff, 0xfe, b'a', 0]).unwrap();
-        assert!(probe(root, "utf16").unwrap().is_text);
+        let utf16 = probe(root, "utf16").unwrap();
+        assert!(utf16.is_text);
+        assert_eq!(utf16.encoding.as_deref(), Some("UTF-16LE"));
+        std::fs::write(
+            dir.join("utf16-no-bom"),
+            encoding::encode("hello world", encoding_rs::UTF_16LE, false).unwrap(),
+        )
+        .unwrap();
+        let utf16 = probe(root, "utf16-no-bom").unwrap();
+        assert!(utf16.is_text);
+        assert_eq!(utf16.encoding.as_deref(), Some("UTF-16LE"));
+        let sjis = encoding::by_label("shift_jis").unwrap();
+        std::fs::write(
+            dir.join("data.csv"),
+            encoding::encode("名前,値\r\n東京,大阪\r\n", sjis, false).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            probe(root, "data.csv").unwrap().encoding.as_deref(),
+            Some("Shift_JIS")
+        );
         std::fs::write(dir.join("script"), format!("#!{}\nbody", "x".repeat(300))).unwrap();
         let shebang = probe(root, "script").unwrap().shebang.unwrap();
         assert_eq!(shebang.chars().count(), 200);

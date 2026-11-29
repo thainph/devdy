@@ -3,7 +3,7 @@ import { usePdf } from './composables/usePdf'
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { convertFileSrc } from '@tauri-apps/api/core'
-import { openPath, revealItemInDir } from '@tauri-apps/plugin-opener'
+import { openPath, openUrl, revealItemInDir } from '@tauri-apps/plugin-opener'
 import type MarkdownIt from 'markdown-it'
 import { useFileTreeStore } from '@/stores/fileTree'
 import { usePrompt } from '@/composables/usePrompt'
@@ -25,6 +25,9 @@ import { needsContent } from './registry'
 export type RendererMenuItem = { id: string; label: string; action: () => void }
 export interface ViewerProps { projectPath: string; path: string; line: number | null; canCompare: boolean }
 export type ViewerEmit = { (event: 'open-file', path: string, line: number | null, newWindow: boolean): void; (event: 'open-url', url: string): void; (event: 'renamed', path: string): void; (event: 'deleted'): void }
+
+const encodingChoices = new Map<string, string>()
+const encodings = ['UTF-8', 'Shift_JIS', 'EUC-JP', 'ISO-2022-JP', 'UTF-16LE', 'UTF-16BE', 'windows-1252', 'windows-1258', 'GBK', 'Big5', 'EUC-KR']
 
 export function useFileViewer(props: ViewerProps, emit: ViewerEmit) {
 const { t } = useI18n()
@@ -90,6 +93,24 @@ const error = ref<string | null>(null)
 const reloading = ref(false)
 const kind = ref<FileKind>('text')
 const assetUrl = ref('')
+const fileEncoding = ref('')
+const encodingConfident = ref(true)
+const htmlRevision = ref(0)
+const encodingOptions = computed(() => {
+  const labels = encodings.includes(fileEncoding.value) || !fileEncoding.value
+    ? encodings : [fileEncoding.value, ...encodings]
+  return labels.map(value => ({ value, label: value }))
+})
+const encodingKey = () => JSON.stringify([props.projectPath, props.path])
+interface EncodedFile { path: string; content: string; truncated: boolean; encoding: string; encodingConfident: boolean }
+async function readEncoded(projectPath: string, filePath: string): Promise<EncodedFile> {
+  return invoke<EncodedFile>('read_project_file', { projectPath, filePath, encoding: encodingChoices.get(encodingKey()) ?? null })
+}
+function applyEncoding(res: EncodedFile) {
+  fileEncoding.value = res.encoding
+  encodingConfident.value = res.encodingConfident
+}
+
 const absPath = ref('')
 const bodyEl = ref<HTMLElement | null>(null)
 
@@ -185,16 +206,22 @@ function cancelEdit() {
   saveError.value = null
 }
 
-async function saveEdit() {
+async function saveEdit(asUtf8 = false) {
   if (saving.value || !editable.value) return
   saving.value = true
   saveError.value = null
   try {
-    await runsStore.writeProjectFile(props.projectPath, curPath.value, editContent.value)
+    const encoding = asUtf8 ? 'UTF-8' : fileEncoding.value || null
+    await invoke('write_project_file', { projectPath: props.projectPath, filePath: curPath.value, content: editContent.value, encoding })
+    if (asUtf8) {
+      fileEncoding.value = 'UTF-8'
+      encodingConfident.value = true
+      encodingChoices.set(encodingKey(), 'UTF-8')
+    }
     content.value = editContent.value
     editing.value = false
     // The preview renders the file on disk, so it must re-fetch after a save.
-    if (isHtml.value) assetUrl.value = pageUrl(absPath.value)
+    if (isHtml.value) htmlRevision.value++
   } catch (e) {
     saveError.value = String(e)
   } finally {
@@ -336,19 +363,6 @@ function mediaUrl(abs: string): string {
   return `${convertFileSrc(abs)}?v=${Date.now()}`
 }
 
-// HTML previews need their relative sub-resources (stylesheets, scripts, images)
-// to resolve, which `convertFileSrc` can't do: it percent-encodes the whole path
-// into a single URL segment, so `style.css` next to the file would resolve to the
-// asset root. Rebuild the same origin with one encoded segment per path component
-// instead — on unix an extra leading slash keeps the decoded path absolute, since
-// the asset protocol strips the first `/` before opening the file.
-function pageUrl(abs: string): string {
-  const { origin } = new URL(convertFileSrc(abs))
-  const segments = abs.split(/[\\/]/).filter(Boolean).map(encodeURIComponent)
-  const prefix = abs.startsWith('/') ? '//' : '/'
-  return `${origin}${prefix}${segments.join('/')}?v=${Date.now()}`
-}
-
 let loadSequence = 0
 async function load() {
   const sequence = ++loadSequence
@@ -367,6 +381,8 @@ async function load() {
   content.value = ''
   truncated.value = false
   assetUrl.value = ''
+  fileEncoding.value = ''
+  encodingConfident.value = true
   imageNatural.value = null
   resetZoom()
   editing.value = false
@@ -392,15 +408,12 @@ async function load() {
     return
   }
 
-  // HTML stays a text file (editable, line-numbered raw view) but its preview
-  // renders the file itself from disk, so it needs an asset URL too.
-  if (isHtml.value) assetUrl.value = pageUrl(abs)
-
   loading.value = true
   try {
-    const res = await runsStore.readProjectFile(projPath, path)
+    const res = await readEncoded(projPath, path)
     if (sequence !== loadSequence) return
     curPath.value = res.path
+    applyEncoding(res)
     truncated.value = res.truncated
     // Never render a partial view for oversized files — the "too large" notice
     // plus an external-editor button replaces the misleadingly incomplete text.
@@ -436,9 +449,10 @@ async function fallbackToText() {
   mode.value = 'code'
   loading.value = true
   try {
-    const res = await runsStore.readProjectFile(props.projectPath, props.path)
+    const res = await readEncoded(props.projectPath, props.path)
     if (sequence !== loadSequence) return
     curPath.value = res.path
+    applyEncoding(res)
     truncated.value = res.truncated
     content.value = res.truncated ? '' : res.content
   } catch (e) {
@@ -452,6 +466,21 @@ async function fallbackToText() {
     }
   } finally {
     if (sequence === loadSequence) loading.value = false
+  }
+}
+
+async function changeEncoding(value: string) {
+  if (editing.value) return
+  encodingChoices.set(encodingKey(), value)
+  await reload()
+}
+
+async function openHtmlInBrowser() {
+  try {
+    const url = await invoke<string>('preview_url', { projectPath: props.projectPath, filePath: props.path })
+    await openUrl(url)
+  } catch (e) {
+    toast.error(String(e))
   }
 }
 
@@ -488,10 +517,11 @@ async function reload() {
   editing.value = false
   saveError.value = null
   // Re-point the iframe at a fresh URL so the preview picks up the new content.
-  if (isHtml.value) assetUrl.value = pageUrl(absPath.value)
+  if (isHtml.value) htmlRevision.value++
   try {
-    const res = await runsStore.readProjectFile(projPath, path)
+    const res = await readEncoded(projPath, path)
     curPath.value = res.path
+    applyEncoding(res)
     truncated.value = res.truncated
     content.value = res.truncated ? '' : res.content
   } catch (e) {
@@ -749,6 +779,12 @@ watch(() => [props.projectPath, props.path, props.line], () => {
 
 return {
   t,
+  fileEncoding,
+  encodingConfident,
+  encodingOptions,
+  changeEncoding,
+  htmlRevision,
+  openHtmlInBrowser,
   promptRename,
   imageCompare,
   startCompare,
@@ -841,4 +877,5 @@ return {
   setRendererMenuItems,
   onOpenInBrowser,
 }
+
 }
