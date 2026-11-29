@@ -1,10 +1,13 @@
 import { defineAsyncComponent } from 'vue'
 import type { RendererId } from '@/lib/fileKind'
 export const registry = {
+  largeText: defineAsyncComponent(() => import('./renderers/LargeTextRenderer.vue')),
+  hex: defineAsyncComponent(() => import('./renderers/HexRenderer.vue')),
   structured: defineAsyncComponent(() => import('./renderers/StructuredRenderer.vue')),
   diff: defineAsyncComponent(() => import('./renderers/DiffRenderer.vue')),
   svg: defineAsyncComponent(() => import('./renderers/SvgRenderer.vue')),
   mermaid: defineAsyncComponent(() => import('./renderers/MermaidRenderer.vue')),
+
   code: defineAsyncComponent(() => import('./renderers/CodeRenderer.vue')),
   markdown: defineAsyncComponent(() => import('./renderers/MarkdownRenderer.vue')),
   html: defineAsyncComponent(() => import('./renderers/HtmlRenderer.vue')),
@@ -20,6 +23,8 @@ export const registry = {
 }
 
 export const supportedModes = {
+  largeText: ['code'],
+  hex: ['preview'],
   code: ['code'],
   markdown: ['preview', 'code'],
   html: ['preview', 'code'],
@@ -36,10 +41,13 @@ export const supportedModes = {
   audio: ['preview'],
   pdf: ['preview'],
   fallback: ['preview'],
+
 } as const
 
 // Missing entries default to false so new binary renderers never read text by accident.
 export const needsContent: Partial<Record<RendererId, boolean>> = {
+  largeText: false,
+  hex: false,
   code: true,
   markdown: true,
   html: true,

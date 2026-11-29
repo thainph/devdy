@@ -188,7 +188,7 @@ const editContent = ref('')
 const saving = ref(false)
 const saveError = ref<string | null>(null)
 const editable = computed(() =>
-  kind.value === 'text' && selectedRenderer.value !== 'notebook' && !truncated.value && !error.value && !loading.value,
+  kind.value === 'text' && !['notebook', 'largeText'].includes(selectedRenderer.value) && !(isCsv.value && (probe.value?.size ?? 0) > 2 * 1024 * 1024) && !truncated.value && !error.value && !loading.value,
 )
 const dirty = computed(() => editing.value && editContent.value !== content.value)
 
@@ -397,13 +397,19 @@ async function load() {
   const renderer = classification.renderer
   const k: FileKind = ['image', 'video', 'audio', 'pdf'].includes(renderer)
     ? renderer as FileKind
-    : needsContent[renderer] ? 'text' : 'other'
+    : (needsContent[renderer] || renderer === 'largeText') ? 'text' : 'other'
+
   kind.value = k
 
   if (k !== 'pdf') destroyPdf()
   if (!needsContent[renderer]) {
     if (k !== 'other') assetUrl.value = mediaUrl(abs)
     if (k === 'pdf') loadPdf(assetUrl.value)
+    loading.value = false
+    return
+  }
+
+  if (classification.renderer === 'largeText' || (classification.renderer === 'csv' && (fileProbe?.size ?? 0) > 2 * 1024 * 1024)) {
     loading.value = false
     return
   }
@@ -596,6 +602,11 @@ const matchCount = ref(0)
 const currentMatch = ref(0) // 1-based; 0 when there are no matches
 const MAX_MATCHES = 5000
 let searchRanges: Range[] = []
+let largeMatches: { line: number; col: number }[] = []
+let largeSearchSequence = 0
+let scrollLargeLine: ((line: number) => void) | null = null
+function registerLargeScroll(handler: ((line: number) => void) | null) { scrollLargeLine = handler }
+function isLargeSearch() { return selectedRenderer.value === 'largeText' || (isCsv.value && mode.value === 'code' && (probe.value?.size ?? 0) > 2 * 1024 * 1024) }
 
 // Collect visible text nodes inside the body, skipping the line-number gutter
 // (marked `.search-skip`) so its digits don't pollute results.
@@ -633,7 +644,23 @@ function paintHighlights() {
   }
 }
 
-function runSearch() {
+async function runSearch() {
+  const sequence = ++largeSearchSequence
+  if (isLargeSearch()) {
+    clearHighlights()
+    largeMatches = []
+    if (searchQuery.value) {
+      try {
+        const matches = await invoke<{ line: number; col: number }[]>('search_file', { projectPath: props.projectPath, filePath: curPath.value, query: searchQuery.value, regex: false, caseSensitive: false, limit: MAX_MATCHES })
+        if (sequence !== largeSearchSequence) return
+        largeMatches = matches
+      } catch { if (sequence !== largeSearchSequence) return }
+    }
+    matchCount.value = largeMatches.length
+    currentMatch.value = largeMatches.length ? 1 : 0
+    scrollToMatch()
+    return
+  }
   searchRanges = []
   const q = searchQuery.value
   const root = viewerBodyEl.value
@@ -671,6 +698,7 @@ function rendererReady() {
 }
 
 function scrollToMatch() {
+  if (isLargeSearch()) { const match = largeMatches[currentMatch.value - 1]; if (match) scrollLargeLine?.(match.line); return }
   const range = searchRanges[currentMatch.value - 1]
   if (!range) return
   const el = (range.startContainer.parentElement as HTMLElement | null)
@@ -830,6 +858,7 @@ return {
   previewable,
   csvRows,
   csvColumnCount,
+  parseDelimited,
   mode,
   htmlPreview,
   editing,
@@ -873,6 +902,7 @@ return {
   fallbackToText,
   showFallback,
   rendererReady,
+  registerLargeScroll,
   rendererMenuItems,
   setRendererMenuItems,
   onOpenInBrowser,

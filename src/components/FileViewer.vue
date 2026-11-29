@@ -94,7 +94,9 @@ const {
 
 const activeComponent = computed(() => {
   const id = selectedRenderer.value
+  if (mode.value === 'code' && id === 'csv' && (probe.value?.size ?? 0) > 2 * 1024 * 1024) return registry.largeText
   if (mode.value === 'code' && ['markdown', 'html', 'csv', 'notebook', 'structured', 'diff', 'svg', 'mermaid'].includes(id)) return registry.code
+
   return registry[id as keyof typeof registry] ?? registry.fallback
 })
 function onUnsupported(reason: string) {
@@ -116,7 +118,7 @@ defineExpose({ onRevealInFolder, onOpenInApp })
       <span class="text-xs font-mono text-foreground/90 truncate flex-1" :title="curPath">{{ curPath }}</span>
       <!-- Raw / rendered toggle, only meaningful for markdown and HTML files -->
       <SegmentedControl
-        v-if="previewable && !editing && !loading && !error && (content || isHtml)"
+        v-if="previewable && !editing && !loading && !error && (content || isHtml || selectedRenderer === 'csv')"
         v-model="mode"
         :stretch="false"
         :options="[
@@ -141,7 +143,7 @@ defineExpose({ onRevealInFolder, onOpenInApp })
         </template>
       </AppSelect>
       <!-- Font size controls -->
-      <div v-if="content && !htmlPreview" class="flex items-center rounded-md border border-border overflow-hidden shrink-0">
+      <div v-if="(content || selectedRenderer === 'largeText' || selectedRenderer === 'hex') && !htmlPreview" class="flex items-center rounded-md border border-border overflow-hidden shrink-0">
         <button
           class="flex items-center justify-center h-7 w-7 text-foreground/60 hover:text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default"
           :title="t('files.viewer.smallerFont')"
@@ -200,7 +202,7 @@ defineExpose({ onRevealInFolder, onOpenInApp })
       </Button>
       <!-- Toggle the in-page search bar -->
       <Button
-        v-if="content && !htmlPreview"
+        v-if="(content || selectedRenderer === 'largeText' || (selectedRenderer === 'csv' && mode === 'code' && (probe?.size ?? 0) > 2 * 1024 * 1024)) && !htmlPreview"
         variant="ghost"
         size="icon-sm"
         class="shrink-0"

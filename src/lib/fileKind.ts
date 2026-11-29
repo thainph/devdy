@@ -108,6 +108,7 @@ export function classify(path: string, probe: FileProbe | null, isMac = isMacPla
   else if (['md', 'markdown', 'mdx'].includes(ext)) renderer = 'markdown'
   else if (['html', 'htm', 'xhtml'].includes(ext)) renderer = 'html'
   else if (['csv', 'tsv'].includes(ext)) renderer = 'csv'
+  if (probe?.isText && probe.size > 2 * 1024 * 1024 && ['code', 'markdown', 'html', 'structured', 'diff', 'svg', 'mermaid', 'notebook'].includes(renderer)) renderer = 'largeText'
 
   const previewDefault: RendererId[] = [
     'markdown', 'html', 'csv', 'notebook', 'font', 'structured', 'diff', 'svg', 'mermaid',
@@ -119,8 +120,9 @@ export function classify(path: string, probe: FileProbe | null, isMac = isMacPla
     renderer,
     lang: ext === 'ipynb' ? 'json' : lang,
     defaultMode: previewDefault.includes(renderer) ? 'preview' : 'code',
-    editable: editableRenderers.includes(renderer),
+    editable: editableRenderers.includes(renderer) && !(renderer === 'csv' && (probe?.size ?? 0) > 2 * 1024 * 1024),
   }
+
 }
 
 /** Quick Look and Hex can be registered independently without changing the chain. */

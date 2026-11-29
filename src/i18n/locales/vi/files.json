@@ -51,12 +51,23 @@
     "closeSearch": "Đóng tìm kiếm",
     "pin": "Ghim nổi trên cùng",
     "unpin": "Bỏ ghim (chỉ nổi khi đang dùng)",
+    "tailMode": "Theo dõi tệp",
+    "autoScroll": "Tự cuộn xuống cuối",
+    "showRawCodes": "Hiện mã gốc",
+    "hexInfo": "{size} byte · {type} · {mtime}",
+    "hexOffset": "Vị trí hệ 16",
+    "goToOffset": "Đến vị trí",
+    "csvLoaded": "Đã tải {loaded} / {total} dòng",
+    "viewAsText": "Xem dạng văn bản",
+    "lineNumber": "Số dòng",
+    "goToLine": "Đến dòng",
     "treeSearch": "Tìm khóa và giá trị",
     "expandLevel": "Mở đến cấp",
     "copyPath": "Sao chép đường dẫn",
     "copyValue": "Sao chép giá trị",
     "diffEmpty": "Không tìm thấy tệp diff.",
     "binaryDiff": "Tệp nhị phân"
+
   },
   "tree": {
     "newFile": "Tệp mới",

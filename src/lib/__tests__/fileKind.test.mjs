@@ -41,6 +41,7 @@ test('recognizes magic and routes unknown binary files', () => {
 test('detects an interpreter from a shebang', () => {
   assert.equal(classify('script', { ...probe(null, true), shebang: '#!/usr/bin/env python3' }, true).lang, 'python')
   assert.equal(classify('script.md', { ...probe(null, true), shebang: '#!/bin/bash' }, true).renderer, 'code')
+
 })
 
 test('fallback chain proceeds from specialised to Quick Look, text, then hex', () => {
@@ -76,4 +77,14 @@ test('classifies structured, diff, SVG and Mermaid files as editable previews', 
     assert.equal(result.defaultMode, 'preview')
     assert.equal(result.editable, true)
   }
+})
+
+test('routes large text and binary files to paged renderers', () => {
+  const large = { ...probe(null, true), size: 2 * 1024 * 1024 + 1 }
+  assert.equal(classify('app.log', large).renderer, 'largeText')
+  assert.equal(classify('readme.md', large).renderer, 'largeText')
+  assert.equal(classify('page.html', large).defaultMode, 'code')
+  assert.equal(classify('data.csv', large).renderer, 'csv')
+  assert.equal(classify('data.csv', large).editable, false)
+  assert.equal(classify('unknown', probe(null), false).renderer, 'hex')
 })
