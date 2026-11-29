@@ -20,10 +20,7 @@ register(
 const { parseStreamLogWindow } = await import('../streamEvents.ts')
 const {
   bashHistory,
-  bashMatches,
   bashSummary,
-  filterBashCommands,
-  highlightSegments,
   parseExitCode,
 } = await import('../bashHistory.ts')
 
@@ -156,33 +153,6 @@ test('duration comes from the result timestamp of a parsed log', () => {
   assert.equal(c.output, 'a\nb')
 })
 
-test('search and filters', () => {
-  const cmds = bashHistory([
-    bash('a', { command: 'git status', description: 'Show status' }, { content: 'clean', is_error: false }),
-    bash('b', { command: 'pnpm lint' }, { content: 'Exit code 1\n1 problem', is_error: true }),
-    bash('c', { command: 'pnpm dev', run_in_background: true }, { content: 'started', is_error: false }),
-  ])
-  const ids = (list) => list.map((c) => c.id)
-  assert.ok(bashMatches(cmds[0], 'STATUS'), 'matches the command, any case')
-  assert.ok(bashMatches(cmds[1], 'problem'), 'matches the output')
-  assert.ok(bashMatches(cmds[0], 'show'), 'matches the description')
-  assert.ok(!bashMatches(cmds[0], 'lint'))
-  assert.deepEqual(ids(filterBashCommands(cmds, { query: '', onlyFailed: false, hideBackground: false })), ['a', 'b', 'c'])
-  assert.deepEqual(ids(filterBashCommands(cmds, { query: 'pnpm', onlyFailed: false, hideBackground: true })), ['b'])
-  assert.deepEqual(ids(filterBashCommands(cmds, { query: '', onlyFailed: true, hideBackground: false })), ['b'])
-  assert.deepEqual(ids(filterBashCommands(cmds, { query: 'nothing', onlyFailed: false, hideBackground: false })), [])
-})
-
-test('highlightSegments splits out every match', () => {
-  assert.deepEqual(highlightSegments('Error: an error', 'error'), [
-    { text: 'Error', match: true },
-    { text: ': an ', match: false },
-    { text: 'error', match: true },
-  ])
-  assert.deepEqual(highlightSegments('abc', ''), [{ text: 'abc', match: false }])
-  assert.deepEqual(highlightSegments('', 'x'), [])
-})
-
 test('summary counts failures and sums known durations', () => {
   const cmds = bashHistory([
     bash('a', { command: 'a' }, { content: '', is_error: false }, T0, T0 + 1500),
@@ -191,17 +161,6 @@ test('summary counts failures and sums known durations', () => {
   ], { live: true })
   assert.deepEqual(bashSummary(cmds), { count: 3, failed: 1, totalMs: 2000 })
 })
-
-test('capOutput keeps both ends of a long output', async () => {
-  const { capOutput } = await import('../bashHistory.ts')
-  assert.deepEqual(capOutput('short', 10), { head: 'short', tail: '', omitted: 0 })
-  assert.deepEqual(capOutput('a'.repeat(5) + 'm'.repeat(20) + 'z'.repeat(5), 5), {
-    head: 'aaaaa',
-    tail: 'zzzzz',
-    omitted: 20,
-  })
-})
-
 
 test('structured exit code survives parsing and takes precedence over output text', () => {
   const records = [

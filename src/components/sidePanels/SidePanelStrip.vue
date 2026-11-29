@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * The run view's right edge: a narrow strip of icon buttons, one per panel,
- * and a 320px slot left of it holding the ONE open panel. Clicking a button
+ * and a resizable slot left of it holding the ONE open panel. Clicking a button
  * opens its panel (closing any other); clicking it again, or the panel's own
  * close button, closes it. `floating` (narrow run body): the slot floats over
  * the chat instead of taking room, the strip stays put.
@@ -9,9 +9,10 @@
  * The root is deliberately not `relative`, so the floating slot positions
  * against the run body (the same box the History overlay uses).
  */
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button } from '@/components/ui'
+import { useUILayoutStore } from '@/stores/uiLayout'
 import type { SidePanelDef } from './types'
 
 const props = defineProps<{
@@ -21,6 +22,43 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ 'update:openId': [id: string | null] }>()
 const { t } = useI18n()
+const layout = useUILayoutStore()
+const root = ref<HTMLElement | null>(null)
+const dragging = ref(false)
+const bodyWidth = ref(0)
+const requestedWidth = computed(() => layout.sidePanelWidths[shownId.value ?? ''] ?? (shownId.value === 'bash' ? 480 : 320))
+const width = computed(() => {
+  if (!bodyWidth.value) return requestedWidth.value
+  const available = props.floating ? Math.max(0, bodyWidth.value - 36) : Math.max(280, bodyWidth.value - 36 - 280)
+  return Math.min(requestedWidth.value, available)
+})
+let observer: ResizeObserver | null = null
+onMounted(() => {
+  const body = root.value?.parentElement
+  if (!body) return
+  observer = new ResizeObserver(() => { bodyWidth.value = body.clientWidth })
+  observer.observe(body)
+  bodyWidth.value = body.clientWidth
+})
+let cleanupDrag: (() => void) | null = null
+function startResize(event: PointerEvent) {
+  if (event.button !== 0 || !shownId.value) return
+  event.preventDefault()
+  const id = shownId.value
+  const startX = event.clientX
+  const startWidth = width.value
+  const body = root.value?.parentElement
+  dragging.value = true
+  const move = (e: PointerEvent) => {
+    const max = Math.max(280, (body?.clientWidth ?? 596) - 36 - 280)
+    layout.setSidePanelWidth(id, Math.round(Math.max(280, Math.min(max, startWidth + startX - e.clientX))))
+  }
+  const end = () => { dragging.value = false; window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', end); cleanupDrag = null }
+  cleanupDrag = end
+  window.addEventListener('pointermove', move)
+  window.addEventListener('pointerup', end)
+  window.addEventListener('pointercancel', end)
+}
 
 // What the slot holds: kept for the length of the close slide, so the panel
 // shrinks away instead of vanishing first.
@@ -41,6 +79,8 @@ watch(
 )
 onBeforeUnmount(() => {
   if (clearTimer) clearTimeout(clearTimer)
+  cleanupDrag?.()
+  observer?.disconnect()
 })
 const shown = computed(() => props.panels.find((p) => p.id === shownId.value) ?? null)
 const isOpen = computed(() => !!props.openId && props.panels.some((p) => p.id === props.openId))
@@ -58,26 +98,28 @@ function countText(n: number): string {
 </script>
 
 <template>
-  <div class="side-panels flex shrink-0 min-h-0">
+  <div ref="root" class="side-panels flex shrink-0 min-h-0">
     <!-- `run-side-slot` / `run-side-strip` (+ `is-open`, `is-floating`) are
          skin hooks (themes/tahoe.css). -->
     <div
       class="run-side-slot flex min-h-0 overflow-hidden transition-[width] duration-200 ease-out motion-reduce:transition-none"
       :class="[
-        { 'is-open': isOpen, 'is-floating': floating },
+        { 'is-open': isOpen, 'is-floating': floating, '!transition-none': dragging },
         floating ? 'absolute inset-y-0 right-9 z-30 bg-card' : 'bg-card/20',
         isOpen
-          ? ['w-80 border-l border-border/60', floating && 'max-w-[85%] shadow-2xl shadow-black/20']
-          : 'w-0',
+          ? ['border-l border-border/60', floating && 'max-w-[calc(100%-36px)] shadow-2xl shadow-black/20']
+          : '',
       ]"
+      :style="{ width: isOpen ? `${width}px` : '0px' }"
     >
       <section
         v-if="shown"
         :key="shown.id"
-        class="side-pane flex w-80 max-w-full shrink-0 flex-col min-h-0"
+        class="side-pane relative flex w-full min-w-0 flex-col min-h-0"
         role="region"
         :aria-label="t(shown.labelKey)"
       >
+        <div v-if="isOpen" role="separator" aria-orientation="vertical" :aria-label="t('sidePanels.resize')" :title="t('sidePanels.resize')" class="absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize hover:bg-primary/30" :class="dragging && 'bg-primary/30'" @pointerdown="startResize" />
         <component
           :is="shown.component"
           v-bind="shown.props ?? {}"

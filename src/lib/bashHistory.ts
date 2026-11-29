@@ -135,45 +135,6 @@ export function bashHistory(entries: readonly StreamEntry[], opts: { live?: bool
   return out
 }
 
-export interface BashFilter {
-  query: string
-  onlyFailed: boolean
-  hideBackground: boolean
-}
-
-/** Case-insensitive match on the command, its description or its output. */
-export function bashMatches(cmd: BashCommand, query: string): boolean {
-  const q = query.trim().toLowerCase()
-  if (!q) return true
-  return (
-    cmd.command.toLowerCase().includes(q) ||
-    cmd.description.toLowerCase().includes(q) ||
-    cmd.output.toLowerCase().includes(q)
-  )
-}
-
-export function filterBashCommands(cmds: readonly BashCommand[], f: BashFilter): BashCommand[] {
-  return cmds.filter(
-    (c) => (!f.onlyFailed || c.status === 'failed') && (!f.hideBackground || !c.background) && bashMatches(c, f.query),
-  )
-}
-
-/** `text` cut into plain and matching runs, for highlighting `query` without v-html. */
-export function highlightSegments(text: string, query: string): { text: string; match: boolean }[] {
-  const q = query.trim().toLowerCase()
-  if (!q || !text) return text ? [{ text, match: false }] : []
-  const lower = text.toLowerCase()
-  const parts: { text: string; match: boolean }[] = []
-  let from = 0
-  for (let i = lower.indexOf(q); i >= 0; i = lower.indexOf(q, i + q.length)) {
-    if (i > from) parts.push({ text: text.slice(from, i), match: false })
-    parts.push({ text: text.slice(i, i + q.length), match: true })
-    from = i + q.length
-  }
-  if (from < text.length) parts.push({ text: text.slice(from), match: false })
-  return parts
-}
-
 export interface BashSummary {
   count: number
   failed: number
@@ -189,14 +150,4 @@ export function bashSummary(cmds: readonly BashCommand[]): BashSummary {
     if (c.durationMs !== null) totalMs += c.durationMs
   }
   return { count: cmds.length, failed, totalMs }
-}
-
-/**
- * The first and last `keep` characters of a long output, for an inline view
- * (a live run's output is uncapped and a build log can run to megabytes).
- * `omitted` is how many characters were left out of the middle.
- */
-export function capOutput(text: string, keep = 16 * 1024): { head: string; tail: string; omitted: number } {
-  if (text.length <= keep * 2) return { head: text, tail: '', omitted: 0 }
-  return { head: text.slice(0, keep), tail: text.slice(text.length - keep), omitted: text.length - keep * 2 }
 }
