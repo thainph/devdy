@@ -3,9 +3,9 @@ import { computed, provide, reactive } from 'vue'
 import {
   FileCode2, AArrowDown, AArrowUp, ExternalLink, FileQuestion, FileWarning, FolderOpen,
   RotateCw, Code2, Languages, Pencil, Save, X, Search, ChevronUp, ChevronDown,
-  ZoomIn, ZoomOut, MoreHorizontal, Columns2,
+  ZoomIn, ZoomOut, MoreHorizontal, Columns2, TriangleAlert,
 } from 'lucide-vue-next'
-import { Button, DropdownItem, DropdownMenu, DropdownSeparator, SegmentedControl } from '@/components/ui'
+import { AppSelect, Banner, Button, DropdownItem, DropdownMenu, DropdownSeparator, SegmentedControl } from '@/components/ui'
 import FileActionsMenu from '@/components/FileActionsMenu.vue'
 import TranslatePopover from '@/components/TranslatePopover.vue'
 import { useFileViewer } from './fileViewer/useFileViewer'
@@ -28,6 +28,7 @@ const viewer = useFileViewer(props, emit)
 provide(viewerKey, reactive(viewer))
 const {
   t,
+  fileEncoding, encodingConfident, encodingOptions, changeEncoding, htmlRevision, openHtmlInBrowser,
   promptRename,
   imageCompare,
   startCompare,
@@ -90,6 +91,7 @@ const {
   onOpenInBrowser,
   rendererMenuItems,
 } = viewer
+
 const activeComponent = computed(() => {
   const id = selectedRenderer.value
   if (mode.value === 'code' && ['markdown', 'html', 'csv', 'notebook', 'structured', 'diff', 'svg', 'mermaid'].includes(id)) return registry.code
@@ -122,6 +124,22 @@ defineExpose({ onRevealInFolder, onOpenInApp })
           { value: 'code', label: t('files.viewer.raw') },
         ]"
       />
+      <AppSelect
+        v-if="kind === 'text' && fileEncoding && !loading && !error"
+        :model-value="fileEncoding"
+        :options="encodingOptions"
+        :disabled="editing || reloading"
+        size="xs"
+        variant="outline"
+        class="shrink-0"
+        :title="t(encodingConfident ? 'files.viewer.encoding' : 'files.viewer.encodingUncertain')"
+        :aria-label="t('files.viewer.encoding')"
+        @update:model-value="changeEncoding"
+      >
+        <template v-if="!encodingConfident" #leading>
+          <TriangleAlert class="h-3 w-3 text-warning" :stroke-width="2" />
+        </template>
+      </AppSelect>
       <!-- Font size controls -->
       <div v-if="content && !htmlPreview" class="flex items-center rounded-md border border-border overflow-hidden shrink-0">
         <button
@@ -227,7 +245,7 @@ defineExpose({ onRevealInFolder, onOpenInApp })
           class="shrink-0"
           :title="t('files.viewer.saveChanges')"
           :disabled="saving || !dirty"
-          @click="saveEdit"
+          @click="saveEdit()"
         >
           <Save class="h-3 w-3" :stroke-width="2" />
           {{ saving ? t('files.viewer.saving') : t('common.save') }}
@@ -274,6 +292,10 @@ defineExpose({ onRevealInFolder, onOpenInApp })
           <ExternalLink class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
           {{ t('files.viewer.openInBrowser') }}
         </DropdownItem>
+        <DropdownItem v-if="isHtml" @click="openHtmlInBrowser">
+          <ExternalLink class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+          {{ t('files.viewer.openInBrowserServer') }}
+        </DropdownItem>
         <DropdownItem
           v-for="item in rendererMenuItems"
           :key="item.id"
@@ -283,6 +305,7 @@ defineExpose({ onRevealInFolder, onOpenInApp })
         </DropdownItem>
         <slot name="renderer-actions" />
         <DropdownSeparator />
+
         <FileActionsMenu
           :show-open-actions="false"
           :project-path="projectPath"
@@ -391,14 +414,19 @@ defineExpose({ onRevealInFolder, onOpenInApp })
           class="flex-1 w-full resize-none bg-card text-foreground/90 font-mono px-4 py-2 outline-none leading-relaxed min-h-[60vh]"
           :style="{ fontSize: fontSize + 'px' }"
         />
-        <p
-          v-if="saveError"
-          class="shrink-0 px-4 py-2 text-xs text-destructive border-t border-border bg-destructive/10 break-all"
-        >{{ saveError }}</p>
+        <Banner v-if="saveError" tone="destructive" live class="shrink-0 m-2">
+          {{ saveError }}
+          <template v-if="saveError.includes('not representable')" #actions>
+            <Button size="xs" variant="outline" :disabled="saving" @click="saveEdit(true)">
+              {{ t('files.viewer.saveAsUtf8') }}
+            </Button>
+          </template>
+        </Banner>
       </div>
       <component
         :is="activeComponent"
         v-else
+        :key="isHtml ? `${curPath}-${htmlRevision}-${mode}` : curPath"
         :abs-path="absPath"
         :rel-path="curPath"
         :project-path="projectPath"
