@@ -194,6 +194,7 @@ pub fn run() {
         // its labels follow the app language; this only routes clicks back.
         .on_menu_event(commands::app_menu::on_menu_event)
         .manage(commands::file_preview::range::LargeFileCache::default())
+        .manage(preview_server::PreviewServer::default())
         .manage(commands::app_menu::AppMenuState::default())
         .manage(commands::focus_ai::FocusAiState::default())
         .setup(|app| {
@@ -698,6 +699,7 @@ pub fn run() {
             list_dir,
             set_file_tree_watch,
             stop_file_tree_watch,
+            preview_server::preview_url,
             read_project_file,
             commands::file_preview::structured::parse_structured,
             commands::file_preview::archive::list_archive,
