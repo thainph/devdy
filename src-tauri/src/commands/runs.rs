@@ -3558,6 +3558,86 @@ pub async fn set_run_claude_account_inner(
     Ok(())
 }
 
+/// Framing appended when a resume has to start a fresh session in an existing run.
+fn fresh_session_context_note(log_path: &str) -> String {
+    format!(
+        "This session continues earlier work whose conversation is not loaded (the engine was switched or the old transcript is gone). \
+The previous turns are recorded as stream-json in {log_path} — read it if you need that context before continuing."
+    )
+}
+
+/// Change the engine and model a run uses from its next resume on (the worker
+/// panel's bulk "apply to all workers"). `model` = `None`/blank means the
+/// engine's global default. Running runs are refused, like the account switch.
+///
+/// A session can't be resumed on another engine, so switching engine also drops
+/// the transcript pointer: the next resume finds no transcript for the stored
+/// session id on the new engine and starts a fresh session in the SAME run
+/// (`resume_run_with`'s fallback), pointed at the run log for earlier context.
+/// Unlike the composer's handoff this keeps the run id, so a conductor still
+/// owns the worker.
+#[tauri::command]
+pub async fn set_run_engine_model(
+    db: State<'_, Db>,
+    run_id: String,
+    engine: String,
+    model: Option<String>,
+) -> Result<(), String> {
+    set_run_engine_model_inner(db.inner(), &run_id, &engine, model).await
+}
+
+pub async fn set_run_engine_model_inner(
+    db: &Db,
+    run_id: &str,
+    engine: &str,
+    model: Option<String>,
+) -> Result<(), String> {
+    use sqlx::Row;
+
+    if engine != "claude" && engine != "codex" {
+        return Err(format!("Unknown engine: {engine}"));
+    }
+    let model = model
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty());
+    if let Some(m) = &model {
+        if engine_of_model(m).is_some_and(|e| e != engine) {
+            return Err(format!("Model {m} does not belong to {engine}"));
+        }
+    }
+
+    let row = sqlx::query("SELECT engine, status FROM runs WHERE id = ?")
+        .bind(run_id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    let status: String = row.get("status");
+    if status == "running" {
+        return Err("Cannot change engine/model while the run is running".to_string());
+    }
+    let current: String = row.get("engine");
+
+    if current == engine {
+        sqlx::query("UPDATE runs SET model = ? WHERE id = ?")
+            .bind(model)
+            .bind(run_id)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+    } else {
+        sqlx::query(
+            "UPDATE runs SET engine = ?, model = ?, transcript_path = NULL, transcript_synced_size = NULL, framing_seeded = 0 WHERE id = ?",
+        )
+        .bind(engine)
+        .bind(model)
+        .bind(run_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Pin or unpin a run so it sorts to the top of the History list.
 #[tauri::command]
 pub async fn set_run_pinned(
@@ -3777,7 +3857,7 @@ pub(crate) async fn resume_run_with(
     let cst = app.try_state::<crate::conductor::ConductorState>();
     let crate::conductor::commands::ResumeFraming {
         launch: conductor_launch,
-        framing,
+        mut framing,
         seeded: framing_seeded,
     } = crate::conductor::commands::resume_framing(db.inner(), cst.as_ref().map(|c| c.inner()), &run_id)
         .await?;
@@ -3850,6 +3930,16 @@ pub(crate) async fn resume_run_with(
         .await?;
         (mirrored.is_some(), mirrored)
     };
+    // A fresh session (engine switched, or the transcript was cleaned up) starts
+    // without the earlier turns; point it at this run's log so it can catch up —
+    // the same "read the previous conversation" idea as the composer's handoff.
+    if !transcript_available && log_path.is_file() {
+        let note = fresh_session_context_note(&log_path.to_string_lossy());
+        framing = Some(match framing {
+            Some(f) => format!("{f}\n\n{note}"),
+            None => note,
+        });
+    }
     // The resumed CLI appends to the copy inside the resolved profile; point the
     // run at it so transcript readers follow the live file, not the old one.
     if let Some(path) = mirrored_transcript
@@ -4717,5 +4807,57 @@ mod claude_account_resume_tests {
             .unwrap();
         assert_eq!(fs::read_to_string(&dest).unwrap(), "old\nnew turn\nnewest\n");
         let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod run_engine_model_tests {
+    use super::*;
+
+    type Row = (String, Option<String>, Option<String>, i64);
+
+    async fn row(db: &Db, id: &str) -> Row {
+        sqlx::query_as("SELECT engine, model, transcript_path, framing_seeded FROM runs WHERE id = ?")
+            .bind(id)
+            .fetch_one(db)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn engine_switch_drops_the_transcript_but_a_model_change_keeps_it() {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE runs (id TEXT PRIMARY KEY, engine TEXT, model TEXT, status TEXT,
+             transcript_path TEXT, transcript_synced_size INTEGER, framing_seeded INTEGER NOT NULL DEFAULT 0)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        for (id, status) in [("idle", "done"), ("busy", "running")] {
+            sqlx::query("INSERT INTO runs (id, engine, model, status, transcript_path, framing_seeded) VALUES (?, 'claude', 'claude-sonnet-4-6', ?, '/t.jsonl', 1)")
+                .bind(id)
+                .bind(status)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+
+        set_run_engine_model_inner(&db, "idle", "claude", Some("claude-opus-4-6".into())).await.unwrap();
+        assert_eq!(row(&db, "idle").await, ("claude".into(), Some("claude-opus-4-6".into()), Some("/t.jsonl".into()), 1));
+
+        // Blank = the engine's global default.
+        set_run_engine_model_inner(&db, "idle", "codex", Some(" ".into())).await.unwrap();
+        assert_eq!(row(&db, "idle").await, ("codex".into(), None, None, 0));
+
+        // A model of the other engine, an unknown engine, or a running run is refused.
+        assert!(set_run_engine_model_inner(&db, "idle", "codex", Some("claude-opus-4-6".into())).await.is_err());
+        assert!(set_run_engine_model_inner(&db, "idle", "gemini", None).await.is_err());
+        assert!(set_run_engine_model_inner(&db, "busy", "codex", None).await.is_err());
+        assert_eq!(row(&db, "busy").await.0, "claude");
     }
 }

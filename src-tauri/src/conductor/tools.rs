@@ -583,13 +583,21 @@ async fn session_send(
         if count_running_workers(&db, conductor_run_id).await? >= max_workers {
             return Err(cap_reached(max_workers));
         }
+        // Keep the model the worker runs on (its spawn pick, or one set from the
+        // worker panel) instead of falling back to the global default each turn.
+        let model: Option<String> = sqlx::query_scalar("SELECT model FROM runs WHERE id = ?")
+            .bind(&worker_id)
+            .fetch_optional(&db)
+            .await
+            .map_err(|e| e.to_string())?
+            .flatten();
         crate::commands::runs::resume_run_with(
             state.app.clone(),
             state.app.state::<Db>(),
             state.app.state::<RunRegistry>(),
             worker_id.clone(),
             None,
-            None,
+            model,
             Some(false),
             false,
         )

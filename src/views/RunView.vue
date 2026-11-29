@@ -40,7 +40,7 @@ import {
   HardDrive, Cloud, CloudCog, Languages, StickyNote, ListTodo, FolderTree, Loader2,
   Network, GitBranch, ChevronLeft, ChevronRight,
   Plus, ArrowUpDown,
-  KeyRound, SquareArrowOutUpRight, History, UserRound, MoreHorizontal, Minus
+  KeyRound, SquareArrowOutUpRight, History, SlidersHorizontal, MoreHorizontal, Minus
 } from 'lucide-vue-next'
 import { onClickOutside } from '@vueuse/core'
 import AppSelect from '@/components/AppSelect.vue'
@@ -67,6 +67,7 @@ import { runRefLine } from '@/lib/runRef'
 import FileTree from '@/components/FileTree.vue'
 import { nativeDropPoint, treeDropTargetAt } from '@/lib/fileTreeDnd'
 import ConductorWorkerPanel from '@/components/conductor/ConductorWorkerPanel.vue'
+import WorkerBulkSettingsModal from '@/components/conductor/WorkerBulkSettingsModal.vue'
 import { useConductorStore } from '@/stores/conductor'
 import { Button, Input, Badge, Modal, ContextMenu, DropdownMenu, DropdownItem, DropdownSeparator } from '@/components/ui'
 import SessionKindTile from '@/components/dashboard/SessionKindTile.vue'
@@ -907,43 +908,14 @@ const conductorWorkers = computed(() =>
     status: live.get(w.worker_id)?.status ?? w.status,
   })),
 )
-// Bulk "switch account" for every Claude worker of this conductor. A running
-// worker keeps the env it spawned with (same rule as the per-run picker), so it
-// is skipped and reported; the user can re-apply once it settles.
-const claudeWorkers = computed(() => conductorWorkers.value.filter((w) => w.engine === 'claude'))
-const applyingWorkerAccount = ref(false)
-async function applyAccountToWorkers(accountId: string) {
-  if (applyingWorkerAccount.value) return
-  applyingWorkerAccount.value = true
-  let changed = 0
-  let skipped = 0
-  const failed: string[] = []
-  try {
-    for (const w of claudeWorkers.value) {
-      if (w.status === 'running') {
-        skipped++
-        continue
-      }
-      if (w.claude_account_id === accountId) {
-        changed++
-        continue
-      }
-      try {
-        await runsStore.setRunClaudeAccount(w.worker_id, accountId)
-        changed++
-      } catch (e) {
-        failed.push(String(e))
-      }
-    }
-  } finally {
-    applyingWorkerAccount.value = false
-    await conductorStore.refreshDetail()
-  }
-  const account = claudeStore.accounts.find((a) => a.id === accountId)?.label ?? ''
-  const summary = t('conductor.workerAccountApplied', { account, changed, skipped })
-  if (failed.length) toast.error(`${summary} ${t('conductor.workerAccountFailed', { n: failed.length, error: failed[0] })}`)
-  else if (skipped) toast.info(summary, 4000)
-  else toast.success(summary)
+// Bulk engine/model/account for every worker of this conductor (the worker
+// panel's ⋯ menu opens WorkerBulkSettingsModal, which applies + reports).
+const workerSettingsOpen = ref(false)
+async function onWorkerSettingsApplied() {
+  // A worker open right here drops its composer model pick so its next resume
+  // follows the model just applied (see the worker fallback in handleSendFollowUp).
+  if (conductorWorkers.value.some((w) => w.worker_id === currentRunId.value)) modelOverride.value = ''
+  await Promise.all([conductorStore.refreshDetail(), runsStore.refreshMeta(projectId.value)])
 }
 // The conductor's concurrent-worker cap (set at launch, editable live from the
 // sidebar header). Shown next to the live worker count so the user sees headroom
@@ -3281,7 +3253,10 @@ async function handleSendFollowUp() {
       live.setStatus(id, 'running')
       setLocalRunStatus(id, 'running')
       await live.startListening(id, projectId.value)
-      await runsStore.resumeRun(id, permissionMode.value || undefined, modelOverride.value || undefined, override)
+      // A worker with no explicit pick keeps its own model (spawn pick or one set
+      // from the worker panel), like a conductor follow-up does.
+      const model = modelOverride.value || (currentRun.value?.conductor_run_id ? currentRun.value.model : null)
+      await runsStore.resumeRun(id, permissionMode.value || undefined, model || undefined, override)
     }
 
     await runsStore.sendUserMessage(id, prompt, images, override)
@@ -5402,9 +5377,9 @@ function handleRefInput(val: string) {
                   aria-haspopup="menu"
                 >
                   <component
-                    :is="savingWorkerCap || applyingWorkerAccount ? Loader2 : MoreHorizontal"
+                    :is="savingWorkerCap ? Loader2 : MoreHorizontal"
                     class="h-3.5 w-3.5"
-                    :class="{ 'animate-spin': savingWorkerCap || applyingWorkerAccount }"
+                    :class="{ 'animate-spin': savingWorkerCap }"
                     :stroke-width="1.75"
                   />
                 </Button>
@@ -5434,19 +5409,11 @@ function handleRefInput(val: string) {
                   <Plus class="h-3 w-3" :stroke-width="2" />
                 </Button>
               </div>
-              <template v-if="claudeWorkers.length && claudeStore.accounts.length">
+              <template v-if="conductorWorkers.length">
                 <DropdownSeparator />
-                <div class="px-2 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  {{ t('conductor.workerAccountMenu') }}
-                </div>
-                <DropdownItem
-                  v-for="acc in claudeStore.accounts"
-                  :key="acc.id"
-                  :disabled="applyingWorkerAccount"
-                  @click="applyAccountToWorkers(acc.id)"
-                >
-                  <UserRound class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
-                  {{ acc.label }}
+                <DropdownItem @click="workerSettingsOpen = true">
+                  <SlidersHorizontal class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+                  {{ t('conductor.workerSettingsMenu') }}
                 </DropdownItem>
               </template>
             </DropdownMenu>
@@ -5496,6 +5463,14 @@ function handleRefInput(val: string) {
         <RunActionItems v-bind="runActionProps(runMenu.run)" section="delete" v-on="runMenuHandlers(runMenu.run)" />
       </template>
     </ContextMenu>
+
+    <WorkerBulkSettingsModal
+      :open="workerSettingsOpen"
+      :workers="conductorWorkers"
+      :default-account-label="defaultClaudeAccountLabel"
+      @close="workerSettingsOpen = false"
+      @applied="onWorkerSettingsApplied"
+    />
 
     <!-- Engine-switch dialog: new session vs. continue (carry context) -->
     <Modal

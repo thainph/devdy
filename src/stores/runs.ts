@@ -641,6 +641,17 @@ export const useRunsStore = defineStore('runs', () => {
     if (cached) cached.claude_account_id = next
   }
 
+  // Engine + model for the run's next resume (model null = engine default).
+  async function setRunEngineModel(run_id: string, engine: string, model: string | null): Promise<void> {
+    await invoke('set_run_engine_model', { runId: run_id, engine, model })
+    const next = model?.trim() || null
+    for (const r of [runs.value.find(r => r.id === run_id), runMeta.get(run_id)]) {
+      if (!r) continue
+      r.engine = engine
+      r.model = next
+    }
+  }
+
   return {
     runs, loading, loadedProjectId, runMeta, orderStale,
     fetchRuns, sortRuns, refreshMeta, ensureConductorMeta, fetchIssue, fetchPr,
@@ -651,6 +662,6 @@ export const useRunsStore = defineStore('runs', () => {
     createDir, createFile, renameEntry, deleteEntry, copyEntry, moveEntry, importExternalEntries,
     createHandoffRun, createSessionRun,
     reconcileClaudeSessions, reconcileCodexSessions,
-    deleteRun, deleteAllRuns, renameRun, setRunClaudeAccount, setRunPinned, setRunProtected, touchRun,
+    deleteRun, deleteAllRuns, renameRun, setRunClaudeAccount, setRunEngineModel, setRunPinned, setRunProtected, touchRun,
   }
 })
