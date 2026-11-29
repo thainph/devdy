@@ -11,8 +11,9 @@
 //
 // The search box's one menu holds the host's filter sections (`filterDefs`,
 // one radio choice each, "All" first; bound through `v-model:filters`), the
-// host's sorts, "Group by …" and "Reset to defaults". ⋯ holds Reload, the
-// host's secondary actions (`#menu`) and Hide the list. `busy` spins a small
+// host's sorts, "Group by …" and "Reset to defaults". The "+ New" ▾ holds
+// `newItemLabel` plus the host's other ways to add (`#create`: import…), then
+// Reload, the host's list actions (`#menu`) and Hide the list. `busy` spins a small
 // icon in the header while such an action runs.
 //
 // Sort and folders are remembered in localStorage under `${collapseKey}.view`
@@ -56,6 +57,8 @@ const props = withDefaults(
     collapseKey: string
     /** Tooltip of "+ New" (e.g. with a shortcut). */
     newTitle?: string
+    /** "+ New" named in full as the first row of its ▾ menu ("New Rule"). */
+    newItemLabel?: string
     searchPlaceholder?: string
     /** Filter sections of the search menu; their choices go to `v-model:filters`. */
     filterDefs?: ListFilterDef[]
@@ -80,6 +83,7 @@ const props = withDefaults(
   }>(),
   {
     newTitle: undefined,
+    newItemLabel: undefined,
     searchPlaceholder: undefined,
     filterDefs: () => [],
     loading: false,
@@ -111,7 +115,9 @@ const emit = defineEmits<{
 }>()
 
 defineSlots<{
-  /** Secondary actions of the ⋯ menu (DropdownItem / DropdownSeparator), after Reload. */
+  /** Other ways to add, in the "Create" group of the "+ New" ▾ menu (import…). */
+  create?: () => unknown
+  /** List actions of the ▾ menu (DropdownItem / DropdownSeparator), after Reload. */
   menu?: () => unknown
   /** A row's content (inside the clickable, selectable area). */
   row: (p: { row: T; selected: boolean }) => unknown
@@ -239,8 +245,12 @@ const showRowGroup = computed(() => flat.value && props.groups.length > 1)
       :count="loading && uniqueRows.length === 0 ? null : uniqueRows.length"
       :new-label="t('common.new')"
       :new-title="newTitle"
+      :new-item-label="newItemLabel"
       @new="emit('add')"
     >
+      <template v-if="$slots.create" #create>
+        <slot name="create" />
+      </template>
       <template v-if="busy" #actions>
         <span class="flex h-8 w-5 shrink-0 items-center justify-center text-muted-foreground" :title="busy" role="status" :aria-label="busy">
           <RefreshCw class="h-3.5 w-3.5 animate-spin" :stroke-width="1.75" />

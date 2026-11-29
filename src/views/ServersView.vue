@@ -272,6 +272,7 @@ async function handleDelete(server: VpsServer) {
       v-model:search="search"
       v-model:filters="filters"
       :title="t('nav.servers')"
+      :new-item-label="t('servers.detail.newTitle')"
       :groups="groups"
       :selected-id="selectedId"
       collapse-key="devdy.servers.collapsedGroups"

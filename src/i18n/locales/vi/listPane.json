@@ -25,5 +25,8 @@
   "filterTag": "Tag",
   "groupByGroup": "Chia thư mục theo nhóm",
   "groupByType": "Chia theo loại",
-  "groupByTag": "Chia theo tag"
+  "groupByTag": "Chia theo tag",
+  "moreOptions": "Thêm tuỳ chọn",
+  "groupCreate": "Tạo",
+  "groupList": "Danh sách"
 }

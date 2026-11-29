@@ -744,3 +744,31 @@
   border-top-right-radius: 0 !important;
   border-bottom-right-radius: 0 !important;
 }
+
+/* SplitButton (components/ui/SplitButton.vue): the action and its ▾ read as one
+   control in every theme. The themes round and squish `.ui-btn` with selectors
+   that outrank utilities, so the joined edges are squared here; the halves
+   don't scale on press (only the pressed half would shrink, opening a gap). */
+.ui-split > .ui-btn,
+.ui-split > .ui-split-menu .ui-btn {
+  transform: none !important;
+}
+.ui-split > .ui-btn {
+  border-top-right-radius: 0 !important;
+  border-bottom-right-radius: 0 !important;
+}
+.ui-split > .ui-split-menu .ui-btn {
+  position: relative;
+  border-top-left-radius: 0 !important;
+  border-bottom-left-radius: 0 !important;
+}
+.ui-split > .ui-split-menu .ui-btn::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 25%;
+  bottom: 25%;
+  width: 1px;
+  background: currentColor;
+  opacity: 0.3;
+}

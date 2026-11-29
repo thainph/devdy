@@ -338,6 +338,7 @@ async function handleExport(skill: Skill) {
       v-model:search="search"
       v-model:filters="filters"
       :title="t('nav.skills')"
+      :new-item-label="t('skills.list.newSkill')"
       :groups="rowGroups"
       :selected-id="selectedId"
       collapse-key="devdy.skills.collapsed"
@@ -369,6 +370,8 @@ async function handleExport(skill: Skill) {
           <RefreshCw class="h-3.5 w-3.5" :stroke-width="1.75" />
           {{ reapplyingId === 'all' ? t('skills.list.reapplying') : t('skills.list.reapplyAll') }}
         </DropdownItem>
+      </template>
+      <template #create>
         <DropdownItem :disabled="importingZip" :title="t('skills.detail.importHint')" @click="handleImport">
           <Upload class="h-3.5 w-3.5" :stroke-width="1.75" />
           {{ importingZip ? t('skills.list.importing') : t('skills.list.import') }}

@@ -459,6 +459,7 @@ function dotClass(row: McpRow): string {
       v-model:search="search"
       v-model:filters="filters"
       :title="t('nav.mcp')"
+      :new-item-label="t('mcp.editor.newTitle')"
       :groups="groups"
       :selected-id="isNew ? null : selectedId"
       collapse-key="mcp.collapsed"
@@ -475,7 +476,7 @@ function dotClass(row: McpRow): string {
       @add="startNew()"
       @reload="refresh"
     >
-      <template #menu>
+      <template #create>
         <DropdownItem :disabled="importing" @click="handleImport">
           <Upload class="h-3.5 w-3.5" :stroke-width="1.75" />
           {{ importing ? t('mcp.list.importing') : t('mcp.list.import') }}
