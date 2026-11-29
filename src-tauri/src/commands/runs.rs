@@ -2206,7 +2206,7 @@ pub struct RunToolRecords {
 }
 
 /// `input` keys that can name a file. Mirrors `FILE_PATH_KEYS` plus the payload
-/// keys `fileTargets()` inspects in `src/components/MentionedFiles.vue`.
+/// keys `toolFileTargets()` inspects in `src/lib/toolFiles.ts`.
 const TOOL_INPUT_KEEP_KEYS: [&str; 6] =
     ["file_path", "notebook_path", "path", "changes", "input", "patch"];
 
@@ -2418,6 +2418,192 @@ fn reduce_tool_record(line: &str) -> Option<String> {
         return None;
     }
     Some(json!({ "type": ty, "message": { "content": kept } }).to_string())
+}
+
+// ── Bash command history ─────────────────────────────────────────────────────
+
+/// Tool names the Bash-history panel reads: the command itself and Claude's
+/// `BashOutput` polls of a background one (Codex `commandExecution` items are
+/// already rewritten to `Bash` by its sidecar).
+const BASH_TOOL_NAMES: [&str; 2] = ["Bash", "BashOutput"];
+
+/// `input` keys the Bash-history panel reads.
+const BASH_INPUT_KEEP_KEYS: [&str; 5] = [
+    "command",
+    "description",
+    "run_in_background",
+    "bash_id",
+    "shell_id",
+];
+
+/// Bytes of a command's output kept from each end; the middle of anything
+/// longer is replaced by a marker. A build log can run to megabytes, and the
+/// panel is a history, not a log viewer.
+const BASH_OUTPUT_KEEP: usize = 16 * 1024;
+
+/// Scan a whole log for the shell commands the agent ran and their output,
+/// WITHOUT sending the log to the frontend. Backs the Bash-history panel for a
+/// persisted run (a live one reads its in-memory entries instead).
+///
+/// Same shape as `get_run_tool_records` — Claude-shaped records the frontend
+/// feeds through its own parser — but restricted to `Bash` / `BashOutput`, and
+/// the tool_result keeps its text (capped, see `cap_middle`) plus each record's
+/// `timestamp` so the panel can show start time and duration.
+#[tauri::command]
+pub async fn get_run_bash_records(
+    db: State<'_, Db>,
+    run_id: String,
+) -> Result<RunToolRecords, String> {
+    let row = fetch_run_log_row(db.inner(), &run_id).await?;
+    tokio::task::spawn_blocking(move || {
+        let revision = build_revision(&row, &run_id);
+        let Some(key) = ScanKey::of(&revision) else {
+            return Ok(RunToolRecords {
+                records: Vec::new(),
+                revision,
+            });
+        };
+        let records = cached_scan(&BASH_SCAN_CACHE, key, scan_bash_records)?;
+        Ok(RunToolRecords {
+            records: (*records).clone(),
+            revision,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+static BASH_SCAN_CACHE: std::sync::Mutex<ScanCache<Vec<String>>> =
+    std::sync::Mutex::new(ScanCache::new(SCAN_CACHE_CAP));
+
+/// The whole-file half of `get_run_bash_records`.
+fn scan_bash_records(path: &Path) -> Result<Vec<String>, String> {
+    use std::io::{BufRead, BufReader};
+
+    let file = fs::File::open(path).map_err(|e| format!("open log: {}", e))?;
+    let reader = BufReader::with_capacity(256 * 1024, file);
+    let mut bash_ids = std::collections::HashSet::new();
+    let mut records: Vec<String> = Vec::new();
+    for line in reader.lines() {
+        let Ok(line) = line else { continue };
+        if let Some(reduced) = reduce_bash_record(&line, &mut bash_ids) {
+            records.push(reduced);
+        }
+    }
+    Ok(records)
+}
+
+/// Keep the first and last `keep` bytes of `s` (on char boundaries), with a
+/// "… N bytes omitted …" line in between when anything was cut.
+fn cap_middle(s: &str, keep: usize) -> String {
+    if s.len() <= keep * 2 {
+        return s.to_string();
+    }
+    let mut head = keep;
+    while !s.is_char_boundary(head) {
+        head -= 1;
+    }
+    let mut tail = s.len() - keep;
+    while !s.is_char_boundary(tail) {
+        tail += 1;
+    }
+    format!(
+        "{}\n… {} bytes omitted …\n{}",
+        &s[..head],
+        tail - head,
+        &s[tail..]
+    )
+}
+
+/// A tool_result's `content` as plain text: a string as is, a block array as
+/// its text blocks joined by newlines.
+fn tool_result_text(content: Option<&serde_json::Value>) -> String {
+    match content {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::Array(blocks)) => blocks
+            .iter()
+            .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// Prune one log line to its Bash / BashOutput tool_use blocks and the
+/// tool_results answering them (tracked through `bash_ids`, since a result
+/// doesn't name its tool), or `None` when it has neither.
+fn reduce_bash_record(
+    line: &str,
+    bash_ids: &mut std::collections::HashSet<String>,
+) -> Option<String> {
+    use serde_json::{json, Value};
+
+    let has_use = line.contains("\"Bash");
+    let has_result = !bash_ids.is_empty() && line.contains("tool_result");
+    if !has_use && !has_result {
+        return None;
+    }
+    let v: Value = serde_json::from_str(line).ok()?;
+    let ty = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
+    let content = v
+        .get("message")
+        .and_then(|m| m.get("content"))
+        .and_then(|c| c.as_array())?;
+
+    let mut kept: Vec<Value> = Vec::new();
+    for block in content {
+        let btype = block.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        match (ty, btype) {
+            ("assistant", "tool_use") => {
+                let name = block.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                if !BASH_TOOL_NAMES.contains(&name) {
+                    continue;
+                }
+                let id = block.get("id").and_then(|i| i.as_str()).unwrap_or("");
+                if !id.is_empty() {
+                    bash_ids.insert(id.to_string());
+                }
+                let mut input = serde_json::Map::new();
+                if let Some(obj) = block.get("input").and_then(|i| i.as_object()) {
+                    for k in BASH_INPUT_KEEP_KEYS {
+                        if let Some(v) = obj.get(k) {
+                            input.insert(k.to_string(), v.clone());
+                        }
+                    }
+                }
+                kept.push(json!({
+                    "type": "tool_use",
+                    "id": id,
+                    "name": name,
+                    "input": Value::Object(input),
+                }));
+            }
+            ("user", "tool_result") => {
+                let id = block
+                    .get("tool_use_id")
+                    .and_then(|i| i.as_str())
+                    .unwrap_or("");
+                if !bash_ids.contains(id) {
+                    continue;
+                }
+                kept.push(json!({
+                    "type": "tool_result",
+                    "tool_use_id": id,
+                    "is_error": block.get("is_error").and_then(|e| e.as_bool()).unwrap_or(false),
+                    "content": cap_middle(&tool_result_text(block.get("content")), BASH_OUTPUT_KEEP),
+                }));
+            }
+            _ => {}
+        }
+    }
+    if kept.is_empty() {
+        return None;
+    }
+    let mut out = json!({ "type": ty, "message": { "content": kept } });
+    if let Some(ts) = v.get("timestamp") {
+        out["timestamp"] = ts.clone();
+    }
+    Some(out.to_string())
 }
 
 /// One pruned `type: "user"` record plus the byte offset it starts at, so the
@@ -4881,5 +5067,100 @@ mod log_user_record_tests {
         assert_eq!(ts.len(), 24, "{ts}");
         assert!(ts.ends_with('Z'), "{ts}");
         assert!(chrono::DateTime::parse_from_rfc3339(ts).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod bash_record_tests {
+    use super::*;
+    use serde_json::{json, Value};
+    use std::collections::HashSet;
+
+    fn parse(s: &str) -> Value {
+        serde_json::from_str(s).unwrap()
+    }
+
+    #[test]
+    fn keeps_bash_use_and_its_result_with_timestamps() {
+        let mut ids = HashSet::new();
+        let use_line = json!({
+            "type": "assistant",
+            "timestamp": "2026-11-30T10:00:00.000Z",
+            "message": { "content": [
+                { "type": "text", "text": "running tests" },
+                { "type": "tool_use", "id": "t1", "name": "Bash", "input": {
+                    "command": "pnpm test", "description": "Run tests", "run_in_background": false, "timeout": 1000
+                }},
+                { "type": "tool_use", "id": "t2", "name": "Read", "input": { "file_path": "/a" } }
+            ]}
+        })
+        .to_string();
+        let out = parse(&reduce_bash_record(&use_line, &mut ids).unwrap());
+        assert_eq!(out["timestamp"], "2026-11-30T10:00:00.000Z");
+        let blocks = out["message"]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 1, "only the Bash block is kept");
+        assert_eq!(blocks[0]["input"]["command"], "pnpm test");
+        assert_eq!(blocks[0]["input"]["description"], "Run tests");
+        assert!(blocks[0]["input"].get("timeout").is_none());
+
+        let result_line = json!({
+            "type": "user",
+            "timestamp": "2026-11-30T10:00:02.500Z",
+            "message": { "content": [
+                { "type": "tool_result", "tool_use_id": "t1", "is_error": true,
+                  "content": [{ "type": "text", "text": "Exit code 1" }, { "type": "text", "text": "boom" }] },
+                { "type": "tool_result", "tool_use_id": "t2", "content": "file body" }
+            ]}
+        })
+        .to_string();
+        let out = parse(&reduce_bash_record(&result_line, &mut ids).unwrap());
+        assert_eq!(out["timestamp"], "2026-11-30T10:00:02.500Z");
+        let blocks = out["message"]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 1, "the Read result is dropped");
+        assert_eq!(blocks[0]["tool_use_id"], "t1");
+        assert_eq!(blocks[0]["is_error"], true);
+        assert_eq!(blocks[0]["content"], "Exit code 1\nboom");
+    }
+
+    #[test]
+    fn keeps_bash_output_polls_and_ignores_other_tools() {
+        let mut ids = HashSet::new();
+        let poll = json!({
+            "type": "assistant",
+            "message": { "content": [
+                { "type": "tool_use", "id": "p1", "name": "BashOutput", "input": { "bash_id": "bg1" } }
+            ]}
+        })
+        .to_string();
+        let out = parse(&reduce_bash_record(&poll, &mut ids).unwrap());
+        assert_eq!(out["message"]["content"][0]["input"]["bash_id"], "bg1");
+        assert!(out.get("timestamp").is_none());
+
+        let other = json!({
+            "type": "assistant",
+            "message": { "content": [{ "type": "tool_use", "id": "x", "name": "Grep", "input": {} }]}
+        })
+        .to_string();
+        assert!(reduce_bash_record(&other, &mut ids).is_none());
+        let unrelated_result = json!({
+            "type": "user",
+            "message": { "content": [{ "type": "tool_result", "tool_use_id": "x", "content": "hit" }]}
+        })
+        .to_string();
+        assert!(reduce_bash_record(&unrelated_result, &mut ids).is_none());
+    }
+
+    #[test]
+    fn caps_long_output_in_the_middle() {
+        let s = format!("{}{}{}", "a".repeat(10), "m".repeat(100), "z".repeat(10));
+        let capped = cap_middle(&s, 10);
+        assert!(capped.starts_with("aaaaaaaaaa\n"));
+        assert!(capped.ends_with("\nzzzzzzzzzz"));
+        assert!(capped.contains("… 100 bytes omitted …"));
+        assert_eq!(cap_middle("short", 10), "short");
+        // Never splits a multi-byte char.
+        let wide = "é".repeat(50);
+        let capped = cap_middle(&wide, 5);
+        assert!(capped.contains("bytes omitted"));
     }
 }
