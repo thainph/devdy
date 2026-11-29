@@ -68,6 +68,15 @@ function loadListDensity(): ListDensity {
  * session that has workers. An explicit close is stored as `'none'`.
  */
 const SIDE_PANEL_KEY = 'devdy.sidePanel'
+const SIDE_PANEL_WIDTHS_KEY = 'devdy.sidePanelWidths'
+
+function loadSidePanelWidths(): Record<string, number> {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(SIDE_PANEL_WIDTHS_KEY) ?? '{}')
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+    return Object.fromEntries(Object.entries(value).filter(([, width]) => typeof width === 'number' && Number.isFinite(width) && width >= 280))
+  } catch { return {} }
+}
 // The worker timeline these panels replaced; its flags are cleared once.
 const LEGACY_TIMELINE_KEYS = ['devdy.workerTimelineOpen', 'devdy.workerTimelineHeight']
 
@@ -139,6 +148,11 @@ export const useUILayoutStore = defineStore('uiLayout', () => {
   }
 
   const sidePanel = ref<string | undefined>(loadSidePanel())
+  const sidePanelWidths = ref<Record<string, number>>(loadSidePanelWidths())
+  function setSidePanelWidth(id: string, width: number) {
+    sidePanelWidths.value = { ...sidePanelWidths.value, [id]: width }
+    try { localStorage.setItem(SIDE_PANEL_WIDTHS_KEY, JSON.stringify(sidePanelWidths.value)) } catch { /* storage unavailable */ }
+  }
 
   /** `null` closes the panel (remembered as an explicit close). */
   function setSidePanel(id: string | null) {
@@ -163,5 +177,7 @@ export const useUILayoutStore = defineStore('uiLayout', () => {
     setListDensity,
     sidePanel,
     setSidePanel,
+    sidePanelWidths,
+    setSidePanelWidth,
   }
 })

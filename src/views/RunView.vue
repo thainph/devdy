@@ -1863,8 +1863,8 @@ const sidePanels = computed<SidePanelDef[]>(() => {
     count: bash.length,
     alert: bash.some((c) => c.status === 'failed'),
     component: BASH_PANEL,
-    props: { commands: bash, session: sidePanelSession.value, runId: currentRunId.value, persisted: isViewingHistory.value },
-    on: { showInChat: (id: string) => void showToolInChat(id) },
+    props: { commands: bash, runId: currentRunId.value, persisted: isViewingHistory.value },
+    on: { openFile: (path: string, line: number) => openFile(path, line), showInChat: (id: string) => void showToolInChat(id) },
   })
   return panels
 })

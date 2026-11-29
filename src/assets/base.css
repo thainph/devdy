@@ -74,6 +74,15 @@
    * ------------------------------------------------------------------------- */
   :root,
   .theme-scope {
+    --terminal-bg: 232 24% 12%;
+    --terminal-fg: 220 18% 88%;
+    --terminal-dim: 220 10% 65%;
+    --terminal-green: 142 55% 69%;
+    --terminal-cyan: 190 75% 72%;
+    --terminal-yellow: 45 90% 72%;
+    --terminal-red: 0 85% 75%;
+    --terminal-magenta: 290 70% 78%;
+    --terminal-blue: 215 90% 78%;
     --background: 240 40% 98%;
     --foreground: 235 42% 11%;
     --card: 0 0% 100%;

@@ -24,11 +24,6 @@
   "bash": {
     "name": "Lệnh bash",
     "failedCount": "{n} lỗi",
-    "search": "Tìm lệnh hoặc output",
-    "filter": "Bộ lọc",
-    "show": "Hiển thị",
-    "onlyFailed": "Chỉ lệnh lỗi",
-    "hideBackground": "Ẩn lệnh chạy nền",
     "running": "đang chạy",
     "background": "chạy nền",
     "interrupted": "không có kết quả",
@@ -37,17 +32,15 @@
     "runningOutput": "Đang chạy, output hiện khi lệnh xong.",
     "noOutput": "(không có output)",
     "lines": "{n} dòng | {n} dòng",
-    "omitted": "… bỏ bớt {n} ký tự, mở output đầy đủ để xem …",
-    "copy": "Copy",
+    "copy": "Copy lệnh và output",
     "copied": "Đã copy lệnh và output",
     "copyFailed": "Không copy được vào clipboard",
     "showInChat": "Xem trong chat",
     "notInChat": "Bước này chưa được tải trong chat.",
-    "truncated": "Kết quả đã rút gọn — mở toàn bộ kết quả",
+    "truncated": "Output bị cắt — tải toàn bộ output",
     "loading": "Đang tải…",
-    "fullOutput": "Mở output đầy đủ",
     "empty": "Session này chưa chạy lệnh nào.",
-    "noMatch": "Không có lệnh nào khớp bộ lọc.",
-    "footer": "{count} lệnh · {failed} lỗi · tổng {total}"
-  }
+    "loadFailed": "Không tải được toàn bộ output"
+  },
+  "resize": "Đổi độ rộng panel"
 }
