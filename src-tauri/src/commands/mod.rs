@@ -7,6 +7,7 @@ pub mod azure_accounts;
 pub mod claude_accounts;
 pub mod codex_sessions;
 pub mod file_tree_watcher;
+pub mod file_preview;
 pub mod files;
 pub mod focus;
 pub mod focus_ai;

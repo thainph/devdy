@@ -97,7 +97,7 @@ fn home_allows(path: &Path) -> bool {
 /// and then links them in the stream, so the viewer must be able to open what it
 /// just offered as a link. On macOS `/tmp` is a symlink to `/private/tmp`, hence
 /// canonicalizing each candidate root before comparing.
-fn temp_root_allows(path: &Path) -> bool {
+pub(crate) fn temp_root_allows(path: &Path) -> bool {
     let mut roots = vec![std::env::temp_dir()];
     roots.push(PathBuf::from("/tmp"));
     roots.push(PathBuf::from("/var/tmp"));
@@ -111,7 +111,7 @@ fn temp_root_allows(path: &Path) -> bool {
 /// Path-confinement shared by the viewer's read / write / list paths: inside the
 /// project root, or one of the allowed outside roots (AI transcripts, HOME,
 /// system temp).
-fn preview_allows(root: &Path, path: &Path) -> bool {
+pub(crate) fn preview_allows(root: &Path, path: &Path) -> bool {
     path.starts_with(root)
         || transcript_root_allows(path)
         || home_allows(path)

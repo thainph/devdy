@@ -13,6 +13,7 @@ mod http;
 mod inbox_api;
 mod item_links;
 mod pr_inbox;
+mod preview_server;
 mod procs;
 mod remote;
 mod runs;
