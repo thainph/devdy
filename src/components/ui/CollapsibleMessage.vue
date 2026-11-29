@@ -10,7 +10,9 @@ import { ChevronDown } from 'lucide-vue-next'
 const props = withDefaults(defineProps<{
   /** Clamp height in px; content taller than this collapses. */
   maxHeight?: number
-  /** CSS color the bottom fade blends into (match the surrounding background). */
+  /** CSS color the bottom fade blends into (match the surrounding background),
+   *  or `'mask'` to fade the content itself out — for a translucent surface,
+   *  where no single colour matches what shows through. */
   fade?: string
   /** Toggle button alignment. */
   align?: 'left' | 'center' | 'right'
@@ -70,6 +72,16 @@ function measure() {
 }
 
 const collapsed = computed(() => !props.disabled && overflowing.value && !expanded.value)
+const clampStyle = computed(() => {
+  if (!collapsed.value) return undefined
+  const style: Record<string, string> = { maxHeight: `${props.maxHeight}px`, overflow: 'hidden' }
+  if (props.fade === 'mask') {
+    const mask = 'linear-gradient(to bottom, #000 calc(100% - 3.5rem), transparent)'
+    style.maskImage = mask
+    style.WebkitMaskImage = mask
+  }
+  return style
+})
 const alignClass = computed(() =>
   props.align === 'center' ? 'justify-center' : props.align === 'right' ? 'justify-end' : 'justify-start',
 )
@@ -86,14 +98,14 @@ onBeforeUnmount(() => ro?.disconnect())
   <div>
     <div
       class="relative"
-      :style="collapsed ? { maxHeight: `${maxHeight}px`, overflow: 'hidden' } : undefined"
+      :style="clampStyle"
     >
       <div ref="contentRef">
         <slot />
       </div>
       <!-- Bottom fade hint that there's more below the clamp. -->
       <div
-        v-if="collapsed"
+        v-if="collapsed && fade !== 'mask'"
         class="pointer-events-none absolute inset-x-0 bottom-0 h-14"
         :style="{ background: `linear-gradient(to bottom, transparent, ${fade})` }"
       />

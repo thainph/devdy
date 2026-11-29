@@ -373,7 +373,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
   ) {
     const s = ensure(runId, projectId)
     s.hasStreamEvents = true
-    s.entries.push({ kind: 'user', text, ...(images?.length ? { images } : {}) })
+    s.entries.push({ kind: 'user', text, ...(images?.length ? { images } : {}), ts: Date.now() })
   }
 
   function setStatus(runId: string, status: string) {
@@ -489,7 +489,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
           continue
         }
         s.hasStreamEvents = true
-        applyStreamEvent({ entries: s.entries, toolIndex }, payload)
+        applyStreamEvent({ entries: s.entries, toolIndex }, payload, Date.now())
         const p = payload as Record<string, unknown> | null
         if (usesProjectWriteTool(p)) projectsDirty = true
         else if (projectsDirty && (p?.type === 'user' || p?.type === 'result')) {

@@ -3,7 +3,7 @@ import { ref, computed, watch, onMounted, onBeforeUnmount, toRaw, type Component
 import { useI18n } from 'vue-i18n'
 import {
   ChevronRight, Wrench, Sparkles, CheckCircle2, XCircle, Cpu, Brain, AlertTriangle, Info,
-  Terminal, FilePen, FilePlus2, FileText, Search, Globe, ListTodo, User, Archive, Copy, Check,
+  Terminal, FilePen, FilePlus2, FileText, Search, Globe, ListTodo, Archive, Copy, Check,
   Bot, MessageCircleQuestion, Circle, CircleDot, ClipboardList, Server, BookOpen, BellRing,
 } from 'lucide-vue-next'
 import { entryKey, type StreamEntry } from '@/lib/streamEvents'
@@ -13,9 +13,12 @@ import { diffStats } from '@/lib/diff'
 import { toolFileTarget, toolFileTargets, codexEditParts, type DiffPart } from '@/lib/toolFiles'
 import IdeContextChip from './IdeContextChip.vue'
 import DiffView from './DiffView.vue'
-import { CollapsibleMessage } from '@/components/ui'
+import { Button, CollapsibleMessage } from '@/components/ui'
+import { clockTime, dayDividers, dayKey, dayLabel, fullDateTime, turnDuration } from '@/lib/chatTime'
+import { intlLocale } from '@/lib/dateValue'
+import { shortModelId } from '@/lib/runDisplay'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const props = defineProps<{
   entries: StreamEntry[]
@@ -583,6 +586,51 @@ function formatTokens(n?: number): string {
   return `${(n / 1_000_000).toFixed(2)}M`
 }
 
+// ── Timestamps ──────────────────────────────────────────────────────────────
+// Each user message shows its send time, each finished turn a meta line
+// (model · finish time · duration), and a divider marks every calendar-day
+// change between messages. Only chat entries carry a divider: a tool step
+// keeps its place in the (Tahoe) step timeline.
+const DIVIDER_KINDS = new Set<StreamEntry['kind']>(['user', 'text', 'result'])
+const dividers = computed(() =>
+  dayDividers(
+    props.entries.map((e) => ({
+      key: keyOf(e),
+      ts: DIVIDER_KINDS.has(e.kind) ? (e as { ts?: number }).ts : undefined,
+    })),
+  ),
+)
+
+// "Today" / "Yesterday" must roll over at midnight on a log left open.
+const todayKey = ref(dayKey(Date.now()))
+const dayTimer = setInterval(() => { todayKey.value = dayKey(Date.now()) }, 60_000)
+
+const bcp47 = computed(() => intlLocale(locale.value))
+
+function dividerLabel(ts: number): string {
+  void todayKey.value
+  const label = dayLabel(ts, Date.now(), bcp47.value)
+  if (label.kind === 'today') return t('streamLog.today')
+  if (label.kind === 'yesterday') return t('streamLog.yesterday')
+  return label.text
+}
+
+function fullTime(ts: number): string {
+  return fullDateTime(ts, bcp47.value)
+}
+
+async function copyUserText(entry: StreamEntry) {
+  if (entry.kind !== 'user') return
+  const k = keyOf(entry)
+  try {
+    await navigator.clipboard.writeText(entry.text)
+    copiedCmd.value[k] = true
+    setTimeout(() => { copiedCmd.value[k] = false }, 1500)
+  } catch {
+    // Clipboard denied — ignore silently.
+  }
+}
+
 const lastEntryIsResult = computed(() => {
   const last = props.entries[props.entries.length - 1]
   return last?.kind === 'result'
@@ -766,6 +814,7 @@ function isStreamingText(e: { streaming?: boolean }, i: number): boolean {
 
 onBeforeUnmount(() => {
   clearTimeout(revealTimer)
+  clearInterval(dayTimer)
   widthObserver?.disconnect()
   widthObserver = null
   clearTimeout(invalidateTimer)
@@ -810,13 +859,23 @@ function toolResult(e: StreamEntry): unknown {
       <!-- `data-user-turn` marks the reader's landmarks: the turn navigator in
            RunView walks these to jump between the user's own messages. On the
            wrapper, not the bubble, so the jump lands on the top of the turn. -->
+      <!-- Day divider: outside the memoized wrapper so "Today" / the locale stay
+           live, and outside the step timeline (never between two steps). -->
+      <div
+        v-if="dividers.has(keyOf(entry))"
+        class="flex items-center gap-2 text-[11px] text-muted-foreground"
+      >
+        <span class="h-px flex-1 bg-border" />
+        <time :title="fullTime(dividers.get(keyOf(entry))!)">{{ dividerLabel(dividers.get(keyOf(entry))!) }}</time>
+        <span class="h-px flex-1 bg-border" />
+      </div>
       <div
         v-entry-size
         :data-user-turn="entry.kind === 'user' ? i : undefined"
         :class="{ 'stream-entry': running && i !== entries.length - 1 }"
         :data-step="entry.kind === 'tool' || entry.kind === 'thinking' ? entry.kind : undefined"
         :style="entry.kind === 'tool' ? { '--step-color': entry.result?.is_error ? 'hsl(var(--destructive))' : toolStyle(entry.name).dot } : undefined"
-        v-memo="[i === streamingTextIndex ? -1 : entry, toolResult(entry), expanded[keyOf(entry)], expandedCompacts.has(keyOf(entry)), copiedCmd[keyOf(entry)], fullOutput.has(keyOf(entry)), fileMatcher, entry.kind === 'user' ? i : -1, entry.kind === 'user' && keyOf(entry) === lastUserKey, running && i === entries.length - 1, i === streamingTextIndex ? shownLength : -1]"
+        v-memo="[i === streamingTextIndex ? -1 : entry, toolResult(entry), expanded[keyOf(entry)], expandedCompacts.has(keyOf(entry)), copiedCmd[keyOf(entry)], fullOutput.has(keyOf(entry)), fileMatcher, entry.kind === 'user' ? i : -1, entry.kind === 'user' && keyOf(entry) === lastUserKey, running && i === entries.length - 1, i === streamingTextIndex ? shownLength : -1, entry.kind === 'user' || entry.kind === 'result' ? bcp47 : '']"
       >
       <!-- System init banner -->
       <div
@@ -829,14 +888,15 @@ function toolResult(e: StreamEntry): unknown {
         <span v-if="entry.tools?.length" class="text-foreground/30">· {{ t('streamLog.tools', { count: entry.tools.length }) }}</span>
       </div>
 
-      <!-- User follow-up — right-aligned chat bubble with avatar -->
-      <div v-else-if="entry.kind === 'user'" class="flex justify-end items-end gap-2 pl-10 my-1">
+      <!-- User follow-up — right-aligned primary-tinted bubble; under it a foot
+           row: hover actions, then the send time (full date on hover). -->
+      <div v-else-if="entry.kind === 'user'" class="group/user flex flex-col items-end pl-10 my-1">
         <div
-          class="max-w-[82%] rounded-2xl rounded-br-md bg-muted/70 border border-border px-3.5 py-2 text-sm leading-relaxed text-foreground shadow-sm"
+          class="user-bubble max-w-[82%] rounded-[18px] rounded-br-[6px] bg-primary/[.09] border border-primary/15 px-3.5 py-2 text-sm leading-relaxed text-foreground"
         >
           <div
             v-if="entry.ideContext?.length"
-            class="mb-2 pb-2 border-b border-border flex flex-col items-end"
+            class="mb-2 pb-2 border-b border-primary/15 flex flex-col items-end"
           >
             <IdeContextChip :items="entry.ideContext" variant="inside" @open-file="(p) => emit('open-file', p)" />
           </div>
@@ -853,7 +913,7 @@ function toolResult(e: StreamEntry): unknown {
               alt="attachment"
             />
           </div>
-          <CollapsibleMessage v-if="entry.text" :max-height="256" fade="hsl(var(--muted))" :disabled="keyOf(entry) === lastUserKey">
+          <CollapsibleMessage v-if="entry.text" :max-height="256" fade="mask" :disabled="keyOf(entry) === lastUserKey">
             <div class="whitespace-pre-wrap"><template
                 v-for="(seg, si) in userSegments(entry.text)"
                 :key="si"
@@ -866,11 +926,25 @@ function toolResult(e: StreamEntry): unknown {
                 >{{ seg.text }}</span><template v-else>{{ seg.text }}</template></template></div>
           </CollapsibleMessage>
         </div>
-        <div
-          class="shrink-0 h-7 w-7 rounded-full bg-muted border border-border flex items-center justify-center"
-          :title="t('streamLog.you')"
-        >
-          <User class="h-3.5 w-3.5 text-primary/70" :stroke-width="2" />
+        <div v-if="entry.text || entry.ts" class="mt-0.5 flex items-center gap-1 pr-1">
+          <Button
+            v-if="entry.text"
+            size="icon-xs"
+            variant="ghost"
+            class="opacity-0 transition-opacity group-hover/user:opacity-100 focus-visible:opacity-100"
+            :title="copiedCmd[keyOf(entry)] ? t('streamLog.copied') : t('streamLog.copyMessage')"
+            :aria-label="t('streamLog.copyMessage')"
+            @click="copyUserText(entry)"
+          >
+            <Check v-if="copiedCmd[keyOf(entry)]" class="h-3 w-3 text-success" :stroke-width="2" />
+            <Copy v-else class="h-3 w-3" :stroke-width="1.75" />
+          </Button>
+          <time
+            v-if="entry.ts"
+            :datetime="new Date(entry.ts).toISOString()"
+            :title="fullTime(entry.ts)"
+            class="text-[10.5px] tabular-nums text-muted-foreground/80"
+          >{{ clockTime(entry.ts) }}</time>
         </div>
       </div>
 
@@ -1435,35 +1509,52 @@ function toolResult(e: StreamEntry): unknown {
         </div>
       </div>
 
-      <!-- Result summary — only shown on failure (or when it carries its own
-           text). A successful turn's final message is already rendered as its
-           own entry, so the "Completed" box would just be empty noise. -->
-      <div
-        v-else-if="entry.kind === 'result' && (entry.is_error || entry.text)"
-        class="mt-2 rounded-md border p-3"
-        :class="entry.is_error
-          ? 'border-destructive/30 bg-destructive/5'
-          : 'border-success/20 bg-success/5'"
-      >
-        <div v-if="entry.is_error" class="flex items-center gap-2 mb-2">
-          <component :is="XCircle" class="h-4 w-4 text-destructive" :stroke-width="2" />
-          <span class="text-xs font-medium text-destructive">Failed</span>
-          <div class="ml-auto flex items-center gap-3 text-[10px] font-mono text-foreground/40">
-            <span v-if="entry.duration_ms">{{ formatDuration(entry.duration_ms) }}</span>
-            <span v-if="entry.num_turns">{{ entry.num_turns }} turns</span>
-            <span v-if="entry.total_tokens">{{ formatTokens(entry.total_tokens) }} tok</span>
-            <span v-if="entry.cost_usd" :title="entry.cost_estimated ? 'Estimated (subscription run)' : undefined">{{ entry.cost_estimated ? '~' : '' }}${{ entry.cost_usd.toFixed(4) }}</span>
+      <!-- Turn end. A failed turn (or one whose result carries its own text)
+           gets a summary box — a successful turn's final message is already its
+           own entry, so an empty "Completed" box would just be noise. Every
+           successful turn ends on a muted meta line: model · finish time ·
+           duration; a failed one keeps those in its box header. -->
+      <div v-else-if="entry.kind === 'result'">
+        <div
+          v-if="entry.is_error || entry.text"
+          class="mt-2 rounded-md border p-3"
+          :class="entry.is_error
+            ? 'border-destructive/30 bg-destructive/5'
+            : 'border-success/20 bg-success/5'"
+        >
+          <div v-if="entry.is_error" class="flex items-center gap-2 mb-2">
+            <component :is="XCircle" class="h-4 w-4 text-destructive" :stroke-width="2" />
+            <span class="text-xs font-medium text-destructive">Failed</span>
+            <div class="ml-auto flex items-center gap-3 text-[10px] font-mono text-foreground/40">
+              <span v-if="entry.model" :title="entry.model">{{ shortModelId(entry.model) }}</span>
+              <time v-if="entry.ts" :title="fullTime(entry.ts)">{{ clockTime(entry.ts) }}</time>
+              <span v-if="entry.duration_ms">{{ formatDuration(entry.duration_ms) }}</span>
+              <span v-if="entry.num_turns">{{ entry.num_turns }} turns</span>
+              <span v-if="entry.total_tokens">{{ formatTokens(entry.total_tokens) }} tok</span>
+              <span v-if="entry.cost_usd" :title="entry.cost_estimated ? 'Estimated (subscription run)' : undefined">{{ entry.cost_estimated ? '~' : '' }}${{ entry.cost_usd.toFixed(4) }}</span>
+            </div>
           </div>
+          <div
+            v-if="entry.text"
+            v-file-links
+            v-mermaid
+            v-copy-code
+            v-html="renderText(entry.text)"
+            class="markdown-output text-sm leading-relaxed text-foreground"
+            @click="onProseClick"
+          />
         </div>
         <div
-          v-if="entry.text"
-          v-file-links
-          v-mermaid
-          v-copy-code
-          v-html="renderText(entry.text)"
-          class="markdown-output text-sm leading-relaxed text-foreground"
-          @click="onProseClick"
-        />
+          v-if="!entry.is_error && (entry.model || entry.ts || entry.duration_ms)"
+          class="turn-meta flex items-center gap-1.5 text-[10.5px] tabular-nums text-muted-foreground/70"
+          :class="entry.text ? 'mt-1.5' : ''"
+        >
+          <span v-if="entry.model" :title="entry.model">{{ shortModelId(entry.model) }}</span>
+          <span v-if="entry.model && entry.ts" aria-hidden="true">·</span>
+          <time v-if="entry.ts" :datetime="new Date(entry.ts).toISOString()" :title="fullTime(entry.ts)">{{ clockTime(entry.ts) }}</time>
+          <span v-if="(entry.model || entry.ts) && turnDuration(entry.duration_ms)" aria-hidden="true">·</span>
+          <span v-if="turnDuration(entry.duration_ms)">{{ turnDuration(entry.duration_ms) }}</span>
+        </div>
       </div>
 
       <!-- diagnostic log line (codex tracing / sidecar notes) -->

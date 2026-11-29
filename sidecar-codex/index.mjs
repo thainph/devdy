@@ -105,7 +105,13 @@ const MCP_TOOL_TIMEOUT_SEC = (() => {
   return Number.isFinite(ms) && ms > 0 ? Math.ceil(ms / 1000) : null
 })()
 
-function out(obj) { process.stdout.write(JSON.stringify(obj) + '\n') }
+// Translated chat records carry a `timestamp` like Claude's own (the chat shows
+// when each message landed).
+const STAMPED = new Set(['assistant', 'user', 'result'])
+function out(obj) {
+  if (STAMPED.has(obj.type) && obj.timestamp === undefined) obj = { ...obj, timestamp: new Date().toISOString() }
+  process.stdout.write(JSON.stringify(obj) + '\n')
+}
 function ctrl(type, extra = {}) { out({ type, ...extra }) }
 
 // --- Global safety net -------------------------------------------------------

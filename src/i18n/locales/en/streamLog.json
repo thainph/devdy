@@ -1,7 +1,6 @@
 {
   "session": "session",
   "tools": "{count} tools",
-  "you": "You",
   "hideSummary": "Hide summary",
   "showSummary": "Show summary",
   "contextCompacted": "Context compacted",
@@ -20,6 +19,9 @@
   "command": "command",
   "copied": "Copied",
   "copyCommand": "Copy command",
+  "copyMessage": "Copy message",
+  "today": "Today",
+  "yesterday": "Yesterday",
   "copiedShort": "copied",
   "copyShort": "copy",
   "output": "output",
