@@ -83,7 +83,8 @@ use commands::groups::{
     reorder_groups, set_group_members, update_group,
 };
 use commands::notifications::{
-    show_calendar_reminder, show_permission_notification, show_run_finished_notification,
+    set_notifications_paused_until, show_calendar_reminder, show_permission_notification,
+    show_run_finished_notification,
 };
 use commands::projects::{
     add_project, add_repo, apply_skill, apply_skill_to_all_projects, detect_project_info,
@@ -321,6 +322,11 @@ pub fn run() {
                 // Re-queue threads a previous session left unfinished.
                 tauri::async_runtime::spawn(async move { slack_state.startup_recover().await });
             }
+            // "Pause notifications" (tray): load the persisted deadline before
+            // anything can notify.
+            tauri::async_runtime::block_on(commands::notifications::load_pause(
+                app.state::<db::Db>().inner(),
+            ));
             // Focus reminders (focus::scheduler): a 60 s tick while the app runs.
             focus::scheduler::start(app.handle().clone(), app.state::<db::Db>().inner().clone());
             // PR Inbox poller (pr_inbox): cache + "new PR to review" notifications.
@@ -784,6 +790,7 @@ pub fn run() {
             list_item_runs,
             list_run_items,
             show_permission_notification,
+            set_notifications_paused_until,
             show_run_finished_notification,
             show_calendar_reminder,
             remote_set_config,

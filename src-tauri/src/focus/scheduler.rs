@@ -490,6 +490,11 @@ pub async fn tick(app: &tauri::AppHandle, db: &crate::db::Db) -> Result<usize, S
     let Some((title, body, open)) = compose(&notices, &lang) else {
         return Ok(0);
     };
+    // Notifications paused (the tray): fire nothing and record nothing, so the
+    // reminders still due when the pause ends go out then.
+    if crate::commands::notifications::notifications_paused() {
+        return Ok(0);
+    }
     // Recorded first: a crash mid-notify must not repeat it every minute.
     record(db, &notices).await?;
     // The same notification to subscribed phones (Remote Control Web Push).

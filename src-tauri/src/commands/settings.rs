@@ -120,6 +120,11 @@ pub struct AppSettings {
     /// While the main window is split in two, the app sidebar shrinks to its
     /// icons. "true" (default) | "false". Read by the frontend only.
     pub split_compact_sidebar: String,
+    /// Banner notifications are paused until this moment (Unix ms; "" = not
+    /// paused). Set from the tray via `set_notifications_paused_until`, which
+    /// also updates the in-memory copy the notifiers read
+    /// (`notifications::notifications_paused`). Not portable.
+    pub notifications_paused_until: String,
 }
 
 /// `AppSettings` keys carried by a settings backup. `claude_path` / `codex_path` are left out:
@@ -243,6 +248,7 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
         window_dock_on_unplug: "true".to_string(),
         permission_float_when_background: "true".to_string(),
         split_compact_sidebar: "true".to_string(),
+        notifications_paused_until: "".to_string(),
     };
 
     for row in rows {
@@ -300,6 +306,7 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
                 settings.permission_float_when_background = value
             }
             "split_compact_sidebar" => settings.split_compact_sidebar = value,
+            "notifications_paused_until" => settings.notifications_paused_until = value,
             _ => {}
         }
     }

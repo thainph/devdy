@@ -1,26 +1,20 @@
-//! macOS menu-bar (system tray) icon with a quick window + session switcher.
-//!
-//! Clicking the tray icon drops a menu with two sections: every open window (jump
-//! straight to a pop-out or back to the main window without hunting through
-//! Mission Control) and every running session (open it where it lives — its own
-//! pop-out if it has one, otherwise the main window).
+//! macOS menu-bar (system tray) icon and its dropdown.
 //!
 //! Same split as the app menu (`app_menu.rs`): the menu's *contents* are described
 //! by the frontend and sent down via `set_tray_menu`, so labels follow the app
-//! language and each session's human title. Rust only owns the icon, routes a
-//! click to the matching window, and handles Quit. The frontend re-sends the spec
-//! whenever a window opens/closes or a run is renamed (see `src/lib/tray.ts`).
+//! language and each session's human title. Rust only owns the icon, renders the
+//! rows it was sent, routes a click, and appends Quit. See `src/lib/tray.ts` for
+//! the layout (waiting / running sessions, today's agenda, quick actions, windows,
+//! pause notifications, Settings…).
 //!
-//! The two sections have different owners: ANY window may resend the window list,
-//! but only the main window knows every running session. So each section is sent
-//! independently and cached here, and the menu is rebuilt from the cached pair —
-//! a pop-out refreshing the window list can't wipe the main window's sessions.
-//!
-//! A third, static section on top holds quick actions (New Todo… / New Note…).
-//! Their ids are app-menu ids wrapped as `tray:menu:<id>`, so they run through the
-//! exact same frontend handlers as the menu bar. The window list is also shown in
-//! the app menu's Window submenu (see `app_menu.rs`), which is rebuilt whenever
-//! that list changes.
+//! Two parts with different owners, cached separately so neither can wipe the
+//! other:
+//! - `items` — the whole menu body. Only the main window sends it (it alone knows
+//!   every live run and keeps the boards loaded); pop-outs omit it.
+//! - `windows` — the open-window list. ANY window may resend it as windows come
+//!   and go. The body places it with an [`TrayItem::OtherWindows`] row (a submenu
+//!   of the pop-outs), and the app menu's Window submenu lists it too (see
+//!   `app_menu.rs`, rebuilt whenever the list changes).
 
 use std::sync::Mutex;
 
@@ -46,10 +40,23 @@ const QUIT_ID: &str = "tray:quit";
 /// ids: this handler ignores anything without it, and the app-menu handler
 /// early-returns on it (see `app_menu::on_menu_event`).
 const WIN_PREFIX: &str = "tray:win:";
-/// Prefix for "open this running session" ids; the suffix is the run id.
+/// The main window's row in the window list. "Open Devdy" uses it too; the
+/// "Other windows" submenu leaves it out.
+const MAIN_WIN_ID: &str = "tray:win:main";
+/// Prefix for "open this session" ids; the suffix is the run id.
 const RUN_PREFIX: &str = "tray:run:";
-/// Prefix for quick actions; the suffix is an app-menu item id (e.g. `file.newTodo`).
+/// Prefix for app-menu actions run in the main window WITHOUT raising it (they
+/// open their own window or tab, e.g. `file.newTodo`, `go./calendar`).
 const MENU_PREFIX: &str = "tray:menu:";
+/// Prefix for app-menu actions that need the main window in front first (the
+/// Settings screen).
+const SHOW_PREFIX: &str = "tray:show:";
+/// Prefix for tray-only actions the main window handles (`new-session:<projectId>`,
+/// `pause:<mode>`, `palette:open`, …); the suffix is sent as the [`ACTION_EVENT`]
+/// payload.
+const ACTION_PREFIX: &str = "tray:act:";
+/// Event sent to the main window for [`ACTION_PREFIX`] rows.
+const ACTION_EVENT: &str = "tray://action";
 /// Event sent to the main window when a session row is clicked. The main window
 /// decides where the run is shown (its pop-out, or itself) — see `src/lib/tray.ts`.
 const OPEN_RUN_EVENT: &str = "tray://open-run";
@@ -64,13 +71,15 @@ const FOCUS_ID: &str = "tray:focus";
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum TrayItem {
-    /// A clickable row. `id` is `tray:win:<label>`, `tray:run:<runId>`,
-    /// `tray:menu:<appMenuId>`, `tray:procs`, `tray:focus` or `tray:quit`.
+    /// A clickable row. `id` is one of the `tray:` ids above.
     Item { id: String, label: String },
-    /// A greyed-out, non-clickable section title.
+    /// A greyed-out, non-clickable row (a section title, or "No running sessions").
     Header { label: String },
-    /// A nested menu (a conductor with its workers).
+    /// A nested menu (a conductor with its workers, recent projects, …).
     Submenu { label: String, items: Vec<TrayItem> },
+    /// Where the "Other windows" submenu goes: every cached window but the main
+    /// one. Rendered nothing when no pop-out is open.
+    OtherWindows { label: String },
     Separator,
 }
 
@@ -80,20 +89,18 @@ struct OpenRunPayload {
     run_id: String,
 }
 
-/// Last section contents received from the frontend, merged into one menu.
+/// Last menu parts received from the frontend, merged into one menu.
 pub struct TrayState {
-    actions: Mutex<Vec<TrayItem>>,
+    items: Mutex<Vec<TrayItem>>,
     windows: Mutex<Vec<TrayItem>>,
-    sessions: Mutex<Vec<TrayItem>>,
     quit_label: Mutex<String>,
 }
 
 impl Default for TrayState {
     fn default() -> Self {
         Self {
-            actions: Mutex::default(),
+            items: Mutex::default(),
             windows: Mutex::default(),
-            sessions: Mutex::default(),
             quit_label: Mutex::new("Quit Devdy".into()),
         }
     }
@@ -101,102 +108,110 @@ impl Default for TrayState {
 
 #[derive(Debug, Deserialize)]
 pub struct TraySpec {
-    /// The quick-action section (New Todo… / New Note…). Absent → keep the cached one.
-    #[serde(default)]
-    actions: Option<Vec<TrayItem>>,
-    /// The open-window section. Absent → keep the cached one.
+    /// The open-window list (main window first). Absent → keep the cached one.
     #[serde(default)]
     windows: Option<Vec<TrayItem>>,
-    /// The running-session section. Only the main window sends it (pop-outs don't
-    /// know every live run). Absent → keep the cached one.
+    /// The menu body. Only the main window sends it (pop-outs don't know every
+    /// live run). Absent → keep the cached one.
     #[serde(default)]
-    sessions: Option<Vec<TrayItem>>,
+    items: Option<Vec<TrayItem>>,
     /// Localized label for the Quit row. Absent → keep the cached one.
     #[serde(default, rename = "quitLabel")]
     quit_label: Option<String>,
-    /// Text shown next to the menu-bar glyph (macOS) — the count of running
-    /// sessions, including ones not popped out into their own window. Only the
-    /// main window sends this; other windows omit it so they don't clobber the
-    /// count. The double Option lets serde tell "key absent" (outer `None` →
-    /// leave the title untouched) from "present but empty" (`Some(Some(""))` →
-    /// clear back to icon-only).
+    /// Text shown next to the menu-bar glyph (macOS) — `⚠N` while sessions wait
+    /// for the user, else the running count. Only the main window sends this;
+    /// other windows omit it so they don't clobber it. The double Option lets
+    /// serde tell "key absent" (outer `None` → leave the title untouched) from
+    /// "present but empty" (`Some(Some(""))` → clear back to icon-only).
     #[serde(default)]
     title: Option<Option<String>>,
+}
+
+/// The pop-out rows of the window list (every clickable row but the main window).
+fn other_windows(windows: &[TrayItem]) -> Vec<TrayItem> {
+    windows
+        .iter()
+        .filter(|w| matches!(w, TrayItem::Item { id, .. } if id != MAIN_WIN_ID))
+        .cloned()
+        .collect()
+}
+
+/// Add `items` to a menu or submenu builder (both expose the same methods).
+macro_rules! add_items {
+    ($app:expr, $builder:expr, $items:expr, $windows:expr) => {{
+        let mut b = $builder;
+        for item in $items {
+            b = match item {
+                TrayItem::Separator => b.separator(),
+                TrayItem::Item { id, label } => b.item(
+                    &MenuItemBuilder::with_id(id.clone(), label)
+                        .build($app)
+                        .map_err(|e| e.to_string())?,
+                ),
+                TrayItem::Header { label } => b.item(
+                    &MenuItemBuilder::new(label)
+                        .enabled(false)
+                        .build($app)
+                        .map_err(|e| e.to_string())?,
+                ),
+                TrayItem::Submenu { label, items } => {
+                    b.item(&build_submenu($app, label, items, $windows)?)
+                }
+                TrayItem::OtherWindows { label } => {
+                    let rows = other_windows($windows);
+                    if rows.is_empty() {
+                        b
+                    } else {
+                        b.item(&build_submenu($app, label, &rows, $windows)?)
+                    }
+                }
+            };
+        }
+        b
+    }};
 }
 
 fn build_submenu<R: Runtime>(
     app: &AppHandle<R>,
     label: &str,
     items: &[TrayItem],
+    windows: &[TrayItem],
 ) -> Result<Submenu<R>, String> {
-    let mut sub = SubmenuBuilder::new(app, label);
-    for item in items {
-        sub = match item {
-            TrayItem::Separator => sub.separator(),
-            TrayItem::Item { id, label } => sub.item(
-                &MenuItemBuilder::with_id(id.clone(), label)
-                    .build(app)
-                    .map_err(|e| e.to_string())?,
-            ),
-            TrayItem::Header { label } => sub.item(
-                &MenuItemBuilder::new(label)
-                    .enabled(false)
-                    .build(app)
-                    .map_err(|e| e.to_string())?,
-            ),
-            TrayItem::Submenu { label, items } => sub.item(&build_submenu(app, label, items)?),
-        };
-    }
+    let sub = add_items!(app, SubmenuBuilder::new(app, label), items, windows);
     sub.build().map_err(|e| e.to_string())
 }
 
-/// Build the tray menu: quick actions, windows, then sessions, then Quit — each
-/// non-empty section separated from the next.
+/// Build the tray menu: the frontend's rows as sent, then Quit (the frontend's
+/// last section ends with Settings…, which Quit joins).
 fn build_menu<R: Runtime>(
     app: &AppHandle<R>,
-    actions: &[TrayItem],
+    items: &[TrayItem],
     windows: &[TrayItem],
-    sessions: &[TrayItem],
     quit_label: &str,
 ) -> Result<tauri::menu::Menu<R>, String> {
-    let mut menu = MenuBuilder::new(app);
-    for section in [actions, windows, sessions] {
-        if section.is_empty() {
-            continue;
-        }
-        for item in section {
-            menu = match item {
-                TrayItem::Separator => menu.separator(),
-                TrayItem::Item { id, label } => menu.item(
-                    &MenuItemBuilder::with_id(id.clone(), label)
-                        .build(app)
-                        .map_err(|e| e.to_string())?,
-                ),
-                TrayItem::Header { label } => menu.item(
-                    &MenuItemBuilder::new(label)
-                        .enabled(false)
-                        .build(app)
-                        .map_err(|e| e.to_string())?,
-                ),
-                TrayItem::Submenu { label, items } => {
-                    menu.item(&build_submenu(app, label, items)?)
-                }
-            };
-        }
-        menu = menu.separator();
-    }
+    let menu = add_items!(app, MenuBuilder::new(app), items, windows);
     let quit = MenuItemBuilder::with_id(QUIT_ID, quit_label)
         .build(app)
         .map_err(|e| e.to_string())?;
     menu.item(&quit).build().map_err(|e| e.to_string())
 }
 
+fn raise_main<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
 /// Route a tray-menu click. `tray:quit` closes the main window (which runs the
 /// normal sidecar-cleanup + exit path, see `lib.rs`); `tray:win:<label>` brings
 /// that window to the front; `tray:run:<runId>` is handed to the main window,
-/// which focuses the run's pop-out or navigates itself to the run;
-/// `tray:menu:<id>` runs app-menu action `<id>` in the main window, without
-/// raising it (the actions open their own window).
+/// which focuses the run's pop-out or navigates itself to the run (and brings up
+/// its pending permission prompt); `tray:menu:<id>` runs app-menu action `<id>`
+/// in the main window without raising it (the actions open their own window or
+/// tab), `tray:show:<id>` raises the main window first; `tray:act:<action>` is
+/// handed to the main window as a tray action.
 fn on_menu_event<R: Runtime>(app: &AppHandle<R>, event: tauri::menu::MenuEvent) {
     let id = event.id().0.as_str();
     if id == QUIT_ID {
@@ -208,11 +223,7 @@ fn on_menu_event<R: Runtime>(app: &AppHandle<R>, event: tauri::menu::MenuEvent) 
         return;
     }
     if id == PROCS_ID {
-        if let Some(win) = app.get_webview_window("main") {
-            let _ = win.unminimize();
-            let _ = win.show();
-            let _ = win.set_focus();
-        }
+        raise_main(app);
         let _ = app.emit_to("main", OPEN_PROCS_EVENT, ());
         return;
     }
@@ -232,6 +243,15 @@ fn on_menu_event<R: Runtime>(app: &AppHandle<R>, event: tauri::menu::MenuEvent) 
         let _ = app.emit_to("main", super::app_menu::MENU_ACTION_EVENT, action.to_string());
         return;
     }
+    if let Some(action) = id.strip_prefix(SHOW_PREFIX) {
+        raise_main(app);
+        let _ = app.emit_to("main", super::app_menu::MENU_ACTION_EVENT, action.to_string());
+        return;
+    }
+    if let Some(action) = id.strip_prefix(ACTION_PREFIX) {
+        let _ = app.emit_to("main", ACTION_EVENT, action.to_string());
+        return;
+    }
     if let Some(run_id) = id.strip_prefix(RUN_PREFIX) {
         let _ = app.emit_to(
             "main",
@@ -244,7 +264,7 @@ fn on_menu_event<R: Runtime>(app: &AppHandle<R>, event: tauri::menu::MenuEvent) 
     // Anything else is an app-menu id; app_menu::on_menu_event owns it.
 }
 
-/// The cached open-window section, for the app menu's Window submenu.
+/// The cached open-window list, for the app menu's Window submenu.
 pub fn cached_windows<R: Runtime>(app: &AppHandle<R>) -> Vec<TrayItem> {
     app.try_state::<TrayState>()
         .and_then(|s| s.windows.lock().ok().map(|w| w.clone()))
@@ -252,12 +272,12 @@ pub fn cached_windows<R: Runtime>(app: &AppHandle<R>) -> Vec<TrayItem> {
 }
 
 /// Create the tray icon once, at startup. The initial menu only carries Quit; the
-/// frontend fills in the window list via `set_tray_menu` as soon as it mounts.
+/// frontend fills in the rest via `set_tray_menu` as soon as it mounts.
 pub fn init<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let state = TrayState::default();
     let menu = {
         let quit_label = state.quit_label.lock().map_err(|e| e.to_string())?;
-        build_menu(app, &[], &[], &[], &quit_label)?
+        build_menu(app, &[], &[], &quit_label)?
     };
     app.manage(state);
 
@@ -285,7 +305,7 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     Ok(())
 }
 
-/// Update the section(s) the frontend sent and rebuild the tray menu.
+/// Update the part(s) the frontend sent and rebuild the tray menu.
 #[tauri::command]
 pub fn set_tray_menu<R: Runtime>(app: AppHandle<R>, spec: TraySpec) -> Result<(), String> {
     let Some(state) = app.try_state::<TrayState>() else {
@@ -293,24 +313,20 @@ pub fn set_tray_menu<R: Runtime>(app: AppHandle<R>, spec: TraySpec) -> Result<()
     };
     let mut windows_changed = false;
     let menu = {
-        let mut actions = state.actions.lock().map_err(|e| e.to_string())?;
+        let mut items = state.items.lock().map_err(|e| e.to_string())?;
         let mut windows = state.windows.lock().map_err(|e| e.to_string())?;
-        let mut sessions = state.sessions.lock().map_err(|e| e.to_string())?;
         let mut quit_label = state.quit_label.lock().map_err(|e| e.to_string())?;
         if let Some(q) = spec.quit_label.filter(|q| !q.is_empty()) {
             *quit_label = q;
         }
-        if let Some(a) = spec.actions {
-            *actions = a;
+        if let Some(i) = spec.items {
+            *items = i;
         }
         if let Some(w) = spec.windows {
             windows_changed = *windows != w;
             *windows = w;
         }
-        if let Some(s) = spec.sessions {
-            *sessions = s;
-        }
-        build_menu(&app, &actions, &windows, &sessions, &quit_label)?
+        build_menu(&app, &items, &windows, &quit_label)?
     };
     // The app menu's Window submenu mirrors the window list. Rebuilt only on a
     // real change: the main window resends the tray on every session update.
@@ -321,11 +337,54 @@ pub fn set_tray_menu<R: Runtime>(app: AppHandle<R>, spec: TraySpec) -> Result<()
         tray.set_menu(Some(menu)).map_err(|e| e.to_string())?;
         // Only touch the title when the frontend actually sent one (outer Some);
         // an empty string collapses back to icon-only, a non-empty one shows the
-        // running-session count beside the glyph.
+        // badge beside the glyph.
         if let Some(title) = &spec.title {
             let title = title.as_deref().filter(|t| !t.is_empty());
             tray.set_title(title).map_err(|e| e.to_string())?;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(id: &str) -> TrayItem {
+        TrayItem::Item {
+            id: id.into(),
+            label: id.into(),
+        }
+    }
+
+    #[test]
+    fn other_windows_skips_the_main_window_and_non_rows() {
+        let windows = vec![
+            TrayItem::Header { label: "x".into() },
+            item(MAIN_WIN_ID),
+            item("tray:win:calendar"),
+            item("tray:win:session-1"),
+        ];
+        assert_eq!(
+            other_windows(&windows),
+            vec![item("tray:win:calendar"), item("tray:win:session-1")]
+        );
+        assert!(other_windows(&[item(MAIN_WIN_ID)]).is_empty());
+    }
+
+    #[test]
+    fn spec_parses_the_other_windows_placeholder() {
+        let spec: TraySpec = serde_json::from_value(serde_json::json!({
+            "items": [
+                { "kind": "item", "id": "tray:win:main", "label": "Open Devdy" },
+                { "kind": "otherWindows", "label": "Other windows" },
+                { "kind": "separator" }
+            ],
+            "title": ""
+        }))
+        .unwrap();
+        assert_eq!(spec.items.unwrap().len(), 3);
+        assert!(spec.windows.is_none());
+        assert_eq!(spec.title, Some(Some(String::new())));
+    }
 }

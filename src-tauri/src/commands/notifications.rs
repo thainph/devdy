@@ -6,9 +6,65 @@
 //! `notify-rust` directly, keeping the handle so we can wait for the click and
 //! emit an app event carrying the originating `projectId` / `runId`. The
 //! frontend listens for that event and routes to the exact waiting run.
+//!
+//! Banner notifications can be paused until a moment (the tray's "Pause
+//! notifications"): `show_clickable_opts` drops them while paused. Permission /
+//! question notifications are exempt — they announce work that is blocked on
+//! the user.
+
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::db::Db;
+
+/// Settings key holding the pause deadline (Unix ms; empty / absent = not paused).
+pub const PAUSED_UNTIL_KEY: &str = "notifications_paused_until";
+
+/// In-memory copy of [`PAUSED_UNTIL_KEY`], read on every notification (the
+/// notifiers are sync and have no DB handle). Loaded at startup by
+/// [`load_pause`] and kept current by [`set_notifications_paused_until`].
+static PAUSED_UNTIL_MS: AtomicI64 = AtomicI64::new(0);
+
+/// True while `until_ms` (Unix ms, 0 = none) is still ahead of `now_ms`.
+fn paused_at(until_ms: i64, now_ms: i64) -> bool {
+    until_ms > now_ms
+}
+
+/// True while banner notifications are paused.
+pub(crate) fn notifications_paused() -> bool {
+    paused_at(
+        PAUSED_UNTIL_MS.load(Ordering::Relaxed),
+        chrono::Utc::now().timestamp_millis(),
+    )
+}
+
+/// Read the persisted pause deadline into memory (app setup).
+pub async fn load_pause(db: &Db) {
+    let value: Option<String> =
+        sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+            .bind(PAUSED_UNTIL_KEY)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten();
+    let until = value.and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(0);
+    PAUSED_UNTIL_MS.store(until, Ordering::Relaxed);
+}
+
+/// Pause banner notifications until `until_ms` (Unix ms); `0` resumes them.
+#[tauri::command]
+pub async fn set_notifications_paused_until(
+    db: State<'_, Db>,
+    until_ms: i64,
+) -> Result<(), String> {
+    let until = until_ms.max(0);
+    let value = if until > 0 { until.to_string() } else { String::new() };
+    super::settings::set_setting(db.inner(), PAUSED_UNTIL_KEY, &value).await?;
+    PAUSED_UNTIL_MS.store(until, Ordering::Relaxed);
+    Ok(())
+}
 
 /// Event emitted when the user clicks a permission or run-finished notification. The payload
 /// tells the frontend which run to open. Serialized camelCase for JS.
@@ -161,8 +217,24 @@ pub(crate) fn show_clickable(
 }
 
 /// `show_clickable`; `raise_main = false` leaves window raising to `on_click`
-/// (a Focus reminder raises the Focus window instead).
+/// (a Focus reminder raises the Focus window instead). Dropped while
+/// notifications are paused.
 pub(crate) fn show_clickable_opts(
+    app: AppHandle,
+    title: String,
+    body: String,
+    label: &'static str,
+    raise_main: bool,
+    on_click: impl FnOnce(&AppHandle) + Send + 'static,
+) {
+    if notifications_paused() {
+        return;
+    }
+    show_now(app, title, body, label, raise_main, on_click);
+}
+
+/// Show the notification regardless of the pause (see `show_clickable_opts`).
+fn show_now(
     app: AppHandle,
     title: String,
     body: String,
@@ -231,7 +303,8 @@ pub(crate) fn show_clickable_opts(
 
 /// Show a native notification for a pending permission/question on a run the
 /// user isn't currently viewing. A click emits `NOTIFICATION_CLICKED_EVENT`
-/// with the originating project/run.
+/// with the originating project/run. Never paused: the run is blocked until
+/// the user answers.
 #[tauri::command]
 pub async fn show_permission_notification(
     app: AppHandle,
@@ -240,7 +313,7 @@ pub async fn show_permission_notification(
     project_id: String,
     run_id: String,
 ) -> Result<(), String> {
-    show_clickable(app, title, body, "permission notification", move |app| {
+    show_now(app, title, body, "permission notification", true, move |app| {
         let _ = app.emit(
             NOTIFICATION_CLICKED_EVENT,
             NotificationClick { project_id, run_id },
@@ -308,5 +381,13 @@ mod tests {
         assert_eq!(push_capped(&mut queue, w(4), 3), vec![w(0), w(1)]);
         unregister_from(&mut queue, 0);
         assert_eq!(queue.iter().map(|w| w.id).collect::<Vec<_>>(), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn paused_only_before_the_deadline() {
+        assert!(!paused_at(0, 1_000));
+        assert!(paused_at(2_000, 1_000));
+        assert!(!paused_at(1_000, 1_000));
+        assert!(!paused_at(500, 1_000));
     }
 }
