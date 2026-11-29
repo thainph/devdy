@@ -2453,44 +2453,70 @@ const BASH_OUTPUT_KEEP: usize = 16 * 1024;
 pub async fn get_run_bash_records(
     db: State<'_, Db>,
     run_id: String,
-) -> Result<RunToolRecords, String> {
+) -> Result<RunUserRecords, String> {
     let row = fetch_run_log_row(db.inner(), &run_id).await?;
     tokio::task::spawn_blocking(move || {
         let revision = build_revision(&row, &run_id);
         let Some(key) = ScanKey::of(&revision) else {
-            return Ok(RunToolRecords {
-                records: Vec::new(),
-                revision,
-            });
+            return Ok(RunUserRecords { records: Vec::new(), revision });
         };
         let records = cached_scan(&BASH_SCAN_CACHE, key, scan_bash_records)?;
-        Ok(RunToolRecords {
-            records: (*records).clone(),
-            revision,
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())?
+        Ok(RunUserRecords { records: (*records).clone(), revision })
+    }).await.map_err(|e| e.to_string())?
 }
 
-static BASH_SCAN_CACHE: std::sync::Mutex<ScanCache<Vec<String>>> =
+static BASH_SCAN_CACHE: std::sync::Mutex<ScanCache<Vec<UserRecord>>> =
     std::sync::Mutex::new(ScanCache::new(SCAN_CACHE_CAP));
 
-/// The whole-file half of `get_run_bash_records`.
-fn scan_bash_records(path: &Path) -> Result<Vec<String>, String> {
+fn scan_bash_records(path: &Path) -> Result<Vec<UserRecord>, String> {
     use std::io::{BufRead, BufReader};
-
     let file = fs::File::open(path).map_err(|e| format!("open log: {}", e))?;
-    let reader = BufReader::with_capacity(256 * 1024, file);
+    let mut reader = BufReader::with_capacity(256 * 1024, file);
     let mut bash_ids = std::collections::HashSet::new();
-    let mut records: Vec<String> = Vec::new();
-    for line in reader.lines() {
-        let Ok(line) = line else { continue };
-        if let Some(reduced) = reduce_bash_record(&line, &mut bash_ids) {
-            records.push(reduced);
+    let mut records = Vec::new();
+    let mut raw = Vec::new();
+    let mut offset = 0u64;
+    loop {
+        raw.clear();
+        let n = reader.read_until(b'\n', &mut raw).map_err(|e| format!("read log: {}", e))?;
+        if n == 0 { break; }
+        let start = offset;
+        offset += n as u64;
+        if let Some(json) = reduce_bash_record(&String::from_utf8_lossy(&raw), &mut bash_ids) {
+            records.push(UserRecord { offset: start, json });
         }
     }
     Ok(records)
+}
+
+#[tauri::command]
+pub async fn get_run_tool_result(db: State<'_, Db>, run_id: String, tool_use_id: String) -> Result<String, String> {
+    let row = fetch_run_log_row(db.inner(), &run_id).await?;
+    tokio::task::spawn_blocking(move || {
+        let revision = build_revision(&row, &run_id);
+        let path = revision.path.ok_or("run log not found")?;
+        scan_tool_result(Path::new(&path), &tool_use_id)
+    }).await.map_err(|e| e.to_string())?
+}
+
+fn scan_tool_result(path: &Path, tool_use_id: &str) -> Result<String, String> {
+    use std::io::{BufRead, BufReader};
+    let file = fs::File::open(path).map_err(|e| format!("open log: {}", e))?;
+    for line in BufReader::new(file).lines() {
+        let line = line.map_err(|e| format!("read log: {}", e))?;
+        if !line.contains("tool_result") { continue; }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+        if v.get("type").and_then(|v| v.as_str()) != Some("user") { continue; }
+        if let Some(blocks) = v.pointer("/message/content").and_then(|v| v.as_array()) {
+            for block in blocks {
+                if block.get("type").and_then(|v| v.as_str()) == Some("tool_result")
+                    && block.get("tool_use_id").and_then(|v| v.as_str()) == Some(tool_use_id) {
+                    return Ok(tool_result_text(block.get("content")));
+                }
+            }
+        }
+    }
+    Err("tool result not found".to_string())
 }
 
 /// Keep the first and last `keep` bytes of `s` (on char boundaries), with a
@@ -2591,6 +2617,8 @@ fn reduce_bash_record(
                     "tool_use_id": id,
                     "is_error": block.get("is_error").and_then(|e| e.as_bool()).unwrap_or(false),
                     "content": cap_middle(&tool_result_text(block.get("content")), BASH_OUTPUT_KEEP),
+                    "truncated": tool_result_text(block.get("content")).len() > BASH_OUTPUT_KEEP * 2,
+                    "exit_code": block.get("exit_code"),
                 }));
             }
             _ => {}
@@ -5148,6 +5176,24 @@ mod bash_record_tests {
         })
         .to_string();
         assert!(reduce_bash_record(&unrelated_result, &mut ids).is_none());
+    }
+
+    #[test]
+    fn scans_offsets_and_full_tool_result() {
+        let path = std::env::temp_dir().join(format!("devdy-bash-{}.log", uuid::Uuid::new_v4()));
+        let first = json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"echo"}}]}}).to_string();
+        let output = "é".repeat(BASH_OUTPUT_KEEP * 3);
+        let second = json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":output,"exit_code":7}]}}).to_string();
+        fs::write(&path, format!("{}\n{}\n", first, second)).unwrap();
+        let records = scan_bash_records(&path).unwrap();
+        assert_eq!(records[0].offset, 0);
+        assert_eq!(records[1].offset, (first.len() + 1) as u64);
+        let result = parse(&records[1].json);
+        assert_eq!(result["message"]["content"][0]["exit_code"], 7);
+        assert_eq!(result["message"]["content"][0]["truncated"], true);
+        assert_eq!(scan_tool_result(&path, "t1").unwrap(), output);
+        assert!(scan_tool_result(&path, "missing").is_err());
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

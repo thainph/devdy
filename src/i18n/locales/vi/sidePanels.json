@@ -43,6 +43,8 @@
     "copyFailed": "Không copy được vào clipboard",
     "showInChat": "Xem trong chat",
     "notInChat": "Bước này chưa được tải trong chat.",
+    "truncated": "Kết quả đã rút gọn — mở toàn bộ kết quả",
+    "loading": "Đang tải…",
     "fullOutput": "Mở output đầy đủ",
     "empty": "Session này chưa chạy lệnh nào.",
     "noMatch": "Không có lệnh nào khớp bộ lọc.",

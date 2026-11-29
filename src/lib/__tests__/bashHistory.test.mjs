@@ -108,7 +108,8 @@ test('a background command absorbs its BashOutput polls by shell id', () => {
   assert.equal(cmds.length, 1, 'BashOutput polls are not rows of their own')
   const [c] = cmds
   assert.equal(c.background, true)
-  assert.equal(c.status, 'background')
+  assert.equal(c.status, 'interrupted')
+  assert.equal(bashHistory([bash('bg', { command: 'x', run_in_background: true }, { content: 'started', is_error: false })], { live: true })[0].status, 'background')
   assert.equal(c.durationMs, null)
   assert.equal(c.output, 'Command running in background with ID: shell_7\nVITE ready')
 })
@@ -199,4 +200,13 @@ test('capOutput keeps both ends of a long output', async () => {
     tail: 'zzzzz',
     omitted: 20,
   })
+})
+
+
+test('structured exit code survives parsing and takes precedence over output text', () => {
+  const records = [
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'codex', name: 'Bash', input: { command: 'false' } }] } }),
+    JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'codex', content: 'Exit code 99', is_error: true, exit_code: 7 }] } }),
+  ]
+  assert.equal(bashHistory(parseStreamLogWindow(records).entries)[0].exitCode, 7)
 })

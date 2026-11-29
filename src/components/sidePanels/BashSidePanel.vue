@@ -18,29 +18,39 @@ import { useToast } from '@/composables/useToast'
 import { clockTime, turnDuration } from '@/lib/chatTime'
 import {
   bashSummary,
+  bashOutputText,
   capOutput,
   filterBashCommands,
   highlightSegments,
   type BashCommand,
 } from '@/lib/bashHistory'
+import { useRunsStore } from '@/stores/runs'
 import SidePanelHeader from './SidePanelHeader.vue'
 
 const props = defineProps<{
   commands: BashCommand[]
   session?: string | null
+  runId?: string | null
+  persisted?: boolean
 }>()
 const emit = defineEmits<{ close: []; showInChat: [toolId: string] }>()
 const { t } = useI18n()
 const { toast } = useToast()
+const runsStore = useRunsStore()
+const loadingId = ref<string | null>(null)
+const drawerOutput = ref<string | null>(null)
+const drawerCmd = ref<BashCommand | null>(null)
+let loadVersion = 0
 
 const query = ref('')
 const onlyFailed = ref(false)
 const hideBackground = ref(false)
+const fullOutputs = ref<Record<string, string>>({})
 const filterActive = computed(() => onlyFailed.value || hideBackground.value)
 
 const summary = computed(() => bashSummary(props.commands))
 const shown = computed(() =>
-  filterBashCommands(props.commands, {
+  filterBashCommands(props.commands.map((c) => fullOutputs.value[c.id] !== undefined ? { ...c, output: fullOutputs.value[c.id] } : c), {
     query: query.value,
     onlyFailed: onlyFailed.value,
     hideBackground: hideBackground.value,
@@ -50,9 +60,14 @@ const shown = computed(() =>
 // One expanded row at a time; dropped when the session (and so its ids) changes.
 const expandedId = ref<string | null>(null)
 watch(
-  () => props.session,
+  () => props.runId,
   () => {
     expandedId.value = null
+    fullOutputs.value = {}
+    drawerCmd.value = null
+    drawerOutput.value = null
+    loadingId.value = null
+    loadVersion++
   },
 )
 // The expanded row's output, both ends of it when it is long.
@@ -87,16 +102,51 @@ function lineCount(text: string): number {
   return n
 }
 
-async function copy(c: BashCommand) {
+async function fullOutput(c: BashCommand): Promise<string> {
+  const runId = props.runId
+  if (fullOutputs.value[c.id] !== undefined) return fullOutputs.value[c.id]
+  if (!props.persisted || !runId || !c.truncated) return c.output
   try {
-    await navigator.clipboard.writeText(c.output ? `${c.command}\n\n${c.output}` : c.command)
+    const parts = await Promise.all(c.resultIds.map((id) => runsStore.getRunToolResult(runId, id)))
+    return parts.map((part, i) => i === 0 ? part : bashOutputText(part)).filter(Boolean).join('\n')
+  } catch {
+    return c.output
+  }
+}
+watch([query, () => props.commands, () => props.runId], async ([value]) => {
+  if (!value.trim() || !props.persisted) return
+  const runId = props.runId
+  const candidates = props.commands.filter((c) => c.truncated && fullOutputs.value[c.id] === undefined)
+  for (const c of candidates) {
+    const output = await fullOutput(c)
+    if (props.runId !== runId) return
+    fullOutputs.value = { ...fullOutputs.value, [c.id]: output }
+  }
+})
+async function copy(c: BashCommand) {
+  const version = loadVersion
+  loadingId.value = c.id
+  const output = await fullOutput(c)
+  if (version !== loadVersion) return
+  try {
+    await navigator.clipboard.writeText(output ? `${c.command}\n\n${output}` : c.command)
     toast.success(t('sidePanels.bash.copied'))
   } catch {
     toast.error(t('sidePanels.bash.copyFailed'))
+  } finally {
+    if (version === loadVersion) loadingId.value = null
   }
 }
-
-const drawerCmd = ref<BashCommand | null>(null)
+async function openDrawer(c: BashCommand) {
+  const version = ++loadVersion
+  drawerCmd.value = c
+  drawerOutput.value = null
+  loadingId.value = c.id
+  const output = await fullOutput(c)
+  if (version !== loadVersion) return
+  drawerOutput.value = props.persisted && c.truncated ? output : null
+  loadingId.value = null
+}
 // The drawer follows the live command (its output can still grow).
 const drawerLive = computed(() =>
   drawerCmd.value ? (props.commands.find((c) => c.id === drawerCmd.value!.id) ?? drawerCmd.value) : null,
@@ -194,15 +244,16 @@ function drawerSub(c: BashCommand): string {
         <p v-else class="rounded-md border border-border/70 bg-muted/40 px-2 py-1.5 text-[10.5px] text-muted-foreground">
           {{ c.status === 'running' ? t('sidePanels.bash.runningOutput') : t('sidePanels.bash.noOutput') }}
         </p>
+        <p v-if="c.truncated" class="text-[10px] text-muted-foreground">{{ t('sidePanels.bash.truncated') }}</p>
         <div class="flex items-center gap-1">
-          <Button variant="outline" size="xs" @click="copy(c)">{{ t('sidePanels.bash.copy') }}</Button>
+          <Button variant="outline" size="xs" :disabled="loadingId === c.id" @click="copy(c)">{{ loadingId === c.id ? t('sidePanels.bash.loading') : t('sidePanels.bash.copy') }}</Button>
           <Button variant="outline" size="xs" @click="emit('showInChat', c.id)">{{ t('sidePanels.bash.showInChat') }}</Button>
           <Button
             variant="ghost"
             size="icon-sm"
             :title="t('sidePanels.bash.fullOutput')"
             :aria-label="t('sidePanels.bash.fullOutput')"
-            @click="drawerCmd = c"
+            @click="openDrawer(c)"
           >
             <Maximize2 class="h-3 w-3" :stroke-width="2" />
           </Button>
@@ -218,16 +269,17 @@ function drawerSub(c: BashCommand): string {
     {{ t('sidePanels.bash.footer', { count: summary.count, failed: summary.failed, total: turnDuration(summary.totalMs) || '0s' }) }}
   </div>
 
-  <Drawer :open="!!drawerLive" size="xl" @close="drawerCmd = null">
+  <Drawer :open="!!drawerLive" size="xl" @close="drawerCmd = null; loadVersion++; loadingId = null">
     <template #header>
       <div v-if="drawerLive" class="min-w-0 flex-1">
         <code class="block font-mono text-xs [overflow-wrap:anywhere]">{{ drawerLive.command }}</code>
         <div class="mt-0.5 text-[11px] text-muted-foreground">{{ drawerSub(drawerLive) }}</div>
       </div>
     </template>
+    <p v-if="drawerLive && loadingId === drawerLive.id" class="m-4 text-xs text-muted-foreground">{{ t('sidePanels.bash.loading') }}</p>
     <pre
-      v-if="drawerLive"
+      v-else-if="drawerLive"
       class="m-4 overflow-auto rounded-md border border-border/70 bg-muted/40 px-3 py-2 font-mono text-[11px] leading-relaxed text-foreground/80"
-    ><template v-for="(part, si) in highlightSegments(drawerLive.output, query)" :key="si"><mark v-if="part.match" class="rounded-sm bg-warning/30 text-inherit">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></pre>
+    ><template v-for="(part, si) in highlightSegments(drawerOutput ?? drawerLive.output, query)" :key="si"><mark v-if="part.match" class="rounded-sm bg-warning/30 text-inherit">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></pre>
   </Drawer>
 </template>

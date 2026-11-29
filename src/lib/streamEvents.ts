@@ -191,7 +191,7 @@ export type StreamEntry =
       input: unknown
       displayName?: string
       serverDisplayName?: string
-      result?: { content: string; is_error: boolean }
+      result?: { content: string; is_error: boolean; exit_code?: number; truncated?: boolean }
       ts?: number
       /** When the tool_result arrived (same derivation as `ts`). */
       resultTs?: number
@@ -542,7 +542,7 @@ export function applyStreamEvent(
           if (entry && entry.kind === 'tool') {
             state.entries[idx] = {
               ...entry,
-              result: { content: text, is_error: isError },
+              result: { content: text, is_error: isError, ...(typeof b.exit_code === 'number' ? { exit_code: b.exit_code } : {}), ...(b.truncated === true ? { truncated: true } : {}) },
               ...(ts !== undefined ? { resultTs: ts } : {}),
             }
           }

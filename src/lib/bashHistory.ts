@@ -24,7 +24,9 @@ export interface BashCommand {
   /** The tool_result text, plus any `BashOutput` reads of a background run. */
   output: string
   status: BashStatus
-  /** Claude reports `Exit code N` on failure; Codex only says it failed. */
+  truncated: boolean
+  resultIds: string[]
+  /** Structured exit code when available, otherwise parsed from output. */
   exitCode: number | null
   startedAt: number | null
   endedAt: number | null
@@ -58,7 +60,7 @@ function tag(text: string, name: string): string | null {
 }
 
 /** The readable part of a `BashOutput` reply: its stdout / stderr, else the raw text. */
-function bashOutputText(text: string): string {
+export function bashOutputText(text: string): string {
   const out = tag(text, 'stdout')
   const err = tag(text, 'stderr')
   if (out === null && err === null) return text
@@ -90,7 +92,7 @@ export function bashHistory(entries: readonly StreamEntry[], opts: { live?: bool
       const failed = !!result?.is_error
       const startedAt = tool.ts ?? null
       let status: BashStatus
-      if (result) status = failed ? 'failed' : background ? 'background' : 'success'
+      if (result) status = failed ? 'failed' : background ? (live ? 'background' : 'interrupted') : 'success'
       else status = live ? 'running' : 'interrupted'
       const endedAt = result && !background ? (tool.resultTs ?? null) : null
       const cmd: BashCommand = {
@@ -100,7 +102,9 @@ export function bashHistory(entries: readonly StreamEntry[], opts: { live?: bool
         background,
         output: content,
         status,
-        exitCode: failed ? parseExitCode(content) : result && !background ? 0 : null,
+        truncated: !!result?.truncated,
+        resultIds: result ? [tool.id] : [],
+        exitCode: result?.exit_code ?? (failed ? parseExitCode(content) : result && !background ? 0 : null),
         startedAt,
         endedAt,
         durationMs: startedAt !== null && endedAt !== null ? Math.max(0, endedAt - startedAt) : null,
@@ -112,6 +116,8 @@ export function bashHistory(entries: readonly StreamEntry[], opts: { live?: bool
       const input = obj(tool.input)
       const target = byShellId.get(str(input.bash_id) || str(input.shell_id))
       if (!target || !tool.result) continue
+      target.resultIds.push(tool.id)
+      target.truncated ||= !!tool.result.truncated
       const text = tool.result.content
       target.output = appendOutput(target.output, bashOutputText(text))
       // A poll that saw the command end settles it.

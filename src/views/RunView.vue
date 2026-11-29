@@ -726,11 +726,18 @@ async function loadHistoryToolEntries(runId: string) {
 // panel's source for a persisted run. Same fire-and-forget contract as
 // `loadHistoryToolEntries`; a live run reads `liveEntries` instead.
 const historyBashEntries = shallowRef<StreamEntry[]>([])
+const historyBashOffsets = new Map<string, number>()
 async function loadHistoryBashEntries(runId: string) {
+  historyBashOffsets.clear()
   try {
     const records = await runsStore.getRunBashRecords(runId)
     if (viewingLogRunId.value !== runId) return
-    historyBashEntries.value = parseStreamLogWindow(records).entries
+    historyBashOffsets.clear()
+    for (const record of records) {
+      const parsed = parseStreamLogWindow([record.json])
+      for (const entry of parsed.entries) if (entry.kind === 'tool') historyBashOffsets.set(entry.id, record.offset)
+    }
+    historyBashEntries.value = parseStreamLogWindow(records.map((r) => r.json)).entries
   } catch {
     if (viewingLogRunId.value === runId) historyBashEntries.value = []
   }
@@ -1798,6 +1805,7 @@ const sidePanels = computed<SidePanelDef[]>(() => {
       labelKey: 'sidePanels.workers.name',
       icon: Network,
       count: conductorWorkers.value.length,
+      alert: conductorWorkers.value.some((w) => w.status === 'failed' || w.status === 'error' || w.status === 'errored'),
       component: WORKER_PANEL,
       props: {
         workers: conductorWorkers.value,
@@ -1855,7 +1863,7 @@ const sidePanels = computed<SidePanelDef[]>(() => {
     count: bash.length,
     alert: bash.some((c) => c.status === 'failed'),
     component: BASH_PANEL,
-    props: { commands: bash, session: sidePanelSession.value },
+    props: { commands: bash, session: sidePanelSession.value, runId: currentRunId.value, persisted: isViewingHistory.value },
     on: { showInChat: (id: string) => void showToolInChat(id) },
   })
   return panels
@@ -1904,20 +1912,24 @@ onBeforeUnmount(() => {
 })
 
 // Bash panel → "Show in chat": scroll the chat to that tool step and flash it.
-// A persisted run only holds a window of its log, so page back until the step
-// is in (like a jump to an early prompt).
+// A persisted run jumps directly to the tool record outside the loaded window.
 const TOOL_FLASH = ['ring-2', 'ring-primary/40', 'rounded-md']
 async function showToolInChat(toolId: string) {
   const find = () =>
     turnScrollEl.value?.querySelector<HTMLElement>(`[data-tool-id="${CSS.escape(toolId)}"]`) ?? null
+  const runId = currentRunId.value
   let el = find()
-  let guard = 0
-  while (!el && isViewingHistory.value && historyHasMore.value && !historyLoadingMore.value && guard < 200) {
-    await showEarlierHistory()
-    await nextTick()
-    el = find()
-    guard++
+  if (!el && isViewingHistory.value) {
+    const offset = historyBashOffsets.get(toolId)
+    if (offset !== undefined) {
+      await jumpToHistoryOffset(offset)
+      if (currentRunId.value !== runId) return
+      await nextTick()
+      if (currentRunId.value !== runId) return
+      el = find()
+    }
   }
+  if (currentRunId.value !== runId) return
   if (!el) {
     toast.info(t('sidePanels.bash.notInChat'))
     return

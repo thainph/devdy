@@ -43,6 +43,8 @@
     "copyFailed": "Couldn't copy to the clipboard",
     "showInChat": "Show in chat",
     "notInChat": "That step isn't loaded in the chat.",
+    "truncated": "Output truncated — open full output",
+    "loading": "Loading…",
     "fullOutput": "Open the full output",
     "empty": "This session hasn't run any commands yet.",
     "noMatch": "No command matches the filter.",
