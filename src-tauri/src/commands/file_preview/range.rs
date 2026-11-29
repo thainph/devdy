@@ -10,7 +10,9 @@ use std::{
     sync::{Arc, Mutex},
     time::SystemTime,
 };
+
 const MAX_SIZE: u64 = 1024 * 1024 * 1024;
+
 #[derive(Clone)]
 struct Index {
     path: PathBuf,
@@ -19,8 +21,12 @@ struct Index {
     encoding: &'static Encoding,
     starts: Arc<Vec<u64>>,
 }
+
+/// Cached line indexes for recently accessed files.
 #[derive(Default, Clone)]
 pub struct LargeFileCache(Arc<Mutex<VecDeque<Index>>>);
+
+/// Metadata returned after indexing a file.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IndexResult {
@@ -28,11 +34,14 @@ pub struct IndexResult {
     size: u64,
     encoding: &'static str,
 }
+
+/// Zero-based line and Unicode character column of a match.
 #[derive(Serialize)]
 pub struct SearchMatch {
     line: usize,
     col: usize,
 }
+
 fn resolve(project: &str, file: &str) -> Result<PathBuf, String> {
     let root = Path::new(project)
         .canonicalize()
@@ -47,6 +56,7 @@ fn resolve(project: &str, file: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 // TODO(merge): replace with encoding::detect
+
 fn detect_encoding(sample: &[u8]) -> &'static Encoding {
     if sample.starts_with(&[0xff, 0xfe]) {
         return UTF_16LE;
@@ -75,6 +85,7 @@ fn detect_encoding(sample: &[u8]) -> &'static Encoding {
     d.feed(sample, true);
     d.guess(None, true)
 }
+
 fn get_index(
     cache: &LargeFileCache,
     path: PathBuf,
@@ -167,20 +178,25 @@ fn get_index(
     c.truncate(4);
     Ok(i)
 }
+
 fn lines(i: &Index, start: usize, count: usize) -> Result<Vec<String>, String> {
     if start >= i.starts.len() {
         return Ok(vec![]);
     }
     let end = start.saturating_add(count).min(i.starts.len());
     let mut f = File::open(&i.path).map_err(|e| e.to_string())?;
-    let mut out = Vec::new();
+    let from = i.starts[start];
+    let to = i.starts.get(end).copied().unwrap_or(i.size);
+    f.seek(SeekFrom::Start(from)).map_err(|e| e.to_string())?;
+    let mut b = vec![0; (to - from) as usize];
+    f.read_exact(&mut b).map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(end - start);
     for n in start..end {
-        let from = i.starts[n];
-        let to = i.starts.get(n + 1).copied().unwrap_or(i.size);
-        f.seek(SeekFrom::Start(from)).map_err(|e| e.to_string())?;
-        let mut b = vec![0; (to - from) as usize];
-        f.read_exact(&mut b).map_err(|e| e.to_string())?;
-        let (s, _) = i.encoding.decode_without_bom_handling(&b);
+        let line_start = (i.starts[n] - from) as usize;
+        let line_end = (i.starts.get(n + 1).copied().unwrap_or(i.size) - from) as usize;
+        let (s, _) = i
+            .encoding
+            .decode_without_bom_handling(&b[line_start..line_end]);
         out.push(
             s.strip_suffix("\r\n")
                 .or_else(|| s.strip_suffix('\n'))
@@ -190,6 +206,7 @@ fn lines(i: &Index, start: usize, count: usize) -> Result<Vec<String>, String> {
     }
     Ok(out)
 }
+
 fn search(
     i: &Index,
     q: &str,
@@ -210,8 +227,23 @@ fn search(
     if limit == 0 {
         return Ok(out);
     }
-    for start in (0..i.starts.len()).step_by(1024) {
-        for (offset, s) in lines(i, start, 1024)?.into_iter().enumerate() {
+    const BATCH_BYTES: u64 = 8 * 1024 * 1024;
+    let mut start = 0;
+    while start < i.starts.len() {
+        let max_offset = i.starts[start].saturating_add(BATCH_BYTES);
+        let end = i
+            .starts
+            .partition_point(|&offset| offset <= max_offset)
+            .max(start + 1);
+        // A single long line may exceed the batch size; it must remain intact for regex matching.
+        let end = if i.starts.get(end).copied().unwrap_or(i.size) - i.starts[start] > BATCH_BYTES
+            && end > start + 1
+        {
+            end - 1
+        } else {
+            end
+        };
+        for (offset, s) in lines(i, start, end - start)?.into_iter().enumerate() {
             for m in re.find_iter(&s) {
                 out.push(SearchMatch {
                     line: start + offset,
@@ -222,9 +254,11 @@ fn search(
                 }
             }
         }
+        start = end;
     }
     Ok(out)
 }
+
 fn bytes(path: &Path, offset: u64, len: usize) -> Result<String, String> {
     if len > 65536 {
         return Err("Maximum read length is 64 KB".into());
@@ -237,6 +271,7 @@ fn bytes(path: &Path, offset: u64, len: usize) -> Result<String, String> {
         .map_err(|e| e.to_string())?;
     Ok(STANDARD.encode(b))
 }
+
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
@@ -244,6 +279,8 @@ async fn blocking<T: Send + 'static>(
         .await
         .map_err(|e| e.to_string())?
 }
+
+/// Index a file for paged reads.
 #[tauri::command]
 pub async fn index_lines(
     project_path: String,
@@ -267,6 +304,8 @@ pub async fn index_lines(
     })
     .await
 }
+
+/// Read decoded lines from an indexed file.
 #[tauri::command]
 pub async fn read_lines(
     project_path: String,
@@ -282,6 +321,8 @@ pub async fn read_lines(
     })
     .await
 }
+
+/// Find matches in a file without transferring its contents.
 #[tauri::command]
 pub async fn search_file(
     project_path: String,
@@ -299,6 +340,8 @@ pub async fn search_file(
     })
     .await
 }
+
+/// Read up to 64 KiB and return the bytes as base64.
 #[tauri::command]
 pub async fn read_bytes(
     project_path: String,
@@ -356,6 +399,105 @@ mod tests {
         let path = fixture(&data);
         let i = get_index(&LargeFileCache::default(), path.clone(), None, MAX_SIZE).unwrap();
         assert_eq!(lines(&i, 0, 10).unwrap(), ["first", "second"]);
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn empty_lines_bom_and_utf16be() {
+        for (data, expected) in [
+            (&b""[..], vec![]),
+            (&b"\n\nend"[..], vec!["", "", "end"]),
+            (&b"\xef\xbb\xbffirst\r\nlast"[..], vec!["first", "last"]),
+        ] {
+            let path = fixture(data);
+            let i = get_index(&LargeFileCache::default(), path.clone(), None, MAX_SIZE).unwrap();
+            assert_eq!(lines(&i, 0, 20).unwrap(), expected);
+            assert!(lines(&i, 0, 0).unwrap().is_empty());
+            std::fs::remove_file(path).unwrap();
+        }
+        let mut data = vec![0xfe, 0xff];
+        for c in "one\r\n\ntwo".encode_utf16() {
+            data.extend(c.to_be_bytes());
+        }
+        let path = fixture(&data);
+        let i = get_index(&LargeFileCache::default(), path.clone(), None, MAX_SIZE).unwrap();
+        assert_eq!(lines(&i, 0, 10).unwrap(), ["one", "", "two"]);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn lru_and_encoding_override() {
+        let cache = LargeFileCache::default();
+        let paths: Vec<_> = (0..5).map(|_| fixture(b"a\nb")).collect();
+        for path in &paths[..4] {
+            get_index(&cache, path.clone(), None, MAX_SIZE).unwrap();
+        }
+        get_index(&cache, paths[0].clone(), None, MAX_SIZE).unwrap();
+        get_index(&cache, paths[4].clone(), None, MAX_SIZE).unwrap();
+        let c = cache.0.lock().unwrap();
+        assert_eq!(c.len(), 4);
+        assert!(!c.iter().any(|i| i.path == paths[1]));
+        assert!(c.iter().any(|i| i.path == paths[0]));
+        drop(c);
+        let utf16 = get_index(&cache, paths[0].clone(), Some("utf-16le"), MAX_SIZE).unwrap();
+        assert_eq!(utf16.encoding, UTF_16LE);
+        assert_eq!(utf16.starts.len(), 1);
+        let utf8 = get_index(&cache, paths[0].clone(), Some("utf-8"), MAX_SIZE).unwrap();
+        assert_eq!(utf8.starts.len(), 2);
+        for path in paths {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn search_boundaries_and_guards() {
+        let path = fixture("é猫Ab ab\nAB".as_bytes());
+        let i = get_index(&LargeFileCache::default(), path.clone(), None, MAX_SIZE).unwrap();
+        let matches = search(&i, "ab", false, false, 2).unwrap();
+        assert_eq!(
+            matches.iter().map(|m| (m.line, m.col)).collect::<Vec<_>>(),
+            [(0, 2), (0, 5)]
+        );
+        assert_eq!(search(&i, "a.", true, true, 10).unwrap().len(), 1);
+        assert!(search(&i, "[", true, true, 10).is_err());
+        assert!(search(&i, "ab", false, false, 0).unwrap().is_empty());
+        assert_eq!(bytes(&path, i.size, 10).unwrap(), "");
+        assert_eq!(bytes(&path, i.size + 1, 10).unwrap(), "");
+        assert!(bytes(&path, 0, 65537).is_err());
+        assert!(get_index(&LargeFileCache::default(), path.clone(), None, i.size - 1).is_err());
+        assert!(get_index(&LargeFileCache::default(), path.clone(), None, i.size).is_ok());
+        assert!(resolve(path.parent().unwrap().to_str().unwrap(), "/etc/hosts").is_err());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    #[ignore]
+    fn perf_index_and_search_200mb() {
+        use std::time::Instant;
+        let path = fixture(b"");
+        let mut file = File::create(&path).unwrap();
+        let line = b"2026-11-30 INFO request completed successfully with status 200\n";
+        let mut block = Vec::new();
+        while block.len() < 1024 * 1024 {
+            block.extend_from_slice(line);
+        }
+        for _ in 0..200 {
+            file.write_all(&block).unwrap();
+        }
+        file.flush().unwrap();
+        let size = file.metadata().unwrap().len();
+        drop(file);
+        let now = Instant::now();
+        let i = get_index(&LargeFileCache::default(), path.clone(), None, MAX_SIZE).unwrap();
+        let indexing = now.elapsed();
+        let now = Instant::now();
+        assert!(search(&i, "not-present-anywhere", false, true, 1)
+            .unwrap()
+            .is_empty());
+        let searching = now.elapsed();
+        eprintln!(
+            "size={size} bytes, lines={}, index={indexing:?}, search={searching:?}",
+            i.starts.len()
+        );
         std::fs::remove_file(path).unwrap();
     }
 }
