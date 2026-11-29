@@ -191,8 +191,10 @@ export type StreamEntry =
       input: unknown
       displayName?: string
       serverDisplayName?: string
-      result?: { content: string; is_error: boolean }
+      result?: { content: string; is_error: boolean; exit_code?: number; truncated?: boolean }
       ts?: number
+      /** When the tool_result arrived (same derivation as `ts`). */
+      resultTs?: number
     }
   | {
       kind: 'result'
@@ -538,7 +540,11 @@ export function applyStreamEvent(
           // A new object, not a mutation: live entries are shallow-reactive (only
           // slot writes are tracked) and StreamLog's v-memo keys on identity.
           if (entry && entry.kind === 'tool') {
-            state.entries[idx] = { ...entry, result: { content: text, is_error: isError } }
+            state.entries[idx] = {
+              ...entry,
+              result: { content: text, is_error: isError, ...(typeof b.exit_code === 'number' ? { exit_code: b.exit_code } : {}), ...(b.truncated === true ? { truncated: true } : {}) },
+              ...(ts !== undefined ? { resultTs: ts } : {}),
+            }
           }
         }
       } else if (b.type === 'text') {

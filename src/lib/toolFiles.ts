@@ -55,6 +55,68 @@ export function toolFileTarget(input: unknown): string | null {
   return toolFileTargets(input)[0] ?? null
 }
 
+export type FileWriteAction = 'write' | 'edit'
+
+// Higher = more significant; a file shows the strongest action seen for it.
+const ACTION_RANK: Record<FileWriteAction, number> = { edit: 0, write: 1 }
+
+/**
+ * Whether a tool writes files, and how. Only tools that produce or change a
+ * file on disk count — read-only ones (Read, Grep, Glob…) never do: the
+ * changed-files list answers "what did this session write", not "what did it
+ * look at". That also keeps `path` safe to read in `toolFileTargets`, since
+ * search tools, where it names a directory, are filtered out here first.
+ */
+export function writeActionOf(name: string): FileWriteAction | null {
+  const n = (name || '').toLowerCase()
+  if (n === 'write') return 'write'
+  // Edit, MultiEdit, NotebookEdit, and the `Edit` alias Codex runs are mapped to.
+  if (n.includes('edit')) return 'edit'
+  return null
+}
+
+export interface ChangedFile {
+  path: string
+  name: string
+  dir: string
+  action: FileWriteAction
+  /** How many tool calls touched it. */
+  count: number
+}
+
+/**
+ * Every file a session wrote, in first-touched order. A rejected or failed
+ * write never reached the disk and is skipped; a call still waiting for its
+ * result is listed (optimistic while streaming).
+ */
+export function changedFiles(
+  entries: readonly { kind: string; name?: string; input?: unknown; result?: { is_error: boolean } }[],
+): ChangedFile[] {
+  const map = new Map<string, ChangedFile>()
+  for (const e of entries) {
+    if (e.kind !== 'tool') continue
+    const action = writeActionOf(e.name ?? '')
+    if (!action || e.result?.is_error) continue
+    for (const path of toolFileTargets(e.input)) {
+      const existing = map.get(path)
+      if (existing) {
+        existing.count++
+        if (ACTION_RANK[action] > ACTION_RANK[existing.action]) existing.action = action
+      } else {
+        const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+        map.set(path, {
+          path,
+          name: slash >= 0 ? path.slice(slash + 1) : path,
+          dir: slash >= 0 ? path.slice(0, slash) : '',
+          action,
+          count: 1,
+        })
+      }
+    }
+  }
+  return [...map.values()]
+}
+
 /** One rendered diff block: a before/after pair, tagged with its file. */
 export interface DiffPart {
   before: string

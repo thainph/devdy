@@ -814,7 +814,7 @@ function emitItem(item) {
         ? 'Rejected by user — command was not run.'
         : (item.aggregatedOutput != null ? String(item.aggregatedOutput) : '')
       out({ type: 'user', message: { role: 'user', content: [
-        { type: 'tool_result', tool_use_id: item.id, content: output, is_error: isError },
+        { type: 'tool_result', tool_use_id: item.id, content: output, is_error: isError, ...(item.exitCode != null ? { exit_code: item.exitCode } : {}) },
       ] } })
       break
     }

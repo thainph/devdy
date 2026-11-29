@@ -428,6 +428,21 @@ export const useRunsStore = defineStore('runs', () => {
   }
 
   /**
+   * The run's `Bash` / `BashOutput` calls and their results (output capped to
+   * its first and last 16 KB) with each record's timestamp, as Claude-shaped
+   * records for `parseStreamLogWindow`. Scanned in Rust like
+   * `getRunToolRecords`; backs the Bash commands panel of a persisted run.
+   */
+  async function getRunBashRecords(run_id: string): Promise<{ offset: number; json: string }[]> {
+    const r = await invoke<{ records: { offset: number; json: string }[] }>('get_run_bash_records', { runId: run_id })
+    return r.records
+  }
+
+  async function getRunToolResult(run_id: string, tool_use_id: string): Promise<string> {
+    return invoke<string>('get_run_tool_result', { runId: run_id, toolUseId: tool_use_id })
+  }
+
+  /**
    * Every `type: "user"` prompt in the run, pruned to just text/image stubs,
    * each with the byte offset it starts at (so the viewer can jump straight to
    * it with a forward read). Scanned in Rust so the whole log never crosses IPC
@@ -656,7 +671,7 @@ export const useRunsStore = defineStore('runs', () => {
     runs, loading, loadedProjectId, runMeta, orderStale,
     fetchRuns, sortRuns, refreshMeta, ensureConductorMeta, fetchIssue, fetchPr,
     startRun, rerunRun, refetchRun, cancelRun, resumeRun,
-    getRunLog, getRunLogRevision, getRunLogPage, getRunLogForward, getRunLogPath, getRunToolRecords, getRunUserRecords, readRunInput,
+    getRunLog, getRunLogRevision, getRunLogPage, getRunLogForward, getRunLogPath, getRunToolRecords, getRunBashRecords, getRunToolResult, getRunUserRecords, readRunInput,
     respondPermission, listPendingPermissions, listLiveRuns, sendUserMessage, endRunInput,
     listProjectFiles, readProjectFile, writeProjectFile, listDir,
     createDir, createFile, renameEntry, deleteEntry, copyEntry, moveEntry, importExternalEntries,

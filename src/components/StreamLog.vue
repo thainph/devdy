@@ -876,13 +876,15 @@ function toolResult(e: StreamEntry): unknown {
          its height changes every chunk, which makes the placeholder thrash. -->
     <!-- `data-user-turn` marks the reader's landmarks: the turn navigator in
          RunView walks these to jump between the user's own messages. On the
-         wrapper, not the bubble, so the jump lands on the top of the turn. -->
+         wrapper, not the bubble, so the jump lands on the top of the turn.
+         `data-tool-id` anchors a tool step for the Bash panel's "Show in chat". -->
     <div
       v-for="(entry, i) in entries"
       :key="keyOf(entry)"
       v-memo="[i === streamingTextIndex ? -1 : entry, entry.kind === 'user' && canEditMessages, toolResult(entry), expanded[keyOf(entry)], expandedCompacts.has(keyOf(entry)), copiedCmd[keyOf(entry)], fullOutput.has(keyOf(entry)), fileMatcher, entry.kind === 'user' ? i : -1, entry.kind === 'user' && keyOf(entry) === lastUserKey, running && i !== entries.length - 1, running && i === entries.length - 1, i === streamingTextIndex ? shownLength : -1, dividerDep(entry), locale]"
       v-entry-size
       :data-user-turn="entry.kind === 'user' ? i : undefined"
+      :data-tool-id="entry.kind === 'tool' ? entry.id : undefined"
       :class="{ 'stream-entry': running && i !== entries.length - 1 }"
       :data-step="entry.kind === 'tool' || entry.kind === 'thinking' ? entry.kind : undefined"
       :style="entry.kind === 'tool' ? { '--step-color': entry.result?.is_error ? 'hsl(var(--destructive))' : toolStyle(entry.name).dot } : undefined"

@@ -15,18 +15,8 @@
   "noWorkers": "No workers spawned yet.",
   "needsPermission": "Needs permission",
   "backToConductor": "Back to session",
-  "collapse": "Collapse",
-  "expand": "Expand",
-  "timeline": "Timeline",
-  "noEvents": "No control-plane events yet.",
-  "event": {
-    "spawn": "Spawned {role} ({id})",
-    "send": "Follow-up to {id}",
-    "cancel": "Cancelled {id}"
-  },
   "justStarted": "<1m",
   "runningSince": "Running since {time}",
-  "resizeTimeline": "Drag to resize the timeline",
   "settings": "Worker settings",
   "maxWorkersLabel": "Worker limit",
   "maxWorkersHint": "At most at once",

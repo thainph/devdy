@@ -57,12 +57,6 @@
     "copied": "Copied",
     "copy": "Copy"
   },
-  "mentionedFiles": {
-    "edit": "edit",
-    "write": "create",
-    "countTitle": "{count} files changed in this session",
-    "filesInSession": "Files changed ({count})"
-  },
   "context": {
     "compactTitle": "Compact the conversation to free up context (sends /compact)",
     "fiveHourTitle": "claude.ai subscription 5-hour usage window"
