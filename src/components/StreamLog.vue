@@ -125,6 +125,7 @@ interface ToolStyle {
   iconClass: string
   nameClass: string
   barClass: string // left accent border color
+  dot: string // the same colour as a CSS value (timeline dot in skins that draw one)
 }
 
 const DEFAULT_TOOL_STYLE: ToolStyle = {
@@ -132,34 +133,35 @@ const DEFAULT_TOOL_STYLE: ToolStyle = {
   iconClass: 'text-indigo-400/80',
   nameClass: 'text-indigo-500 dark:text-indigo-300/90',
   barClass: 'border-l-indigo-500/50',
+  dot: 'var(--color-indigo-500)',
 }
 
 function toolStyle(name: string): ToolStyle {
   const n = (name || '').toLowerCase()
   if (n === 'mcp' || n.startsWith('mcp__'))
-    return { icon: Server, iconClass: 'text-teal-400', nameClass: 'text-teal-600 dark:text-teal-300', barClass: 'border-l-teal-500/60' }
+    return { icon: Server, iconClass: 'text-teal-400', nameClass: 'text-teal-600 dark:text-teal-300', barClass: 'border-l-teal-500/60', dot: 'var(--color-teal-500)' }
   if (n === 'bash' || n === 'bashoutput' || n === 'killshell' || n === 'killbash')
-    return { icon: Terminal, iconClass: 'text-emerald-400', nameClass: 'text-emerald-600 dark:text-emerald-300', barClass: 'border-l-emerald-500/60' }
+    return { icon: Terminal, iconClass: 'text-emerald-400', nameClass: 'text-emerald-600 dark:text-emerald-300', barClass: 'border-l-emerald-500/60', dot: 'var(--color-emerald-500)' }
   if (n === 'edit' || n === 'multiedit' || n === 'notebookedit')
-    return { icon: FilePen, iconClass: 'text-amber-400', nameClass: 'text-amber-600 dark:text-amber-300', barClass: 'border-l-amber-500/60' }
+    return { icon: FilePen, iconClass: 'text-amber-400', nameClass: 'text-amber-600 dark:text-amber-300', barClass: 'border-l-amber-500/60', dot: 'var(--color-amber-500)' }
   if (n === 'write')
-    return { icon: FilePlus2, iconClass: 'text-rose-400', nameClass: 'text-rose-600 dark:text-rose-300', barClass: 'border-l-rose-500/60' }
+    return { icon: FilePlus2, iconClass: 'text-rose-400', nameClass: 'text-rose-600 dark:text-rose-300', barClass: 'border-l-rose-500/60', dot: 'var(--color-rose-500)' }
   if (n === 'read')
-    return { icon: FileText, iconClass: 'text-sky-400', nameClass: 'text-sky-600 dark:text-sky-300', barClass: 'border-l-sky-500/60' }
+    return { icon: FileText, iconClass: 'text-sky-400', nameClass: 'text-sky-600 dark:text-sky-300', barClass: 'border-l-sky-500/60', dot: 'var(--color-sky-500)' }
   if (n === 'grep' || n === 'glob')
-    return { icon: Search, iconClass: 'text-violet-400', nameClass: 'text-violet-600 dark:text-violet-300', barClass: 'border-l-violet-500/60' }
+    return { icon: Search, iconClass: 'text-violet-400', nameClass: 'text-violet-600 dark:text-violet-300', barClass: 'border-l-violet-500/60', dot: 'var(--color-violet-500)' }
   if (n === 'webfetch' || n === 'websearch')
-    return { icon: Globe, iconClass: 'text-cyan-400', nameClass: 'text-cyan-600 dark:text-cyan-300', barClass: 'border-l-cyan-500/60' }
+    return { icon: Globe, iconClass: 'text-cyan-400', nameClass: 'text-cyan-600 dark:text-cyan-300', barClass: 'border-l-cyan-500/60', dot: 'var(--color-cyan-500)' }
   if (n === 'todowrite')
-    return { icon: ListTodo, iconClass: 'text-blue-400', nameClass: 'text-blue-600 dark:text-blue-300', barClass: 'border-l-blue-500/60' }
+    return { icon: ListTodo, iconClass: 'text-blue-400', nameClass: 'text-blue-600 dark:text-blue-300', barClass: 'border-l-blue-500/60', dot: 'var(--color-blue-500)' }
   if (n === 'task' || n === 'agent')
-    return { icon: Bot, iconClass: 'text-fuchsia-400', nameClass: 'text-fuchsia-600 dark:text-fuchsia-300', barClass: 'border-l-fuchsia-500/60' }
+    return { icon: Bot, iconClass: 'text-fuchsia-400', nameClass: 'text-fuchsia-600 dark:text-fuchsia-300', barClass: 'border-l-fuchsia-500/60', dot: 'var(--color-fuchsia-500)' }
   if (n === 'askuserquestion')
-    return { icon: MessageCircleQuestion, iconClass: 'text-blue-400', nameClass: 'text-blue-600 dark:text-blue-300', barClass: 'border-l-blue-500/60' }
+    return { icon: MessageCircleQuestion, iconClass: 'text-blue-400', nameClass: 'text-blue-600 dark:text-blue-300', barClass: 'border-l-blue-500/60', dot: 'var(--color-blue-500)' }
   if (n === 'toolsearch')
-    return { icon: Search, iconClass: 'text-teal-400', nameClass: 'text-teal-600 dark:text-teal-300', barClass: 'border-l-teal-500/60' }
+    return { icon: Search, iconClass: 'text-teal-400', nameClass: 'text-teal-600 dark:text-teal-300', barClass: 'border-l-teal-500/60', dot: 'var(--color-teal-500)' }
   if (n === 'exitplanmode')
-    return { icon: ClipboardList, iconClass: 'text-indigo-400', nameClass: 'text-indigo-600 dark:text-indigo-300', barClass: 'border-l-indigo-500/60' }
+    return { icon: ClipboardList, iconClass: 'text-indigo-400', nameClass: 'text-indigo-600 dark:text-indigo-300', barClass: 'border-l-indigo-500/60', dot: 'var(--color-indigo-500)' }
   return DEFAULT_TOOL_STYLE
 }
 
@@ -781,7 +783,7 @@ function toolResult(e: StreamEntry): unknown {
 </script>
 
 <template>
-  <div ref="rootEl" class="space-y-3">
+  <div ref="rootEl" class="stream-log space-y-3">
     <template v-for="(entry, i) in entries" :key="keyOf(entry)">
       <!-- v-memo: freeze a finalized entry so a streamed update to the LAST
            entry (or a tool result attaching, a toggle, a copy flash) never
@@ -812,6 +814,8 @@ function toolResult(e: StreamEntry): unknown {
         v-entry-size
         :data-user-turn="entry.kind === 'user' ? i : undefined"
         :class="{ 'stream-entry': running && i !== entries.length - 1 }"
+        :data-step="entry.kind === 'tool' || entry.kind === 'thinking' ? entry.kind : undefined"
+        :style="entry.kind === 'tool' ? { '--step-color': entry.result?.is_error ? 'hsl(var(--destructive))' : toolStyle(entry.name).dot } : undefined"
         v-memo="[i === streamingTextIndex ? -1 : entry, toolResult(entry), expanded[keyOf(entry)], expandedCompacts.has(keyOf(entry)), copiedCmd[keyOf(entry)], fullOutput.has(keyOf(entry)), fileMatcher, entry.kind === 'user' ? i : -1, entry.kind === 'user' && keyOf(entry) === lastUserKey, running && i === entries.length - 1, i === streamingTextIndex ? shownLength : -1]"
       >
       <!-- System init banner -->
@@ -976,7 +980,7 @@ function toolResult(e: StreamEntry): unknown {
            command in a copyable terminal block, then its output. -->
       <div
         v-else-if="entry.kind === 'tool' && isBash(entry.name)"
-        class="rounded-lg border border-l-[3px] bg-card/80 shadow-sm shadow-black/20 overflow-hidden"
+        class="log-card rounded-lg border border-l-[3px] bg-card/80 shadow-sm shadow-black/20 overflow-hidden"
         :class="entry.result?.is_error
           ? 'border-border border-l-destructive/70'
           : ['border-border', toolStyle(entry.name).barClass]"
@@ -1052,7 +1056,7 @@ function toolResult(e: StreamEntry): unknown {
       <!-- File-editing tool call (Edit / MultiEdit / Write) — unified diff view. -->
       <div
         v-else-if="entry.kind === 'tool' && isEditTool(entry.name)"
-        class="rounded-lg border border-l-[3px] bg-card/80 shadow-sm shadow-black/20 overflow-hidden"
+        class="log-card rounded-lg border border-l-[3px] bg-card/80 shadow-sm shadow-black/20 overflow-hidden"
         :class="entry.result?.is_error
           ? 'border-border border-l-destructive/70'
           : ['border-border', toolStyle(entry.name).barClass]"
@@ -1130,7 +1134,7 @@ function toolResult(e: StreamEntry): unknown {
       <!-- Sub-agent (Task): subagent + goal in header, its report rendered as markdown. -->
       <div
         v-else-if="entry.kind === 'tool' && isAgentTool(entry.name)"
-        class="rounded-lg border border-l-[3px] bg-card/80 shadow-sm shadow-black/20 overflow-hidden"
+        class="log-card rounded-lg border border-l-[3px] bg-card/80 shadow-sm shadow-black/20 overflow-hidden"
         :class="entry.result?.is_error ? 'border-border border-l-destructive/70' : ['border-border', toolStyle(entry.name).barClass]"
       >
         <button class="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-foreground/[0.07] transition-colors cursor-pointer" @click="toggle(entry)">
@@ -1169,7 +1173,7 @@ function toolResult(e: StreamEntry): unknown {
       <!-- AskUserQuestion: questions + options, and the user's answer. -->
       <div
         v-else-if="entry.kind === 'tool' && isAskUserTool(entry.name)"
-        class="rounded-lg border border-l-[3px] bg-card/80 shadow-sm shadow-black/20 overflow-hidden"
+        class="log-card rounded-lg border border-l-[3px] bg-card/80 shadow-sm shadow-black/20 overflow-hidden"
         :class="entry.result?.is_error ? 'border-border border-l-destructive/70' : ['border-border', toolStyle(entry.name).barClass]"
       >
         <button class="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-foreground/[0.07] transition-colors cursor-pointer" @click="toggle(entry)">
@@ -1203,7 +1207,7 @@ function toolResult(e: StreamEntry): unknown {
       <!-- TodoWrite: render the plan as a status checklist. -->
       <div
         v-else-if="entry.kind === 'tool' && isTodoTool(entry.name)"
-        class="rounded-lg border border-l-[3px] bg-card/80 shadow-sm shadow-black/20 overflow-hidden"
+        class="log-card rounded-lg border border-l-[3px] bg-card/80 shadow-sm shadow-black/20 overflow-hidden"
         :class="['border-border', toolStyle(entry.name).barClass]"
       >
         <button class="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-foreground/[0.07] transition-colors cursor-pointer" @click="toggle(entry)">
@@ -1230,7 +1234,7 @@ function toolResult(e: StreamEntry): unknown {
       <!-- ToolSearch: the search query + matched tools. -->
       <div
         v-else-if="entry.kind === 'tool' && isToolSearchTool(entry.name)"
-        class="rounded-lg border border-l-[3px] bg-card/80 shadow-sm shadow-black/20 overflow-hidden"
+        class="log-card rounded-lg border border-l-[3px] bg-card/80 shadow-sm shadow-black/20 overflow-hidden"
         :class="entry.result?.is_error ? 'border-border border-l-destructive/70' : ['border-border', toolStyle(entry.name).barClass]"
       >
         <button class="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-foreground/[0.07] transition-colors cursor-pointer" @click="toggle(entry)">
@@ -1258,7 +1262,7 @@ function toolResult(e: StreamEntry): unknown {
       <!-- WebFetch / WebSearch: fetched content rendered as markdown. -->
       <div
         v-else-if="entry.kind === 'tool' && isWebTool(entry.name)"
-        class="rounded-lg border border-l-[3px] bg-card/80 shadow-sm shadow-black/20 overflow-hidden"
+        class="log-card rounded-lg border border-l-[3px] bg-card/80 shadow-sm shadow-black/20 overflow-hidden"
         :class="entry.result?.is_error ? 'border-border border-l-destructive/70' : ['border-border', toolStyle(entry.name).barClass]"
       >
         <button class="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-foreground/[0.07] transition-colors cursor-pointer" @click="toggle(entry)">
@@ -1290,7 +1294,7 @@ function toolResult(e: StreamEntry): unknown {
       <!-- ExitPlanMode: Claude's proposed plan, rendered as markdown. -->
       <div
         v-else-if="entry.kind === 'tool' && isPlanTool(entry.name)"
-        class="rounded-lg border border-l-[3px] bg-card/80 shadow-sm shadow-black/20 overflow-hidden"
+        class="log-card rounded-lg border border-l-[3px] bg-card/80 shadow-sm shadow-black/20 overflow-hidden"
         :class="['border-border', toolStyle(entry.name).barClass]"
       >
         <button class="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-foreground/[0.07] transition-colors cursor-pointer" @click="toggle(entry)">
@@ -1312,7 +1316,7 @@ function toolResult(e: StreamEntry): unknown {
       <!-- MCP tool / elicitation: server + action are surfaced up front. -->
       <div
         v-else-if="entry.kind === 'tool' && isMcpTool(entry.name)"
-        class="rounded-lg border border-l-[3px] bg-card/80 shadow-sm shadow-black/20 overflow-hidden"
+        class="log-card rounded-lg border border-l-[3px] bg-card/80 shadow-sm shadow-black/20 overflow-hidden"
         :class="entry.result?.is_error ? 'border-border border-l-destructive/70' : ['border-border', toolStyle(entry.name).barClass]"
       >
         <button class="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-foreground/[0.07] transition-colors cursor-pointer" @click="toggle(entry)">
@@ -1366,7 +1370,7 @@ function toolResult(e: StreamEntry): unknown {
       <!-- Tool call -->
       <div
         v-else-if="entry.kind === 'tool'"
-        class="rounded-lg border border-l-[3px] bg-card/80 shadow-sm shadow-black/20 overflow-hidden"
+        class="log-card rounded-lg border border-l-[3px] bg-card/80 shadow-sm shadow-black/20 overflow-hidden"
         :class="entry.result?.is_error
           ? 'border-border border-l-destructive/70'
           : ['border-border', toolStyle(entry.name).barClass]"
