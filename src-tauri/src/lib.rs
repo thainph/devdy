@@ -1,5 +1,6 @@
 mod aws_sandbox;
 mod azure_sandbox;
+mod blocking;
 mod commands;
 mod conductor;
 mod db;
@@ -8,6 +9,7 @@ mod focus;
 mod github;
 mod github_mentions;
 mod gitlab;
+mod http;
 mod inbox_api;
 mod item_links;
 mod pr_inbox;
@@ -204,6 +206,7 @@ pub fn run() {
                 .expect("Failed to create rules dir");
             commands::project_links::set_backup_root(app_data_dir.join("legacy-backups"));
             commands::mcp_packages::set_root(app_data_dir.join("mcp-packages"));
+            runs::sidecar::prewarm_shell_env();
 
             // Persist logs so the credential broker's audit trail and its
             // "broker unreachable / accept error" warnings are actually recorded.
@@ -232,14 +235,21 @@ pub fn run() {
                 let _ = LOG_GUARD.set(guard);
             }
 
+            // Load the consolidated Keychain store on a blocking thread before
+            // the pollers below start, so its one possible prompt never stalls
+            // the first window or an async worker that needs a secret.
+            tauri::async_runtime::spawn_blocking(secrets::preload);
+
             let db_path = app_data_dir.join("data.db");
             let db = tauri::async_runtime::block_on(db::init_db(&db_path))
                 .expect("Failed to initialize database");
-            // One-time, off the startup path: re-derive the usage ledger from
-            // run logs (reads every log, so it can take a while).
+            // One-time, off the startup path: repair / re-price the usage
+            // ledger, then re-derive it from run logs (reads every log, so it
+            // can take a while).
             {
                 let db = db.clone();
                 tauri::async_runtime::spawn(async move {
+                    db::repair_usage_ledger(&db).await;
                     if let Err(e) = runs::model_usage::rebuild_from_logs(&db).await {
                         eprintln!("[usage] ledger rebuild from logs failed: {e}");
                     }

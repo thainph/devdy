@@ -63,12 +63,13 @@ const urlMap = import.meta.glob('../../fox-assets/generated/layers-2_5d/**/*.web
   query: '?url',
   import: 'default',
 }) as Record<string, string>
+// Generated asset manifest (untyped JSON, read field by field below).
 const manifest = Object.values(
   import.meta.glob('../../fox-assets/generated/layers-2_5d/manifest.json', {
     eager: true,
     import: 'default',
   }),
-)[0] as any
+)[0] as any // eslint-disable-line @typescript-eslint/no-explicit-any
 
 function assetUrl(rel: string): string {
   const hit = Object.keys(urlMap).find((k) => k.endsWith('/' + rel))
@@ -233,6 +234,9 @@ type Op = ['t', number, number] | ['r', number] | ['s', number, number]
 // ---------------------------------------------------------------------------
 // Renderer.
 // ---------------------------------------------------------------------------
+/** Frame interval while the fox is resting (~30fps). */
+const IDLE_FRAME_MS = 1000 / 30
+
 export class FoxRenderer {
   private ctx: CanvasRenderingContext2D
   private sprites: Sprites | null = null
@@ -269,7 +273,7 @@ export class FoxRenderer {
     if (!ctx) throw new Error('2D canvas context unavailable')
     this.ctx = ctx
     // Feature-detect ctx.filter (used only for the evolution tint/glow).
-    this.supportsFilter = typeof (ctx as any).filter === 'string'
+    this.supportsFilter = typeof (ctx as { filter?: unknown }).filter === 'string'
   }
 
   async init() {
@@ -327,12 +331,26 @@ export class FoxRenderer {
     const now = performance.now()
     if (!this.startAt) this.startAt = now
     if (!this.stateStartAt) this.stateStartAt = now
+    let lastDraw = 0
     const loop = () => {
       if (!this.running) return
-      this.draw(performance.now())
+      const t = performance.now()
+      // Resting (idle / asleep, silent, no level-up) the motion is slow: ~30fps
+      // looks the same and halves the work, which counts for the desktop pet's
+      // CPU-backed canvas that never stops. Anything livelier draws every frame.
+      // The 2ms slack keeps a 60Hz display on every other frame, not every third.
+      if (t - lastDraw >= (this.isResting() ? IDLE_FRAME_MS - 2 : 0)) {
+        lastDraw = t
+        this.draw(t)
+      }
       this.raf = requestAnimationFrame(loop)
     }
     this.raf = requestAnimationFrame(loop)
+  }
+
+  private isResting(): boolean {
+    const { state, speaking } = this.props
+    return (state === 'idle' || state === 'sleep') && !speaking && !this.isLevelUpActive()
   }
 
   stop() {

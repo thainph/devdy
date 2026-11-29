@@ -611,13 +611,17 @@ function pushRunMeta(): void {
 watch([engineOverride, modelOverride, permissionMode], () => pushRunMeta())
 watch(
   currentRunId,
-  async (id) => {
+  async (id, _prev, onCleanup) => {
     if (metaUnlisten) {
       metaUnlisten()
       metaUnlisten = null
     }
     if (!id) return
-    metaUnlisten = await listen<{
+    // A quick switch (or unmount) while `listen` is pending makes this call
+    // stale: its listener would apply run A's selection to run B. Drop it.
+    let stale = false
+    onCleanup(() => { stale = true })
+    const unlisten = await listen<{
       engine?: string | null
       model?: string | null
       permission_mode?: string | null
@@ -631,6 +635,11 @@ watch(
         applyingRemoteMeta = false
       })
     })
+    if (stale) {
+      unlisten()
+      return
+    }
+    metaUnlisten = unlisten
     // Seed the store with the current selection so a controller pairing right now
     // lands on the correct engine instead of a blank/default.
     pushRunMeta()
@@ -1347,7 +1356,7 @@ async function openRunInBrowser(run: RunRecord) {
   if (url) await openUrl(url)
 }
 
-const { renderText, loadMarkdown } = useMarkdown()
+const { renderText, loadMarkdown, mdReady } = useMarkdown()
 
 // `viewingLogRunId` is set only while showing an on-disk log (it's cleared the
 // moment a run goes live), so its presence alone means we're in history view.
@@ -1432,9 +1441,32 @@ const sourceText = computed(() => {
 })
 
 // Legacy (non-stream) markdown for each view column.
-const liveLegacyHtml = computed(() => liveHasStream.value ? '' : renderText(
-  liveOutputLines.value.map(l => l.text).join('\n')
-))
+// The live one re-renders the WHOLE output, so while lines stream in it is
+// re-parsed at most every LEGACY_RENDER_MS rather than once per line, and a
+// running run skips the markdown memo — every intermediate buffer is a new key
+// that would only evict the entries worth caching.
+const LEGACY_RENDER_MS = 150
+const liveLegacyHtml = shallowRef('')
+let legacyRenderTimer: ReturnType<typeof setTimeout> | undefined
+function renderLiveLegacy() {
+  clearTimeout(legacyRenderTimer)
+  legacyRenderTimer = undefined
+  liveLegacyHtml.value = liveHasStream.value ? '' : renderText(
+    liveOutputLines.value.map(l => l.text).join('\n'),
+    session.value?.status === 'running',
+  )
+}
+// Status too: a finished run re-renders at once, with the memo back on.
+watch([session, liveHasStream, mdReady, () => session.value?.status], renderLiveLegacy, { immediate: true })
+// Keyed on the newest line OBJECT, not the length: once the buffer is at its
+// cap, a push and its trim leave the length unchanged.
+watch(
+  () => liveOutputLines.value[liveOutputLines.value.length - 1],
+  () => {
+    legacyRenderTimer ??= setTimeout(renderLiveLegacy, LEGACY_RENDER_MS)
+  },
+)
+onBeforeUnmount(() => clearTimeout(legacyRenderTimer))
 const historyLegacyHtml = computed(() => historyHasStream.value ? '' : renderText(viewingLog.value))
 
 // Whether the live output is "pinned" to the bottom. We only auto-scroll when
@@ -2176,6 +2208,11 @@ watch(
   { immediate: true },
 )
 
+// Set on unmount. onMounted awaits several loads before it registers its
+// listeners; one that resolves after the view is gone must not attach a
+// listener nothing will ever remove.
+let disposed = false
+
 onMounted(async () => {
   loadMarkdown()
   nextTick(autoResizeComposer)
@@ -2213,6 +2250,7 @@ onMounted(async () => {
     const latest = runsStore.runs[0]
     if (latest) await loadRunLog(latest.id)
   }
+  if (disposed) return
   window.addEventListener('focus', onAppFocus)
   window.addEventListener('pointerup', onWindowPointerUp)
   window.addEventListener('mouseup', onSelectionMouseUp)
@@ -2224,7 +2262,7 @@ onMounted(async () => {
   // carries no paths — we must use the native event, which gives absolute paths.
   // Drops landing on the file explorer belong to it (copied into the folder
   // under the cursor), so the composer ignores those positions.
-  dragDropUnlisten = await getCurrentWebview().onDragDropEvent((event) => {
+  const unlistenDragDrop = await getCurrentWebview().onDragDropEvent((event) => {
     if (!composerVisible.value) return
     const p = event.payload
     const overTree = p.type !== 'leave' && (() => {
@@ -2240,6 +2278,11 @@ onMounted(async () => {
       if (!overTree) void addDroppedPaths(p.paths)
     }
   })
+  if (disposed) {
+    unlistenDragDrop()
+    return
+  }
+  dragDropUnlisten = unlistenDragDrop
 
   // Mirror in any sessions created/continued outside Devdy while it was closed
   // (both engines), then surface them in the sidebar.
@@ -2251,7 +2294,7 @@ onMounted(async () => {
   // Live mirror: the backend watches the shared Claude transcript store and
   // emits this when a session changes (new turns from the CLI / VS Code, or a
   // brand-new external session). Refetch the list and reload the viewed run.
-  sessionsChangedUnlisten = await listen<{ project_id: string; run_id?: string }>(
+  const unlistenSessions = await listen<{ project_id: string; run_id?: string }>(
     'sessions:changed',
     (event) => {
       if (event.payload?.project_id !== projectId.value) return
@@ -2264,6 +2307,8 @@ onMounted(async () => {
       }
     },
   )
+  if (disposed) unlistenSessions()
+  else sessionsChangedUnlisten = unlistenSessions
 })
 
 // When the window regains focus, the run on screen may have been continued
@@ -2301,6 +2346,7 @@ function onAppFocus() {
 onBeforeUnmount(() => scrollMemory.dispose())
 
 onUnmounted(() => {
+  disposed = true
   // Run event listeners live in the liveRuns store, so they intentionally
   // survive this component unmounting — that's what lets runs keep streaming
   // while the user is on another screen.
@@ -2342,11 +2388,13 @@ async function loadInputContent(runId: string) {
   inputContentError.value = null
   inputContent.value = ''
   try {
-    inputContent.value = await runsStore.readRunInput(runId)
+    const content = await runsStore.readRunInput(runId)
+    // Another run's content may have been requested meanwhile — keep that one.
+    if (inputContentRunId.value === runId) inputContent.value = content
   } catch (e) {
-    inputContentError.value = String(e)
+    if (inputContentRunId.value === runId) inputContentError.value = String(e)
   } finally {
-    inputContentLoading.value = false
+    if (inputContentRunId.value === runId) inputContentLoading.value = false
   }
 }
 
@@ -2451,9 +2499,20 @@ async function preflightBudget(engine: string): Promise<boolean | null> {
   return proceed ? true : null
 }
 
+// A second click while the first start is still awaiting (budget check, launch)
+// would be refused by the backend as "already active" — and reset the live view.
+let startingRun = false
 async function handleStartRun() {
-  if (!currentRunId.value) return
-  const id = currentRunId.value
+  if (!currentRunId.value || startingRun) return
+  startingRun = true
+  try {
+    await startRunOnce(currentRunId.value)
+  } finally {
+    startingRun = false
+  }
+}
+
+async function startRunOnce(id: string) {
   const engine = effectiveEngine.value
 
   const override = await preflightBudget(engine)
@@ -2484,6 +2543,11 @@ async function handleStartRun() {
       override,
     )
   } catch (e) {
+    // Another surface (phone, conductor) launched it first: that turn is live.
+    if (String(e).includes('Run is already active')) {
+      setLocalRunStatus(id, 'running', engine)
+      return
+    }
     live.setStatus(id, 'failed')
     setLocalRunStatus(id, 'failed')
     live.appendOutput(id, `Error: ${String(e)}`)
@@ -3627,7 +3691,7 @@ const anyRunWaiting = computed(() => runsStore.runs.some((r) => !!pendingRequest
 let mentionUnlisten: UnlistenFn | null = null
 async function setupMentionBridge() {
   try {
-    mentionUnlisten = await listen<{ projectPath: string; path: string }>(
+    const unlisten = await listen<{ projectPath: string; path: string }>(
       FILE_MENTION_EVENT,
       (e) => {
         const payload = e.payload
@@ -3636,6 +3700,8 @@ async function setupMentionBridge() {
         mentionFileInComposer(payload.path)
       },
     )
+    if (disposed) unlisten()
+    else mentionUnlisten = unlisten
   } catch {
     /* running outside the Tauri shell */
   }
@@ -4138,9 +4204,12 @@ async function loadRunLog(runId: string, opts: { preferDisk?: boolean; force?: b
       }
     }
   } catch (e) {
-    viewingLog.value = String(e)
+    // A failure for a run the user already left must not land on the new one.
+    if (viewingLogRunId.value === runId) viewingLog.value = String(e)
   } finally {
-    historyLoading.value = false
+    // Leave the spinner to a newer history load that took over; a switch to a
+    // live session (`viewingLogRunId` cleared) still needs it reset here.
+    if (viewingLogRunId.value === runId || viewingLogRunId.value === null) historyLoading.value = false
   }
 }
 

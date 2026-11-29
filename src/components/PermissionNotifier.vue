@@ -209,6 +209,8 @@ onBeforeUnmount(() => {
 // Fire a native notification once per new pending request (not on the run the
 // user is already viewing). Prune ids that have left every queue so the same
 // request can re-alert only if it genuinely reappears.
+// Not deep: `pending` is a fresh array whenever any queue head changes, which
+// is all this reads; deep would walk every request's tool input on each change.
 watch(
   [pending, inViewRequestId],
   ([list, inView]) => {
@@ -240,7 +242,6 @@ watch(
       })
     }
   },
-  { deep: true },
 )
 </script>
 

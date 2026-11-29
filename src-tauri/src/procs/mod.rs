@@ -346,6 +346,20 @@ impl ProcTracker {
         (counts, changed)
     }
 
+    /// When nothing is tracked, the counts (and whether they changed) without
+    /// a `ps` scan; `None` when there is something to sample. Checked and
+    /// recorded under one lock, so a concurrent registration is never lost.
+    fn idle_counts(&self) -> Option<(Counts, bool)> {
+        let mut inner = self.lock();
+        if !inner.entries.is_empty() {
+            return None;
+        }
+        let counts = counts_of(&inner, Instant::now());
+        let changed = counts != inner.last_counts;
+        inner.last_counts = counts.clone();
+        Some((counts, changed))
+    }
+
     pub fn counts(&self) -> Counts {
         let inner = self.lock();
         counts_of(&inner, Instant::now())
@@ -668,6 +682,13 @@ pub fn start_sampler<R: tauri::Runtime>(app: AppHandle<R>, tracker: ProcTracker)
                     // Coalesce bursts (a run registers its sidecar and agent).
                     tokio::time::sleep(Duration::from_millis(300)).await;
                 }
+            }
+            // Nothing tracked: no `ps` scan (a registration kicks the loop).
+            if let Some((counts, changed)) = tracker.idle_counts() {
+                if changed {
+                    let _ = app.emit(CHANGED_EVENT, counts);
+                }
+                continue;
             }
             let rows = tokio::task::spawn_blocking(ps::snapshot)
                 .await

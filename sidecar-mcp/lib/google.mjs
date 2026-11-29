@@ -77,15 +77,26 @@ export async function getAccessToken({ refresh = false } = {}) {
   return resp.token;
 }
 
+// Per-request deadline. It covers reading the body too, and fetch reports no
+// upload progress to reset an idle timer on, so uploads and downloads
+// (media/export/attachments, or a raw Response read by the caller) get a
+// generous total: a large Drive file on a slow link must not be cut off. Plain
+// API calls stay short.
+export const API_TIMEOUT_MS = 30_000;
+export const TRANSFER_TIMEOUT_MS = 30 * 60_000;
+const TRANSFER_URL = /[?&]uploadType=|[?&]alt=media|\/export\?|\/attachments\//;
+
 /** Authenticated fetch against a Google API. Throws on non-2xx with a trimmed
  *  body so the model sees the actual error. `raw:true` returns the Response
  *  (for streaming/binary/text downloads); otherwise JSON or text is returned. */
 export async function gapi(url, opts = {}) {
   const { method = 'GET', headers = {}, body, raw = false } = opts;
+  const timeoutMs = opts.timeoutMs || (raw || TRANSFER_URL.test(url) ? TRANSFER_TIMEOUT_MS : API_TIMEOUT_MS);
   const send = async (refresh) => fetch(url, {
     method,
     headers: { Authorization: `Bearer ${await getAccessToken({ refresh })}`, ...headers },
     body,
+    signal: AbortSignal.timeout(timeoutMs),
   });
   let res = await send(false);
   // A cached token can die early (revoked, or the machine slept past its
@@ -136,6 +147,9 @@ export function runServer({ serverInfo, tools, multiAccount = false }) {
   }
 
   const log = (...a) => process.stderr.write(`[${serverInfo.name}-mcp] ${a.join(' ')}\n`);
+  // A stray error in one tool must not take the whole server down.
+  process.on('uncaughtException', (e) => log('uncaught exception:', e && e.stack ? e.stack : e));
+  process.on('unhandledRejection', (e) => log('unhandled rejection:', e && e.stack ? e.stack : e));
   const send = (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`);
   const reply = (id, result) => send({ jsonrpc: '2.0', id, result });
   const replyError = (id, code, message) => send({ jsonrpc: '2.0', id, error: { code, message } });
@@ -198,14 +212,24 @@ export function runServer({ serverInfo, tools, multiAccount = false }) {
     }
   }
 
-  let buffer = '';
+  // Each chunk is scanned once; an unterminated tail waits in `partial`.
+  let partial = [];
+  // Calls still running: stdin closing must not cut them off (mirrors index.mjs).
+  let inflight = 0;
+  let stdinEnded = false;
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (chunk) => {
-    buffer += chunk;
+    let start = 0;
     let nl;
-    while ((nl = buffer.indexOf('\n')) >= 0) {
-      const line = buffer.slice(0, nl).trim();
-      buffer = buffer.slice(nl + 1);
+    while ((nl = chunk.indexOf('\n', start)) >= 0) {
+      let raw = chunk.slice(start, nl);
+      start = nl + 1;
+      if (partial.length) {
+        partial.push(raw);
+        raw = partial.join('');
+        partial = [];
+      }
+      const line = raw.trim();
       if (!line) continue;
       let msg;
       try {
@@ -214,13 +238,23 @@ export function runServer({ serverInfo, tools, multiAccount = false }) {
         log('failed to parse line:', e.message);
         continue;
       }
-      Promise.resolve(handle(msg)).catch((e) => {
-        log('handler crashed:', e && e.stack ? e.stack : e);
-        if (msg && msg.id != null) replyError(msg.id, -32603, 'Internal error');
-      });
+      inflight += 1;
+      Promise.resolve(handle(msg))
+        .catch((e) => {
+          log('handler crashed:', e && e.stack ? e.stack : e);
+          if (msg && msg.id != null) replyError(msg.id, -32603, 'Internal error');
+        })
+        .finally(() => {
+          inflight -= 1;
+          if (stdinEnded && inflight === 0) process.exit(0);
+        });
     }
+    if (start < chunk.length) partial.push(chunk.slice(start));
   });
-  process.stdin.on('end', () => process.exit(0));
+  process.stdin.on('end', () => {
+    stdinEnded = true;
+    if (inflight === 0) process.exit(0);
+  });
   process.on('SIGTERM', () => process.exit(0));
   process.on('SIGINT', () => process.exit(0));
   log('ready');

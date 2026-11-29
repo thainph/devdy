@@ -104,6 +104,9 @@ test('dayDividers: first timed item and every day change', () => {
   assert.deepEqual([...dayDividers(items).keys()], ['b', 'e', 'f'])
   assert.equal(dayDividers(items).get('e'), at(2026, 11, 28, 0, 1))
   assert.equal(dayDividers([]).size, 0)
+  // A precomputed `day` is used as-is (callers cache it per entry).
+  const withDay = items.map((it) => (it.ts === undefined ? it : { ...it, day: dayKey(it.ts) }))
+  assert.deepEqual([...dayDividers(withDay).keys()], ['b', 'e', 'f'])
 })
 
 test('dayLabel: today, yesterday, weekday + dd/mm, year when different', () => {

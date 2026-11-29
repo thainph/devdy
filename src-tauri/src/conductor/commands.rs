@@ -272,6 +272,11 @@ pub async fn start_conductor(
     if let Err(e) =
         start_run_inner(app, db.inner().clone(), registry.inner().clone(), payload).await
     {
+        // Refused because another launch of this run is live or under way: that
+        // one owns the session's status, so don't mark it failed.
+        if e == "Run is already active" {
+            return Err(e);
+        }
         let _ = sqlx::query("UPDATE conductor_sessions SET status = 'failed', finished_at = ? WHERE id = ?")
             .bind(chrono::Utc::now().to_rfc3339())
             .bind(&run_id)
@@ -348,6 +353,18 @@ const LEGACY_TOP_LEVEL_WHERE: &str = "(r.role IS NULL OR r.role NOT IN ('conduct
 /// left to convert. Must run before [`reconnect_running`] so the upgraded
 /// sessions are registered in memory with a live token.
 pub async fn migrate_legacy_sessions(db: &Db) -> Result<u64, String> {
+    // Fast path for every startup after the first: nothing left to convert, so
+    // skip the write transaction.
+    let pending: bool = sqlx::query_scalar(&format!(
+        "SELECT EXISTS (SELECT 1 FROM runs r JOIN projects p ON p.id = r.project_id
+                        WHERE {LEGACY_TOP_LEVEL_WHERE})"
+    ))
+    .fetch_one(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    if !pending {
+        return Ok(0);
+    }
     let now = chrono::Utc::now().to_rfc3339();
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
     sqlx::query(&format!(
@@ -536,12 +553,21 @@ pub async fn set_conductor_max_workers(
     Ok(clamped)
 }
 
-/// On app startup, restore in-memory ownership for conductor sessions that were
-/// still `running` when the app last closed, so a resumed conductor keeps control
-/// of its workers (and its `session_*` tools re-inject with a valid token).
+/// On app startup, restore in-memory ownership for conductor sessions whose run
+/// is live, so a running conductor keeps control of its workers (and its
+/// `session_*` tools keep a valid token).
+///
+/// Only live runs: after `db::reconcile_interrupted_runs` none normally is, so
+/// this registers nothing and sessions are restored lazily — a stopped
+/// conductor is re-registered (fresh token, workers from the DB) by
+/// `ensure_conductor_launch` when it is resumed, or woken by a worker
+/// (`tools::wake_conductor_for_worker`). Registering every historical session
+/// here minted hundreds of unused bearer tokens on each startup.
 pub async fn reconnect_running(db: &Db, conductor: &ConductorState) {
     let sessions = match sqlx::query(
-        "SELECT id, project_id, max_workers FROM conductor_sessions WHERE status = 'running'",
+        "SELECT s.id, s.project_id, s.max_workers FROM conductor_sessions s
+         JOIN runs r ON r.id = s.id
+         WHERE s.status = 'running' AND r.status = 'running'",
     )
     .fetch_all(db)
     .await
@@ -549,24 +575,7 @@ pub async fn reconnect_running(db: &Db, conductor: &ConductorState) {
         Ok(s) => s,
         Err(_) => return,
     };
-    // Every top-level run is a conductor now, so this can be many sessions:
-    // load all worker links in one query instead of one per session.
-    let mut workers_by_conductor: std::collections::HashMap<String, Vec<String>> =
-        std::collections::HashMap::new();
-    if let Ok(rows) = sqlx::query(
-        "SELECT id, conductor_run_id FROM runs WHERE conductor_run_id IS NOT NULL",
-    )
-    .fetch_all(db)
-    .await
-    {
-        for r in &rows {
-            let parent: String = r.get("conductor_run_id");
-            workers_by_conductor
-                .entry(parent)
-                .or_default()
-                .push(r.get::<String, _>("id"));
-        }
-    }
+    let mut registered = 0usize;
     for s in &sessions {
         let id: String = s.get("id");
         // Already registered by a start/resume that raced this startup task:
@@ -574,13 +583,18 @@ pub async fn reconnect_running(db: &Db, conductor: &ConductorState) {
         if conductor.session(&id).is_some() {
             continue;
         }
+        let worker_ids: Vec<String> = sqlx::query_scalar("SELECT id FROM runs WHERE conductor_run_id = ?")
+            .bind(&id)
+            .fetch_all(db)
+            .await
+            .unwrap_or_default();
         let project_id: String = s.get("project_id");
         let max_workers: i64 = s.get("max_workers");
-        let worker_ids = workers_by_conductor.remove(&id).unwrap_or_default();
         conductor.reregister_session(&id, &project_id, max_workers.max(1) as usize, worker_ids);
+        registered += 1;
     }
-    if !sessions.is_empty() {
-        tracing::info!(event = "conductor_reconnected", count = sessions.len());
+    if registered > 0 {
+        tracing::info!(event = "conductor_reconnected", count = registered);
     }
 }
 
@@ -663,11 +677,37 @@ mod tests {
         // Re-running is harmless.
         assert_eq!(migrate_legacy_sessions(&db).await.unwrap(), 0);
 
-        // Upgraded sessions are restored in memory on startup.
+        // Stopped sessions are not restored on startup (no token minted)...
         let cst = ConductorState::new();
         reconnect_running(&db, &cst).await;
+        assert!(cst.token_for("plain").is_none());
+        // ...but on their next launch / resume.
+        ensure_conductor_launch(&db, &cst, "plain").await.unwrap().unwrap();
         assert!(cst.token_for("plain").is_some());
         assert_eq!(cst.session("plain").unwrap().max_workers, DEFAULT_MAX_WORKERS);
+    }
+
+    #[tokio::test]
+    async fn reconnect_restores_only_sessions_of_live_runs() {
+        let db = setup().await;
+        add_run(&db, "live", "session", "running", Some("conductor"), None).await;
+        add_run(&db, "w", "session", "done", Some("worker"), Some("live")).await;
+        add_run(&db, "old", "session", "done", Some("conductor"), None).await;
+        for id in ["live", "old"] {
+            sqlx::query(
+                "INSERT INTO conductor_sessions (id, project_id, goal, status, max_workers, created_at)
+                 VALUES (?, 'p1', '', 'running', 2, '2026-01-01')",
+            )
+            .bind(id)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        let cst = ConductorState::new();
+        reconnect_running(&db, &cst).await;
+        assert!(cst.owns_worker("live", "w"));
+        assert_eq!(cst.session("live").unwrap().max_workers, 2);
+        assert!(cst.session("old").is_none());
     }
 
     #[tokio::test]

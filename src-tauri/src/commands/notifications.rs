@@ -99,7 +99,12 @@ static SET_APP: std::sync::Once = std::sync::Once::new();
 /// them. With many runs these piled up into the hundreds and starved the UI
 /// thread, so past this cap the oldest are withdrawn (which ends their wait as
 /// a plain dismissal).
-const MAX_WAITING: usize = 5;
+const MAX_WAITING: usize = 3;
+
+/// How long a notification waits for its click before it is withdrawn (ending
+/// its 0.5 s poll). By then the user has seen it, or is back in the app, where
+/// the same state is shown.
+const WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// A notification still waiting for its click, identified by what it shows
 /// (the crate's own identifier isn't exposed).
@@ -141,6 +146,15 @@ fn register_waiting(app: &AppHandle, title: &str, body: &str) -> u64 {
         push_capped(&mut queue, entry, MAX_WAITING)
     };
     withdraw(app, evicted);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(WAIT_TIMEOUT).await;
+        let expired: Vec<Waiting> = {
+            let queue = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+            queue.iter().filter(|w| w.id == id).cloned().collect()
+        };
+        withdraw(&app, expired);
+    });
     id
 }
 

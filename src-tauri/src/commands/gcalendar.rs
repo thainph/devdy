@@ -410,7 +410,7 @@ pub async fn list_google_calendars(
     account_ids: Option<Vec<String>>,
 ) -> Result<CalendarListResult, String> {
     let accounts = selected_accounts(db.inner(), account_ids).await?;
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let mut calendars = Vec::new();
     let mut errors = Vec::new();
 
@@ -569,7 +569,7 @@ pub async fn list_google_calendar_events(
     time_max: String,
 ) -> Result<EventsResult, String> {
     let accounts = selected_accounts(db.inner(), account_ids).await?;
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let sem = std::sync::Arc::new(Semaphore::new(MAX_CONCURRENCY));
 
     let account_futs = accounts.into_iter().map(|(id, label)| {
@@ -650,7 +650,7 @@ pub async fn create_google_calendar_event(
     calendar_id: String,
     payload: EventPayload,
 ) -> Result<CalEvent, String> {
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let url = format!(
         "{EVENTS_BASE}/{}/events",
         urlencoding_component(&calendar_id)
@@ -682,7 +682,7 @@ pub async fn update_google_calendar_event(
     event_id: String,
     payload: EventPayload,
 ) -> Result<CalEvent, String> {
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let url = format!(
         "{EVENTS_BASE}/{}/events/{}",
         urlencoding_component(&calendar_id),
@@ -715,7 +715,7 @@ pub async fn delete_google_calendar_event(
     event_id: String,
 ) -> Result<(), String> {
     let _ = &db; // kept for signature symmetry with create/update
-    let client = reqwest::Client::new();
+    let client = crate::http::client();
     let url = format!(
         "{EVENTS_BASE}/{}/events/{}",
         urlencoding_component(&calendar_id),

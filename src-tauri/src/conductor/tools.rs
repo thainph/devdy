@@ -914,10 +914,17 @@ async fn wake_conductor_for_worker(
         return;
     };
 
-    // Only wake a conductor we still track in memory — it has a live token so the
-    // resumed run keeps its `session_*` tools. A finished/forgotten conductor is
-    // left alone.
-    if cst.session(&conductor_run_id).is_none() {
+    // Only wake a conductor tracked in memory — it has a live token so the
+    // resumed run keeps its `session_*` tools. Sessions from before a restart
+    // are registered lazily (see `commands::reconnect_running`): restore one
+    // here, exactly as its resume would, so a worker resumed on its own still
+    // wakes its conductor. A deleted conductor is left alone.
+    if cst.session(&conductor_run_id).is_none()
+        && !matches!(
+            super::commands::ensure_conductor_launch(&db, cst, &conductor_run_id).await,
+            Ok(Some(_))
+        )
+    {
         return;
     }
 

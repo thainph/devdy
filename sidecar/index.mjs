@@ -46,6 +46,7 @@
 import { query } from '@anthropic-ai/claude-agent-sdk'
 import { randomUUID } from 'node:crypto'
 import readline from 'node:readline'
+import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 
@@ -110,6 +111,30 @@ function send(obj) {
   process.stdout.write(JSON.stringify(obj) + '\n')
 }
 
+// Write one SDK message and, when the broker lags (write() returned false),
+// wait until stdout drains before pulling the next one, so a long session can't
+// pile up unbounded output in memory. Unlike awaiting captureUsage() in the
+// query loop (see below), this cannot deadlock: draining depends only on the
+// broker reading, not on this message stream.
+async function writeMessage(message) {
+  if (!process.stdout.write(JSON.stringify(message) + '\n')) {
+    await once(process.stdout, 'drain').catch(() => {})
+  }
+}
+
+// Exit once stdout has drained. On macOS a pipe to the broker is async, so a
+// bare process.exit() drops whatever the broker has not read yet. The hard
+// timer still ends the process if nobody reads at all.
+const EXIT_FLUSH_TIMEOUT_MS = 5000
+let exiting = false
+function exitAfterFlush(code) {
+  if (exiting) return
+  exiting = true
+  process.exitCode = code
+  setTimeout(() => process.exit(code), EXIT_FLUSH_TIMEOUT_MS)
+  process.stdout.write('', () => process.exit(code))
+}
+
 // --- Global safety net -------------------------------------------------------
 // Surface EVERY uncaught failure to the user as a friendly `_devdy_error` (which
 // the broker forwards to the run log as an error line) instead of letting Node
@@ -119,8 +144,8 @@ function reportFatal(err, context) {
   const msg = String(err && err.stack ? err.stack : err)
   try { send({ type: '_devdy_error', error: context ? `${context}: ${msg}` : msg }) } catch {}
 }
-process.on('uncaughtException', (err) => { reportFatal(err, 'Uncaught exception'); setTimeout(() => process.exit(1), 50) })
-process.on('unhandledRejection', (err) => { reportFatal(err, 'Unhandled rejection'); setTimeout(() => process.exit(1), 50) })
+process.on('uncaughtException', (err) => { reportFatal(err, 'Uncaught exception'); exitAfterFlush(1) })
+process.on('unhandledRejection', (err) => { reportFatal(err, 'Unhandled rejection'); exitAfterFlush(1) })
 
 // Liveness heartbeat. Driven by a plain timer — independent of the model or any
 // tool — so the broker can tell a quiet-but-working session (heartbeats keep
@@ -472,7 +497,7 @@ function startQuery(firstText, opts = {}, firstImages) {
       if (pollWhileRunning) startUsagePolling(usagePollMs)
       for await (const message of currentQuery) {
         // Emit raw stream-json so the Rust drain parses it like the CLI output.
-        process.stdout.write(JSON.stringify(message) + '\n')
+        await writeMessage(message)
         // Snapshot plan usage once the session is live (at init the CLI is up
         // and the control channel works; by `result` it's already tearing down).
         // Fire-and-forget — NEVER await here: the control response is multiplexed
@@ -505,12 +530,13 @@ function startQuery(firstText, opts = {}, firstImages) {
 // this process, and a follow-up prompt pushed into the dead queue would vanish
 // silently. Stop reading stdin so Node exits once stdout drains; the broker sees
 // EOF and finishes the run (a follow-up then resumes in a fresh sidecar). The
-// unref'd timer only fires if some stray handle still holds the loop open.
+// unref'd timer only fires if some stray handle still holds the loop open, and
+// even then exits only once stdout has drained (exitAfterFlush).
 function exitAfterSession(code = 0) {
   process.exitCode = code
   rl.close()
   process.stdin.destroy()
-  setTimeout(() => process.exit(code), 2000).unref()
+  setTimeout(() => exitAfterFlush(code), 2000).unref()
 }
 
 function startUsageProbe(opts = {}) {
@@ -545,7 +571,7 @@ function startUsageProbe(opts = {}) {
         closeAfterUsageCapture()
       }
       for await (const message of currentQuery) {
-        process.stdout.write(JSON.stringify(message) + '\n')
+        await writeMessage(message)
         if (message && message.type === 'system' && message.subtype === 'init') {
           requestUsageOnce()
         }

@@ -237,7 +237,12 @@ pub async fn kill_background_process(
 /// leftovers of previous sessions, sampled in the background.
 pub fn install(app: &tauri::App, app_data_dir: &std::path::Path) {
     let tracker = ProcTracker::new(Some(app_data_dir.join("background-processes.json")));
-    super::startup_sweep(&tracker);
+    // Off the startup path (two `ps` scans): the sweep only touches entries of
+    // previous sessions (`Orphan`), so runs registering meanwhile are safe.
+    {
+        let tracker = tracker.clone();
+        std::thread::spawn(move || super::startup_sweep(&tracker));
+    }
     // No run is alive yet, so every per-run ssh-agent (it holds decrypted
     // keys) and scratch dir (config + agent socket) is a leftover of a session
     // that did not shut down cleanly — including ones from before tracking.

@@ -30,5 +30,11 @@
   "sortByName": "Name (A–Z)",
   "sortByUpdated": "Recently edited",
   "sortByAdded": "Recently added",
-  "dockIntoMain": "Dock into main window"
+  "dockIntoMain": "Dock into main window",
+  "errorBoundary": {
+    "title": "This screen hit an error",
+    "body": "Something went wrong while showing it. Retry to load it again.",
+    "retry": "Retry",
+    "loadFailed": "Couldn't load this screen: {error}"
+  }
 }

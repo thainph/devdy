@@ -76,13 +76,17 @@ fn in_devdy_library(path: &Path) -> bool {
 /// Whether git tracks anything at `dest` (a file, or files under a folder) in the project's repo.
 fn git_tracked(root: &Path, dest: &Path) -> bool {
     let Ok(rel) = dest.strip_prefix(root) else { return false };
-    std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["ls-files", "-z", "--"])
-        .arg(rel)
-        .output()
-        .is_ok_and(|o| o.status.success() && !o.stdout.is_empty())
+    // Reached from async commands (apply / sync of skills and rules) through
+    // these sync helpers: keep the async worker free while git runs.
+    crate::blocking::off_worker(|| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["ls-files", "-z", "--"])
+            .arg(rel)
+            .output()
+            .is_ok_and(|o| o.status.success() && !o.stdout.is_empty())
+    })
 }
 
 fn require_project_dir(root: &Path) -> Result<(), String> {

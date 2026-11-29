@@ -49,6 +49,7 @@ import { useToast } from '@/composables/useToast'
 import { useFloatingWindow } from '@/composables/useFloatingWindow'
 import { requestDock } from '@/lib/surfaceDock'
 import { useDockAll } from '@/composables/useDockAll'
+import { useFocusRefresh } from '@/composables/useFocusRefresh'
 import { useProjectsStore } from '@/stores/projects'
 import { useNotesStore, type Note } from '@/stores/notes'
 import { useTodosStore, type Todo } from '@/stores/todos'
@@ -595,6 +596,9 @@ async function reloadAll() {
   }
 }
 
+// MCP sidecar writes (notes_* / todos_*) emit no Tauri event.
+useFocusRefresh(reloadAll, { canRefresh: () => !editing.value })
+
 let reloadTimer: ReturnType<typeof setTimeout> | null = null
 function scheduleReload() {
   if (reloadTimer) clearTimeout(reloadTimer)
@@ -670,21 +674,29 @@ async function dock() {
 }
 useDockAll(dock, !props.embedded)
 
+// Each listener is registered after an await: torn down at once if the view
+// was unmounted meanwhile (a tab closed while it loads), instead of leaking.
+let disposed = false
+function keep(off: UnlistenFn) {
+  if (disposed) off()
+  else unlisten.push(off)
+}
+
 onMounted(async () => {
   void projects.fetchProjects()
   if (kind === 'todo') void focus.start()
   try {
-    unlisten.push(
+    keep(
       // A write elsewhere (capture window, link commands, other windows).
       await listen<{ kind?: string }>(ITEM_CHANGED, (e) => {
         if (!e.payload?.kind || e.payload.kind === kind) scheduleReload()
       }),
     )
-    unlisten.push(
+    keep(
       // "New todo / note" from anywhere: show the form here (lib/itemWindow).
       await listen<ItemCreateRequest>(ITEM_CREATE_REQUEST, (e) => onCreateRequest(e.payload)),
     )
-    unlisten.push(
+    keep(
       // Reopened from the app: re-point the project scope and / or select an item.
       await listen<ItemListSelect>(itemListSelectEvent(kind), (e) => {
         if (e.payload) applySelect(e.payload)
@@ -695,7 +707,7 @@ onMounted(async () => {
     // app.exit() is not routed through it). Embedded, the window is the main
     // one, not ours to hold open.
     if (!props.embedded) {
-      unlisten.push(
+      keep(
         await getCurrentWindow().onCloseRequested(async (e) => {
           if (closing || !editing.value || !bodyRef.value?.dirty) return
           e.preventDefault()
@@ -705,17 +717,13 @@ onMounted(async () => {
         }),
       )
     }
-    // MCP sidecar writes (notes_* / todos_*) emit no Tauri event.
-    unlisten.push(
-      await getCurrentWindow().onFocusChanged(({ payload: focused }) => {
-        if (focused && !editing.value) void reloadAll()
-      }),
-    )
   } catch {
     /* running outside the Tauri shell */
   }
+  if (disposed) return
   await refresh()
   await nextTick()
+  if (disposed) return
   // A stale `id` (deleted since) falls back to the first row.
   const wanted = initialId && allRows.value.some((r) => r.id === initialId) ? initialId : null
   const first = selectedId.value ?? wanted ?? visibleRows.value[0]?.id ?? null
@@ -727,6 +735,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  disposed = true
   if (kind === 'todo') focus.stop()
   if (reloadTimer) clearTimeout(reloadTimer)
   unlisten.forEach((off) => off())

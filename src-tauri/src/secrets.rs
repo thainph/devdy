@@ -1,8 +1,9 @@
 use anyhow::{anyhow, Result};
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::sync::Mutex;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, LazyLock, Mutex, MutexGuard};
 
 const SERVICE_NAME: &str = "vn.papay.devdy";
 
@@ -103,6 +104,58 @@ struct SecretStore {
 /// class of secret it already handles.
 static CACHE: Mutex<Option<SecretStore>> = Mutex::new(None);
 
+/// Serializes the first load so concurrent first callers share ONE Keychain
+/// read (one prompt) without anyone holding `CACHE` while it is in flight.
+static LOAD: Mutex<()> = Mutex::new(());
+
+/// Version stamped on each snapshot of the store, taken under `CACHE` so the
+/// order matches the order of the in-memory changes.
+static VERSION: AtomicU64 = AtomicU64::new(0);
+
+/// Version of the last snapshot written to the Keychain. Writes happen after
+/// `CACHE` is released, so two writers may race: holding this lock while
+/// writing, a snapshot older than the one already written is skipped (the
+/// newer one already contains its change). Lock order: `CACHE` → `WRITTEN`.
+static WRITTEN: Mutex<u64> = Mutex::new(0);
+
+/// Memoized `legacy_exists` answers, `"<provider>:<account_id>"` → exists.
+/// Kept accurate by `take_legacy` / `drop_legacy`, the only code that removes
+/// legacy items.
+static LEGACY_SEEN: LazyLock<Mutex<HashMap<String, bool>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Legacy migrations in progress (`tried_legacy` markers), so a concurrent
+/// caller waits for the read instead of answering "no secret" meanwhile.
+/// Never held while taking `CACHE`.
+static MIGRATING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+static MIGRATED: Condvar = Condvar::new();
+
+/// Claims a legacy migration (taken under `CACHE`, right after `tried_legacy`
+/// records it); releasing it wakes the callers waiting on it.
+struct Migrating(String);
+
+impl Migrating {
+    fn begin(marker: String) -> Self {
+        MIGRATING.lock().unwrap_or_else(|e| e.into_inner()).insert(marker.clone());
+        Migrating(marker)
+    }
+
+    /// Wait until no migration for `marker` is in progress.
+    fn wait(marker: &str) {
+        let mut busy = MIGRATING.lock().unwrap_or_else(|e| e.into_inner());
+        while busy.contains(marker) {
+            busy = MIGRATED.wait(busy).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+impl Drop for Migrating {
+    fn drop(&mut self) {
+        MIGRATING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+        MIGRATED.notify_all();
+    }
+}
+
 enum Provider {
     Github,
     Gitlab,
@@ -130,13 +183,55 @@ fn provider_tag(provider: &Provider) -> &'static str {
 
 /// Load the store into the cache if not already loaded. This is the ONLY place
 /// that may trigger a Keychain password prompt (besides `loaded_strict`).
-fn ensure_loaded(guard: &mut Option<SecretStore>) {
-    if guard.is_some() {
+///
+/// The Keychain read runs WITHOUT `CACHE` held (it can block on a prompt for
+/// as long as the user leaves the dialog open); `LOAD` makes concurrent first
+/// callers wait for that one read instead of each issuing their own.
+fn ensure_loaded() {
+    let _load = LOAD.lock().unwrap_or_else(|e| e.into_inner());
+    if CACHE.lock().map(|g| g.is_some()).unwrap_or(true) {
         return;
     }
     let mut store = read_store().unwrap_or_else(|_| SecretStore { unreadable: true, ..Default::default() });
     drop_legacy_sync(&mut store);
-    *guard = Some(store);
+    if let Ok(mut guard) = CACHE.lock() {
+        if guard.is_none() {
+            *guard = Some(store);
+        }
+    }
+}
+
+/// Lock the cache with the store loaded (`Some`).
+fn lock_loaded() -> Result<MutexGuard<'static, Option<SecretStore>>> {
+    {
+        let guard = CACHE.lock().map_err(|_| anyhow!("secret cache poisoned"))?;
+        if guard.is_some() {
+            return Ok(guard);
+        }
+    }
+    ensure_loaded();
+    CACHE.lock().map_err(|_| anyhow!("secret cache poisoned"))
+}
+
+/// Load the store now, so the one possible Keychain prompt happens up front and
+/// later callers (pollers, the broker on async workers) find it in memory.
+/// Blocking: call from a blocking thread at startup.
+pub fn preload() {
+    ensure_loaded();
+}
+
+/// Apply `f` to the loaded store and persist the result. The change is made
+/// and snapshotted under `CACHE`; the Keychain write happens after it is
+/// released (see `WRITTEN` for ordering).
+fn update<R>(f: impl FnOnce(&mut SecretStore) -> R) -> Result<R> {
+    let (out, pending) = {
+        let mut guard = lock_loaded()?;
+        let store = guard.as_mut().expect("store loaded");
+        let out = f(store);
+        (out, snapshot(store)?)
+    };
+    pending.write()?;
+    Ok(out)
 }
 
 /// The Keychain item, or an empty store when there is none yet. Fails when it
@@ -177,14 +272,41 @@ fn may_migrate_legacy(store: &SecretStore) -> bool {
     !store.unreadable && !cfg!(debug_assertions)
 }
 
-/// Persist the whole store back to the single Keychain item.
-fn persist(store: &SecretStore) -> Result<()> {
+/// A serialized copy of the store, waiting to be written to the Keychain.
+#[must_use]
+struct Pending {
+    version: u64,
+    json: String,
+}
+
+/// Snapshot the store for writing. Call with `CACHE` held (or before the store
+/// is installed) so versions follow the order of the changes.
+fn snapshot(store: &SecretStore) -> Result<Pending> {
     if store.unreadable {
         return Err(anyhow!("keychain unavailable: not overwriting an item this run could not read"));
     }
     let json = serde_json::to_string(store)?;
-    store_entry()?.set_password(&json)?;
-    Ok(())
+    Ok(Pending { version: VERSION.fetch_add(1, Ordering::SeqCst) + 1, json })
+}
+
+impl Pending {
+    /// Write the snapshot, unless a newer one was already written.
+    fn write(self) -> Result<()> {
+        let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+        if *written >= self.version {
+            return Ok(());
+        }
+        store_entry()?.set_password(&self.json)?;
+        *written = self.version;
+        Ok(())
+    }
+}
+
+/// Persist the whole store back to the single Keychain item, synchronously.
+/// Only for callers that must roll back on failure and so write with `CACHE`
+/// held; everything else goes through `update`.
+fn persist(store: &SecretStore) -> Result<()> {
+    snapshot(store)?.write()
 }
 
 /// Rewrite the store without the removed two-way sync membership, so its group
@@ -202,6 +324,16 @@ fn drop_legacy_sync(store: &mut SecretStore) {
     }
 }
 
+fn legacy_marker(provider: &Provider, account_id: &str) -> String {
+    format!("{}:{}", provider_tag(provider), account_id)
+}
+
+fn note_legacy(provider: &Provider, account_id: &str, exists: bool) {
+    if let Ok(mut seen) = LEGACY_SEEN.lock() {
+        seen.insert(legacy_marker(provider, account_id), exists);
+    }
+}
+
 /// Read a legacy per-account item and remove it (one-time migration). Returns the
 /// PAT if the legacy item existed. May prompt once per legacy item — unavoidable
 /// for pre-consolidation installs, but only happens until every account is moved
@@ -211,6 +343,7 @@ fn take_legacy(provider: &Provider, account_id: &str) -> Option<String> {
     match entry.get_password() {
         Ok(pat) => {
             let _ = entry.delete_credential();
+            note_legacy(provider, account_id, false);
             Some(pat)
         }
         Err(_) => None,
@@ -222,14 +355,23 @@ fn drop_legacy(provider: &Provider, account_id: &str) {
     if let Ok(entry) = Entry::new(SERVICE_NAME, &legacy_key(provider, account_id)) {
         let _ = entry.delete_credential();
     }
+    note_legacy(provider, account_id, false);
 }
 
 /// Whether a legacy per-account item exists — checked via metadata only, which
-/// does NOT trigger the macOS confidential-access prompt.
+/// does NOT trigger the macOS confidential-access prompt. Memoized per account
+/// (`LEGACY_SEEN`): `has_pat` asks on every account listing.
 fn legacy_exists(provider: &Provider, account_id: &str) -> bool {
-    Entry::new(SERVICE_NAME, &legacy_key(provider, account_id))
+    let marker = legacy_marker(provider, account_id);
+    let known = LEGACY_SEEN.lock().ok().and_then(|seen| seen.get(&marker).copied());
+    if let Some(known) = known {
+        return known;
+    }
+    let exists = Entry::new(SERVICE_NAME, &legacy_key(provider, account_id))
         .map(|e| e.get_attributes().is_ok())
-        .unwrap_or(false)
+        .unwrap_or(false);
+    note_legacy(provider, account_id, exists);
+    exists
 }
 
 /// Whether the consolidated store item exists — metadata-only, prompt-free.
@@ -257,33 +399,54 @@ fn map_of_mut<'a>(
 }
 
 fn set_pat(provider: Provider, account_id: &str, pat: &str) -> Result<()> {
-    let mut guard = CACHE.lock().map_err(|_| anyhow!("secret cache poisoned"))?;
-    ensure_loaded(&mut guard);
-    let store = guard.as_mut().expect("store loaded");
-    map_of_mut(store, &provider).insert(account_id.to_string(), pat.to_string());
-    persist(store)?;
+    update(|store| {
+        map_of_mut(store, &provider).insert(account_id.to_string(), pat.to_string());
+    })?;
     // Remove any stale legacy item so it can never shadow or re-prompt.
     drop_legacy(&provider, account_id);
     Ok(())
 }
 
 fn get_pat(provider: Provider, account_id: &str) -> Result<String> {
-    let mut guard = CACHE.lock().map_err(|_| anyhow!("secret cache poisoned"))?;
-    ensure_loaded(&mut guard);
-    let store = guard.as_mut().expect("store loaded");
-    if let Some(pat) = map_of(store, &provider).get(account_id) {
-        return Ok(pat.clone());
-    }
-    // Transparent one-time migration from a pre-consolidation install. Attempt at
-    // most ONCE per account per process: record the attempt BEFORE reading so a
-    // denied/missing legacy read is never retried (which would re-prompt on every
-    // git op). `legacy_exists` is metadata-only (no prompt), so a non-existent
-    // legacy item costs nothing and never shows a dialog.
-    let marker = format!("{}:{}", provider_tag(&provider), account_id);
-    if may_migrate_legacy(store) && store.tried_legacy.insert(marker) && legacy_exists(&provider, account_id) {
+    let marker = legacy_marker(&provider, account_id);
+    let _migrating = {
+        let mut guard = lock_loaded()?;
+        let store = guard.as_mut().expect("store loaded");
+        if let Some(pat) = map_of(store, &provider).get(account_id) {
+            return Ok(pat.clone());
+        }
+        if !may_migrate_legacy(store) {
+            return Err(anyhow!("No PAT stored for account"));
+        }
+        // Transparent one-time migration from a pre-consolidation install.
+        // Attempt at most ONCE per account per process: record the attempt
+        // BEFORE reading so a denied/missing legacy read is never retried
+        // (which would re-prompt on every git op).
+        if !store.tried_legacy.insert(marker.clone()) {
+            drop(guard);
+            // Already tried — possibly still in flight: wait for it, then
+            // answer from the store.
+            Migrating::wait(&marker);
+            return lock_loaded()?
+                .as_ref()
+                .and_then(|store| map_of(store, &provider).get(account_id).cloned())
+                .ok_or_else(|| anyhow!("No PAT stored for account"));
+        }
+        Migrating::begin(marker)
+    };
+    // Keychain I/O with `CACHE` released. `legacy_exists` is metadata-only (no
+    // prompt), so a non-existent legacy item costs nothing and never shows a
+    // dialog.
+    if legacy_exists(&provider, account_id) {
         if let Some(pat) = take_legacy(&provider, account_id) {
-            map_of_mut(store, &provider).insert(account_id.to_string(), pat.clone());
-            let _ = persist(store);
+            // A PAT set meanwhile wins over the legacy one.
+            let pat = update(|store| {
+                map_of_mut(store, &provider)
+                    .entry(account_id.to_string())
+                    .or_insert(pat.clone())
+                    .clone()
+            })
+            .unwrap_or(pat);
             return Ok(pat);
         }
     }
@@ -291,11 +454,9 @@ fn get_pat(provider: Provider, account_id: &str) -> Result<String> {
 }
 
 fn delete_pat(provider: Provider, account_id: &str) -> Result<()> {
-    let mut guard = CACHE.lock().map_err(|_| anyhow!("secret cache poisoned"))?;
-    ensure_loaded(&mut guard);
-    let store = guard.as_mut().expect("store loaded");
-    map_of_mut(store, &provider).remove(account_id);
-    let _ = persist(store);
+    let _ = update(|store| {
+        map_of_mut(store, &provider).remove(account_id);
+    });
     drop_legacy(&provider, account_id);
     Ok(())
 }
@@ -309,13 +470,14 @@ fn delete_pat(provider: Provider, account_id: &str) -> Result<()> {
 ///    always created together with their PAT, so this is accurate in practice
 ///    and never triggers a prompt before the first real read.
 fn has_pat(provider: Provider, account_id: &str) -> bool {
-    if let Ok(guard) = CACHE.lock() {
-        if let Some(store) = guard.as_ref() {
-            return map_of(store, &provider).contains_key(account_id)
-                || legacy_exists(&provider, account_id);
-        }
+    let cached = CACHE
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|store| map_of(store, &provider).contains_key(account_id)));
+    match cached {
+        Some(found) => found || legacy_exists(&provider, account_id),
+        None => legacy_exists(&provider, account_id) || store_exists(),
     }
-    legacy_exists(&provider, account_id) || store_exists()
 }
 
 // ---- Public API (unchanged signatures; callers untouched) ------------------
@@ -416,17 +578,15 @@ pub fn set_mcp_secrets(
     env: &HashMap<String, String>,
     headers: &HashMap<String, String>,
 ) -> Result<()> {
-    let mut guard = CACHE.lock().map_err(|_| anyhow!("secret cache poisoned"))?;
-    ensure_loaded(&mut guard);
-    let store = guard.as_mut().expect("store loaded");
-    store.mcp.insert(
-        server_id.to_string(),
-        McpSecrets {
-            env: env.clone(),
-            headers: headers.clone(),
-        },
-    );
-    persist(store)?;
+    update(|store| {
+        store.mcp.insert(
+            server_id.to_string(),
+            McpSecrets {
+                env: env.clone(),
+                headers: headers.clone(),
+            },
+        );
+    })?;
     // Remove any stale legacy item so it can never shadow or re-prompt.
     drop_legacy_mcp(server_id);
     Ok(())
@@ -435,25 +595,41 @@ pub fn set_mcp_secrets(
 /// Read a server's secret env/header VALUEs. Fail-closed: returns an empty
 /// payload if the item is missing or unreadable (never errors the caller).
 pub fn get_mcp_secrets(server_id: &str) -> McpSecrets {
-    let mut guard = match CACHE.lock() {
-        Ok(g) => g,
-        Err(_) => return McpSecrets::default(),
+    let _migrating = {
+        let mut guard = match lock_loaded() {
+            Ok(g) => g,
+            Err(_) => return McpSecrets::default(),
+        };
+        let store = guard.as_mut().expect("store loaded");
+        if let Some(secret) = store.mcp.get(server_id) {
+            return secret.clone();
+        }
+        if !may_migrate_legacy(store) {
+            return McpSecrets::default();
+        }
+        // Transparent one-time migration from a pre-consolidation install.
+        // Attempt at most ONCE per server per process (recorded BEFORE reading).
+        let marker = format!("mcp:{}", server_id);
+        if !store.tried_legacy.insert(marker.clone()) {
+            drop(guard);
+            // Already tried — possibly still in flight: wait for it, then
+            // answer from the store.
+            Migrating::wait(&marker);
+            return lock_loaded()
+                .ok()
+                .and_then(|g| g.as_ref().and_then(|store| store.mcp.get(server_id).cloned()))
+                .unwrap_or_default();
+        }
+        Migrating::begin(marker)
     };
-    ensure_loaded(&mut guard);
-    let store = guard.as_mut().expect("store loaded");
-    if let Some(secret) = store.mcp.get(server_id) {
-        return secret.clone();
-    }
-    // Transparent one-time migration from a pre-consolidation install. Attempt
-    // at most ONCE per server per process (recorded BEFORE reading), and only
-    // when the legacy item actually exists — the existence check is
-    // metadata-only so a missing item never shows a dialog.
-    let marker = format!("mcp:{}", server_id);
-    if may_migrate_legacy(store) && store.tried_legacy.insert(marker) && legacy_mcp_exists(server_id) {
+    // Keychain I/O with `CACHE` released, and only when the legacy item
+    // actually exists — the existence check is metadata-only so a missing item
+    // never shows a dialog.
+    if legacy_mcp_exists(server_id) {
         if let Some(secret) = take_legacy_mcp(server_id) {
-            store.mcp.insert(server_id.to_string(), secret.clone());
-            let _ = persist(store);
-            return secret;
+            // Secrets set meanwhile win over the legacy ones.
+            return update(|store| store.mcp.entry(server_id.to_string()).or_insert(secret.clone()).clone())
+                .unwrap_or(secret);
         }
     }
     McpSecrets::default()
@@ -461,11 +637,9 @@ pub fn get_mcp_secrets(server_id: &str) -> McpSecrets {
 
 /// Delete a server's secrets from the consolidated store (no-op if absent).
 pub fn delete_mcp_secrets(server_id: &str) -> Result<()> {
-    let mut guard = CACHE.lock().map_err(|_| anyhow!("secret cache poisoned"))?;
-    ensure_loaded(&mut guard);
-    let store = guard.as_mut().expect("store loaded");
-    store.mcp.remove(server_id);
-    let _ = persist(store);
+    let _ = update(|store| {
+        store.mcp.remove(server_id);
+    });
     drop_legacy_mcp(server_id);
     Ok(())
 }
@@ -507,21 +681,18 @@ pub struct GoogleTokens {
 
 /// Persist (or update) the reusable OAuth client credentials.
 pub fn set_google_client(client_id: &str, client_secret: &str) -> Result<()> {
-    let mut guard = CACHE.lock().map_err(|_| anyhow!("secret cache poisoned"))?;
-    ensure_loaded(&mut guard);
-    let store = guard.as_mut().expect("store loaded");
-    store.google_client = Some(GoogleClientCreds {
-        client_id: client_id.to_string(),
-        client_secret: client_secret.to_string(),
-    });
-    persist(store)?;
+    update(|store| {
+        store.google_client = Some(GoogleClientCreds {
+            client_id: client_id.to_string(),
+            client_secret: client_secret.to_string(),
+        });
+    })?;
     Ok(())
 }
 
 /// Read the saved OAuth client credentials, or `None` if never entered.
 pub fn get_google_client() -> Option<GoogleClientCreds> {
-    let mut guard = CACHE.lock().ok()?;
-    ensure_loaded(&mut guard);
+    let guard = lock_loaded().ok()?;
     guard.as_ref().and_then(|s| s.google_client.clone())
 }
 
@@ -538,32 +709,27 @@ pub fn has_google_client() -> bool {
 /// Forget the saved OAuth client credentials AND every connected account's
 /// token (they can no longer be refreshed without the client).
 pub fn delete_google_client() -> Result<()> {
-    let mut guard = CACHE.lock().map_err(|_| anyhow!("secret cache poisoned"))?;
-    ensure_loaded(&mut guard);
-    let store = guard.as_mut().expect("store loaded");
-    store.google_client = None;
-    store.google = None;
-    store.google_accounts.clear();
-    persist(store)?;
+    update(|store| {
+        store.google_client = None;
+        store.google = None;
+        store.google_accounts.clear();
+    })?;
     Ok(())
 }
 
 /// Persist an account's refresh_token (keyed by account id).
 pub fn set_google_account_token(id: &str, refresh_token: &str) -> Result<()> {
-    let mut guard = CACHE.lock().map_err(|_| anyhow!("secret cache poisoned"))?;
-    ensure_loaded(&mut guard);
-    let store = guard.as_mut().expect("store loaded");
-    store
-        .google_accounts
-        .insert(id.to_string(), refresh_token.to_string());
-    persist(store)?;
+    update(|store| {
+        store
+            .google_accounts
+            .insert(id.to_string(), refresh_token.to_string());
+    })?;
     Ok(())
 }
 
 /// Read one account's refresh_token, or `None` if absent.
 pub fn get_google_account_token(id: &str) -> Option<String> {
-    let mut guard = CACHE.lock().ok()?;
-    ensure_loaded(&mut guard);
+    let guard = lock_loaded().ok()?;
     guard
         .as_ref()
         .and_then(|s| s.google_accounts.get(id).cloned())
@@ -571,24 +737,22 @@ pub fn get_google_account_token(id: &str) -> Option<String> {
 
 /// Remove one account's refresh_token (no-op if absent).
 pub fn delete_google_account_token(id: &str) -> Result<()> {
-    let mut guard = CACHE.lock().map_err(|_| anyhow!("secret cache poisoned"))?;
-    ensure_loaded(&mut guard);
-    let store = guard.as_mut().expect("store loaded");
-    store.google_accounts.remove(id);
-    persist(store)?;
+    update(|store| {
+        store.google_accounts.remove(id);
+    })?;
     Ok(())
 }
 
 /// Read + clear the LEGACY single-account tokens, for one-time migration into
 /// the multi-account map. Returns `None` when there's nothing to migrate.
 pub fn take_legacy_google() -> Option<GoogleTokens> {
-    let mut guard = CACHE.lock().ok()?;
-    ensure_loaded(&mut guard);
-    let store = guard.as_mut()?;
-    let legacy = store.google.take();
-    if legacy.is_some() {
-        let _ = persist(store);
+    // Nothing to migrate (the usual case): no Keychain write.
+    let pending = lock_loaded().ok()?.as_ref().is_some_and(|s| s.google.is_some());
+    if !pending {
+        return None;
     }
+    let mut legacy = None;
+    let _ = update(|store| legacy = store.google.take());
     legacy
 }
 
@@ -609,16 +773,14 @@ pub struct ServerSecrets {
 
 /// Persist a server's SSH private-key passphrase into the consolidated store.
 pub fn set_server_secret(server_id: &str, passphrase: &str) -> Result<()> {
-    let mut guard = CACHE.lock().map_err(|_| anyhow!("secret cache poisoned"))?;
-    ensure_loaded(&mut guard);
-    let store = guard.as_mut().expect("store loaded");
-    store.servers.insert(
-        server_id.to_string(),
-        ServerSecrets {
-            passphrase: Some(passphrase.to_string()),
-        },
-    );
-    persist(store)?;
+    update(|store| {
+        store.servers.insert(
+            server_id.to_string(),
+            ServerSecrets {
+                passphrase: Some(passphrase.to_string()),
+            },
+        );
+    })?;
     Ok(())
 }
 
@@ -629,22 +791,19 @@ pub fn set_server_secret(server_id: &str, passphrase: &str) -> Result<()> {
 /// later AI-deploy phase (GĐ3) that actually opens the SSH session.
 #[allow(dead_code)]
 pub fn get_server_secret(server_id: &str) -> ServerSecrets {
-    let mut guard = match CACHE.lock() {
+    let mut guard = match lock_loaded() {
         Ok(g) => g,
         Err(_) => return ServerSecrets::default(),
     };
-    ensure_loaded(&mut guard);
     let store = guard.as_mut().expect("store loaded");
     store.servers.get(server_id).cloned().unwrap_or_default()
 }
 
 /// Delete a server's secret from the consolidated store (no-op if absent).
 pub fn delete_server_secret(server_id: &str) -> Result<()> {
-    let mut guard = CACHE.lock().map_err(|_| anyhow!("secret cache poisoned"))?;
-    ensure_loaded(&mut guard);
-    let store = guard.as_mut().expect("store loaded");
-    store.servers.remove(server_id);
-    persist(store)?;
+    update(|store| {
+        store.servers.remove(server_id);
+    })?;
     Ok(())
 }
 
@@ -658,11 +817,10 @@ pub fn delete_server_secret(server_id: &str) -> Result<()> {
 /// prompt beyond the one already amortized across the app) and read the exact
 /// `servers` map entry. Fail-closed to `false` if the cache lock is poisoned.
 pub fn has_server_secret(server_id: &str) -> bool {
-    let mut guard = match CACHE.lock() {
+    let guard = match lock_loaded() {
         Ok(g) => g,
         Err(_) => return false,
     };
-    ensure_loaded(&mut guard);
     guard
         .as_ref()
         .and_then(|store| store.servers.get(server_id))
@@ -687,21 +845,18 @@ pub struct AwsSecrets {
 
 /// Delete an AWS account's secret from the consolidated store (no-op if absent).
 pub fn delete_aws_secret(account_id: &str) -> Result<()> {
-    let mut guard = CACHE.lock().map_err(|_| anyhow!("secret cache poisoned"))?;
-    ensure_loaded(&mut guard);
-    let store = guard.as_mut().expect("store loaded");
-    store.aws.remove(account_id);
-    persist(store)?;
+    update(|store| {
+        store.aws.remove(account_id);
+    })?;
     Ok(())
 }
 
 /// Whether a Secret Access Key is stored for `account_id` WITHOUT returning it.
 pub fn has_aws_secret(account_id: &str) -> bool {
-    let mut guard = match CACHE.lock() {
+    let guard = match lock_loaded() {
         Ok(g) => g,
         Err(_) => return false,
     };
-    ensure_loaded(&mut guard);
     guard
         .as_ref()
         .and_then(|store| store.aws.get(account_id))
@@ -770,17 +925,14 @@ pub struct RemoteSession {
 
 /// Persist the Host↔relay auth token.
 pub fn set_remote_auth_token(token: &str) -> Result<()> {
-    let mut guard = CACHE.lock().map_err(|_| anyhow!("secret cache poisoned"))?;
-    ensure_loaded(&mut guard);
-    let store = guard.as_mut().expect("store loaded");
-    store.remote.auth_token = Some(token.to_string());
-    persist(store)
+    update(|store| {
+        store.remote.auth_token = Some(token.to_string());
+    })
 }
 
 /// Read the Host↔relay auth token, if any.
 pub fn get_remote_auth_token() -> Option<String> {
-    let mut guard = CACHE.lock().ok()?;
-    ensure_loaded(&mut guard);
+    let guard = lock_loaded().ok()?;
     guard
         .as_ref()
         .and_then(|store| store.remote.auth_token.clone())
@@ -796,31 +948,26 @@ pub fn has_remote_auth_token() -> bool {
 /// Control secret API surface (used when the Owner clears remote config).
 #[allow(dead_code)]
 pub fn delete_remote_auth_token() -> Result<()> {
-    let mut guard = CACHE.lock().map_err(|_| anyhow!("secret cache poisoned"))?;
-    ensure_loaded(&mut guard);
-    let store = guard.as_mut().expect("store loaded");
-    store.remote.auth_token = None;
-    persist(store)
+    update(|store| {
+        store.remote.auth_token = None;
+    })
 }
 
 /// Persist (or clear) the owner's remote master password. An empty string
 /// clears it (falls back to the OTP flow).
 pub fn set_remote_master_password(password: &str) -> Result<()> {
-    let mut guard = CACHE.lock().map_err(|_| anyhow!("secret cache poisoned"))?;
-    ensure_loaded(&mut guard);
-    let store = guard.as_mut().expect("store loaded");
-    store.remote.master_password = if password.trim().is_empty() {
-        None
-    } else {
-        Some(password.to_string())
-    };
-    persist(store)
+    update(|store| {
+        store.remote.master_password = if password.trim().is_empty() {
+            None
+        } else {
+            Some(password.to_string())
+        };
+    })
 }
 
 /// Read the owner's remote master password, if a non-empty one is stored.
 pub fn get_remote_master_password() -> Option<String> {
-    let mut guard = CACHE.lock().ok()?;
-    ensure_loaded(&mut guard);
+    let guard = lock_loaded().ok()?;
     guard
         .as_ref()
         .and_then(|store| store.remote.master_password.clone())
@@ -834,8 +981,7 @@ pub fn has_remote_master_password() -> bool {
 
 /// Read the Web Push VAPID private key (base64url), if one was generated.
 pub fn get_remote_vapid_key() -> Option<String> {
-    let mut guard = CACHE.lock().ok()?;
-    ensure_loaded(&mut guard);
+    let guard = lock_loaded().ok()?;
     guard
         .as_ref()
         .and_then(|store| store.remote.vapid_private_key.clone())
@@ -846,14 +992,15 @@ pub fn get_remote_vapid_key() -> Option<String> {
 /// stored if there is none yet. Read-or-create happens under one lock, so two
 /// callers racing on first use cannot each keep a different key.
 pub fn get_or_create_remote_vapid_key(generate: impl FnOnce() -> String) -> Result<String> {
-    let mut guard = CACHE.lock().map_err(|_| anyhow!("secret cache poisoned"))?;
-    ensure_loaded(&mut guard);
+    let mut guard = lock_loaded()?;
     let store = guard.as_mut().expect("store loaded");
     if let Some(k) = store.remote.vapid_private_key.clone().filter(|k| !k.trim().is_empty()) {
         return Ok(k);
     }
     let key = generate();
     store.remote.vapid_private_key = Some(key.clone());
+    // Written with `CACHE` held (rare, one-time): a failure must roll back
+    // before anyone can read the key.
     if let Err(e) = persist(store) {
         // Not kept: a later attempt mints again rather than trusting a key
         // that would vanish with this process.
@@ -865,28 +1012,23 @@ pub fn get_or_create_remote_vapid_key(generate: impl FnOnce() -> String) -> Resu
 
 /// Persist (or replace) the single remote session's reconnect credential.
 pub fn set_remote_session(session: &RemoteSession) -> Result<()> {
-    let mut guard = CACHE.lock().map_err(|_| anyhow!("secret cache poisoned"))?;
-    ensure_loaded(&mut guard);
-    let store = guard.as_mut().expect("store loaded");
-    store.remote.session = Some(session.clone());
-    persist(store)
+    update(|store| {
+        store.remote.session = Some(session.clone());
+    })
 }
 
 /// Read the single remote session's reconnect credential, if any.
 pub fn get_remote_session() -> Option<RemoteSession> {
-    let mut guard = CACHE.lock().ok()?;
-    ensure_loaded(&mut guard);
+    let guard = lock_loaded().ok()?;
     guard.as_ref().and_then(|store| store.remote.session.clone())
 }
 
 /// Delete the remote session credential (end-session / idle expiry). No-op if
 /// absent.
 pub fn delete_remote_session() -> Result<()> {
-    let mut guard = CACHE.lock().map_err(|_| anyhow!("secret cache poisoned"))?;
-    ensure_loaded(&mut guard);
-    let store = guard.as_mut().expect("store loaded");
-    store.remote.session = None;
-    persist(store)
+    update(|store| {
+        store.remote.session = None;
+    })
 }
 
 // ---- Secret notes vault -------------------------------------------------------

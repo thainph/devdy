@@ -27,6 +27,9 @@ const mcpOmitToolName = process.env.DEVDY_MCP_OMIT_TOOLNAME === '1'
 // When set, record the approval decision the sidecar sent so a test can assert
 // it (e.g. `acceptForSession` for an "always" allow).
 const decisionOut = process.env.DEVDY_DECISION_OUT
+// test-exit-flush.mjs: answer turn/start with a ~2 MB reply, then complete.
+const bigTurn = process.env.DEVDY_FIXTURE_BIG_TURN === '1'
+const bigTurnText = () => 'é'.repeat(4) + 'x'.repeat(2 * 1024 * 1024) + ' Tiếng Việt ✓ 日本語'
 let buffer = ''
 
 function send(message) {
@@ -56,6 +59,22 @@ process.stdin.on('data', (chunk) => {
       send({ jsonrpc: '2.0', id: message.id, result: {} })
     } else if (message.method === 'turn/start') {
       send({ jsonrpc: '2.0', id: message.id, result: { turn: { id: 'fixture-turn' } } })
+      if (bigTurn) {
+        // A large reply written in two pieces split inside a multi-byte UTF-8
+        // character, then the turn ends at once.
+        const line = Buffer.from(JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'item/completed',
+          params: { item: { id: 'fixture-big', type: 'agentMessage', text: bigTurnText() } },
+        }) + '\n')
+        const cut = line.indexOf(Buffer.from('é')) + 1 // between the two bytes of é
+        process.stdout.write(line.subarray(0, cut))
+        setTimeout(() => {
+          process.stdout.write(line.subarray(cut))
+          send({ jsonrpc: '2.0', method: 'turn/completed', params: { turn: { id: 'fixture-turn', status: 'completed' } } })
+        }, 50)
+        continue
+      }
       if (mcpMode) {
         send({
           jsonrpc: '2.0',

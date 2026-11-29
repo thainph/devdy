@@ -10,7 +10,7 @@
  * it. A reconnect re-requests history; we reset the run's entries and rebuild,
  * so nothing is duplicated (FR-012/AC-15).
  */
-import { reactive } from 'vue'
+import { markRaw, reactive, shallowReactive } from 'vue'
 import { i18n } from '@/i18n/core'
 import {
   applyStreamEvent,
@@ -18,6 +18,7 @@ import {
   extractTurnTotalTokens,
   isCompactBoundary,
   parseStreamLog,
+  pushLogLine,
   type ImageAttachment,
   type StreamEntry,
   type StreamState,
@@ -55,8 +56,13 @@ export interface UsageInfo {
 /** Live + replayed state for a single run the Controller is viewing. */
 interface RunView {
   runId: string
-  /** Rendered entries (history first, then live) for StreamLog. */
+  /**
+   * Rendered entries (history first, then live) for StreamLog. Shallow-reactive
+   * (see `shallowEntries`), as on the desktop: entries are replaced, never
+   * mutated, so a deep proxy per entry only cost tracking on every field read.
+   */
   entries: StreamEntry[]
+  /** Raw (`markRaw`): an index lookup table nothing renders. */
   toolIndex: Map<string, number>
   /** Accumulating raw history NDJSON lines until the final batch arrives. */
   historyBuffer: string[]
@@ -147,6 +153,14 @@ function foldMetrics(run: RunView, event: unknown): void {
     }
   }
 }
+
+/** Entries array for a run view: shallow-reactive, never deep-proxied. */
+function shallowEntries(entries: StreamEntry[] = []): StreamEntry[] {
+  return shallowReactive(entries)
+}
+
+/** Stream payload kinds batched per frame (see `apply`). */
+type QueuedPayload = Extract<StreamPayload, { kind: 'stream' | 'output' | 'output_batch' }>
 
 /** The reactive facade the UI binds to. */
 export interface RunStoreState {
@@ -251,8 +265,8 @@ export function createRunStore() {
     if (!run) {
       run = {
         runId,
-        entries: [],
-        toolIndex: new Map(),
+        entries: shallowEntries(),
+        toolIndex: markRaw(new Map()),
         historyBuffer: [],
         historyDone: false,
         status: null,
@@ -271,8 +285,51 @@ export function createRunStore() {
     return run
   }
 
+  // ── Per-frame batching of stream events ────────────────────────────────
+  // Live output arrives as a flood of small frames; folding each one straight
+  // into the reactive state re-rendered the transcript per frame received.
+  // Stream/output payloads queue up and are applied together once per
+  // animation frame (mirroring `liveRuns.scheduleRunFlush`). Every other
+  // payload — and every public mutator — drains the queue first, so the order
+  // in which payloads take effect is exactly the order they arrived.
+  let queued: QueuedPayload[] = []
+  let flushScheduled = false
+
+  function flushQueued(): void {
+    flushScheduled = false
+    if (!queued.length) return
+    const batch = queued
+    queued = []
+    for (const p of batch) applyNow(p)
+  }
+
+  function scheduleFlush(): void {
+    if (flushScheduled) return
+    flushScheduled = true
+    // rAF is paused in a hidden tab; a timer keeps a background run advancing.
+    if (typeof requestAnimationFrame === 'undefined' || (typeof document !== 'undefined' && document.hidden)) {
+      setTimeout(flushQueued, 48)
+      return
+    }
+    requestAnimationFrame(flushQueued)
+    // A frame queued just before the tab hides never fires; a late extra flush is a no-op.
+    setTimeout(() => {
+      if (flushScheduled) flushQueued()
+    }, 250)
+  }
+
   /** Fold a decrypted payload into the store. */
   function apply(payload: StreamPayload): void {
+    if (payload.kind === 'stream' || payload.kind === 'output' || payload.kind === 'output_batch') {
+      queued.push(payload)
+      scheduleFlush()
+      return
+    }
+    flushQueued()
+    applyNow(payload)
+  }
+
+  function applyNow(payload: StreamPayload): void {
     switch (payload.kind) {
       case 'history':
         applyHistory(payload.run_id, payload.lines, payload.done)
@@ -429,8 +486,8 @@ export function createRunStore() {
     const buffered = run.historyBuffer
     const parsed: StreamState | null = parseStreamLog(buffered.join('\n'))
     if (parsed) {
-      run.entries = parsed.entries
-      run.toolIndex = parsed.toolIndex
+      run.entries = shallowEntries(parsed.entries)
+      run.toolIndex = markRaw(parsed.toolIndex)
       // Context occupancy + model come folded from the parser.
       run.contextTokens = parsed.contextTokens
       run.model = parsed.model
@@ -456,8 +513,8 @@ export function createRunStore() {
       }
     } else if (rebuilding.has(runId)) {
       // An empty replay still replaces what was shown before it.
-      run.entries = []
-      run.toolIndex = new Map()
+      run.entries = shallowEntries()
+      run.toolIndex = markRaw(new Map())
     }
     rebuilding.delete(runId)
     run.historyBuffer = []
@@ -485,9 +542,8 @@ export function createRunStore() {
         // not JSON — fall through to a plain line
       }
     }
-    run.entries.push(
-      isStderr ? { kind: 'error', text: line } : { kind: 'log', level: 'info', text: line },
-    )
+    if (isStderr) run.entries.push({ kind: 'error', text: line })
+    else pushLogLine(run.entries, 'info', line)
   }
 
   // The run left most recently keeps its transcript, so Back → reopen shows it
@@ -502,14 +558,15 @@ export function createRunStore() {
       if (id === state.activeRunId || id === lastLeftRunId) continue
       const run = state.runs[id]
       if (!run || (!run.entries.length && !run.historyBuffer.length)) continue
-      run.entries = []
-      run.toolIndex = new Map()
+      run.entries = shallowEntries()
+      run.toolIndex = markRaw(new Map())
       run.historyBuffer = []
       run.historyDone = false
     }
   }
 
   function switchActiveRun(next: string | null): void {
+    flushQueued()
     const prev = state.activeRunId
     if (prev !== next && prev !== null) lastLeftRunId = prev
     if (lastLeftRunId === next) lastLeftRunId = null
@@ -534,6 +591,7 @@ export function createRunStore() {
    * the controller must render it itself. A later history rebuild resets and
    * replaces the entries (from the transcript), so this never duplicates. */
   function pushUser(runId: string, text: string, images?: ImageAttachment[]): void {
+    flushQueued()
     const run = ensureRun(runId)
     const t = text.trim()
     if (!t && !(images && images.length)) return
@@ -581,6 +639,8 @@ export function createRunStore() {
 
   /** Drop everything (used when the connection is torn down / re-paired). */
   function reset(): void {
+    // Frames still queued belong to the connection being torn down.
+    queued = []
     state.runIds = []
     state.runs = {}
     state.activeRunId = null

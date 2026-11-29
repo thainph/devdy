@@ -13,8 +13,9 @@
 // Layout is only read on demand (a click, a shortcut, opening the list), never
 // on scroll: the output pane already coalesces its own per-frame layout reads to
 // stay smooth, and a second reader walking every turn would undo that.
-import { computed, type Ref } from 'vue'
+import { computed, toRaw, type Ref } from 'vue'
 import type { StreamEntry } from '@/lib/streamEvents'
+import { memoByEntry } from '@/lib/entryCache'
 
 export interface PromptTurn {
   /** Index into the `entries` array — matches the `data-user-turn` attribute. */
@@ -40,10 +41,14 @@ export function useTurnNavigator(
   scrollEl: Ref<HTMLElement | null>,
   entries: Ref<readonly StreamEntry[]>,
 ) {
+  // `turns` re-runs on every streamed flush; a prompt's label is built once per
+  // entry object (user entries are never replaced) instead of re-flattening
+  // every prompt's text each time.
+  const labelOf = memoByEntry((e: Extract<StreamEntry, { kind: 'user' }>) => turnLabel(e.text))
   const turns = computed<PromptTurn[]>(() => {
     const out: PromptTurn[] = []
     entries.value.forEach((e, entryIndex) => {
-      if (e.kind === 'user') out.push({ entryIndex, label: turnLabel(e.text) })
+      if (e.kind === 'user') out.push({ entryIndex, label: labelOf(toRaw(e)) })
     })
     return out
   })
