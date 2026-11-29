@@ -2810,6 +2810,35 @@ function focusComposer(attempts = 8) {
   })
 }
 
+// "Edit & resend" on a past user message: put its text (and images) back in
+// the composer to be edited and sent as a NEW message — the session is not
+// rewound. Offered only while the composer is on screen (not behind a docked
+// permission prompt). An unsent draft is only replaced after asking.
+const canEditMessages = computed(() => composerVisible.value && !dockedRequest.value)
+
+async function editAndResend(text: string, images: ImageAttachment[]) {
+  const hasDraft = !!followUpInput.value.trim() || pendingImages.value.length > 0 || pendingFiles.value.length > 0
+  if (hasDraft && !(await confirm({
+    title: t('run.replaceDraftTitle'),
+    message: t('run.replaceDraftMessage'),
+    confirmLabel: t('run.replaceDraftConfirm'),
+    variant: 'primary',
+  }))) return
+  pendingImages.value = []
+  pendingFiles.value = []
+  followUpInput.value = text
+  for (const img of images) pushPendingImage(img.media_type, img.data)
+  focusComposer()
+  // Caret at the end, after the value has rendered and the composer resized.
+  nextTick(() => requestAnimationFrame(() => {
+    const el = composerEl.value
+    if (!el) return
+    const end = el.value.length
+    el.setSelectionRange(end, end)
+    el.scrollTop = el.scrollHeight
+  }))
+}
+
 // Resize on every value change: typing, paste, programmatic edits
 // (slash/mention insert), and clearing after a send.
 watch(followUpInput, () => autoResizeComposer(), { flush: 'post' })
@@ -4896,7 +4925,9 @@ function handleRefInput(val: string) {
                   :running="false"
                   :render-text="renderText"
                   :file-matcher="fileMatcher"
+                  :can-edit-messages="canEditMessages"
                   @open-file="openFile"
+                  @edit-message="editAndResend"
                   @open-url="onOpenUrl"
                 />
                 <!-- Newer records below the loaded window (only after a jump into
@@ -4937,7 +4968,9 @@ function handleRefInput(val: string) {
                 :running="currentStatus === 'running'"
                 :render-text="renderText"
                 :file-matcher="fileMatcher"
+                :can-edit-messages="canEditMessages"
                 @open-file="openFile"
+                @edit-message="editAndResend"
                 @open-url="onOpenUrl"
               />
               <template v-else>

@@ -4,9 +4,9 @@ import { useI18n } from 'vue-i18n'
 import {
   ChevronRight, Wrench, Sparkles, CheckCircle2, XCircle, Cpu, Brain, AlertTriangle, Info,
   Terminal, FilePen, FilePlus2, FileText, Search, Globe, ListTodo, Archive, Copy, Check,
-  Bot, MessageCircleQuestion, Circle, CircleDot, ClipboardList, Server, BookOpen, BellRing,
+  Bot, MessageCircleQuestion, Circle, CircleDot, ClipboardList, Server, BookOpen, BellRing, Pencil,
 } from 'lucide-vue-next'
-import { entryKey, type StreamEntry } from '@/lib/streamEvents'
+import { entryKey, type ImageAttachment, type StreamEntry } from '@/lib/streamEvents'
 import { vMermaid } from '@/lib/mermaid'
 import { vCopyCode } from '@/lib/copyCode'
 import { diffStats } from '@/lib/diff'
@@ -27,11 +27,15 @@ const props = defineProps<{
   renderText: (md: string, skipCache?: boolean) => string
   /** Resolve a raw inline-code token to a project file path, or null. */
   fileMatcher?: (raw: string) => string | null
+  /** Offer "Edit & resend" on user messages (only where a composer handles `edit-message`). */
+  canEditMessages?: boolean
 }>()
 
 const emit = defineEmits<{
   (e: 'open-file', path: string, line?: number | null): void
   (e: 'open-url', url: string): void
+  /** Put a past user message back into the composer, to send as a new one. */
+  (e: 'edit-message', text: string, images: ImageAttachment[]): void
 }>()
 
 // Every per-entry UI state below (expanded cards, copy flashes, the v-for key)
@@ -856,6 +860,7 @@ function toolResult(e: StreamEntry): unknown {
            without touching the entry) and whether it is the latest turn (that
            one never collapses);
          - the `stream-entry` class and the "last entry while running" flag;
+         - whether a user message offers "Edit & resend" (`canEditMessages`);
          - the day divider (its time, plus today's date for Today/Yesterday)
            and the locale (every t() label and formatted time). -->
     <!-- `stream-entry` opts the entry into `content-visibility: auto` so WebKit
@@ -875,7 +880,7 @@ function toolResult(e: StreamEntry): unknown {
     <div
       v-for="(entry, i) in entries"
       :key="keyOf(entry)"
-      v-memo="[i === streamingTextIndex ? -1 : entry, toolResult(entry), expanded[keyOf(entry)], expandedCompacts.has(keyOf(entry)), copiedCmd[keyOf(entry)], fullOutput.has(keyOf(entry)), fileMatcher, entry.kind === 'user' ? i : -1, entry.kind === 'user' && keyOf(entry) === lastUserKey, running && i !== entries.length - 1, running && i === entries.length - 1, i === streamingTextIndex ? shownLength : -1, dividerDep(entry), locale]"
+      v-memo="[i === streamingTextIndex ? -1 : entry, entry.kind === 'user' && canEditMessages, toolResult(entry), expanded[keyOf(entry)], expandedCompacts.has(keyOf(entry)), copiedCmd[keyOf(entry)], fullOutput.has(keyOf(entry)), fileMatcher, entry.kind === 'user' ? i : -1, entry.kind === 'user' && keyOf(entry) === lastUserKey, running && i !== entries.length - 1, running && i === entries.length - 1, i === streamingTextIndex ? shownLength : -1, dividerDep(entry), locale]"
       v-entry-size
       :data-user-turn="entry.kind === 'user' ? i : undefined"
       :class="{ 'stream-entry': running && i !== entries.length - 1 }"
@@ -942,7 +947,7 @@ function toolResult(e: StreamEntry): unknown {
                 >{{ seg.text }}</span><template v-else>{{ seg.text }}</template></template></div>
           </CollapsibleMessage>
         </div>
-        <div v-if="entry.text || entry.ts" class="mt-0.5 flex items-center gap-1 pr-1">
+        <div v-if="entry.text || entry.ts || canEditMessages" class="mt-0.5 flex items-center gap-1 pr-1">
           <Button
             v-if="entry.text"
             size="icon-xs"
@@ -954,6 +959,17 @@ function toolResult(e: StreamEntry): unknown {
           >
             <Check v-if="copiedCmd[keyOf(entry)]" class="h-3 w-3 text-success" :stroke-width="2" />
             <Copy v-else class="h-3 w-3" :stroke-width="1.75" />
+          </Button>
+          <Button
+            v-if="canEditMessages"
+            size="icon-xs"
+            variant="ghost"
+            class="opacity-0 transition-opacity group-hover/user:opacity-100 focus-visible:opacity-100"
+            :title="t('streamLog.editResend')"
+            :aria-label="t('streamLog.editResend')"
+            @click="emit('edit-message', entry.text, entry.images ?? [])"
+          >
+            <Pencil class="h-3 w-3" :stroke-width="1.75" />
           </Button>
           <time
             v-if="entry.ts"
