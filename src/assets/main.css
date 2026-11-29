@@ -2,3 +2,5 @@
 /* Theme tokens, fonts and base styles, shared with the phone Controller's
  * stylesheet (src/controller/controller.css). */
 @import "./base.css";
+/* 1x-screen overrides (font smoothing, flat background, min label size). */
+@import "./low-dpi.css";

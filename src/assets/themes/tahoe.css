@@ -121,13 +121,17 @@
 [data-theme='tahoe'] .app-shell {
   background-color: hsl(var(--background));
   background-image:
+    var(--wallpaper-grain, none),
     radial-gradient(70% 60% at 0% 0%, color-mix(in oklab, hsl(var(--primary)) 30%, hsl(var(--background))) 0%, transparent 70%),
     radial-gradient(60% 55% at 100% 10%, color-mix(in oklab, hsl(var(--aurora-1)) 35%, hsl(var(--background))) 0%, transparent 70%),
     radial-gradient(80% 70% at 70% 100%, color-mix(in oklab, hsl(var(--aurora-2)) 30%, hsl(var(--background))) 0%, transparent 72%);
   background-attachment: fixed;
+  /* --wallpaper-grain: dither layer set by low-dpi.css on 1x screens. */
+  background-size: 64px 64px, auto, auto, auto;
 }
 [data-theme='tahoe'].dark .app-shell {
   background-image:
+    var(--wallpaper-grain, none),
     radial-gradient(70% 60% at 0% 0%, color-mix(in oklab, hsl(var(--primary)) 22%, hsl(var(--background))) 0%, transparent 70%),
     radial-gradient(60% 55% at 100% 10%, color-mix(in oklab, hsl(var(--aurora-1)) 40%, hsl(var(--background))) 0%, transparent 70%),
     radial-gradient(80% 70% at 70% 100%, color-mix(in oklab, hsl(var(--aurora-2)) 35%, hsl(var(--background))) 0%, transparent 72%);

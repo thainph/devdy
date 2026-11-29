@@ -1,0 +1,51 @@
+/* ---------------------------------------------------------------------------
+ * Low-DPI (1x) displays — external monitors, older screens.
+ *
+ * The look is tuned on Retina, where every CSS pixel is 2×2 device pixels. On a
+ * 1x screen the same choices read badly:
+ *   - `antialiased` drops macOS's stem darkening, so small text goes thin/blurry;
+ *   - the window-sized aurora / wallpaper gradients change only a few color
+ *     steps across hundreds of pixels and band into visible rings (worse on
+ *     6/8-bit panels, and the drift animation makes the bands crawl) — they
+ *     get a dither layer (`dither.png`, 64px tile of faint gray noise);
+ *   - 8.5–10.5px labels have too few device pixels to stay legible.
+ * Everything here sits behind one media query, so Retina is untouched, and it
+ * re-evaluates live when the window moves between screens.
+ *
+ * Unlayered on purpose: it must beat the base layer, the theme skins and the
+ * Tailwind utilities it adjusts. Imported by main.css only (the phone
+ * Controller is always high-DPI).
+ * ------------------------------------------------------------------------- */
+@media (max-resolution: 1.5dppx), (-webkit-max-device-pixel-ratio: 1.5) {
+  body {
+    -webkit-font-smoothing: auto;
+    -moz-osx-font-smoothing: auto;
+  }
+
+  /* Keep the gradients, but dither them: a tile of ±~2-level gray noise breaks
+   * the color steps up so the eye averages them into a smooth ramp. Only the
+   * wallpaper gets it (Tahoe's `--wallpaper-grain` layer) — the other themes'
+   * window root is an opaque flat fill with nothing to band, and noise over
+   * flat panels just reads as grain. 1 CSS px = 1 device px here, so the tile
+   * maps pixel-for-pixel. The aurora's drift stops too — a moving gradient
+   * makes any band crawl. */
+  body::before {
+    animation: none;
+  }
+  .app-shell {
+    --wallpaper-grain: url("./dither.png");
+  }
+
+  /* Smallest arbitrary label sizes up one step. */
+  .text-\[8\.5px\],
+  .text-\[9px\] {
+    font-size: 10px;
+  }
+  .text-\[10px\],
+  .text-\[10\.5px\] {
+    font-size: 11px;
+  }
+  .text-\[11\.5px\] {
+    font-size: 12px;
+  }
+}
