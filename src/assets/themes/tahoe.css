@@ -584,6 +584,115 @@
   background-color: var(--tahoe-clear);
   box-shadow: inset 0 1px 0 var(--tahoe-specular), inset 0 0 0 0.5px var(--tahoe-hairline);
 }
+/* Chat column and worker panel: clear inner panes beside History (same 12px
+ * concentric radius), instead of a square opaque band between two glass ones. */
+[data-theme='tahoe'] .split-host .run-pane .run-main,
+[data-theme='tahoe'] .split-host .run-pane .run-workers:not(.is-floating) {
+  border-left: 0;
+  border-radius: 12px;
+  background-color: var(--tahoe-clear);
+  box-shadow: inset 0 1px 0 var(--tahoe-specular), inset 0 0 0 0.5px var(--tahoe-hairline);
+}
+/* Light: the chat is plain white (a clear white pane made the steps glare).
+ * Dark: it stays the clear glass of History beside it — an opaque well read
+ * as a black hole between the glass panes. */
+[data-theme='tahoe'] .split-host .run-pane .run-main {
+  background-color: hsl(var(--card));
+}
+[data-theme='tahoe'].dark .split-host .run-pane .run-main {
+  background-color: var(--tahoe-clear);
+}
+[data-theme='tahoe'] .split-host .run-pane .run-column {
+  background-color: transparent;
+}
+[data-theme='tahoe'] .split-host .run-pane .run-workers > :first-child {
+  border-bottom-color: var(--tahoe-hairline);
+}
+[data-theme='tahoe'] .split-host .run-pane .run-workers.is-floating {
+  inset: 6px 6px 6px auto;
+  border-left: 0;
+  border-radius: 14px;
+  background-color: var(--tahoe-sheet);
+  backdrop-filter: var(--tahoe-blur-heavy);
+  -webkit-backdrop-filter: var(--tahoe-blur-heavy);
+  box-shadow:
+    inset 0 1px 0 var(--tahoe-specular),
+    inset 0 0 0 0.5px var(--tahoe-rim),
+    var(--tahoe-shadow-lg);
+}
+/* Tool steps as a timeline (StreamLog `.stream-log`): no card boxes — each
+ * tool / thinking step sits in a 22px gutter on one vertical rule, a tool gets
+ * a ring in its colour (`--step-color`, red when it failed). A run of steps is
+ * one thread; prose breaks it. The 12px gap between two steps becomes padding
+ * so the rule crosses it inside the entry: a streaming entry has paint
+ * containment (`content-visibility`), so nothing may draw outside its box. No
+ * backdrop blur: there can be hundreds and the log must scroll smoothly. */
+[data-theme='tahoe'] .stream-log > [data-step] {
+  position: relative;
+  padding-left: 22px;
+}
+[data-theme='tahoe'] .stream-log > [data-step]:has(+ [data-step]) {
+  margin-bottom: 0;
+  padding-bottom: 12px;
+}
+[data-theme='tahoe'] .stream-log > [data-step]::before {
+  content: '';
+  position: absolute;
+  left: 7px;
+  width: 1.5px;
+  top: 14px;
+  bottom: 0;
+  background-color: hsl(var(--foreground) / 0.1);
+}
+[data-theme='tahoe'] .stream-log > [data-step] + [data-step]::before {
+  top: 0;
+}
+[data-theme='tahoe'] .stream-log > [data-step]:not(:has(+ [data-step]))::before {
+  bottom: auto;
+  height: 0;
+}
+[data-theme='tahoe'] .stream-log > [data-step] + [data-step]:not(:has(+ [data-step]))::before {
+  height: 14px;
+}
+[data-theme='tahoe'] .stream-log > [data-step='tool']::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 10px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: hsl(var(--card));
+  box-shadow: 0 0 0 1.5px var(--step-color, hsl(var(--muted-foreground)));
+}
+/* On dark glass there is no solid colour to punch the rule out with, so the
+ * dot is filled with its own colour instead of a ring. */
+[data-theme='tahoe'].dark .stream-log > [data-step='tool']::after {
+  left: 4.5px;
+  top: 10.5px;
+  width: 7px;
+  height: 7px;
+  background-color: var(--step-color, hsl(var(--muted-foreground)));
+  box-shadow: none;
+}
+/* Thinking: the rule already marks it, drop its own left bar. */
+[data-theme='tahoe'] .stream-log > [data-step='thinking'] > div {
+  border-left-width: 0;
+  padding-left: 0;
+}
+[data-theme='tahoe'] .log-card {
+  border-width: 0;
+  border-radius: 8px;
+  background-color: transparent;
+  box-shadow: none;
+}
+/* Opened: a faint fill holds the header and its detail together. */
+[data-theme='tahoe'] .log-card:has(> button + *) {
+  background-color: hsl(var(--foreground) / 0.035);
+}
+[data-theme='tahoe'] .log-card :is(.border-t, .border-b) {
+  border-color: hsl(var(--foreground) / 0.06);
+}
 /* Floating over the chat (narrow pane / peek): heavy glass, like a popover. */
 [data-theme='tahoe'] .split-host .run-pane .run-history.is-floating {
   inset: 6px auto 6px 6px;

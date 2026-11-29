@@ -4696,12 +4696,12 @@ function handleRefInput(val: string) {
           <!-- Content column (hidden for sessions or when toggled off) -->
           <div
             v-if="contentVisible"
-            class="flex flex-col overflow-hidden bg-background min-w-0 min-h-0"
+            class="run-column flex flex-col overflow-hidden bg-background min-w-0 min-h-0"
             :style="{ width: contentWidth }"
           >
             <!-- h-8: same row height as the rail tab bar and the AI Result
                  header, so all three border lines meet up. -->
-            <div class="flex items-center gap-2 px-3 h-8 bg-card border-b border-border shrink-0">
+            <div class="run-titlebar flex items-center gap-2 px-3 h-8 bg-card border-b border-border shrink-0">
               <FileText class="h-3.5 w-3.5 text-foreground/40" :stroke-width="1.5" />
               <span class="text-[11px] font-mono text-foreground/60">{{ t('run.content') }}</span>
             </div>
@@ -4760,7 +4760,7 @@ function handleRefInput(val: string) {
           <!-- AI Result column (always shown; full width when Content is hidden) -->
           <div
             ref="resultSplitEl"
-            class="relative flex overflow-hidden bg-background min-w-0 min-h-0"
+            class="run-column relative flex overflow-hidden bg-background min-w-0 min-h-0"
             :style="{ width: resultWidth }"
           >
             <!-- AI result main content (left; always flex-1 so it fills the
@@ -5366,9 +5366,9 @@ function handleRefInput(val: string) {
            collapsible to a thin rail. -->
       <aside
         v-if="showWorkerPanel"
-        class="shrink-0 border-l border-border/60 flex flex-col overflow-hidden transition-[width]"
+        class="run-workers shrink-0 border-l border-border/60 flex flex-col overflow-hidden transition-[width]"
         :class="workerPanelOpen
-          ? bodyNarrow ? 'absolute inset-y-0 right-0 z-30 w-80 max-w-[85%] bg-card shadow-2xl shadow-black/20' : 'w-80 bg-card/20'
+          ? bodyNarrow ? 'is-floating absolute inset-y-0 right-0 z-30 w-80 max-w-[85%] bg-card shadow-2xl shadow-black/20' : 'w-80 bg-card/20'
           : 'w-9 bg-card/20'"
       >
         <div class="flex items-center gap-1.5 px-2 h-8 border-b border-border/60 shrink-0">
