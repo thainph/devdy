@@ -66,7 +66,6 @@ import {
   WINDOW_NEW_SESSION,
   WINDOW_OPEN_RUN,
   linkReference,
-  linkTargetRun,
   listTargetRuns,
   unlinkTargetRun,
   type SessionLink,
@@ -559,17 +558,6 @@ async function unlinkRun(link: SessionLink) {
   }
 }
 
-async function linkRun(runId: string) {
-  const id = selectedId.value
-  if (!id) return
-  try {
-    await linkTargetRun({ kind, id }, runId, 'manual')
-    await loadLinks()
-  } catch (e) {
-    toast.error(t('sessionLink.linkFailed', { error: errorCode(e).detail }))
-  }
-}
-
 /**
  * Ask the main window for a new session in the item's project, its composer
  * prefilled with the item's reference; it links the item once the run exists.
@@ -810,7 +798,6 @@ onBeforeUnmount(() => {
         @toggle-done="toggleDone(item.id)"
         @open-run="openRun"
         @unlink-run="unlinkRun"
-        @link-run="linkRun"
         @new-session="newSession"
         @start-with-ai="startWithAi"
         @copy-id="copyId"

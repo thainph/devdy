@@ -60,7 +60,6 @@ const emit = defineEmits<{
   setProject: [projectId: string | null]
   openRun: [link: SessionLink]
   unlinkRun: [link: SessionLink]
-  linkRun: [runId: string]
   newSession: []
   copyId: []
   delete: []
@@ -267,7 +266,6 @@ watch(
       @set-project="emit('setProject', $event)"
       @open-run="emit('openRun', $event)"
       @unlink-run="emit('unlinkRun', $event)"
-      @link-run="emit('linkRun', $event)"
       @new-session="emit('newSession')"
       @copy-id="emit('copyId')"
       @delete="emit('delete')"

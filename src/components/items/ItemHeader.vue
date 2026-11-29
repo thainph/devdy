@@ -5,8 +5,9 @@
 //   row 1  note: title (click → inline rename) · todo: text's first line
 //          (click → edit) — wraps up to 3 lines
 //   row 2  note: updated · N characters / todo: created · from <session> · due,
-//          then [Sessions (n) ▾] | (todo) ✓ Done · ✎ Edit · (note) ⧉ Copy ID
-//          (not in ⋯) · ⋯ (New session from this … · Copy ID · Delete)
+//          then [Sessions (n) ▾ — linked sessions · New session from this …]
+//          | (todo) ✓ Done · ✎ Edit · (note) ⧉ Copy ID (not in ⋯) · ⋯ (Copy ID ·
+//          Delete)
 //
 // The project (and a todo's deadline) are picked in the header's action row,
 // like a Slack thread's project.
@@ -58,7 +59,6 @@ const emit = defineEmits<{
   toggleDone: []
   openRun: [link: SessionLink]
   unlinkRun: [link: SessionLink]
-  linkRun: [runId: string]
   newSession: []
   startWithAi: []
   copyId: []
@@ -196,11 +196,13 @@ const newSessionLabel = computed(() =>
         </div>
         <LinkedSessionsMenu
           class="shrink-0"
-          :project-id="item.project_id"
           :links="links"
+          :new-session-label="newSessionLabel"
+          :new-session-hint="item.project_id ? t('item.newSessionHint') : t('item.needProject')"
+          :can-new-session="!!item.project_id"
           @open-run="emit('openRun', $event)"
           @unlink-run="emit('unlinkRun', $event)"
-          @link="emit('linkRun', $event)"
+          @new-session="emit('newSession')"
         />
         <div class="mx-0.5 h-4 w-px shrink-0 bg-border" aria-hidden="true" />
 
@@ -265,12 +267,8 @@ const newSessionLabel = computed(() =>
             <component :is="copiedId ? Check : Copy" class="h-3.5 w-3.5" :stroke-width="1.75" />
           </Button>
           <DetailActionsMenu
-            :new-session-label="newSessionLabel"
-            :new-session-hint="item.project_id ? t('item.newSessionHint') : t('item.needProject')"
-            :can-new-session="!!item.project_id"
             :copied-id="copiedId"
             :show-copy-id="!note"
-            @new-session="emit('newSession')"
             @copy-id="emit('copyId')"
             @delete="emit('delete')"
           >

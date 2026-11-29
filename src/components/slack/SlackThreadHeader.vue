@@ -2,11 +2,12 @@
 // Header of the thread pane, two rows: the title on top (click → inline rename;
 // wraps up to 3 lines), then `#channel · workspace` with, on the right, the
 // thread's project + its "Sessions"
-// menu (linked sessions, link one — LinkedSessionsMenu), both bordered xs
+// menu (linked sessions, New session from this thread — LinkedSessionsMenu,
+// disabled without a project), both bordered xs
 // controls, then the icon-only thread actions (label in tooltip + aria-label) —
 // whole-thread "Show original" toggle (primary while on), Refresh (spinner +
-// disabled while a job runs), Open in Slack and the ⋯ menu (New session from
-// this thread — disabled without a project · Copy ID · Re-translate — disabled
+// disabled while a job runs), Open in Slack and the ⋯ menu (Copy ID ·
+// Re-translate — disabled
 // while a job runs · Delete). "+ Todo" creates a todo from the thread (title,
 // project and link prefilled). The host confirms deletes and shows the toasts.
 //
@@ -47,7 +48,6 @@ const emit = defineEmits<{
   setProject: [projectId: string | null]
   openRun: [link: SessionLink]
   unlinkRun: [link: SessionLink]
-  linkRun: [runId: string]
   newSession: []
   copyId: []
   delete: []
@@ -126,11 +126,13 @@ const metaTitle = computed(() =>
         </div>
         <LinkedSessionsMenu
           class="shrink-0"
-          :project-id="thread.projectId"
           :links="links"
+          :new-session-label="t('slackThread.links.newSession')"
+          :new-session-hint="thread.projectId ? t('slackThread.links.newSessionHint') : t('slackThread.links.needProject')"
+          :can-new-session="!!thread.projectId"
           @open-run="emit('openRun', $event)"
           @unlink-run="emit('unlinkRun', $event)"
-          @link="emit('linkRun', $event)"
+          @new-session="emit('newSession')"
         />
         <AddTodoButton :prefill="todoPrefill" variant="label" size="sm" />
         <div class="mx-0.5 h-4 w-px shrink-0 bg-border" aria-hidden="true" />
@@ -168,11 +170,7 @@ const metaTitle = computed(() =>
           <ExternalLink class="h-3.5 w-3.5" :stroke-width="1.75" />
         </Button>
         <DetailActionsMenu
-          :new-session-label="t('slackThread.links.newSession')"
-          :new-session-hint="thread.projectId ? t('slackThread.links.newSessionHint') : t('slackThread.links.needProject')"
-          :can-new-session="!!thread.projectId"
           :copied-id="copiedId"
-          @new-session="emit('newSession')"
           @copy-id="emit('copyId')"
           @delete="emit('delete')"
         >

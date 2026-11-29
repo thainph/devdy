@@ -338,17 +338,6 @@ async function unlinkRun(link: SessionLink) {
   }
 }
 
-async function linkSession(runId: string) {
-  const v = view.value
-  if (!v) return
-  try {
-    await store.linkRun(v.id, runId, 'manual')
-  } catch (e) {
-    const { code, detail } = errorCode(e)
-    toast.error(t('sessionLink.linkFailed', { error: errorText(code, detail) }))
-  }
-}
-
 /**
  * Ask the main window for a new session in the thread's project, its composer
  * prefilled with the thread reference; it links the thread once the run exists.
@@ -583,7 +572,6 @@ onBeforeUnmount(() => {
         @open-mcp="openMcp"
         @open-run="openRun"
         @unlink-run="unlinkRun"
-        @link-run="linkSession"
         @new-session="newSession"
         @copy-id="copyId"
         @delete="removeThread"
