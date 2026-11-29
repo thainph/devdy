@@ -13,14 +13,37 @@ mod macos {
     use super::QuicklookPreview;
     use sha2::{Digest, Sha256};
     use std::{
+        collections::HashMap,
         fs,
         path::{Path, PathBuf},
         process::{Command, Stdio},
+        sync::{Arc, Mutex, OnceLock, Weak},
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
 
     const CAP: u64 = 200 * 1024 * 1024;
     const UNSUPPORTED: &str = "Unsupported";
+
+    type KeyLocks = Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>;
+
+    fn key_lock(dir: &Path) -> Arc<Mutex<()>> {
+        static LOCKS: OnceLock<KeyLocks> = OnceLock::new();
+        let mut locks = LOCKS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(lock) = locks.get(dir).and_then(Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::new(Mutex::new(()));
+        locks.insert(dir.to_path_buf(), Arc::downgrade(&lock));
+        lock
+    }
+
+    fn timeout(timeout_ms: Option<u64>) -> Duration {
+        Duration::from_millis(timeout_ms.unwrap_or(15_000).clamp(1_000, 15_000))
+    }
 
     fn cache_root() -> PathBuf {
         std::env::temp_dir().join("devdy-ql")
@@ -59,7 +82,12 @@ mod macos {
         }
     }
 
-    pub fn preview(project: &str, file: &str, max_px: u32) -> Result<QuicklookPreview, String> {
+    pub fn preview(
+        project: &str,
+        file: &str,
+        max_px: u32,
+        timeout_ms: Option<u64>,
+    ) -> Result<QuicklookPreview, String> {
         let path = confined(project, file)?;
         if max_px == 0 || max_px > 8192 {
             return Err(UNSUPPORTED.into());
@@ -73,9 +101,14 @@ mod macos {
         );
         let root = cache_root();
         let dir = root.join(key);
+        let lock = key_lock(&dir);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         let output = dir.join("preview.png");
         if output.is_file() {
             return Ok(result(output));
+        }
+        if dir.join("unsupported").is_file() {
+            return Err(UNSUPPORTED.into());
         }
         fs::create_dir_all(&root).map_err(|_| UNSUPPORTED.to_string())?;
         // Unique staging directories avoid exposing partial files to concurrent callers.
@@ -104,7 +137,7 @@ mod macos {
                         let _ = child.wait();
                         return Err(UNSUPPORTED.into());
                     }
-                    Ok(None) if start.elapsed() >= Duration::from_secs(15) => {
+                    Ok(None) if start.elapsed() >= timeout(timeout_ms) => {
                         let _ = child.kill();
                         let _ = child.wait();
                         return Err(UNSUPPORTED.into());
@@ -128,6 +161,12 @@ mod macos {
             }
             Ok(result(output))
         })();
+        if attempt.is_err() {
+            // Publish a failed result atomically, just like a generated image.
+            if fs::write(staging.join("unsupported"), b"Unsupported").is_ok() {
+                let _ = fs::rename(&staging, &dir);
+            }
+        }
         let _ = fs::remove_dir_all(staging);
         attempt
     }
@@ -207,6 +246,7 @@ mod macos {
     #[cfg(test)]
     mod tests {
         use super::*;
+
         #[test]
         fn cache_key_stable_and_sensitive() {
             let p = Path::new("/tmp/a");
@@ -219,6 +259,7 @@ mod macos {
                 cache_key(p, t + Duration::from_nanos(1), 3, 100)
             );
         }
+
         #[test]
         fn cleanup_oldest_until_under_cap() {
             let e = vec![
@@ -236,6 +277,48 @@ mod macos {
             );
             assert!(eviction_order(e, 12).is_empty());
         }
+
+        #[test]
+        fn timeout_is_clamped() {
+            assert_eq!(timeout(None), Duration::from_secs(15));
+            assert_eq!(timeout(Some(0)), Duration::from_secs(1));
+            assert_eq!(timeout(Some(4_000)), Duration::from_secs(4));
+            assert_eq!(timeout(Some(u64::MAX)), Duration::from_secs(15));
+        }
+
+        #[test]
+        fn negative_cache_hit() {
+            let dir = std::env::temp_dir().join(format!("devdy-ql-test-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("sample.unknownextension");
+            fs::write(&file, b"sample").unwrap();
+            let meta = fs::metadata(&file).unwrap();
+            let cached = cache_root().join(cache_key(
+                &file.canonicalize().unwrap(),
+                meta.modified().unwrap(),
+                meta.len(),
+                200,
+            ));
+            fs::create_dir_all(&cached).unwrap();
+            fs::write(cached.join("unsupported"), b"Unsupported").unwrap();
+            let start = std::time::Instant::now();
+            assert!(
+                matches!(preview(dir.to_str().unwrap(), file.to_str().unwrap(), 200, None), Err(ref e) if e == UNSUPPORTED)
+            );
+            assert!(start.elapsed() < Duration::from_secs(1));
+            let _ = fs::remove_dir_all(cached);
+            let _ = fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn same_key_shares_a_lock() {
+            let path = Path::new("test-lock");
+            let first = key_lock(path);
+            let second = key_lock(path);
+            assert!(Arc::ptr_eq(&first, &second));
+            assert!(!Arc::ptr_eq(&first, &key_lock(Path::new("other-lock"))));
+        }
+
         #[test]
         fn random_binary_is_unsupported() {
             let dir = std::env::temp_dir().join(format!("devdy-ql-test-{}", uuid::Uuid::new_v4()));
@@ -243,10 +326,20 @@ mod macos {
             let file = dir.join("random.unknownextension");
             fs::write(&file, (0..=255).collect::<Vec<u8>>()).unwrap();
             assert!(
-                matches!(preview(dir.to_str().unwrap(), file.to_str().unwrap(), 200), Err(ref e) if e == UNSUPPORTED)
+                matches!(preview(dir.to_str().unwrap(), file.to_str().unwrap(), 200, Some(1_000)), Err(ref e) if e == UNSUPPORTED)
             );
+            let meta = fs::metadata(&file).unwrap();
+            let cached = cache_root().join(cache_key(
+                &file.canonicalize().unwrap(),
+                meta.modified().unwrap(),
+                meta.len(),
+                200,
+            ));
+            assert!(cached.join("unsupported").is_file());
+            let _ = fs::remove_dir_all(cached);
             let _ = fs::remove_dir_all(dir);
         }
+
         #[test]
         #[ignore = "requires macOS Quick Look services and a GUI session"]
         fn docx_integration() {
@@ -264,6 +357,7 @@ mod macos {
                 dir.to_str().unwrap(),
                 dir.join("sample.docx").to_str().unwrap(),
                 800,
+                None,
             )
             .unwrap();
             assert!(Path::new(&preview.path).is_file());
@@ -272,25 +366,30 @@ mod macos {
     }
 }
 
+/// Generate or reuse a Quick Look thumbnail for an allowed file.
 #[tauri::command]
 pub async fn quicklook_preview(
     project_path: String,
     file_path: String,
     max_px: u32,
+    timeout_ms: Option<u64>,
 ) -> Result<QuicklookPreview, String> {
     #[cfg(target_os = "macos")]
     {
-        tokio::task::spawn_blocking(move || macos::preview(&project_path, &file_path, max_px))
-            .await
-            .map_err(|_| "Unsupported".to_string())?
+        tokio::task::spawn_blocking(move || {
+            macos::preview(&project_path, &file_path, max_px, timeout_ms)
+        })
+        .await
+        .map_err(|_| "Unsupported".to_string())?
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (project_path, file_path, max_px);
+        let _ = (project_path, file_path, max_px, timeout_ms);
         Err("Unsupported".into())
     }
 }
 
+/// Open the allowed file in a full Quick Look window.
 #[tauri::command]
 pub async fn quicklook_open(project_path: String, file_path: String) -> Result<(), String> {
     #[cfg(target_os = "macos")]
