@@ -24,11 +24,13 @@ pub(crate) fn checked_path(project: &str, file: &str) -> Result<PathBuf, String>
     Ok(path)
 }
 
+/// Parsed documents, including one element for TOML.
 #[derive(Serialize)]
 pub struct StructuredResult {
     documents: Vec<Value>,
 }
 
+/// Parse a size-limited YAML or TOML file into JSON documents.
 #[tauri::command]
 pub async fn parse_structured(
     project_path: String,
@@ -71,24 +73,54 @@ pub async fn parse_structured(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
-    async fn parse_formats_and_errors() {
+
+    async fn parse(input: &[u8], format: &str) -> Result<StructuredResult, String> {
         let dir = std::env::temp_dir().join(format!("devdy-structured-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("input");
-        std::fs::write(&file, "a: 1\n---\na: 2\n").unwrap();
-        let parse = |format: &str| {
-            parse_structured(
-                dir.to_string_lossy().into_owned(),
-                file.to_string_lossy().into_owned(),
-                format.into(),
-            )
-        };
-        assert_eq!(parse("yaml").await.unwrap().documents.len(), 2);
-        std::fs::write(&file, "a = 1\n").unwrap();
-        assert_eq!(parse("toml").await.unwrap().documents[0]["a"], 1);
-        std::fs::write(&file, "a: [\n").unwrap();
-        assert!(parse("yaml").await.err().unwrap().contains("line"));
+        std::fs::write(&file, input).unwrap();
+        let result = parse_structured(
+            dir.to_string_lossy().into_owned(),
+            file.to_string_lossy().into_owned(),
+            format.into(),
+        )
+        .await;
         std::fs::remove_dir_all(dir).unwrap();
+        result
+    }
+
+    #[tokio::test]
+    async fn yaml_multiple_documents() {
+        let result = parse(b"a: 1\n---\na: 2\n", "yaml").await.unwrap();
+        assert_eq!(
+            result.documents,
+            vec![serde_json::json!({"a": 1}), serde_json::json!({"a": 2})]
+        );
+    }
+
+    #[tokio::test]
+    async fn toml_document() {
+        let result = parse(b"a = 1\n", "toml").await.unwrap();
+        assert_eq!(result.documents, vec![serde_json::json!({"a": 1})]);
+    }
+
+    #[tokio::test]
+    async fn yaml_and_toml_errors_include_location() {
+        for (format, input) in [("yaml", &b"a: [\n"[..]), ("toml", &b"a = [\n"[..])] {
+            let error = parse(input, format).await.err().unwrap().to_lowercase();
+            assert!(
+                error.contains("line") && (error.contains("column") || error.contains("col")),
+                "{format}: {error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_over_size_limit() {
+        assert!(parse(&vec![b' '; 10 * 1024 * 1024 + 1], "yaml")
+            .await
+            .err()
+            .unwrap()
+            .contains("10 MB"));
     }
 }

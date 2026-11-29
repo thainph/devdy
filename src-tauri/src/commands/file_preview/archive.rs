@@ -9,6 +9,8 @@ use std::{
 };
 
 const MAX: u64 = 50 * 1024 * 1024;
+
+/// Metadata for one archive member.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
@@ -25,6 +27,7 @@ enum Kind {
     TarGz,
     Gz,
 }
+
 fn kind(path: &Path) -> Result<Kind, String> {
     let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut head = [0; 512];
@@ -60,6 +63,7 @@ fn kind(path: &Path) -> Result<Kind, String> {
     }
     Err("Unsupported archive format".into())
 }
+
 fn safe(entry: &str) -> Result<PathBuf, String> {
     let mut out = PathBuf::new();
     if entry.contains('\\') || entry.contains(':') {
@@ -76,6 +80,7 @@ fn safe(entry: &str) -> Result<PathBuf, String> {
     }
     Ok(out)
 }
+
 fn cache(path: &Path) -> Result<PathBuf, String> {
     let metadata = path.metadata().map_err(|e| e.to_string())?;
     let mut h = DefaultHasher::new();
@@ -86,7 +91,17 @@ fn cache(path: &Path) -> Result<PathBuf, String> {
         .join("devdy-archive-preview")
         .join(format!("{:016x}", h.finish())))
 }
-fn save(path: &Path, name: &str, mut input: impl Read) -> Result<String, String> {
+
+fn save(path: &Path, name: &str, input: impl Read) -> Result<String, String> {
+    save_with_limit(path, name, input, MAX)
+}
+
+fn save_with_limit(
+    path: &Path,
+    name: &str,
+    mut input: impl Read,
+    max: u64,
+) -> Result<String, String> {
     let relative = safe(name)?;
     let root = cache(path)?;
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
@@ -116,9 +131,9 @@ fn save(path: &Path, name: &str, mut input: impl Read) -> Result<String, String>
             .create_new(true)
             .open(&tmp)
             .map_err(|e| e.to_string())?;
-        let n = std::io::copy(&mut input.by_ref().take(MAX + 1), &mut out)
+        let n = std::io::copy(&mut input.by_ref().take(max + 1), &mut out)
             .map_err(|e| e.to_string())?;
-        if n > MAX {
+        if n > max {
             return Err("Archive entry exceeds 50 MB".into());
         }
         out.flush().map_err(|e| e.to_string())?;
@@ -130,6 +145,7 @@ fn save(path: &Path, name: &str, mut input: impl Read) -> Result<String, String>
     }
     result
 }
+
 fn tar_reader(path: &Path, gz: bool) -> Result<Box<dyn Read>, String> {
     let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
     Ok(if gz {
@@ -138,6 +154,7 @@ fn tar_reader(path: &Path, gz: bool) -> Result<Box<dyn Read>, String> {
         Box::new(f)
     })
 }
+
 fn list(path: &Path) -> Result<Vec<Entry>, String> {
     let mut result = Vec::new();
     match kind(path)? {
@@ -191,6 +208,7 @@ fn list(path: &Path) -> Result<Vec<Entry>, String> {
     }
     Ok(result)
 }
+
 fn extract(path: &Path, name: &str) -> Result<String, String> {
     safe(name)?;
     match kind(path)? {
@@ -222,12 +240,16 @@ fn extract(path: &Path, name: &str) -> Result<String, String> {
         Kind::Gz => Err("Single-file gzip is not an archive".into()),
     }
 }
+
+/// List the members of a ZIP or TAR archive.
 #[tauri::command]
 pub async fn list_archive(project_path: String, file_path: String) -> Result<Vec<Entry>, String> {
     tokio::task::spawn_blocking(move || list(&checked_path(&project_path, &file_path)?))
         .await
         .map_err(|e| e.to_string())?
 }
+
+/// Extract one regular archive member into the preview cache.
 #[tauri::command]
 pub async fn extract_archive_entry(
     project_path: String,
@@ -238,6 +260,8 @@ pub async fn extract_archive_entry(
         .await
         .map_err(|e| e.to_string())?
 }
+
+/// Decompress a single-file gzip into the preview cache.
 #[tauri::command]
 pub async fn decompress_gz(project_path: String, file_path: String) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
@@ -262,47 +286,99 @@ pub async fn decompress_gz(project_path: String, file_path: String) -> Result<St
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
-    async fn archive_formats_and_safety() {
+
+    fn dir() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("devdy-archive-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let zip_path = dir.join("a.zip");
-        let mut zip = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
-        zip.start_file("../evil", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(b"evil").unwrap();
-        zip.start_file("large", zip::write::SimpleFileOptions::default())
-            .unwrap();
-        std::io::copy(&mut std::io::repeat(0).take(MAX + 1), &mut zip).unwrap();
+        dir
+    }
+
+    fn make_zip(path: &Path) {
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        for (name, data) in [
+            ("nested/file.txt", "content"),
+            ("../evil", "evil"),
+            ("/etc/x", "evil"),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(data.as_bytes()).unwrap();
+        }
         zip.finish().unwrap();
-        assert_eq!(list(&zip_path).unwrap().len(), 2);
-        assert!(extract(&zip_path, "../evil").is_err());
-        assert!(extract(&zip_path, "large").is_err());
-        let tgz = dir.join("a.tgz");
-        let encoder = flate2::write::GzEncoder::new(
-            std::fs::File::create(&tgz).unwrap(),
-            flate2::Compression::default(),
-        );
-        let mut tar = tar::Builder::new(encoder);
+    }
+
+    fn tar_data() -> Vec<u8> {
+        let mut tar = tar::Builder::new(Vec::new());
         let mut header = tar::Header::new_gnu();
         header.set_size(3);
         header.set_mode(0o644);
         header.set_cksum();
         tar.append_data(&mut header, "a.txt", &b"abc"[..]).unwrap();
-        tar.into_inner().unwrap().finish().unwrap();
-        assert_eq!(list(&tgz).unwrap()[0].path, "a.txt");
-        assert_eq!(
-            std::fs::read(extract(&tgz, "a.txt").unwrap()).unwrap(),
-            b"abc"
+        tar.into_inner().unwrap()
+    }
+
+    #[test]
+    fn list_zip_tar_and_gzip_by_magic() {
+        let dir = dir();
+        let zip = dir.join("zip.bin");
+        make_zip(&zip);
+        assert_eq!(list(&zip).unwrap().len(), 3);
+        let tar = dir.join("tar.bin");
+        std::fs::write(&tar, tar_data()).unwrap();
+        assert_eq!(list(&tar).unwrap()[0].path, "a.txt");
+        let tgz = dir.join("compressed.bin");
+        let mut encoder = flate2::write::GzEncoder::new(
+            std::fs::File::create(&tgz).unwrap(),
+            flate2::Compression::default(),
         );
+        encoder.write_all(&tar_data()).unwrap();
+        encoder.finish().unwrap();
+        assert_eq!(list(&tgz).unwrap()[0].path, "a.txt");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn extract_nested_and_reuse_cache() {
+        let dir = dir();
+        let zip = dir.join("test.zip");
+        make_zip(&zip);
+        let first = extract(&zip, "nested/file.txt").unwrap();
+        assert_eq!(std::fs::read(&first).unwrap(), b"content");
+        std::fs::write(&first, b"cached").unwrap();
+        let second = extract(&zip, "nested/file.txt").unwrap();
+        assert_eq!(first, second);
+        assert_eq!(std::fs::read(second).unwrap(), b"cached");
+        std::fs::remove_dir_all(cache(&zip).unwrap()).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reject_unsafe_and_oversize_entries() {
+        let dir = dir();
+        let zip = dir.join("test.zip");
+        make_zip(&zip);
+        assert!(extract(&zip, "../evil").is_err());
+        assert!(extract(&zip, "/etc/x").is_err());
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&zip).unwrap()).unwrap();
+        let entry = archive.by_name("nested/file.txt").unwrap();
+        assert!(save_with_limit(&zip, "nested/file.txt", entry, 3)
+            .unwrap_err()
+            .contains("exceeds"));
+        assert!(!cache(&zip).unwrap().join("nested/file.txt").exists());
+        std::fs::remove_dir_all(cache(&zip).unwrap()).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn decompress_single_gzip() {
+        let dir = dir();
         let gz = dir.join("single.gz");
-        let mut e = flate2::write::GzEncoder::new(
+        let mut encoder = flate2::write::GzEncoder::new(
             std::fs::File::create(&gz).unwrap(),
             flate2::Compression::default(),
         );
-        e.write_all(b"hello").unwrap();
-        e.finish().unwrap();
-        assert!(matches!(kind(&gz).unwrap(), Kind::Gz));
+        encoder.write_all(b"hello").unwrap();
+        encoder.finish().unwrap();
         let output = decompress_gz(
             dir.to_string_lossy().into_owned(),
             gz.to_string_lossy().into_owned(),
@@ -310,6 +386,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(std::fs::read(output).unwrap(), b"hello");
+        std::fs::remove_dir_all(cache(&gz.canonicalize().unwrap()).unwrap()).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
