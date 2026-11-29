@@ -4,6 +4,7 @@ export const registry = {
   markdown: defineAsyncComponent(() => import('./renderers/MarkdownRenderer.vue')),
   html: defineAsyncComponent(() => import('./renderers/HtmlRenderer.vue')),
   csv: defineAsyncComponent(() => import('./renderers/CsvRenderer.vue')),
+  quicklook: defineAsyncComponent(() => import('./renderers/QuickLookRenderer.vue')),
   image: defineAsyncComponent(() => import('./renderers/ImageRenderer.vue')),
   video: defineAsyncComponent(() => import('./renderers/MediaRenderer.vue')),
   audio: defineAsyncComponent(() => import('./renderers/MediaRenderer.vue')),
@@ -13,5 +14,5 @@ export const registry = {
 
 export const supportedModes = {
   code: ['code'], markdown: ['preview', 'code'], html: ['preview', 'code'], csv: ['preview', 'code'],
-  image: ['preview'], video: ['preview'], audio: ['preview'], pdf: ['preview'], fallback: ['preview'],
+  quicklook: ['preview'], image: ['preview'], video: ['preview'], audio: ['preview'], pdf: ['preview'], fallback: ['preview'],
 } as const
