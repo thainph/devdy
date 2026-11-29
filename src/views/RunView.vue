@@ -23,7 +23,7 @@ import { useClaudeAccountsStore } from '@/stores/claudeAccounts'
 import { useAppSettingsStore } from '@/stores/appSettings'
 import { useModelCatalogStore } from '@/stores/modelCatalog'
 import { useUILayoutStore } from '@/stores/uiLayout'
-import { registerMenuAction } from '@/lib/appMenu'
+import { IS_MAC, registerMenuAction } from '@/lib/appMenu'
 import { invoke } from '@/lib/tauri'
 import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -4331,6 +4331,8 @@ function handleRefInput(val: string) {
               :count="displayRuns.length"
               :new-label="creatingSession ? t('run.creating') : t('run.newSession')"
               :new-disabled="creatingSession"
+              :new-item-label="t('run.newSession')"
+              :new-kbd="IS_MAC ? '⌘N' : 'Ctrl+N'"
               :closable="bodyNarrow"
               @new="handleNewSession"
               @close="historyOverlay = false"
@@ -4349,16 +4351,19 @@ function handleRefInput(val: string) {
                   {{ t('run.waitingCount', { n: historyCounts.waiting }) }}
                 </button>
               </template>
-              <template #menu>
+              <template #create>
                 <DropdownItem @click="fetchOpen = true">
                   <GitPullRequest class="h-3.5 w-3.5" :stroke-width="1.75" />
                   {{ t('run.fetchIssuePr') }}
                 </DropdownItem>
+              </template>
+              <template #menu>
                 <DropdownItem :disabled="!runsStore.orderStale" :title="t('run.resortSessionsTitle')" @click="runsStore.sortRuns()">
                   <ArrowUpDown class="h-3.5 w-3.5" :stroke-width="1.75" />
                   {{ t('run.resortSessions') }}
                 </DropdownItem>
-                <DropdownSeparator />
+              </template>
+              <template #danger>
                 <DropdownItem
                   variant="destructive"
                   :disabled="clearingAll || runsStore.runs.length === 0"

@@ -25,5 +25,8 @@
   "filterTag": "Tag",
   "groupByGroup": "Show group folders",
   "groupByType": "Group by type",
-  "groupByTag": "Group by tag"
+  "groupByTag": "Group by tag",
+  "moreOptions": "More options",
+  "groupCreate": "Create",
+  "groupList": "List"
 }

@@ -353,6 +353,7 @@ async function handleExport(rule: Rule) {
       v-model:search="search"
       v-model:filters="filters"
       :title="t('nav.rules')"
+      :new-item-label="t('rules.editor.newRule')"
       :groups="sidebarGroups"
       :selected-id="isNew ? null : selectedId"
       collapse-key="devdy.rules.collapsedGroups"
@@ -383,6 +384,8 @@ async function handleExport(rule: Rule) {
           <RefreshCw class="h-3.5 w-3.5" :stroke-width="1.75" />
           {{ reapplyingId === 'all' ? t('rules.list.reapplying') : t('rules.list.reapplyAll') }}
         </DropdownItem>
+      </template>
+      <template #create>
         <DropdownItem :disabled="importing" @click="handleImport">
           <Upload class="h-3.5 w-3.5" :stroke-width="1.75" />
           {{ importing ? t('rules.list.importing') : t('rules.list.importMd') }}

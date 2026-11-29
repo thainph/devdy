@@ -30,7 +30,8 @@
     "confirmReapplyConfirm": "Re-apply",
     "toastNothingToReapply": "Not applied to any project yet.",
     "toastReapplied": "Re-applied {count} project link(s).",
-    "toastReappliedPartial": "Re-applied {applied} project link(s).\n\nFailed for {failed}:\n{details}"
+    "toastReappliedPartial": "Re-applied {applied} project link(s).\n\nFailed for {failed}:\n{details}",
+    "newSkill": "New skill"
   },
   "editor": {
     "target": "Target",

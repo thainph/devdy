@@ -282,6 +282,8 @@ const groups = computed(() => {
       :count="rows.length"
       :new-label="t('common.new')"
       :new-title="newTitle"
+      :new-item-label="kind === 'note' ? t('item.newNote') : t('item.newTodo')"
+      :new-kbd="kind === 'todo' ? (IS_MAC ? '⌥⌘N' : 'Ctrl+Alt+N') : undefined"
       @new="emit('add')"
     >
       <template v-if="overdue > 0 || view.status === 'overdue'" #badge>

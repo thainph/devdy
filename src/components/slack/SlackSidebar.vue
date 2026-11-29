@@ -208,6 +208,7 @@ function rowAgeTitle(th: SlackThreadSummary): string {
       :count="threads.length"
       :new-label="t('common.new')"
       :new-title="t('slackThread.sidebar.add')"
+      :new-item-label="t('slackThread.sidebar.add')"
       @new="emit('add')"
     >
       <template v-if="unread > 0 || view.activity === 'unread'" #badge>

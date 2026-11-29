@@ -30,7 +30,8 @@
     "confirmReapplyConfirm": "Áp dụng lại",
     "toastNothingToReapply": "Chưa được áp dụng cho dự án nào.",
     "toastReapplied": "Đã áp dụng lại {count} lượt dự án.",
-    "toastReappliedPartial": "Đã áp dụng lại {applied} lượt dự án.\n\nThất bại {failed}:\n{details}"
+    "toastReappliedPartial": "Đã áp dụng lại {applied} lượt dự án.\n\nThất bại {failed}:\n{details}",
+    "newSkill": "Skill mới"
   },
   "editor": {
     "target": "Đích",
