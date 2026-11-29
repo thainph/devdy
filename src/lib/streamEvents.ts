@@ -66,6 +66,7 @@ function finalizeUserEntry(
   state: Pick<StreamState, 'entries'>,
   text: string,
   images?: ImageAttachment[],
+  ts?: number,
 ): void {
   const { items, rest } = parseIdeContext(text)
   const merged = [...items]
@@ -83,6 +84,7 @@ function finalizeUserEntry(
       text: rest,
       ...(images?.length ? { images } : {}),
       ...(merged.length ? { ideContext: merged } : {}),
+      ...(ts !== undefined ? { ts } : {}),
     })
   } else if (merged.length) {
     state.entries.push({ kind: 'ide-context', items: merged })
@@ -172,10 +174,11 @@ export type StreamEntry =
       /** `claude_code_version` — decides whether usage totals carry over resumes. */
       cliVersion?: string
     }
-  /** `streaming`: still being assembled from partial deltas (live only). */
-  | { kind: 'text'; text: string; streaming?: boolean }
-  | { kind: 'thinking'; text: string; streaming?: boolean }
-  | { kind: 'user'; text: string; images?: ImageAttachment[]; ideContext?: IdeContextItem[] }
+  /** `streaming`: still being assembled from partial deltas (live only).
+   *  `ts` (on every chat kind): epoch ms the record was written — see `recordTs`. */
+  | { kind: 'text'; text: string; streaming?: boolean; ts?: number }
+  | { kind: 'thinking'; text: string; streaming?: boolean; ts?: number }
+  | { kind: 'user'; text: string; images?: ImageAttachment[]; ideContext?: IdeContextItem[]; ts?: number }
   | { kind: 'ide-context'; items: IdeContextItem[] }
   | { kind: 'compact'; summary: string }
   | { kind: 'command'; name: string; args?: string; stdout?: string }
@@ -189,6 +192,7 @@ export type StreamEntry =
       displayName?: string
       serverDisplayName?: string
       result?: { content: string; is_error: boolean }
+      ts?: number
     }
   | {
       kind: 'result'
@@ -204,6 +208,10 @@ export type StreamEntry =
       duration_ms?: number
       num_turns?: number
       is_error: boolean
+      /** Model that answered the turn, when known. */
+      model?: string
+      /** When the turn finished. */
+      ts?: number
     }
   | { kind: 'error'; text: string }
   | { kind: 'log'; level: string; text: string }
@@ -313,14 +321,15 @@ function parseImageBlock(b: Record<string, unknown>): ImageAttachment | null {
 
 type PartialKind = 'text' | 'thinking'
 
-function applyPartialEvent(entries: StreamEntry[], e: Record<string, unknown>): void {
+function applyPartialEvent(entries: StreamEntry[], e: Record<string, unknown>, ts: number | undefined): void {
   if (e.parent_tool_use_id != null) return
   const ev = e.event as Record<string, unknown> | undefined
   if (!ev) return
   if (ev.type === 'content_block_start') {
     const cb = ev.content_block as Record<string, unknown> | undefined
-    if (cb?.type === 'text') entries.push({ kind: 'text', text: String(cb.text ?? ''), streaming: true })
-    else if (cb?.type === 'thinking') entries.push({ kind: 'thinking', text: String(cb.thinking ?? ''), streaming: true })
+    const stamp = ts !== undefined ? { ts } : {}
+    if (cb?.type === 'text') entries.push({ kind: 'text', text: String(cb.text ?? ''), streaming: true, ...stamp })
+    else if (cb?.type === 'thinking') entries.push({ kind: 'thinking', text: String(cb.thinking ?? ''), streaming: true, ...stamp })
     return
   }
   if (ev.type !== 'content_block_delta') return
@@ -366,18 +375,54 @@ function partialSlot(entries: StreamEntry[], kind: PartialKind): number {
 /** Settle entries left open by a turn that ended without its complete block. */
 export function settlePartials(entries: StreamEntry[]): void {
   for (const i of streamingIndices(entries)) {
-    const en = entries[i] as { kind: PartialKind; text: string }
-    entries[i] = carryEntryKey(entries[i], { kind: en.kind, text: en.text })
+    const en = entries[i] as { kind: PartialKind; text: string; ts?: number }
+    entries[i] = carryEntryKey(entries[i], { kind: en.kind, text: en.text, ...(en.ts !== undefined ? { ts: en.ts } : {}) })
   }
 }
 
+/**
+ * The model that answered a turn: the `result`'s own `model` (Codex), else the
+ * latest `system.init`, else the costliest entry of Claude's `modelUsage`.
+ */
+function resultModel(e: Record<string, unknown>, entries: StreamEntry[]): string | undefined {
+  if (typeof e.model === 'string' && e.model) return e.model
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const x = entries[i]
+    if (x.kind === 'system' && x.model) return x.model
+  }
+  const usage = parseModelUsage(e)
+  if (!usage) return undefined
+  return Object.entries(usage).sort((a, b) => b[1].cost - a[1].cost)[0]?.[0]
+}
+
+/**
+ * Epoch ms of a stream-json record: its own `timestamp` (Claude's records and
+ * the ones Devdy/Codex write carry one, e.g. `2026-11-29T12:33:01.704Z`), else
+ * undefined.
+ */
+export function recordTs(evt: unknown): number | undefined {
+  if (!evt || typeof evt !== 'object') return undefined
+  const raw = (evt as Record<string, unknown>).timestamp
+  if (typeof raw !== 'string' && typeof raw !== 'number') return undefined
+  const ms = typeof raw === 'number' ? raw : Date.parse(raw)
+  return Number.isFinite(ms) ? ms : undefined
+}
+
+/**
+ * Fold one stream-json record into `state`. Entries it creates are stamped
+ * with the record's `timestamp`, else `fallbackTs` — the live store passes the
+ * receipt time; a saved log the last time seen (see `parseStreamLogWindow`).
+ */
 export function applyStreamEvent(
   state: Pick<StreamState, 'entries' | 'toolIndex'>,
   evt: unknown,
+  fallbackTs?: number,
 ): void {
   if (!evt || typeof evt !== 'object') return
   const e = evt as Record<string, unknown>
   const type = e.type
+  const ts = recordTs(e) ?? fallbackTs
+  const stamp = ts !== undefined ? { ts } : {}
 
   if (type === 'system' && e.subtype === 'init') {
     state.entries.push({
@@ -393,7 +438,7 @@ export function applyStreamEvent(
   }
 
   if (type === 'stream_event') {
-    applyPartialEvent(state.entries, e)
+    applyPartialEvent(state.entries, e, ts)
     return
   }
 
@@ -420,8 +465,8 @@ export function applyStreamEvent(
       const b = block as Record<string, unknown>
       if (b.type === 'text' || b.type === 'thinking') {
         const entry: StreamEntry = b.type === 'text'
-          ? { kind: 'text', text: String(b.text ?? '') }
-          : { kind: 'thinking', text: String(b.thinking ?? '') }
+          ? { kind: 'text', text: String(b.text ?? ''), ...stamp }
+          : { kind: 'thinking', text: String(b.thinking ?? ''), ...stamp }
         // The complete block replaces the entry its deltas built, in place.
         const slot = mainThread ? partialSlot(state.entries, entry.kind) : -1
         if (slot >= 0) state.entries[slot] = carryEntryKey(state.entries[slot], entry)
@@ -437,6 +482,7 @@ export function applyStreamEvent(
           input: b.input,
           ...(toolMeta.displayName ? { displayName: toolMeta.displayName } : {}),
           ...(toolMeta.serverDisplayName ? { serverDisplayName: toolMeta.serverDisplayName } : {}),
+          ...stamp,
         })
         if (id) state.toolIndex.set(id, idx)
       }
@@ -467,10 +513,10 @@ export function applyStreamEvent(
       }
       const rest = handleCommandMessage(state, text)
       if (rest !== null) {
-        if (rest) finalizeUserEntry(state, rest)
+        if (rest) finalizeUserEntry(state, rest, undefined, ts)
         return
       }
-      finalizeUserEntry(state, text)
+      finalizeUserEntry(state, text, undefined, ts)
       return
     }
     const content = (rawContent ?? []) as unknown[]
@@ -513,7 +559,7 @@ export function applyStreamEvent(
       if (rest !== null) userText = rest
     }
     if (userText || userImages.length) {
-      finalizeUserEntry(state, userText, userImages)
+      finalizeUserEntry(state, userText, userImages, ts)
     }
     return
   }
@@ -552,6 +598,7 @@ export function applyStreamEvent(
       if (x.kind === 'result') prevResult = x
     }
     const cliVersion = lastSystem?.kind === 'system' ? lastSystem.cliVersion : undefined
+    const model = resultModel(e, state.entries)
     const sameProcess = !!prevResult && !lastSystem
     const prev = prevResult?.kind === 'result' ? prevResult : undefined
     const modelUsage = parseModelUsage(e)
@@ -566,8 +613,8 @@ export function applyStreamEvent(
     }
     let costEstimated = false
     if (costUsd === undefined && totalTokens > 0) {
-      const model = [...state.entries].reverse().find((x) => x.kind === 'system')
-      const modelId = model?.kind === 'system' ? model.model : undefined
+      const sys = [...state.entries].reverse().find((x) => x.kind === 'system')
+      const modelId = sys?.kind === 'system' ? sys.model : undefined
       costUsd = estimateCost(modelId ?? '', inputTokens, outputTokens, cacheCreate, cacheRead)
       costEstimated = true
     }
@@ -583,6 +630,8 @@ export function applyStreamEvent(
       duration_ms: typeof e.duration_ms === 'number' ? e.duration_ms : undefined,
       num_turns: typeof e.num_turns === 'number' ? e.num_turns : undefined,
       is_error: !!e.is_error,
+      ...(model ? { model } : {}),
+      ...stamp,
     })
     return
   }
@@ -739,6 +788,13 @@ export function parseStreamLogWindow(
   // max would stay pinned to an earlier spike after the window shrinks. See
   // `extractContextTokens`.
   let sawAssistantUsage = false
+  // Timestamps: a record without one (Claude's `result`, older logs' typed user
+  // messages) borrows the latest one seen — except a typed user message, which
+  // predates its turn's first timestamped record by only seconds, so it waits
+  // for the NEXT one instead (`pendingUsers`, stamped in place: these entries
+  // are fresh, not yet shared with the reactive store).
+  let lastTs: number | undefined
+  let pendingUsers: Extract<StreamEntry, { kind: 'user' }>[] = []
   for (const line of lines) {
     const logMatch = line.match(/^\[log:([a-z]+)\]\s?([\s\S]*)$/)
     if (logMatch) {
@@ -751,7 +807,19 @@ export function parseStreamLogWindow(
     }
     try {
       const parsed = JSON.parse(line)
-      applyStreamEvent(state, parsed)
+      const own = recordTs(parsed)
+      const before = state.entries.length
+      applyStreamEvent(state, parsed, parsed?.type === 'user' ? undefined : lastTs)
+      if (own !== undefined) {
+        for (const u of pendingUsers) u.ts = own
+        pendingUsers = []
+        lastTs = own
+      } else {
+        for (let i = Math.min(before, state.entries.length) - 1; i < state.entries.length; i++) {
+          const x = state.entries[i]
+          if (x?.kind === 'user' && x.ts === undefined && !pendingUsers.includes(x)) pendingUsers.push(x)
+        }
+      }
       if (isCompactBoundary(parsed)) {
         state.contextTokens = 0
         sawAssistantUsage = false
@@ -777,6 +845,10 @@ export function parseStreamLogWindow(
     }
   }
   if (!state.model && opts?.seedModel) state.model = opts.seedModel
+  // A tail window never sees `system.init`: name the turns after the seed model.
+  if (opts?.seedModel) {
+    for (const x of state.entries) if (x.kind === 'result' && !x.model) x.model = opts.seedModel
+  }
   return state
 }
 

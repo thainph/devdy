@@ -1,7 +1,6 @@
 {
   "session": "session",
   "tools": "{count} tools",
-  "you": "Bạn",
   "hideSummary": "Ẩn tóm tắt",
   "showSummary": "Hiện tóm tắt",
   "contextCompacted": "Đã nén ngữ cảnh",
@@ -20,6 +19,10 @@
   "command": "lệnh",
   "copied": "Đã sao chép",
   "copyCommand": "Sao chép lệnh",
+  "copyMessage": "Sao chép tin nhắn",
+  "editResend": "Sửa & gửi lại",
+  "today": "Hôm nay",
+  "yesterday": "Hôm qua",
   "copiedShort": "đã chép",
   "copyShort": "chép",
   "output": "kết quả",

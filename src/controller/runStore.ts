@@ -466,7 +466,7 @@ export function createRunStore() {
 
   function applyLiveEvent(runId: string, event: unknown): void {
     const run = ensureRun(runId)
-    applyStreamEvent(run, event)
+    applyStreamEvent(run, event, Date.now())
     foldMetrics(run, event)
     // Do not steal focus: live events fold into their run's view silently; the
     // user stays on whatever they opened.
@@ -537,7 +537,7 @@ export function createRunStore() {
     const run = ensureRun(runId)
     const t = text.trim()
     if (!t && !(images && images.length)) return
-    run.entries.push({ kind: 'user', text: t, ...(images && images.length ? { images } : {}) })
+    run.entries.push({ kind: 'user', text: t, ...(images && images.length ? { images } : {}), ts: Date.now() })
     run.status = 'running'
   }
 

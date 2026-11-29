@@ -85,6 +85,20 @@ fn log_user_content(text: &str, images: &[ImageAttachment]) -> serde_json::Value
     serde_json::Value::Array(blocks)
 }
 
+/// A user record for the persisted log, stamped like the engines' own records
+/// (`2026-11-29T12:33:01.704Z`) so the chat can show when the message was sent.
+fn log_user_record(content: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "type": "user",
+        "message": { "role": "user", "content": content },
+        "timestamp": log_timestamp(),
+    })
+}
+
+fn log_timestamp() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
 async fn claude_usage_capture_mode(db: &Db, claude_account_id: Option<&str>) -> &'static str {
     match crate::commands::stats::budget_status_for(db, "claude", claude_account_id).await {
         Ok(status) if status.source == "plan" && (status.is_warning || status.is_over) => "warning",
@@ -512,10 +526,7 @@ pub(crate) async fn start_run_inner(
         // Record the initial user message in the log (the SDK doesn't echo it).
         {
             let mut buf = log_buf.lock().await;
-            let synthetic = serde_json::json!({
-                "type": "user",
-                "message": { "role": "user", "content": log_user_content(&prompt, &payload.images) },
-            });
+            let synthetic = log_user_record(log_user_content(&prompt, &payload.images));
             buf.push_str(&synthetic.to_string());
             buf.push('\n');
         }
@@ -648,10 +659,7 @@ pub(crate) async fn start_run_inner(
     // Record the initial user message in the log (the sidecar doesn't echo it).
     {
         let mut buf = log_buf.lock().await;
-        let synthetic = serde_json::json!({
-            "type": "user",
-            "message": { "role": "user", "content": log_user_content(&prompt, &payload.images) },
-        });
+        let synthetic = log_user_record(log_user_content(&prompt, &payload.images));
         buf.push_str(&synthetic.to_string());
         buf.push('\n');
 
@@ -663,10 +671,7 @@ pub(crate) async fn start_run_inner(
                 mcp_skipped.len(),
                 mcp_skipped.join(", ")
             );
-            let note = serde_json::json!({
-                "type": "user",
-                "message": { "role": "user", "content": text },
-            });
+            let note = log_user_record(serde_json::Value::String(text));
             buf.push_str(&note.to_string());
             buf.push('\n');
         }
@@ -1340,7 +1345,7 @@ pub(crate) async fn send_user_message_inner(
     // the history view renders it (parseStreamLog only understands stream-json).
     let log_line = format!(
         "{}\n",
-        serde_json::json!({ "type": "user", "message": { "role": "user", "content": log_user_content(text, &payload.images) } })
+        log_user_record(log_user_content(text, &payload.images))
     );
 
     let log_buf = {
@@ -4859,5 +4864,22 @@ mod run_engine_model_tests {
         assert!(set_run_engine_model_inner(&db, "idle", "gemini", None).await.is_err());
         assert!(set_run_engine_model_inner(&db, "busy", "codex", None).await.is_err());
         assert_eq!(row(&db, "busy").await.0, "claude");
+    }
+}
+
+#[cfg(test)]
+mod log_user_record_tests {
+    use super::*;
+
+    #[test]
+    fn stamps_rfc3339_utc_millis_like_engine_records() {
+        let rec = log_user_record(serde_json::Value::String("hi".into()));
+        assert_eq!(rec["type"], "user");
+        assert_eq!(rec["message"]["content"], "hi");
+        let ts = rec["timestamp"].as_str().unwrap();
+        // e.g. 2026-11-29T12:33:01.704Z
+        assert_eq!(ts.len(), 24, "{ts}");
+        assert!(ts.ends_with('Z'), "{ts}");
+        assert!(chrono::DateTime::parse_from_rfc3339(ts).is_ok());
     }
 }
