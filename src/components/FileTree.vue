@@ -75,17 +75,20 @@ const watchedDirs = computed(() => {
 // project currently being watched so a project switch or hide tears the old one
 // down before starting the new — otherwise a stale watcher would linger.
 let watchedProject: string | null = null
+// Identifies this panel to the backend, so a stop sent while unmounting can't
+// tear down the watcher a remounted panel already took over.
+const watchOwner = crypto.randomUUID()
 async function syncWatch() {
   const p = props.projectPath
   const on = props.active !== false
   if (watchedProject && (watchedProject !== p || !on)) {
     const prev = watchedProject
     watchedProject = null
-    await invoke('stop_file_tree_watch', { projectPath: prev }).catch(() => {})
+    await invoke('stop_file_tree_watch', { projectPath: prev, owner: watchOwner }).catch(() => {})
   }
   if (!on || !p) return
   watchedProject = p
-  await invoke('set_file_tree_watch', { projectPath: p, relDirs: watchedDirs.value }).catch(() => {})
+  await invoke('set_file_tree_watch', { projectPath: p, relDirs: watchedDirs.value, owner: watchOwner }).catch(() => {})
 }
 watch([() => props.active, () => props.projectPath, watchedDirs], syncWatch, { immediate: true })
 
@@ -235,7 +238,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   hideTip()
   externalDropUnlisten?.()
-  if (watchedProject) invoke('stop_file_tree_watch', { projectPath: watchedProject }).catch(() => {})
+  if (watchedProject) invoke('stop_file_tree_watch', { projectPath: watchedProject, owner: watchOwner }).catch(() => {})
 })
 </script>
 

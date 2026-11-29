@@ -28,6 +28,8 @@ const DEBOUNCE: Duration = Duration::from_millis(400);
 struct ProjectWatcher {
     watcher: RecommendedWatcher,
     watched: HashSet<PathBuf>,
+    /// The panel instance that last synced it (see `stop_file_tree_watch`).
+    owner: Option<String>,
 }
 
 /// Managed state: at most one [`ProjectWatcher`] per project path.
@@ -38,10 +40,12 @@ pub struct FileTreeWatchers(Mutex<HashMap<String, ProjectWatcher>>);
 /// directories the panel currently shows expanded (POSIX relative, `""` = root);
 /// the watcher is synced to exactly that set — new dirs are watched, dirs no longer
 /// expanded are unwatched. Idempotent: safe to call on every expand/collapse.
+/// `owner` identifies the calling panel instance and claims the watcher for it.
 #[tauri::command]
 pub async fn set_file_tree_watch(
     project_path: String,
     rel_dirs: Vec<String>,
+    owner: Option<String>,
     app: AppHandle,
     state: State<'_, FileTreeWatchers>,
 ) -> Result<(), String> {
@@ -80,6 +84,7 @@ pub async fn set_file_tree_watch(
             ProjectWatcher {
                 watcher,
                 watched: HashSet::new(),
+                owner: None,
             },
         );
     }
@@ -94,6 +99,7 @@ pub async fn set_file_tree_watch(
         let _ = pw.watcher.unwatch(dir);
     }
     pw.watched = desired;
+    pw.owner = owner;
     Ok(())
 }
 
@@ -101,16 +107,27 @@ pub async fn set_file_tree_watch(
 /// hidden, the project changes, or the panel unmounts. Dropping the watcher lets
 /// its consumer thread exit (the event channel sender is dropped with it).
 /// Async so tearing the OS watcher down never runs on the main thread.
+///
+/// With an `owner`, only a watcher that owner still holds is stopped: async
+/// commands are not ordered, so an unmounting panel's stop can land after a
+/// remounted panel's start for the same project — that one must survive.
 #[tauri::command]
 pub async fn stop_file_tree_watch(
     project_path: String,
+    owner: Option<String>,
     state: State<'_, FileTreeWatchers>,
 ) -> Result<(), String> {
-    let removed = state
-        .0
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(&project_path);
+    let removed = {
+        let mut map = state.0.lock().unwrap_or_else(|e| e.into_inner());
+        let held = map
+            .get(&project_path)
+            .is_some_and(|pw| owner.is_none() || pw.owner == owner);
+        if held {
+            map.remove(&project_path)
+        } else {
+            None
+        }
+    };
     // Torn down after the lock is released.
     drop(removed);
     Ok(())

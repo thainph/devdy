@@ -1,9 +1,9 @@
 use anyhow::{anyhow, Result};
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{Condvar, LazyLock, Mutex, MutexGuard};
 
 const SERVICE_NAME: &str = "vn.papay.devdy";
 
@@ -123,6 +123,38 @@ static WRITTEN: Mutex<u64> = Mutex::new(0);
 /// legacy items.
 static LEGACY_SEEN: LazyLock<Mutex<HashMap<String, bool>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Legacy migrations in progress (`tried_legacy` markers), so a concurrent
+/// caller waits for the read instead of answering "no secret" meanwhile.
+/// Never held while taking `CACHE`.
+static MIGRATING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+static MIGRATED: Condvar = Condvar::new();
+
+/// Claims a legacy migration (taken under `CACHE`, right after `tried_legacy`
+/// records it); releasing it wakes the callers waiting on it.
+struct Migrating(String);
+
+impl Migrating {
+    fn begin(marker: String) -> Self {
+        MIGRATING.lock().unwrap_or_else(|e| e.into_inner()).insert(marker.clone());
+        Migrating(marker)
+    }
+
+    /// Wait until no migration for `marker` is in progress.
+    fn wait(marker: &str) {
+        let mut busy = MIGRATING.lock().unwrap_or_else(|e| e.into_inner());
+        while busy.contains(marker) {
+            busy = MIGRATED.wait(busy).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+impl Drop for Migrating {
+    fn drop(&mut self) {
+        MIGRATING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+        MIGRATED.notify_all();
+    }
+}
 
 enum Provider {
     Github,
@@ -376,20 +408,32 @@ fn set_pat(provider: Provider, account_id: &str, pat: &str) -> Result<()> {
 }
 
 fn get_pat(provider: Provider, account_id: &str) -> Result<String> {
-    {
+    let marker = legacy_marker(&provider, account_id);
+    let _migrating = {
         let mut guard = lock_loaded()?;
         let store = guard.as_mut().expect("store loaded");
         if let Some(pat) = map_of(store, &provider).get(account_id) {
             return Ok(pat.clone());
         }
+        if !may_migrate_legacy(store) {
+            return Err(anyhow!("No PAT stored for account"));
+        }
         // Transparent one-time migration from a pre-consolidation install.
         // Attempt at most ONCE per account per process: record the attempt
         // BEFORE reading so a denied/missing legacy read is never retried
         // (which would re-prompt on every git op).
-        if !(may_migrate_legacy(store) && store.tried_legacy.insert(legacy_marker(&provider, account_id))) {
-            return Err(anyhow!("No PAT stored for account"));
+        if !store.tried_legacy.insert(marker.clone()) {
+            drop(guard);
+            // Already tried — possibly still in flight: wait for it, then
+            // answer from the store.
+            Migrating::wait(&marker);
+            return lock_loaded()?
+                .as_ref()
+                .and_then(|store| map_of(store, &provider).get(account_id).cloned())
+                .ok_or_else(|| anyhow!("No PAT stored for account"));
         }
-    }
+        Migrating::begin(marker)
+    };
     // Keychain I/O with `CACHE` released. `legacy_exists` is metadata-only (no
     // prompt), so a non-existent legacy item costs nothing and never shows a
     // dialog.
@@ -551,7 +595,7 @@ pub fn set_mcp_secrets(
 /// Read a server's secret env/header VALUEs. Fail-closed: returns an empty
 /// payload if the item is missing or unreadable (never errors the caller).
 pub fn get_mcp_secrets(server_id: &str) -> McpSecrets {
-    {
+    let _migrating = {
         let mut guard = match lock_loaded() {
             Ok(g) => g,
             Err(_) => return McpSecrets::default(),
@@ -560,13 +604,24 @@ pub fn get_mcp_secrets(server_id: &str) -> McpSecrets {
         if let Some(secret) = store.mcp.get(server_id) {
             return secret.clone();
         }
+        if !may_migrate_legacy(store) {
+            return McpSecrets::default();
+        }
         // Transparent one-time migration from a pre-consolidation install.
         // Attempt at most ONCE per server per process (recorded BEFORE reading).
         let marker = format!("mcp:{}", server_id);
-        if !(may_migrate_legacy(store) && store.tried_legacy.insert(marker)) {
-            return McpSecrets::default();
+        if !store.tried_legacy.insert(marker.clone()) {
+            drop(guard);
+            // Already tried — possibly still in flight: wait for it, then
+            // answer from the store.
+            Migrating::wait(&marker);
+            return lock_loaded()
+                .ok()
+                .and_then(|g| g.as_ref().and_then(|store| store.mcp.get(server_id).cloned()))
+                .unwrap_or_default();
         }
-    }
+        Migrating::begin(marker)
+    };
     // Keychain I/O with `CACHE` released, and only when the legacy item
     // actually exists — the existence check is metadata-only so a missing item
     // never shows a dialog.
