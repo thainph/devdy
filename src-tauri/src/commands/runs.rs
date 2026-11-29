@@ -157,12 +157,12 @@ pub(crate) async fn start_run_inner(
     // per-run scratch files stay under the project root either way.
     let run_cwd: String = run_row.get("run_cwd");
     require_worktree(&project_path, &run_cwd)?;
-    // A live run is never relaunched over itself: its sidecar would be orphaned
-    // and both turns' drains would fight over one registry entry. (Re-checked
-    // atomically at registration, see `register_spawned`.)
-    if registry.lock().await.contains_key(&payload.run_id) {
-        return Err("Run is already active".to_string());
-    }
+    // A live run is never relaunched over itself, and two launches never race:
+    // per-run resources (broker registration, SSH dir) are keyed by run id, so a
+    // losing launch would tear down the winner's. Held until registration.
+    let claim = crate::runs::claim_run(registry, &payload.run_id)
+        .await
+        .ok_or_else(|| "Run is already active".to_string())?;
     let existing_claude_account_id: Option<String> = run_row.get("claude_account_id");
     let stored_instruction: Option<String> = run_row.get("system_instruction");
 
@@ -519,11 +519,10 @@ pub(crate) async fn start_run_inner(
             buf.push('\n');
         }
 
-        // Spawned: only now is the run `running` (a failed launch never sticks).
-        mark_start_running(&app, db, &payload.run_id, &engine, &model, &mut child).await?;
         let generation = crate::runs::next_generation();
         register_spawned(
             registry,
+            claim,
             &payload.run_id,
             RunHandles {
                 generation,
@@ -540,8 +539,11 @@ pub(crate) async fn start_run_inner(
                 broker_run: Some(broker_run),
                 ssh_access,
             },
+            mark_start_running(db, &payload.run_id, &engine, &model),
         )
         .await?;
+        // A new (or restarted) run moves to the top of the phone's run browser too.
+        crate::remote::live_lists::emit_runs_changed(&app);
 
         tokio::spawn(drain_sidecar(
             app,
@@ -669,10 +671,10 @@ pub(crate) async fn start_run_inner(
         }
     }
 
-    mark_start_running(&app, db, &payload.run_id, &engine, &model, &mut child).await?;
     let generation = crate::runs::next_generation();
     register_spawned(
         registry,
+        claim,
         &payload.run_id,
         RunHandles {
             generation,
@@ -689,8 +691,10 @@ pub(crate) async fn start_run_inner(
             broker_run: Some(broker_run),
             ssh_access,
         },
+        mark_start_running(db, &payload.run_id, &engine, &model),
     )
     .await?;
+    crate::remote::live_lists::emit_runs_changed(&app);
 
     tokio::spawn(drain_sidecar(
         app,
@@ -711,21 +715,17 @@ pub(crate) async fn start_run_inner(
     Ok(())
 }
 
-/// Mark a fresh start `running`, once its sidecar is spawned — so a launch that
-/// fails earlier never leaves the run stuck `running`. Persists the resolved
-/// model so the History list and composer can show which model the session
-/// actually runs on (NULL means the engine's own default was used). On failure
-/// the just-spawned sidecar is killed.
+/// Mark a fresh start `running` (see `register_spawned` for when). Persists the
+/// resolved model so the History list and composer can show which model the
+/// session actually runs on (NULL means the engine's own default was used).
 async fn mark_start_running(
-    app: &AppHandle,
     db: &Db,
     run_id: &str,
     engine: &str,
     model: &Option<String>,
-    child: &mut tokio::process::Child,
 ) -> Result<(), String> {
     let started_at = chrono::Utc::now().to_rfc3339();
-    let marked = sqlx::query(
+    sqlx::query(
         // A fresh start is a fresh Codex thread, re-seeded by its own thread/start
         // developer instructions (the sidecar reports `_devdy_framing_seeded`).
         "UPDATE runs SET status = 'running', engine = ?, model = ?, started_at = ?, last_activity_at = ?, framing_seeded = 0 WHERE id = ?",
@@ -736,14 +736,9 @@ async fn mark_start_running(
     .bind(&started_at)
     .bind(run_id)
     .execute(db)
-    .await;
-    if let Err(e) = marked {
-        abort_spawned(child);
-        return Err(e.to_string());
-    }
-    // A new (or restarted) run moves to the top of the phone's run browser too.
-    crate::remote::live_lists::emit_runs_changed(app);
-    Ok(())
+    .await
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }
 
 /// Kill a sidecar spawned for a launch that then failed, with its group.
@@ -754,24 +749,36 @@ fn abort_spawned(child: &mut tokio::process::Child) {
     let _ = child.start_kill();
 }
 
-/// Register a spawned run's handles — refused, killing that sidecar, while
-/// another spawn of the run is live. Taken under the handover gate so this
-/// turn's `run:activated` follows the previous turn's `run:done`.
+/// Finish a launch: mark the run `running` (`mark`), then register its handles
+/// and release the launch claim. Only once the sidecar is spawned — so a launch
+/// that fails earlier never leaves the run stuck `running` — and under the
+/// handover gate, so the previous turn's final status write can't land on top
+/// of this one and its `run:done` precedes this turn's `run:activated`. On
+/// failure the just-spawned sidecar is killed.
 async fn register_spawned(
     registry: &RunRegistry,
+    claim: crate::runs::RunClaim,
     run_id: &str,
-    handles: RunHandles,
+    mut handles: RunHandles,
+    mark: impl std::future::Future<Output = Result<(), String>>,
 ) -> Result<(), String> {
     let _gate = crate::runs::handover_gate().lock().await;
+    if let Err(e) = mark.await {
+        abort_spawned(&mut handles.child);
+        return Err(e);
+    }
     let refused = crate::runs::try_register(&mut *registry.lock().await, run_id, handles);
-    let Some(mut refused) = refused else {
-        return Ok(());
-    };
-    // The live spawn's broker registration shares this run id: dropping this
-    // guard would deregister it and fail its permission prompts closed.
-    std::mem::forget(refused.broker_run.take());
-    abort_spawned(&mut refused.child);
-    Err("Run is already active".to_string())
+    // Registered (the entry now keeps other launches out) or refused: either way
+    // this launch is over.
+    drop(claim);
+    match refused {
+        None => Ok(()),
+        // Unreachable while the claim is held; kept as a last line of defence.
+        Some(mut refused) => {
+            abort_spawned(&mut refused.child);
+            Err("Run is already active".to_string())
+        }
+    }
 }
 
 /// Resolve the effective model from a per-run override and the per-engine
@@ -1292,6 +1299,11 @@ pub async fn cancel_run(
 pub(crate) async fn stop_local_sidecar(registry: &RunRegistry, run_id: &str) -> bool {
     let handle = registry.lock().await.remove(run_id);
     let Some(mut handles) = handle else { return false };
+    // Its open prompts die with it. Cleared here, not left to its drain: a
+    // resume may register the next turn first, and that drain then leaves the
+    // run's prompts alone — stale ones would linger in every Inbox and answer
+    // into the new sidecar.
+    crate::runs::permission::clear_pending(run_id);
     // Kill the whole process group (node sidecar + claude/codex CLI), then
     // reap the node handle. Group kill prevents an orphaned CLI lingering.
     // The stored group id, not `child.id()`: once the drain has reaped the
@@ -3919,13 +3931,11 @@ pub(crate) async fn resume_run_with(
     let session_id = session_id
         .ok_or_else(|| "This run has no captured session id — cannot resume".to_string())?;
 
-    // Refuse if a handle for this run is still in the registry (shouldn't happen).
-    {
-        let reg = registry.lock().await;
-        if reg.contains_key(&run_id) {
-            return Err("Run already has an active subprocess".to_string());
-        }
-    }
+    // Refuse if the run is live or another launch of it is under way, before any
+    // per-run resource keyed by its id is set up (see `start_run_inner`).
+    let claim = crate::runs::claim_run(registry.inner(), &run_id)
+        .await
+        .ok_or_else(|| "Run already has an active subprocess".to_string())?;
 
     // A resumed top-level run is (or becomes) a conductor: re-inject its
     // `conductor` MCP server + framing on BOTH engines — neither the Claude SDK
@@ -4046,8 +4056,8 @@ pub(crate) async fn resume_run_with(
     } else {
         "COALESCE(last_activity_at, finished_at, started_at, created_at, ?)"
     };
-    // Run once the sidecar is spawned (so a failed launch never sticks
-    // `running`), as a compare-and-set: of two racing resumes only one wins.
+    // Run by `register_spawned` once the sidecar is spawned, as a compare-and-set
+    // (a last guard; the launch claim already keeps resumes from racing).
     let mark_running = if transcript_available {
         format!(
             "UPDATE runs SET status = 'running', model = ?, started_at = ?, finished_at = NULL, last_activity_at = {activity} \
@@ -4190,27 +4200,6 @@ pub(crate) async fn resume_run_with(
         .spawn()
         .map_err(|e| format!("Failed to spawn sidecar ({}): {}", node_bin, e))?;
 
-    let marked = sqlx::query(&mark_running)
-        .bind(&model)
-        .bind(&started_at)
-        .bind(&started_at)
-        .bind(&run_id)
-        .execute(db.inner())
-        .await
-        .map_err(|e| e.to_string())
-        .and_then(|r| {
-            (r.rows_affected() > 0)
-                .then_some(())
-                .ok_or_else(|| "Run is already active".to_string())
-        });
-    if let Err(e) = marked {
-        abort_spawned(&mut child);
-        return Err(e);
-    }
-    if stamp_activity {
-        crate::remote::live_lists::emit_runs_changed(&app);
-    }
-
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     // The first prompt of a resume arrives later via send_user_message (through
@@ -4239,8 +4228,24 @@ pub(crate) async fn resume_run_with(
     }
 
     let generation = crate::runs::next_generation();
+    let mark = async {
+        sqlx::query(&mark_running)
+            .bind(&model)
+            .bind(&started_at)
+            .bind(&started_at)
+            .bind(&run_id)
+            .execute(db.inner())
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| {
+                (r.rows_affected() > 0)
+                    .then_some(())
+                    .ok_or_else(|| "Run is already active".to_string())
+            })
+    };
     register_spawned(
         registry.inner(),
+        claim,
         &run_id,
         RunHandles {
             generation,
@@ -4258,8 +4263,12 @@ pub(crate) async fn resume_run_with(
             broker_run,
             ssh_access,
         },
+        mark,
     )
     .await?;
+    if stamp_activity {
+        crate::remote::live_lists::emit_runs_changed(&app);
+    }
 
     let db_pool = db.inner().clone();
     let registry_arc = registry.inner().clone();

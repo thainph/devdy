@@ -204,6 +204,8 @@ fn resolve_sidecar_script(
 
 use std::sync::OnceLock;
 
+type ShellEnv = (Option<String>, Option<String>);
+
 /// `(node_execpath, shell_PATH)` recovered from the user's login shell, cached.
 ///
 /// GUI-launched apps (and some IDE-spawned dev servers) inherit a minimal PATH
@@ -212,34 +214,70 @@ use std::sync::OnceLock;
 /// function* (nvm/fnm) rather than a binary on PATH, so we resolve it by
 /// actually running `node` and asking for `process.execPath` — that works no
 /// matter how the version manager exposes it.
-static SHELL_ENV: OnceLock<(Option<String>, Option<String>)> = OnceLock::new();
+static SHELL_ENV: OnceLock<ShellEnv> = OnceLock::new();
+/// When the probe last failed (or timed out). Only a success is cached: a
+/// cold-boot shell can be slow once, and caching that would leave nvm users
+/// without `node` until a restart. The lock also serializes probes.
+static SHELL_PROBE_FAILED_AT: std::sync::Mutex<Option<std::time::Instant>> =
+    std::sync::Mutex::new(None);
+static NO_SHELL_ENV: ShellEnv = (None, None);
 
-fn probe_shell_env() -> &'static (Option<String>, Option<String>) {
-    SHELL_ENV.get_or_init(|| {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
-        // -l (login) + -i (interactive) so profile AND rc files (nvm/fnm shims)
-        // are sourced. Markers bracket the values so rc-file noise is ignored.
-        let script = "printf '__DEVDY_NODE__:'; \
-             node -e 'process.stdout.write(process.execPath)' 2>/dev/null; \
-             printf '\\n__DEVDY_PATH__:%s\\n' \"$PATH\"";
-        let Some(s) = run_shell_probe(&shell, script, SHELL_PROBE_TIMEOUT) else {
-            return (None, None);
-        };
-        let extract = |marker: &str| -> Option<String> {
-            let idx = s.find(marker)? + marker.len();
-            let line = s[idx..].lines().next().unwrap_or("").trim();
-            (!line.is_empty()).then(|| line.to_string())
-        };
-        (extract("__DEVDY_NODE__:"), extract("__DEVDY_PATH__:"))
-    })
+fn probe_shell_env() -> &'static ShellEnv {
+    if let Some(env) = SHELL_ENV.get() {
+        return env;
+    }
+    let Ok(mut failed_at) = SHELL_PROBE_FAILED_AT.lock() else {
+        return &NO_SHELL_ENV;
+    };
+    // Probed by another caller while we waited for the lock.
+    if let Some(env) = SHELL_ENV.get() {
+        return env;
+    }
+    if !shell_probe_due(*failed_at, std::time::Instant::now()) {
+        return &NO_SHELL_ENV;
+    }
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+    // -l (login) + -i (interactive) so profile AND rc files (nvm/fnm shims)
+    // are sourced. Markers bracket the values so rc-file noise is ignored.
+    let script = "printf '__DEVDY_NODE__:'; \
+         node -e 'process.stdout.write(process.execPath)' 2>/dev/null; \
+         printf '\\n__DEVDY_PATH__:%s\\n' \"$PATH\"";
+    let Some(s) = run_shell_probe(&shell, script, SHELL_PROBE_TIMEOUT) else {
+        *failed_at = Some(std::time::Instant::now());
+        return &NO_SHELL_ENV;
+    };
+    let extract = |marker: &str| -> Option<String> {
+        let idx = s.find(marker)? + marker.len();
+        let line = s[idx..].lines().next().unwrap_or("").trim();
+        (!line.is_empty()).then(|| line.to_string())
+    };
+    SHELL_ENV.get_or_init(|| (extract("__DEVDY_NODE__:"), extract("__DEVDY_PATH__:")))
 }
 
 /// How long the login-shell probe may take. An rc file that prompts or hangs
-/// (an update check, a slow network mount) must not stall every run start.
-const SHELL_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// (an update check, a slow network mount) must not stall every run start,
+/// while a cold-boot oh-my-zsh/nvm setup still gets time to load.
+const SHELL_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
+/// After a failed probe, run starts go without it for this long before one
+/// tries again (so a broken shell doesn't cost every start the timeout).
+const SHELL_PROBE_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Run `shell -lic script` and return its stdout, or None when it fails or
-/// outlives `timeout` (the shell is then killed).
+fn shell_probe_due(failed_at: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    failed_at.is_none_or(|t| now.saturating_duration_since(t) >= SHELL_PROBE_RETRY)
+}
+
+const PROBE_END_MARKER: &[u8] = b"__DEVDY_PATH__:";
+
+/// The probe printed its last marker line in full.
+fn shell_probe_complete(out: &[u8]) -> bool {
+    out.windows(PROBE_END_MARKER.len())
+        .position(|w| w == PROBE_END_MARKER)
+        .is_some_and(|i| out[i..].contains(&b'\n'))
+}
+
+/// Run `shell -lic script` and return its stdout once the `__DEVDY_PATH__:`
+/// line is complete, or None when that doesn't happen within `timeout`. The
+/// shell is reaped (killed if it lingers) either way.
 fn run_shell_probe(shell: &str, script: &str, timeout: std::time::Duration) -> Option<String> {
     use std::io::Read;
     use std::process::Stdio;
@@ -251,31 +289,28 @@ fn run_shell_probe(shell: &str, script: &str, timeout: std::time::Duration) -> O
         .spawn()
         .ok()?;
     // Read on a thread so a chatty rc file can't fill the pipe and block the
-    // shell; a channel (not a join) so a descendant holding the pipe can't
-    // block us either.
+    // shell, and stop at the end marker: an rc background job may hold the pipe
+    // open long after the script is done. A channel (not a join) so a reader
+    // stuck on such a pipe can't block us either.
     let mut stdout = child.stdout.take()?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf);
-        let _ = tx.send(buf);
-    });
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            Ok(Some(_)) => return None,
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
+        let mut chunk = [0u8; 4096];
+        while let Ok(n @ 1..) = stdout.read(&mut chunk) {
+            buf.extend_from_slice(&chunk[..n]);
+            if shell_probe_complete(&buf) {
+                break;
             }
         }
+        let _ = tx.send(buf);
+    });
+    let out = rx.recv_timeout(timeout).ok();
+    if !matches!(child.try_wait(), Ok(Some(_))) {
+        let _ = child.kill();
     }
-    let out = rx.recv_timeout(std::time::Duration::from_secs(1)).ok()?;
+    let _ = child.wait();
+    let out = out.filter(|o| shell_probe_complete(o))?;
     Some(String::from_utf8_lossy(&out).into_owned())
 }
 
@@ -1001,6 +1036,11 @@ pub async fn drain_sidecar(
                                 }
                             }
                             // ---- control: permission request --------------------
+                            // A request still buffered from a cancelled sidecar is
+                            // dropped: nobody can answer it, and once a newer turn
+                            // is live it must not show up as that turn's prompt.
+                            (Some(_), "_devdy_permission_request")
+                                if crate::runs::own_handles(&mut *registry.lock().await, &run_id, generation).is_none() => {}
                             (Some(v), "_devdy_permission_request") => {
                                 let session_id = session_id_arc.lock().await.clone();
                                 let evt = PermissionRequestEvent {
@@ -1446,6 +1486,8 @@ pub async fn drain_sidecar(
     if turn_end == TurnEnd::Superseded {
         // This turn was cancelled and a newer one already took over the run: its
         // status, events and pending prompts are no longer this drain's to touch.
+        drop(gate);
+        consume_conductor_cancel(&app, &db_pool, &run_id).await;
         return;
     }
     // The sidecar is gone, so any request it was blocked on can never be answered.
@@ -1509,6 +1551,30 @@ pub async fn drain_sidecar(
     // drain), which would otherwise make the drain's auto-traits cyclic.
     if let Some(cst) = app.try_state::<crate::conductor::ConductorState>() {
         cst.notify_run_finished(run_id.clone());
+    }
+}
+
+/// A superseded turn never reports its end, so a conductor's cancel marker for
+/// it (`mark_cancelling`, meant to swallow exactly this exit) would otherwise
+/// survive and swallow the NEW turn's real finish — the idle conductor would
+/// never be woken. Consume it here instead. No wake is sent: the worker is live
+/// again. (`take_finish_seen` with an empty `finished_at` only ever removes the
+/// cancel marker; a recorded real finish is left untouched.)
+async fn consume_conductor_cancel(app: &AppHandle, db_pool: &sqlx::SqlitePool, run_id: &str) {
+    let Some(cst) = app.try_state::<crate::conductor::ConductorState>() else {
+        return;
+    };
+    let conductor: Option<String> = sqlx::query_scalar(
+        "SELECT conductor_run_id FROM runs WHERE id = ? AND role = 'worker'",
+    )
+    .bind(run_id)
+    .fetch_optional(db_pool)
+    .await
+    .ok()
+    .flatten()
+    .flatten();
+    if let Some(conductor) = conductor {
+        cst.take_finish_seen(&conductor, run_id, "");
     }
 }
 
@@ -2590,12 +2656,31 @@ mod turn_end_tests {
 
     #[test]
     fn shell_probe_is_bounded() {
-        let out = run_shell_probe("/bin/sh", "printf ok", std::time::Duration::from_secs(5));
-        assert_eq!(out.as_deref(), Some("ok"));
+        let five = std::time::Duration::from_secs(5);
+        let out = run_shell_probe("/bin/sh", "printf 'rc noise\\n__DEVDY_PATH__:/x\\n'", five);
+        assert_eq!(out.as_deref(), Some("rc noise\n__DEVDY_PATH__:/x\n"));
+        // A background job holding stdout open doesn't hide the output.
+        let started = std::time::Instant::now();
+        let out = run_shell_probe("/bin/sh", "printf '__DEVDY_PATH__:/y\\n'; sleep 30", five);
+        assert_eq!(out.as_deref(), Some("__DEVDY_PATH__:/y\n"));
+        assert!(started.elapsed() < five);
+        // A hung shell is cut off; one that never prints the marker fails.
         let started = std::time::Instant::now();
         let out = run_shell_probe("/bin/sh", "sleep 30", std::time::Duration::from_millis(200));
         assert!(out.is_none());
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(started.elapsed() < five);
+        assert!(run_shell_probe("/bin/sh", "printf ok", five).is_none());
+    }
+
+    #[test]
+    fn a_failed_shell_probe_is_retried_later() {
+        let now = std::time::Instant::now();
+        assert!(shell_probe_due(None, now));
+        assert!(!shell_probe_due(Some(now), now + std::time::Duration::from_secs(1)));
+        assert!(shell_probe_due(Some(now), now + SHELL_PROBE_RETRY));
+        assert!(shell_probe_complete(b"a\n__DEVDY_PATH__:/p\n"));
+        assert!(!shell_probe_complete(b"__DEVDY_PATH__:/p"));
+        assert!(!shell_probe_complete(b"__DEVDY_NODE__:/n\n"));
     }
 
     #[test]

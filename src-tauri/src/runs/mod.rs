@@ -13,7 +13,7 @@ pub mod ssh_access;
 pub mod stdin_writer;
 pub mod usage_cost;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use tokio::process::Child;
@@ -87,6 +87,43 @@ pub fn next_generation() -> u64 {
 pub fn handover_gate() -> &'static Mutex<()> {
     static GATE: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
     &GATE
+}
+
+/// Run ids a start/resume is currently launching (claimed, not yet registered).
+static LAUNCHING: LazyLock<StdMutex<HashSet<String>>> =
+    LazyLock::new(|| StdMutex::new(HashSet::new()));
+
+/// Exclusive right to launch a run, held from before any per-run resource is
+/// set up (broker registration, SSH dir — both keyed by run id) until its
+/// handles are registered. Released on drop, so every failed launch frees it.
+pub struct RunClaim {
+    run_id: String,
+}
+
+impl Drop for RunClaim {
+    fn drop(&mut self) {
+        if let Ok(mut set) = LAUNCHING.lock() {
+            set.remove(&self.run_id);
+        }
+    }
+}
+
+/// Claim `run_id` for a launch: None while it is live or another launch of it
+/// is under way. Checked under the registry lock, so it can't slip between a
+/// launch registering and releasing its claim.
+pub async fn claim_run(registry: &RunRegistry, run_id: &str) -> Option<RunClaim> {
+    let reg = registry.lock().await;
+    claim_unless_live(&reg, run_id)
+}
+
+fn claim_unless_live(reg: &HashMap<String, RunHandles>, run_id: &str) -> Option<RunClaim> {
+    if reg.contains_key(run_id) {
+        return None;
+    }
+    let mut set = LAUNCHING.lock().ok()?;
+    set.insert(run_id.to_string()).then(|| RunClaim {
+        run_id: run_id.to_string(),
+    })
 }
 
 /// Register a freshly spawned run unless another spawn of it is still live.
@@ -234,6 +271,21 @@ mod generation_tests {
         let refused = try_register(&mut reg, "r", handles(2)).expect("refused");
         assert_eq!(refused.generation, 2);
         assert_eq!(reg["r"].generation, 1);
+    }
+
+    #[tokio::test]
+    async fn only_one_launch_of_a_run_holds_the_claim() {
+        let registry = new_registry();
+        let claim = claim_run(&registry, "claim-r").await.expect("first launch");
+        assert!(claim_run(&registry, "claim-r").await.is_none(), "racing launch");
+        assert!(claim_run(&registry, "claim-other").await.is_some());
+        // Registered, then the claim released: still refused while live.
+        try_register(&mut *registry.lock().await, "claim-r", handles(1));
+        drop(claim);
+        assert!(claim_run(&registry, "claim-r").await.is_none(), "live run");
+        // A failed launch (claim dropped, nothing registered) frees the id.
+        registry.lock().await.clear();
+        assert!(claim_run(&registry, "claim-r").await.is_some());
     }
 
     #[tokio::test]
