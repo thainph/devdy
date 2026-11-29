@@ -1145,6 +1145,7 @@ dependencies = [
  "p256",
  "pbkdf2",
  "rand 0.8.6",
+ "regex",
  "remote-e2e",
  "reqwest 0.12.28",
  "serde",
