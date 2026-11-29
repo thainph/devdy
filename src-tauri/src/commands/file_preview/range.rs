@@ -55,35 +55,8 @@ fn resolve(project: &str, file: &str) -> Result<PathBuf, String> {
     }
     Ok(path)
 }
-// TODO(merge): replace with encoding::detect
-
 fn detect_encoding(sample: &[u8]) -> &'static Encoding {
-    if sample.starts_with(&[0xff, 0xfe]) {
-        return UTF_16LE;
-    }
-    if sample.starts_with(&[0xfe, 0xff]) {
-        return UTF_16BE;
-    }
-    if sample.starts_with(&[0xef, 0xbb, 0xbf]) {
-        return UTF_8;
-    }
-    let pairs = sample.len() / 2;
-    if pairs >= 2 {
-        let even = sample.chunks_exact(2).filter(|p| p[0] == 0).count();
-        let odd = sample.chunks_exact(2).filter(|p| p[1] == 0).count();
-        if odd * 3 > pairs && even * 10 < pairs {
-            return UTF_16LE;
-        }
-        if even * 3 > pairs && odd * 10 < pairs {
-            return UTF_16BE;
-        }
-    }
-    if std::str::from_utf8(sample).is_ok() {
-        return UTF_8;
-    }
-    let mut d = chardetng::EncodingDetector::new();
-    d.feed(sample, true);
-    d.guess(None, true)
+    super::encoding::detect(sample, false).encoding
 }
 
 fn get_index(

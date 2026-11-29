@@ -82,7 +82,9 @@ pub fn detect(bytes: &[u8], is_html: bool) -> Detected {
             };
         }
     }
-    if std::str::from_utf8(bytes).is_ok() {
+    // A sample cut from a larger file may end mid-character; an incomplete
+    // trailing sequence (`error_len() == None`) still counts as valid UTF-8.
+    if std::str::from_utf8(bytes).map_or_else(|e| e.error_len().is_none(), |_| true) {
         return Detected {
             encoding: UTF_8,
             confident: true,
@@ -145,6 +147,15 @@ pub fn encode(text: &str, enc: &'static Encoding, with_bom: bool) -> Result<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn utf8_sample_cut_mid_character() {
+        let text = "ログ行です。".repeat(100);
+        let bytes = text.as_bytes();
+        let d = detect(&bytes[..bytes.len() - 1], false);
+        assert_eq!(d.encoding, UTF_8);
+        assert!(d.confident);
+    }
 
     #[test]
     fn shift_jis_csv() {
