@@ -103,7 +103,7 @@ const fullRef = computed(() => `${props.owner}/${props.repo}${props.number !== n
         >
           {{ title }}
         </button>
-        <ExternalLink class="h-3 w-3 shrink-0 text-subtle-foreground opacity-0 transition-opacity group-hover:opacity-100" :stroke-width="2" />
+        <ExternalLink class="h-3 w-3 shrink-0 text-subtle-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100" :stroke-width="2" />
         <slot name="badges" />
       </div>
 

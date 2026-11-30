@@ -5,7 +5,7 @@
 //
 // The `suggest` slot hosts "✨ Suggest" (FocusAiSuggestButton, AI fills the form)
 // where the host offers it.
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { X } from 'lucide-vue-next'
 import { DatePicker, Input } from '@/components/ui'
@@ -17,6 +17,8 @@ const draft = defineModel<TodoDraft>({ required: true })
 const { t } = useI18n()
 
 const PRIORITIES: TodoPriority[] = [1, 2, 3]
+/** Prefix for the ids tying labels / the estimate error to their fields. */
+const fid = useId()
 
 const estimateInvalid = computed(() => parseEstimate(draft.value.estimate) === undefined)
 
@@ -43,7 +45,7 @@ function set<K extends keyof TodoDraft>(key: K, value: TodoDraft[K]) {
     <div class="grid grid-cols-2 gap-2.5">
       <!-- Deadline: date (× clears it, and the time with it) + optional time -->
       <div class="space-y-1">
-        <label class="block text-[11px] font-medium text-muted-foreground">{{ t('focus.capture.due') }}</label>
+        <span class="block text-[11px] font-medium text-muted-foreground">{{ t('focus.capture.due') }}</span>
         <div class="flex items-center">
           <DatePicker
             :model-value="draft.dueDate"
@@ -66,8 +68,9 @@ function set<K extends keyof TodoDraft>(key: K, value: TodoDraft[K]) {
         </div>
       </div>
       <div class="space-y-1">
-        <label class="block text-[11px] font-medium text-muted-foreground">{{ t('focus.capture.dueTime') }}</label>
+        <label :for="`${fid}-time`" class="block text-[11px] font-medium text-muted-foreground">{{ t('focus.capture.dueTime') }}</label>
         <Input
+          :id="`${fid}-time`"
           :model-value="draft.dueTime"
           type="time"
           size="sm"
@@ -80,7 +83,7 @@ function set<K extends keyof TodoDraft>(key: K, value: TodoDraft[K]) {
 
     <div class="grid grid-cols-2 gap-2.5">
       <div class="space-y-1">
-        <label class="block text-[11px] font-medium text-muted-foreground">{{ t('focus.capture.priority') }}</label>
+        <span class="block text-[11px] font-medium text-muted-foreground">{{ t('focus.capture.priority') }}</span>
         <div class="flex h-8 overflow-hidden rounded-md border border-border" role="radiogroup" :aria-label="t('focus.capture.priority')">
           <button
             v-for="p in PRIORITIES"
@@ -100,19 +103,20 @@ function set<K extends keyof TodoDraft>(key: K, value: TodoDraft[K]) {
         </div>
       </div>
       <div class="space-y-1">
-        <label class="block text-[11px] font-medium text-muted-foreground">{{ t('focus.capture.estimate') }}</label>
+        <label :for="`${fid}-estimate`" class="block text-[11px] font-medium text-muted-foreground">{{ t('focus.capture.estimate') }}</label>
         <Input
+          :id="`${fid}-estimate`"
           :model-value="draft.estimate"
           size="sm"
           class="w-full"
-          :class="estimateInvalid ? 'border-destructive focus-visible:ring-destructive' : ''"
           :placeholder="t('focus.drawer.estimatePlaceholder')"
-          :aria-invalid="estimateInvalid"
+          :invalid="estimateInvalid"
+          :aria-describedby="estimateInvalid ? `${fid}-estimate-err` : undefined"
           @update:model-value="set('estimate', $event)"
         />
       </div>
     </div>
-    <p v-if="estimateInvalid" class="text-[11px] text-destructive">{{ t('focus.drawer.estimateInvalid') }}</p>
+    <p v-if="estimateInvalid" :id="`${fid}-estimate-err`" class="text-[11px] text-destructive">{{ t('focus.drawer.estimateInvalid') }}</p>
 
     <div v-if="draft.sourceUrl || $slots.suggest" class="flex items-center gap-2">
       <span v-if="draft.sourceUrl" class="text-[11px] font-medium text-muted-foreground">{{ t('focus.capture.source') }}</span>
@@ -125,7 +129,7 @@ function set<K extends keyof TodoDraft>(key: K, value: TodoDraft[K]) {
         <span class="max-w-48 truncate">{{ sourceLabel }}</span>
         <button
           type="button"
-          class="flex h-4 w-4 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+          class="relative flex h-4 w-4 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground before:absolute before:-inset-1"
           :title="t('focus.capture.removeSource')"
           :aria-label="t('focus.capture.removeSource')"
           @click="set('sourceUrl', '')"

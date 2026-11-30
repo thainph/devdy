@@ -145,7 +145,14 @@ async function dragOut() {
 
 <template>
   <div
-    class="group flex items-center gap-1 py-0.5 pr-2 text-xs rounded cursor-pointer select-none"
+    role="treeitem"
+    tabindex="-1"
+    :aria-level="depth + 1"
+    :aria-expanded="entry.is_dir ? expanded : undefined"
+    :aria-selected="isActive"
+    :aria-label="entry.name"
+    :data-tree-path="entry.path"
+    class="group flex items-center gap-1 py-0.5 pr-2 text-xs rounded cursor-pointer select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     :class="[
       isMenuTarget
         ? 'bg-accent text-foreground font-semibold ring-1 ring-inset ring-primary/60'

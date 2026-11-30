@@ -116,7 +116,6 @@ function countText(n: number): string {
         v-if="shown"
         :key="shown.id"
         class="side-pane relative flex w-full min-w-0 flex-col min-h-0"
-        role="region"
         :aria-label="t(shown.labelKey)"
       >
         <div v-if="isOpen" role="separator" aria-orientation="vertical" :aria-label="t('sidePanels.resize')" :title="t('sidePanels.resize')" class="absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize hover:bg-primary/30" :class="dragging && 'bg-primary/30'" @pointerdown="startResize" />

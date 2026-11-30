@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onBeforeUnmount, toRaw, type Component } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount, toRaw, type Component } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   ChevronRight, Wrench, Sparkles, CheckCircle2, XCircle, Cpu, Brain, AlertTriangle, Info,
@@ -32,6 +32,8 @@ const props = defineProps<{
   fileMatcher?: (raw: string) => string | null
   /** Offer "Edit & resend" on user messages (only where a composer handles `edit-message`). */
   canEditMessages?: boolean
+  /** The run is blocked on a permission / question response (announced to screen readers). */
+  awaitingInput?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -58,6 +60,38 @@ function toggleCompact(entry: StreamEntry) {
   else next.add(k)
   expandedCompacts.value = next
 }
+
+// Screen-reader status: a polite live region announcing turn boundaries only —
+// never streamed tokens. A result is only spoken when this log saw the run
+// running, so opening (or switching to) a finished session stays quiet.
+const announcement = ref('')
+function announce(msg: string) {
+  // Clear first so the same message twice in a row is still spoken.
+  announcement.value = ''
+  nextTick(() => { announcement.value = msg })
+}
+let lastResultKey: number | null = null
+let sawRunning = !!props.running
+watch(() => props.running, (on) => { if (on) sawRunning = true })
+watch(
+  () => {
+    const last = props.entries[props.entries.length - 1]
+    return last?.kind === 'result' ? last : null
+  },
+  (res, prev) => {
+    if (!res) return
+    const k = keyOf(res)
+    if (prev === undefined || k === lastResultKey || !sawRunning) { lastResultKey = k; return }
+    lastResultKey = k
+    sawRunning = !!props.running
+    announce(t(res.is_error ? 'streamLog.announce.turnFailed' : 'streamLog.announce.turnFinished'))
+  },
+  { immediate: true },
+)
+watch(
+  () => !!props.awaitingInput,
+  (on) => { if (on) announce(t('streamLog.announce.awaitingInput')) },
+)
 
 // Pull a 1-based line number from a link target like `foo.ts#L635`,
 // `foo.ts#L177-L189`, or `foo.ts:635`. Returns null when there's none.
@@ -802,6 +836,7 @@ function toolResult(e: StreamEntry): unknown {
 
 <template>
   <div ref="rootEl" class="stream-log space-y-3" :class="{ 'stream-log--live': running }">
+    <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">{{ announcement }}</div>
     <!-- v-memo: freeze a finalized entry so a streamed update to the LAST
          entry (or a tool result attaching, a toggle, a copy flash) never
          re-renders the whole history. It sits on the v-for element itself — the
@@ -896,7 +931,7 @@ function toolResult(e: StreamEntry): unknown {
               :key="ii"
               :src="`data:${img.media_type};base64,${img.data}`"
               class="max-h-40 max-w-48 rounded-md border border-primary/20 object-contain"
-              alt="attachment"
+              :alt="t('run.attachedImage')"
             />
           </div>
           <CollapsibleMessage v-if="entry.text" :max-height="256" fade="mask" :disabled="keyOf(entry) === lastUserKey">

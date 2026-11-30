@@ -20,6 +20,8 @@ const props = withDefaults(defineProps<{
   modelValue?: string | null
   size?: TextareaVariants['size']
   disabled?: boolean
+  /** Error state: sets aria-invalid (red border). Point `aria-describedby` at the message. */
+  invalid?: boolean
 }>(), {
   disabled: false,
 })
@@ -35,6 +37,7 @@ const classes = computed(() => cn(textarea({ size: props.size }), attrs.class as
     v-bind="{ ...attrs, class: undefined }"
     :value="modelValue ?? ''"
     :disabled="disabled"
+    :aria-invalid="invalid || undefined"
     :class="classes"
     @input="emit('update:modelValue', ($event.target as HTMLTextAreaElement).value)"
   />

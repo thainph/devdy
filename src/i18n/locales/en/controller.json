@@ -103,7 +103,13 @@
     "noResults": "No run matches that.",
     "noRuns": "No runs in this project yet.",
     "runCount": "{count} run | {count} runs",
-    "pendingInInbox": "Runs waiting for a decision are in the Inbox tab."
+    "pendingInInbox": "Runs waiting for a decision are in the Inbox tab.",
+    "status": {
+      "running": "Running",
+      "failed": "Failed",
+      "cancelled": "Cancelled",
+      "idle": "Idle"
+    }
   },
   "tabs": {
     "inbox": "Inbox",

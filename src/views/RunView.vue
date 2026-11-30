@@ -5136,6 +5136,7 @@ function handleRefInput(val: string) {
                 v-if="liveHasStream"
                 :entries="liveEntries"
                 :running="currentStatus === 'running'"
+                :awaiting-input="!!(currentRunId && pendingRequest(currentRunId))"
                 :render-text="renderText"
                 :file-matcher="fileMatcher"
                 :can-edit-messages="canEditMessages"
@@ -5294,12 +5295,14 @@ function handleRefInput(val: string) {
               <div
                 v-for="img in pendingImages"
                 :key="img.id"
-                class="relative h-16 w-16 rounded-md border border-border overflow-hidden group"
+                class="relative h-16 w-16 rounded-md border border-border group"
               >
-                <img :src="img.url" class="h-full w-full object-cover" alt="attachment" />
+                <img :src="img.url" class="h-full w-full rounded-md object-cover" :alt="t('run.attachedImage')" />
                 <button
-                  class="absolute top-0.5 right-0.5 h-4 w-4 rounded-full bg-background/80 border border-border flex items-center justify-center text-foreground/70 hover:text-foreground hover:bg-background cursor-pointer opacity-0 group-hover:opacity-100 transition-opacity"
+                  type="button"
+                  class="absolute top-0.5 right-0.5 h-4 w-4 rounded-full bg-background/80 border border-border flex items-center justify-center text-foreground/70 hover:text-foreground hover:bg-background cursor-pointer opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity before:absolute before:-inset-1"
                   :title="t('run.removeImage')"
+                  :aria-label="t('run.removeImage')"
                   @click="removePendingImage(img.id)"
                 >
                   <X class="h-2.5 w-2.5" :stroke-width="2.5" />
@@ -5318,8 +5321,10 @@ function handleRefInput(val: string) {
                 <FileText class="h-3.5 w-3.5 shrink-0 opacity-60" :stroke-width="2" />
                 <span class="truncate font-mono">{{ file.name }}</span>
                 <button
-                  class="h-4 w-4 rounded-full flex items-center justify-center text-subtle-foreground hover:text-foreground hover:bg-background cursor-pointer shrink-0"
+                  type="button"
+                  class="relative h-4 w-4 rounded-full flex items-center justify-center text-subtle-foreground hover:text-foreground hover:bg-background cursor-pointer shrink-0 before:absolute before:-inset-1"
                   :title="t('run.removeFile')"
+                  :aria-label="t('run.removeFile')"
                   @click="removePendingFile(file.id)"
                 >
                   <X class="h-2.5 w-2.5" :stroke-width="2.5" />

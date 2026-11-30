@@ -41,7 +41,13 @@
       "http": "http · từ xa",
       "sse": "sse · từ xa"
     },
-    "noSelection": "Chọn một MCP server, hoặc tạo server mới"
+    "noSelection": "Chọn một MCP server, hoặc tạo server mới",
+    "status": {
+      "enabled": "Đang bật",
+      "disabled": "Đang tắt",
+      "warning": "Cần xử lý",
+      "catalog": "Chưa thêm"
+    }
   },
   "editor": {
     "newTitle": "MCP Server mới",

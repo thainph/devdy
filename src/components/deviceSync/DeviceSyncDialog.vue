@@ -483,8 +483,7 @@ onBeforeUnmount(() => {
             v-model="password"
             type="password"
             autocomplete="off"
-            :class="passwordError ? 'border-destructive' : ''"
-            :aria-invalid="passwordError || undefined"
+            :invalid="passwordError"
             @update:model-value="passwordError = false"
             @keydown.enter="next"
           />

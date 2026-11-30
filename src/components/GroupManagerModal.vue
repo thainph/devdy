@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Group manager for skills and rules: create a group, pick its members, and (optionally) push it
 // to every project at once. One component serves both kinds — see `stores/groups.ts`.
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { savedWithoutFolderNames } from '@/lib/savedWithoutFolder'
 import { Button, Badge, Input, Modal, Textarea } from '@/components/ui'
@@ -22,6 +22,8 @@ const props = defineProps<{
 const emit = defineEmits<{ close: []; changed: [] }>()
 
 const { t } = useI18n()
+/** Prefix for the editor's label / field ids. */
+const fid = useId()
 const { confirm } = useConfirm()
 const { toast } = useToast()
 const store = useGroupsStore(props.kind)
@@ -227,7 +229,7 @@ const emptyItemsLabel = computed(() => t(props.kind === 'skill' ? 'groups.noItem
           >
             <GripVertical
               class="h-3.5 w-3.5 shrink-0 text-subtle-foreground transition-opacity"
-              :class="dragFrom === index ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'"
+              :class="dragFrom === index ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'"
               :stroke-width="1.75"
             />
             <span class="flex-1 min-w-0">
@@ -244,17 +246,17 @@ const emptyItemsLabel = computed(() => t(props.kind === 'skill' ? 'groups.noItem
         <div class="p-4 space-y-3 border-b border-border/60 shrink-0">
           <div class="flex items-start gap-3">
             <div class="flex-1 min-w-0">
-              <label class="block text-xs text-muted-foreground mb-1.5">{{ t('groups.name') }}</label>
-              <Input v-model="draftName" :placeholder="t('groups.groupNamePlaceholder')" />
+              <label :for="`${fid}-name`" class="block text-xs text-muted-foreground mb-1.5">{{ t('groups.name') }}</label>
+              <Input :id="`${fid}-name`" v-model="draftName" :placeholder="t('groups.groupNamePlaceholder')" />
             </div>
             <div>
-              <label class="block text-xs text-muted-foreground mb-1.5">{{ t('groups.color') }}</label>
-              <div class="flex items-center gap-1.5 h-8">
+              <span :id="`${fid}-color`" class="block text-xs text-muted-foreground mb-1.5">{{ t('groups.color') }}</span>
+              <div class="flex items-center gap-1.5 h-8" role="group" :aria-labelledby="`${fid}-color`">
                 <button
                   v-for="color in GROUP_COLORS"
                   :key="color"
                   type="button"
-                  class="h-5 w-5 rounded-full border-2 transition-transform cursor-pointer"
+                  class="relative h-5 w-5 rounded-full border-2 transition-transform cursor-pointer before:absolute before:-inset-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
                   :class="[
                     draftColor === color ? 'border-foreground scale-110' : 'border-transparent',
                     {
@@ -266,6 +268,8 @@ const emptyItemsLabel = computed(() => t(props.kind === 'skill' ? 'groups.noItem
                     }[color],
                   ]"
                   :title="color"
+                  :aria-label="color"
+                  :aria-pressed="draftColor === color"
                   @click="draftColor = draftColor === color ? null : color"
                 />
               </div>
@@ -273,8 +277,8 @@ const emptyItemsLabel = computed(() => t(props.kind === 'skill' ? 'groups.noItem
           </div>
 
           <div>
-            <label class="block text-xs text-muted-foreground mb-1.5">{{ t('groups.description') }}</label>
-            <Textarea v-model="draftDescription" :placeholder="t('groups.descriptionPlaceholder')" rows="2" />
+            <label :for="`${fid}-desc`" class="block text-xs text-muted-foreground mb-1.5">{{ t('groups.description') }}</label>
+            <Textarea :id="`${fid}-desc`" v-model="draftDescription" :placeholder="t('groups.descriptionPlaceholder')" rows="2" />
           </div>
         </div>
 

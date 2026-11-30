@@ -756,15 +756,18 @@ function onKeydown(e: KeyboardEvent): void {
         <div
           v-for="img in pendingImages"
           :key="img.id"
-          class="relative h-16 w-16 rounded-md border border-border overflow-hidden group"
+          class="relative h-16 w-16 rounded-md border border-border"
         >
-          <img :src="img.url" class="h-full w-full object-cover" alt="attachment" />
+          <img :src="img.url" class="h-full w-full rounded-md object-cover" :alt="t('run.attachedImage')" />
+          <!-- Always shown (phones have no hover); the ::before pads the hit area to 44px. -->
           <button
-            class="absolute top-0.5 right-0.5 h-4 w-4 rounded-full bg-background/80 border border-border flex items-center justify-center text-foreground/70 hover:text-foreground hover:bg-background cursor-pointer opacity-0 group-hover:opacity-100 transition-opacity"
+            type="button"
+            class="absolute top-0.5 right-0.5 h-6 w-6 rounded-full bg-background/80 border border-border flex items-center justify-center text-foreground/70 hover:text-foreground hover:bg-background cursor-pointer before:absolute before:-inset-2.5"
             :title="t('controller.composer.removeImage')"
+            :aria-label="t('controller.composer.removeImage')"
             @click="removePendingImage(img.id)"
           >
-            <X class="h-2.5 w-2.5" :stroke-width="2.5" />
+            <X class="h-3 w-3" :stroke-width="2.5" />
           </button>
         </div>
       </div>
@@ -780,8 +783,10 @@ function onKeydown(e: KeyboardEvent): void {
           <FileText class="h-3.5 w-3.5 shrink-0 opacity-60" :stroke-width="2" />
           <span class="truncate font-mono">{{ file.name }}</span>
           <button
-            class="h-4 w-4 rounded-full flex items-center justify-center text-subtle-foreground hover:text-foreground hover:bg-background cursor-pointer shrink-0"
+            type="button"
+            class="relative h-6 w-6 rounded-full flex items-center justify-center text-subtle-foreground hover:text-foreground hover:bg-background cursor-pointer shrink-0 before:absolute before:-inset-2.5"
             :title="t('controller.composer.removeFile')"
+            :aria-label="t('controller.composer.removeFile')"
             @click="removePendingFile(file.id)"
           >
             <X class="h-2.5 w-2.5" :stroke-width="2.5" />

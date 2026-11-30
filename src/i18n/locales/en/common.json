@@ -6,6 +6,7 @@
   "add": "Add",
   "new": "New",
   "close": "Close",
+  "closeEsc": "Close (Esc)",
   "clear": "Clear",
   "loading": "Loading…",
   "noResults": "No matches",

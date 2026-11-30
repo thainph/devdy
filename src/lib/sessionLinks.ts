@@ -72,22 +72,6 @@ export interface WindowNewSession {
   target: LinkTarget
 }
 
-/** Tailwind classes of a linked session's status dot. */
-export function runStatusDot(status: string): string {
-  switch (status) {
-    case 'running':
-      return 'bg-success animate-pulse'
-    case 'failed':
-      return 'bg-destructive'
-    case 'cancelled':
-      return 'bg-warning'
-    case 'done':
-      return 'bg-muted-foreground/60'
-    default:
-      return 'border border-muted-foreground/60'
-  }
-}
-
 const REF_TAG: Record<LinkKind, string> = { slack: 'Slack', note: 'Note', todo: 'Todo' }
 
 /**

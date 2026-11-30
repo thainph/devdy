@@ -111,7 +111,7 @@ async function onOpen(open: boolean) {
             </span>
           </Checkbox>
           <button
-            class="shrink-0 rounded px-1.5 text-[11px] text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-primary focus:opacity-100"
+            class="shrink-0 rounded px-1.5 text-[11px] text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-primary focus:opacity-100"
             :title="t('radar.projectPicker.onlyHint', { project: p.name })"
             @click="only(p.id)"
           >

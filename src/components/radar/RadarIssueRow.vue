@@ -83,7 +83,8 @@ function relativeTime(iso: string): string {
       <span class="flex h-4.5 w-4.5 shrink-0 items-center justify-center">
         <button
           v-if="hasChildren"
-          class="flex h-4.5 w-4.5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+          type="button"
+          class="relative flex h-4.5 w-4.5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground before:absolute before:-inset-[3px]"
           :title="hidden ? t('radar.expandChildren') : t('radar.collapseChildren')"
           :aria-label="hidden ? t('radar.expandChildren') : t('radar.collapseChildren')"
           :aria-expanded="!hidden"
@@ -102,7 +103,7 @@ function relativeTime(iso: string): string {
             :title="issue.parent ? `${issue.title}\n${t('radar.parentHint', { title: `#${issue.parent.number} ${issue.parent.title}` })}` : issue.title"
             @click="emit('open')"
           >{{ issue.title }}</button>
-          <ExternalLink class="h-3 w-3 shrink-0 text-subtle-foreground opacity-0 transition-opacity group-hover/row:opacity-100" :stroke-width="2" />
+          <ExternalLink class="h-3 w-3 shrink-0 text-subtle-foreground opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100" :stroke-width="2" />
           <span
             v-if="issue.radar !== 'on-track'"
             class="shrink-0 rounded-[5px] px-1.5 py-0.5 text-[10px] font-medium"
