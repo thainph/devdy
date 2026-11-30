@@ -57,7 +57,10 @@ pub async fn preview_url(
     if !file.is_file() {
         return Err("Preview path is not a file".into());
     }
-    let root = if file.starts_with(&project) {
+    // Hidden paths are never served (see `has_hidden_component`), so a page that
+    // itself lives under one (e.g. `.workspace/docs/x.html`) is rooted at its own
+    // directory instead of the project.
+    let root = if file.starts_with(&project) && !has_hidden_component(&file, &project) {
         project
     } else {
         file.parent()
@@ -244,7 +247,7 @@ async fn serve(State(state): State<ServerState>, req: Request) -> Response {
         Ok(p) => p,
         Err(_) => return response(StatusCode::NOT_FOUND),
     };
-    if !target.starts_with(&root) {
+    if !target.starts_with(&root) || has_hidden_component(&target, &root) {
         return response(StatusCode::FORBIDDEN);
     }
     if target.is_dir() {
@@ -333,6 +336,25 @@ async fn serve(State(state): State<ServerState>, req: Request) -> Response {
     r.body(body).unwrap()
 }
 
+/// The served root is usually the whole project, and the previewed page runs
+/// scripts, so hidden entries (`.env`, `.git/`, `.ssh/`, `.npmrc`…) are never
+/// served: a malicious HTML file in a cloned repo must not read them back.
+/// Checked on the resolved path, so a symlink to a dotfile is refused too.
+fn has_hidden_component(target: &Path, root: &Path) -> bool {
+    target
+        .strip_prefix(root)
+        .map(|rel| {
+            rel.components().any(|c| match c {
+                Component::Normal(name) => {
+                    let name = name.to_string_lossy();
+                    name.starts_with('.') && name != ".well-known"
+                }
+                _ => false,
+            })
+        })
+        .unwrap_or(true)
+}
+
 fn response(status: StatusCode) -> Response {
     Response::builder()
         .status(status)
@@ -419,6 +441,11 @@ mod tests {
             std::fs::create_dir(root.join("sub")).unwrap();
             std::fs::write(root.join("sub/index.html"), "hello world").unwrap();
             std::fs::write(root.join("range.txt"), vec![b'x'; 200]).unwrap();
+            std::fs::write(root.join(".env"), "SECRET=1").unwrap();
+            std::fs::create_dir(root.join(".git")).unwrap();
+            std::fs::write(root.join(".git/config"), "[core]").unwrap();
+            std::fs::create_dir(root.join(".well-known")).unwrap();
+            std::fs::write(root.join(".well-known/a.txt"), "ok").unwrap();
             let sjis = encoding::by_label("shift_jis").unwrap();
             std::fs::write(
                 root.join("plain.html"),
@@ -433,6 +460,8 @@ mod tests {
             .unwrap();
             #[cfg(unix)]
             std::os::unix::fs::symlink("/etc/hosts", root.join("escape")).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(root.join(".env"), root.join("env-link")).unwrap();
             let roots = Roots::default();
             roots.lock().unwrap().insert("token".into(), root);
             Self {
@@ -546,6 +575,22 @@ mod tests {
         assert_eq!(
             r.headers()[header::CONTENT_TYPE],
             "text/html; charset=Shift_JIS"
+        );
+    }
+
+    #[tokio::test]
+    async fn hidden_entries_are_forbidden() {
+        let fixture = Fixture::new();
+        for path in ["/token/.env", "/token/.git/config", "/token/%2eenv", "/token/env-link"] {
+            assert_eq!(
+                fixture.request(path, &[]).await.status(),
+                StatusCode::FORBIDDEN,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            fixture.request("/token/.well-known/a.txt", &[]).await.status(),
+            StatusCode::OK
         );
     }
 
