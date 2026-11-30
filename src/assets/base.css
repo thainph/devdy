@@ -8,7 +8,7 @@
 @import "./themes/tahoe.css";
 @import "./themes/graphite.css";
 @import "./themes/crt.css";
-/* Aurora reacting to html[data-agent-state] (running / waiting / error / done). */
+/* Static status edge for html[data-agent-state] (waiting / error). */
 @import "./agent-ambient.css";
 
 /* Inter variable — self-hosted so it works offline. One file covers all weights
@@ -241,30 +241,16 @@
     text-rendering: optimizeLegibility;
   }
 
-  /* Desktop-pet window (mascot.html): make the whole document transparent
-     so only the floating fox is painted over the desktop — no panel background,
-     no aurora scene. Toggled by MascotWindow via <html class="mascot-window">. */
-  html.mascot-window,
-  html.mascot-window body,
-  html.mascot-window #app {
-    background: transparent !important;
-  }
-  html.mascot-window body::before,
-  html.mascot-window body::after {
-    display: none !important;
-  }
-
   /* ---------------------------------------------------------------------------
    * Aurora background. A fixed, non-interactive layer behind the whole app made
    * of soft radial "blobs" tinted from the active palette (--primary / --ring),
-   * so it adapts to every named theme automatically. Frosted panels
-   * (Card/Modal, .glass) sit above it and let it bleed through the blur.
-   * Drift is slow + subtle and disabled under prefers-reduced-motion.
+   * so it adapts to every named theme automatically. Static: it never moves,
+   * so it costs no repaints while the app sits open all day.
    * ------------------------------------------------------------------------- */
   body::before {
     content: "";
     position: fixed;
-    inset: -20%;
+    inset: 0;
     z-index: -1;
     pointer-events: none;
     background:
@@ -272,7 +258,6 @@
       radial-gradient(40% 40% at 92% 6%, hsl(var(--ring) / 0.12), transparent 70%),
       radial-gradient(48% 48% at 78% 96%, hsl(var(--aurora-1) / 0.10), transparent 72%),
       radial-gradient(42% 42% at 22% 100%, hsl(var(--primary) / 0.08), transparent 72%);
-    animation: aurora-drift 26s ease-in-out infinite alternate;
   }
   .dark body::before {
     background:
@@ -311,20 +296,6 @@
     outline-offset: 2px;
   }
 }
-
-@keyframes aurora-drift {
-  0% { transform: translate3d(0, 0, 0) scale(1); }
-  50% { transform: translate3d(2%, -1.5%, 0) scale(1.06); }
-  100% { transform: translate3d(-2%, 1.5%, 0) scale(1.03); }
-}
-@media (prefers-reduced-motion: reduce) {
-  body::before { animation: none; }
-}
-/* "Animated background" off: the drift is a full-window repaint under every
-   .glass blur, so it stops with the rest of the motion. A hidden window
-   (`data-page-hidden`, set by App.vue) holds it where it is. */
-html[data-animated-bg='false'] body::before { animation: none; }
-html[data-page-hidden='true'] body::before { animation-play-state: paused; }
 
 /* ---------------------------------------------------------------------------
  * Loading skeletons + entrance animation.
@@ -367,6 +338,24 @@ html[data-page-hidden='true'] body::before { animation-play-state: paused; }
 @media (prefers-reduced-motion: reduce) {
   .skeleton::after { animation: none; }
   .animate-fade-rise { animation: none; }
+}
+
+/* Reduced motion, app-wide: looping attention effects stop outright (a pulsing
+ * or pinging dot reads the same when still), spinners keep turning but slowly
+ * so progress is still visible, and scrolling jumps instead of gliding. */
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulse,
+  .animate-ping,
+  .animate-bounce {
+    animation: none !important;
+  }
+  .animate-spin {
+    animation-duration: 2.5s !important;
+  }
+  html,
+  * {
+    scroll-behavior: auto !important;
+  }
 }
 
 /* ---------------------------------------------------------------------------

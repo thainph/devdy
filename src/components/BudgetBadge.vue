@@ -14,6 +14,7 @@ import { useBudgetStore } from '@/stores/budget'
 import { useAppSettingsStore } from '@/stores/appSettings'
 import { useClaudeAccountsStore, type ClaudeAccount } from '@/stores/claudeAccounts'
 import { IS_SESSION_WINDOW } from '@/lib/windowMode'
+import { visibleInterval } from '@/lib/visibleInterval'
 
 const { t } = useI18n()
 const budget = useBudgetStore()
@@ -265,8 +266,8 @@ function titleFor(v: ProviderView): string {
   return t('misc.budget.usageStatusTitle', { label: v.label })
 }
 
-let timer: ReturnType<typeof setInterval> | null = null
-let clockTimer: ReturnType<typeof setInterval> | null = null
+let stopTimer: (() => void) | null = null
+let stopClock: (() => void) | null = null
 let unlistenPlanUsage: UnlistenFn | null = null
 let unlistenBudgetStatus: UnlistenFn | null = null
 // onMounted awaits several IPC calls before wiring timers/listeners. RunView
@@ -325,15 +326,16 @@ onMounted(async () => {
     budget.refreshCodexPlanUsage({ reason: 'startup', force: true })
   }
   // Local IPC only (no engine call): recompute is_stale / rolled_over against
-  // the clock, and pick up snapshots written by runs.
-  timer = setInterval(() => {
+  // the clock, and pick up snapshots written by runs. Both sleep while the
+  // window is hidden and catch up as soon as it's shown again.
+  stopTimer = visibleInterval(() => {
     budget.refresh()
     budget.refreshCodex()
     // Re-read each managed account's snapshot (local DB reads only) so per-run
     // captures and window rollovers surface without a manual refresh.
     void refreshAccountBudgets()
   }, 60_000)
-  clockTimer = setInterval(() => { now.value = Date.now() }, 30_000)
+  stopClock = visibleInterval(() => { now.value = Date.now() }, 30_000)
   // Immediately when a sidecar / watcher persists a fresh snapshot during a run.
   const offPlan = await listen<{ provider?: string }>('plan_usage_updated', (e) => {
     if (e.payload?.provider === 'codex') queueRefresh({ codex: true })
@@ -359,12 +361,13 @@ async function refreshAccountBudgets() {
 
 onUnmounted(() => {
   disposed = true
-  if (timer) clearInterval(timer)
-  if (clockTimer) clearInterval(clockTimer)
+  stopTimer?.()
+  stopClock?.()
   if (coalesceTimer) clearTimeout(coalesceTimer)
   if (unlistenPlanUsage) unlistenPlanUsage()
   if (unlistenBudgetStatus) unlistenBudgetStatus()
-  timer = clockTimer = coalesceTimer = null
+  stopTimer = stopClock = null
+  coalesceTimer = null
   unlistenPlanUsage = unlistenBudgetStatus = null
 })
 // The badge shows real plan usage only, so it no longer reacts to the Usage

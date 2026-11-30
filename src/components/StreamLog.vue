@@ -5,6 +5,7 @@ import {
   ChevronRight, Wrench, Sparkles, CheckCircle2, XCircle, Cpu, Brain, AlertTriangle, Info,
   Terminal, FilePen, FilePlus2, FileText, Search, Globe, ListTodo, Archive, Copy, Check,
   Bot, MessageCircleQuestion, Circle, CircleDot, ClipboardList, Server, BookOpen, BellRing, Pencil, Clock,
+  Loader2,
 } from 'lucide-vue-next'
 import { entryKey, type ImageAttachment, type StreamEntry } from '@/lib/streamEvents'
 import { vMermaid } from '@/lib/mermaid'
@@ -1082,7 +1083,7 @@ function toolResult(e: StreamEntry): unknown {
           <span v-else-if="entry.result" class="ml-auto text-[10px] text-success/80 shrink-0 flex items-center gap-0.5">
             <CheckCircle2 class="h-3 w-3" :stroke-width="1.75" />
           </span>
-          <span v-else class="ml-auto text-[10px] text-warning/80 animate-pulse shrink-0">{{ t('streamLog.running') }}</span>
+          <span v-else class="ml-auto text-[10px] text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" />{{ t('streamLog.running') }}</span>
         </button>
         <div v-if="expanded[keyOf(entry)]" class="border-t border-border">
           <!-- Real command executed on the machine — terminal look + copy.
@@ -1178,7 +1179,7 @@ function toolResult(e: StreamEntry): unknown {
           <span v-else-if="entry.result" class="ml-auto text-[10px] text-success/80 shrink-0 flex items-center gap-0.5">
             <CheckCircle2 class="h-3 w-3" :stroke-width="1.75" />
           </span>
-          <span v-else class="ml-auto text-[10px] text-warning/80 animate-pulse shrink-0">{{ t('streamLog.running') }}</span>
+          <span v-else class="ml-auto text-[10px] text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" />{{ t('streamLog.running') }}</span>
         </button>
         <div v-if="expanded[keyOf(entry)]" class="border-t border-border p-2 space-y-2">
           <template v-for="(part, pi) in editParts(entry.name, entry.input)" :key="pi">
@@ -1218,7 +1219,7 @@ function toolResult(e: StreamEntry): unknown {
           <span class="text-[11px] text-foreground/60 truncate">{{ agentInfo(entry.input).description }}</span>
           <span v-if="entry.result?.is_error" class="ml-auto text-[10px] text-destructive shrink-0 flex items-center gap-0.5"><XCircle class="h-3 w-3" :stroke-width="1.75" />{{ t('streamLog.error') }}</span>
           <span v-else-if="entry.result" class="ml-auto text-[10px] text-success/80 shrink-0 flex items-center gap-0.5"><CheckCircle2 class="h-3 w-3" :stroke-width="1.75" /></span>
-          <span v-else class="ml-auto text-[10px] text-warning/80 animate-pulse shrink-0">{{ t('streamLog.running') }}</span>
+          <span v-else class="ml-auto text-[10px] text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" />{{ t('streamLog.running') }}</span>
         </button>
         <div v-if="expanded[keyOf(entry)]" class="border-t border-border">
           <div v-if="agentInfo(entry.input).prompt" class="px-3 py-2 bg-black/20 dark:bg-black/25">
@@ -1256,7 +1257,7 @@ function toolResult(e: StreamEntry): unknown {
           <span class="text-xs font-mono font-semibold shrink-0 text-blue-600 dark:text-blue-300">{{ t('streamLog.question') }}</span>
           <span class="text-[11px] text-foreground/60 truncate">{{ askQuestions(entry.input)[0]?.question }}</span>
           <span v-if="entry.result" class="ml-auto text-[10px] text-success/80 shrink-0 flex items-center gap-0.5"><CheckCircle2 class="h-3 w-3" :stroke-width="1.75" /></span>
-          <span v-else class="ml-auto text-[10px] text-warning/80 animate-pulse shrink-0">{{ t('streamLog.waiting') }}</span>
+          <span v-else class="ml-auto text-[10px] text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" />{{ t('streamLog.waiting') }}</span>
         </button>
         <div v-if="expanded[keyOf(entry)]" class="border-t border-border px-3 py-2 space-y-3">
           <div v-for="(q, qi) in askQuestions(entry.input)" :key="qi" class="space-y-1.5">
@@ -1294,7 +1295,7 @@ function toolResult(e: StreamEntry): unknown {
         <div v-if="expanded[keyOf(entry)]" class="border-t border-border px-3 py-2 space-y-1">
           <div v-for="(t, ti) in todoItems(entry.input)" :key="ti" class="flex items-start gap-2 text-xs">
             <CheckCircle2 v-if="t.status === 'completed'" class="h-3.5 w-3.5 mt-0.5 shrink-0 text-success" :stroke-width="1.75" />
-            <CircleDot v-else-if="t.status === 'in_progress'" class="h-3.5 w-3.5 mt-0.5 shrink-0 text-warning animate-pulse" :stroke-width="1.75" />
+            <CircleDot v-else-if="t.status === 'in_progress'" class="h-3.5 w-3.5 mt-0.5 shrink-0 text-warning" :stroke-width="1.75" />
             <Circle v-else class="h-3.5 w-3.5 mt-0.5 shrink-0 text-foreground/30" :stroke-width="1.75" />
             <span :class="{
               'line-through text-foreground/40': t.status === 'completed',
@@ -1318,7 +1319,7 @@ function toolResult(e: StreamEntry): unknown {
           <span class="text-[11px] font-mono text-foreground/50 truncate">{{ toolSearchQuery(entry.input) }}</span>
           <span v-if="entry.result?.is_error" class="ml-auto text-[10px] text-destructive shrink-0 flex items-center gap-0.5"><XCircle class="h-3 w-3" :stroke-width="1.75" />{{ t('streamLog.error') }}</span>
           <span v-else-if="entry.result" class="ml-auto text-[10px] text-success/80 shrink-0 flex items-center gap-0.5"><CheckCircle2 class="h-3 w-3" :stroke-width="1.75" /></span>
-          <span v-else class="ml-auto text-[10px] text-warning/80 animate-pulse shrink-0">{{ t('streamLog.searching') }}</span>
+          <span v-else class="ml-auto text-[10px] text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" />{{ t('streamLog.searching') }}</span>
         </button>
         <div v-if="expanded[keyOf(entry)]" class="border-t border-border">
           <div v-if="entry.result" class="px-3 py-2">
@@ -1346,7 +1347,7 @@ function toolResult(e: StreamEntry): unknown {
           <span class="text-[11px] font-mono text-foreground/50 truncate">{{ previewInput(entry.input) }}</span>
           <span v-if="entry.result?.is_error" class="ml-auto text-[10px] text-destructive shrink-0 flex items-center gap-0.5"><XCircle class="h-3 w-3" :stroke-width="1.75" />{{ t('streamLog.error') }}</span>
           <span v-else-if="entry.result" class="ml-auto text-[10px] text-success/80 shrink-0 flex items-center gap-0.5"><CheckCircle2 class="h-3 w-3" :stroke-width="1.75" /></span>
-          <span v-else class="ml-auto text-[10px] text-warning/80 animate-pulse shrink-0">{{ t('streamLog.loading') }}</span>
+          <span v-else class="ml-auto text-[10px] text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" />{{ t('streamLog.loading') }}</span>
         </button>
         <div v-if="expanded[keyOf(entry)] && entry.result" class="border-t border-border px-3 py-2">
           <div
@@ -1404,7 +1405,7 @@ function toolResult(e: StreamEntry): unknown {
           <span v-if="mcpSummary(entry)" class="text-[11px] text-foreground/45 truncate">{{ mcpSummary(entry) }}</span>
           <span v-if="entry.result?.is_error" class="ml-auto text-[10px] text-destructive shrink-0 flex items-center gap-0.5"><XCircle class="h-3 w-3" :stroke-width="1.75" />denied</span>
           <span v-else-if="entry.result" class="ml-auto text-[10px] text-success/80 shrink-0 flex items-center gap-0.5"><CheckCircle2 class="h-3 w-3" :stroke-width="1.75" /></span>
-          <span v-else class="ml-auto text-[10px] text-warning/80 animate-pulse shrink-0">waiting…</span>
+          <span v-else class="ml-auto text-[10px] text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" />waiting…</span>
         </button>
         <div v-if="expanded[keyOf(entry)]" class="border-t border-border">
           <div class="grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-1 px-3 py-2 bg-black/20 dark:bg-black/25 text-[11px]">
@@ -1480,7 +1481,7 @@ function toolResult(e: StreamEntry): unknown {
           <span v-else-if="entry.result" class="ml-auto text-[10px] text-success/80 shrink-0 flex items-center gap-0.5">
             <CheckCircle2 class="h-3 w-3" :stroke-width="1.75" />
           </span>
-          <span v-else class="ml-auto text-[10px] text-warning/80 animate-pulse shrink-0">running…</span>
+          <span v-else class="ml-auto text-[10px] text-warning/80 shrink-0 flex items-center gap-1"><Loader2 class="stream-pending-spin h-3 w-3" :stroke-width="1.75" />running…</span>
         </button>
         <div v-if="expanded[keyOf(entry)]" class="border-t border-border">
           <div class="px-3 py-2 bg-black/20 dark:bg-black/25">
@@ -1597,12 +1598,7 @@ function toolResult(e: StreamEntry): unknown {
       <span class="thinking-icon inline-flex">
         <Sparkles class="h-3 w-3 text-emerald-400" :stroke-width="1.75" />
       </span>
-      <span class="thinking-text">thinking</span>
-      <span class="thinking-dots" aria-hidden="true">
-        <span class="thinking-dot"></span>
-        <span class="thinking-dot"></span>
-        <span class="thinking-dot"></span>
-      </span>
+      <span class="thinking-text">thinking…</span>
     </div>
   </div>
 </template>
@@ -1619,93 +1615,46 @@ function toolResult(e: StreamEntry): unknown {
   content-visibility: auto;
   contain-intrinsic-size: auto var(--stream-entry-h);
 }
+/* Pending tool rows: the label is static; a small spinner turns only while the
+   run is live, so a row left unfinished by a cancelled run doesn't spin forever
+   in the history. Unscoped so it reaches the Loader2 component's root. */
+.stream-pending-spin {
+  display: none;
+}
+.stream-log--live .stream-pending-spin {
+  display: inline-block;
+  animation: stream-pending-spin 1s linear infinite;
+}
+@keyframes stream-pending-spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stream-log--live .stream-pending-spin {
+    animation: none;
+  }
+}
 </style>
 
 <style scoped>
-/* Icon: gentle breathing glow + subtle rotation to feel "alive". */
+/* Calm by design (the app stays open all day): the word and icon are static;
+   only the icon fades softly — opacity is compositor-only, so it costs no
+   repaints — and not at all under reduced motion. */
 .thinking-icon {
-  animation: thinking-icon-pulse 1.8s ease-in-out infinite;
-  transform-origin: center;
+  animation: thinking-icon-fade 2.4s ease-in-out infinite;
 }
 
-@keyframes thinking-icon-pulse {
-  0%, 100% {
-    opacity: 0.55;
-    transform: scale(0.92) rotate(-6deg);
-    filter: drop-shadow(0 0 0 rgba(52, 211, 153, 0));
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.08) rotate(6deg);
-    filter: drop-shadow(0 0 4px rgba(52, 211, 153, 0.5));
-  }
+@keyframes thinking-icon-fade {
+  0%, 100% { opacity: 0.5; }
+  50% { opacity: 1; }
 }
 
-/* Text: animated shimmer sweeping across the word. */
 .thinking-text {
-  background: linear-gradient(
-    100deg,
-    rgba(148, 163, 184, 0.45) 30%,
-    rgba(52, 211, 153, 0.95) 50%,
-    rgba(148, 163, 184, 0.45) 70%
-  );
-  background-size: 220% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: thinking-shimmer 2s linear infinite;
+  color: rgba(148, 163, 184, 0.8);
 }
 
-@keyframes thinking-shimmer {
-  0% { background-position: 180% 0; }
-  100% { background-position: -80% 0; }
-}
-
-/* Trailing dots that bounce in sequence. */
-.thinking-dots {
-  display: inline-flex;
-  align-items: flex-end;
-  gap: 3px;
-  margin-left: -2px;
-  padding-bottom: 1px;
-}
-
-.thinking-dot {
-  width: 3px;
-  height: 3px;
-  border-radius: 9999px;
-  background-color: rgb(52, 211, 153);
-  animation: thinking-bounce 1.4s ease-in-out infinite;
-}
-
-.thinking-dot:nth-child(2) {
-  animation-delay: 0.2s;
-}
-
-.thinking-dot:nth-child(3) {
-  animation-delay: 0.4s;
-}
-
-@keyframes thinking-bounce {
-  0%, 80%, 100% {
-    transform: translateY(0);
-    opacity: 0.4;
-  }
-  40% {
-    transform: translateY(-4px);
-    opacity: 1;
-  }
-}
-
-/* Respect reduced-motion preferences: keep it readable, drop the motion. */
 @media (prefers-reduced-motion: reduce) {
-  .thinking-icon,
-  .thinking-text,
-  .thinking-dot {
+  .thinking-icon {
     animation: none;
-  }
-  .thinking-text {
-    color: rgba(148, 163, 184, 0.7);
   }
 }
 </style>

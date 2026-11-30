@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { Globe, Keyboard } from 'lucide-vue-next'
 import { Badge, Card, PageHeader } from '@/components/ui'
 import { getVersion } from '@tauri-apps/api/app'
+import { scrollBehavior } from '@/lib/motion'
 import { IS_MAC } from '@/lib/appMenu'
 import { keyLabel, shortcutGroupsFor } from '@/lib/shortcuts'
 
@@ -22,7 +23,7 @@ watch(
   async (hash) => {
     if (hash !== '#shortcuts') return
     await nextTick()
-    shortcutsEl.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    shortcutsEl.value?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
   },
   { immediate: true },
 )

@@ -30,7 +30,7 @@ Solid fills pair with their foreground: `bg-success text-success-foreground`,
 Question / plan prompts and the "ok" segment of usage meters use `info` (fixed hue — `primary` changes per color theme and can collide with warning/destructive).
 
 Exceptions (raw palette is OK): `Badge` solid tones, charts/Gantt series colors,
-calendar event colors, mascot/decorations — data-driven palettes, not UI state.
+calendar event colors — data-driven palettes, not UI state.
 
 ### Radius
 
@@ -202,10 +202,10 @@ A **skin** (group `skin`) also changes shape, material and motion, not just colo
 | `.app-shell` · `.app-titlebar` · `.app-sidebar` | window root (opaque `bg-background` — it hides `body::before` unless a skin makes it translucent) · title bar · navigation sidebar |
 | `.app-sidebar .is-active` · `.app-nav-indicator` | active nav link · its 2px primary bar |
 | `.rt-card` · `.rt-tray` · `.rt-row` · `.rt-empty` · `.rt-kbd` | Dashboard bento tile (also `.ui-card`) · Running / History tray · session row on a tray (tints from `--card`, set it there for translucent rows) · tray empty state · shortcut keycap |
-| `body::before` / `body::after` | full-window background layers (aurora by default) |
-| `html[data-agent-state]` | `idle` · `running` · `waiting` · `error` · `done` — the app-wide agent state (see `src/assets/agent-ambient.css`) |
+| `body::before` / `body::after` | full-window background layers (static aurora by default) |
+| `html[data-agent-state]` | `idle` · `running` · `waiting` · `error` · `done` — the app-wide agent state; only `waiting` / `error` draw a static edge (see `src/assets/agent-ambient.css`) |
 
-Skin rules: keep text readable (the contrast test still runs on the tokens), put any animation behind `@media (prefers-reduced-motion: no-preference)` and under `html:not([data-animated-bg='false'])`, and never animate layout properties — the stream log must stay smooth.
+Skin rules: keep text readable (the contrast test still runs on the tokens), keep backgrounds and decorations static (no looping animation — the app stays open all day), put hover/press transitions behind `@media (prefers-reduced-motion: no-preference)`, and never animate layout properties — the stream log must stay smooth.
 
 ## 7. Checklist for a new screen
 
