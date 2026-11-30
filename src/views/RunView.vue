@@ -126,6 +126,7 @@ import {
   type ImageAttachment,
 } from '@/lib/streamEvents'
 import { MODEL_OPTIONS, PERMISSION_MODE_OPTIONS, resolvePermissionMode, withCurrentModel, combinedModelOptions, engineForModel } from '@/lib/engineOptions'
+import { visibleInterval } from '@/lib/visibleInterval'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -1136,10 +1137,10 @@ function runAccountText(run: RunRecord): string {
   return runClaudeAccountLabel(run) || (run.engine === 'codex' ? t('dashboard.engine.codex') : '')
 }
 
-/** Clock for the relative times, ticking every 30 s. */
+/** Clock for the relative times, ticking every 30 s while the window is visible. */
 const nowTick = ref(Date.now())
-const nowTimer = setInterval(() => (nowTick.value = Date.now()), 30_000)
-onBeforeUnmount(() => clearInterval(nowTimer))
+const stopNowTimer = visibleInterval(() => (nowTick.value = Date.now()), 30_000)
+onBeforeUnmount(stopNowTimer)
 
 /** "5 minutes ago" / "yesterday" / a date — the Dashboard History's wording. */
 function runAgo(run: RunRecord): string {

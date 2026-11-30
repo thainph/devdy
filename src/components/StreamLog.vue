@@ -1595,7 +1595,7 @@ function toolResult(e: StreamEntry): unknown {
       v-if="running && !lastEntryIsResult"
       class="thinking-indicator flex items-center gap-2 text-xs font-mono"
     >
-      <span class="thinking-icon inline-flex">
+      <span class="inline-flex">
         <Sparkles class="h-3 w-3 text-emerald-400" :stroke-width="1.75" />
       </span>
       <span class="thinking-text">thinking…</span>
@@ -1636,25 +1636,8 @@ function toolResult(e: StreamEntry): unknown {
 </style>
 
 <style scoped>
-/* Calm by design (the app stays open all day): the word and icon are static;
-   only the icon fades softly — opacity is compositor-only, so it costs no
-   repaints — and not at all under reduced motion. */
-.thinking-icon {
-  animation: thinking-icon-fade 2.4s ease-in-out infinite;
-}
-
-@keyframes thinking-icon-fade {
-  0%, 100% { opacity: 0.5; }
-  50% { opacity: 1; }
-}
-
+/* Calm by design (the app stays open all day): icon and word are static. */
 .thinking-text {
   color: rgba(148, 163, 184, 0.8);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .thinking-icon {
-    animation: none;
-  }
 }
 </style>
