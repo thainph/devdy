@@ -16,7 +16,8 @@ import { viewerKey } from '../context'
 
 const props = defineProps<RendererProps>()
 defineEmits<{ unsupported: [reason: string] }>()
-const { t, rendererReady } = inject(viewerKey)!
+const viewer = inject(viewerKey)!
+const { t, rendererReady } = viewer
 const roots = shallowRef<
   { label: string; root?: JsonNode; error?: string; event?: string | null }[]
 >([])
@@ -41,6 +42,7 @@ async function load() {
         projectPath: props.projectPath,
         filePath: props.relPath,
         format: ext === 'toml' ? 'toml' : 'yaml',
+        encoding: viewer.fileEncoding || null,
       })
       if (current !== generation) return
       roots.value = result.documents.map((value, index) => ({

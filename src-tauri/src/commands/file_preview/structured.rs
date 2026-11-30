@@ -36,6 +36,7 @@ pub async fn parse_structured(
     project_path: String,
     file_path: String,
     format: String,
+    encoding: Option<String>,
 ) -> Result<StructuredResult, String> {
     tokio::task::spawn_blocking(move || {
         let path = checked_path(&project_path, &file_path)?;
@@ -48,7 +49,15 @@ pub async fn parse_structured(
         if bytes.len() > 10 * 1024 * 1024 {
             return Err("File exceeds 10 MB".into());
         }
-        let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+        // Decode like the text view does (BOM, UTF-16, Shift_JIS…), or with the
+        // encoding the user picked in the viewer.
+        let enc = match encoding.as_deref() {
+            Some(label) => super::encoding::by_label(label)
+                .ok_or_else(|| format!("Unknown encoding: {label}"))?,
+            None => super::encoding::detect(&bytes, false).encoding,
+        };
+        let decoded = super::encoding::decode(&bytes, enc);
+        let text = decoded.as_str();
         let documents = match format.as_str() {
             "yaml" => serde_yaml::Deserializer::from_str(text)
                 .map(|doc| {
@@ -83,10 +92,21 @@ mod tests {
             dir.to_string_lossy().into_owned(),
             file.to_string_lossy().into_owned(),
             format.into(),
+            None,
         )
         .await;
         std::fs::remove_dir_all(dir).unwrap();
         result
+    }
+
+    #[tokio::test]
+    async fn yaml_in_utf16_with_bom() {
+        let mut input = vec![0xff, 0xfe];
+        for unit in "name: 東京\n".encode_utf16() {
+            input.extend(unit.to_le_bytes());
+        }
+        let result = parse(&input, "yaml").await.unwrap();
+        assert_eq!(result.documents[0]["name"], "東京");
     }
 
     #[tokio::test]
