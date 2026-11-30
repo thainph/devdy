@@ -405,12 +405,12 @@ onUnmounted(() => {
       <div class="relative h-3 w-8 shrink-0">
         <span
           class="absolute inset-0 flex items-center justify-end font-mono tabular-nums opacity-60 transition-opacity"
-          :class="v.refreshing ? 'opacity-0' : 'group-hover:opacity-0'"
+          :class="v.refreshing ? 'opacity-0' : 'group-hover:opacity-0 group-focus-within:opacity-0'"
         >{{ hasMeter(v) ? resetShort(v) : '' }}</span>
         <button
           type="button"
           class="absolute inset-0 flex items-center justify-end rounded transition-opacity focus-visible:opacity-100 focus-visible:outline-none"
-          :class="v.refreshing ? 'opacity-100' : 'cursor-pointer opacity-0 group-hover:opacity-100'"
+          :class="v.refreshing ? 'opacity-100' : 'cursor-pointer opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'"
           :disabled="v.refreshing"
           :aria-label="t('misc.budget.refreshUsage', { label: v.label })"
           :title="t('misc.budget.refreshUsageTitle', { label: v.label })"

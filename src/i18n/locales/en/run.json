@@ -161,6 +161,7 @@
   "resumeAndSend": "Resume session and send (Enter)",
   "rerunWithDefault": "Re-run with the default prompt",
   "removeImage": "Remove image",
+  "attachedImage": "Attached image",
   "removeFile": "Remove file",
   "switchTo": "Switch to",
   "currentEngine": "the current engine",

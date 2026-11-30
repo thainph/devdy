@@ -895,7 +895,7 @@ function toolResult(e: StreamEntry): unknown {
               :key="ii"
               :src="`data:${img.media_type};base64,${img.data}`"
               class="max-h-40 max-w-48 rounded-md border border-primary/20 object-contain"
-              alt="attachment"
+              :alt="t('run.attachedImage')"
             />
           </div>
           <CollapsibleMessage v-if="entry.text" :max-height="256" fade="mask" :disabled="keyOf(entry) === lastUserKey">

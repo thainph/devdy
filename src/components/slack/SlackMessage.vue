@@ -108,7 +108,7 @@ function onBodyClick(e: MouseEvent) {
       />
       <span
         v-else
-        class="block text-right text-[10px] tabular-nums leading-[1.4rem] text-muted-foreground opacity-0 group-hover:opacity-100"
+        class="block text-right text-[10px] tabular-nums leading-[1.4rem] text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
         :title="formatFullDate(message.postedAt)"
       >
         {{ formatClock(message.postedAt) }}

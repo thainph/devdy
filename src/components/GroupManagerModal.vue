@@ -227,7 +227,7 @@ const emptyItemsLabel = computed(() => t(props.kind === 'skill' ? 'groups.noItem
           >
             <GripVertical
               class="h-3.5 w-3.5 shrink-0 text-muted-foreground/40 transition-opacity"
-              :class="dragFrom === index ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'"
+              :class="dragFrom === index ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'"
               :stroke-width="1.75"
             />
             <span class="flex-1 min-w-0">

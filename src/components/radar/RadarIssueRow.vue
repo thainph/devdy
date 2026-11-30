@@ -102,7 +102,7 @@ function relativeTime(iso: string): string {
             :title="issue.parent ? `${issue.title}\n${t('radar.parentHint', { title: `#${issue.parent.number} ${issue.parent.title}` })}` : issue.title"
             @click="emit('open')"
           >{{ issue.title }}</button>
-          <ExternalLink class="h-3 w-3 shrink-0 text-muted-foreground/50 opacity-0 transition-opacity group-hover/row:opacity-100" :stroke-width="2" />
+          <ExternalLink class="h-3 w-3 shrink-0 text-muted-foreground/50 opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100" :stroke-width="2" />
           <span
             v-if="issue.radar !== 'on-track'"
             class="shrink-0 rounded-[5px] px-1.5 py-0.5 text-[10px] font-medium"
