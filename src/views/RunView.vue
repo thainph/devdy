@@ -40,7 +40,7 @@ import {
   HardDrive, Cloud, CloudCog, Languages, StickyNote, ListTodo, FolderTree, Loader2,
   Network, GitBranch, FilePen, SquareTerminal,
   Plus, ArrowUpDown,
-  KeyRound, SquareArrowOutUpRight, History
+  SquareArrowOutUpRight, History
 } from 'lucide-vue-next'
 import { onClickOutside } from '@vueuse/core'
 import AppSelect from '@/components/AppSelect.vue'
@@ -75,7 +75,7 @@ import { changedFiles } from '@/lib/toolFiles'
 import { bashHistory } from '@/lib/bashHistory'
 import WorkerBulkSettingsModal from '@/components/conductor/WorkerBulkSettingsModal.vue'
 import { useConductorStore } from '@/stores/conductor'
-import { Button, Input, Badge, Modal, ContextMenu, DropdownMenu, DropdownItem, DropdownSeparator } from '@/components/ui'
+import { Button, Input, Modal, ContextMenu, DropdownMenu, DropdownItem, DropdownSeparator } from '@/components/ui'
 import SessionKindTile from '@/components/dashboard/SessionKindTile.vue'
 import { menuPoint } from '@/components/dashboard/SessionMenu.vue'
 import { historyAgo, historyType } from '@/lib/runHistory'
@@ -261,7 +261,7 @@ async function loadRunGithubAccounts() {
 const activeAccounts = computed(() => {
   // Tone per provider is kept in sync with the Projects list: GitHub=info,
   // GitLab=warning (server chips use status tones, AWS uses primary).
-  const badges: { key: string; icon: typeof Github; tone: 'info' | 'warning'; username: string; title: string; tag?: string }[] = []
+  const badges: { key: string; icon: typeof Github; tone: 'info' | 'warning'; username: string; title: string; tag?: string; count: number }[] = []
   // One chip per provider: the default account of this session. Other enabled
   // accounts (the agent may pick them per command) show as "+N" and in the tooltip.
   const ghLabel = (id: string | null | undefined) => {
@@ -284,6 +284,7 @@ const activeAccounts = computed(() => {
       username: ghName,
       title: lines.join('\n'),
       tag: runGithubAccounts.value?.pinned ? 'review' : others.length ? `+${others.length}` : undefined,
+      count: 1 + others.length,
     })
   }
   const glId = project.value?.gitlab_account_id
@@ -304,6 +305,7 @@ const activeAccounts = computed(() => {
         username: acc.username ? `@${acc.username}` : acc.label,
         title: lines.join('\n'),
         tag: others.length ? `+${others.length}` : undefined,
+        count: 1 + others.length,
       })
     }
   }
@@ -322,10 +324,7 @@ async function loadProjectServers() {
   }
 }
 
-// Max distinct server chips before collapsing the rest into a single "+N" chip,
-// keeping the (narrow) header from overflowing when many servers are mapped.
-const MAX_SERVER_CHIPS = 2
-// Tone follows connection status; the shared Badge renders the solid high-contrast fill.
+// Tone follows connection status (the dot beside the VPS count and the menu icons).
 type ServerTone = 'success' | 'error' | 'neutral'
 type ServerChip = { key: string; label: string; tone: ServerTone; title: string; host: string }
 const serverChips = computed<ServerChip[]>(() =>
@@ -342,11 +341,13 @@ const serverChips = computed<ServerChip[]>(() =>
     }
   }),
 )
-const visibleServerChips = computed(() => serverChips.value.slice(0, MAX_SERVER_CHIPS))
-const hiddenServerChips = computed(() => serverChips.value.slice(MAX_SERVER_CHIPS))
-const hiddenServerTitle = computed(() =>
-  hiddenServerChips.value.map((c) => c.label).join('\n'),
-)
+// One status for the VPS group: any server offline → error, all online → success.
+const serversTone = computed<ServerTone>(() => {
+  const chips = serverChips.value
+  if (chips.some((c) => c.tone === 'error')) return 'error'
+  return chips.length && chips.every((c) => c.tone === 'success') ? 'success' : 'neutral'
+})
+const serversTitle = computed(() => serverChips.value.map((c) => `${c.label} — ${c.title}`).join('\n'))
 
 // Labels of the enabled cloud accounts other than the default, for the "+N" tag
 // and the "Also enabled" tooltip line (like the GitHub / GitLab chips).
@@ -370,7 +371,7 @@ const awsChip = computed(() => {
   const others = otherCloudLabels(project.value?.aws_account_ids, id, awsStore.accounts)
   const title = parts.join(' · ') + (acc.arn ? `\n${acc.arn}` : '')
     + (others.length ? `\nAlso enabled: ${others.join(', ')}` : '')
-  return { label: acc.label, region: acc.region, title, tag: others.length ? `+${others.length}` : undefined }
+  return { label: acc.label, region: acc.region, title, tag: others.length ? `+${others.length}` : undefined, count: 1 + others.length }
 })
 
 // The project's default Azure account (isolated az login per account). Label +
@@ -388,11 +389,11 @@ const azureChip = computed(() => {
   const others = otherCloudLabels(project.value?.azure_account_ids, id, azureStore.accounts)
   const title = parts.join(' · ') + (acc.user_name ? `\n${acc.user_name}` : '')
     + (others.length ? `\nAlso enabled: ${others.join(', ')}` : '')
-  return { label: acc.label, subscription: acc.subscription_name ?? '', title, tag: others.length ? `+${others.length}` : undefined }
+  return { label: acc.label, subscription: acc.subscription_name ?? '', title, tag: others.length ? `+${others.length}` : undefined, count: 1 + others.length }
 })
 
-// A narrow header folds every account / server / cloud badge above into one
-// "N accounts" chip; its menu lists them by group with the same tooltips.
+// The header shows the accounts / servers / cloud accounts above as bare icons
+// with a count (one per kind); a click opens a menu listing them by group.
 const accountCount = computed(() =>
   activeAccounts.value.length + serverChips.value.length + (awsChip.value ? 1 : 0) + (azureChip.value ? 1 : 0),
 )
@@ -404,6 +405,13 @@ const TONE_TEXT: Record<string, string> = {
   error: 'text-destructive',
   neutral: 'text-muted-foreground',
   primary: 'text-primary',
+}
+
+// Status dot of the VPS group in the header.
+const TONE_DOT: Record<ServerTone, string> = {
+  success: 'bg-success',
+  error: 'bg-destructive',
+  neutral: 'bg-muted-foreground/50',
 }
 
 const activeRunId = computed(() => route.params.runId as string | undefined)
@@ -4324,9 +4332,8 @@ function handleRefInput(val: string) {
        to ~360px), so its layout follows its own width, never the window's. -->
   <div ref="rootEl" class="run-pane @container/run flex h-full min-w-0 flex-col overflow-hidden" @click.capture="onRootClickCapture">
     <!-- Header. Its left group clips instead of running under the buttons: the
-         project name keeps its room (up to 45%), the badges get the rest. Below
-         ~660px every account / server / cloud badge folds into one "N accounts"
-         chip; below ~520px the open-in buttons fold into one menu. -->
+         project name keeps its room (up to 45%), the account icons the rest.
+         Below ~520px the open-in buttons fold into one menu. -->
     <div class="run-header @container/runhdr flex items-center justify-between gap-3 px-3 @[40rem]/run:px-6 h-13 border-b border-border/60 shrink-0">
       <div class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
         <ListPaneButtons v-if="!isSessionWindow && !bodyNarrow" mode="show" />
@@ -4335,81 +4342,36 @@ function handleRefInput(val: string) {
           :class="accountCount ? 'max-w-[45%] shrink-0' : ''"
           :title="project?.name"
         >{{ project?.name ?? t('run.projectFallback') }}</h1>
-        <div class="hidden min-w-0 items-center gap-2 @[41.25rem]/runhdr:flex">
-          <Badge
-            v-for="acc in activeAccounts"
-            :key="acc.key"
-            :tone="acc.tone"
-            size="sm"
-            class="font-mono shrink-0 inline-flex items-center gap-1"
-            :title="acc.title"
-          >
-            <component :is="acc.icon" class="h-3 w-3" :stroke-width="1.75" />
-            {{ acc.username }}
-            <span v-if="acc.tag" class="font-sans text-[10px] uppercase tracking-wide opacity-70">{{ acc.tag }}</span>
-          </Badge>
-          <!-- VPS servers wired to this project (transparent SSH per run). -->
-          <Badge
-            v-for="chip in visibleServerChips"
-            :key="chip.key"
-            :tone="chip.tone"
-            size="sm"
-            class="shrink-0 inline-flex items-center gap-1"
-            :title="chip.title"
-          >
-            <HardDrive class="h-3 w-3" :stroke-width="2" />
-            {{ chip.label }}
-          </Badge>
-          <Badge
-            v-if="hiddenServerChips.length"
-            tone="neutral"
-            size="sm"
-            class="shrink-0 inline-flex items-center gap-1"
-            :title="hiddenServerTitle"
-          >
-            <HardDrive class="h-3 w-3" :stroke-width="2" />
-            +{{ hiddenServerChips.length }}
-          </Badge>
-          <!-- Default AWS account (credentials brokered per run); +N other enabled. -->
-          <Badge
-            v-if="awsChip"
-            tone="primary"
-            size="sm"
-            class="shrink-0 inline-flex items-center gap-1"
-            :title="awsChip.title"
-          >
-            <Cloud class="h-3 w-3" :stroke-width="2" />
-            {{ awsChip.label }}
-            <span class="opacity-90 font-mono">{{ awsChip.region }}</span>
-            <span v-if="awsChip.tag" class="font-sans text-[10px] uppercase tracking-wide opacity-70">{{ awsChip.tag }}</span>
-          </Badge>
-          <!-- Default Azure account (az login isolated per account); +N other enabled. -->
-          <Badge
-            v-if="azureChip"
-            tone="primary"
-            size="sm"
-            class="shrink-0 inline-flex items-center gap-1"
-            :title="azureChip.title"
-          >
-            <CloudCog class="h-3 w-3" :stroke-width="2" />
-            {{ azureChip.label }}
-            <span v-if="azureChip.subscription" class="opacity-90">{{ azureChip.subscription }}</span>
-            <span v-if="azureChip.tag" class="font-sans text-[10px] uppercase tracking-wide opacity-70">{{ azureChip.tag }}</span>
-          </Badge>
-        </div>
-        <!-- Narrow header: the same badges as one chip + a grouped menu. -->
-        <DropdownMenu v-if="accountCount" align="left" class="min-w-0 @[41.25rem]/runhdr:hidden">
+        <!-- Accounts / servers / cloud this session can use: one bare icon +
+             count per kind (details on hover), the grouped list on click. -->
+        <DropdownMenu v-if="accountCount" align="left" class="min-w-0 shrink-0">
           <template #trigger="{ open }">
             <button
               type="button"
-              class="inline-flex h-6 min-w-0 cursor-pointer items-center gap-1 rounded-md border border-info/25 bg-info/10 px-2 font-mono text-[11px] text-info transition-colors hover:bg-info/15"
+              class="inline-flex h-6 cursor-pointer items-center gap-2.5 rounded-md px-1.5 text-[11px] font-medium tabular-nums text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+              :class="open && 'bg-accent/60 text-foreground'"
               :title="t('run.accountsSummaryTitle')"
+              :aria-label="t('run.accountsSummaryTitle')"
               :aria-expanded="open"
               aria-haspopup="true"
             >
-              <KeyRound class="h-3 w-3 shrink-0" :stroke-width="2" />
-              <span class="truncate">{{ t('run.accountsSummary', { n: accountCount }, accountCount) }}</span>
-              <ChevronDown class="h-3 w-3 shrink-0" :stroke-width="2" />
+              <span v-for="acc in activeAccounts" :key="acc.key" class="inline-flex items-center gap-1" :title="acc.title">
+                <component :is="acc.icon" class="h-3.5 w-3.5" :stroke-width="1.75" />
+                {{ acc.count }}
+              </span>
+              <span v-if="serverChips.length" class="inline-flex items-center gap-1" :title="serversTitle">
+                <HardDrive class="h-3.5 w-3.5" :stroke-width="1.75" />
+                {{ serverChips.length }}
+                <span class="h-1.5 w-1.5 rounded-full" :class="TONE_DOT[serversTone]" aria-hidden="true" />
+              </span>
+              <span v-if="awsChip" class="inline-flex items-center gap-1" :title="awsChip.title">
+                <Cloud class="h-3.5 w-3.5" :stroke-width="1.75" />
+                {{ awsChip.count }}
+              </span>
+              <span v-if="azureChip" class="inline-flex items-center gap-1" :title="azureChip.title">
+                <CloudCog class="h-3.5 w-3.5" :stroke-width="1.75" />
+                {{ azureChip.count }}
+              </span>
             </button>
           </template>
           <div class="w-72 max-w-[calc(100vw-2rem)] text-xs">

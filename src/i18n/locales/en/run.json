@@ -192,7 +192,6 @@
   "openInFolder": "Open the project folder",
   "openInTerminal": "Open a terminal in the project",
   "openIn": "Open the project in…",
-  "accountsSummary": "{n} account | {n} accounts",
   "accountsSummaryTitle": "Accounts and servers this session can use",
   "accountsGroupGit": "Git",
   "accountsGroupVps": "VPS",

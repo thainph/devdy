@@ -192,7 +192,6 @@
   "openInFolder": "Mở thư mục project",
   "openInTerminal": "Mở terminal ở project",
   "openIn": "Mở project bằng…",
-  "accountsSummary": "{n} tài khoản | {n} tài khoản",
   "accountsSummaryTitle": "Tài khoản và server session này dùng được",
   "accountsGroupGit": "Git",
   "accountsGroupVps": "VPS",
