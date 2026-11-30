@@ -186,11 +186,22 @@ export function mergeThemeBlocks(list: ThemeBlocks[]): ThemeBlocks {
 /**
  * Effective tokens of theme `id` in `mode`: base (`:root`, plus `.dark` in dark
  * mode) with the theme's own block on top. `default` (or an unknown id) is the
- * base alone.
+ * base alone. A token that is just `var(--other)` (Tahoe's `--primary:
+ * var(--tahoe-primary)`) takes the referenced token's value.
  */
 export function resolveTheme(blocks: ThemeBlocks, id: string, mode: Mode): Tokens {
   const base = mode === 'dark' ? { ...blocks.root, ...blocks.dark } : { ...blocks.root }
-  return { ...base, ...(blocks.themes[id]?.[mode] ?? {}) }
+  const out: Tokens = { ...base, ...(blocks.themes[id]?.[mode] ?? {}) }
+  for (const key of Object.keys(out)) {
+    let v = out[key]
+    for (let hops = 0; hops < 8; hops++) {
+      const ref = v.match(/^var\(--([\w-]+)\)$/)
+      if (!ref || out[ref[1]] === undefined) break
+      v = out[ref[1]]
+    }
+    out[key] = v
+  }
+  return out
 }
 
 /** Pairs below their minimum ratio; a pair with a missing token is a failure (ratio 0). */
