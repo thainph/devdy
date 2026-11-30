@@ -26,6 +26,7 @@ import SearchField from './SearchField.vue'
 import type { ConnStatus } from '../connection'
 import type { ProjectInfo, RunInfo } from '../protocol'
 import { browserProjectRows } from '@/lib/controllerRunBrowser'
+import { runStatusIcon } from '@/lib/runDisplay'
 
 const props = defineProps<{
   status: ConnStatus
@@ -100,11 +101,19 @@ const showingProjects = computed(() => !searching.value && !props.selectedProjec
 const RUNNING_STATUSES = new Set(['running', 'streaming'])
 const FAILED_STATUSES = new Set(['failed', 'error', 'cancelled'])
 
-function statusDotClass(run: RunInfo): string {
-  if (RUNNING_STATUSES.has(run.status)) return 'bg-success animate-pulse'
-  if (FAILED_STATUSES.has(run.status)) return 'bg-destructive'
-  return 'bg-foreground/25'
+/** Coarse status of a row: drives its glyph (shape, not just colour) and spoken label. */
+function statusKind(run: RunInfo): 'running' | 'failed' | 'cancelled' | 'idle' {
+  if (RUNNING_STATUSES.has(run.status)) return 'running'
+  if (run.status === 'cancelled') return 'cancelled'
+  if (FAILED_STATUSES.has(run.status)) return 'failed'
+  return 'idle'
 }
+const STATUS_TONE = {
+  running: 'text-success animate-pulse',
+  failed: 'text-destructive',
+  cancelled: 'text-destructive',
+  idle: 'text-foreground/25',
+} as const
 
 </script>
 
@@ -163,7 +172,14 @@ function statusDotClass(run: RunInfo): string {
           :title="t('controller.browser.openRun')"
           @click="emit('open', run.id)"
         >
-          <span class="shrink-0 h-2 w-2 rounded-full" :class="statusDotClass(run)" />
+          <component
+            :is="runStatusIcon(statusKind(run) === 'idle' ? '' : statusKind(run))"
+            class="shrink-0 h-3 w-3"
+            :class="STATUS_TONE[statusKind(run)]"
+            :stroke-width="2.25"
+            aria-hidden="true"
+          />
+          <span class="sr-only">{{ t(`controller.browser.status.${statusKind(run)}`) }}</span>
           <span class="min-w-0 flex-1">
             <span class="block text-sm truncate">{{ runTitle(run) }}</span>
             <span class="block text-[10px] text-foreground/45 truncate">

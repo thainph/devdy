@@ -5135,6 +5135,7 @@ function handleRefInput(val: string) {
                 v-if="liveHasStream"
                 :entries="liveEntries"
                 :running="currentStatus === 'running'"
+                :awaiting-input="!!(currentRunId && pendingRequest(currentRunId))"
                 :render-text="renderText"
                 :file-matcher="fileMatcher"
                 :can-edit-messages="canEditMessages"

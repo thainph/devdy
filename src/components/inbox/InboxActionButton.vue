@@ -5,10 +5,13 @@
 // it (Eye). A dot in the run-status colour sits on its corner once a session
 // exists (runDisplay mirrors StatusBadge's palette). An unread item takes
 // that corner instead (the row itself carries no unread mark); a running
-// session still shows through the spinner.
+// session still shows through the spinner. Once the session has finished the
+// corner shows its status glyph (shape, not just colour) and the status is
+// spoken as part of the label.
 import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { Button } from '@/components/ui'
-import { runStatusDotClass } from '@/lib/runDisplay'
+import { runStatusColorClass, runStatusIcon, runStatusDotClass } from '@/lib/runDisplay'
 import { Eye, Loader2, Sparkles } from 'lucide-vue-next'
 
 const props = withDefaults(defineProps<{
@@ -27,7 +30,14 @@ const emit = defineEmits<{ click: [] }>()
 
 const hasSession = computed(() => props.state === 'running' || props.state === 'done')
 const dotStatus = computed(() => (props.state === 'running' ? 'running' : props.runStatus))
-const label = computed(() => (props.unread && props.unreadLabel ? `${props.title} · ${props.unreadLabel}` : props.title))
+const { t, te } = useI18n()
+const statusLabel = computed(() => {
+  const s = dotStatus.value
+  return hasSession.value && s && te(`common.status.${s}`) ? t(`common.status.${s}`) : ''
+})
+const label = computed(() =>
+  [props.title, statusLabel.value, props.unread ? props.unreadLabel : ''].filter(Boolean).join(' · '),
+)
 </script>
 
 <template>
@@ -50,9 +60,17 @@ const label = computed(() => (props.unread && props.unreadLabel ? `${props.title
       :class="hasSession ? 'bg-primary' : 'bg-warning'"
     />
     <span
+      v-else-if="hasSession && dotStatus === 'running'"
+      class="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full ring-2 ring-card animate-pulse"
+      :class="runStatusDotClass(dotStatus)"
+    />
+    <component
+      :is="runStatusIcon(dotStatus)"
       v-else-if="hasSession && dotStatus"
-      class="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full ring-2 ring-card"
-      :class="[runStatusDotClass(dotStatus), { 'animate-pulse': state === 'running' }]"
+      class="absolute -right-1 -top-1 h-3 w-3 rounded-full bg-card"
+      :class="runStatusColorClass(dotStatus)"
+      :stroke-width="2.5"
+      aria-hidden="true"
     />
   </Button>
 </template>
