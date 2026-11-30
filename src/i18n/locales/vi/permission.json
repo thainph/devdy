@@ -55,7 +55,9 @@
     "more": "+{n} nữa",
     "waiting": "{n} đang chờ bạn",
     "question": "Câu hỏi",
-    "plan": "Duyệt kế hoạch"
+    "plan": "Duyệt kế hoạch",
+    "expand": "Phóng to",
+    "shrink": "Thu về góc (Esc)"
   },
   "pill": {
     "label": "đang chờ",

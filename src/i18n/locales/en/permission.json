@@ -55,7 +55,9 @@
     "more": "+{n} more",
     "waiting": "{n} waiting for you",
     "question": "Question",
-    "plan": "Plan review"
+    "plan": "Plan review",
+    "expand": "Expand",
+    "shrink": "Shrink to the corner (Esc)"
   },
   "pill": {
     "label": "waiting",

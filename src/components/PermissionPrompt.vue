@@ -34,6 +34,10 @@ const props = defineProps<{
    * the user types in the composer must not turn their next Enter into "allow".
    */
   noAutofocus?: boolean
+  /** Who is asking (session · project), shown after the title on one line. */
+  context?: string
+  /** The host gives the prompt a large sheet: a long question isn't height-capped. */
+  expanded?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -175,6 +179,12 @@ watch(
 const currentQuestion = computed<Question | undefined>(() => questions.value[step.value])
 const stepCount = computed(() => questions.value.length)
 const isLastStep = computed(() => step.value >= stepCount.value - 1)
+// Questions are often several paragraphs with lists / code: render them as
+// markdown (markdown-it runs with html: false) instead of one run-on block.
+const questionHtml = computed(() => {
+  const q = currentQuestion.value?.question ?? ''
+  return props.renderText ? props.renderText(q) : ''
+})
 const otherIndex = computed(() => currentQuestion.value?.options.length ?? 0)
 
 function isSelected(label: string): boolean {
@@ -407,7 +417,13 @@ function onKeydown(e: KeyboardEvent) {
           :stroke-width="1.75"
         />
         <div class="flex-1 min-w-0">
-          <h2 class="text-sm font-medium text-foreground" :class="isQuestions ? 'leading-tight' : ''">{{ headerTitle }}</h2>
+          <h2
+            class="text-sm font-medium text-foreground"
+            :class="isQuestions ? 'truncate leading-tight' : ''"
+            :title="context ? `${headerTitle} · ${context}` : undefined"
+          >
+            {{ headerTitle }}<span v-if="context" class="font-normal text-muted-foreground"> · {{ context }}</span>
+          </h2>
           <p v-if="isPlan" class="text-xs text-foreground/60 mt-0.5">
             {{ t('permission.planReviewHint') }}
           </p>
@@ -424,29 +440,37 @@ function onKeydown(e: KeyboardEvent) {
         </div>
       </div>
 
-      <!-- AskUserQuestion: one question at a time (stepper). The question header
-           is pinned; only its option list scrolls — no stacked sticky headers. -->
-      <div v-if="isQuestions && currentQuestion" class="flex-1 min-h-0 flex flex-col">
-        <div class="px-5 pt-3 pb-2.5 border-b border-border shrink-0 space-y-1">
+      <!-- AskUserQuestion: one question at a time (stepper). Question and options
+           scroll together, so a long question never squeezes the options into a
+           slit; outside a large sheet a very long question scrolls in its own
+           capped box so the options stay in view. -->
+      <div v-if="isQuestions && currentQuestion" class="flex-1 min-h-0 overflow-auto px-5 pt-4 pb-3">
+        <div class="space-y-2 pb-3.5">
           <div class="flex items-center gap-2 flex-wrap">
             <span
               v-if="currentQuestion.header"
               class="text-[10px] uppercase tracking-wider rounded bg-info/15 text-info px-1.5 py-0.5"
             >{{ currentQuestion.header }}</span>
-            <span class="text-[10px] uppercase tracking-wider text-foreground/40">
+            <span class="text-[10px] uppercase tracking-wider text-foreground/50">
               {{ currentQuestion.multiSelect ? t('permission.selectAll') : t('permission.selectOne') }}
             </span>
           </div>
-          <p class="text-sm font-medium text-foreground">{{ currentQuestion.question }}</p>
+          <div
+            class="prompt-question text-[15px] font-medium leading-relaxed text-foreground"
+            :class="expanded ? 'text-base' : 'max-h-[220px] overflow-auto pr-1'"
+          >
+            <div v-if="questionHtml" class="markdown-output" v-html="questionHtml" />
+            <p v-else class="whitespace-pre-wrap break-words">{{ currentQuestion.question }}</p>
+          </div>
         </div>
 
-        <div class="flex-1 min-h-0 overflow-auto px-5 py-3 space-y-1.5">
+        <div class="space-y-2">
           <button
             v-for="(opt, oi) in currentQuestion.options"
             :key="oi"
             type="button"
             :data-flat="oi"
-            class="w-full text-left rounded-md border px-3 py-2 transition-colors"
+            class="w-full text-left rounded-md border px-3.5 py-2.5 transition-colors"
             :class="[
               isSelected(opt.label)
                 ? 'border-primary bg-primary/10'
@@ -468,8 +492,8 @@ function onKeydown(e: KeyboardEvent) {
                 <Check v-if="isSelected(opt.label)" class="h-3 w-3" :stroke-width="3" />
               </span>
               <span class="min-w-0 flex-1">
-                <span class="block text-sm text-foreground">{{ opt.label }}</span>
-                <span v-if="opt.description" class="block text-xs text-foreground/60 mt-0.5">
+                <span class="block text-sm font-medium leading-snug text-foreground">{{ opt.label }}</span>
+                <span v-if="opt.description" class="block text-[13px] leading-normal text-foreground/65 mt-0.5">
                   {{ opt.description }}
                 </span>
                 <pre
@@ -484,7 +508,7 @@ function onKeydown(e: KeyboardEvent) {
             type="text"
             :data-flat="otherIndex"
             :placeholder="t('permission.otherPlaceholder')"
-            class="w-full rounded-md border border-border bg-foreground/5 px-3 py-2 text-sm text-foreground placeholder:text-foreground/40 focus:border-primary focus:outline-none"
+            class="w-full rounded-md border border-border bg-foreground/5 px-3.5 py-2.5 text-sm text-foreground placeholder:text-foreground/40 focus:border-primary focus:outline-none"
             :class="isOtherFocused() ? 'ring-2 ring-primary/60 ring-offset-1 ring-offset-card' : ''"
             @focus="focusedIndex = otherIndex"
           />
@@ -565,45 +589,45 @@ function onKeydown(e: KeyboardEvent) {
           <AlertTriangle class="h-3 w-3 mt-0.5 shrink-0" :stroke-width="1.75" />
           <span>{{ t('permission.broadScopeWarning') }}</span>
         </div>
-        <div class="flex flex-col gap-2 @[26rem]/footer:flex-row @[26rem]/footer:items-center">
+        <!-- Questions: always one row (step bar · hint · Back / Cancel / Next) — three
+             full-width stacked buttons ate a third of the inline card's height. -->
+        <div v-if="isQuestions" class="flex flex-wrap items-center gap-2">
+          <div v-if="stepCount > 1" class="flex items-center gap-2" :aria-label="`${step + 1}/${stepCount}`">
+            <span class="flex gap-1" aria-hidden="true">
+              <i
+                v-for="i in stepCount"
+                :key="i"
+                class="block h-1 w-4 rounded-full"
+                :class="i - 1 <= step ? 'bg-primary' : 'bg-border'"
+              />
+            </span>
+            <span class="text-[11px] font-medium text-foreground/60 tabular-nums">{{ step + 1 }}/{{ stepCount }}</span>
+          </div>
+          <span class="mr-auto hidden min-w-0 truncate text-[11px] text-foreground/50 @[34rem]/footer:block">
+            {{ t('permission.hintQuestions') }}
+          </span>
+          <span class="mr-auto @[34rem]/footer:hidden" />
+          <Button v-if="stepCount > 1" variant="outline" :disabled="step === 0" @click="goPrev">
+            <ChevronLeft class="h-3.5 w-3.5" :stroke-width="2" /> {{ t('common.back') }}
+          </Button>
+          <Button variant="outline" @click="emit('decide', 'deny', false)">
+            <X class="h-3.5 w-3.5" :stroke-width="2" /> {{ t('permission.controller.cancel') }}
+          </Button>
+          <Button v-if="!isLastStep" variant="primary" :disabled="!currentAnswered" @click="goNext">
+            {{ t('permission.next') }} <ChevronRight class="h-3.5 w-3.5" :stroke-width="2" />
+          </Button>
+          <Button v-else variant="primary" :disabled="!canSubmit" @click="submitAnswers">
+            <Check class="h-3.5 w-3.5" :stroke-width="2" /> {{ t('permission.submit') }}
+          </Button>
+        </div>
+        <div v-else class="flex flex-col gap-2 @[26rem]/footer:flex-row @[26rem]/footer:items-center">
           <span class="hidden min-w-0 truncate text-[10px] text-foreground/40 @[26rem]/footer:mr-auto @[26rem]/footer:block">
-            <template v-if="isQuestions">{{ t('permission.hintQuestions') }}</template>
-            <template v-else-if="isPlan">{{ t('permission.hintPlan') }}</template>
+            <template v-if="isPlan">{{ t('permission.hintPlan') }}</template>
             <template v-else>{{ t('permission.hintPermission') }}</template>
           </span>
           <!-- Action buttons: never wrap; stack full-width only in a narrow panel. -->
           <div class="flex flex-col gap-2 @[26rem]/footer:flex-row @[26rem]/footer:items-center @[26rem]/footer:shrink-0">
-            <template v-if="isQuestions">
-              <span
-                v-if="stepCount > 1"
-                class="self-center text-[11px] font-medium text-foreground/50 tabular-nums"
-              >{{ step + 1 }}/{{ stepCount }}</span>
-              <Button
-                v-if="stepCount > 1"
-                variant="outline"
-                :disabled="step === 0"
-                class="w-full @[26rem]/footer:w-auto"
-                @click="goPrev"
-              >
-                <ChevronLeft class="h-3.5 w-3.5" :stroke-width="2" /> {{ t('common.back') }}
-              </Button>
-              <Button variant="destructive" class="w-full @[26rem]/footer:w-auto" @click="emit('decide', 'deny', false)">
-                <X class="h-3.5 w-3.5" :stroke-width="2" /> {{ t('permission.controller.cancel') }}
-              </Button>
-              <Button
-                v-if="!isLastStep"
-                variant="primary"
-                :disabled="!currentAnswered"
-                class="w-full @[26rem]/footer:w-auto"
-                @click="goNext"
-              >
-                {{ t('permission.next') }} <ChevronRight class="h-3.5 w-3.5" :stroke-width="2" />
-              </Button>
-              <Button v-else variant="primary" :disabled="!canSubmit" class="w-full @[26rem]/footer:w-auto" @click="submitAnswers">
-                <Check class="h-3.5 w-3.5" :stroke-width="2" /> {{ t('permission.submit') }}
-              </Button>
-            </template>
-            <template v-else-if="isPlan">
+            <template v-if="isPlan">
               <Button
                 variant="outline"
                 class="w-full @[26rem]/footer:w-auto"
@@ -660,6 +684,18 @@ function onKeydown(e: KeyboardEvent) {
 </template>
 
 <style scoped>
+/* The question reads as one block of prose: keep markdown's spacing tight and
+   let it inherit the question's size instead of the chat's. */
+.prompt-question :deep(.markdown-output) {
+  font-size: inherit;
+  line-height: inherit;
+}
+.prompt-question :deep(.markdown-output > :first-child) {
+  margin-top: 0;
+}
+.prompt-question :deep(.markdown-output > :last-child) {
+  margin-bottom: 0;
+}
 /* Slide up + brief glow when the panel appears (incl. each new request, since
    RunView keys it by request_id) so it catches the eye without a modal. */
 .prompt-attention {

@@ -17,6 +17,8 @@ import {
   ClipboardList,
   ExternalLink,
   HelpCircle,
+  Maximize2,
+  Minimize2,
   Minus,
   ShieldAlert,
 } from 'lucide-vue-next'
@@ -82,6 +84,45 @@ function summary(e: PendingPermission): string {
   return summarizePermissionInput(e.request.tool_name, e.request.tool_input)
 }
 
+function contextLine(e: PendingPermission): string {
+  const s = sessionLine(e)
+  return s.project && s.project !== s.name ? `${s.name} · ${s.project}` : s.name
+}
+
+// Questions and plans are reading material: a wider card, and an expand toggle
+// that moves the front card to a large centered sheet. The choice is remembered
+// so the next question opens the same way.
+function isReading(e: PendingPermission | null): boolean {
+  return e?.request.tool_name === 'AskUserQuestion' || e?.request.tool_name === 'ExitPlanMode'
+}
+const EXPAND_KEY = 'devdy.permission.expandReading'
+function readExpandPref(): boolean {
+  try {
+    return localStorage.getItem(EXPAND_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+const expandPref = ref(readExpandPref())
+const expanded = computed(() => expandPref.value && isReading(front.value))
+function setExpanded(v: boolean) {
+  expandPref.value = v
+  try {
+    localStorage.setItem(EXPAND_KEY, v ? '1' : '0')
+  } catch {
+    // preference only; ignore storage failures
+  }
+  void nextTick(() => promptRef.value?.focus())
+}
+// Esc in the sheet shrinks it back to the corner; it must not reach the prompt,
+// where Esc means cancel / deny.
+function onSheetEsc(ev: KeyboardEvent) {
+  if (!expanded.value) return
+  ev.preventDefault()
+  ev.stopPropagation()
+  setExpanded(false)
+}
+
 function onDecide(e: PendingPermission, decision: 'allow' | 'deny', remember: boolean) {
   void perms.decide(e.runId, e.requestId, decision, remember)
 }
@@ -116,7 +157,8 @@ onBeforeUnmount(() => unregister?.())
 <template>
   <div
     v-if="show"
-    class="pointer-events-none fixed bottom-4 right-4 z-40 flex w-[420px] max-w-[calc(100vw-2rem)] flex-col items-stretch gap-2"
+    class="pointer-events-none fixed bottom-4 right-4 z-40 flex max-w-[calc(100vw-2rem)] flex-col items-stretch gap-2"
+    :class="isReading(front) ? 'w-[600px]' : 'w-[420px]'"
     role="region"
     :aria-label="t('permission.inline.regionLabel')"
   >
@@ -195,44 +237,33 @@ onBeforeUnmount(() => unregister?.())
       </Button>
     </div>
 
-    <!-- Front card: who is asking + the full shared prompt. Its Enter / Esc
-         hotkeys (allow / deny) are handled by the prompt and stop here, so they
-         never also reach app-wide shortcuts. -->
+    <!-- Expanded sheet: dim the app behind it; a click outside shrinks it back
+         (never answers the request). -->
+    <div
+      v-if="front && expanded"
+      class="pointer-events-auto fixed inset-0 bg-black/30"
+      aria-hidden="true"
+      @click="setExpanded(false)"
+    />
+
+    <!-- Front card: the full shared prompt, its header naming who is asking.
+         Its Enter / Esc hotkeys (allow / deny) are handled by the prompt and stop
+         here, so they never also reach app-wide shortcuts. -->
     <div
       v-if="front"
       :key="`front-${front.runId}`"
       @keydown.enter.stop
       @keydown.esc.stop
-      class="ui-card pointer-events-auto flex max-h-[min(560px,calc(100vh-7rem))] flex-col overflow-hidden rounded-lg border border-border bg-card shadow-lg"
+      @keydown.esc.capture="onSheetEsc"
+      class="ui-card pointer-events-auto flex flex-col overflow-hidden rounded-lg border border-border bg-card shadow-lg"
+      :class="
+        expanded
+          ? 'fixed left-1/2 top-1/2 h-[calc(100vh-6rem)] w-[min(780px,calc(100vw-3rem))] -translate-x-1/2 -translate-y-1/2'
+          : isReading(front)
+            ? 'max-h-[min(720px,calc(100vh-5rem))]'
+            : 'max-h-[min(560px,calc(100vh-7rem))]'
+      "
     >
-      <div class="flex shrink-0 items-center gap-2 border-b border-border/60 px-3 py-1.5">
-        <div class="flex min-w-0 flex-1 flex-col leading-tight">
-          <span
-            v-if="sessionLine(front).project && sessionLine(front).project !== sessionLine(front).name"
-            class="truncate text-[10px] uppercase tracking-wide text-muted-foreground"
-            :title="sessionLine(front).project"
-          >
-            {{ sessionLine(front).project }}
-          </span>
-          <span class="truncate text-xs font-medium text-foreground" :title="sessionLine(front).name">
-            {{ sessionLine(front).name }}
-          </span>
-        </div>
-        <Button variant="outline" size="xs" class="shrink-0" @click="perms.openSession(front.runId)">
-          <ExternalLink class="h-3 w-3" :stroke-width="2" />
-          {{ t('permission.inline.openSession') }}
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          class="shrink-0"
-          :title="t('permission.inline.hide')"
-          :aria-label="t('permission.inline.hide')"
-          @click="perms.collapse(front.requestId)"
-        >
-          <Minus class="h-3 w-3" :stroke-width="2" />
-        </Button>
-      </div>
       <PermissionPrompt
         ref="promptRef"
         :key="front.requestId"
@@ -240,10 +271,43 @@ onBeforeUnmount(() => unregister?.())
         :request="front.request"
         :allowed-tools="live.get(front.runId)?.allowedTools ?? []"
         :render-text="renderText"
+        :context="contextLine(front)"
+        :expanded="expanded"
         no-autofocus
         @decide="(d, r) => onDecide(front!, d, r)"
         @answer="(a) => onAnswer(front!, a)"
-      />
+      >
+        <template #header-actions>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            :title="t('permission.inline.openSession')"
+            :aria-label="t('permission.inline.openSession')"
+            @click="perms.openSession(front.runId)"
+          >
+            <ExternalLink class="h-3.5 w-3.5" :stroke-width="2" />
+          </Button>
+          <Button
+            v-if="isReading(front)"
+            variant="ghost"
+            size="icon-sm"
+            :title="expanded ? t('permission.inline.shrink') : t('permission.inline.expand')"
+            :aria-label="expanded ? t('permission.inline.shrink') : t('permission.inline.expand')"
+            @click="setExpanded(!expanded)"
+          >
+            <component :is="expanded ? Minimize2 : Maximize2" class="h-3.5 w-3.5" :stroke-width="2" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            :title="t('permission.inline.hide')"
+            :aria-label="t('permission.inline.hide')"
+            @click="perms.collapse(front.requestId)"
+          >
+            <Minus class="h-3.5 w-3.5" :stroke-width="2" />
+          </Button>
+        </template>
+      </PermissionPrompt>
     </div>
   </div>
 </template>
