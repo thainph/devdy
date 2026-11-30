@@ -9,7 +9,7 @@
 // position; when the reader is at the bottom, new messages scroll into view.
 // The image lightbox lives here (it steps through every image of the thread).
 // The reply composer (Vietnamese → English, then post) sits under the thread.
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { openPath, openUrl } from '@tauri-apps/plugin-opener'
@@ -23,6 +23,7 @@ import {
   type SlackThreadRunLink,
   type SlackThreadView,
 } from '@/stores/slackThreads'
+import { Button } from '@/components/ui'
 import SlackThreadHeader from './SlackThreadHeader.vue'
 import SlackThreadBanner from './SlackThreadBanner.vue'
 import SlackMessage from './SlackMessage.vue'
@@ -89,6 +90,24 @@ const firstNewIndex = computed(() => {
   if (props.newCount <= 0 || props.newCount > replyCount.value) return -1
   return rows.value.length - props.newCount
 })
+
+// ── Window (like RunView's history pages) ─────────────────────────────────────
+// A long thread renders only its newest rows; scrolling near the top renders an
+// earlier page, keeping the reading position. `shown` counts rows from the end
+// and grows with arrivals, so a new message never pushes a rendered row out.
+
+const PAGE_INITIAL = 100
+const PAGE_STEP = 100
+
+const shown = ref(PAGE_INITIAL)
+const windowStart = computed(() => Math.max(0, rows.value.length - shown.value))
+const visibleRows = computed(() => rows.value.slice(windowStart.value))
+
+function resetWindow() {
+  // Keep the "New" divider (and one row of context above it) in view.
+  shown.value = Math.max(PAGE_INITIAL, props.newCount + 2)
+}
+resetWindow()
 
 // ── Customers (badge on their messages) ───────────────────────────────────────────────
 
@@ -206,7 +225,24 @@ function scrollToBottom() {
 }
 
 function onScroll() {
-  if (scroller.value) followBottom = isAtBottom(scroller.value)
+  const el = scroller.value
+  if (!el) return
+  followBottom = isAtBottom(el)
+  if (el.scrollTop < 300 && windowStart.value > 0) void loadOlder()
+}
+
+let loadingOlder = false
+/** Render the previous page above, keeping the rows on screen where they are. */
+async function loadOlder() {
+  const el = scroller.value
+  if (!el || loadingOlder) return
+  loadingOlder = true
+  const height = el.scrollHeight
+  const top = el.scrollTop
+  shown.value += PAGE_STEP
+  await nextTick()
+  el.scrollTop = top + (el.scrollHeight - height)
+  loadingOlder = false
 }
 
 // Images (inline files, avatars) grow the thread after it rendered.
@@ -214,26 +250,51 @@ function onMediaLoad() {
   if (followBottom) scrollToBottom()
 }
 
+function jumpToBottom() {
+  followBottom = true
+  scrollToBottom()
+}
+
+// The thread keeps resizing after it opens (translations land, mrkdwn renders,
+// the pane goes from a hidden tab to visible): stay on the newest message while
+// the reader hasn't scrolled away.
+const content = ref<HTMLElement | null>(null)
+let resizeObserver: ResizeObserver | null = null
+
 // A thread opens on its newest message.
-onMounted(scrollToBottom)
+onMounted(() => {
+  jumpToBottom()
+  resizeObserver = new ResizeObserver(() => {
+    if (followBottom) scrollToBottom()
+  })
+  if (scroller.value) resizeObserver.observe(scroller.value)
+  if (content.value) resizeObserver.observe(content.value)
+})
+onBeforeUnmount(() => resizeObserver?.disconnect())
+// Coming back to the Slack tab (KeepAlive) re-attaches the DOM at scrollTop 0.
+onActivated(() => nextTick(jumpToBottom))
 
 watch(
   () => props.view.id,
   async () => {
     flipped.value = new Set()
     lightboxId.value = null
-    followBottom = true
+    resetWindow()
     await nextTick()
-    scrollToBottom()
+    jumpToBottom()
   },
 )
 
 // Before the DOM updates: was the reader at the bottom? After: follow new messages.
+// Arrivals widen the window so the oldest rendered row stays put (a thread's
+// first load, from 0, keeps the initial page).
 watch(
-  () => props.view.messages.length,
-  () => {
+  () => [props.view.id, props.view.messages.length] as const,
+  ([id, now], prev) => {
+    const [prevId, before] = prev ?? [id, 0]
     const el = scroller.value
     stickToBottom = !!el && isAtBottom(el)
+    if (id === prevId && before && now > before) shown.value += now - before
   },
   { flush: 'pre' },
 )
@@ -283,45 +344,54 @@ watch(
       @scroll.passive="onScroll"
       @load.capture="onMediaLoad"
     >
-      <!-- Legacy snapshot: the old markdown + its files until a re-fetch succeeds. -->
-      <div v-if="showLegacy" class="px-5">
-        <div class="markdown-output text-sm" @click="onLegacyClick" v-html="legacyHtml" />
-        <SlackMessageFiles :files="legacyFiles" class="mt-3" @open-image="lightboxId = $event" />
+      <div ref="content">
+        <!-- Legacy snapshot: the old markdown + its files until a re-fetch succeeds. -->
+        <div v-if="showLegacy" class="px-5">
+          <div class="markdown-output text-sm" @click="onLegacyClick" v-html="legacyHtml" />
+          <SlackMessageFiles :files="legacyFiles" class="mt-3" @open-image="lightboxId = $event" />
+        </div>
+
+        <p v-else-if="rows.length === 0" class="px-5 py-6 text-sm text-muted-foreground">
+          {{ t('slackThread.empty') }}
+        </p>
+
+        <template v-else>
+          <div v-if="windowStart > 0" class="flex justify-center pb-2">
+            <Button variant="ghost" size="xs" @click="loadOlder">
+              {{ t('slackThread.olderHidden', { n: Math.min(windowStart, PAGE_STEP) }, Math.min(windowStart, PAGE_STEP)) }}
+            </Button>
+          </div>
+          <template v-for="(row, i) in visibleRows" :key="row.message.ts">
+            <div
+              v-if="windowStart + i === firstNewIndex"
+              class="my-3 flex items-center gap-2 px-5 text-[11px] font-semibold text-destructive"
+            >
+              <span class="h-px flex-1 bg-destructive/50" />
+              {{ t('slackThread.message.newDivider') }}
+            </div>
+            <SlackMessage
+              :message="row.message"
+              :continued="row.continued && i !== 0 && windowStart + i !== firstNewIndex"
+              :ctx="ctx"
+              :user="row.message.userId ? view.users[row.message.userId] ?? null : null"
+              :files="filesOf(row.message.fileIds)"
+              :show-original="showOriginalFor(row.message.ts)"
+              :translating="translating"
+              :customer="customerOf(row.message.userId, row.message.botId)"
+              @toggle-original="toggleMessage(row.message.ts)"
+              @toggle-customer="toggleCustomer(row.message.userId)"
+              @open-image="lightboxId = $event"
+            />
+            <div
+              v-if="row.isParent && replyCount > 0"
+              class="my-3 flex items-center gap-3 px-5 text-xs text-muted-foreground"
+            >
+              <span class="shrink-0 font-medium">{{ t('slackThread.replies', { n: replyCount }, replyCount) }}</span>
+              <span class="h-px flex-1 bg-border" />
+            </div>
+          </template>
+        </template>
       </div>
-
-      <p v-else-if="rows.length === 0" class="px-5 py-6 text-sm text-muted-foreground">
-        {{ t('slackThread.empty') }}
-      </p>
-
-      <template v-for="(row, i) in rows" v-else :key="row.message.ts">
-        <div
-          v-if="i === firstNewIndex"
-          class="my-3 flex items-center gap-2 px-5 text-[11px] font-semibold text-destructive"
-        >
-          <span class="h-px flex-1 bg-destructive/50" />
-          {{ t('slackThread.message.newDivider') }}
-        </div>
-        <SlackMessage
-          :message="row.message"
-          :continued="row.continued && i !== firstNewIndex"
-          :ctx="ctx"
-          :user="row.message.userId ? view.users[row.message.userId] ?? null : null"
-          :files="filesOf(row.message.fileIds)"
-          :show-original="showOriginalFor(row.message.ts)"
-          :translating="translating"
-          :customer="customerOf(row.message.userId, row.message.botId)"
-          @toggle-original="toggleMessage(row.message.ts)"
-          @toggle-customer="toggleCustomer(row.message.userId)"
-          @open-image="lightboxId = $event"
-        />
-        <div
-          v-if="row.isParent && replyCount > 0"
-          class="my-3 flex items-center gap-3 px-5 text-xs text-muted-foreground"
-        >
-          <span class="shrink-0 font-medium">{{ t('slackThread.replies', { n: replyCount }, replyCount) }}</span>
-          <span class="h-px flex-1 bg-border" />
-        </div>
-      </template>
     </div>
 
     <SlackReplyComposer v-if="view.threadUrl" :thread-id="view.id" />

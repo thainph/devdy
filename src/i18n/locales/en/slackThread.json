@@ -113,6 +113,7 @@
     "newDivider": "New"
   },
   "replies": "{n} reply | {n} replies",
+  "olderHidden": "Show {n} earlier message | Show {n} earlier messages",
   "file": {
     "open": "Open {name} with the default app",
     "openInSlack": "Open in Slack",

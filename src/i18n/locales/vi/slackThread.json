@@ -113,6 +113,7 @@
     "newDivider": "Tin mới"
   },
   "replies": "{n} phản hồi",
+  "olderHidden": "Hiện thêm {n} tin cũ hơn",
   "file": {
     "open": "Mở {name} bằng ứng dụng mặc định",
     "openInSlack": "Mở trên Slack",
