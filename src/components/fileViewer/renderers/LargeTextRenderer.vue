@@ -38,6 +38,7 @@ const checkpoints = new Map<number, ReturnType<typeof parser.snapshot>>()
 let generation = 0
 let queue = Promise.resolve()
 let timer: ReturnType<typeof setInterval> | undefined
+let disposed = false
 let observer: ResizeObserver | undefined
 const rowHeight = computed(() => Math.ceil(props.fontSize * 1.5))
 const first = computed(() =>
@@ -203,12 +204,15 @@ onMounted(async () => {
   viewer.registerLargeScroll(scrollLine)
   onScroll()
   await refresh(true)
+  // The user may have switched files while the first index was loading.
+  if (disposed) return
   viewer.rendererReady()
   timer = setInterval(() => {
     if (tail.value) void refresh()
   }, 1000)
 })
 onUnmounted(() => {
+  disposed = true
   generation++
   viewer.viewerBodyEl?.removeEventListener('scroll', onScroll)
   observer?.disconnect()

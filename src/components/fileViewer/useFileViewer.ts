@@ -563,13 +563,18 @@ async function reload() {
   saveError.value = null
   // Re-point the iframe at a fresh URL so the preview picks up the new content.
   if (isHtml.value) htmlRevision.value++
+  // A file switch while this read is in flight starts a new load(); drop this
+  // result so it cannot overwrite the newly opened file's state.
+  const sequence = loadSequence
   try {
     const res = await readEncoded(projPath, path)
+    if (sequence !== loadSequence) return
     curPath.value = res.path
     applyEncoding(res)
     truncated.value = res.truncated
     content.value = res.truncated ? '' : res.content
   } catch (e) {
+    if (sequence !== loadSequence) return
     if (String(e).includes('Binary file')) {
       selectedRenderer.value = isMacPlatform() ? 'quicklook' : 'hex'
       showFallback()
