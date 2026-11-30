@@ -226,6 +226,8 @@ A **skin** (group `skin`) also changes shape, material and motion, not just colo
 | `body::before` / `body::after` | full-window background layers (static aurora by default) |
 | `html[data-agent-state]` | `idle` · `running` · `waiting` · `error` · `done` — the app-wide agent state; only `waiting` / `error` draw a static edge (see `src/assets/agent-ambient.css`) |
 
+Glass skins (Tahoe): glass is for chrome (nav, list sidebars, toolbars, menus); reading surfaces (session log, list detail) use the near-opaque `--tahoe-read`. Fills are paper-tinted from `--card` / `--sidebar`, never bright white. Keep blur ≤ 24px and never blur inside an already blurred pane (a nested sheet drops its `backdrop-filter`). `themeContrast.test.mjs` composites each `--tahoe-*` fill over the most tinted wallpaper spot for every macOS accent; `--system-accent-saturation` caps the accent's saturation before `fitAccent`. Every new translucent var must get an opaque value under Reduce transparency (`accessibility.css`).
+
 Skin rules: keep text readable (the contrast test still runs on the tokens), keep backgrounds and decorations static (no looping animation — the app stays open all day), put hover/press transitions behind `@media (prefers-reduced-motion: no-preference)`, and never animate layout properties — the stream log must stay smooth.
 
 ## 7. Checklist for a new screen

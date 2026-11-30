@@ -50,6 +50,7 @@ html[data-reduce-transparency='true'][data-theme='tahoe'] {
   --tahoe-surface: hsl(var(--card));
   --tahoe-menu: hsl(var(--popover));
   --tahoe-sheet: hsl(var(--popover));
+  --tahoe-read: hsl(var(--card));
 }
 /* Session rows tint a translucent --card; take the opaque one back. */
 html[data-reduce-transparency='true'][data-theme='tahoe'] .rt-row {

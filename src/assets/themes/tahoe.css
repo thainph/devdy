@@ -7,71 +7,73 @@
  * every accent use below goes through --primary. See DESIGN_SYSTEM.md §6. */
 @layer base {
   [data-theme='tahoe']:not(.dark) {
-    --background: 240 9% 96%;
-    --foreground: 240 6% 10%;
-    --card: 0 0% 100%;
-    --card-foreground: 240 6% 10%;
-    --popover: 0 0% 100%;
-    --popover-foreground: 240 6% 10%;
-    --primary: 211 100% 43%;
-    --primary-foreground: 0 0% 100%;
-    --secondary: 240 6% 92%;
-    --secondary-foreground: 240 6% 14%;
-    --muted: 240 6% 92%;
-    --muted-foreground: 240 4% 40%;
-    --subtle-foreground: 240 4% 42%;
-    --accent: 240 6% 90%;
-    --accent-foreground: 240 6% 10%;
-    --destructive: 0 76% 46%;
-    --destructive-foreground: 0 0% 100%;
-    --border: 240 6% 86%;
-    --input: 240 6% 86%;
-    --input-border: 240 6% 57%;
-    --ring: 211 100% 50%;
+    --background: 40 12% 94.5%;
+    --foreground: 230 6% 18%;
+    --card: 40 25% 97.5%;
+    --card-foreground: 230 6% 18%;
+    --popover: 40 25% 97.5%;
+    --popover-foreground: 230 6% 18%;
+    --primary: 211 70% 40%;
+    --primary-foreground: 40 25% 98%;
+    --secondary: 40 9% 89.5%;
+    --secondary-foreground: 230 6% 20%;
+    --muted: 40 9% 89.5%;
+    --muted-foreground: 230 5% 37%;
+    --subtle-foreground: 230 5% 38%;
+    --accent: 40 9% 88%;
+    --accent-foreground: 230 6% 16%;
+    --destructive: 0 60% 43%;
+    --destructive-foreground: 40 25% 98%;
+    --border: 40 8% 83%;
+    --input: 40 8% 83%;
+    --input-border: 40 6% 51%;
+    --ring: 211 70% 45%;
     --radius: 0.625rem;
-    --sidebar: 240 8% 94%;
-    --aurora-1: 260 40% 72%;
-    --aurora-2: 190 45% 70%;
-    --success: 140 70% 27%;
-    --success-foreground: 0 0% 100%;
-    --warning: 30 100% 33%;
-    --warning-foreground: 0 0% 100%;
-    --info: 200 100% 33%;
-    --info-foreground: 0 0% 100%;
+    --sidebar: 40 10% 91.5%;
+    --aurora-1: 260 22% 72%;
+    --aurora-2: 190 24% 70%;
+    --success: 140 48% 25%;
+    --success-foreground: 40 25% 98%;
+    --warning: 30 80% 30%;
+    --warning-foreground: 40 25% 98%;
+    --info: 200 70% 30%;
+    --info-foreground: 40 25% 98%;
+    --system-accent-saturation: 70;
     --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font-cjk), sans-serif;
   }
   [data-theme='tahoe'].dark {
-    --background: 240 5% 10%;
-    --foreground: 240 10% 92.5%;
-    --card: 240 4% 17%;
-    --card-foreground: 240 10% 92.5%;
-    --popover: 240 4% 18%;
-    --popover-foreground: 240 10% 92.5%;
-    --primary: 211 100% 62%;
-    --primary-foreground: 220 60% 8%;
-    --secondary: 240 4% 21.5%;
-    --secondary-foreground: 240 10% 92.5%;
-    --muted: 240 4% 21.5%;
-    --muted-foreground: 240 5% 68%;
-    --subtle-foreground: 240 5% 64%;
-    --accent: 240 4% 22%;
-    --accent-foreground: 240 10% 98%;
-    --destructive: 0 90% 67%;
-    --destructive-foreground: 0 60% 8%;
-    --border: 240 4% 24%;
-    --input: 240 4% 24%;
-    --input-border: 240 4% 48%;
-    --ring: 211 100% 62%;
+    --background: 230 8% 12%;
+    --foreground: 40 18% 84%;
+    --card: 228 7% 18.5%;
+    --card-foreground: 40 18% 84%;
+    --popover: 228 7% 19.5%;
+    --popover-foreground: 40 18% 84%;
+    --primary: 211 70% 66%;
+    --primary-foreground: 215 40% 10%;
+    --secondary: 228 6% 23%;
+    --secondary-foreground: 40 18% 84%;
+    --muted: 228 6% 23%;
+    --muted-foreground: 40 6% 73%;
+    --subtle-foreground: 40 5% 67%;
+    --accent: 228 6% 24%;
+    --accent-foreground: 40 18% 92%;
+    --destructive: 0 62% 67%;
+    --destructive-foreground: 0 50% 9%;
+    --border: 228 6% 28%;
+    --input: 228 6% 28%;
+    --input-border: 228 5% 49%;
+    --ring: 211 70% 66%;
     --radius: 0.625rem;
-    --sidebar: 240 5% 13.5%;
-    --aurora-1: 255 35% 45%;
-    --aurora-2: 200 40% 40%;
-    --success: 140 60% 52%;
-    --success-foreground: 140 60% 6%;
-    --warning: 38 100% 58%;
-    --warning-foreground: 30 80% 7%;
-    --info: 200 95% 62%;
-    --info-foreground: 205 70% 7%;
+    --sidebar: 230 7% 16%;
+    --aurora-1: 255 22% 42%;
+    --aurora-2: 200 25% 38%;
+    --success: 140 35% 56%;
+    --success-foreground: 140 40% 8%;
+    --warning: 38 70% 60%;
+    --warning-foreground: 30 60% 9%;
+    --info: 200 55% 64%;
+    --info-foreground: 205 50% 9%;
+    --system-accent-saturation: 70;
     --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font-cjk), sans-serif;
   }
 }
@@ -81,33 +83,41 @@
  * a handful of variables so light/dark only swap values, not rules.
  * ------------------------------------------------------------------------- */
 [data-theme='tahoe'] {
-  --tahoe-blur: blur(30px) saturate(180%);
-  --tahoe-blur-heavy: blur(40px) saturate(180%);
-  --tahoe-pane: rgba(255, 255, 255, 0.55);
-  --tahoe-surface: hsl(var(--card) / 0.82);
-  --tahoe-menu: hsl(var(--popover) / 0.72);
+  /* Kept small: a wide radius costs GPU time on every frame the backdrop
+   * changes and looks no different over the smooth wallpaper. */
+  --tahoe-blur: blur(18px) saturate(140%);
+  --tahoe-blur-heavy: blur(20px) saturate(140%);
+  /* Fills are paper-tinted (from --card / --sidebar), never bright white, and
+   * opaque enough that text on them passes AA over the most tinted wallpaper
+   * spot (checked in themeContrast.test.mjs, composited layer by layer). */
+  --tahoe-pane: hsl(var(--sidebar) / 0.66);
+  --tahoe-surface: hsl(var(--card) / 0.9);
+  --tahoe-menu: hsl(var(--popover) / 0.88);
   /* Sheets laid over content (a peeking list, floating History): near-opaque so
    * the text underneath never reads through. */
-  --tahoe-sheet: hsl(var(--popover) / 0.94);
-  --tahoe-clear: rgba(255, 255, 255, 0.6);
-  --tahoe-clear-hover: rgba(255, 255, 255, 0.82);
+  --tahoe-sheet: hsl(var(--popover) / 0.96);
+  /* Reading surfaces (session log, list detail): near-opaque, so text contrast
+   * never depends on what is behind the glass. */
+  --tahoe-read: hsl(var(--card) / 0.97);
+  --tahoe-clear: hsl(var(--card) / 0.55);
+  --tahoe-clear-hover: hsl(var(--card) / 0.85);
   --tahoe-hairline: rgba(0, 0, 0, 0.08);
-  --tahoe-specular: rgba(255, 255, 255, 0.6);
-  --tahoe-rim: rgba(255, 255, 255, 0.35);
-  --tahoe-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
-  --tahoe-shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.16), 0 2px 8px rgba(0, 0, 0, 0.06);
+  --tahoe-specular: rgba(255, 255, 255, 0.45);
+  --tahoe-rim: rgba(255, 255, 255, 0.3);
+  --tahoe-shadow: 0 8px 24px rgba(0, 0, 0, 0.07);
+  --tahoe-shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.14), 0 2px 8px rgba(0, 0, 0, 0.05);
 }
 [data-theme='tahoe'].dark {
-  --tahoe-pane: rgba(40, 40, 44, 0.55);
-  --tahoe-surface: hsl(var(--card) / 0.78);
-  --tahoe-menu: hsl(var(--popover) / 0.7);
-  --tahoe-clear: rgba(255, 255, 255, 0.08);
-  --tahoe-clear-hover: rgba(255, 255, 255, 0.14);
-  --tahoe-hairline: rgba(255, 255, 255, 0.1);
-  --tahoe-specular: rgba(255, 255, 255, 0.14);
-  --tahoe-rim: rgba(255, 255, 255, 0.08);
+  --tahoe-pane: hsl(var(--sidebar) / 0.72);
+  --tahoe-surface: hsl(var(--card) / 0.9);
+  --tahoe-menu: hsl(var(--popover) / 0.92);
+  --tahoe-clear: rgba(255, 255, 255, 0.06);
+  --tahoe-clear-hover: rgba(255, 255, 255, 0.1);
+  --tahoe-hairline: rgba(255, 255, 255, 0.09);
+  --tahoe-specular: rgba(255, 255, 255, 0.1);
+  --tahoe-rim: rgba(255, 255, 255, 0.07);
   --tahoe-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
-  --tahoe-shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.3);
+  --tahoe-shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.3);
 }
 
 [data-theme='tahoe'] body,
@@ -126,7 +136,7 @@
   background-color: hsl(var(--background));
   background-image:
     var(--wallpaper-grain, none),
-    radial-gradient(70% 60% at 0% 0%, color-mix(in oklab, hsl(var(--primary)) 30%, hsl(var(--background))) 0%, transparent 70%),
+    radial-gradient(70% 60% at 0% 0%, color-mix(in oklab, hsl(var(--primary)) 16%, hsl(var(--background))) 0%, transparent 70%),
     radial-gradient(60% 55% at 100% 10%, color-mix(in oklab, hsl(var(--aurora-1)) 35%, hsl(var(--background))) 0%, transparent 70%),
     radial-gradient(80% 70% at 70% 100%, color-mix(in oklab, hsl(var(--aurora-2)) 30%, hsl(var(--background))) 0%, transparent 72%);
   /* No background-attachment: fixed — the shell already fills the window, and
@@ -137,7 +147,7 @@
 [data-theme='tahoe'].dark .app-shell {
   background-image:
     var(--wallpaper-grain, none),
-    radial-gradient(70% 60% at 0% 0%, color-mix(in oklab, hsl(var(--primary)) 22%, hsl(var(--background))) 0%, transparent 70%),
+    radial-gradient(70% 60% at 0% 0%, color-mix(in oklab, hsl(var(--primary)) 16%, hsl(var(--background))) 0%, transparent 70%),
     radial-gradient(60% 55% at 100% 10%, color-mix(in oklab, hsl(var(--aurora-1)) 40%, hsl(var(--background))) 0%, transparent 70%),
     radial-gradient(80% 70% at 70% 100%, color-mix(in oklab, hsl(var(--aurora-2)) 35%, hsl(var(--background))) 0%, transparent 72%);
 }
@@ -272,10 +282,10 @@
   border-radius: 9px;
 }
 
+/* Dim only: the modal above it already blurs, and a blur under a blur is
+ * paid twice for no visible difference. */
 [data-theme='tahoe'] .ui-backdrop {
-  background-color: rgba(0, 0, 0, 0.18);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  background-color: rgba(0, 0, 0, 0.2);
 }
 [data-theme='tahoe'].dark .ui-backdrop {
   background-color: rgba(0, 0, 0, 0.38);
@@ -308,13 +318,18 @@
     0 0 0 var(--hairline) var(--tahoe-hairline),
     0 1px 6px rgba(0, 0, 0, 0.06);
 }
+/* In a split half the half already blurs: no blur inside the blur. */
+[data-theme='tahoe'] .split-pane .rt-tray {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
 [data-theme='tahoe'] .rt-row {
-  --card: 0 0% 100% / 0.62;
+  --card: 40 25% 97.5% / 0.62;
   border-radius: 12px;
   box-shadow: inset 0 1px 0 var(--tahoe-specular), 0 1px 2px rgba(0, 0, 0, 0.04);
 }
 [data-theme='tahoe'].dark .rt-row {
-  --card: 0 0% 100% / 0.07;
+  --card: 0 0% 100% / 0.06;
 }
 /* Neutral lift instead of the default primary glow. */
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
@@ -608,14 +623,10 @@
   background-color: var(--tahoe-clear);
   box-shadow: inset 0 1px 0 var(--tahoe-specular), inset 0 0 0 var(--hairline) var(--tahoe-hairline);
 }
-/* Light: the chat is plain white (a clear white pane made the steps glare).
- * Dark: it stays the clear glass of History beside it — an opaque well read
- * as a black hole between the glass panes. */
+/* The chat is a reading surface: near-opaque paper (light) / charcoal card
+ * (dark, a step lighter than the pane, so it doesn't read as a hole). */
 [data-theme='tahoe'] .split-host .run-pane .run-main {
-  background-color: hsl(var(--card));
-}
-[data-theme='tahoe'].dark .split-host .run-pane .run-main {
-  background-color: var(--tahoe-clear);
+  background-color: var(--tahoe-read);
 }
 [data-theme='tahoe'] .split-host .run-pane .run-column {
   background-color: transparent;
@@ -633,8 +644,7 @@
   border-left: 0;
   border-radius: 14px;
   background-color: var(--tahoe-sheet);
-  backdrop-filter: var(--tahoe-blur-heavy);
-  -webkit-backdrop-filter: var(--tahoe-blur-heavy);
+  /* Inside the blurred session pane: the near-opaque sheet needs no second blur. */
   box-shadow:
     inset 0 1px 0 var(--tahoe-specular),
     inset 0 0 0 var(--hairline) var(--tahoe-rim),
@@ -718,8 +728,7 @@
   inset: 6px auto 6px 6px;
   border-radius: 14px;
   background-color: var(--tahoe-sheet);
-  backdrop-filter: var(--tahoe-blur-heavy);
-  -webkit-backdrop-filter: var(--tahoe-blur-heavy);
+  /* Inside the blurred session pane: the near-opaque sheet needs no second blur. */
   box-shadow:
     inset 0 1px 0 var(--tahoe-specular),
     inset 0 0 0 var(--hairline) var(--tahoe-rim),
@@ -830,7 +839,33 @@
     var(--tahoe-shadow-lg);
 }
 [data-theme='tahoe'] .app-shell .split-pane .list-sidebar.is-floating {
+  /* The split half already blurs; the near-opaque sheet needs no second blur. */
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   inset: 6px auto 6px 6px;
   margin: 0;
   border-radius: 14px;
+}
+
+/* --- List detail (Skills, Rules, MCP, Servers, Todos / Notes, Slack…) ------
+ * The pane beside a list sidebar is a reading surface: a near-opaque rounded
+ * card on the wallpaper (inset like the sidebar) instead of text set straight
+ * on the tinted wallpaper. No blur — it is opaque enough not to need one. */
+[data-theme='tahoe'] .app-shell .list-sidebar ~ .flex-1 {
+  margin: 0 8px 8px;
+  border-radius: 18px;
+  overflow: hidden;
+  background-color: var(--tahoe-read);
+  box-shadow:
+    inset 0 1px 0 var(--tahoe-specular),
+    inset 0 0 0 var(--hairline) var(--tahoe-rim),
+    0 0 0 var(--hairline) var(--tahoe-hairline),
+    0 1px 6px rgba(0, 0, 0, 0.05);
+}
+[data-theme='tahoe'] .app-window .list-sidebar ~ .flex-1 {
+  margin: 8px;
+}
+[data-theme='tahoe'] .app-shell .split-pane .list-sidebar ~ .flex-1 {
+  margin: 6px;
+  border-radius: 12px;
 }

@@ -37,7 +37,8 @@ const ACCENTS = {
 const SURFACES = {
   'macos light': ['0 0% 95%', '0 0% 100%'],
   'macos dark': ['0 0% 12%', '0 0% 16%'],
-  'tahoe dark': ['240 6% 10%', '240 5% 15%'],
+  'tahoe light': ['40 12% 94.5%', '40 25% 97.5%'],
+  'tahoe dark': ['230 8% 12%', '228 7% 18.5%'],
 }
 
 for (const [mode, hsl] of Object.entries(SURFACES)) {
@@ -53,6 +54,17 @@ for (const [mode, hsl] of Object.entries(SURFACES)) {
     })
   }
 }
+
+test('fitAccent caps saturation and still reaches AA', () => {
+  const surfaces = SURFACES['tahoe light'].map(parseHsl)
+  for (const [name, rgb] of Object.entries(ACCENTS)) {
+    const { primary, foreground } = fitAccent(rgb, surfaces, 4.5, 70)
+    assert.ok(parseFloat(primary.split(' ')[1]) <= 70, `${name} ${primary}`)
+    const p = parseHsl(primary)
+    for (const bg of surfaces) assert.ok(contrastRatio(p, bg) >= 4.5, `${name} ${primary} on surface`)
+    assert.ok(contrastRatio(parseHsl(foreground), p) >= 4.5, `${name} ${foreground} on ${primary}`)
+  }
+})
 
 test('fitAccent leaves an accent that already passes untouched', () => {
   const dark = [0, 88, 208] // 214 100% 41%
