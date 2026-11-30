@@ -13,6 +13,7 @@ mod http;
 mod inbox_api;
 mod item_links;
 mod pr_inbox;
+mod preview_server;
 mod procs;
 mod remote;
 mod runs;
@@ -192,9 +193,12 @@ pub fn run() {
         // The menu itself is installed by the frontend (see `set_app_menu`), so
         // its labels follow the app language; this only routes clicks back.
         .on_menu_event(commands::app_menu::on_menu_event)
+        .manage(commands::file_preview::range::LargeFileCache::default())
+        .manage(preview_server::PreviewServer::default())
         .manage(commands::app_menu::AppMenuState::default())
         .manage(commands::focus_ai::FocusAiState::default())
         .setup(|app| {
+            std::thread::spawn(commands::file_preview::quicklook::cleanup_cache);
             use tauri::Manager;
             let app_data_dir = app
                 .path()
@@ -472,6 +476,13 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::file_preview::range::index_lines,
+            commands::file_preview::range::read_lines,
+            commands::file_preview::range::search_file,
+            commands::file_preview::range::read_bytes,
+            commands::file_preview::quicklook::quicklook_preview,
+            commands::file_preview::quicklook::quicklook_open,
+            commands::file_preview::probe::probe_file,
             set_app_menu,
             set_tray_menu,
             commands::autostart::autostart_get,
@@ -688,7 +699,14 @@ pub fn run() {
             list_dir,
             set_file_tree_watch,
             stop_file_tree_watch,
+            preview_server::preview_url,
             read_project_file,
+            commands::file_preview::structured::parse_structured,
+            commands::file_preview::archive::list_archive,
+            commands::file_preview::archive::extract_archive_entry,
+            commands::file_preview::archive::decompress_gz,
+            commands::file_preview::sqlite::sqlite_schema,
+            commands::file_preview::sqlite::sqlite_rows,
             write_project_file,
             read_file_base64,
             create_dir,
