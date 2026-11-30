@@ -17,6 +17,7 @@ import {
   resolveDark,
   resolveReduceTransparency,
 } from '../themeCache.ts'
+import { COLOR_THEMES } from '../colorThemes.ts'
 
 test('parseThemeCache falls back to defaults on missing or broken input', () => {
   const def = { mode: 'system', colorTheme: '', reduceTransparency: 'system' }
@@ -36,10 +37,18 @@ test('parseThemeCache keeps valid fields and drops a malformed background', () =
   assert.equal(parseThemeCache('{"bg":"#abcdef"}').bgDark, false)
 })
 
-test('normalizeColorTheme maps default to no palette', () => {
+test('normalizeColorTheme maps default, retired and unknown palettes to no palette', () => {
   assert.equal(normalizeColorTheme('default'), '')
-  assert.equal(normalizeColorTheme('tokyonight'), 'tokyonight')
+  assert.equal(normalizeColorTheme('tahoe'), 'tahoe')
+  assert.equal(normalizeColorTheme('warmnight'), 'warmnight')
+  for (const gone of ['macos', 'graphite', 'crt', 'midautumn', 'monokai', 'tokyonight', 'nord', 'nope']) {
+    assert.equal(normalizeColorTheme(gone), '', gone)
+  }
   assert.equal(normalizeColorTheme(undefined), '')
+})
+
+test('parseThemeCache drops a retired palette', () => {
+  assert.equal(parseThemeCache('{"colorTheme":"macos"}').colorTheme, '')
 })
 
 test('resolveDark only follows the OS in system mode', () => {
@@ -107,6 +116,7 @@ test('index.html boot script matches themeCache resolution', () => {
     JSON.stringify({ mode: 'light', colorTheme: 'default', reduceTransparency: 'off' }),
     JSON.stringify({ mode: 'dark', colorTheme: 'tahoe', reduceTransparency: 'on', bg: '#1a1b26', bgDark: true }),
     JSON.stringify({ mode: 'system', colorTheme: 'nord', reduceTransparency: 'system', bg: '#fafafa', bgDark: false }),
+    ...COLOR_THEMES.map((colorTheme) => JSON.stringify({ mode: 'light', colorTheme, reduceTransparency: 'off' })),
   ]
   for (const stored of stores) {
     for (const sysDark of [false, true]) {

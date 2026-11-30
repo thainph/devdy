@@ -178,6 +178,19 @@ pub fn window_background_rgb(theme: &str, os_dark: bool) -> (u8, u8, u8) {
     }
 }
 
+/// Color themes that still exist (src/lib/colorThemes.ts). A saved `color_theme`
+/// outside this list — a retired palette such as `macos` or `nord`, or one from
+/// an older settings backup — reads as `default`.
+pub const COLOR_THEMES: &[&str] = &["default", "contrast", "warmnight", "tahoe"];
+
+pub fn normalize_color_theme(value: &str) -> String {
+    if COLOR_THEMES.contains(&value) {
+        value.to_string()
+    } else {
+        "default".to_string()
+    }
+}
+
 /// The stored `theme` setting ("system" when unset or unreadable).
 pub async fn stored_theme(db: &Db) -> String {
     sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'theme'")
@@ -246,7 +259,7 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
             "extra_args" => settings.extra_args = value,
             "theme" => settings.theme = value,
             "language" => settings.language = value,
-            "color_theme" => settings.color_theme = value,
+            "color_theme" => settings.color_theme = normalize_color_theme(&value),
             "reduce_transparency" => settings.reduce_transparency = value,
             "ui_scale" => settings.ui_scale = value,
             "reading_text_size" => settings.reading_text_size = value,
@@ -321,7 +334,17 @@ pub async fn set_setting(db: &Db, key: &str, value: &str) -> Result<(), String> 
 
 #[cfg(test)]
 mod tests {
-    use super::window_background_rgb;
+    use super::{normalize_color_theme, window_background_rgb};
+
+    #[test]
+    fn retired_color_themes_fall_back_to_default() {
+        for id in ["default", "contrast", "warmnight", "tahoe"] {
+            assert_eq!(normalize_color_theme(id), id);
+        }
+        for id in ["macos", "graphite", "crt", "midautumn", "monokai", "tokyonight", "nord", "", "x"] {
+            assert_eq!(normalize_color_theme(id), "default");
+        }
+    }
 
     #[test]
     fn window_background_follows_explicit_theme_then_os() {

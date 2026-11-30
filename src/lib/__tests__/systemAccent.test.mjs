@@ -35,8 +35,6 @@ const ACCENTS = {
   graphite: [140, 140, 140],
 }
 const SURFACES = {
-  'macos light': ['0 0% 95%', '0 0% 100%'],
-  'macos dark': ['0 0% 12%', '0 0% 16%'],
   'tahoe light': ['40 12% 94.5%', '40 25% 97.5%'],
   'tahoe dark': ['230 8% 12%', '228 7% 18.5%'],
 }

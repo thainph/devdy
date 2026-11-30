@@ -215,9 +215,9 @@ buttons, ≥ 44px for a standalone primary action.
 
 ## 6. Themes and skins
 
-Palettes live one per file in `src/assets/themes/<id>.css` (imported at the top of `base.css`) and are registered in `src/lib/colorThemes.ts`. Every file defines a `[data-theme='<id>']:not(.dark)` and a `[data-theme='<id>'].dark` block with the full token set (incl. `--subtle-foreground`, `--input-border`) plus `--aurora-1/2`; `src/lib/__tests__/themeContrast.test.mjs` enforces WCAG AA on every pair.
+The app ships four color themes: `default` (the `:root` / `.dark` tokens in `base.css`, no `data-theme`), `contrast`, `warmnight` and the `tahoe` skin. The others (macOS Sequoia, Graphite, CRT, Mid-Autumn, Monokai, Tokyo Night, Nord) were retired: a saved id outside the list reads as `default` (`resolveColorTheme` in `colorThemes.ts`, the `index.html` boot script, `normalize_color_theme` in `settings.rs`, migration `0086`) — add a new id to all of them. Palettes live one per file in `src/assets/themes/<id>.css` (imported at the top of `base.css`) and are registered in `src/lib/colorThemes.ts`. Every file defines a `[data-theme='<id>']:not(.dark)` and a `[data-theme='<id>'].dark` block with the full token set (incl. `--subtle-foreground`, `--input-border`) plus `--aurora-1/2`; `src/lib/__tests__/themeContrast.test.mjs` enforces WCAG AA on every pair.
 
-A **skin** (group `skin`) also changes shape, material and motion, not just color. Skin rules go in the same file, **outside `@layer`** (unlayered rules beat Tailwind utilities), always scoped under `[data-theme='<id>']`. Hooks a skin may restyle:
+A **skin** (today only Tahoe) also changes shape, material and motion, not just color. Skin rules go in the same file, **outside `@layer`** (unlayered rules beat Tailwind utilities), always scoped under `[data-theme='<id>']`. Hooks a skin may restyle:
 
 | Hook | Element |
 |---|---|

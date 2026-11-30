@@ -32,7 +32,7 @@ html[data-reduce-transparency='true'] .app-shell {
     background-color: hsl(var(--card));
   }
 }
-/* Menus, sheets and toasts: the skins (Tahoe / macOS / Graphite) make these
+/* Menus, sheets and toasts: the Tahoe skin makes these
  * vibrancy panels; back to the solid popover fill. */
 html[data-reduce-transparency='true'] :is(.ui-popover, .ui-toast, .ui-modal, .ui-drawer) {
   background-color: hsl(var(--popover));

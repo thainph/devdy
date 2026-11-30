@@ -102,12 +102,11 @@ const themeFiles = existsSync(themesDir)
 const all = mergeThemeBlocks([mainBlocks, ...themeFiles.map((t) => t.blocks)])
 const themeIds = ['default', ...Object.keys(all.themes)]
 
-test('base blocks and at least the legacy themes are discovered', () => {
+test('base blocks and exactly the shipped themes are discovered', () => {
   assert.ok(Object.keys(mainBlocks.root).length > 0)
   assert.ok(Object.keys(mainBlocks.dark).length > 0)
-  for (const id of ['midautumn']) {
-    assert.ok(all.themes[id], `theme ${id} not found`)
-  }
+  assert.deepEqual(Object.keys(mainBlocks.themes), [], 'named palettes live in themes/*.css')
+  assert.deepEqual(themeIds.slice().sort(), ['contrast', 'default', 'tahoe', 'warmnight'])
 })
 
 test('base :root / .dark define every token the pairs need', () => {
@@ -154,8 +153,8 @@ for (const id of themeIds) {
 }
 
 // Dark layers must stay distinguishable (card / sidebar vs page) without the
-// foreground glaring: soft off-white, ≤ ~15:1 (≥ 10:1 keeps the dimmer native
-// palettes such as Nord / Tokyo Night). High Contrast keeps pure white on black.
+// foreground glaring: soft off-white, 10:1 – ~15:1. High Contrast keeps pure
+// white on black.
 for (const id of themeIds) {
   test(`dark layer separation: ${id}`, () => {
     const t = resolveTheme(all, id, 'dark')

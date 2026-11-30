@@ -794,7 +794,7 @@ pub async fn send_appearance(
     };
     let payload = StreamPayload::Appearance {
         theme: read("theme", "system").await,
-        color_theme: read("color_theme", "default").await,
+        color_theme: crate::commands::settings::normalize_color_theme(&read("color_theme", "default").await),
     };
     if let Some(env) = seal_stream(session, room_id, &payload, seq.next()) {
         let _ = out.send(env);

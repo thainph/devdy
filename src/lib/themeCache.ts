@@ -5,6 +5,8 @@
 //
 // Pure: no DOM access here, so it is unit-testable; lib/appTheme.ts does the DOM.
 
+import { resolveColorTheme } from './colorThemes.ts'
+
 export const THEME_CACHE_KEY = 'devdy:theme'
 
 export type ThemeMode = 'light' | 'dark' | 'system'
@@ -36,9 +38,10 @@ export function normalizeTransparency(v: unknown): TransparencyPref {
   return v === 'on' || v === 'off' ? v : 'system'
 }
 
-/** Settings value → palette id ('default' and empty both mean no `data-theme`). */
+/** Settings value → palette id ('' = no `data-theme`: default, empty, or a retired / unknown palette). */
 export function normalizeColorTheme(v: unknown): string {
-  return typeof v === 'string' && v !== 'default' && /^[a-z0-9-]{1,32}$/.test(v) ? v : ''
+  const id = resolveColorTheme(v)
+  return id === 'default' ? '' : id
 }
 
 const HEX_RE = /^#[0-9a-f]{6}$/
