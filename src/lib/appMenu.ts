@@ -268,6 +268,11 @@ function buildSpec(state: MenuState): MenuSpec {
         accelerator: 'CmdOrCtrl+Period',
       },
       SEPARATOR,
+      // UI scale of every Devdy window (lib/uiScaleRuntime), like a browser's zoom.
+      { kind: 'item', id: 'view.zoomIn', label: t('menu.zoomIn'), accelerator: 'CmdOrCtrl+Equal' },
+      { kind: 'item', id: 'view.zoomOut', label: t('menu.zoomOut'), accelerator: 'CmdOrCtrl+Minus' },
+      { kind: 'item', id: 'view.zoomReset', label: t('menu.zoomReset'), accelerator: 'CmdOrCtrl+0' },
+      SEPARATOR,
       // The OS full-screen item only exists on macOS; elsewhere it's a no-op,
       // so the window is toggled from the frontend instead.
       IS_MAC

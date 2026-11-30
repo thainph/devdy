@@ -38,7 +38,7 @@ function baseName(path: string): string {
         class="h-3 w-3 shrink-0 opacity-60"
         :stroke-width="1.75"
       />
-      <span class="uppercase tracking-wide text-[9px] font-semibold opacity-70">{{
+      <span class="uppercase tracking-wide text-[10px] font-semibold opacity-70">{{
         item.kind === 'selection' ? 'Selected' : 'Opened'
       }}</span>
       <span

@@ -1074,7 +1074,7 @@ function toolResult(e: StreamEntry): unknown {
           <span class="text-xs text-foreground/80 truncate">{{ bashHeadline(entry.name, entry.input) }}</span>
           <span
             v-if="bashInfo(entry.input).background"
-            class="text-[9px] uppercase tracking-wider text-foreground/40 border border-border rounded px-1 shrink-0"
+            class="text-[10px] uppercase tracking-wider text-foreground/40 border border-border rounded px-1 shrink-0"
           >bg</span>
           <span v-if="entry.result?.is_error" class="ml-auto text-[10px] text-destructive shrink-0 flex items-center gap-0.5">
             <XCircle class="h-3 w-3" :stroke-width="1.75" />{{ t('streamLog.error') }}
@@ -1097,7 +1097,7 @@ function toolResult(e: StreamEntry): unknown {
                 @click.stop="copyCommand(entry, entry.input)"
               >
                 <component :is="copiedCmd[keyOf(entry)] ? Check : Copy" class="h-3 w-3" :stroke-width="1.75" />
-                <span class="text-[9px]">{{ copiedCmd[keyOf(entry)] ? t('streamLog.copiedShort') : t('streamLog.copyShort') }}</span>
+                <span class="text-[10px]">{{ copiedCmd[keyOf(entry)] ? t('streamLog.copiedShort') : t('streamLog.copyShort') }}</span>
               </button>
             </div>
             <pre class="text-[11px] font-mono text-emerald-300/90 whitespace-pre-wrap break-words leading-relaxed max-h-60 overflow-auto"><span class="select-none text-emerald-500/60">$ </span>{{ outputText(entry, bashInfo(entry.input).command) }}</pre>
@@ -1573,7 +1573,7 @@ function toolResult(e: StreamEntry): unknown {
       >
         <Info class="h-3 w-3 mt-0.75 shrink-0 opacity-50" :stroke-width="1.75" />
         <span
-          class="shrink-0 uppercase text-[9px] font-semibold tracking-wide px-1 py-px rounded mt-px"
+          class="shrink-0 uppercase text-[10px] font-semibold tracking-wide px-1 py-px rounded mt-px"
           :class="logBadgeClass(entry.level)"
         >{{ entry.level }}</span>
         <span class="whitespace-pre-wrap break-all">{{ entry.text }}</span>

@@ -156,7 +156,7 @@ onMounted(() => {
           </div>
           <div
             v-if="showLunar"
-            class="text-center text-[10px] leading-none tabular-nums"
+            class="text-center text-[10px] leading-tight tabular-nums"
             :class="lunarInfo(d).highlight
               ? 'font-bold text-red-500 dark:text-red-400'
               : 'font-normal text-muted-foreground/60'"

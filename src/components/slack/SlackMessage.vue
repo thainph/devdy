@@ -122,13 +122,13 @@ function onBodyClick(e: MouseEvent) {
         </span>
         <span
           v-if="isBot"
-          class="shrink-0 self-center rounded bg-muted px-1 text-[9px] font-semibold uppercase leading-4 tracking-wide text-muted-foreground"
+          class="shrink-0 self-center rounded bg-muted px-1 text-[10px] font-semibold uppercase leading-4 tracking-wide text-muted-foreground"
         >
           {{ t('slackThread.message.app') }}
         </span>
         <span
           v-if="customer"
-          class="inline-flex shrink-0 items-center gap-0.5 self-center rounded bg-info/15 px-1 text-[9px] font-semibold uppercase leading-4 tracking-wide text-info"
+          class="inline-flex shrink-0 items-center gap-0.5 self-center rounded bg-info/15 px-1 text-[10px] font-semibold uppercase leading-4 tracking-wide text-info"
           :title="t('slackThread.customer.badgeTitle')"
         >
           <UserCheck class="h-2.5 w-2.5" :stroke-width="2" />

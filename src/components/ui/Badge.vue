@@ -24,7 +24,7 @@ const badge = cva(
         primary: 'bg-indigo-600 text-white border-indigo-600',
       },
       size: {
-        xs: 'px-1.5 py-0.5 text-[9px]',
+        xs: 'px-1.5 py-0.5 text-[10px]',
         sm: 'px-1.5 py-0.5 text-[10px]',
       },
     },

@@ -36,6 +36,8 @@ import AzureAccountsSettings from '@/components/AzureAccountsSettings.vue'
 import ColorThemePicker from '@/components/ColorThemePicker.vue'
 import { applySystemAccent } from '@/lib/systemAccent'
 import { applyTheme } from '@/lib/appTheme'
+import { APPEARANCE_DEFAULTS, READING_SIZES, UI_SCALE_STEPS } from '@/lib/uiScale'
+import { broadcastScaleSettings, listenScaleSettings } from '@/lib/uiScaleRuntime'
 import { useAzureAccountsStore } from '@/stores/azureAccounts'
 import { useClaudeAccountsStore, type ClaudeValidation } from '@/stores/claudeAccounts'
 import { useAppSettingsStore } from '@/stores/appSettings'
@@ -64,6 +66,7 @@ const { toast } = useToast()
 let unlistenPlanUsage: UnlistenFn | null = null
 let unlistenBudgetStatus: UnlistenFn | null = null
 let unlistenDefaultChanged: UnlistenFn | null = null
+let unlistenScale: UnlistenFn | null = null
 
 interface AppSettings {
   default_engine: string
@@ -76,6 +79,8 @@ interface AppSettings {
   language: string
   color_theme: string
   animated_background: string
+  ui_scale: string
+  reading_text_size: string
   saved_prompts: string
   default_permission_mode: string
   terminal_app: string
@@ -117,6 +122,8 @@ const settings = ref<AppSettings>({
   language: 'en',
   color_theme: 'default',
   animated_background: 'true',
+  ui_scale: '100',
+  reading_text_size: '14',
   saved_prompts: '[]',
   default_permission_mode: 'default',
   terminal_app: 'terminal',
@@ -1187,6 +1194,16 @@ onMounted(async () => {
     // Older backends don't know this key yet; show the default instead of a blank select.
     settings.value.quit_background_policy ||= 'ask'
     lastSaved = { ...settings.value }
+    lastScaleKey = scaleKey()
+    // ⌘= / ⌘− / ⌘0 persist the scale from the main window; mirror it here so the
+    // select shows it and the auto-save doesn't write the old value back.
+    unlistenScale = await listenScaleSettings((v) => {
+      if (v.ui_scale === settings.value.ui_scale && v.reading_text_size === settings.value.reading_text_size) return
+      settings.value.ui_scale = v.ui_scale
+      settings.value.reading_text_size = v.reading_text_size
+      lastScaleKey = scaleKey()
+      if (lastSaved) Object.assign(lastSaved, v)
+    })
     savedPrompts.value = parseSavedPrompts(settings.value.saved_prompts)
     loadLaunchAtLogin()
     await ghStore.fetch()
@@ -1220,6 +1237,7 @@ onUnmounted(() => {
   if (unlistenPlanUsage) unlistenPlanUsage()
   if (unlistenBudgetStatus) unlistenBudgetStatus()
   if (unlistenDefaultChanged) unlistenDefaultChanged()
+  if (unlistenScale) unlistenScale()
   if (unlistenClaudeLoginUrl) unlistenClaudeLoginUrl()
   // Don't leave a background `claude auth login` behind a screen that's gone.
   for (const id of Object.keys(claudeLoginWaiting.value)) void claudeStore.cancelLogin(id).catch(() => {})
@@ -1235,6 +1253,32 @@ function applyColorTheme(theme: string) {
   if (t) document.documentElement.setAttribute('data-theme', t)
   else document.documentElement.removeAttribute('data-theme')
   applySystemAccent(t)
+}
+
+const uiScaleOptions = UI_SCALE_STEPS.map((s) => ({ value: String(s), label: `${s}%` }))
+const readingSizeOptions = READING_SIZES.map((px) => ({ value: String(px), label: `${px}px` }))
+
+// UI scale / reading size apply to every window at once (not after the debounced
+// save): each window's App.vue follows the broadcast. `lastScaleKey` stops an
+// echo from a change that came in on that broadcast.
+let lastScaleKey = ''
+function scaleKey() {
+  return `${settings.value.ui_scale}|${settings.value.reading_text_size}`
+}
+watch(scaleKey, (key) => {
+  if (loading.value || key === lastScaleKey) return
+  lastScaleKey = key
+  void broadcastScaleSettings({ ui_scale: settings.value.ui_scale, reading_text_size: settings.value.reading_text_size })
+})
+
+async function resetAppearance() {
+  if (!(await confirm({
+    title: t('settings.general.resetAppearanceTitle'),
+    message: t('settings.general.resetAppearanceMessage'),
+    confirmLabel: t('settings.general.resetAppearance'),
+  }))) return
+  // The watchers above apply each value; the auto-save persists them.
+  Object.assign(settings.value, APPEARANCE_DEFAULTS)
 }
 
 function resetCyberFoxPosition() {
@@ -1441,6 +1485,20 @@ watch(() => settings.value.language, (v) => {
               />
               <p class="text-[11px] text-muted-foreground">{{ t('settings.general.animatedBackgroundHint') }}</p>
             </div>
+            <div class="space-y-1.5">
+              <label class="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.general.uiScale') }}</label>
+              <AppSelect size="sm" v-model="settings.ui_scale" :options="uiScaleOptions" />
+              <p class="text-[11px] text-muted-foreground">{{ t('settings.general.uiScaleHint') }}</p>
+            </div>
+            <div class="space-y-1.5">
+              <label class="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.general.readingTextSize') }}</label>
+              <AppSelect size="sm" v-model="settings.reading_text_size" :options="readingSizeOptions" />
+              <p class="text-[11px] text-muted-foreground">{{ t('settings.general.readingTextSizeHint') }}</p>
+            </div>
+            <Button variant="outline" size="sm" @click="resetAppearance">
+              <RotateCcw class="h-3.5 w-3.5" :stroke-width="1.75" />
+              {{ t('settings.general.resetAppearance') }}
+            </Button>
             <div class="space-y-1.5">
               <label class="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.general.terminalApp') }}</label>
               <AppSelect

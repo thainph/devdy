@@ -37,7 +37,7 @@
     --warning-foreground: 0 0% 100%;
     --info: 199 100% 33%;
     --info-foreground: 0 0% 100%;
-    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", var(--font-cjk), sans-serif;
     --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
     /* Native separators / fills — alpha over whatever is underneath. */
     --mac-sep: 0 0% 0% / 0.1;
@@ -74,7 +74,7 @@
     --warning-foreground: 0 0% 100%;
     --info: 199 90% 35%;
     --info-foreground: 0 0% 100%;
-    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", var(--font-cjk), sans-serif;
     --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
     --mac-sep: 0 0% 100% / 0.1;
     --mac-fill: 0 0% 100% / 0.08;

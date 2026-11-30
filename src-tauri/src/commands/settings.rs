@@ -21,6 +21,13 @@ pub struct AppSettings {
     /// Enable the animated decorative background for scenic themes (e.g. the
     /// Full Moon night scene). "true" (default) | "false".
     pub animated_background: String,
+    /// Whole-window zoom of every Devdy window (webview zoom), in percent:
+    /// "90" | "100" (default) | "110" | "125" | "150". Read by the frontend only
+    /// (`src/lib/uiScale.ts`).
+    pub ui_scale: String,
+    /// Body size of agent output / markdown / Slack messages, in px:
+    /// "13" | "14" (default) | "15" | "16". Read by the frontend only.
+    pub reading_text_size: String,
     /// User's reusable prompt library, stored as a JSON array of
     /// `{ id, title, body }`. Defaults to `"[]"`. The UI owns the shape; the
     /// backend only round-trips the string.
@@ -139,6 +146,8 @@ pub const PORTABLE_SETTING_KEYS: &[&str] = &[
     "language",
     "color_theme",
     "animated_background",
+    "ui_scale",
+    "reading_text_size",
     "saved_prompts",
     "default_permission_mode",
     "terminal_app",
@@ -213,6 +222,8 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
         language: "en".to_string(),
         color_theme: "default".to_string(),
         animated_background: "true".to_string(),
+        ui_scale: "100".to_string(),
+        reading_text_size: "14".to_string(),
         saved_prompts: "[]".to_string(),
         default_permission_mode: "default".to_string(),
         terminal_app: "terminal".to_string(),
@@ -265,6 +276,8 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
             "language" => settings.language = value,
             "color_theme" => settings.color_theme = value,
             "animated_background" => settings.animated_background = value,
+            "ui_scale" => settings.ui_scale = value,
+            "reading_text_size" => settings.reading_text_size = value,
             "saved_prompts" => settings.saved_prompts = value,
             "default_permission_mode" => settings.default_permission_mode = value,
             "terminal_app" => settings.terminal_app = value,

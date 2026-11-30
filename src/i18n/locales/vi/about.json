@@ -25,6 +25,8 @@
       "closeWindow": "Đóng cửa sổ",
       "toggleList": "Ẩn / hiện cột danh sách",
       "focus": "Chế độ Focus (ẩn sidebar, thanh tab và danh sách)",
+      "zoom": "Phóng to / thu nhỏ toàn bộ giao diện (tỉ lệ UI)",
+      "zoomReset": "Đưa tỉ lệ UI về 100%",
       "escape": "Thoát Focus · đóng danh sách xem nhanh hoặc menu",
       "send": "Gửi",
       "newline": "Xuống dòng",
