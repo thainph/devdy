@@ -21,7 +21,7 @@ import { canSplit, closeEntry, closeOtherEntries, selectEntry, toggleSplit } fro
  * threads, Todos, a file… shown in this window instead of their own
  * (lib/surfaces). A surface tab can pop out into its own window.
  *
- * Split view is a mode, toggled by the button at the strip's end (⌘\): on,
+ * Split view is a mode, toggled by the button at the strip's right edge (⌘\): on,
  * a session tab shows in the left half and any other tab in the right half
  * (lib/tabActions). Both tabs on screen are marked, the focused one lifted.
  *
@@ -266,11 +266,12 @@ const splitLabel = computed(() =>
     </div>
   </DropdownMenu>
 
-  <!-- Split view on / off (⌘\). -->
+  <!-- Split view on / off (⌘\) — pinned to the strip's right edge, however
+       few tabs are open. -->
   <Button
     variant="ghost"
     size="icon-sm"
-    class="shrink-0"
+    class="ml-auto shrink-0"
     :class="tabsStore.isSplit && 'bg-primary/15 text-primary hover:bg-primary/25 hover:text-primary'"
     :disabled="!canSplit()"
     :title="splitLabel"
