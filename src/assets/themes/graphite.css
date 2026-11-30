@@ -54,9 +54,9 @@
   [data-theme='graphite'].dark {
     --background: 0 0% 12%;
     --foreground: 0 0% 90%;
-    --card: 0 0% 16.5%;
+    --card: 0 0% 18%;
     --card-foreground: 0 0% 90%;
-    --popover: 0 0% 17%;
+    --popover: 0 0% 19%;
     --popover-foreground: 0 0% 90%;
     /* Light graphite so `text-primary` still reads on #1E1E1E; filled buttons
      * use the darker --gr-fill with white text instead (see skin rules). */
@@ -64,19 +64,19 @@
     --primary-foreground: 0 0% 8%;
     --secondary: 240 2% 23%;
     --secondary-foreground: 0 0% 90%;
-    --muted: 0 0% 17%;
-    --muted-foreground: 240 2% 61%;
-    --subtle-foreground: 240 2% 58.5%;
+    --muted: 0 0% 22%;
+    --muted-foreground: 240 2% 64.5%;
+    --subtle-foreground: 240 2% 64.5%;
     --accent: 0 0% 22%;
     --accent-foreground: 0 0% 96%;
-    --destructive: 4 72% 64.5%;
+    --destructive: 4 72% 66.5%;
     --destructive-foreground: 0 0% 8%;
     --border: 0 0% 24%;
     --input: 0 0% 26%;
-    --input-border: 0 0% 46%;
+    --input-border: 0 0% 48%;
     --ring: 220 5% 62%;
     --radius: 0.3125rem;
-    --sidebar: 0 0% 10%;
+    --sidebar: 0 0% 8%;
     --aurora-1: 0 0% 40%;
     --aurora-2: 220 5% 40%;
     --success: 135 42% 52%;

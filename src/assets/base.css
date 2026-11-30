@@ -201,27 +201,27 @@
   }
   [data-theme='midautumn'].dark {
     --background: 350 42% 7%;
-    --foreground: 42 38% 96%;
-    --card: 351 34% 12%;
-    --card-foreground: 42 38% 96%;
-    --popover: 351 34% 12%;
-    --popover-foreground: 42 38% 96%;
+    --foreground: 42 38% 86%;
+    --card: 351 34% 16%;
+    --card-foreground: 42 38% 86%;
+    --popover: 351 34% 17%;
+    --popover-foreground: 42 38% 86%;
     --primary: 44 94% 62%;
     --primary-foreground: 350 60% 10%;
-    --secondary: 350 26% 19%;
-    --secondary-foreground: 42 38% 96%;
-    --muted: 350 26% 19%;
+    --secondary: 350 26% 20.5%;
+    --secondary-foreground: 42 38% 86%;
+    --muted: 350 26% 20.5%;
     --muted-foreground: 40 24% 79%;
-    --subtle-foreground: 40 24% 53%;
+    --subtle-foreground: 40 24% 55%;
     --accent: 352 46% 30%;
     --accent-foreground: 44 45% 96%;
-    --destructive: 6 82% 60%;
+    --destructive: 6 82% 61%;
     --destructive-foreground: 6 70% 8%;
     --border: 350 24% 26%;
     --input: 350 24% 26%;
-    --input-border: 350 24% 45%;
+    --input-border: 350 24% 49%;
     --ring: 44 94% 62%;
-    --sidebar: 352 46% 5%;
+    --sidebar: 352 46% 12%;
   }
 }
 

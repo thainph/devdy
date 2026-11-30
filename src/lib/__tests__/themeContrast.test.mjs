@@ -152,14 +152,17 @@ for (const id of themeIds) {
 }
 
 // Dark layers must stay distinguishable (card / sidebar vs page) without the
-// foreground glaring: soft off-white, still ≥12:1.
-for (const id of ['default', 'warmnight']) {
+// foreground glaring: soft off-white, ≤ ~15:1 (≥ 10:1 keeps the dimmer native
+// palettes such as Nord / Tokyo Night). High Contrast keeps pure white on black.
+for (const id of themeIds) {
   test(`dark layer separation: ${id}`, () => {
     const t = resolveTheme(all, id, 'dark')
     const cr = (a, b) => contrastRatio(parseHsl(t[a]), parseHsl(t[b]))
     assert.ok(cr('card', 'background') >= 1.2, `card/background ${cr('card', 'background')}`)
+    assert.ok(cr('popover', 'background') >= 1.2, `popover/background ${cr('popover', 'background')}`)
     assert.ok(cr('sidebar', 'background') >= 1.1, `sidebar/background ${cr('sidebar', 'background')}`)
     const fg = cr('foreground', 'background')
-    assert.ok(fg >= 12 && fg <= 16, `foreground/background ${fg}`)
+    assert.ok(fg >= 10, `foreground/background ${fg}`)
+    if (id !== 'contrast') assert.ok(fg <= 15.2, `foreground/background ${fg}`)
   })
 }
