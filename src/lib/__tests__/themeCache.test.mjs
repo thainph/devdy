@@ -9,6 +9,7 @@ import {
   FALLBACK_BG_DARK,
   FALLBACK_BG_LIGHT,
   THEME_CACHE_KEY,
+  activeBootSlot,
   bootBackground,
   hslTokenToHex,
   hslTokenToRgba,
@@ -17,38 +18,57 @@ import {
   resolveDark,
   resolveReduceTransparency,
 } from '../themeCache.ts'
-import { COLOR_THEMES } from '../colorThemes.ts'
+
+// ---- module unit tests -------------------------------------------------------
 
 test('parseThemeCache falls back to defaults on missing or broken input', () => {
-  const def = { mode: 'system', colorTheme: '', reduceTransparency: 'system' }
+  const def = { mode: 'system', tone: 'neutral', softness: 0, highContrast: false, reduceTransparency: 'system' }
   assert.deepEqual(parseThemeCache(null), def)
   assert.deepEqual(parseThemeCache(''), def)
   assert.deepEqual(parseThemeCache('{not json'), def)
   assert.deepEqual(parseThemeCache('42'), def)
-  assert.deepEqual(parseThemeCache('{"mode":"sepia","colorTheme":"<x>","reduceTransparency":"maybe"}'), def)
+  assert.deepEqual(parseThemeCache('{"mode":"sepia","tone":"???","softness":99,"reduceTransparency":"maybe"}'), def)
 })
 
-test('parseThemeCache keeps valid fields and drops a malformed background', () => {
-  assert.deepEqual(
-    parseThemeCache('{"mode":"dark","colorTheme":"tahoe","reduceTransparency":"on","bg":"#101010","bgDark":true}'),
-    { mode: 'dark', colorTheme: 'tahoe', reduceTransparency: 'on', bg: '#101010', bgDark: true },
-  )
+test('parseThemeCache keeps valid fields', () => {
+  const result = parseThemeCache('{"mode":"dark","tone":"cool","softness":-1,"highContrast":true,"reduceTransparency":"on","bg":"#101010","bgDark":true}')
+  assert.deepEqual(result, { mode: 'dark', tone: 'cool', softness: -1, highContrast: true, reduceTransparency: 'on', bg: '#101010', bgDark: true })
+})
+
+test('parseThemeCache drops a malformed background', () => {
   assert.equal(parseThemeCache('{"bg":"red"}').bg, undefined)
   assert.equal(parseThemeCache('{"bg":"#abcdef"}').bgDark, false)
 })
 
-test('normalizeColorTheme maps default, retired and unknown palettes to no palette', () => {
-  assert.equal(normalizeColorTheme('default'), '')
-  assert.equal(normalizeColorTheme('tahoe'), 'tahoe')
-  assert.equal(normalizeColorTheme('warmnight'), 'warmnight')
-  for (const gone of ['macos', 'graphite', 'crt', 'midautumn', 'monokai', 'tokyonight', 'nord', 'nope']) {
-    assert.equal(normalizeColorTheme(gone), '', gone)
-  }
-  assert.equal(normalizeColorTheme(undefined), '')
+test('parseThemeCache handles schedule mode and slot data', () => {
+  const json = JSON.stringify({
+    mode: 'schedule',
+    tone: 'paper',
+    softness: 1,
+    highContrast: false,
+    reduceTransparency: 'system',
+    slots: [
+      { start: '07:00', dark: false, bgHex: '#f0f0ee' },
+      { start: '20:00', dark: true, bgHex: '#1a1a22' },
+    ],
+  })
+  const c = parseThemeCache(json)
+  assert.equal(c.mode, 'schedule')
+  assert.equal(c.slots?.length, 2)
+  assert.equal(c.slots?.[0].start, '07:00')
+  assert.equal(c.slots?.[1].dark, true)
 })
 
-test('parseThemeCache drops a retired palette', () => {
-  assert.equal(parseThemeCache('{"colorTheme":"macos"}').colorTheme, '')
+test('parseThemeCache drops slots with invalid start times', () => {
+  const json = JSON.stringify({ mode: 'schedule', slots: [{ start: 'bad', dark: false, bgHex: '#f0f0f0' }] })
+  const c = parseThemeCache(json)
+  assert.equal(c.slots, undefined)
+})
+
+test('normalizeColorTheme always returns tahoe', () => {
+  for (const v of ['tahoe', 'default', 'contrast', 'warmnight', 'macos', 'nord', '', undefined]) {
+    assert.equal(normalizeColorTheme(v), 'tahoe')
+  }
 })
 
 test('resolveDark only follows the OS in system mode', () => {
@@ -66,8 +86,34 @@ test('resolveReduceTransparency: explicit choice wins, system follows reduce or 
   assert.equal(resolveReduceTransparency('system', false, true), true)
 })
 
-test('bootBackground uses the measured color only for the matching mode', () => {
-  const cache = { mode: 'system', colorTheme: '', reduceTransparency: 'system', bg: '#111111', bgDark: true }
+test('activeBootSlot returns first slot before any start, correct slot by minutes', () => {
+  const slots = [
+    { start: '07:00', dark: false, bgHex: '#f0f0ee' },
+    { start: '12:00', dark: false, bgHex: '#f4f4f0' },
+    { start: '20:00', dark: true, bgHex: '#1a1a22' },
+  ]
+  // 06:30 → before 07:00 → first slot
+  assert.equal(activeBootSlot(slots, fakeDate(6, 30)).start, '07:00')
+  // 09:00 → after 07:00, before 12:00
+  assert.equal(activeBootSlot(slots, fakeDate(9, 0)).start, '07:00')
+  // 12:00 exactly
+  assert.equal(activeBootSlot(slots, fakeDate(12, 0)).start, '12:00')
+  // 23:59 → last slot (20:00)
+  assert.equal(activeBootSlot(slots, fakeDate(23, 59)).start, '20:00')
+})
+
+test('bootBackground uses slot bgHex in schedule mode', () => {
+  const slots = [
+    { start: '07:00', dark: false, bgHex: '#f0f0ee' },
+    { start: '20:00', dark: true, bgHex: '#1a1a22' },
+  ]
+  const cache = { mode: 'schedule', tone: 'neutral', softness: 0, highContrast: false, reduceTransparency: 'system', slots }
+  assert.equal(bootBackground(cache, false, fakeDate(10, 0)), '#f0f0ee')
+  assert.equal(bootBackground(cache, true, fakeDate(21, 0)), '#1a1a22')
+})
+
+test('bootBackground (non-schedule) uses the measured color only for the matching mode', () => {
+  const cache = { mode: 'system', tone: 'neutral', softness: 0, highContrast: false, reduceTransparency: 'system', bg: '#111111', bgDark: true }
   assert.equal(bootBackground(cache, true), '#111111')
   assert.equal(bootBackground(cache, false), FALLBACK_BG_LIGHT)
   assert.equal(bootBackground({ ...cache, bg: undefined }, true), FALLBACK_BG_DARK)
@@ -78,19 +124,22 @@ test('hslTokenToHex / hslTokenToRgba convert theme tokens', () => {
   assert.equal(hslTokenToHex('0 0% 0%'), '#000000')
   assert.equal(hslTokenToHex('0 100% 50%'), '#ff0000')
   assert.equal(hslTokenToHex(' 240 100% 50% / 0.5 '), '#0000ff')
-  assert.equal(hslTokenToHex('228 10% 12%'), FALLBACK_BG_DARK)
-  assert.equal(hslTokenToHex('45 14% 95%'), FALLBACK_BG_LIGHT)
   assert.equal(hslTokenToHex('nope'), null)
   assert.equal(hslTokenToRgba('120 100% 50%', 0.5), 'rgba(0,255,0,0.5)')
   assert.equal(hslTokenToRgba('', 1, 'x'), 'x')
 })
 
-// --- index.html boot script parity ------------------------------------------
+function fakeDate(h, m) {
+  const d = new Date(2024, 0, 1, h, m, 0)
+  return d
+}
+
+// ---- index.html boot script parity ------------------------------------------
 
 const html = readFileSync(new URL('../../../index.html', import.meta.url), 'utf8')
 const bootSrc = html.match(/<script id="theme-boot">([\s\S]*?)<\/script>/)?.[1]
 
-function runBoot(stored, media) {
+function runBoot(stored, media, nowHour = 12, nowMin = 0) {
   const attrs = {}
   const classes = new Set()
   const style = {}
@@ -104,19 +153,46 @@ function runBoot(stored, media) {
     localStorage: { getItem: (k) => (k === THEME_CACHE_KEY ? stored : null) },
     window: { matchMedia: (q) => ({ matches: !!media[q] }) },
     JSON,
+    Date: class FakeDate {
+      constructor() {
+        this.getHours = () => nowHour
+        this.getMinutes = () => nowMin
+      }
+    },
+    parseInt,
+    String,
+    Array,
   })
-  return { dark: classes.has('dark'), theme: attrs['data-theme'] ?? '', reduce: attrs['data-reduce-transparency'], bg: style.backgroundColor, scheme: style.colorScheme }
+  return {
+    dark: classes.has('dark'),
+    theme: attrs['data-theme'] ?? '',
+    tone: attrs['data-tone'] ?? '',
+    softness: attrs['data-softness'] ?? '',
+    highContrast: attrs['data-high-contrast'] ?? '',
+    reduce: attrs['data-reduce-transparency'],
+    bg: style.backgroundColor,
+    scheme: style.colorScheme,
+  }
 }
 
-test('index.html boot script matches themeCache resolution', () => {
+test('index.html boot script present', () => {
   assert.ok(bootSrc, 'theme-boot script present in index.html')
+})
+
+test('boot script always sets data-theme=tahoe', () => {
+  for (const stored of [null, JSON.stringify({ mode: 'light', tone: 'cool', softness: -1, highContrast: false, reduceTransparency: 'off' })]) {
+    const got = runBoot(stored, {})
+    assert.equal(got.theme, 'tahoe', `stored=${stored}`)
+  }
+})
+
+test('boot script resolves non-schedule mode correctly', () => {
   const stores = [
     null,
     '{broken',
-    JSON.stringify({ mode: 'light', colorTheme: 'default', reduceTransparency: 'off' }),
-    JSON.stringify({ mode: 'dark', colorTheme: 'tahoe', reduceTransparency: 'on', bg: '#1a1b26', bgDark: true }),
-    JSON.stringify({ mode: 'system', colorTheme: 'nord', reduceTransparency: 'system', bg: '#fafafa', bgDark: false }),
-    ...COLOR_THEMES.map((colorTheme) => JSON.stringify({ mode: 'light', colorTheme, reduceTransparency: 'off' })),
+    JSON.stringify({ mode: 'light', tone: 'paper', softness: 2, highContrast: false, reduceTransparency: 'off' }),
+    JSON.stringify({ mode: 'dark', tone: 'cool', softness: -2, highContrast: true, reduceTransparency: 'on', bg: '#1a1b26', bgDark: true }),
+    JSON.stringify({ mode: 'system', tone: 'neutral', softness: 0, highContrast: false, reduceTransparency: 'system', bg: '#fafafa', bgDark: false }),
   ]
   for (const stored of stores) {
     for (const sysDark of [false, true]) {
@@ -129,16 +205,41 @@ test('index.html boot script matches themeCache resolution', () => {
           }
           const got = runBoot(stored, media)
           const c = parseThemeCache(stored)
-          const dark = resolveDark(c.mode, sysDark)
+          const dark = resolveDark(c.mode === 'schedule' ? 'system' : c.mode, sysDark)
+          const bg = bootBackground(c, sysDark)
           assert.deepEqual(got, {
             dark,
-            theme: c.colorTheme,
+            theme: 'tahoe',
+            tone: c.tone,
+            softness: String(c.softness),
+            highContrast: c.highContrast ? 'true' : 'false',
             reduce: String(resolveReduceTransparency(c.reduceTransparency, osReduce, osContrast)),
-            bg: bootBackground(c, sysDark),
+            bg,
             scheme: dark ? 'dark' : 'light',
           }, `stored=${stored} media=${JSON.stringify(media)}`)
         }
       }
     }
+  }
+})
+
+test('boot script resolves schedule mode: picks slot by local time', () => {
+  const slots = [
+    { start: '07:00', dark: false, bgHex: '#f0f0ee' },
+    { start: '12:00', dark: false, bgHex: '#f4f4f0' },
+    { start: '20:00', dark: true, bgHex: '#1c1d21' },
+  ]
+  const stored = JSON.stringify({ mode: 'schedule', tone: 'paper', softness: 1, highContrast: false, reduceTransparency: 'system', slots })
+  const cases = [
+    { h: 6, m: 30, expectedBg: '#f0f0ee', expectedDark: false },
+    { h: 9, m: 0, expectedBg: '#f0f0ee', expectedDark: false },
+    { h: 12, m: 0, expectedBg: '#f4f4f0', expectedDark: false },
+    { h: 20, m: 30, expectedBg: '#1c1d21', expectedDark: true },
+  ]
+  for (const { h, m, expectedBg, expectedDark } of cases) {
+    const got = runBoot(stored, {}, h, m)
+    assert.equal(got.bg, expectedBg, `h=${h}:${m}`)
+    assert.equal(got.dark, expectedDark, `h=${h}:${m} dark`)
+    assert.equal(got.theme, 'tahoe')
   }
 })

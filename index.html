@@ -6,25 +6,47 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
     <title>Tauri + Vue + Typescript App</title>
-    <!-- Theme boot: paint the last-applied appearance before any CSS or Vue
-         loads, so no window flashes white. Mirrors lib/themeCache.ts (same key
-         and shape; themeCache.test.mjs runs this script); lib/appTheme.ts takes
-         over once the app mounts. -->
+    <!-- Theme boot: paint the last-applied Tahoe appearance before any CSS or
+         Vue loads, so no window flashes white. Mirrors lib/themeCache.ts (same
+         key and shape; themeCache.test.mjs runs this script); lib/appTheme.ts
+         takes over once the app mounts. -->
     <script id="theme-boot">
       (function () {
         var el = document.documentElement
         var c = {}
         try { c = JSON.parse(localStorage.getItem('devdy:theme') || '{}') || {} } catch (e) {}
         var mq = function (q) { try { return window.matchMedia(q).matches } catch (e) { return false } }
-        var dark = c.mode === 'dark' || (c.mode !== 'light' && mq('(prefers-color-scheme: dark)'))
+        var HEX = /^#[0-9a-f]{6}$/
+        var FALLBACK_DARK = '#1c1d21'
+        var FALLBACK_LIGHT = '#f7f7f5'
+        var dark
+        var bg
+        if (c.mode === 'schedule' && Array.isArray(c.slots) && c.slots.length > 0) {
+          var now = new Date()
+          var mins = now.getHours() * 60 + now.getMinutes()
+          var active = c.slots[0]
+          for (var i = 0; i < c.slots.length; i++) {
+            var s = c.slots[i]
+            var parts = String(s.start || '').split(':')
+            var slotMins = parseInt(parts[0] || '0', 10) * 60 + parseInt(parts[1] || '0', 10)
+            if (slotMins <= mins) active = s
+          }
+          dark = active.dark === true
+          bg = typeof active.bgHex === 'string' && HEX.test(active.bgHex) ? active.bgHex : dark ? FALLBACK_DARK : FALLBACK_LIGHT
+        } else {
+          dark = c.mode === 'dark' || (c.mode !== 'light' && mq('(prefers-color-scheme: dark)'))
+          bg = typeof c.bg === 'string' && HEX.test(c.bg) && (c.bgDark === true) === dark ? c.bg : dark ? FALLBACK_DARK : FALLBACK_LIGHT
+        }
         el.classList.toggle('dark', dark)
         el.style.colorScheme = dark ? 'dark' : 'light'
-        var t = c.colorTheme
-        if (t === 'contrast' || t === 'tahoe' || t === 'warmnight') el.setAttribute('data-theme', t)
+        el.setAttribute('data-theme', 'tahoe')
+        var TONES = ['cool', 'neutral', 'paper']
+        var SOFTS = [-2, -1, 0, 1, 2]
+        el.setAttribute('data-tone', TONES.indexOf(c.tone) !== -1 ? c.tone : 'neutral')
+        el.setAttribute('data-softness', SOFTS.indexOf(c.softness) !== -1 ? String(c.softness) : '0')
+        el.setAttribute('data-high-contrast', c.highContrast === true ? 'true' : 'false')
         var rt = c.reduceTransparency
-        var reduce = rt === 'on' || (rt !== 'off' && (mq('(prefers-reduced-transparency: reduce)') || mq('(prefers-contrast: more)')))
-        el.setAttribute('data-reduce-transparency', reduce ? 'true' : 'false')
-        var bg = typeof c.bg === 'string' && /^#[0-9a-f]{6}$/.test(c.bg) && (c.bgDark === true) === dark ? c.bg : dark ? '#1c1d22' : '#f4f3f0'
+        el.setAttribute('data-reduce-transparency', (rt === 'on' || (rt !== 'off' && (mq('(prefers-reduced-transparency: reduce)') || mq('(prefers-contrast: more)')))) ? 'true' : 'false')
         el.style.backgroundColor = bg
       })()
     </script>

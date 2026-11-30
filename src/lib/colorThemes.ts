@@ -10,22 +10,18 @@ export interface ColorThemeDef {
 }
 
 export const COLOR_THEME_DEFS: readonly ColorThemeDef[] = [
-  { id: 'default' },
-  { id: 'contrast' },
-  { id: 'warmnight' },
   { id: 'tahoe', systemAccent: true },
 ]
 
 export const COLOR_THEMES: readonly string[] = COLOR_THEME_DEFS.map((d) => d.id)
 
 /**
- * A saved palette id → one that still exists. Retired palettes (macos,
- * graphite, crt, midautumn, monokai, tokyonight, nord) and anything unknown
- * fall back to 'default'. Keep in sync with the index.html boot script and
- * `normalize_color_theme` in src-tauri/src/commands/settings.rs.
+ * Any saved palette id → 'tahoe' (the only desktop theme).
+ * Keep in sync with the index.html boot script and `normalize_color_theme` in
+ * src-tauri/src/commands/settings.rs.
  */
-export function resolveColorTheme(id: unknown): string {
-  return typeof id === 'string' && COLOR_THEMES.includes(id) ? id : 'default'
+export function resolveColorTheme(_: unknown): string {
+  return 'tahoe'
 }
 
 /** i18n key of a palette's name, e.g. `warmnight` → `settings.general.colorWarmnight`. */

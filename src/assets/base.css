@@ -3,9 +3,7 @@
  * light vs dark mode. Each file's `:not(.dark)` / `.dark` blocks are (0,2,0), so
  * they override the base :root / .dark tokens below regardless of source order.
  * The default theme uses no attribute. Ids are listed in src/lib/colorThemes.ts. */
-@import "./themes/contrast.css";
 @import "./themes/tahoe.css";
-@import "./themes/warmnight.css";
 /* Static status edge for html[data-agent-state] (waiting / error). */
 @import "./agent-ambient.css";
 

@@ -101,6 +101,14 @@ pub struct AppSettings {
     /// also updates the in-memory copy the notifiers read
     /// (`notifications::notifications_paused`). Not portable.
     pub notifications_paused_until: String,
+    /// Tahoe tone: "cool" | "neutral" (default) | "paper".
+    pub tahoe_tone: String,
+    /// Tahoe softness step: "-2" | "-1" | "0" (default) | "1" | "2".
+    pub tahoe_softness: String,
+    /// Increase contrast mode: "system" (default) | "on" | "off".
+    pub increase_contrast: String,
+    /// Time-of-day appearance schedule as JSON `ScheduleSlot[]`.
+    pub appearance_schedule: String,
 }
 
 /// `AppSettings` keys carried by a settings backup. `claude_path` / `codex_path` are left out:
@@ -149,6 +157,11 @@ pub const PORTABLE_SETTING_KEYS: &[&str] = &[
     // GitHub Mentions "Check with AI" prompt (github_mentions).
     "github_mentions.check_prompt",
     "github_mentions.check_prompt_id",
+    // Tahoe appearance (new in 0087).
+    "tahoe_tone",
+    "tahoe_softness",
+    "increase_contrast",
+    "appearance_schedule",
     // Focus (focus::settings); the calendar choice stays per machine.
     "focus.work_start",
     "focus.work_end",
@@ -160,6 +173,45 @@ pub const PORTABLE_SETTING_KEYS: &[&str] = &[
     "focus.ai_engine",
     "focus.ai_model",
 ];
+
+/// Parse a `#rrggbb` hex string to RGB. Returns `None` on bad input.
+fn parse_hex_color(hex: &str) -> Option<(u8, u8, u8)> {
+    let h = hex.trim_start_matches('#');
+    if h.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&h[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&h[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&h[4..6], 16).ok()?;
+    Some((r, g, b))
+}
+
+/// Startup window background, using `tahoe_bg_dark` / `tahoe_bg_light` written
+/// by the frontend after each appearance change, with Tahoe neutral fallbacks.
+/// Used in `lib.rs` before the page loads; the boot script refines it after.
+pub async fn startup_window_rgb(db: &Db, os_dark: bool) -> (u8, u8, u8) {
+    let theme = stored_theme(db).await;
+    let dark = match theme.as_str() {
+        "dark" => true,
+        "light" => false,
+        _ => os_dark, // "system" / "schedule" both follow OS initially
+    };
+    let bg_key = if dark { "tahoe_bg_dark" } else { "tahoe_bg_light" };
+    if let Some(hex) = sqlx::query_scalar::<_, String>(
+        "SELECT value FROM settings WHERE key = ?",
+    )
+    .bind(bg_key)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+    {
+        if let Some(rgb) = parse_hex_color(&hex) {
+            return rgb;
+        }
+    }
+    window_background_rgb(&theme, os_dark)
+}
 
 /// Native background of the main window before its page loads, from the
 /// stored Light / Dark / System setting, so launch never paints white. The
@@ -178,16 +230,34 @@ pub fn window_background_rgb(theme: &str, os_dark: bool) -> (u8, u8, u8) {
     }
 }
 
-/// Color themes that still exist (src/lib/colorThemes.ts). A saved `color_theme`
-/// outside this list — a retired palette such as `macos` or `nord`, or one from
-/// an older settings backup — reads as `default`.
-pub const COLOR_THEMES: &[&str] = &["default", "contrast", "warmnight", "tahoe"];
+/// Tahoe is the only desktop theme; any saved `color_theme` normalises to it.
+pub const COLOR_THEMES: &[&str] = &["tahoe"];
 
-pub fn normalize_color_theme(value: &str) -> String {
-    if COLOR_THEMES.contains(&value) {
-        value.to_string()
-    } else {
-        "default".to_string()
+pub fn normalize_color_theme(_value: &str) -> String {
+    "tahoe".to_string()
+}
+
+/// Normalize a stored `tahoe_tone` value.
+pub fn normalize_tahoe_tone(v: &str) -> String {
+    match v {
+        "cool" | "neutral" | "paper" => v.to_string(),
+        _ => "neutral".to_string(),
+    }
+}
+
+/// Normalize a stored `tahoe_softness` value ("-2"…"2").
+pub fn normalize_tahoe_softness(v: &str) -> String {
+    match v {
+        "-2" | "-1" | "0" | "1" | "2" => v.to_string(),
+        _ => "0".to_string(),
+    }
+}
+
+/// Normalize a stored `increase_contrast` value.
+pub fn normalize_contrast_pref(v: &str) -> String {
+    match v {
+        "on" | "off" => v.to_string(),
+        _ => "system".to_string(),
     }
 }
 
@@ -217,7 +287,7 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
         extra_args: "".to_string(),
         theme: "system".to_string(),
         language: "en".to_string(),
-        color_theme: "default".to_string(),
+        color_theme: "tahoe".to_string(),
         reduce_transparency: "system".to_string(),
         ui_scale: "100".to_string(),
         reading_text_size: "15".to_string(),
@@ -245,6 +315,10 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
         permission_float_when_background: "true".to_string(),
         split_compact_sidebar: "true".to_string(),
         notifications_paused_until: "".to_string(),
+        tahoe_tone: "neutral".to_string(),
+        tahoe_softness: "0".to_string(),
+        increase_contrast: "system".to_string(),
+        appearance_schedule: r#"[{"start":"07:00","mode":"light","tone":"cool","softness":-1},{"start":"12:00","mode":"light","tone":"neutral","softness":0},{"start":"17:00","mode":"light","tone":"paper","softness":1},{"start":"20:00","mode":"dark","tone":"paper","softness":1}]"#.to_string(),
     };
 
     for row in rows {
@@ -293,6 +367,10 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
             }
             "split_compact_sidebar" => settings.split_compact_sidebar = value,
             "notifications_paused_until" => settings.notifications_paused_until = value,
+            "tahoe_tone" => settings.tahoe_tone = normalize_tahoe_tone(&value),
+            "tahoe_softness" => settings.tahoe_softness = normalize_tahoe_softness(&value),
+            "increase_contrast" => settings.increase_contrast = normalize_contrast_pref(&value),
+            "appearance_schedule" => settings.appearance_schedule = value,
             _ => {}
         }
     }
@@ -334,16 +412,52 @@ pub async fn set_setting(db: &Db, key: &str, value: &str) -> Result<(), String> 
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_color_theme, window_background_rgb};
+    use super::{
+        normalize_color_theme, normalize_contrast_pref, normalize_tahoe_softness,
+        normalize_tahoe_tone, parse_hex_color, window_background_rgb,
+    };
 
     #[test]
-    fn retired_color_themes_fall_back_to_default() {
-        for id in ["default", "contrast", "warmnight", "tahoe"] {
-            assert_eq!(normalize_color_theme(id), id);
+    fn all_color_themes_normalise_to_tahoe() {
+        for id in ["tahoe", "default", "contrast", "warmnight", "macos", "nord", "", "x"] {
+            assert_eq!(normalize_color_theme(id), "tahoe");
         }
-        for id in ["macos", "graphite", "crt", "midautumn", "monokai", "tokyonight", "nord", "", "x"] {
-            assert_eq!(normalize_color_theme(id), "default");
+    }
+
+    #[test]
+    fn tahoe_tone_normalises() {
+        for t in ["cool", "neutral", "paper"] {
+            assert_eq!(normalize_tahoe_tone(t), t);
         }
+        assert_eq!(normalize_tahoe_tone(""), "neutral");
+        assert_eq!(normalize_tahoe_tone("warm"), "neutral");
+    }
+
+    #[test]
+    fn tahoe_softness_normalises() {
+        for s in ["-2", "-1", "0", "1", "2"] {
+            assert_eq!(normalize_tahoe_softness(s), s);
+        }
+        assert_eq!(normalize_tahoe_softness(""), "0");
+        assert_eq!(normalize_tahoe_softness("3"), "0");
+    }
+
+    #[test]
+    fn contrast_pref_normalises() {
+        assert_eq!(normalize_contrast_pref("on"), "on");
+        assert_eq!(normalize_contrast_pref("off"), "off");
+        assert_eq!(normalize_contrast_pref("system"), "system");
+        assert_eq!(normalize_contrast_pref(""), "system");
+    }
+
+    #[test]
+    fn hex_color_parsing() {
+        assert_eq!(parse_hex_color("#1c1d21"), Some((0x1c, 0x1d, 0x21)));
+        assert_eq!(parse_hex_color("#f7f7f5"), Some((0xf7, 0xf7, 0xf5)));
+        assert_eq!(parse_hex_color("1c1d21"), Some((0x1c, 0x1d, 0x21)));
+        assert_eq!(parse_hex_color("#gg0000"), None);
+        assert_eq!(parse_hex_color("#abc"), None);
+        assert_eq!(parse_hex_color(""), None);
     }
 
     #[test]

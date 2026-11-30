@@ -30,8 +30,8 @@ import { useGitlabAccountsStore, type GitlabPatValidation } from '@/stores/gitla
 import { useAwsAccountsStore, isSsoLoginRequired, type AwsAccountPayload, type AwsProfileInfo, type AwsValidation } from '@/stores/awsAccounts'
 import AwsProfilePicker from '@/components/AwsProfilePicker.vue'
 import AzureAccountsSettings from '@/components/AzureAccountsSettings.vue'
-import ColorThemePicker from '@/components/ColorThemePicker.vue'
-import { applyColorTheme, applyReduceTransparency, applyTheme } from '@/lib/appTheme'
+import AppearanceSettings from '@/components/settings/AppearanceSettings.vue'
+import { applyReduceTransparency, applyTheme, applyTahoeSettings } from '@/lib/appTheme'
 import { APPEARANCE_DEFAULTS, READING_SIZES, UI_SCALE_STEPS } from '@/lib/uiScale'
 import { broadcastScaleSettings, listenScaleSettings } from '@/lib/uiScaleRuntime'
 import { useAzureAccountsStore } from '@/stores/azureAccounts'
@@ -88,6 +88,11 @@ interface AppSettings {
   translate_style: string
   mcp_strict_config: string
   quit_background_policy: string
+  // Tahoe appearance — integrator must add these to AppSettings store + Rust
+  tahoe_tone: string
+  tahoe_softness: string
+  increase_contrast: string
+  appearance_schedule: string
 }
 
 const settings = ref<AppSettings>({
@@ -119,6 +124,10 @@ const settings = ref<AppSettings>({
   translate_style: 'natural',
   mcp_strict_config: 'false',
   quit_background_policy: 'ask',
+  tahoe_tone: 'neutral',
+  tahoe_softness: '0',
+  increase_contrast: 'system',
+  appearance_schedule: '[]',
 })
 
 // Claude model choices = the pinned table, annotated with the last validation
@@ -1101,11 +1110,21 @@ watch(settings, () => {
 watch(() => settings.value.theme, (v) => {
   if (!loading.value) applyTheme(v)
 })
-watch(() => settings.value.color_theme, (v) => {
-  if (!loading.value) applyColorTheme(v)
-})
 watch(() => settings.value.reduce_transparency, (v) => {
   if (!loading.value) applyReduceTransparency(v)
+})
+// Apply Tahoe tone/softness/contrast/schedule instantly.
+watch(() => settings.value.tahoe_tone, (v) => {
+  if (!loading.value) applyTahoeSettings({ tone: v })
+})
+watch(() => settings.value.tahoe_softness, (v) => {
+  if (!loading.value) applyTahoeSettings({ softness: v })
+})
+watch(() => settings.value.increase_contrast, (v) => {
+  if (!loading.value) applyTahoeSettings({ contrast: v })
+})
+watch(() => settings.value.appearance_schedule, (v) => {
+  if (!loading.value) applyTahoeSettings({ schedule: v })
 })
 // Apply language instantly (don't wait for the debounced save).
 watch(() => settings.value.language, (v) => {
@@ -1177,23 +1196,13 @@ watch(() => settings.value.language, (v) => {
                 :options="SUPPORTED_LOCALES.map((l) => ({ value: l.value, label: l.label }))"
               />
             </div>
-            <div class="space-y-1.5">
-              <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.general.theme') }}</label>
-              <AppSelect
-                size="sm"
-                v-model="settings.theme"
-                :options="[
-                  { value: 'system', label: t('settings.general.themeSystem') },
-                  { value: 'light', label: t('settings.general.themeLight') },
-                  { value: 'dark', label: t('settings.general.themeDark') },
-                ]"
-              />
-            </div>
-            <div class="space-y-1.5">
-              <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.general.colorTheme') }}</label>
-              <p class="text-meta text-muted-foreground">{{ t('settings.general.colorThemeHint') }}</p>
-              <ColorThemePicker v-model="settings.color_theme" />
-            </div>
+            <AppearanceSettings
+              v-model:mode="settings.theme"
+              v-model:tone="settings.tahoe_tone"
+              v-model:softness="settings.tahoe_softness"
+              v-model:contrast="settings.increase_contrast"
+              v-model:schedule="settings.appearance_schedule"
+            />
             <div class="space-y-1.5">
               <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.general.reduceTransparency') }}</label>
               <AppSelect
