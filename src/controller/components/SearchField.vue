@@ -23,13 +23,15 @@ const query = defineModel<string>({ required: true })
         inputmode="search"
         autocomplete="off"
         :placeholder="placeholder"
+        :aria-label="placeholder"
         class="search-input ui-field w-full rounded-md border border-border bg-background py-1.5 pl-7 pr-7 text-sm outline-none placeholder:text-foreground/40 focus:border-foreground/30"
       />
       <button
         v-if="query.trim()"
         type="button"
-        class="absolute right-1.5 top-1/2 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-foreground/40 hover:text-foreground cursor-pointer"
+        class="absolute right-1.5 top-1/2 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-foreground/40 hover:text-foreground cursor-pointer before:absolute before:-inset-3"
         :title="clearLabel"
+        :aria-label="clearLabel"
         @click="query = ''"
       >
         <X class="h-3.5 w-3.5" :stroke-width="2" />

@@ -1,6 +1,7 @@
 {
   "title": "Lịch",
   "createEvent": "Tạo event",
+  "createEventOn": "Tạo sự kiện vào {date}",
   "reconnect": "Kết nối lại",
   "noAccount": "Chưa có tài khoản Google nào được kết nối.",
   "connectInSettings": "Kết nối trong Settings",

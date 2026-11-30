@@ -223,7 +223,14 @@ function openOnGitHub(pr: PrInboxInfo): void {
               <ExternalLink class="h-3.5 w-3.5" :stroke-width="2" />
             </button>
           </div>
-          <p class="mt-0.5 line-clamp-2 text-sm font-medium break-words">{{ row.pr.title }}</p>
+          <!-- Keyboard twin of the row click (only rows with a session open one). -->
+          <p
+            class="mt-0.5 line-clamp-2 text-sm font-medium break-words rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            :role="row.pr.existing_run_id ? 'button' : undefined"
+            :tabindex="row.pr.existing_run_id ? 0 : undefined"
+            @keydown.enter.prevent="row.pr.existing_run_id && onCard(row)"
+            @keydown.space.prevent="row.pr.existing_run_id && onCard(row)"
+          >{{ row.pr.title }}</p>
 
           <div class="mt-1.5 flex items-end gap-2">
             <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1">

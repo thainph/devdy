@@ -228,7 +228,7 @@ defineExpose({ submit, canSubmit, saving, focus })
             </span>
             <button
               type="button"
-              class="flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full opacity-70 transition-opacity hover:bg-primary/15 hover:opacity-100"
+              class="relative flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full opacity-70 transition-opacity hover:bg-primary/15 hover:opacity-100 before:absolute before:-inset-1"
               :title="t('item.create.dropRunLink')"
               :aria-label="t('item.create.dropRunLink')"
               @click="runId = null"
@@ -302,7 +302,8 @@ defineExpose({ submit, canSubmit, saving, focus })
     <div class="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t border-border/60 px-5 py-2 text-[11px] text-muted-foreground">
       <div class="flex items-center gap-2">
         <ToggleSwitch :checked="keepAdding" size="sm" :label="t('item.create.keepAdding')" @toggle="toggleKeep" />
-        <span class="cursor-pointer select-none" @click="toggleKeep">{{ t('item.create.keepAdding') }}</span>
+        <!-- Mouse convenience only: the switch itself carries the label for AT. -->
+        <span class="cursor-pointer select-none" aria-hidden="true" @click="toggleKeep">{{ t('item.create.keepAdding') }}</span>
       </div>
       <span class="flex items-center gap-1">
         <kbd :class="kbdClass">{{ mod }}↵</kbd> {{ t('item.create.save') }} ·

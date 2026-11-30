@@ -83,7 +83,8 @@ function relativeTime(iso: string): string {
       <span class="flex h-4.5 w-4.5 shrink-0 items-center justify-center">
         <button
           v-if="hasChildren"
-          class="flex h-4.5 w-4.5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+          type="button"
+          class="relative flex h-4.5 w-4.5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground before:absolute before:-inset-[3px]"
           :title="hidden ? t('radar.expandChildren') : t('radar.collapseChildren')"
           :aria-label="hidden ? t('radar.expandChildren') : t('radar.collapseChildren')"
           :aria-expanded="!hidden"

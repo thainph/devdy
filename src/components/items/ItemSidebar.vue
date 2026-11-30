@@ -464,7 +464,7 @@ const groups = computed(() => {
               <button
                 v-if="kind === 'todo'"
                 type="button"
-                class="mt-0.5 flex h-3.5 w-3.5 shrink-0 cursor-pointer items-center justify-center rounded-[4px] border transition-colors"
+                class="relative mt-0.5 flex h-3.5 w-3.5 shrink-0 cursor-pointer items-center justify-center rounded-[4px] border transition-colors before:absolute before:-inset-[5px]"
                 :class="row.done
                   ? 'border-primary bg-primary text-primary-foreground'
                   : 'border-muted-foreground/40 hover:border-primary'"

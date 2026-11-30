@@ -84,10 +84,13 @@ const ramFloor = computed(() => Math.max(1, ...(r.value?.ramHistory ?? [])) * 1.
         @click.stop="emit('open', 'leftovers')"
       >
         <TriangleAlert class="h-3 w-3 shrink-0 text-warning" :stroke-width="2" aria-hidden="true" />
-        <span
-          class="min-w-0 flex-1 truncate text-[11px] font-semibold"
+        <!-- The strip's click target for the keyboard; the row click (mouse) bubbles the same way. -->
+        <button
+          type="button"
+          class="min-w-0 flex-1 cursor-pointer truncate rounded-sm text-left text-[11px] font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           :title="r.staleWorktreeCount ? t('dashboard.stat.resources.staleWorktrees', { n: r.staleWorktreeCount }, r.staleWorktreeCount) : undefined"
-        >{{ t('dashboard.stat.resources.orphans', { n: r.orphanCount }, r.orphanCount) }}</span>
+          @keydown.stop
+        >{{ t('dashboard.stat.resources.orphans', { n: r.orphanCount }, r.orphanCount) }}</button>
         <Button variant="outline" size="xs" class="h-5 px-1.5 text-[10px]" :disabled="busy" :title="t('dashboard.stat.resources.cleanTitle')" @click.stop="emit('clean')" @keydown.stop>
           {{ t('dashboard.stat.resources.clean') }}
         </Button>
