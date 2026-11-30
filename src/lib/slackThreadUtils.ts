@@ -102,13 +102,13 @@ export function initials(name: string): string {
   return letters.join('').toUpperCase()
 }
 
-/** Avatar backgrounds: the app's solid chip tones (components/ui/Badge.vue). */
+/** Avatar backgrounds (white initials): fixed hues, each ≥4.5:1 against white. */
 export const AVATAR_TONES = [
   'bg-slate-600',
   'bg-blue-600',
-  'bg-emerald-600',
+  'bg-emerald-700',
   'bg-red-600',
-  'bg-amber-600',
+  'bg-amber-700',
   'bg-violet-600',
   'bg-indigo-600',
 ]

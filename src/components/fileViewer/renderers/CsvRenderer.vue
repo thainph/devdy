@@ -57,7 +57,7 @@ onMounted(injectReady)
           <Button size="xs" variant="outline" @click="viewer.mode = 'code'">{{ t('files.viewer.viewAsText') }}</Button>
         </div>
         <p v-if="error" class="text-xs text-destructive">{{ error }}</p>
-        <p v-if="!csvRows.length" class="text-xs text-foreground/50">
+        <p v-if="!csvRows.length" class="text-xs text-subtle-foreground">
           {{ t('files.viewer.csvEmpty') }}
         </p>
         <table
@@ -68,7 +68,7 @@ onMounted(injectReady)
           <thead>
             <tr>
               <th
-                class="sticky top-0 z-[1] select-none text-right tabular-nums w-12 px-2 py-1 border border-border bg-card text-foreground/30"
+                class="sticky top-0 z-[1] select-none text-right tabular-nums w-12 px-2 py-1 border border-border bg-card text-subtle-foreground"
               ></th>
               <th
                 v-for="col in csvColumnCount"
@@ -80,7 +80,7 @@ onMounted(injectReady)
           <tbody>
             <tr v-for="(r, ri) in csvRows.slice(1)" :key="ri" class="even:bg-muted/20">
               <td
-                class="select-none text-right tabular-nums px-2 py-1 border border-border bg-card text-foreground/30"
+                class="select-none text-right tabular-nums px-2 py-1 border border-border bg-card text-subtle-foreground"
               >{{ ri + 1 }}</td>
               <td
                 v-for="col in csvColumnCount"

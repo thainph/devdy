@@ -26,8 +26,8 @@ function baseName(path: string): string {
       :class="[
         item.path ? 'cursor-pointer' : 'cursor-default',
         variant === 'inside'
-          ? 'text-foreground/55 hover:text-foreground/80'
-          : 'text-foreground/45 hover:text-foreground/70',
+          ? 'text-subtle-foreground hover:text-foreground/80'
+          : 'text-subtle-foreground hover:text-foreground/70',
       ]"
       :title="item.path ? 'Open ' + item.path : undefined"
       :disabled="!item.path"

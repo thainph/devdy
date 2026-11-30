@@ -388,7 +388,7 @@ async function handleExport(skill: Skill) {
             </Badge>
           </template>
         </span>
-        <span v-if="row.skill.description" class="mt-1 truncate text-[11px] text-muted-foreground/70">
+        <span v-if="row.skill.description" class="mt-1 truncate text-[11px] text-subtle-foreground">
           {{ row.skill.description }}
         </span>
       </template>

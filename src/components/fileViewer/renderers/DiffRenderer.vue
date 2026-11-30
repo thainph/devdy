@@ -53,10 +53,10 @@ function toggle(index: number) {
               'bg-destructive/10': line.kind === 'del',
             }"
           >
-            <span class="w-9 shrink-0 px-1 text-right text-foreground/30">{{
+            <span class="w-9 shrink-0 px-1 text-right text-subtle-foreground">{{
               line.oldNo ?? ''
             }}</span>
-            <span class="w-9 shrink-0 px-1 text-right text-foreground/30 border-r border-border">{{
+            <span class="w-9 shrink-0 px-1 text-right text-subtle-foreground border-r border-border">{{
               line.newNo ?? ''
             }}</span>
             <span class="w-4 shrink-0 text-center">{{

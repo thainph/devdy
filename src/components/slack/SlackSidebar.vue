@@ -302,7 +302,7 @@ function rowAgeTitle(th: SlackThreadSummary): string {
 
       <div v-if="emptyStore && !error" class="px-3 py-8 text-center">
         <p class="text-xs text-muted-foreground">{{ t('slackThread.sidebar.empty') }}</p>
-        <p class="mt-1 text-[11px] text-muted-foreground/70">{{ t('slackThread.sidebar.emptyHint') }}</p>
+        <p class="mt-1 text-[11px] text-subtle-foreground">{{ t('slackThread.sidebar.emptyHint') }}</p>
       </div>
       <div v-else-if="threads.length === 0" class="px-3 py-8 text-center text-[11px] text-muted-foreground">
         <p>{{ t('slackThread.sidebar.noResults') }}</p>
@@ -385,7 +385,7 @@ function rowAgeTitle(th: SlackThreadSummary): string {
                       {{ th.newCount }}
                     </span>
                     <span
-                      class="shrink-0 text-[10px] tabular-nums text-muted-foreground/80"
+                      class="shrink-0 text-[10px] tabular-nums text-muted-foreground"
                       :title="rowAgeTitle(th)"
                     >
                       {{ rowAge(th) }}

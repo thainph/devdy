@@ -27,7 +27,7 @@ onUnmounted(() => observer?.disconnect())
 <template>
   <div class="space-y-3">
     <div v-for="group in COLOR_THEME_GROUPS" :key="group" class="space-y-1.5">
-      <p class="text-[10px] font-medium uppercase tracking-wider text-muted-foreground/80">
+      <p class="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
         {{ t(`settings.general.colorGroup.${group}`) }}
       </p>
       <div class="grid grid-cols-3 gap-1.5">

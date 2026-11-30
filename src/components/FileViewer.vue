@@ -152,16 +152,16 @@ defineExpose({ onRevealInFolder, onOpenInApp })
       <!-- Font size controls -->
       <div v-if="(content || selectedRenderer === 'largeText' || selectedRenderer === 'hex') && !htmlPreview" class="flex items-center rounded-md border border-border overflow-hidden shrink-0">
         <button
-          class="flex items-center justify-center h-7 w-7 text-foreground/60 hover:text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default"
+          class="flex items-center justify-center h-7 w-7 text-subtle-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default"
           :title="t('files.viewer.smallerFont')"
           :disabled="fontSize <= FONT_MIN"
           @click="bumpFontSize(-1)"
         >
           <AArrowDown class="h-3.5 w-3.5" :stroke-width="1.75" />
         </button>
-        <span class="px-1.5 text-[10px] tabular-nums text-foreground/50 border-x border-border select-none">{{ fontSize }}</span>
+        <span class="px-1.5 text-[10px] tabular-nums text-subtle-foreground border-x border-border select-none">{{ fontSize }}</span>
         <button
-          class="flex items-center justify-center h-7 w-7 text-foreground/60 hover:text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default"
+          class="flex items-center justify-center h-7 w-7 text-subtle-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default"
           :title="t('files.viewer.largerFont')"
           :disabled="fontSize >= FONT_MAX"
           @click="bumpFontSize(1)"
@@ -172,7 +172,7 @@ defineExpose({ onRevealInFolder, onOpenInApp })
       <!-- Zoom controls (images & PDF) — mirrors the font-size group for consistency -->
       <div v-if="kind === 'image' || kind === 'pdf'" class="flex items-center rounded-md border border-border overflow-hidden shrink-0">
         <button
-          class="flex items-center justify-center h-7 w-7 text-foreground/60 hover:text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default"
+          class="flex items-center justify-center h-7 w-7 text-subtle-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default"
           :title="t('files.viewer.zoomOut')"
           :disabled="zoom <= ZOOM_MIN"
           @click="zoomOut"
@@ -180,12 +180,12 @@ defineExpose({ onRevealInFolder, onOpenInApp })
           <ZoomOut class="h-3.5 w-3.5" :stroke-width="1.75" />
         </button>
         <button
-          class="px-1.5 h-7 text-[10px] tabular-nums text-foreground/60 hover:text-foreground border-x border-border select-none cursor-pointer min-w-[3rem]"
+          class="px-1.5 h-7 text-[10px] tabular-nums text-subtle-foreground hover:text-foreground border-x border-border select-none cursor-pointer min-w-[3rem]"
           :title="t('files.viewer.resetZoom')"
           @click="resetZoom"
         >{{ Math.round(zoom * 100) }}%</button>
         <button
-          class="flex items-center justify-center h-7 w-7 text-foreground/60 hover:text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default"
+          class="flex items-center justify-center h-7 w-7 text-subtle-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default"
           :title="t('files.viewer.zoomIn')"
           :disabled="zoom >= ZOOM_MAX"
           @click="zoomIn"
@@ -335,18 +335,18 @@ defineExpose({ onRevealInFolder, onOpenInApp })
       v-if="searchOpen"
       class="absolute top-14 right-4 z-20 flex items-center gap-1 rounded-md border border-border bg-card px-1.5 py-1 shadow-lg shadow-black/30"
     >
-      <Search class="h-3.5 w-3.5 text-foreground/40 shrink-0" :stroke-width="1.75" />
+      <Search class="h-3.5 w-3.5 text-subtle-foreground shrink-0" :stroke-width="1.75" />
       <input
         ref="searchInputEl"
         v-model="searchQuery"
         type="text"
         :placeholder="t('files.viewer.searchPlaceholder')"
-        class="w-44 bg-transparent text-xs text-foreground placeholder:text-foreground/40 outline-none"
+        class="w-44 bg-transparent text-xs text-foreground placeholder:text-subtle-foreground outline-none"
         @keydown.enter.exact.prevent="gotoMatch(1)"
         @keydown.shift.enter.prevent="gotoMatch(-1)"
         @keydown.esc.prevent="closeSearch"
       />
-      <span class="text-[10px] tabular-nums text-foreground/50 select-none shrink-0 min-w-[3rem] text-right">
+      <span class="text-[10px] tabular-nums text-subtle-foreground select-none shrink-0 min-w-[3rem] text-right">
         {{ searchQuery ? `${currentMatch}/${matchCount}` : '' }}
       </span>
       <Button
@@ -387,10 +387,10 @@ defineExpose({ onRevealInFolder, onOpenInApp })
     <div ref="viewerBodyEl" class="flex-1 overflow-auto min-h-0" @scroll="clearTranslateTrigger">
       <div v-if="loading" class="p-4 text-xs text-muted-foreground">{{ t('common.loading') }}</div>
       <div v-else-if="error" class="p-6 flex flex-col items-center gap-3 text-center">
-        <FileQuestion class="h-10 w-10 text-foreground/30" :stroke-width="1.5" />
+        <FileQuestion class="h-10 w-10 text-subtle-foreground" :stroke-width="1.5" />
         <div>
           <p class="text-sm font-medium text-destructive mb-1">{{ t('files.viewer.couldNotOpen') }}</p>
-          <p class="text-xs text-foreground/50 font-mono break-all max-w-md">{{ error }}</p>
+          <p class="text-xs text-subtle-foreground font-mono break-all max-w-md">{{ error }}</p>
         </div>
         <div class="flex gap-2">
           <Button size="sm" @click="onOpenInApp">
@@ -407,7 +407,7 @@ defineExpose({ onRevealInFolder, onOpenInApp })
         <FileWarning class="h-12 w-12 text-warning/70" :stroke-width="1.5" />
         <div>
           <p class="text-sm font-medium text-foreground/80 mb-1">{{ t('files.viewer.tooLarge') }}</p>
-          <p class="text-xs text-foreground/50 max-w-md">{{ t('files.viewer.tooLargeHint') }}</p>
+          <p class="text-xs text-subtle-foreground max-w-md">{{ t('files.viewer.tooLargeHint') }}</p>
         </div>
         <div class="flex gap-2">
           <Button size="sm" @click="onOpenInVscode">

@@ -90,7 +90,7 @@ function previewOf(note: NoteSummary): string {
     />
 
     <main class="flex-1 min-h-0 overflow-auto px-3 pt-3 pb-24">
-      <div v-if="notes === null && failed" class="flex flex-col items-center gap-3 py-10 text-sm text-foreground/50">
+      <div v-if="notes === null && failed" class="flex flex-col items-center gap-3 py-10 text-sm text-subtle-foreground">
         {{ t('controller.data.loadFailed') }}
         <Button
           variant="outline"
@@ -99,10 +99,10 @@ function previewOf(note: NoteSummary): string {
           {{ t('controller.data.retry') }}
         </Button>
       </div>
-      <p v-else-if="notes === null" class="flex items-center justify-center gap-2 py-10 text-sm text-foreground/50">
+      <p v-else-if="notes === null" class="flex items-center justify-center gap-2 py-10 text-sm text-subtle-foreground">
         <Loader2 class="h-4 w-4 animate-spin" :stroke-width="2" /> {{ t('controller.data.loading') }}
       </p>
-      <p v-else-if="!notes.length" class="py-10 text-center text-sm text-foreground/50">
+      <p v-else-if="!notes.length" class="py-10 text-center text-sm text-subtle-foreground">
         {{ searching ? t('controller.notes.noResults') : t('controller.notes.empty') }}
       </p>
       <div v-else class="ui-card overflow-hidden rounded-xl border border-border bg-card">

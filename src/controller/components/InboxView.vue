@@ -119,10 +119,10 @@ function recentLabel(run: RunInfo): string {
 
     <main class="flex-1 min-h-0 overflow-auto">
       <!-- ── Waiting for you ─────────────────────────────────────────────── -->
-      <h2 class="px-3 pt-3 pb-1.5 text-[10px] font-medium uppercase tracking-wider text-foreground/50">
+      <h2 class="px-3 pt-3 pb-1.5 text-[10px] font-medium uppercase tracking-wider text-subtle-foreground">
         {{ t('controller.inbox.waiting', { count: pending.length }) }}
       </h2>
-      <p v-if="!pending.length" class="px-3 py-4 text-center text-sm text-foreground/50">
+      <p v-if="!pending.length" class="px-3 py-4 text-center text-sm text-subtle-foreground">
         {{ isActive ? t('controller.inbox.nothingWaiting') : t('controller.inbox.loading') }}
       </p>
       <div v-else class="px-3 space-y-3">
@@ -141,11 +141,11 @@ function recentLabel(run: RunInfo): string {
 
       <!-- ── Recent sessions ─────────────────────────────────────────────── -->
       <h2
-        class="mt-4 px-3 pt-3 pb-1.5 text-[10px] font-medium uppercase tracking-wider text-foreground/50 border-t border-border/40"
+        class="mt-4 px-3 pt-3 pb-1.5 text-[10px] font-medium uppercase tracking-wider text-subtle-foreground border-t border-border/40"
       >
         {{ t('controller.inbox.recent') }}
       </h2>
-      <p v-if="!recent.length" class="px-3 py-4 text-center text-sm text-foreground/50">
+      <p v-if="!recent.length" class="px-3 py-4 text-center text-sm text-subtle-foreground">
         {{ t('controller.inbox.noneRecent') }}
       </p>
       <button
@@ -166,12 +166,12 @@ function recentLabel(run: RunInfo): string {
           class="shrink-0 h-4 w-4 text-success"
           :stroke-width="2"
         />
-        <CircleSlash v-else class="shrink-0 h-4 w-4 text-foreground/40" :stroke-width="2" />
+        <CircleSlash v-else class="shrink-0 h-4 w-4 text-subtle-foreground" :stroke-width="2" />
         <span class="min-w-0 flex-1">
           <span class="block text-sm truncate" :class="isUnread(run, !!hasSeenState) && 'font-semibold'">
             {{ runTitle(run, run.id) }}
           </span>
-          <span class="block text-[10px] text-foreground/45 truncate">{{ recentLabel(run) }}</span>
+          <span class="block text-[10px] text-subtle-foreground truncate">{{ recentLabel(run) }}</span>
         </span>
         <span
           v-if="isUnread(run, !!hasSeenState)"

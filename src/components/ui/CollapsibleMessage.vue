@@ -114,7 +114,7 @@ onBeforeUnmount(() => ro?.disconnect())
     <div v-if="!disabled && overflowing" ref="toggleRef" class="flex mt-1" :class="alignClass">
       <button
         type="button"
-        class="inline-flex items-center gap-1 text-xs text-foreground/50 hover:text-foreground transition-colors cursor-pointer"
+        class="inline-flex items-center gap-1 text-xs text-subtle-foreground hover:text-foreground transition-colors cursor-pointer"
         @click="onToggle"
       >
         <ChevronDown class="h-3.5 w-3.5 transition-transform" :class="expanded ? 'rotate-180' : ''" :stroke-width="2" />

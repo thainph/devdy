@@ -780,7 +780,7 @@ function onKeydown(e: KeyboardEvent): void {
           <FileText class="h-3.5 w-3.5 shrink-0 opacity-60" :stroke-width="2" />
           <span class="truncate font-mono">{{ file.name }}</span>
           <button
-            class="h-4 w-4 rounded-full flex items-center justify-center text-foreground/50 hover:text-foreground hover:bg-background cursor-pointer shrink-0"
+            class="h-4 w-4 rounded-full flex items-center justify-center text-subtle-foreground hover:text-foreground hover:bg-background cursor-pointer shrink-0"
             :title="t('controller.composer.removeFile')"
             @click="removePendingFile(file.id)"
           >
@@ -792,7 +792,7 @@ function onKeydown(e: KeyboardEvent): void {
       <input ref="fileInputEl" type="file" multiple class="hidden" @change="onPickFiles" />
 
       <!-- Prompt card -->
-      <div class="ui-field relative rounded-lg border border-border bg-background focus-within:ring-1 focus-within:ring-ring transition-colors">
+      <div class="ui-field relative rounded-lg border border-input-border bg-background focus-within:ring-1 focus-within:ring-ring transition-colors">
         <textarea
           ref="composerEl"
           v-model="text"

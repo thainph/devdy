@@ -69,7 +69,7 @@ async function save() {
         <AlertCircle class="h-3 w-3 shrink-0" :stroke-width="2" />{{ error || saveError }}
       </p>
     </div>
-    <p class="text-[11px] text-muted-foreground/80">{{ t('remote.password.hint') }}</p>
+    <p class="text-[11px] text-muted-foreground">{{ t('remote.password.hint') }}</p>
     <div class="flex items-center gap-2">
       <Button type="submit" size="sm" :disabled="!canSave">
         <Loader2 v-if="saving" class="h-3.5 w-3.5 animate-spin" :stroke-width="1.75" />

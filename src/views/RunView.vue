@@ -4799,7 +4799,7 @@ function handleRefInput(val: string) {
                   <!-- Second line (not dense): owner/repo #N or N workers · account (· model when comfortable) -->
                   <span
                     v-if="historyDensity !== 'dense'"
-                    class="flex min-w-0 items-center gap-[5px] text-[11px] leading-tight text-muted-foreground/85"
+                    class="flex min-w-0 items-center gap-[5px] text-[11px] leading-tight text-muted-foreground"
                     :class="{ invisible: !runStarted(run) && !runRefText(run) }"
                   >
                     <span v-if="runRefText(run)" class="min-w-0 truncate font-mono text-[10.5px]">{{ runRefText(run) }}</span>
@@ -4816,7 +4816,7 @@ function handleRefInput(val: string) {
                   </span>
                   <span
                     v-if="historyDensity === 'comfortable'"
-                    class="font-mono text-[10px] text-muted-foreground/75"
+                    class="font-mono text-[10px] text-muted-foreground"
                     :title="t('run.lastActivity')"
                   >{{ runTimestamp(runActivityAt(run)) }}</span>
                 </span>
@@ -4912,7 +4912,7 @@ function handleRefInput(val: string) {
           <div class="text-center max-w-xs">
             <MessageSquare class="h-10 w-10 text-foreground/20 mx-auto mb-4" :stroke-width="1" />
             <p class="text-sm font-medium text-foreground/70 mb-1.5">{{ t('run.noSessionsYet') }}</p>
-            <p class="text-xs text-foreground/40 leading-relaxed mb-4">
+            <p class="text-xs text-subtle-foreground leading-relaxed mb-4">
               {{ t('run.createNewSessionHint') }}
             </p>
             <Button :disabled="creatingSession" @click="handleNewSession">
@@ -4937,15 +4937,15 @@ function handleRefInput(val: string) {
             <!-- h-8: same row height as the rail tab bar and the AI Result
                  header, so all three border lines meet up. -->
             <div class="run-titlebar flex items-center gap-2 px-3 h-8 bg-card border-b border-border shrink-0">
-              <FileText class="h-3.5 w-3.5 text-foreground/40" :stroke-width="1.5" />
-              <span class="text-[11px] font-mono text-foreground/60">{{ t('run.content') }}</span>
+              <FileText class="h-3.5 w-3.5 text-subtle-foreground" :stroke-width="1.5" />
+              <span class="text-[11px] font-mono text-subtle-foreground">{{ t('run.content') }}</span>
             </div>
             <div class="flex-1 min-h-0 overflow-auto p-4">
               <template v-if="!currentRunId">
                 <div class="flex items-center justify-center h-full">
                   <div class="text-center">
                     <FileText class="h-8 w-8 text-foreground/20 mx-auto mb-3" :stroke-width="1" />
-                    <p class="text-xs text-foreground/30 font-mono">{{ t('run.fetchToBegin') }}</p>
+                    <p class="text-xs text-subtle-foreground font-mono">{{ t('run.fetchToBegin') }}</p>
                   </div>
                 </div>
               </template>
@@ -4958,7 +4958,7 @@ function handleRefInput(val: string) {
               <template v-else-if="inputContentError">
                 <div class="text-xs text-destructive">
                   <p class="font-medium mb-1">{{ t('run.couldNotLoadContent') }}</p>
-                  <p class="text-foreground/60">{{ inputContentError }}</p>
+                  <p class="text-subtle-foreground">{{ inputContentError }}</p>
                 </div>
               </template>
               <template v-else-if="inputContent">
@@ -4972,7 +4972,7 @@ function handleRefInput(val: string) {
                 />
               </template>
               <template v-else>
-                <p class="text-xs text-foreground/40">{{ t('run.noContentAvailable') }}</p>
+                <p class="text-xs text-subtle-foreground">{{ t('run.noContentAvailable') }}</p>
               </template>
             </div>
           </div>
@@ -5028,7 +5028,7 @@ function handleRefInput(val: string) {
                     aria-hidden="true"
                   />
                 </Button>
-                <MessageSquare v-else class="h-3.5 w-3.5 text-foreground/40 shrink-0" :stroke-width="1.5" />
+                <MessageSquare v-else class="h-3.5 w-3.5 text-subtle-foreground shrink-0" :stroke-width="1.5" />
                 <span class="text-xs font-medium text-foreground/90 truncate">
                   {{ currentRun ? runLabel(currentRun) : t('run.noRunSelected') }}
                 </span>
@@ -5047,7 +5047,7 @@ function handleRefInput(val: string) {
                     v-if="canToggleContent"
                     type="button"
                     class="flex items-center gap-1 rounded h-6 px-1.5 text-[11px] font-medium transition-colors cursor-pointer"
-                    :class="contentVisible ? 'bg-primary/15 text-primary' : 'text-foreground/50 hover:text-foreground/80 hover:bg-accent/60'"
+                    :class="contentVisible ? 'bg-primary/15 text-primary' : 'text-subtle-foreground hover:text-foreground/80 hover:bg-accent/60'"
                     :title="t('run.toggleContentPanel')"
                     :aria-label="t('run.toggleContentPanel')"
                     :aria-pressed="contentVisible"
@@ -5151,7 +5151,7 @@ function handleRefInput(val: string) {
                   class="markdown-output text-sm leading-relaxed text-foreground"
                   @click="onProseClick"
                 />
-                <div v-if="currentStatus === 'running'" class="text-emerald-500 dark:text-emerald-400 animate-pulse mt-1 select-none font-mono text-xs">▌</div>
+                <div v-if="currentStatus === 'running'" class="text-success animate-pulse mt-1 select-none font-mono text-xs">▌</div>
               </template>
             </div>
 
@@ -5163,11 +5163,11 @@ function handleRefInput(val: string) {
                   <p class="text-xs font-medium text-warning/80 font-mono mb-1">{{ t('run.notRun') }}</p>
                   <!-- A fresh session needs a typed goal; an issue/PR can Run on its
                        default prompt. -->
-                  <p class="text-[11px] text-foreground/40 leading-relaxed">
+                  <p class="text-[11px] text-subtle-foreground leading-relaxed">
                     {{ currentIsSession ? t('run.notRunSessionHint') : t('run.notRunHint') }}
                   </p>
                 </template>
-                <p v-else class="text-xs text-foreground/30 font-mono">
+                <p v-else class="text-xs text-subtle-foreground font-mono">
                   {{ t('run.fetchIssueOrPrThenRun') }}
                 </p>
               </div>
@@ -5317,7 +5317,7 @@ function handleRefInput(val: string) {
                 <FileText class="h-3.5 w-3.5 shrink-0 opacity-60" :stroke-width="2" />
                 <span class="truncate font-mono">{{ file.name }}</span>
                 <button
-                  class="h-4 w-4 rounded-full flex items-center justify-center text-foreground/50 hover:text-foreground hover:bg-background cursor-pointer shrink-0"
+                  class="h-4 w-4 rounded-full flex items-center justify-center text-subtle-foreground hover:text-foreground hover:bg-background cursor-pointer shrink-0"
                   :title="t('run.removeFile')"
                   @click="removePendingFile(file.id)"
                 >
@@ -5337,7 +5337,7 @@ function handleRefInput(val: string) {
                 :rate-limit="contextRateLimit"
                 @compact="sendSlashCommand('/compact')"
               />
-              <span v-if="contextTokens > 0" class="shrink-0 text-[10px] text-muted-foreground/40">·</span>
+              <span v-if="contextTokens > 0" class="shrink-0 text-[10px] text-subtle-foreground">·</span>
               <BudgetBadge />
             </div>
 
@@ -5588,7 +5588,7 @@ function handleRefInput(val: string) {
           <span class="font-mono">{{ loadedRunEngine || t('run.currentEngine') }}</span>.
           {{ t('run.handoffQuestion') }}
         </p>
-        <ul class="list-disc pl-4 text-foreground/60 space-y-0.5">
+        <ul class="list-disc pl-4 text-subtle-foreground space-y-0.5">
           <li>{{ t('run.handoffContinueBullet', { engine: handoffTarget }) }}</li>
           <li>{{ t('run.handoffNewBullet') }}</li>
         </ul>

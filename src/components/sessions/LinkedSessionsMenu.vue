@@ -65,7 +65,7 @@ function rowTitle(link: SessionLink): string {
     </template>
     <div class="w-[22rem]">
       <!-- Linked sessions -->
-      <div class="px-2.5 pb-0.5 pt-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/70">
+      <div class="px-2.5 pb-0.5 pt-1 text-[10px] font-medium uppercase tracking-wider text-subtle-foreground">
         {{ t('sessionLink.label') }}
       </div>
       <p v-if="links.length === 0" class="px-2.5 py-1.5 text-[11px] text-muted-foreground" @click.stop>

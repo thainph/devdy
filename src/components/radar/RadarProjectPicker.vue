@@ -83,7 +83,7 @@ async function onOpen(open: boolean) {
         <input
           ref="searchEl"
           v-model="query"
-          class="w-full h-8 rounded border border-border bg-background pl-7 pr-2 text-xs outline-none focus:border-primary/50"
+          class="w-full h-8 rounded border border-input-border bg-background pl-7 pr-2 text-xs outline-none focus:border-primary/50"
           :placeholder="t('radar.projectPicker.search')"
         >
       </div>

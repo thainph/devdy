@@ -119,11 +119,11 @@ const row = 'flex items-center gap-2.5 px-3 py-2.5 border-b border-border/60 las
     </Banner>
 
     <main class="flex-1 min-h-0 overflow-auto px-3 py-3">
-      <div v-if="!form && failed" class="flex flex-col items-center gap-3 py-10 text-sm text-foreground/50">
+      <div v-if="!form && failed" class="flex flex-col items-center gap-3 py-10 text-sm text-subtle-foreground">
         {{ t('controller.data.loadFailed') }}
         <Button variant="outline" @click="emit('load')">{{ t('controller.data.retry') }}</Button>
       </div>
-      <p v-else-if="!form" class="flex items-center justify-center gap-2 py-10 text-sm text-foreground/50">
+      <p v-else-if="!form" class="flex items-center justify-center gap-2 py-10 text-sm text-subtle-foreground">
         <Loader2 class="h-4 w-4 animate-spin" :stroke-width="2" /> {{ t('controller.data.loading') }}
       </p>
 

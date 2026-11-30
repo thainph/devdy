@@ -242,13 +242,13 @@ function workerTooltip(w: ConductorWorker): string {
             <span
               v-if="density !== 'comfortable'"
               class="shrink-0 font-mono text-[10px]"
-              :class="isRunning(w) ? 'text-info/80' : 'text-muted-foreground/70'"
+              :class="isRunning(w) ? 'text-info/80' : 'text-subtle-foreground'"
             >{{ workerTime(w) }}</span>
           </div>
           <!-- Compact: "project · account · model" (model without "claude-"). -->
           <p
             v-if="density === 'compact'"
-            class="mt-0.5 pl-5 truncate text-[10px] leading-tight text-muted-foreground/70"
+            class="mt-0.5 pl-5 truncate text-[10px] leading-tight text-subtle-foreground"
           >
             <span
               v-if="workerProjectName(w)"
@@ -258,7 +258,7 @@ function workerTooltip(w: ConductorWorker): string {
           <!-- Comfortable meta: account + model badges + short id. -->
           <div
             v-else-if="density === 'comfortable'"
-            class="mt-2 pl-6 pr-3 flex items-center gap-1.5 text-[10px] text-muted-foreground/70"
+            class="mt-2 pl-6 pr-3 flex items-center gap-1.5 text-[10px] text-subtle-foreground"
           >
             <span
               v-if="workerProjectName(w)"

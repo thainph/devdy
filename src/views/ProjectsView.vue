@@ -352,7 +352,7 @@ async function handleOpenInFolder(project: { path: string }) {
       >
         <SearchX class="h-4 w-4 shrink-0" :stroke-width="1.75" />
         <span>{{ t('projects.noMatch') }}</span>
-        <span class="text-muted-foreground/50">·</span>
+        <span class="text-subtle-foreground">·</span>
         <button type="button" class="font-medium text-primary hover:underline cursor-pointer" @click="search = ''">
           {{ t('projects.clearSearch') }}
         </button>
@@ -378,7 +378,7 @@ async function handleOpenInFolder(project: { path: string }) {
                Hidden while searching — reordering a filtered subset is ambiguous. -->
           <button
             v-if="!searching"
-            class="absolute top-1.5 right-1.5 z-10 flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground/50 hover:text-foreground hover:bg-accent group-hover:opacity-100 transition-all cursor-grab active:cursor-grabbing touch-none"
+            class="absolute top-1.5 right-1.5 z-10 flex h-6 w-6 items-center justify-center rounded-md text-subtle-foreground hover:text-foreground hover:bg-accent group-hover:opacity-100 transition-all cursor-grab active:cursor-grabbing touch-none"
             :class="dragFrom === index ? 'opacity-100 text-foreground' : 'opacity-0'"
             :title="t('projects.dragToReorder')"
             @click.stop

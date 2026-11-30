@@ -424,13 +424,13 @@ function onKeydown(e: KeyboardEvent) {
           >
             {{ headerTitle }}<span v-if="context" class="font-normal text-muted-foreground"> · {{ context }}</span>
           </h2>
-          <p v-if="isPlan" class="text-xs text-foreground/60 mt-0.5">
+          <p v-if="isPlan" class="text-xs text-subtle-foreground mt-0.5">
             {{ t('permission.planReviewHint') }}
           </p>
-          <p v-else-if="!isQuestions && request.description" class="text-xs text-foreground/60 mt-0.5">
+          <p v-else-if="!isQuestions && request.description" class="text-xs text-subtle-foreground mt-0.5">
             {{ request.description }}
           </p>
-          <p v-else-if="!isQuestions" class="text-xs text-foreground/60 mt-0.5">
+          <p v-else-if="!isQuestions" class="text-xs text-subtle-foreground mt-0.5">
             {{ t('permission.allowHint') }}
           </p>
         </div>
@@ -451,7 +451,7 @@ function onKeydown(e: KeyboardEvent) {
               v-if="currentQuestion.header"
               class="text-[10px] uppercase tracking-wider rounded bg-info/15 text-info px-1.5 py-0.5"
             >{{ currentQuestion.header }}</span>
-            <span class="text-[10px] uppercase tracking-wider text-foreground/50">
+            <span class="text-[10px] uppercase tracking-wider text-subtle-foreground">
               {{ currentQuestion.multiSelect ? t('permission.selectAll') : t('permission.selectOne') }}
             </span>
           </div>
@@ -508,7 +508,7 @@ function onKeydown(e: KeyboardEvent) {
             type="text"
             :data-flat="otherIndex"
             :placeholder="t('permission.otherPlaceholder')"
-            class="w-full rounded-md border border-border bg-foreground/5 px-3.5 py-2.5 text-sm text-foreground placeholder:text-foreground/40 focus:border-primary focus:outline-none"
+            class="w-full rounded-md border border-border bg-foreground/5 px-3.5 py-2.5 text-sm text-foreground placeholder:text-subtle-foreground focus:border-primary focus:outline-none"
             :class="isOtherFocused() ? 'ring-2 ring-primary/60 ring-offset-1 ring-offset-card' : ''"
             @focus="focusedIndex = otherIndex"
           />
@@ -531,9 +531,9 @@ function onKeydown(e: KeyboardEvent) {
 
       <div v-else class="flex-1 min-h-0 px-5 py-4 space-y-3 overflow-auto">
         <div class="flex items-center gap-2 flex-wrap">
-          <span class="text-[10px] uppercase tracking-wider text-foreground/40">{{ t('permission.tool') }}</span>
+          <span class="text-[10px] uppercase tracking-wider text-subtle-foreground">{{ t('permission.tool') }}</span>
           <span class="font-mono text-sm text-primary">{{ request.display_name || request.tool_name }}</span>
-          <span v-if="filePath" class="font-mono text-xs text-foreground/50 truncate">{{ filePath }}</span>
+          <span v-if="filePath" class="font-mono text-xs text-subtle-foreground truncate">{{ filePath }}</span>
         </div>
 
         <!-- Diff view for Edit / MultiEdit / Write -->
@@ -543,24 +543,24 @@ function onKeydown(e: KeyboardEvent) {
             :key="i"
             class="rounded-md border border-border overflow-hidden font-mono text-[11px] leading-relaxed"
           >
-            <div v-if="part.before" class="bg-red-500/10 dark:bg-red-500/5">
+            <div v-if="part.before" class="bg-destructive/10">
               <div
                 v-for="(ln, li) in splitLines(part.before)"
                 :key="'b' + li"
                 class="flex"
               >
-                <span class="select-none w-5 text-center text-red-600 dark:text-red-400/70 bg-red-500/15 dark:bg-red-500/10 shrink-0">-</span>
-                <span class="px-2 text-red-700 dark:text-red-200/90 whitespace-pre-wrap break-words">{{ ln || ' ' }}</span>
+                <span class="select-none w-5 text-center text-destructive bg-destructive/15 shrink-0">-</span>
+                <span class="px-2 text-foreground whitespace-pre-wrap break-words">{{ ln || ' ' }}</span>
               </div>
             </div>
-            <div v-if="part.after" class="bg-emerald-500/10 dark:bg-emerald-500/5">
+            <div v-if="part.after" class="bg-success/10">
               <div
                 v-for="(ln, li) in splitLines(part.after)"
                 :key="'a' + li"
                 class="flex"
               >
-                <span class="select-none w-5 text-center text-emerald-600 dark:text-emerald-400/70 bg-emerald-500/15 dark:bg-emerald-500/10 shrink-0">+</span>
-                <span class="px-2 text-emerald-700 dark:text-emerald-100/90 whitespace-pre-wrap break-words">{{ ln || ' ' }}</span>
+                <span class="select-none w-5 text-center text-success bg-success/15 shrink-0">+</span>
+                <span class="px-2 text-foreground whitespace-pre-wrap break-words">{{ ln || ' ' }}</span>
               </div>
             </div>
           </div>
@@ -571,12 +571,12 @@ function onKeydown(e: KeyboardEvent) {
           v-else-if="commandPreview"
           class="rounded-md bg-foreground/5 border border-border px-3 py-2"
         >
-          <div class="text-[10px] uppercase tracking-wider text-foreground/40 mb-1">{{ t('permission.commandTarget') }}</div>
+          <div class="text-[10px] uppercase tracking-wider text-subtle-foreground mb-1">{{ t('permission.commandTarget') }}</div>
           <pre class="text-xs font-mono text-foreground whitespace-pre-wrap break-words">{{ commandPreview }}</pre>
         </div>
 
         <details class="rounded-md bg-foreground/5 border border-border">
-          <summary class="px-3 py-2 text-xs text-foreground/60 cursor-pointer select-none">{{ t('permission.fullInput') }}</summary>
+          <summary class="px-3 py-2 text-xs text-subtle-foreground cursor-pointer select-none">{{ t('permission.fullInput') }}</summary>
           <pre class="px-3 pb-2 text-[11px] font-mono text-foreground/70 whitespace-pre-wrap break-words max-h-80 overflow-auto">{{ inputPreview }}</pre>
         </details>
       </div>
@@ -601,9 +601,9 @@ function onKeydown(e: KeyboardEvent) {
                 :class="i - 1 <= step ? 'bg-primary' : 'bg-border'"
               />
             </span>
-            <span class="text-[11px] font-medium text-foreground/60 tabular-nums">{{ step + 1 }}/{{ stepCount }}</span>
+            <span class="text-[11px] font-medium text-subtle-foreground tabular-nums">{{ step + 1 }}/{{ stepCount }}</span>
           </div>
-          <span class="mr-auto hidden min-w-0 truncate text-[11px] text-foreground/50 @[34rem]/footer:block">
+          <span class="mr-auto hidden min-w-0 truncate text-[11px] text-subtle-foreground @[34rem]/footer:block">
             {{ t('permission.hintQuestions') }}
           </span>
           <span class="mr-auto @[34rem]/footer:hidden" />
@@ -621,7 +621,7 @@ function onKeydown(e: KeyboardEvent) {
           </Button>
         </div>
         <div v-else class="flex flex-col gap-2 @[26rem]/footer:flex-row @[26rem]/footer:items-center">
-          <span class="hidden min-w-0 truncate text-[10px] text-foreground/40 @[26rem]/footer:mr-auto @[26rem]/footer:block">
+          <span class="hidden min-w-0 truncate text-[10px] text-subtle-foreground @[26rem]/footer:mr-auto @[26rem]/footer:block">
             <template v-if="isPlan">{{ t('permission.hintPlan') }}</template>
             <template v-else>{{ t('permission.hintPermission') }}</template>
           </span>

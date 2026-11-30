@@ -529,7 +529,7 @@ async function reviewAll(group: PrGroup) {
         >
           <SearchX class="h-4 w-4 shrink-0" :stroke-width="1.75" />
           <span>{{ t('prInbox.filters.noMatch') }}</span>
-          <span class="text-muted-foreground/50">·</span>
+          <span class="text-subtle-foreground">·</span>
           <button type="button" class="font-medium text-primary hover:underline cursor-pointer" @click="clearAllFilters">
             {{ t('prInbox.filters.clearSearchAndFilters') }}
           </button>
@@ -645,7 +645,7 @@ async function reviewAll(group: PrGroup) {
         >
           <EyeOff class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
           <span>{{ t('prInbox.botsHidden', grouped.hiddenBotCount) }}</span>
-          <span class="text-muted-foreground/50">·</span>
+          <span class="text-subtle-foreground">·</span>
           <button
             type="button"
             class="font-medium text-primary hover:underline cursor-pointer"

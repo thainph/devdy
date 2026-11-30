@@ -81,7 +81,7 @@ const show = computed(() => props.tokens > 0 || !!fiveHourText.value)
     <!-- claude.ai 5-hour window -->
     <span
       v-if="fiveHourText"
-      class="shrink-0 font-mono text-muted-foreground/70 ml-auto"
+      class="shrink-0 font-mono text-subtle-foreground ml-auto"
       title="claude.ai subscription 5-hour usage window"
     >{{ fiveHourText }}</span>
   </div>

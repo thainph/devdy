@@ -102,7 +102,7 @@ const metaTitle = computed(() =>
             </h1>
             <span
               v-if="thread.titleCustom"
-              class="shrink-0 text-muted-foreground/60"
+              class="shrink-0 text-subtle-foreground"
               :title="t('slackThread.header.renamedHint')"
               :aria-label="t('slackThread.header.renamedHint')"
             >

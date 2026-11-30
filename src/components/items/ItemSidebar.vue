@@ -418,7 +418,7 @@ const groups = computed(() => {
         <p class="text-xs text-muted-foreground">
           {{ kind === 'note' ? t('item.emptyNote') : t('item.emptyTodo') }}
         </p>
-        <p class="mt-1 text-[11px] text-muted-foreground/70">
+        <p class="mt-1 text-[11px] text-subtle-foreground">
           {{ kind === 'note' ? t('item.emptyNoteHint') : t('item.emptyTodoHint') }}
         </p>
       </div>
@@ -505,7 +505,7 @@ const groups = computed(() => {
                     <Link2 class="h-3 w-3" :stroke-width="2" />
                     <template v-if="row.linkedRunCount > 1">{{ row.linkedRunCount }}</template>
                   </span>
-                  <span class="shrink-0 text-[10px] tabular-nums text-muted-foreground/80" :title="formatFullDate(row.at)">
+                  <span class="shrink-0 text-[10px] tabular-nums text-muted-foreground" :title="formatFullDate(row.at)">
                     {{ relativeAge(row.at) }}
                   </span>
                 </span>

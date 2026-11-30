@@ -226,7 +226,7 @@ const emptyItemsLabel = computed(() => t(props.kind === 'skill' ? 'groups.noItem
             @click="onGroupClick(group)"
           >
             <GripVertical
-              class="h-3.5 w-3.5 shrink-0 text-muted-foreground/40 transition-opacity"
+              class="h-3.5 w-3.5 shrink-0 text-subtle-foreground transition-opacity"
               :class="dragFrom === index ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'"
               :stroke-width="1.75"
             />
@@ -258,11 +258,11 @@ const emptyItemsLabel = computed(() => t(props.kind === 'skill' ? 'groups.noItem
                   :class="[
                     draftColor === color ? 'border-foreground scale-110' : 'border-transparent',
                     {
-                      primary: 'bg-indigo-600',
-                      info: 'bg-violet-600',
-                      success: 'bg-emerald-600',
-                      warning: 'bg-amber-600',
-                      neutral: 'bg-slate-600',
+                      primary: 'bg-primary',
+                      info: 'bg-info',
+                      success: 'bg-success',
+                      warning: 'bg-warning',
+                      neutral: 'bg-muted-foreground',
                     }[color],
                   ]"
                   :title="color"

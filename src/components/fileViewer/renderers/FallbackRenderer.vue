@@ -13,10 +13,10 @@ onMounted(injectReady)
 <template>
       <!-- Non-previewable (office docs, archives, binaries) -->
       <div class="p-10 flex flex-col items-center gap-3 text-center">
-        <FileQuestion class="h-12 w-12 text-foreground/30" :stroke-width="1.5" />
+        <FileQuestion class="h-12 w-12 text-subtle-foreground" :stroke-width="1.5" />
         <div>
           <p class="text-sm font-medium text-foreground/80 mb-1">{{ t('files.viewer.previewNotAvailable') }}</p>
-          <p class="text-xs text-foreground/50">{{ t('files.viewer.previewNotAvailableHint') }}</p>
+          <p class="text-xs text-subtle-foreground">{{ t('files.viewer.previewNotAvailableHint') }}</p>
         </div>
         <div class="flex gap-2">
           <Button size="sm" @click="onOpenInApp">

@@ -16,12 +16,14 @@
     --secondary-foreground: 25 70% 15%;
     --muted: 38 45% 86%;
     --muted-foreground: 28 50% 28%;
+    --subtle-foreground: 28 50% 35.5%;
     --accent: 36 70% 80%;
     --accent-foreground: 25 75% 16%;
     --destructive: 0 70% 37%;
     --destructive-foreground: 42 60% 96%;
     --border: 30 40% 62%;
     --input: 30 40% 62%;
+    --input-border: 30 40% 49%;
     --ring: 30 90% 38%;
     --radius: 0;
     --sidebar: 38 50% 87%;
@@ -51,12 +53,14 @@
     --secondary-foreground: 128 100% 66%;
     --muted: 135 35% 8%;
     --muted-foreground: 130 55% 46%;
+    --subtle-foreground: 130 55% 38%;
     --accent: 132 50% 13%;
     --accent-foreground: 125 100% 74%;
     --destructive: 0 95% 64%;
     --destructive-foreground: 0 60% 6%;
     --border: 130 70% 20%;
     --input: 130 70% 20%;
+    --input-border: 130 70% 26%;
     --ring: 128 100% 62%;
     --radius: 0;
     --sidebar: 135 50% 2%;
@@ -188,7 +192,7 @@
 /* --- Fields ---------------------------------------------------------------- */
 [data-theme='crt'] .ui-field {
   border-radius: 0;
-  border-color: hsl(var(--border));
+  border-color: hsl(var(--input-border));
   caret-color: hsl(var(--primary));
 }
 [data-theme='crt'] .ui-field:focus,

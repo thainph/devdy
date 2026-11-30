@@ -208,7 +208,7 @@ defineExpose({ submit, canSubmit, saving, focus })
           ref="titleRef"
           v-model="title"
           rows="1"
-          class="-mx-1 min-w-0 flex-1 resize-none overflow-y-auto rounded bg-transparent px-1 py-0.5 text-[15px] font-bold leading-snug text-foreground outline-none transition-colors placeholder:font-semibold placeholder:text-muted-foreground/60 focus:bg-accent/40"
+          class="-mx-1 min-w-0 flex-1 resize-none overflow-y-auto rounded bg-transparent px-1 py-0.5 text-[15px] font-bold leading-snug text-foreground outline-none transition-colors placeholder:font-semibold placeholder:text-subtle-foreground focus:bg-accent/40"
           :placeholder="isTodo ? t('item.create.titleTodo') : t('item.create.titleNote')"
           :aria-label="isTodo ? t('item.create.titleTodo') : t('item.create.titleNote')"
           @keydown="onTitleKeydown"
@@ -292,7 +292,7 @@ defineExpose({ submit, canSubmit, saving, focus })
         v-else
         ref="bodyRef"
         v-model="noteContent"
-        class="min-h-[12rem] w-full flex-1 resize-none bg-transparent text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground/60"
+        class="min-h-[12rem] w-full flex-1 resize-none bg-transparent text-sm leading-relaxed text-foreground outline-none placeholder:text-subtle-foreground"
         :placeholder="t('item.create.body')"
         :aria-label="t('item.create.body')"
       />
