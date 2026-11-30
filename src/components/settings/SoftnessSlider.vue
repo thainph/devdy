@@ -17,7 +17,10 @@ function handleKeydown(e: KeyboardEvent) {
   else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') { move(1); e.preventDefault() }
 }
 
-const STEP_LABEL: Record<number, string> = { '-2': 'softnessCrisp', '2': 'softnessSoftest' }
+const STEP_NAMES: Record<number, string> = {
+  '-2': 'softnessCrispest', '-1': 'softnessCrisper',
+  '0': 'softnessDefault', '1': 'softnessSofter', '2': 'softnessSoftest',
+}
 </script>
 
 <template>
@@ -40,15 +43,17 @@ const STEP_LABEL: Record<number, string> = { '-2': 'softnessCrisp', '2': 'softne
           disabled ? 'pointer-events-none opacity-50' : '',
         ]"
         :aria-pressed="model === step"
+        :aria-label="t(`settings.general.${STEP_NAMES[step]}`)"
         :disabled="disabled"
-        :title="step === 0 ? t('settings.general.softnessDefault') : undefined"
+        :title="t(`settings.general.${STEP_NAMES[step]}`)"
         @click="!disabled && (model = step)"
         @keydown="handleKeydown"
       >
-        <!-- named labels at the ends, dots in between -->
-        <span v-if="STEP_LABEL[step]" class="text-2xs">{{ t(`settings.general.${STEP_LABEL[step]}`) }}</span>
-        <span v-else-if="step === 0" class="inline-block h-1.5 w-1.5 rounded-full bg-current opacity-70" :title="t('settings.general.softnessDefault')" />
-        <span v-else class="inline-block h-1 w-1 rounded-full bg-current opacity-40" />
+        <!-- all segments: dots only; labels appear underneath -->
+        <span
+          class="inline-block rounded-full bg-current"
+          :class="step === 0 ? 'h-1.5 w-1.5 opacity-70' : 'h-1 w-1 opacity-40'"
+        />
       </button>
     </div>
     <div class="flex justify-between px-0.5 text-meta text-muted-foreground">

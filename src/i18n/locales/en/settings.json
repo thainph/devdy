@@ -76,7 +76,10 @@
     "scheduleSlotMode": "Mode",
     "scheduleSlotTone": "Tone",
     "scheduleSlotSoftness": "Softness",
-    "scheduleMaxHint": "Maximum 6 time slots"
+    "scheduleMaxHint": "Maximum 6 time slots",
+    "softnessCrispest": "Crispest",
+    "softnessCrisper": "Crisper",
+    "softnessSofter": "Softer"
   },
   "google": {
     "title": "Google Account (Drive + Gmail + Calendar)",

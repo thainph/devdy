@@ -76,7 +76,10 @@
     "scheduleSlotMode": "Chế độ",
     "scheduleSlotTone": "Tông",
     "scheduleSlotSoftness": "Độ dịu",
-    "scheduleMaxHint": "Tối đa 6 khung giờ"
+    "scheduleMaxHint": "Tối đa 6 khung giờ",
+    "softnessCrispest": "Rõ nét nhất",
+    "softnessCrisper": "Rõ nét",
+    "softnessSofter": "Dịu"
   },
   "google": {
     "title": "Tài khoản Google (Drive + Gmail + Lịch)",

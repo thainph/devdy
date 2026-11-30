@@ -71,13 +71,15 @@ const toneOptions = computed(() =>
   TAHOE_TONES.map((v) => ({ value: v, label: t(TONE_LABEL_KEYS[v]) })),
 )
 
+const SOFTNESS_LABEL_KEYS: Record<number, string> = {
+  '-2': 'softnessCrispest', '-1': 'softnessCrisper',
+  '0': 'softnessDefault', '1': 'softnessSofter', '2': 'softnessSoftest',
+}
+
 const softnessOptions = computed(() =>
   SOFTNESS_STEPS.map((v) => ({
     value: String(v),
-    label: v === -2 ? t('settings.general.softnessCrisp')
-         : v === 0  ? t('settings.general.softnessDefault')
-         : v === 2  ? t('settings.general.softnessSoftest')
-         : v > 0 ? `+${v}` : String(v),
+    label: t(`settings.general.${SOFTNESS_LABEL_KEYS[v]}`),
   })),
 )
 
