@@ -752,7 +752,7 @@ async function handleToggleSkill(skill: { id: string; manual: boolean }) {
     <PageHeader :title="project?.name ?? t('projectDetail.projectFallback')">
       <template #leading>
         <BackToRunButton />
-        <span class="text-muted-foreground/40">/</span>
+        <span class="text-subtle-foreground">/</span>
       </template>
       <template #meta>
         <span

@@ -186,7 +186,7 @@ function openOnGitHub(pr: PrInboxInfo): void {
     </div>
 
     <main class="flex-1 min-h-0 overflow-auto px-3 pt-3 pb-6">
-      <div v-if="items === null && failed" class="flex flex-col items-center gap-3 py-10 text-sm text-foreground/50">
+      <div v-if="items === null && failed" class="flex flex-col items-center gap-3 py-10 text-sm text-subtle-foreground">
         {{ t('controller.data.loadFailed') }}
         <Button variant="outline" @click="emit('retry')">
           {{ t('controller.data.retry') }}
@@ -194,11 +194,11 @@ function openOnGitHub(pr: PrInboxInfo): void {
       </div>
       <p
         v-else-if="items === null || (!items.length && refreshing && !fetchedAt)"
-        class="flex items-center justify-center gap-2 py-10 text-sm text-foreground/50"
+        class="flex items-center justify-center gap-2 py-10 text-sm text-subtle-foreground"
       >
         <Loader2 class="h-4 w-4 animate-spin" :stroke-width="2" /> {{ t('controller.data.loading') }}
       </p>
-      <p v-else-if="!rows.length" class="py-10 text-center text-sm text-foreground/50">
+      <p v-else-if="!rows.length" class="py-10 text-center text-sm text-subtle-foreground">
         {{ searching ? t('controller.prs.noResults') : t('controller.prs.empty') }}
       </p>
 

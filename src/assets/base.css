@@ -8,6 +8,7 @@
 @import "./themes/tahoe.css";
 @import "./themes/graphite.css";
 @import "./themes/crt.css";
+@import "./themes/warmnight.css";
 /* Static status edge for html[data-agent-state] (waiting / error). */
 @import "./agent-ambient.css";
 
@@ -42,12 +43,17 @@
   --color-secondary-foreground: hsl(var(--secondary-foreground));
   --color-muted: hsl(var(--muted));
   --color-muted-foreground: hsl(var(--muted-foreground));
+  /* De-emphasized text that still passes AA (≥4.5:1) — use instead of
+   * `text-subtle-foreground` / `text-subtle-foreground` style opacity fades. */
+  --color-subtle-foreground: hsl(var(--subtle-foreground));
   --color-accent: hsl(var(--accent));
   --color-accent-foreground: hsl(var(--accent-foreground));
   --color-destructive: hsl(var(--destructive));
   --color-destructive-foreground: hsl(var(--destructive-foreground));
   --color-border: hsl(var(--border));
   --color-input: hsl(var(--input));
+  /* Outline of form controls (≥3:1 vs background, WCAG 1.4.11). */
+  --color-input-border: hsl(var(--input-border));
   --color-ring: hsl(var(--ring));
   --color-sidebar: hsl(var(--sidebar));
   /* Semantic status colors — use these instead of raw emerald/amber/sky/red.
@@ -95,18 +101,20 @@
     --secondary-foreground: 235 42% 22%;
     --muted: 240 22% 94%;
     --muted-foreground: 235 12% 45%;
+    --subtle-foreground: 235 12% 45.5%;
     --accent: 243 40% 92%;
     --accent-foreground: 243 60% 32%;
     --destructive: 0 72% 51%;
     --destructive-foreground: 0 0% 100%;
     --border: 240 20% 88%;
     --input: 240 20% 88%;
+    --input-border: 240 20% 62%;
     --ring: 243 76% 59%;
     --radius: 0.625rem;
     --sidebar: 240 30% 96%;
-    --success: 161 94% 27%; /* emerald-600, darkened for AA on white text */
-    --warning: 32 95% 36%; /* amber-600, darkened for AA */
-    --info: 200 98% 37%; /* sky-600, darkened for AA */
+    --success: 161 94% 26%; /* emerald-600, darkened for AA on white text */
+    --warning: 32 95% 34%; /* amber-600, darkened for AA */
+    --info: 200 98% 35.5%; /* sky-600, darkened for AA */
     --success-foreground: 0 0% 100%;
     --warning-foreground: 0 0% 100%;
     --info-foreground: 0 0% 100%;
@@ -118,26 +126,30 @@
   }
 
   .dark {
-    --background: 235 42% 7%;
-    --foreground: 220 32% 96%;
-    --card: 234 34% 13%;
-    --card-foreground: 220 32% 96%;
-    --popover: 234 36% 12%;
-    --popover-foreground: 220 32% 96%;
+    /* Layers step up in lightness (bg < sidebar < card < muted) so panels stay
+     * distinguishable; text is a soft off-white (~13:1) rather than near-white. */
+    --background: 235 36% 7.5%;
+    --foreground: 222 26% 89%;
+    --card: 234 28% 16%;
+    --card-foreground: 222 26% 89%;
+    --popover: 234 28% 17%;
+    --popover-foreground: 222 26% 89%;
     --primary: 243 88% 72%;
     --primary-foreground: 240 60% 8%;
-    --secondary: 235 26% 20%;
-    --secondary-foreground: 220 32% 96%;
-    --muted: 235 24% 19%;
+    --secondary: 235 24% 22%;
+    --secondary-foreground: 222 26% 89%;
+    --muted: 235 24% 22%;
     --muted-foreground: 226 24% 77%;
-    --accent: 243 42% 28%;
-    --accent-foreground: 220 32% 98%;
-    --destructive: 0 74% 62%;
+    --subtle-foreground: 226 24% 64%;
+    --accent: 243 40% 30%;
+    --accent-foreground: 222 30% 94%;
+    --destructive: 0 74% 63%;
     --destructive-foreground: 0 70% 8%;
-    --border: 235 28% 26%;
-    --input: 235 28% 26%;
+    --border: 235 24% 28%;
+    --input: 235 24% 28%;
+    --input-border: 235 24% 51.5%;
     --ring: 243 92% 76%;
-    --sidebar: 236 46% 6%;
+    --sidebar: 236 30% 13%;
     --success: 158 64% 52%; /* emerald-400 */
     --warning: 43 96% 56%; /* amber-400 */
     --info: 198 93% 60%; /* sky-400 */
@@ -170,42 +182,46 @@
     --card-foreground: 350 40% 14%;
     --popover: 0 0% 100%;
     --popover-foreground: 350 40% 14%;
-    --primary: 36 90% 34%;
+    --primary: 36 90% 33%;
     --primary-foreground: 0 0% 100%;
     --secondary: 30 45% 93%;
     --secondary-foreground: 350 40% 24%;
     --muted: 30 45% 93%;
     --muted-foreground: 348 18% 42%;
+    --subtle-foreground: 348 18% 45.5%;
     --accent: 38 75% 88%;
     --accent-foreground: 28 65% 30%;
     --destructive: 0 74% 45%;
     --destructive-foreground: 0 0% 100%;
     --border: 32 34% 87%;
     --input: 32 34% 87%;
-    --ring: 36 90% 34%;
+    --input-border: 32 34% 52%;
+    --ring: 36 90% 33%;
     --sidebar: 34 46% 96%;
   }
   [data-theme='midautumn'].dark {
     --background: 350 42% 7%;
-    --foreground: 42 38% 96%;
-    --card: 351 34% 12%;
-    --card-foreground: 42 38% 96%;
-    --popover: 351 34% 12%;
-    --popover-foreground: 42 38% 96%;
+    --foreground: 42 38% 86%;
+    --card: 351 34% 16%;
+    --card-foreground: 42 38% 86%;
+    --popover: 351 34% 17%;
+    --popover-foreground: 42 38% 86%;
     --primary: 44 94% 62%;
     --primary-foreground: 350 60% 10%;
-    --secondary: 350 26% 19%;
-    --secondary-foreground: 42 38% 96%;
-    --muted: 350 26% 19%;
+    --secondary: 350 26% 20.5%;
+    --secondary-foreground: 42 38% 86%;
+    --muted: 350 26% 20.5%;
     --muted-foreground: 40 24% 79%;
+    --subtle-foreground: 40 24% 55%;
     --accent: 352 46% 30%;
     --accent-foreground: 44 45% 96%;
-    --destructive: 6 82% 60%;
+    --destructive: 6 82% 61%;
     --destructive-foreground: 6 70% 8%;
     --border: 350 24% 26%;
     --input: 350 24% 26%;
+    --input-border: 350 24% 49%;
     --ring: 44 94% 62%;
-    --sidebar: 352 46% 5%;
+    --sidebar: 352 46% 12%;
   }
 }
 

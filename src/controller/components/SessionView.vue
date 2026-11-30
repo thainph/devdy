@@ -292,7 +292,7 @@ onUnmounted(() => {
       class="shrink-0 px-3 py-1.5 text-xs text-center bg-muted/60 text-foreground/70 flex items-center justify-center gap-2"
     >
       {{ notice }}
-      <button class="text-foreground/40 hover:text-foreground" @click="emit('clearNotice')">
+      <button class="text-subtle-foreground hover:text-foreground" @click="emit('clearNotice')">
         <X class="h-3 w-3" :stroke-width="2" />
       </button>
     </div>

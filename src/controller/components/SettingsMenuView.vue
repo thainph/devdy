@@ -112,7 +112,7 @@ const row =
         </button>
       </div>
     </template>
-    <p v-else class="py-6 text-center text-sm text-foreground/50">{{ t('controller.projectToggles.noProjects') }}</p>
+    <p v-else class="py-6 text-center text-sm text-subtle-foreground">{{ t('controller.projectToggles.noProjects') }}</p>
 
     <template v-if="focus">
       <h2 :class="heading">{{ t('focus.title') }}</h2>

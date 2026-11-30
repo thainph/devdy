@@ -332,9 +332,9 @@ async function loadStorage() {
         v-if="!loading && !hasData"
         class="flex flex-col items-center justify-center py-16 text-center"
       >
-        <Coins class="h-8 w-8 text-muted-foreground/40 mb-3" :stroke-width="1.5" />
+        <Coins class="h-8 w-8 text-subtle-foreground mb-3" :stroke-width="1.5" />
         <p class="text-sm text-muted-foreground">{{ t('stats.empty.title') }}</p>
-        <p class="text-xs text-muted-foreground/70 mt-1">
+        <p class="text-xs text-subtle-foreground mt-1">
           {{ t('stats.empty.hint') }}
         </p>
       </div>
@@ -360,7 +360,7 @@ async function loadStorage() {
           <div class="flex min-w-0 flex-col gap-1 px-4 py-2.5">
             <span class="flex items-center gap-1 text-[11px] font-semibold text-muted-foreground">
               {{ t('stats.summary.estCost') }}
-              <span :title="t('stats.summary.estCostTooltip')"><Info class="h-3 w-3 text-muted-foreground/60" /></span>
+              <span :title="t('stats.summary.estCostTooltip')"><Info class="h-3 w-3 text-subtle-foreground" /></span>
             </span>
             <span class="text-xl font-extrabold leading-tight tabular-nums">{{ fmtCost(stats.summary.total_cost) }}</span>
             <span class="text-[11px] text-muted-foreground tabular-nums">{{ t('stats.summary.perDay', { cost: fmtCost(stats.summary.total_cost / dayCount) }) }}</span>
@@ -463,7 +463,7 @@ async function loadStorage() {
               </p>
             </div>
           </div>
-          <p class="mt-2 text-[11px] text-muted-foreground/80">{{ t('stats.storage.note') }}</p>
+          <p class="mt-2 text-[11px] text-muted-foreground">{{ t('stats.storage.note') }}</p>
         </template>
       </Card>
     </div>

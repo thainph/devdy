@@ -30,7 +30,7 @@ const on = computed(() => props.modelValue !== false)
 const boxClass = computed(() =>
   cn(
     'ui-checkbox inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[3px] border transition-colors',
-    !on.value && 'border-muted-foreground/50 bg-background',
+    !on.value && 'border-input-border bg-background',
     on.value && props.tone === 'primary' && 'border-primary bg-primary text-primary-foreground',
     on.value && props.tone === 'destructive' && 'border-destructive bg-destructive text-destructive-foreground',
     props.modelValue === 'mixed' && 'opacity-70',

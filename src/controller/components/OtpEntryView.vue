@@ -64,14 +64,14 @@ watch(
           <KeyRound class="h-6 w-6" :stroke-width="1.75" />
         </div>
         <h1 class="text-lg font-semibold">{{ t('controller.otp.title') }}</h1>
-        <p class="text-sm text-foreground/60">
+        <p class="text-sm text-subtle-foreground">
           {{ t('controller.otp.subtitle') }}
         </p>
       </div>
 
       <div
         v-if="shortFingerprint"
-        class="flex items-center justify-center gap-1.5 text-[11px] font-mono text-foreground/45"
+        class="flex items-center justify-center gap-1.5 text-[11px] font-mono text-subtle-foreground"
       >
         <ShieldCheck class="h-3.5 w-3.5 text-success" :stroke-width="2" />
         {{ t('controller.otp.host', { fp: shortFingerprint }) }}

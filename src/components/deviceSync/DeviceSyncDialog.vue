@@ -553,7 +553,7 @@ onBeforeUnmount(() => {
             <span class="block text-[11px] text-muted-foreground">{{ t('deviceSync.mirror.hint') }}</span>
           </Checkbox>
         </div>
-        <p v-if="!categories.mirror" class="text-[11px] text-muted-foreground/80">{{ t('deviceSync.options.keepLocal') }}</p>
+        <p v-if="!categories.mirror" class="text-[11px] text-muted-foreground">{{ t('deviceSync.options.keepLocal') }}</p>
       </div>
     </div>
 
@@ -626,12 +626,12 @@ onBeforeUnmount(() => {
                 v-for="c in table.columns"
                 :key="c"
                 class="text-right"
-                :class="!row.counts[c] ? 'text-muted-foreground/50' : c === 'deleted' ? 'text-destructive' : c === 'skipped' ? 'text-muted-foreground' : ''"
+                :class="!row.counts[c] ? 'text-subtle-foreground' : c === 'deleted' ? 'text-destructive' : c === 'skipped' ? 'text-muted-foreground' : ''"
               >{{ row.counts[c] || '–' }}</td>
             </tr>
           </tbody>
         </table>
-        <p v-if="table.hidden" class="text-[11px] text-muted-foreground/70">{{ t('deviceSync.result.hidden', { n: table.hidden }) }}</p>
+        <p v-if="table.hidden" class="text-[11px] text-subtle-foreground">{{ t('deviceSync.result.hidden', { n: table.hidden }) }}</p>
       </template>
       <p v-else class="text-[11px] text-muted-foreground">{{ t('deviceSync.result.nothing') }}</p>
 

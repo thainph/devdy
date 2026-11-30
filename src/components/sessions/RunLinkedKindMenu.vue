@@ -93,7 +93,7 @@ function open(id: string) {
       </Button>
     </template>
     <div class="w-[22rem]">
-      <div class="px-2.5 pb-0.5 pt-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/70">
+      <div class="px-2.5 pb-0.5 pt-1 text-[10px] font-medium uppercase tracking-wider text-subtle-foreground">
         {{ heading }}
       </div>
       <div class="max-h-[22rem] overflow-y-auto">

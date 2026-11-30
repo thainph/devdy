@@ -107,12 +107,12 @@ const bannerVisible = computed(
     <div class="flex flex-col min-h-0">
       <!-- Search -->
       <div class="flex items-center gap-2 border-b border-border px-4 py-2.5 shrink-0">
-        <Search class="h-3.5 w-3.5 text-foreground/40 shrink-0" :stroke-width="1.75" />
+        <Search class="h-3.5 w-3.5 text-subtle-foreground shrink-0" :stroke-width="1.75" />
         <input
           v-model="query"
           type="text"
           :placeholder="t('files.compare.searchPlaceholder')"
-          class="flex-1 bg-transparent text-sm text-foreground placeholder:text-foreground/40 outline-none"
+          class="flex-1 bg-transparent text-sm text-foreground placeholder:text-subtle-foreground outline-none"
         />
       </div>
       <!-- Image list -->
@@ -129,10 +129,10 @@ const bannerVisible = computed(
           class="w-full flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-accent transition-colors cursor-pointer"
           @click="store.selectSecond(img)"
         >
-          <Images class="h-3.5 w-3.5 text-foreground/40 shrink-0" :stroke-width="1.75" />
+          <Images class="h-3.5 w-3.5 text-subtle-foreground shrink-0" :stroke-width="1.75" />
           <span class="flex-1 min-w-0">
             <span class="block text-[13px] text-foreground truncate">{{ basename(img) }}</span>
-            <span class="block text-[10px] font-mono text-foreground/40 truncate">{{ img }}</span>
+            <span class="block text-[10px] font-mono text-subtle-foreground truncate">{{ img }}</span>
           </span>
         </button>
       </div>

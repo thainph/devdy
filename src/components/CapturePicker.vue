@@ -364,7 +364,7 @@ onBeforeUnmount(() => {
         <template v-for="group in groups" v-else :key="group.key">
           <div
             v-if="group.label"
-            class="px-2.5 pb-0.5 pt-1.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/70"
+            class="px-2.5 pb-0.5 pt-1.5 text-[10px] font-medium uppercase tracking-wider text-subtle-foreground"
             @click.stop
           >
             {{ group.label }}

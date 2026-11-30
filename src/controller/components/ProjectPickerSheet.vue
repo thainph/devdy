@@ -85,7 +85,7 @@ const row =
           </div>
         </template>
 
-        <p v-if="empty" class="py-8 text-center text-sm text-foreground/50">{{ t('controller.projectPicker.empty') }}</p>
+        <p v-if="empty" class="py-8 text-center text-sm text-subtle-foreground">{{ t('controller.projectPicker.empty') }}</p>
       </div>
     </div>
   </div>

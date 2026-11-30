@@ -1368,7 +1368,7 @@ onMounted(async () => {
 
           <!-- Version footer -->
           <div class="flex items-center justify-between gap-2 px-4 py-3 border-t border-border/50">
-            <p v-if="appVersion && !compactSidebar" class="text-[10px] text-muted-foreground/50 font-mono">v{{ appVersion }}</p>
+            <p v-if="appVersion && !compactSidebar" class="text-[10px] text-subtle-foreground font-mono">v{{ appVersion }}</p>
             <!-- This machine's Remote Control dot (+ device sync); hidden until a relay is set up. -->
             <RemoteIndicator />
           </div>
@@ -1459,7 +1459,7 @@ onMounted(async () => {
               v-if="tabsStore.isSplit && !rightEntry && !rightLocation"
               class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center"
             >
-              <Columns2 class="h-6 w-6 text-muted-foreground/50" :stroke-width="1.5" />
+              <Columns2 class="h-6 w-6 text-subtle-foreground" :stroke-width="1.5" />
               <p class="max-w-xs text-sm text-muted-foreground">{{ t('surfaces.tabs.rightEmpty') }}</p>
             </div>
           </section>

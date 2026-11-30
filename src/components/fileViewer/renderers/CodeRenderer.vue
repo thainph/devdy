@@ -39,7 +39,7 @@ onMounted(injectReady)
         >
           <span
             class="search-skip sticky left-0 select-none text-right tabular-nums shrink-0 w-12 pr-3 pl-2 border-r border-border bg-card"
-            :class="idx + 1 === curLine ? 'text-primary' : 'text-foreground/30'"
+            :class="idx + 1 === curLine ? 'text-primary' : 'text-subtle-foreground'"
           >{{ idx + 1 }}</span>
           <span class="px-3 whitespace-pre flex-1">
             <template v-if="ansi && !raw"><span v-for="(segment, si) in ansiLines[idx]" :key="si" :style="ansiStyle(segment.style)">{{ segment.text }}</span></template>

@@ -196,10 +196,10 @@ function clearBanner(): void {
     </Banner>
 
     <main class="flex-1 min-h-0 overflow-auto px-3 py-3">
-      <p v-if="loading" class="flex items-center justify-center gap-2 py-10 text-sm text-foreground/50">
+      <p v-if="loading" class="flex items-center justify-center gap-2 py-10 text-sm text-subtle-foreground">
         <Loader2 class="h-4 w-4 animate-spin" :stroke-width="2" /> {{ t('controller.data.loading') }}
       </p>
-      <div v-else-if="!isNew && !note" class="flex flex-col items-center gap-3 py-10 text-sm text-foreground/50">
+      <div v-else-if="!isNew && !note" class="flex flex-col items-center gap-3 py-10 text-sm text-subtle-foreground">
         {{ t('controller.data.loadFailed') }}
         <Button variant="outline" size="sm" @click="emit('retry')">{{ t('controller.data.retry') }}</Button>
       </div>
@@ -211,7 +211,7 @@ function clearBanner(): void {
           {{ projectName }}
         </span>
         <div v-if="body.trim()" class="markdown-output text-sm leading-relaxed text-foreground" v-html="renderText(body)" />
-        <p v-else class="py-10 text-center text-sm text-foreground/50">{{ t('controller.notes.emptyBody') }}</p>
+        <p v-else class="py-10 text-center text-sm text-subtle-foreground">{{ t('controller.notes.emptyBody') }}</p>
       </template>
 
       <form v-else class="flex min-h-full flex-col" @submit.prevent="submit">

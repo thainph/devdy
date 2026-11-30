@@ -364,7 +364,7 @@ defineExpose({ dirty, save })
               />
             </label>
           </div>
-          <p v-if="target !== 'claude'" class="text-[11px] text-muted-foreground/80">
+          <p v-if="target !== 'claude'" class="text-[11px] text-muted-foreground">
             {{ t('rules.editor.codexModeHint') }}
           </p>
         </DetailSection>

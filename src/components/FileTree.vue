@@ -329,7 +329,7 @@ onBeforeUnmount(() => {
       >
         <div class="text-xs text-foreground break-all">{{ tip.name }}</div>
         <div v-if="tip.path !== tip.name" class="text-[11px] text-muted-foreground break-all">{{ tip.path }}</div>
-        <div v-if="tip.ignored" class="text-[11px] text-muted-foreground/80 italic">{{ t('files.tree.gitIgnored') }}</div>
+        <div v-if="tip.ignored" class="text-[11px] text-muted-foreground italic">{{ t('files.tree.gitIgnored') }}</div>
       </div>
     </Teleport>
 

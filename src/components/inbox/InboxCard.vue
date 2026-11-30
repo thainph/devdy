@@ -103,7 +103,7 @@ const fullRef = computed(() => `${props.owner}/${props.repo}${props.number !== n
         >
           {{ title }}
         </button>
-        <ExternalLink class="h-3 w-3 shrink-0 text-muted-foreground/50 opacity-0 transition-opacity group-hover:opacity-100" :stroke-width="2" />
+        <ExternalLink class="h-3 w-3 shrink-0 text-subtle-foreground opacity-0 transition-opacity group-hover:opacity-100" :stroke-width="2" />
         <slot name="badges" />
       </div>
 
@@ -112,7 +112,7 @@ const fullRef = computed(() => `${props.owner}/${props.repo}${props.number !== n
         :class="{ 'max-w-[45%]': compact }"
       >
         <span class="min-w-0 truncate font-mono" :title="fullRef">
-          <template v-if="showRepo">{{ repoText }} </template><span class="text-muted-foreground/70">{{ numberText }}</span>
+          <template v-if="showRepo">{{ repoText }} </template><span class="text-subtle-foreground">{{ numberText }}</span>
         </span>
         <Badge v-if="projectName" tone="primary" size="xs" class="shrink-0 max-w-32 truncate" :title="projectName">
           {{ projectName }}
@@ -143,7 +143,7 @@ const fullRef = computed(() => `${props.owner}/${props.repo}${props.number !== n
            signal worth the space; sr-only text so it isn't colour-only. -->
       <span
         class="w-16 shrink-0 text-right text-[11px] tabular-nums"
-        :class="stale ? 'text-warning' : 'hidden @[38rem]/list:inline text-muted-foreground/70'"
+        :class="stale ? 'text-warning' : 'hidden @[38rem]/list:inline text-subtle-foreground'"
         :title="stale ? staleTitle : undefined"
       >
         {{ time }}

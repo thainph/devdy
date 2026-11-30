@@ -337,7 +337,7 @@ const showRowGroup = computed(() => flat.value && props.groups.length > 1)
       </div>
       <div v-else-if="emptyStore && !error" class="px-3 py-8 text-center">
         <p class="text-xs text-muted-foreground">{{ emptyTitle }}</p>
-        <p v-if="emptyHint" class="mt-1 text-[11px] text-muted-foreground/70">{{ emptyHint }}</p>
+        <p v-if="emptyHint" class="mt-1 text-[11px] text-subtle-foreground">{{ emptyHint }}</p>
       </div>
       <div v-else-if="shownGroups.length === 0 && !error" class="px-3 py-8 text-center text-[11px] text-muted-foreground">
         <p>{{ t('common.noResults') }}</p>

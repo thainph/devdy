@@ -159,7 +159,7 @@ onMounted(() => {
             class="text-center text-[10px] leading-none tabular-nums"
             :class="lunarInfo(d).highlight
               ? 'font-bold text-red-500 dark:text-red-400'
-              : 'font-normal text-muted-foreground/60'"
+              : 'font-normal text-subtle-foreground'"
           >
             {{ lunarInfo(d).label }}
           </div>

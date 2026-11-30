@@ -34,13 +34,30 @@ export const CONTRAST_PAIRS: [string, string, number][] = [
   ['success-foreground', 'success', 4.5],
   ['warning-foreground', 'warning', 4.5],
   ['info-foreground', 'info', 4.5],
-  // Colored text straight on the page (`text-primary` links, `text-success` /
-  // `text-warning` / `text-destructive` status lines): WCAG's 3:1 floor for UI text.
-  ['primary', 'background', 3],
-  ['destructive', 'background', 3],
-  ['success', 'background', 3],
-  ['warning', 'background', 3],
-  ['info', 'background', 3],
+  // Colored text straight on the page and on cards (`text-primary` links,
+  // `text-success` / `text-warning` / `text-destructive` status lines): body-text AA.
+  ['primary', 'background', 4.5],
+  ['primary', 'card', 4.5],
+  ['destructive', 'background', 4.5],
+  ['destructive', 'card', 4.5],
+  ['success', 'background', 4.5],
+  ['success', 'card', 4.5],
+  ['warning', 'background', 4.5],
+  ['warning', 'card', 4.5],
+  ['info', 'background', 4.5],
+  ['info', 'card', 4.5],
+  // De-emphasized text (`text-subtle-foreground`, placeholders) on every surface
+  // it is used on — replaces the old `text-subtle-foreground`-style opacity fades.
+  ['subtle-foreground', 'background', 4.5],
+  ['subtle-foreground', 'card', 4.5],
+  ['subtle-foreground', 'muted', 4.5],
+  ['subtle-foreground', 'popover', 4.5],
+  ['subtle-foreground', 'sidebar', 4.5],
+  // Control outlines (Input / Textarea / Select / Checkbox / off switch track)
+  // and the focus ring: WCAG 1.4.11 non-text contrast.
+  ['input-border', 'background', 3],
+  ['input-border', 'card', 3],
+  ['ring', 'background', 3],
 ]
 
 /** Tokens every named-theme block must define itself (the rest may fall back to base). */
@@ -57,12 +74,14 @@ export const REQUIRED_TOKENS = [
   'secondary-foreground',
   'muted',
   'muted-foreground',
+  'subtle-foreground',
   'accent',
   'accent-foreground',
   'destructive',
   'destructive-foreground',
   'border',
   'input',
+  'input-border',
   'ring',
   'sidebar',
 ]

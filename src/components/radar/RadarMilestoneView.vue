@@ -136,7 +136,7 @@ function dueText(v: MilestoneView): string {
 }
 function dueTone(v: MilestoneView): string {
   if (v.health === 'done') return 'text-muted-foreground'
-  if (v.daysLeft === null) return 'text-muted-foreground/70 font-medium'
+  if (v.daysLeft === null) return 'text-subtle-foreground font-medium'
   if (v.daysLeft < 0) return 'text-destructive'
   if (v.daysLeft <= props.dueSoonDays) return 'text-info'
   return 'text-foreground'
@@ -210,7 +210,7 @@ const PAST_DEV_STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, h
           >
             <span
               class="font-semibold leading-tight tabular-nums"
-              :class="[pi === 0 ? 'text-2xl' : 'text-xl', counts[h] > 0 ? '' : 'text-muted-foreground/40']"
+              :class="[pi === 0 ? 'text-2xl' : 'text-xl', counts[h] > 0 ? '' : 'text-subtle-foreground']"
             >{{ counts[h] }}</span>
             <span class="flex max-w-full items-center gap-1.5 text-[12px] text-muted-foreground">
               <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="HEALTH_BG[h]" />
@@ -297,7 +297,7 @@ const PAST_DEV_STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, h
 
         <template v-if="!foldedProjects.has(p.id)">
           <template v-for="(list, li) in [p.active, showDone ? p.done : []]" :key="li">
-            <div v-if="li === 1 && list.length" class="px-4 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80">
+            <div v-if="li === 1 && list.length" class="px-4 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               {{ t('radar.ms.doneSection', { n: list.length }) }}
             </div>
             <div v-for="v in list" :key="v.key" class="border-t border-border/40">
@@ -326,7 +326,7 @@ const PAST_DEV_STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, h
                     </span>
                     <button
                       v-if="v.links.length"
-                      class="shrink-0 rounded p-0.5 text-muted-foreground/60 hover:bg-accent hover:text-primary"
+                      class="shrink-0 rounded p-0.5 text-subtle-foreground hover:bg-accent hover:text-primary"
                       :title="t('radar.openOnGithub')"
                       :aria-label="t('radar.openOnGithub')"
                       @click.stop="openMilestone($event, v)"
@@ -374,7 +374,7 @@ const PAST_DEV_STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, h
                       />
                     </span>
                   </template>
-                  <span v-else class="text-[11px] italic text-muted-foreground/80">{{ t('radar.ms.noCounts') }}</span>
+                  <span v-else class="text-[11px] italic text-muted-foreground">{{ t('radar.ms.noCounts') }}</span>
                 </span>
 
                 <!-- Open work: counts needing attention, people -->
@@ -408,7 +408,7 @@ const PAST_DEV_STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, h
 
               <!-- Open work of the milestone -->
               <div v-if="expanded.has(v.key)" class="bg-muted/25 border-t border-border/40 pt-1 pb-1.5 pl-6">
-                <div :class="IGRID" class="pl-9 pr-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80">
+                <div :class="IGRID" class="pl-9 pr-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                   <span>{{ t('radar.colIssue') }}</span>
                   <span class="hidden @[36rem]/screen:block truncate">{{ t('radar.colBoardStatus') }}</span>
                   <span class="truncate">{{ t('radar.colDeadline') }}</span>

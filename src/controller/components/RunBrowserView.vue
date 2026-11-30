@@ -120,7 +120,7 @@ function statusDotClass(run: RunInfo): string {
     <main class="flex-1 min-h-0 overflow-auto" :class="selectedProject && !searching ? 'pb-24' : ''">
       <!-- ── Level 1: projects ────────────────────────────────────────────── -->
       <template v-if="showingProjects">
-        <p v-if="!projectRows.length" class="px-3 py-8 text-center text-sm text-foreground/50">
+        <p v-if="!projectRows.length" class="px-3 py-8 text-center text-sm text-subtle-foreground">
           {{ isActive ? t('controller.browser.empty') : t('controller.browser.loading') }}
         </p>
 
@@ -130,10 +130,10 @@ function statusDotClass(run: RunInfo): string {
           class="w-full flex items-center gap-2.5 px-3 py-3 text-left border-b border-border/40 hover:bg-accent transition-colors cursor-pointer"
           @click="emit('update:selectedProjectId', p.id)"
         >
-          <FolderGit2 class="shrink-0 h-4 w-4 text-foreground/40" :stroke-width="2" />
+          <FolderGit2 class="shrink-0 h-4 w-4 text-subtle-foreground" :stroke-width="2" />
           <span class="min-w-0 flex-1">
             <span class="block text-sm truncate">{{ p.name }}</span>
-            <span class="block text-[10px] text-foreground/45">
+            <span class="block text-[10px] text-subtle-foreground">
               {{ t('controller.browser.runCount', p.total) }}
             </span>
           </span>
@@ -144,16 +144,16 @@ function statusDotClass(run: RunInfo): string {
           >
             <AlertTriangle class="h-3 w-3" :stroke-width="2" /> {{ p.pending }}
           </span>
-          <ChevronRight class="shrink-0 h-4 w-4 text-foreground/30" :stroke-width="2" />
+          <ChevronRight class="shrink-0 h-4 w-4 text-subtle-foreground" :stroke-width="2" />
         </button>
-        <p v-if="pendingRunIds.length" class="px-3 py-3 text-center text-[11px] text-foreground/45">
+        <p v-if="pendingRunIds.length" class="px-3 py-3 text-center text-[11px] text-subtle-foreground">
           {{ t('controller.browser.pendingInInbox') }}
         </p>
       </template>
 
       <!-- ── Level 2 (or search results): runs ────────────────────────────── -->
       <template v-else>
-        <p v-if="!visibleRuns.length" class="px-3 py-8 text-center text-sm text-foreground/50">
+        <p v-if="!visibleRuns.length" class="px-3 py-8 text-center text-sm text-subtle-foreground">
           {{ searching ? t('controller.browser.noResults') : t('controller.browser.noRuns') }}
         </p>
         <button
@@ -166,7 +166,7 @@ function statusDotClass(run: RunInfo): string {
           <span class="shrink-0 h-2 w-2 rounded-full" :class="statusDotClass(run)" />
           <span class="min-w-0 flex-1">
             <span class="block text-sm truncate">{{ runTitle(run) }}</span>
-            <span class="block text-[10px] text-foreground/45 truncate">
+            <span class="block text-[10px] text-subtle-foreground truncate">
               <!-- While searching the project matters more than the engine: the
                    results span projects, so it is the disambiguator. -->
               {{ searching ? projectName(run) : run.engine || run.type }}
@@ -181,11 +181,11 @@ function statusDotClass(run: RunInfo): string {
           </span>
           <Pin
             v-if="run.pinned"
-            class="shrink-0 h-3.5 w-3.5 text-foreground/40"
+            class="shrink-0 h-3.5 w-3.5 text-subtle-foreground"
             :stroke-width="2"
             :aria-label="t('controller.browser.pinned')"
           />
-          <ChevronRight class="shrink-0 h-4 w-4 text-foreground/30" :stroke-width="2" />
+          <ChevronRight class="shrink-0 h-4 w-4 text-subtle-foreground" :stroke-width="2" />
         </button>
       </template>
     </main>

@@ -157,7 +157,7 @@ const CHIP_TONES: Record<string, string> = {
         </button>
       </div>
 
-      <div v-if="todos === null && failed" class="flex flex-col items-center gap-3 py-10 text-sm text-foreground/50">
+      <div v-if="todos === null && failed" class="flex flex-col items-center gap-3 py-10 text-sm text-subtle-foreground">
         {{ t('controller.data.loadFailed') }}
         <Button
           variant="outline"
@@ -166,10 +166,10 @@ const CHIP_TONES: Record<string, string> = {
           {{ t('controller.data.retry') }}
         </Button>
       </div>
-      <p v-else-if="todos === null" class="flex items-center justify-center gap-2 py-10 text-sm text-foreground/50">
+      <p v-else-if="todos === null" class="flex items-center justify-center gap-2 py-10 text-sm text-subtle-foreground">
         <Loader2 class="h-4 w-4 animate-spin" :stroke-width="2" /> {{ t('controller.data.loading') }}
       </p>
-      <p v-else-if="isEmpty" class="py-10 text-center text-sm text-foreground/50">
+      <p v-else-if="isEmpty" class="py-10 text-center text-sm text-subtle-foreground">
         {{
           searching
             ? t('controller.todo.noResults')

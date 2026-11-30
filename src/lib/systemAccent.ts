@@ -3,9 +3,12 @@
 // `-apple-system-control-accent` CSS color (other engines: `AccentColor`); we
 // resolve it on a probe element and write `--primary` / `--ring` /
 // `--primary-foreground` as inline vars on <html>, which beat the theme blocks.
-// Engines without either keyword keep the theme's own `--primary`.
+// Engines without either keyword keep the theme's own `--primary`. The accent's
+// lightness is shifted (hue and saturation kept) until it reads as text on the
+// page and carries its own button text at WCAG AA — see fitAccent().
 
 import { followsSystemAccent } from './colorThemes.ts'
+import { contrastRatio, parseHsl, type Rgb } from './themeContrast.ts'
 
 const KEYWORDS = ['-apple-system-control-accent', 'AccentColor']
 const VARS = ['--primary', '--ring', '--primary-foreground'] as const
@@ -51,6 +54,68 @@ export function accentForeground(rgb: [number, number, number]): string {
   return 1.05 / (luminance(rgb) + 0.05) >= 2 ? '0 0% 100%' : '0 0% 10%'
 }
 
+const WHITE = '0 0% 100%'
+const INK = '0 0% 10%'
+
+/**
+ * The accent as `--primary` / `--primary-foreground` for the given surfaces
+ * (page background, cards): the first lightness, walking away from the
+ * surfaces, where the accent is ≥ `min`:1 against every surface and white (as
+ * native buttons, preferred) or near-black text is ≥ `min`:1 on it.
+ */
+export function fitAccent(
+  rgb: Rgb,
+  surfaces: Rgb[],
+  min = 4.5,
+): { primary: string; foreground: string } {
+  const [h, s, l] = rgbToHslChannels(rgb).split(' ').map((x) => parseFloat(x))
+  const lightSurface = surfaces.every((c) => luminance(c) > 0.18)
+  const step = lightSurface ? -1 : 1
+  const candidates: number[] = []
+  for (let L = l; L >= 0 && L <= 100; L += step) candidates.push(L)
+  for (const L of candidates) {
+    const primary = `${h} ${s}% ${L}%`
+    const c = parseHsl(primary)
+    if (surfaces.some((bg) => contrastRatio(c, bg) < min)) continue
+    for (const fg of [WHITE, INK]) {
+      if (contrastRatio(parseHsl(fg), c) >= min) return { primary, foreground: fg }
+    }
+  }
+  // Unreachable for real surfaces (black / white always pass); keep the raw accent.
+  return { primary: `${h} ${s}% ${l}%`, foreground: accentForeground(rgb) }
+}
+
+/** `--background` / `--card` of the active theme block as RGB. */
+function readSurfaces(): Rgb[] {
+  const cs = getComputedStyle(document.documentElement)
+  const out: Rgb[] = []
+  for (const v of ['--background', '--card']) {
+    try {
+      out.push(parseHsl(cs.getPropertyValue(v)))
+    } catch {
+      /* token missing or not a bare HSL triplet */
+    }
+  }
+  return out
+}
+
+// Light/dark is a class toggle on <html> that doesn't go through
+// applySystemAccent, so refit the accent when it flips.
+let modeObserver: MutationObserver | null = null
+let lastDark: boolean | null = null
+function watchMode(): void {
+  if (modeObserver || typeof MutationObserver === 'undefined') return
+  const root = document.documentElement
+  lastDark = root.classList.contains('dark')
+  modeObserver = new MutationObserver(() => {
+    const dark = root.classList.contains('dark')
+    if (dark === lastDark) return
+    lastDark = dark
+    applySystemAccent(root.dataset.theme ?? '')
+  })
+  modeObserver.observe(root, { attributes: true, attributeFilter: ['class'] })
+}
+
 function readAccent(): [number, number, number] | null {
   const keyword = KEYWORDS.find((k) => CSS.supports('color', k))
   if (!keyword) return null
@@ -71,8 +136,12 @@ export function applySystemAccent(theme: string): void {
     for (const v of VARS) style.removeProperty(v)
     return
   }
-  const hsl = rgbToHslChannels(rgb)
-  style.setProperty('--primary', hsl)
-  style.setProperty('--ring', hsl)
-  style.setProperty('--primary-foreground', accentForeground(rgb))
+  watchMode()
+  const surfaces = readSurfaces()
+  const { primary, foreground } = surfaces.length
+    ? fitAccent(rgb, surfaces)
+    : { primary: rgbToHslChannels(rgb), foreground: accentForeground(rgb) }
+  style.setProperty('--primary', primary)
+  style.setProperty('--ring', primary)
+  style.setProperty('--primary-foreground', foreground)
 }

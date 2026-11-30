@@ -506,7 +506,7 @@ function dotClass(row: McpRow): string {
             {{ row.transport }}
           </span>
         </span>
-        <span class="mt-1 truncate pl-3 font-mono text-[11px] text-muted-foreground/70" :title="row.line">
+        <span class="mt-1 truncate pl-3 font-mono text-[11px] text-subtle-foreground" :title="row.line">
           {{ row.line || '—' }}
         </span>
       </template>
@@ -556,7 +556,7 @@ function dotClass(row: McpRow): string {
       :text="store.items.length === 0 && !store.loading ? t('mcp.list.empty.title') : t('mcp.list.noSelection')"
     >
       <template v-if="store.items.length === 0 && !store.loading">
-        <p class="mx-auto mt-1 max-w-60 text-[11px] text-muted-foreground/70">{{ t('mcp.list.empty.hint') }}</p>
+        <p class="mx-auto mt-1 max-w-60 text-[11px] text-subtle-foreground">{{ t('mcp.list.empty.hint') }}</p>
         <Button class="mt-4" @click="startNew()">
           <Plus class="h-3.5 w-3.5" :stroke-width="2" />
           {{ t('common.new') }}

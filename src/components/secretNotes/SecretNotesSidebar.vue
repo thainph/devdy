@@ -261,7 +261,7 @@ const groups = computed(() => {
 
       <div v-if="emptyVault" class="px-3 py-8 text-center">
         <p class="text-xs text-muted-foreground">{{ t('secretNotes.empty') }}</p>
-        <p class="mt-1 text-[11px] text-muted-foreground/70">{{ t('secretNotes.emptyHint') }}</p>
+        <p class="mt-1 text-[11px] text-subtle-foreground">{{ t('secretNotes.emptyHint') }}</p>
       </div>
       <p v-else-if="notes.length === 0" class="px-3 py-8 text-center text-[11px] text-muted-foreground">
         {{ t('item.noResults') }}
@@ -282,7 +282,7 @@ const groups = computed(() => {
           />
           <Folder class="h-3 w-3 shrink-0 text-muted-foreground" :stroke-width="1.75" />
           <span class="min-w-0 flex-1 truncate">{{ g.label }}</span>
-          <span class="shrink-0 text-[10px] font-normal tabular-nums text-muted-foreground/80">
+          <span class="shrink-0 text-[10px] font-normal tabular-nums text-muted-foreground">
             {{ g.notes.length }}
           </span>
         </button>
@@ -299,7 +299,7 @@ const groups = computed(() => {
             >
               <span class="flex w-full min-w-0 items-center gap-1.5">
                 <span class="min-w-0 flex-1 truncate" :class="rowTitleClass">{{ n.title || t('secretNotes.untitled') }}</span>
-                <span class="shrink-0 text-[10px] tabular-nums text-muted-foreground/80" :title="formatFullDate(n.updated_at)">
+                <span class="shrink-0 text-[10px] tabular-nums text-muted-foreground" :title="formatFullDate(n.updated_at)">
                   {{ relativeAge(n.updated_at) }}
                 </span>
               </span>

@@ -76,11 +76,11 @@ export interface WindowNewSession {
 export function runStatusDot(status: string): string {
   switch (status) {
     case 'running':
-      return 'bg-emerald-500 animate-pulse'
+      return 'bg-success animate-pulse'
     case 'failed':
       return 'bg-destructive'
     case 'cancelled':
-      return 'bg-amber-500'
+      return 'bg-warning'
     case 'done':
       return 'bg-muted-foreground/60'
     default:

@@ -36,7 +36,7 @@ function add() {
           {{ t('prInbox.botAccounts.add') }}
         </Button>
       </form>
-      <p v-if="store.botLogins.length === 0" class="text-xs text-muted-foreground/70">
+      <p v-if="store.botLogins.length === 0" class="text-xs text-subtle-foreground">
         {{ t('prInbox.botAccounts.empty') }}
       </p>
       <ul v-else class="flex flex-col divide-y divide-border/60 rounded-md border border-border/60">

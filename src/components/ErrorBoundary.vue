@@ -54,7 +54,7 @@ function retry() {
     <AlertTriangle class="h-6 w-6 text-destructive" :stroke-width="1.75" />
     <p class="text-sm font-medium text-foreground">{{ t('common.errorBoundary.title') }}</p>
     <p class="max-w-md text-xs text-muted-foreground">{{ t('common.errorBoundary.body') }}</p>
-    <p class="max-w-md break-words font-mono text-[11px] text-muted-foreground/80">{{ error }}</p>
+    <p class="max-w-md break-words font-mono text-[11px] text-muted-foreground">{{ error }}</p>
     <Button variant="outline" size="sm" @click="retry">
       <RotateCw class="h-3.5 w-3.5" :stroke-width="2" />
       {{ t('common.errorBoundary.retry') }}

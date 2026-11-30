@@ -16,6 +16,8 @@ Use the semantic utilities — they follow light/dark mode and the color themes.
 |---|---|---|
 | Page / surface | `bg-background`, `bg-card`, `bg-sidebar`, `bg-muted` | `bg-white`, `bg-slate-*` |
 | Text | `text-foreground`, `text-muted-foreground` | `text-gray-*` |
+| De-emphasized text (meta, hints, placeholders, line numbers) | `text-subtle-foreground` | `text-foreground/40`, `text-muted-foreground/60` (opacity fades fail AA) |
+| Form-control outline (Input, Select, Checkbox, off switch track) | `border-input-border` / `bg-input-border` | `border-border` on controls (decorative dividers only) |
 | Brand / selected | `primary` (`bg-primary`, `text-primary`, `bg-primary/15` for a selected row) | `indigo-*` |
 | Hover | `bg-accent` (`hover:bg-accent/50` for rows) | |
 | Error / delete | `destructive` | `red-*` |
@@ -29,8 +31,18 @@ Solid fills pair with their foreground: `bg-success text-success-foreground`,
 `bg-destructive text-destructive-foreground` (never `text-white` / `text-black`).
 Question / plan prompts and the "ok" segment of usage meters use `info` (fixed hue — `primary` changes per color theme and can collide with warning/destructive).
 
-Exceptions (raw palette is OK): `Badge` solid tones, charts/Gantt series colors,
+Contrast rules (enforced per theme × mode by `themeContrast.test.mjs`): every
+text token ≥ 4.5:1 on the surfaces it sits on — including `text-primary` /
+`text-success` / `text-warning` / `text-info` / `text-destructive` on
+`background` and `card`, and `subtle-foreground` on background / card / muted /
+popover / sidebar; `input-border` and `ring` ≥ 3:1 on background. Don't fade
+text with `/NN` opacity below `/65`; pick a token instead. `text-foreground/20`
+is only for large decorative empty-state icons.
+
+Exceptions (raw palette is OK): charts/Gantt series colors, the StreamLog
+tool-kind palette (`-700` text in light / `-300` in dark), avatar tones,
 calendar event colors — data-driven palettes, not UI state.
+Raw text colors still need ≥ 4.5:1 (use `-700` on light surfaces).
 
 ### Radius
 
@@ -182,7 +194,7 @@ buttons, ≥ 44px for a standalone primary action.
 
 ## 6. Themes and skins
 
-Palettes live one per file in `src/assets/themes/<id>.css` (imported at the top of `base.css`) and are registered in `src/lib/colorThemes.ts`. Every file defines a `[data-theme='<id>']:not(.dark)` and a `[data-theme='<id>'].dark` block with the full token set plus `--aurora-1/2`; `src/lib/__tests__/themeContrast.test.mjs` enforces WCAG AA on every pair.
+Palettes live one per file in `src/assets/themes/<id>.css` (imported at the top of `base.css`) and are registered in `src/lib/colorThemes.ts`. Every file defines a `[data-theme='<id>']:not(.dark)` and a `[data-theme='<id>'].dark` block with the full token set (incl. `--subtle-foreground`, `--input-border`) plus `--aurora-1/2`; `src/lib/__tests__/themeContrast.test.mjs` enforces WCAG AA on every pair.
 
 A **skin** (group `skin`) also changes shape, material and motion, not just color. Skin rules go in the same file, **outside `@layer`** (unlayered rules beat Tailwind utilities), always scoped under `[data-theme='<id>']`. Hooks a skin may restyle:
 

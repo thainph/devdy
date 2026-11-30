@@ -80,7 +80,7 @@ const fiveHourText = computed(() => {
     </button>
     <span
       v-if="fiveHourText"
-      class="shrink-0 font-mono text-muted-foreground/70"
+      class="shrink-0 font-mono text-subtle-foreground"
       :title="t('misc.context.fiveHourTitle')"
     >· {{ fiveHourText }}</span>
   </div>

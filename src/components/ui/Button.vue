@@ -17,7 +17,7 @@ const button = cva(
         outline: 'border border-border bg-secondary text-foreground shadow-sm hover:bg-accent hover:text-accent-foreground hover:border-primary/40 active:scale-[.97]',
         ghost: 'text-muted-foreground hover:bg-accent hover:text-foreground active:scale-[.97]',
         destructive: 'border border-destructive/50 text-destructive hover:bg-destructive/10',
-        'destructive-ghost': 'text-muted-foreground/60 hover:text-destructive hover:bg-destructive/10',
+        'destructive-ghost': 'text-muted-foreground hover:text-destructive hover:bg-destructive/10',
         subtle: 'bg-muted text-muted-foreground border border-border/60',
       },
       size: {

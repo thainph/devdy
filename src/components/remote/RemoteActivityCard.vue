@@ -135,7 +135,7 @@ async function clear() {
               <td class="px-3 py-1.5" :title="a.action">{{ actionLabel(a.action) }}</td>
               <td class="px-3 py-1.5">
                 <Badge :tone="resultTone(a.result)" size="xs">{{ resultLabel(a) }}</Badge>
-                <span v-if="a.reason" class="ml-1 text-muted-foreground/70">{{ reasonLabel(a.reason) }}</span>
+                <span v-if="a.reason" class="ml-1 text-subtle-foreground">{{ reasonLabel(a.reason) }}</span>
               </td>
             </tr>
           </tbody>

@@ -78,7 +78,7 @@ async function save() {
       <p v-if="tokenError || saveError" class="flex items-center gap-1 text-[11px] text-destructive">
         <AlertCircle class="h-3 w-3 shrink-0" :stroke-width="2" />{{ tokenError || saveError }}
       </p>
-      <p v-else class="text-[11px] text-muted-foreground/80">{{ t('remote.relay.tokenHint') }}</p>
+      <p v-else class="text-[11px] text-muted-foreground">{{ t('remote.relay.tokenHint') }}</p>
     </div>
     <div class="flex items-center gap-2">
       <Button type="submit" size="sm" :disabled="saving">

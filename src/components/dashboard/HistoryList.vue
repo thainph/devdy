@@ -324,7 +324,7 @@ defineExpose({ focusSearch })
             <!-- The name leads; the second line is one quiet grey. -->
             <span class="flex min-w-0 flex-1 flex-col gap-[3px]">
               <span class="truncate text-[13.5px] leading-tight text-foreground" :class="isUnread(r) ? 'font-semibold' : 'font-medium'">{{ name(r) }}</span>
-              <span class="flex min-w-0 items-center gap-[5px] text-[11px] leading-tight text-muted-foreground/85">
+              <span class="flex min-w-0 items-center gap-[5px] text-[11px] leading-tight text-muted-foreground">
                 <span class="shrink-0">{{ r.projectName }}</span>
                 <template v-if="historyRepoRef(r)">
                   <span class="opacity-45" aria-hidden="true">·</span>

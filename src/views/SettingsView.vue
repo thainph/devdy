@@ -2321,7 +2321,7 @@ watch(() => settings.value.language, (v) => {
                   <div class="flex items-center gap-1 pr-1.5 transition-colors hover:bg-muted/40">
                     <button
                       type="button"
-                      class="ml-1 flex h-6 w-5 shrink-0 items-center justify-center rounded text-muted-foreground/60 hover:text-foreground hover:bg-accent cursor-grab active:cursor-grabbing touch-none"
+                      class="ml-1 flex h-6 w-5 shrink-0 items-center justify-center rounded text-subtle-foreground hover:text-foreground hover:bg-accent cursor-grab active:cursor-grabbing touch-none"
                       :title="t('settings.prompts.dragToReorder')"
                       :aria-label="t('settings.prompts.dragToReorder')"
                       @pointerdown="startPromptDrag(i, $event)"

@@ -238,13 +238,13 @@ const inputPreview = computed(() => {
         <button
           v-if="inbox && context"
           type="button"
-          class="flex w-full items-center gap-0.5 text-left text-xs text-foreground/60 mt-0.5 hover:text-foreground cursor-pointer"
+          class="flex w-full items-center gap-0.5 text-left text-xs text-subtle-foreground mt-0.5 hover:text-foreground cursor-pointer"
           @click="emit('open')"
         >
           <span class="truncate">{{ context }}</span>
           <ChevronRight class="h-3 w-3 shrink-0" :stroke-width="2" />
         </button>
-        <p v-else class="text-xs text-foreground/60 mt-0.5">
+        <p v-else class="text-xs text-subtle-foreground mt-0.5">
           <template v-if="isQuestions">{{ t('permission.controller.questionHint') }}</template>
           <template v-else>
             {{ t('permission.controller.requestHint') }}
@@ -266,7 +266,7 @@ const inputPreview = computed(() => {
             class="text-[10px] uppercase tracking-wider rounded bg-info/15 text-info px-1.5 py-0.5"
             >{{ q.header }}</span
           >
-          <span class="text-[10px] uppercase tracking-wider text-foreground/40">
+          <span class="text-[10px] uppercase tracking-wider text-subtle-foreground">
             {{ q.multiSelect ? t('permission.selectAll') : t('permission.selectOne') }}
           </span>
         </div>
@@ -298,7 +298,7 @@ const inputPreview = computed(() => {
               </span>
               <span class="min-w-0 flex-1">
                 <span class="block text-sm text-foreground">{{ opt.label }}</span>
-                <span v-if="opt.description" class="block text-xs text-foreground/60 mt-0.5">
+                <span v-if="opt.description" class="block text-xs text-subtle-foreground mt-0.5">
                   {{ opt.description }}
                 </span>
               </span>
@@ -308,7 +308,7 @@ const inputPreview = computed(() => {
             v-model="other[qi]"
             type="text"
             :placeholder="t('permission.otherPlaceholder')"
-            class="w-full rounded-md border border-border bg-foreground/5 px-3 py-2 text-sm text-foreground placeholder:text-foreground/40 focus:border-primary focus:outline-none"
+            class="w-full rounded-md border border-border bg-foreground/5 px-3 py-2 text-sm text-foreground placeholder:text-subtle-foreground focus:border-primary focus:outline-none"
           />
         </div>
       </div>
@@ -321,11 +321,11 @@ const inputPreview = computed(() => {
       :class="inbox ? 'px-3 py-3 max-h-[40dvh]' : 'px-4 py-4'"
     >
       <div class="flex items-center gap-2 flex-wrap">
-        <span class="text-[10px] uppercase tracking-wider text-foreground/40">{{ t('permission.tool') }}</span>
+        <span class="text-[10px] uppercase tracking-wider text-subtle-foreground">{{ t('permission.tool') }}</span>
         <span class="font-mono text-sm text-primary">{{ request.tool_name }}</span>
-        <span v-if="filePath" class="font-mono text-xs text-foreground/50 truncate">{{ filePath }}</span>
+        <span v-if="filePath" class="font-mono text-xs text-subtle-foreground truncate">{{ filePath }}</span>
       </div>
-      <span v-if="request.cwd" class="block font-mono text-[11px] text-foreground/40 truncate">
+      <span v-if="request.cwd" class="block font-mono text-[11px] text-subtle-foreground truncate">
         cwd: {{ request.cwd }}
       </span>
 
@@ -337,12 +337,12 @@ const inputPreview = computed(() => {
         v-else-if="commandPreview"
         class="rounded-md bg-foreground/5 border border-border px-3 py-2"
       >
-        <div class="text-[10px] uppercase tracking-wider text-foreground/40 mb-1">{{ t('permission.commandTarget') }}</div>
+        <div class="text-[10px] uppercase tracking-wider text-subtle-foreground mb-1">{{ t('permission.commandTarget') }}</div>
         <pre class="text-xs font-mono text-foreground whitespace-pre-wrap break-words">{{ commandPreview }}</pre>
       </div>
 
       <details class="rounded-md bg-foreground/5 border border-border">
-        <summary class="px-3 py-2 text-xs text-foreground/60 cursor-pointer select-none">{{ t('permission.fullInput') }}</summary>
+        <summary class="px-3 py-2 text-xs text-subtle-foreground cursor-pointer select-none">{{ t('permission.fullInput') }}</summary>
         <pre class="px-3 pb-2 text-[11px] font-mono text-foreground/70 whitespace-pre-wrap break-words max-h-80 overflow-auto">{{ inputPreview }}</pre>
       </details>
 
