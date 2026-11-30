@@ -27,14 +27,15 @@ export function parseSchedule(raw: unknown): ScheduleSlot[] {
   for (const slot of slots) {
     if (!slot || typeof slot !== 'object') continue
 
-    const start = normalizeTime((slot as any).start)
+    const raw = slot as Record<string, unknown>
+    const start = normalizeTime(raw.start)
     if (!start || seenStarts.has(start)) continue
 
     seenStarts.add(start)
 
-    const mode = (slot as any).mode === 'dark' ? 'dark' : 'light'
-    const tone = normalizeTone((slot as any).tone)
-    const softness = normalizeSoftness((slot as any).softness)
+    const mode = raw.mode === 'dark' ? 'dark' : 'light'
+    const tone = normalizeTone(raw.tone)
+    const softness = normalizeSoftness(raw.softness)
 
     validated.push({ start, mode, tone, softness })
   }

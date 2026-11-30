@@ -31,7 +31,7 @@ import { useAwsAccountsStore, isSsoLoginRequired, type AwsAccountPayload, type A
 import AwsProfilePicker from '@/components/AwsProfilePicker.vue'
 import AzureAccountsSettings from '@/components/AzureAccountsSettings.vue'
 import AppearanceSettings from '@/components/settings/AppearanceSettings.vue'
-import { applyReduceTransparency, applyTheme } from '@/lib/appTheme'
+import { applyReduceTransparency, applyTheme, applyTahoeSettings } from '@/lib/appTheme'
 import { APPEARANCE_DEFAULTS, READING_SIZES, UI_SCALE_STEPS } from '@/lib/uiScale'
 import { broadcastScaleSettings, listenScaleSettings } from '@/lib/uiScaleRuntime'
 import { useAzureAccountsStore } from '@/stores/azureAccounts'
@@ -1112,6 +1112,19 @@ watch(() => settings.value.theme, (v) => {
 })
 watch(() => settings.value.reduce_transparency, (v) => {
   if (!loading.value) applyReduceTransparency(v)
+})
+// Apply Tahoe tone/softness/contrast/schedule instantly.
+watch(() => settings.value.tahoe_tone, (v) => {
+  if (!loading.value) applyTahoeSettings({ tone: v })
+})
+watch(() => settings.value.tahoe_softness, (v) => {
+  if (!loading.value) applyTahoeSettings({ softness: v })
+})
+watch(() => settings.value.increase_contrast, (v) => {
+  if (!loading.value) applyTahoeSettings({ contrast: v })
+})
+watch(() => settings.value.appearance_schedule, (v) => {
+  if (!loading.value) applyTahoeSettings({ schedule: v })
 })
 // Apply language instantly (don't wait for the debounced save).
 watch(() => settings.value.language, (v) => {

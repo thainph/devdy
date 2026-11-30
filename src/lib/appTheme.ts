@@ -309,6 +309,20 @@ export function applyColorTheme(_: string): void {
   // Tahoe is the only desktop theme; always set by applyFromState.
 }
 
+/** Update tone / softness / contrast / schedule and re-apply. Called by SettingsView on change. */
+export function applyTahoeSettings(opts: {
+  tone?: string
+  softness?: string
+  contrast?: string
+  schedule?: string
+}): void {
+  if (opts.tone !== undefined) state.tone = normalizeTone(opts.tone)
+  if (opts.softness !== undefined) state.softness = normalizeSoftness(opts.softness)
+  if (opts.contrast !== undefined) state.contrastPref = normalizeContrast(opts.contrast)
+  if (opts.schedule !== undefined) state.schedule = parseSchedule(opts.schedule)
+  applyFromState()
+}
+
 /** Reduce transparency preference; kept for SettingsView compat. */
 export function applyReduceTransparency(pref: string): void {
   state.reduceTransparency = normalizeTransparency(pref)
