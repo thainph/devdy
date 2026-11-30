@@ -334,7 +334,7 @@ fn tool_specs() -> Value {
                     "prompt": { "type": "string", "description": "The worker's first task message." },
                     "instruction": { "type": "string", "description": "Optional role/system framing appended to the worker's system prompt." },
                     "engine": { "type": "string", "enum": ["claude", "codex"], "description": "Engine for the worker. Defaults to project default." },
-                    "model": { "type": "string", "description": "Optional model override. Must belong to the worker's engine; a mismatched id is ignored and the worker uses that engine's global default model. Omit to use the global default." },
+                    "model": { "type": "string", "description": "Optional model id (see session_models). Must belong to the worker's engine; a mismatched id is ignored and the worker uses that engine's global default model. Omit to use the global default. The result's `model` is the one the worker actually runs on." },
                     "permission_mode": { "type": "string", "enum": ["default", "acceptEdits", "bypassPermissions", "plan"], "description": "Worker permission mode. Defaults to the project's default; the human answers any prompts in the permission drawer." },
                     "todo_id": { "type": "string", "description": "Devdy todo the worker works on: runs in the todo's project, links the todo and keeps its status in step." },
                     "project": { "type": "string", "description": "Project id or name to run the worker in (default: the todo's project, else yours)." },
@@ -397,6 +397,24 @@ fn tool_specs() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": { "worker_id": { "type": "string" } },
+                "required": ["worker_id"]
+            }
+        },
+        {
+            "name": "session_models",
+            "description": "List the model ids a worker can run on, per engine, with the default engine and each engine's default model.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "session_update",
+            "description": "Change the engine and/or model of a worker that is NOT running (idle, failed or cancelled); a running worker is refused. Takes effect from its next turn (session_send). Switching engine starts a fresh session on the next turn (earlier turns stay readable in the run log).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "worker_id": { "type": "string" },
+                    "engine": { "type": "string", "enum": ["claude", "codex"], "description": "New engine. Omit to keep the current one." },
+                    "model": { "type": "string", "description": "New model id (see session_models); must belong to the worker's engine. \"default\" or \"\" = the engine's global default. Omit to keep the current model (reset to the default when the engine changes)." }
+                },
                 "required": ["worker_id"]
             }
         }

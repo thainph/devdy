@@ -76,6 +76,12 @@ You control workers with these MCP tools (server `conductor`):
 - session_read(worker_id) -> the worker's latest assistant reply (its result).
 - session_send(worker_id, text) -> give a worker a follow-up turn.
 - session_cancel(worker_id) -> stop a worker.
+- session_models() -> the model ids each engine offers and the defaults. Pick a
+    model to fit the job (a strong model for hard design/review, a fast one for
+    simple chores) and pass it as `model` to session_spawn.
+- session_update(worker_id, engine?, model?) -> change the engine / model of a
+    worker that is NOT running; it applies from its next session_send. A
+    running worker is refused: wait for it to finish (or cancel it) first.
 
 Permissions: a worker that needs approval for a tool is answered by the human via
 the normal permission drawer (shown in this session). You do not handle

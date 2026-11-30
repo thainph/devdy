@@ -85,6 +85,8 @@ pub async fn dispatch(
         "session_read" => session_read(state, conductor_run_id, args).await,
         "session_send" => session_send(state, conductor_run_id, args).await,
         "session_cancel" => session_cancel(state, conductor_run_id, args).await,
+        "session_models" => session_models(state).await,
+        "session_update" => session_update(state, conductor_run_id, args).await,
         other => Err(format!("unknown tool: {}", other)),
     }
 }
@@ -339,17 +341,29 @@ async fn session_spawn(
         return Err(e);
     }
 
+    // The model the worker actually runs on: a pick from the other engine was
+    // dropped for that engine's default, and the conductor should see that.
+    let model: Option<String> = sqlx::query_scalar("SELECT model FROM runs WHERE id = ?")
+        .bind(&worker_id)
+        .fetch_optional(&db)
+        .await
+        .ok()
+        .flatten()
+        .flatten();
+
     log_event(
         state,
         conductor_run_id,
         "spawn",
-        json!({ "worker_id": worker_id, "role_label": role_label, "engine": engine, "project_id": project_id, "todo_id": todo.as_ref().map(|t| t.id.clone()) }),
+        json!({ "worker_id": worker_id, "role_label": role_label, "engine": engine, "model": model, "project_id": project_id, "todo_id": todo.as_ref().map(|t| t.id.clone()) }),
     )
     .await;
 
     Ok(json!({
         "worker_id": worker_id,
         "role_label": role_label,
+        "engine": engine,
+        "model": model,
         "status": "running",
         "project_id": project_id,
         "todo_id": todo.as_ref().map(|t| t.id.clone()),
@@ -361,7 +375,7 @@ async fn session_spawn(
 async fn session_list(state: &HttpState, conductor_run_id: &str) -> Result<Value, String> {
     let db = db(state);
     let rows = sqlx::query(
-        "SELECT r.id, r.title, r.status, r.finished_at, r.engine, r.role, p.name AS project, w.branch AS worktree_branch,
+        "SELECT r.id, r.title, r.status, r.finished_at, r.engine, r.model, r.role, p.name AS project, w.branch AS worktree_branch,
                 (SELECT ir.todo_id FROM todo_runs ir WHERE ir.run_id = r.id AND ir.source = 'created_from_item' ORDER BY ir.linked_at LIMIT 1) AS todo_id
          FROM runs r JOIN projects p ON p.id = r.project_id
          LEFT JOIN worktrees w ON w.path = r.worktree_path
@@ -382,6 +396,7 @@ async fn session_list(state: &HttpState, conductor_run_id: &str) -> Result<Value
                 "worker_id": id,
                 "title": r.get::<Option<String>, _>("title"),
                 "engine": r.get::<String, _>("engine"),
+                "model": r.get::<Option<String>, _>("model"),
                 "status": normalize_status(&status),
                 "project": r.get::<String, _>("project"),
                 "todo_id": r.get::<Option<String>, _>("todo_id"),
@@ -648,6 +663,132 @@ async fn session_cancel(
     }
     log_event(state, conductor_run_id, "cancel", json!({ "worker_id": worker_id })).await;
     Ok(json!({ "worker_id": worker_id, "status": "cancelled" }))
+}
+
+/// Claude has no model catalog (see `commands::models`), so its list is curated
+/// in `src/lib/engineOptions.ts`; this copy must match it (checked by a test).
+const CLAUDE_MODELS: &[(&str, &str)] = &[
+    ("claude-opus-5-5", "Opus 5.5 · 200K context"),
+    ("claude-opus-5-5[1m]", "Opus 5.5 · 1M context"),
+    ("claude-opus-4-8", "Opus 4.8 · 200K context"),
+    ("claude-opus-4-8[1m]", "Opus 4.8 · 1M context"),
+    ("claude-sonnet-4-6", "Sonnet 4.6 · 200K context"),
+    ("claude-sonnet-4-6[1m]", "Sonnet 4.6 · 1M context"),
+    ("claude-fable-5-1", "Fable 5.1 · 1M context"),
+    ("claude-haiku-4-5", "Haiku 4.5 · 200K context"),
+];
+
+/// Curated Codex list (`src/lib/engineOptions.ts`), used until Settings has
+/// discovered the account's own catalog.
+const CODEX_MODELS: &[&str] = &["gpt-5.5", "gpt-5.4", "gpt-5.3-codex", "gpt-5.2-codex", "gpt-5.1-codex-mini"];
+
+async fn setting(db: &Db, key: &str) -> Option<String> {
+    sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = ?")
+        .bind(key)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// The models a worker can be given per engine, with the global defaults a
+/// worker gets when no model is picked.
+async fn session_models(state: &HttpState) -> Result<Value, String> {
+    let db = db(state);
+    let claude: Vec<Value> = CLAUDE_MODELS
+        .iter()
+        .map(|(id, desc)| json!({ "id": id, "description": desc }))
+        .collect();
+    let discovered = crate::commands::models::active_discovered_models(&db).await;
+    let codex: Vec<Value> = if discovered.is_empty() {
+        CODEX_MODELS.iter().map(|id| json!({ "id": id })).collect()
+    } else {
+        discovered
+            .into_iter()
+            .map(|m| json!({ "id": m.value, "description": m.description }))
+            .collect()
+    };
+    Ok(json!({
+        "default_engine": crate::commands::settings::resolve_default_engine(&db).await,
+        "engines": {
+            "claude": { "default_model": setting(&db, "claude_model").await, "models": claude },
+            "codex": { "default_model": setting(&db, "codex_model").await, "models": codex },
+        },
+        "note": "Pass a model id as `model` to session_spawn / session_update; its engine must match the worker's. A null default_model means the CLI's own default.",
+    }))
+}
+
+/// Change the engine / model a worker uses from its next turn on. Only for a
+/// worker that is not running: a live turn keeps the model it started with.
+async fn session_update(
+    state: &HttpState,
+    conductor_run_id: &str,
+    args: Value,
+) -> Result<Value, String> {
+    let worker_id = arg_str(&args, "worker_id")
+        .ok_or_else(|| "`worker_id` is required".to_string())?;
+    ensure_owned(state, conductor_run_id, &worker_id)?;
+    // `model` present but blank / "default" = back to the engine's global default.
+    let model_arg = args.get("model").map(|v| {
+        v.as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+            .map(str::to_string)
+    });
+    let engine_arg = arg_str(&args, "engine");
+    if model_arg.is_none() && engine_arg.is_none() {
+        return Err("nothing to update: pass `model` and/or `engine`".to_string());
+    }
+
+    let db = db(state);
+    // Same guard as a resuming session_send, so the worker can't start between
+    // the status check and the update.
+    let _start_guard = state.conductor.lock_worker_start().await;
+    let row = sqlx::query("SELECT status, engine, model FROM runs WHERE id = ?")
+        .bind(&worker_id)
+        .fetch_optional(&db)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("worker {} not found", worker_id))?;
+    let status: String = row.get("status");
+    if status == "running" {
+        return Err(format!(
+            "worker {worker_id} is running — wait for its turn to end (or session_cancel it), then update"
+        ));
+    }
+    let current_engine: String = row.get("engine");
+    let engine = engine_arg.unwrap_or_else(|| current_engine.clone());
+    let engine_changed = engine != current_engine;
+    // Leaving `model` out keeps the current one, unless the engine changes:
+    // the old engine's model can't follow it.
+    let model = match model_arg {
+        Some(m) => m,
+        None if engine_changed => None,
+        None => row.get("model"),
+    };
+
+    crate::commands::runs::set_run_engine_model_inner(&db, &worker_id, &engine, model.clone()).await?;
+
+    log_event(
+        state,
+        conductor_run_id,
+        "update",
+        json!({ "worker_id": worker_id, "engine": engine, "model": model }),
+    )
+    .await;
+    let mut out = json!({
+        "worker_id": worker_id,
+        "engine": engine,
+        "model": model,
+        "status": normalize_status(&status),
+        "note": "Applies from the worker's next turn (session_send).",
+    });
+    if engine_changed {
+        out["note"] = json!("Engine switched: the next turn (session_send) starts a fresh session that can read the earlier turns from the run log, not the old conversation itself.");
+    }
+    Ok(out)
 }
 
 // ---- helpers ---------------------------------------------------------------
@@ -1088,5 +1229,35 @@ mod worker_project_tests {
         assert_eq!(worker_project("home", Some(("t", None)), Some("admin")).unwrap(), "admin");
         assert_eq!(worker_project("home", None, Some("admin")).unwrap(), "admin");
         assert_eq!(worker_project("home", None, None).unwrap(), "home");
+    }
+}
+
+#[cfg(test)]
+mod model_list_tests {
+    use super::{CLAUDE_MODELS, CODEX_MODELS};
+
+    /// The `value: '…'` ids of one engine's list in `src/lib/engineOptions.ts`.
+    fn frontend_ids(engine: &str) -> Vec<String> {
+        let src = include_str!("../../../src/lib/engineOptions.ts");
+        let start = src.find("export const MODEL_OPTIONS").expect("MODEL_OPTIONS");
+        let block = &src[start..];
+        let block = &block[block.find(&format!("{engine}: [")).expect("engine list")..];
+        // The list closes on a line of its own (ids like `…[1m]` hold brackets).
+        let block = &block[..block.find("\n  ],").expect("list end")];
+        block
+            .split("value: '")
+            .skip(1)
+            .filter_map(|s| s.split('\'').next())
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn curated_lists_match_the_frontend() {
+        let claude: Vec<String> = CLAUDE_MODELS.iter().map(|(id, _)| id.to_string()).collect();
+        assert_eq!(claude, frontend_ids("claude"));
+        let codex: Vec<String> = CODEX_MODELS.iter().map(|id| id.to_string()).collect();
+        assert_eq!(codex, frontend_ids("codex"));
     }
 }
