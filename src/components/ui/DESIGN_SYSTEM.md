@@ -39,6 +39,15 @@ popover / sidebar; `input-border` and `ring` ≥ 3:1 on background. Don't fade
 text with `/NN` opacity below `/65`; pick a token instead. `text-foreground/20`
 is only for large decorative empty-state icons.
 
+Default palette is tuned for all-day use: light is warm paper (`background`
+#f4f3f0, `card`/`popover` #fbfaf7 — never pure white, `sidebar` a step darker
+than the page) with charcoal text (~12.5:1); dark is charcoal (#1c1d22, cards
+#2a2d34) with ivory text (~11.7:1). Brand and status hues are desaturated —
+don't reintroduce neon tones or pure white/black surfaces. The no-flash
+fallbacks (`FALLBACK_BG_*` in `lib/themeCache.ts`, `index.html`,
+`tauri*.conf.json`, `window_background_rgb` in `commands/settings.rs`) must
+match `--background`.
+
 Exceptions (raw palette is OK): charts/Gantt series colors, the StreamLog
 tool-kind palette (`-700` text in light / `-300` in dark), avatar tones,
 calendar event colors — data-driven palettes, not UI state.

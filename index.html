@@ -24,7 +24,7 @@
         var rt = c.reduceTransparency
         var reduce = rt === 'on' || (rt !== 'off' && (mq('(prefers-reduced-transparency: reduce)') || mq('(prefers-contrast: more)')))
         el.setAttribute('data-reduce-transparency', reduce ? 'true' : 'false')
-        var bg = typeof c.bg === 'string' && /^#[0-9a-f]{6}$/.test(c.bg) && (c.bgDark === true) === dark ? c.bg : dark ? '#0a0c19' : '#f8f8fc'
+        var bg = typeof c.bg === 'string' && /^#[0-9a-f]{6}$/.test(c.bg) && (c.bgDark === true) === dark ? c.bg : dark ? '#1c1d22' : '#f4f3f0'
         el.style.backgroundColor = bg
       })()
     </script>
