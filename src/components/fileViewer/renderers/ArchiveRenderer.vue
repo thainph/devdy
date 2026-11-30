@@ -24,7 +24,7 @@ const rows = computed(() => {
   const root: Node = { name: '', path: '', children: new Map() }
   for (const entry of entries.value) {
     let parent = root
-    const parts = entry.path.split('/').filter(Boolean)
+    const parts = entry.path.split('/').filter(part => part && part !== '.')
     for (const [index, name] of parts.entries()) {
       let child = parent.children.get(name)
       if (!child) {

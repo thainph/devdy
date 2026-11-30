@@ -72,6 +72,8 @@ fn safe(entry: &str) -> Result<PathBuf, String> {
     for c in Path::new(entry).components() {
         match c {
             Component::Normal(s) => out.push(s),
+            // `tar czf x.tgz .` stores members as `./src/a.js`.
+            Component::CurDir => {}
             _ => return Err("Unsafe archive entry path".into()),
         }
     }
@@ -349,6 +351,26 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(std::fs::read(second).unwrap(), b"cached");
         std::fs::remove_dir_all(cache(&zip).unwrap()).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn extract_dot_prefixed_tar_member() {
+        let dir = dir();
+        let tar = dir.join("dot.tar");
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(3);
+        header.set_mode(0o644);
+        header.as_gnu_mut().unwrap().name[..9].copy_from_slice(b"./src/a.c");
+        header.set_cksum();
+        builder.append(&header, &b"abc"[..]).unwrap();
+        std::fs::write(&tar, builder.into_inner().unwrap()).unwrap();
+        assert_eq!(list(&tar).unwrap()[0].path, "./src/a.c");
+        let out = extract(&tar, "./src/a.c").unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"abc");
+        assert!(out.ends_with("src/a.c"));
+        std::fs::remove_dir_all(cache(&tar).unwrap()).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
 
