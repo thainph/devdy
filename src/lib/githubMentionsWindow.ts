@@ -3,6 +3,7 @@
 // running session or on a second monitor. There is only ever ONE such window
 // (fixed label); opening it again focuses it. Mirrors lib/prInboxWindow.ts.
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
+import { windowBackgroundColor } from '@/lib/appTheme'
 import { trackWindowForTray } from '@/lib/tray'
 import { centerOnCurrentMonitor } from '@/lib/windowCascade'
 
@@ -52,6 +53,7 @@ async function createWindow(): Promise<WebviewWindow> {
   const height = 760
   const win = new WebviewWindow(GITHUB_MENTIONS_WINDOW_LABEL, {
     url: 'index.html?githubMentionsWindow=1',
+    backgroundColor: windowBackgroundColor(),
     title: 'GitHub Mentions — Devdy',
     width,
     height,

@@ -31,8 +31,7 @@ import { useAwsAccountsStore, isSsoLoginRequired, type AwsAccountPayload, type A
 import AwsProfilePicker from '@/components/AwsProfilePicker.vue'
 import AzureAccountsSettings from '@/components/AzureAccountsSettings.vue'
 import ColorThemePicker from '@/components/ColorThemePicker.vue'
-import { applySystemAccent } from '@/lib/systemAccent'
-import { applyTheme } from '@/lib/appTheme'
+import { applyColorTheme, applyReduceTransparency, applyTheme } from '@/lib/appTheme'
 import { useAzureAccountsStore } from '@/stores/azureAccounts'
 import { useClaudeAccountsStore, type ClaudeValidation } from '@/stores/claudeAccounts'
 import { useAppSettingsStore } from '@/stores/appSettings'
@@ -67,6 +66,7 @@ interface AppSettings {
   theme: string
   language: string
   color_theme: string
+  reduce_transparency: string
   saved_prompts: string
   default_permission_mode: string
   terminal_app: string
@@ -95,6 +95,7 @@ const settings = ref<AppSettings>({
   theme: 'system',
   language: 'en',
   color_theme: 'default',
+  reduce_transparency: 'system',
   saved_prompts: '[]',
   default_permission_mode: 'default',
   terminal_app: 'terminal',
@@ -964,13 +965,6 @@ onUnmounted(() => {
   }
 })
 
-function applyColorTheme(theme: string) {
-  const t = theme && theme !== 'default' ? theme : ''
-  if (t) document.documentElement.setAttribute('data-theme', t)
-  else document.documentElement.removeAttribute('data-theme')
-  applySystemAccent(t)
-}
-
 // ── Saved prompt library ──────────────────────────────────────────────────
 // Edited as a list here, stored as a JSON string in the `saved_prompts` setting.
 // The generic auto-save below waits 400ms, which is far too eager while typing a
@@ -1066,6 +1060,9 @@ watch(() => settings.value.theme, (v) => {
 watch(() => settings.value.color_theme, (v) => {
   if (!loading.value) applyColorTheme(v)
 })
+watch(() => settings.value.reduce_transparency, (v) => {
+  if (!loading.value) applyReduceTransparency(v)
+})
 // Apply language instantly (don't wait for the debounced save).
 watch(() => settings.value.language, (v) => {
   if (!loading.value) setLocale(v)
@@ -1152,6 +1149,19 @@ watch(() => settings.value.language, (v) => {
               <label class="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.general.colorTheme') }}</label>
               <p class="text-[11px] text-muted-foreground">{{ t('settings.general.colorThemeHint') }}</p>
               <ColorThemePicker v-model="settings.color_theme" />
+            </div>
+            <div class="space-y-1.5">
+              <label class="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.general.reduceTransparency') }}</label>
+              <AppSelect
+                size="sm"
+                v-model="settings.reduce_transparency"
+                :options="[
+                  { value: 'system', label: t('settings.general.reduceTransparencySystem') },
+                  { value: 'on', label: t('settings.general.on') },
+                  { value: 'off', label: t('settings.general.off') },
+                ]"
+              />
+              <p class="text-[11px] text-muted-foreground">{{ t('settings.general.reduceTransparencyHint') }}</p>
             </div>
             <div class="space-y-1.5">
               <label class="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.general.terminalApp') }}</label>

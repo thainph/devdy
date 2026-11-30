@@ -4,6 +4,7 @@
 // (fixed label); opening it again focuses it and re-points it at the requested
 // thread / opens the add dialog.
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
+import { windowBackgroundColor } from '@/lib/appTheme'
 import { emit } from '@tauri-apps/api/event'
 import { trackWindowForTray } from '@/lib/tray'
 import { centerOnCurrentMonitor } from '@/lib/windowCascade'
@@ -95,6 +96,7 @@ export async function openSlackWindow(
   const height = 760
   const win = new WebviewWindow(SLACK_WINDOW_LABEL, {
     url: `index.html?${params.toString()}`,
+    backgroundColor: windowBackgroundColor(),
     title: 'Slack threads — Devdy',
     width,
     height,

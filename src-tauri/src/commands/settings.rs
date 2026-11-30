@@ -18,6 +18,9 @@ pub struct AppSettings {
     pub language: String,
     /// Named color palette: "default" or an id from `src/lib/colorThemes.ts`.
     pub color_theme: String,
+    /// Opaque surfaces, no backdrop blur: "system" (default, follows the OS
+    /// Reduce transparency / Increase contrast) | "on" | "off".
+    pub reduce_transparency: String,
     /// User's reusable prompt library, stored as a JSON array of
     /// `{ id, title, body }`. Defaults to `"[]"`. The UI owns the shape; the
     /// backend only round-trips the string.
@@ -104,6 +107,7 @@ pub const PORTABLE_SETTING_KEYS: &[&str] = &[
     "theme",
     "language",
     "color_theme",
+    "reduce_transparency",
     "saved_prompts",
     "default_permission_mode",
     "terminal_app",
@@ -148,6 +152,33 @@ pub const PORTABLE_SETTING_KEYS: &[&str] = &[
     "focus.ai_model",
 ];
 
+/// Native background of the main window before its page loads, from the
+/// stored Light / Dark / System setting, so launch never paints white. The
+/// webview's boot script (index.html) then paints the cached palette color.
+/// Same neutrals as `FALLBACK_BG_*` in src/lib/themeCache.ts.
+pub fn window_background_rgb(theme: &str, os_dark: bool) -> (u8, u8, u8) {
+    let dark = match theme {
+        "dark" => true,
+        "light" => false,
+        _ => os_dark,
+    };
+    if dark {
+        (0x0a, 0x0c, 0x19)
+    } else {
+        (0xf8, 0xf8, 0xfc)
+    }
+}
+
+/// The stored `theme` setting ("system" when unset or unreadable).
+pub async fn stored_theme(db: &Db) -> String {
+    sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'theme'")
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "system".to_string())
+}
+
 #[tauri::command]
 pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
     let rows = sqlx::query("SELECT key, value FROM settings")
@@ -165,6 +196,7 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
         theme: "system".to_string(),
         language: "en".to_string(),
         color_theme: "default".to_string(),
+        reduce_transparency: "system".to_string(),
         saved_prompts: "[]".to_string(),
         default_permission_mode: "default".to_string(),
         terminal_app: "terminal".to_string(),
@@ -204,6 +236,7 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
             "theme" => settings.theme = value,
             "language" => settings.language = value,
             "color_theme" => settings.color_theme = value,
+            "reduce_transparency" => settings.reduce_transparency = value,
             "saved_prompts" => settings.saved_prompts = value,
             "default_permission_mode" => settings.default_permission_mode = value,
             "terminal_app" => settings.terminal_app = value,
@@ -271,4 +304,19 @@ pub async fn set_setting(db: &Db, key: &str, value: &str) -> Result<(), String> 
         .await
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::window_background_rgb;
+
+    #[test]
+    fn window_background_follows_explicit_theme_then_os() {
+        let dark = (0x0a, 0x0c, 0x19);
+        let light = (0xf8, 0xf8, 0xfc);
+        assert_eq!(window_background_rgb("dark", false), dark);
+        assert_eq!(window_background_rgb("light", true), light);
+        assert_eq!(window_background_rgb("system", true), dark);
+        assert_eq!(window_background_rgb("", false), light);
+    }
 }

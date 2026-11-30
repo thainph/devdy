@@ -10,6 +10,7 @@
 // bare PermissionWindow that mirrors that run's head request. The global
 // PermissionWindowManager owns the open/close lifecycle and the resolve logic.
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
+import { windowBackgroundColor } from '@/lib/appTheme'
 import { trackWindowForTray } from '@/lib/tray'
 import { dockRightOnCurrentMonitor } from '@/lib/windowCascade'
 
@@ -69,6 +70,7 @@ export async function openPermissionWindow(
   const params = new URLSearchParams({ permissionWindow: '1', runId })
   const win = new WebviewWindow(label, {
     url: `index.html?${params.toString()}`,
+    backgroundColor: windowBackgroundColor(),
     title: 'Permission — Devdy',
     width: PERMISSION_WINDOW_WIDTH,
     height: dock?.height ?? 640,

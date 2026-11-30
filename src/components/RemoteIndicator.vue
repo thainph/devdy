@@ -132,7 +132,7 @@ onBeforeUnmount(() => stopWatch?.())
         type="button"
         class="flex items-center gap-1.5 rounded px-1 text-[10px] text-subtle-foreground hover:text-foreground"
         :class="floating && [
-          'fixed bottom-3 left-3 z-[90] border bg-background/95 p-1.5 shadow-lg backdrop-blur',
+          'remote-indicator-floating fixed bottom-3 left-3 z-[90] border bg-background/95 p-1.5 shadow-lg backdrop-blur',
           'border-success/40',
         ]"
         :title="tooltip"

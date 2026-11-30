@@ -6,6 +6,7 @@
 // The vault commands (src-tauri/src/commands/secret_vault.rs) refuse every other
 // local webview.
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
+import { windowBackgroundColor } from '@/lib/appTheme'
 import { emit } from '@tauri-apps/api/event'
 import { trackWindowForTray } from '@/lib/tray'
 import { centerOnCurrentMonitor } from '@/lib/windowCascade'
@@ -60,6 +61,7 @@ export async function openSecretNotesWindow(
   const height = 720
   const win = new WebviewWindow(label, {
     url: `index.html?${params.toString()}`,
+    backgroundColor: windowBackgroundColor(),
     title: 'Secret notes — Devdy',
     width,
     height,

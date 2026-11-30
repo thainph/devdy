@@ -44,7 +44,7 @@ import { useChatDraftsStore } from '@/stores/chatDrafts'
 import { useToast } from '@/composables/useToast'
 import { useAgentAmbient } from '@/composables/useAgentAmbient'
 import { applySystemAccent } from '@/lib/systemAccent'
-import { applyTheme } from '@/lib/appTheme'
+import { applyColorTheme, applyReduceTransparency, applyTheme } from '@/lib/appTheme'
 import { openItemCreate } from '@/lib/itemWindow'
 import { openSecretNotesWindow } from '@/lib/secretNotesWindow'
 import { applyAppMenu, IS_MAC, listenMenuActions, menuBindingKey, registerMenuAction } from '@/lib/appMenu'
@@ -888,15 +888,6 @@ const navItems = computed(() =>
   })),
 )
 
-// Named color palette. Sets the `data-theme` attribute on <html> (see base.css);
-// the default (indigo) theme uses no attribute so it falls back to :root/.dark.
-function applyColorTheme(theme: string) {
-  const t = theme && theme !== 'default' ? theme : ''
-  if (t) document.documentElement.setAttribute('data-theme', t)
-  else document.documentElement.removeAttribute('data-theme')
-  applySystemAccent(t)
-}
-
 onMounted(async () => {
   if (isPopoutWindow) {
     // Pop-out window: only theme matters; skip the main app's data fetches.
@@ -904,6 +895,7 @@ onMounted(async () => {
       await appSettings.refresh()
       applyTheme(appSettings.settings?.theme ?? 'system')
       applyColorTheme(appSettings.settings?.color_theme ?? 'default')
+      applyReduceTransparency(appSettings.settings?.reduce_transparency ?? 'system')
       setLocale(appSettings.settings?.language ?? 'en')
     } catch {
       applyTheme('system')
@@ -920,6 +912,7 @@ onMounted(async () => {
       await appSettings.refresh()
       applyTheme(appSettings.settings?.theme ?? 'system')
       applyColorTheme(appSettings.settings?.color_theme ?? 'default')
+      applyReduceTransparency(appSettings.settings?.reduce_transparency ?? 'system')
       setLocale(appSettings.settings?.language ?? 'en')
     } catch {
       applyTheme('system')
@@ -1129,6 +1122,7 @@ onMounted(async () => {
     await appSettings.refresh()
     applyTheme(appSettings.settings?.theme ?? 'system')
     applyColorTheme(appSettings.settings?.color_theme ?? 'default')
+    applyReduceTransparency(appSettings.settings?.reduce_transparency ?? 'system')
     setLocale(appSettings.settings?.language ?? 'en')
   } catch {
     applyTheme('system')
