@@ -40,10 +40,10 @@ pub struct PermissionRequestEvent {
 /// Built-in `devdy` MCP tools that never need a prompt: the user's own todos,
 /// notes and saved Slack threads (Devdy-local data; adding / refreshing a
 /// thread only reads from Slack), plus read-only lookups (accounts, skills,
-/// rules, projects, sessions, git). `slack_threads_reply` posts to Slack, but
+/// rules and their groups, projects, sessions, git). `slack_threads_reply` posts to Slack, but
 /// the broker always asks for it with the exact text (`broker::slack`), so a
 /// prompt here would only be a second one. Anything that runs commands
-/// remotely (`vps_run`) or changes skills, rules, projects or repos still asks.
+/// remotely (`vps_run`) or changes skills, rules, groups, projects or repos still asks.
 const AUTO_ALLOWED_DEVDY_TOOLS: &[&str] = &[
     "todos_add",
     "todos_clear_done",
@@ -81,6 +81,10 @@ const AUTO_ALLOWED_DEVDY_TOOLS: &[&str] = &[
     "skills_read_file",
     "rules_list",
     "rules_read",
+    "skill_groups_list",
+    "skill_groups_members",
+    "rule_groups_list",
+    "rule_groups_members",
     "project_info",
     "projects_list",
     "repos_list",
@@ -206,6 +210,9 @@ mod tests {
         assert!(!is_auto_allowed("mcp__devdy__vps_run"));
         assert!(!is_auto_allowed("mcp__devdy__skills_update"));
         assert!(!is_auto_allowed("mcp__devdy__rules_delete"));
+        assert!(is_auto_allowed("mcp__devdy__skill_groups_members"));
+        assert!(!is_auto_allowed("mcp__devdy__skill_groups_set_members"));
+        assert!(!is_auto_allowed("mcp__devdy__rule_groups_delete"));
         assert!(!is_auto_allowed("mcp__devdy__projects_create"));
         assert!(!is_auto_allowed("mcp__other__todos_add"));
         assert!(!is_auto_allowed("todos_add"));

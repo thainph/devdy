@@ -1,6 +1,7 @@
 // One NDJSON request/response over Devdy's broker socket (DEVDY_BROKER_SOCK),
-// shared by the built-in servers: Google access tokens (google.mjs) and Delivery
-// Radar refreshes (radar-store.mjs). The broker only answers a live run of the
+// shared by the built-in servers: Google access tokens (google.mjs), Delivery
+// Radar refreshes (radar-store.mjs), Slack / GitHub inbox data and skill / rule
+// groups (group-tools.mjs). The broker only answers a live run of the
 // claimed project, so the request carries DEVDY_PROJECT_ID / DEVDY_RUN_ID.
 
 import net from 'node:net';

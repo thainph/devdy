@@ -10,7 +10,8 @@
 //   • Session recall — search & read past run transcripts across sessions
 //   • Todos / project context / VPS — full CRUD on todos (deadline, priority, estimate,
 //     status, source; ranked in the app's Focus board), git, managed servers
-//   • Skills & Rules library — CRUD the reusable skill/rule definitions (source-only)
+//   • Skills & Rules library — CRUD the reusable skill/rule definitions (source-only),
+//     plus skill/rule groups (skill_groups_*, rule_groups_*) through the app's broker
 //   • Delivery Radar (radar_*) — who is behind on their GitHub issues, read-only
 //
 // Scope: env `DEVDY_PROJECT_ID` / `DEVDY_PROJECT_PATH` pin the "current project";
@@ -26,6 +27,7 @@ import { runOnServer } from './lib/ssh.mjs';
 import { slackThreadTools } from './lib/slack-thread-tools.mjs';
 import { radarTools } from './lib/radar-tools.mjs';
 import { githubInboxTools } from './lib/github-inbox-tools.mjs';
+import { groupTools } from './lib/group-tools.mjs';
 import { formatEstimate } from './lib/todo-fields.mjs';
 
 const SERVER_INFO = { name: 'devdy', version: '0.1.0' };
@@ -951,6 +953,11 @@ const tools = {
     },
   },
 
+  // ---- Skill groups --------------------------------------------------------
+  // CRUD + members through the broker, which runs the app's own group code so
+  // member changes reach projects that enabled the group (lib/group-tools.mjs).
+  ...groupTools('skill'),
+
   // ---- Rules library -------------------------------------------------------
   // Manage Devdy's reusable rule/convention definitions (the Rules screen).
   // Claude's .claude/rules/<name>.md symlinks to the source (live); Codex gets an
@@ -1045,6 +1052,9 @@ const tools = {
       return msg;
     },
   },
+
+  // ---- Rule groups ---------------------------------------------------------
+  ...groupTools('rule'),
 };
 
 function toolList() {

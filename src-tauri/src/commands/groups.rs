@@ -29,7 +29,7 @@ pub enum GroupKind {
 }
 
 impl GroupKind {
-    fn parse(kind: &str) -> Result<Self, String> {
+    pub(crate) fn parse(kind: &str) -> Result<Self, String> {
         match kind {
             "skill" => Ok(GroupKind::Skill),
             "rule" => Ok(GroupKind::Rule),
@@ -194,7 +194,7 @@ async fn item_name(db: &Db, kind: GroupKind, item_id: &str) -> String {
     .unwrap_or_else(|| item_id.to_string())
 }
 
-async fn member_ids(db: &Db, kind: GroupKind, group_id: &str) -> Result<Vec<String>, String> {
+pub(crate) async fn member_ids(db: &Db, kind: GroupKind, group_id: &str) -> Result<Vec<String>, String> {
     let rows = sqlx::query(&format!(
         "SELECT m.{item} as item_id FROM {members} m
          JOIN {items} i ON i.id = m.{item}
@@ -314,7 +314,10 @@ async fn apply_members(
 
 #[tauri::command]
 pub async fn list_groups(db: State<'_, Db>, kind: String) -> Result<Vec<Group>, String> {
-    let kind = GroupKind::parse(&kind)?;
+    list_groups_inner(db.inner(), GroupKind::parse(&kind)?).await
+}
+
+pub(crate) async fn list_groups_inner(db: &Db, kind: GroupKind) -> Result<Vec<Group>, String> {
     let rows = sqlx::query(&format!(
         "SELECT g.id, g.name, g.description, g.color, g.position, g.updated_at,
                 (SELECT COUNT(*) FROM {members} m WHERE m.group_id = g.id) as member_count
@@ -323,7 +326,7 @@ pub async fn list_groups(db: State<'_, Db>, kind: String) -> Result<Vec<Group>, 
         members = kind.members_table(),
         groups = kind.groups_table(),
     ))
-    .fetch_all(db.inner())
+    .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
 
@@ -354,7 +357,14 @@ pub async fn create_group(
     kind: String,
     payload: CreateGroupPayload,
 ) -> Result<Group, String> {
-    let kind = GroupKind::parse(&kind)?;
+    create_group_inner(db.inner(), GroupKind::parse(&kind)?, payload).await
+}
+
+pub(crate) async fn create_group_inner(
+    db: &Db,
+    kind: GroupKind,
+    payload: CreateGroupPayload,
+) -> Result<Group, String> {
     let name = payload.name.trim().to_string();
     validate_group_name(&name)?;
 
@@ -362,7 +372,7 @@ pub async fn create_group(
         "SELECT COALESCE(MAX(position), -1) + 1 as next FROM {}",
         kind.groups_table()
     ))
-    .fetch_one(db.inner())
+    .fetch_one(db)
     .await
     .map_err(|e| e.to_string())?
     .get("next");
@@ -381,7 +391,7 @@ pub async fn create_group(
     .bind(next_position)
     .bind(&now)
     .bind(&now)
-    .execute(db.inner())
+    .execute(db)
     .await
     .map_err(|e| format!("Could not create group: {}", e))?;
 
@@ -402,7 +412,14 @@ pub async fn update_group(
     kind: String,
     payload: UpdateGroupPayload,
 ) -> Result<Group, String> {
-    let kind = GroupKind::parse(&kind)?;
+    update_group_inner(db.inner(), GroupKind::parse(&kind)?, payload).await
+}
+
+pub(crate) async fn update_group_inner(
+    db: &Db,
+    kind: GroupKind,
+    payload: UpdateGroupPayload,
+) -> Result<Group, String> {
     let name = payload.name.trim().to_string();
     validate_group_name(&name)?;
 
@@ -416,7 +433,7 @@ pub async fn update_group(
     .bind(&payload.color)
     .bind(&now)
     .bind(&payload.id)
-    .execute(db.inner())
+    .execute(db)
     .await
     .map_err(|e| format!("Could not update group: {}", e))?;
 
@@ -425,7 +442,7 @@ pub async fn update_group(
         kind.members_table()
     ))
     .bind(&payload.id)
-    .fetch_one(db.inner())
+    .fetch_one(db)
     .await
     .map_err(|e| e.to_string())?
     .get("c");
@@ -435,7 +452,7 @@ pub async fn update_group(
         kind.groups_table()
     ))
     .bind(&payload.id)
-    .fetch_one(db.inner())
+    .fetch_one(db)
     .await
     .map_err(|e| e.to_string())?
     .get("position");
@@ -501,6 +518,19 @@ pub async fn get_group_members(
     member_ids(db.inner(), kind, &group_id).await
 }
 
+/// Every item of a kind as `(id, name)`, by name — lets the MCP broker resolve names and label
+/// members without knowing the table layout.
+pub(crate) async fn list_items(db: &Db, kind: GroupKind) -> Result<Vec<(String, String)>, String> {
+    let rows = sqlx::query(&format!("SELECT id, name FROM {} ORDER BY name", kind.items_table()))
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows
+        .iter()
+        .map(|r| (r.get::<String, _>("id"), r.get::<String, _>("name")))
+        .collect())
+}
+
 /// All group ids each item belongs to, keyed by item id — lets list views show group badges
 /// without a round trip per item.
 #[tauri::command]
@@ -508,13 +538,19 @@ pub async fn get_item_groups(
     db: State<'_, Db>,
     kind: String,
 ) -> Result<Vec<(String, String)>, String> {
-    let kind = GroupKind::parse(&kind)?;
+    get_item_groups_inner(db.inner(), GroupKind::parse(&kind)?).await
+}
+
+pub(crate) async fn get_item_groups_inner(
+    db: &Db,
+    kind: GroupKind,
+) -> Result<Vec<(String, String)>, String> {
     let rows = sqlx::query(&format!(
         "SELECT {item} as item_id, group_id FROM {members}",
         item = kind.item_col(),
         members = kind.members_table(),
     ))
-    .fetch_all(db.inner())
+    .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
     Ok(rows
