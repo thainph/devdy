@@ -50,4 +50,6 @@ test('stepUiScale walks the steps and stops at the ends', () => {
 test('appearance defaults match the parsed defaults', () => {
   assert.equal(parseUiScale(APPEARANCE_DEFAULTS.ui_scale), DEFAULT_UI_SCALE)
   assert.equal(parseReadingSize(APPEARANCE_DEFAULTS.reading_text_size), DEFAULT_READING_SIZE)
+  // Reset appearance writes these: the new 15px default, not the old 14.
+  assert.equal(APPEARANCE_DEFAULTS.reading_text_size, '15')
 })
