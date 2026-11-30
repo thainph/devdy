@@ -36,11 +36,11 @@ const groups = computed(() =>
     @close="emit('close')"
   />
   <div class="min-h-0 flex-1 overflow-y-auto pb-1">
-    <p v-if="!files.length" class="px-3 py-6 text-center text-[11px] text-muted-foreground">
+    <p v-if="!files.length" class="px-3 py-6 text-center text-meta text-muted-foreground">
       {{ t('sidePanels.files.empty') }}
     </p>
     <template v-for="g in groups" :key="g.key">
-      <div class="px-2.5 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+      <div class="px-2.5 pb-1 pt-2 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
         {{ g.label }}
       </div>
       <button
@@ -53,8 +53,8 @@ const groups = computed(() =>
       >
         <component :is="g.icon" class="h-3.5 w-3.5 shrink-0" :class="g.iconClass" :stroke-width="1.75" />
         <span class="shrink-0 truncate max-w-[60%] font-medium text-foreground/90">{{ f.name }}</span>
-        <span class="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">{{ f.dir }}</span>
-        <span v-if="f.count > 1" class="shrink-0 text-[10px] text-muted-foreground">
+        <span class="min-w-0 flex-1 truncate text-meta text-muted-foreground">{{ f.dir }}</span>
+        <span v-if="f.count > 1" class="shrink-0 text-2xs text-muted-foreground">
           {{ t('sidePanels.files.times', { n: f.count }) }}
         </span>
       </button>

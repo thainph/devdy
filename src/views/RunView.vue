@@ -4360,7 +4360,7 @@ function handleRefInput(val: string) {
           <template #trigger="{ open }">
             <button
               type="button"
-              class="inline-flex h-6 cursor-pointer items-center gap-2.5 rounded-md px-1.5 text-[11px] font-medium tabular-nums text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+              class="inline-flex h-6 cursor-pointer items-center gap-2.5 rounded-md px-1.5 text-meta font-medium tabular-nums text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
               :class="open && 'bg-accent/60 text-foreground'"
               :title="t('run.accountsSummaryTitle')"
               :aria-label="t('run.accountsSummaryTitle')"
@@ -4388,7 +4388,7 @@ function handleRefInput(val: string) {
           </template>
           <div class="w-72 max-w-[calc(100vw-2rem)] text-xs">
             <template v-if="activeAccounts.length">
-              <p class="px-2.5 pb-0.5 pt-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">{{ t('run.accountsGroupGit') }}</p>
+              <p class="px-2.5 pb-0.5 pt-1.5 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">{{ t('run.accountsGroupGit') }}</p>
               <div
                 v-for="acc in activeAccounts"
                 :key="acc.key"
@@ -4397,11 +4397,11 @@ function handleRefInput(val: string) {
               >
                 <component :is="acc.icon" class="h-3.5 w-3.5 shrink-0" :class="TONE_TEXT[acc.tone]" :stroke-width="1.75" />
                 <span class="min-w-0 truncate font-mono text-popover-foreground">{{ acc.username }}</span>
-                <span v-if="acc.tag" class="ml-auto shrink-0 text-[10px] uppercase tracking-wide text-muted-foreground">{{ acc.tag }}</span>
+                <span v-if="acc.tag" class="ml-auto shrink-0 text-2xs uppercase tracking-wide text-muted-foreground">{{ acc.tag }}</span>
               </div>
             </template>
             <template v-if="serverChips.length">
-              <p class="px-2.5 pb-0.5 pt-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">{{ t('run.accountsGroupVps') }}</p>
+              <p class="px-2.5 pb-0.5 pt-1.5 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">{{ t('run.accountsGroupVps') }}</p>
               <div
                 v-for="chip in serverChips"
                 :key="chip.key"
@@ -4410,22 +4410,22 @@ function handleRefInput(val: string) {
               >
                 <HardDrive class="h-3.5 w-3.5 shrink-0" :class="TONE_TEXT[chip.tone]" :stroke-width="1.75" />
                 <span class="min-w-0 truncate text-popover-foreground">{{ chip.label }}</span>
-                <span class="ml-auto min-w-0 truncate font-mono text-[11px] text-muted-foreground">{{ chip.host }}</span>
+                <span class="ml-auto min-w-0 truncate font-mono text-meta text-muted-foreground">{{ chip.host }}</span>
               </div>
             </template>
             <template v-if="awsChip || azureChip">
-              <p class="px-2.5 pb-0.5 pt-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">{{ t('run.accountsGroupCloud') }}</p>
+              <p class="px-2.5 pb-0.5 pt-1.5 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">{{ t('run.accountsGroupCloud') }}</p>
               <div v-if="awsChip" class="flex items-center gap-2 rounded px-2.5 py-1.5" :title="awsChip.title">
                 <Cloud class="h-3.5 w-3.5 shrink-0 text-primary" :stroke-width="1.75" />
                 <span class="min-w-0 truncate text-popover-foreground">AWS {{ awsChip.label }}</span>
-                <span class="ml-auto min-w-0 truncate font-mono text-[11px] text-muted-foreground">{{ awsChip.region }}</span>
-                <span v-if="awsChip.tag" class="shrink-0 text-[10px] uppercase tracking-wide text-muted-foreground">{{ awsChip.tag }}</span>
+                <span class="ml-auto min-w-0 truncate font-mono text-meta text-muted-foreground">{{ awsChip.region }}</span>
+                <span v-if="awsChip.tag" class="shrink-0 text-2xs uppercase tracking-wide text-muted-foreground">{{ awsChip.tag }}</span>
               </div>
               <div v-if="azureChip" class="flex items-center gap-2 rounded px-2.5 py-1.5" :title="azureChip.title">
                 <CloudCog class="h-3.5 w-3.5 shrink-0 text-primary" :stroke-width="1.75" />
                 <span class="min-w-0 truncate text-popover-foreground">Azure {{ azureChip.label }}</span>
-                <span v-if="azureChip.subscription" class="ml-auto min-w-0 truncate text-[11px] text-muted-foreground">{{ azureChip.subscription }}</span>
-                <span v-if="azureChip.tag" class="shrink-0 text-[10px] uppercase tracking-wide text-muted-foreground">{{ azureChip.tag }}</span>
+                <span v-if="azureChip.subscription" class="ml-auto min-w-0 truncate text-meta text-muted-foreground">{{ azureChip.subscription }}</span>
+                <span v-if="azureChip.tag" class="shrink-0 text-2xs uppercase tracking-wide text-muted-foreground">{{ azureChip.tag }}</span>
               </div>
             </template>
           </div>
@@ -4571,7 +4571,7 @@ function handleRefInput(val: string) {
               <template v-if="historyCounts.waiting > 0 || historyStatus === 'waiting'" #badge>
                 <button
                   type="button"
-                  class="h-5 shrink-0 cursor-pointer rounded-full px-2 text-[11px] font-semibold tabular-nums transition-colors"
+                  class="h-5 shrink-0 cursor-pointer rounded-full px-2 text-meta font-semibold tabular-nums transition-colors"
                   :class="historyStatus === 'waiting'
                     ? 'bg-warning text-warning-foreground'
                     : 'bg-warning/15 text-warning hover:bg-warning/25'"
@@ -4658,7 +4658,7 @@ function handleRefInput(val: string) {
               @keydown.esc.stop="fetchOpen = false"
             >
               <div class="flex items-center justify-between gap-2">
-                <p class="text-[11px] font-medium text-foreground/80">{{ t('run.fetchIssuePr') }}</p>
+                <p class="text-meta font-medium text-foreground/80">{{ t('run.fetchIssuePr') }}</p>
                 <Button
                   variant="ghost"
                   size="icon-xs"
@@ -4670,7 +4670,7 @@ function handleRefInput(val: string) {
                 </Button>
               </div>
 
-              <div v-if="repos.length === 0" class="text-[10px] text-warning/80 leading-relaxed">
+              <div v-if="repos.length === 0" class="text-2xs text-warning/80 leading-relaxed">
                 {{ t('run.noReposConfigured') }}
               </div>
 
@@ -4683,13 +4683,13 @@ function handleRefInput(val: string) {
                   :placeholder="t('run.refPlaceholder')"
                   @keyup.enter="handleFetch()"
                 />
-                <p v-if="fetchError" class="mt-1 text-[10px] text-destructive">{{ fetchError }}</p>
+                <p v-if="fetchError" class="mt-1 text-2xs text-destructive">{{ fetchError }}</p>
               </div>
 
               <!-- Echo back what the URL was understood to mean. -->
               <div
                 v-if="detectedRef"
-                class="flex items-center gap-1.5 px-2 py-1 text-[11px] rounded-md bg-muted text-muted-foreground"
+                class="flex items-center gap-1.5 px-2 py-1 text-meta rounded-md bg-muted text-muted-foreground"
               >
                 <component
                   :is="detectedRef.kind === 'pr' ? GitPullRequest : Bug"
@@ -4764,7 +4764,7 @@ function handleRefInput(val: string) {
                    Actions: right-click (or Menu / Shift+F10) opens the run menu. -->
               <button
                 class="relative flex w-full min-w-0 cursor-pointer items-center text-left rounded-sm focus:outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
-                :class="historyDensity === 'comfortable' ? 'gap-3 py-3 pl-3 pr-3' : historyDensity === 'compact' ? 'gap-2.5 py-2 pl-3 pr-3' : 'gap-2 py-1.5 pl-3 pr-3'"
+                :class="historyDensity === 'comfortable' ? 'gap-3 py-3.5 pl-3 pr-3' : historyDensity === 'compact' ? 'gap-2.5 py-2.5 pl-3 pr-3' : 'gap-2 py-1.5 pl-3 pr-3'"
                 :title="historyDensity === 'dense' ? runDenseTooltip(run) : [runLabel(run), runStatusTitle(run), runAccountModelLine(run, false)].filter(Boolean).join(' · ')"
                 @click="loadRunLog(run.id)"
                 @contextmenu.prevent="openRunMenu(run, $event)"
@@ -4779,7 +4779,7 @@ function handleRefInput(val: string) {
                   <span class="flex min-w-0 items-center gap-1">
                     <span
                       class="min-w-0 truncate leading-tight text-foreground"
-                      :class="[historyDensity === 'dense' ? 'text-xs' : 'text-[13px]', runIsUnread(run) ? 'font-semibold' : 'font-medium']"
+                      :class="[historyDensity === 'dense' ? 'text-xs' : 'text-body', runIsUnread(run) ? 'font-semibold' : 'font-medium']"
                     >{{ runLabel(run) }}</span>
                     <Pin v-if="run.pinned" class="h-3 w-3 shrink-0 text-primary" :stroke-width="2" :aria-label="t('run.pinned')" />
                     <Shield v-if="run.protected" class="h-3 w-3 shrink-0 text-success" :stroke-width="2" :aria-label="t('run.protected')" />
@@ -4800,10 +4800,10 @@ function handleRefInput(val: string) {
                   <!-- Second line (not dense): owner/repo #N or N workers · account (· model when comfortable) -->
                   <span
                     v-if="historyDensity !== 'dense'"
-                    class="flex min-w-0 items-center gap-[5px] text-[11px] leading-tight text-muted-foreground"
+                    class="flex min-w-0 items-center gap-[5px] text-meta leading-tight text-muted-foreground"
                     :class="{ invisible: !runStarted(run) && !runRefText(run) }"
                   >
-                    <span v-if="runRefText(run)" class="min-w-0 truncate font-mono text-[10.5px]">{{ runRefText(run) }}</span>
+                    <span v-if="runRefText(run)" class="min-w-0 truncate font-mono text-caption">{{ runRefText(run) }}</span>
                     <span v-else-if="runWorkerCount(run)" class="shrink-0">{{ t('dashboard.history.workers', { n: runWorkerCount(run) }, runWorkerCount(run)) }}</span>
                     <template v-if="runStarted(run) && runAccountText(run)">
                       <span v-if="runRefText(run) || runWorkerCount(run)" class="opacity-45" aria-hidden="true">·</span>
@@ -4811,13 +4811,13 @@ function handleRefInput(val: string) {
                     </template>
                     <template v-if="historyDensity === 'comfortable' && runStarted(run)">
                       <span class="opacity-45" aria-hidden="true">·</span>
-                      <span class="min-w-0 truncate font-mono text-[10.5px]">{{ runModelShort(run) }}</span>
+                      <span class="min-w-0 truncate font-mono text-caption">{{ runModelShort(run) }}</span>
                     </template>
                     <template v-if="!runRefText(run) && !runWorkerCount(run) && !(runStarted(run) && runAccountText(run))">&nbsp;</template>
                   </span>
                   <span
                     v-if="historyDensity === 'comfortable'"
-                    class="font-mono text-[10px] text-muted-foreground"
+                    class="font-mono text-2xs text-muted-foreground"
                     :title="t('run.lastActivity')"
                   >{{ runTimestamp(runActivityAt(run)) }}</span>
                 </span>
@@ -4855,7 +4855,7 @@ function handleRefInput(val: string) {
                   <span
                     class="whitespace-nowrap tabular-nums"
                     :class="[
-                      historyDensity === 'dense' ? 'font-mono text-[10px]' : 'text-[10.5px]',
+                      historyDensity === 'dense' ? 'font-mono text-2xs' : 'text-caption',
                       runIsUnread(run) ? 'font-semibold text-primary' : 'text-muted-foreground',
                     ]"
                     :title="runTimestamp(runActivityAt(run))"
@@ -4874,7 +4874,7 @@ function handleRefInput(val: string) {
                   :ref="setRenameInputRef"
                   v-model="renameDraft"
                   type="text"
-                  class="flex-1 min-w-0 bg-transparent text-[13px] font-medium leading-tight outline-none border-b border-primary/60 pb-0.5"
+                  class="flex-1 min-w-0 bg-transparent text-body font-medium leading-tight outline-none border-b border-primary/60 pb-0.5"
                   :placeholder="t('run.runNamePlaceholder')"
                   @keyup.enter="commitRename(run.id)"
                   @keyup.esc="cancelRename()"
@@ -4939,7 +4939,7 @@ function handleRefInput(val: string) {
                  header, so all three border lines meet up. -->
             <div class="run-titlebar flex items-center gap-2 px-3 h-8 bg-card border-b border-border shrink-0">
               <FileText class="h-3.5 w-3.5 text-subtle-foreground" :stroke-width="1.5" />
-              <span class="text-[11px] font-mono text-subtle-foreground">{{ t('run.content') }}</span>
+              <span class="text-meta font-mono text-subtle-foreground">{{ t('run.content') }}</span>
             </div>
             <div class="flex-1 min-h-0 overflow-auto p-4">
               <template v-if="!currentRunId">
@@ -5036,7 +5036,7 @@ function handleRefInput(val: string) {
                 <!-- Which repo / PR / author this run is about. -->
                 <span
                   v-if="currentRun && runRefText(currentRun)"
-                  class="hidden shrink-0 max-w-[45%] truncate font-mono text-[11px] text-muted-foreground @[30rem]/run:inline"
+                  class="hidden shrink-0 max-w-[45%] truncate font-mono text-meta text-muted-foreground @[30rem]/run:inline"
                   :title="runRefText(currentRun) ?? undefined"
                 >
                   {{ runRefText(currentRun) }}
@@ -5047,7 +5047,7 @@ function handleRefInput(val: string) {
                   <button
                     v-if="canToggleContent"
                     type="button"
-                    class="flex items-center gap-1 rounded h-6 px-1.5 text-[11px] font-medium transition-colors cursor-pointer"
+                    class="flex items-center gap-1 rounded h-6 px-1.5 text-meta font-medium transition-colors cursor-pointer"
                     :class="contentVisible ? 'bg-primary/15 text-primary' : 'text-subtle-foreground hover:text-foreground/80 hover:bg-accent/60'"
                     :title="t('run.toggleContentPanel')"
                     :aria-label="t('run.toggleContentPanel')"
@@ -5083,7 +5083,7 @@ function handleRefInput(val: string) {
                 <div v-if="historyHasMore" class="mb-3 flex justify-center">
                   <button
                     type="button"
-                    class="rounded-full border border-border bg-muted/60 px-3 py-1 text-[11px] text-foreground/70 hover:bg-accent/60 transition-colors cursor-pointer disabled:opacity-50"
+                    class="rounded-full border border-border bg-muted/60 px-3 py-1 text-meta text-foreground/70 hover:bg-accent/60 transition-colors cursor-pointer disabled:opacity-50"
                     :disabled="historyLoadingMore"
                     @click="showEarlierHistory"
                   >
@@ -5105,7 +5105,7 @@ function handleRefInput(val: string) {
                 <div v-if="historyHasMoreBelow" class="mt-3 flex justify-center">
                   <button
                     type="button"
-                    class="rounded-full border border-border bg-muted/60 px-3 py-1 text-[11px] text-foreground/70 hover:bg-accent/60 transition-colors cursor-pointer disabled:opacity-50"
+                    class="rounded-full border border-border bg-muted/60 px-3 py-1 text-meta text-foreground/70 hover:bg-accent/60 transition-colors cursor-pointer disabled:opacity-50"
                     :disabled="historyLoadingMore"
                     @click="showLaterHistory"
                   >
@@ -5165,7 +5165,7 @@ function handleRefInput(val: string) {
                   <p class="text-xs font-medium text-warning/80 font-mono mb-1">{{ t('run.notRun') }}</p>
                   <!-- A fresh session needs a typed goal; an issue/PR can Run on its
                        default prompt. -->
-                  <p class="text-[11px] text-subtle-foreground leading-relaxed">
+                  <p class="text-meta text-subtle-foreground leading-relaxed">
                     {{ currentIsSession ? t('run.notRunSessionHint') : t('run.notRunHint') }}
                   </p>
                 </template>
@@ -5180,7 +5180,7 @@ function handleRefInput(val: string) {
                  now lives in the toolbar, so this always sits at the bottom. -->
             <button
               v-if="hasLiveOutput && !isViewingHistory && !stickToBottom"
-              class="absolute bottom-4 right-4 z-10 flex items-center gap-1 rounded-full border border-border bg-card px-3 py-1.5 text-[11px] font-mono text-foreground/80 shadow-md transition-colors hover:bg-card hover:text-foreground cursor-pointer"
+              class="absolute bottom-4 right-4 z-10 flex items-center gap-1 rounded-full border border-border bg-card px-3 py-1.5 text-meta font-mono text-foreground/80 shadow-md transition-colors hover:bg-card hover:text-foreground cursor-pointer"
               :title="t('run.scrollToLatest')"
               @click="stickToBottom = true; scrollOutputToBottom()"
             >
@@ -5189,7 +5189,7 @@ function handleRefInput(val: string) {
             </button>
             <button
               v-else-if="isViewingHistory && historyHasStream && !historyLoading && (historyAwayFromBottom || historyHasMoreBelow)"
-              class="absolute bottom-4 right-4 z-10 flex items-center gap-1 rounded-full border border-border bg-card px-3 py-1.5 text-[11px] font-mono text-foreground/80 shadow-md transition-colors hover:bg-card hover:text-foreground cursor-pointer"
+              class="absolute bottom-4 right-4 z-10 flex items-center gap-1 rounded-full border border-border bg-card px-3 py-1.5 text-meta font-mono text-foreground/80 shadow-md transition-colors hover:bg-card hover:text-foreground cursor-pointer"
               :title="t('run.scrollToLatest')"
               @click="scrollHistoryToLatest"
             >
@@ -5343,7 +5343,7 @@ function handleRefInput(val: string) {
                 :rate-limit="contextRateLimit"
                 @compact="sendSlashCommand('/compact')"
               />
-              <span v-if="contextTokens > 0" class="shrink-0 text-[10px] text-subtle-foreground">·</span>
+              <span v-if="contextTokens > 0" class="shrink-0 text-2xs text-subtle-foreground">·</span>
               <BudgetBadge />
             </div>
 
@@ -5426,7 +5426,7 @@ function handleRefInput(val: string) {
                     <span class="text-xs font-medium shrink-0">{{ engineBadgeLabel }}</span>
                     <span
                       v-if="composerModelLabel"
-                      class="max-w-[9rem] truncate font-mono text-[10px] text-muted-foreground"
+                      class="max-w-[9rem] truncate font-mono text-2xs text-muted-foreground"
                       :title="composerModelLabel"
                     >· {{ composerModelLabel }}</span>
                     <ChevronDown
@@ -5449,7 +5449,7 @@ function handleRefInput(val: string) {
                     >
                       <div class="space-y-3">
                         <div class="space-y-1.5">
-                          <div class="flex items-center gap-1.5 text-[10px] font-medium uppercase text-muted-foreground">
+                          <div class="flex items-center gap-1.5 text-2xs font-medium uppercase text-muted-foreground">
                             <Sparkles class="h-3 w-3 shrink-0" :stroke-width="1.5" />
                             <span>{{ t('run.modelSetting') }}</span>
                           </div>
@@ -5468,7 +5468,7 @@ function handleRefInput(val: string) {
                           </AppSelect>
                         </div>
                         <div v-if="showClaudeAccountSelect" class="space-y-1.5">
-                          <div class="flex items-center gap-1.5 text-[10px] font-medium uppercase text-muted-foreground">
+                          <div class="flex items-center gap-1.5 text-2xs font-medium uppercase text-muted-foreground">
                             <UserCircle class="h-3 w-3 shrink-0" :stroke-width="1.5" />
                             <span>{{ t('run.claudeAccountSetting') }}</span>
                           </div>
@@ -5487,7 +5487,7 @@ function handleRefInput(val: string) {
                           </AppSelect>
                         </div>
                         <div class="space-y-1.5">
-                          <div class="flex items-center gap-1.5 text-[10px] font-medium uppercase text-muted-foreground">
+                          <div class="flex items-center gap-1.5 text-2xs font-medium uppercase text-muted-foreground">
                             <ShieldQuestion class="h-3 w-3 shrink-0" :stroke-width="1.5" />
                             <span>{{ t('run.permissionSetting') }}</span>
                           </div>
@@ -5500,7 +5500,7 @@ function handleRefInput(val: string) {
                             :title="t('run.permissionModeTitle')"
                           >
                             <template #leading>
-                              <span class="text-[10px] font-mono text-muted-foreground shrink-0">{{ t('run.perm') }}</span>
+                              <span class="text-2xs font-mono text-muted-foreground shrink-0">{{ t('run.perm') }}</span>
                             </template>
                           </AppSelect>
                         </div>
@@ -5622,7 +5622,7 @@ function handleRefInput(val: string) {
         :style="{ left: translateTrigger.x + 'px', top: translateTrigger.y + 'px' }"
       >
         <button
-          class="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-primary hover:bg-accent/60 transition-colors cursor-pointer"
+          class="inline-flex items-center gap-1 px-2 py-1 text-meta font-medium text-primary hover:bg-accent/60 transition-colors cursor-pointer"
           :title="t('run.translateSelection')"
           @mousedown.prevent
           @click="openTranslate"
@@ -5632,7 +5632,7 @@ function handleRefInput(val: string) {
         </button>
         <span class="h-4 w-px bg-border" />
         <button
-          class="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-foreground/80 hover:bg-accent/60 transition-colors cursor-pointer"
+          class="inline-flex items-center gap-1 px-2 py-1 text-meta font-medium text-foreground/80 hover:bg-accent/60 transition-colors cursor-pointer"
           :title="t('run.saveSelectionAsNoteTitle')"
           @mousedown.prevent
           @click="captureSelectionAsNote"
@@ -5642,7 +5642,7 @@ function handleRefInput(val: string) {
         </button>
         <span class="h-4 w-px bg-border" />
         <button
-          class="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-foreground/80 hover:bg-accent/60 transition-colors cursor-pointer"
+          class="inline-flex items-center gap-1 px-2 py-1 text-meta font-medium text-foreground/80 hover:bg-accent/60 transition-colors cursor-pointer"
           :title="t('run.saveSelectionAsTodoTitle')"
           @mousedown.prevent
           @click="captureSelectionAsTodo"

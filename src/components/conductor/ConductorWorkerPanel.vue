@@ -189,7 +189,7 @@ function workerTooltip(w: ConductorWorker): string {
         <ChevronLeft class="h-3.5 w-3.5 shrink-0" :stroke-width="2" />
         {{ t('conductor.backToConductor') }}
       </button>
-      <p v-if="!workers.length" class="px-3 py-6 text-center text-[11px] text-muted-foreground">
+      <p v-if="!workers.length" class="px-3 py-6 text-center text-meta text-muted-foreground">
         {{ t('conductor.noWorkers') }}
       </p>
       <div
@@ -202,7 +202,7 @@ function workerTooltip(w: ConductorWorker): string {
         <span v-if="isActive(w)" class="absolute left-0 inset-y-0 w-0.5 bg-primary" aria-hidden="true" />
         <button
           class="w-full text-left px-3 cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
-          :class="density === 'comfortable' ? 'py-3' : density === 'compact' ? 'py-2' : 'py-1.5'"
+          :class="density === 'comfortable' ? 'py-3.5' : density === 'compact' ? 'py-2.5' : 'py-1.5'"
           :title="density === 'comfortable' ? undefined : workerTooltip(w)"
           @click="emit('openSession', w.worker_id)"
           @contextmenu.prevent="emit('menu', w.worker_id, $event)"
@@ -219,7 +219,7 @@ function workerTooltip(w: ConductorWorker): string {
             />
             <span
               class="flex-1 min-w-0 truncate font-medium leading-tight"
-              :class="density === 'dense' ? 'text-xs' : 'text-[13px]'"
+              :class="density === 'dense' ? 'text-xs' : 'text-body'"
               :title="density === 'comfortable' ? (w.title ?? w.worker_id) : undefined"
             >
               {{ workerTitle(w) }}
@@ -237,18 +237,18 @@ function workerTooltip(w: ConductorWorker): string {
             <!-- Dense has no meta line: flag a worker running in another project. -->
             <span
               v-if="density === 'dense' && isOtherProject(w) && workerProjectName(w)"
-              class="shrink truncate max-w-[6rem] text-[10px] font-medium text-info"
+              class="shrink truncate max-w-[6rem] text-2xs font-medium text-info"
             >{{ workerProjectName(w) }}</span>
             <span
               v-if="density !== 'comfortable'"
-              class="shrink-0 font-mono text-[10px]"
+              class="shrink-0 font-mono text-2xs"
               :class="isRunning(w) ? 'text-info/80' : 'text-subtle-foreground'"
             >{{ workerTime(w) }}</span>
           </div>
           <!-- Compact: "project · account · model" (model without "claude-"). -->
           <p
             v-if="density === 'compact'"
-            class="mt-0.5 pl-5 truncate text-[10px] leading-tight text-subtle-foreground"
+            class="mt-0.5 pl-5 truncate text-2xs leading-tight text-subtle-foreground"
           >
             <span
               v-if="workerProjectName(w)"
@@ -258,11 +258,11 @@ function workerTooltip(w: ConductorWorker): string {
           <!-- Comfortable meta: account + model badges + short id. -->
           <div
             v-else-if="density === 'comfortable'"
-            class="mt-2 pl-6 pr-3 flex items-center gap-1.5 text-[10px] text-subtle-foreground"
+            class="mt-2 pl-6 pr-3 flex items-center gap-1.5 text-2xs text-subtle-foreground"
           >
             <span
               v-if="workerProjectName(w)"
-              class="shrink-0 truncate max-w-[10rem] px-1.5 py-0.5 rounded text-[10px] font-medium tracking-wide"
+              class="shrink-0 truncate max-w-[10rem] px-1.5 py-0.5 rounded text-2xs font-medium tracking-wide"
               :class="isOtherProject(w) ? 'bg-info/10 text-info' : 'bg-muted/60 text-muted-foreground'"
               :title="workerProjectName(w)"
             >
@@ -270,13 +270,13 @@ function workerTooltip(w: ConductorWorker): string {
             </span>
             <span
               v-if="workerAccountLabel(w)"
-              class="shrink-0 truncate max-w-[10rem] px-1.5 py-0.5 rounded bg-primary/10 text-[10px] font-medium tracking-wide text-primary"
+              class="shrink-0 truncate max-w-[10rem] px-1.5 py-0.5 rounded bg-primary/10 text-2xs font-medium tracking-wide text-primary"
               :title="workerAccountLabel(w)"
             >
               {{ workerAccountLabel(w) }}
             </span>
             <span
-              class="min-w-0 truncate px-1.5 py-0.5 rounded bg-muted/60 font-mono text-[10px] tracking-wide text-muted-foreground"
+              class="min-w-0 truncate px-1.5 py-0.5 rounded bg-muted/60 font-mono text-2xs tracking-wide text-muted-foreground"
               :title="workerModelLabel(w)"
             >
               {{ workerModelLabel(w) }}

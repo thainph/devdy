@@ -289,7 +289,7 @@ const groups = computed(() => {
       <template v-if="overdue > 0 || view.status === 'overdue'" #badge>
         <button
           type="button"
-          class="h-5 shrink-0 cursor-pointer rounded-full px-2 text-[11px] font-semibold tabular-nums transition-colors"
+          class="h-5 shrink-0 cursor-pointer rounded-full px-2 text-meta font-semibold tabular-nums transition-colors"
           :class="view.status === 'overdue'
             ? 'bg-destructive text-destructive-foreground'
             : 'bg-destructive/12 text-destructive hover:bg-destructive/20'"
@@ -409,7 +409,7 @@ const groups = computed(() => {
           </span>
           <span :class="rowSubClass">{{ draft.sub }}</span>
         </span>
-        <span class="shrink-0 rounded-full bg-primary/15 px-1.5 text-[10px] font-semibold text-primary">
+        <span class="shrink-0 rounded-full bg-primary/15 px-1.5 text-2xs font-semibold text-primary">
           {{ t('item.draft') }}
         </span>
       </button>
@@ -418,11 +418,11 @@ const groups = computed(() => {
         <p class="text-xs text-muted-foreground">
           {{ kind === 'note' ? t('item.emptyNote') : t('item.emptyTodo') }}
         </p>
-        <p class="mt-1 text-[11px] text-subtle-foreground">
+        <p class="mt-1 text-meta text-subtle-foreground">
           {{ kind === 'note' ? t('item.emptyNoteHint') : t('item.emptyTodoHint') }}
         </p>
       </div>
-      <div v-else-if="rows.length === 0" class="px-3 py-8 text-center text-[11px] text-muted-foreground">
+      <div v-else-if="rows.length === 0" class="px-3 py-8 text-center text-meta text-muted-foreground">
         <p>{{ t('item.noResults') }}</p>
         <button
           v-if="search || summary.length"
@@ -490,7 +490,7 @@ const groups = computed(() => {
                   </span>
                   <span
                     v-if="dueBadges[row.id]"
-                    class="flex shrink-0 items-center gap-0.5 rounded px-1 text-[10px] tabular-nums"
+                    class="flex shrink-0 items-center gap-0.5 rounded px-1 text-2xs tabular-nums"
                     :class="dueBadges[row.id].tone"
                     :title="dueBadges[row.id].title"
                   >
@@ -499,13 +499,13 @@ const groups = computed(() => {
                   </span>
                   <span
                     v-if="row.linkedRunCount > 0"
-                    class="flex shrink-0 items-center gap-0.5 text-[10px] tabular-nums text-muted-foreground"
+                    class="flex shrink-0 items-center gap-0.5 text-2xs tabular-nums text-muted-foreground"
                     :title="t('sessionLink.linkedCount', row.linkedRunCount)"
                   >
                     <Link2 class="h-3 w-3" :stroke-width="2" />
                     <template v-if="row.linkedRunCount > 1">{{ row.linkedRunCount }}</template>
                   </span>
-                  <span class="shrink-0 text-[10px] tabular-nums text-muted-foreground" :title="formatFullDate(row.at)">
+                  <span class="shrink-0 text-2xs tabular-nums text-muted-foreground" :title="formatFullDate(row.at)">
                     {{ relativeAge(row.at) }}
                   </span>
                 </span>

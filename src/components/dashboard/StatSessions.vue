@@ -63,7 +63,7 @@ const rate = computed(() => props.activity[props.activity.length - 1] ?? 0)
   <BentoCard :title="t('dashboard.stat.sessions.title')" :icon="Activity" tone="primary" compact>
     <!-- A narrow tile drops the chart; its rate moves up next to the title. -->
     <template #aside>
-      <span class="ml-auto hidden shrink-0 font-mono text-[10px] font-medium text-primary tabular-nums @max-[400px]:inline">
+      <span class="ml-auto hidden shrink-0 font-mono text-2xs font-medium text-primary tabular-nums @max-[400px]:inline">
         {{ rate }}{{ t('dashboard.stat.sessions.perMinute') }}
       </span>
     </template>
@@ -105,7 +105,7 @@ const rate = computed(() => props.activity[props.activity.length - 1] ?? 0)
         <li v-for="r in legend" :key="r.key" class="min-w-0">
           <button
             type="button"
-            class="flex w-full min-w-0 items-center gap-1.5 rounded px-1.5 py-0.5 text-left text-[11px] transition-colors motion-reduce:transition-none"
+            class="flex w-full min-w-0 items-center gap-1.5 rounded px-1.5 py-0.5 text-left text-meta transition-colors motion-reduce:transition-none"
             :class="
               filter === r.key
                 ? 'cursor-pointer bg-primary/15 font-semibold text-primary'
@@ -130,10 +130,10 @@ const rate = computed(() => props.activity[props.activity.length - 1] ?? 0)
       </ul>
 
       <div class="flex w-[26%] max-w-[130px] min-w-[64px] shrink-0 flex-col gap-0.5 @max-[400px]:hidden">
-        <span class="truncate font-mono text-[10px] text-muted-foreground">{{ t('dashboard.stat.sessions.activityShort') }}</span>
+        <span class="truncate font-mono text-2xs text-muted-foreground">{{ t('dashboard.stat.sessions.activityShort') }}</span>
         <AreaChart :values="activity" :height="34" :floor="5" tone="primary" dot :label="t('dashboard.stat.sessions.activityLabel')" />
-        <span class="text-right text-[13px] font-bold text-primary tabular-nums">
-          {{ rate }}<span class="text-[10px] font-medium text-muted-foreground">{{ t('dashboard.stat.sessions.perMinute') }}</span>
+        <span class="text-right text-body font-bold text-primary tabular-nums">
+          {{ rate }}<span class="text-2xs font-medium text-muted-foreground">{{ t('dashboard.stat.sessions.perMinute') }}</span>
         </span>
       </div>
     </div>

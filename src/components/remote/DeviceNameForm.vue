@@ -60,9 +60,9 @@ async function save() {
         {{ t('common.cancel') }}
       </Button>
     </div>
-    <p v-if="error || saveError" class="flex items-center gap-1 text-[11px] text-destructive">
+    <p v-if="error || saveError" class="flex items-center gap-1 text-meta text-destructive">
       <AlertCircle class="h-3 w-3 shrink-0" :stroke-width="2" />{{ error || saveError }}
     </p>
-    <p v-else class="text-[11px] text-muted-foreground">{{ t('remote.name.hint') }}</p>
+    <p v-else class="text-meta text-muted-foreground">{{ t('remote.name.hint') }}</p>
   </form>
 </template>

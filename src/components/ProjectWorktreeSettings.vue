@@ -82,15 +82,15 @@ watch(() => props.projectId, () => void load().catch((e) => toast.error(String(e
       <FolderGit2 class="h-3.5 w-3.5 text-muted-foreground" :stroke-width="1.5" />
       <span class="text-xs font-semibold">{{ t('projectDetail.worktrees.title') }}</span>
     </template>
-    <p class="text-[11px] text-muted-foreground">{{ t('projectDetail.worktrees.hint') }}</p>
+    <p class="text-meta text-muted-foreground">{{ t('projectDetail.worktrees.hint') }}</p>
     <div class="space-y-1.5">
-      <label class="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">{{ t('projectDetail.worktrees.baseBranch') }}</label>
+      <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('projectDetail.worktrees.baseBranch') }}</label>
       <Input v-model="baseBranch" size="sm" :placeholder="t('projectDetail.worktrees.baseBranchPlaceholder')" @blur="save" />
     </div>
     <div class="space-y-1.5">
-      <label class="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">{{ t('projectDetail.worktrees.setupCmd') }}</label>
+      <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('projectDetail.worktrees.setupCmd') }}</label>
       <Input v-model="setupCmd" size="sm" class="font-mono" placeholder="pnpm install" @blur="save" />
-      <p class="text-[11px] text-muted-foreground">{{ t('projectDetail.worktrees.setupCmdHint') }}</p>
+      <p class="text-meta text-muted-foreground">{{ t('projectDetail.worktrees.setupCmdHint') }}</p>
     </div>
     <div v-if="worktrees.length" class="border-t border-border/60 pt-3 space-y-1.5">
       <div
@@ -100,7 +100,7 @@ watch(() => props.projectId, () => void load().catch((e) => toast.error(String(e
       >
         <div class="min-w-0 flex-1">
           <p class="text-xs font-medium font-mono truncate">{{ wt.branch }}</p>
-          <p class="text-[11px] text-muted-foreground truncate">{{ t('projectDetail.worktrees.from', { base: wt.baseRef }) }}</p>
+          <p class="text-meta text-muted-foreground truncate">{{ t('projectDetail.worktrees.from', { base: wt.baseRef }) }}</p>
         </div>
         <Button
           variant="destructive-ghost"

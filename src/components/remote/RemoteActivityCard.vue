@@ -89,7 +89,7 @@ async function clear() {
         <ChevronRight class="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform" :class="open && 'rotate-90'" :stroke-width="1.75" />
         <ShieldCheck class="h-4 w-4 shrink-0 text-primary" :stroke-width="1.75" />
         <span class="text-sm font-semibold">{{ t('remote.activity.title') }}</span>
-        <span class="ml-auto min-w-0 truncate pl-3 text-[11px] text-muted-foreground">
+        <span class="ml-auto min-w-0 truncate pl-3 text-meta text-muted-foreground">
           <template v-if="latest">
             {{ t('remote.activity.summary', { count: store.audit.length, at: fmtShort(latest.ts), action: actionLabel(latest.action) }) }}
           </template>

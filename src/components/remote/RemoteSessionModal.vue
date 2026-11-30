@@ -358,11 +358,11 @@ watch(() => props.runId, () => {
         >
           <ol class="w-full max-w-xs space-y-1.5 text-xs">
             <li class="flex gap-2">
-              <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/15 text-[10px] font-semibold text-primary">1</span>
+              <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/15 text-2xs font-semibold text-primary">1</span>
               {{ t('remote.session.step1') }}
             </li>
             <li class="flex gap-2">
-              <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/15 text-[10px] font-semibold text-primary">2</span>
+              <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/15 text-2xs font-semibold text-primary">2</span>
               <i18n-t keypath="remote.session.step2" tag="span">
                 <template #name>
                   <span class="font-mono font-medium">{{ store.status?.device_alias || '—' }}</span>
@@ -375,7 +375,7 @@ watch(() => props.runId, () => {
           <p class="text-xs text-warning">
             {{ t('remote.session.cannotDeriveController') }}
           </p>
-          <pre class="rounded-md bg-muted/40 p-2 text-[11px] font-mono whitespace-pre-wrap break-all">{{ rawFields }}</pre>
+          <pre class="rounded-md bg-muted/40 p-2 text-meta font-mono whitespace-pre-wrap break-all">{{ rawFields }}</pre>
           <Button variant="outline" size="sm" @click="copyLinkOrFields">
             <Check v-if="copied" class="h-3.5 w-3.5 text-success" :stroke-width="2" />
             <Copy v-else class="h-3.5 w-3.5" :stroke-width="1.75" />
@@ -404,7 +404,7 @@ watch(() => props.runId, () => {
         <p class="text-center text-xs text-muted-foreground">
           {{ t('remote.session.phoneControlling') }}
         </p>
-        <p v-if="idleRemainingLabel" class="text-center text-[11px] text-muted-foreground">
+        <p v-if="idleRemainingLabel" class="text-center text-meta text-muted-foreground">
           {{ t('remote.session.idleExpiry', { time: idleRemainingLabel }) }}
         </p>
         <Button variant="destructive" @click="disconnectPhone">

@@ -149,7 +149,7 @@ async function remove(board: GithubBoard) {
   <div class="border-t border-border/60 pt-2 space-y-2">
     <div class="flex items-center gap-1.5">
       <KanbanSquare class="h-3 w-3 text-muted-foreground" :stroke-width="1.5" />
-      <span class="text-[11px] font-medium text-muted-foreground">{{ t('settings.githubBoards.title') }}</span>
+      <span class="text-meta font-medium text-muted-foreground">{{ t('settings.githubBoards.title') }}</span>
       <Button
         v-if="formFor === null"
         variant="ghost"
@@ -162,7 +162,7 @@ async function remove(board: GithubBoard) {
       </Button>
     </div>
 
-    <p v-if="!boards.length && formFor === null" class="text-[11px] text-muted-foreground">
+    <p v-if="!boards.length && formFor === null" class="text-meta text-muted-foreground">
       {{ t('settings.githubBoards.empty') }}
     </p>
 
@@ -174,7 +174,7 @@ async function remove(board: GithubBoard) {
     >
       <div class="min-w-0 flex-1">
         <div class="text-xs font-medium truncate">{{ board.title || board.url }}</div>
-        <div class="text-[10px] text-muted-foreground truncate">
+        <div class="text-2xs text-muted-foreground truncate">
           <span v-if="board.title">{{ board.url }} · </span>{{ mappingSummary(board) }}
           · {{ t('settings.githubBoards.usedBy', usedBy(board)) }}
         </div>
@@ -203,7 +203,7 @@ async function remove(board: GithubBoard) {
     <!-- Add / edit form -->
     <div v-if="formFor !== null" class="rounded-md border border-border p-2.5 space-y-2.5">
       <div class="space-y-1.5">
-        <label class="text-[11px] font-medium text-muted-foreground">{{ t('settings.githubBoards.url') }}</label>
+        <label class="text-meta font-medium text-muted-foreground">{{ t('settings.githubBoards.url') }}</label>
         <div class="flex gap-2">
           <Input
             v-model="formUrl"
@@ -224,32 +224,32 @@ async function remove(board: GithubBoard) {
             <span>{{ resolving ? t('settings.githubBoards.connecting') : t('settings.githubBoards.connect') }}</span>
           </Button>
         </div>
-        <p class="text-[10px] text-muted-foreground">
+        <p class="text-2xs text-muted-foreground">
           {{ t('settings.githubBoards.scopeHint') }} <code class="text-primary">read:project</code>
         </p>
       </div>
 
       <Banner v-if="formError" tone="destructive">{{ formError }}</Banner>
-      <div v-else-if="resolving && formFor !== 'new'" class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+      <div v-else-if="resolving && formFor !== 'new'" class="flex items-center gap-1.5 text-meta text-muted-foreground">
         <Loader2 class="h-3 w-3 animate-spin" /> {{ t('settings.githubBoards.connecting') }}
       </div>
 
       <template v-if="info">
-        <div class="text-[11px] text-muted-foreground">
+        <div class="text-meta text-muted-foreground">
           {{ t('settings.githubBoards.boardLabel') }}
           <span class="text-foreground font-medium">{{ info.title }}</span>
           · {{ t('settings.githubBoards.fieldsCount', { count: info.fields.length }) }}
         </div>
         <div class="space-y-1.5">
-          <label class="text-[11px] font-medium text-muted-foreground">{{ t('settings.githubBoards.startField') }}</label>
+          <label class="text-meta font-medium text-muted-foreground">{{ t('settings.githubBoards.startField') }}</label>
           <AppSelect v-model="mapStart" size="sm" :options="dateFieldOptions" />
         </div>
         <div class="space-y-1.5">
-          <label class="text-[11px] font-medium text-muted-foreground">{{ t('settings.githubBoards.deadlineField') }}</label>
+          <label class="text-meta font-medium text-muted-foreground">{{ t('settings.githubBoards.deadlineField') }}</label>
           <AppSelect v-model="mapDeadline" size="sm" :options="dateFieldOptions" />
         </div>
         <div class="space-y-1.5">
-          <label class="text-[11px] font-medium text-muted-foreground">{{ t('settings.githubBoards.statusField') }}</label>
+          <label class="text-meta font-medium text-muted-foreground">{{ t('settings.githubBoards.statusField') }}</label>
           <AppSelect v-model="mapStatus" size="sm" :options="statusFieldOptions" />
         </div>
       </template>

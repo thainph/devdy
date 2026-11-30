@@ -80,7 +80,7 @@ function editPrompt(kind: PrPromptKind) {
 <template>
   <!-- Group by -->
   <section class="space-y-2">
-    <h3 class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{{ t('prInbox.groupByLabel') }}</h3>
+    <h3 class="text-meta font-medium uppercase tracking-wide text-muted-foreground">{{ t('prInbox.groupByLabel') }}</h3>
     <div
       ref="radiogroup"
       role="radiogroup"
@@ -94,7 +94,7 @@ function editPrompt(kind: PrPromptKind) {
         role="radio"
         :aria-checked="store.groupBy === g"
         :tabindex="store.groupBy === g ? 0 : -1"
-        class="flex w-full cursor-pointer items-center gap-2.5 border-b border-border/40 px-3 py-1.5 text-left text-[13px] transition-colors last:border-b-0 hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        class="flex w-full cursor-pointer items-center gap-2.5 border-b border-border/40 px-3 py-1.5 text-left text-body transition-colors last:border-b-0 hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         :class="store.groupBy === g ? 'font-medium text-foreground' : 'text-muted-foreground'"
         @click="store.setGroupBy(g)"
         @keydown="onRadioKey($event, g)"
@@ -107,9 +107,9 @@ function editPrompt(kind: PrPromptKind) {
 
   <!-- Density · background check -->
   <section class="space-y-3">
-    <h3 class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{{ t('prInbox.display.section') }}</h3>
+    <h3 class="text-meta font-medium uppercase tracking-wide text-muted-foreground">{{ t('prInbox.display.section') }}</h3>
     <div class="flex items-center gap-3">
-      <div class="min-w-0 flex-1 text-[13px]">{{ t('prInbox.density.label') }}</div>
+      <div class="min-w-0 flex-1 text-body">{{ t('prInbox.density.label') }}</div>
       <SegmentedControl
         :model-value="store.density"
         :options="densityOptions"
@@ -120,8 +120,8 @@ function editPrompt(kind: PrPromptKind) {
     </div>
     <div class="space-y-1.5">
       <div>
-        <div class="text-[13px]">{{ t('prInbox.poll.label') }}</div>
-        <div class="text-[11px] text-muted-foreground">{{ t('prInbox.poll.hint') }}</div>
+        <div class="text-body">{{ t('prInbox.poll.label') }}</div>
+        <div class="text-meta text-muted-foreground">{{ t('prInbox.poll.hint') }}</div>
       </div>
       <SegmentedControl
         :model-value="store.pollMinutes ?? -1"
@@ -134,11 +134,11 @@ function editPrompt(kind: PrPromptKind) {
 
   <!-- Bots -->
   <section class="space-y-3">
-    <h3 class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{{ t('prInbox.botsGroup') }}</h3>
+    <h3 class="text-meta font-medium uppercase tracking-wide text-muted-foreground">{{ t('prInbox.botsGroup') }}</h3>
     <div class="flex items-center gap-3">
       <div class="min-w-0 flex-1">
-        <div class="text-[13px]">{{ t('prInbox.hideBots') }}</div>
-        <div class="text-[11px] text-muted-foreground">{{ t('prInbox.display.hideBotsHint') }}</div>
+        <div class="text-body">{{ t('prInbox.hideBots') }}</div>
+        <div class="text-meta text-muted-foreground">{{ t('prInbox.display.hideBotsHint') }}</div>
       </div>
       <ToggleSwitch
         size="md"
@@ -153,15 +153,15 @@ function editPrompt(kind: PrPromptKind) {
       @click="manageBots"
     >
       <KeyRound class="h-4 w-4 shrink-0 text-primary" :stroke-width="1.75" />
-      <span class="min-w-0 flex-1 truncate text-[13px]">{{ t('prInbox.botAccounts.button') }}</span>
-      <span v-if="store.botLogins.length > 0" class="shrink-0 text-[11px] tabular-nums text-muted-foreground">{{ store.botLogins.length }}</span>
+      <span class="min-w-0 flex-1 truncate text-body">{{ t('prInbox.botAccounts.button') }}</span>
+      <span v-if="store.botLogins.length > 0" class="shrink-0 text-meta tabular-nums text-muted-foreground">{{ store.botLogins.length }}</span>
       <ChevronRight class="h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="1.75" />
     </button>
   </section>
 
   <!-- Prompts a review starts with / "Re-review" sends to the same session -->
   <section class="space-y-2">
-    <h3 class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{{ t('prInbox.prompt.section') }}</h3>
+    <h3 class="text-meta font-medium uppercase tracking-wide text-muted-foreground">{{ t('prInbox.prompt.section') }}</h3>
     <button
       v-for="p in PROMPT_ITEMS"
       :key="p.kind"
@@ -170,7 +170,7 @@ function editPrompt(kind: PrPromptKind) {
       @click="editPrompt(p.kind)"
     >
       <component :is="p.icon" class="h-4 w-4 shrink-0 text-primary" :stroke-width="1.75" />
-      <span class="min-w-0 flex-1 truncate text-[13px]">{{ t(`prInbox.prompt.${p.kind}.button`) }}</span>
+      <span class="min-w-0 flex-1 truncate text-body">{{ t(`prInbox.prompt.${p.kind}.button`) }}</span>
       <ChevronRight class="h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="1.75" />
     </button>
   </section>

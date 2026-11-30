@@ -57,7 +57,7 @@ function rowTitle(link: SessionLink): string {
         <Link2 class="h-3.5 w-3.5" :stroke-width="1.75" />
         {{ t('sessionLink.button') }}
         <span
-          class="absolute -right-1 -top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full px-0.5 text-[10px] font-semibold leading-none"
+          class="absolute -right-1 -top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full px-0.5 text-2xs font-semibold leading-none"
           :class="links.length ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'"
         >
           {{ links.length }}
@@ -66,10 +66,10 @@ function rowTitle(link: SessionLink): string {
     </template>
     <div class="w-[22rem]">
       <!-- Linked sessions -->
-      <div class="px-2.5 pb-0.5 pt-1 text-[10px] font-medium uppercase tracking-wider text-subtle-foreground">
+      <div class="px-2.5 pb-0.5 pt-1 text-2xs font-medium uppercase tracking-wider text-subtle-foreground">
         {{ t('sessionLink.label') }}
       </div>
-      <p v-if="links.length === 0" class="px-2.5 py-1.5 text-[11px] text-muted-foreground" @click.stop>
+      <p v-if="links.length === 0" class="px-2.5 py-1.5 text-meta text-muted-foreground" @click.stop>
         {{ t('sessionLink.empty') }}
       </p>
       <div v-else class="max-h-64 overflow-y-auto">
@@ -84,7 +84,7 @@ function rowTitle(link: SessionLink): string {
             />
             <span class="sr-only">{{ runStatusLabel(link) }}</span>
             <span class="min-w-0 flex-1 truncate">{{ runLabel(link) }}</span>
-            <span v-if="link.lastActivityAt" class="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+            <span v-if="link.lastActivityAt" class="shrink-0 text-meta tabular-nums text-muted-foreground">
               {{ relativeAge(link.lastActivityAt) }}
             </span>
           </DropdownItem>

@@ -57,7 +57,7 @@ async function save() {
         :class="urlError ? 'border-destructive' : ''"
         :aria-invalid="!!urlError || undefined"
       />
-      <p v-if="urlError" class="flex items-center gap-1 text-[11px] text-destructive">
+      <p v-if="urlError" class="flex items-center gap-1 text-meta text-destructive">
         <AlertCircle class="h-3 w-3 shrink-0" :stroke-width="2" />{{ urlError }}
       </p>
     </div>
@@ -75,10 +75,10 @@ async function save() {
         :class="tokenError ? 'border-destructive' : ''"
         :aria-invalid="!!tokenError || undefined"
       />
-      <p v-if="tokenError || saveError" class="flex items-center gap-1 text-[11px] text-destructive">
+      <p v-if="tokenError || saveError" class="flex items-center gap-1 text-meta text-destructive">
         <AlertCircle class="h-3 w-3 shrink-0" :stroke-width="2" />{{ tokenError || saveError }}
       </p>
-      <p v-else class="text-[11px] text-muted-foreground">{{ t('remote.relay.tokenHint') }}</p>
+      <p v-else class="text-meta text-muted-foreground">{{ t('remote.relay.tokenHint') }}</p>
     </div>
     <div class="flex items-center gap-2">
       <Button type="submit" size="sm" :disabled="saving">

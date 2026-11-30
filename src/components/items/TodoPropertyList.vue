@@ -93,7 +93,7 @@ const keyClass = 'flex items-center gap-1.5 text-xs text-muted-foreground'
         :invalid="estimateInvalid"
         @update:model-value="set('estimate', $event)"
       />
-      <p v-if="estimateInvalid" class="mt-1 text-[11px] text-destructive">{{ t('focus.drawer.estimateInvalid') }}</p>
+      <p v-if="estimateInvalid" class="mt-1 text-meta text-destructive">{{ t('focus.drawer.estimateInvalid') }}</p>
     </div>
 
     <span :class="keyClass"><Clock class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />{{ t('item.create.time') }}</span>

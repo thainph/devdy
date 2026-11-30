@@ -29,6 +29,25 @@
   src: url("./fonts/Inter-Italic.woff2") format("woff2");
 }
 
+/* UI type scale (DESIGN_SYSTEM.md → Typography). Every UI text size is one of
+ * these utilities, so the whole scale is tuned here. Tokens without a paired
+ * `--line-height` inherit the surrounding line-height (like the arbitrary
+ * `text-[Npx]` values they replaced); xs / sm keep Tailwind's paired one. Also
+ * listed in lib/utils.ts so tailwind-merge treats them as font sizes. */
+@theme {
+  --text-micro: 9.5px;
+  --text-2xs: 11px;
+  --text-caption: 11.5px;
+  --text-meta: 12px;
+  --text-label: 12.5px;
+  --text-xs: 13px;
+  --text-xs--line-height: 18px;
+  --text-body: 14px;
+  --text-sm: 15px;
+  --text-sm--line-height: 22px;
+  --text-title: 16px;
+}
+
 /* Map CSS vars to Tailwind v4 color utilities */
 @theme inline {
   --color-background: hsl(var(--background));
@@ -127,7 +146,7 @@
     --font-cjk: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic";
     /* Body size of agent output / markdown / Slack messages (Settings › Reading
        text size, set on <html> by lib/uiScaleRuntime). */
-    --reading-font-size: 14px;
+    --reading-font-size: 15px;
     /* Longest prose line in rendered output; code blocks and tables keep the full width. */
     --reading-measure: 85ch;
     /* Ring / border hairline: a true half pixel only where it maps to whole
@@ -452,16 +471,16 @@
   letter-spacing: 0.04em;
 }
 
-.markdown-output p { margin: 0 0 0.7rem; }
+.markdown-output p { margin: 0 0 0.75em; }
 
 .markdown-output ul,
-.markdown-output ol { margin: 0 0 0.7rem; padding-left: 1.4rem; }
+.markdown-output ol { margin: 0 0 0.75em; padding-left: 1.4rem; }
 .markdown-output ul { list-style: disc; }
 .markdown-output ol { list-style: decimal; }
-.markdown-output li { margin-bottom: 0.3rem; }
+.markdown-output li { margin-bottom: 0.35em; }
 .markdown-output li::marker { color: hsl(var(--muted-foreground)); }
 .markdown-output ol > li::marker { color: hsl(var(--primary)); font-weight: 600; }
-.markdown-output li > p { margin-bottom: 0.3rem; }
+.markdown-output li > p { margin-bottom: 0.35em; }
 .markdown-output li > ul,
 .markdown-output li > ol { margin-top: 0.3rem; margin-bottom: 0.3rem; }
 
@@ -504,7 +523,7 @@
   padding: 0.4rem 0.85rem;
   border-radius: 0 0.35rem 0.35rem 0;
   color: hsl(var(--muted-foreground));
-  margin: 0 0 0.7rem;
+  margin: 0 0 0.75em;
 }
 .markdown-output blockquote > :last-child { margin-bottom: 0; }
 
@@ -568,7 +587,7 @@
 .slack-body {
   font-size: var(--reading-font-size);
   max-width: var(--reading-measure);
-  line-height: 1.6;
+  line-height: 1.7;
   color: hsl(var(--foreground) / 0.92);
   white-space: pre-wrap;
   overflow-wrap: anywhere;

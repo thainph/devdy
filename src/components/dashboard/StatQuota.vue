@@ -79,7 +79,7 @@ function pctText(pct: number | null): string {
     </template>
     <!-- Several accounts: one row each -->
     <div v-if="asList" class="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto pr-0.5">
-      <div class="grid grid-cols-[minmax(0,1fr)_minmax(36px,56px)_30px_34px] gap-1.5 text-[10px] font-semibold text-muted-foreground">
+      <div class="grid grid-cols-[minmax(0,1fr)_minmax(36px,56px)_34px_38px] gap-1.5 text-2xs font-semibold text-muted-foreground">
         <span />
         <span class="col-span-2">{{ t('dashboard.stat.quota.fiveHour') }}</span>
         <span class="text-right">{{ t('dashboard.stat.quota.week') }}</span>
@@ -87,12 +87,12 @@ function pctText(pct: number | null): string {
       <div
         v-for="q in listed"
         :key="q.key"
-        class="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(36px,56px)_30px_34px] items-center gap-1.5 text-[11px]"
+        class="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(36px,56px)_34px_38px] items-center gap-1.5 text-meta"
         :title="tip(q)"
       >
         <span class="flex min-w-0 items-center gap-1">
           <span class="min-w-0 truncate font-semibold">{{ name(q) }}</span>
-          <span v-if="q.isDefault" class="shrink-0 rounded-full bg-muted px-1.5 text-[10px] font-semibold text-muted-foreground">{{ t('dashboard.stat.quota.default') }}</span>
+          <span v-if="q.isDefault" class="shrink-0 rounded-full bg-muted px-1.5 text-2xs font-semibold text-muted-foreground">{{ t('dashboard.stat.quota.default') }}</span>
         </span>
         <span class="relative h-[5px] overflow-hidden rounded-full bg-muted" aria-hidden="true">
           <span class="absolute inset-y-0 left-0 rounded-full" :class="LEVEL[quotaLevel(q.pct)].bar" :style="{ width: `${q.pct ?? 0}%` }" />
@@ -106,8 +106,8 @@ function pctText(pct: number | null): string {
     <ul v-else class="grid min-h-0 flex-1 auto-cols-fr grid-flow-col content-center gap-3">
       <li v-for="q in quotas" :key="q.key" class="flex min-w-0 flex-col gap-1.5" :title="tip(q)">
         <span class="flex min-w-0 items-center gap-1">
-          <span class="min-w-0 truncate text-[11px] font-bold">{{ name(q) }}</span>
-          <span v-if="q.isDefault" class="shrink-0 rounded-full bg-muted px-1.5 text-[10px] font-semibold text-muted-foreground">{{ t('dashboard.stat.quota.default') }}</span>
+          <span class="min-w-0 truncate text-meta font-bold">{{ name(q) }}</span>
+          <span v-if="q.isDefault" class="shrink-0 rounded-full bg-muted px-1.5 text-2xs font-semibold text-muted-foreground">{{ t('dashboard.stat.quota.default') }}</span>
         </span>
         <span
           v-for="bar in [
@@ -118,8 +118,8 @@ function pctText(pct: number | null): string {
           class="flex min-w-0 flex-col gap-0.5"
         >
           <span class="flex min-w-0 items-baseline justify-between gap-1">
-            <span class="truncate text-[10px] font-semibold text-muted-foreground">{{ bar.label }}</span>
-            <span class="text-[11px] font-bold tabular-nums" :class="LEVEL[quotaLevel(bar.pct)].text">{{ pctText(bar.pct) }}</span>
+            <span class="truncate text-2xs font-semibold text-muted-foreground">{{ bar.label }}</span>
+            <span class="text-meta font-bold tabular-nums" :class="LEVEL[quotaLevel(bar.pct)].text">{{ pctText(bar.pct) }}</span>
           </span>
           <span class="relative h-[5px] overflow-hidden rounded-full bg-muted" aria-hidden="true">
             <span class="absolute inset-y-0 left-0 rounded-full" :class="LEVEL[quotaLevel(bar.pct)].bar" :style="{ width: `${bar.pct ?? 0}%` }" />

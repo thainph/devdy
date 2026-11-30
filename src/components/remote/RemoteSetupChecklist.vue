@@ -60,7 +60,7 @@ async function enable() {
     <template #header>
       <ListChecks class="h-4 w-4 text-primary" :stroke-width="1.75" />
       <h3 class="text-sm font-semibold flex-1">{{ t('remote.setup.title') }}</h3>
-      <span class="text-[11px] tabular-nums text-muted-foreground">
+      <span class="text-meta tabular-nums text-muted-foreground">
         {{ SETUP_STEPS.filter(k => done[k]).length }}/{{ SETUP_STEPS.length }}
       </span>
     </template>
@@ -73,7 +73,7 @@ async function enable() {
       >
         <div class="flex items-center gap-3">
           <span
-            class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold"
+            class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-meta font-semibold"
             :class="done[step] && open !== step
               ? 'bg-success/15 text-success'
               : open === step ? 'bg-primary text-primary-foreground' : 'border border-border text-muted-foreground'"
@@ -82,13 +82,13 @@ async function enable() {
             <template v-else>{{ i + 1 }}</template>
           </span>
           <div class="min-w-0 flex-1">
-            <p class="text-[13px] font-medium">{{ t(`remote.setup.steps.${step}`) }}</p>
+            <p class="text-body font-medium">{{ t(`remote.setup.steps.${step}`) }}</p>
             <p
               v-if="done[step] && open !== step && summary(step)"
-              class="truncate text-[11px] text-muted-foreground"
+              class="truncate text-meta text-muted-foreground"
               :class="step === 'relay' || step === 'name' ? 'font-mono' : ''"
             >{{ summary(step) }}</p>
-            <p v-else class="text-[11px] text-muted-foreground">{{ t(`remote.setup.hints.${step}`) }}</p>
+            <p v-else class="text-meta text-muted-foreground">{{ t(`remote.setup.hints.${step}`) }}</p>
           </div>
           <Button
             v-if="done[step] && open !== step && step !== 'enable'"

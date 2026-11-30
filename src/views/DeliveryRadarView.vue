@@ -426,7 +426,7 @@ const GRID = 'grid grid-cols-[minmax(0,1fr)_repeat(5,24px)_32px_52px] @[40rem]/s
         <Radar class="h-4 w-4 text-primary shrink-0" :stroke-width="2" />
         <h1 class="text-sm font-semibold shrink-0">{{ t('radar.title') }}</h1>
         <span
-          class="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-muted px-1.5 text-[10px] font-medium text-muted-foreground"
+          class="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-muted px-1.5 text-2xs font-medium text-muted-foreground"
           :title="viewMode === 'milestones' ? t('radar.ms.inProgress') : t('radar.openIssues')"
         >{{ headerCount }}</span>
       </div>
@@ -446,7 +446,7 @@ const GRID = 'grid grid-cols-[minmax(0,1fr)_repeat(5,24px)_32px_52px] @[40rem]/s
             :aria-label="viewMode === 'milestones' ? t('radar.ms.searchPlaceholder') : t('radar.searchPlaceholder')"
           />
         </div>
-        <span v-if="updatedAt" class="hidden @[64rem]/screen:inline text-[11px] text-muted-foreground whitespace-nowrap">
+        <span v-if="updatedAt" class="hidden @[64rem]/screen:inline text-meta text-muted-foreground whitespace-nowrap">
           {{ t('radar.updated', { time: relativeTime(updatedAt) }) }}
         </span>
         <Button
@@ -508,7 +508,7 @@ const GRID = 'grid grid-cols-[minmax(0,1fr)_repeat(5,24px)_32px_52px] @[40rem]/s
         <template v-if="banners.length">
           <button
             v-if="banners.length > 1"
-            class="flex w-full items-center gap-2 rounded-md border px-3 py-1.5 text-left text-[12px] font-medium transition-colors"
+            class="flex w-full items-center gap-2 rounded-md border px-3 py-1.5 text-left text-xs font-medium transition-colors"
             :class="banners.some((b) => b.tone === 'destructive')
               ? 'border-destructive/35 bg-destructive/8 text-destructive hover:bg-destructive/12'
               : 'border-warning/35 bg-warning/8 text-warning hover:bg-warning/12'"
@@ -549,7 +549,7 @@ const GRID = 'grid grid-cols-[minmax(0,1fr)_repeat(5,24px)_32px_52px] @[40rem]/s
         <!-- Status strip: needs attention (big, coloured) | fine (quiet). Click = filter. -->
         <Card body-class="grid grid-cols-1 @[36rem]/screen:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
           <section v-for="(part, pi) in [HOT, CALM]" :key="pi" :class="pi === 1 ? 'border-t @[36rem]/screen:border-t-0 @[36rem]/screen:border-l border-border/60 bg-muted/30' : ''">
-            <h3 class="px-3.5 pt-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <h3 class="px-3.5 pt-2 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
               {{ pi === 0 ? t('radar.needsAttention') : t('radar.fine') }}
             </h3>
             <div class="grid" :style="{ gridTemplateColumns: `repeat(${part.length}, minmax(0, 1fr))` }">
@@ -565,7 +565,7 @@ const GRID = 'grid grid-cols-[minmax(0,1fr)_repeat(5,24px)_32px_52px] @[40rem]/s
                   class="font-semibold leading-tight tabular-nums"
                   :class="[pi === 0 ? 'text-2xl' : 'text-xl', counts[s] > 0 ? '' : 'text-subtle-foreground']"
                 >{{ counts[s] }}</span>
-                <span class="flex max-w-full items-center gap-1.5 text-[12px] text-muted-foreground">
+                <span class="flex max-w-full items-center gap-1.5 text-xs text-muted-foreground">
                   <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="TONE_BG[s]" />
                   <span class="truncate">{{ t(`radar.status.${s}`) }}</span>
                 </span>
@@ -576,7 +576,7 @@ const GRID = 'grid grid-cols-[minmax(0,1fr)_repeat(5,24px)_32px_52px] @[40rem]/s
         </Card>
 
         <!-- Filter state + table controls -->
-        <div class="flex items-center gap-2 min-h-6 text-[12px] text-muted-foreground">
+        <div class="flex items-center gap-2 min-h-6 text-xs text-muted-foreground">
           <template v-if="statusFilter">
             {{ t('radar.filtering') }}
             <span class="inline-flex items-center gap-1 rounded-full py-0.5 pl-2 pr-1 font-medium" :class="TONE_CHIP[statusFilter]">
@@ -627,7 +627,7 @@ const GRID = 'grid grid-cols-[minmax(0,1fr)_repeat(5,24px)_32px_52px] @[40rem]/s
 
         <!-- Rollup table -->
         <Card v-else body-class="text-xs">
-          <div :class="GRID" class="pl-4 pr-3 h-8 border-b border-border/60 bg-muted/30 text-[11px] text-muted-foreground font-medium">
+          <div :class="GRID" class="pl-4 pr-3 h-8 border-b border-border/60 bg-muted/30 text-meta text-muted-foreground font-medium">
             <div class="truncate">{{ groupMode === 'person' ? t('radar.colPerson') : t('radar.colProject') }}</div>
             <div v-for="s in COLUMNS" :key="s" class="text-center truncate" :title="statusHint(s)">
               <span class="hidden @[40rem]/screen:inline">{{ t(`radar.status.${s}`) }}</span>
@@ -653,23 +653,23 @@ const GRID = 'grid grid-cols-[minmax(0,1fr)_repeat(5,24px)_32px_52px] @[40rem]/s
                   :class="{ 'rotate-90': expanded.has(groupId(g)) }"
                   :stroke-width="2"
                 />
-                <span class="hidden h-6.5 w-6.5 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-muted-foreground @[40rem]/screen:flex">
+                <span class="hidden h-6.5 w-6.5 shrink-0 items-center justify-center rounded-full bg-muted text-meta font-semibold text-muted-foreground @[40rem]/screen:flex">
                   {{ groupInitial(g) }}
                 </span>
                 <span class="flex min-w-0 flex-col">
                   <span class="flex items-center gap-1.5 min-w-0">
-                    <span class="truncate text-[13px] font-semibold" :class="{ 'italic font-medium text-muted-foreground': g.key === null }">{{ groupLabel(g) }}</span>
+                    <span class="truncate text-body font-semibold" :class="{ 'italic font-medium text-muted-foreground': g.key === null }">{{ groupLabel(g) }}</span>
                     <span
                       v-if="isTesterGroup(g)"
-                      class="shrink-0 rounded border border-info/30 bg-info/15 px-1 text-[10px] font-medium text-info"
+                      class="shrink-0 rounded border border-info/30 bg-info/15 px-1 text-2xs font-medium text-info"
                       :title="t('radar.testerHint')"
                     >{{ t('radar.tester') }}</span>
                   </span>
-                  <span class="truncate text-[11px] text-muted-foreground" :title="g.related.join(', ')">{{ g.related.join(' · ') }}</span>
+                  <span class="truncate text-meta text-muted-foreground" :title="g.related.join(', ')">{{ g.related.join(' · ') }}</span>
                 </span>
               </span>
               <span v-for="s in COLUMNS" :key="s" class="text-center tabular-nums">
-                <span v-if="g.counts[s] > 0" class="text-[15px] font-semibold" :class="TONE_TEXT[s]">{{ g.counts[s] }}</span>
+                <span v-if="g.counts[s] > 0" class="text-title font-semibold" :class="TONE_TEXT[s]">{{ g.counts[s] }}</span>
                 <span v-else class="text-subtle-foreground">·</span>
               </span>
               <span class="text-center font-semibold tabular-nums">{{ g.total }}</span>
@@ -680,7 +680,7 @@ const GRID = 'grid grid-cols-[minmax(0,1fr)_repeat(5,24px)_32px_52px] @[40rem]/s
 
             <!-- Issues of the group -->
             <div v-if="expanded.has(groupId(g))" class="bg-muted/25 border-t border-border/40 pt-1 pb-1.5">
-              <div :class="IGRID" class="pl-9 pr-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <div :class="IGRID" class="pl-9 pr-3 py-1 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
                 <span>{{ t('radar.colIssue') }}</span>
                 <span class="hidden @[36rem]/screen:block truncate">{{ t('radar.colBoardStatus') }}</span>
                 <span class="truncate">{{ t('radar.colDeadline') }}</span>
@@ -690,7 +690,7 @@ const GRID = 'grid grid-cols-[minmax(0,1fr)_repeat(5,24px)_32px_52px] @[40rem]/s
               <!-- Repo header: project (person mode), repo, open count, what needs attention. Click = fold. -->
               <button
                 v-if="section"
-                class="mx-1.5 mt-1.5 flex w-[calc(100%-0.75rem)] items-center gap-2 rounded-md px-2 py-1 text-left text-[11.5px] hover:bg-accent/50"
+                class="mx-1.5 mt-1.5 flex w-[calc(100%-0.75rem)] items-center gap-2 rounded-md px-2 py-1 text-left text-label hover:bg-accent/50"
                 :aria-expanded="!foldedRepos.has(repoId(g, section))"
                 @click="toggleRepo(g, section)"
               >
@@ -705,12 +705,12 @@ const GRID = 'grid grid-cols-[minmax(0,1fr)_repeat(5,24px)_32px_52px] @[40rem]/s
                   <span class="shrink-0 text-subtle-foreground">/</span>
                 </template>
                 <BookMarked v-else class="h-3 w-3 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-                <span class="truncate font-mono text-[11.5px] font-semibold text-foreground">{{ section.repo }}</span>
-                <span class="shrink-0 rounded-full bg-muted px-1.5 text-[10px] font-medium tabular-nums text-muted-foreground">{{ section.total }}</span>
+                <span class="truncate font-mono text-label font-semibold text-foreground">{{ section.repo }}</span>
+                <span class="shrink-0 rounded-full bg-muted px-1.5 text-2xs font-medium tabular-nums text-muted-foreground">{{ section.total }}</span>
                 <span class="ml-auto flex shrink-0 items-center gap-2.5 tabular-nums">
                   <span
                     v-for="st in sectionHot(section)" :key="st"
-                    class="flex items-center gap-1 text-[11px] font-semibold"
+                    class="flex items-center gap-1 text-meta font-semibold"
                     :class="TONE_TEXT[st]"
                     :title="t(`radar.status.${st}`)"
                   >

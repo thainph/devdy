@@ -58,20 +58,20 @@ const RING_R = 15
     <SessionKindTile :kind="sessionKind(s)" class="pointer-events-none" />
     <span class="flex min-w-0 flex-col gap-[3px]">
       <span class="flex min-w-0 items-center gap-1.5">
-        <span class="pointer-events-none truncate text-[13px] leading-tight font-bold text-foreground">{{ s.title }}</span>
+        <span class="pointer-events-none truncate text-body leading-tight font-bold text-foreground">{{ s.title }}</span>
         <!-- Running is what this list is: only another state gets a tag. -->
         <span
           v-if="s.state !== 'running'"
-          class="pointer-events-none shrink-0 rounded-full px-2 py-px text-[10px] font-bold whitespace-nowrap"
+          class="pointer-events-none shrink-0 rounded-full px-2 py-px text-2xs font-bold whitespace-nowrap"
           :class="STATE_TAG[s.state]"
         >{{ L.stateLabel(s.state) }}</span>
         <WorkerPill v-if="childCount" :count="childCount" :open="open" :attention="childAttention" @toggle="emit('toggle', s.id)" />
       </span>
-      <span class="pointer-events-none flex min-w-0 items-center gap-[5px] text-[11px] leading-tight text-muted-foreground">
+      <span class="pointer-events-none flex min-w-0 items-center gap-[5px] text-meta leading-tight text-muted-foreground">
         <span class="shrink-0">{{ s.projectName }}</span>
         <template v-if="repoRef">
           <span class="opacity-45" aria-hidden="true">·</span>
-          <span class="min-w-0 truncate font-mono text-[10.5px] text-foreground/75">{{ repoRef }}</span>
+          <span class="min-w-0 truncate font-mono text-caption text-foreground/75">{{ repoRef }}</span>
         </template>
         <template v-else-if="childCount">
           <span class="opacity-45" aria-hidden="true">·</span>
@@ -102,11 +102,11 @@ const RING_R = 15
       </svg>
       <span
         class="relative font-mono font-bold tabular-nums"
-        :class="[ctxTextClass(s.ctxPercent), s.ctxPercent === 100 ? 'text-[8.5px]' : 'text-[10px]']"
+        :class="[ctxTextClass(s.ctxPercent), s.ctxPercent === 100 ? 'text-micro' : 'text-2xs']"
         aria-hidden="true"
       >{{ s.ctxPercent !== null ? `${s.ctxPercent}%` : '–' }}</span>
       <span class="sr-only">{{ s.ctxPercent !== null ? t('dashboard.contextTitle', { pct: s.ctxPercent }) : t('dashboard.contextUnknown') }}</span>
     </span>
-    <span class="pointer-events-none text-right font-mono text-[11px] text-muted-foreground tabular-nums">{{ L.elapsed(s, now) }}</span>
+    <span class="pointer-events-none text-right font-mono text-meta text-muted-foreground tabular-nums">{{ L.elapsed(s, now) }}</span>
   </div>
 </template>

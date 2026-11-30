@@ -24,8 +24,8 @@ const badge = cva(
         primary: 'bg-primary text-primary-foreground border-primary',
       },
       size: {
-        xs: 'px-1.5 py-0.5 text-[10px]',
-        sm: 'px-1.5 py-0.5 text-[10px]',
+        xs: 'px-1.5 py-0.5 text-2xs',
+        sm: 'px-1.5 py-0.5 text-2xs',
       },
     },
     defaultVariants: { tone: 'neutral', size: 'sm' },

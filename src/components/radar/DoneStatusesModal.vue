@@ -100,12 +100,12 @@ function save() {
       <!-- Testers -->
       <section class="space-y-2">
         <div>
-          <h3 class="text-[13px] font-medium">{{ t('radar.doneStatuses.testersTitle') }}</h3>
-          <p class="text-[11px] text-muted-foreground">{{ t('radar.doneStatuses.testersHint') }}</p>
+          <h3 class="text-body font-medium">{{ t('radar.doneStatuses.testersTitle') }}</h3>
+          <p class="text-meta text-muted-foreground">{{ t('radar.doneStatuses.testersHint') }}</p>
         </div>
         <p
           v-if="!people.length"
-          class="rounded-lg border border-dashed border-border/70 px-3 py-4 text-center text-[11px] text-muted-foreground"
+          class="rounded-lg border border-dashed border-border/70 px-3 py-4 text-center text-meta text-muted-foreground"
         >
           {{ t('radar.doneStatuses.noPeople') }}
         </p>
@@ -114,7 +114,7 @@ function save() {
             v-for="login in people"
             :key="login"
             type="button"
-            class="flex items-center gap-1.5 rounded-full border py-0.5 pl-0.5 pr-2.5 text-[11px] transition-colors"
+            class="flex items-center gap-1.5 rounded-full border py-0.5 pl-0.5 pr-2.5 text-meta transition-colors"
             :class="testers.has(login.toLowerCase())
               ? 'border-info/40 bg-info/15 text-info'
               : 'border-border/60 text-muted-foreground hover:text-foreground'"
@@ -132,8 +132,8 @@ function save() {
       <section class="space-y-2">
         <div class="flex items-start gap-3">
           <div class="min-w-0 flex-1">
-            <h3 class="text-[13px] font-medium">{{ t('radar.doneStatuses.stagesTitle') }}</h3>
-            <p class="text-[11px] text-muted-foreground">{{ t('radar.doneStatuses.hint') }}</p>
+            <h3 class="text-body font-medium">{{ t('radar.doneStatuses.stagesTitle') }}</h3>
+            <p class="text-meta text-muted-foreground">{{ t('radar.doneStatuses.hint') }}</p>
           </div>
           <Button v-if="anyCustom" size="xs" variant="ghost" class="shrink-0" @click="resetAll">
             {{ t('radar.doneStatuses.resetDefault') }}
@@ -142,7 +142,7 @@ function save() {
 
         <p
           v-if="!options.length"
-          class="rounded-lg border border-dashed border-border/70 px-3 py-4 text-center text-[11px] text-muted-foreground"
+          class="rounded-lg border border-dashed border-border/70 px-3 py-4 text-center text-meta text-muted-foreground"
         >
           {{ t('radar.doneStatuses.noOptions') }}
         </p>
@@ -154,10 +154,10 @@ function save() {
                 <span class="truncate text-xs font-medium">{{ o.name }}</span>
                 <span
                   v-if="isCustom(o)"
-                  class="shrink-0 rounded-full border border-primary/30 bg-primary/10 px-1.5 text-[10px] text-primary"
+                  class="shrink-0 rounded-full border border-primary/30 bg-primary/10 px-1.5 text-2xs text-primary"
                 >{{ t('radar.doneStatuses.custom') }}</span>
               </div>
-              <div class="truncate text-[10px] text-muted-foreground" :title="projectsText(o)">
+              <div class="truncate text-2xs text-muted-foreground" :title="projectsText(o)">
                 <span v-if="o.count" class="tabular-nums">{{ t('radar.doneStatuses.issueCount', { n: o.count }) }}</span>
                 <span v-if="o.count && o.projectIds.length"> · </span>
                 {{ projectsText(o) }}

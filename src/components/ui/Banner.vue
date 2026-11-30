@@ -44,7 +44,7 @@ const glyph = computed(() =>
 
 <template>
   <div
-    :class="cn('flex items-start gap-1.5 rounded-md border px-2 py-1.5 text-[11px] text-foreground', TONE[tone].box, props.class)"
+    :class="cn('flex items-start gap-1.5 rounded-md border px-2 py-1.5 text-meta text-foreground', TONE[tone].box, props.class)"
     :role="live ? (tone === 'destructive' ? 'alert' : 'status') : undefined"
   >
     <component :is="glyph" v-if="glyph" class="mt-px h-3.5 w-3.5 shrink-0" :class="[TONE[tone].icon, loading && 'animate-spin']" :stroke-width="2" />

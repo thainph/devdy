@@ -16,10 +16,10 @@ defineSlots<{
 <template>
   <section class="space-y-3 border-b border-border/60 py-4 last:border-b-0">
     <div class="flex items-center gap-2">
-      <h2 class="flex-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{{ title }}</h2>
+      <h2 class="flex-1 text-meta font-semibold uppercase tracking-wider text-muted-foreground">{{ title }}</h2>
       <slot name="actions" />
     </div>
-    <p v-if="hint" class="-mt-1 text-[11px] text-muted-foreground">{{ hint }}</p>
+    <p v-if="hint" class="-mt-1 text-meta text-muted-foreground">{{ hint }}</p>
     <slot />
   </section>
 </template>

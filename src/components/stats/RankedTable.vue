@@ -45,10 +45,10 @@ function pct(n: number): string {
 
 <template>
   <Card class="border-border/60 min-w-0" body-class="px-3 pb-2.5 pt-2.5">
-    <h2 class="mb-1.5 text-[11px] font-semibold text-muted-foreground">{{ title }}</h2>
+    <h2 class="mb-1.5 text-meta font-semibold text-muted-foreground">{{ title }}</h2>
     <table class="w-full table-fixed text-xs">
       <thead>
-        <tr class="text-[10px] text-muted-foreground">
+        <tr class="text-2xs text-muted-foreground">
           <th class="pb-1 text-left font-normal" />
           <th class="w-16 pb-1 text-right font-normal">{{ t('stats.table.tokens') }}</th>
           <th class="w-16 pb-1 text-right font-normal">{{ t('stats.table.cost') }}</th>
@@ -58,7 +58,7 @@ function pct(n: number): string {
       <tbody>
         <tr v-for="r in shown" :key="r.key" class="border-t border-border/40">
           <td class="py-1 pr-2">
-            <span class="block truncate" :class="mono && 'font-mono text-[11px]'" :title="r.name">{{ r.name }}</span>
+            <span class="block truncate" :class="mono && 'font-mono text-meta'" :title="r.name">{{ r.name }}</span>
             <span class="mt-0.5 block h-0.5 overflow-hidden rounded-full bg-muted">
               <span class="block h-full rounded-full bg-primary" :style="{ width: `${(r.tokens / top) * 100}%` }" />
             </span>
@@ -72,7 +72,7 @@ function pct(n: number): string {
     <button
       v-if="rows.length > limit"
       type="button"
-      class="mt-1.5 cursor-pointer text-[11px] text-primary hover:underline"
+      class="mt-1.5 cursor-pointer text-meta text-primary hover:underline"
       @click="showAll = !showAll"
     >
       {{ showAll ? t('stats.table.showLess') : t('stats.table.showAll', { n: rows.length }) }}

@@ -142,20 +142,20 @@ const STATUS_TONE = {
           <FolderGit2 class="shrink-0 h-4 w-4 text-subtle-foreground" :stroke-width="2" />
           <span class="min-w-0 flex-1">
             <span class="block text-sm truncate">{{ p.name }}</span>
-            <span class="block text-[10px] text-subtle-foreground">
+            <span class="block text-2xs text-subtle-foreground">
               {{ t('controller.browser.runCount', p.total) }}
             </span>
           </span>
           <span
             v-if="p.pending"
-            class="shrink-0 inline-flex items-center gap-1 rounded-md bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning"
+            class="shrink-0 inline-flex items-center gap-1 rounded-md bg-warning/15 px-1.5 py-0.5 text-2xs font-medium text-warning"
             :title="t('controller.browser.needsApproval')"
           >
             <AlertTriangle class="h-3 w-3" :stroke-width="2" /> {{ p.pending }}
           </span>
           <ChevronRight class="shrink-0 h-4 w-4 text-subtle-foreground" :stroke-width="2" />
         </button>
-        <p v-if="pendingRunIds.length" class="px-3 py-3 text-center text-[11px] text-subtle-foreground">
+        <p v-if="pendingRunIds.length" class="px-3 py-3 text-center text-meta text-subtle-foreground">
           {{ t('controller.browser.pendingInInbox') }}
         </p>
       </template>
@@ -182,7 +182,7 @@ const STATUS_TONE = {
           <span class="sr-only">{{ t(`controller.browser.status.${statusKind(run)}`) }}</span>
           <span class="min-w-0 flex-1">
             <span class="block text-sm truncate">{{ runTitle(run) }}</span>
-            <span class="block text-[10px] text-subtle-foreground truncate">
+            <span class="block text-2xs text-subtle-foreground truncate">
               <!-- While searching the project matters more than the engine: the
                    results span projects, so it is the disambiguator. -->
               {{ searching ? projectName(run) : run.engine || run.type }}
@@ -190,7 +190,7 @@ const STATUS_TONE = {
           </span>
           <span
             v-if="pending.has(run.id)"
-            class="shrink-0 inline-flex items-center gap-1 rounded-md bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning"
+            class="shrink-0 inline-flex items-center gap-1 rounded-md bg-warning/15 px-1.5 py-0.5 text-2xs font-medium text-warning"
             :title="t('controller.browser.needsApproval')"
           >
             <AlertTriangle class="h-3 w-3" :stroke-width="2" />

@@ -86,7 +86,7 @@ async function save(reset = false) {
       <div class="flex flex-col gap-1">
         <span class="text-xs font-medium text-foreground">{{ t('prInbox.prompt.source') }}</span>
         <AppSelect v-model="source" :options="sourceOptions" :disabled="saving" class="w-full" />
-        <p v-if="!savedPrompts.length" class="text-[11px] text-muted-foreground">
+        <p v-if="!savedPrompts.length" class="text-meta text-muted-foreground">
           {{ t('prInbox.prompt.noSaved') }}
         </p>
       </div>
@@ -99,7 +99,7 @@ async function save(reset = false) {
         :title="t('prInbox.prompt.savedReadonly')"
       />
       <Textarea v-else v-model="draft" rows="10" class="font-mono text-xs" :disabled="saving" />
-      <p v-if="selectedSaved" class="text-[11px] text-muted-foreground">{{ t('prInbox.prompt.savedReadonly') }}</p>
+      <p v-if="selectedSaved" class="text-meta text-muted-foreground">{{ t('prInbox.prompt.savedReadonly') }}</p>
     </div>
     <template #footer>
       <Button variant="ghost" :disabled="saving" @click="save(true)">{{ t('prInbox.prompt.reset') }}</Button>

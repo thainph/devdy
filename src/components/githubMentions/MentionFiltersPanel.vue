@@ -53,11 +53,11 @@ function toggle(d: MentionFilterDimension, value: string) {
 
 <template>
   <section v-for="s in sections" :key="s.key" class="space-y-2">
-    <h3 class="flex items-center text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+    <h3 class="flex items-center text-meta font-medium uppercase tracking-wide text-muted-foreground">
       {{ s.title }}
       <span v-if="s.selected > 0" class="ml-auto font-normal normal-case tracking-normal text-primary">{{ s.selected }}</span>
     </h3>
-    <p v-if="s.all.length === 0" class="text-[11px] text-muted-foreground">{{ t('githubMentions.filters.noOptions') }}</p>
+    <p v-if="s.all.length === 0" class="text-meta text-muted-foreground">{{ t('githubMentions.filters.noOptions') }}</p>
     <template v-else>
       <Input
         v-if="s.searchable"
@@ -80,10 +80,10 @@ function toggle(d: MentionFilterDimension, value: string) {
             <Check v-if="isChecked(s.key, o.value)" class="h-3 w-3" :stroke-width="3" />
           </span>
           <input type="checkbox" class="sr-only" :checked="isChecked(s.key, o.value)" @change="toggle(s.key, o.value)">
-          <span class="min-w-0 flex-1 truncate text-[13px]" :title="optionLabel(s.key, o)">{{ optionLabel(s.key, o) }}</span>
-          <span class="shrink-0 text-[11px] tabular-nums text-muted-foreground">{{ o.count }}</span>
+          <span class="min-w-0 flex-1 truncate text-body" :title="optionLabel(s.key, o)">{{ optionLabel(s.key, o) }}</span>
+          <span class="shrink-0 text-meta tabular-nums text-muted-foreground">{{ o.count }}</span>
         </label>
-        <p v-if="s.rows.length === 0" class="px-3 py-2 text-[11px] text-muted-foreground">{{ t('githubMentions.filters.noMatch') }}</p>
+        <p v-if="s.rows.length === 0" class="px-3 py-2 text-meta text-muted-foreground">{{ t('githubMentions.filters.noMatch') }}</p>
       </div>
     </template>
   </section>

@@ -295,13 +295,13 @@ async function openSession(e: BgEntry) {
             <Search class="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" :stroke-width="1.75" />
             <Input v-model="query" type="search" size="sm" class="pl-7" :placeholder="t('processes.search')" :aria-label="t('processes.search')" />
           </div>
-          <span class="ml-auto text-[11px] text-muted-foreground">{{ t('processes.autoRefresh') }}</span>
+          <span class="ml-auto text-meta text-muted-foreground">{{ t('processes.autoRefresh') }}</span>
         </div>
 
         <!-- Table -->
         <div class="overflow-x-auto rounded-lg border border-border/70 bg-card">
           <div class="min-w-[920px]">
-            <div class="grid items-center gap-3 border-b border-border/60 px-3 py-2 text-[11px] text-muted-foreground" :class="PROC_GRID">
+            <div class="grid items-center gap-3 border-b border-border/60 px-3 py-2 text-meta text-muted-foreground" :class="PROC_GRID">
               <template v-for="(c, i) in COLUMNS" :key="i">
                 <button
                   v-if="c.sort"
@@ -319,7 +319,7 @@ async function openSession(e: BgEntry) {
             </div>
 
             <template v-for="s in sections" :key="s.key">
-              <div class="flex items-center gap-2 border-b border-border/50 bg-muted/40 px-3 py-1.5 text-[11px]">
+              <div class="flex items-center gap-2 border-b border-border/50 bg-muted/40 px-3 py-1.5 text-meta">
                 <span class="h-2 w-2 shrink-0 rounded-full" :class="SECTION_META[s.key].dot" />
                 <span class="font-semibold">{{ SECTION_META[s.key].title }}</span>
                 <span class="text-muted-foreground">({{ s.items.length }})</span>
@@ -346,7 +346,7 @@ async function openSession(e: BgEntry) {
               {{ query.trim() ? t('processes.noMatch', { q: query.trim() }) : t('processes.noneInFilter') }}
             </p>
           </div>
-          <p class="border-t border-border/60 px-3 py-2 text-[11px] text-muted-foreground">{{ t('processes.signalsHint') }}</p>
+          <p class="border-t border-border/60 px-3 py-2 text-meta text-muted-foreground">{{ t('processes.signalsHint') }}</p>
         </div>
       </div>
     </div>

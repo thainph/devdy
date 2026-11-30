@@ -38,7 +38,7 @@ const { t } = useI18n()
   <SidePanelHeader :icon="Network" :title="t('conductor.workers')" @close="emit('close')">
     <template #count>
       <span
-        class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground"
+        class="shrink-0 font-mono text-meta tabular-nums text-muted-foreground"
         :title="t('conductor.workerCount', { n: workers.length, max: cap })"
       ><span class="text-foreground/90">{{ workers.length }}</span>/{{ cap }}</span>
     </template>
@@ -62,7 +62,7 @@ const { t } = useI18n()
             />
           </Button>
         </template>
-        <div class="px-2 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+        <div class="px-2 pb-1 pt-1.5 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
           {{ t('conductor.maxWorkersLabel') }}
         </div>
         <div class="flex items-center gap-2 px-2 pb-1.5" :title="t('conductor.editMaxWorkers')" @click.stop>
@@ -97,7 +97,7 @@ const { t } = useI18n()
       </DropdownMenu>
     </template>
   </SidePanelHeader>
-  <div v-if="preLaunch" class="p-3 text-[11px] leading-relaxed text-muted-foreground">
+  <div v-if="preLaunch" class="p-3 text-meta leading-relaxed text-muted-foreground">
     {{ t('conductor.preLaunchHint') }}
   </div>
   <ConductorWorkerPanel

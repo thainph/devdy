@@ -61,7 +61,7 @@ const peeking = computed(() => !!pane?.peeking.value)
 <template>
   <div class="flex shrink-0 items-center gap-1.5 pb-1.5 pl-4 pr-2.5 pt-3">
     <h2 class="min-w-0 truncate text-sm font-bold">{{ title }}</h2>
-    <span v-if="count != null" class="shrink-0 text-[11px] tabular-nums text-muted-foreground">{{ count }}</span>
+    <span v-if="count != null" class="shrink-0 text-meta tabular-nums text-muted-foreground">{{ count }}</span>
     <slot name="badge" />
     <span class="min-w-0 flex-1" />
     <slot name="actions" />
@@ -79,7 +79,7 @@ const peeking = computed(() => !!pane?.peeking.value)
         <DropdownItem :disabled="newDisabled" @click="emit('new')">
           <Plus class="h-3.5 w-3.5" :stroke-width="1.75" />
           {{ newItemLabel ?? props.newLabel }}
-          <kbd v-if="newKbd" class="ml-auto pl-4 font-mono text-[10px] text-muted-foreground">{{ newKbd }}</kbd>
+          <kbd v-if="newKbd" class="ml-auto pl-4 font-mono text-2xs text-muted-foreground">{{ newKbd }}</kbd>
         </DropdownItem>
         <slot name="create" />
         <template v-if="hasListGroup">
@@ -89,7 +89,7 @@ const peeking = computed(() => !!pane?.peeking.value)
           <DropdownItem v-if="canHide" @click="pane?.hide()">
             <PanelLeftClose class="h-3.5 w-3.5" :stroke-width="1.75" />
             {{ t('listPane.hide') }}
-            <kbd class="ml-auto pl-4 font-mono text-[10px] text-muted-foreground">{{ mod }}B</kbd>
+            <kbd class="ml-auto pl-4 font-mono text-2xs text-muted-foreground">{{ mod }}B</kbd>
           </DropdownItem>
         </template>
         <template v-if="$slots.danger">
@@ -116,7 +116,7 @@ const peeking = computed(() => !!pane?.peeking.value)
         <DropdownItem @click="pane?.hide()">
           <PanelLeftClose class="h-3.5 w-3.5" :stroke-width="1.75" />
           {{ t('listPane.hide') }}
-          <kbd class="ml-auto pl-4 font-mono text-[10px] text-muted-foreground">{{ mod }}B</kbd>
+          <kbd class="ml-auto pl-4 font-mono text-2xs text-muted-foreground">{{ mod }}B</kbd>
         </DropdownItem>
       </template>
     </DropdownMenu>

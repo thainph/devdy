@@ -120,8 +120,8 @@ function cancelImport() {
       <h3 class="text-sm font-semibold flex-1">{{ t('settings.backup.title') }}</h3>
     </template>
 
-    <p class="text-[11px] text-muted-foreground">{{ t('settings.backup.help') }}</p>
-    <p class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+    <p class="text-meta text-muted-foreground">{{ t('settings.backup.help') }}</p>
+    <p class="flex items-center gap-1.5 text-meta text-muted-foreground">
       <ArrowDownToLine class="h-3 w-3 shrink-0" :stroke-width="1.75" />
       <i18n-t keypath="settings.backup.syncInstead" tag="span">
         <template #link>
@@ -134,14 +134,14 @@ function cancelImport() {
 
     <!-- Export -->
     <section class="space-y-3">
-      <label class="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
+      <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">
         {{ t('settings.backup.export.title') }}
       </label>
 
       <div class="flex items-center justify-between gap-4 rounded-lg border border-border/60 bg-muted/20 px-3.5 py-3">
         <div class="min-w-0">
           <p class="text-sm font-medium text-foreground">{{ t('settings.backup.export.includeSecrets') }}</p>
-          <p class="mt-0.5 text-[11px] text-muted-foreground">{{ t('settings.backup.export.includeSecretsHint') }}</p>
+          <p class="mt-0.5 text-meta text-muted-foreground">{{ t('settings.backup.export.includeSecretsHint') }}</p>
         </div>
         <ToggleSwitch
           size="md"
@@ -164,13 +164,13 @@ function cancelImport() {
           autocomplete="new-password"
           :placeholder="t('settings.backup.export.passwordConfirm')"
         />
-        <p class="flex items-start gap-1.5 text-[11px] text-warning">
+        <p class="flex items-start gap-1.5 text-meta text-warning">
           <KeyRound class="mt-px h-3 w-3 shrink-0" :stroke-width="1.75" />
           {{ t('settings.backup.export.passwordWarning') }}
         </p>
-        <p v-if="exportError && exportPassword" class="text-[11px] text-destructive">{{ exportError }}</p>
+        <p v-if="exportError && exportPassword" class="text-meta text-destructive">{{ exportError }}</p>
       </div>
-      <p v-else class="text-[11px] text-muted-foreground">{{ t('settings.backup.export.noSecretsHint') }}</p>
+      <p v-else class="text-meta text-muted-foreground">{{ t('settings.backup.export.noSecretsHint') }}</p>
 
       <Button size="sm" :disabled="exporting || !!exportError" @click="runExport">
         <component :is="exporting ? Loader2 : Download" class="h-3.5 w-3.5" :class="{ 'animate-spin': exporting }" :stroke-width="1.75" />
@@ -182,10 +182,10 @@ function cancelImport() {
 
     <!-- Import -->
     <section class="space-y-3">
-      <label class="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
+      <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">
         {{ t('settings.backup.import.title') }}
       </label>
-      <p class="text-[11px] text-muted-foreground">{{ t('settings.backup.import.help') }}</p>
+      <p class="text-meta text-muted-foreground">{{ t('settings.backup.import.help') }}</p>
 
       <Button v-if="!importInfo" variant="outline" size="sm" @click="chooseFile">
         <FileUp class="h-3.5 w-3.5" :stroke-width="1.75" />
@@ -193,7 +193,7 @@ function cancelImport() {
       </Button>
 
       <div v-else class="space-y-3 rounded-lg border border-border/60 bg-muted/20 p-3">
-        <div class="text-[11px] text-muted-foreground space-y-0.5">
+        <div class="text-meta text-muted-foreground space-y-0.5">
           <div class="truncate font-mono" :title="importPath ?? ''">{{ importPath }}</div>
           <div>
             {{ t('settings.backup.import.exportedAt', { at: formatExportedAt(importInfo.exportedAt), version: importInfo.appVersion || '?' }) }}
@@ -208,13 +208,13 @@ function cancelImport() {
             autocomplete="off"
             :placeholder="t('settings.backup.import.password')"
           />
-          <p class="text-[11px] text-muted-foreground">{{ t('settings.backup.import.passwordHint') }}</p>
+          <p class="text-meta text-muted-foreground">{{ t('settings.backup.import.passwordHint') }}</p>
         </div>
-        <p v-else class="text-[11px] text-muted-foreground">{{ t('settings.backup.import.noSecrets') }}</p>
+        <p v-else class="text-meta text-muted-foreground">{{ t('settings.backup.import.noSecrets') }}</p>
 
         <Checkbox v-if="importInfo.counts.projects" v-model="createMissingDirs">
           <span class="block text-xs">{{ t('settings.backup.import.createMissingDirs') }}</span>
-          <span class="block text-[11px] text-muted-foreground">{{ t('settings.backup.import.createMissingDirsHint') }}</span>
+          <span class="block text-meta text-muted-foreground">{{ t('settings.backup.import.createMissingDirsHint') }}</span>
         </Checkbox>
 
         <div class="flex items-center gap-2">

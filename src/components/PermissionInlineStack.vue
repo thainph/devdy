@@ -166,7 +166,7 @@ onBeforeUnmount(() => unregister?.())
     <div v-if="hidden.length" class="pointer-events-auto flex flex-col items-end gap-1">
       <button
         type="button"
-        class="inline-flex items-center gap-1 rounded-full border border-warning/30 bg-warning/15 px-2.5 py-1 text-[10px] font-medium text-warning shadow-md hover:bg-warning/25 cursor-pointer"
+        class="inline-flex items-center gap-1 rounded-full border border-warning/30 bg-warning/15 px-2.5 py-1 text-2xs font-medium text-warning shadow-md hover:bg-warning/25 cursor-pointer"
         :aria-expanded="hiddenOpen"
         @click="hiddenOpen = !hiddenOpen"
       >
@@ -191,7 +191,7 @@ onBeforeUnmount(() => unregister?.())
             <component :is="kindIcon(e)" class="h-3.5 w-3.5 shrink-0" :class="kindTone(e)" :stroke-width="1.75" />
             <span class="min-w-0 flex-1">
               <span class="block truncate text-xs text-foreground">{{ sessionLine(e).name }}</span>
-              <span class="block truncate text-[11px] text-muted-foreground">
+              <span class="block truncate text-meta text-muted-foreground">
                 <span class="font-mono">{{ toolLabel(e) }}</span>
                 <template v-if="summary(e)"> · {{ summary(e) }}</template>
               </span>
@@ -221,7 +221,7 @@ onBeforeUnmount(() => unregister?.())
             · {{ sessionLine(e).project }}
           </span>
         </span>
-        <span class="block truncate text-[11px] text-muted-foreground">
+        <span class="block truncate text-meta text-muted-foreground">
           <span class="font-mono">{{ toolLabel(e) }}</span>
           <template v-if="summary(e)"> · {{ summary(e) }}</template>
         </span>

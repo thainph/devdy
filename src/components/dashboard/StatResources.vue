@@ -47,13 +47,13 @@ const ramFloor = computed(() => Math.max(1, ...(r.value?.ramHistory ?? [])) * 1.
         />
       </span>
     </template>
-    <p v-if="!r" class="text-[11px] text-muted-foreground">{{ t('dashboard.stat.resources.noData') }}</p>
+    <p v-if="!r" class="text-meta text-muted-foreground">{{ t('dashboard.stat.resources.noData') }}</p>
     <template v-else>
       <div class="grid min-h-0 grid-cols-2 gap-2.5">
         <div class="flex min-w-0 flex-col gap-0.5" :title="t('dashboard.stat.resources.cpuTitle')">
           <div class="flex min-w-0 items-baseline justify-between gap-1.5">
-            <span class="truncate text-[10px] font-semibold text-muted-foreground">{{ t('dashboard.stat.resources.cpu') }}</span>
-            <span class="shrink-0 text-[15px] leading-tight font-extrabold whitespace-nowrap tabular-nums" :class="cpuHot && 'text-warning'">{{ formatCpu(r.cpuShare) }}</span>
+            <span class="truncate text-2xs font-semibold text-muted-foreground">{{ t('dashboard.stat.resources.cpu') }}</span>
+            <span class="shrink-0 text-title leading-tight font-extrabold whitespace-nowrap tabular-nums" :class="cpuHot && 'text-warning'">{{ formatCpu(r.cpuShare) }}</span>
           </div>
           <AreaChart
             :values="r.cpuShareHistory"
@@ -65,8 +65,8 @@ const ramFloor = computed(() => Math.max(1, ...(r.value?.ramHistory ?? [])) * 1.
         </div>
         <div class="flex min-w-0 flex-col gap-0.5" :title="r.totalMemKb > 0 ? t('dashboard.stat.resources.ofTotal', { total: formatRss(r.totalMemKb) }) : undefined">
           <div class="flex min-w-0 items-baseline justify-between gap-1.5">
-            <span class="truncate text-[10px] font-semibold text-muted-foreground">{{ t('dashboard.stat.resources.ram') }}</span>
-            <span class="shrink-0 text-[15px] leading-tight font-extrabold whitespace-nowrap tabular-nums">{{ formatRss(r.rssKb) }}</span>
+            <span class="truncate text-2xs font-semibold text-muted-foreground">{{ t('dashboard.stat.resources.ram') }}</span>
+            <span class="shrink-0 text-title leading-tight font-extrabold whitespace-nowrap tabular-nums">{{ formatRss(r.rssKb) }}</span>
           </div>
           <AreaChart
             :values="r.ramHistory"
@@ -87,15 +87,15 @@ const ramFloor = computed(() => Math.max(1, ...(r.value?.ramHistory ?? [])) * 1.
         <!-- The strip's click target for the keyboard; the row click (mouse) bubbles the same way. -->
         <button
           type="button"
-          class="min-w-0 flex-1 cursor-pointer truncate rounded-sm text-left text-[11px] font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          class="min-w-0 flex-1 cursor-pointer truncate rounded-sm text-left text-meta font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           :title="r.staleWorktreeCount ? t('dashboard.stat.resources.staleWorktrees', { n: r.staleWorktreeCount }, r.staleWorktreeCount) : undefined"
           @keydown.stop
         >{{ t('dashboard.stat.resources.orphans', { n: r.orphanCount }, r.orphanCount) }}</button>
-        <Button variant="outline" size="xs" class="h-5 px-1.5 text-[10px]" :disabled="busy" :title="t('dashboard.stat.resources.cleanTitle')" @click.stop="emit('clean')" @keydown.stop>
+        <Button variant="outline" size="xs" class="h-5 px-1.5 text-2xs" :disabled="busy" :title="t('dashboard.stat.resources.cleanTitle')" @click.stop="emit('clean')" @keydown.stop>
           {{ t('dashboard.stat.resources.clean') }}
         </Button>
       </div>
-      <p v-else-if="r.staleWorktreeCount" class="mt-auto truncate text-[11px] text-muted-foreground">
+      <p v-else-if="r.staleWorktreeCount" class="mt-auto truncate text-meta text-muted-foreground">
         {{ t('dashboard.stat.resources.staleWorktrees', { n: r.staleWorktreeCount }, r.staleWorktreeCount) }}
       </p>
     </template>

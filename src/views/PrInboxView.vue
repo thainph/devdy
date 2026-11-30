@@ -563,7 +563,7 @@ async function reviewAll(group: PrGroup) {
               <User v-else class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
             </template>
             <template #extra>
-              <span v-if="group.unreviewedCount > 0" class="hidden @[36rem]/list:inline shrink-0 text-[10px] text-warning">
+              <span v-if="group.unreviewedCount > 0" class="hidden @[36rem]/list:inline shrink-0 text-2xs text-warning">
                 {{ t('prInbox.unreviewed', group.unreviewedCount) }}
               </span>
             </template>
@@ -642,7 +642,7 @@ async function reviewAll(group: PrGroup) {
         <!-- Hidden bot PRs: one summary row instead of the noise. -->
         <div
           v-if="grouped.hiddenBotCount > 0"
-          class="flex items-center gap-2 rounded-lg border border-dashed border-border/60 px-3 py-2 text-[11px] text-muted-foreground"
+          class="flex items-center gap-2 rounded-lg border border-dashed border-border/60 px-3 py-2 text-meta text-muted-foreground"
         >
           <EyeOff class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
           <span>{{ t('prInbox.botsHidden', grouped.hiddenBotCount) }}</span>

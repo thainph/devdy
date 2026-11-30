@@ -130,7 +130,7 @@ onBeforeUnmount(() => stopWatch?.())
     <PopoverTrigger as-child>
       <button
         type="button"
-        class="flex items-center gap-1.5 rounded px-1 text-[10px] text-subtle-foreground hover:text-foreground"
+        class="flex items-center gap-1.5 rounded px-1 text-2xs text-subtle-foreground hover:text-foreground"
         :class="floating && [
           'remote-indicator-floating fixed bottom-3 left-3 z-[90] border bg-background/95 p-1.5 shadow-lg backdrop-blur',
           'border-success/40',
@@ -160,21 +160,21 @@ onBeforeUnmount(() => stopWatch?.())
           <span class="font-semibold">{{ t('misc.remoteIndicator.title') }}</span>
           <span class="text-muted-foreground">·</span>
           <span
-            class="min-w-0 truncate text-[11px]"
+            class="min-w-0 truncate text-meta"
             :class="tone === 'error' ? 'text-destructive' : tone === 'online' || tone === 'phone' ? 'text-success' : tone === 'offline' || tone === 'conflict' ? 'text-warning' : 'text-muted-foreground'"
           >{{ stateLine }}</span>
         </p>
 
-        <p v-if="phoneControlled(status)" class="flex items-center gap-1.5 text-[11px] text-success">
+        <p v-if="phoneControlled(status)" class="flex items-center gap-1.5 text-meta text-success">
           <Smartphone class="h-3.5 w-3.5 shrink-0" :stroke-width="2" />
           {{ t('misc.remoteIndicator.controller') }}
         </p>
-        <p v-else-if="status?.enabled" class="truncate text-[11px] text-muted-foreground">
+        <p v-else-if="status?.enabled" class="truncate text-meta text-muted-foreground">
           <span class="font-mono text-foreground">{{ status.device_alias || '—' }}</span>
           <template v-if="relayHost"> · {{ relayHost }}</template>
         </p>
 
-        <div v-if="conflictLine" class="flex items-start gap-1.5 text-[11px] text-warning">
+        <div v-if="conflictLine" class="flex items-start gap-1.5 text-meta text-warning">
           <AlertTriangle class="mt-px h-3.5 w-3.5 shrink-0" :stroke-width="2" />
           <span class="flex-1">{{ conflictLine }}</span>
           <button type="button" class="shrink-0 text-primary hover:underline" @click="openSettings">
@@ -215,11 +215,11 @@ onBeforeUnmount(() => stopWatch?.())
             {{ t('deviceSync.open') }}…
           </Button>
         </div>
-        <p v-if="lastSyncLabel" class="text-[10px] text-muted-foreground">{{ lastSyncLabel }}</p>
+        <p v-if="lastSyncLabel" class="text-2xs text-muted-foreground">{{ lastSyncLabel }}</p>
 
         <button
           type="button"
-          class="flex w-full items-center justify-between border-t border-border/50 pt-2 text-[11px] text-muted-foreground hover:text-foreground"
+          class="flex w-full items-center justify-between border-t border-border/50 pt-2 text-meta text-muted-foreground hover:text-foreground"
           @click="openSettings"
         >
           {{ t('misc.remoteIndicator.settings') }}

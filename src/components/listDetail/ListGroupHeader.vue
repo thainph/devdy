@@ -34,7 +34,7 @@ const { t } = useI18n()
   <div class="list-group-header group/folder sticky top-0 z-[1] flex items-center gap-1 bg-sidebar/95 pr-1">
     <button
       type="button"
-      class="flex min-w-0 flex-1 items-center gap-1 px-1.5 pb-1 pt-2 text-left text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+      class="flex min-w-0 flex-1 items-center gap-1 px-1.5 pb-1 pt-2 text-left text-2xs font-semibold uppercase tracking-wider text-muted-foreground"
       :class="collapsible ? 'cursor-pointer hover:text-foreground' : 'cursor-default'"
       :aria-expanded="collapsible ? !collapsed : undefined"
       :disabled="!collapsible"
@@ -49,7 +49,7 @@ const { t } = useI18n()
       <span class="min-w-0 truncate">{{ label }}</span>
       <span
         v-if="late"
-        class="shrink-0 rounded-full bg-destructive/15 px-1.5 text-[10px] font-semibold normal-case tracking-normal tabular-nums text-destructive"
+        class="shrink-0 rounded-full bg-destructive/15 px-1.5 text-2xs font-semibold normal-case tracking-normal tabular-nums text-destructive"
         :title="lateTitle"
       >
         {{ t('listPane.lateCount', { n: late }) }}

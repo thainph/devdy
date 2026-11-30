@@ -32,7 +32,7 @@ onMounted(refresh)
           <span class="text-muted-foreground">· {{ t('deviceSync.last.counts', { n: last.categories, created: last.created, updated: last.updated }) }}</span>
         </p>
         <p v-else class="text-xs text-muted-foreground">{{ t('deviceSync.last.never') }}</p>
-        <p class="text-[11px] text-muted-foreground">
+        <p class="text-meta text-muted-foreground">
           {{ hasRelay ? t('deviceSync.card.help') : t('deviceSync.card.needsRelay') }}
         </p>
       </div>

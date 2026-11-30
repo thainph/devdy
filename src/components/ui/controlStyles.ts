@@ -9,7 +9,7 @@
 /** Horizontal/vertical padding + font per control size. */
 export const controlSize = {
   /** Same font as Button `xs` (compact controls in a row of xs buttons). */
-  xs: 'px-2.5 py-1 text-[10px]',
+  xs: 'px-2.5 py-1 text-2xs',
   sm: 'px-3 py-1.5 text-xs',
   md: 'px-3 py-2 text-sm',
 } as const

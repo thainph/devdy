@@ -88,7 +88,7 @@ async function onOpen(open: boolean) {
         >
       </div>
 
-      <div class="flex items-center justify-between px-2 py-1 text-[11px] text-muted-foreground">
+      <div class="flex items-center justify-between px-2 py-1 text-meta text-muted-foreground">
         <span>{{ t('radar.projectPicker.selected', { n: isAll ? projects.length : selected.size, total: projects.length }) }}</span>
         <button
           class="hover:text-foreground disabled:opacity-40 disabled:pointer-events-none"
@@ -105,20 +105,20 @@ async function onOpen(open: boolean) {
           class="group flex items-center gap-2 rounded px-2 py-1.5 hover:bg-accent"
         >
           <Checkbox :model-value="isOn(p.id)" class="min-w-0 flex-1 items-center" @update:model-value="toggle(p.id)">
-            <span class="flex items-center gap-1.5 min-w-0 text-[13px]">
+            <span class="flex items-center gap-1.5 min-w-0 text-body">
               <span class="truncate" :title="p.name">{{ p.name }}</span>
               <RefreshCw v-if="loading?.has(p.id)" class="h-2.5 w-2.5 shrink-0 animate-spin text-muted-foreground" :stroke-width="2" />
             </span>
           </Checkbox>
           <button
-            class="shrink-0 rounded px-1.5 text-[11px] text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-primary focus:opacity-100"
+            class="shrink-0 rounded px-1.5 text-meta text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 hover:text-primary focus:opacity-100"
             :title="t('radar.projectPicker.onlyHint', { project: p.name })"
             @click="only(p.id)"
           >
             {{ t('radar.projectPicker.only') }}
           </button>
         </div>
-        <p v-if="filtered.length === 0" class="px-2 py-3 text-center text-[11px] text-muted-foreground">
+        <p v-if="filtered.length === 0" class="px-2 py-3 text-center text-meta text-muted-foreground">
           {{ t('radar.projectPicker.noMatch') }}
         </p>
       </div>

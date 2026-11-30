@@ -78,24 +78,24 @@ function lineParts(line: string): { text: string; path?: string; line?: number }
 
 <template>
   <SidePanelHeader :icon="SquareTerminal" :title="t('sidePanels.bash.name')" :count="summary.count" @close="emit('close')">
-    <template #meta><span v-if="summary.failed" class="rounded-full bg-destructive/10 px-1.5 text-[10px] leading-4 text-destructive">{{ t('sidePanels.bash.failedCount', { n: summary.failed }) }}</span></template>
+    <template #meta><span v-if="summary.failed" class="rounded-full bg-destructive/10 px-1.5 text-2xs leading-4 text-destructive">{{ t('sidePanels.bash.failedCount', { n: summary.failed }) }}</span></template>
   </SidePanelHeader>
   <div class="min-h-0 flex-1 overflow-y-auto">
-    <p v-if="!commands.length" class="px-3 py-6 text-center text-[11px] text-muted-foreground">{{ t('sidePanels.bash.empty') }}</p>
+    <p v-if="!commands.length" class="px-3 py-6 text-center text-meta text-muted-foreground">{{ t('sidePanels.bash.empty') }}</p>
     <div v-for="c in commands" :key="c.id" class="border-b border-border/30" :class="expandedId === c.id && 'bg-accent/40'">
       <button type="button" class="grid w-full grid-cols-[8px_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-1 px-3.5 py-2.5 text-left hover:bg-accent/40 focus-visible:outline focus-visible:outline-1 focus-visible:outline-ring" :aria-expanded="expandedId === c.id" @click="expandedId = expandedId === c.id ? null : c.id">
         <span class="h-2 w-2 rounded-full" :class="{ 'bg-success': c.status === 'success', 'bg-destructive': c.status === 'failed', 'border-2 border-info border-t-transparent animate-spin motion-reduce:animate-none': c.status === 'running', 'bg-warning animate-pulse motion-reduce:animate-none': c.status === 'background', 'bg-muted-foreground': c.status === 'interrupted' }" />
         <span class="truncate text-xs text-foreground" :class="!c.description && 'font-mono'">{{ c.description || c.command }}</span>
-        <span class="text-[10px] tabular-nums text-muted-foreground" :class="c.status === 'failed' && 'text-destructive'">{{ meta(c) }}</span>
-        <span v-if="c.description" class="col-start-2 col-end-4 truncate font-mono text-[11px] text-muted-foreground">{{ c.command }}</span>
+        <span class="text-2xs tabular-nums text-muted-foreground" :class="c.status === 'failed' && 'text-destructive'">{{ meta(c) }}</span>
+        <span v-if="c.description" class="col-start-2 col-end-4 truncate font-mono text-meta text-muted-foreground">{{ c.command }}</span>
       </button>
       <div v-if="expandedId === c.id" class="px-3.5 pb-2">
-        <pre class="terminal max-h-[min(420px,55vh)] overflow-auto whitespace-pre-wrap rounded-md p-3 font-mono text-[11.5px] leading-[1.65] [overflow-wrap:anywhere]"><span class="term-green">$</span> <span v-for="(segment, i) in shellHighlight(c.command)" :key="i" :class="'shell-' + segment.type">{{ segment.text }}</span>{{ '\n' }}<template v-if="output(c)"><template v-for="(line, i) in output(c).split('\n')" :key="i"><span :class="lineClass(line)"><template v-for="(part, j) in lineParts(line)" :key="j"><button v-if="part.path" type="button" class="underline hover:no-underline" @click="emit('openFile', part.path, part.line!)">{{ part.text }}</button><template v-else>{{ part.text }}</template></template></span>{{ '\n' }}</template></template><span v-else class="term-dim">{{ c.status === 'running' ? t('sidePanels.bash.runningOutput') : t('sidePanels.bash.noOutput') }}{{ '\n' }}</span><span v-if="c.status === 'success'" class="term-green">✓ {{ t('sidePanels.bash.exit', { code: c.exitCode ?? 0 }) }}{{ duration(c) ? ' · ' + duration(c) : '' }}</span><span v-else-if="c.status === 'failed'" class="term-red">✗ {{ meta(c) }}{{ duration(c) ? ' · ' + duration(c) : '' }}</span></pre>
-        <button v-if="c.truncated && persisted && fullOutputs[c.id] === undefined" type="button" class="mt-1 text-[10px] text-muted-foreground underline hover:text-foreground" :disabled="loadingId === c.id" @click="loadFull(c)">{{ loadingId === c.id ? t('sidePanels.bash.loading') : t('sidePanels.bash.truncated') }}</button>
+        <pre class="terminal max-h-[min(420px,55vh)] overflow-auto whitespace-pre-wrap rounded-md p-3 font-mono text-label leading-[1.65] [overflow-wrap:anywhere]"><span class="term-green">$</span> <span v-for="(segment, i) in shellHighlight(c.command)" :key="i" :class="'shell-' + segment.type">{{ segment.text }}</span>{{ '\n' }}<template v-if="output(c)"><template v-for="(line, i) in output(c).split('\n')" :key="i"><span :class="lineClass(line)"><template v-for="(part, j) in lineParts(line)" :key="j"><button v-if="part.path" type="button" class="underline hover:no-underline" @click="emit('openFile', part.path, part.line!)">{{ part.text }}</button><template v-else>{{ part.text }}</template></template></span>{{ '\n' }}</template></template><span v-else class="term-dim">{{ c.status === 'running' ? t('sidePanels.bash.runningOutput') : t('sidePanels.bash.noOutput') }}{{ '\n' }}</span><span v-if="c.status === 'success'" class="term-green">✓ {{ t('sidePanels.bash.exit', { code: c.exitCode ?? 0 }) }}{{ duration(c) ? ' · ' + duration(c) : '' }}</span><span v-else-if="c.status === 'failed'" class="term-red">✗ {{ meta(c) }}{{ duration(c) ? ' · ' + duration(c) : '' }}</span></pre>
+        <button v-if="c.truncated && persisted && fullOutputs[c.id] === undefined" type="button" class="mt-1 text-2xs text-muted-foreground underline hover:text-foreground" :disabled="loadingId === c.id" @click="loadFull(c)">{{ loadingId === c.id ? t('sidePanels.bash.loading') : t('sidePanels.bash.truncated') }}</button>
         <div class="flex items-center gap-1">
           <Button variant="ghost" size="icon-xs" :disabled="loadingId === c.id" :title="t('sidePanels.bash.copy')" :aria-label="t('sidePanels.bash.copy')" @click="copy(c)"><Copy class="h-3 w-3" /></Button>
           <Button variant="ghost" size="icon-xs" :title="t('sidePanels.bash.showInChat')" :aria-label="t('sidePanels.bash.showInChat')" @click="emit('showInChat', c.id)"><MessageSquare class="h-3 w-3" /></Button>
-          <span class="ml-auto text-[10px] tabular-nums text-muted-foreground">{{ info(c) }}</span>
+          <span class="ml-auto text-2xs tabular-nums text-muted-foreground">{{ info(c) }}</span>
         </div>
       </div>
     </div>

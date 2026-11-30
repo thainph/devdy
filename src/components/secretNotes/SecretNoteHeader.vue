@@ -68,7 +68,7 @@ const metaTitle = computed(() => {
     <div class="flex items-start gap-3">
       <div class="min-w-0 flex-1">
         <h1
-          class="min-w-0 line-clamp-3 break-words rounded px-0.5 -mx-0.5 text-[15px] font-bold leading-snug"
+          class="min-w-0 line-clamp-3 break-words rounded px-0.5 -mx-0.5 text-title font-bold leading-snug"
           :class="note && !editing && 'cursor-text transition-colors hover:bg-accent/50'"
           :title="note && !editing ? `${heading}\n${t('item.editTitle')}` : heading"
           @click="note && !editing && emit('edit')"

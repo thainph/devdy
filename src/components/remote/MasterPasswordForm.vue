@@ -65,11 +65,11 @@ async function save() {
         :aria-invalid="!!error || undefined"
         :class="error ? 'border-destructive' : ''"
       />
-      <p v-if="error || saveError" class="flex items-center gap-1 text-[11px] text-destructive">
+      <p v-if="error || saveError" class="flex items-center gap-1 text-meta text-destructive">
         <AlertCircle class="h-3 w-3 shrink-0" :stroke-width="2" />{{ error || saveError }}
       </p>
     </div>
-    <p class="text-[11px] text-muted-foreground">{{ t('remote.password.hint') }}</p>
+    <p class="text-meta text-muted-foreground">{{ t('remote.password.hint') }}</p>
     <div class="flex items-center gap-2">
       <Button type="submit" size="sm" :disabled="!canSave">
         <Loader2 v-if="saving" class="h-3.5 w-3.5 animate-spin" :stroke-width="1.75" />

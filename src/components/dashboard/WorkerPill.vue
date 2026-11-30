@@ -20,7 +20,7 @@ const label = computed(() => {
 <template>
   <button
     type="button"
-    class="relative z-10 inline-flex h-5 shrink-0 cursor-pointer items-center gap-0.5 rounded-full border pr-2 pl-1 text-[10px] font-semibold whitespace-nowrap tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary motion-reduce:transition-none"
+    class="relative z-10 inline-flex h-5 shrink-0 cursor-pointer items-center gap-0.5 rounded-full border pr-2 pl-1 text-2xs font-semibold whitespace-nowrap tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary motion-reduce:transition-none"
     :class="!open && attention ? 'border-warning/50 bg-warning/10 text-warning hover:bg-warning/20' : 'border-border bg-muted/60 text-muted-foreground hover:bg-accent hover:text-foreground'"
     :aria-expanded="open"
     :aria-label="label"

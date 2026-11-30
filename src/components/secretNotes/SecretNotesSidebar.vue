@@ -206,7 +206,7 @@ const groups = computed(() => {
         </Button>
       </div>
       <div class="flex items-center gap-1.5">
-        <span class="min-w-0 flex-1 truncate px-1 text-[11px] text-muted-foreground">
+        <span class="min-w-0 flex-1 truncate px-1 text-meta text-muted-foreground">
           {{ t('secretNotes.count', { n: notes.length }, notes.length) }}
         </span>
         <!-- Sort; tinted when not on the default. -->
@@ -223,7 +223,7 @@ const groups = computed(() => {
               <ArrowDownWideNarrow class="h-3.5 w-3.5" :stroke-width="1.75" />
             </Button>
           </template>
-          <div class="px-2.5 pb-1 pt-1.5 text-[11px] font-medium text-muted-foreground">
+          <div class="px-2.5 pb-1 pt-1.5 text-meta font-medium text-muted-foreground">
             {{ t('item.sortTitle') }}
           </div>
           <DropdownItem v-for="o in SORTS" :key="o.value" @click="sortMode = o.value">
@@ -255,15 +255,15 @@ const groups = computed(() => {
           </div>
         </Banner>
       </form>
-      <p v-if="pendingCount" class="mb-2 px-1.5 text-[11px] text-muted-foreground">
+      <p v-if="pendingCount" class="mb-2 px-1.5 text-meta text-muted-foreground">
         {{ t('secretNotes.pending', { n: pendingCount }) }}
       </p>
 
       <div v-if="emptyVault" class="px-3 py-8 text-center">
         <p class="text-xs text-muted-foreground">{{ t('secretNotes.empty') }}</p>
-        <p class="mt-1 text-[11px] text-subtle-foreground">{{ t('secretNotes.emptyHint') }}</p>
+        <p class="mt-1 text-meta text-subtle-foreground">{{ t('secretNotes.emptyHint') }}</p>
       </div>
-      <p v-else-if="notes.length === 0" class="px-3 py-8 text-center text-[11px] text-muted-foreground">
+      <p v-else-if="notes.length === 0" class="px-3 py-8 text-center text-meta text-muted-foreground">
         {{ t('item.noResults') }}
       </p>
 
@@ -282,7 +282,7 @@ const groups = computed(() => {
           />
           <Folder class="h-3 w-3 shrink-0 text-muted-foreground" :stroke-width="1.75" />
           <span class="min-w-0 flex-1 truncate">{{ g.label }}</span>
-          <span class="shrink-0 text-[10px] font-normal tabular-nums text-muted-foreground">
+          <span class="shrink-0 text-2xs font-normal tabular-nums text-muted-foreground">
             {{ g.notes.length }}
           </span>
         </button>
@@ -299,7 +299,7 @@ const groups = computed(() => {
             >
               <span class="flex w-full min-w-0 items-center gap-1.5">
                 <span class="min-w-0 flex-1 truncate" :class="rowTitleClass">{{ n.title || t('secretNotes.untitled') }}</span>
-                <span class="shrink-0 text-[10px] tabular-nums text-muted-foreground" :title="formatFullDate(n.updated_at)">
+                <span class="shrink-0 text-2xs tabular-nums text-muted-foreground" :title="formatFullDate(n.updated_at)">
                   {{ relativeAge(n.updated_at) }}
                 </span>
               </span>
@@ -317,7 +317,7 @@ const groups = computed(() => {
     </div>
 
     <!-- The vault: auto-lock + change password. -->
-    <div class="flex shrink-0 items-center gap-2 border-t border-border/60 px-3 py-2 text-[10px] text-muted-foreground">
+    <div class="flex shrink-0 items-center gap-2 border-t border-border/60 px-3 py-2 text-2xs text-muted-foreground">
       <span class="min-w-0 flex-1">{{ t('secretNotes.autoLock', { n: autoLockMinutes }) }}</span>
       <button
         type="button"

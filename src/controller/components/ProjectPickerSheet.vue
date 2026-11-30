@@ -43,7 +43,7 @@ const sections = computed(() =>
   ].filter((s) => s.items.length),
 )
 
-const heading = 'mt-3 mb-1.5 px-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground'
+const heading = 'mt-3 mb-1.5 px-0.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground'
 const row =
   'flex w-full cursor-pointer items-center gap-2.5 px-3 py-3 border-b border-border/60 last:border-b-0 text-left text-sm font-medium'
 </script>
@@ -78,7 +78,7 @@ const row =
             <button v-for="p in s.items" :key="p.id" type="button" :class="row" @click="emit('pick', p.id)">
               <span class="min-w-0 flex-1">
                 <span class="block truncate">{{ p.name }}</span>
-                <span v-if="p.path" class="block truncate text-[11px] font-normal text-muted-foreground">{{ p.path }}</span>
+                <span v-if="p.path" class="block truncate text-meta font-normal text-muted-foreground">{{ p.path }}</span>
               </span>
               <Check v-if="selected === p.id" class="h-4 w-4 shrink-0 text-primary" :stroke-width="2.5" />
             </button>

@@ -182,12 +182,12 @@ onMounted(() => {
           </Button>
         </form>
         <p v-if="loginError" :id="`${fid}-pw-err`" class="text-sm text-destructive text-center">{{ loginError }}</p>
-        <p class="text-[11px] leading-relaxed text-subtle-foreground text-center">
+        <p class="text-meta leading-relaxed text-subtle-foreground text-center">
           {{ t('controller.link.passwordHint') }}
         </p>
       </div>
 
-      <p class="text-[11px] leading-relaxed text-subtle-foreground text-center">
+      <p class="text-meta leading-relaxed text-subtle-foreground text-center">
         {{ t('controller.link.e2eNote') }}
       </p>
     </div>

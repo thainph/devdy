@@ -29,7 +29,7 @@ const closeLabel = () => t('sidePanels.close', { name: props.name ?? props.title
     <slot name="count">
       <span
         v-if="count != null"
-        class="shrink-0 rounded-full bg-muted px-1.5 text-[10px] leading-4 tabular-nums text-muted-foreground"
+        class="shrink-0 rounded-full bg-muted px-1.5 text-2xs leading-4 tabular-nums text-muted-foreground"
       >{{ count }}</span>
     </slot>
     <slot name="meta" />
@@ -48,7 +48,7 @@ const closeLabel = () => t('sidePanels.close', { name: props.name ?? props.title
   </div>
   <div
     v-if="session"
-    class="shrink-0 truncate border-b border-border/40 px-2.5 py-1 text-[11px] text-muted-foreground"
+    class="shrink-0 truncate border-b border-border/40 px-2.5 py-1 text-meta text-muted-foreground"
     :title="session"
   >
     {{ t('sidePanels.session') }}: <span class="font-medium text-foreground">{{ session }}</span>

@@ -29,7 +29,8 @@ test('parseUiScale falls back to the default on garbage', () => {
 test('parseReadingSize snaps to the offered sizes', () => {
   assert.equal(parseReadingSize('14'), 14)
   assert.equal(parseReadingSize('16'), 16)
-  assert.equal(parseReadingSize('20'), 16)
+  assert.equal(parseReadingSize('17'), 17)
+  assert.equal(parseReadingSize('20'), 18)
   assert.equal(parseReadingSize('12'), 13)
   assert.equal(parseReadingSize(''), DEFAULT_READING_SIZE)
   assert.equal(parseReadingSize(null), DEFAULT_READING_SIZE)
@@ -49,4 +50,6 @@ test('stepUiScale walks the steps and stops at the ends', () => {
 test('appearance defaults match the parsed defaults', () => {
   assert.equal(parseUiScale(APPEARANCE_DEFAULTS.ui_scale), DEFAULT_UI_SCALE)
   assert.equal(parseReadingSize(APPEARANCE_DEFAULTS.reading_text_size), DEFAULT_READING_SIZE)
+  // Reset appearance writes these: the new 15px default, not the old 14.
+  assert.equal(APPEARANCE_DEFAULTS.reading_text_size, '15')
 })

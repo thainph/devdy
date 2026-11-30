@@ -420,7 +420,7 @@ const STATE_DOT: Record<SessionState, string> = {
           autocomplete="off"
           @keydown="onKeydown"
         />
-        <span v-if="loadingSessions" class="text-[11px] text-muted-foreground shrink-0">
+        <span v-if="loadingSessions" class="text-meta text-muted-foreground shrink-0">
           {{ t('palette.loadingSessions') }}
         </span>
       </div>
@@ -437,7 +437,7 @@ const STATE_DOT: Record<SessionState, string> = {
         <template v-for="(item, index) in results" :key="item.key">
           <div
             v-if="groupStarts.has(index)"
-            class="px-3 pt-2.5 pb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground"
+            class="px-3 pt-2.5 pb-1 text-2xs font-medium uppercase tracking-wide text-muted-foreground"
           >
             {{ t(`palette.groups.${item.group}`) }}
           </div>
@@ -466,16 +466,16 @@ const STATE_DOT: Record<SessionState, string> = {
               class="h-3.5 w-3.5 shrink-0 text-muted-foreground"
               :stroke-width="1.75"
             />
-            <span class="truncate text-[13px]">{{ item.label }}</span>
-            <span v-if="item.detail" class="truncate text-[11px] text-muted-foreground min-w-0">{{ item.detail }}</span>
-            <span v-if="item.shortcut" class="ml-auto shrink-0 pl-2 text-[10px] text-muted-foreground">
+            <span class="truncate text-body">{{ item.label }}</span>
+            <span v-if="item.detail" class="truncate text-meta text-muted-foreground min-w-0">{{ item.detail }}</span>
+            <span v-if="item.shortcut" class="ml-auto shrink-0 pl-2 text-2xs text-muted-foreground">
               {{ item.shortcut }}
             </span>
           </button>
         </template>
       </div>
 
-      <div class="flex items-center gap-3 border-t border-border px-3 py-1.5 text-[10px] text-muted-foreground">
+      <div class="flex items-center gap-3 border-t border-border px-3 py-1.5 text-2xs text-muted-foreground">
         <span>↑↓ {{ t('palette.hint.navigate') }}</span>
         <span>↵ {{ t('palette.hint.open') }}</span>
         <span>Esc {{ t('palette.hint.close') }}</span>

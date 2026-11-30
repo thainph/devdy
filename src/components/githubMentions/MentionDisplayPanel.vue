@@ -64,7 +64,7 @@ function unmute(m: MentionMute) {
 <template>
   <!-- Group by -->
   <section class="space-y-2">
-    <h3 class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{{ t('githubMentions.display.groupBy') }}</h3>
+    <h3 class="text-meta font-medium uppercase tracking-wide text-muted-foreground">{{ t('githubMentions.display.groupBy') }}</h3>
     <div
       ref="radiogroup"
       role="radiogroup"
@@ -78,7 +78,7 @@ function unmute(m: MentionMute) {
         role="radio"
         :aria-checked="store.groupBy === g"
         :tabindex="store.groupBy === g ? 0 : -1"
-        class="flex w-full cursor-pointer items-center gap-2.5 border-b border-border/40 px-3 py-1.5 text-left text-[13px] transition-colors last:border-b-0 hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        class="flex w-full cursor-pointer items-center gap-2.5 border-b border-border/40 px-3 py-1.5 text-left text-body transition-colors last:border-b-0 hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         :class="store.groupBy === g ? 'font-medium text-foreground' : 'text-muted-foreground'"
         @click="store.setGroupBy(g)"
         @keydown="onRadioKey($event, g)"
@@ -90,12 +90,12 @@ function unmute(m: MentionMute) {
   </section>
 
   <section class="space-y-3">
-    <h3 class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{{ t('githubMentions.display.title') }}</h3>
+    <h3 class="text-meta font-medium uppercase tracking-wide text-muted-foreground">{{ t('githubMentions.display.title') }}</h3>
 
     <div class="space-y-1.5">
       <div>
-        <div class="text-[13px]">{{ t('githubMentions.display.lookback') }}</div>
-        <div class="text-[11px] text-muted-foreground">{{ t('githubMentions.display.lookbackHint') }}</div>
+        <div class="text-body">{{ t('githubMentions.display.lookback') }}</div>
+        <div class="text-meta text-muted-foreground">{{ t('githubMentions.display.lookbackHint') }}</div>
       </div>
       <SegmentedControl
         :model-value="store.lookbackDays"
@@ -108,8 +108,8 @@ function unmute(m: MentionMute) {
     <!-- Background AI sorting into reply / FYI / done -->
     <div class="flex items-center gap-3">
       <div class="min-w-0 flex-1">
-        <div class="text-[13px]">{{ t('githubMentions.display.aiTriage') }}</div>
-        <div class="text-[11px] text-muted-foreground">{{ t('githubMentions.display.aiTriageHint') }}</div>
+        <div class="text-body">{{ t('githubMentions.display.aiTriage') }}</div>
+        <div class="text-meta text-muted-foreground">{{ t('githubMentions.display.aiTriageHint') }}</div>
       </div>
       <ToggleSwitch size="md" :checked="store.aiTriage" :label="t('githubMentions.display.aiTriage')" @toggle="toggleAiTriage" />
     </div>
@@ -117,7 +117,7 @@ function unmute(m: MentionMute) {
 
   <!-- Prompt a "Check with AI" session starts with -->
   <section class="space-y-2">
-    <h3 class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{{ t('githubMentions.check.label') }}</h3>
+    <h3 class="text-meta font-medium uppercase tracking-wide text-muted-foreground">{{ t('githubMentions.check.label') }}</h3>
     <button
       type="button"
       class="flex w-full cursor-pointer items-center gap-3 rounded-md border border-border/70 px-3 py-2.5 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -125,19 +125,19 @@ function unmute(m: MentionMute) {
     >
       <Sparkles class="h-4 w-4 shrink-0 text-primary" :stroke-width="1.75" />
       <span class="min-w-0 flex-1">
-        <span class="block text-[13px]">{{ t('githubMentions.prompt.button') }}</span>
-        <span class="block text-[11px] text-muted-foreground">{{ t('githubMentions.prompt.buttonHint') }}</span>
+        <span class="block text-body">{{ t('githubMentions.prompt.button') }}</span>
+        <span class="block text-meta text-muted-foreground">{{ t('githubMentions.prompt.buttonHint') }}</span>
       </span>
       <ChevronRight class="h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="1.75" />
     </button>
   </section>
 
   <section class="space-y-2">
-    <h3 class="flex items-center text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+    <h3 class="flex items-center text-meta font-medium uppercase tracking-wide text-muted-foreground">
       {{ t('githubMentions.muted.title') }}
       <span v-if="store.mutes.length > 0" class="ml-auto font-normal normal-case tracking-normal tabular-nums">{{ store.mutes.length }}</span>
     </h3>
-    <p v-if="store.mutes.length === 0" class="text-[11px] text-muted-foreground">{{ t('githubMentions.muted.empty') }}</p>
+    <p v-if="store.mutes.length === 0" class="text-meta text-muted-foreground">{{ t('githubMentions.muted.empty') }}</p>
     <ul v-else class="max-h-48 overflow-auto rounded-md border border-border/70">
       <li
         v-for="m in store.mutes"
@@ -150,7 +150,7 @@ function unmute(m: MentionMute) {
           :stroke-width="1.75"
           :title="t(`githubMentions.muted.${m.scope}`)"
         />
-        <span class="min-w-0 flex-1 truncate text-[13px]" :class="{ 'font-mono': m.scope === 'repo' }" :title="m.label">{{ m.label }}</span>
+        <span class="min-w-0 flex-1 truncate text-body" :class="{ 'font-mono': m.scope === 'repo' }" :title="m.label">{{ m.label }}</span>
         <Button
           variant="ghost"
           size="icon-sm"

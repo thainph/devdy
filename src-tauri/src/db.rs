@@ -187,4 +187,53 @@ mod tests {
         init_db(&path).await.unwrap().close().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// 0085 moves a saved reading size of "14" (the old default) to "15" once;
+    /// other sizes stay, and a "14" saved afterwards survives the next startup.
+    #[tokio::test]
+    async fn reading_size_moves_off_the_old_default_once() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let mut before = sqlx::migrate!("./migrations");
+        before.migrations = before.migrations.iter().filter(|m| m.version < 85).cloned().collect();
+        before.run(&pool).await.unwrap();
+        let read = || async {
+            sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'reading_text_size'")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        let set = |v: &'static str| {
+            sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('reading_text_size', ?)")
+                .bind(v)
+                .execute(&pool)
+        };
+
+        set("14").await.unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        assert_eq!(read().await, "15");
+
+        set("14").await.unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        assert_eq!(read().await, "14", "a later deliberate 14 sticks");
+    }
+
+    #[tokio::test]
+    async fn reading_size_migration_keeps_other_sizes() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let mut before = sqlx::migrate!("./migrations");
+        before.migrations = before.migrations.iter().filter(|m| m.version < 85).cloned().collect();
+        before.run(&pool).await.unwrap();
+        sqlx::query("INSERT INTO settings (key, value) VALUES ('reading_text_size', '16')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'reading_text_size'")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            "16"
+        );
+    }
 }
