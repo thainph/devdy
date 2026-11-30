@@ -18,6 +18,10 @@ export const APPEARANCE_DEFAULTS = {
   reduce_transparency: 'system',
   ui_scale: String(DEFAULT_UI_SCALE),
   reading_text_size: String(DEFAULT_READING_SIZE),
+  tahoe_tone: 'neutral',
+  tahoe_softness: '0',
+  increase_contrast: 'system',
+  appearance_schedule: '[]',
 } as const
 
 function nearest(steps: readonly number[], value: number): number {
