@@ -108,7 +108,7 @@ const fullRef = computed(() => `${props.owner}/${props.repo}${props.number !== n
       </div>
 
       <div
-        class="flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground"
+        class="flex min-w-0 items-center gap-2 text-meta text-muted-foreground"
         :class="{ 'max-w-[45%]': compact }"
       >
         <span class="min-w-0 truncate font-mono" :title="fullRef">
@@ -127,7 +127,7 @@ const fullRef = computed(() => `${props.owner}/${props.repo}${props.number !== n
     <div class="flex shrink-0 items-center gap-2">
       <span
         v-if="account"
-        class="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground"
+        class="flex shrink-0 items-center gap-1 text-meta text-muted-foreground"
         :title="account.title"
         :aria-label="account.title"
         role="img"
@@ -136,13 +136,13 @@ const fullRef = computed(() => `${props.owner}/${props.repo}${props.number !== n
         <span class="max-w-24 truncate" :class="compact ? 'hidden' : 'hidden @[44rem]/list:inline'">
           {{ account.label }}
         </span>
-        <span v-if="account.more" class="text-[10px]">+{{ account.more }}</span>
+        <span v-if="account.more" class="text-2xs">+{{ account.more }}</span>
       </span>
       <!-- Time column: right-aligned, fixed width so rows line up like a
            mail list. Hidden on narrow lists unless stale — staleness is a
            signal worth the space; sr-only text so it isn't colour-only. -->
       <span
-        class="w-16 shrink-0 text-right text-[11px] tabular-nums"
+        class="w-16 shrink-0 text-right text-meta tabular-nums"
         :class="stale ? 'text-warning' : 'hidden @[38rem]/list:inline text-subtle-foreground'"
         :title="stale ? staleTitle : undefined"
       >

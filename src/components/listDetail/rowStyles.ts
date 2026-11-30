@@ -12,7 +12,7 @@ export const groupHeaderClass = 'group/folder flex items-center rounded border-b
 /** The rows of one group, separated by hairlines. */
 export const rowListClass = 'mt-1 divide-y divide-border/40'
 
-const rowBase = 'relative flex w-full items-start rounded-md py-2.5 transition-colors'
+const rowBase = 'relative flex w-full items-start rounded-md py-3 transition-colors'
 
 export function rowClass(selected: boolean): string {
   return selected
@@ -24,4 +24,4 @@ export function rowClass(selected: boolean): string {
 export const rowTitleClass = 'text-sm font-medium leading-snug'
 
 /** A row's secondary line (description, preview, user@host…). */
-export const rowSubClass = 'mt-1 truncate text-[11px] text-subtle-foreground'
+export const rowSubClass = 'mt-1 truncate text-meta text-subtle-foreground'

@@ -13,6 +13,6 @@ const FILL = { primary: 'bg-primary', success: 'bg-success', warning: 'bg-warnin
     <span class="h-1.5 w-14 shrink-0 overflow-hidden rounded-full bg-muted" aria-hidden="true">
       <span class="block h-full rounded-full transition-[width]" :class="FILL[tone]" :style="{ width: `${width}%` }" />
     </span>
-    <span class="w-14 shrink-0 text-right text-[11px] tabular-nums">{{ text }}</span>
+    <span class="w-14 shrink-0 text-right text-meta tabular-nums">{{ text }}</span>
   </div>
 </template>

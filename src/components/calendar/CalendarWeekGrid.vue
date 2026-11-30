@@ -155,10 +155,10 @@ onMounted(() => {
           <!-- Clicking an empty slot below is mouse-only; this is its keyboard twin (shown on focus). -->
           <button
             type="button"
-            class="sr-only focus-visible:not-sr-only focus-visible:mb-1 focus-visible:block focus-visible:w-full focus-visible:rounded focus-visible:bg-accent focus-visible:px-1 focus-visible:text-[10px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            class="sr-only focus-visible:not-sr-only focus-visible:mb-1 focus-visible:block focus-visible:w-full focus-visible:rounded focus-visible:bg-accent focus-visible:px-1 focus-visible:text-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             @click="createOnDay(d)"
           >{{ t('calendar.createEventOn', { date: d.toLocaleDateString() }) }}</button>
-          <div class="flex items-center justify-center gap-1 text-[11px]">
+          <div class="flex items-center justify-center gap-1 text-meta">
             <span class="text-muted-foreground">{{ WEEKDAYS[i] }}</span>
             <span
               :class="sameDay(d, today)
@@ -168,7 +168,7 @@ onMounted(() => {
           </div>
           <div
             v-if="showLunar"
-            class="text-center text-[10px] leading-tight tabular-nums"
+            class="text-center text-2xs leading-tight tabular-nums"
             :class="lunarInfo(d).highlight
               ? 'font-bold text-red-500 dark:text-red-400'
               : 'font-normal text-subtle-foreground'"
@@ -181,7 +181,7 @@ onMounted(() => {
               v-for="p in allDayFor(d)"
               :key="p.ev.id + p.ev.calendar_id"
               type="button"
-              class="truncate rounded px-1 py-0.5 text-left text-[10px] text-white"
+              class="truncate rounded px-1 py-0.5 text-left text-2xs text-white"
               :style="{ backgroundColor: colorFor(p.ev.account_id) }"
               :title="p.ev.title"
               @click="emit('select', p.ev)"
@@ -202,7 +202,7 @@ onMounted(() => {
             class="relative border-b border-border/30"
             :style="{ height: `${HOUR_HEIGHT}px` }"
           >
-            <span class="absolute -top-1.5 right-1 text-[10px] text-muted-foreground">
+            <span class="absolute -top-1.5 right-1 text-2xs text-muted-foreground">
               {{ h > 0 ? String(h).padStart(2, '0') + ':00' : '' }}
             </span>
           </div>
@@ -228,7 +228,7 @@ onMounted(() => {
               v-for="b in timedBlocks(d)"
               :key="b.ev.id + b.ev.calendar_id"
               type="button"
-              class="absolute overflow-hidden rounded px-1 py-0.5 text-left text-[10px] leading-tight text-white shadow-sm ring-1 ring-black/10 hover:brightness-110 transition"
+              class="absolute overflow-hidden rounded px-1 py-0.5 text-left text-2xs leading-tight text-white shadow-sm ring-1 ring-black/10 hover:brightness-110 transition"
               :style="{
                 top: `${b.top}px`,
                 height: `${b.height}px`,

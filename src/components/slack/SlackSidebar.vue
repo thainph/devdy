@@ -214,7 +214,7 @@ function rowAgeTitle(th: SlackThreadSummary): string {
       <template v-if="unread > 0 || view.activity === 'unread'" #badge>
         <button
           type="button"
-          class="h-5 shrink-0 cursor-pointer rounded-full px-2 text-[11px] font-semibold tabular-nums transition-colors"
+          class="h-5 shrink-0 cursor-pointer rounded-full px-2 text-meta font-semibold tabular-nums transition-colors"
           :class="view.activity === 'unread'
             ? 'bg-primary text-primary-foreground'
             : 'bg-primary/12 text-primary hover:bg-primary/20'"
@@ -302,9 +302,9 @@ function rowAgeTitle(th: SlackThreadSummary): string {
 
       <div v-if="emptyStore && !error" class="px-3 py-8 text-center">
         <p class="text-xs text-muted-foreground">{{ t('slackThread.sidebar.empty') }}</p>
-        <p class="mt-1 text-[11px] text-subtle-foreground">{{ t('slackThread.sidebar.emptyHint') }}</p>
+        <p class="mt-1 text-meta text-subtle-foreground">{{ t('slackThread.sidebar.emptyHint') }}</p>
       </div>
-      <div v-else-if="threads.length === 0" class="px-3 py-8 text-center text-[11px] text-muted-foreground">
+      <div v-else-if="threads.length === 0" class="px-3 py-8 text-center text-meta text-muted-foreground">
         <p>{{ t('slackThread.sidebar.noResults') }}</p>
         <button
           v-if="search || summary.length"
@@ -343,7 +343,7 @@ function rowAgeTitle(th: SlackThreadSummary): string {
               <span class="min-w-0 flex-1 truncate font-medium">
                 {{ ch.label ? ch.label.slice(1) : t('slackThread.sidebar.other') }}
               </span>
-              <span class="shrink-0 text-[10px] tabular-nums">{{ ch.threads.length }}</span>
+              <span class="shrink-0 text-2xs tabular-nums">{{ ch.threads.length }}</span>
             </button>
 
             <ul v-if="flat || !collapsed.has(ch.key)" :class="rowListClass">
@@ -364,14 +364,14 @@ function rowAgeTitle(th: SlackThreadSummary): string {
                     </span>
                     <span
                       v-if="th.legacy"
-                      class="shrink-0 rounded border border-border px-1 text-[10px] font-semibold uppercase text-muted-foreground"
+                      class="shrink-0 rounded border border-border px-1 text-2xs font-semibold uppercase text-muted-foreground"
                     >
                       {{ t('slackThread.legacy.badge') }}
                     </span>
                     <SlackStatusIcon :thread="th" :progress="progress[th.id]" />
                     <span
                       v-if="th.linkedRunCount > 0"
-                      class="flex shrink-0 items-center gap-0.5 text-[10px] tabular-nums text-muted-foreground"
+                      class="flex shrink-0 items-center gap-0.5 text-2xs tabular-nums text-muted-foreground"
                       :title="t('sessionLink.linkedCount', th.linkedRunCount)"
                     >
                       <Link2 class="h-3 w-3" :stroke-width="2" />
@@ -379,13 +379,13 @@ function rowAgeTitle(th: SlackThreadSummary): string {
                     </span>
                     <span
                       v-if="th.newCount > 0"
-                      class="flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold leading-none text-primary-foreground"
+                      class="flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full bg-primary px-1 text-2xs font-semibold leading-none text-primary-foreground"
                       :title="t('slackThread.sidebar.newCount', { count: th.newCount })"
                     >
                       {{ th.newCount }}
                     </span>
                     <span
-                      class="shrink-0 text-[10px] tabular-nums text-muted-foreground"
+                      class="shrink-0 text-2xs tabular-nums text-muted-foreground"
                       :title="rowAgeTitle(th)"
                     >
                       {{ rowAge(th) }}

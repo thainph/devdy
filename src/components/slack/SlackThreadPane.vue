@@ -364,7 +364,7 @@ watch(
           <template v-for="(row, i) in visibleRows" :key="row.message.ts">
             <div
               v-if="windowStart + i === firstNewIndex"
-              class="my-3 flex items-center gap-2 px-5 text-[11px] font-semibold text-destructive"
+              class="my-3 flex items-center gap-2 px-5 text-meta font-semibold text-destructive"
             >
               <span class="h-px flex-1 bg-destructive/50" />
               {{ t('slackThread.message.newDivider') }}

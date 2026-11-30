@@ -8,8 +8,8 @@ export const UI_SCALE_STEPS = [90, 100, 110, 125, 150] as const
 export const DEFAULT_UI_SCALE = 100
 
 /** Body size of rendered agent output / markdown / Slack messages, in px. */
-export const READING_SIZES = [13, 14, 15, 16] as const
-export const DEFAULT_READING_SIZE = 14
+export const READING_SIZES = [13, 14, 15, 16, 17, 18] as const
+export const DEFAULT_READING_SIZE = 15
 
 /** Settings keys and values that "Reset appearance to defaults" writes back. */
 export const APPEARANCE_DEFAULTS = {

@@ -70,8 +70,8 @@ function toggle() {
           aria-hidden="true"
         />
         <div class="min-w-0">
-          <span class="block truncate text-[13px] leading-tight" :title="entry.label">{{ entry.label }}</span>
-          <span class="block truncate text-[11px] leading-tight text-muted-foreground">
+          <span class="block truncate text-body leading-tight" :title="entry.label">{{ entry.label }}</span>
+          <span class="block truncate text-meta leading-tight text-muted-foreground">
             {{ entry.project_name || t('processes.noProject') }}
           </span>
         </div>
@@ -79,10 +79,10 @@ function toggle() {
 
       <div><ProcessKindBadge :kind="entry.kind" /></div>
       <div><ProcessStateBadge :state="entry.state" /></div>
-      <span class="text-right text-[11px] tabular-nums text-muted-foreground">{{ entry.processes.length }}</span>
+      <span class="text-right text-meta tabular-nums text-muted-foreground">{{ entry.processes.length }}</span>
       <UsageBar :value="entry.cpu" :max="cpuMax" :text="formatCpu(entry.cpu)" :tone="entry.cpu >= 70 ? 'warning' : 'success'" />
       <UsageBar :value="entry.rss_kb" :max="rssMax" :text="formatRss(entry.rss_kb)" tone="primary" />
-      <span class="text-right text-[11px] tabular-nums text-muted-foreground">{{ formatAge(entry.created_at, now) }}</span>
+      <span class="text-right text-meta tabular-nums text-muted-foreground">{{ formatAge(entry.created_at, now) }}</span>
 
       <div
         class="flex items-center justify-end gap-1 opacity-60 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
@@ -118,7 +118,7 @@ function toggle() {
 
     <!-- Per-process table -->
     <div v-if="expanded" class="bg-muted/30 px-3 pb-2 pl-9">
-      <table class="w-full table-fixed text-[11px]">
+      <table class="w-full table-fixed text-meta">
         <thead class="text-muted-foreground">
           <tr class="border-b border-border/50">
             <th class="w-24 py-1 text-left font-medium">{{ t('processes.col.pid') }}</th>

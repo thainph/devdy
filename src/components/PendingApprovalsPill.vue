@@ -40,7 +40,7 @@ function onClick() {
   <button
     v-if="count > 0"
     type="button"
-    class="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-warning/30 bg-warning/15 px-2 text-[10px] font-medium text-warning transition-colors hover:bg-warning/25 cursor-pointer"
+    class="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-warning/30 bg-warning/15 px-2 text-2xs font-medium text-warning transition-colors hover:bg-warning/25 cursor-pointer"
     :title="title"
     :aria-label="title"
     @click="onClick"

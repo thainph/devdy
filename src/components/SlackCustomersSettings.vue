@@ -54,15 +54,15 @@ onMounted(() => {
       </Button>
     </template>
 
-    <p class="text-[11px] text-muted-foreground">{{ t('settings.slackCustomers.help') }}</p>
+    <p class="text-meta text-muted-foreground">{{ t('settings.slackCustomers.help') }}</p>
 
-    <p v-if="store.error" class="text-[11px] text-destructive">{{ store.error }}</p>
+    <p v-if="store.error" class="text-meta text-destructive">{{ store.error }}</p>
 
     <div v-else-if="!store.loaded" class="h-16 animate-pulse rounded-md border border-border bg-card" />
 
     <p
       v-else-if="store.customers.length === 0"
-      class="rounded-md border border-dashed border-border/70 px-3 py-4 text-center text-[11px] text-muted-foreground"
+      class="rounded-md border border-dashed border-border/70 px-3 py-4 text-center text-meta text-muted-foreground"
     >
       {{ t('settings.slackCustomers.empty') }}
     </p>
@@ -78,7 +78,7 @@ onMounted(() => {
           <p class="truncate text-xs font-medium text-foreground" :title="c.realName ?? undefined">
             {{ c.displayName }}
           </p>
-          <p class="truncate text-[11px] text-muted-foreground">
+          <p class="truncate text-meta text-muted-foreground">
             {{ c.workspace ?? c.teamId }}<template v-if="c.note"> · {{ c.note }}</template>
           </p>
         </div>

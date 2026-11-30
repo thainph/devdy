@@ -152,7 +152,7 @@ function isDefaultAccount(item: ToggleItem | ClaudeAccountToggle): boolean {
             <!-- One kind per screen: the header already names it. -->
             <h2
               v-if="group === 'account'"
-              class="mt-4 mb-1.5 px-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground first:mt-0"
+              class="mt-4 mb-1.5 px-0.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground first:mt-0"
             >
               {{ s.label }}
             </h2>
@@ -164,7 +164,7 @@ function isDefaultAccount(item: ToggleItem | ClaudeAccountToggle): boolean {
               >
                 <div class="min-w-0 flex-1">
                   <p class="truncate text-sm font-medium">{{ t('controller.projectToggles.builtin') }}</p>
-                  <p class="truncate text-[11px] text-muted-foreground">
+                  <p class="truncate text-meta text-muted-foreground">
                     {{
                       current.builtin_devdy.global
                         ? t('controller.projectToggles.builtinGlobal')
@@ -194,7 +194,7 @@ function isDefaultAccount(item: ToggleItem | ClaudeAccountToggle): boolean {
 
               <p
                 v-if="s.hint"
-                class="px-3 py-2 border-b border-border/60 last:border-b-0 text-[11px] text-muted-foreground"
+                class="px-3 py-2 border-b border-border/60 last:border-b-0 text-meta text-muted-foreground"
               >
                 {{ s.hint }}
               </p>
@@ -206,7 +206,7 @@ function isDefaultAccount(item: ToggleItem | ClaudeAccountToggle): boolean {
               >
                 <div class="min-w-0 flex-1">
                   <p class="truncate text-sm font-medium">{{ item.name }}</p>
-                  <p v-if="isDefaultAccount(item)" class="truncate text-[11px] text-muted-foreground">
+                  <p v-if="isDefaultAccount(item)" class="truncate text-meta text-muted-foreground">
                     {{ t('controller.projectToggles.defaultAccount') }}
                   </p>
                 </div>

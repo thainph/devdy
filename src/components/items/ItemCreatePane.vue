@@ -188,7 +188,7 @@ function onTitleKeydown(e: KeyboardEvent) {
 }
 
 const mod = IS_MAC ? '⌘' : 'Ctrl+'
-const kbdClass = 'rounded border border-border/70 bg-muted/60 px-1 font-mono text-[10px] text-muted-foreground'
+const kbdClass = 'rounded border border-border/70 bg-muted/60 px-1 font-mono text-2xs text-muted-foreground'
 
 onMounted(() => {
   void projects.fetchProjects()
@@ -208,7 +208,7 @@ defineExpose({ submit, canSubmit, saving, focus })
           ref="titleRef"
           v-model="title"
           rows="1"
-          class="-mx-1 min-w-0 flex-1 resize-none overflow-y-auto rounded bg-transparent px-1 py-0.5 text-[15px] font-bold leading-snug text-foreground outline-none transition-colors placeholder:font-semibold placeholder:text-subtle-foreground focus:bg-accent/40"
+          class="-mx-1 min-w-0 flex-1 resize-none overflow-y-auto rounded bg-transparent px-1 py-0.5 text-title font-bold leading-snug text-foreground outline-none transition-colors placeholder:font-semibold placeholder:text-subtle-foreground focus:bg-accent/40"
           :placeholder="isTodo ? t('item.create.titleTodo') : t('item.create.titleNote')"
           :aria-label="isTodo ? t('item.create.titleTodo') : t('item.create.titleNote')"
           @keydown="onTitleKeydown"
@@ -299,7 +299,7 @@ defineExpose({ submit, canSubmit, saving, focus })
     </div>
 
     <!-- Footer -->
-    <div class="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t border-border/60 px-5 py-2 text-[11px] text-muted-foreground">
+    <div class="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t border-border/60 px-5 py-2 text-meta text-muted-foreground">
       <div class="flex items-center gap-2">
         <ToggleSwitch :checked="keepAdding" size="sm" :label="t('item.create.keepAdding')" @toggle="toggleKeep" />
         <!-- Mouse convenience only: the switch itself carries the label for AT. -->

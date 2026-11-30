@@ -29,7 +29,8 @@ test('parseUiScale falls back to the default on garbage', () => {
 test('parseReadingSize snaps to the offered sizes', () => {
   assert.equal(parseReadingSize('14'), 14)
   assert.equal(parseReadingSize('16'), 16)
-  assert.equal(parseReadingSize('20'), 16)
+  assert.equal(parseReadingSize('17'), 17)
+  assert.equal(parseReadingSize('20'), 18)
   assert.equal(parseReadingSize('12'), 13)
   assert.equal(parseReadingSize(''), DEFAULT_READING_SIZE)
   assert.equal(parseReadingSize(null), DEFAULT_READING_SIZE)

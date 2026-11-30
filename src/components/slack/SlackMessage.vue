@@ -108,7 +108,7 @@ function onBodyClick(e: MouseEvent) {
       />
       <span
         v-else
-        class="block text-right text-[10px] tabular-nums leading-[1.4rem] text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+        class="block text-right text-2xs tabular-nums leading-[1.4rem] text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
         :title="formatFullDate(message.postedAt)"
       >
         {{ formatClock(message.postedAt) }}
@@ -117,25 +117,25 @@ function onBodyClick(e: MouseEvent) {
 
     <div class="min-w-0 flex-1">
       <div v-if="!continued" class="flex items-baseline gap-2 leading-5">
-        <span class="truncate text-[13px] font-semibold text-foreground" :title="user?.realName ?? undefined">
+        <span class="truncate text-body font-semibold text-foreground" :title="user?.realName ?? undefined">
           {{ name }}
         </span>
         <span
           v-if="isBot"
-          class="shrink-0 self-center rounded bg-muted px-1 text-[10px] font-semibold uppercase leading-4 tracking-wide text-muted-foreground"
+          class="shrink-0 self-center rounded bg-muted px-1 text-2xs font-semibold uppercase leading-4 tracking-wide text-muted-foreground"
         >
           {{ t('slackThread.message.app') }}
         </span>
         <span
           v-if="customer"
-          class="inline-flex shrink-0 items-center gap-0.5 self-center rounded bg-info/15 px-1 text-[10px] font-semibold uppercase leading-4 tracking-wide text-info"
+          class="inline-flex shrink-0 items-center gap-0.5 self-center rounded bg-info/15 px-1 text-2xs font-semibold uppercase leading-4 tracking-wide text-info"
           :title="t('slackThread.customer.badgeTitle')"
         >
           <UserCheck class="h-2.5 w-2.5" :stroke-width="2" />
           {{ t('slackThread.customer.badge') }}
         </span>
         <span
-          class="shrink-0 text-[11px] tabular-nums text-muted-foreground hover:underline"
+          class="shrink-0 text-meta tabular-nums text-muted-foreground hover:underline"
           :title="formatFullDate(message.postedAt)"
         >
           {{ formatClock(message.postedAt) }}
@@ -156,7 +156,7 @@ function onBodyClick(e: MouseEvent) {
         />
         <div
           v-if="message.editedTs || untranslatedTag"
-          class="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground"
+          class="mt-1 flex flex-wrap items-center gap-1.5 text-meta text-muted-foreground"
         >
           <span v-if="message.editedTs">{{ t('slackThread.message.edited') }}</span>
           <span

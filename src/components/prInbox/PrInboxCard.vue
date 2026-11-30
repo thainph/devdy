@@ -196,7 +196,7 @@ function relativeTime(iso: string): string {
     <template #meta>
       <span
         v-if="reviewStatus !== 'unmapped'"
-        class="inline-flex shrink-0 items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[10px] font-medium"
+        class="inline-flex shrink-0 items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-2xs font-medium"
         :class="STATUS_CHIP[reviewStatus]"
       >
         <Loader2 v-if="reviewStatus === 'running'" class="h-3 w-3 animate-spin" :stroke-width="2" />
@@ -242,7 +242,7 @@ function relativeTime(iso: string): string {
               </span>
             </span>
           </span>
-          <span v-if="reviewers.length > shownReviewers.length" class="text-[10px]">
+          <span v-if="reviewers.length > shownReviewers.length" class="text-2xs">
             +{{ reviewers.length - shownReviewers.length }}
           </span>
         </template>

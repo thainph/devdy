@@ -1230,7 +1230,7 @@ onMounted(async () => {
       class="app-titlebar flex items-center gap-2 h-11 px-3 shrink-0 bg-sidebar border-b border-border/50"
     >
       <img src="/logo.png" alt="Devdy" class="h-[18px] w-[18px] rounded shrink-0" />
-      <p class="text-[13px] font-semibold leading-none tracking-tight shrink-0">Devdy</p>
+      <p class="text-body font-semibold leading-none tracking-tight shrink-0">Devdy</p>
       <div v-if="tabsStore.entries.length > 0" class="h-4 w-px bg-border shrink-0 mx-1" aria-hidden="true" />
 
       <WorkspaceTabs />
@@ -1261,7 +1261,7 @@ onMounted(async () => {
         <div class="app-sidebar-inner h-full flex flex-col">
           <!-- No brand header: the logo moved to the title bar, so the nav starts
                at the very top and a view's header owns the first line alone. -->
-          <nav class="flex-1 px-2 py-2.5 space-y-0.5">
+          <nav class="flex-1 min-h-0 overflow-y-auto px-2 py-2.5 space-y-0.5">
             <template v-for="(item, index) in navItems" :key="item.path">
               <!-- Todos, Notes and Slack threads are surfaces (lib/surfaces): a
                    tab of this window or their own window, per the "Windows &
@@ -1270,16 +1270,16 @@ onMounted(async () => {
               <template v-if="startsNavGroup(index) && item.group === 'config'">
                 <button
                   type="button"
-                  class="relative flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm transition-colors cursor-pointer select-none"
+                  class="relative flex w-full items-center gap-2.5 rounded-md px-3 py-[7px] text-sm transition-colors cursor-pointer select-none"
                   :class="navClass('/todos')"
                   :title="t('item.navTodos')"
                   @click="openSurfaceFocused('todos', { projectId: routeCaptureContext().projectId })"
                 >
-                  <ListTodo class="h-[15px] w-[15px] shrink-0" :stroke-width="1.75" />
+                  <ListTodo class="h-4 w-4 shrink-0" :stroke-width="1.75" />
                   <span class="nav-label flex-1 truncate text-left">{{ t('item.navTodos') }}</span>
                   <span
                     v-if="focusStore.overdueCount > 0"
-                    class="nav-badge flex h-4 min-w-[16px] items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-medium text-destructive-foreground leading-none"
+                    class="nav-badge flex h-4 min-w-[16px] items-center justify-center rounded-full bg-destructive px-1 text-2xs font-medium text-destructive-foreground leading-none"
                     :title="t('item.lateness.overdue')"
                   >
                     {{ focusStore.overdueCount }}
@@ -1288,34 +1288,34 @@ onMounted(async () => {
 
                 <button
                   type="button"
-                  class="relative flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm transition-colors cursor-pointer select-none"
+                  class="relative flex w-full items-center gap-2.5 rounded-md px-3 py-[7px] text-sm transition-colors cursor-pointer select-none"
                   :class="navClass('/notes')"
                   :title="t('item.navNotes')"
                   @click="openSurfaceFocused('notes', { projectId: routeCaptureContext().projectId })"
                 >
-                  <StickyNote class="h-[15px] w-[15px] shrink-0" :stroke-width="1.75" />
+                  <StickyNote class="h-4 w-4 shrink-0" :stroke-width="1.75" />
                   <span class="nav-label flex-1 truncate text-left">{{ t('item.navNotes') }}</span>
                 </button>
 
                 <!-- Secret notes: their own window. -->
                 <button
                   type="button"
-                  class="relative flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm transition-colors cursor-pointer select-none text-muted-foreground hover:text-foreground hover:bg-accent/50"
+                  class="relative flex w-full items-center gap-2.5 rounded-md px-3 py-[7px] text-sm transition-colors cursor-pointer select-none text-muted-foreground hover:text-foreground hover:bg-accent/50"
                   :title="t('secretNotes.nav')"
                   @click="openSecretNotesWindow({ projectId: routeCaptureContext().projectId })"
                 >
-                  <LockKeyhole class="h-[15px] w-[15px] shrink-0" :stroke-width="1.75" />
+                  <LockKeyhole class="h-4 w-4 shrink-0" :stroke-width="1.75" />
                   <span class="nav-label flex-1 truncate text-left">{{ t('secretNotes.nav') }}</span>
                 </button>
 
                 <button
                   type="button"
-                  class="relative flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm transition-colors cursor-pointer select-none"
+                  class="relative flex w-full items-center gap-2.5 rounded-md px-3 py-[7px] text-sm transition-colors cursor-pointer select-none"
                   :class="navClass('/slack')"
                   :title="t('slackThread.nav')"
                   @click="openSurfaceFocused('slack', { projectId: routeCaptureContext().projectId })"
                 >
-                  <Slack class="h-[15px] w-[15px] shrink-0" :stroke-width="1.75" />
+                  <Slack class="h-4 w-4 shrink-0" :stroke-width="1.75" />
                   <span class="nav-label flex-1 truncate text-left">{{ t('slackThread.nav') }}</span>
                 </button>
               </template>
@@ -1328,7 +1328,7 @@ onMounted(async () => {
               <button
                 v-if="item.surface"
                 type="button"
-                class="relative flex w-full items-center gap-2.5 rounded-md px-3 py-2 text-sm transition-colors cursor-pointer select-none"
+                class="relative flex w-full items-center gap-2.5 rounded-md px-3 py-[7px] text-sm transition-colors cursor-pointer select-none"
                 :class="navClass(item.path)"
                 :title="item.label"
                 @click="openSurfaceFocused(item.surface)"
@@ -1337,18 +1337,18 @@ onMounted(async () => {
                   v-if="navActive(item.path)"
                   class="app-nav-indicator absolute left-0 inset-y-[6px] w-[2px] rounded-r-full bg-primary"
                 />
-                <component :is="item.icon" class="h-[15px] w-[15px] shrink-0" :stroke-width="1.75" />
+                <component :is="item.icon" class="h-4 w-4 shrink-0" :stroke-width="1.75" />
                 <span class="nav-label flex-1 truncate text-left">{{ item.label }}</span>
                 <span
                   v-if="item.path === '/github-mentions' && mentionsStore.pendingCount > 0"
-                  class="nav-badge flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground leading-none"
+                  class="nav-badge flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-2xs font-medium text-primary-foreground leading-none"
                   :title="t('githubMentions.pendingTitle')"
                 >
                   {{ mentionsStore.pendingCount }}
                 </span>
                 <span
                   v-else-if="item.path === '/pr-inbox' && prInboxStore.pendingCount > 0"
-                  class="nav-badge flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground leading-none"
+                  class="nav-badge flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-2xs font-medium text-primary-foreground leading-none"
                   :title="t('prInbox.pendingTitle')"
                 >
                   {{ prInboxStore.pendingCount }}
@@ -1358,7 +1358,7 @@ onMounted(async () => {
               <a
                 v-else
                 :href="item.path"
-                class="relative flex items-center gap-2.5 px-3 py-2 rounded-md text-sm transition-colors cursor-pointer select-none"
+                class="relative flex items-center gap-2.5 px-3 py-[7px] rounded-md text-sm transition-colors cursor-pointer select-none"
                 :class="navClass(item.path, true)"
                 :title="item.label"
                 @click.prevent="navigateFocused(item.path)"
@@ -1367,11 +1367,11 @@ onMounted(async () => {
                   v-if="navActive(item.path, true)"
                   class="app-nav-indicator absolute left-0 inset-y-[6px] w-[2px] rounded-r-full bg-primary"
                 />
-                <component :is="item.icon" class="h-[15px] w-[15px] shrink-0" :stroke-width="1.75" />
+                <component :is="item.icon" class="h-4 w-4 shrink-0" :stroke-width="1.75" />
                 <span class="nav-label flex-1 truncate">{{ item.label }}</span>
                 <span
                   v-if="item.path === '/projects' && (projectsStore.conflicts.length + projectsStore.ruleConflicts.length) > 0"
-                  class="nav-badge flex h-4 min-w-[16px] items-center justify-center rounded-full bg-warning px-1 text-[10px] font-medium text-warning-foreground leading-none"
+                  class="nav-badge flex h-4 min-w-[16px] items-center justify-center rounded-full bg-warning px-1 text-2xs font-medium text-warning-foreground leading-none"
                 >
                   {{ projectsStore.conflicts.length + projectsStore.ruleConflicts.length }}
                 </span>
@@ -1384,7 +1384,7 @@ onMounted(async () => {
 
           <!-- Version footer -->
           <div class="flex items-center justify-between gap-2 px-4 py-3 border-t border-border/50">
-            <p v-if="appVersion && !compactSidebar" class="text-[10px] text-subtle-foreground font-mono">v{{ appVersion }}</p>
+            <p v-if="appVersion && !compactSidebar" class="text-2xs text-subtle-foreground font-mono">v{{ appVersion }}</p>
             <!-- This machine's Remote Control dot (+ device sync); hidden until a relay is set up. -->
             <RemoteIndicator />
           </div>
@@ -1488,13 +1488,13 @@ onMounted(async () => {
          way back (also ⌘. and Esc). -->
     <div
       v-if="uiLayout.focusMode"
-      class="focus-pill fixed left-1/2 top-2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full border border-border/70 bg-card py-1 pl-3 pr-1 text-[11px] text-muted-foreground shadow-lg"
+      class="focus-pill fixed left-1/2 top-2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full border border-border/70 bg-card py-1 pl-3 pr-1 text-meta text-muted-foreground shadow-lg"
     >
       <span>{{ t('listPane.focus') }}</span>
       <Button variant="outline" size="xs" @click="uiLayout.focusMode = false">
         <Minimize2 class="h-3 w-3" :stroke-width="2" />
         {{ t('listPane.exitFocus') }}
-        <kbd class="ml-0.5 font-mono text-[10px] opacity-70">{{ IS_MAC ? '⌘.' : 'Ctrl+.' }}</kbd>
+        <kbd class="ml-0.5 font-mono text-2xs opacity-70">{{ IS_MAC ? '⌘.' : 'Ctrl+.' }}</kbd>
       </Button>
     </div>
 
@@ -1569,9 +1569,9 @@ onMounted(async () => {
   position: absolute;
   top: 1px;
   right: 3px;
-  height: 14px;
-  min-width: 14px;
-  font-size: 9px;
+  height: 15px;
+  min-width: 15px;
+  font-size: 10px;
 }
 
 .sidebar-enter-active,

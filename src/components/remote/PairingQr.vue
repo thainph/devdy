@@ -110,7 +110,7 @@ onBeforeUnmount(() => {
     </div>
     <p v-if="renderError" class="text-xs text-destructive">{{ renderError }}</p>
     <slot />
-    <p class="text-[11px] text-muted-foreground">
+    <p class="text-meta text-muted-foreground">
       <i18n-t keypath="remote.session.expiresIn" tag="span">
         <template #time>
           <span class="tabular-nums font-medium" :class="remaining <= 10 ? 'text-destructive' : 'text-foreground'">{{ remainingLabel }}</span>

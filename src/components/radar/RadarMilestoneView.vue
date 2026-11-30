@@ -196,7 +196,7 @@ const PAST_DEV_STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, h
     <!-- Health strip: needs attention (big, coloured) | fine (quiet). Click = filter. -->
     <Card body-class="grid grid-cols-1 @[36rem]/screen:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
       <section v-for="(part, pi) in [HOT, CALM]" :key="pi" :class="pi === 1 ? 'border-t @[36rem]/screen:border-t-0 @[36rem]/screen:border-l border-border/60 bg-muted/30' : ''">
-        <h3 class="px-3.5 pt-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+        <h3 class="px-3.5 pt-2 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
           {{ pi === 0 ? t('radar.ms.needsAttention') : t('radar.fine') }}
         </h3>
         <div class="grid" :style="{ gridTemplateColumns: `repeat(${part.length}, minmax(0, 1fr))` }">
@@ -212,7 +212,7 @@ const PAST_DEV_STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, h
               class="font-semibold leading-tight tabular-nums"
               :class="[pi === 0 ? 'text-2xl' : 'text-xl', counts[h] > 0 ? '' : 'text-subtle-foreground']"
             >{{ counts[h] }}</span>
-            <span class="flex max-w-full items-center gap-1.5 text-[12px] text-muted-foreground">
+            <span class="flex max-w-full items-center gap-1.5 text-xs text-muted-foreground">
               <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="HEALTH_BG[h]" />
               <span class="truncate">{{ t(`radar.ms.health.${h}`) }}</span>
             </span>
@@ -223,7 +223,7 @@ const PAST_DEV_STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, h
     </Card>
 
     <!-- Filter state + table controls -->
-    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 min-h-6 text-[12px] text-muted-foreground">
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 min-h-6 text-xs text-muted-foreground">
       <template v-if="healthFilter">
         {{ t('radar.filtering') }}
         <span class="inline-flex items-center gap-1 rounded-full py-0.5 pl-2 pr-1 font-medium" :class="HEALTH_CHIP[healthFilter]">
@@ -235,7 +235,7 @@ const PAST_DEV_STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, h
       </template>
       <span v-else-if="projects.length">{{ t('radar.ms.summary', { projects: projects.length, milestones: milestoneTotal }) }}</span>
       <div class="ml-auto flex flex-wrap items-center gap-x-3 gap-y-1">
-        <span class="hidden @[52rem]/screen:flex items-center gap-3 text-[11px]">
+        <span class="hidden @[52rem]/screen:flex items-center gap-3 text-meta">
           <span class="flex items-center gap-1.5"><span class="h-2 w-4 rounded-sm bg-success" />{{ t('radar.ms.legendClosed') }}</span>
           <span class="flex items-center gap-1.5"><span class="h-2 w-4 rounded-sm border border-info/50" :style="PAST_DEV_STRIPES" />{{ t('radar.ms.legendPastDev') }}</span>
           <span class="flex items-center gap-1.5"><span class="h-3 w-0.5 rounded bg-foreground" />{{ t('radar.ms.legendElapsed') }}</span>
@@ -265,7 +265,7 @@ const PAST_DEV_STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, h
     </div>
 
     <Card v-else body-class="text-xs">
-      <div :class="MGRID" class="pl-4 pr-3 h-8 border-b border-border/60 bg-muted/30 text-[11px] text-muted-foreground font-medium">
+      <div :class="MGRID" class="pl-4 pr-3 h-8 border-b border-border/60 bg-muted/30 text-meta text-muted-foreground font-medium">
         <div class="truncate">{{ t('radar.ms.colMilestone') }}</div>
         <div class="truncate">{{ t('radar.ms.colDue') }}</div>
         <div class="truncate">{{ t('radar.ms.colProgress') }}</div>
@@ -276,7 +276,7 @@ const PAST_DEV_STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, h
       <div v-for="p in projects" :key="p.id" class="border-b border-border/60 last:border-b-0">
         <!-- Project header. Click = fold. -->
         <button
-          class="flex w-full items-center gap-2 bg-muted/40 px-3 py-1.5 text-left text-[12px] hover:bg-accent/50"
+          class="flex w-full items-center gap-2 bg-muted/40 px-3 py-1.5 text-left text-xs hover:bg-accent/50"
           :aria-expanded="!foldedProjects.has(p.id)"
           @click="toggleProject(p.id)"
         >
@@ -287,9 +287,9 @@ const PAST_DEV_STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, h
           />
           <span class="h-2 w-2 shrink-0 rounded-[2px]" :class="swatchClass(p.name)" />
           <span class="truncate font-semibold">{{ p.name }}</span>
-          <span class="shrink-0 text-[11px] text-muted-foreground">{{ t('radar.ms.milestoneCount', { n: p.milestoneCount }, p.milestoneCount) }}</span>
+          <span class="shrink-0 text-meta text-muted-foreground">{{ t('radar.ms.milestoneCount', { n: p.milestoneCount }, p.milestoneCount) }}</span>
           <span class="ml-auto flex shrink-0 items-center gap-2.5 tabular-nums">
-            <span v-for="h in p.hot" :key="h.health" class="flex items-center gap-1 text-[11px] font-semibold" :class="HEALTH_TEXT[h.health]" :title="t(`radar.ms.health.${h.health}`)">
+            <span v-for="h in p.hot" :key="h.health" class="flex items-center gap-1 text-meta font-semibold" :class="HEALTH_TEXT[h.health]" :title="t(`radar.ms.health.${h.health}`)">
               <span class="h-1.5 w-1.5 rounded-full" :class="HEALTH_BG[h.health]" />{{ h.n }}
             </span>
           </span>
@@ -297,7 +297,7 @@ const PAST_DEV_STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, h
 
         <template v-if="!foldedProjects.has(p.id)">
           <template v-for="(list, li) in [p.active, showDone ? p.done : []]" :key="li">
-            <div v-if="li === 1 && list.length" class="px-4 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <div v-if="li === 1 && list.length" class="px-4 pt-2 pb-1 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
               {{ t('radar.ms.doneSection', { n: list.length }) }}
             </div>
             <div v-for="v in list" :key="v.key" class="border-t border-border/40">
@@ -321,7 +321,7 @@ const PAST_DEV_STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, h
                       :stroke-width="2"
                     />
                     <Flag v-if="!v.noMilestone" class="h-3 w-3 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-                    <span class="truncate text-[13px] font-semibold" :class="{ 'italic font-medium text-muted-foreground': v.noMilestone }">
+                    <span class="truncate text-body font-semibold" :class="{ 'italic font-medium text-muted-foreground': v.noMilestone }">
                       {{ v.noMilestone ? t('radar.ms.noMilestone') : v.title }}
                     </span>
                     <button
@@ -334,17 +334,17 @@ const PAST_DEV_STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, h
                       <ExternalLink class="h-3 w-3" :stroke-width="1.75" />
                     </button>
                   </span>
-                  <span class="truncate pl-5.5 font-mono text-[10.5px] text-muted-foreground">{{ v.repos.join(' · ') }}</span>
+                  <span class="truncate pl-5.5 font-mono text-caption text-muted-foreground">{{ v.repos.join(' · ') }}</span>
                   <span class="flex items-center gap-2 pl-5.5 @[52rem]/screen:hidden">
-                    <span class="shrink-0 rounded-full px-1.75 py-px text-[10.5px] font-semibold" :class="HEALTH_CHIP[v.health]">{{ t(`radar.ms.health.${v.health}`) }}</span>
-                    <span class="truncate text-[11px] text-muted-foreground">{{ t('radar.ms.openCount', { n: v.openCount }) }}</span>
+                    <span class="shrink-0 rounded-full px-1.75 py-px text-caption font-semibold" :class="HEALTH_CHIP[v.health]">{{ t(`radar.ms.health.${v.health}`) }}</span>
+                    <span class="truncate text-meta text-muted-foreground">{{ t('radar.ms.openCount', { n: v.openCount }) }}</span>
                   </span>
                 </span>
 
                 <!-- Due date -->
                 <span class="flex min-w-0 flex-col gap-px whitespace-nowrap leading-tight">
-                  <span class="truncate text-[12px] font-semibold" :class="dueTone(v)">{{ v.noMilestone ? '–' : dueText(v) }}</span>
-                  <span v-if="v.dueOn" class="flex items-center gap-1 text-[11px] text-muted-foreground tabular-nums">
+                  <span class="truncate text-xs font-semibold" :class="dueTone(v)">{{ v.noMilestone ? '–' : dueText(v) }}</span>
+                  <span v-if="v.dueOn" class="flex items-center gap-1 text-meta text-muted-foreground tabular-nums">
                     <CalendarDays class="h-2.75 w-2.75 shrink-0" :stroke-width="2" />
                     <span class="truncate">{{ shortDate(v.dueOn) }}</span>
                   </span>
@@ -353,9 +353,9 @@ const PAST_DEV_STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, h
                 <!-- Progress: closed | past dev (striped) | the rest, with a marker at the elapsed time -->
                 <span class="flex min-w-0 flex-col gap-1.5">
                   <template v-if="v.closedPct !== null">
-                    <span class="flex items-baseline justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
+                    <span class="flex items-baseline justify-between gap-2 text-meta text-muted-foreground tabular-nums">
                       <span class="truncate">
-                        <span class="text-[12px] font-semibold text-foreground">{{ pct(v.closedPct) }}%</span>
+                        <span class="text-xs font-semibold text-foreground">{{ pct(v.closedPct) }}%</span>
                         · {{ t('radar.ms.closedOf', { closed: v.closedCount, total: v.openCount + v.closedCount }) }}
                         <template v-if="v.pastDevCount"> · {{ t('radar.ms.pastDev', { n: v.pastDevCount }) }}</template>
                       </span>
@@ -374,22 +374,22 @@ const PAST_DEV_STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, h
                       />
                     </span>
                   </template>
-                  <span v-else class="text-[11px] italic text-muted-foreground">{{ t('radar.ms.noCounts') }}</span>
+                  <span v-else class="text-meta italic text-muted-foreground">{{ t('radar.ms.noCounts') }}</span>
                 </span>
 
                 <!-- Open work: counts needing attention, people -->
                 <span class="hidden @[52rem]/screen:flex min-w-0 flex-col gap-1">
-                  <span class="flex flex-wrap items-center gap-x-2.5 text-[11px] font-semibold tabular-nums">
+                  <span class="flex flex-wrap items-center gap-x-2.5 text-meta font-semibold tabular-nums">
                     <span class="font-medium text-muted-foreground">{{ t('radar.ms.openCount', { n: v.openCount }) }}</span>
                     <span v-for="s in issueHot(v)" :key="s" class="flex items-center gap-1" :class="TONE_TEXT[s]" :title="t(`radar.status.${s}`)">
                       <span class="h-1.5 w-1.5 rounded-full" :class="TONE_BG[s]" />{{ v.counts[s] }}
                     </span>
                   </span>
-                  <span v-if="v.people.length" class="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground" :title="v.people.join(', ')">
+                  <span v-if="v.people.length" class="flex min-w-0 items-center gap-1.5 text-meta text-muted-foreground" :title="v.people.join(', ')">
                     <span class="flex shrink-0">
                       <span
                         v-for="(name, ni) in v.people.slice(0, 4)" :key="name"
-                        class="flex h-4 w-4 items-center justify-center rounded-full text-[8.5px] font-bold text-white ring-[1.5px] ring-card"
+                        class="flex h-4 w-4 items-center justify-center rounded-full text-micro font-bold text-white ring-[1.5px] ring-card"
                         :class="[swatchClass(name), ni > 0 ? '-ml-1' : '']"
                       >{{ initial(name) }}</span>
                     </span>
@@ -399,16 +399,16 @@ const PAST_DEV_STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, h
 
                 <!-- Health + why -->
                 <span class="hidden @[52rem]/screen:flex min-w-0 flex-col items-start gap-1">
-                  <span class="shrink-0 rounded-full px-1.75 py-px text-[10.5px] font-semibold" :class="HEALTH_CHIP[v.health]" :title="healthHint(v.health)">
+                  <span class="shrink-0 rounded-full px-1.75 py-px text-caption font-semibold" :class="HEALTH_CHIP[v.health]" :title="healthHint(v.health)">
                     {{ t(`radar.ms.health.${v.health}`) }}
                   </span>
-                  <span v-if="healthWhy(v)" class="line-clamp-2 text-[10.5px] leading-snug text-muted-foreground">{{ healthWhy(v) }}</span>
+                  <span v-if="healthWhy(v)" class="line-clamp-2 text-caption leading-snug text-muted-foreground">{{ healthWhy(v) }}</span>
                 </span>
               </div>
 
               <!-- Open work of the milestone -->
               <div v-if="expanded.has(v.key)" class="bg-muted/25 border-t border-border/40 pt-1 pb-1.5 pl-6">
-                <div :class="IGRID" class="pl-9 pr-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <div :class="IGRID" class="pl-9 pr-3 py-1 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
                   <span>{{ t('radar.colIssue') }}</span>
                   <span class="hidden @[36rem]/screen:block truncate">{{ t('radar.colBoardStatus') }}</span>
                   <span class="truncate">{{ t('radar.colDeadline') }}</span>
@@ -432,7 +432,7 @@ const PAST_DEV_STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, h
                     @menu="emit('row-menu', $event, i)"
                   />
                 </div>
-                <p v-if="v.hiddenCount" class="px-4 pt-1.5 text-[11px] italic text-muted-foreground">
+                <p v-if="v.hiddenCount" class="px-4 pt-1.5 text-meta italic text-muted-foreground">
                   {{ t('radar.ms.hiddenIssues', { n: v.hiddenCount }, v.hiddenCount) }}
                 </p>
               </div>

@@ -117,7 +117,7 @@ function renamed() {
         </div>
         <div class="min-w-0 flex-1">
           <p class="truncate text-sm font-semibold font-mono">{{ alias || t('remote.device.unnamed') }}</p>
-          <p class="text-[11px] text-muted-foreground">
+          <p class="text-meta text-muted-foreground">
             <template v-if="state === 'setup'">{{ t('remote.device.line.setup', { done: doneCount, total: SETUP_STEPS.length }) }}</template>
             <template v-else-if="state === 'off'">{{ t('remote.device.line.off') }}</template>
             <template v-else-if="state === 'connecting'">{{ t('remote.device.line.connecting', { host: relayHost }) }}</template>
@@ -193,7 +193,7 @@ function renamed() {
           <Button variant="destructive" size="sm" :disabled="busy" @click="disconnectPhone">
             <Unplug class="h-3.5 w-3.5" :stroke-width="1.75" />{{ t('remote.device.actions.disconnectPhone') }}
           </Button>
-          <span class="text-[11px] text-muted-foreground">{{ t('remote.device.disconnectHint') }}</span>
+          <span class="text-meta text-muted-foreground">{{ t('remote.device.disconnectHint') }}</span>
         </template>
         <template v-else>
           <!-- connecting / ready / aliasConflict -->

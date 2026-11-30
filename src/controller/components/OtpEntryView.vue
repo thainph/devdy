@@ -71,7 +71,7 @@ watch(
 
       <div
         v-if="shortFingerprint"
-        class="flex items-center justify-center gap-1.5 text-[11px] font-mono text-subtle-foreground"
+        class="flex items-center justify-center gap-1.5 text-meta font-mono text-subtle-foreground"
       >
         <ShieldCheck class="h-3.5 w-3.5 text-success" :stroke-width="2" />
         {{ t('controller.otp.host', { fp: shortFingerprint }) }}

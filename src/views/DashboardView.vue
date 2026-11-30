@@ -257,13 +257,13 @@ const SHORTCUTS = [
         <Activity class="h-4 w-4 shrink-0 text-primary" :stroke-width="2" />
       </template>
       <template #meta>
-        <span class="hidden min-w-0 truncate text-[11px] text-muted-foreground @[40rem]/page-header:inline">{{ t('dashboard.subtitle', { date: today }) }}</span>
+        <span class="hidden min-w-0 truncate text-meta text-muted-foreground @[40rem]/page-header:inline">{{ t('dashboard.subtitle', { date: today }) }}</span>
       </template>
       <template #actions>
-        <span class="hidden flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground @[56rem]/page-header:flex" :aria-label="t('dashboard.shortcuts.label')">
+        <span class="hidden flex-wrap items-center gap-1.5 text-2xs text-muted-foreground @[56rem]/page-header:flex" :aria-label="t('dashboard.shortcuts.label')">
           <template v-for="(k, i) in SHORTCUTS" :key="k.label">
             <span v-if="i" aria-hidden="true">·</span>
-            <kbd v-for="key in k.keys" :key="key" class="rt-kbd rounded border border-b-2 border-border bg-card px-1 font-mono text-[10px] text-foreground">{{ key }}</kbd>
+            <kbd v-for="key in k.keys" :key="key" class="rt-kbd rounded border border-b-2 border-border bg-card px-1 font-mono text-2xs text-foreground">{{ key }}</kbd>
             <span>{{ t(`dashboard.shortcuts.${k.label}`) }}</span>
           </template>
         </span>
@@ -273,8 +273,8 @@ const SHORTCUTS = [
     <div class="min-h-0 flex-1 overflow-y-auto px-3 py-3 @[40rem]/screen:px-6 @[40rem]/screen:py-4">
       <div class="@container flex flex-col gap-3.5">
         <Banner v-if="dash.loadError.value" tone="destructive">{{ t('dashboard.loadError', { error: dash.loadError.value }) }}</Banner>
-        <p v-else-if="dash.loaded.value && !dash.hasSnapshot.value" class="text-[11px] text-muted-foreground">{{ t('dashboard.fallbackHint') }}</p>
-        <p v-else-if="dash.snapshotStale.value" class="text-[11px] text-warning">{{ t('dashboard.staleHint') }}</p>
+        <p v-else-if="dash.loaded.value && !dash.hasSnapshot.value" class="text-meta text-muted-foreground">{{ t('dashboard.fallbackHint') }}</p>
+        <p v-else-if="dash.snapshotStale.value" class="text-meta text-warning">{{ t('dashboard.staleHint') }}</p>
 
         <!-- One short row of tiles; two per row from a mid-size pane, one in a narrow one. -->
         <div class="grid grid-cols-1 gap-2.5 @min-[540px]:grid-cols-2 @min-[1180px]:grid-cols-[1.5fr_0.9fr_1fr_1.4fr]">
@@ -291,8 +291,8 @@ const SHORTCUTS = [
               <span class="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-success/15 text-success" aria-hidden="true">
                 <Activity class="h-3.5 w-3.5" :stroke-width="2" />
               </span>
-              <h2 class="text-[13px] font-bold">{{ t('dashboard.running.title') }}</h2>
-              <span class="rounded-full bg-muted px-2 text-[11px] font-bold text-muted-foreground tabular-nums">{{ total }}</span>
+              <h2 class="text-body font-bold">{{ t('dashboard.running.title') }}</h2>
+              <span class="rounded-full bg-muted px-2 text-meta font-bold text-muted-foreground tabular-nums">{{ total }}</span>
               <span class="ml-auto flex gap-1.5">
                 <Button variant="outline" size="xs" :disabled="!parents.length" @click="setAllOpen(true)">{{ t('dashboard.toolbar.expandAll') }}</Button>
                 <Button variant="outline" size="xs" :disabled="!parents.length" @click="setAllOpen(false)">{{ t('dashboard.toolbar.collapseAll') }}</Button>

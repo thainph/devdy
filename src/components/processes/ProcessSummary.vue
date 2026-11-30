@@ -46,11 +46,11 @@ const SEGMENTS = [
   <div class="grid grid-cols-1 gap-3 @[28rem]/screen:grid-cols-2 @[64rem]/screen:grid-cols-[1.3fr_1.3fr_1fr_1fr]">
     <BentoCard :title="t('processes.col.cpu')" :icon="Cpu" :tone="cpuHot ? 'warning' : 'success'">
       <template #aside>
-        <span class="ml-auto shrink-0 text-[11px] font-medium">{{ t('processes.summary.cpuOf', { n: cores }) }}</span>
+        <span class="ml-auto shrink-0 text-meta font-medium">{{ t('processes.summary.cpuOf', { n: cores }) }}</span>
       </template>
       <div class="flex items-baseline gap-2">
         <span class="text-xl font-extrabold tabular-nums" :class="cpuHot && 'text-warning'">{{ formatCpu(cpuShare) }}</span>
-        <span class="truncate text-[11px] text-muted-foreground">{{ t('processes.summary.cpuOneCore', { pct: formatCpu(cpu) }) }}</span>
+        <span class="truncate text-meta text-muted-foreground">{{ t('processes.summary.cpuOneCore', { pct: formatCpu(cpu) }) }}</span>
       </div>
       <AreaChart
         :values="cpuShareHistory"
@@ -64,11 +64,11 @@ const SEGMENTS = [
 
     <BentoCard :title="t('processes.col.ram')" :icon="MemoryStick" tone="primary">
       <template #aside>
-        <span v-if="totalMemKb > 0" class="ml-auto shrink-0 text-[11px] font-medium">{{ t('processes.summary.ramOf', { total: formatRss(totalMemKb) }) }}</span>
+        <span v-if="totalMemKb > 0" class="ml-auto shrink-0 text-meta font-medium">{{ t('processes.summary.ramOf', { total: formatRss(totalMemKb) }) }}</span>
       </template>
       <div class="flex items-baseline gap-2">
         <span class="text-xl font-extrabold tabular-nums">{{ formatRss(rssKb) }}</span>
-        <span v-if="ramPct" class="truncate text-[11px] text-muted-foreground">{{ t('processes.summary.ramShare', { pct: ramPct }) }}</span>
+        <span v-if="ramPct" class="truncate text-meta text-muted-foreground">{{ t('processes.summary.ramShare', { pct: ramPct }) }}</span>
       </div>
       <AreaChart
         :values="rssHistory"
@@ -83,14 +83,14 @@ const SEGMENTS = [
     <BentoCard :title="t('processes.summary.processes')" :icon="Boxes" tone="muted">
       <div class="flex items-baseline gap-2">
         <span class="text-xl font-extrabold tabular-nums">{{ counts.all }}</span>
-        <span class="truncate text-[11px] text-muted-foreground">{{ t('processes.summary.groups', { n: groupCount }, groupCount) }}</span>
+        <span class="truncate text-meta text-muted-foreground">{{ t('processes.summary.groups', { n: groupCount }, groupCount) }}</span>
       </div>
       <div class="flex h-1.5 gap-0.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
         <template v-for="s in SEGMENTS" :key="s.key">
           <span v-if="counts[s.key] > 0" :class="s.dot" :style="{ flex: counts[s.key] }" />
         </template>
       </div>
-      <div class="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
+      <div class="flex flex-wrap gap-x-3 gap-y-0.5 text-meta text-muted-foreground">
         <span v-for="s in SEGMENTS" :key="s.key" class="inline-flex items-center gap-1">
           <span class="h-1.5 w-1.5 rounded-full" :class="s.dot" />
           {{ t(`processes.filter.${s.key}`) }} <span class="tabular-nums">{{ counts[s.key] }}</span>
@@ -101,7 +101,7 @@ const SEGMENTS = [
     <BentoCard :title="t('processes.summary.leftovers')" :icon="TriangleAlert" :tone="counts.leftovers ? 'warning' : 'muted'">
       <div class="flex items-baseline gap-2">
         <span class="text-xl font-extrabold tabular-nums" :class="counts.leftovers ? 'text-warning' : 'text-muted-foreground'">{{ counts.leftovers }}</span>
-        <span class="truncate text-[11px] text-muted-foreground">
+        <span class="truncate text-meta text-muted-foreground">
           {{ counts.leftovers ? t('processes.summary.held', { size: formatRss(leftoverRssKb) }) : t('processes.summary.none') }}
         </span>
       </div>

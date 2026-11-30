@@ -26,7 +26,7 @@ pub struct AppSettings {
     /// (`src/lib/uiScale.ts`).
     pub ui_scale: String,
     /// Body size of agent output / markdown / Slack messages, in px:
-    /// "13" | "14" (default) | "15" | "16". Read by the frontend only.
+    /// "13" | "14" | "15" (default) | "16" | "17" | "18". Read by the frontend only.
     pub reading_text_size: String,
     /// User's reusable prompt library, stored as a JSON array of
     /// `{ id, title, body }`. Defaults to `"[]"`. The UI owns the shape; the
@@ -207,7 +207,7 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
         color_theme: "default".to_string(),
         reduce_transparency: "system".to_string(),
         ui_scale: "100".to_string(),
-        reading_text_size: "14".to_string(),
+        reading_text_size: "15".to_string(),
         saved_prompts: "[]".to_string(),
         default_permission_mode: "default".to_string(),
         terminal_app: "terminal".to_string(),

@@ -289,8 +289,8 @@ defineExpose({ focusSearch })
       <span class="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-primary/15 text-primary" aria-hidden="true">
         <History class="h-3.5 w-3.5" :stroke-width="2" />
       </span>
-      <h2 class="text-[13px] font-bold">{{ t('dashboard.history.title') }}</h2>
-      <span v-if="unreadCount" class="rounded-full bg-primary/15 px-2 text-[11px] font-bold text-primary">{{ t('dashboard.history.unreadCount', { n: unreadCount }) }}</span>
+      <h2 class="text-body font-bold">{{ t('dashboard.history.title') }}</h2>
+      <span v-if="unreadCount" class="rounded-full bg-primary/15 px-2 text-meta font-bold text-primary">{{ t('dashboard.history.unreadCount', { n: unreadCount }) }}</span>
       <span class="ml-auto flex min-w-0 items-center gap-1.5">
         <label ref="searchBox" class="relative min-w-0 flex-[1_1_150px]">
           <span class="sr-only">{{ t('dashboard.history.searchLabel') }}</span>
@@ -309,7 +309,7 @@ defineExpose({ focusSearch })
         <li v-for="r in rows" :key="r.runId">
           <button
             type="button"
-            class="rt-row relative flex w-full min-w-0 cursor-pointer items-center gap-3 rounded-lg border py-[9px] pr-2.5 pl-3 text-left transition-colors hover:border-primary/40 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary motion-reduce:transition-none"
+            class="rt-row relative flex w-full min-w-0 cursor-pointer items-center gap-3 rounded-lg border py-[11px] pr-2.5 pl-3 text-left transition-colors hover:border-primary/40 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary motion-reduce:transition-none"
             :class="[
               isUnread(r) ? 'border-border/50 bg-card shadow-sm shadow-black/5' : 'border-transparent bg-card/60 hover:bg-card',
               menu.open && menu.target?.runId === r.runId && 'border-primary/40! bg-card!',
@@ -323,12 +323,12 @@ defineExpose({ focusSearch })
             <SessionKindTile :kind="historyType(r)" />
             <!-- The name leads; the second line is one quiet grey. -->
             <span class="flex min-w-0 flex-1 flex-col gap-[3px]">
-              <span class="truncate text-[13.5px] leading-tight text-foreground" :class="isUnread(r) ? 'font-semibold' : 'font-medium'">{{ name(r) }}</span>
-              <span class="flex min-w-0 items-center gap-[5px] text-[11px] leading-tight text-muted-foreground">
+              <span class="truncate text-body leading-tight text-foreground" :class="isUnread(r) ? 'font-semibold' : 'font-medium'">{{ name(r) }}</span>
+              <span class="flex min-w-0 items-center gap-[5px] text-meta leading-tight text-muted-foreground">
                 <span class="shrink-0">{{ r.projectName }}</span>
                 <template v-if="historyRepoRef(r)">
                   <span class="opacity-45" aria-hidden="true">·</span>
-                  <span class="min-w-0 truncate font-mono text-[10.5px]">{{ historyRepoRef(r) }}</span>
+                  <span class="min-w-0 truncate font-mono text-caption">{{ historyRepoRef(r) }}</span>
                 </template>
                 <template v-else-if="r.workerCount">
                   <span class="opacity-45" aria-hidden="true">·</span>
@@ -347,7 +347,7 @@ defineExpose({ focusSearch })
               <span v-else class="h-2 w-2 rounded-full" :class="STATUS_DOT[r.status] ?? STATUS_DOT.done" />
             </span>
             <span
-              class="w-[84px] shrink-0 text-right text-[11px] tabular-nums"
+              class="w-[84px] shrink-0 text-right text-meta tabular-nums"
               :class="isUnread(r) ? 'font-semibold text-primary' : 'text-muted-foreground'"
               :title="historyExact(r.lastActivityAt)"
             >{{ ago(r) }}</span>
@@ -355,7 +355,7 @@ defineExpose({ focusSearch })
         </li>
       </ul>
       <div ref="sentinel" class="h-px" aria-hidden="true" />
-      <p v-if="loading && items.length" class="py-2 text-center text-[11px] text-muted-foreground" aria-live="polite">{{ t('dashboard.history.loadingMore') }}</p>
+      <p v-if="loading && items.length" class="py-2 text-center text-meta text-muted-foreground" aria-live="polite">{{ t('dashboard.history.loadingMore') }}</p>
     </div>
 
     <SessionMenu

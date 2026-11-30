@@ -71,7 +71,7 @@ watch(
     </template>
   </SidePanelHeader>
   <div ref="listEl" class="min-h-0 flex-1 overflow-y-auto">
-    <p v-if="!turns.length" class="px-3 py-6 text-center text-[11px] text-muted-foreground">
+    <p v-if="!turns.length" class="px-3 py-6 text-center text-meta text-muted-foreground">
       {{ t('sidePanels.messages.empty') }}
     </p>
     <button
@@ -86,14 +86,14 @@ watch(
     >
       <span v-if="i === activeSeq" class="absolute inset-y-0 left-0 w-0.5 bg-primary" aria-hidden="true" />
       <span
-        class="mt-px flex h-4 min-w-[18px] shrink-0 items-center justify-center rounded px-1 font-mono text-[10px] tabular-nums"
+        class="mt-px flex h-4 min-w-[18px] shrink-0 items-center justify-center rounded px-1 font-mono text-2xs tabular-nums"
         :class="i === activeSeq ? 'bg-primary/15 text-primary' : 'bg-muted text-muted-foreground'"
       >{{ i + 1 }}</span>
       <span
         class="min-w-0 flex-1 whitespace-normal break-words leading-snug line-clamp-2"
         :class="turn.label ? 'text-foreground/90' : 'italic text-muted-foreground'"
       >{{ turn.label || t('sidePanels.messages.noText') }}</span>
-      <span v-if="turn.ts" class="mt-px shrink-0 font-mono text-[10px] text-muted-foreground">{{ clockTime(turn.ts) }}</span>
+      <span v-if="turn.ts" class="mt-px shrink-0 font-mono text-2xs text-muted-foreground">{{ clockTime(turn.ts) }}</span>
     </button>
   </div>
 </template>

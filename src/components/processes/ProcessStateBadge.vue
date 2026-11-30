@@ -10,7 +10,7 @@ const { t } = useI18n()
 
 <template>
   <span
-    class="inline-flex items-center whitespace-nowrap rounded-full px-1.5 py-px text-[10px] font-semibold"
+    class="inline-flex items-center whitespace-nowrap rounded-full px-1.5 py-px text-2xs font-semibold"
     :class="state === 'active' ? 'bg-success/12 text-success' : 'bg-warning/12 text-warning'"
   >
     {{ t(`processes.state.${state}`) }}

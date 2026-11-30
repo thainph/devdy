@@ -348,14 +348,14 @@ async function loadStorage() {
         <!-- KPI strip -->
         <Card class="border-border/60" body-class="grid grid-cols-2 @[52rem]/screen:grid-cols-[1.6fr_1fr_1fr_1fr] divide-border/50 @[52rem]/screen:divide-x [&>*:nth-child(n+3)]:border-t [&>*:nth-child(n+3)]:border-border/50 @[52rem]/screen:[&>*:nth-child(n+3)]:border-t-0">
           <div class="flex min-w-0 flex-col gap-1 px-4 py-2.5">
-            <span class="text-[11px] font-semibold text-muted-foreground">{{ t('stats.summary.totalTokens') }}</span>
+            <span class="text-meta font-semibold text-muted-foreground">{{ t('stats.summary.totalTokens') }}</span>
             <span class="text-xl font-extrabold leading-tight tabular-nums" :title="fmtNum(stats.summary.total_tokens)">{{ fmtCompact(stats.summary.total_tokens) }}</span>
             <div class="flex h-1.5 gap-0.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
               <template v-for="p in tokenParts" :key="p.key">
                 <span v-if="p.value > 0" :style="{ flex: p.value, background: p.color }" />
               </template>
             </div>
-            <div class="flex flex-wrap gap-x-3 text-[11px] text-muted-foreground">
+            <div class="flex flex-wrap gap-x-3 text-meta text-muted-foreground">
               <span v-for="p in tokenParts" :key="p.key" class="inline-flex items-center gap-1">
                 <span class="h-1.5 w-1.5 rounded-sm" :style="{ background: p.color }" />
                 {{ p.label }} <span class="tabular-nums">{{ fmtCompact(p.value) }}</span>
@@ -363,24 +363,24 @@ async function loadStorage() {
             </div>
           </div>
           <div class="flex min-w-0 flex-col gap-1 px-4 py-2.5">
-            <span class="flex items-center gap-1 text-[11px] font-semibold text-muted-foreground">
+            <span class="flex items-center gap-1 text-meta font-semibold text-muted-foreground">
               {{ t('stats.summary.estCost') }}
               <span :title="t('stats.summary.estCostTooltip')"><Info class="h-3 w-3 text-subtle-foreground" /></span>
             </span>
             <span class="text-xl font-extrabold leading-tight tabular-nums">{{ fmtCost(stats.summary.total_cost) }}</span>
-            <span class="text-[11px] text-muted-foreground tabular-nums">{{ t('stats.summary.perDay', { cost: fmtCost(stats.summary.total_cost / dayCount) }) }}</span>
+            <span class="text-meta text-muted-foreground tabular-nums">{{ t('stats.summary.perDay', { cost: fmtCost(stats.summary.total_cost / dayCount) }) }}</span>
           </div>
           <div class="flex min-w-0 flex-col gap-1 px-4 py-2.5">
-            <span class="text-[11px] font-semibold text-muted-foreground">{{ t('stats.summary.runs') }}</span>
+            <span class="text-meta font-semibold text-muted-foreground">{{ t('stats.summary.runs') }}</span>
             <span class="text-xl font-extrabold leading-tight tabular-nums">{{ fmtNum(stats.summary.total_runs) }}</span>
-            <span v-if="stats.summary.total_runs" class="text-[11px] text-muted-foreground tabular-nums">
+            <span v-if="stats.summary.total_runs" class="text-meta text-muted-foreground tabular-nums">
               {{ t('stats.summary.tokensPerRun', { n: fmtCompact(stats.summary.total_tokens / stats.summary.total_runs) }) }}
             </span>
           </div>
           <div class="flex min-w-0 flex-col gap-1 px-4 py-2.5">
-            <span class="text-[11px] font-semibold text-muted-foreground">{{ t('stats.summary.turns') }}</span>
+            <span class="text-meta font-semibold text-muted-foreground">{{ t('stats.summary.turns') }}</span>
             <span class="text-xl font-extrabold leading-tight tabular-nums">{{ fmtNum(stats.summary.total_turns) }}</span>
-            <span v-if="stats.summary.total_runs" class="text-[11px] text-muted-foreground tabular-nums">
+            <span v-if="stats.summary.total_runs" class="text-meta text-muted-foreground tabular-nums">
               {{ t('stats.summary.turnsPerRun', { n: (stats.summary.total_turns / stats.summary.total_runs).toFixed(1) }) }}
             </span>
           </div>
@@ -390,7 +390,7 @@ async function loadStorage() {
         <div class="grid grid-cols-1 gap-3 @[52rem]/screen:grid-cols-[minmax(0,2.4fr)_minmax(0,1fr)]">
           <Card class="border-border/60 min-w-0" body-class="px-3 pt-2.5 pb-3">
             <div class="mb-2 flex items-center gap-2">
-              <h2 class="text-[11px] font-semibold text-muted-foreground">{{ t('stats.charts.daily') }}</h2>
+              <h2 class="text-meta font-semibold text-muted-foreground">{{ t('stats.charts.daily') }}</h2>
               <SegmentedControl v-model="metric" :options="METRIC_OPTIONS" :stretch="false" class="ml-auto" />
             </div>
             <div class="h-48">
@@ -399,7 +399,7 @@ async function loadStorage() {
           </Card>
 
           <Card class="border-border/60 min-w-0" body-class="flex flex-col gap-2.5 px-3 pt-2.5 pb-3">
-            <h2 class="text-[11px] font-semibold text-muted-foreground">{{ t('stats.charts.byEngine') }}</h2>
+            <h2 class="text-meta font-semibold text-muted-foreground">{{ t('stats.charts.byEngine') }}</h2>
             <div class="flex h-2.5 gap-0.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
               <template v-for="(e, i) in stats.by_engine" :key="e.engine">
                 <span v-if="e.tokens > 0" :style="{ flex: e.tokens, background: PALETTE[i % PALETTE.length] }" />
@@ -407,13 +407,13 @@ async function loadStorage() {
             </div>
             <div v-for="(e, i) in stats.by_engine" :key="e.engine" class="min-w-0">
               <div class="flex items-baseline justify-between gap-2">
-                <span class="flex items-center gap-1.5 text-[13px] font-semibold capitalize">
+                <span class="flex items-center gap-1.5 text-body font-semibold capitalize">
                   <span class="h-2 w-2 rounded-sm" :style="{ background: PALETTE[i % PALETTE.length] }" />
                   {{ e.engine }}
                 </span>
                 <span class="text-lg font-extrabold tabular-nums">{{ pct(e.tokens, stats.summary.total_tokens) }}</span>
               </div>
-              <p class="pl-3.5 text-[11px] text-muted-foreground tabular-nums">
+              <p class="pl-3.5 text-meta text-muted-foreground tabular-nums">
                 {{ t('stats.engineLine', { tokens: fmtCompact(e.tokens), cost: fmtCost(e.cost), runs: fmtNum(e.runs) }) }}
               </p>
             </div>
@@ -431,7 +431,7 @@ async function loadStorage() {
       <!-- Storage: disk usage (read-only, independent of token data) -->
       <Card class="border-border/60" body-class="px-3 pt-2 pb-2.5">
         <div class="flex items-center gap-2">
-          <h2 class="text-[11px] font-semibold text-muted-foreground">
+          <h2 class="text-meta font-semibold text-muted-foreground">
             {{ t('stats.storage.title') }}
             <span v-if="storage" class="font-normal">{{ t('stats.storage.totalSuffix', { bytes: fmtBytes(storage.total_bytes) }) }}</span>
           </h2>
@@ -452,23 +452,23 @@ async function loadStorage() {
           </div>
           <div class="mt-2 grid grid-cols-1 gap-3 @[36rem]/screen:grid-cols-3">
             <div v-for="(c, i) in storage.categories" :key="c.id" class="min-w-0" :title="c.description">
-              <p class="flex items-center gap-1.5 truncate text-[11px] font-medium">
+              <p class="flex items-center gap-1.5 truncate text-meta font-medium">
                 <span class="h-1.5 w-1.5 shrink-0 rounded-sm" :style="{ background: PALETTE[i % PALETTE.length] }" />
                 {{ c.label }}
               </p>
               <p class="tabular-nums">
                 <span class="text-sm font-bold">{{ fmtBytes(c.size_bytes) }}</span>
-                <span class="text-[11px] text-muted-foreground">
+                <span class="text-meta text-muted-foreground">
                   · {{ pct(c.size_bytes, storage.total_bytes) }} · {{ t('stats.storage.fileCount', { n: fmtNum(c.file_count) }) }}
                 </span>
               </p>
-              <p class="truncate font-mono text-[10px] text-muted-foreground">{{ c.path }}</p>
-              <p v-if="c.parts.length" class="mt-0.5 truncate text-[11px] text-muted-foreground tabular-nums" :title="c.parts.map((p) => `${p.name} ${fmtBytes(p.size_bytes)}`).join(' · ')">
+              <p class="truncate font-mono text-2xs text-muted-foreground">{{ c.path }}</p>
+              <p v-if="c.parts.length" class="mt-0.5 truncate text-meta text-muted-foreground tabular-nums" :title="c.parts.map((p) => `${p.name} ${fmtBytes(p.size_bytes)}`).join(' · ')">
                 <template v-for="(p, j) in c.parts" :key="p.name">{{ j ? ' · ' : '' }}{{ p.name }} {{ fmtBytes(p.size_bytes) }}</template>
               </p>
             </div>
           </div>
-          <p class="mt-2 text-[11px] text-muted-foreground">{{ t('stats.storage.note') }}</p>
+          <p class="mt-2 text-meta text-muted-foreground">{{ t('stats.storage.note') }}</p>
         </template>
       </Card>
     </div>

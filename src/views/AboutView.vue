@@ -50,7 +50,7 @@ onMounted(async () => {
 
         <h2 class="text-xl font-bold tracking-tight">Devdy</h2>
         <p class="text-sm text-muted-foreground mt-1">{{ t('about.tagline') }}</p>
-        <Badge v-if="appVersion" class="mt-2 px-2 py-0.5 text-[10px] font-mono font-medium">
+        <Badge v-if="appVersion" class="mt-2 px-2 py-0.5 text-2xs font-mono font-medium">
           v{{ appVersion }}
         </Badge>
 
@@ -79,7 +79,7 @@ onMounted(async () => {
         </template>
         <div class="grid gap-x-8 gap-y-5 sm:grid-cols-2">
           <section v-for="group in groups" :key="group.id" class="min-w-0">
-            <h3 class="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+            <h3 class="mb-1.5 text-meta font-medium uppercase tracking-wider text-muted-foreground">
               {{ t(`about.shortcuts.groups.${group.id}`) }}
             </h3>
             <dl class="divide-y divide-border/50">
@@ -87,11 +87,11 @@ onMounted(async () => {
                 <dt class="min-w-0 text-xs">{{ t(`about.shortcuts.items.${item.id}`) }}</dt>
                 <dd class="flex shrink-0 flex-wrap items-center justify-end gap-1">
                   <template v-for="(combo, i) in item.keys" :key="i">
-                    <span v-if="i > 0" class="text-[10px] text-muted-foreground">{{ t('about.shortcuts.or') }}</span>
+                    <span v-if="i > 0" class="text-2xs text-muted-foreground">{{ t('about.shortcuts.or') }}</span>
                     <kbd
                       v-for="k in combo"
                       :key="k"
-                      class="inline-flex h-5 min-w-5 items-center justify-center rounded border border-border bg-muted px-1.5 font-mono text-[10px] text-foreground"
+                      class="inline-flex h-5 min-w-5 items-center justify-center rounded border border-border bg-muted px-1.5 font-mono text-2xs text-foreground"
                     >{{ key(k) }}</kbd>
                   </template>
                 </dd>

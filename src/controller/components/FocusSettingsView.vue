@@ -93,7 +93,7 @@ async function submit(): Promise<void> {
   }
 }
 
-const heading = 'mt-4 mb-1.5 px-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground'
+const heading = 'mt-4 mb-1.5 px-0.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground'
 const card = 'ui-card overflow-hidden rounded-xl border border-border bg-card'
 const row = 'flex items-center gap-2.5 px-3 py-2.5 border-b border-border/60 last:border-b-0 text-sm'
 </script>
@@ -128,7 +128,7 @@ const row = 'flex items-center gap-2.5 px-3 py-2.5 border-b border-border/60 las
       </p>
 
       <form v-else @submit.prevent="submit">
-        <p class="px-0.5 text-[11px] leading-snug text-muted-foreground">{{ t('focus.settings.hint') }}</p>
+        <p class="px-0.5 text-meta leading-snug text-muted-foreground">{{ t('focus.settings.hint') }}</p>
 
         <h2 :class="heading">{{ t('focus.settings.workHours') }}</h2>
         <div :class="card">
@@ -180,7 +180,7 @@ const row = 'flex items-center gap-2.5 px-3 py-2.5 border-b border-border/60 las
           <div v-for="k in NOTIFY_KINDS" :key="k" :class="row">
             <div class="min-w-0 flex-1" :class="form.notify_enabled ? '' : 'opacity-50'">
               <p>{{ t(`focus.settings.reminders.kinds.${k}`) }}</p>
-              <p class="text-[11px] leading-snug text-muted-foreground">{{ t(`focus.settings.reminders.kindHints.${k}`) }}</p>
+              <p class="text-meta leading-snug text-muted-foreground">{{ t(`focus.settings.reminders.kindHints.${k}`) }}</p>
             </div>
             <ToggleSwitch
               size="md"
@@ -191,7 +191,7 @@ const row = 'flex items-center gap-2.5 px-3 py-2.5 border-b border-border/60 las
             />
           </div>
         </div>
-        <p class="mt-1.5 px-0.5 text-[11px] leading-snug text-muted-foreground">
+        <p class="mt-1.5 px-0.5 text-meta leading-snug text-muted-foreground">
           {{ t('controller.focus.settings.notifyHint') }}
         </p>
 

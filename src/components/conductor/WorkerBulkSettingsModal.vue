@@ -121,14 +121,14 @@ async function apply() {
     <div class="space-y-3 p-4">
       <p class="text-xs text-muted-foreground">{{ t('conductor.workerSettingsHint') }}</p>
       <div class="space-y-1.5">
-        <div class="flex items-center gap-1.5 text-[10px] font-medium uppercase text-muted-foreground">
+        <div class="flex items-center gap-1.5 text-2xs font-medium uppercase text-muted-foreground">
           <Sparkles class="h-3 w-3 shrink-0" :stroke-width="1.5" />
           <span>{{ t('run.modelSetting') }}</span>
         </div>
         <AppSelect v-model="model" size="sm" :options="modelOptions" :disabled="applying" class="w-full" />
       </div>
       <div v-if="engine === 'claude' && claudeStore.accounts.length" class="space-y-1.5">
-        <div class="flex items-center gap-1.5 text-[10px] font-medium uppercase text-muted-foreground">
+        <div class="flex items-center gap-1.5 text-2xs font-medium uppercase text-muted-foreground">
           <UserCircle class="h-3 w-3 shrink-0" :stroke-width="1.5" />
           <span>{{ t('run.claudeAccountSetting') }}</span>
         </div>

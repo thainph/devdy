@@ -276,7 +276,7 @@ async function copySsh() {
   }
 }
 
-const labelClass = 'text-[11px] font-medium text-muted-foreground uppercase tracking-wider'
+const labelClass = 'text-meta font-medium text-muted-foreground uppercase tracking-wider'
 /** Prefix for the field / error-message ids that tie labels and errors to inputs. */
 const fid = useId()
 </script>
@@ -326,7 +326,7 @@ const fid = useId()
               :invalid="!!fieldError('label')"
               :aria-describedby="fieldError('label') ? `${fid}-label-err` : undefined"
             />
-            <p v-if="fieldError('label')" :id="`${fid}-label-err`" class="text-[11px] text-destructive">{{ fieldError('label') }}</p>
+            <p v-if="fieldError('label')" :id="`${fid}-label-err`" class="text-meta text-destructive">{{ fieldError('label') }}</p>
           </div>
           <div class="flex gap-3">
             <div class="flex-1 space-y-1.5">
@@ -340,7 +340,7 @@ const fid = useId()
                 :invalid="!!fieldError('host')"
                 :aria-describedby="fieldError('host') ? `${fid}-host-err` : undefined"
               />
-              <p v-if="fieldError('host')" :id="`${fid}-host-err`" class="text-[11px] text-destructive">{{ fieldError('host') }}</p>
+              <p v-if="fieldError('host')" :id="`${fid}-host-err`" class="text-meta text-destructive">{{ fieldError('host') }}</p>
             </div>
             <div class="w-24 space-y-1.5">
               <label :for="`${fid}-port`" :class="labelClass">{{ t('servers.editor.port') }}</label>
@@ -356,7 +356,7 @@ const fid = useId()
               />
             </div>
           </div>
-          <p v-if="fieldError('port')" :id="`${fid}-port-err`" class="-mt-1.5 text-[11px] text-destructive">{{ fieldError('port') }}</p>
+          <p v-if="fieldError('port')" :id="`${fid}-port-err`" class="-mt-1.5 text-meta text-destructive">{{ fieldError('port') }}</p>
           <div class="space-y-1.5">
             <label :for="`${fid}-user`" :class="labelClass">{{ t('servers.editor.username') }}</label>
             <Input
@@ -368,7 +368,7 @@ const fid = useId()
               :invalid="!!fieldError('username')"
               :aria-describedby="fieldError('username') ? `${fid}-user-err` : undefined"
             />
-            <p v-if="fieldError('username')" :id="`${fid}-user-err`" class="text-[11px] text-destructive">{{ fieldError('username') }}</p>
+            <p v-if="fieldError('username')" :id="`${fid}-user-err`" class="text-meta text-destructive">{{ fieldError('username') }}</p>
           </div>
         </DetailSection>
 
@@ -376,7 +376,7 @@ const fid = useId()
         <DetailSection :title="t('servers.editor.authentication')">
           <div class="space-y-1.5">
             <SegmentedControl v-model="authMethod" :options="authOptions" class="max-w-md" />
-            <p v-if="!isKey" class="flex items-center gap-1 text-[10px] text-muted-foreground">
+            <p v-if="!isKey" class="flex items-center gap-1 text-2xs text-muted-foreground">
               <AlertCircle class="h-3 w-3 shrink-0" :stroke-width="1.75" />
               {{ t('servers.editor.agentHint') }}
             </p>
@@ -393,7 +393,7 @@ const fid = useId()
                 </div>
                 <span
                   v-if="privateKeyName"
-                  class="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                  class="shrink-0 rounded bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground"
                 >
                   {{ privateKeyStateLabel }}
                 </span>
@@ -413,8 +413,8 @@ const fid = useId()
                 <X class="h-3.5 w-3.5" :stroke-width="1.75" />
               </Button>
             </div>
-            <p v-if="fieldError('key')" class="text-[11px] text-destructive">{{ fieldError('key') }}</p>
-            <p class="text-[10px] text-muted-foreground">
+            <p v-if="fieldError('key')" class="text-meta text-destructive">{{ fieldError('key') }}</p>
+            <p class="text-2xs text-muted-foreground">
               {{ t('servers.editor.keyCopiedHint') }}
             </p>
           </div>
@@ -428,7 +428,7 @@ const fid = useId()
               :placeholder="hasStoredPassphrase ? t('servers.editor.passphraseUnchanged') : t('servers.editor.passphraseOptional')"
               class="font-mono"
             />
-            <p class="text-[10px] text-muted-foreground">
+            <p class="text-2xs text-muted-foreground">
               {{ t('servers.editor.passphraseHint') }}
             </p>
           </div>
@@ -442,7 +442,7 @@ const fid = useId()
             <span
               v-for="tag in tags"
               :key="tag"
-              class="flex items-center gap-0.5 rounded bg-muted py-0.5 pl-1.5 pr-0.5 text-[11px]"
+              class="flex items-center gap-0.5 rounded bg-muted py-0.5 pl-1.5 pr-0.5 text-meta"
             >
               {{ tag }}
               <button
@@ -471,7 +471,7 @@ const fid = useId()
           <div class="flex items-center gap-3">
             <div class="min-w-0 flex-1">
               <div class="text-xs font-medium">{{ t('servers.detail.lastTest') }}</div>
-              <p class="text-[11px] text-muted-foreground">
+              <p class="text-meta text-muted-foreground">
                 {{ isNew ? t('servers.editor.saveFirstThenTest') : testing ? t('servers.editor.testing') : testResult ? t('servers.detail.testHint') : t('servers.detail.notTested') }}
               </p>
             </div>

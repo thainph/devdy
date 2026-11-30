@@ -4,7 +4,7 @@
 </script>
 
 <template>
-  <div class="px-2.5 pb-1 pt-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+  <div class="px-2.5 pb-1 pt-1.5 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
     <slot />
   </div>
 </template>

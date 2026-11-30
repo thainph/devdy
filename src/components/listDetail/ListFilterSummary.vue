@@ -15,7 +15,7 @@ const { t } = useI18n()
 </script>
 
 <template>
-  <div v-if="parts.length" class="flex min-w-0 shrink-0 items-center gap-1.5 px-3 pb-1.5 text-[11px] text-muted-foreground">
+  <div v-if="parts.length" class="flex min-w-0 shrink-0 items-center gap-1.5 px-3 pb-1.5 text-meta text-muted-foreground">
     <span class="shrink-0">{{ t('listPane.filtering') }}</span>
     <span class="min-w-0 truncate font-semibold text-primary" :title="parts.join(' · ')">{{ parts.join(' · ') }}</span>
     <button

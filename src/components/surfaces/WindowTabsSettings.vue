@@ -40,12 +40,12 @@ async function save(key: string, value: string) {
       <span class="text-xs font-semibold">{{ t('surfaces.settings.title') }}</span>
     </template>
 
-    <p class="text-[11px] text-muted-foreground">{{ t('surfaces.settings.desc') }}</p>
+    <p class="text-meta text-muted-foreground">{{ t('surfaces.settings.desc') }}</p>
 
     <div class="flex items-start justify-between gap-3 border-t border-border/60 pt-3">
       <div class="min-w-0">
-        <div class="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">{{ t('surfaces.settings.dockOnUnplug') }}</div>
-        <p class="text-[11px] text-muted-foreground leading-relaxed mt-0.5">{{ t('surfaces.settings.dockOnUnplugHint') }}</p>
+        <div class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('surfaces.settings.dockOnUnplug') }}</div>
+        <p class="text-meta text-muted-foreground leading-relaxed mt-0.5">{{ t('surfaces.settings.dockOnUnplugHint') }}</p>
       </div>
       <ToggleSwitch
         size="md"
@@ -57,8 +57,8 @@ async function save(key: string, value: string) {
 
     <div class="flex items-start justify-between gap-3 border-t border-border/60 pt-3">
       <div class="min-w-0">
-        <div class="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">{{ t('surfaces.settings.permFloat') }}</div>
-        <p class="text-[11px] text-muted-foreground leading-relaxed mt-0.5">{{ t('surfaces.settings.permFloatHint') }}</p>
+        <div class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('surfaces.settings.permFloat') }}</div>
+        <p class="text-meta text-muted-foreground leading-relaxed mt-0.5">{{ t('surfaces.settings.permFloatHint') }}</p>
       </div>
       <ToggleSwitch
         size="md"
@@ -70,8 +70,8 @@ async function save(key: string, value: string) {
 
     <div class="flex items-start justify-between gap-3 border-t border-border/60 pt-3">
       <div class="min-w-0">
-        <div class="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">{{ t('surfaces.settings.splitCompactSidebar') }}</div>
-        <p class="text-[11px] text-muted-foreground leading-relaxed mt-0.5">{{ t('surfaces.settings.splitCompactSidebarHint') }}</p>
+        <div class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('surfaces.settings.splitCompactSidebar') }}</div>
+        <p class="text-meta text-muted-foreground leading-relaxed mt-0.5">{{ t('surfaces.settings.splitCompactSidebarHint') }}</p>
       </div>
       <ToggleSwitch
         size="md"

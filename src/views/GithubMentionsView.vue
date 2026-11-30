@@ -424,7 +424,7 @@ async function menuAction(action: 'open' | 'read' | 'copy' | 'dismiss' | 'muteTh
               :stretch="false"
               @update:model-value="store.setTab"
             />
-            <span v-if="store.triaging > 0" class="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            <span v-if="store.triaging > 0" class="inline-flex items-center gap-1.5 text-meta text-muted-foreground">
               <Loader2 class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
               {{ t('githubMentions.triaging', store.triaging) }}
             </span>

@@ -159,7 +159,7 @@ function openOnGitHub(pr: PrInboxInfo): void {
       :clear-label="t('controller.prs.clearSearch')"
     />
 
-    <div class="flex shrink-0 items-center gap-2 border-b border-border/40 px-3 py-1.5 text-[11px] text-muted-foreground">
+    <div class="flex shrink-0 items-center gap-2 border-b border-border/40 px-3 py-1.5 text-meta text-muted-foreground">
       <label class="flex cursor-pointer items-center gap-1.5">
         <input v-model="hideBots" type="checkbox" class="h-3.5 w-3.5 accent-primary">
         {{ t('controller.prs.hideBots', { count: bots }) }}
@@ -210,7 +210,7 @@ function openOnGitHub(pr: PrInboxInfo): void {
           :class="row.pr.existing_run_id && 'cursor-pointer hover:bg-accent/50'"
           @click="onCard(row)"
         >
-          <div class="flex items-baseline gap-2 text-[11px] text-muted-foreground">
+          <div class="flex items-baseline gap-2 text-meta text-muted-foreground">
             <span class="min-w-0 flex-1 truncate">{{ row.pr.owner }}/{{ row.pr.repo }} #{{ row.pr.number }}</span>
             <span class="shrink-0">{{ relativeAge(row.pr.updated_at) }}</span>
             <button
@@ -234,20 +234,20 @@ function openOnGitHub(pr: PrInboxInfo): void {
 
           <div class="mt-1.5 flex items-end gap-2">
             <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-              <span class="rounded-full border px-1.5 py-px text-[10px]" :class="STATE_TONES[row.state]">
+              <span class="rounded-full border px-1.5 py-px text-2xs" :class="STATE_TONES[row.state]">
                 {{ t(`controller.prs.state.${row.state}`) }}
               </span>
-              <span v-if="row.pr.draft" class="rounded-full border px-1.5 py-px text-[10px]" :class="CHIP_MUTED">
+              <span v-if="row.pr.draft" class="rounded-full border px-1.5 py-px text-2xs" :class="CHIP_MUTED">
                 {{ t('controller.prs.draft') }}
               </span>
               <span
                 v-if="row.pr.project_name"
-                class="max-w-40 truncate rounded-full border px-1.5 py-px text-[10px]"
+                class="max-w-40 truncate rounded-full border px-1.5 py-px text-2xs"
                 :class="CHIP_MUTED"
               >
                 {{ row.pr.project_name }}
               </span>
-              <span class="truncate text-[11px] text-muted-foreground">
+              <span class="truncate text-meta text-muted-foreground">
                 @{{ row.pr.author_login }}<template v-if="row.pr.author_is_bot"> · bot</template>
               </span>
             </div>
@@ -263,7 +263,7 @@ function openOnGitHub(pr: PrInboxInfo): void {
               {{ t(`controller.prs.action.${row.action}`) }}
             </Button>
           </div>
-          <p v-if="row.state === 'unmapped'" class="mt-1 text-[11px] text-muted-foreground">
+          <p v-if="row.state === 'unmapped'" class="mt-1 text-meta text-muted-foreground">
             {{ t('controller.prs.unmappedHint') }}
           </p>
         </div>

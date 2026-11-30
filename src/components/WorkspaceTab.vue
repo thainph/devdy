@@ -35,7 +35,7 @@ function onClose(ev: MouseEvent) {
 <template>
   <button
     type="button"
-    class="group relative flex shrink-0 items-center gap-2 pl-3 pr-2 rounded-md text-[13px] transition-colors select-none touch-none cursor-pointer"
+    class="group relative flex shrink-0 items-center gap-2 pl-3 pr-2 rounded-md text-body transition-colors select-none touch-none cursor-pointer"
     :class="[
       // Every tab is a visible chip (faint fill + hairline) so its edges show
       // without hovering; the focused one lifts to a card like a split half.
@@ -68,7 +68,7 @@ function onClose(ev: MouseEvent) {
     <!-- pending-permission badge (summed across the project's runs) -->
     <span
       v-if="tab.type === 'project' && (pending ?? 0) > 0"
-      class="flex h-4 min-w-[16px] items-center justify-center rounded-full bg-warning px-1 text-[10px] font-medium text-warning-foreground leading-none shrink-0"
+      class="flex h-4 min-w-[16px] items-center justify-center rounded-full bg-warning px-1 text-2xs font-medium text-warning-foreground leading-none shrink-0"
     >{{ pending }}</span>
 
     <!-- close -->

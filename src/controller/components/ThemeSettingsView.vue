@@ -35,7 +35,7 @@ function setMode(theme: string): void {
 
 <template>
   <main class="h-full min-h-0 overflow-auto px-3 py-3 text-foreground">
-    <h2 class="mb-1.5 px-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+    <h2 class="mb-1.5 px-0.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
       {{ t('controller.theme.mode') }}
     </h2>
     <div class="ui-card overflow-hidden rounded-xl border border-border bg-card" role="radiogroup">

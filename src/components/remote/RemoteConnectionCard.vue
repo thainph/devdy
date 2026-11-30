@@ -86,7 +86,7 @@ async function clearPassword() {
         <span class="w-32 shrink-0 text-xs text-muted-foreground">{{ t('remote.name.label') }}</span>
         <span class="min-w-0 flex-1 truncate font-mono text-xs">
           {{ status?.device_alias }}
-          <span v-if="status?.device_id" class="ml-2 font-sans text-[11px] text-subtle-foreground">
+          <span v-if="status?.device_id" class="ml-2 font-sans text-meta text-subtle-foreground">
             {{ t('remote.connection.deviceId', { id: status.device_id.slice(0, 8) }) }}
           </span>
         </span>

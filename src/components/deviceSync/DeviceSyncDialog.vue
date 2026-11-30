@@ -406,7 +406,7 @@ onBeforeUnmount(() => {
     <!-- Step 1: pick a device + its master password -->
     <div v-if="step === 'device'" class="space-y-4 p-4">
       <div class="flex items-center gap-2">
-        <p class="flex-1 text-[11px] text-muted-foreground">
+        <p class="flex-1 text-meta text-muted-foreground">
           <span class="font-medium text-foreground">{{ t('deviceSync.stepOf', { n: 1, total: 2 }) }}</span>
           · {{ relayHost ? t('deviceSync.device.help', { host: relayHost }) : t('deviceSync.device.helpNoHost') }}
         </p>
@@ -436,13 +436,13 @@ onBeforeUnmount(() => {
         </div>
         <p class="text-sm font-medium">{{ t('deviceSync.device.empty') }}</p>
         <div class="w-full max-w-xs space-y-1.5 rounded-lg border border-border/60 bg-muted/20 p-3 text-left">
-          <p class="text-[11px] font-medium text-muted-foreground">{{ t('deviceSync.device.emptyCheck') }}</p>
+          <p class="text-meta font-medium text-muted-foreground">{{ t('deviceSync.device.emptyCheck') }}</p>
           <p v-for="k in ['relay', 'remote', 'password']" :key="k" class="flex items-center gap-2 text-xs">
             <Circle class="h-3 w-3 shrink-0 text-muted-foreground" :stroke-width="1.75" />
             {{ t(`deviceSync.device.needs.${k}`, { host: relayHost }) }}
           </p>
         </div>
-        <p class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+        <p class="flex items-center gap-1.5 text-meta text-muted-foreground">
           <Loader2 class="h-3 w-3 animate-spin" :stroke-width="1.75" />{{ t('deviceSync.device.polling') }}
         </p>
       </div>
@@ -460,8 +460,8 @@ onBeforeUnmount(() => {
             >
               <Monitor class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
               <span class="min-w-0 flex-1">
-                <span class="block truncate font-mono text-[13px] font-medium">{{ labels[d.deviceId] }}</span>
-                <span class="block text-[11px] text-muted-foreground">
+                <span class="block truncate font-mono text-body font-medium">{{ labels[d.deviceId] }}</span>
+                <span class="block text-meta text-muted-foreground">
                   {{ d.appVersion ? t('deviceSync.device.version', { version: d.appVersion }) : t('deviceSync.device.versionUnknown') }}
                 </span>
               </span>
@@ -487,7 +487,7 @@ onBeforeUnmount(() => {
             @update:model-value="passwordError = false"
             @keydown.enter="next"
           />
-          <p class="text-[11px] text-muted-foreground">{{ t('deviceSync.options.passwordHint', { name: selectedName }) }}</p>
+          <p class="text-meta text-muted-foreground">{{ t('deviceSync.options.passwordHint', { name: selectedName }) }}</p>
         </section>
       </template>
     </div>
@@ -499,11 +499,11 @@ onBeforeUnmount(() => {
         <span class="block">{{ syncError }}</span>
       </Banner>
       <div class="flex items-center gap-2">
-        <p class="flex-1 text-[11px] text-muted-foreground">
+        <p class="flex-1 text-meta text-muted-foreground">
           <span class="font-medium text-foreground">{{ t('deviceSync.stepOf', { n: 2, total: 2 }) }}</span>
           · {{ t('deviceSync.options.from', { name: selectedName }) }}
         </p>
-        <button type="button" class="text-[11px] text-primary hover:underline cursor-pointer" @click="toggleAll">
+        <button type="button" class="text-meta text-primary hover:underline cursor-pointer" @click="toggleAll">
           {{ allSelected ? t('deviceSync.options.selectNone') : t('deviceSync.options.selectAll') }}
         </button>
       </div>
@@ -517,14 +517,14 @@ onBeforeUnmount(() => {
           >
             <span class="text-xs font-medium">{{ t(`deviceSync.groups.${g.key}`) }}</span>
           </Checkbox>
-          <span class="text-[10px] tabular-nums text-muted-foreground">
+          <span class="text-2xs tabular-nums text-muted-foreground">
             {{ g.items.filter(k => categories[k]).length }}/{{ g.items.length }}
           </span>
         </div>
         <div class="grid grid-cols-2 gap-x-3 gap-y-2 px-3 py-2.5">
           <Checkbox v-for="k in g.items" :key="k" v-model="categories[k]" :title="t(`deviceSync.rules.${k}`)">
             <span class="block text-xs">{{ t(`deviceSync.sections.${k}`) }}</span>
-            <span class="block truncate text-[10px] text-muted-foreground">{{ t(`deviceSync.short.${k}`) }}</span>
+            <span class="block truncate text-2xs text-muted-foreground">{{ t(`deviceSync.short.${k}`) }}</span>
           </Checkbox>
         </div>
       </div>
@@ -532,7 +532,7 @@ onBeforeUnmount(() => {
       <div class="space-y-2">
         <button
           type="button"
-          class="flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+          class="flex items-center gap-1 text-meta font-medium text-muted-foreground hover:text-foreground cursor-pointer"
           :aria-expanded="advancedOpen"
           @click="advancedOpen = !advancedOpen"
         >
@@ -549,10 +549,10 @@ onBeforeUnmount(() => {
         >
           <Checkbox v-model="categories.mirror" tone="destructive">
             <span class="block text-xs font-medium">{{ t('deviceSync.mirror.label') }}</span>
-            <span class="block text-[11px] text-muted-foreground">{{ t('deviceSync.mirror.hint') }}</span>
+            <span class="block text-meta text-muted-foreground">{{ t('deviceSync.mirror.hint') }}</span>
           </Checkbox>
         </div>
-        <p v-if="!categories.mirror" class="text-[11px] text-muted-foreground">{{ t('deviceSync.options.keepLocal') }}</p>
+        <p v-if="!categories.mirror" class="text-meta text-muted-foreground">{{ t('deviceSync.options.keepLocal') }}</p>
       </div>
     </div>
 
@@ -571,7 +571,7 @@ onBeforeUnmount(() => {
               {{ t(`deviceSync.sections.${k}`) }}
             </li>
           </ul>
-          <p class="text-[11px] text-muted-foreground">{{ t('deviceSync.confirm.neverDeleted') }}</p>
+          <p class="text-meta text-muted-foreground">{{ t('deviceSync.confirm.neverDeleted') }}</p>
         </div>
       </div>
     </div>
@@ -595,12 +595,12 @@ onBeforeUnmount(() => {
           {{ t(`deviceSync.phases.${phase}`, { name: selectedName }) }}
           <span
             v-if="phase === 'downloading' && i === phaseIndex && progress && progress.total > 0"
-            class="tabular-nums text-[11px] text-muted-foreground"
+            class="tabular-nums text-meta text-muted-foreground"
           >{{ t('deviceSync.running.size', { percent, received: fmtMb(progress.received), total: fmtMb(progress.total) }) }}</span>
         </li>
       </ol>
-      <p v-if="slowConnect" class="text-[11px] text-warning">{{ t('deviceSync.running.slow', { name: selectedName }) }}</p>
-      <p class="text-[11px] text-muted-foreground">{{ t('deviceSync.running.keepOpen') }}</p>
+      <p v-if="slowConnect" class="text-meta text-warning">{{ t('deviceSync.running.slow', { name: selectedName }) }}</p>
+      <p class="text-meta text-muted-foreground">{{ t('deviceSync.running.keepOpen') }}</p>
     </div>
 
     <!-- Step 4: report -->
@@ -612,7 +612,7 @@ onBeforeUnmount(() => {
 
       <template v-if="table.rows.length">
         <table class="w-full text-xs">
-          <thead class="text-[10px] uppercase tracking-wider text-muted-foreground">
+          <thead class="text-2xs uppercase tracking-wider text-muted-foreground">
             <tr>
               <th class="py-1 text-left font-medium" />
               <th v-for="c in table.columns" :key="c" class="text-right font-medium">{{ t(`deviceSync.result.${c}`) }}</th>
@@ -630,29 +630,29 @@ onBeforeUnmount(() => {
             </tr>
           </tbody>
         </table>
-        <p v-if="table.hidden" class="text-[11px] text-subtle-foreground">{{ t('deviceSync.result.hidden', { n: table.hidden }) }}</p>
+        <p v-if="table.hidden" class="text-meta text-subtle-foreground">{{ t('deviceSync.result.hidden', { n: table.hidden }) }}</p>
       </template>
-      <p v-else class="text-[11px] text-muted-foreground">{{ t('deviceSync.result.nothing') }}</p>
+      <p v-else class="text-meta text-muted-foreground">{{ t('deviceSync.result.nothing') }}</p>
 
       <section v-if="readyGroup" class="space-y-1 rounded-md border border-border bg-muted/30 p-2.5">
-        <p class="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+        <p class="flex items-center gap-1.5 text-meta font-medium text-muted-foreground">
           <Check class="h-3 w-3 shrink-0 text-success" :stroke-width="2" />
           {{ t('deviceSync.warningGroups.ready', { n: readyGroup.items.length }) }}
         </p>
-        <ul class="space-y-0.5 pl-[18px] text-[11px]">
+        <ul class="space-y-0.5 pl-[18px] text-meta">
           <li v-for="(w, i) in readyGroup.items" :key="i" class="break-words">{{ warningText(w) }}</li>
         </ul>
       </section>
       <div v-if="warningGroups.length" class="space-y-2 rounded-md border border-warning/30 bg-warning/10 p-2.5">
-        <p class="flex items-center gap-1.5 text-[11px] font-medium">
+        <p class="flex items-center gap-1.5 text-meta font-medium">
           <AlertTriangle class="h-3.5 w-3.5 text-warning" :stroke-width="2" />{{ t('deviceSync.result.attention', { n: warningCount }) }}
         </p>
         <section v-for="g in warningGroups" :key="g.group" class="space-y-1">
-          <p class="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+          <p class="flex items-center gap-1.5 text-meta font-medium text-muted-foreground">
             <component :is="GROUP_ICON[g.group]" class="h-3 w-3 shrink-0" :stroke-width="1.75" />
             {{ t(`deviceSync.warningGroups.${g.group}`, { n: g.items.length }) }}
           </p>
-          <ul class="space-y-0.5 pl-[18px] text-[11px]">
+          <ul class="space-y-0.5 pl-[18px] text-meta">
             <li v-for="(w, i) in visibleWarnings(g.group, g.items)" :key="i" class="break-words">
               <template v-if="loginFor(w)">
                 <div class="flex items-center gap-2">
@@ -715,15 +715,15 @@ onBeforeUnmount(() => {
           <button
             v-if="g.items.length > WARNING_PREVIEW"
             type="button"
-            class="pl-[18px] text-[11px] text-primary hover:underline cursor-pointer"
+            class="pl-[18px] text-meta text-primary hover:underline cursor-pointer"
             @click="toggleGroup(g.group)"
           >
             {{ expanded.has(g.group) ? t('deviceSync.result.showLess') : t('deviceSync.result.showMore', { n: g.items.length - WARNING_PREVIEW }) }}
           </button>
         </section>
       </div>
-      <p v-if="relogin" class="text-[11px] text-muted-foreground">{{ t('deviceSync.result.reloginHint') }}</p>
-      <p v-if="syncedSettings" class="text-[11px] text-muted-foreground">{{ t('deviceSync.result.reloadHint') }}</p>
+      <p v-if="relogin" class="text-meta text-muted-foreground">{{ t('deviceSync.result.reloginHint') }}</p>
+      <p v-if="syncedSettings" class="text-meta text-muted-foreground">{{ t('deviceSync.result.reloadHint') }}</p>
     </div>
 
     <template #footer>

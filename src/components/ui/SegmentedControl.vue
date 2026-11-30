@@ -34,7 +34,7 @@ const emit = defineEmits<{ 'update:modelValue': [value: T] }>()
 
 <template>
   <div
-    :class="cn('ui-segmented flex overflow-x-auto rounded-md bg-muted p-0.5 text-[11px] font-medium [scrollbar-width:none]', !stretch && 'shrink-0', props.class)"
+    :class="cn('ui-segmented flex overflow-x-auto rounded-md bg-muted p-0.5 text-meta font-medium [scrollbar-width:none]', !stretch && 'shrink-0', props.class)"
     role="group"
   >
     <button

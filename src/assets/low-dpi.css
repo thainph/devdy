@@ -8,7 +8,7 @@
  *     steps across hundreds of pixels and band into visible rings (worse on
  *     6/8-bit panels, and the drift animation makes the bands crawl) — they
  *     get a dither layer (`dither.png`, 64px tile of faint gray noise);
- *   - 8.5–10.5px labels have too few device pixels to stay legible.
+ *   - sub-11px labels have too few device pixels to stay legible.
  * Everything here sits behind one media query, so Retina is untouched, and it
  * re-evaluates live when the window moves between screens.
  *
@@ -36,16 +36,10 @@
     --wallpaper-grain: url("./dither.png");
   }
 
-  /* Smallest arbitrary label sizes up one step. */
-  .text-\[8\.5px\],
-  .text-\[9px\] {
-    font-size: 10px;
-  }
-  .text-\[10px\],
-  .text-\[10\.5px\] {
-    font-size: 11px;
-  }
-  .text-\[11\.5px\] {
-    font-size: 12px;
+  /* The type scale (base.css `@theme`) bottoms out at 11px everywhere except
+   * `text-micro`, the badge glyphs squeezed into 16px circles; lift that one to
+   * the floor. Nothing else is bumped here, so no size grows twice. */
+  .text-micro {
+    font-size: var(--text-2xs);
   }
 }

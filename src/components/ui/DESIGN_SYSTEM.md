@@ -51,25 +51,37 @@ cards & floating toolbars · `rounded-full` dots, count pills, avatars.
 
 ### Typography scale
 
-| Size | Use |
-|---|---|
-| `text-[10px]` | count pills, Button `xs` text, micro labels, kbd hints |
-| `text-[11px]` | meta lines, hints under fields, list secondary text, segmented controls, banners |
-| `text-xs` (12px) | default UI text: form fields, Button `sm`, list content, menu items |
-| `text-[13px]` | list row titles that need slightly more weight than body |
-| `text-sm` (14px) | page titles (`PageHeader`), list row primary titles, body copy |
-| `text-[15px]` | detail-pane title (`DetailHeader`) |
-| `text-lg`+ | empty states / About only |
+Every UI size is a named utility defined once in the `@theme` block of
+`src/assets/base.css` (and registered with tailwind-merge in `lib/utils.ts`).
+Tune the scale there; never write `text-[Npx]` in a screen.
 
-`text-[10px]` is the floor (`Badge size="xs"`, count badges); nothing goes below it. Don't use `text-[12px]` / `text-[14px]`
-(use `text-xs` / `text-sm`).
+| Utility | Size | Use |
+|---|---|---|
+| `text-micro` | 9.5px | only glyphs squeezed into a 16px circle (milestone markers, 100% ring label) |
+| `text-2xs` | 11px | count pills, Button `xs` text, micro labels, kbd hints |
+| `text-caption` | 11.5px | mono refs / model ids inside a meta line |
+| `text-meta` | 12px | meta lines, hints under fields, list secondary text, segmented controls, banners |
+| `text-label` | 12.5px | compact labels a half step above meta |
+| `text-xs` | 13px / 18px | default UI text: form fields, Button `sm`, list content |
+| `text-body` | 14px | menu items, list row titles that need slightly more weight than body |
+| `text-sm` | 15px / 22px | page titles (`PageHeader`), list row primary titles, sidebar nav, body copy |
+| `text-title` | 16px | detail-pane title (`DetailHeader`) |
+| `text-lg`+ | Tailwind default | empty states / About only |
+
+Only `xs` / `sm` carry a paired line-height; the others inherit the line-height
+around them. `text-2xs` (11px) is the floor (`Badge size="xs"`, count badges);
+`text-micro` is the one exception and is lifted to 11px on 1x screens
+(`low-dpi.css`). Rendered agent output, markdown and Slack bodies use
+`--reading-font-size` instead (Settings › Reading text size, default 15px,
+line-height 1.7, ~0.75em between paragraphs).
 
 ### Icons (lucide)
 
 | Context | Size | Stroke |
 |---|---|---|
 | inside Button `xs`, inline meta, inline retry | `h-3 w-3` | 2 (1.75 for outlined glyphs) |
-| inside Button `sm` / `icon-sm` / `icon`, menu items, list rows | `h-3.5 w-3.5` | 1.75 |
+| inside Button `sm` / `icon-sm` / `icon`, list rows | `h-3.5 w-3.5` | 1.75 |
+| menu items (`DropdownItem` sizes its direct icons), sidebar nav | `h-4 w-4` | 1.75 |
 | inside Button `md` / `icon-lg`, card actions | `h-4 w-4` | 1.75–2 |
 | empty states | `h-6 w-6` in a `h-12 w-12 rounded-xl bg-muted` tile | 1.5 |
 
@@ -78,7 +90,7 @@ cards & floating toolbars · `rounded-full` dots, count pills, avatars.
 | Size | Height | Button | Input / AppSelect / DatePicker | Icon button |
 |---|---|---|---|---|
 | — | 24px `h-6` | — | — | `size="icon-xs"` (dense spots only) |
-| `xs` | 28px `h-7` | `size="xs"` (10px text) | `size="xs"` | `size="icon-sm"` |
+| `xs` | 28px `h-7` | `size="xs"` (11px text) | `size="xs"` | `size="icon-sm"` |
 | `sm` | 32px `h-8` | `size="sm"` (default) | `size="sm"` (default) | `size="icon"` |
 | `md` | 36px `h-9` | `size="md"` | `size="md"` | `size="icon-lg"` |
 
@@ -184,7 +196,7 @@ desktop `xs`/`icon-sm` sizes here.
 | `ControllerHeader` | h-12, px-3, title `text-base font-semibold` | header of every tab/editor |
 | `HeaderButton` | 32px, icon `h-4 w-4` | back / refresh / disconnect, plain icon buttons in the composer |
 | `FabButton` | 56px round, bottom-right | "+ new" on list tabs |
-| `BottomTabBar` | icon `h-5`, label `text-[10px]` | tab navigation |
+| `BottomTabBar` | icon `h-5`, label `text-2xs` | tab navigation |
 | `SearchField` | full width | top of list tabs |
 | Sheets (`ThemeSheet`, `PushSheet`) | scrim `bg-black/50`, `rounded-t-xl` panel | secondary settings |
 | List rows | `px-3 py-2.5`, whole row tappable, `border-b border-border/40` | inbox / runs / notes |

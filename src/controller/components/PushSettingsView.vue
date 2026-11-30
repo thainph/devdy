@@ -35,7 +35,7 @@ function toggle(): void {
   else if (ui.value === 'off' && s.value.vapidKey) void props.push.enable()
 }
 
-const heading = 'mt-4 mb-1.5 px-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground'
+const heading = 'mt-4 mb-1.5 px-0.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground'
 const row = 'flex w-full items-center gap-2.5 px-3 py-2.5 border-b border-border/60 last:border-b-0 text-left'
 </script>
 
@@ -45,7 +45,7 @@ const row = 'flex w-full items-center gap-2.5 px-3 py-2.5 border-b border-border
       <div :class="row">
         <div class="min-w-0 flex-1">
           <p class="truncate text-sm font-medium">{{ t('controller.push.receive') }}</p>
-          <p class="text-[11px] text-muted-foreground">{{ t(`controller.push.state.${ui}`) }}</p>
+          <p class="text-meta text-muted-foreground">{{ t(`controller.push.state.${ui}`) }}</p>
         </div>
         <Loader2 v-if="s.busy" class="h-4 w-4 shrink-0 animate-spin text-muted-foreground" :stroke-width="2" />
         <button
@@ -67,7 +67,7 @@ const row = 'flex w-full items-center gap-2.5 px-3 py-2.5 border-b border-border
       </div>
       <ol
         v-if="ui === 'needs_install'"
-        class="list-decimal space-y-1 px-3 pt-1 pb-3 pl-8 text-[13px] text-foreground/70"
+        class="list-decimal space-y-1 px-3 pt-1 pb-3 pl-8 text-body text-foreground/70"
       >
         <li>
           {{ t('controller.push.install.share') }}
@@ -104,7 +104,7 @@ const row = 'flex w-full items-center gap-2.5 px-3 py-2.5 border-b border-border
         <div v-for="k in kinds" :key="k" :class="row">
           <div class="min-w-0 flex-1">
             <p class="truncate text-sm font-medium">{{ t(`controller.push.kindRows.${k}`) }}</p>
-            <p v-if="!s.events[k]" class="text-[11px] text-muted-foreground">{{ t('controller.push.offOnDesktop') }}</p>
+            <p v-if="!s.events[k]" class="text-meta text-muted-foreground">{{ t('controller.push.offOnDesktop') }}</p>
           </div>
           <button
             type="button"
@@ -123,7 +123,7 @@ const row = 'flex w-full items-center gap-2.5 px-3 py-2.5 border-b border-border
           </button>
         </div>
       </div>
-      <p class="mt-1.5 px-0.5 text-[11px] text-muted-foreground">{{ t('controller.push.deviceHint') }}</p>
+      <p class="mt-1.5 px-0.5 text-meta text-muted-foreground">{{ t('controller.push.deviceHint') }}</p>
     </template>
     <template v-else-if="switchable && s.events">
       <h2 :class="heading">{{ t('controller.push.sendsTitle') }}</h2>
@@ -135,7 +135,7 @@ const row = 'flex w-full items-center gap-2.5 px-3 py-2.5 border-b border-border
           </span>
         </div>
       </div>
-      <p class="mt-1.5 px-0.5 text-[11px] text-muted-foreground">{{ t('controller.push.kindsHint') }}</p>
+      <p class="mt-1.5 px-0.5 text-meta text-muted-foreground">{{ t('controller.push.kindsHint') }}</p>
     </template>
 
     <p v-if="switchable" class="mt-5 mb-2 text-center text-xs text-muted-foreground">{{ t('controller.push.privacy') }}</p>

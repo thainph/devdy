@@ -44,18 +44,18 @@ function dotTitle(r: TimelineRun, at: number): string {
 <template>
   <BentoCard :title="t('dashboard.stat.today.title')" :icon="CircleCheckBig" tone="muted" compact>
     <template #aside>
-      <span v-if="busiest" class="ml-auto shrink-0 truncate font-mono text-[10px] font-medium">
+      <span v-if="busiest" class="ml-auto shrink-0 truncate font-mono text-2xs font-medium">
         {{ t('dashboard.stat.today.busiest', { from: clockLabel(busiest.start), to: clockLabel(busiest.start + 3_600_000) }) }}
       </span>
     </template>
-    <p v-if="!today" class="text-[11px] text-muted-foreground">{{ t('dashboard.stat.today.noData') }}</p>
+    <p v-if="!today" class="text-meta text-muted-foreground">{{ t('dashboard.stat.today.noData') }}</p>
     <template v-else>
       <div class="flex min-w-0 items-baseline gap-x-2">
-        <CountUp :value="today.finished" class="text-[26px] leading-none font-extrabold tracking-tight" />
+        <CountUp :value="today.finished" class="text-[27px] leading-none font-extrabold tracking-tight" />
         <span class="text-xs font-bold whitespace-nowrap">{{ t('dashboard.stat.today.finished') }}</span>
-        <span v-if="today.failed" class="shrink-0 rounded-full bg-destructive/15 px-2 py-px text-[10px] font-semibold whitespace-nowrap text-destructive">{{ t('dashboard.stat.today.failed', { n: today.failed }) }}</span>
+        <span v-if="today.failed" class="shrink-0 rounded-full bg-destructive/15 px-2 py-px text-2xs font-semibold whitespace-nowrap text-destructive">{{ t('dashboard.stat.today.failed', { n: today.failed }) }}</span>
       </div>
-      <p v-if="!dots.length && !today.finished && !today.failed" class="text-[11px] text-muted-foreground">{{ t('dashboard.stat.today.empty') }}</p>
+      <p v-if="!dots.length && !today.finished && !today.failed" class="text-meta text-muted-foreground">{{ t('dashboard.stat.today.empty') }}</p>
       <div class="mt-auto flex flex-col gap-0.5">
         <div
           class="relative mx-1.5 h-[18px]"
@@ -73,7 +73,7 @@ function dotTitle(r: TimelineRun, at: number): string {
           />
           <span class="absolute top-1/2 -right-0.5 h-4 w-[3px] -translate-y-1/2 rounded-full bg-primary" :title="t('dashboard.stat.today.now')" aria-hidden="true" />
         </div>
-        <div class="relative mx-1.5 h-3.5 font-mono text-[10px] text-muted-foreground tabular-nums" aria-hidden="true">
+        <div class="relative mx-1.5 h-3.5 font-mono text-2xs text-muted-foreground tabular-nums" aria-hidden="true">
           <span class="absolute left-0">{{ clockLabel(span.start) }}</span>
           <span v-for="tk in ticks" :key="tk.at" class="absolute -translate-x-1/2" :style="{ left: `${tk.pct}%` }">{{ tk.label }}</span>
           <span class="absolute right-0">{{ clockLabel(span.end) }}</span>

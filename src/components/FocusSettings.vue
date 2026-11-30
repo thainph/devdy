@@ -78,11 +78,11 @@ async function save() {
       <Target class="h-4 w-4 text-muted-foreground" :stroke-width="1.75" />
       <span class="text-xs font-semibold">{{ t('focus.settings.title') }}</span>
     </div>
-    <p class="text-[11px] leading-relaxed text-muted-foreground">{{ t('focus.settings.hint') }}</p>
+    <p class="text-meta leading-relaxed text-muted-foreground">{{ t('focus.settings.hint') }}</p>
 
     <!-- Working hours -->
     <div class="space-y-1.5">
-      <label class="block text-[11px] font-medium text-muted-foreground">{{ t('focus.settings.workHours') }}</label>
+      <label class="block text-meta font-medium text-muted-foreground">{{ t('focus.settings.workHours') }}</label>
       <div class="flex items-center gap-2">
         <Input v-model="form.work_start" type="time" size="sm" class="w-28" :disabled="loading" :aria-label="t('focus.settings.workStart')" />
         <span class="text-muted-foreground">–</span>
@@ -91,7 +91,7 @@ async function save() {
     </div>
 
     <div class="space-y-1.5">
-      <label class="block text-[11px] font-medium text-muted-foreground">{{ t('focus.settings.workDays') }}</label>
+      <label class="block text-meta font-medium text-muted-foreground">{{ t('focus.settings.workDays') }}</label>
       <div class="flex flex-wrap gap-1">
         <button
           v-for="d in DAYS"
@@ -118,7 +118,7 @@ async function save() {
             <Bell class="h-3.5 w-3.5 text-muted-foreground" :stroke-width="1.75" />
             {{ t('focus.settings.reminders.title') }}
           </p>
-          <p class="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">{{ t('focus.settings.reminders.hint') }}</p>
+          <p class="mt-0.5 text-meta leading-relaxed text-muted-foreground">{{ t('focus.settings.reminders.hint') }}</p>
         </div>
         <ToggleSwitch
           size="md"
@@ -134,12 +134,12 @@ async function save() {
             <input v-model="form.notify_kinds[k]" type="checkbox" class="mt-0.5 accent-primary" :disabled="loading" />
             <span class="min-w-0">
               <span class="block">{{ t(`focus.settings.reminders.kinds.${k}`) }}</span>
-              <span class="block text-[10px] leading-snug text-muted-foreground">{{ t(`focus.settings.reminders.kindHints.${k}`) }}</span>
+              <span class="block text-2xs leading-snug text-muted-foreground">{{ t(`focus.settings.reminders.kindHints.${k}`) }}</span>
             </span>
           </label>
         </div>
         <div class="flex items-center gap-2">
-          <label class="text-[11px] text-muted-foreground">{{ t('focus.settings.reminders.morningTime') }}</label>
+          <label class="text-meta text-muted-foreground">{{ t('focus.settings.reminders.morningTime') }}</label>
           <Input
             v-model="form.morning_time"
             type="time"
@@ -149,11 +149,11 @@ async function save() {
             :aria-label="t('focus.settings.reminders.morningTime')"
           />
         </div>
-        <p class="text-[10px] leading-relaxed text-muted-foreground">{{ t('focus.settings.reminders.workHoursOnly') }}</p>
+        <p class="text-2xs leading-relaxed text-muted-foreground">{{ t('focus.settings.reminders.workHoursOnly') }}</p>
       </div>
     </div>
 
-    <p v-if="error" class="text-[11px] text-destructive">{{ error }}</p>
+    <p v-if="error" class="text-meta text-destructive">{{ error }}</p>
 
     <div class="flex justify-end">
       <Button size="sm" :disabled="loading || !dirty || !!error || saving" @click="save">{{ t('focus.settings.save') }}</Button>

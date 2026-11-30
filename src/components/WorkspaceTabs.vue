@@ -233,7 +233,7 @@ const splitLabel = computed(() =>
     <template #trigger>
       <button
         type="button"
-        class="flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-foreground hover:bg-accent/50 hover:text-foreground cursor-pointer"
+        class="flex h-7 items-center gap-1 rounded-md px-2 text-meta font-medium text-muted-foreground hover:bg-accent/50 hover:text-foreground cursor-pointer"
         :title="t('misc.tabs.allTabs', { n: hiddenCount })"
         :aria-label="t('misc.tabs.allTabs', { n: hiddenCount })"
       >
@@ -252,7 +252,7 @@ const splitLabel = computed(() =>
         <span class="min-w-0 flex-1 truncate">{{ label(entry) }}</span>
         <span
           v-if="stateOf(entry).pending > 0"
-          class="flex h-4 min-w-[16px] items-center justify-center rounded-full bg-warning px-1 text-[10px] font-medium text-warning-foreground leading-none shrink-0"
+          class="flex h-4 min-w-[16px] items-center justify-center rounded-full bg-warning px-1 text-2xs font-medium text-warning-foreground leading-none shrink-0"
         >{{ stateOf(entry).pending }}</span>
         <span
           class="flex h-4 w-4 items-center justify-center rounded shrink-0 text-muted-foreground hover:bg-foreground/10 hover:text-foreground"

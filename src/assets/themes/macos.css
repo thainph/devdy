@@ -347,13 +347,13 @@
   border-bottom: var(--hairline) solid hsl(var(--mac-sep));
   box-shadow: none;
 }
-/* Source list: grey pane, hairline divider, 13px rows. */
+/* Source list: grey pane, hairline divider, 14px rows. */
 [data-theme='macos'] .app-sidebar {
   background-color: hsl(var(--sidebar));
   border-right: var(--hairline) solid hsl(var(--mac-sep));
 }
 [data-theme='macos'] .app-sidebar nav :is(a, button) {
-  font-size: 13px;
+  font-size: 14px;
   color: hsl(var(--foreground));
   padding-top: 0.3125rem;
   padding-bottom: 0.3125rem;

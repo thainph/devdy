@@ -146,7 +146,7 @@ function countText(n: number): string {
         <component :is="p.icon" class="h-3.5 w-3.5" :stroke-width="1.75" />
         <span
           v-if="p.count != null"
-          class="absolute -bottom-0.5 -right-[3px] grid h-[13px] min-w-3.5 place-items-center rounded-full px-[3px] font-mono text-[10px] leading-none tabular-nums"
+          class="absolute -bottom-0.5 -right-[3px] grid h-[14px] min-w-3.5 place-items-center rounded-full px-[3px] font-mono text-2xs leading-none tabular-nums"
           :class="p.id === openId ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'"
           aria-hidden="true"
         >{{ countText(p.count) }}</span>

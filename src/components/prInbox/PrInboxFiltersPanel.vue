@@ -62,13 +62,13 @@ function toggle(dimension: PrFilterDimension, value: string) {
 
 <template>
   <section v-for="s in sections" :key="s.key" class="space-y-2">
-    <h3 class="flex items-center text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+    <h3 class="flex items-center text-meta font-medium uppercase tracking-wide text-muted-foreground">
       {{ s.title }}
       <span v-if="s.selected > 0" class="ml-auto font-normal normal-case tracking-normal text-primary">
         {{ s.selected }}
       </span>
     </h3>
-    <p v-if="s.empty" class="text-[11px] text-muted-foreground">{{ t('prInbox.filters.noOptions') }}</p>
+    <p v-if="s.empty" class="text-meta text-muted-foreground">{{ t('prInbox.filters.noOptions') }}</p>
     <template v-else>
       <Input
         v-if="s.searchable"
@@ -97,10 +97,10 @@ function toggle(dimension: PrFilterDimension, value: string) {
             @change="toggle(s.key, o.value)"
           />
           <img v-if="o.avatarUrl" :src="o.avatarUrl" alt="" class="h-5 w-5 shrink-0 rounded-full bg-muted" />
-          <span class="min-w-0 flex-1 truncate text-[13px]">{{ optionLabel(s.key, o) }}</span>
-          <span class="shrink-0 text-[11px] tabular-nums text-muted-foreground">{{ o.count }}</span>
+          <span class="min-w-0 flex-1 truncate text-body">{{ optionLabel(s.key, o) }}</span>
+          <span class="shrink-0 text-meta tabular-nums text-muted-foreground">{{ o.count }}</span>
         </label>
-        <p v-if="s.options.length === 0" class="px-3 py-2 text-[11px] text-muted-foreground">
+        <p v-if="s.options.length === 0" class="px-3 py-2 text-meta text-muted-foreground">
           {{ t('prInbox.filters.noMatchSection') }}
         </p>
       </div>
