@@ -60,6 +60,14 @@ export interface AppSettings {
   split_compact_sidebar: string
   /** Banner notifications are paused until this Unix-ms moment ("" = not paused). Set from the tray. */
   notifications_paused_until: string
+  /** Tahoe tone: 'cool' | 'neutral' | 'paper'. */
+  tahoe_tone: string
+  /** Tahoe softness step: '-2' | '-1' | '0' | '1' | '2'. */
+  tahoe_softness: string
+  /** Increase contrast mode: 'system' | 'on' | 'off'. */
+  increase_contrast: string
+  /** Time-of-day appearance schedule as JSON ScheduleSlot[]. */
+  appearance_schedule: string
 }
 
 export const useAppSettingsStore = defineStore('appSettings', () => {

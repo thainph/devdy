@@ -14,10 +14,14 @@ export const DEFAULT_READING_SIZE = 15
 /** Settings keys and values that "Reset appearance to defaults" writes back. */
 export const APPEARANCE_DEFAULTS = {
   theme: 'system',
-  color_theme: 'default',
+  color_theme: 'tahoe',
   reduce_transparency: 'system',
   ui_scale: String(DEFAULT_UI_SCALE),
   reading_text_size: String(DEFAULT_READING_SIZE),
+  tahoe_tone: 'neutral',
+  tahoe_softness: '0',
+  increase_contrast: 'system',
+  appearance_schedule: '[{"start":"07:00","mode":"light","tone":"cool","softness":-1},{"start":"12:00","mode":"light","tone":"neutral","softness":0},{"start":"17:00","mode":"light","tone":"paper","softness":1},{"start":"20:00","mode":"dark","tone":"paper","softness":1}]',
 } as const
 
 function nearest(steps: readonly number[], value: number): number {

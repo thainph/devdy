@@ -44,7 +44,7 @@ import { useChatDraftsStore } from '@/stores/chatDrafts'
 import { useToast } from '@/composables/useToast'
 import { useAgentAmbient } from '@/composables/useAgentAmbient'
 import { applySystemAccent } from '@/lib/systemAccent'
-import { applyColorTheme, applyReduceTransparency, applyTheme } from '@/lib/appTheme'
+import { initAppearance } from '@/lib/appTheme'
 import { applyScaleSettings, listenScaleSettings, stepAndPersistUiScale } from '@/lib/uiScaleRuntime'
 import { openItemCreate } from '@/lib/itemWindow'
 import { openSecretNotesWindow } from '@/lib/secretNotesWindow'
@@ -912,13 +912,11 @@ onMounted(async () => {
     // Pop-out window: only theme matters; skip the main app's data fetches.
     try {
       await appSettings.refresh()
-      applyTheme(appSettings.settings?.theme ?? 'system')
-      applyColorTheme(appSettings.settings?.color_theme ?? 'default')
-      applyReduceTransparency(appSettings.settings?.reduce_transparency ?? 'system')
+      initAppearance(appSettings.settings)
       setLocale(appSettings.settings?.language ?? 'en')
       applyScaleSettings(appSettings.settings)
     } catch {
-      applyTheme('system')
+      initAppearance(null)
     }
     return
   }
@@ -930,13 +928,11 @@ onMounted(async () => {
     // double-fire OS notifications the main window already owns.
     try {
       await appSettings.refresh()
-      applyTheme(appSettings.settings?.theme ?? 'system')
-      applyColorTheme(appSettings.settings?.color_theme ?? 'default')
-      applyReduceTransparency(appSettings.settings?.reduce_transparency ?? 'system')
+      initAppearance(appSettings.settings)
       setLocale(appSettings.settings?.language ?? 'en')
       applyScaleSettings(appSettings.settings)
     } catch {
-      applyTheme('system')
+      initAppearance(null)
     }
     return
   }
@@ -1141,13 +1137,11 @@ onMounted(async () => {
   projectsStore.fetchRuleConflicts()
   try {
     await appSettings.refresh()
-    applyTheme(appSettings.settings?.theme ?? 'system')
-    applyColorTheme(appSettings.settings?.color_theme ?? 'default')
-    applyReduceTransparency(appSettings.settings?.reduce_transparency ?? 'system')
+    initAppearance(appSettings.settings)
     setLocale(appSettings.settings?.language ?? 'en')
     applyScaleSettings(appSettings.settings)
   } catch {
-    applyTheme('system')
+    initAppearance(null)
   }
 })
 </script>

@@ -105,7 +105,7 @@ test('base blocks and the shipped themes are discovered', () => {
   assert.ok(Object.keys(mainBlocks.root).length > 0)
   assert.ok(Object.keys(mainBlocks.dark).length > 0)
   assert.deepEqual(Object.keys(mainBlocks.themes), [], 'named palettes live in themes/*.css')
-  assert.ok(themeIds.includes('tahoe'), themeIds.join(', '))
+  assert.deepEqual(themeIds.slice().sort(), ['default', 'tahoe'])
 })
 
 test('base :root / .dark define every token the pairs need', () => {

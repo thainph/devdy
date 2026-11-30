@@ -249,9 +249,8 @@ pub fn run() {
             // Paint the main window in the stored theme's neutral before its
             // page loads, so launch never flashes white (index.html takes over).
             if let Some(w) = app.get_webview_window("main") {
-                let theme = tauri::async_runtime::block_on(commands::settings::stored_theme(&db));
                 let os_dark = matches!(w.theme(), Ok(tauri::Theme::Dark));
-                let (r, g, b) = commands::settings::window_background_rgb(&theme, os_dark);
+                let (r, g, b) = tauri::async_runtime::block_on(commands::settings::startup_window_rgb(&db, os_dark));
                 let _ = w.set_background_color(Some(tauri::window::Color(r, g, b, 255)));
             }
             // One-time, off the startup path: repair / re-price the usage
