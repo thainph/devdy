@@ -19,6 +19,7 @@ export interface AppSettings {
   language: string
   color_theme: string
   animated_background: string
+  reduce_transparency: string
   /** Reusable prompt library as a JSON array string; parse with `parseSavedPrompts`. */
   saved_prompts: string
   default_permission_mode: string

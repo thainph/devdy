@@ -3,6 +3,7 @@
 // or on a second monitor. There is only ever ONE such window (fixed label);
 // opening it again focuses it. Mirrors lib/prInboxWindow.ts.
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
+import { windowBackgroundColor } from '@/lib/appTheme'
 import { emit, once, type UnlistenFn } from '@tauri-apps/api/event'
 import { trackWindowForTray } from '@/lib/tray'
 import { centerOnCurrentMonitor } from '@/lib/windowCascade'
@@ -98,6 +99,7 @@ async function createCalendarWindow(): Promise<WebviewWindow> {
   const height = 820
   const win = new WebviewWindow(CALENDAR_WINDOW_LABEL, {
     url: 'index.html?calendarWindow=1',
+    backgroundColor: windowBackgroundColor(),
     title: 'Calendar — Devdy',
     width,
     height,

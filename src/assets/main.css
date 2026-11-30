@@ -4,3 +4,5 @@
 @import "./base.css";
 /* 1x-screen overrides (font smoothing, flat background, min label size). */
 @import "./low-dpi.css";
+/* Reduce transparency / Increase contrast / forced colors (Settings → General). */
+@import "./accessibility.css";

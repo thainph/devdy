@@ -4,7 +4,30 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
     <title>Tauri + Vue + Typescript App</title>
+    <!-- Theme boot: paint the last-applied appearance before any CSS or Vue
+         loads, so no window flashes white. Mirrors lib/themeCache.ts (same key
+         and shape; themeCache.test.mjs runs this script); lib/appTheme.ts takes
+         over once the app mounts. -->
+    <script id="theme-boot">
+      (function () {
+        var el = document.documentElement
+        var c = {}
+        try { c = JSON.parse(localStorage.getItem('devdy:theme') || '{}') || {} } catch (e) {}
+        var mq = function (q) { try { return window.matchMedia(q).matches } catch (e) { return false } }
+        var dark = c.mode === 'dark' || (c.mode !== 'light' && mq('(prefers-color-scheme: dark)'))
+        el.classList.toggle('dark', dark)
+        el.style.colorScheme = dark ? 'dark' : 'light'
+        var t = c.colorTheme
+        if (typeof t === 'string' && t !== 'default' && /^[a-z0-9-]{1,32}$/.test(t)) el.setAttribute('data-theme', t)
+        var rt = c.reduceTransparency
+        var reduce = rt === 'on' || (rt !== 'off' && (mq('(prefers-reduced-transparency: reduce)') || mq('(prefers-contrast: more)')))
+        el.setAttribute('data-reduce-transparency', reduce ? 'true' : 'false')
+        var bg = typeof c.bg === 'string' && /^#[0-9a-f]{6}$/.test(c.bg) && (c.bgDark === true) === dark ? c.bg : dark ? '#0a0c19' : '#f8f8fc'
+        el.style.backgroundColor = bg
+      })()
+    </script>
   </head>
 
   <body>

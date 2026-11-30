@@ -17,6 +17,7 @@
 // per-run events. Closing the MAIN window still tears every popout down and kills
 // the sidecars (see src-tauri/src/lib.rs).
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
+import { windowBackgroundColor } from '@/lib/appTheme'
 import { trackWindowForTray } from '@/lib/tray'
 import { centerOnCurrentMonitor } from '@/lib/windowCascade'
 
@@ -74,6 +75,7 @@ export async function openSessionWindow(
   const params = new URLSearchParams({ sessionWindow: '1', projectId, runId })
   const win = new WebviewWindow(label, {
     url: `index.html?${params.toString()}`,
+    backgroundColor: windowBackgroundColor(),
     title: 'Session — Devdy',
     width: 1000,
     height: 720,

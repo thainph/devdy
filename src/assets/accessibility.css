@@ -1,0 +1,94 @@
+/* ---------------------------------------------------------------------------
+ * Accessibility overrides: Reduce transparency, Increase contrast, forced colors.
+ *
+ * `html[data-reduce-transparency='true']` is set by lib/appTheme.ts (and the
+ * boot script in index.html) from Settings → General → Reduce transparency,
+ * which by default follows the OS (prefers-reduced-transparency, or
+ * prefers-contrast: more). Every translucent surface becomes its solid token
+ * fill and no backdrop is blurred — no glare from content showing through.
+ *
+ * Unlayered and prefixed with `html[...]`, so it beats both Tailwind utilities
+ * and the skin rules in themes/*.css. Only existing tokens are used.
+ * ------------------------------------------------------------------------- */
+
+html[data-reduce-transparency='true'] *,
+html[data-reduce-transparency='true'] *::before,
+html[data-reduce-transparency='true'] *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* No aurora or wallpaper bleeding through: the flat window background. */
+html[data-reduce-transparency='true'] body::before {
+  display: none;
+}
+html[data-reduce-transparency='true'] .app-shell {
+  background-image: none;
+}
+
+/* Layered so a Card's own tint utility (`bg-warning/10`…) still wins. */
+@layer base {
+  html[data-reduce-transparency='true'] .glass {
+    background-color: hsl(var(--card));
+  }
+}
+/* Menus, sheets and toasts: the skins (Tahoe / macOS / Graphite) make these
+ * vibrancy panels; back to the solid popover fill. */
+html[data-reduce-transparency='true'] :is(.ui-popover, .ui-toast, .ui-modal, .ui-drawer) {
+  background-color: hsl(var(--popover));
+}
+/* Floating Remote Control badge (RemoteIndicator.vue). */
+html[data-reduce-transparency='true'] .remote-indicator-floating {
+  background-color: hsl(var(--background));
+}
+
+/* Tahoe liquid glass: the recipe is variables, so solid fills replace them all. */
+html[data-reduce-transparency='true'][data-theme='tahoe'] {
+  --tahoe-blur: none;
+  --tahoe-blur-heavy: none;
+  --tahoe-pane: hsl(var(--sidebar));
+  --tahoe-surface: hsl(var(--card));
+  --tahoe-menu: hsl(var(--popover));
+  --tahoe-sheet: hsl(var(--popover));
+}
+/* Session rows tint a translucent --card; take the opaque one back. */
+html[data-reduce-transparency='true'][data-theme='tahoe'] .rt-row {
+  --card: inherit;
+}
+html[data-reduce-transparency='true'][data-theme='tahoe'] .app-shell .list-sidebar .list-group-header {
+  background-color: hsl(var(--sidebar));
+}
+
+/* Increase contrast: stronger edges on surfaces and controls (on top of the
+ * opaque surfaces the OS setting already turns on above). */
+@media (prefers-contrast: more) {
+  :is(.ui-card, .ui-popover, .ui-toast, .ui-modal, .ui-drawer, .ui-btn-outline, input, textarea, select) {
+    border-color: hsl(var(--muted-foreground));
+  }
+  :focus-visible {
+    outline-width: 3px;
+  }
+}
+
+/* Forced colors (Windows High Contrast): the UA strips backgrounds and
+ * shadows, so keep every control and surface outlined and focus visible. */
+@media (forced-colors: active) {
+  * {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  body::before {
+    display: none;
+  }
+  :focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+  :is(button, [role='button'], input, textarea, select):not(:focus-visible) {
+    outline: 1px solid ButtonText;
+    outline-offset: -1px;
+  }
+  :is(.ui-card, .ui-popover, .ui-toast, .ui-modal, .ui-drawer) {
+    border: 1px solid CanvasText;
+  }
+}
