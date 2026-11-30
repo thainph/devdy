@@ -39,6 +39,15 @@ popover / sidebar; `input-border` and `ring` ≥ 3:1 on background. Don't fade
 text with `/NN` opacity below `/65`; pick a token instead. `text-foreground/20`
 is only for large decorative empty-state icons.
 
+Default palette is tuned for all-day use: light is warm paper (`background`
+#f4f3f0, `card`/`popover` #fbfaf7 — never pure white, `sidebar` a step darker
+than the page) with charcoal text (~12.5:1); dark is charcoal (#1c1d22, cards
+#2a2d34) with ivory text (~11.7:1). Brand and status hues are desaturated —
+don't reintroduce neon tones or pure white/black surfaces. The no-flash
+fallbacks (`FALLBACK_BG_*` in `lib/themeCache.ts`, `index.html`,
+`tauri*.conf.json`, `window_background_rgb` in `commands/settings.rs`) must
+match `--background`.
+
 Exceptions (raw palette is OK): charts/Gantt series colors, the StreamLog
 tool-kind palette (`-700` text in light / `-300` in dark), avatar tones,
 calendar event colors — data-driven palettes, not UI state.
@@ -228,6 +237,8 @@ A **skin** (group `skin`) also changes shape, material and motion, not just colo
 | `.rt-card` · `.rt-tray` · `.rt-row` · `.rt-empty` · `.rt-kbd` | Dashboard bento tile (also `.ui-card`) · Running / History tray · session row on a tray (tints from `--card`, set it there for translucent rows) · tray empty state · shortcut keycap |
 | `body::before` / `body::after` | full-window background layers (static aurora by default) |
 | `html[data-agent-state]` | `idle` · `running` · `waiting` · `error` · `done` — the app-wide agent state; only `waiting` / `error` draw a static edge (see `src/assets/agent-ambient.css`) |
+
+Glass skins (Tahoe): glass is for chrome (nav, list sidebars, toolbars, menus); reading surfaces (session log, list detail) use the near-opaque `--tahoe-read`. Fills are paper-tinted from `--card` / `--sidebar`, never bright white. Keep blur ≤ 24px and never blur inside an already blurred pane (a nested sheet drops its `backdrop-filter`). `themeContrast.test.mjs` composites each `--tahoe-*` fill over the most tinted wallpaper spot for every macOS accent; `--system-accent-saturation` caps the accent's saturation before `fitAccent`. Every new translucent var must get an opaque value under Reduce transparency (`accessibility.css`).
 
 Skin rules: keep text readable (the contrast test still runs on the tokens), keep backgrounds and decorations static (no looping animation — the app stays open all day), put hover/press transitions behind `@media (prefers-reduced-motion: no-preference)`, and never animate layout properties — the stream log must stay smooth.
 

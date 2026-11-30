@@ -62,13 +62,16 @@ const INK = '0 0% 10%'
  * (page background, cards): the first lightness, walking away from the
  * surfaces, where the accent is ≥ `min`:1 against every surface and white (as
  * native buttons, preferred) or near-black text is ≥ `min`:1 on it.
+ * `maxSaturation` (0–100) tones a vivid accent down for calmer palettes.
  */
 export function fitAccent(
   rgb: Rgb,
   surfaces: Rgb[],
   min = 4.5,
+  maxSaturation = 100,
 ): { primary: string; foreground: string } {
-  const [h, s, l] = rgbToHslChannels(rgb).split(' ').map((x) => parseFloat(x))
+  const [h, rawS, l] = rgbToHslChannels(rgb).split(' ').map((x) => parseFloat(x))
+  const s = Math.min(rawS, maxSaturation)
   const lightSurface = surfaces.every((c) => luminance(c) > 0.18)
   const step = lightSurface ? -1 : 1
   const candidates: number[] = []
@@ -83,6 +86,12 @@ export function fitAccent(
   }
   // Unreachable for real surfaces (black / white always pass); keep the raw accent.
   return { primary: `${h} ${s}% ${l}%`, foreground: accentForeground(rgb) }
+}
+
+/** `--system-accent-saturation` of the active theme (a 0–100 cap), or 100. */
+function readSaturationCap(): number {
+  const v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--system-accent-saturation'))
+  return Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : 100
 }
 
 /** `--background` / `--card` of the active theme block as RGB. */
@@ -139,7 +148,7 @@ export function applySystemAccent(theme: string): void {
   watchMode()
   const surfaces = readSurfaces()
   const { primary, foreground } = surfaces.length
-    ? fitAccent(rgb, surfaces)
+    ? fitAccent(rgb, surfaces, 4.5, readSaturationCap())
     : { primary: rgbToHslChannels(rgb), foreground: accentForeground(rgb) }
   style.setProperty('--primary', primary)
   style.setProperty('--ring', primary)

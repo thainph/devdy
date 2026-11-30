@@ -23,8 +23,8 @@ export interface ThemeCache {
 }
 
 /** Native window / boot fallbacks when no measured background is cached. */
-export const FALLBACK_BG_DARK = '#0a0c19'
-export const FALLBACK_BG_LIGHT = '#f8f8fc'
+export const FALLBACK_BG_DARK = '#1c1d22'
+export const FALLBACK_BG_LIGHT = '#f4f3f0'
 
 export const DEFAULT_THEME_CACHE: ThemeCache = { mode: 'system', colorTheme: '', reduceTransparency: 'system' }
 

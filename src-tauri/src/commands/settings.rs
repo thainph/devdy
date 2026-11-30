@@ -172,9 +172,9 @@ pub fn window_background_rgb(theme: &str, os_dark: bool) -> (u8, u8, u8) {
         _ => os_dark,
     };
     if dark {
-        (0x0a, 0x0c, 0x19)
+        (0x1c, 0x1d, 0x22)
     } else {
-        (0xf8, 0xf8, 0xfc)
+        (0xf4, 0xf3, 0xf0)
     }
 }
 
@@ -325,8 +325,8 @@ mod tests {
 
     #[test]
     fn window_background_follows_explicit_theme_then_os() {
-        let dark = (0x0a, 0x0c, 0x19);
-        let light = (0xf8, 0xf8, 0xfc);
+        let dark = (0x1c, 0x1d, 0x22);
+        let light = (0xf4, 0xf3, 0xf0);
         assert_eq!(window_background_rgb("dark", false), dark);
         assert_eq!(window_background_rgb("light", true), light);
         assert_eq!(window_background_rgb("system", true), dark);
