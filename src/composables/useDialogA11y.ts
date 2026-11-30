@@ -29,9 +29,9 @@ function focusables(root: HTMLElement): HTMLElement[] {
   )
 }
 
-/** A menu / listbox popup that is open outside `panel` and should get Escape first. */
+/** A menu / listbox / radix popover open outside `panel` that should get Escape first. */
 function popupOwnsEscape(panel: HTMLElement | null): boolean {
-  return [...document.querySelectorAll('[role="menu"], [role="listbox"]')].some(
+  return [...document.querySelectorAll('[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]')].some(
     (el) => !panel?.contains(el) && el.getClientRects().length > 0,
   )
 }
