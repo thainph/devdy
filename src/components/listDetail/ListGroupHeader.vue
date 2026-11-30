@@ -31,7 +31,7 @@ const { t } = useI18n()
 </script>
 
 <template>
-  <div class="list-group-header group/folder sticky top-0 z-[1] flex items-center gap-1 bg-sidebar/90 pr-1 backdrop-blur-sm">
+  <div class="list-group-header group/folder sticky top-0 z-[1] flex items-center gap-1 bg-sidebar/95 pr-1">
     <button
       type="button"
       class="flex min-w-0 flex-1 items-center gap-1 px-1.5 pb-1 pt-2 text-left text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"

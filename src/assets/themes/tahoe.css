@@ -125,7 +125,8 @@
     radial-gradient(70% 60% at 0% 0%, color-mix(in oklab, hsl(var(--primary)) 30%, hsl(var(--background))) 0%, transparent 70%),
     radial-gradient(60% 55% at 100% 10%, color-mix(in oklab, hsl(var(--aurora-1)) 35%, hsl(var(--background))) 0%, transparent 70%),
     radial-gradient(80% 70% at 70% 100%, color-mix(in oklab, hsl(var(--aurora-2)) 30%, hsl(var(--background))) 0%, transparent 72%);
-  background-attachment: fixed;
+  /* No background-attachment: fixed — the shell already fills the window, and
+   * a fixed background pushes WebKit onto its slow repaint-on-scroll path. */
   /* --wallpaper-grain: dither layer set by low-dpi.css on 1x screens. */
   background-size: 64px 64px, auto, auto, auto;
 }
@@ -219,19 +220,27 @@
 [data-theme='tahoe'] .app-window .list-sidebar {
   margin: 8px 0 8px 8px;
 }
-/* Sticky group headers (listDetail/ListGroupHeader): frosted, not a solid band. */
+/* --- Scrolling content: no backdrop-filter --------------------------------
+ * Only fixed chrome (panes, sidebars, popovers, modals) samples the wallpaper.
+ * Anything that moves with a scroller — cards, outline buttons, segmented
+ * lenses, sticky group headers — would be a backdrop root re-blurred on every
+ * scroll frame, which is what made lists stutter. Inside a glass pane or over
+ * the smooth wallpaper the translucent fill alone looks the same. */
+
+/* Sticky group headers (listDetail/ListGroupHeader): the pane's own tint, near
+ * opaque so rows passing under it don't read through. */
 [data-theme='tahoe'] .app-shell .list-sidebar .list-group-header {
-  background-color: transparent;
-  backdrop-filter: var(--tahoe-blur);
-  -webkit-backdrop-filter: var(--tahoe-blur);
+  background-color: color-mix(in oklab, hsl(var(--sidebar)) 92%, transparent);
+}
+/* Inbox group headers sit on the wallpaper: the sheet material. */
+[data-theme='tahoe'] .inbox-group-header {
+  background-color: var(--tahoe-sheet);
 }
 
 /* --- Surfaces -------------------------------------------------------------- */
 [data-theme='tahoe'] .ui-card {
   border-radius: 16px;
   background-color: var(--tahoe-surface);
-  backdrop-filter: var(--tahoe-blur);
-  -webkit-backdrop-filter: var(--tahoe-blur);
   border-color: var(--tahoe-hairline);
   box-shadow: inset 0 1px 0 var(--tahoe-specular), var(--tahoe-shadow);
 }
@@ -348,8 +357,6 @@
 /* Outline + subtle: clear glass capsule. */
 [data-theme='tahoe'] :is(.ui-btn-outline, .ui-btn-subtle) {
   background-color: var(--tahoe-clear);
-  backdrop-filter: var(--tahoe-blur);
-  -webkit-backdrop-filter: var(--tahoe-blur);
   border-color: var(--tahoe-hairline);
   color: hsl(var(--foreground));
   box-shadow: inset 0 1px 0 var(--tahoe-specular), 0 1px 2px rgba(0, 0, 0, 0.05);
@@ -423,8 +430,6 @@
 }
 [data-theme='tahoe'] .ui-segmented .is-active {
   background-color: var(--tahoe-clear-hover);
-  backdrop-filter: var(--tahoe-blur);
-  -webkit-backdrop-filter: var(--tahoe-blur);
   box-shadow:
     inset 0 1px 0 var(--tahoe-specular),
     0 0 0 0.5px var(--tahoe-hairline),
@@ -770,9 +775,8 @@
   /* .run-body's 6px padding already sets it off the pane edge. */
   border-top-width: 0;
   border-radius: 14px;
+  /* No blur: it already sits on the glass pane, right under the scrolling log. */
   background-color: var(--tahoe-surface);
-  backdrop-filter: var(--tahoe-blur);
-  -webkit-backdrop-filter: var(--tahoe-blur);
   box-shadow:
     inset 0 1px 0 var(--tahoe-specular),
     inset 0 0 0 0.5px var(--tahoe-rim),

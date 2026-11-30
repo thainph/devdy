@@ -281,12 +281,13 @@
       radial-gradient(48% 48% at 78% 96%, hsl(var(--aurora-1) / 0.18), transparent 72%),
       radial-gradient(42% 42% at 22% 100%, hsl(var(--aurora-2) / 0.12), transparent 72%);
   }
-  /* Frosted glass surface — translucent fill + blur so the aurora shows through.
-   * Use on floating panels/cards; pair with a border for the lit glass edge. */
+  /* Glass surface — translucent fill over the window background. Pair with a
+   * border for the lit glass edge. No backdrop-filter: cards sit inside
+   * scrolling lists, and every blurred card is a backdrop root WebKit must
+   * re-blur on each scroll frame — that was the scroll jank. Over a flat or
+   * smooth-gradient background the blur was invisible anyway. */
   .glass {
     background-color: hsl(var(--card) / 0.7);
-    backdrop-filter: blur(16px) saturate(1.4);
-    -webkit-backdrop-filter: blur(16px) saturate(1.4);
   }
 
   ::-webkit-scrollbar {

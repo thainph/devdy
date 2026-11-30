@@ -1526,10 +1526,21 @@ function captureScrollAnchor() {
   // If pinned to the bottom, keep it pinned — no element anchor needed.
   if (stickToBottom.value) { scrollAnchor = { bottom: true }; return }
   const top = el.getBoundingClientRect().top
-  for (const node of outputBlocks(el)) {
-    const r = node.getBoundingClientRect()
+  // Runs every scroll frame: binary-search the first block reaching the
+  // viewport top (blocks are stacked, so bottoms only grow) instead of reading
+  // the rect of every block above it in a long log.
+  const blocks = outputBlocks(el)
+  let lo = 0
+  let hi = blocks.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (blocks[mid].getBoundingClientRect().bottom >= top) hi = mid
+    else lo = mid + 1
+  }
+  for (let i = lo; i < blocks.length; i++) {
+    const r = blocks[i].getBoundingClientRect()
     if (r.height > 0 && r.bottom >= top) {
-      scrollAnchor = { el: node, offset: r.top - top }
+      scrollAnchor = { el: blocks[i], offset: r.top - top }
       return
     }
   }
