@@ -52,5 +52,11 @@ export default defineConfigWithVueTs(
     files: ['src/components/ui/**/*.vue'],
     rules: { 'vue/multi-word-component-names': 'off' },
   },
+  // Intentionally-unused function arguments are prefixed with _ by convention.
+  {
+    rules: {
+      '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
+    },
+  },
   skipFormatting,
 )

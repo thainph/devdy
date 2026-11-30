@@ -1,4 +1,4 @@
-// Unit tests for lib/colorThemes.ts (palette registry) — every registered id
+// Unit tests for lib/colorThemes.ts (palette registry) — the registered theme
 // has CSS and an i18n name in both locales.
 // Run: node --test src/lib/__tests__/colorThemes.test.mjs
 import { test } from 'node:test'
@@ -10,13 +10,14 @@ import { COLOR_THEMES, colorThemeLabelKey, resolveColorTheme } from '../colorThe
 const src = fileURLToPath(new URL('../../', import.meta.url))
 const mainCss = readFileSync(`${src}assets/base.css`, 'utf8')
 
-test('ids are unique and default comes first', () => {
+test('tahoe is the only theme and comes first', () => {
   assert.equal(new Set(COLOR_THEMES).size, COLOR_THEMES.length)
-  assert.equal(COLOR_THEMES[0], 'default')
+  assert.equal(COLOR_THEMES[0], 'tahoe')
+  assert.deepEqual([...COLOR_THEMES], ['tahoe'])
 })
 
-test('every named theme has light and dark CSS blocks', () => {
-  for (const id of COLOR_THEMES.filter((t) => t !== 'default')) {
+test('tahoe has light and dark CSS blocks and is imported by base.css', () => {
+  for (const id of COLOR_THEMES) {
     const file = `${src}assets/themes/${id}.css`
     const css = existsSync(file) ? readFileSync(file, 'utf8') : mainCss
     assert.ok(css.includes(`[data-theme='${id}']:not(.dark)`), `${id} light`)
@@ -36,37 +37,30 @@ test('every theme has a name in en and vi', () => {
 })
 
 test('label key capitalizes the id', () => {
-  assert.equal(colorThemeLabelKey('warmnight'), 'settings.general.colorWarmnight')
+  assert.equal(colorThemeLabelKey('tahoe'), 'settings.general.colorTahoe')
 })
 
-test('only default, contrast, warmnight and tahoe remain', () => {
-  assert.deepEqual([...COLOR_THEMES].sort(), ['contrast', 'default', 'tahoe', 'warmnight'])
-})
-
-test('resolveColorTheme keeps known palettes and sends the rest to default', () => {
-  for (const id of COLOR_THEMES) assert.equal(resolveColorTheme(id), id)
-  for (const gone of ['macos', 'graphite', 'crt', 'midautumn', 'monokai', 'tokyonight', 'nord']) {
-    assert.equal(resolveColorTheme(gone), 'default', gone)
-  }
-  for (const junk of ['', 'Tahoe', 'nope', null, undefined, 3]) assert.equal(resolveColorTheme(junk), 'default')
-})
-
-test('retired palettes leave no CSS, i18n name or migration gap behind', () => {
-  const migration = readFileSync(`${src}../src-tauri/migrations/0086_retire_color_themes.sql`, 'utf8')
-  for (const gone of ['macos', 'graphite', 'crt', 'midautumn', 'monokai', 'tokyonight', 'nord']) {
-    assert.ok(!existsSync(`${src}assets/themes/${gone}.css`), gone)
-    assert.ok(!mainCss.includes(`[data-theme='${gone}']`), gone)
-    assert.ok(migration.includes(`'${gone}'`), `migration ${gone}`)
-    for (const loc of ['en', 'vi']) {
-      const general = JSON.parse(readFileSync(`${src}i18n/locales/${loc}/settings.json`, 'utf8')).general
-      assert.equal(general[colorThemeLabelKey(gone).replace('settings.general.', '')], undefined, `${loc} ${gone}`)
-    }
+test('resolveColorTheme always returns tahoe', () => {
+  for (const v of ['tahoe', 'default', 'contrast', 'warmnight', 'macos', 'nord', '', 'Tahoe', null, undefined, 3]) {
+    assert.equal(resolveColorTheme(v), 'tahoe', String(v))
   }
 })
 
-test('index.html boot script allows exactly the named palettes', () => {
+test('retired palettes leave no CSS behind', () => {
+  for (const gone of ['default', 'contrast', 'warmnight', 'macos', 'graphite', 'crt', 'midautumn', 'monokai', 'tokyonight', 'nord']) {
+    assert.ok(!existsSync(`${src}assets/themes/${gone}.css`), `${gone}.css should not exist`)
+    assert.ok(!mainCss.includes(`[data-theme='${gone}']`), `no ${gone} blocks in base.css`)
+  }
+})
+
+test('migration 0087 sets color_theme to tahoe', () => {
+  const migration = readFileSync(`${src}../src-tauri/migrations/0087_tahoe_only_theme.sql`, 'utf8')
+  assert.ok(migration.includes("'tahoe'"), 'migration mentions tahoe')
+  assert.ok(migration.includes("color_theme"), 'migration mentions color_theme')
+})
+
+test('index.html boot script always sets data-theme=tahoe', () => {
   const html = readFileSync(`${src}../index.html`, 'utf8')
-  const line = html.split('\n').find((l) => l.includes("setAttribute('data-theme'"))
-  const ids = [...line.matchAll(/t === '([a-z0-9-]+)'/g)].map((m) => m[1]).sort()
-  assert.deepEqual(ids, COLOR_THEMES.filter((t) => t !== 'default').sort())
+  // The new boot script uses setAttribute('data-theme', 'tahoe') directly
+  assert.ok(html.includes("'data-theme', 'tahoe'"), "boot script sets data-theme=tahoe")
 })
