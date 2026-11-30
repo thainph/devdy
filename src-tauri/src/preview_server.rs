@@ -9,6 +9,7 @@ use axum::{
     Router,
 };
 use rand::RngCore;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use std::{
     collections::HashMap,
     path::{Component, Path, PathBuf},
@@ -16,6 +17,9 @@ use std::{
 };
 
 /// Lazily initialized server and its root-scoped tokens.
+/// Prefix read for charset detection.
+const SNIFF_BYTES: usize = 64 * 1024;
+
 #[derive(Default)]
 pub struct PreviewServer {
     inner: tokio::sync::Mutex<Option<Server>>,
@@ -252,27 +256,43 @@ async fn serve(State(state): State<ServerState>, req: Request) -> Response {
             return response(StatusCode::FORBIDDEN);
         }
     }
-    let bytes = match tokio::fs::read(&target).await {
-        Ok(b) => b,
+    let size = match tokio::fs::metadata(&target).await {
+        Ok(m) => m.len() as usize,
+        Err(_) => return response(StatusCode::NOT_FOUND),
+    };
+    let mut file = match tokio::fs::File::open(&target).await {
+        Ok(f) => f,
         Err(_) => return response(StatusCode::NOT_FOUND),
     };
     let mime = mime(&target);
     let is_html = mime == "text/html";
-    let content_type = if (mime.starts_with("text/")
+    let is_text = mime.starts_with("text/")
         || matches!(
             mime,
             "application/javascript" | "application/json" | "image/svg+xml"
-        ))
-        && !(is_html && encoding::html_encoding(&bytes).is_some())
-    {
-        format!(
-            "{mime}; charset={}",
-            encoding::detect(&bytes, is_html).encoding.name()
-        )
+        );
+    let content_type = if is_text {
+        // Charset detection only needs a prefix; never buffer the whole file.
+        let mut sample = Vec::with_capacity(SNIFF_BYTES.min(size));
+        if (&mut file)
+            .take(SNIFF_BYTES as u64)
+            .read_to_end(&mut sample)
+            .await
+            .is_err()
+        {
+            return response(StatusCode::NOT_FOUND);
+        }
+        if is_html && encoding::html_encoding(&sample).is_some() {
+            mime.to_string()
+        } else {
+            format!(
+                "{mime}; charset={}",
+                encoding::detect(&sample, is_html).encoding.name()
+            )
+        }
     } else {
         mime.to_string()
     };
-    let size = bytes.len();
     let range = req
         .headers()
         .get(header::RANGE)
@@ -292,20 +312,25 @@ async fn serve(State(state): State<ServerState>, req: Request) -> Response {
     } else {
         (StatusCode::OK, 0, size.saturating_sub(1))
     };
-    let body = if size == 0 {
-        Vec::new()
-    } else {
-        bytes[start..=end].to_vec()
-    };
+    let len = if size == 0 { 0 } else { end - start + 1 };
+    if file
+        .seek(std::io::SeekFrom::Start(start as u64))
+        .await
+        .is_err()
+    {
+        return response(StatusCode::NOT_FOUND);
+    }
+    let body = Body::from_stream(tokio_util::io::ReaderStream::new(file.take(len as u64)));
     let mut r = Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_LENGTH, len)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CACHE_CONTROL, "no-store");
     if status == StatusCode::PARTIAL_CONTENT {
         r = r.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
     }
-    r.body(Body::from(body)).unwrap()
+    r.body(body).unwrap()
 }
 
 fn response(status: StatusCode) -> Response {
@@ -471,6 +496,7 @@ mod tests {
             .await;
         assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
         assert_eq!(r.headers()[header::CONTENT_RANGE], "bytes 0-99/200");
+        assert_eq!(r.headers()[header::CONTENT_LENGTH], "100");
         assert_eq!(r.headers()[header::ACCEPT_RANGES], "bytes");
         assert_eq!(
             axum::body::to_bytes(r.into_body(), 1000)
