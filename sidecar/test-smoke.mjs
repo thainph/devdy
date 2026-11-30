@@ -48,7 +48,7 @@ const HARD_TIMEOUT = setTimeout(() => {
   finish(2)
 }, 150_000)
 
-function finish(code) {
+function finish() {
   clearTimeout(HARD_TIMEOUT)
   const fileOk = fs.existsSync(outFile)
   const content = fileOk ? fs.readFileSync(outFile, 'utf8').trim() : '(missing)'

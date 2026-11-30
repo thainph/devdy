@@ -499,7 +499,6 @@ async function handleOpenInFolder(project: { path: string }) {
                 size="icon-sm"
                 :title="t('projects.radar')"
                 :aria-label="t('projects.radar')"
-                :aria-label="t('projects.radar')"
                 @click="openSurface('radar', { project: project.id })"
               >
                 <Radar class="h-3.5 w-3.5" :stroke-width="1.75" />
