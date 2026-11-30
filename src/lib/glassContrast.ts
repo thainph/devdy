@@ -1,9 +1,9 @@
 // Contrast of text on translucent ("glass") surfaces: a skin's surface colors
 // are composited over the layers that can sit behind them (wallpaper, pane),
 // so the WCAG check runs on the color the eye actually sees. Pure; used by
-// themeContrast.test.mjs for the Tahoe skin.
+// tahoePalette.ts (to keep every tone / softness at AA) and its tests.
 
-import { parseHsl, type Rgb } from './themeContrast.ts'
+import { contrastRatio, parseHsl, type Rgb } from './themeContrast.ts'
 
 export type Rgba = [number, number, number, number]
 type Tokens = Record<string, string>
@@ -32,16 +32,45 @@ export function parseSkinVars(css: string, id: string): { light: Tokens; dark: T
   return { light: { ...base }, dark: { ...base, ...dark } }
 }
 
-/** `rgba(r, g, b, a)` / `rgb(…)` / `hsl(var(--token) / a)` / `hsl(var(--token))` → RGBA. */
+/** `var(--name)` / `var(--name, fallback)` references replaced from `tokens`, recursively. */
+export function substituteVars(value: string, tokens: Tokens, depth = 0): string {
+  if (depth > 8) throw new Error(`var() cycle in "${value}"`)
+  let out = ''
+  let i = 0
+  for (;;) {
+    const at = value.indexOf('var(', i)
+    if (at < 0) return out + value.slice(i)
+    // Matching paren (fallbacks may hold nested parens).
+    let depthP = 0
+    let end = at + 3
+    for (; end < value.length; end++) {
+      if (value[end] === '(') depthP++
+      else if (value[end] === ')' && --depthP === 0) break
+    }
+    const inner = value.slice(at + 4, end)
+    const comma = inner.indexOf(',')
+    const name = (comma < 0 ? inner : inner.slice(0, comma)).trim().replace(/^--/, '')
+    const fallback = comma < 0 ? undefined : inner.slice(comma + 1).trim()
+    const resolved = tokens[name] ?? fallback
+    if (resolved === undefined) throw new Error(`unknown token --${name}`)
+    out += value.slice(i, at) + substituteVars(resolved, tokens, depth + 1)
+    i = end + 1
+  }
+}
+
+/**
+ * `rgba(r, g, b, a)` / `rgb(…)` / `hsl(H S% L% / a)` / `hsl(var(--token) / a)` /
+ * `hsl(var(--token) / var(--alpha))` → RGBA.
+ */
 export function parseCssColor(value: string, tokens: Tokens): Rgba {
-  const v = value.trim()
+  const v = substituteVars(value.trim(), tokens)
   const rgb = v.match(/^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+))?\s*\)$/)
   if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3]), rgb[4] === undefined ? 1 : Number(rgb[4])]
-  const hsl = v.match(/^hsl\(\s*var\(--([\w-]+)\)\s*(?:\/\s*([\d.]+))?\s*\)$/)
+  const hsl = v.match(/^hsl\(\s*(-?[\d.]+\s+[\d.]+%\s+[\d.]+%)\s*(?:\/\s*([\d.]+))?\s*(?:\/\s*([\d.]+))?\s*\)$/)
   if (hsl) {
-    const token = tokens[hsl[1]]
-    if (token === undefined) throw new Error(`unknown token --${hsl[1]}`)
-    return [...parseHsl(token), hsl[2] === undefined ? 1 : Number(hsl[2])] as Rgba
+    // A token that already carries an alpha ("H S% L% / a") times the outer one.
+    const a = (hsl[2] === undefined ? 1 : Number(hsl[2])) * (hsl[3] === undefined ? 1 : Number(hsl[3]))
+    return [...parseHsl(hsl[1]), a] as Rgba
   }
   throw new Error(`unsupported color: "${value}"`)
 }
@@ -89,9 +118,96 @@ export function mixOklab(a: Rgb, b: Rgb, pct: number): Rgb {
   return fromOklab([0, 1, 2].map((i) => la[i] * p + lb[i] * (1 - p)) as [number, number, number])
 }
 
-/** `color-mix(in oklab, hsl(var(--token)) NN%, …)` stops of one rule body, as `[token, pct]`. */
-export function wallpaperTints(ruleBody: string): [string, number][] {
-  return [...ruleBody.matchAll(/color-mix\(in oklab, hsl\(var\(--([\w-]+)\)\) ([\d.]+)%/g)].map(
-    (m) => [m[1], Number(m[2])] as [string, number],
+/**
+ * `color-mix(in oklab, hsl(var(--token)) NN%, …)` stops of one rule body, as
+ * `[token, pct]`; the percentage may itself be a `var(--name)` (returned as-is).
+ */
+export function wallpaperTints(ruleBody: string): [string, string][] {
+  return [...ruleBody.matchAll(/color-mix\(in oklab, hsl\(var\(--([\w-]+)\)\) ([\d.]+%|var\(--[\w-]+\))/g)].map(
+    (m) => [m[1], m[2]] as [string, string],
   )
+}
+
+// --- Tahoe glass ------------------------------------------------------------
+
+/**
+ * The translucent fills of the Tahoe skin, exactly as tahoe.css declares them:
+ * the fill colour is a token, the opacity a `--tahoe-*-alpha` var that
+ * tahoePalette.ts sets per tone / softness / contrast. (accessibility.css swaps
+ * these five for opaque fills under Reduce transparency, which is why the
+ * runtime only ever sets the alphas.)
+ */
+export const TAHOE_GLASS: Readonly<Record<'pane' | 'surface' | 'menu' | 'sheet' | 'read', string>> = {
+  pane: 'hsl(var(--sidebar) / var(--tahoe-pane-alpha))',
+  surface: 'hsl(var(--card) / var(--tahoe-surface-alpha))',
+  menu: 'hsl(var(--popover) / var(--tahoe-menu-alpha))',
+  sheet: 'hsl(var(--popover) / var(--tahoe-sheet-alpha))',
+  read: 'hsl(var(--card) / var(--tahoe-read-alpha))',
+}
+
+/** Wallpaper gradients of `.app-shell`: [tint token, mix-percentage var], each mixed toward --background. */
+export const TAHOE_WALLPAPER: readonly [string, string][] = [
+  ['primary', 'tahoe-wall-primary'],
+  ['aurora-1', 'tahoe-wall-aurora-1'],
+  ['aurora-2', 'tahoe-wall-aurora-2'],
+]
+
+/** macOS accents (System Settings → Appearance → Accent color) the runtime may put on --primary. */
+export const MAC_ACCENTS: Readonly<Record<string, Rgb>> = {
+  blue: [0, 122, 255],
+  purple: [165, 80, 167],
+  pink: [247, 79, 158],
+  red: [255, 82, 89],
+  orange: [247, 130, 27],
+  yellow: [255, 199, 0],
+  green: [98, 186, 70],
+  graphite: [140, 140, 140],
+}
+
+/**
+ * The wallpaper's plain background plus the opaque centre of each tinted
+ * gradient — the most tinted points glass can sit over. `tokens` are bare
+ * names (no `--`), with `primary` resolved to a triplet.
+ */
+export function tahoeWallpaperPoints(tokens: Tokens): Rgb[] {
+  const bg = parseHsl(tokens.background)
+  return [
+    bg,
+    ...TAHOE_WALLPAPER.map(([tok, pctVar]) => mixOklab(parseHsl(tokens[tok]), bg, parseFloat(tokens[pctVar]))),
+  ]
+}
+
+/**
+ * Every composited Tahoe glass layer text can sit on, over every wallpaper
+ * point: name → opaque RGB. Names starting with `read` are the reading
+ * surfaces (session log, list detail).
+ */
+export function tahoeGlassLayers(tokens: Tokens): Record<string, Rgb> {
+  const color = (name: keyof typeof TAHOE_GLASS | 'clear' | 'clear-hover') =>
+    parseCssColor(name === 'clear' || name === 'clear-hover' ? tokens[`tahoe-${name}`] : TAHOE_GLASS[name], tokens)
+  const fill = parseHsl(tokens.primary)
+  const out: Record<string, Rgb> = {}
+  for (const [w, wall] of tahoeWallpaperPoints(tokens).entries()) {
+    const pane = over(color('pane'), wall)
+    out[`read on wallpaper #${w}`] = over(color('read'), wall)
+    out[`read on pane #${w}`] = over(color('read'), pane)
+    out[`wallpaper #${w}`] = wall
+    out[`pane #${w}`] = pane
+    out[`clear on pane #${w}`] = over(color('clear'), pane)
+    out[`clear-hover on pane #${w}`] = over(color('clear-hover'), pane)
+    out[`surface on pane #${w}`] = over(color('surface'), pane)
+    // What can sit under a menu / sheet: the wallpaper, a pane, a solid accent fill.
+    for (const [i, u] of [wall, pane, fill].entries()) {
+      out[`menu over #${w}.${i}`] = over(color('menu'), u)
+      out[`sheet over #${w}.${i}`] = over(color('sheet'), u)
+    }
+  }
+  return out
+}
+
+/** Lowest contrast of `fg` against any of `surfaces`. */
+export function minContrast(fg: Rgb, surfaces: Iterable<Rgb>): number {
+  let min = Infinity
+  for (const s of surfaces) min = Math.min(min, contrastRatio(fg, s))
+  return min
 }

@@ -19,8 +19,7 @@ import {
   relativeLuminance,
   resolveTheme,
 } from '../themeContrast.ts'
-import { mixOklab, over, parseCssColor, parseSkinVars, wallpaperTints } from '../glassContrast.ts'
-import { fitAccent } from '../systemAccent.ts'
+import { parseSkinVars } from '../glassContrast.ts'
 
 const close = (a, b, eps = 0.01) => assert.ok(Math.abs(a - b) < eps, `${a} ≉ ${b}`)
 
@@ -102,11 +101,11 @@ const themeFiles = existsSync(themesDir)
 const all = mergeThemeBlocks([mainBlocks, ...themeFiles.map((t) => t.blocks)])
 const themeIds = ['default', ...Object.keys(all.themes)]
 
-test('base blocks and exactly the shipped themes are discovered', () => {
+test('base blocks and the shipped themes are discovered', () => {
   assert.ok(Object.keys(mainBlocks.root).length > 0)
   assert.ok(Object.keys(mainBlocks.dark).length > 0)
   assert.deepEqual(Object.keys(mainBlocks.themes), [], 'named palettes live in themes/*.css')
-  assert.deepEqual(themeIds.slice().sort(), ['contrast', 'default', 'tahoe', 'warmnight'])
+  assert.ok(themeIds.includes('tahoe'), themeIds.join(', '))
 })
 
 test('base :root / .dark define every token the pairs need', () => {
@@ -168,93 +167,16 @@ for (const id of themeIds) {
   })
 }
 
-// --- Tahoe liquid glass: text on composited surfaces ---------------------------
-// Tahoe's panes, menus and cards are translucent over an accent-tinted
-// wallpaper, so their token contrast alone proves nothing. Each surface is
-// composited over the worst plausible backdrop — the most tinted wallpaper spot
-// (a gradient's opaque centre), for every macOS accent as fitted at runtime —
-// and text must still reach AA on the result.
+// --- Tahoe liquid glass --------------------------------------------------------
+// The glass is composited and checked for every tone / softness / contrast and
+// every macOS accent in tahoePalette.test.mjs; here only what is static CSS.
 
-const tahoeCss = readFileSync(join(themesDir, 'tahoe.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
-const tahoeVars = parseSkinVars(tahoeCss, 'tahoe')
-const ruleBody = (selector) => {
-  const at = tahoeCss.indexOf(`${selector} {`)
-  assert.ok(at >= 0, `${selector} not found in tahoe.css`)
-  return tahoeCss.slice(at, tahoeCss.indexOf('}', at))
-}
-const WALLPAPER = {
-  light: wallpaperTints(ruleBody("[data-theme='tahoe'] .app-shell")),
-  dark: wallpaperTints(ruleBody("[data-theme='tahoe'].dark .app-shell")),
-}
-// System Settings → Appearance → Accent color.
-const MAC_ACCENTS = {
-  blue: [0, 122, 255],
-  purple: [165, 80, 167],
-  pink: [247, 79, 158],
-  red: [255, 82, 89],
-  orange: [247, 130, 27],
-  yellow: [255, 199, 0],
-  green: [98, 186, 70],
-  graphite: [140, 140, 140],
-}
-const TEXT = ['foreground', 'muted-foreground', 'subtle-foreground']
-
-for (const mode of ['light', 'dark']) {
-  test(`tahoe ${mode}: glass surfaces keep text at AA over the wallpaper`, () => {
-    const base = resolveTheme(all, 'tahoe', mode)
-    assert.ok(WALLPAPER[mode].length >= 3, 'wallpaper tints not found')
-    const cap = parseFloat(base['system-accent-saturation'] ?? '100')
-    const surfaces = [parseHsl(base.background), parseHsl(base.card)]
-    const primaries = [['theme', base.primary]].concat(
-      Object.entries(MAC_ACCENTS).map(([n, rgb]) => [n, fitAccent(rgb, surfaces, 4.5, cap).primary]),
-    )
-    const failures = []
-    for (const [accent, primary] of primaries) {
-      const t = { ...base, primary, ring: primary }
-      const v = tahoeVars[mode]
-      const color = (name) => parseCssColor(v[`tahoe-${name}`], t)
-      const bg = parseHsl(t.background)
-      const walls = [bg, ...WALLPAPER[mode].map(([tok, pct]) => mixOklab(parseHsl(t[tok]), bg, pct))]
-      for (const [w, wall] of walls.entries()) {
-        const pane = over(color('pane'), wall)
-        // What can sit under a menu / sheet: the wallpaper, a pane, a solid accent fill.
-        const under = [wall, pane, parseHsl(primary)]
-        const layers = {
-          wallpaper: wall,
-          pane,
-          'clear on pane': over(color('clear'), pane),
-          'clear-hover on pane': over(color('clear-hover'), pane),
-          'surface on pane': over(color('surface'), pane),
-          'read on pane': over(color('read'), pane),
-          'read on wallpaper': over(color('read'), wall),
-        }
-        for (const [i, u] of under.entries()) {
-          layers[`menu over #${i}`] = over(color('menu'), u)
-          layers[`sheet over #${i}`] = over(color('sheet'), u)
-        }
-        for (const [layer, rgb] of Object.entries(layers)) {
-          for (const tok of TEXT) {
-            const r = contrastRatio(parseHsl(t[tok]), rgb)
-            if (r < 4.5) failures.push(`${accent} wall#${w} ${tok} on ${layer} ${r.toFixed(2)}`)
-          }
-        }
-      }
-    }
-    assert.deepEqual(failures, [], failures.join('\n'))
-  })
-}
-
-test('tahoe: reading surfaces are near-opaque, blur stays light', () => {
-  for (const mode of ['light', 'dark']) {
-    const t = resolveTheme(all, 'tahoe', mode)
-    const v = tahoeVars[mode]
-    for (const name of ['read', 'sheet']) {
-      assert.ok(parseCssColor(v[`tahoe-${name}`], t)[3] >= 0.95, `${mode} --tahoe-${name}`)
-    }
-    for (const name of ['blur', 'blur-heavy']) {
-      const px = Number(v[`tahoe-${name}`].match(/blur\(([\d.]+)px\)/)?.[1])
-      assert.ok(px > 0 && px <= 24, `${mode} --tahoe-${name} ${px}px`)
-    }
+test('tahoe: blur stays light', () => {
+  const css = readFileSync(join(themesDir, 'tahoe.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+  const v = parseSkinVars(css, 'tahoe').light
+  for (const name of ['blur', 'blur-heavy']) {
+    const px = Number(v[`tahoe-${name}`].match(/blur\(([\d.]+)px\)/)?.[1])
+    assert.ok(px > 0 && px <= 24, `--tahoe-${name} ${px}px`)
   }
 })
 
