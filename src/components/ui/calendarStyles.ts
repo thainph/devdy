@@ -6,7 +6,7 @@ import { controlHeight, controlSize } from './controlStyles'
 /** Trigger button: same box as AppSelect's default variant. */
 export const pickerTrigger = (size: keyof typeof controlSize) => [
   // `ui-field`: themed like Input / AppSelect (src/assets/themes).
-  'ui-field inline-flex items-center gap-2 rounded-md border border-border bg-background text-foreground transition-colors cursor-pointer select-none',
+  'ui-field inline-flex items-center gap-2 rounded-md border border-input-border bg-background text-foreground transition-colors cursor-pointer select-none',
   'hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
   'disabled:opacity-50 disabled:cursor-not-allowed data-[state=open]:border-ring data-[state=open]:ring-1 data-[state=open]:ring-ring',
   controlSize[size],
@@ -29,7 +29,7 @@ export const calendarCell = 'p-0 text-center'
 const cellBase =
   'relative inline-flex h-8 w-8 items-center justify-center text-xs text-foreground transition-colors cursor-pointer ' +
   'hover:bg-accent focus:outline-none focus-visible:ring-1 focus-visible:ring-ring ' +
-  'data-[outside-view]:text-muted-foreground/40 ' +
+  'data-[outside-view]:text-subtle-foreground ' +
   'data-[disabled]:text-muted-foreground/30 data-[disabled]:pointer-events-none ' +
   'data-[unavailable]:line-through data-[unavailable]:text-muted-foreground/30 ' +
   // Today: small dot under the number (flips to foreground colour when selected).

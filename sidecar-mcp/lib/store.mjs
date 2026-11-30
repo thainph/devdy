@@ -644,10 +644,11 @@ export function setTodoProject({ id, ids, scope = 'project', project } = {}) {
 function todoBusy(todoId, projectId) {
   const row = db()
     .prepare(
-      `SELECT 1 AS busy FROM todos t WHERE t.id = ?1 AND t.project_id IS NOT ?2 AND
+      `SELECT 1 AS busy FROM todos t WHERE t.id = ? AND t.project_id IS NOT ? AND
          EXISTS (SELECT 1 FROM todo_runs ir JOIN runs r ON r.id = ir.run_id
-                 WHERE ir.todo_id = ?1 AND ir.source = 'created_from_item' AND r.status IN ('running', 'fetched'))`,
+                 WHERE ir.todo_id = t.id AND ir.source = 'created_from_item' AND r.status IN ('running', 'fetched'))`,
     )
+    // Plain `?`: node:sqlite on Node 22 can't bind a reused `?NNN` parameter.
     .get(todoId, projectId);
   return !!row;
 }

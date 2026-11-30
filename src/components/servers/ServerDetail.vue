@@ -6,7 +6,7 @@
 // the props and later store refreshes (e.g. a test updating the status) never
 // overwrite what is being typed. Tests and deletes go through the host, which
 // also remembers each server's last test result while the screen lives.
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { open } from '@tauri-apps/plugin-dialog'
 import {
@@ -277,6 +277,8 @@ async function copySsh() {
 }
 
 const labelClass = 'text-[11px] font-medium text-muted-foreground uppercase tracking-wider'
+/** Prefix for the field / error-message ids that tie labels and errors to inputs. */
+const fid = useId()
 </script>
 
 <template>
@@ -315,26 +317,58 @@ const labelClass = 'text-[11px] font-medium text-muted-foreground uppercase trac
         <!-- Connection -->
         <DetailSection :title="t('servers.editor.connection')">
           <div class="space-y-1.5">
-            <label :class="labelClass">{{ t('servers.editor.label') }}</label>
-            <Input v-model="label" size="sm" :placeholder="t('servers.editor.labelPlaceholder')" />
-            <p v-if="fieldError('label')" class="text-[11px] text-destructive">{{ fieldError('label') }}</p>
+            <label :for="`${fid}-label`" :class="labelClass">{{ t('servers.editor.label') }}</label>
+            <Input
+              :id="`${fid}-label`"
+              v-model="label"
+              size="sm"
+              :placeholder="t('servers.editor.labelPlaceholder')"
+              :invalid="!!fieldError('label')"
+              :aria-describedby="fieldError('label') ? `${fid}-label-err` : undefined"
+            />
+            <p v-if="fieldError('label')" :id="`${fid}-label-err`" class="text-[11px] text-destructive">{{ fieldError('label') }}</p>
           </div>
           <div class="flex gap-3">
             <div class="flex-1 space-y-1.5">
-              <label :class="labelClass">{{ t('servers.editor.host') }}</label>
-              <Input v-model="host" size="sm" :placeholder="t('servers.editor.hostPlaceholder')" class="font-mono" />
-              <p v-if="fieldError('host')" class="text-[11px] text-destructive">{{ fieldError('host') }}</p>
+              <label :for="`${fid}-host`" :class="labelClass">{{ t('servers.editor.host') }}</label>
+              <Input
+                :id="`${fid}-host`"
+                v-model="host"
+                size="sm"
+                :placeholder="t('servers.editor.hostPlaceholder')"
+                class="font-mono"
+                :invalid="!!fieldError('host')"
+                :aria-describedby="fieldError('host') ? `${fid}-host-err` : undefined"
+              />
+              <p v-if="fieldError('host')" :id="`${fid}-host-err`" class="text-[11px] text-destructive">{{ fieldError('host') }}</p>
             </div>
             <div class="w-24 space-y-1.5">
-              <label :class="labelClass">{{ t('servers.editor.port') }}</label>
-              <Input v-model="port" size="sm" type="number" placeholder="22" class="font-mono" />
+              <label :for="`${fid}-port`" :class="labelClass">{{ t('servers.editor.port') }}</label>
+              <Input
+                :id="`${fid}-port`"
+                v-model="port"
+                size="sm"
+                type="number"
+                placeholder="22"
+                class="font-mono"
+                :invalid="!!fieldError('port')"
+                :aria-describedby="fieldError('port') ? `${fid}-port-err` : undefined"
+              />
             </div>
           </div>
-          <p v-if="fieldError('port')" class="-mt-1.5 text-[11px] text-destructive">{{ fieldError('port') }}</p>
+          <p v-if="fieldError('port')" :id="`${fid}-port-err`" class="-mt-1.5 text-[11px] text-destructive">{{ fieldError('port') }}</p>
           <div class="space-y-1.5">
-            <label :class="labelClass">{{ t('servers.editor.username') }}</label>
-            <Input v-model="username" size="sm" :placeholder="t('servers.editor.usernamePlaceholder')" class="font-mono" />
-            <p v-if="fieldError('username')" class="text-[11px] text-destructive">{{ fieldError('username') }}</p>
+            <label :for="`${fid}-user`" :class="labelClass">{{ t('servers.editor.username') }}</label>
+            <Input
+              :id="`${fid}-user`"
+              v-model="username"
+              size="sm"
+              :placeholder="t('servers.editor.usernamePlaceholder')"
+              class="font-mono"
+              :invalid="!!fieldError('username')"
+              :aria-describedby="fieldError('username') ? `${fid}-user-err` : undefined"
+            />
+            <p v-if="fieldError('username')" :id="`${fid}-user-err`" class="text-[11px] text-destructive">{{ fieldError('username') }}</p>
           </div>
         </DetailSection>
 
@@ -348,7 +382,7 @@ const labelClass = 'text-[11px] font-medium text-muted-foreground uppercase trac
             </p>
           </div>
           <div v-if="isKey" class="space-y-1.5">
-            <label :class="labelClass">{{ t('servers.editor.privateKeyFile') }}</label>
+            <span :class="labelClass">{{ t('servers.editor.privateKeyFile') }}</span>
             <div class="flex items-center gap-2">
               <div class="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md border border-border bg-muted/30 px-2.5 text-xs">
                 <KeyRound class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
@@ -373,6 +407,7 @@ const labelClass = 'text-[11px] font-medium text-muted-foreground uppercase trac
                 variant="ghost"
                 size="icon-sm"
                 :title="t('servers.editor.clearSelectedKey')"
+                :aria-label="t('servers.editor.clearSelectedKey')"
                 @click="privateKeySourcePath = ''"
               >
                 <X class="h-3.5 w-3.5" :stroke-width="1.75" />
@@ -384,8 +419,9 @@ const labelClass = 'text-[11px] font-medium text-muted-foreground uppercase trac
             </p>
           </div>
           <div v-if="isKey" class="space-y-1.5">
-            <label :class="labelClass">{{ t('servers.editor.passphrase') }}</label>
+            <label :for="`${fid}-pass`" :class="labelClass">{{ t('servers.editor.passphrase') }}</label>
             <Input
+              :id="`${fid}-pass`"
               v-model="passphrase"
               size="sm"
               type="password"
@@ -411,7 +447,7 @@ const labelClass = 'text-[11px] font-medium text-muted-foreground uppercase trac
               {{ tag }}
               <button
                 type="button"
-                class="flex h-4 w-4 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+                class="relative flex h-4 w-4 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground before:absolute before:-inset-1"
                 :title="t('common.remove')"
                 :aria-label="t('common.remove')"
                 @click="removeTag(tag)"

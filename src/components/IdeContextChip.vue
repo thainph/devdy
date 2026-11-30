@@ -26,8 +26,8 @@ function baseName(path: string): string {
       :class="[
         item.path ? 'cursor-pointer' : 'cursor-default',
         variant === 'inside'
-          ? 'text-foreground/55 hover:text-foreground/80'
-          : 'text-foreground/45 hover:text-foreground/70',
+          ? 'text-subtle-foreground hover:text-foreground/80'
+          : 'text-subtle-foreground hover:text-foreground/70',
       ]"
       :title="item.path ? 'Open ' + item.path : undefined"
       :disabled="!item.path"
@@ -38,7 +38,7 @@ function baseName(path: string): string {
         class="h-3 w-3 shrink-0 opacity-60"
         :stroke-width="1.75"
       />
-      <span class="uppercase tracking-wide text-[9px] font-semibold opacity-70">{{
+      <span class="uppercase tracking-wide text-[10px] font-semibold opacity-70">{{
         item.kind === 'selection' ? 'Selected' : 'Opened'
       }}</span>
       <span

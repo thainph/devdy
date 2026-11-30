@@ -18,6 +18,7 @@ export interface ColorThemeDef {
 export const COLOR_THEME_DEFS: readonly ColorThemeDef[] = [
   { id: 'default', group: 'basic' },
   { id: 'contrast', group: 'basic' },
+  { id: 'warmnight', group: 'basic' },
   { id: 'macos', group: 'macos', systemAccent: true },
   { id: 'tahoe', group: 'macos', systemAccent: true },
   { id: 'graphite', group: 'macos' },

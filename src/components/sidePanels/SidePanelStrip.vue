@@ -116,7 +116,6 @@ function countText(n: number): string {
         v-if="shown"
         :key="shown.id"
         class="side-pane relative flex w-full min-w-0 flex-col min-h-0"
-        role="region"
         :aria-label="t(shown.labelKey)"
       >
         <div v-if="isOpen" role="separator" aria-orientation="vertical" :aria-label="t('sidePanels.resize')" :title="t('sidePanels.resize')" class="absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize hover:bg-primary/30" :class="dragging && 'bg-primary/30'" @pointerdown="startResize" />
@@ -147,7 +146,7 @@ function countText(n: number): string {
         <component :is="p.icon" class="h-3.5 w-3.5" :stroke-width="1.75" />
         <span
           v-if="p.count != null"
-          class="absolute -bottom-0.5 -right-[3px] grid h-[13px] min-w-3.5 place-items-center rounded-full px-[3px] font-mono text-[9px] leading-none tabular-nums"
+          class="absolute -bottom-0.5 -right-[3px] grid h-[13px] min-w-3.5 place-items-center rounded-full px-[3px] font-mono text-[10px] leading-none tabular-nums"
           :class="p.id === openId ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'"
           aria-hidden="true"
         >{{ countText(p.count) }}</span>

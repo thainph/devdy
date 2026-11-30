@@ -130,9 +130,9 @@ onBeforeUnmount(() => stopWatch?.())
     <PopoverTrigger as-child>
       <button
         type="button"
-        class="flex items-center gap-1.5 rounded px-1 text-[10px] text-muted-foreground/70 hover:text-foreground"
+        class="flex items-center gap-1.5 rounded px-1 text-[10px] text-subtle-foreground hover:text-foreground"
         :class="floating && [
-          'fixed bottom-3 left-3 z-[90] border bg-background/95 p-1.5 shadow-lg backdrop-blur',
+          'remote-indicator-floating fixed bottom-3 left-3 z-[90] border bg-background/95 p-1.5 shadow-lg backdrop-blur',
           'border-success/40',
         ]"
         :title="tooltip"
@@ -215,7 +215,7 @@ onBeforeUnmount(() => stopWatch?.())
             {{ t('deviceSync.open') }}…
           </Button>
         </div>
-        <p v-if="lastSyncLabel" class="text-[10px] text-muted-foreground/80">{{ lastSyncLabel }}</p>
+        <p v-if="lastSyncLabel" class="text-[10px] text-muted-foreground">{{ lastSyncLabel }}</p>
 
         <button
           type="button"

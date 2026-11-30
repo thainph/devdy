@@ -60,11 +60,11 @@ export function runStatusIcon(status: string) {
 /** Status tint, mirroring StatusBadge's palette. */
 export function runStatusColorClass(status: string): string {
   switch (status) {
-    case 'running': return 'text-blue-500'
-    case 'done': return 'text-emerald-500'
-    case 'failed': return 'text-red-500'
-    case 'cancelled': return 'text-amber-500'
-    case 'fetched': return 'text-violet-500'
+    case 'running': return 'text-info'
+    case 'done': return 'text-success'
+    case 'failed': return 'text-destructive'
+    case 'cancelled': return 'text-warning'
+    case 'fetched': return 'text-primary'
     default: return 'text-muted-foreground'
   }
 }
@@ -72,11 +72,11 @@ export function runStatusColorClass(status: string): string {
 /** Solid dot colour for the same palette (the collapsed worker rail). */
 export function runStatusDotClass(status: string): string {
   switch (status) {
-    case 'running': return 'bg-blue-500'
-    case 'done': return 'bg-emerald-500'
-    case 'failed': return 'bg-red-500'
-    case 'cancelled': return 'bg-amber-500'
-    case 'fetched': return 'bg-violet-500'
+    case 'running': return 'bg-info'
+    case 'done': return 'bg-success'
+    case 'failed': return 'bg-destructive'
+    case 'cancelled': return 'bg-warning'
+    case 'fetched': return 'bg-primary'
     default: return 'bg-muted-foreground'
   }
 }

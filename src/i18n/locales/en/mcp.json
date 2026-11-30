@@ -41,7 +41,13 @@
       "http": "http · remote",
       "sse": "sse · remote"
     },
-    "noSelection": "Select an MCP server, or create a new one"
+    "noSelection": "Select an MCP server, or create a new one",
+    "status": {
+      "enabled": "Enabled",
+      "disabled": "Disabled",
+      "warning": "Needs attention",
+      "catalog": "Not added yet"
+    }
   },
   "editor": {
     "newTitle": "New MCP Server",

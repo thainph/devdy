@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onMounted, onBeforeUnmount, reactive, ref, watch, watchEffect } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useProjectsStore } from '@/stores/projects'
@@ -44,7 +44,8 @@ import { useChatDraftsStore } from '@/stores/chatDrafts'
 import { useToast } from '@/composables/useToast'
 import { useAgentAmbient } from '@/composables/useAgentAmbient'
 import { applySystemAccent } from '@/lib/systemAccent'
-import { applyTheme } from '@/lib/appTheme'
+import { applyColorTheme, applyReduceTransparency, applyTheme } from '@/lib/appTheme'
+import { applyScaleSettings, listenScaleSettings, stepAndPersistUiScale } from '@/lib/uiScaleRuntime'
 import { openItemCreate } from '@/lib/itemWindow'
 import { openSecretNotesWindow } from '@/lib/secretNotesWindow'
 import { applyAppMenu, IS_MAC, listenMenuActions, menuBindingKey, registerMenuAction } from '@/lib/appMenu'
@@ -120,8 +121,7 @@ const isPopoutWindow =
   isCalendarWindow
 
 // Each pop-out's screen is its own chunk: a window loads only the one it shows,
-// and the main window none of them (the desktop pet has its own entry,
-// mascot.html).
+// and the main window none of them.
 const FileViewerWindow = defineAsyncComponent(() => import('@/views/FileViewerWindow.vue'))
 const PermissionWindow = defineAsyncComponent(() => import('@/views/PermissionWindow.vue'))
 const ItemListWindow = defineAsyncComponent(() => import('@/views/ItemListWindow.vue'))
@@ -137,9 +137,7 @@ const PermissionNotifier = defineAsyncComponent(() => import('@/components/Permi
 const PermissionWindowManager = defineAsyncComponent(() => import('@/components/PermissionWindowManager.vue'))
 const CalendarReminder = defineAsyncComponent(() => import('@/components/CalendarReminder.vue'))
 const CommandPalette = defineAsyncComponent(() => import('@/components/CommandPalette.vue'))
-const ThemeDecorations = defineAsyncComponent(() => import('@/components/ThemeDecorations.vue'))
 const ImageCompareHost = defineAsyncComponent(() => import('@/components/ImageCompareHost.vue'))
-const CyberFoxHost = defineAsyncComponent(() => import('@/components/CyberFoxHost.vue'))
 const PaneRouterView = defineAsyncComponent(() => import('@/components/PaneRouterView.vue'))
 const OrphanProcessesPrompt = defineAsyncComponent(() => import('@/components/processes/OrphanProcessesPrompt.vue'))
 const QuitProcessesDialog = defineAsyncComponent(() => import('@/components/processes/QuitProcessesDialog.vue'))
@@ -158,7 +156,7 @@ const live = useLiveRunsStore()
 const runsStore = useRunsStore()
 const conductorStore = useConductorStore()
 const bgProcs = useBackgroundProcessesStore()
-// Agent-reactive aurora (`<html data-agent-state>`) — main window only.
+// App-wide agent state on `<html data-agent-state>` (static waiting/error edge) — main window only.
 if (!isPopoutWindow && !isSessionWindow) useAgentAmbient()
 const draftsStore = useChatDraftsStore()
 const { toast } = useToast()
@@ -356,29 +354,8 @@ async function startSessionIn(projectId: string, prepare?: (runId: string) => Pr
 const isRunRoute = computed(
   () => route.name === 'project-run' || route.name === 'project-run-detail',
 )
-
-// Color themes that ship an animated decorative background scene. When one is
-// active AND the user hasn't turned animations off, the app root is made
-// transparent so the body-level scene (ThemeDecorations) shows through.
-const SCENIC_THEMES = new Set(['midautumn'])
-const sceneTheme = computed(() => appSettings.settings?.color_theme ?? 'default')
-const sceneOn = computed(
-  () =>
-    SCENIC_THEMES.has(sceneTheme.value) &&
-    appSettings.settings?.animated_background !== 'false',
-)
 // The macOS accent may change in System Settings while we're in the background.
 window.addEventListener('focus', () => applySystemAccent(document.documentElement.dataset.theme ?? ''))
-// Exposed on <html> so skin / ambient CSS can drop its motion too.
-watchEffect(() => {
-  document.documentElement.dataset.animatedBg = appSettings.settings?.animated_background === 'false' ? 'false' : 'true'
-})
-// A hidden window pauses the aurora drift (base.css).
-function syncPageHidden() {
-  document.documentElement.dataset.pageHidden = document.hidden ? 'true' : 'false'
-}
-syncPageHidden()
-document.addEventListener('visibilitychange', syncPageHidden)
 
 // Force a clean RunView remount only when the *project* changes (heavy stream
 // state survives in the liveRuns store); switching runs within a project is
@@ -725,7 +702,7 @@ function bindGlobalMenuActions() {
       { fallback: true },
     ),
     // A NEW todo / note is captured in the Todos / Notes screen's detail pane,
-    // from every entry point — menu, shortcut, mascot, run screen (lib/itemWindow).
+    // from every entry point — menu, shortcut, run screen (lib/itemWindow).
     registerMenuAction('file.newTodo', () =>
       openItemCreate('todo', routeCaptureContext()),
     ),
@@ -749,6 +726,10 @@ function bindGlobalMenuActions() {
     // ⌘B: the list column of the screen in view (composables/useListPane).
     registerMenuAction('view.toggleList', () => void toggleActiveListPane()),
     // Windows/Linux only — macOS uses the OS full-screen item (see appMenu.ts).
+    // ⌘= / ⌘− / ⌘0 from any window: Rust forwards them here without focusing main.
+    registerMenuAction('view.zoomIn', () => void stepUiScale(1)),
+    registerMenuAction('view.zoomOut', () => void stepUiScale(-1)),
+    registerMenuAction('view.zoomReset', () => void stepUiScale(0)),
     registerMenuAction('view.toggleFullscreen', async () => {
       const win = getCurrentWebviewWindow()
       await win.setFullscreen(!(await win.isFullscreen())).catch(() => {})
@@ -912,23 +893,30 @@ const navItems = computed(() =>
   })),
 )
 
-// Named color palette. Sets the `data-theme` attribute on <html> (see base.css);
-// the default (indigo) theme uses no attribute so it falls back to :root/.dark.
-function applyColorTheme(theme: string) {
-  const t = theme && theme !== 'default' ? theme : ''
-  if (t) document.documentElement.setAttribute('data-theme', t)
-  else document.documentElement.removeAttribute('data-theme')
-  applySystemAccent(t)
+async function stepUiScale(direction: -1 | 0 | 1) {
+  try {
+    await appSettings.ensureLoaded()
+    const s = appSettings.settings
+    await stepAndPersistUiScale({ ui_scale: s?.ui_scale ?? '', reading_text_size: s?.reading_text_size ?? '' }, direction)
+  } catch (e) {
+    toast.error(String(e))
+  }
 }
 
 onMounted(async () => {
+  // Every window follows UI scale / reading size changes made in any other.
+  void listenScaleSettings((v) => {
+    if (appSettings.settings) Object.assign(appSettings.settings, v)
+  })
   if (isPopoutWindow) {
     // Pop-out window: only theme matters; skip the main app's data fetches.
     try {
       await appSettings.refresh()
       applyTheme(appSettings.settings?.theme ?? 'system')
       applyColorTheme(appSettings.settings?.color_theme ?? 'default')
+      applyReduceTransparency(appSettings.settings?.reduce_transparency ?? 'system')
       setLocale(appSettings.settings?.language ?? 'en')
+      applyScaleSettings(appSettings.settings)
     } catch {
       applyTheme('system')
     }
@@ -944,7 +932,9 @@ onMounted(async () => {
       await appSettings.refresh()
       applyTheme(appSettings.settings?.theme ?? 'system')
       applyColorTheme(appSettings.settings?.color_theme ?? 'default')
+      applyReduceTransparency(appSettings.settings?.reduce_transparency ?? 'system')
       setLocale(appSettings.settings?.language ?? 'en')
+      applyScaleSettings(appSettings.settings)
     } catch {
       applyTheme('system')
     }
@@ -1153,7 +1143,9 @@ onMounted(async () => {
     await appSettings.refresh()
     applyTheme(appSettings.settings?.theme ?? 'system')
     applyColorTheme(appSettings.settings?.color_theme ?? 'default')
+    applyReduceTransparency(appSettings.settings?.reduce_transparency ?? 'system')
     setLocale(appSettings.settings?.language ?? 'en')
+    applyScaleSettings(appSettings.settings)
   } catch {
     applyTheme('system')
   }
@@ -1206,7 +1198,6 @@ onMounted(async () => {
     v-else-if="isSessionWindow"
     class="app-shell flex flex-col h-screen bg-background text-foreground overflow-hidden"
   >
-    <ThemeDecorations :active="sceneOn" :theme="sceneTheme" />
     <main class="flex-1 min-w-0 flex flex-col overflow-hidden">
       <div class="flex-1 min-w-0 overflow-auto">
         <!-- Same key as the main window: hopping from a conductor to a worker in
@@ -1227,11 +1218,6 @@ onMounted(async () => {
   </div>
 
   <div v-else class="app-shell flex flex-col h-screen bg-background text-foreground overflow-hidden">
-    <!-- Animated decorative overlay for scenic themes (e.g. Full Moon 🌕).
-         Sits ABOVE the UI as a non-interactive, screen-blended light layer so it
-         stays visible over the app's opaque panels without blocking clicks. -->
-    <ThemeDecorations :active="sceneOn" :theme="sceneTheme" />
-
     <!-- Unified title bar: brand + open-project tabs + global actions on ONE 44px
          row spanning the whole window, above both columns.
 
@@ -1398,7 +1384,7 @@ onMounted(async () => {
 
           <!-- Version footer -->
           <div class="flex items-center justify-between gap-2 px-4 py-3 border-t border-border/50">
-            <p v-if="appVersion && !compactSidebar" class="text-[10px] text-muted-foreground/50 font-mono">v{{ appVersion }}</p>
+            <p v-if="appVersion && !compactSidebar" class="text-[10px] text-subtle-foreground font-mono">v{{ appVersion }}</p>
             <!-- This machine's Remote Control dot (+ device sync); hidden until a relay is set up. -->
             <RemoteIndicator />
           </div>
@@ -1489,7 +1475,7 @@ onMounted(async () => {
               v-if="tabsStore.isSplit && !rightEntry && !rightLocation"
               class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center"
             >
-              <Columns2 class="h-6 w-6 text-muted-foreground/50" :stroke-width="1.5" />
+              <Columns2 class="h-6 w-6 text-subtle-foreground" :stroke-width="1.5" />
               <p class="max-w-xs text-sm text-muted-foreground">{{ t('surfaces.tabs.rightEmpty') }}</p>
             </div>
           </section>
@@ -1548,9 +1534,6 @@ onMounted(async () => {
 
     <!-- App-wide side-by-side image comparison (banner + picker + compare view) -->
     <ImageCompareHost />
-
-    <!-- DY mascot: app-wide operator. Host picks in-app floating vs desktop pet. -->
-    <CyberFoxHost />
   </div>
 </template>
 

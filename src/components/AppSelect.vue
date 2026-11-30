@@ -220,7 +220,7 @@ watch(isOpen, (val) => {
           ? 'ui-btn ui-btn-ghost border-transparent bg-transparent hover:bg-accent hover:text-accent-foreground'
           : variant === 'outline'
             ? 'ui-btn ui-btn-outline border-border bg-secondary shadow-sm hover:bg-accent hover:text-accent-foreground hover:border-primary/40'
-            : 'ui-field border-border bg-background hover:bg-accent hover:text-accent-foreground',
+            : 'ui-field border-input-border bg-background hover:bg-accent hover:text-accent-foreground',
         isOpen && variant !== 'ghost' && 'border-ring ring-1 ring-ring',
         isOpen && variant === 'ghost' && 'bg-accent text-accent-foreground',
       ]"

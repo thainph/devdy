@@ -3,6 +3,7 @@
 // or on a second monitor. There is only ever ONE such window (fixed label);
 // opening it again focuses it. Mirrors lib/slackWindow.ts.
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
+import { windowBackgroundColor } from '@/lib/appTheme'
 import { trackWindowForTray } from '@/lib/tray'
 import { centerOnCurrentMonitor } from '@/lib/windowCascade'
 
@@ -28,8 +29,7 @@ export interface PrInboxWindowOpenRoute {
   path: string
 }
 
-// In-flight creation guard (like lib/mascotWindow.ts): two quick clicks / a
-// click plus the Go menu item would otherwise both pass the getByLabel() null
+// In-flight creation guard: two quick clicks / a click plus the Go menu item would otherwise both pass the getByLabel() null
 // check before either window exists, and create 'pr-inbox' twice.
 let creating: Promise<WebviewWindow> | null = null
 
@@ -75,6 +75,7 @@ async function createPrInboxWindow(): Promise<WebviewWindow> {
   const height = 780
   const win = new WebviewWindow(PR_INBOX_WINDOW_LABEL, {
     url: 'index.html?prInboxWindow=1',
+    backgroundColor: windowBackgroundColor(),
     title: 'PR Inbox — Devdy',
     width,
     height,

@@ -16,6 +16,7 @@
 import { computed, toRaw, type Ref } from 'vue'
 import type { StreamEntry } from '@/lib/streamEvents'
 import { memoByEntry } from '@/lib/entryCache'
+import { prefersReducedMotion } from '@/lib/motion'
 
 export interface PromptTurn {
   /** Index into the `entries` array — matches the `data-user-turn` attribute. */
@@ -78,7 +79,7 @@ export function useTurnNavigator(
     // smooth-scrolling the full height of a long run crawls for seconds, so we
     // teleport to within ~1.5 screens of the target first and animate only the
     // last stretch — a consistent, quick landing however far the prompt is.
-    if (!smooth) {
+    if (!smooth || prefersReducedMotion()) {
       root.scrollTop = target
       return
     }

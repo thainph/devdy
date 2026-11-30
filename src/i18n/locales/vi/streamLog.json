@@ -49,5 +49,10 @@
   "plan": "plan",
   "proposedPlan": "Kế hoạch đề xuất",
   "mcp": "mcp",
-  "mcpRequest": "Yêu cầu MCP"
+  "mcpRequest": "Yêu cầu MCP",
+  "announce": {
+    "turnFinished": "Đã xong lượt",
+    "turnFailed": "Lượt bị lỗi",
+    "awaitingInput": "Đang chờ bạn duyệt hoặc trả lời"
+  }
 }

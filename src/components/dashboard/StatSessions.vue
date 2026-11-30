@@ -110,7 +110,7 @@ const rate = computed(() => props.activity[props.activity.length - 1] ?? 0)
               filter === r.key
                 ? 'cursor-pointer bg-primary/15 font-semibold text-primary'
                 : r.empty
-                  ? 'cursor-default text-muted-foreground/60'
+                  ? 'cursor-default text-subtle-foreground'
                   : 'cursor-pointer text-foreground hover:bg-accent/60'
             "
             :disabled="r.empty"

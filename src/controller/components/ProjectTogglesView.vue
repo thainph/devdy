@@ -127,11 +127,11 @@ function isDefaultAccount(item: ToggleItem | ClaudeAccountToggle): boolean {
     </Banner>
 
     <main class="flex-1 min-h-0 overflow-auto px-3 py-3">
-      <p v-if="!projects.length" class="py-10 text-center text-sm text-foreground/50">
+      <p v-if="!projects.length" class="py-10 text-center text-sm text-subtle-foreground">
         {{ t('controller.projectToggles.noProjects') }}
       </p>
       <template v-else>
-        <div v-if="!current && failed" class="flex flex-col items-center gap-3 py-10 text-sm text-foreground/50">
+        <div v-if="!current && failed" class="flex flex-col items-center gap-3 py-10 text-sm text-subtle-foreground">
           {{ t('controller.data.loadFailed') }}
           <Button
             variant="outline"
@@ -140,12 +140,12 @@ function isDefaultAccount(item: ToggleItem | ClaudeAccountToggle): boolean {
             {{ t('controller.data.retry') }}
           </Button>
         </div>
-        <p v-else-if="!current" class="flex items-center justify-center gap-2 py-10 text-sm text-foreground/50">
+        <p v-else-if="!current" class="flex items-center justify-center gap-2 py-10 text-sm text-subtle-foreground">
           <Loader2 class="h-4 w-4 animate-spin" :stroke-width="2" /> {{ t('controller.data.loading') }}
         </p>
 
         <template v-else>
-          <p v-if="!sections.length" class="py-10 text-center text-sm text-foreground/50">
+          <p v-if="!sections.length" class="py-10 text-center text-sm text-subtle-foreground">
             {{ group === 'account' ? t('controller.projectToggles.noAccounts') : t('controller.projectToggles.none') }}
           </p>
           <section v-for="s in sections" :key="s.kind" class="mb-4">

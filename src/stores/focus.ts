@@ -4,6 +4,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { invoke } from '@/lib/tauri'
 import { ITEM_CHANGED } from '@/lib/itemWindow'
 import { classifyTodos } from '@/lib/focusRadar'
+import { visibleInterval } from '@/lib/visibleInterval'
 import {
   DEFAULT_FOCUS_SETTINGS,
   FOCUS_CHANGED,
@@ -97,7 +98,7 @@ export const useFocusStore = defineStore('focus', () => {
   // Live updates while at least one screen uses the board.
   let users = 0
   let unlisten: UnlistenFn[] = []
-  let timer: ReturnType<typeof setInterval> | null = null
+  let stopTimer: (() => void) | null = null
   let debounce: ReturnType<typeof setTimeout> | null = null
 
   function scheduleLoad() {
@@ -113,7 +114,7 @@ export const useFocusStore = defineStore('focus', () => {
     if (users > 1) return
     void loadSettings()
     void load()
-    timer = setInterval(() => void load(), REFRESH_MS)
+    stopTimer = visibleInterval(() => void load(), REFRESH_MS)
     try {
       unlisten = await Promise.all([listen(FOCUS_CHANGED, scheduleLoad), listen(ITEM_CHANGED, scheduleLoad)])
     } catch {
@@ -126,8 +127,8 @@ export const useFocusStore = defineStore('focus', () => {
   function teardown() {
     for (const u of unlisten) u()
     unlisten = []
-    if (timer) clearInterval(timer)
-    timer = null
+    stopTimer?.()
+    stopTimer = null
     if (debounce) clearTimeout(debounce)
     debounce = null
   }

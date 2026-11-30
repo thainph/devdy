@@ -40,7 +40,7 @@ const label = computed(() => {
 
 <template>
   <Badge :tone="tone" :size="size">
-    <span v-if="status === 'running'" class="h-1.5 w-1.5 rounded-full bg-current animate-pulse" />
+    <span v-if="status === 'running'" class="h-1.5 w-1.5 rounded-full bg-current" />
     {{ label }}
   </Badge>
 </template>

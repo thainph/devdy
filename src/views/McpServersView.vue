@@ -21,7 +21,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { invoke } from '@tauri-apps/api/core'
 import { open, save } from '@tauri-apps/plugin-dialog'
-import { Plus, Server, Upload } from 'lucide-vue-next'
+import { Circle, CircleCheck, CircleDashed, Plus, Server, TriangleAlert, Upload } from 'lucide-vue-next'
 import { Button, DropdownItem } from '@/components/ui'
 import { provideListPane } from '@/composables/useListPane'
 import ListDetailSidebar from '@/components/listDetail/ListDetailSidebar.vue'
@@ -446,11 +446,18 @@ function onSaved(id: string) {
 }
 
 /** Status dot of a row: on, off, or a built-in that needs setup. */
-function dotClass(row: McpRow): string {
-  if (row.tone === 'warning') return 'bg-warning'
-  if (row.kind === 'catalog') return 'bg-transparent border border-muted-foreground/40'
-  return row.enabled ? 'bg-success' : 'bg-muted-foreground/40'
+/** Row status as a glyph (shape + colour, never colour alone) and its spoken label. */
+function rowStatus(row: McpRow): 'warning' | 'catalog' | 'enabled' | 'disabled' {
+  if (row.tone === 'warning') return 'warning'
+  if (row.kind === 'catalog') return 'catalog'
+  return row.enabled ? 'enabled' : 'disabled'
 }
+const STATUS_GLYPH = {
+  warning: { icon: TriangleAlert, class: 'text-warning' },
+  catalog: { icon: CircleDashed, class: 'text-muted-foreground/60' },
+  enabled: { icon: CircleCheck, class: 'text-success' },
+  disabled: { icon: Circle, class: 'text-subtle-foreground' },
+} as const
 </script>
 
 <template>
@@ -485,7 +492,14 @@ function dotClass(row: McpRow): string {
 
       <template #row="{ row }">
         <span class="flex min-w-0 items-center gap-1.5">
-          <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="dotClass(row)" />
+          <component
+            :is="STATUS_GLYPH[rowStatus(row)].icon"
+            class="h-3 w-3 shrink-0"
+            :class="STATUS_GLYPH[rowStatus(row)].class"
+            :stroke-width="2.25"
+            aria-hidden="true"
+          />
+          <span class="sr-only">{{ t(`mcp.list.status.${rowStatus(row)}`) }}</span>
           <span
             class="min-w-0 flex-1 truncate font-mono text-sm font-medium leading-snug"
             :class="((row.kind === 'server' && !row.enabled) || (row.kind === 'builtin' && row.tone === 'neutral')) && 'text-muted-foreground'"
@@ -494,19 +508,19 @@ function dotClass(row: McpRow): string {
           </span>
           <span
             v-if="row.transport === 'sse' && defaultIsCodex"
-            class="shrink-0 rounded bg-warning/15 px-1 text-[9px] font-semibold text-warning"
+            class="shrink-0 rounded bg-warning/15 px-1 text-[10px] font-semibold text-warning"
             :title="t('mcp.list.claudeOnlyTitle')"
           >
             {{ t('mcp.list.claudeOnly') }}
           </span>
           <span
             v-if="row.kind === 'catalog'"
-            class="shrink-0 rounded bg-muted px-1 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground"
+            class="shrink-0 rounded bg-muted px-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground"
           >
             {{ row.transport }}
           </span>
         </span>
-        <span class="mt-1 truncate pl-3 font-mono text-[11px] text-muted-foreground/70" :title="row.line">
+        <span class="mt-1 truncate pl-3 font-mono text-[11px] text-subtle-foreground" :title="row.line">
           {{ row.line || '—' }}
         </span>
       </template>
@@ -556,7 +570,7 @@ function dotClass(row: McpRow): string {
       :text="store.items.length === 0 && !store.loading ? t('mcp.list.empty.title') : t('mcp.list.noSelection')"
     >
       <template v-if="store.items.length === 0 && !store.loading">
-        <p class="mx-auto mt-1 max-w-60 text-[11px] text-muted-foreground/70">{{ t('mcp.list.empty.hint') }}</p>
+        <p class="mx-auto mt-1 max-w-60 text-[11px] text-subtle-foreground">{{ t('mcp.list.empty.hint') }}</p>
         <Button class="mt-4" @click="startNew()">
           <Plus class="h-3.5 w-3.5" :stroke-width="2" />
           {{ t('common.new') }}

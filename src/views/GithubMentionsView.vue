@@ -410,7 +410,7 @@ async function menuAction(action: 'open' | 'read' | 'copy' | 'dismiss' | 'muteTh
         >
           <SearchX class="h-4 w-4 shrink-0" :stroke-width="1.75" />
           <span>{{ t('githubMentions.noMatch') }}</span>
-          <span class="text-muted-foreground/50">·</span>
+          <span class="text-subtle-foreground">·</span>
           <button type="button" class="cursor-pointer font-medium text-primary hover:underline" @click="search = ''; store.clearFilters()">
             {{ t('githubMentions.clearSearchAndFilters') }}
           </button>

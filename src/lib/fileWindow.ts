@@ -6,6 +6,7 @@
 // One window per file (deduped by a deterministic label) — opening the same file
 // again just focuses the existing window.
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
+import { windowBackgroundColor } from '@/lib/appTheme'
 import { trackWindowForTray } from '@/lib/tray'
 import { nextCascadePosition } from '@/lib/windowCascade'
 
@@ -57,6 +58,7 @@ export async function openFileWindow(
 
   const win = new WebviewWindow(label, {
     url: `index.html?${params.toString()}`,
+    backgroundColor: windowBackgroundColor(),
     title: basename(path),
     width: 900,
     height: 820,

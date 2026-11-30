@@ -83,7 +83,8 @@ function relativeTime(iso: string): string {
       <span class="flex h-4.5 w-4.5 shrink-0 items-center justify-center">
         <button
           v-if="hasChildren"
-          class="flex h-4.5 w-4.5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+          type="button"
+          class="relative flex h-4.5 w-4.5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground before:absolute before:-inset-[3px]"
           :title="hidden ? t('radar.expandChildren') : t('radar.collapseChildren')"
           :aria-label="hidden ? t('radar.expandChildren') : t('radar.collapseChildren')"
           :aria-expanded="!hidden"
@@ -91,7 +92,7 @@ function relativeTime(iso: string): string {
         >
           <ChevronRight class="h-3 w-3 transition-transform" :class="{ 'rotate-90': !hidden }" :stroke-width="2" />
         </button>
-        <CornerDownRight v-else-if="depth > 0" class="h-3 w-3 text-muted-foreground/60" :stroke-width="1.75" />
+        <CornerDownRight v-else-if="depth > 0" class="h-3 w-3 text-subtle-foreground" :stroke-width="1.75" />
       </span>
       <span class="flex min-w-0 flex-1 flex-col gap-1">
         <!-- Line 1: title (opens on GitHub), radar status (on-track needs no chip), folded children -->
@@ -102,7 +103,7 @@ function relativeTime(iso: string): string {
             :title="issue.parent ? `${issue.title}\n${t('radar.parentHint', { title: `#${issue.parent.number} ${issue.parent.title}` })}` : issue.title"
             @click="emit('open')"
           >{{ issue.title }}</button>
-          <ExternalLink class="h-3 w-3 shrink-0 text-muted-foreground/50 opacity-0 transition-opacity group-hover/row:opacity-100" :stroke-width="2" />
+          <ExternalLink class="h-3 w-3 shrink-0 text-subtle-foreground opacity-0 transition-opacity group-hover/row:opacity-100 group-focus-within/row:opacity-100" :stroke-width="2" />
           <span
             v-if="issue.radar !== 'on-track'"
             class="shrink-0 rounded-[5px] px-1.5 py-0.5 text-[10px] font-medium"
@@ -116,7 +117,7 @@ function relativeTime(iso: string): string {
         </span>
         <!-- Line 2: repo#num · status (narrow) · project · people · parent -->
         <span class="flex min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap text-[11px] text-muted-foreground">
-          <span class="shrink-0 font-mono"><template v-if="showRepo">{{ issue.repo }} </template><span class="text-muted-foreground/70">#{{ issue.number }}</span></span>
+          <span class="shrink-0 font-mono"><template v-if="showRepo">{{ issue.repo }} </template><span class="text-subtle-foreground">#{{ issue.number }}</span></span>
           <span class="@[36rem]/screen:hidden shrink-0">{{ issue.status || t('radar.noStatus') }}</span>
           <Badge v-if="showProject" tone="primary" size="xs" class="shrink-0 max-w-32 truncate" :title="issue.projectName">
             {{ issue.projectName }}
@@ -140,24 +141,24 @@ function relativeTime(iso: string): string {
     </div>
     <span class="hidden @[36rem]/screen:flex min-w-0 items-center gap-1.5 text-[11.5px]">
       <span v-if="issue.status" class="h-1.5 w-1.5 shrink-0 rounded-full" :class="statusDotClass(issue.statusColor)" />
-      <span class="truncate" :class="issue.status ? 'text-foreground' : 'text-muted-foreground/70'">{{ issue.status || t('radar.noStatus') }}</span>
+      <span class="truncate" :class="issue.status ? 'text-foreground' : 'text-subtle-foreground'">{{ issue.status || t('radar.noStatus') }}</span>
     </span>
     <span
       class="flex min-w-0 flex-col gap-px whitespace-nowrap leading-tight"
       :title="issue.deadlineInherited ? t('radar.inheritedDeadline') : undefined"
     >
-      <span v-if="issue.daysLeft === null" class="text-[12px] font-medium text-muted-foreground/70">{{ t('radar.noDeadlineShort') }}</span>
+      <span v-if="issue.daysLeft === null" class="text-[12px] font-medium text-subtle-foreground">{{ t('radar.noDeadlineShort') }}</span>
       <span v-else class="truncate text-[12px] font-semibold" :class="deadlineTone(issue)">{{ deadlineText(issue) }}</span>
       <span v-if="deadlineDate(issue)" class="flex items-center gap-1 text-[11px] text-muted-foreground tabular-nums">
         <CalendarDays class="h-2.75 w-2.75 shrink-0" :stroke-width="2" />
         <span class="truncate">{{ deadlineDate(issue) }}</span>
       </span>
-      <span v-if="issue.deadlineInherited" class="text-[10px] italic text-muted-foreground/70">{{ t('radar.inheritedShort') }}</span>
+      <span v-if="issue.deadlineInherited" class="text-[10px] italic text-subtle-foreground">{{ t('radar.inheritedShort') }}</span>
       <span v-if="deadlineNote" class="truncate text-[10px] font-semibold text-warning">{{ deadlineNote }}</span>
     </span>
     <span
       class="flex min-w-0 items-center justify-end gap-1 text-right text-[11px] tabular-nums"
-      :class="issue.radar === 'stale' ? 'text-warning font-semibold' : 'text-muted-foreground/70'"
+      :class="issue.radar === 'stale' ? 'text-warning font-semibold' : 'text-subtle-foreground'"
     >
       <Clock v-if="issue.radar === 'stale'" class="h-3 w-3 shrink-0" :stroke-width="2" />
       <span class="truncate">{{ relativeTime(issue.updatedAt) }}</span>

@@ -168,12 +168,12 @@ watch(() => props.text, () => runTranslate())
             class="text-[10px] px-1.5 py-0.5 rounded transition-colors cursor-pointer"
             :class="opt.value === lang
               ? 'bg-primary/15 text-primary font-medium'
-              : 'text-foreground/50 hover:text-foreground/80 hover:bg-foreground/5'"
+              : 'text-subtle-foreground hover:text-foreground/80 hover:bg-foreground/5'"
             @click="setLang(opt.value)"
           >{{ opt.label }}</button>
         </div>
         <button
-          class="ml-1 shrink-0 text-foreground/40 hover:text-foreground/80 transition-colors cursor-pointer"
+          class="ml-1 shrink-0 text-subtle-foreground hover:text-foreground/80 transition-colors cursor-pointer"
           :title="t('misc.translate.close')"
           @click="emit('close')"
         >
@@ -183,7 +183,7 @@ watch(() => props.text, () => runTranslate())
 
       <!-- Body -->
       <div class="px-3 py-2.5 max-h-[50vh] overflow-auto">
-        <div v-if="phase === 'loading'" class="flex items-center gap-2 text-xs text-foreground/50 py-2">
+        <div v-if="phase === 'loading'" class="flex items-center gap-2 text-xs text-subtle-foreground py-2">
           <Loader2 class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
           {{ t('misc.translate.translating') }}
         </div>
@@ -206,7 +206,7 @@ watch(() => props.text, () => runTranslate())
       <!-- Footer -->
       <div v-if="phase === 'done'" class="flex items-center justify-end px-3 py-1.5 border-t border-border bg-muted/20">
         <button
-          class="inline-flex items-center gap-1 text-[11px] text-foreground/60 hover:text-foreground transition-colors cursor-pointer"
+          class="inline-flex items-center gap-1 text-[11px] text-subtle-foreground hover:text-foreground transition-colors cursor-pointer"
           @click="copyResult"
         >
           <component :is="copied ? Check : Copy" class="h-3 w-3" :stroke-width="1.75" />

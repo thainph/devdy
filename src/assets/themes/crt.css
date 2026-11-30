@@ -16,12 +16,14 @@
     --secondary-foreground: 25 70% 15%;
     --muted: 38 45% 86%;
     --muted-foreground: 28 50% 28%;
+    --subtle-foreground: 28 50% 35.5%;
     --accent: 36 70% 80%;
     --accent-foreground: 25 75% 16%;
     --destructive: 0 70% 37%;
     --destructive-foreground: 42 60% 96%;
     --border: 30 40% 62%;
     --input: 30 40% 62%;
+    --input-border: 30 40% 49%;
     --ring: 30 90% 38%;
     --radius: 0;
     --sidebar: 38 50% 87%;
@@ -33,7 +35,7 @@
     --warning-foreground: 42 60% 96%;
     --info: 190 70% 25%;
     --info-foreground: 42 60% 96%;
-    --font-ui: "SF Mono", ui-monospace, Menlo, Monaco, "JetBrains Mono", monospace;
+    --font-ui: "SF Mono", ui-monospace, Menlo, Monaco, "JetBrains Mono", var(--font-cjk), monospace;
     --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, "JetBrains Mono", monospace;
     /* Glow tint for text-shadow / borders; agent state re-tints it below. */
     --crt-glow: 30 90% 40%;
@@ -41,25 +43,27 @@
   [data-theme='crt'].dark {
     --background: 135 45% 3%;
     --foreground: 128 100% 66%;
-    --card: 135 40% 5%;
+    --card: 135 40% 10%;
     --card-foreground: 128 100% 66%;
-    --popover: 135 40% 5%;
+    --popover: 135 40% 11%;
     --popover-foreground: 128 100% 66%;
     --primary: 128 100% 62%;
     --primary-foreground: 135 60% 4%;
-    --secondary: 135 40% 9%;
+    --secondary: 135 40% 14%;
     --secondary-foreground: 128 100% 66%;
-    --muted: 135 35% 8%;
+    --muted: 135 35% 14%;
     --muted-foreground: 130 55% 46%;
+    --subtle-foreground: 130 55% 42.5%;
     --accent: 132 50% 13%;
     --accent-foreground: 125 100% 74%;
     --destructive: 0 95% 64%;
     --destructive-foreground: 0 60% 6%;
     --border: 130 70% 20%;
     --input: 130 70% 20%;
+    --input-border: 130 70% 29%;
     --ring: 128 100% 62%;
     --radius: 0;
-    --sidebar: 135 50% 2%;
+    --sidebar: 135 50% 7%;
     --aurora-1: 128 100% 50%;
     --aurora-2: 150 90% 40%;
     --success: 120 85% 55%;
@@ -68,7 +72,7 @@
     --warning-foreground: 30 80% 7%;
     --info: 170 85% 50%;
     --info-foreground: 170 70% 6%;
-    --font-ui: "SF Mono", ui-monospace, Menlo, Monaco, "JetBrains Mono", monospace;
+    --font-ui: "SF Mono", ui-monospace, Menlo, Monaco, "JetBrains Mono", var(--font-cjk), monospace;
     --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, "JetBrains Mono", monospace;
     --crt-glow: 128 100% 60%;
   }
@@ -188,7 +192,7 @@
 /* --- Fields ---------------------------------------------------------------- */
 [data-theme='crt'] .ui-field {
   border-radius: 0;
-  border-color: hsl(var(--border));
+  border-color: hsl(var(--input-border));
   caret-color: hsl(var(--primary));
 }
 [data-theme='crt'] .ui-field:focus,
@@ -337,24 +341,4 @@
 }
 :root[data-theme='crt'][data-agent-state='error'] {
   --crt-glow: 0 95% 60%;
-}
-
-/* --- Motion (opt-in) --------------------------------------------------------
- * Only opacity is animated (compositor-only) — no layout, no repaint-heavy
- * background-position, so the stream log stays smooth. */
-@keyframes crt-flicker {
-  0%, 100% { opacity: 1; }
-  47% { opacity: 0.86; }
-  48% { opacity: 1; }
-  72% { opacity: 0.93; }
-  73% { opacity: 1; }
-}
-@media (prefers-reduced-motion: no-preference) {
-  /* Phosphor flicker is a tube thing — paper (light) stays still. */
-  html[data-theme='crt'].dark:not([data-animated-bg='false']) body::after {
-    animation: crt-flicker 7s steps(1, end) infinite;
-  }
-  html[data-theme='crt'].dark[data-agent-state='running']:not([data-animated-bg='false']) body::after {
-    animation-duration: 3.5s;
-  }
 }

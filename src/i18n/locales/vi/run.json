@@ -161,6 +161,7 @@
   "resumeAndSend": "Tiếp tục session và gửi (Enter)",
   "rerunWithDefault": "Chạy lại với prompt mặc định",
   "removeImage": "Gỡ ảnh",
+  "attachedImage": "Ảnh đính kèm",
   "removeFile": "Gỡ file",
   "switchTo": "Chuyển sang",
   "currentEngine": "engine hiện tại",

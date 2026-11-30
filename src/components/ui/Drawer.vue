@@ -2,9 +2,11 @@
 // Side drawer: dimmed overlay + panel that slides in from the left or right.
 // Esc / overlay-click to close (when closable). Mirrors Modal's API but anchors
 // to an edge and animates with a slide instead of a centered fade.
-import { computed, watch, onBeforeUnmount, useSlots } from 'vue'
+import { computed, ref, toRef, useId, useSlots } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { X } from 'lucide-vue-next'
 import { cn } from '@/lib/utils'
+import { useDialogA11y } from '@/composables/useDialogA11y'
 
 const props = withDefaults(defineProps<{
   open: boolean
@@ -15,6 +17,8 @@ const props = withDefaults(defineProps<{
   closable?: boolean
   /** When false, clicking the dimmed overlay won't close the drawer (X / Esc still work). */
   dismissOnOverlay?: boolean
+  /** Accessible name when there's no visible title. */
+  ariaLabel?: string
 }>(), {
   side: 'right',
   size: 'md',
@@ -24,11 +28,15 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{ close: []; 'update:open': [value: boolean] }>()
 const slots = useSlots()
+const { t } = useI18n()
+const titleId = useId()
+const panel = ref<HTMLElement | null>(null)
+const labelledBy = computed(() => (props.title || slots.header ? titleId : undefined))
 
 const SIZES = { sm: 'max-w-sm', md: 'max-w-md', lg: 'max-w-xl', xl: 'max-w-3xl' }
 const panelClass = computed(() =>
   cn(
-    'ui-drawer drawer-panel relative flex h-full w-full flex-col bg-popover shadow-2xl shadow-black/40',
+    'ui-drawer drawer-panel relative focus:outline-none flex h-full w-full flex-col bg-popover shadow-2xl shadow-black/40',
     SIZES[props.size],
     props.side === 'left' ? 'border-r border-border/70' : 'border-l border-border/70',
   ),
@@ -45,18 +53,7 @@ function onOverlayClick() {
   close()
 }
 
-function onKey(e: KeyboardEvent) {
-  if (e.key === 'Escape') close()
-}
-
-watch(
-  () => props.open,
-  (open) => {
-    if (open) window.addEventListener('keydown', onKey)
-    else window.removeEventListener('keydown', onKey)
-  },
-)
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+const { onPanelKeydown } = useDialogA11y({ open: toRef(props, 'open'), panel, onEscape: close })
 </script>
 
 <template>
@@ -68,20 +65,32 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
         :class="[side === 'left' ? 'justify-start side-left' : 'justify-end side-right']"
         @click.self="onOverlayClick"
       >
-        <div :class="panelClass">
+        <div
+          ref="panel"
+          :class="panelClass"
+          role="dialog"
+          aria-modal="true"
+          :aria-labelledby="labelledBy"
+          :aria-label="labelledBy ? undefined : ariaLabel"
+          tabindex="-1"
+          @keydown="onPanelKeydown"
+        >
           <!-- Header -->
           <div
             v-if="title || slots.header || closable"
             class="flex items-center gap-2 border-b border-border px-4 py-3 shrink-0"
           >
-            <slot name="header">
-              <h3 class="text-sm font-semibold flex-1 truncate">{{ title }}</h3>
-            </slot>
+            <div :id="titleId" class="contents">
+              <slot name="header">
+                <h3 class="text-sm font-semibold flex-1 truncate">{{ title }}</h3>
+              </slot>
+            </div>
             <button
               v-if="closable"
-              class="flex items-center justify-center h-6 w-6 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer shrink-0"
-              aria-label="Close"
-              title="Close (Esc)"
+              type="button"
+              class="flex items-center justify-center h-6 w-6 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              :aria-label="t('common.close')"
+              :title="t('common.closeEsc')"
               @click="close"
             >
               <X class="h-4 w-4" :stroke-width="1.75" />

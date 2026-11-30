@@ -584,7 +584,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
         s.permissionQueue = []
         s.attention = []
         for (const id of answeredIds) if (id.startsWith(`${runId}:`)) answeredIds.delete(id)
-        // Flag the run unread (Dashboard, mascot). It stays
+        // Flag the run unread (Dashboard). It stays
         // until the user opens this run (markSeen). If the run is already on
         // screen, RunView acknowledges it immediately so nothing shows.
         // Conductor workers never flag one: their conductor relays the result,

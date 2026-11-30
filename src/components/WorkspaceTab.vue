@@ -41,10 +41,10 @@ function onClose(ev: MouseEvent) {
       // without hovering; the focused one lifts to a card like a split half.
       'h-7',
       look === 'active'
-        ? 'bg-background text-foreground shadow-[0_0_0_0.5px_hsl(var(--border)),0_1px_3px_rgb(0_0_0/0.1)]'
+        ? 'bg-background text-foreground shadow-[0_0_0_var(--hairline)_hsl(var(--border)),0_1px_3px_rgb(0_0_0/0.1)]'
         : look === 'visible'
-          ? 'bg-foreground/[0.05] text-foreground shadow-[inset_0_0_0_0.5px_hsl(var(--border))]'
-          : 'bg-foreground/[0.045] text-foreground/75 shadow-[inset_0_0_0_0.5px_hsl(var(--border))] hover:bg-foreground/[0.08] hover:text-foreground',
+          ? 'bg-foreground/[0.05] text-foreground shadow-[inset_0_0_0_var(--hairline)_hsl(var(--border))]'
+          : 'bg-foreground/[0.045] text-foreground/75 shadow-[inset_0_0_0_var(--hairline)_hsl(var(--border))] hover:bg-foreground/[0.08] hover:text-foreground',
     ]"
   >
     <template v-if="tab.type === 'project'">
@@ -73,7 +73,7 @@ function onClose(ev: MouseEvent) {
 
     <!-- close -->
     <span
-      class="flex h-4 w-4 items-center justify-center rounded shrink-0 opacity-0 group-hover:opacity-100 hover:bg-foreground/10 transition-opacity"
+      class="flex h-4 w-4 items-center justify-center rounded shrink-0 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 hover:bg-foreground/10 transition-opacity"
       :class="{ 'opacity-60': look === 'active' }"
       role="button"
       :aria-label="t('misc.tabs.closeTab')"

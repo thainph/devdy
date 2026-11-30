@@ -1,6 +1,7 @@
 {
   "title": "Calendar",
   "createEvent": "Create event",
+  "createEventOn": "Create event on {date}",
   "reconnect": "Reconnect",
   "noAccount": "No Google account connected yet.",
   "connectInSettings": "Connect in Settings",

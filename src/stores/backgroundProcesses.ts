@@ -15,6 +15,7 @@ import {
   type QuitAction,
 } from '@/lib/backgroundProcesses'
 import { pushSample } from '@/lib/runtimeDashboard'
+import { visibleInterval } from '@/lib/visibleInterval'
 
 /** Samples kept for the Processes screen's CPU / RAM charts (one per refresh). */
 const HISTORY = 40
@@ -104,18 +105,18 @@ export const useBackgroundProcessesStore = defineStore('backgroundProcesses', ()
 
   /**
    * Keep the snapshot fresh while a screen shows it: refresh now, then every
-   * `intervalMs`. Returns the function that ends the watch.
+   * `intervalMs` while the window is visible. Returns the function that ends the watch.
    */
   function watch(intervalMs = 3000): () => void {
     watchers++
     void refresh()
-    const timer = setInterval(() => void refresh(), intervalMs)
+    const stopTimer = visibleInterval(() => void refresh(), intervalMs)
     let done = false
     return () => {
       if (done) return
       done = true
       watchers--
-      clearInterval(timer)
+      stopTimer()
     }
   }
 

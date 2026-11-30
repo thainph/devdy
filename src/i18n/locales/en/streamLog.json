@@ -49,5 +49,10 @@
   "plan": "plan",
   "proposedPlan": "Proposed plan",
   "mcp": "mcp",
-  "mcpRequest": "MCP request"
+  "mcpRequest": "MCP request",
+  "announce": {
+    "turnFinished": "Turn finished",
+    "turnFailed": "Turn failed",
+    "awaitingInput": "Waiting for your approval or answer"
+  }
 }

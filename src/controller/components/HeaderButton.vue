@@ -18,7 +18,7 @@ defineEmits<{ click: [] }>()
   <button
     type="button"
     class="ui-btn ui-btn-ghost inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors cursor-pointer hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed"
-    :class="active ? 'text-success' : 'text-foreground/60 hover:text-foreground'"
+    :class="active ? 'text-success' : 'text-subtle-foreground hover:text-foreground'"
     :title="label"
     :aria-label="label"
     :disabled="disabled"

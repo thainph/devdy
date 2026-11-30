@@ -19,6 +19,8 @@ const props = withDefaults(defineProps<{
   size?: InputVariants['size']
   type?: string
   disabled?: boolean
+  /** Error state: sets aria-invalid (red border). Point `aria-describedby` at the message. */
+  invalid?: boolean
 }>(), {
   type: 'text',
   disabled: false,
@@ -38,6 +40,7 @@ const classes = computed(() =>
     :type="type"
     :value="modelValue"
     :disabled="disabled"
+    :aria-invalid="invalid || undefined"
     :class="classes"
     @input="emit('update:modelValue', ($event.target as HTMLInputElement).value)"
   />

@@ -25,7 +25,6 @@ import {
   noteActivity,
   parentOf,
   pushQuotaSample,
-  pushSample,
   quotaForecast,
   runningTool,
   sessionKind,

@@ -11,6 +11,7 @@
 //
 // Every "open this note / todo" in the app lands here with `id`.
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
+import { windowBackgroundColor } from '@/lib/appTheme'
 import { emit } from '@tauri-apps/api/event'
 import { trackWindowForTray } from '@/lib/tray'
 import { centerOnCurrentMonitor } from '@/lib/windowCascade'
@@ -108,6 +109,7 @@ export async function openItemListWindow(
 
   const win = new WebviewWindow(label, {
     url: `index.html?${params.toString()}`,
+    backgroundColor: windowBackgroundColor(),
     title: LIST_WINDOW_TITLES[kind],
     width: LIST_WINDOW_WIDTH,
     height: LIST_WINDOW_HEIGHT,

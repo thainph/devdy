@@ -6,6 +6,8 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRemoteControlStore } from '@/stores/remoteControl'
 import { setupDone } from '@/lib/remoteDevice'
+import { scrollBehavior } from '@/lib/motion'
+import { visibleInterval } from '@/lib/visibleInterval'
 import ThisDeviceCard from '@/components/remote/ThisDeviceCard.vue'
 import RemoteSetupChecklist from '@/components/remote/RemoteSetupChecklist.vue'
 import RemoteConnectionCard from '@/components/remote/RemoteConnectionCard.vue'
@@ -28,7 +30,7 @@ const pairOpen = ref(false)
 const syncOpen = ref(false)
 
 function scrollToSetup() {
-  checklistEl.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  checklistEl.value?.scrollIntoView({ behavior: scrollBehavior(), block: 'start' })
 }
 
 async function editRelay() {
@@ -39,17 +41,17 @@ async function editRelay() {
 }
 
 let stopWatch: (() => void) | null = null
-let pollTimer: ReturnType<typeof setInterval> | null = null
+let stopPoll: (() => void) | null = null
 onMounted(() => {
   // Live status (lifecycle + device-conflict events) shared with the sidebar dot, plus a
   // faster poll while this screen is open: relay connectivity has no event of its own.
   stopWatch = store.watchStatus()
   store.refreshAudit().catch(() => {})
-  pollTimer = setInterval(() => store.refreshStatus().catch(() => {}), 5000)
+  stopPoll = visibleInterval(() => store.refreshStatus().catch(() => {}), 5000)
 })
 onUnmounted(() => {
   stopWatch?.()
-  if (pollTimer) clearInterval(pollTimer)
+  stopPoll?.()
 })
 </script>
 

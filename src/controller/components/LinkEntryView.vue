@@ -5,7 +5,7 @@
  * the parent then connects and waits for the Host OTP gate. A parse failure just
  * leaves the manual paste box for the user.
  */
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { KeyRound, Link2, Loader2, ShieldCheck } from 'lucide-vue-next'
 import { Button, Input, Textarea } from '@/components/ui'
@@ -14,6 +14,8 @@ import { LoginError, loginWithPassword, type LoginGrant } from '../login'
 import { DEVICE_ALIAS_RE } from '@/lib/remoteLogin'
 
 const { t } = useI18n()
+/** Prefix for label / error-message ids. */
+const fid = useId()
 
 const emit = defineEmits<{ link: [payload: SessionLinkPayload]; granted: [grant: LoginGrant] }>()
 
@@ -119,21 +121,24 @@ onMounted(() => {
           <ShieldCheck class="h-6 w-6" :stroke-width="1.75" />
         </div>
         <h1 class="text-lg font-semibold">{{ t('controller.link.title') }}</h1>
-        <p class="text-sm text-foreground/60">
+        <p class="text-sm text-subtle-foreground">
           {{ t('controller.link.subtitle') }}
         </p>
       </div>
 
-      <div v-if="autoFromUrl" class="text-center text-sm text-foreground/60">
+      <div v-if="autoFromUrl" class="text-center text-sm text-subtle-foreground">
         {{ t('controller.link.connectingFromScan') }}
       </div>
 
       <div class="space-y-3">
-        <label class="block text-xs font-medium uppercase tracking-wider text-foreground/50">
+        <label :for="`${fid}-link`" class="block text-xs font-medium uppercase tracking-wider text-subtle-foreground">
           {{ t('controller.link.controllerLink') }}
         </label>
         <Textarea
+          :id="`${fid}-link`"
           v-model="manual"
+          :invalid="!!error"
+          :aria-describedby="error ? `${fid}-link-err` : undefined"
           :rows="4"
           :placeholder="t('controller.link.linkPlaceholder')"
           class="font-mono text-xs"
@@ -143,14 +148,14 @@ onMounted(() => {
         <Button variant="primary" class="w-full" @click="submitManual">
           <Link2 class="h-4 w-4" :stroke-width="2" /> {{ t('controller.link.continue') }}
         </Button>
-        <p v-if="error" class="text-sm text-destructive text-center">{{ error }}</p>
+        <p v-if="error" :id="`${fid}-link-err`" class="text-sm text-destructive text-center">{{ error }}</p>
       </div>
 
       <div class="space-y-3 border-t border-border pt-6">
-        <label class="block text-xs font-medium uppercase tracking-wider text-foreground/50">
+        <h2 :id="`${fid}-pw`" class="block text-xs font-medium uppercase tracking-wider text-subtle-foreground">
           {{ t('controller.link.passwordLabel') }}
-        </label>
-        <form class="space-y-3" @submit.prevent="submitPassword">
+        </h2>
+        <form class="space-y-3" :aria-labelledby="`${fid}-pw`" @submit.prevent="submitPassword">
           <Input
             v-model="device"
             autocomplete="off"
@@ -164,7 +169,10 @@ onMounted(() => {
             v-model="password"
             type="password"
             autocomplete="current-password"
+            :aria-label="t('controller.link.passwordPlaceholder')"
             :placeholder="t('controller.link.passwordPlaceholder')"
+            :invalid="!!loginError"
+            :aria-describedby="loginError ? `${fid}-pw-err` : undefined"
             :disabled="loggingIn"
           />
           <Button type="submit" variant="outline" class="w-full" :disabled="loggingIn">
@@ -173,13 +181,13 @@ onMounted(() => {
             {{ loggingIn ? t('controller.link.passwordWorking') : t('controller.link.passwordLogin') }}
           </Button>
         </form>
-        <p v-if="loginError" class="text-sm text-destructive text-center">{{ loginError }}</p>
-        <p class="text-[11px] leading-relaxed text-foreground/40 text-center">
+        <p v-if="loginError" :id="`${fid}-pw-err`" class="text-sm text-destructive text-center">{{ loginError }}</p>
+        <p class="text-[11px] leading-relaxed text-subtle-foreground text-center">
           {{ t('controller.link.passwordHint') }}
         </p>
       </div>
 
-      <p class="text-[11px] leading-relaxed text-foreground/40 text-center">
+      <p class="text-[11px] leading-relaxed text-subtle-foreground text-center">
         {{ t('controller.link.e2eNote') }}
       </p>
     </div>

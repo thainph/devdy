@@ -7,24 +7,24 @@ import { cn } from '@/lib/utils'
 
 defineOptions({ inheritAttrs: false })
 
-// Solid-fill tones: a deep saturated -600 background with white text — high
-// contrast and cleaner than the old translucent /15 + -400 text (which was
-// low-contrast at these 9-10px sizes). One rule for every chip, app-wide.
+// Solid-fill tones on the semantic tokens, each paired with its `-foreground`
+// (AA in every theme, see themeContrast.test.mjs). `running` shares `primary`,
+// the same mapping the skins use. One rule for every chip, app-wide.
 const badge = cva(
   'ui-badge inline-flex items-center gap-1 rounded border font-semibold whitespace-nowrap',
   {
     variants: {
       tone: {
-        neutral: 'bg-slate-600 text-white border-slate-600',
-        running: 'bg-blue-600 text-white border-blue-600',
-        success: 'bg-emerald-600 text-white border-emerald-600',
-        error: 'bg-red-600 text-white border-red-600',
-        warning: 'bg-amber-600 text-white border-amber-600',
-        info: 'bg-violet-600 text-white border-violet-600',
-        primary: 'bg-indigo-600 text-white border-indigo-600',
+        neutral: 'bg-muted-foreground text-background border-muted-foreground',
+        running: 'bg-primary text-primary-foreground border-primary',
+        success: 'bg-success text-success-foreground border-success',
+        error: 'bg-destructive text-destructive-foreground border-destructive',
+        warning: 'bg-warning text-warning-foreground border-warning',
+        info: 'bg-info text-info-foreground border-info',
+        primary: 'bg-primary text-primary-foreground border-primary',
       },
       size: {
-        xs: 'px-1.5 py-0.5 text-[9px]',
+        xs: 'px-1.5 py-0.5 text-[10px]',
         sm: 'px-1.5 py-0.5 text-[10px]',
       },
     },

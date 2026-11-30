@@ -94,7 +94,7 @@ function hhmm(d: Date) {
           <span
             class="text-[13px] font-semibold leading-none"
             :class="[
-              d.getMonth() !== currentMonth ? 'text-muted-foreground/60' : 'text-foreground',
+              d.getMonth() !== currentMonth ? 'text-subtle-foreground' : 'text-foreground',
               sameDay(d, today)
                 ? 'flex h-5 w-5 items-center justify-center rounded-full bg-primary text-primary-foreground'
                 : '',
@@ -105,10 +105,10 @@ function hhmm(d: Date) {
           <!-- Lunar day: smaller, lighter; mùng 1 & rằm in bold red -->
           <span
             v-if="showLunar"
-            class="text-[10px] leading-none tabular-nums"
+            class="text-[10px] leading-tight tabular-nums"
             :class="lunarInfo(d).highlight
               ? 'font-bold text-red-500 dark:text-red-400'
-              : 'font-normal text-muted-foreground/60'"
+              : 'font-normal text-subtle-foreground'"
           >
             {{ lunarInfo(d).label }}
           </span>

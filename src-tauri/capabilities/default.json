@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main window and pop-out (file viewer + permission + todo list + note list + secret notes + delivery radar + mascot + Slack threads + PR inbox + calendar) windows",
+  "description": "Capability for the main window and pop-out (file viewer + permission + todo list + note list + secret notes + delivery radar + Slack threads + PR inbox + calendar) windows",
   "windows": [
     "main",
     "fileviewer-*",
@@ -10,7 +10,6 @@
     "item-list-note",
     "secret-notes",
     "delivery-radar",
-    "mascot",
     "session-*",
     "slack-threads",
     "pr-inbox",
@@ -21,6 +20,7 @@
     "core:default",
     "core:webview:allow-create-webview-window",
     "core:webview:allow-get-all-webviews",
+    "core:webview:allow-set-webview-zoom",
     "core:window:allow-set-focus",
     "core:window:allow-show",
     "core:window:allow-title",

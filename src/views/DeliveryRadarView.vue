@@ -28,6 +28,7 @@ import { IGRID, TONE_BG, TONE_CHIP, TONE_TEXT } from '@/components/radar/radarSt
 import RadarSettingsModal from '@/components/radar/RadarSettingsModal.vue'
 import type { TodoPrefill } from '@/lib/focus'
 import { sortProjectsByName } from '@/lib/projectOptions'
+import { visibleInterval } from '@/lib/visibleInterval'
 import {
   buildGroups,
   buildMilestoneViews,
@@ -90,7 +91,7 @@ watch(selectedProjects, (v) => {
 
 // ── Loading ──────────────────────────────────────────────────────────────────
 const now = ref(Date.now())
-let tick: ReturnType<typeof setInterval> | null = null
+let stopTick: (() => void) | null = null
 let setProjectUnlisten: UnlistenFn | null = null
 
 function refresh(force = false) {
@@ -120,13 +121,14 @@ onMounted(async () => {
     } catch { /* ignore */ }
   }
   void refresh()
-  // Keep "overdue" / "updated … ago" honest while the window stays open.
-  tick = setInterval(() => { now.value = Date.now() }, 60_000)
+  // Keep "overdue" / "updated … ago" honest while the window is visible
+  // (catches up at once when it's shown again).
+  stopTick = visibleInterval(() => { now.value = Date.now() }, 60_000)
 })
 
 onBeforeUnmount(() => {
   setProjectUnlisten?.()
-  if (tick) clearInterval(tick)
+  stopTick?.()
 })
 
 watch(scopeIds, (ids, prev) => {
@@ -561,7 +563,7 @@ const GRID = 'grid grid-cols-[minmax(0,1fr)_repeat(5,24px)_32px_52px] @[40rem]/s
               >
                 <span
                   class="font-semibold leading-tight tabular-nums"
-                  :class="[pi === 0 ? 'text-2xl' : 'text-xl', counts[s] > 0 ? '' : 'text-muted-foreground/40']"
+                  :class="[pi === 0 ? 'text-2xl' : 'text-xl', counts[s] > 0 ? '' : 'text-subtle-foreground']"
                 >{{ counts[s] }}</span>
                 <span class="flex max-w-full items-center gap-1.5 text-[12px] text-muted-foreground">
                   <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="TONE_BG[s]" />
@@ -668,17 +670,17 @@ const GRID = 'grid grid-cols-[minmax(0,1fr)_repeat(5,24px)_32px_52px] @[40rem]/s
               </span>
               <span v-for="s in COLUMNS" :key="s" class="text-center tabular-nums">
                 <span v-if="g.counts[s] > 0" class="text-[15px] font-semibold" :class="TONE_TEXT[s]">{{ g.counts[s] }}</span>
-                <span v-else class="text-muted-foreground/35">·</span>
+                <span v-else class="text-subtle-foreground">·</span>
               </span>
               <span class="text-center font-semibold tabular-nums">{{ g.total }}</span>
-              <span class="text-center tabular-nums" :class="g.worstLateDays ? 'text-destructive font-semibold' : 'text-muted-foreground/40'">
+              <span class="text-center tabular-nums" :class="g.worstLateDays ? 'text-destructive font-semibold' : 'text-subtle-foreground'">
                 {{ g.worstLateDays ? t('radar.nDays', { n: g.worstLateDays }, g.worstLateDays) : '–' }}
               </span>
             </button>
 
             <!-- Issues of the group -->
             <div v-if="expanded.has(groupId(g))" class="bg-muted/25 border-t border-border/40 pt-1 pb-1.5">
-              <div :class="IGRID" class="pl-9 pr-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80">
+              <div :class="IGRID" class="pl-9 pr-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                 <span>{{ t('radar.colIssue') }}</span>
                 <span class="hidden @[36rem]/screen:block truncate">{{ t('radar.colBoardStatus') }}</span>
                 <span class="truncate">{{ t('radar.colDeadline') }}</span>
@@ -700,7 +702,7 @@ const GRID = 'grid grid-cols-[minmax(0,1fr)_repeat(5,24px)_32px_52px] @[40rem]/s
                 <template v-if="groupMode === 'person'">
                   <span class="h-1.75 w-1.75 shrink-0 rounded-[2px]" :class="swatchClass(section.projectName)" />
                   <span class="shrink-0 font-medium text-muted-foreground">{{ section.projectName }}</span>
-                  <span class="shrink-0 text-muted-foreground/50">/</span>
+                  <span class="shrink-0 text-subtle-foreground">/</span>
                 </template>
                 <BookMarked v-else class="h-3 w-3 shrink-0 text-muted-foreground" :stroke-width="1.75" />
                 <span class="truncate font-mono text-[11.5px] font-semibold text-foreground">{{ section.repo }}</span>

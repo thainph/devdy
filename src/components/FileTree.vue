@@ -8,7 +8,7 @@
 // only the tree knows which folder to create in.
 // Entries can be dragged between folders, and files/folders dropped in from
 // Finder are copied into the folder under the cursor (lib/fileTreeDnd).
-import { computed, ref, watch, onBeforeUnmount, onMounted } from 'vue'
+import { computed, nextTick, ref, watch, onBeforeUnmount, onMounted, onUpdated } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RotateCw, ListCollapse, FilePlus, FolderPlus, File, Folder } from 'lucide-vue-next'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
@@ -209,6 +209,75 @@ async function importDropped(paths: string[], dir: string) {
   } catch (err) { toast.error(String(err)) }
 }
 
+// ── Keyboard (WAI-ARIA tree) ────────────────────────────────────────────────
+// Rows are rendered flat (aria-level), so navigation walks the visible
+// treeitems in DOM order. One row at a time is the Tab stop (roving tabindex):
+// the last focused one, else the open file, else the first.
+const treeEl = ref<HTMLElement | null>(null)
+let rovingPath: string | null = null
+
+function rows(): HTMLElement[] {
+  return [...(treeEl.value?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? [])]
+}
+function syncTabStop() {
+  const all = rows()
+  if (!all.length) return
+  const stop =
+    all.find((r) => r.dataset.treePath === rovingPath) ??
+    all.find((r) => r.getAttribute('aria-selected') === 'true') ??
+    all[0]
+  for (const r of all) r.tabIndex = r === stop ? 0 : -1
+}
+onMounted(syncTabStop)
+onUpdated(syncTabStop)
+watch(() => props.activePath, () => nextTick(syncTabStop))
+
+function onTreeFocusin(e: FocusEvent) {
+  const row = (e.target as HTMLElement).closest<HTMLElement>('[role="treeitem"]')
+  if (!row || row !== e.target) return
+  rovingPath = row.dataset.treePath ?? null
+  syncTabStop()
+}
+
+function onTreeKeydown(e: KeyboardEvent) {
+  const row = e.target as HTMLElement
+  if (row.getAttribute('role') !== 'treeitem') return
+  const all = rows()
+  const i = all.indexOf(row)
+  const level = Number(row.getAttribute('aria-level'))
+  const expanded = row.getAttribute('aria-expanded')
+  let next: HTMLElement | undefined
+  switch (e.key) {
+    case 'ArrowDown': next = all[i + 1]; break
+    case 'ArrowUp': next = all[i - 1]; break
+    case 'Home': next = all[0]; break
+    case 'End': next = all[all.length - 1]; break
+    case 'ArrowRight':
+      if (expanded === 'false') row.click()
+      else if (expanded === 'true') next = all[i + 1]
+      break
+    case 'ArrowLeft':
+      if (expanded === 'true') row.click()
+      else next = all.slice(0, i).reverse().find((r) => Number(r.getAttribute('aria-level')) < level)
+      break
+    case 'Enter':
+    case ' ':
+      row.click()
+      break
+    case 'F10':
+    case 'ContextMenu': {
+      if (e.key === 'F10' && !e.shiftKey) return
+      const rect = row.getBoundingClientRect()
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: rect.left + 24, clientY: rect.bottom }))
+      break
+    }
+    default:
+      return
+  }
+  e.preventDefault()
+  next?.focus()
+}
+
 onMounted(async () => {
   try {
     externalDropUnlisten = await getCurrentWebview().onDragDropEvent((event) => {
@@ -291,9 +360,14 @@ onBeforeUnmount(() => {
 
     <!-- Body -->
     <div
+      ref="treeEl"
+      role="tree"
+      :aria-label="title"
       class="flex-1 min-h-0 overflow-y-auto py-1"
       :class="rootDropActive && 'ring-1 ring-inset ring-primary/70 bg-primary/5'"
       :data-file-tree-root="projectPath"
+      @keydown="onTreeKeydown"
+      @focusin="onTreeFocusin"
       @contextmenu.self.prevent="openRootMenu"
       @scroll="hideTip"
       @mouseleave="hideTip"
@@ -329,7 +403,7 @@ onBeforeUnmount(() => {
       >
         <div class="text-xs text-foreground break-all">{{ tip.name }}</div>
         <div v-if="tip.path !== tip.name" class="text-[11px] text-muted-foreground break-all">{{ tip.path }}</div>
-        <div v-if="tip.ignored" class="text-[11px] text-muted-foreground/80 italic">{{ t('files.tree.gitIgnored') }}</div>
+        <div v-if="tip.ignored" class="text-[11px] text-muted-foreground italic">{{ t('files.tree.gitIgnored') }}</div>
       </div>
     </Teleport>
 

@@ -19,6 +19,7 @@ import { Button, Input, Card, AppSelect, PageHeader, PageHeaderButton, Segmented
 import RankedTable, { type RankedRow } from '@/components/stats/RankedTable.vue'
 import { useProjectsStore } from '@/stores/projects'
 import { useClaudeAccountsStore } from '@/stores/claudeAccounts'
+import { useThemeTokens } from '@/composables/useThemeTokens'
 import {
   getUsageStats, backfillUsage, resetUsageStats,
   getStorageStats, NO_ACCOUNT,
@@ -136,8 +137,12 @@ function pct(part: number, total: number): string {
 
 const hasData = computed(() => (stats.value?.summary.total_turns ?? 0) > 0)
 
-// Series colours (data palette, not UI state — raw hex is fine here).
-const PALETTE = ['#6366f1', '#22c55e', '#f59e0b', '#ec4899', '#06b6d4', '#a855f7', '#ef4444', '#14b8a6']
+// Series colours from the theme tokens, so bars and swatches follow the palette
+// and Light / Dark. HTML swatches use the CSS form; the canvas chart resolves
+// the same tokens (useThemeTokens).
+const SERIES_TOKENS = ['--primary', '--success', '--warning', '--info', '--aurora-1', '--aurora-2', '--destructive', '--ring']
+const PALETTE = SERIES_TOKENS.map((v) => `hsl(var(${v}))`)
+const { rgba } = useThemeTokens()
 
 // ── KPI strip ──────────────────────────────────────────────────────────────────
 const tokenParts = computed(() => {
@@ -160,11 +165,9 @@ const METRIC_OPTIONS = computed<SegmentedOption<Metric>[]>(() => [
   { value: 'cost', label: t('stats.charts.cost') },
   { value: 'runs', label: t('stats.charts.runs') },
 ])
-const METRIC_COLOR: Record<Metric, string> = { tokens: PALETTE[0], cost: PALETTE[2], runs: PALETTE[1] }
+const METRIC_TOKEN: Record<Metric, string> = { tokens: SERIES_TOKENS[0], cost: SERIES_TOKENS[2], runs: SERIES_TOKENS[1] }
 const fmtMetric = (m: Metric, v: number) => (m === 'cost' ? fmtCost(v) : m === 'runs' ? fmtNum(v) : fmtCompact(v))
 
-const gridColor = 'rgba(127,127,127,0.12)'
-const tickColor = 'rgba(148,148,160,0.9)'
 
 const dailyChartData = computed(() => {
   const d = stats.value?.daily ?? []
@@ -173,8 +176,8 @@ const dailyChartData = computed(() => {
     datasets: [{
       label: METRIC_OPTIONS.value.find((o) => o.value === metric.value)?.label ?? '',
       data: d.map((p) => p[metric.value]),
-      backgroundColor: METRIC_COLOR[metric.value] + 'b3',
-      hoverBackgroundColor: METRIC_COLOR[metric.value],
+      backgroundColor: rgba(METRIC_TOKEN[metric.value], 0.7),
+      hoverBackgroundColor: rgba(METRIC_TOKEN[metric.value]),
       borderRadius: 2,
       maxBarThickness: 28,
     }],
@@ -183,6 +186,8 @@ const dailyChartData = computed(() => {
 
 const dailyChartOptions = computed(() => {
   const m = metric.value
+  const tickColor = rgba('--muted-foreground')
+  const gridColor = rgba('--border', 0.6)
   return {
     responsive: true,
     maintainAspectRatio: false,
@@ -332,9 +337,9 @@ async function loadStorage() {
         v-if="!loading && !hasData"
         class="flex flex-col items-center justify-center py-16 text-center"
       >
-        <Coins class="h-8 w-8 text-muted-foreground/40 mb-3" :stroke-width="1.5" />
+        <Coins class="h-8 w-8 text-subtle-foreground mb-3" :stroke-width="1.5" />
         <p class="text-sm text-muted-foreground">{{ t('stats.empty.title') }}</p>
-        <p class="text-xs text-muted-foreground/70 mt-1">
+        <p class="text-xs text-subtle-foreground mt-1">
           {{ t('stats.empty.hint') }}
         </p>
       </div>
@@ -360,7 +365,7 @@ async function loadStorage() {
           <div class="flex min-w-0 flex-col gap-1 px-4 py-2.5">
             <span class="flex items-center gap-1 text-[11px] font-semibold text-muted-foreground">
               {{ t('stats.summary.estCost') }}
-              <span :title="t('stats.summary.estCostTooltip')"><Info class="h-3 w-3 text-muted-foreground/60" /></span>
+              <span :title="t('stats.summary.estCostTooltip')"><Info class="h-3 w-3 text-subtle-foreground" /></span>
             </span>
             <span class="text-xl font-extrabold leading-tight tabular-nums">{{ fmtCost(stats.summary.total_cost) }}</span>
             <span class="text-[11px] text-muted-foreground tabular-nums">{{ t('stats.summary.perDay', { cost: fmtCost(stats.summary.total_cost / dayCount) }) }}</span>
@@ -463,7 +468,7 @@ async function loadStorage() {
               </p>
             </div>
           </div>
-          <p class="mt-2 text-[11px] text-muted-foreground/80">{{ t('stats.storage.note') }}</p>
+          <p class="mt-2 text-[11px] text-muted-foreground">{{ t('stats.storage.note') }}</p>
         </template>
       </Card>
     </div>

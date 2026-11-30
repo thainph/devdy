@@ -30,6 +30,12 @@ function onColumnClick(day: Date, e: MouseEvent) {
   start.setHours(hour, 0, 0, 0)
   emit('createAt', start)
 }
+/** Keyboard path to "click an empty slot": creates at 09:00 on that day. */
+function createOnDay(day: Date) {
+  const start = new Date(day)
+  start.setHours(9, 0, 0, 0)
+  emit('createAt', start)
+}
 const HOURS = Array.from({ length: 24 }, (_, i) => i)
 const WEEKDAY_KEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
 const WEEKDAYS = computed(() => WEEKDAY_KEYS.map(k => t(`calendar.week.${k}`)))
@@ -146,6 +152,12 @@ onMounted(() => {
           :key="i"
           class="border-l border-border/40 px-1 py-1"
         >
+          <!-- Clicking an empty slot below is mouse-only; this is its keyboard twin (shown on focus). -->
+          <button
+            type="button"
+            class="sr-only focus-visible:not-sr-only focus-visible:mb-1 focus-visible:block focus-visible:w-full focus-visible:rounded focus-visible:bg-accent focus-visible:px-1 focus-visible:text-[10px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            @click="createOnDay(d)"
+          >{{ t('calendar.createEventOn', { date: d.toLocaleDateString() }) }}</button>
           <div class="flex items-center justify-center gap-1 text-[11px]">
             <span class="text-muted-foreground">{{ WEEKDAYS[i] }}</span>
             <span
@@ -156,10 +168,10 @@ onMounted(() => {
           </div>
           <div
             v-if="showLunar"
-            class="text-center text-[10px] leading-none tabular-nums"
+            class="text-center text-[10px] leading-tight tabular-nums"
             :class="lunarInfo(d).highlight
               ? 'font-bold text-red-500 dark:text-red-400'
-              : 'font-normal text-muted-foreground/60'"
+              : 'font-normal text-subtle-foreground'"
           >
             {{ lunarInfo(d).label }}
           </div>

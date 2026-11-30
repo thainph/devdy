@@ -208,7 +208,7 @@ defineExpose({ submit, canSubmit, saving, focus })
           ref="titleRef"
           v-model="title"
           rows="1"
-          class="-mx-1 min-w-0 flex-1 resize-none overflow-y-auto rounded bg-transparent px-1 py-0.5 text-[15px] font-bold leading-snug text-foreground outline-none transition-colors placeholder:font-semibold placeholder:text-muted-foreground/60 focus:bg-accent/40"
+          class="-mx-1 min-w-0 flex-1 resize-none overflow-y-auto rounded bg-transparent px-1 py-0.5 text-[15px] font-bold leading-snug text-foreground outline-none transition-colors placeholder:font-semibold placeholder:text-subtle-foreground focus:bg-accent/40"
           :placeholder="isTodo ? t('item.create.titleTodo') : t('item.create.titleNote')"
           :aria-label="isTodo ? t('item.create.titleTodo') : t('item.create.titleNote')"
           @keydown="onTitleKeydown"
@@ -228,7 +228,7 @@ defineExpose({ submit, canSubmit, saving, focus })
             </span>
             <button
               type="button"
-              class="flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full opacity-70 transition-opacity hover:bg-primary/15 hover:opacity-100"
+              class="relative flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-full opacity-70 transition-opacity hover:bg-primary/15 hover:opacity-100 before:absolute before:-inset-1"
               :title="t('item.create.dropRunLink')"
               :aria-label="t('item.create.dropRunLink')"
               @click="runId = null"
@@ -292,7 +292,7 @@ defineExpose({ submit, canSubmit, saving, focus })
         v-else
         ref="bodyRef"
         v-model="noteContent"
-        class="min-h-[12rem] w-full flex-1 resize-none bg-transparent text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground/60"
+        class="min-h-[12rem] w-full flex-1 resize-none bg-transparent text-sm leading-relaxed text-foreground outline-none placeholder:text-subtle-foreground"
         :placeholder="t('item.create.body')"
         :aria-label="t('item.create.body')"
       />
@@ -302,7 +302,8 @@ defineExpose({ submit, canSubmit, saving, focus })
     <div class="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t border-border/60 px-5 py-2 text-[11px] text-muted-foreground">
       <div class="flex items-center gap-2">
         <ToggleSwitch :checked="keepAdding" size="sm" :label="t('item.create.keepAdding')" @toggle="toggleKeep" />
-        <span class="cursor-pointer select-none" @click="toggleKeep">{{ t('item.create.keepAdding') }}</span>
+        <!-- Mouse convenience only: the switch itself carries the label for AT. -->
+        <span class="cursor-pointer select-none" aria-hidden="true" @click="toggleKeep">{{ t('item.create.keepAdding') }}</span>
       </div>
       <span class="flex items-center gap-1">
         <kbd :class="kbdClass">{{ mod }}↵</kbd> {{ t('item.create.save') }} ·

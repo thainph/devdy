@@ -235,6 +235,13 @@ fn is_main_window_only(id: &str) -> bool {
         || id == "view.toggleFocus"
 }
 
+/// UI-scale items (`view.zoomIn` / `view.zoomOut` / `view.zoomReset`): the main
+/// window persists the new scale and broadcasts it to every window, so ⌘= in a
+/// pop-out must reach main without pulling it in front of the pop-out.
+fn keeps_focus(id: &str) -> bool {
+    id.starts_with("view.zoom")
+}
+
 fn other_window_focused<R: Runtime>(app: &AppHandle<R>) -> bool {
     app.webview_windows()
         .iter()
@@ -244,7 +251,7 @@ fn other_window_focused<R: Runtime>(app: &AppHandle<R>) -> bool {
 /// Forward a menu click to the main window. Registered once on the builder.
 ///
 /// On macOS the menu bar is app-global, so an item can be clicked while a
-/// pop-out (mascot / permission / delivery radar) holds focus — hence focusing main
+/// pop-out (permission / delivery radar) holds focus — hence focusing main
 /// first: a "Go → Todos" that navigated an invisible window would look broken.
 pub fn on_menu_event<R: Runtime>(app: &AppHandle<R>, event: tauri::menu::MenuEvent) {
     let id = event.id().0.clone();
@@ -267,8 +274,10 @@ pub fn on_menu_event<R: Runtime>(app: &AppHandle<R>, event: tauri::menu::MenuEve
     if is_main_window_only(&id) && other_window_focused(app) {
         return;
     }
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.set_focus();
+    if !keeps_focus(&id) {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.set_focus();
+        }
     }
     let _ = app.emit_to("main", MENU_ACTION_EVENT, id);
 }
@@ -288,6 +297,15 @@ mod tests {
         assert!(!is_main_window_only("go./settings"));
         assert!(!is_main_window_only("file.newTodo"));
         assert!(!is_main_window_only("file.newSession"));
+    }
+
+    #[test]
+    fn zoom_items_keep_the_focused_window() {
+        assert!(keeps_focus("view.zoomIn"));
+        assert!(keeps_focus("view.zoomOut"));
+        assert!(keeps_focus("view.zoomReset"));
+        assert!(!keeps_focus("view.toggleSidebar"));
+        assert!(!is_main_window_only("view.zoomIn"));
     }
 
     #[test]

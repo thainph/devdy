@@ -18,7 +18,11 @@ export interface AppSettings {
   theme: string
   language: string
   color_theme: string
-  animated_background: string
+  reduce_transparency: string
+  /** Webview zoom of every window, in percent (see lib/uiScale). */
+  ui_scale: string
+  /** Body size of agent output / markdown / Slack messages, in px. */
+  reading_text_size: string
   /** Reusable prompt library as a JSON array string; parse with `parseSavedPrompts`. */
   saved_prompts: string
   default_permission_mode: string
@@ -38,18 +42,6 @@ export interface AppSettings {
   mcp_builtin_google_enabled: string
   /** "true" = Claude runs load only Devdy-injected MCP servers (strictMcpConfig). */
   mcp_strict_config: string
-  cyber_fox_enabled: string
-  cyber_fox_size: string
-  cyber_fox_mode: string
-  cyber_fox_sound: string
-  mascot_speech_enabled: string
-  mascot_speech_engine: string
-  mascot_speech_model: string
-  cyber_fox_lite: string
-  cyber_fox_voice_vi: string
-  cyber_fox_voice_en: string
-  cyber_fox_voice_rate: string
-  cyber_fox_voice_pitch: string
   /** What quitting does with running sessions / leftover processes: 'ask' | 'stop_all' | 'keep_leftovers'. */
   quit_background_policy: string
   /** Where surfaces (PR Inbox, Calendar, Slack, Todos…) open: 'auto' | 'tab' | 'window'. */

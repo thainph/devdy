@@ -18,9 +18,16 @@ pub struct AppSettings {
     pub language: String,
     /// Named color palette: "default" or an id from `src/lib/colorThemes.ts`.
     pub color_theme: String,
-    /// Enable the animated decorative background for scenic themes (e.g. the
-    /// Full Moon night scene). "true" (default) | "false".
-    pub animated_background: String,
+    /// Opaque surfaces, no backdrop blur: "system" (default, follows the OS
+    /// Reduce transparency / Increase contrast) | "on" | "off".
+    pub reduce_transparency: String,
+    /// Whole-window zoom of every Devdy window (webview zoom), in percent:
+    /// "90" | "100" (default) | "110" | "125" | "150". Read by the frontend only
+    /// (`src/lib/uiScale.ts`).
+    pub ui_scale: String,
+    /// Body size of agent output / markdown / Slack messages, in px:
+    /// "13" | "14" (default) | "15" | "16". Read by the frontend only.
+    pub reading_text_size: String,
     /// User's reusable prompt library, stored as a JSON array of
     /// `{ id, title, body }`. Defaults to `"[]"`. The UI owns the shape; the
     /// backend only round-trips the string.
@@ -67,37 +74,6 @@ pub struct AppSettings {
     /// so `.mcp.json`, user-settings and plugin MCP servers are not loaded.
     /// "false" (default) | "true". Read by `mcp::strict_mcp_config_enabled`.
     pub mcp_strict_config: String,
-    /// Show the floating DY Cyber Fox mascot. "true" | "false" (default).
-    pub cyber_fox_enabled: String,
-    /// Floating mascot size: "sm" | "md" (default) | "lg".
-    pub cyber_fox_size: String,
-    /// Where the mascot floats: "in-app" (default, inside the app window) |
-    /// "desktop" (a frameless always-on-top pet window over the desktop).
-    pub cyber_fox_mode: String,
-    /// Play a short Cyber Fox "voice" sound when a speech bubble appears.
-    /// "true" (default) | "false".
-    pub cyber_fox_sound: String,
-    /// Let the mascot use a one-shot AI call to write important speech bubbles.
-    /// "true" | "false" (default).
-    pub mascot_speech_enabled: String,
-    /// Engine used by mascot AI speech ("" = follow default_engine).
-    pub mascot_speech_engine: String,
-    /// Model used by mascot AI speech ("" = fast default, e.g. haiku for Claude).
-    pub mascot_speech_model: String,
-    /// Lite / performance mode for the mascot: trims the heaviest effects
-    /// (glow tails, orbit blur/blend, ground-dot density) for weaker machines.
-    /// "false" (default, full effects) | "true".
-    pub cyber_fox_lite: String,
-    /// Preferred Vietnamese TTS voice NAME for the mascot (as reported by the
-    /// browser Web Speech API). "" (default) = auto-pick the first vi voice.
-    pub cyber_fox_voice_vi: String,
-    /// Preferred English TTS voice NAME for the mascot. "" (default) = auto-pick
-    /// the first en voice.
-    pub cyber_fox_voice_en: String,
-    /// Mascot TTS speaking rate. "1" (default); range ~0.5–2.0.
-    pub cyber_fox_voice_rate: String,
-    /// Mascot TTS voice pitch. "1.15" (default); range ~0–2.0.
-    pub cyber_fox_voice_pitch: String,
     /// What quitting does while sessions or leftover background processes are
     /// still running: "ask" (default) | "stop_all" | "keep_leftovers". Read by
     /// `procs::quit`.
@@ -138,7 +114,9 @@ pub const PORTABLE_SETTING_KEYS: &[&str] = &[
     "theme",
     "language",
     "color_theme",
-    "animated_background",
+    "reduce_transparency",
+    "ui_scale",
+    "reading_text_size",
     "saved_prompts",
     "default_permission_mode",
     "terminal_app",
@@ -156,18 +134,6 @@ pub const PORTABLE_SETTING_KEYS: &[&str] = &[
     "mcp_builtin_devdy_enabled",
     "mcp_builtin_google_enabled",
     "mcp_strict_config",
-    "cyber_fox_enabled",
-    "cyber_fox_size",
-    "cyber_fox_mode",
-    "cyber_fox_sound",
-    "mascot_speech_enabled",
-    "mascot_speech_engine",
-    "mascot_speech_model",
-    "cyber_fox_lite",
-    "cyber_fox_voice_vi",
-    "cyber_fox_voice_en",
-    "cyber_fox_voice_rate",
-    "cyber_fox_voice_pitch",
     "quit_background_policy",
     "window_mode",
     "window_mode_overrides",
@@ -195,6 +161,33 @@ pub const PORTABLE_SETTING_KEYS: &[&str] = &[
     "focus.ai_model",
 ];
 
+/// Native background of the main window before its page loads, from the
+/// stored Light / Dark / System setting, so launch never paints white. The
+/// webview's boot script (index.html) then paints the cached palette color.
+/// Same neutrals as `FALLBACK_BG_*` in src/lib/themeCache.ts.
+pub fn window_background_rgb(theme: &str, os_dark: bool) -> (u8, u8, u8) {
+    let dark = match theme {
+        "dark" => true,
+        "light" => false,
+        _ => os_dark,
+    };
+    if dark {
+        (0x0a, 0x0c, 0x19)
+    } else {
+        (0xf8, 0xf8, 0xfc)
+    }
+}
+
+/// The stored `theme` setting ("system" when unset or unreadable).
+pub async fn stored_theme(db: &Db) -> String {
+    sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'theme'")
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "system".to_string())
+}
+
 #[tauri::command]
 pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
     let rows = sqlx::query("SELECT key, value FROM settings")
@@ -212,7 +205,9 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
         theme: "system".to_string(),
         language: "en".to_string(),
         color_theme: "default".to_string(),
-        animated_background: "true".to_string(),
+        reduce_transparency: "system".to_string(),
+        ui_scale: "100".to_string(),
+        reading_text_size: "14".to_string(),
         saved_prompts: "[]".to_string(),
         default_permission_mode: "default".to_string(),
         terminal_app: "terminal".to_string(),
@@ -230,18 +225,6 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
         mcp_builtin_devdy_enabled: "true".to_string(),
         mcp_builtin_google_enabled: "true".to_string(),
         mcp_strict_config: "false".to_string(),
-        cyber_fox_enabled: "false".to_string(),
-        cyber_fox_size: "md".to_string(),
-        cyber_fox_mode: "in-app".to_string(),
-        cyber_fox_sound: "true".to_string(),
-        mascot_speech_enabled: "false".to_string(),
-        mascot_speech_engine: "".to_string(),
-        mascot_speech_model: "".to_string(),
-        cyber_fox_lite: "false".to_string(),
-        cyber_fox_voice_vi: "".to_string(),
-        cyber_fox_voice_en: "".to_string(),
-        cyber_fox_voice_rate: "1".to_string(),
-        cyber_fox_voice_pitch: "1.15".to_string(),
         quit_background_policy: "ask".to_string(),
         window_mode: "auto".to_string(),
         window_mode_overrides: "{}".to_string(),
@@ -264,7 +247,9 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
             "theme" => settings.theme = value,
             "language" => settings.language = value,
             "color_theme" => settings.color_theme = value,
-            "animated_background" => settings.animated_background = value,
+            "reduce_transparency" => settings.reduce_transparency = value,
+            "ui_scale" => settings.ui_scale = value,
+            "reading_text_size" => settings.reading_text_size = value,
             "saved_prompts" => settings.saved_prompts = value,
             "default_permission_mode" => settings.default_permission_mode = value,
             "terminal_app" => settings.terminal_app = value,
@@ -286,18 +271,6 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
             "mcp_builtin_devdy_enabled" => settings.mcp_builtin_devdy_enabled = value,
             "mcp_builtin_google_enabled" => settings.mcp_builtin_google_enabled = value,
             "mcp_strict_config" => settings.mcp_strict_config = value,
-            "cyber_fox_enabled" => settings.cyber_fox_enabled = value,
-            "cyber_fox_size" => settings.cyber_fox_size = value,
-            "cyber_fox_mode" => settings.cyber_fox_mode = value,
-            "cyber_fox_sound" => settings.cyber_fox_sound = value,
-            "mascot_speech_enabled" => settings.mascot_speech_enabled = value,
-            "mascot_speech_engine" => settings.mascot_speech_engine = value,
-            "mascot_speech_model" => settings.mascot_speech_model = value,
-            "cyber_fox_lite" => settings.cyber_fox_lite = value,
-            "cyber_fox_voice_vi" => settings.cyber_fox_voice_vi = value,
-            "cyber_fox_voice_en" => settings.cyber_fox_voice_en = value,
-            "cyber_fox_voice_rate" => settings.cyber_fox_voice_rate = value,
-            "cyber_fox_voice_pitch" => settings.cyber_fox_voice_pitch = value,
             "quit_background_policy" => settings.quit_background_policy = value,
             "window_mode" => settings.window_mode = value,
             "window_mode_overrides" => settings.window_mode_overrides = value,
@@ -344,4 +317,19 @@ pub async fn set_setting(db: &Db, key: &str, value: &str) -> Result<(), String> 
         .await
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::window_background_rgb;
+
+    #[test]
+    fn window_background_follows_explicit_theme_then_os() {
+        let dark = (0x0a, 0x0c, 0x19);
+        let light = (0xf8, 0xf8, 0xfc);
+        assert_eq!(window_background_rgb("dark", false), dark);
+        assert_eq!(window_background_rgb("light", true), light);
+        assert_eq!(window_background_rgb("system", true), dark);
+        assert_eq!(window_background_rgb("", false), light);
+    }
 }

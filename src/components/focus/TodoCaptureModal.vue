@@ -94,7 +94,7 @@ function onKeydown(e: KeyboardEvent) {
       </TodoMetaFields>
     </div>
     <template #footer>
-      <span class="mr-auto text-[11px] text-muted-foreground/70">⌘/Ctrl + Enter</span>
+      <span class="mr-auto text-[11px] text-subtle-foreground">⌘/Ctrl + Enter</span>
       <Button variant="ghost" @click="emit('close')">{{ t('common.cancel') }}</Button>
       <Button :disabled="!input || saving" @click="submit">{{ t('focus.capture.save') }}</Button>
     </template>

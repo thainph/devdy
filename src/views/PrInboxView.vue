@@ -54,6 +54,7 @@ import { useFloatingWindow } from '@/composables/useFloatingWindow'
 import { useRunStatusEvents } from '@/composables/useRunStatusEvents'
 import { WINDOW_OPEN_RUN, type WindowOpenRun } from '@/lib/sessionLinks'
 import { PR_INBOX_WINDOW_OPEN_ROUTE, type PrInboxWindowOpenRoute } from '@/lib/prInboxWindow'
+import { visibleInterval } from '@/lib/visibleInterval'
 import {
   GitPullRequest, RefreshCw, Sparkles, User, Bot, Folder, BookMarked,
   CircleDashed, EyeOff, KeyRound, ExternalLink, SearchX, RotateCcw, Link, ListPlus, FolderPlus,
@@ -82,7 +83,7 @@ const { confirm } = useConfirm()
 // a long-open inbox doesn't freeze at "just now". The screen now lives in its
 // own window (no <KeepAlive>), so plain mount / unmount bound it.
 const now = ref(Date.now())
-let clock: ReturnType<typeof setInterval> | null = null
+let stopClock: (() => void) | null = null
 
 onMounted(() => {
   void store.load()
@@ -90,11 +91,11 @@ onMounted(() => {
   // account chip. This window has its own Pinia, so Settings edits made in the
   // main window only arrive on a re-fetch (see the focus resync below).
   if (githubAccounts.accounts.length === 0) githubAccounts.fetch()
-  clock = setInterval(() => { now.value = Date.now() }, 60_000)
+  stopClock = visibleInterval(() => { now.value = Date.now() }, 60_000)
 })
 onBeforeUnmount(() => {
-  if (clock) clearInterval(clock)
-  clock = null
+  stopClock?.()
+  stopClock = null
 })
 
 // Standalone window: a light status feed (run:activated / run:done:<id>) for
@@ -529,7 +530,7 @@ async function reviewAll(group: PrGroup) {
         >
           <SearchX class="h-4 w-4 shrink-0" :stroke-width="1.75" />
           <span>{{ t('prInbox.filters.noMatch') }}</span>
-          <span class="text-muted-foreground/50">·</span>
+          <span class="text-subtle-foreground">·</span>
           <button type="button" class="font-medium text-primary hover:underline cursor-pointer" @click="clearAllFilters">
             {{ t('prInbox.filters.clearSearchAndFilters') }}
           </button>
@@ -645,7 +646,7 @@ async function reviewAll(group: PrGroup) {
         >
           <EyeOff class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
           <span>{{ t('prInbox.botsHidden', grouped.hiddenBotCount) }}</span>
-          <span class="text-muted-foreground/50">·</span>
+          <span class="text-subtle-foreground">·</span>
           <button
             type="button"
             class="font-medium text-primary hover:underline cursor-pointer"

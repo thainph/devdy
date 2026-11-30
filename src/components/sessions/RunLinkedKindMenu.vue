@@ -86,14 +86,14 @@ function open(id: string) {
         <component :is="ICONS[kind]" class="h-3.5 w-3.5" :stroke-width="1.75" />
         <span
           v-if="count"
-          class="absolute -right-1 -top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-primary px-0.5 text-[9px] font-semibold leading-none text-primary-foreground"
+          class="absolute -right-1 -top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-primary px-0.5 text-[10px] font-semibold leading-none text-primary-foreground"
         >
           {{ count }}
         </span>
       </Button>
     </template>
     <div class="w-[22rem]">
-      <div class="px-2.5 pb-0.5 pt-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/70">
+      <div class="px-2.5 pb-0.5 pt-1 text-[10px] font-medium uppercase tracking-wider text-subtle-foreground">
         {{ heading }}
       </div>
       <div class="max-h-[22rem] overflow-y-auto">

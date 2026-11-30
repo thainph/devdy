@@ -1,4 +1,4 @@
-// App-wide error logging for a desktop entry point (main.ts, mascot/main.ts).
+// App-wide error logging for a desktop entry point (main.ts).
 //
 // Without it an error thrown in a component (outside an ErrorBoundary) or a
 // promise nobody awaited vanishes in production builds. Everything lands in

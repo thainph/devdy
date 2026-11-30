@@ -157,7 +157,7 @@ const CHIP_TONES: Record<string, string> = {
         </button>
       </div>
 
-      <div v-if="todos === null && failed" class="flex flex-col items-center gap-3 py-10 text-sm text-foreground/50">
+      <div v-if="todos === null && failed" class="flex flex-col items-center gap-3 py-10 text-sm text-subtle-foreground">
         {{ t('controller.data.loadFailed') }}
         <Button
           variant="outline"
@@ -166,10 +166,10 @@ const CHIP_TONES: Record<string, string> = {
           {{ t('controller.data.retry') }}
         </Button>
       </div>
-      <p v-else-if="todos === null" class="flex items-center justify-center gap-2 py-10 text-sm text-foreground/50">
+      <p v-else-if="todos === null" class="flex items-center justify-center gap-2 py-10 text-sm text-subtle-foreground">
         <Loader2 class="h-4 w-4 animate-spin" :stroke-width="2" /> {{ t('controller.data.loading') }}
       </p>
-      <p v-else-if="isEmpty" class="py-10 text-center text-sm text-foreground/50">
+      <p v-else-if="isEmpty" class="py-10 text-center text-sm text-subtle-foreground">
         {{
           searching
             ? t('controller.todo.noResults')
@@ -191,13 +191,21 @@ const CHIP_TONES: Record<string, string> = {
               class="flex items-start gap-2.5 px-3 py-2.5 border-b border-border/60 last:border-b-0 cursor-pointer hover:bg-accent/50"
               @click="emit('open', todo)"
             >
+              <!-- ::before pads the 20px circle to a 44px touch target. -->
               <button
-                class="mt-0.5 h-5 w-5 shrink-0 rounded-full border-2 border-foreground/30 transition-colors hover:border-success cursor-pointer"
+                type="button"
+                class="relative mt-0.5 h-5 w-5 shrink-0 rounded-full border-2 border-foreground/30 transition-colors hover:border-success cursor-pointer before:absolute before:-inset-3"
                 :title="t('controller.todo.markDone')"
                 :aria-label="t('controller.todo.markDone')"
                 @click.stop="emit('toggle', todo.id)"
               />
-              <div class="min-w-0 flex-1">
+              <div
+                class="min-w-0 flex-1 rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                role="button"
+                tabindex="0"
+                @keydown.enter.prevent="emit('open', todo)"
+                @keydown.space.prevent="emit('open', todo)"
+              >
                 <p class="text-sm font-medium break-words">{{ splitTodoText(todo.text).title }}</p>
                 <p v-if="splitTodoText(todo.text).note" class="mt-0.5 truncate text-xs text-muted-foreground">
                   {{ splitTodoText(todo.text).note }}
@@ -235,14 +243,21 @@ const CHIP_TONES: Record<string, string> = {
           @click="emit('open', todo)"
         >
           <button
-            class="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full border-2 border-success bg-success text-[11px] font-black text-success-foreground cursor-pointer"
+            type="button"
+            class="relative mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full border-2 border-success bg-success text-[11px] font-black text-success-foreground cursor-pointer before:absolute before:-inset-3"
             :title="t('controller.todo.markOpen')"
             :aria-label="t('controller.todo.markOpen')"
             @click.stop="emit('toggle', todo.id)"
           >
             ✓
           </button>
-          <div class="min-w-0 flex-1">
+          <div
+            class="min-w-0 flex-1 rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            role="button"
+            tabindex="0"
+            @keydown.enter.prevent="emit('open', todo)"
+            @keydown.space.prevent="emit('open', todo)"
+          >
             <p class="text-sm text-muted-foreground line-through break-words">{{ splitTodoText(todo.text).title }}</p>
             <div v-if="todo.project_id && projectNames.get(todo.project_id)" class="mt-1 flex flex-wrap gap-1">
               <span class="rounded-full border px-1.5 py-px text-[10px]" :class="CHIP_TONES.muted">

@@ -103,7 +103,13 @@
     "noResults": "Không có run nào khớp.",
     "noRuns": "Dự án này chưa có run nào.",
     "runCount": "{count} run",
-    "pendingInInbox": "Run đang chờ quyền nằm ở tab Cần xử lý."
+    "pendingInInbox": "Run đang chờ quyền nằm ở tab Cần xử lý.",
+    "status": {
+      "running": "Đang chạy",
+      "failed": "Lỗi",
+      "cancelled": "Đã hủy",
+      "idle": "Đang chờ"
+    }
   },
   "tabs": {
     "inbox": "Cần xử lý",

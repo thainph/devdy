@@ -14,7 +14,8 @@ import { Link2, Plus, X } from 'lucide-vue-next'
 import { Button, DropdownItem, DropdownMenu, DropdownSeparator } from '@/components/ui'
 import { relativeAge } from '@/lib/itemText'
 import { formatFullDate } from '@/lib/slackThreadUtils'
-import { runStatusDot, type SessionLink } from '@/lib/sessionLinks'
+import { type SessionLink } from '@/lib/sessionLinks'
+import { runStatusColorClass, runStatusIcon } from '@/lib/runDisplay'
 import { useSessionText } from '@/composables/useSessionText'
 
 defineProps<{
@@ -56,7 +57,7 @@ function rowTitle(link: SessionLink): string {
         <Link2 class="h-3.5 w-3.5" :stroke-width="1.75" />
         {{ t('sessionLink.button') }}
         <span
-          class="absolute -right-1 -top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full px-0.5 text-[9px] font-semibold leading-none"
+          class="absolute -right-1 -top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full px-0.5 text-[10px] font-semibold leading-none"
           :class="links.length ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'"
         >
           {{ links.length }}
@@ -65,7 +66,7 @@ function rowTitle(link: SessionLink): string {
     </template>
     <div class="w-[22rem]">
       <!-- Linked sessions -->
-      <div class="px-2.5 pb-0.5 pt-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/70">
+      <div class="px-2.5 pb-0.5 pt-1 text-[10px] font-medium uppercase tracking-wider text-subtle-foreground">
         {{ t('sessionLink.label') }}
       </div>
       <p v-if="links.length === 0" class="px-2.5 py-1.5 text-[11px] text-muted-foreground" @click.stop>
@@ -74,7 +75,14 @@ function rowTitle(link: SessionLink): string {
       <div v-else class="max-h-64 overflow-y-auto">
         <div v-for="link in links" :key="link.runId" class="group relative">
           <DropdownItem class="pr-7" :title="rowTitle(link)" @click="emit('openRun', link)">
-            <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="runStatusDot(link.status)" />
+            <component
+              :is="runStatusIcon(link.status)"
+              class="h-3 w-3 shrink-0"
+              :class="runStatusColorClass(link.status)"
+              :stroke-width="2.25"
+              aria-hidden="true"
+            />
+            <span class="sr-only">{{ runStatusLabel(link) }}</span>
             <span class="min-w-0 flex-1 truncate">{{ runLabel(link) }}</span>
             <span v-if="link.lastActivityAt" class="shrink-0 text-[11px] tabular-nums text-muted-foreground">
               {{ relativeAge(link.lastActivityAt) }}
@@ -83,7 +91,7 @@ function rowTitle(link: SessionLink): string {
           <!-- Outside the row button (no nested buttons); stops so the menu stays open. -->
           <button
             type="button"
-            class="absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer rounded p-0.5 text-muted-foreground opacity-0 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100"
+            class="absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer rounded p-0.5 text-muted-foreground opacity-0 transition-opacity hover:bg-background hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
             :title="t('sessionLink.unlink')"
             :aria-label="t('sessionLink.unlink')"
             @click.stop="emit('unlinkRun', link)"

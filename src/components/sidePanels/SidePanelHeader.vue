@@ -24,7 +24,7 @@ const closeLabel = () => t('sidePanels.close', { name: props.name ?? props.title
 
 <template>
   <div class="flex h-8 shrink-0 items-center gap-1.5 border-b border-border/60 pl-2.5 pr-1.5">
-    <component :is="icon" class="h-3.5 w-3.5 shrink-0 text-foreground/45" :stroke-width="1.75" />
+    <component :is="icon" class="h-3.5 w-3.5 shrink-0 text-subtle-foreground" :stroke-width="1.75" />
     <span class="truncate text-xs font-medium text-foreground/90">{{ title }}</span>
     <slot name="count">
       <span

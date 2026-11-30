@@ -352,7 +352,7 @@ async function handleOpenInFolder(project: { path: string }) {
       >
         <SearchX class="h-4 w-4 shrink-0" :stroke-width="1.75" />
         <span>{{ t('projects.noMatch') }}</span>
-        <span class="text-muted-foreground/50">·</span>
+        <span class="text-subtle-foreground">·</span>
         <button type="button" class="font-medium text-primary hover:underline cursor-pointer" @click="search = ''">
           {{ t('projects.clearSearch') }}
         </button>
@@ -378,9 +378,10 @@ async function handleOpenInFolder(project: { path: string }) {
                Hidden while searching — reordering a filtered subset is ambiguous. -->
           <button
             v-if="!searching"
-            class="absolute top-1.5 right-1.5 z-10 flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground/50 hover:text-foreground hover:bg-accent group-hover:opacity-100 transition-all cursor-grab active:cursor-grabbing touch-none"
+            class="absolute top-1.5 right-1.5 z-10 flex h-6 w-6 items-center justify-center rounded-md text-subtle-foreground hover:text-foreground hover:bg-accent group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-all cursor-grab active:cursor-grabbing touch-none"
             :class="dragFrom === index ? 'opacity-100 text-foreground' : 'opacity-0'"
             :title="t('projects.dragToReorder')"
+            :aria-label="t('projects.dragToReorder')"
             @click.stop
             @pointerdown="startDrag(index, $event)"
           >
@@ -394,7 +395,8 @@ async function handleOpenInFolder(project: { path: string }) {
             </div>
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-1.5">
-                <p class="text-sm font-semibold truncate leading-tight">{{ project.name }}</p>
+                <!-- Keyboard entry to the card: its click bubbles to the Card's handler. -->
+                <button type="button" class="min-w-0 truncate rounded-sm text-left text-sm font-semibold leading-tight cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-ring">{{ project.name }}</button>
               </div>
               <p class="text-xs text-muted-foreground mt-1 line-clamp-2 leading-relaxed font-mono break-all">{{ project.path }}</p>
             </div>
@@ -461,13 +463,14 @@ async function handleOpenInFolder(project: { path: string }) {
             </div>
             <!-- Actions on hover: grouped into a segmented toolbar for a crisper, cohesive look -->
             <div
-              class="flex items-center gap-0.5 rounded-lg border border-border/70 bg-card/80 p-0.5 shadow-sm opacity-0 translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150"
+              class="flex items-center gap-0.5 rounded-lg border border-border/70 bg-card/80 p-0.5 shadow-sm opacity-0 translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 group-focus-within:opacity-100 group-focus-within:translate-x-0 transition-all duration-150"
               @click.stop
             >
               <Button
                 variant="ghost"
                 size="icon-sm"
                 :title="t('projects.openInVscode')"
+                :aria-label="t('projects.openInVscode')"
                 @click="handleOpenInVscode(project)"
               >
                 <Code2 class="h-3.5 w-3.5" :stroke-width="1.75" />
@@ -476,6 +479,7 @@ async function handleOpenInFolder(project: { path: string }) {
                 variant="ghost"
                 size="icon-sm"
                 :title="t('projects.openFolder')"
+                :aria-label="t('projects.openFolder')"
                 @click="handleOpenInFolder(project)"
               >
                 <FolderOpen class="h-3.5 w-3.5" :stroke-width="1.75" />
@@ -484,6 +488,7 @@ async function handleOpenInFolder(project: { path: string }) {
                 variant="ghost"
                 size="icon-sm"
                 :title="t('projects.openInTerminal')"
+                :aria-label="t('projects.openInTerminal')"
                 @click="handleOpenInTerminal(project)"
               >
                 <SquareTerminal class="h-3.5 w-3.5" :stroke-width="1.75" />
@@ -502,6 +507,7 @@ async function handleOpenInFolder(project: { path: string }) {
                 variant="ghost"
                 size="icon-sm"
                 :title="t('projects.projectSettings')"
+                :aria-label="t('projects.projectSettings')"
                 @click="router.push(`/projects/${project.id}/settings`)"
               >
                 <Settings class="h-3.5 w-3.5" :stroke-width="1.75" />
@@ -510,6 +516,7 @@ async function handleOpenInFolder(project: { path: string }) {
                 variant="destructive-ghost"
                 size="icon-sm"
                 :title="t('projects.removeProject')"
+                :aria-label="t('projects.removeProject')"
                 @click="handleRemove(project)"
               >
                 <Trash2 class="h-3.5 w-3.5" :stroke-width="1.75" />

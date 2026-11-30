@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   AURORA_TOKENS,
+  CONTRAST_PAIRS,
   REQUIRED_TOKENS,
   checkTheme,
   contrastRatio,
@@ -75,6 +76,16 @@ test('checkTheme reports failing and missing pairs', () => {
   assert.ok(f.some((x) => x.pair === 'info-foreground/info' && x.ratio === 0))
 })
 
+test('pairs cover status text, subtle text, control outlines and the focus ring', () => {
+  const has = (fg, bg, min) => CONTRAST_PAIRS.some(([a, b, m]) => a === fg && b === bg && m >= min)
+  for (const t of ['primary', 'destructive', 'success', 'warning', 'info']) {
+    assert.ok(has(t, 'background', 4.5), `${t}/background`)
+  }
+  for (const bg of ['background', 'card', 'muted']) assert.ok(has('subtle-foreground', bg, 4.5), bg)
+  assert.ok(has('input-border', 'background', 3))
+  assert.ok(has('ring', 'background', 3))
+})
+
 // --- Sweep over the real theme files -------------------------------------------
 
 const assets = join(dirname(fileURLToPath(import.meta.url)), '../../assets')
@@ -138,4 +149,20 @@ for (const id of themeIds) {
       )
     })
   }
+}
+
+// Dark layers must stay distinguishable (card / sidebar vs page) without the
+// foreground glaring: soft off-white, ≤ ~15:1 (≥ 10:1 keeps the dimmer native
+// palettes such as Nord / Tokyo Night). High Contrast keeps pure white on black.
+for (const id of themeIds) {
+  test(`dark layer separation: ${id}`, () => {
+    const t = resolveTheme(all, id, 'dark')
+    const cr = (a, b) => contrastRatio(parseHsl(t[a]), parseHsl(t[b]))
+    assert.ok(cr('card', 'background') >= 1.2, `card/background ${cr('card', 'background')}`)
+    assert.ok(cr('popover', 'background') >= 1.2, `popover/background ${cr('popover', 'background')}`)
+    assert.ok(cr('sidebar', 'background') >= 1.1, `sidebar/background ${cr('sidebar', 'background')}`)
+    const fg = cr('foreground', 'background')
+    assert.ok(fg >= 10, `foreground/background ${fg}`)
+    if (id !== 'contrast') assert.ok(fg <= 15.2, `foreground/background ${fg}`)
+  })
 }

@@ -752,7 +752,7 @@ async function handleToggleSkill(skill: { id: string; manual: boolean }) {
     <PageHeader :title="project?.name ?? t('projectDetail.projectFallback')">
       <template #leading>
         <BackToRunButton />
-        <span class="text-muted-foreground/40">/</span>
+        <span class="text-subtle-foreground">/</span>
       </template>
       <template #meta>
         <span
@@ -926,7 +926,7 @@ async function handleToggleSkill(skill: { id: string; manual: boolean }) {
                     @click="handleOpenRepo(repo)"
                   >
                     <span class="truncate group-hover/repo:underline">{{ repo.name }}</span>
-                    <ExternalLink class="h-3 w-3 shrink-0 opacity-0 group-hover/repo:opacity-100 transition-opacity" :stroke-width="2" />
+                    <ExternalLink class="h-3 w-3 shrink-0 opacity-0 group-hover/repo:opacity-100 group-focus-within/repo:opacity-100 transition-opacity" :stroke-width="2" />
                   </button>
                   <p v-else class="text-xs font-medium truncate">{{ repo.name }}</p>
                   <p class="text-[11px] text-muted-foreground font-mono truncate">

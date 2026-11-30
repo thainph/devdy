@@ -1,0 +1,69 @@
+/* Warm Night — low-blue-light palette for long sessions: sepia paper (light) /
+ * dim amber-on-umber (dark). Hues stay in the 20–45° band with low saturation;
+ * the only cool hue is a desaturated teal kept for `info`. */
+@layer base {
+  [data-theme='warmnight']:not(.dark) {
+    --background: 38 38% 92%;
+    --foreground: 28 30% 16%;
+    --card: 40 45% 95%;
+    --card-foreground: 28 30% 16%;
+    --popover: 40 45% 95%;
+    --popover-foreground: 28 30% 16%;
+    --primary: 28 75% 32%;
+    --primary-foreground: 40 45% 97%;
+    --secondary: 36 30% 86%;
+    --secondary-foreground: 28 30% 20%;
+    --muted: 36 30% 87%;
+    --muted-foreground: 28 18% 34%;
+    --subtle-foreground: 28 18% 37.5%;
+    --accent: 34 40% 82%;
+    --accent-foreground: 28 40% 20%;
+    --destructive: 4 70% 38%;
+    --destructive-foreground: 40 45% 97%;
+    --border: 34 22% 78%;
+    --input: 34 22% 78%;
+    --input-border: 34 22% 50%;
+    --ring: 28 75% 32%;
+    --sidebar: 36 34% 88%;
+    --success: 90 40% 26%;
+    --success-foreground: 40 45% 97%;
+    --warning: 32 85% 28%;
+    --warning-foreground: 40 45% 97%;
+    --info: 190 45% 26%;
+    --info-foreground: 40 45% 97%;
+    --aurora-1: 25 70% 60%;
+    --aurora-2: 40 70% 60%;
+  }
+  [data-theme='warmnight'].dark {
+    --background: 28 18% 8%;
+    --foreground: 36 32% 82%;
+    --card: 28 15% 16%;
+    --card-foreground: 36 32% 82%;
+    --popover: 28 15% 17%;
+    --popover-foreground: 36 32% 82%;
+    --primary: 32 78% 62%;
+    --primary-foreground: 28 40% 9%;
+    --secondary: 28 13% 21%;
+    --secondary-foreground: 36 32% 84%;
+    --muted: 28 13% 21%;
+    --muted-foreground: 34 18% 64%;
+    --subtle-foreground: 34 18% 61.5%;
+    --accent: 30 20% 26%;
+    --accent-foreground: 36 36% 88%;
+    --destructive: 6 70% 64%;
+    --destructive-foreground: 6 50% 9%;
+    --border: 28 13% 27%;
+    --input: 28 13% 27%;
+    --input-border: 28 13% 45.5%;
+    --ring: 32 78% 62%;
+    --sidebar: 28 16% 12.5%;
+    --success: 85 40% 58%;
+    --success-foreground: 85 40% 9%;
+    --warning: 40 85% 60%;
+    --warning-foreground: 35 60% 9%;
+    --info: 180 28% 62%;
+    --info-foreground: 190 40% 9%;
+    --aurora-1: 20 70% 45%;
+    --aurora-2: 38 70% 45%;
+  }
+}
