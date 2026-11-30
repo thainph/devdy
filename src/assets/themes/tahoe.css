@@ -157,7 +157,7 @@
   -webkit-backdrop-filter: var(--tahoe-blur);
   box-shadow:
     inset 0 1px 0 var(--tahoe-specular),
-    inset 0 0 0 0.5px var(--tahoe-hairline),
+    inset 0 0 0 var(--hairline) var(--tahoe-hairline),
     0 1px 3px rgba(0, 0, 0, 0.06);
 }
 
@@ -181,8 +181,8 @@
   -webkit-backdrop-filter: var(--tahoe-blur);
   box-shadow:
     inset 0 1px 0 var(--tahoe-specular),
-    inset 0 0 0 0.5px var(--tahoe-rim),
-    0 0 0 0.5px var(--tahoe-hairline),
+    inset 0 0 0 var(--hairline) var(--tahoe-rim),
+    0 0 0 var(--hairline) var(--tahoe-hairline),
     0 1px 6px rgba(0, 0, 0, 0.06);
 }
 [data-theme='tahoe'] .app-sidebar nav > :is(a, button) {
@@ -193,7 +193,7 @@
   background-color: hsl(var(--primary) / 0.14);
   color: hsl(var(--foreground));
   font-weight: 500;
-  box-shadow: inset 0 1px 0 var(--tahoe-rim), inset 0 0 0 0.5px hsl(var(--primary) / 0.12);
+  box-shadow: inset 0 1px 0 var(--tahoe-rim), inset 0 0 0 var(--hairline) hsl(var(--primary) / 0.12);
 }
 [data-theme='tahoe'] .app-sidebar .is-active > svg {
   color: hsl(var(--primary));
@@ -217,8 +217,8 @@
   -webkit-backdrop-filter: var(--tahoe-blur);
   box-shadow:
     inset 0 1px 0 var(--tahoe-specular),
-    inset 0 0 0 0.5px var(--tahoe-rim),
-    0 0 0 0.5px var(--tahoe-hairline),
+    inset 0 0 0 var(--hairline) var(--tahoe-rim),
+    0 0 0 var(--hairline) var(--tahoe-hairline),
     0 1px 6px rgba(0, 0, 0, 0.06);
 }
 [data-theme='tahoe'] .app-window .list-sidebar {
@@ -256,7 +256,7 @@
   border-color: var(--tahoe-hairline);
   box-shadow:
     inset 0 1px 0 var(--tahoe-specular),
-    inset 0 0 0 0.5px var(--tahoe-rim),
+    inset 0 0 0 var(--hairline) var(--tahoe-rim),
     var(--tahoe-shadow-lg);
 }
 [data-theme='tahoe'] :is(.ui-popover, .ui-toast) {
@@ -304,8 +304,8 @@
   -webkit-backdrop-filter: var(--tahoe-blur);
   box-shadow:
     inset 0 1px 0 var(--tahoe-specular),
-    inset 0 0 0 0.5px var(--tahoe-rim),
-    0 0 0 0.5px var(--tahoe-hairline),
+    inset 0 0 0 var(--hairline) var(--tahoe-rim),
+    0 0 0 var(--hairline) var(--tahoe-hairline),
     0 1px 6px rgba(0, 0, 0, 0.06);
 }
 [data-theme='tahoe'] .rt-row {
@@ -331,7 +331,7 @@
   border-radius: 5px;
   border-width: 0;
   background-color: var(--tahoe-clear);
-  box-shadow: inset 0 1px 0 var(--tahoe-specular), 0 0 0 0.5px var(--tahoe-hairline), 0 1px 1px rgba(0, 0, 0, 0.06);
+  box-shadow: inset 0 1px 0 var(--tahoe-specular), 0 0 0 var(--hairline) var(--tahoe-hairline), 0 1px 1px rgba(0, 0, 0, 0.06);
 }
 
 /* --- Buttons: capsules ----------------------------------------------------- */
@@ -349,7 +349,7 @@
   color: hsl(var(--primary-foreground));
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.3),
-    inset 0 0 0 0.5px rgba(0, 0, 0, 0.08),
+    inset 0 0 0 var(--hairline) rgba(0, 0, 0, 0.08),
     0 1px 2px hsl(var(--primary) / 0.25),
     0 4px 12px -4px hsl(var(--primary) / 0.35);
 }
@@ -374,7 +374,7 @@
 /* Ghost: nothing until hover, then a faint glass capsule. */
 [data-theme='tahoe'] :is(.ui-btn-ghost, .ui-btn-destructive-ghost):hover {
   background-color: var(--tahoe-clear);
-  box-shadow: inset 0 1px 0 var(--tahoe-specular), inset 0 0 0 0.5px var(--tahoe-hairline);
+  box-shadow: inset 0 1px 0 var(--tahoe-specular), inset 0 0 0 var(--hairline) var(--tahoe-hairline);
 }
 [data-theme='tahoe'] .ui-btn-ghost:hover {
   color: hsl(var(--foreground));
@@ -416,7 +416,7 @@
   margin-left: -1.5px;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    0 0 0 0.5px rgba(0, 0, 0, 0.06),
+    0 0 0 var(--hairline) rgba(0, 0, 0, 0.06),
     0 1px 3px rgba(0, 0, 0, 0.18);
 }
 [data-theme='tahoe'] .ui-switch.h-5 .ui-switch-knob {
@@ -427,7 +427,7 @@
 [data-theme='tahoe'] .ui-segmented {
   border-radius: 999px;
   background-color: hsl(var(--foreground) / 0.06);
-  box-shadow: inset 0 0.5px 1px rgba(0, 0, 0, 0.06), inset 0 0 0 0.5px var(--tahoe-hairline);
+  box-shadow: inset 0 0.5px 1px rgba(0, 0, 0, 0.06), inset 0 0 0 var(--hairline) var(--tahoe-hairline);
 }
 [data-theme='tahoe'] .ui-segmented > button {
   border-radius: 999px;
@@ -436,7 +436,7 @@
   background-color: var(--tahoe-clear-hover);
   box-shadow:
     inset 0 1px 0 var(--tahoe-specular),
-    0 0 0 0.5px var(--tahoe-hairline),
+    0 0 0 var(--hairline) var(--tahoe-hairline),
     0 1px 3px rgba(0, 0, 0, 0.1);
 }
 
@@ -498,8 +498,8 @@
   -webkit-backdrop-filter: var(--tahoe-blur);
   box-shadow:
     inset 0 1px 0 var(--tahoe-specular),
-    inset 0 0 0 0.5px var(--tahoe-rim),
-    0 0 0 0.5px var(--tahoe-hairline),
+    inset 0 0 0 var(--hairline) var(--tahoe-rim),
+    0 0 0 var(--hairline) var(--tahoe-hairline),
     0 1px 6px rgba(0, 0, 0, 0.06);
   transition: box-shadow 160ms ease;
 }
@@ -512,7 +512,7 @@
 [data-theme='tahoe'] .split-pane.is-focused {
   box-shadow:
     inset 0 1px 0 var(--tahoe-specular),
-    inset 0 0 0 0.5px var(--tahoe-rim),
+    inset 0 0 0 var(--hairline) var(--tahoe-rim),
     0 0 0 1.5px hsl(var(--primary) / 0.45),
     0 6px 18px rgba(0, 0, 0, 0.08);
 }
@@ -561,8 +561,8 @@
   -webkit-backdrop-filter: var(--tahoe-blur);
   box-shadow:
     inset 0 1px 0 var(--tahoe-specular),
-    inset 0 0 0 0.5px var(--tahoe-rim),
-    0 0 0 0.5px var(--tahoe-hairline),
+    inset 0 0 0 var(--hairline) var(--tahoe-rim),
+    0 0 0 var(--hairline) var(--tahoe-hairline),
     0 1px 6px rgba(0, 0, 0, 0.06);
 }
 /* A file tab (FileViewerWindow embedded) is opaque, so unsplit it would fill
@@ -573,8 +573,8 @@
   height: calc(100% - 8px);
   border-radius: 18px;
   box-shadow:
-    inset 0 0 0 0.5px var(--tahoe-rim),
-    0 0 0 0.5px var(--tahoe-hairline),
+    inset 0 0 0 var(--hairline) var(--tahoe-rim),
+    0 0 0 var(--hairline) var(--tahoe-hairline),
     0 1px 6px rgba(0, 0, 0, 0.06);
 }
 [data-theme='tahoe'] .split-host .run-pane .run-header {
@@ -595,7 +595,7 @@
   border-right: 0;
   border-radius: 12px;
   background-color: var(--tahoe-clear);
-  box-shadow: inset 0 1px 0 var(--tahoe-specular), inset 0 0 0 0.5px var(--tahoe-hairline);
+  box-shadow: inset 0 1px 0 var(--tahoe-specular), inset 0 0 0 var(--hairline) var(--tahoe-hairline);
 }
 /* Chat column, side panel and its button strip: clear inner panes beside
  * History (same 12px concentric radius), instead of a square opaque band
@@ -606,7 +606,7 @@
   border-left: 0;
   border-radius: 12px;
   background-color: var(--tahoe-clear);
-  box-shadow: inset 0 1px 0 var(--tahoe-specular), inset 0 0 0 0.5px var(--tahoe-hairline);
+  box-shadow: inset 0 1px 0 var(--tahoe-specular), inset 0 0 0 var(--hairline) var(--tahoe-hairline);
 }
 /* Light: the chat is plain white (a clear white pane made the steps glare).
  * Dark: it stays the clear glass of History beside it — an opaque well read
@@ -637,7 +637,7 @@
   -webkit-backdrop-filter: var(--tahoe-blur-heavy);
   box-shadow:
     inset 0 1px 0 var(--tahoe-specular),
-    inset 0 0 0 0.5px var(--tahoe-rim),
+    inset 0 0 0 var(--hairline) var(--tahoe-rim),
     var(--tahoe-shadow-lg);
 }
 /* Tool steps as a timeline (StreamLog `.stream-log`): no card boxes — each
@@ -722,7 +722,7 @@
   -webkit-backdrop-filter: var(--tahoe-blur-heavy);
   box-shadow:
     inset 0 1px 0 var(--tahoe-specular),
-    inset 0 0 0 0.5px var(--tahoe-rim),
+    inset 0 0 0 var(--hairline) var(--tahoe-rim),
     var(--tahoe-shadow-lg);
 }
 /* Session / Files: the segmented control instead of underlined tabs. */
@@ -733,7 +733,7 @@
   border-bottom: 0;
   border-radius: 999px;
   background-color: hsl(var(--foreground) / 0.06);
-  box-shadow: inset 0 0.5px 1px rgba(0, 0, 0, 0.06), inset 0 0 0 0.5px var(--tahoe-hairline);
+  box-shadow: inset 0 0.5px 1px rgba(0, 0, 0, 0.06), inset 0 0 0 var(--hairline) var(--tahoe-hairline);
 }
 [data-theme='tahoe'] .split-host .run-pane .run-history-tabs > button {
   padding-top: 4px;
@@ -745,7 +745,7 @@
   background-color: var(--tahoe-clear-hover);
   box-shadow:
     inset 0 1px 0 var(--tahoe-specular),
-    0 0 0 0.5px var(--tahoe-hairline),
+    0 0 0 var(--hairline) var(--tahoe-hairline),
     0 1px 3px rgba(0, 0, 0, 0.1);
 }
 [data-theme='tahoe'] .split-host .run-pane .run-history-head {
@@ -765,11 +765,11 @@
 }
 [data-theme='tahoe'] .split-host .run-pane .run-history-row:is(:hover, :focus-within):not(.is-selected) {
   background-color: var(--tahoe-clear);
-  box-shadow: inset 0 1px 0 var(--tahoe-specular), inset 0 0 0 0.5px var(--tahoe-hairline);
+  box-shadow: inset 0 1px 0 var(--tahoe-specular), inset 0 0 0 var(--hairline) var(--tahoe-hairline);
 }
 [data-theme='tahoe'] .split-host .run-pane .run-history-row.is-selected {
   background-color: hsl(var(--primary) / 0.14);
-  box-shadow: inset 0 1px 0 var(--tahoe-rim), inset 0 0 0 0.5px hsl(var(--primary) / 0.14);
+  box-shadow: inset 0 1px 0 var(--tahoe-rim), inset 0 0 0 var(--hairline) hsl(var(--primary) / 0.14);
 }
 [data-theme='tahoe'] .split-host .run-pane .run-history-bar {
   display: none;
@@ -783,8 +783,8 @@
   background-color: var(--tahoe-surface);
   box-shadow:
     inset 0 1px 0 var(--tahoe-specular),
-    inset 0 0 0 0.5px var(--tahoe-rim),
-    0 0 0 0.5px var(--tahoe-hairline),
+    inset 0 0 0 var(--hairline) var(--tahoe-rim),
+    0 0 0 var(--hairline) var(--tahoe-hairline),
     var(--tahoe-shadow);
 }
 [data-theme='tahoe'] .split-host .run-pane .run-composer-input {
@@ -798,7 +798,7 @@
 [data-theme='tahoe'] .split-host .run-pane .run-dock {
   box-shadow:
     inset 0 1px 0 var(--tahoe-specular),
-    inset 0 0 0 0.5px var(--tahoe-rim),
+    inset 0 0 0 var(--hairline) var(--tahoe-rim),
     0 0 0 1px hsl(var(--warning) / 0.35),
     var(--tahoe-shadow);
 }
@@ -816,7 +816,7 @@
   background-color: var(--tahoe-clear);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
-  box-shadow: inset 0 1px 0 var(--tahoe-specular), inset 0 0 0 0.5px var(--tahoe-hairline);
+  box-shadow: inset 0 1px 0 var(--tahoe-specular), inset 0 0 0 var(--hairline) var(--tahoe-hairline);
 }
 /* Peeking over the detail (narrow screen, or hidden + peek): the floating
  * list needs the heavy popover glass, or the detail text reads through it. */
@@ -826,7 +826,7 @@
   -webkit-backdrop-filter: var(--tahoe-blur-heavy);
   box-shadow:
     inset 0 1px 0 var(--tahoe-specular),
-    inset 0 0 0 0.5px var(--tahoe-rim),
+    inset 0 0 0 var(--hairline) var(--tahoe-rim),
     var(--tahoe-shadow-lg);
 }
 [data-theme='tahoe'] .app-shell .split-pane .list-sidebar.is-floating {

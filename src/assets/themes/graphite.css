@@ -121,7 +121,7 @@
 /* --- Surfaces -------------------------------------------------------------- */
 [data-theme='graphite'] .ui-card {
   border-radius: 8px;
-  border-width: 0.5px;
+  border-width: var(--hairline);
   border-color: hsl(0 0% 0% / 0.12);
   box-shadow: 0 1px 2px hsl(0 0% 0% / 0.04);
 }
@@ -133,7 +133,7 @@
 /* Native menu: translucent vibrancy panel with a hairline edge. */
 [data-theme='graphite'] .ui-popover {
   border-radius: 6px;
-  border-width: 0.5px;
+  border-width: var(--hairline);
   border-color: hsl(0 0% 0% / 0.14);
   background-color: hsl(var(--popover) / 0.8);
   backdrop-filter: blur(30px) saturate(160%);
@@ -143,7 +143,7 @@
 [data-theme='graphite'].dark .ui-popover {
   border-color: hsl(0 0% 100% / 0.12);
   background-color: hsl(var(--popover) / 0.78);
-  box-shadow: 0 0 0 0.5px hsl(0 0% 0% / 0.8), 0 10px 28px hsl(0 0% 0% / 0.45);
+  box-shadow: 0 0 0 var(--hairline) hsl(0 0% 0% / 0.8), 0 10px 28px hsl(0 0% 0% / 0.45);
 }
 /* Menu rows (DropdownItem): graphite highlight with white text on hover. */
 [data-theme='graphite'] .ui-popover .ui-menu-item {
@@ -162,16 +162,16 @@
 
 [data-theme='graphite'] .ui-modal {
   border-radius: 10px;
-  border-width: 0.5px;
+  border-width: var(--hairline);
   border-color: hsl(0 0% 0% / 0.14);
   box-shadow: 0 20px 50px hsl(0 0% 0% / 0.22), 0 2px 6px hsl(0 0% 0% / 0.08);
 }
 [data-theme='graphite'].dark .ui-modal {
   border-color: hsl(0 0% 100% / 0.1);
-  box-shadow: 0 0 0 0.5px hsl(0 0% 0% / 0.8), 0 24px 60px hsl(0 0% 0% / 0.55);
+  box-shadow: 0 0 0 var(--hairline) hsl(0 0% 0% / 0.8), 0 24px 60px hsl(0 0% 0% / 0.55);
 }
 [data-theme='graphite'] .ui-drawer {
-  border-left: 0.5px solid hsl(var(--gr-hairline));
+  border-left: var(--hairline) solid hsl(var(--gr-hairline));
   box-shadow: -12px 0 32px hsl(0 0% 0% / 0.14);
 }
 [data-theme='graphite'].dark .ui-drawer {
@@ -179,12 +179,12 @@
 }
 [data-theme='graphite'] .ui-toast {
   border-radius: 8px;
-  border-width: 0.5px;
+  border-width: var(--hairline);
   border-color: hsl(var(--gr-hairline));
   box-shadow: 0 4px 14px hsl(0 0% 0% / 0.12);
 }
 [data-theme='graphite'].dark .ui-toast {
-  box-shadow: 0 0 0 0.5px hsl(0 0% 0% / 0.7), 0 6px 18px hsl(0 0% 0% / 0.4);
+  box-shadow: 0 0 0 var(--hairline) hsl(0 0% 0% / 0.7), 0 6px 18px hsl(0 0% 0% / 0.4);
 }
 
 /* Sheet scrim: a light dim, no blur. */
@@ -207,7 +207,7 @@
 [data-theme='graphite'] .ui-btn-primary {
   background-color: hsl(var(--gr-fill));
   color: hsl(0 0% 100%);
-  box-shadow: inset 0 0.5px 0 hsl(0 0% 100% / 0.14), 0 0.5px 1px hsl(0 0% 0% / 0.2);
+  box-shadow: inset 0 var(--hairline) 0 hsl(0 0% 100% / 0.14), 0 0.5px 1px hsl(0 0% 0% / 0.2);
 }
 [data-theme='graphite'] .ui-btn-primary:hover {
   opacity: 1;
@@ -218,7 +218,7 @@
 }
 [data-theme='graphite'] .ui-btn-outline {
   background-color: hsl(var(--gr-raised));
-  border-width: 0.5px;
+  border-width: var(--hairline);
   border-color: hsl(0 0% 0% / 0.16);
   color: hsl(var(--foreground));
   box-shadow: 0 0.5px 1px hsl(0 0% 0% / 0.1);
@@ -234,7 +234,7 @@
 [data-theme='graphite'].dark .ui-btn-outline,
 [data-theme='graphite'].dark .ui-btn-outline:hover {
   border-color: hsl(0 0% 0% / 0.4);
-  box-shadow: inset 0 0.5px 0 hsl(0 0% 100% / 0.06), 0 0.5px 1px hsl(0 0% 0% / 0.3);
+  box-shadow: inset 0 var(--hairline) 0 hsl(0 0% 100% / 0.06), 0 0.5px 1px hsl(0 0% 0% / 0.3);
 }
 [data-theme='graphite'] .ui-btn-ghost:hover {
   background-color: hsl(var(--gr-wash) / 0.06);
@@ -270,7 +270,7 @@
   background-color: hsl(var(--input-border));
 }
 [data-theme='graphite'] .ui-switch-knob {
-  box-shadow: 0 0.5px 1.5px hsl(0 0% 0% / 0.3), 0 0 0 0.5px hsl(0 0% 0% / 0.06);
+  box-shadow: 0 0.5px 1.5px hsl(0 0% 0% / 0.3), 0 0 0 var(--hairline) hsl(0 0% 0% / 0.06);
 }
 
 [data-theme='graphite'] .ui-segmented {
@@ -283,15 +283,15 @@
 [data-theme='graphite'] .ui-segmented .is-active {
   background-color: hsl(var(--gr-raised));
   color: hsl(var(--foreground));
-  box-shadow: 0 0.5px 1px hsl(0 0% 0% / 0.15), 0 0 0 0.5px hsl(0 0% 0% / 0.06);
+  box-shadow: 0 0.5px 1px hsl(0 0% 0% / 0.15), 0 0 0 var(--hairline) hsl(0 0% 0% / 0.06);
 }
 [data-theme='graphite'].dark .ui-segmented {
   background-color: hsl(0 0% 0% / 0.25);
-  box-shadow: inset 0 0 0 0.5px hsl(0 0% 100% / 0.06);
+  box-shadow: inset 0 0 0 var(--hairline) hsl(0 0% 100% / 0.06);
 }
 [data-theme='graphite'].dark .ui-segmented .is-active {
   background-color: hsl(240 2% 36%);
-  box-shadow: inset 0 0.5px 0 hsl(0 0% 100% / 0.1), 0 0.5px 1px hsl(0 0% 0% / 0.4);
+  box-shadow: inset 0 var(--hairline) 0 hsl(0 0% 100% / 0.1), 0 0.5px 1px hsl(0 0% 0% / 0.4);
 }
 
 /* --- Badges: tinted capsules, monochrome unless the tone is a status ------- */
@@ -320,7 +320,7 @@
 }
 [data-theme='graphite'].dark .app-titlebar {
   border-bottom-color: hsl(0 0% 0% / 0.55);
-  box-shadow: inset 0 -0.5px 0 hsl(0 0% 100% / 0.04);
+  box-shadow: inset 0 calc(-1 * var(--hairline)) 0 hsl(0 0% 100% / 0.04);
 }
 [data-theme='graphite'] .app-sidebar {
   border-right-color: hsl(0 0% 0% / 0.1);
