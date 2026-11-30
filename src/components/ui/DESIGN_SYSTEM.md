@@ -61,7 +61,7 @@ cards & floating toolbars · `rounded-full` dots, count pills, avatars.
 | `text-[15px]` | detail-pane title (`DetailHeader`) |
 | `text-lg`+ | empty states / About only |
 
-`text-[9px]` is reserved for `Badge size="xs"`. Don't use `text-[12px]` / `text-[14px]`
+`text-[10px]` is the floor (`Badge size="xs"`, count badges); nothing goes below it. Don't use `text-[12px]` / `text-[14px]`
 (use `text-xs` / `text-sm`).
 
 ### Icons (lucide)

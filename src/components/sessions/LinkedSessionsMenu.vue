@@ -56,7 +56,7 @@ function rowTitle(link: SessionLink): string {
         <Link2 class="h-3.5 w-3.5" :stroke-width="1.75" />
         {{ t('sessionLink.button') }}
         <span
-          class="absolute -right-1 -top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full px-0.5 text-[9px] font-semibold leading-none"
+          class="absolute -right-1 -top-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full px-0.5 text-[10px] font-semibold leading-none"
           :class="links.length ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'"
         >
           {{ links.length }}

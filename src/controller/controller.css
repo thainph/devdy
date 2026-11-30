@@ -11,3 +11,14 @@
 @source "../components/ui";
 @source "../lib";
 @import "../assets/base.css";
+
+/* Pinch zoom stays allowed (controller.html's viewport), so iOS would also zoom
+ * into any focused field set under 16px. Touch screens get 16px fields instead.
+ * Unlayered: it must beat the Tailwind text-* utilities on the fields. */
+@media (pointer: coarse) {
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}

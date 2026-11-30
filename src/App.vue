@@ -45,6 +45,7 @@ import { useToast } from '@/composables/useToast'
 import { useAgentAmbient } from '@/composables/useAgentAmbient'
 import { applySystemAccent } from '@/lib/systemAccent'
 import { applyColorTheme, applyReduceTransparency, applyTheme } from '@/lib/appTheme'
+import { applyScaleSettings, listenScaleSettings, stepAndPersistUiScale } from '@/lib/uiScaleRuntime'
 import { openItemCreate } from '@/lib/itemWindow'
 import { openSecretNotesWindow } from '@/lib/secretNotesWindow'
 import { applyAppMenu, IS_MAC, listenMenuActions, menuBindingKey, registerMenuAction } from '@/lib/appMenu'
@@ -725,6 +726,10 @@ function bindGlobalMenuActions() {
     // ⌘B: the list column of the screen in view (composables/useListPane).
     registerMenuAction('view.toggleList', () => void toggleActiveListPane()),
     // Windows/Linux only — macOS uses the OS full-screen item (see appMenu.ts).
+    // ⌘= / ⌘− / ⌘0 from any window: Rust forwards them here without focusing main.
+    registerMenuAction('view.zoomIn', () => void stepUiScale(1)),
+    registerMenuAction('view.zoomOut', () => void stepUiScale(-1)),
+    registerMenuAction('view.zoomReset', () => void stepUiScale(0)),
     registerMenuAction('view.toggleFullscreen', async () => {
       const win = getCurrentWebviewWindow()
       await win.setFullscreen(!(await win.isFullscreen())).catch(() => {})
@@ -888,7 +893,21 @@ const navItems = computed(() =>
   })),
 )
 
+async function stepUiScale(direction: -1 | 0 | 1) {
+  try {
+    await appSettings.ensureLoaded()
+    const s = appSettings.settings
+    await stepAndPersistUiScale({ ui_scale: s?.ui_scale ?? '', reading_text_size: s?.reading_text_size ?? '' }, direction)
+  } catch (e) {
+    toast.error(String(e))
+  }
+}
+
 onMounted(async () => {
+  // Every window follows UI scale / reading size changes made in any other.
+  void listenScaleSettings((v) => {
+    if (appSettings.settings) Object.assign(appSettings.settings, v)
+  })
   if (isPopoutWindow) {
     // Pop-out window: only theme matters; skip the main app's data fetches.
     try {
@@ -897,6 +916,7 @@ onMounted(async () => {
       applyColorTheme(appSettings.settings?.color_theme ?? 'default')
       applyReduceTransparency(appSettings.settings?.reduce_transparency ?? 'system')
       setLocale(appSettings.settings?.language ?? 'en')
+      applyScaleSettings(appSettings.settings)
     } catch {
       applyTheme('system')
     }
@@ -914,6 +934,7 @@ onMounted(async () => {
       applyColorTheme(appSettings.settings?.color_theme ?? 'default')
       applyReduceTransparency(appSettings.settings?.reduce_transparency ?? 'system')
       setLocale(appSettings.settings?.language ?? 'en')
+      applyScaleSettings(appSettings.settings)
     } catch {
       applyTheme('system')
     }
@@ -1124,6 +1145,7 @@ onMounted(async () => {
     applyColorTheme(appSettings.settings?.color_theme ?? 'default')
     applyReduceTransparency(appSettings.settings?.reduce_transparency ?? 'system')
     setLocale(appSettings.settings?.language ?? 'en')
+    applyScaleSettings(appSettings.settings)
   } catch {
     applyTheme('system')
   }

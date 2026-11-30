@@ -25,6 +25,8 @@
       "closeWindow": "Close the window",
       "toggleList": "Hide / show the list column",
       "focus": "Focus mode (hide the sidebar, tabs and list)",
+      "zoom": "Make everything larger / smaller (UI scale)",
+      "zoomReset": "Reset the UI scale to 100%",
       "escape": "Leave Focus · close a peeked list or a menu",
       "send": "Send",
       "newline": "New line",

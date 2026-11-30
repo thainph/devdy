@@ -105,7 +105,7 @@ function hhmm(d: Date) {
           <!-- Lunar day: smaller, lighter; mùng 1 & rằm in bold red -->
           <span
             v-if="showLunar"
-            class="text-[10px] leading-none tabular-nums"
+            class="text-[10px] leading-tight tabular-nums"
             :class="lunarInfo(d).highlight
               ? 'font-bold text-red-500 dark:text-red-400'
               : 'font-normal text-subtle-foreground'"

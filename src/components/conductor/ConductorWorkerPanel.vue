@@ -262,7 +262,7 @@ function workerTooltip(w: ConductorWorker): string {
           >
             <span
               v-if="workerProjectName(w)"
-              class="shrink-0 truncate max-w-[10rem] px-1.5 py-0.5 rounded text-[9px] font-medium tracking-wide"
+              class="shrink-0 truncate max-w-[10rem] px-1.5 py-0.5 rounded text-[10px] font-medium tracking-wide"
               :class="isOtherProject(w) ? 'bg-info/10 text-info' : 'bg-muted/60 text-muted-foreground'"
               :title="workerProjectName(w)"
             >
@@ -270,13 +270,13 @@ function workerTooltip(w: ConductorWorker): string {
             </span>
             <span
               v-if="workerAccountLabel(w)"
-              class="shrink-0 truncate max-w-[10rem] px-1.5 py-0.5 rounded bg-primary/10 text-[9px] font-medium tracking-wide text-primary"
+              class="shrink-0 truncate max-w-[10rem] px-1.5 py-0.5 rounded bg-primary/10 text-[10px] font-medium tracking-wide text-primary"
               :title="workerAccountLabel(w)"
             >
               {{ workerAccountLabel(w) }}
             </span>
             <span
-              class="min-w-0 truncate px-1.5 py-0.5 rounded bg-muted/60 font-mono text-[9px] tracking-wide text-muted-foreground"
+              class="min-w-0 truncate px-1.5 py-0.5 rounded bg-muted/60 font-mono text-[10px] tracking-wide text-muted-foreground"
               :title="workerModelLabel(w)"
             >
               {{ workerModelLabel(w) }}

@@ -19,6 +19,10 @@ export interface AppSettings {
   language: string
   color_theme: string
   reduce_transparency: string
+  /** Webview zoom of every window, in percent (see lib/uiScale). */
+  ui_scale: string
+  /** Body size of agent output / markdown / Slack messages, in px. */
+  reading_text_size: string
   /** Reusable prompt library as a JSON array string; parse with `parseSavedPrompts`. */
   saved_prompts: string
   default_permission_mode: string

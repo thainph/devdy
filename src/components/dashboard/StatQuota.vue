@@ -92,7 +92,7 @@ function pctText(pct: number | null): string {
       >
         <span class="flex min-w-0 items-center gap-1">
           <span class="min-w-0 truncate font-semibold">{{ name(q) }}</span>
-          <span v-if="q.isDefault" class="shrink-0 rounded-full bg-muted px-1.5 text-[9px] font-semibold text-muted-foreground">{{ t('dashboard.stat.quota.default') }}</span>
+          <span v-if="q.isDefault" class="shrink-0 rounded-full bg-muted px-1.5 text-[10px] font-semibold text-muted-foreground">{{ t('dashboard.stat.quota.default') }}</span>
         </span>
         <span class="relative h-[5px] overflow-hidden rounded-full bg-muted" aria-hidden="true">
           <span class="absolute inset-y-0 left-0 rounded-full" :class="LEVEL[quotaLevel(q.pct)].bar" :style="{ width: `${q.pct ?? 0}%` }" />
@@ -107,7 +107,7 @@ function pctText(pct: number | null): string {
       <li v-for="q in quotas" :key="q.key" class="flex min-w-0 flex-col gap-1.5" :title="tip(q)">
         <span class="flex min-w-0 items-center gap-1">
           <span class="min-w-0 truncate text-[11px] font-bold">{{ name(q) }}</span>
-          <span v-if="q.isDefault" class="shrink-0 rounded-full bg-muted px-1.5 text-[9px] font-semibold text-muted-foreground">{{ t('dashboard.stat.quota.default') }}</span>
+          <span v-if="q.isDefault" class="shrink-0 rounded-full bg-muted px-1.5 text-[10px] font-semibold text-muted-foreground">{{ t('dashboard.stat.quota.default') }}</span>
         </span>
         <span
           v-for="bar in [

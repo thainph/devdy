@@ -494,14 +494,14 @@ function dotClass(row: McpRow): string {
           </span>
           <span
             v-if="row.transport === 'sse' && defaultIsCodex"
-            class="shrink-0 rounded bg-warning/15 px-1 text-[9px] font-semibold text-warning"
+            class="shrink-0 rounded bg-warning/15 px-1 text-[10px] font-semibold text-warning"
             :title="t('mcp.list.claudeOnlyTitle')"
           >
             {{ t('mcp.list.claudeOnly') }}
           </span>
           <span
             v-if="row.kind === 'catalog'"
-            class="shrink-0 rounded bg-muted px-1 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground"
+            class="shrink-0 rounded bg-muted px-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground"
           >
             {{ row.transport }}
           </span>

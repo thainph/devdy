@@ -58,6 +58,8 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { id: 'toggleSidebar', keys: [['Ctrl', 'Mod', 'S']], otherKeys: [['Ctrl', 'Alt', 'S']] },
       { id: 'toggleList', keys: [['Mod', 'B']] },
       { id: 'focus', keys: [['Mod', '.']] },
+      { id: 'zoom', keys: [['Mod', '='], ['Mod', '-']] },
+      { id: 'zoomReset', keys: [['Mod', '0']] },
       { id: 'escape', keys: [['Esc']] },
     ],
   },

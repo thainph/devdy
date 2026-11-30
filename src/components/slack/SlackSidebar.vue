@@ -364,7 +364,7 @@ function rowAgeTitle(th: SlackThreadSummary): string {
                     </span>
                     <span
                       v-if="th.legacy"
-                      class="shrink-0 rounded border border-border px-1 text-[9px] font-semibold uppercase text-muted-foreground"
+                      class="shrink-0 rounded border border-border px-1 text-[10px] font-semibold uppercase text-muted-foreground"
                     >
                       {{ t('slackThread.legacy.badge') }}
                     </span>

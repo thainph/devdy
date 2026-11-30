@@ -38,7 +38,7 @@
     --warning-foreground: 0 0% 100%;
     --info: 200 100% 33%;
     --info-foreground: 0 0% 100%;
-    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font-cjk), sans-serif;
   }
   [data-theme='tahoe'].dark {
     --background: 240 5% 10%;
@@ -72,7 +72,7 @@
     --warning-foreground: 30 80% 7%;
     --info: 200 95% 62%;
     --info-foreground: 205 70% 7%;
-    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font-cjk), sans-serif;
   }
 }
 

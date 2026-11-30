@@ -35,7 +35,7 @@
     --warning-foreground: 42 60% 96%;
     --info: 190 70% 25%;
     --info-foreground: 42 60% 96%;
-    --font-ui: "SF Mono", ui-monospace, Menlo, Monaco, "JetBrains Mono", monospace;
+    --font-ui: "SF Mono", ui-monospace, Menlo, Monaco, "JetBrains Mono", var(--font-cjk), monospace;
     --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, "JetBrains Mono", monospace;
     /* Glow tint for text-shadow / borders; agent state re-tints it below. */
     --crt-glow: 30 90% 40%;
@@ -72,7 +72,7 @@
     --warning-foreground: 30 80% 7%;
     --info: 170 85% 50%;
     --info-foreground: 170 70% 6%;
-    --font-ui: "SF Mono", ui-monospace, Menlo, Monaco, "JetBrains Mono", monospace;
+    --font-ui: "SF Mono", ui-monospace, Menlo, Monaco, "JetBrains Mono", var(--font-cjk), monospace;
     --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, "JetBrains Mono", monospace;
     --crt-glow: 128 100% 60%;
   }

@@ -36,7 +36,7 @@
     --warning-foreground: 0 0% 100%;
     --info: 212 40% 40%;
     --info-foreground: 0 0% 100%;
-    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font-cjk), sans-serif;
     --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
     /* Skin-only knobs (not contrast-tested pairs): toolbar, filled controls,
      * hairlines, raised push buttons. */
@@ -85,7 +85,7 @@
     --warning-foreground: 30 80% 8%;
     --info: 212 45% 64%;
     --info-foreground: 212 60% 10%;
-    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font-cjk), sans-serif;
     --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
     --gr-toolbar: 0 0% 17%;
     --gr-fill: 240 2% 44%;
