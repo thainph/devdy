@@ -7,7 +7,7 @@
   "sections": {
     "sessions": "Phiên làm việc",
     "services": "Dịch vụ ứng dụng",
-    "servicesHint": "Các tiến trình hỗ trợ của Devdy (dịch, mascot, kiểm tra model, kiểm tra MCP, ssh-agent).",
+    "servicesHint": "Các tiến trình hỗ trợ của Devdy (dịch, kiểm tra model, kiểm tra MCP, ssh-agent).",
     "leftovers": "Còn sót lại",
     "leftoversHint": "Phiên đã kết thúc hoặc Devdy đã khởi động lại. Không có gì tự dừng chúng."
   },

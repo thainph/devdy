@@ -28,6 +28,7 @@ import { IGRID, TONE_BG, TONE_CHIP, TONE_TEXT } from '@/components/radar/radarSt
 import RadarSettingsModal from '@/components/radar/RadarSettingsModal.vue'
 import type { TodoPrefill } from '@/lib/focus'
 import { sortProjectsByName } from '@/lib/projectOptions'
+import { visibleInterval } from '@/lib/visibleInterval'
 import {
   buildGroups,
   buildMilestoneViews,
@@ -90,7 +91,7 @@ watch(selectedProjects, (v) => {
 
 // ── Loading ──────────────────────────────────────────────────────────────────
 const now = ref(Date.now())
-let tick: ReturnType<typeof setInterval> | null = null
+let stopTick: (() => void) | null = null
 let setProjectUnlisten: UnlistenFn | null = null
 
 function refresh(force = false) {
@@ -120,13 +121,14 @@ onMounted(async () => {
     } catch { /* ignore */ }
   }
   void refresh()
-  // Keep "overdue" / "updated … ago" honest while the window stays open.
-  tick = setInterval(() => { now.value = Date.now() }, 60_000)
+  // Keep "overdue" / "updated … ago" honest while the window is visible
+  // (catches up at once when it's shown again).
+  stopTick = visibleInterval(() => { now.value = Date.now() }, 60_000)
 })
 
 onBeforeUnmount(() => {
   setProjectUnlisten?.()
-  if (tick) clearInterval(tick)
+  stopTick?.()
 })
 
 watch(scopeIds, (ids, prev) => {

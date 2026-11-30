@@ -1,5 +1,5 @@
 // App-wide "what are the agents doing" state, mirrored onto
-// `<html data-agent-state>` so the aurora background can react (see
+// `<html data-agent-state>` so the status edge can react (see
 // src/assets/agent-ambient.css and DESIGN_SYSTEM.md §6). Pure logic — the
 // Vue side lives in composables/useAgentAmbient.ts.
 

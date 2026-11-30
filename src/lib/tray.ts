@@ -150,10 +150,10 @@ function t(key: string, named?: Record<string, unknown>): string {
   return named ? i18n.global.t(key, named) : i18n.global.t(key)
 }
 
-// Windows that are never useful "switch to" targets: the always-on desktop pet
-// and the transient permission modal (it pops in and auto-dismisses, so listing
+// Windows that are never useful "switch to" targets: the transient permission
+// modal (it pops in and auto-dismisses, so listing
 // it would just make a row flicker). Everything else is listed.
-const HIDDEN_WINDOW_LABELS = new Set(['mascot', 'permission-prompt'])
+const HIDDEN_WINDOW_LABELS = new Set(['permission-prompt'])
 
 // The label shown for a window in the switcher. Some window kinds carry a
 // genuinely meaningful OS title — a session (the run name), a file viewer (the

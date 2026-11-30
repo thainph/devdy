@@ -338,23 +338,3 @@
 :root[data-theme='crt'][data-agent-state='error'] {
   --crt-glow: 0 95% 60%;
 }
-
-/* --- Motion (opt-in) --------------------------------------------------------
- * Only opacity is animated (compositor-only) — no layout, no repaint-heavy
- * background-position, so the stream log stays smooth. */
-@keyframes crt-flicker {
-  0%, 100% { opacity: 1; }
-  47% { opacity: 0.86; }
-  48% { opacity: 1; }
-  72% { opacity: 0.93; }
-  73% { opacity: 1; }
-}
-@media (prefers-reduced-motion: no-preference) {
-  /* Phosphor flicker is a tube thing — paper (light) stays still. */
-  html[data-theme='crt'].dark:not([data-animated-bg='false']) body::after {
-    animation: crt-flicker 7s steps(1, end) infinite;
-  }
-  html[data-theme='crt'].dark[data-agent-state='running']:not([data-animated-bg='false']) body::after {
-    animation-duration: 3.5s;
-  }
-}

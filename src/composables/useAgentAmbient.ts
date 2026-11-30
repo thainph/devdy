@@ -1,5 +1,5 @@
-// Mirrors the app-wide agent state onto `<html data-agent-state>` so the aurora
-// background reacts (src/assets/agent-ambient.css). Main window only — call it
+// Mirrors the app-wide agent state onto `<html data-agent-state>` so the static
+// status edge reacts (src/assets/agent-ambient.css). Main window only — call it
 // once from App.vue's setup.
 //
 // Cheap by construction: the snapshot reads only `status` and the length of

@@ -65,7 +65,6 @@ use commands::gitlab_accounts::{
     create_gitlab_account, delete_gitlab_account, list_gitlab_accounts, set_project_gitlab_account,
     update_gitlab_account, validate_gitlab_account,
 };
-use commands::mascot_speak::{cancel_mascot_speak, mascot_speak, MascotSpeakState};
 use commands::mcp::{
     create_mcp_server, delete_mcp_server, export_mcp_server, get_mcp_server, import_mcp_server,
     list_mcp_servers, list_project_builtin_mcp, list_project_mcp_servers, set_builtin_mcp_enabled,
@@ -348,7 +347,6 @@ pub fn run() {
             // GitHub Mentions poller (github_mentions): cache of mentions waiting for an answer.
             github_mentions::start(app.handle().clone(), app.state::<db::Db>().inner().clone());
             commands::secret_vault::spawn_auto_lock(app.handle().clone());
-            app.manage(MascotSpeakState::default());
             app.manage(BalanceGuard::default());
             app.manage(new_registry());
             app.manage(approvals);
@@ -727,8 +725,6 @@ pub fn run() {
             translate_text,
             cancel_translate,
             prewarm_translate,
-            mascot_speak,
-            cancel_mascot_speak,
             validate_claude_models,
             refresh_codex_models,
             get_model_caches,
@@ -857,8 +853,7 @@ pub fn run() {
             match event {
                 // Closing the MAIN window quits the whole app. On macOS this would
                 // otherwise leave the process alive because the frameless,
-                // always-on-top mascot pet (and any quick-create / delivery radar / file
-                // pop-outs) keep running — so the hidden sidecars never get killed.
+                // pop-outs (quick-create / delivery radar / file viewer …) keep running — so the hidden sidecars never get killed.
                 // Ask first when work is still running (see `procs::quit`), then
                 // close every auxiliary window and exit.
                 tauri::RunEvent::WindowEvent {

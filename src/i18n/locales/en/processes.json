@@ -7,7 +7,7 @@
   "sections": {
     "sessions": "Sessions",
     "services": "App services",
-    "servicesHint": "Devdy's own helpers (translation, mascot, probes, MCP tests, ssh-agent).",
+    "servicesHint": "Devdy's own helpers (translation, probes, MCP tests, ssh-agent).",
     "leftovers": "Leftovers",
     "leftoversHint": "Their owner ended or Devdy restarted. Nothing stops these for you."
   },

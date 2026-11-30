@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onMounted, onBeforeUnmount, reactive, ref, watch, watchEffect } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useProjectsStore } from '@/stores/projects'
@@ -120,8 +120,7 @@ const isPopoutWindow =
   isCalendarWindow
 
 // Each pop-out's screen is its own chunk: a window loads only the one it shows,
-// and the main window none of them (the desktop pet has its own entry,
-// mascot.html).
+// and the main window none of them.
 const FileViewerWindow = defineAsyncComponent(() => import('@/views/FileViewerWindow.vue'))
 const PermissionWindow = defineAsyncComponent(() => import('@/views/PermissionWindow.vue'))
 const ItemListWindow = defineAsyncComponent(() => import('@/views/ItemListWindow.vue'))
@@ -137,9 +136,7 @@ const PermissionNotifier = defineAsyncComponent(() => import('@/components/Permi
 const PermissionWindowManager = defineAsyncComponent(() => import('@/components/PermissionWindowManager.vue'))
 const CalendarReminder = defineAsyncComponent(() => import('@/components/CalendarReminder.vue'))
 const CommandPalette = defineAsyncComponent(() => import('@/components/CommandPalette.vue'))
-const ThemeDecorations = defineAsyncComponent(() => import('@/components/ThemeDecorations.vue'))
 const ImageCompareHost = defineAsyncComponent(() => import('@/components/ImageCompareHost.vue'))
-const CyberFoxHost = defineAsyncComponent(() => import('@/components/CyberFoxHost.vue'))
 const PaneRouterView = defineAsyncComponent(() => import('@/components/PaneRouterView.vue'))
 const OrphanProcessesPrompt = defineAsyncComponent(() => import('@/components/processes/OrphanProcessesPrompt.vue'))
 const QuitProcessesDialog = defineAsyncComponent(() => import('@/components/processes/QuitProcessesDialog.vue'))
@@ -158,7 +155,7 @@ const live = useLiveRunsStore()
 const runsStore = useRunsStore()
 const conductorStore = useConductorStore()
 const bgProcs = useBackgroundProcessesStore()
-// Agent-reactive aurora (`<html data-agent-state>`) — main window only.
+// App-wide agent state on `<html data-agent-state>` (static waiting/error edge) — main window only.
 if (!isPopoutWindow && !isSessionWindow) useAgentAmbient()
 const draftsStore = useChatDraftsStore()
 const { toast } = useToast()
@@ -356,29 +353,8 @@ async function startSessionIn(projectId: string, prepare?: (runId: string) => Pr
 const isRunRoute = computed(
   () => route.name === 'project-run' || route.name === 'project-run-detail',
 )
-
-// Color themes that ship an animated decorative background scene. When one is
-// active AND the user hasn't turned animations off, the app root is made
-// transparent so the body-level scene (ThemeDecorations) shows through.
-const SCENIC_THEMES = new Set(['midautumn'])
-const sceneTheme = computed(() => appSettings.settings?.color_theme ?? 'default')
-const sceneOn = computed(
-  () =>
-    SCENIC_THEMES.has(sceneTheme.value) &&
-    appSettings.settings?.animated_background !== 'false',
-)
 // The macOS accent may change in System Settings while we're in the background.
 window.addEventListener('focus', () => applySystemAccent(document.documentElement.dataset.theme ?? ''))
-// Exposed on <html> so skin / ambient CSS can drop its motion too.
-watchEffect(() => {
-  document.documentElement.dataset.animatedBg = appSettings.settings?.animated_background === 'false' ? 'false' : 'true'
-})
-// A hidden window pauses the aurora drift (base.css).
-function syncPageHidden() {
-  document.documentElement.dataset.pageHidden = document.hidden ? 'true' : 'false'
-}
-syncPageHidden()
-document.addEventListener('visibilitychange', syncPageHidden)
 
 // Force a clean RunView remount only when the *project* changes (heavy stream
 // state survives in the liveRuns store); switching runs within a project is
@@ -725,7 +701,7 @@ function bindGlobalMenuActions() {
       { fallback: true },
     ),
     // A NEW todo / note is captured in the Todos / Notes screen's detail pane,
-    // from every entry point — menu, shortcut, mascot, run screen (lib/itemWindow).
+    // from every entry point — menu, shortcut, run screen (lib/itemWindow).
     registerMenuAction('file.newTodo', () =>
       openItemCreate('todo', routeCaptureContext()),
     ),
@@ -1206,7 +1182,6 @@ onMounted(async () => {
     v-else-if="isSessionWindow"
     class="app-shell flex flex-col h-screen bg-background text-foreground overflow-hidden"
   >
-    <ThemeDecorations :active="sceneOn" :theme="sceneTheme" />
     <main class="flex-1 min-w-0 flex flex-col overflow-hidden">
       <div class="flex-1 min-w-0 overflow-auto">
         <!-- Same key as the main window: hopping from a conductor to a worker in
@@ -1227,11 +1202,6 @@ onMounted(async () => {
   </div>
 
   <div v-else class="app-shell flex flex-col h-screen bg-background text-foreground overflow-hidden">
-    <!-- Animated decorative overlay for scenic themes (e.g. Full Moon 🌕).
-         Sits ABOVE the UI as a non-interactive, screen-blended light layer so it
-         stays visible over the app's opaque panels without blocking clicks. -->
-    <ThemeDecorations :active="sceneOn" :theme="sceneTheme" />
-
     <!-- Unified title bar: brand + open-project tabs + global actions on ONE 44px
          row spanning the whole window, above both columns.
 
@@ -1548,9 +1518,6 @@ onMounted(async () => {
 
     <!-- App-wide side-by-side image comparison (banner + picker + compare view) -->
     <ImageCompareHost />
-
-    <!-- DY mascot: app-wide operator. Host picks in-app floating vs desktop pet. -->
-    <CyberFoxHost />
   </div>
 </template>
 

@@ -1,4 +1,4 @@
-// Unit tests for lib/agentState.ts (agent-reactive ambient background).
+// Unit tests for lib/agentState.ts (app-wide agent state for the status edge).
 // Run: node --test src/lib/__tests__/agentState.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
