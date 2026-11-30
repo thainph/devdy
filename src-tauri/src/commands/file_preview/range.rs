@@ -152,6 +152,21 @@ fn get_index(
     Ok(i)
 }
 
+/// Longest line `read_lines` returns; longer lines are cut so a 1 GB single-line
+/// file cannot be pulled into memory by one page request.
+const MAX_LINE_BYTES: u64 = 1024 * 1024;
+
+/// Contiguous span read in one go; larger spans (very long lines) are read line by line.
+const MAX_SPAN_BYTES: u64 = 8 * 1024 * 1024;
+
+fn decode_line(i: &Index, bytes: &[u8]) -> String {
+    let (s, _) = i.encoding.decode_without_bom_handling(bytes);
+    s.strip_suffix("\r\n")
+        .or_else(|| s.strip_suffix('\n'))
+        .unwrap_or(&s)
+        .to_string()
+}
+
 fn lines(i: &Index, start: usize, count: usize) -> Result<Vec<String>, String> {
     if start >= i.starts.len() {
         return Ok(vec![]);
@@ -160,22 +175,30 @@ fn lines(i: &Index, start: usize, count: usize) -> Result<Vec<String>, String> {
     let mut f = File::open(&i.path).map_err(|e| e.to_string())?;
     let from = i.starts[start];
     let to = i.starts.get(end).copied().unwrap_or(i.size);
+    let mut out = Vec::with_capacity(end - start);
+    if to - from > MAX_SPAN_BYTES {
+        for n in start..end {
+            let line_from = i.starts[n];
+            let line_to = i.starts.get(n + 1).copied().unwrap_or(i.size);
+            let mut len = (line_to - line_from).min(MAX_LINE_BYTES);
+            if i.encoding == UTF_16LE || i.encoding == UTF_16BE {
+                // Keep UTF-16 code units whole when cutting.
+                len &= !1;
+            }
+            f.seek(SeekFrom::Start(line_from)).map_err(|e| e.to_string())?;
+            let mut b = vec![0; len as usize];
+            f.read_exact(&mut b).map_err(|e| e.to_string())?;
+            out.push(decode_line(i, &b));
+        }
+        return Ok(out);
+    }
     f.seek(SeekFrom::Start(from)).map_err(|e| e.to_string())?;
     let mut b = vec![0; (to - from) as usize];
     f.read_exact(&mut b).map_err(|e| e.to_string())?;
-    let mut out = Vec::with_capacity(end - start);
     for n in start..end {
         let line_start = (i.starts[n] - from) as usize;
         let line_end = (i.starts.get(n + 1).copied().unwrap_or(i.size) - from) as usize;
-        let (s, _) = i
-            .encoding
-            .decode_without_bom_handling(&b[line_start..line_end]);
-        out.push(
-            s.strip_suffix("\r\n")
-                .or_else(|| s.strip_suffix('\n'))
-                .unwrap_or(&s)
-                .to_string(),
-        );
+        out.push(decode_line(i, &b[line_start..line_end]));
     }
     Ok(out)
 }
@@ -374,6 +397,18 @@ mod tests {
         assert_eq!(lines(&i, 0, 10).unwrap(), ["first", "second"]);
         std::fs::remove_file(path).unwrap();
     }
+    #[test]
+    fn very_long_line_is_capped() {
+        let mut data = vec![b'x'; 9 * 1024 * 1024];
+        data.extend(b"\nshort");
+        let path = fixture(&data);
+        let i = get_index(&LargeFileCache::default(), path.clone(), None, MAX_SIZE).unwrap();
+        let out = lines(&i, 0, 2).unwrap();
+        assert_eq!(out[0].len(), MAX_LINE_BYTES as usize);
+        assert_eq!(out[1], "short");
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn empty_lines_bom_and_utf16be() {
         for (data, expected) in [
