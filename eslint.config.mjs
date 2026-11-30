@@ -52,5 +52,10 @@ export default defineConfigWithVueTs(
     files: ['src/components/ui/**/*.vue'],
     rules: { 'vue/multi-word-component-names': 'off' },
   },
+  // Stubs for parallel implementers use _-prefixed args as placeholders.
+  {
+    files: ['src/lib/appearanceSchedule.ts', 'src/lib/tahoePalette.ts'],
+    rules: { '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }] },
+  },
   skipFormatting,
 )
