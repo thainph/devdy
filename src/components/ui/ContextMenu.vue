@@ -9,7 +9,12 @@
 // Teleported to <body> so it floats above drawers and modals, and clamped to the
 // viewport from its MEASURED size — a long menu opened near the bottom edge
 // slides up to fit rather than running off-screen.
+//
+// Keyboard: opening moves focus to the first item (so the ContextMenu key /
+// Shift+F10 work too), ↑/↓/Home/End move, Escape closes and focus goes back to
+// where it was.
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { focusMenuEdge, onMenuArrowKeys } from '@/composables/useMenuKeyboard'
 
 const props = defineProps<{ open: boolean; x: number; y: number }>()
 const emit = defineEmits<{ close: [] }>()
@@ -18,6 +23,7 @@ const EDGE_MARGIN = 8
 
 const panel = ref<HTMLElement | null>(null)
 const pos = ref({ x: props.x, y: props.y })
+let returnFocus: HTMLElement | null = null
 
 async function place() {
   pos.value = { x: props.x, y: props.y }
@@ -39,7 +45,14 @@ function onGlobalPointer(e: PointerEvent) {
   emit('close')
 }
 function onKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape') emit('close')
+  if (e.key === 'Escape') {
+    e.stopPropagation()
+    e.preventDefault()
+    emit('close')
+  } else if (e.key === 'Tab') {
+    e.preventDefault()
+    emit('close')
+  }
 }
 
 function bind(on: boolean) {
@@ -52,7 +65,20 @@ watch(
   () => [props.open, props.x, props.y] as const,
   ([open], prev) => {
     if (open) place()
-    if (open !== prev?.[0]) bind(!!open)
+    if (open === prev?.[0]) return
+    bind(!!open)
+    if (open) {
+      const active = document.activeElement
+      returnFocus = active instanceof HTMLElement && active !== document.body ? active : null
+      nextTick(() => focusMenuEdge(panel.value) || panel.value?.focus())
+    } else {
+      // Runs before the panel unmounts: hand focus back if it was in the menu.
+      const active = document.activeElement
+      if (returnFocus?.isConnected && (!active || active === document.body || panel.value?.contains(active))) {
+        returnFocus.focus({ preventScroll: true })
+      }
+      returnFocus = null
+    }
   },
   { immediate: true },
 )
@@ -65,10 +91,13 @@ onBeforeUnmount(() => bind(false))
     <div
       v-if="open"
       ref="panel"
-      class="ui-popover fixed z-[100] min-w-44 rounded-md border border-border bg-popover p-1 shadow-lg shadow-black/20"
+      role="menu"
+      tabindex="-1"
+      class="ui-popover fixed z-[100] min-w-44 rounded-md border border-border bg-popover p-1 shadow-lg shadow-black/20 focus:outline-none"
       :style="{ left: `${pos.x}px`, top: `${pos.y}px` }"
       @contextmenu.prevent
       @click="emit('close')"
+      @keydown="onMenuArrowKeys($event, panel)"
     >
       <slot />
     </div>

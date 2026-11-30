@@ -117,7 +117,7 @@ defineExpose({ focus })
           />
         </Button>
       </template>
-      <div role="menu" :aria-label="label" class="max-h-[min(70vh,26rem)] min-w-52 overflow-y-auto">
+      <div role="group" :aria-label="label" class="max-h-[min(70vh,26rem)] min-w-52 overflow-y-auto">
         <slot name="filters" />
       </div>
     </DropdownMenu>

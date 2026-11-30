@@ -88,10 +88,9 @@ const keyClass = 'flex items-center gap-1.5 text-xs text-muted-foreground'
         :model-value="draft.estimate"
         size="sm"
         class="w-40"
-        :class="estimateInvalid ? 'border-destructive focus-visible:ring-destructive' : ''"
         :placeholder="t('focus.drawer.estimatePlaceholder')"
         :aria-label="t('item.create.estimate')"
-        :aria-invalid="estimateInvalid"
+        :invalid="estimateInvalid"
         @update:model-value="set('estimate', $event)"
       />
       <p v-if="estimateInvalid" class="mt-1 text-[11px] text-destructive">{{ t('focus.drawer.estimateInvalid') }}</p>
