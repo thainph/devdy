@@ -90,7 +90,9 @@
   },
   "display": {
     "hideBotsHint": "Gộp PR của bot vào một dòng tóm tắt",
-    "section": "Hiển thị"
+    "section": "Hiển thị",
+    "multiAccountSection": "Nhiều tài khoản",
+    "hideReviewedElsewhereHint": "PR được request tới nhiều acc của bạn: ẩn khi đã review bằng một acc, cho tới khi có request review mới"
   },
   "poll": {
     "label": "Kiểm tra PR mới",
@@ -126,5 +128,10 @@
     "reset": "Khôi phục mặc định",
     "saveFailed": "Không lưu được: {error}",
     "section": "Prompt review"
-  }
+  },
+  "reviewedElsewhere": "Đã review bằng {account}",
+  "reviewedElsewhereHint": "Bạn đã review PR này bằng acc {account}; request tới acc còn lại vẫn chưa được gỡ trên GitHub",
+  "reviewedElsewhereHidden": "Đã ẩn {count} PR đã review bằng acc khác",
+  "showReviewedElsewhere": "Hiện",
+  "hideReviewedElsewhere": "Ẩn PR đã review bằng acc khác"
 }

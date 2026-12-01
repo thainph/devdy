@@ -50,6 +50,10 @@ export interface PrInboxItem {
   /** `requested_reviewers` is the real list (the GraphQL lookup answered);
    * false / absent = unknown, an empty list then says nothing. */
   reviewers_known?: boolean
+  /** Label of another of the user's accounts that already reviewed the PR
+   * since the request still pending on this one — hidden by default
+   * (`hideReviewedElsewhere`). */
+  reviewed_elsewhere_by?: string | null
 }
 
 /** Mirrors the Rust `PrInboxReviewerAccount`. */
@@ -103,6 +107,7 @@ export function prKey(item: Pick<PrInboxItem, 'owner' | 'repo' | 'number'>): str
 // Inbox view preferences — lasting reading choices, persisted like uiLayout's.
 const GROUP_BY_KEY = 'devdy.prInbox.groupBy'
 const HIDE_BOTS_KEY = 'devdy.prInbox.hideBots'
+const HIDE_REVIEWED_ELSEWHERE_KEY = 'devdy.prInbox.hideReviewedElsewhere'
 const COLLAPSED_KEY = 'devdy.prInbox.collapsedGroups'
 const FILTERS_KEY = 'devdy.prInbox.filters'
 const DENSITY_KEY = 'devdy.prInbox.density'
@@ -145,15 +150,27 @@ function loadGroupBy(): PrGroupBy {
   return 'project'
 }
 
-function loadHideBots(): boolean {
+/** A "hide" switch stored as '0' / '1'; anything else → default on. */
+function loadHideFlag(key: string): boolean {
   try {
-    // Only the two values setHideBots writes count; anything else → default on.
-    const v = localStorage.getItem(HIDE_BOTS_KEY)
-    if (v === '0') return false
+    if (localStorage.getItem(key) === '0') return false
   } catch {
     /* storage unavailable — fall through to the default */
   }
   return true
+}
+
+function loadHideBots(): boolean {
+  return loadHideFlag(HIDE_BOTS_KEY)
+}
+
+function loadHideReviewedElsewhere(): boolean {
+  return loadHideFlag(HIDE_REVIEWED_ELSEWHERE_KEY)
+}
+
+/** Already reviewed with another of the user's accounts (see `reviewed_elsewhere_by`). */
+export function isReviewedElsewhere(item: PrInboxItem): boolean {
+  return !!item.reviewed_elsewhere_by
 }
 
 /** Explicit per-group collapsed overrides (group key → collapsed). Groups not
@@ -196,6 +213,7 @@ export const usePrInboxStore = defineStore('prInbox', () => {
   const reviewingKeys = ref<Set<string>>(new Set())
   const groupBy = ref<PrGroupBy>(loadGroupBy())
   const hideBots = ref(loadHideBots())
+  const hideReviewedElsewhere = ref(loadHideReviewedElsewhere())
   const collapsedGroups = ref<Record<string, boolean>>(loadCollapsed())
   // Values are validated on load; ones no longer present in the inbox are
   // ignored at filter time (prInboxFilters.effectiveFilters), not deleted.
@@ -207,12 +225,17 @@ export const usePrInboxStore = defineStore('prInbox', () => {
   // Background check interval (pr_inbox poller), in minutes; 0 = off.
   const pollMinutes = ref<number | null>(null)
 
+  /** The inbox minus PRs already reviewed with another account, when hidden. */
+  const shownItems = computed(() =>
+    hideReviewedElsewhere.value ? items.value.filter(i => !isReviewedElsewhere(i)) : items.value,
+  )
+
   /** PRs waiting for review (sidebar badge) — the list as the inbox shows it,
-   * so hidden bot PRs don't count. */
+   * so hidden bot PRs and ones reviewed with another account don't count. */
   const pendingCount = computed(() => {
-    if (!hideBots.value) return items.value.length
+    if (!hideBots.value) return shownItems.value.length
     const isBot = makeBotPredicate(botLogins.value)
-    return items.value.filter(i => !isBot(i)).length
+    return shownItems.value.filter(i => !isBot(i)).length
   })
 
   function apply(inbox: CachedPrInbox) {
@@ -263,6 +286,7 @@ export const usePrInboxStore = defineStore('prInbox', () => {
       watchingStorage = true
       window.addEventListener('storage', (e) => {
         if (e.key === HIDE_BOTS_KEY) hideBots.value = loadHideBots()
+        else if (e.key === HIDE_REVIEWED_ELSEWHERE_KEY) hideReviewedElsewhere.value = loadHideReviewedElsewhere()
         else if (e.key === BOT_LOGINS_KEY) botLogins.value = sanitizeBotLogins(readJson(BOT_LOGINS_KEY))
       })
     }
@@ -356,6 +380,15 @@ export const usePrInboxStore = defineStore('prInbox', () => {
     }
   }
 
+  function setHideReviewedElsewhere(value: boolean) {
+    hideReviewedElsewhere.value = value
+    try {
+      localStorage.setItem(HIDE_REVIEWED_ELSEWHERE_KEY, value ? '1' : '0')
+    } catch {
+      /* storage unavailable — keep the in-memory choice */
+    }
+  }
+
   function setHideBots(value: boolean) {
     hideBots.value = value
     try {
@@ -404,9 +437,9 @@ export const usePrInboxStore = defineStore('prInbox', () => {
 
   return {
     items, loading, error, warnings, lastRefreshedAt, lastAttemptAt, reviewingKeys,
-    groupBy, hideBots, collapsedGroups, filters, density, botLogins,
+    groupBy, hideBots, hideReviewedElsewhere, shownItems, collapsedGroups, filters, density, botLogins,
     pollMinutes, pendingCount,
-    load, watchCache, refresh, loadPollMinutes, setPollMinutes, loadReReviewPrompt, loadPromptConfig, savePrompt, savePromptId, setReviewing, linkRun, setGroupBy, setHideBots, setGroupCollapsed,
+    load, watchCache, refresh, loadPollMinutes, setPollMinutes, loadReReviewPrompt, loadPromptConfig, savePrompt, savePromptId, setReviewing, linkRun, setGroupBy, setHideBots, setHideReviewedElsewhere, setGroupCollapsed,
     setFilters, clearFilters, setDensity, setBotLogins, addBotLogin, removeBotLogin,
   }
 })

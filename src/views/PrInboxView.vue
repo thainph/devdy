@@ -152,13 +152,16 @@ const search = ref('')
 
 // Filter options come from what the user can see — hidden bots don't add
 // options or inflate counts.
+// PRs already reviewed with another account are left out entirely while
+// hidden (store.shownItems) — one summary row stands for them.
+const hiddenElsewhereCount = computed(() => store.items.length - store.shownItems.length)
 const filterOptions = computed(() => buildFilterOptions(
-  store.hideBots ? store.items.filter(i => !isBot.value(i)) : store.items,
+  store.hideBots ? store.shownItems.filter(i => !isBot.value(i)) : store.shownItems,
   statusOf,
 ))
 const activeFilters = computed(() => effectiveFilters(store.filters, filterOptions.value))
 const filtering = computed(() => hasActiveFilters(activeFilters.value) || search.value.trim() !== '')
-const filtered = computed(() => applyFilters(store.items, activeFilters.value, search.value, statusOf))
+const filtered = computed(() => applyFilters(store.shownItems, activeFilters.value, search.value, statusOf))
 const grouped = computed(() => groupPrInbox(filtered.value, {
   groupBy: store.groupBy,
   hideBots: store.hideBots,
@@ -653,6 +656,23 @@ async function reviewAll(group: PrGroup) {
             @click="store.setHideBots(false)"
           >
             {{ t('prInbox.showBots') }}
+          </button>
+        </div>
+
+        <!-- Hidden PRs already reviewed with another of the user's accounts. -->
+        <div
+          v-if="hiddenElsewhereCount > 0"
+          class="flex items-center gap-2 rounded-lg border border-dashed border-border/60 px-3 py-2 text-meta text-muted-foreground"
+        >
+          <EyeOff class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+          <span>{{ t('prInbox.reviewedElsewhereHidden', hiddenElsewhereCount) }}</span>
+          <span class="text-subtle-foreground">·</span>
+          <button
+            type="button"
+            class="font-medium text-primary hover:underline cursor-pointer"
+            @click="store.setHideReviewedElsewhere(false)"
+          >
+            {{ t('prInbox.showReviewedElsewhere') }}
           </button>
         </div>
       </div>

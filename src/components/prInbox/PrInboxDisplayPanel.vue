@@ -132,6 +132,23 @@ function editPrompt(kind: PrPromptKind) {
     </div>
   </section>
 
+  <!-- PRs already reviewed with another of the user's accounts -->
+  <section class="space-y-3">
+    <h3 class="text-meta font-medium uppercase tracking-wide text-muted-foreground">{{ t('prInbox.display.multiAccountSection') }}</h3>
+    <div class="flex items-center gap-3">
+      <div class="min-w-0 flex-1">
+        <div class="text-body">{{ t('prInbox.hideReviewedElsewhere') }}</div>
+        <div class="text-meta text-muted-foreground">{{ t('prInbox.display.hideReviewedElsewhereHint') }}</div>
+      </div>
+      <ToggleSwitch
+        size="md"
+        :checked="store.hideReviewedElsewhere"
+        :label="t('prInbox.hideReviewedElsewhere')"
+        @toggle="store.setHideReviewedElsewhere(!store.hideReviewedElsewhere)"
+      />
+    </div>
+  </section>
+
   <!-- Bots -->
   <section class="space-y-3">
     <h3 class="text-meta font-medium uppercase tracking-wide text-muted-foreground">{{ t('prInbox.botsGroup') }}</h3>

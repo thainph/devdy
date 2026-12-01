@@ -90,7 +90,9 @@
   },
   "display": {
     "hideBotsHint": "Collapse bot PRs into one summary row",
-    "section": "Display"
+    "section": "Display",
+    "multiAccountSection": "Multiple accounts",
+    "hideReviewedElsewhereHint": "PRs requested from several of your accounts: hidden once you review with one of them, until a new review request"
   },
   "poll": {
     "label": "Check for new PRs",
@@ -126,5 +128,10 @@
     "reset": "Reset to default",
     "saveFailed": "Could not save: {error}",
     "section": "Review prompts"
-  }
+  },
+  "reviewedElsewhere": "Reviewed as {account}",
+  "reviewedElsewhereHint": "You reviewed this PR as {account}; the request to your other account is still pending on GitHub",
+  "reviewedElsewhereHidden": "{count} PR already reviewed with another account hidden | {count} PRs already reviewed with another account hidden",
+  "showReviewedElsewhere": "Show",
+  "hideReviewedElsewhere": "Hide PRs reviewed with another account"
 }

@@ -1124,6 +1124,11 @@ pub struct PrStats {
     /// The GraphQL lookup answered for this PR, so `requested_reviewers` is
     /// the real list (empty = nobody else is pending). False = unknown.
     pub reviewers_known: bool,
+    /// Another of the user's accounts (its label; the GraphQL parse leaves its
+    /// login) already reviewed the PR since the pending request to this one —
+    /// the review is done, the leftover request is just noise. The UI hides
+    /// these by default; the notifier skips them. See `reviewed_elsewhere`.
+    pub reviewed_elsewhere_by: Option<String>,
 }
 
 #[derive(Debug, Serialize, Clone, PartialEq)]
@@ -1276,6 +1281,7 @@ fn parse_review_requests_page(
                 reviewers.push(reviewer);
             }
         }
+        let reviewed_elsewhere_by = reviewed_elsewhere(node, exclude_logins);
         let head_sha = node.get("headRefOid").and_then(|s| s.as_str()).filter(|s| !s.is_empty()).map(str::to_string);
         let text = |ptr: &str| node.pointer(ptr).and_then(|s| s.as_str()).filter(|s| !s.is_empty()).map(str::to_string);
         // Latest request addressed to one of the user's own accounts.
@@ -1301,6 +1307,7 @@ fn parse_review_requests_page(
             ci_state: text("/commits/nodes/0/commit/statusCheckRollup/state"),
             review_requested_at,
             reviewers_known: true,
+            reviewed_elsewhere_by,
         };
         map.insert(pr_map_key(owner, repo, number), PrGraphInfo { reviewers, head_sha, stats });
     }
@@ -1313,6 +1320,51 @@ fn parse_review_requests_page(
     Ok((map, cursor))
 }
 
+/// The login of one of the user's accounts that already reviewed this PR
+/// (GraphQL `node`), when the PR is only still in the inbox because ANOTHER
+/// of the user's accounts is requested too. Counts a submitted review (any
+/// state but PENDING) by an own account that is no longer requested, made at
+/// or after the latest request to the still-requested own accounts — a
+/// request made after it (a new round) means the PR is waiting again. When
+/// that request's time is unknown (older than the timeline window), the
+/// review counts. Returns the latest such reviewer.
+fn reviewed_elsewhere(node: &serde_json::Value, own_logins: &std::collections::HashSet<String>) -> Option<String> {
+    let lower = |v: &serde_json::Value| v.as_str().map(str::to_lowercase);
+    let requested: std::collections::HashSet<String> = node
+        .pointer("/reviewRequests/nodes")
+        .and_then(|n| n.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|req| req.pointer("/requestedReviewer/login").and_then(lower))
+        .filter(|login| own_logins.contains(login))
+        .collect();
+    if requested.is_empty() {
+        return None;
+    }
+    let requested_at = node
+        .pointer("/timelineItems/nodes")
+        .and_then(|n| n.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|ev| ev.pointer("/requestedReviewer/login").and_then(lower).is_some_and(|l| requested.contains(&l)))
+        .filter_map(|ev| ev.get("createdAt").and_then(|s| s.as_str()))
+        .max();
+    node.pointer("/latestReviews/nodes")
+        .and_then(|n| n.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|r| r.get("state").and_then(|s| s.as_str()).is_some_and(|s| s != "PENDING"))
+        .filter_map(|r| {
+            let login = r.pointer("/author/login").and_then(|s| s.as_str())?;
+            let at = r.get("submittedAt").and_then(|s| s.as_str())?;
+            let l = login.to_lowercase();
+            (own_logins.contains(&l) && !requested.contains(&l)).then_some((at, login))
+        })
+        .filter(|(at, _)| requested_at.is_none_or(|req| *at >= req))
+        .max_by(|a, b| a.0.cmp(b.0))
+        .map(|(_, login)| login.to_string())
+}
+
 /// Pending reviewers + head commit for every PR matched by `query`, via GraphQL search — one
 /// call per 100 PRs (capped at 5 pages), not one per PR. Best-effort: on any
 /// failure the pages fetched so far are kept and the rest is skipped.
@@ -1321,7 +1373,7 @@ async fn fetch_requested_reviewers(
     query: &str,
     exclude_logins: &std::collections::HashSet<String>,
 ) -> PrGraphMap {
-    const GQL: &str = "query($q:String!,$cursor:String){ search(type:ISSUE, query:$q, first:100, after:$cursor){ pageInfo{ hasNextPage endCursor } nodes{ ... on PullRequest{ number headRefOid createdAt additions deletions changedFiles reviewDecision commits(last:1){ nodes{ commit{ statusCheckRollup{ state } } } } timelineItems(last:20, itemTypes:[REVIEW_REQUESTED_EVENT]){ nodes{ ... on ReviewRequestedEvent{ createdAt requestedReviewer{ ... on User{ login } } } } } repository{ nameWithOwner } reviewRequests(first:20){ nodes{ requestedReviewer{ __typename ... on User{ login avatarUrl } ... on Bot{ login avatarUrl } ... on Mannequin{ login avatarUrl } ... on Team{ slug combinedSlug avatarUrl } ... on EnterpriseTeam{ slug combinedSlug } } } } } } } }";
+    const GQL: &str = "query($q:String!,$cursor:String){ search(type:ISSUE, query:$q, first:100, after:$cursor){ pageInfo{ hasNextPage endCursor } nodes{ ... on PullRequest{ number headRefOid createdAt additions deletions changedFiles reviewDecision commits(last:1){ nodes{ commit{ statusCheckRollup{ state } } } } timelineItems(last:20, itemTypes:[REVIEW_REQUESTED_EVENT]){ nodes{ ... on ReviewRequestedEvent{ createdAt requestedReviewer{ ... on User{ login } } } } } latestReviews(first:30){ nodes{ state submittedAt author{ login } } } repository{ nameWithOwner } reviewRequests(first:20){ nodes{ requestedReviewer{ __typename ... on User{ login avatarUrl } ... on Bot{ login avatarUrl } ... on Mannequin{ login avatarUrl } ... on Team{ slug combinedSlug avatarUrl } ... on EnterpriseTeam{ slug combinedSlug } } } } } } } }";
     let mut map = std::collections::HashMap::new();
     let mut cursor: Option<String> = None;
     for _ in 0..5 {
@@ -1446,6 +1498,12 @@ pub(crate) async fn fetch_review_requested_prs(db: &Db) -> Result<PrInboxResult,
     let own_logins: std::collections::HashSet<String> = account_rows
         .iter()
         .map(|r| r.get::<String, _>("username").to_lowercase())
+        .collect();
+    // login (lowercased) -> account label, to name the account a PR was
+    // already reviewed with (`reviewed_elsewhere_by`).
+    let label_by_login: std::collections::HashMap<String, String> = account_rows
+        .iter()
+        .map(|r| (r.get::<String, _>("username").to_lowercase(), r.get::<String, _>("label")))
         .collect();
     let accounts: Vec<(String, String)> = account_rows
         .iter()
@@ -1626,6 +1684,10 @@ pub(crate) async fn fetch_review_requested_prs(db: &Db) -> Result<PrInboxResult,
         if let Some(info) = graph_by_pr.remove(&pr_map_key(&item.owner, &item.repo, item.number)) {
             item.requested_reviewers = info.reviewers;
             item.stats = info.stats;
+            if let Some(login) = item.stats.reviewed_elsewhere_by.take() {
+                let label = label_by_login.get(&login.to_lowercase()).cloned().unwrap_or(login);
+                item.stats.reviewed_elsewhere_by = Some(label);
+            }
         }
     }
 
@@ -2773,6 +2835,45 @@ mod tests {
         assert_eq!(frontmatter_head_sha(md).as_deref(), Some("abc123"));
         assert_eq!(frontmatter_head_sha("---\npr: 7\nhead_sha: \n---\n"), None);
         assert_eq!(frontmatter_head_sha("# no frontmatter\nhead_sha: abc\n"), None);
+    }
+
+    #[test]
+    fn reviewed_elsewhere_spots_a_review_by_another_own_account() {
+        let own: std::collections::HashSet<String> = ["me".to_string(), "me-work".to_string()].into_iter().collect();
+        let node = |requested_at: &str, reviewed_at: &str, state: &str| {
+            serde_json::json!({
+                "reviewRequests": { "nodes": [
+                    { "requestedReviewer": { "__typename": "User", "login": "Me-Work" } },
+                    { "requestedReviewer": { "__typename": "User", "login": "bob" } }
+                ] },
+                "timelineItems": { "nodes": [
+                    { "createdAt": requested_at, "requestedReviewer": { "login": "me-work" } }
+                ] },
+                "latestReviews": { "nodes": [
+                    { "state": "APPROVED", "submittedAt": "2026-01-09T00:00:00Z", "author": { "login": "bob" } },
+                    { "state": state, "submittedAt": reviewed_at, "author": { "login": "Me" } }
+                ] }
+            })
+        };
+        // Reviewed as `Me` after `me-work` was asked: done.
+        let n = node("2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z", "COMMENTED");
+        assert_eq!(super::reviewed_elsewhere(&n, &own).as_deref(), Some("Me"));
+        // `me-work` was asked again after that review: waiting again.
+        let n = node("2026-01-04T00:00:00Z", "2026-01-03T00:00:00Z", "APPROVED");
+        assert_eq!(super::reviewed_elsewhere(&n, &own), None);
+        // A draft (pending) review doesn't count.
+        let n = node("2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z", "PENDING");
+        assert_eq!(super::reviewed_elsewhere(&n, &own), None);
+        // Request time unknown (outside the timeline window): the review counts.
+        let mut n = node("2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z", "CHANGES_REQUESTED");
+        n["timelineItems"]["nodes"] = serde_json::json!([]);
+        assert_eq!(super::reviewed_elsewhere(&n, &own).as_deref(), Some("Me"));
+        // Only other people reviewed: still waiting on the user.
+        let n = serde_json::json!({
+            "reviewRequests": { "nodes": [ { "requestedReviewer": { "login": "me" } } ] },
+            "latestReviews": { "nodes": [ { "state": "APPROVED", "submittedAt": "2026-01-03T00:00:00Z", "author": { "login": "bob" } } ] }
+        });
+        assert_eq!(super::reviewed_elsewhere(&n, &own), None);
     }
 
     #[test]

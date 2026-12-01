@@ -63,7 +63,9 @@ pub fn to_wire(item: &PrInboxItem) -> PrInboxInfo {
 pub fn inbox_payload(cached: Option<CachedPrInbox>, refreshing: bool, error: Option<String>) -> StreamPayload {
     let (items, failed_accounts, fetched_at) = match cached {
         Some(c) => (
-            c.result.items.iter().map(to_wire).collect(),
+            // Reviewed with another of the user's accounts: hidden on the phone
+            // (the desktop inbox shows them on request).
+            c.result.items.iter().filter(|i| i.stats.reviewed_elsewhere_by.is_none()).map(to_wire).collect(),
             c.result.errors.iter().map(|e| e.account_label.clone()).collect(),
             Some(c.fetched_at),
         ),

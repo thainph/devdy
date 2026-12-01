@@ -184,6 +184,8 @@ fn diff_seen(prev: Option<Seen>, result: &PrInboxResult) -> (Vec<PrInboxItem>, S
             .iter()
             .filter(|i| !seen.prs.contains(&pr_key(i)))
             .filter(|i| i.reviewer_accounts.iter().any(|a| seen.accounts.contains(&a.account_id)))
+            // Already reviewed with another of the user's accounts: nothing to do.
+            .filter(|i| i.stats.reviewed_elsewhere_by.is_none())
             .cloned()
             .collect(),
         None => Vec::new(),

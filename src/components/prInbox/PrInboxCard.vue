@@ -190,6 +190,13 @@ function relativeTime(iso: string): string {
 
     <template #badges>
       <Badge v-if="item.draft" tone="neutral" size="xs" class="shrink-0">{{ t('prInbox.draft') }}</Badge>
+      <Badge
+        v-if="item.reviewed_elsewhere_by"
+        tone="neutral"
+        size="xs"
+        class="shrink-0"
+        :title="t('prInbox.reviewedElsewhereHint', { account: item.reviewed_elsewhere_by })"
+      >{{ t('prInbox.reviewedElsewhere', { account: item.reviewed_elsewhere_by }) }}</Badge>
     </template>
 
     <!-- After repo#num: review status · author · labels · other reviewers -->

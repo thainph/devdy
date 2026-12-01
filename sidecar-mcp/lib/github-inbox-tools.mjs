@@ -98,6 +98,7 @@ export function filterPrs(items, a = {}) {
     (pr) =>
       (a.include_drafts !== false || !pr.draft) &&
       (a.include_bots !== false || !pr.author_is_bot) &&
+      (a.include_reviewed_elsewhere === true || !pr.reviewed_elsewhere_by) &&
       (!statuses.length || statuses.includes(reviewStatus(pr))) &&
       repoMatches(pr.owner, pr.repo, a.repo) &&
       projectMatches(pr, a.project) &&
@@ -119,6 +120,7 @@ export function prLine(pr, now = Date.now()) {
   facts.push(`as ${(pr.reviewer_accounts?.length ? pr.reviewer_accounts : [pr]).map((r) => r.account_label).join(', ')}`);
   const others = (pr.requested_reviewers || []).map((r) => (r.kind === 'team' ? `team ${r.login_or_slug}` : `@${r.login_or_slug}`));
   if (others.length) facts.push(`also waiting on: ${others.join(', ')}`);
+  if (pr.reviewed_elsewhere_by) facts.push(`already reviewed as ${pr.reviewed_elsewhere_by}`);
 
   const status = reviewStatus(pr);
   const review =
@@ -268,6 +270,10 @@ export function githubInboxTools() {
           query: { type: 'string', description: 'Match in owner/repo#number, title or labels' },
           include_drafts: { type: 'boolean', description: 'Include draft PRs (default true)' },
           include_bots: { type: 'boolean', description: 'Include bot-authored PRs (default true)' },
+          include_reviewed_elsewhere: {
+            type: 'boolean',
+            description: 'Include PRs already reviewed with another of the user\'s GitHub accounts while a request to one more account is still pending (default false)',
+          },
           limit: { type: 'integer', minimum: 1, maximum: 200, description: 'Max PRs (default 50)' },
           ...REFRESH,
         },
