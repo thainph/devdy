@@ -704,6 +704,9 @@
 [data-theme='tahoe'] .stream-log > [data-step] + [data-step]:not(:has(+ [data-step]))::before {
   height: 14px;
 }
+/* The dot carries the step's state (`data-status`), so the header drops its
+ * trailing ✓ / "running" badge: a filled dot is done, a turning ring is
+ * pending, a red dot with a halo failed. */
 [data-theme='tahoe'] .stream-log > [data-step='tool']::after {
   content: '';
   position: absolute;
@@ -712,18 +715,56 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background-color: hsl(var(--card));
-  box-shadow: 0 0 0 1.5px var(--step-color, hsl(var(--muted-foreground)));
-}
-/* On dark glass there is no solid colour to punch the rule out with, so the
- * dot is filled with its own colour instead of a ring. */
-[data-theme='tahoe'].dark .stream-log > [data-step='tool']::after {
-  left: 4.5px;
-  top: 10.5px;
-  width: 7px;
-  height: 7px;
   background-color: var(--step-color, hsl(var(--muted-foreground)));
-  box-shadow: none;
+}
+[data-theme='tahoe'] .stream-log > [data-step='tool'][data-status='error']::after {
+  box-shadow: 0 0 0 3px hsl(var(--destructive) / 0.22);
+}
+[data-theme='tahoe'] .stream-log > [data-step='tool'][data-status='pending']::after {
+  left: 2.5px;
+  top: 8.5px;
+  width: 11px;
+  height: 11px;
+  background-color: hsl(var(--card));
+  border: 1.75px solid color-mix(in srgb, var(--step-color, hsl(var(--muted-foreground))) 25%, transparent);
+  border-top-color: var(--step-color, hsl(var(--muted-foreground)));
+}
+/* On dark glass there is no solid colour to punch the rule out with. */
+[data-theme='tahoe'].dark .stream-log > [data-step='tool'][data-status='pending']::after {
+  background-color: transparent;
+}
+/* Turns only while the run is live, like the header spinner it replaces. */
+[data-theme='tahoe'] .stream-log--live > [data-step='tool'][data-status='pending']::after {
+  animation: stream-pending-spin 1s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-theme='tahoe'] .stream-log--live > [data-step='tool'][data-status='pending']::after {
+    animation: none;
+  }
+}
+[data-theme='tahoe'] .stream-log > [data-step='tool'][data-status='error'] .log-card > button > .truncate {
+  color: hsl(var(--destructive));
+}
+/* The header badge stays for screen readers only. */
+[data-theme='tahoe'] .stream-log > [data-step] .log-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* The disclosure chevron moves to the end of the row and shows only when it
+ * is useful: on hover, keyboard focus, or while the step is open. */
+[data-theme='tahoe'] .stream-log > [data-step] .log-chev {
+  order: 1;
+  margin-left: auto;
+  opacity: 0;
+  transition: opacity 0.12s, transform 0.15s;
+}
+[data-theme='tahoe'] .stream-log > [data-step] .log-card > button:is(:hover, :focus-visible) .log-chev,
+[data-theme='tahoe'] .stream-log > [data-step] .log-card:has(> button + *) .log-chev {
+  opacity: 1;
 }
 /* Thinking: the rule already marks it, drop its own left bar. */
 [data-theme='tahoe'] .stream-log > [data-step='thinking'] > div {
