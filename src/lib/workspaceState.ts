@@ -38,11 +38,41 @@ export interface PageTab {
   fullPath: string
 }
 
-/** One entry of the shared tab strip, in display order. */
-export type TabEntry =
+/** What any tab can carry besides its target. */
+export interface TabFlags {
+  /** Pinned: drawn icon-only in a group at the strip's start; bulk closes skip it. */
+  pinned?: boolean
+}
+
+/** One entry of the shared tab strip, in display order (pinned ones first). */
+export type TabEntry = (
   | ({ type: 'project' } & WorkspaceTab)
   | ({ type: 'surface' } & SurfaceTab)
   | ({ type: 'page' } & PageTab)
+) &
+  TabFlags
+
+/** Colours a tab can be tinted with (right-click → Colour). */
+export const TAB_COLORS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple'] as const
+export type TabColor = (typeof TAB_COLORS)[number]
+
+export function isTabColor(v: unknown): v is TabColor {
+  return typeof v === 'string' && (TAB_COLORS as readonly string[]).includes(v)
+}
+
+/** The entries with the pinned ones moved to the front, each group in order. */
+export function pinnedFirst<T extends TabFlags>(entries: readonly T[]): T[] {
+  return [...entries.filter((e) => e.pinned), ...entries.filter((e) => !e.pinned)]
+}
+
+/**
+ * Where a drag from `from` to `to` may land: a tab stays in its group (pinned /
+ * not pinned), so `to` is clamped into the dragged tab's group.
+ */
+export function clampToGroup(entries: readonly TabFlags[], from: number, to: number): number {
+  const pinned = entries.filter((e) => e.pinned).length
+  return entries[from]?.pinned ? Math.min(to, pinned - 1) : Math.max(to, pinned)
+}
 
 export type PaneSide = 'left' | 'right'
 
@@ -113,6 +143,10 @@ export interface WorkspaceState {
   /** The tab (never a session) in the right half, or null for an empty half. */
   right: string | null
   ratio: number
+  /** Tint per tab key (`tabEntryKey`) — kept after the tab closes, so a project reopens in its colour. */
+  colors: Record<string, TabColor>
+  /** Move a project's tab to the front whenever one of its runs starts or asks for a permission. */
+  autoSort: boolean
 }
 
 /** Which half a tab shows in while split: sessions on the left, everything else on the right. */
@@ -131,6 +165,12 @@ export function pickSession(entries: readonly TabEntry[], preferred: string | nu
 }
 
 function parseEntry(t: unknown): TabEntry | null {
+  const e = parseTarget(t)
+  if (e && (t as Record<string, unknown>).pinned === true) e.pinned = true
+  return e
+}
+
+function parseTarget(t: unknown): TabEntry | null {
   if (!t || typeof t !== 'object') return null
   const o = t as Record<string, unknown>
   // Entries saved before surface tabs existed have no `type`: projects.
@@ -156,7 +196,15 @@ function parseEntry(t: unknown): TabEntry | null {
  * dropped rather than failing the whole strip.
  */
 export function parseWorkspaceState(raw: string | null | undefined): WorkspaceState {
-  const empty: WorkspaceState = { entries: [], split: false, left: null, right: null, ratio: DEFAULT_SPLIT_RATIO }
+  const empty: WorkspaceState = {
+    entries: [],
+    split: false,
+    left: null,
+    right: null,
+    ratio: DEFAULT_SPLIT_RATIO,
+    colors: {},
+    autoSort: false,
+  }
   if (!raw) return empty
   let data: unknown
   try {
@@ -180,6 +228,10 @@ export function parseWorkspaceState(raw: string | null | undefined): WorkspaceSt
   }
   const obj = Array.isArray(data) ? {} : (data as Record<string, unknown>)
   const ratio = sanitizeRatio(obj.ratio)
+  const colors: Record<string, TabColor> = {}
+  if (obj.colors && typeof obj.colors === 'object') {
+    for (const [k, v] of Object.entries(obj.colors as Record<string, unknown>)) if (isTabColor(v)) colors[k] = v
+  }
   const byKey = (k: unknown) => (typeof k === 'string' ? (entries.find((e) => tabEntryKey(e) === k) ?? null) : null)
   let left: unknown = obj.left
   let right: unknown = obj.right
@@ -198,12 +250,14 @@ export function parseWorkspaceState(raw: string | null | undefined): WorkspaceSt
   const r = byKey(right)
   const leftKey = l && splitSide(l) === 'left' ? tabEntryKey(l) : null
   return {
-    entries,
+    entries: pinnedFirst(entries),
     left: leftKey,
     right: r && splitSide(r) === 'right' ? tabEntryKey(r) : null,
     // Never split without a session to show on the left.
     split: split && !!pickSession(entries, leftKey),
     ratio,
+    colors,
+    autoSort: obj.autoSort === true,
   }
 }
 
@@ -215,6 +269,8 @@ export function serializeWorkspaceState(s: WorkspaceState): string {
     left: s.left,
     right: s.right,
     ratio: s.ratio,
+    colors: s.colors,
+    autoSort: s.autoSort === true,
   })
 }
 

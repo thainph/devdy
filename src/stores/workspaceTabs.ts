@@ -3,7 +3,9 @@ import { computed, reactive, ref } from 'vue'
 import { cleanParams, surfaceTabId, type SurfaceKind } from '@/lib/surfaces'
 import {
   clampRatio,
+  clampToGroup,
   pageTabId,
+  pinnedFirst,
   parseWorkspaceState,
   pickSession,
   serializeWorkspaceState,
@@ -12,6 +14,7 @@ import {
   type PageTab,
   type PaneSide,
   type SurfaceTab,
+  type TabColor,
   type TabEntry,
   type WorkspaceTab,
 } from '@/lib/workspaceState'
@@ -19,7 +22,7 @@ import {
 // The entry types live in lib/workspaceState (pure, unit-tested); re-exported
 // here for the many callers that import them from the store.
 export { pageTabId, tabEntryKey }
-export type { PageTab, PaneSide, SurfaceTab, TabEntry, WorkspaceTab }
+export type { PageTab, PaneSide, SurfaceTab, TabColor, TabEntry, WorkspaceTab }
 
 const STORAGE_KEY = 'devdy.workspaceTabs'
 
@@ -53,6 +56,10 @@ export const useWorkspaceTabsStore = defineStore('workspaceTabs', () => {
   const rightKey = ref<string | null>(initial.right)
   /** The left pane's share of the main area while split (persisted). */
   const ratio = ref(initial.ratio)
+  /** Tint per tab key; survives the tab closing (lib/workspaceState `colors`). */
+  const colors = reactive<Record<string, TabColor>>(initial.colors)
+  /** "Sort by activity" on its own whenever a project becomes busy (WorkspaceTabs). */
+  const autoSort = ref(initial.autoSort)
 
   /** Whether the main area is split right now (the right half may be empty). */
   const isSplit = computed(() => splitMode.value)
@@ -71,6 +78,8 @@ export const useWorkspaceTabsStore = defineStore('workspaceTabs', () => {
           left: leftKey.value,
           right: rightKey.value,
           ratio: ratio.value,
+          colors: { ...colors },
+          autoSort: autoSort.value,
         }),
       )
     } catch {
@@ -168,7 +177,7 @@ export const useWorkspaceTabsStore = defineStore('workspaceTabs', () => {
   function retargetSurface(id: string, rawParams: Record<string, unknown>): SurfaceTab | null {
     const idx = entries.findIndex((t) => t.type === 'surface' && t.id === id)
     if (idx === -1) return null
-    const old = entries[idx] as { type: 'surface' } & SurfaceTab
+    const old = entries[idx] as Extract<TabEntry, { type: 'surface' }>
     const params = cleanParams(old.surface, rawParams)
     const nextId = surfaceTabId(old.surface, params)
     // Already open under the new identity: just drop the old tab.
@@ -178,7 +187,8 @@ export const useWorkspaceTabsStore = defineStore('workspaceTabs', () => {
       persist()
       return surfaceTab(nextId)
     }
-    entries.splice(idx, 1, { type: 'surface', id: nextId, surface: old.surface, params })
+    entries.splice(idx, 1, { type: 'surface', id: nextId, surface: old.surface, params, pinned: old.pinned })
+    if (colors[id] && !colors[nextId]) colors[nextId] = colors[id]
     if (rightKey.value === id) rightKey.value = nextId
     persist()
     return surfaceTab(nextId)
@@ -255,13 +265,49 @@ export const useWorkspaceTabsStore = defineStore('workspaceTabs', () => {
     persist()
   }
 
-  /** Move the entry at `from` to `to` (drag-and-drop reorder). */
+  /** Move the entry at `from` to `to` (drag-and-drop reorder), within its pinned / unpinned group. */
   function move(from: number, to: number) {
-    if (from === to) return
     if (from < 0 || from >= entries.length) return
     if (to < 0 || to >= entries.length) return
+    to = clampToGroup(entries, from, to)
+    if (from === to) return
     const [moved] = entries.splice(from, 1)
     entries.splice(to, 0, moved)
+    persist()
+  }
+
+  /** Replace the strip order with `next` (same entries, new order — e.g. "Sort by activity"). */
+  function reorder(next: TabEntry[]) {
+    if (next.length !== entries.length) return
+    next = pinnedFirst(next)
+    if (next.every((e, i) => e === entries[i])) return
+    entries.splice(0, entries.length, ...next)
+    persist()
+  }
+
+  /** Pin / unpin a tab: it joins the end of the pinned group, or the start of the others. */
+  function setPinned(key: string, pinned: boolean) {
+    const e = entry(key)
+    if (!e || !!e.pinned === pinned) return
+    const idx = entries.indexOf(e)
+    entries.splice(idx, 1)
+    if (pinned) e.pinned = true
+    else delete e.pinned
+    entries.splice(entries.filter((x) => x.pinned).length, 0, e)
+    persist()
+  }
+
+  /** Tint a tab (null clears it). */
+  function setColor(key: string, color: TabColor | null) {
+    if ((colors[key] ?? null) === color) return
+    if (color) colors[key] = color
+    else delete colors[key]
+    persist()
+  }
+
+  function setAutoSort(on: boolean) {
+    if (autoSort.value === on) return
+    autoSort.value = on
     persist()
   }
 
@@ -292,6 +338,12 @@ export const useWorkspaceTabsStore = defineStore('workspaceTabs', () => {
     close,
     has,
     move,
+    reorder,
+    colors,
+    autoSort,
+    setPinned,
+    setColor,
+    setAutoSort,
     forgetRun,
     surfaceTab,
     openSurface,

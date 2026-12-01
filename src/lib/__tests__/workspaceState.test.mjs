@@ -4,6 +4,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   clampRatio,
+  clampToGroup,
+  pinnedFirst,
   DEFAULT_SPLIT_RATIO,
   entryTargetFor,
   entryTargetKey,
@@ -170,4 +172,45 @@ test('parseWorkspaceState migrates a v2 pair with a session half into the split'
     JSON.stringify({ version: 2, entries, pair: { left: 'page:/dashboard', right: 'surface:todos' }, pairShown: true }),
   )
   assert.deepEqual([noSession.split, noSession.left, noSession.right], [false, null, null])
+})
+
+// --- Pinned tabs, colours, auto-sort ---------------------------------------------
+
+test('pinnedFirst moves pinned entries to the front, keeping each group in order', () => {
+  const list = [{ k: 'a' }, { k: 'b', pinned: true }, { k: 'c' }, { k: 'd', pinned: true }]
+  assert.deepEqual(pinnedFirst(list).map((e) => e.k), ['b', 'd', 'a', 'c'])
+})
+
+test('clampToGroup keeps a dragged tab in its pinned / unpinned group', () => {
+  const list = [{ pinned: true }, { pinned: true }, {}, {}, {}]
+  assert.equal(clampToGroup(list, 0, 4), 1)
+  assert.equal(clampToGroup(list, 4, 0), 2)
+  assert.equal(clampToGroup(list, 3, 2), 2)
+  assert.equal(clampToGroup(list, 1, 0), 0)
+})
+
+test('pinned, colours and auto-sort survive a round trip; pinned load first', () => {
+  const state = {
+    entries: [
+      { type: 'project', projectId: 'p1', lastRunId: null },
+      { type: 'project', projectId: 'p2', lastRunId: null, pinned: true },
+    ],
+    split: false,
+    left: null,
+    right: null,
+    ratio: 0.5,
+    colors: { 'project:p1': 'green', 'project:gone': 'red' },
+    autoSort: true,
+  }
+  const back = parseWorkspaceState(serializeWorkspaceState(state))
+  assert.deepEqual(back.entries.map((e) => [e.projectId, !!e.pinned]), [['p2', true], ['p1', false]])
+  assert.deepEqual(back.colors, { 'project:p1': 'green', 'project:gone': 'red' })
+  assert.equal(back.autoSort, true)
+})
+
+test('unknown colours are dropped; older saves load with no colours and auto-sort off', () => {
+  const back = parseWorkspaceState(JSON.stringify({ version: 3, entries: [], colors: { x: 'pink', y: 'blue' } }))
+  assert.deepEqual(back.colors, { y: 'blue' })
+  assert.equal(back.autoSort, false)
+  assert.deepEqual(parseWorkspaceState(null).colors, {})
 })

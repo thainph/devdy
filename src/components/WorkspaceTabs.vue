@@ -1,18 +1,53 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ChevronDown, Columns2, ExternalLink, PanelRightClose, X, XSquare } from 'lucide-vue-next'
+import {
+  ArrowRightToLine,
+  ArrowUpNarrowWide,
+  Check,
+  ChevronDown,
+  Columns2,
+  Copy,
+  ExternalLink,
+  FolderSearch,
+  Moon,
+  PanelRight,
+  PanelRightClose,
+  Pin,
+  PinOff,
+  Plus,
+  Settings,
+  X,
+  XSquare,
+} from 'lucide-vue-next'
+import { revealItemInDir } from '@tauri-apps/plugin-opener'
+import router from '@/router'
+import { useToast } from '@/composables/useToast'
 import { Button, ContextMenu, DropdownItem, DropdownMenu, DropdownSeparator } from '@/components/ui'
 import WorkspaceTab from '@/components/WorkspaceTab.vue'
-import { tabEntryKey, useWorkspaceTabsStore, type TabEntry } from '@/stores/workspaceTabs'
+import { tabEntryKey, useWorkspaceTabsStore, type TabColor, type TabEntry } from '@/stores/workspaceTabs'
 import { useLiveRunsStore } from '@/stores/liveRuns'
 import { useProjectsStore } from '@/stores/projects'
 import { useRunsStore } from '@/stores/runs'
 import { useDragSort } from '@/composables/useDragSort'
-import { entryIcon, entryLabel } from '@/lib/tabMeta'
+import { entryIcon, entryLabel, TAB_TINTS } from '@/lib/tabMeta'
+import { TAB_COLORS } from '@/lib/workspaceState'
 import { tabStripLayout } from '@/lib/tabStripLayout'
+import { activityRank, sortByActivity } from '@/lib/tabSort'
 import { popOutSurface, routedKey } from '@/lib/surfaceOpen'
-import { canSplit, closeEntry, closeOtherEntries, selectEntry, toggleSplit } from '@/lib/tabActions'
+import {
+  canOpenInRightHalf,
+  canSplit,
+  closeEntriesRightOf,
+  closeEntry,
+  closeIdleEntries,
+  closeOtherEntries,
+  entriesRightOf,
+  idleEntries,
+  openInRightHalf,
+  selectEntry,
+  toggleSplit,
+} from '@/lib/tabActions'
 
 /**
  * The shared tab strip of the main window: one tab per open PROJECT (its runs
@@ -34,6 +69,7 @@ const tabsStore = useWorkspaceTabsStore()
 const live = useLiveRunsStore()
 const projectsStore = useProjectsStore()
 const runsStore = useRunsStore()
+const { toast } = useToast()
 
 /** The tab the router shows (reactive: reads the router's current route). */
 const routed = computed(() => routedKey())
@@ -107,8 +143,89 @@ function runMenu(action: () => void) {
   action()
 }
 
+function activityOf(e: TabEntry): ProjectState | null {
+  return e.type === 'project' ? (states.value[e.projectId] ?? null) : null
+}
+const isBusy = (e: TabEntry) => activityRank(activityOf(e)) < 2
+
+/** Any project tab busy (streaming or awaiting a permission)? Enables "Sort by activity". */
+const anyActive = computed(() => Object.values(states.value).some((s) => activityRank(s) < 2))
+
+function sortTabsByActivity() {
+  tabsStore.reorder(sortByActivity(tabsStore.entries, activityOf))
+}
+
+// Auto-sort: a project that gets busier (a run starts, a permission is asked)
+// moves its tab up. One going quiet stays put, so the strip doesn't jump back.
+const ranks = computed(() => {
+  const out: Record<string, number> = {}
+  for (const [id, st] of Object.entries(states.value)) out[id] = activityRank(st)
+  return out
+})
+watch(ranks, (next, prev) => {
+  if (!tabsStore.autoSort) return
+  if (Object.entries(next).some(([id, r]) => r < (prev?.[id] ?? 2))) sortTabsByActivity()
+})
+
+function toggleAutoSort() {
+  tabsStore.setAutoSort(!tabsStore.autoSort)
+  if (tabsStore.autoSort) sortTabsByActivity()
+}
+
+const menuColor = computed(() => (menu.value.tab ? (tabsStore.colors[tabEntryKey(menu.value.tab)] ?? null) : null))
+function setColor(color: TabColor | null) {
+  if (menu.value.tab) tabsStore.setColor(tabEntryKey(menu.value.tab), color)
+  closeMenu()
+}
+
+const menuRightCount = computed(() => (menu.value.open && menu.value.tab ? entriesRightOf(menu.value.tab).length : 0))
+const menuIdleCount = computed(() => (menu.value.open ? idleEntries(isBusy).length : 0))
+const menuOthersCount = computed(() =>
+  menu.value.tab ? tabsStore.entries.filter((x) => !x.pinned && tabEntryKey(x) !== tabEntryKey(menu.value.tab!)).length : 0,
+)
+
 function popOut(e: TabEntry) {
   if (e.type === 'surface') void popOutSurface(e.id)
+}
+
+// --- Project actions ------------------------------------------------------------
+function projectOf(e: TabEntry) {
+  return e.type === 'project' ? projectsStore.projects.find((p) => p.id === e.projectId) : undefined
+}
+
+async function newSession(e: TabEntry) {
+  if (e.type !== 'project') return
+  const projectId = e.projectId
+  let runId: string
+  try {
+    runId = (await runsStore.createSessionRun(projectId)).id
+  } catch (err) {
+    toast.error(t('run.createSessionFailed', { error: String(err) }))
+    return
+  }
+  await runsStore.refreshMeta(projectId).catch(() => {})
+  tabsStore.open(projectId, runId)
+  await router.push({ name: 'project-run-detail', params: { projectId, runId } }).catch(() => {})
+}
+
+function revealProject(e: TabEntry) {
+  const path = projectOf(e)?.path
+  if (path) revealItemInDir(path).catch(() => toast.error(t('misc.tabs.revealFailed')))
+}
+
+async function copyProjectPath(e: TabEntry) {
+  const path = projectOf(e)?.path
+  if (!path) return
+  try {
+    await navigator.clipboard.writeText(path)
+    toast.success(t('misc.tabs.pathCopied'))
+  } catch {
+    toast.error(t('files.tree.toastFailedCopyPath'))
+  }
+}
+
+function openProjectSettings(e: TabEntry) {
+  if (e.type === 'project') void router.push({ name: 'project-settings', params: { projectId: e.projectId } }).catch(() => {})
 }
 
 // --- Overflow (Chrome-style, lib/tabStripLayout) ------------------------------
@@ -124,6 +241,9 @@ const GAP = 4
 const MORE_W = 52
 /** The split toggle (Button icon-sm, 28px) and the gap before it. */
 const CONTROLS_W = 28 + GAP
+/** A pinned tab, and the divider after the pinned group. */
+const PIN_W = 40
+const PIN_SEP_W = 1
 
 const wrapRef = ref<HTMLElement | null>(null)
 const avail = ref(0)
@@ -140,22 +260,34 @@ watch(wrapRef, (el, old) => {
   if (el) resize?.observe(el)
 })
 
+/** Pinned tabs (always shown, icon-only) lead the strip; only the rest overflow. */
+const pinnedCount = computed(() => tabsStore.entries.filter((e) => e.pinned).length)
+
 const layout = computed(() => {
   const all = tabsStore.entries
+  const np = pinnedCount.value
+  const rest = all.slice(np)
   // The focused tab first, then the other half's tab in split view.
-  const keep = [all.findIndex(isActive), ...all.map((e, i) => (isVisible(e) ? i : -1))].filter((i) => i >= 0)
-  return tabStripLayout(
-    all.map(() => 1),
-    avail.value > 0 ? Math.max(1, avail.value - CONTROLS_W) : 0,
+  const keep = [rest.findIndex(isActive), ...rest.map((e, i) => (isVisible(e) ? i : -1))].filter((i) => i >= 0)
+  const pinnedW = np ? np * (PIN_W + GAP) + PIN_SEP_W + GAP : 0
+  const l = tabStripLayout(
+    rest.map(() => 1),
+    avail.value > 0 ? Math.max(1, avail.value - CONTROLS_W - pinnedW) : 0,
     keep,
     { min: TAB_MIN, max: TAB_MAX, gap: GAP, more: MORE_W },
   )
+  return {
+    shown: [...all.slice(0, np).map((_, i) => i), ...l.shown.map((i) => i + np)],
+    hidden: l.hidden.map((i) => i + np),
+    width: l.width,
+  }
 })
 
 const shownTabs = computed(() => layout.value.shown.map((i) => tabsStore.entries[i]).filter(Boolean))
 const hiddenCount = computed(() => layout.value.hidden.length)
 
 const tabWidth = computed(() => ({ width: `${layout.value.width}px` }))
+const pinWidth = { width: `${PIN_W}px` }
 
 // --- Drag & drop reorder ---------------------------------------------------
 // The tab strip is a single-row case of the shared sortable; the whole tab is
@@ -167,7 +299,13 @@ const { dragFrom, start: startDrag, itemStyle: tabStyle, clickWasDrag } = useDra
   // Indices are positions among the SHOWN units; map them back to the strip.
   onDrop: (from, to) => {
     const { shown } = layout.value
-    if (shown[from] !== undefined && shown[to] !== undefined) tabsStore.move(shown[from], shown[to])
+    if (shown[from] === undefined || shown[to] === undefined) return
+    // Arranging by hand ends auto-sort, which would undo it on the next run.
+    if (from !== to && tabsStore.autoSort) {
+      tabsStore.setAutoSort(false)
+      toast.info(t('misc.tabs.autoSortOff'))
+    }
+    tabsStore.move(shown[from], shown[to])
   },
 })
 
@@ -191,39 +329,126 @@ const splitLabel = computed(() =>
     class="flex items-center gap-1 min-w-0 flex-1 h-full overflow-hidden"
   >
   <div ref="stripRef" class="flex items-center gap-1 min-w-0 h-full overflow-hidden">
-    <WorkspaceTab
-      v-for="(tab, index) in shownTabs"
-      :key="tabEntryKey(tab)"
-      :data-drag-index="index"
-      :tab="tab"
-      :label="label(tab)"
-      :running="stateOf(tab).running"
-      :pending="stateOf(tab).pending"
-      :look="dragFrom === index ? 'active' : look(tab)"
-      :class="dragFrom === index ? 'shadow-md !cursor-grabbing' : ''"
-      :style="[tabWidth, tabStyle(index)]"
-      :title="`${label(tab)} — ${t('misc.tabs.dragToReorder')}`"
-      @pointerdown="startDrag(index, $event)"
-      @click="onTabClick(tab)"
-      @contextmenu.prevent="openMenu(tab, $event)"
-      @close="closeEntry(tab)"
-    />
+    <template v-for="(tab, index) in shownTabs" :key="tabEntryKey(tab)">
+      <!-- divider after the pinned group -->
+      <span v-if="pinnedCount > 0 && index === pinnedCount" class="h-4 w-px shrink-0 bg-border" aria-hidden="true" />
+      <WorkspaceTab
+        :data-drag-index="index"
+        :tab="tab"
+        :label="label(tab)"
+        :running="stateOf(tab).running"
+        :pending="stateOf(tab).pending"
+        :color="tabsStore.colors[tabEntryKey(tab)] ?? null"
+        :look="dragFrom === index ? 'active' : look(tab)"
+        :class="dragFrom === index ? 'shadow-md !cursor-grabbing' : ''"
+        :style="[tab.pinned ? pinWidth : tabWidth, tabStyle(index)]"
+        :title="`${label(tab)} — ${t('misc.tabs.dragToReorder')}`"
+        @pointerdown="startDrag(index, $event)"
+        @click="onTabClick(tab)"
+        @contextmenu.prevent="openMenu(tab, $event)"
+        @close="closeEntry(tab)"
+      />
+    </template>
   </div>
 
   <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" @close="closeMenu">
     <template v-if="menu.tab">
+      <!-- open -->
+      <DropdownItem v-if="menu.tab.type === 'project'" @click="runMenu(() => void newSession(menu.tab!))">
+        <Plus class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+        {{ t('misc.tabs.newSession') }}
+      </DropdownItem>
       <DropdownItem v-if="menu.tab.type === 'surface'" @click="runMenu(() => popOut(menu.tab!))">
         <ExternalLink class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
         {{ t('surfaces.tabs.popOut') }}
       </DropdownItem>
+      <DropdownItem v-if="menu.tab.type !== 'project'" :disabled="!canOpenInRightHalf(menu.tab)" @click="runMenu(() => void openInRightHalf(menu.tab!))">
+        <PanelRight class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+        {{ t('misc.tabs.openRight') }}
+      </DropdownItem>
       <DropdownSeparator />
+
+      <!-- pin / colour -->
+      <DropdownItem @click="runMenu(() => tabsStore.setPinned(tabEntryKey(menu.tab!), !menu.tab!.pinned))">
+        <component :is="menu.tab.pinned ? PinOff : Pin" class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+        {{ menu.tab.pinned ? t('misc.tabs.unpin') : t('misc.tabs.pin') }}
+      </DropdownItem>
+      <div class="flex items-center gap-2 px-2.5 py-1.5 text-body text-popover-foreground">
+        <span class="flex-1">{{ t('misc.tabs.color') }}</span>
+        <button
+          type="button"
+          role="menuitem"
+          class="flex h-4 w-4 items-center justify-center rounded-full text-muted-foreground shadow-[inset_0_0_0_1px_hsl(var(--border))] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          :class="!menuColor && 'ring-2 ring-foreground/70 ring-offset-1 ring-offset-popover'"
+          :title="t('misc.tabs.noColor')"
+          :aria-label="t('misc.tabs.noColor')"
+          @click="setColor(null)"
+        >
+          <X class="h-2.5 w-2.5" :stroke-width="2.5" />
+        </button>
+        <button
+          v-for="c in TAB_COLORS"
+          :key="c"
+          type="button"
+          role="menuitem"
+          class="h-4 w-4 rounded-full shadow-[inset_0_0_0_1px_rgb(0_0_0/0.12)] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          :class="menuColor === c && 'ring-2 ring-foreground/70 ring-offset-1 ring-offset-popover'"
+          :style="{ background: TAB_TINTS[c] }"
+          :title="t(`misc.tabs.colors.${c}`)"
+          :aria-label="t(`misc.tabs.colors.${c}`)"
+          @click="setColor(c)"
+        />
+      </div>
+
+      <!-- project -->
+      <template v-if="menu.tab.type === 'project'">
+        <DropdownSeparator />
+        <DropdownItem @click="runMenu(() => revealProject(menu.tab!))">
+          <FolderSearch class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+          {{ t('misc.tabs.revealInFinder') }}
+        </DropdownItem>
+        <DropdownItem @click="runMenu(() => void copyProjectPath(menu.tab!))">
+          <Copy class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+          {{ t('misc.tabs.copyPath') }}
+        </DropdownItem>
+        <DropdownItem @click="runMenu(() => openProjectSettings(menu.tab!))">
+          <Settings class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+          {{ t('misc.tabs.projectSettings') }}
+        </DropdownItem>
+      </template>
+      <DropdownSeparator />
+
+      <!-- order -->
+      <DropdownItem :disabled="!anyActive || tabsStore.autoSort" @click="runMenu(sortTabsByActivity)">
+        <ArrowUpNarrowWide class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+        {{ t('misc.tabs.sortByActivity') }}
+      </DropdownItem>
+      <DropdownItem role="menuitemcheckbox" :aria-checked="tabsStore.autoSort" @click="runMenu(toggleAutoSort)">
+        <span class="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+          <Check v-if="tabsStore.autoSort" class="h-3.5 w-3.5" :stroke-width="2" />
+        </span>
+        {{ t('misc.tabs.autoSort') }}
+      </DropdownItem>
+      <DropdownSeparator />
+
+      <!-- close -->
       <DropdownItem @click="runMenu(() => closeEntry(menu.tab!))">
         <X class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
         {{ t('misc.tabs.closeTab') }}
       </DropdownItem>
-      <DropdownItem :disabled="tabsStore.entries.length < 2" @click="runMenu(() => void closeOtherEntries(menu.tab!))">
+      <DropdownItem :disabled="menuOthersCount === 0" @click="runMenu(() => void closeOtherEntries(menu.tab!))">
         <XSquare class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
         {{ t('misc.tabs.closeOthers') }}
+      </DropdownItem>
+      <DropdownItem :disabled="menuRightCount === 0" @click="runMenu(() => void closeEntriesRightOf(menu.tab!))">
+        <ArrowRightToLine class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+        <span class="flex-1">{{ t('misc.tabs.closeRight') }}</span>
+        <span v-if="menuRightCount" class="text-meta text-muted-foreground tabular-nums">{{ menuRightCount }}</span>
+      </DropdownItem>
+      <DropdownItem :disabled="menuIdleCount === 0" @click="runMenu(() => closeIdleEntries(isBusy))">
+        <Moon class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+        <span class="flex-1">{{ t('misc.tabs.closeIdle') }}</span>
+        <span v-if="menuIdleCount" class="text-meta text-muted-foreground tabular-nums">{{ menuIdleCount }}</span>
       </DropdownItem>
     </template>
   </ContextMenu>

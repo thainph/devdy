@@ -46,8 +46,32 @@
     "project": "Dự án",
     "closeTab": "Đóng tab",
     "closeOthers": "Đóng các tab khác",
+    "sortByActivity": "Đưa tab đang hoạt động lên đầu",
     "dragToReorder": "Kéo để sắp xếp lại",
-    "allTabs": "Tất cả tab ({n} tab đang ẩn)"
+    "allTabs": "Tất cả tab ({n} tab đang ẩn)",
+    "newSession": "Session mới",
+    "openRight": "Mở ở nửa phải",
+    "pin": "Ghim tab",
+    "unpin": "Bỏ ghim tab",
+    "color": "Màu",
+    "noColor": "Bỏ màu",
+    "colors": {
+      "red": "Đỏ",
+      "orange": "Cam",
+      "yellow": "Vàng",
+      "green": "Xanh lá",
+      "blue": "Xanh dương",
+      "purple": "Tím"
+    },
+    "revealInFinder": "Mở trong Finder",
+    "copyPath": "Copy đường dẫn",
+    "projectSettings": "Cài đặt dự án",
+    "autoSort": "Tự động sắp xếp theo hoạt động",
+    "autoSortOff": "Đã tắt tự động sắp xếp vì bạn vừa kéo tab",
+    "closeRight": "Đóng các tab bên phải",
+    "closeIdle": "Đóng các tab đang rảnh",
+    "pathCopied": "Đã copy đường dẫn dự án",
+    "revealFailed": "Không mở được thư mục dự án"
   },
   "translate": {
     "heading": "Bản dịch",

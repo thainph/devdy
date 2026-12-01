@@ -94,10 +94,18 @@ export function closeEntry(e: TabEntry) {
   void removeTab(e)
 }
 
+/** Drop a tab straight from the store (no navigation — the caller moves the view first). */
+function dropEntry(e: TabEntry) {
+  const tabs = useWorkspaceTabsStore()
+  if (e.type === 'project') tabs.close(e.projectId)
+  else if (e.type === 'page') tabs.closePage(e.id)
+  else tabs.closeSurface(e.id)
+}
+
 /**
- * Close every tab but `e`, which is left on screen full width (split ends).
- * The others close straight in the store, so the router moves once, to `e`,
- * instead of hopping through each neighbour.
+ * Close every tab but `e` and the pinned ones; `e` is left on screen full
+ * width (split ends). The others close straight in the store, so the router
+ * moves once, to `e`, instead of hopping through each neighbour.
  */
 export async function closeOtherEntries(e: TabEntry) {
   const tabs = useWorkspaceTabsStore()
@@ -105,11 +113,35 @@ export async function closeOtherEntries(e: TabEntry) {
   tabs.setSplitMode(false)
   if (keep !== routedKey()) await goToEntry(sanitized(e))
   for (const other of [...tabs.entries]) {
-    if (tabEntryKey(other) === keep) continue
-    if (other.type === 'project') tabs.close(other.projectId)
-    else if (other.type === 'page') tabs.closePage(other.id)
-    else tabs.closeSurface(other.id)
+    if (tabEntryKey(other) === keep || other.pinned) continue
+    dropEntry(other)
   }
+}
+
+/** The unpinned tabs after `e` on the strip ("Close tabs to the right"). */
+export function entriesRightOf(e: TabEntry): TabEntry[] {
+  const entries = useWorkspaceTabsStore().entries
+  const at = entries.findIndex((x) => tabEntryKey(x) === tabEntryKey(e))
+  return at < 0 ? [] : entries.slice(at + 1).filter((x) => !x.pinned)
+}
+
+/** Close the tabs right of `e`; when the one on screen goes, `e` takes its place. */
+export async function closeEntriesRightOf(e: TabEntry) {
+  const gone = entriesRightOf(e)
+  if (gone.some((x) => tabEntryKey(x) === routedKey())) await goToEntry(sanitized(e))
+  gone.forEach(dropEntry)
+}
+
+/**
+ * Tabs "Close idle tabs" closes: unpinned, not on screen, and not a project
+ * that is busy (`busy` — a run streaming or awaiting a permission).
+ */
+export function idleEntries(busy: (e: TabEntry) => boolean): TabEntry[] {
+  return useWorkspaceTabsStore().entries.filter((x) => !x.pinned && !isEntryVisible(x) && !busy(x))
+}
+
+export function closeIdleEntries(busy: (e: TabEntry) => boolean) {
+  idleEntries(busy).forEach(dropEntry)
 }
 
 /** Whether split view can be turned on: it needs a session for the left half. */
@@ -149,6 +181,36 @@ export function toggleSplit() {
   tabs.setSplitMode(true)
   tabs.focusedPane = routedEntry?.type === 'project' ? 'left' : 'right'
   routeToLeft()
+}
+
+/** Whether `e` can be sent to the right half: not a session, not there already, and a session for the left. */
+export function canOpenInRightHalf(e: TabEntry): boolean {
+  const tabs = useWorkspaceTabsStore()
+  if (e.type === 'project') return false
+  if (tabs.isSplit) return tabs.splitId !== tabEntryKey(e)
+  return !!tabs.sessionForLeft()
+}
+
+/**
+ * Show `e` (never a session) in the right half, turning split view on when it
+ * is off — the session on screen, else the last one viewed, goes left.
+ */
+export async function openInRightHalf(e: TabEntry) {
+  if (!canOpenInRightHalf(e)) return
+  const tabs = useWorkspaceTabsStore()
+  if (!tabs.isSplit) {
+    if (tabEntryKey(e) === routedTargetKey()) {
+      toggleSplit()
+      return
+    }
+    const routedEntry = tabs.entry(routedTargetKey())
+    if (routedEntry?.type === 'project') tabs.setLeft(tabEntryKey(routedEntry))
+    tabs.setSplitMode(true)
+    const left = tabs.entry(tabs.sessionForLeft())
+    if (left && routedTargetKey() !== tabEntryKey(left)) await goToEntry(sanitized(left))
+  }
+  // While split, the navigation guard shows a non-session in the right half.
+  await goToEntry(sanitized(e))
 }
 
 /** Where the right half is, as a path (to show it full width), or null when empty. */

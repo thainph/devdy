@@ -46,8 +46,32 @@
     "project": "Project",
     "closeTab": "Close tab",
     "closeOthers": "Close other tabs",
+    "sortByActivity": "Move active tabs to front",
     "dragToReorder": "Drag to reorder",
-    "allTabs": "All tabs ({n} hidden)"
+    "allTabs": "All tabs ({n} hidden)",
+    "newSession": "New session",
+    "openRight": "Open in right half",
+    "pin": "Pin tab",
+    "unpin": "Unpin tab",
+    "color": "Colour",
+    "noColor": "No colour",
+    "colors": {
+      "red": "Red",
+      "orange": "Orange",
+      "yellow": "Yellow",
+      "green": "Green",
+      "blue": "Blue",
+      "purple": "Purple"
+    },
+    "revealInFinder": "Reveal in Finder",
+    "copyPath": "Copy path",
+    "projectSettings": "Project settings",
+    "autoSort": "Sort by activity automatically",
+    "autoSortOff": "Auto-sort turned off because you moved a tab",
+    "closeRight": "Close tabs to the right",
+    "closeIdle": "Close idle tabs",
+    "pathCopied": "Project path copied",
+    "revealFailed": "Couldn't open the project folder"
   },
   "translate": {
     "heading": "Translation",
