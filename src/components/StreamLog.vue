@@ -893,6 +893,7 @@ function toolResult(e: StreamEntry): unknown {
       :data-user-turn="entry.kind === 'user' ? i : undefined"
       :data-tool-id="entry.kind === 'tool' ? entry.id : undefined"
       :data-step="entry.kind === 'tool' || entry.kind === 'thinking' ? entry.kind : undefined"
+      :data-empty="entry.kind === 'thinking' && !entry.text.trim() ? '' : undefined"
       :style="entry.kind === 'tool' ? { '--step-color': entry.result?.is_error ? 'hsl(var(--destructive))' : toolStyle(entry.name).dot } : undefined"
       :data-status="entry.kind === 'tool' ? stepStatus(entry) : undefined"
     >
@@ -1084,15 +1085,21 @@ function toolResult(e: StreamEntry): unknown {
       </StreamText>
 
       <!-- Thinking -->
+      <!-- The Tahoe skin folds this to an icon on the rail and a one-line
+           preview that opens on click (`thinking-*` classes in tahoe.css). -->
       <div
         v-else-if="entry.kind === 'thinking'"
-        class="text-xs italic text-subtle-foreground border-l-2 border-foreground/10 pl-3 py-1"
+        class="thinking-step text-xs italic text-subtle-foreground border-l-2 border-foreground/10 pl-3 py-1"
+        :class="{ 'is-open': expanded[keyOf(entry)] }"
       >
-        <div class="flex items-center gap-1 mb-1 text-2xs uppercase tracking-wider not-italic">
+        <div class="thinking-head flex items-center gap-1 mb-1 text-2xs uppercase tracking-wider not-italic">
           <Brain class="h-3 w-3" :stroke-width="1.5" />
-          {{ t('streamLog.thinking') }}
+          <span class="thinking-label">{{ t('streamLog.thinking') }}</span>
         </div>
-        <div class="whitespace-pre-wrap">{{ entry.text }}</div>
+        <div
+          class="thinking-body whitespace-pre-wrap"
+          @click="toggle(entry)"
+        >{{ entry.text }}</div>
       </div>
 
       <!-- Bash-family tool call — terminal-style card: purpose headline, the real

@@ -681,9 +681,19 @@
   position: relative;
   padding-left: 22px;
 }
-[data-theme='tahoe'] .stream-log > [data-step]:has(+ [data-step]) {
+/* An empty thinking step (`data-empty`) says nothing: it is hidden and the
+ * thread runs straight past it, so every neighbour test below looks one
+ * sibling further when it meets one. */
+[data-theme='tahoe'] .stream-log > [data-step][data-empty] {
+  display: none;
+}
+[data-theme='tahoe'] .stream-log > [data-step]:not([data-empty]):has(+ [data-step]:not([data-empty]), + [data-empty] + [data-step]) {
   margin-bottom: 0;
   padding-bottom: 12px;
+}
+/* Last visible step before chat: keep the 20px chat gap the hidden step held. */
+[data-theme='tahoe'] .stream-log > [data-step]:not([data-empty]):has(+ [data-empty]):not(:has(+ [data-empty] + [data-step])) {
+  margin-block-end: 1.25rem;
 }
 [data-theme='tahoe'] .stream-log > [data-step]::before {
   content: '';
@@ -694,14 +704,14 @@
   bottom: 0;
   background-color: hsl(var(--foreground) / 0.1);
 }
-[data-theme='tahoe'] .stream-log > [data-step] + [data-step]::before {
+[data-theme='tahoe'] .stream-log > :is([data-step] + [data-step], [data-step] + [data-empty] + [data-step])::before {
   top: 0;
 }
-[data-theme='tahoe'] .stream-log > [data-step]:not(:has(+ [data-step]))::before {
+[data-theme='tahoe'] .stream-log > [data-step]:not(:has(+ [data-step]:not([data-empty]), + [data-empty] + [data-step]))::before {
   bottom: auto;
   height: 0;
 }
-[data-theme='tahoe'] .stream-log > [data-step] + [data-step]:not(:has(+ [data-step]))::before {
+[data-theme='tahoe'] .stream-log > :is([data-step] + [data-step], [data-step] + [data-empty] + [data-step]):not(:has(+ [data-step]:not([data-empty]), + [data-empty] + [data-step]))::before {
   height: 14px;
 }
 /* The dot carries the step's state (`data-status`), so the header drops its
@@ -766,10 +776,43 @@
 [data-theme='tahoe'] .stream-log > [data-step] .log-card:has(> button + *) .log-chev {
   opacity: 1;
 }
-/* Thinking: the rule already marks it, drop its own left bar. */
-[data-theme='tahoe'] .stream-log > [data-step='thinking'] > div {
+/* Thinking: the rule already marks it, so it drops its own bar and its
+ * THINKING label; the brain icon sits on the rail where a tool's dot would,
+ * and the text folds to a one-line preview that opens on click. */
+[data-theme='tahoe'] .stream-log > [data-step='thinking'] > .thinking-step {
   border-left-width: 0;
   padding-left: 0;
+  padding-block: 0;
+}
+[data-theme='tahoe'] .stream-log > [data-step='thinking'] .thinking-head {
+  position: absolute;
+  left: 2px;
+  top: 8px;
+  margin: 0;
+  border-radius: 50%;
+  background-color: hsl(var(--card));
+}
+[data-theme='tahoe'].dark .stream-log > [data-step='thinking'] .thinking-head {
+  background-color: transparent;
+}
+[data-theme='tahoe'] .stream-log > [data-step='thinking'] .thinking-label {
+  display: none;
+}
+[data-theme='tahoe'] .stream-log > [data-step='thinking'] .thinking-body {
+  padding: 6px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background-color 0.12s;
+}
+[data-theme='tahoe'] .stream-log > [data-step='thinking'] .is-open > .thinking-body {
+  white-space: pre-wrap;
+  background-color: hsl(var(--foreground) / 0.035);
+}
+[data-theme='tahoe'] .stream-log > [data-step='thinking'] .thinking-body:hover {
+  background-color: hsl(var(--foreground) / 0.07);
 }
 [data-theme='tahoe'] .log-card {
   border-width: 0;
