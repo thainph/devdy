@@ -9,7 +9,7 @@ let startupProbed = false
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { AlertTriangle, RefreshCw } from 'lucide-vue-next'
+import { AlertTriangle, RefreshCw, Star } from 'lucide-vue-next'
 import { useBudgetStore } from '@/stores/budget'
 import { useAppSettingsStore } from '@/stores/appSettings'
 import { useClaudeAccountsStore, type ClaudeAccount } from '@/stores/claudeAccounts'
@@ -34,6 +34,8 @@ interface ProviderView {
   /** Provider family, drives copy/hints (a Claude account vs Codex). */
   kind: 'claude' | 'codex'
   label: string
+  /** The default managed Claude account (new sessions run on it). */
+  isDefault?: boolean
   source: 'plan' | 'disabled'
   hasPlan: boolean
   enabled: boolean
@@ -105,6 +107,7 @@ function claudeAccountView(acc: ClaudeAccount): ProviderView {
     key: `claude:${acc.id}`,
     kind: 'claude',
     label: acc.label,
+    isDefault: acc.is_default,
     source,
     hasPlan: source === 'plan',
     enabled: source !== 'disabled',
@@ -262,6 +265,11 @@ function detail(v: ProviderView): string {
 }
 
 function titleFor(v: ProviderView): string {
+  const title = baseTitle(v)
+  return v.isDefault ? `${title} (${t('misc.budget.defaultAccount')})` : title
+}
+
+function baseTitle(v: ProviderView): string {
   if (v.hasPlan) return t('misc.budget.planUsageTitle', { label: v.label, period: PERIOD_LABEL.value[v.period] ?? v.period })
   return t('misc.budget.usageStatusTitle', { label: v.label })
 }
@@ -398,6 +406,13 @@ onUnmounted(() => {
 
       <!-- provider label (account name for Claude rows), shortened; full name in tooltip -->
       <span class="max-w-[48px] shrink-0 truncate font-medium opacity-80">{{ v.label }}</span>
+      <!-- the default account: marked here instead of being sorted first, so the order stays put -->
+      <Star
+        v-if="v.isDefault"
+        class="-ml-1 h-2.5 w-2.5 shrink-0 fill-current opacity-70"
+        :stroke-width="2"
+        :aria-label="t('misc.budget.defaultAccount')"
+      />
 
       <!-- meter: just the percent; the bar still lives in the tooltip -->
       <span v-if="hasMeter(v)" class="shrink-0 font-mono font-semibold tabular-nums">{{ v.percent }}%</span>

@@ -128,7 +128,7 @@ pub async fn list_claude_accounts(db: State<'_, Db>) -> Result<Vec<ClaudeAccount
     let rows = sqlx::query(
         "SELECT id, label, config_dir, email, auth_method, api_provider, status, \
                 is_default, last_checked_at, created_at \
-         FROM claude_accounts ORDER BY is_default DESC, label COLLATE NOCASE ASC",
+         FROM claude_accounts ORDER BY label COLLATE NOCASE ASC, created_at ASC",
     )
     .fetch_all(db.inner())
     .await

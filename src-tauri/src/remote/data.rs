@@ -339,7 +339,7 @@ async fn claude_account_rows(db: &Db, project_id: &str) -> Result<Vec<ClaudeAcco
     let rows = sqlx::query(
         "SELECT a.id, a.label, a.is_default, \
          EXISTS(SELECT 1 FROM projects p WHERE p.id = ? AND p.claude_account_id = a.id) AS enabled \
-         FROM claude_accounts a ORDER BY a.is_default DESC, a.label COLLATE NOCASE",
+         FROM claude_accounts a ORDER BY a.label COLLATE NOCASE, a.created_at",
     )
     .bind(project_id)
     .fetch_all(db)

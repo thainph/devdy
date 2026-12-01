@@ -39,6 +39,7 @@
     "asOf": "tính đến {ago}",
     "planUsageTitle": "Mức dùng plan đăng ký {label} · {period}",
     "usageStatusTitle": "Trạng thái mức dùng {label}",
+    "defaultAccount": "account mặc định",
     "refreshUsage": "Làm mới mức dùng plan {label}",
     "refreshUsageTitle": "Làm mới mức dùng plan {label} ngay"
   },

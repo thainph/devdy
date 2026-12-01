@@ -39,6 +39,7 @@
     "asOf": "as of {ago}",
     "planUsageTitle": "{label} subscription plan usage · {period}",
     "usageStatusTitle": "{label} usage status",
+    "defaultAccount": "default account",
     "refreshUsage": "Refresh {label} plan usage",
     "refreshUsageTitle": "Refresh {label} plan usage now"
   },
