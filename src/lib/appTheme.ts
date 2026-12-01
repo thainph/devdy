@@ -4,6 +4,7 @@
 // `resolveAppearance` is pure (no DOM) so it can be unit-tested with node:test.
 // All DOM work lives in `applyAppearance` and helpers below.
 
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import { invoke } from '@/lib/tauri'
 import { applySystemAccent } from '@/lib/systemAccent'
 import { tahoeBackgroundHex, tahoeTokens } from '@/lib/tahoePalette'
@@ -208,6 +209,7 @@ function persist(resolved: ResolvedAppearance): void {
   if (bg) {
     next.bg = bg
     next.bgDark = resolved.dark
+    syncNativeBackground(bg)
   }
 
   if (state.mode === 'schedule' && state.schedule.length > 0) {
@@ -230,6 +232,17 @@ function persist(resolved: ResolvedAppearance): void {
   const darkBg = tahoeBackgroundHex({ dark: true, tone: resolved.tone, softness: resolved.softness, highContrast: resolved.highContrast })
   invoke('update_setting', { key: 'tahoe_bg_light', value: lightBg }).catch(() => {})
   invoke('update_setting', { key: 'tahoe_bg_dark', value: darkBg }).catch(() => {})
+}
+
+let lastNativeBg: string | null = null
+
+// The macOS title bar is tinted by the native window background, which is only
+// set at creation (popouts) or launch (main, from Rust). Keep it in step with
+// the live theme so a runtime theme change recolours the title bar too.
+function syncNativeBackground(bg: string): void {
+  if (bg === lastNativeBg) return
+  lastNativeBg = bg
+  getCurrentWindow().setBackgroundColor(bg).catch(() => {})
 }
 
 function listen(): void {
