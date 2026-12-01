@@ -231,8 +231,6 @@ pub fn window_background_rgb(theme: &str, os_dark: bool) -> (u8, u8, u8) {
 }
 
 /// Tahoe is the only desktop theme; any saved `color_theme` normalises to it.
-pub const COLOR_THEMES: &[&str] = &["tahoe"];
-
 pub fn normalize_color_theme(_value: &str) -> String {
     "tahoe".to_string()
 }
