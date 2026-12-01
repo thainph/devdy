@@ -268,8 +268,9 @@
 [data-theme='tahoe'] .app-shell .list-sidebar .list-group-header {
   background-color: color-mix(in oklab, hsl(var(--sidebar)) 92%, transparent);
 }
-/* Inbox group headers sit on the wallpaper: the sheet material. */
-[data-theme='tahoe'] .inbox-group-header {
+/* Inbox group headers sit on the wallpaper: clear at rest, the sheet material
+ * only while stuck over scrolling rows. */
+[data-theme='tahoe'] .inbox-group-header[data-stuck] {
   background-color: var(--tahoe-sheet);
 }
 
