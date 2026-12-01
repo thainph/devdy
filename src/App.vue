@@ -1193,7 +1193,9 @@ onMounted(async () => {
     class="app-shell flex flex-col h-screen bg-background text-foreground overflow-hidden"
   >
     <main class="flex-1 min-w-0 flex flex-col overflow-hidden">
-      <div class="flex-1 min-w-0 overflow-auto">
+      <!-- `.session-host`: tahoe.css floats the session in the same glass pane
+           as the main window's (`.split-host`). -->
+      <div class="session-host flex-1 min-w-0 overflow-auto">
         <!-- Same key as the main window: hopping from a conductor to a worker in
              another project remounts RunView on that project. -->
         <ErrorBoundary :reset-key="route.fullPath">
