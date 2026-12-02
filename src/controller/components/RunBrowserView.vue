@@ -130,7 +130,9 @@ const STATUS_TONE = {
       <!-- ── Level 1: projects ────────────────────────────────────────────── -->
       <template v-if="showingProjects">
         <p v-if="!projectRows.length" class="px-3 py-8 text-center text-sm text-subtle-foreground">
-          {{ isActive ? t('controller.browser.empty') : t('controller.browser.loading') }}
+          <template v-if="status === 'connected'">{{ t('controller.browser.empty') }}</template>
+          <template v-else-if="status === 'reconnecting'">{{ t('controller.browser.disconnectedRetrying') }}</template>
+          <template v-else>{{ t('controller.browser.loading') }}</template>
         </p>
 
         <button

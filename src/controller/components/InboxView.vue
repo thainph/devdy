@@ -43,8 +43,6 @@ const emit = defineEmits<{
 
 const { t, locale } = useI18n()
 
-const isActive = computed(() => props.status === 'connected')
-
 // Relative times ("2 min ago") drift while the screen stays open.
 const now = ref(Date.now())
 let tick: ReturnType<typeof setInterval> | null = null
@@ -123,7 +121,9 @@ function recentLabel(run: RunInfo): string {
         {{ t('controller.inbox.waiting', { count: pending.length }) }}
       </h2>
       <p v-if="!pending.length" class="px-3 py-4 text-center text-sm text-subtle-foreground">
-        {{ isActive ? t('controller.inbox.nothingWaiting') : t('controller.inbox.loading') }}
+        <template v-if="status === 'connected'">{{ t('controller.inbox.nothingWaiting') }}</template>
+        <template v-else-if="status === 'reconnecting'">{{ t('controller.inbox.disconnectedRetrying') }}</template>
+        <template v-else>{{ t('controller.inbox.loading') }}</template>
       </p>
       <div v-else class="px-3 space-y-3">
         <ControllerPermissionPrompt
@@ -146,7 +146,8 @@ function recentLabel(run: RunInfo): string {
         {{ t('controller.inbox.recent') }}
       </h2>
       <p v-if="!recent.length" class="px-3 py-4 text-center text-sm text-subtle-foreground">
-        {{ t('controller.inbox.noneRecent') }}
+        <template v-if="status === 'reconnecting'">{{ t('controller.inbox.disconnectedRetrying') }}</template>
+        <template v-else>{{ t('controller.inbox.noneRecent') }}</template>
       </p>
       <button
         v-for="run in recent"

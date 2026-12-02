@@ -24,6 +24,36 @@ import HeaderButton from './HeaderButton.vue'
 import type { ProjectInfo, TodoInfo } from '../protocol'
 import type { TodoSave } from '../dataStore'
 
+// ── draft persistence ────────────────────────────────────────────────────────
+const DRAFT_PREFIX = 'devdy.controller.todo-draft:'
+
+interface TodoDraft { title: string; note: string; dueDate: string; projectId: string }
+
+function draftKey(todoId: string | null): string {
+  return DRAFT_PREFIX + (todoId ?? 'new')
+}
+
+function readTodoDraft(todoId: string | null): TodoDraft | null {
+  try {
+    const raw = localStorage.getItem(draftKey(todoId))
+    if (!raw) return null
+    const v = JSON.parse(raw)
+    if (v && typeof v === 'object') return v as TodoDraft
+  } catch { /* storage unavailable */ }
+  return null
+}
+
+function writeTodoDraft(todoId: string | null, draft: TodoDraft): void {
+  try {
+    if (draft.title || draft.note) localStorage.setItem(draftKey(todoId), JSON.stringify(draft))
+    else localStorage.removeItem(draftKey(todoId))
+  } catch { /* storage unavailable */ }
+}
+
+function clearTodoDraft(todoId: string | null): void {
+  try { localStorage.removeItem(draftKey(todoId)) } catch { /* ignore */ }
+}
+
 const props = defineProps<{
   /** The todo being edited; null for a new one. */
   todo: TodoInfo | null
@@ -51,20 +81,66 @@ const dueDate = ref('')
 const projectId = ref('')
 const confirmingDelete = ref(false)
 const localError = ref<string | null>(null)
+const confirmingLeave = ref(false)
 
 watch(
   () => props.todo,
   (todo) => {
+    const todoId = todo?.id ?? null
     const parts = splitTodoText(todo?.text ?? '')
+    // Restore draft for new todos on first mount.
+    if (!todo) {
+      const draft = readTodoDraft(null)
+      if (draft) {
+        title.value = draft.title
+        note.value = draft.note
+        dueDate.value = draft.dueDate
+        projectId.value = draft.projectId || props.defaultProjectId
+        confirmingDelete.value = false
+        localError.value = null
+        return
+      }
+    }
     title.value = parts.title
     note.value = parts.note
     dueDate.value = todo?.due_date ?? ''
     projectId.value = todo ? (todo.project_id ?? '') : props.defaultProjectId
     confirmingDelete.value = false
     localError.value = null
+    void todoId
   },
   { immediate: true },
 )
+
+// Persist edits as a draft.
+watch([title, note, dueDate, projectId], ([t0, n, d, p]) => {
+  writeTodoDraft(props.todo?.id ?? null, { title: t0, note: n, dueDate: d, projectId: p })
+})
+
+/** True when the user has edits that differ from the last saved state. */
+const hasUnsavedEdits = computed(() => {
+  const parts = splitTodoText(props.todo?.text ?? '')
+  return (
+    title.value !== parts.title ||
+    note.value !== parts.note ||
+    dueDate.value !== (props.todo?.due_date ?? '') ||
+    projectId.value !== (props.todo ? (props.todo.project_id ?? '') : props.defaultProjectId)
+  )
+})
+
+function requestBack(): void {
+  if (hasUnsavedEdits.value) {
+    confirmingLeave.value = true
+  } else {
+    doBack()
+  }
+}
+
+function doBack(): void {
+  clearTodoDraft(props.todo?.id ?? null)
+  confirmingLeave.value = false
+  emit('back')
+}
 
 const projectOptions = computed(() => [
   { value: '', label: t('controller.data.noProject') },
@@ -91,7 +167,10 @@ async function submit(): Promise<void> {
     projectId: projectId.value,
     base: props.todo,
   })
-  if (ok) emit('back')
+  if (ok) {
+    clearTodoDraft(props.todo?.id ?? null)
+    emit('back')
+  }
 }
 
 /** Two taps instead of a modal. */
@@ -115,7 +194,7 @@ function clearBanner(): void {
   <div class="app-shell relative flex h-dvh min-h-0 flex-col bg-background text-foreground">
     <ControllerHeader :title="todo ? t('controller.todo.sheet.editTitle') : t('controller.todo.sheet.newTitle')">
       <template #leading>
-        <HeaderButton class="-ml-1.5" :label="t('controller.data.back')" @click="emit('back')">
+        <HeaderButton class="-ml-1.5" :label="t('controller.data.back')" @click="requestBack">
           <ChevronLeft class="h-5 w-5" :stroke-width="2" />
         </HeaderButton>
       </template>
@@ -193,7 +272,7 @@ function clearBanner(): void {
           <Button v-if="todo" variant="destructive" size="md" :disabled="busy" @click="onDelete">
             {{ confirmingDelete ? t('controller.todo.sheet.confirmDelete') : t('controller.todo.sheet.delete') }}
           </Button>
-          <Button v-else variant="outline" size="md" :disabled="busy" @click="emit('back')">
+          <Button v-else variant="outline" size="md" :disabled="busy" @click="requestBack">
             {{ t('controller.data.cancel') }}
           </Button>
           <Button type="submit" size="md" :disabled="busy">
@@ -202,5 +281,30 @@ function clearBanner(): void {
         </div>
       </form>
     </main>
+
+    <!-- Unsaved-changes confirmation overlay (A6) -->
+    <Transition
+      enter-active-class="transition-opacity duration-150"
+      enter-from-class="opacity-0"
+      enter-to-class="opacity-100"
+      leave-active-class="transition-opacity duration-150"
+      leave-from-class="opacity-100"
+      leave-to-class="opacity-0"
+    >
+      <div v-if="confirmingLeave" class="absolute inset-0 z-10 flex items-end bg-black/40 backdrop-blur-[2px]">
+        <div class="w-full rounded-t-2xl bg-card p-5 pb-[calc(env(safe-area-inset-bottom)+1.25rem)]">
+          <p class="font-semibold text-foreground">{{ t('controller.confirm.unsavedChanges') }}</p>
+          <p class="mt-1 text-sm text-muted-foreground">{{ t('controller.confirm.unsavedBody') }}</p>
+          <div class="mt-4 grid grid-cols-2 gap-2">
+            <Button variant="outline" size="md" @click="confirmingLeave = false">
+              {{ t('controller.confirm.keep') }}
+            </Button>
+            <Button variant="destructive" size="md" @click="doBack">
+              {{ t('controller.confirm.discard') }}
+            </Button>
+          </div>
+        </div>
+      </div>
+    </Transition>
   </div>
 </template>

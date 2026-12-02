@@ -7,7 +7,7 @@
  * and notifications, and the connection
  * itself (Refresh re-fetches every tab, Disconnect).
  */
-import { computed, type Component } from 'vue'
+import { computed, ref, type Component } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   Bell,
@@ -89,6 +89,8 @@ const themeValue = computed(() => {
 const heading = 'mt-4 mb-1.5 px-0.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground'
 const row =
   'flex w-full cursor-pointer items-center gap-2.5 px-3 py-2.5 border-b border-border/60 last:border-b-0 text-left text-sm font-medium'
+
+const confirmingDisconnect = ref(false)
 </script>
 
 <template>
@@ -150,10 +152,47 @@ const row =
         <RefreshCw class="h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="2" />
         {{ t('controller.browser.refresh') }}
       </button>
-      <button type="button" :class="row" class="text-destructive" @click="emit('disconnect')">
+      <button type="button" :class="row" class="text-destructive" @click="confirmingDisconnect = true">
         <LogOut class="h-4 w-4 shrink-0" :stroke-width="2" />
         {{ t('controller.session.disconnect') }}
       </button>
     </div>
   </main>
+
+  <!-- Disconnect confirmation overlay (A6) -->
+  <Transition
+    enter-active-class="transition-opacity duration-150"
+    enter-from-class="opacity-0"
+    enter-to-class="opacity-100"
+    leave-active-class="transition-opacity duration-150"
+    leave-from-class="opacity-100"
+    leave-to-class="opacity-0"
+  >
+    <div
+      v-if="confirmingDisconnect"
+      class="fixed inset-0 z-10 flex items-end bg-black/40 backdrop-blur-[2px]"
+      @click.self="confirmingDisconnect = false"
+    >
+      <div class="w-full rounded-t-2xl bg-card p-5 pb-[calc(env(safe-area-inset-bottom)+1.25rem)]">
+        <p class="font-semibold text-foreground">{{ t('controller.confirm.disconnect') }}</p>
+        <p class="mt-1 text-sm text-muted-foreground">{{ t('controller.confirm.disconnectBody') }}</p>
+        <div class="mt-4 grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            class="rounded-lg border border-border bg-secondary px-4 py-2.5 text-sm font-medium text-foreground transition-colors hover:bg-accent"
+            @click="confirmingDisconnect = false"
+          >
+            {{ t('controller.data.cancel') }}
+          </button>
+          <button
+            type="button"
+            class="rounded-lg bg-destructive px-4 py-2.5 text-sm font-medium text-destructive-foreground transition-colors hover:bg-destructive/90"
+            @click="emit('disconnect')"
+          >
+            {{ t('controller.confirm.confirmDisconnect') }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </Transition>
 </template>
