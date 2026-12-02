@@ -164,6 +164,8 @@ function describeMentionsError(reason: string | null): string {
 /** A slack action's refusal. */
 function describeSlackError(reason: string | null): string {
   if (reason && te(`controller.slack.errors.${reason}`)) return t(`controller.slack.errors.${reason}`)
+  const key = hostErrorKey(reason)
+  if (key) return t(key)
   return errors.describe(reason)
 }
 // GitHub Mentions tab (host feature `mentions`).
@@ -1610,10 +1612,16 @@ async function onMentionCheckStart(key: string): Promise<void> {
 }
 
 /** Send a reply to a Slack thread. */
-async function onSlackReply(id: string, text: string): Promise<void> {
-  await slack.reply(id, text)
+async function onSlackReply(
+  id: string,
+  text: string,
+  clientMsgId: string,
+  done: (accepted: boolean) => void,
+): Promise<void> {
+  const accepted = await slack.reply(id, text, clientMsgId)
+  done(accepted)
   // Re-fetch the thread so the new message appears.
-  slack.get(id)
+  if (accepted) slack.get(id)
 }
 
 /** Re-pull the saved prompt library (it is edited on the desktop). */
@@ -1821,7 +1829,7 @@ watch(
         :error="slack.state.error"
         @load="slack.load()"
         @get="(id) => slack.get(id)"
-        @reply="(id, text) => onSlackReply(id, text)"
+        @reply="(id, text, msgId, done) => onSlackReply(id, text, msgId, done)"
         @refresh="(id) => slack.refresh(id)"
         @retry="slack.load()"
         @back="slack.back()"

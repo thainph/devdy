@@ -258,6 +258,7 @@
     "runActive": "Hãy dừng session (và các worker) trước khi xóa.",
     "actionFailed": "Host không thực hiện được — kiểm tra trên desktop.",
     "malformed": "Host từ chối yêu cầu.",
+    "inFlight": "Đang gửi — thử lại sau giây lát.",
     "unknownCode": "{code}"
   },
   "more": {

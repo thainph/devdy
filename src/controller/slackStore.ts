@@ -79,12 +79,13 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
     if (!sent) state.detailFailed = true
   }
 
-  /** Post a reply to a thread; resolves true on success. */
-  function reply(id: string, text: string): Promise<boolean> {
+  /** Post a reply to a thread; resolves true once the Host accepted it (also
+   * when it had already posted this `clientMsgId`). */
+  function reply(id: string, text: string, clientMsgId?: string): Promise<boolean> {
     if (state.busy[id]) return Promise.resolve(false)
     state.error = null
     return new Promise((resolve) => {
-      const sent = send(slackThreadReplyCmd(id, text), (accepted, reason) => {
+      const sent = send(slackThreadReplyCmd(id, text, clientMsgId), (accepted, reason) => {
         delete state.busy[id]
         if (!accepted) state.error = describeError(reason ?? null)
         resolve(accepted)

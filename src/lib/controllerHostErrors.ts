@@ -27,6 +27,8 @@ const CODE_MAP: Record<string, string> = {
   run_active: 'controller.errors.runActive',
   action_failed: 'controller.errors.actionFailed',
   malformed: 'controller.errors.malformed',
+  // A re-send of a message the Host is still delivering.
+  in_flight: 'controller.errors.inFlight',
 }
 
 /**

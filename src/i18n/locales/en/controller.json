@@ -258,6 +258,7 @@
     "runActive": "Stop the session (and its workers) before deleting it.",
     "actionFailed": "The host could not do that — check the desktop.",
     "malformed": "The host refused the request.",
+    "inFlight": "Still sending — try again in a moment.",
     "unknownCode": "{code}"
   },
   "more": {

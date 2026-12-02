@@ -11,7 +11,7 @@
 //! Slack threads.
 
 use crate::remote::audit;
-use crate::remote::command::RejectReason;
+use crate::remote::command::{MessageClaim, RejectReason};
 use crate::remote::focus::error_code;
 use crate::remote::handler::{accept, command_ack, command_ack_for, reject, send_payload, HandlerCtx};
 use crate::remote::protocol::{CmdPayload, SlackMessageWire, SlackThreadDetailWire, SlackThreadSummaryWire, StreamPayload};
@@ -80,7 +80,21 @@ pub async fn handle(ctx: &std::sync::Arc<HandlerCtx>, cmd: &CmdPayload) {
     match cmd.action.as_str() {
         "slack_threads_list" => finish(ctx, cmd, list(ctx).await).await,
         "slack_thread_get" => finish(ctx, cmd, get(ctx, cmd).await).await,
-        "slack_thread_reply" => finish(ctx, cmd, reply(ctx, cmd).await).await,
+        "slack_thread_reply" => {
+            // A re-sent reply (lost ack) carries the same client_msg_id: posted
+            // once; a re-send while the first is still posting is not accepted.
+            let key = cmd.client_msg_id.as_deref().filter(|id| !id.is_empty()).map(|id| format!("slack:{id}"));
+            if let Some(key) = &key {
+                if crate::remote::handler::message_claim(ctx, cmd, key).await != MessageClaim::Fresh {
+                    return;
+                }
+            }
+            let result = reply(ctx, cmd).await;
+            if let Some(key) = &key {
+                ctx.idem.lock().await.finish_message(key, result.is_ok());
+            }
+            finish(ctx, cmd, result).await
+        }
         "slack_thread_refresh" => finish(ctx, cmd, refresh_thread(ctx, cmd).await).await,
         "slack_thread_start_session" => {
             // Not supported from the phone yet.

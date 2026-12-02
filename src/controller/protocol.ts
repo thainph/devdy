@@ -1604,8 +1604,9 @@ export interface CmdPayload {
     | 'kill_process'
   /** Per-send correlation id used for Host delivery acknowledgement. */
   command_id?: string
-  /** `start_run` / `send_chat_message` from the offline outbox: a stable id so
-   * a re-send after a lost ack is not delivered twice. */
+  /** `start_run` / `send_chat_message` from the offline outbox, and
+   * `slack_thread_reply`: a stable id so a re-send after a lost ack is not
+   * delivered twice. */
   client_msg_id?: string
   run_id?: string
   request_id?: string
@@ -2184,8 +2185,11 @@ export function slackThreadGetCmd(id: string): CmdPayload {
 }
 
 /** `slack_thread_reply` — post a reply to a thread. */
-export function slackThreadReplyCmd(id: string, text: string): CmdPayload {
-  return { kind: 'cmd', action: 'slack_thread_reply', item_id: id, text }
+export function slackThreadReplyCmd(id: string, text: string, clientMsgId?: string): CmdPayload {
+  const cmd: CmdPayload = { kind: 'cmd', action: 'slack_thread_reply', item_id: id, text }
+  // Stable per draft: a re-send after a lost ack is posted once.
+  if (clientMsgId) cmd.client_msg_id = clientMsgId
+  return cmd
 }
 
 /** `slack_thread_refresh` — re-fetch a thread's messages. */

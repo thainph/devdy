@@ -3,7 +3,7 @@
  * Slack Threads tab of the phone Controller: a list of tracked threads with
  * an inline detail pane and a reply composer.
  */
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronLeft, Loader2, RefreshCw, Send, X } from 'lucide-vue-next'
 import { Banner, Button } from '@/components/ui'
@@ -30,7 +30,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   load: []
   get: [id: string]
-  reply: [id: string, text: string]
+  /** `done(accepted)`: the draft is cleared only once the Host accepted it. */
+  reply: [id: string, text: string, clientMsgId: string, done: (accepted: boolean) => void]
   refresh: [id: string]
   retry: []
   back: []
@@ -43,6 +44,17 @@ const { t } = useI18n()
 const showingDetail = computed(() => props.detailId !== null)
 
 const replyText = ref('')
+// One id per draft, kept across retries so a re-send after a lost ack posts once.
+function newMsgId(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `slack-${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+let draftMsgId = newMsgId()
+watch(replyText, (now, before) => {
+  // A different message is a new draft.
+  if (now.trim() !== before.trim()) draftMsgId = newMsgId()
+})
 
 function onSelectThread(thread: SlackThreadSummaryInfo): void {
   replyText.value = ''
@@ -57,8 +69,9 @@ function onBack(): void {
 function onSendReply(): void {
   const text = replyText.value.trim()
   if (!text || !props.detailId) return
-  emit('reply', props.detailId, text)
-  replyText.value = ''
+  emit('reply', props.detailId, text, draftMsgId, (accepted) => {
+    if (accepted && replyText.value.trim() === text) replyText.value = ''
+  })
 }
 
 function onRefresh(): void {

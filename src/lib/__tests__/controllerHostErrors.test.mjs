@@ -17,6 +17,7 @@ describe('hostErrorKey', () => {
     assert.equal(hostErrorKey('run_active'), 'controller.errors.runActive')
     assert.equal(hostErrorKey('action_failed'), 'controller.errors.actionFailed')
     assert.equal(hostErrorKey('malformed'), 'controller.errors.malformed')
+    assert.equal(hostErrorKey('in_flight'), 'controller.errors.inFlight')
   })
 
   it('returns null for unknown codes', () => {
