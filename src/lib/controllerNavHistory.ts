@@ -24,6 +24,8 @@ export type NavLayer =
   | 'settings-page'
   | 'more-sheet'
   | 'project-picker'
+  | 'changed-files'
+  | 'file-viewer'
 
 export interface NavHistoryState {
   readonly stack: readonly NavLayer[]

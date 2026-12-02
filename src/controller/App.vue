@@ -267,7 +267,8 @@ function onPopState(): void {
   if (!layer) return
   switch (layer) {
     case 'run':
-      if (runId.value) backToBrowser()
+      // A worker goes back to its conductor (B1), anything else to the browser.
+      if (runId.value) onSessionBack(false)
       break
     case 'note-editor':
       closeNoteEditor()
@@ -284,8 +285,28 @@ function onPopState(): void {
     case 'project-picker':
       pickerOpen.value = false
       break
+    case 'changed-files':
+      files.state.changesOpen = false
+      break
+    case 'file-viewer':
+      files.closeViewer()
+      break
   }
 }
+
+// B3's file sheets are opened from inside SessionView: give each a Back layer.
+watch(
+  () => files.state.changesOpen,
+  (open) => {
+    if (open) navPush('changed-files')
+  },
+)
+watch(
+  () => files.state.viewer !== null,
+  (open) => {
+    if (open) navPush('file-viewer')
+  },
+)
 
 // ── PR badge count (C1) ──────────────────────────────────────────────────────
 const prBadgeCount = computed(() => {
@@ -583,7 +604,7 @@ function startNewSession(projectId: string): void {
 }
 
 /** Open a run: tell the Host to stream it, then show it. */
-function openRun(id: string): void {
+function openRun(id: string, pushLayer = true): void {
   // Remember where this run lives so Back lands on its project, not the root.
   const info = store.state.runList.find((r) => r.id === id)
   if (info) browserProjectId.value = info.project_id
@@ -591,7 +612,7 @@ function openRun(id: string): void {
   draftProjectId.value = null
   store.setActiveRun(id)
   conn.value?.openRun(id)
-  navPush('run')
+  if (pushLayer) navPush('run')
 }
 
 /** Back to the browser: stop streaming the run we were reading (its prompts and
@@ -606,12 +627,13 @@ function backToBrowser(): void {
 
 /** Back from a session: a worker goes back to its conductor, anything else to
  * the browser. */
-function onSessionBack(): void {
+function onSessionBack(pushLayer = true): void {
   const id = runId.value
   const parent = parentConductor(id, conductors.state.parentOf)
   if (!id || !parent) return backToBrowser()
   conn.value?.closeRun(id)
-  openRun(parent)
+  // From browser Back the conductor's own `run` layer is still on the stack.
+  openRun(parent, pushLayer)
 }
 
 // The workers strip reads the app state it needs from here.
