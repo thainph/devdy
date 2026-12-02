@@ -29,6 +29,11 @@ import type {
   ClaudeAccountChoice, ClaudeAccountUsage, FetchedModel, PlanBudget, QuestionAnswers,
   RemoteDecision, SavedPromptInfo, SlashCommand,
 } from '../protocol'
+// B3: open files / changed files (state in the injected file store).
+import { inject } from 'vue'
+import { lineAwareMatcher } from '@/lib/sessionChanges'
+import { FILE_STORE_KEY } from '../fileStore'
+import SessionFiles from './SessionFiles.vue'
 
 const props = defineProps<{
   /** The run (or draft) on screen; a change re-pins the view to the bottom. */
@@ -100,6 +105,12 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 const isActive = computed(() => props.status === 'connected')
+
+const files = inject(FILE_STORE_KEY, null)
+const fileMatcher = computed(() => (files?.enabled() ? lineAwareMatcher(props.projectFiles) : undefined))
+function openUrl(url: string): void {
+  window.open(url, '_blank', 'noopener,noreferrer')
+}
 
 const statusLabel = computed(() => {
   switch (props.status) {
@@ -306,7 +317,10 @@ onUnmounted(() => {
         @pointerdown="onStreamPointerDown"
       >
         <div ref="contentEl">
-          <StreamLog :entries="entries" :running="running" :render-text="renderText" />
+          <StreamLog
+            :entries="entries" :running="running" :render-text="renderText" :file-matcher="fileMatcher"
+            @open-file="(p, l) => files?.open(p, l)" @open-url="openUrl"
+          />
         </div>
       </main>
       <button
@@ -317,6 +331,8 @@ onUnmounted(() => {
         <ArrowDown class="h-3.5 w-3.5" :stroke-width="2" /> {{ t('controller.session.newest') }}
       </button>
     </div>
+
+    <SessionFiles :run-key="runKey" :entries="entries" :render-text="renderText" />
 
     <!-- Usage / context status bar (mirrors the desktop ContextMeter). -->
     <SessionUsageBar

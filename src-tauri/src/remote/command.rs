@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 42] = [
+pub const ALLOW_LIST: [&str; 43] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -76,6 +76,8 @@ pub const ALLOW_LIST: [&str; 42] = [
     "pr_inbox_refresh",
     "pr_review_start",
     "pr_review_again",
+    // Read-only file viewer, confined to the run's working directory.
+    "read_project_file",
 ];
 
 /// The data actions: allow-listed, but only for a Controller that advertised
@@ -170,7 +172,7 @@ pub fn is_allowed_action(action: &str) -> bool {
 /// Browsing costs the Controller several of these per screen (open a run: list
 /// + history + meta + usage + files). Charging them to the 30/min command
 /// budget would make normal navigation trip the abuse limiter.
-pub const READ_ONLY_ACTIONS: [&str; 21] = [
+pub const READ_ONLY_ACTIONS: [&str; 22] = [
     "request_history",
     "list_runs",
     "list_projects",
@@ -202,6 +204,8 @@ pub const READ_ONLY_ACTIONS: [&str; 21] = [
     // The cached PR inbox. A refresh (GitHub fetches) and starting a review
     // stay on the command budget.
     "pr_inbox_list",
+    // Opening a file the session touched.
+    "read_project_file",
 ];
 
 /// Whether `action` only reads state (and so uses the browse budget).

@@ -310,6 +310,24 @@ export interface ProjectFileListKind {
   run_id: string
   files: string[]
 }
+/** One file a `read_project_file` asked for (host feature `file_read`),
+ * matched by `request_id`. Exactly one of `content` / `data_base64` / `error`
+ * is set; a `binary` file carries none. `error` is a short code
+ * (`blocked`, `outside`, `not_found`, `too_large`, …). */
+export interface ProjectFileKind {
+  kind: 'project_file'
+  run_id: string
+  request_id: string
+  path: string
+  rel_path: string | null
+  size: number
+  file_kind: 'text' | 'image' | 'binary'
+  content: string | null
+  truncated: boolean
+  mime: string | null
+  data_base64: string | null
+  error: string | null
+}
 /** The bound run's live engine/model/permission-mode selection (mirror of the
  * desktop composer). Pushed on pairing and on every change, either direction. */
 export interface RunMetaKind {
@@ -605,6 +623,7 @@ export type StreamPayload =
   | PushConfigKind
   | AppearanceKind
   | PrInboxKind
+  | ProjectFileKind
 
 /**
  * Narrow a decoded stream payload. Returns `null` for anything with an
@@ -896,6 +915,25 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             error: typeof o.error === 'string' ? o.error : null,
           }
         : null
+    case 'project_file': {
+      if (typeof o.run_id !== 'string' || typeof o.request_id !== 'string' || typeof o.path !== 'string') return null
+      const fk = o.file_kind === 'image' || o.file_kind === 'binary' ? o.file_kind : 'text'
+      const s = (v: unknown) => (typeof v === 'string' ? v : null)
+      return {
+        kind: 'project_file',
+        run_id: o.run_id,
+        request_id: o.request_id,
+        path: o.path,
+        rel_path: s(o.rel_path),
+        size: typeof o.size === 'number' ? o.size : 0,
+        file_kind: fk,
+        content: s(o.content),
+        truncated: o.truncated === true,
+        mime: s(o.mime),
+        data_base64: s(o.data_base64),
+        error: s(o.error),
+      }
+    }
     default:
       return null
   }
@@ -1106,6 +1144,8 @@ export interface CmdPayload {
     | 'pr_inbox_refresh'
     | 'pr_review_start'
     | 'pr_review_again'
+    // Read-only file viewer (host feature `file_read`).
+    | 'read_project_file'
   /** Per-send correlation id used for Host delivery acknowledgement. */
   command_id?: string
   run_id?: string
@@ -1180,6 +1220,9 @@ export interface CmdPayload {
   auto?: boolean
   /** `push_events_set`: the kinds this device wants. */
   events?: PushEventsWire
+  /** `read_project_file`: the file to open (relative to the run's working
+   * directory, or absolute inside it). */
+  path?: string
 }
 
 /** The fields a `todo_update` may change (the Host refuses any other key). */
@@ -1246,7 +1289,7 @@ export const FEATURE_PR = 'pr'
 
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
-export type HostFeature = 'data' | 'inbox' | 'remember' | 'push' | 'focus' | 'pr' | 'seen'
+export type HostFeature = 'data' | 'inbox' | 'remember' | 'push' | 'focus' | 'pr' | 'seen' | 'file_read'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -1352,6 +1395,12 @@ export function listEngineModelsCmd(): CmdPayload {
 /** `list_project_files` — refresh the `@`-mention file list for a run. */
 export function listProjectFilesCmd(runId: string): CmdPayload {
   return { kind: 'cmd', action: 'list_project_files', run_id: runId }
+}
+
+/** Open one file of a run (host feature `file_read`); answered by a
+ * `project_file` payload carrying the same `request_id`. */
+export function readProjectFileCmd(runId: string, path: string, requestId: string): CmdPayload {
+  return { kind: 'cmd', action: 'read_project_file', run_id: runId, path, request_id: requestId }
 }
 
 /**

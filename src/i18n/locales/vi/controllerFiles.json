@@ -1,0 +1,24 @@
+{
+  "chipLabel": "Files",
+  "chip": "{count} file đã đổi",
+  "changedTitle": "{count} file đã đổi",
+  "fromStream": "Lấy từ các lần sửa trong session này, không phải git. Mở file để xem nội dung hiện tại.",
+  "back": "Quay lại danh sách",
+  "openFile": "Mở file",
+  "noDiff": "Không có nội dung để so sánh cho thay đổi này.",
+  "close": "Đóng",
+  "raw": "Xem mã nguồn",
+  "rendered": "Xem dạng hiển thị",
+  "wrap": "Xuống dòng",
+  "loading": "Đang tải…",
+  "truncated": "Đang hiện 512 KB đầu của {size}.",
+  "binary": "File nhị phân ({size}) — không xem trước được.",
+  "error": {
+    "blocked": "File này được bảo vệ (nội bộ git hoặc bí mật) nên không mở từ xa được.",
+    "outside": "File này nằm ngoài thư mục dự án của session.",
+    "notFound": "Không tìm thấy file. Có thể đã bị đổi chỗ hoặc xoá.",
+    "tooLarge": "Ảnh quá lớn để gửi sang điện thoại.",
+    "offline": "Máy tính không phản hồi. Kiểm tra kết nối rồi thử lại.",
+    "failed": "Không mở được file này."
+  }
+}

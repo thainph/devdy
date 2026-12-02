@@ -1,0 +1,24 @@
+{
+  "chipLabel": "Files",
+  "chip": "{count} file changed | {count} files changed",
+  "changedTitle": "{count} file changed | {count} files changed",
+  "fromStream": "From this session's edits, not git. Open a file to see its current content.",
+  "back": "Back to the list",
+  "openFile": "Open file",
+  "noDiff": "No content to compare for this change.",
+  "close": "Close",
+  "raw": "Show source",
+  "rendered": "Show rendered",
+  "wrap": "Wrap lines",
+  "loading": "Loading…",
+  "truncated": "Showing the first 512 KB of {size}.",
+  "binary": "Binary file ({size}) — no preview.",
+  "error": {
+    "blocked": "This file is protected (git internals or secrets) and can't be opened remotely.",
+    "outside": "This file is outside the session's project folder.",
+    "notFound": "File not found. It may have been moved or deleted.",
+    "tooLarge": "This image is too large to send to the phone.",
+    "offline": "No answer from the computer. Check the connection and try again.",
+    "failed": "Couldn't open this file."
+  }
+}
