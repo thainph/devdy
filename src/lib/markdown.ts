@@ -15,7 +15,11 @@ function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
-export function useMarkdown() {
+/**
+ * `images: false` leaves `![alt](url)` as plain text: rendering it would make the
+ * webview fetch the URL (secret notes must not call out when revealed).
+ */
+export function useMarkdown(opts: { images?: boolean } = {}) {
   const mdReady = ref(false)
   /** True when the markdown renderer failed to load (e.g. its lazy chunk 404'd).
    * Surfaced so a caller can warn + offer a retry instead of silently falling
@@ -65,6 +69,7 @@ export function useMarkdown() {
     try {
       const MarkdownIt = (await import('markdown-it')).default
       _md = new MarkdownIt({ html: false, linkify: true, typographer: true, breaks: true })
+      if (opts.images === false) _md.disable('image')
       applyMermaidFence(_md)
       mdReady.value = true
       mdError.value = false

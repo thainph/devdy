@@ -7,19 +7,15 @@
 // ⌘/Ctrl+Enter saves, Esc cancels (both only inside the fields). The host
 // drives it through `editing` and the exposed `save()` / `reset()` / `focus()`.
 //
-// Markdown links never navigate the webview: URLs go to the OS browser; a
-// relative link is a file in the item's project, opened in the app's own file
-// viewer window.
+// Markdown links never navigate the webview (useMarkdownLinks).
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { openUrl } from '@tauri-apps/plugin-opener'
 import { Input, Textarea } from '@/components/ui'
-import { openSurface } from '@/lib/surfaceOpen'
 import { useMarkdown } from '@/lib/markdown'
 import { useToast } from '@/composables/useToast'
+import { useMarkdownLinks } from '@/composables/useMarkdownLinks'
 import { useNotesStore, type Note } from '@/stores/notes'
 import { useTodosStore, type Todo } from '@/stores/todos'
-import { useProjectsStore } from '@/stores/projects'
 
 const props = defineProps<{
   kind: 'note' | 'todo'
@@ -39,8 +35,8 @@ const { t } = useI18n()
 const { toast } = useToast()
 const notes = useNotesStore()
 const todos = useTodosStore()
-const projects = useProjectsStore()
 const { renderText, loadMarkdown } = useMarkdown()
+const { onLinkClick } = useMarkdownLinks(() => props.item.project_id)
 
 const isNote = computed(() => props.kind === 'note')
 
@@ -118,48 +114,6 @@ function onKeydown(e: KeyboardEvent) {
   }
 }
 
-const projectPath = computed(
-  () => projects.projects.find((p) => p.id === props.item.project_id)?.path ?? null,
-)
-
-async function onViewClick(e: MouseEvent) {
-  const anchor = (e.target as HTMLElement).closest('a') as HTMLAnchorElement | null
-  if (!anchor) return
-  e.preventDefault()
-  const href = anchor.getAttribute('href') ?? ''
-  if (!href) return
-  if (/^(https?:|mailto:)/i.test(href)) {
-    openUrl(href).catch(() => {
-      /* opener unavailable */
-    })
-    return
-  }
-  // A file path: strip any #fragment, decode %-escapes, then resolve against the
-  // project root unless it is already absolute.
-  let rel = href.replace(/#.*$/, '')
-  try {
-    rel = decodeURIComponent(rel)
-  } catch {
-    /* keep raw on malformed escapes */
-  }
-  if (!rel) return
-  let root = projectPath.value
-  if (!root) {
-    await projects.fetchProjects()
-    root = projectPath.value
-  }
-  if (!root) {
-    toast.error(t('item.noProjectPath'))
-    return
-  }
-  const abs = rel.startsWith('/') ? rel : `${root.replace(/\/$/, '')}/${rel}`
-  try {
-    await openSurface('file', { projectPath: root, path: abs })
-  } catch (err) {
-    toast.error(t('item.openFileFailed', { path: abs, error: String(err) }))
-  }
-}
-
 // Another item starts clean; entering the fields starts from what is stored.
 watch(() => props.item.id, reset, { immediate: true })
 watch(
@@ -184,19 +138,23 @@ defineExpose({ canSave, dirty, saving, save, reset, focus, draftText })
 
 <template>
   <!-- Editing: the fields fill the pane. -->
-  <div v-if="editing" class="flex min-h-0 flex-1 flex-col px-5 py-4" @keydown="onKeydown">
+  <div v-if="editing" class="flex min-h-0 flex-1 flex-col px-5 py-4">
     <Input
       v-if="isNote"
       ref="titleRef"
       v-model="title"
       class="mb-2 shrink-0 font-medium"
+      :aria-label="t('item.titlePlaceholder')"
       :placeholder="t('item.titlePlaceholder')"
+      @keydown="onKeydown"
     />
     <Textarea
       ref="contentRef"
       v-model="content"
       class="min-h-[8rem] flex-1 resize-none font-mono leading-relaxed"
+      :aria-label="isNote ? t('item.notePlaceholder') : t('item.todoPlaceholder')"
       :placeholder="isNote ? t('item.notePlaceholder') : t('item.todoPlaceholder')"
+      @keydown="onKeydown"
     />
     <p class="mt-2 shrink-0 text-meta text-muted-foreground">
       {{ t('item.hint', { save: '⌘/Ctrl+Enter', esc: 'Esc' }) }}
@@ -205,11 +163,13 @@ defineExpose({ canSave, dirty, saving, save, reset, focus, draftText })
 
   <!-- Reading: the markdown. -->
   <div v-else class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+    <!-- Delegated: only <a> clicks are handled, and Enter on a focused link fires click. -->
+    <!-- eslint-disable-next-line vuejs-accessibility/click-events-have-key-events, vuejs-accessibility/no-static-element-interactions -->
     <div
       v-if="storedContent.trim()"
       class="markdown-output text-sm"
       :class="done ? 'opacity-60 line-through decoration-muted-foreground/60' : ''"
-      @click="onViewClick"
+      @click="onLinkClick"
       v-html="renderText(storedContent)"
     />
     <p v-else class="text-sm italic text-muted-foreground">{{ t('item.empty') }}</p>

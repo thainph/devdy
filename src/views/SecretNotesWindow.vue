@@ -19,7 +19,9 @@
 // A note's content is fetched only on Reveal / Edit and hidden again after
 // REVEAL_SECS or when the window loses focus; Copy happens in the backend (cleared
 // from the clipboard after 30 s). Content never goes to localStorage, the URL,
-// toasts or logs. Typing in the editor pushes the backend's idle auto-lock back
+// toasts or logs. Revealed content reads as markdown, like a note (no remote
+// images, rendered outside the markdown cache so nothing outlives the hide).
+// Typing in the editor pushes the backend's idle auto-lock back
 // (vaultTouch); when the vault locks anyway, an unsaved draft is held in memory
 // only (behind the unlock screen) and reopened once the vault is unlocked again.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -34,6 +36,8 @@ import VaultGate from '@/components/secretNotes/VaultGate.vue'
 import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
 import { useFloatingWindow } from '@/composables/useFloatingWindow'
+import { useMarkdownLinks } from '@/composables/useMarkdownLinks'
+import { useMarkdown } from '@/lib/markdown'
 import { useProjectsStore } from '@/stores/projects'
 import { refreshTray } from '@/lib/tray'
 import { projectOptionsForIds } from '@/lib/projectOptions'
@@ -67,6 +71,7 @@ const { toast } = useToast()
 const { confirm } = useConfirm()
 const projects = useProjectsStore()
 const { pinned, togglePin } = useFloatingWindow()
+const { renderText, loadMarkdown } = useMarkdown({ images: false })
 
 const params = new URLSearchParams(window.location.search)
 const initialId = params.get('id') || null
@@ -158,6 +163,7 @@ const projectOptions = computed(() => {
 
 const selectedId = ref<string | null>(null)
 const selected = computed(() => notes.value.find((n) => n.id === selectedId.value) ?? null)
+const { onLinkClick } = useMarkdownLinks(() => selected.value?.project_id)
 
 async function select(id: string | null) {
   if (id === selectedId.value && !creatingNew.value) return
@@ -192,6 +198,8 @@ function dropSelection() {
 
 const content = ref<string | null>(null)
 const revealing = ref(false)
+/** The revealed content as markdown; skipCache keeps it out of the renderer's cache. */
+const contentHtml = computed(() => (content.value === null ? '' : renderText(content.value, true)))
 let hideTimer: ReturnType<typeof setTimeout> | null = null
 
 function hideContent() {
@@ -525,6 +533,7 @@ let closing = false
 
 onMounted(async () => {
   void projects.fetchProjects()
+  void loadMarkdown()
   try {
     unlisten.push(
       await onVaultChanged(() => void refresh()),
@@ -619,14 +628,16 @@ onBeforeUnmount(() => {
         />
 
         <!-- Editing: the fields fill the pane. -->
-        <div v-if="editing" class="flex min-h-0 flex-1 flex-col px-5 py-4" @keydown="onEditorKeydown">
+        <div v-if="editing" class="flex min-h-0 flex-1 flex-col px-5 py-4">
           <Input
             ref="titleRef"
             v-model="draftTitle"
             class="mb-2 shrink-0 font-medium"
             autocomplete="off"
             spellcheck="false"
+            :aria-label="t('item.titlePlaceholder')"
             :placeholder="t('item.titlePlaceholder')"
+            @keydown="onEditorKeydown"
           />
           <Textarea
             ref="contentRef"
@@ -636,7 +647,9 @@ onBeforeUnmount(() => {
             autocorrect="off"
             autocapitalize="off"
             spellcheck="false"
+            :aria-label="t('secretNotes.contentPlaceholder')"
             :placeholder="t('secretNotes.contentPlaceholder')"
+            @keydown="onEditorKeydown"
           />
           <p class="mt-2 shrink-0 text-meta" :class="tooLarge ? 'text-destructive' : 'text-muted-foreground'">
             {{ tooLarge ? t('secretNotes.errors.too_large') : t('secretNotes.editHint', { save: '⌘/Ctrl+Enter', esc: 'Esc' }) }}
@@ -645,10 +658,17 @@ onBeforeUnmount(() => {
 
         <!-- Reading: hidden until revealed. -->
         <div v-else class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-          <pre
-            v-if="content !== null"
-            class="select-text whitespace-pre-wrap break-words font-mono text-sm leading-relaxed"
-          >{{ content }}</pre>
+          <template v-if="content !== null">
+            <!-- Delegated: only <a> clicks are handled, and Enter on a focused link fires click. -->
+            <!-- eslint-disable-next-line vuejs-accessibility/click-events-have-key-events, vuejs-accessibility/no-static-element-interactions -->
+            <div
+              v-if="content.trim()"
+              class="markdown-output select-text text-sm"
+              @click="onLinkClick"
+              v-html="contentHtml"
+            />
+            <p v-else class="text-sm italic text-muted-foreground">{{ t('item.empty') }}</p>
+          </template>
           <button
             v-else
             type="button"
@@ -690,10 +710,23 @@ onBeforeUnmount(() => {
           v-model="currentPw"
           type="password"
           autocomplete="current-password"
+          :aria-label="t('secretNotes.password.current')"
           :placeholder="t('secretNotes.password.current')"
         />
-        <Input v-model="newPw" type="password" autocomplete="new-password" :placeholder="t('secretNotes.setup.password')" />
-        <Input v-model="newPw2" type="password" autocomplete="new-password" :placeholder="t('secretNotes.setup.confirm')" />
+        <Input
+          v-model="newPw"
+          type="password"
+          autocomplete="new-password"
+          :aria-label="t('secretNotes.setup.password')"
+          :placeholder="t('secretNotes.setup.password')"
+        />
+        <Input
+          v-model="newPw2"
+          type="password"
+          autocomplete="new-password"
+          :aria-label="t('secretNotes.setup.confirm')"
+          :placeholder="t('secretNotes.setup.confirm')"
+        />
         <p v-if="newPwProblem" class="text-meta text-destructive">{{ t(`secretNotes.password.${newPwProblem}`) }}</p>
         <div class="flex items-center justify-end gap-2 pt-2">
           <Button v-if="!mustChangePassword" variant="outline" size="sm" @click="closePasswordDialog()">
