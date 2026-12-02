@@ -63,3 +63,23 @@ export function hasNavLayer(state: NavHistoryState, layer: NavLayer): boolean {
 export function removeNav(state: NavHistoryState, layer: NavLayer): NavHistoryState {
   return { stack: state.stack.filter((l) => l !== layer) }
 }
+
+/**
+ * Drop the layers on top of the stack that are no longer open — closed by an
+ * on-screen button (or a tab switch, a delete…) rather than by Back. The
+ * caller consumes `popped` history entries (`history.go(-popped)`) so the next
+ * hardware Back always closes something. Stops at the first open layer: a
+ * stale entry under an open one is dropped once that one closes too.
+ */
+export function popClosed(
+  state: NavHistoryState,
+  isOpen: (layer: NavLayer) => boolean,
+): { state: NavHistoryState; popped: number } {
+  const arr = [...state.stack]
+  let popped = 0
+  while (arr.length && !isOpen(arr[arr.length - 1])) {
+    arr.pop()
+    popped++
+  }
+  return popped ? { state: { stack: arr }, popped } : { state, popped: 0 }
+}

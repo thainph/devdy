@@ -7,6 +7,7 @@ import {
   topNav,
   hasNavLayer,
   removeNav,
+  popClosed,
 } from '../controllerNavHistory.ts'
 
 describe('emptyNav', () => {
@@ -92,5 +93,49 @@ describe('removeNav', () => {
   it('is a no-op when the layer is not present', () => {
     const s = pushNav(emptyNav(), 'run')
     assert.deepEqual(removeNav(s, 'note-editor').stack, ['run'])
+  })
+})
+
+describe('popClosed', () => {
+  const openSet = (...open) => (layer) => open.includes(layer)
+
+  it('pops the closed top layer so its history entry can be consumed', () => {
+    const s = pushNav(pushNav(emptyNav(), 'run'), 'file-viewer')
+    const r = popClosed(s, openSet('run'))
+    assert.equal(r.popped, 1)
+    assert.deepEqual(r.state.stack, ['run'])
+  })
+
+  it('pops every stale layer on top at once (a tab switch closing several)', () => {
+    const s = pushNav(pushNav(pushNav(emptyNav(), 'settings-page'), 'more-sheet'), 'project-picker')
+    const r = popClosed(s, openSet())
+    assert.equal(r.popped, 3)
+    assert.deepEqual(r.state.stack, [])
+  })
+
+  it('pops repeated run layers (worker opened from its conductor) when the session closes', () => {
+    const s = pushNav(pushNav(emptyNav(), 'run'), 'run')
+    const r = popClosed(s, openSet())
+    assert.equal(r.popped, 2)
+  })
+
+  it('stops at the first open layer', () => {
+    const s = pushNav(pushNav(pushNav(emptyNav(), 'note-editor'), 'run'), 'changed-files')
+    const r = popClosed(s, openSet('run'))
+    assert.equal(r.popped, 1)
+    assert.deepEqual(r.state.stack, ['note-editor', 'run'])
+  })
+
+  it('returns the same state when the top is still open', () => {
+    const s = pushNav(emptyNav(), 'run')
+    const r = popClosed(s, openSet('run'))
+    assert.equal(r.popped, 0)
+    assert.equal(r.state, s)
+  })
+
+  it('is a no-op on an empty stack', () => {
+    const r = popClosed(emptyNav(), openSet())
+    assert.equal(r.popped, 0)
+    assert.deepEqual(r.state.stack, [])
   })
 })

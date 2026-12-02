@@ -56,7 +56,7 @@ import {
 import BottomTabBar, { type ControllerTab } from './components/BottomTabBar.vue'
 import GlobalToast from './components/GlobalToast.vue'
 import MoreSheet from './components/MoreSheet.vue'
-import { emptyNav, pushNav, popNav, type NavLayer } from '@/lib/controllerNavHistory'
+import { emptyNav, pushNav, popNav, popClosed, topNav, type NavLayer } from '@/lib/controllerNavHistory'
 import { hostErrorKey } from '@/lib/controllerHostErrors'
 import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
 import { aggregatePending, isUnread, pendingCount } from '@/lib/remoteInbox'
@@ -278,7 +278,15 @@ function navPush(layer: NavLayer): void {
   history.pushState({ navLayer: layer }, '')
 }
 
+// `history.go(-n)` calls of our own (consuming entries of layers closed on
+// screen): their popstate must not close anything else.
+let silentPops = 0
+
 function onPopState(): void {
+  if (silentPops > 0) {
+    silentPops--
+    return
+  }
   const { state, layer } = popNav(navState.value)
   navState.value = state
   if (!layer) return
@@ -310,6 +318,41 @@ function onPopState(): void {
       break
   }
 }
+
+/** Whether `layer` is still on screen (a stale one only has a dead history entry). */
+function navLayerOpen(layer: NavLayer): boolean {
+  switch (layer) {
+    case 'run':
+      return !!runId.value || !!draftProjectId.value
+    case 'note-editor':
+      return noteEditorOpen.value
+    case 'todo-editor':
+      return todoEditor.value !== null
+    case 'settings-page':
+      return settingsPage.value !== null
+    case 'more-sheet':
+      return moreOpen.value
+    case 'project-picker':
+      return pickerOpen.value
+    case 'changed-files':
+      return files.state.changesOpen
+    case 'file-viewer':
+      return files.state.viewer !== null
+  }
+}
+
+// A layer closed on screen (button, tab switch, delete, Inbox jump…) rather
+// than by Back: consume its history entry so the next Back is never dead.
+watch(
+  () => navState.value.stack.map(navLayerOpen).join(),
+  () => {
+    const { state, popped } = popClosed(navState.value, navLayerOpen)
+    if (!popped) return
+    navState.value = state
+    silentPops++
+    history.go(-popped)
+  },
+)
 
 // B3's file sheets are opened from inside SessionView: give each a Back layer.
 watch(
@@ -618,9 +661,11 @@ const browserProjectId = ref<string | null>(null)
 const draftProjectId = ref<string | null>(null)
 
 function startNewSession(projectId: string): void {
+  const wasOpen = !!runId.value || !!draftProjectId.value
   browserProjectId.value = projectId
   draftProjectId.value = projectId
   running.value = false
+  if (!wasOpen) navPush('run')
 }
 
 /** Open a run: tell the Host to stream it, then show it. */
@@ -673,6 +718,23 @@ function backToBrowser(): void {
   store.clearActiveRun()
   if (id) conn.value?.closeRun(id)
   refreshRuns()
+}
+
+/** The session's on-screen Back. A worker opened from its conductor's screen
+ * has that conductor's `run` layer right under its own: go back through history
+ * (popstate re-opens the conductor) instead of stacking a third layer. */
+function onSessionBackButton(): void {
+  const id = runId.value
+  const stack = navState.value.stack
+  if (
+    parentConductor(id, conductors.state.parentOf) &&
+    topNav(navState.value) === 'run' &&
+    stack[stack.length - 2] === 'run'
+  ) {
+    history.back()
+    return
+  }
+  onSessionBack()
 }
 
 /** Back from a session: a worker goes back to its conductor, anything else to
@@ -1530,7 +1592,7 @@ function onRequestSavedPrompts(): void {
     @stop-attention="onStopAttention"
     @decide="onDecide"
     @answer="onAnswer"
-    @back="onSessionBack"
+    @back="onSessionBackButton"
     @open-inbox="openInbox"
     @clear-notice="store.clearNotice()"
     @cancel-outbox="onCancelOutbox"
