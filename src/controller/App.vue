@@ -1492,40 +1492,23 @@ function onRequestSavedPrompts(): void {
 const handingOff = ref(false)
 
 /** Cross-engine handoff: create the new run on the Host and navigate to it. */
-async function onHandoff(targetEngine: string): Promise<void> {
+function onHandoff(targetEngine: string): void {
   const id = runId.value
-  if (!id || handingOff.value) return
+  // As on the desktop, the switch is not offered while the run is running.
+  if (!id || handingOff.value || running.value) return
   handingOff.value = true
-
-  // Cancel if running first (best-effort, same as desktop).
-  if (running.value) {
-    conn.value?.sendCommand(cancelRunCmd(id))
-    // Brief wait to let the cancellation arrive before the handoff.
-    await new Promise((r) => setTimeout(r, 300))
-  }
-
-  // Collect the transcript text from the current run's stream entries.
-  const transcript = entries.value
-    .flatMap((e) => {
-      if (e.kind === 'user') return [`User: ${e.text}`]
-      if (e.kind === 'text') return [e.text]
-      return []
-    })
-    .join('\n\n')
-
-  const sent = conn.value?.sendCommand(
-    handoffRunCmd(id, targetEngine, transcript),
-    (accepted, reason, newRunId) => {
-      handingOff.value = false
-      if (!accepted || !newRunId) {
-        store.state.notice = reason ? friendlyNotice(reason) : t('controller.handoff.failed')
-        return
-      }
-      // Open the new run.
-      openRun(newRunId)
-      refreshRuns()
-    },
-  )
+  // The Host builds the transcript from the whole run log (this device may
+  // hold only a page of it), then starts the new run with this seed.
+  const seed = t('controller.handoff.seed', { engine: '{engine}', path: '{path}' })
+  const sent = conn.value?.sendCommand(handoffRunCmd(id, targetEngine, seed), (accepted, reason, newRunId) => {
+    handingOff.value = false
+    if (!accepted || !newRunId) {
+      store.state.notice = reason ? friendlyNotice(reason) : t('controller.handoff.failed')
+      return
+    }
+    openRun(newRunId)
+    refreshRuns()
+  })
   if (!sent) {
     handingOff.value = false
     warnNotSent()

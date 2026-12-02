@@ -1933,11 +1933,12 @@ export function runMarkUnreadCmd(runId: string): CmdPayload {
 // ---- Handoff commands ({@link FEATURE_HANDOFF}) ----
 
 /**
- * `handoff_run` — create a cross-engine handoff run. The Host acks with the
- * new run id; navigate to it and start it with the seed prompt.
+ * `handoff_run` — hand the run over to `engine`. The Host writes the run's
+ * transcript (from its log) for the new run, starts it with `seed` (`{path}` is
+ * the transcript file, `{engine}` the previous engine) and acks with its id.
  */
-export function handoffRunCmd(runId: string, engine: string, transcript: string): CmdPayload {
-  return { kind: 'cmd', action: 'handoff_run', run_id: runId, engine, text: transcript }
+export function handoffRunCmd(runId: string, engine: string, seed: string): CmdPayload {
+  return { kind: 'cmd', action: 'handoff_run', run_id: runId, engine, text: seed }
 }
 
 // ---- Radar commands ({@link FEATURE_RADAR}) ----

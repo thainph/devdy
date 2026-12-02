@@ -478,6 +478,7 @@
     }
   },
   "handoff": {
+    "seed": "Continue the unfinished work from the previous session (engine: {engine}).\n\nThe full prior context/conversation is saved in this file:\n{path}\n\nRead that file first to understand the situation, then continue from exactly where it left off. Do not repeat work that is already done.",
     "section": "Engine",
     "continueInClaude": "Continue in Claude",
     "continueInCodex": "Continue in Codex",

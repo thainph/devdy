@@ -192,7 +192,7 @@ impl HandlerCtx {
 
 /// Locate a run's persisted log via its project path (INT-004). `None` when the
 /// run (or its project) is unknown.
-async fn resolve_run_log(db: &Db, run_id: &str) -> Option<std::path::PathBuf> {
+pub(super) async fn resolve_run_log(db: &Db, run_id: &str) -> Option<std::path::PathBuf> {
     let project_path: Option<String> = sqlx::query_scalar(
         "SELECT p.path FROM runs r JOIN projects p ON p.id = r.project_id WHERE r.id = ?",
     )

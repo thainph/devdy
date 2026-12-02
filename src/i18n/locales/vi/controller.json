@@ -478,6 +478,7 @@
     }
   },
   "handoff": {
+    "seed": "Tiếp tục công việc đang dở từ phiên trước (engine: {engine}).\n\nToàn bộ ngữ cảnh/hội thoại trước đó được lưu ở file:\n{path}\n\nHãy đọc file đó trước để nắm tình hình, sau đó tiếp tục từ đúng chỗ đang dở. Không lặp lại những việc đã hoàn thành.",
     "section": "Engine",
     "continueInClaude": "Tiếp tục bằng Claude",
     "continueInCodex": "Tiếp tục bằng Codex",
