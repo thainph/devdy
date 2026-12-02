@@ -63,6 +63,10 @@ function toggle() {
   else void run(() => store.enable(), t('remote.device.toast.enabled'))
 }
 
+function toggleKeepAwake() {
+  void run(() => store.setKeepAwake(!status.value?.keep_awake))
+}
+
 function retry() {
   void run(async () => {
     await store.disable()
@@ -137,6 +141,20 @@ function renamed() {
           :loading="busy"
           :label="t('remote.device.toggle')"
           @toggle="toggle"
+        />
+      </div>
+
+      <div v-if="state !== 'setup'" class="flex items-center justify-between gap-3 border-t border-border/50 pt-3">
+        <div class="min-w-0">
+          <p class="text-xs text-foreground">{{ t('remote.device.keepAwake') }}</p>
+          <p class="mt-0.5 text-meta text-muted-foreground">{{ t('remote.device.keepAwakeHint') }}</p>
+        </div>
+        <ToggleSwitch
+          size="md"
+          :checked="!!status?.keep_awake"
+          :disabled="busy"
+          :label="t('remote.device.keepAwake')"
+          @toggle="toggleKeepAwake"
         />
       </div>
 

@@ -3,6 +3,8 @@
     "title": "This machine",
     "unnamed": "Unnamed",
     "toggle": "Remote Control",
+    "keepAwake": "Keep Mac awake",
+    "keepAwakeHint": "While Remote Control is on, stop the Mac from sleeping when idle so the phone stays connected. The display can still turn off; closing the lid still sleeps.",
     "state": {
       "setup": "Not set up",
       "off": "Off",

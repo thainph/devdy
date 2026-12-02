@@ -46,6 +46,7 @@ import { focusOpenFromMessage, focusOpenFromSearch, withoutFocusOpen, type Focus
 import BottomTabBar, { type ControllerTab } from './components/BottomTabBar.vue'
 import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
 import { aggregatePending, isUnread, pendingCount } from '@/lib/remoteInbox'
+import { gapBackfillRun, planReauth } from '@/lib/controllerResync'
 import type { ComposerTurn } from './components/SessionComposer.vue'
 import { ControllerConnection, type AuthState, type ConnStatus, type SecretSource } from './connection'
 import { createRunStore } from './runStore'
@@ -59,6 +60,7 @@ import {
   listSavedPromptsCmd,
   listProjectsCmd,
   listRunsCmd,
+  requestHistoryCmd,
   newSessionCmd,
   parseSessionLink,
   respondPermissionCmd,
@@ -707,34 +709,27 @@ function openInbox(): void {
   syncInbox()
 }
 
-// Land on the link's run when the session first authenticates — the Host has
-// already subscribed us to it, so this only decides what the UI shows.
-//
-// On a RE-authentication (reconnect) the Host resets its subscriptions to the
-// link's run, so a user who had navigated elsewhere must re-open that run or
-// their screen would silently stop streaming.
+// Each time the Host accepts the session (first pairing AND every reconnect —
+// `auth` stays `authenticated` across a re-dial, so it cannot be the trigger)
+// the connection bumps `authEpoch`. The Host has just reset its subscriptions
+// to the link's run, so:
+// - land on the link's run on the first pairing, or re-open the run on screen
+//   (re-subscribe + history replay, rebuilt in place) so it keeps streaming;
+// - re-pull everything the other tabs show: prompts that fired while the
+//   socket was down never arrived, and ones this device holds may have been
+//   answered at the desktop meanwhile.
 watch(
-  () => auth.value,
-  (v) => {
-    if (v !== 'authenticated' || !link.value) return
-    const active = store.state.activeRunId
-    if (!active) {
-      if (landOnLinkRun) store.setActiveRun(link.value.run_id)
-      landOnLinkRun = false
-    } else if (active !== link.value.run_id) {
-      conn.value?.openRun(active)
-    }
-  },
-)
-
-// Each time the session becomes usable (first pairing AND every reconnect —
-// `auth` stays `authenticated` across a re-dial, `status` does not): prompts
-// that fired while the socket was down never arrived, and ones this device
-// holds may have been answered at the desktop meanwhile.
-watch(
-  () => status.value === 'connected' && auth.value === 'authenticated',
-  (ready) => {
-    if (!ready) return
+  () => [conn.value, conn.value?.state.authEpoch.value ?? 0] as const,
+  ([c, epoch]) => {
+    if (!c || !epoch || !link.value) return
+    const plan = planReauth({
+      activeRunId: store.state.activeRunId,
+      linkRunId: link.value.run_id,
+      landOnLinkRun,
+    })
+    landOnLinkRun = false
+    if (plan.show) store.setActiveRun(plan.show)
+    if (plan.reopen) c.openRun(plan.reopen)
     syncInbox()
     if (hasData.value) data.reload()
     if (hasPr.value) prs.reload()
@@ -743,6 +738,15 @@ watch(
       // A "back on screen" sent while the socket was dying never arrived.
       if (document.visibilityState === 'visible') push.setVisible(true)
     }
+  },
+)
+
+// The Host dropped live events (bus lag): backfill the run on screen.
+watch(
+  () => conn.value?.state.streamGaps.value ?? 0,
+  (gaps) => {
+    if (!gaps || !link.value) return
+    conn.value?.sendCommand(requestHistoryCmd(gapBackfillRun(store.state.activeRunId, link.value.run_id)))
   },
 )
 const entries = computed(() => runView.value?.entries ?? [])

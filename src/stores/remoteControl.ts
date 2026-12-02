@@ -52,6 +52,10 @@ export interface RemoteStatus {
   deviceConflict: DeviceConflict | null
   /** Why the agent is not connected right now (`remote::last_error` code), else null. */
   last_error: string | null
+  /** "Keep the Mac awake while Remote Control is on" (the setting). */
+  keep_awake: boolean
+  /** Whether the idle-sleep assertion is held right now. */
+  keep_awake_active: boolean
 }
 
 /** Tauri event carrying the current `DeviceConflict` (`null` once cleared). */
@@ -155,6 +159,12 @@ export const useRemoteControlStore = defineStore('remoteControl', () => {
   /** Enable the feature and start the agent. */
   async function enable(): Promise<void> {
     await invoke('remote_enable')
+    await refreshStatus()
+  }
+
+  /** Keep the Mac from idle-sleeping while Remote Control is on (macOS). */
+  async function setKeepAwake(enabled: boolean): Promise<void> {
+    await invoke('remote_set_keep_awake', { enabled })
     await refreshStatus()
   }
 
@@ -281,6 +291,7 @@ export const useRemoteControlStore = defineStore('remoteControl', () => {
     setConfig,
     enable,
     disable,
+    setKeepAwake,
     createSessionLink,
     endSession,
     revealOtp,
