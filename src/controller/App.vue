@@ -50,6 +50,7 @@ import { gapBackfillRun, planReauth } from '@/lib/controllerResync'
 import type { ComposerTurn } from './components/SessionComposer.vue'
 import { ControllerConnection, type AuthState, type ConnStatus, type SecretSource } from './connection'
 import { createRunStore } from './runStore'
+import { createOutbox, type OutboxEntry } from './outbox'
 import * as tokenStore from './sessionTokenStore'
 import type { LoginGrant } from './login'
 import {
@@ -81,6 +82,10 @@ const { renderText, loadMarkdown } = useMarkdown()
 
 const store = createRunStore()
 const conn = shallowRef<ControllerConnection | null>(null)
+
+// B6: Offline message queue — messages typed while disconnected.
+const outboxModule = createOutbox()
+const outboxEntries = ref<OutboxEntry[]>([])
 
 // Todo / Note / project-switch screens (FEATURE_DATA).
 const errors = useControllerErrors()
@@ -738,6 +743,8 @@ watch(
       // A "back on screen" sent while the socket was dying never arrived.
       if (document.visibilityState === 'visible') push.setVisible(true)
     }
+    // B6: Send any messages that were queued while the connection was down.
+    drainOutbox()
   },
 )
 
@@ -750,6 +757,8 @@ watch(
   },
 )
 const entries = computed(() => runView.value?.entries ?? [])
+// A7: True while a run is open but its history replay hasn't finished yet.
+const historyLoading = computed(() => !!runId.value && !runView.value?.historyDone && !entries.value.length)
 // Usage / context metrics derived from the stream (desktop parity).
 const contextTokens = computed(() => runView.value?.contextTokens ?? 0)
 // `system.init` drops the `[1m]` suffix; re-attach it from the mirrored composer
@@ -834,6 +843,18 @@ function onSend(turn: ComposerTurn): void {
     if (draftProjectId.value) sendNewSession(draftProjectId.value, turn)
     return
   }
+  // B6: If the connection isn't active, queue the message in the outbox instead
+  // of showing an error. It will be auto-sent on reconnect.
+  if (!conn.value?.isActive) {
+    outboxModule.enqueue({ text: turn.text, mentions: turn.mentions, attachments: turn.attachments })
+    outboxEntries.value = [...outboxModule.peek()]
+    turn.accept() // Clear the textarea; the outbox holds the message safely now.
+    return
+  }
+  sendTurnNow(id, turn)
+}
+
+function sendTurnNow(id: string, turn: ComposerTurn): void {
   const cmd = sendTurnCmd(
     id,
     {
@@ -873,6 +894,28 @@ function onSend(turn: ComposerTurn): void {
     sending.value = false
     warnNotSent()
   }
+}
+
+/** B6: Drain the outbox and send each queued message to the host (called on
+ * reconnect, after the auth gate accepts us). */
+function drainOutbox(): void {
+  const id = runId.value
+  if (!id || outboxModule.size() === 0) return
+  const drained = outboxModule.drain()
+  outboxEntries.value = []
+  for (const entry of drained) {
+    sendTurnNow(id, {
+      text: entry.text,
+      mentions: entry.mentions,
+      attachments: entry.attachments,
+      accept: () => { /* no-op: drain echoes happen inside sendTurnNow's ack */ },
+    })
+  }
+}
+
+function onCancelOutbox(id: string): void {
+  outboxModule.cancel(id)
+  outboxEntries.value = [...outboxModule.peek()]
 }
 
 /** First turn of a new session: the Host creates the run, subscribes us to it
@@ -1176,6 +1219,8 @@ function onRequestSavedPrompts(): void {
     :codex-budget="codexBudget"
     :claude-account="claudeAccount"
     :claude-accounts="claudeAccounts"
+    :history-loading="historyLoading"
+    :outbox-entries="outboxEntries"
     @send="onSend"
     @cancel="onCancel"
     @decide="onDecide"
@@ -1183,6 +1228,7 @@ function onRequestSavedPrompts(): void {
     @back="backToBrowser"
     @open-inbox="openInbox"
     @clear-notice="store.clearNotice()"
+    @cancel-outbox="onCancelOutbox"
     @update:engine="onEngine"
     @update:model="onModel"
     @update:permission-mode="onPermissionMode"

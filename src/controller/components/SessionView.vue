@@ -10,7 +10,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  AlertTriangle, ArrowDown, ChevronLeft, X,
+  ArrowDown, ChevronLeft, WifiOff,
 } from 'lucide-vue-next'
 import StreamLog from '@/components/StreamLog.vue'
 import type { StreamEntry } from '@/lib/streamEvents'
@@ -20,8 +20,8 @@ import ControllerHeader from './ControllerHeader.vue'
 import ControllerPermissionPrompt from './ControllerPermissionPrompt.vue'
 import HeaderButton from './HeaderButton.vue'
 import SessionComposer, { type ComposerTurn } from './SessionComposer.vue'
-import SessionUsageBar from './SessionUsageBar.vue'
-import SessionPlanUsageBar from './SessionPlanUsageBar.vue'
+import SessionStatusStrip from './SessionStatusStrip.vue'
+import { useViewport } from '../composables/useViewport'
 import type { UsageInfo } from '../runStore'
 import type { RateLimitWindows } from '@/stores/liveRuns'
 import type { ConnStatus } from '../connection'
@@ -29,6 +29,7 @@ import type {
   ClaudeAccountChoice, ClaudeAccountUsage, FetchedModel, PlanBudget, QuestionAnswers,
   RemoteDecision, SavedPromptInfo, SlashCommand,
 } from '../protocol'
+import type { OutboxEntry } from '../outbox'
 
 const props = defineProps<{
   /** The run (or draft) on screen; a change re-pins the view to the bottom. */
@@ -79,6 +80,10 @@ const props = defineProps<{
    * (to the Inbox) so a prompt in a run the user is not watching is never
    * silently queued. */
   pendingElsewhere: string[]
+  /** A7: True while the history replay is in flight (run opened, no entries yet). */
+  historyLoading?: boolean
+  /** B6: Messages queued while offline. */
+  outboxEntries?: OutboxEntry[]
 }>()
 
 const emit = defineEmits<{
@@ -89,6 +94,7 @@ const emit = defineEmits<{
   back: []
   openInbox: []
   clearNotice: []
+  cancelOutbox: [id: string]
   'update:engine': [value: string]
   'update:model': [value: string]
   'update:permissionMode': [value: string]
@@ -98,6 +104,11 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+// A1: Adapt to iOS soft-keyboard viewport changes so the composer stays visible.
+const { height: viewportHeight } = useViewport()
+const shellStyle = computed(() =>
+  viewportHeight.value ? { height: `${viewportHeight.value}px` } : undefined,
+)
 
 const isActive = computed(() => props.status === 'connected')
 
@@ -239,7 +250,12 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="app-shell relative flex h-dvh min-h-0 flex-col bg-background text-foreground">
+  <!-- A1: shellStyle binds visualViewport.height on iOS so the layout adapts to
+       the soft keyboard without relying on dvh alone (buggy on older WebKit). -->
+  <div
+    class="app-shell relative flex min-h-0 flex-col bg-background text-foreground"
+    :style="[{ height: shellStyle?.height ?? '100dvh' }, shellStyle ?? {}]"
+  >
     <ControllerHeader :title="title">
       <template #leading>
         <HeaderButton class="-ml-1.5" :label="t('controller.browser.backToRuns')" @click="emit('back')">
@@ -249,53 +265,27 @@ onUnmounted(() => {
       <template #badge>
         <ConnectionBadge :status="status" :live="live" :status-label="statusLabel" :host-fingerprint="hostFingerprint" />
       </template>
-      <span
-        v-if="decodeErrors > 0"
-        class="inline-flex items-center gap-1 text-2xs text-warning"
-        :title="t('controller.session.decodeErrorsTitle')"
-      >
-        <AlertTriangle class="h-3 w-3" :stroke-width="2" /> {{ decodeErrors }}
-      </span>
     </ControllerHeader>
 
-    <!-- Subscription usage (Claude + Codex), mirror of the desktop BudgetBadge.
-         Kept above the run title so plan utilization is the first thing seen. -->
-    <SessionPlanUsageBar
+    <!-- A8: Unified status strip — merges plan bar, error/reconnect, notice,
+         pending-elsewhere and context-usage into one compact, expandable row. -->
+    <SessionStatusStrip
+      :status="status"
+      :last-error="lastError"
+      :notice="notice"
+      :pending-elsewhere="pendingElsewhere"
+      :context-tokens="contextTokens"
+      :context-model="contextModel"
+      :engine="engine"
+      :rate-limit="rateLimit"
+      :usage="usage"
       :claude="claudeBudget"
       :codex="codexBudget"
       :claude-account="claudeAccount"
       :claude-accounts="claudeAccounts"
+      @clear-notice="emit('clearNotice')"
+      @open-inbox="emit('openInbox')"
     />
-
-    <!-- Another run is blocked waiting for a decision. One tap to go answer it. -->
-    <button
-      v-if="pendingElsewhere.length"
-      class="shrink-0 w-full px-3 py-1.5 text-xs flex items-center justify-center gap-2 bg-warning/15 text-warning hover:bg-warning/25 transition-colors cursor-pointer"
-      @click="emit('openInbox')"
-    >
-      <AlertTriangle class="h-3.5 w-3.5" :stroke-width="2" />
-      {{ t('controller.browser.pendingElsewhere', pendingElsewhere.length) }}
-    </button>
-
-    <!-- Reconnect / error banner -->
-    <div
-      v-if="lastError && status !== 'connected'"
-      class="shrink-0 px-3 py-1.5 text-xs text-center"
-      :class="status === 'error' ? 'bg-destructive/15 text-destructive' : 'bg-warning/15 text-warning'"
-    >
-      {{ lastError }}
-    </div>
-
-    <!-- Host advisory -->
-    <div
-      v-if="notice"
-      class="shrink-0 px-3 py-1.5 text-xs text-center bg-muted/60 text-foreground/70 flex items-center justify-center gap-2"
-    >
-      {{ notice }}
-      <button class="text-subtle-foreground hover:text-foreground" @click="emit('clearNotice')">
-        <X class="h-3 w-3" :stroke-width="2" />
-      </button>
-    </div>
 
     <!-- Stream -->
     <div class="relative flex-1 min-h-0 flex flex-col">
@@ -306,7 +296,28 @@ onUnmounted(() => {
         @pointerdown="onStreamPointerDown"
       >
         <div ref="contentEl">
-          <StreamLog :entries="entries" :running="running" :render-text="renderText" />
+          <!-- A7: Loading skeleton shown while history replay is in flight -->
+          <div v-if="historyLoading && !entries.length" class="space-y-3 py-2">
+            <div
+              v-for="i in 4"
+              :key="i"
+              class="animate-pulse rounded-md bg-muted/40"
+              :style="{ height: '3rem', width: `${55 + i * 10}%` }"
+            />
+            <p class="text-xs text-muted-foreground/60 text-center pt-2">
+              {{ t('controller.session.loadingHistory') }}
+            </p>
+          </div>
+          <!-- A7: Offline / disconnected state (no history, not loading) -->
+          <div
+            v-else-if="!isActive && !historyLoading && !entries.length"
+            class="flex flex-col items-center justify-center gap-3 py-16 text-center"
+          >
+            <WifiOff class="h-10 w-10 text-muted-foreground/40" :stroke-width="1.5" />
+            <p class="text-sm text-muted-foreground">{{ t('controller.session.disconnectedRetrying') }}</p>
+          </div>
+          <!-- Normal stream -->
+          <StreamLog v-else :entries="entries" :running="running" :render-text="renderText" />
         </div>
       </main>
       <button
@@ -317,15 +328,6 @@ onUnmounted(() => {
         <ArrowDown class="h-3.5 w-3.5" :stroke-width="2" /> {{ t('controller.session.newest') }}
       </button>
     </div>
-
-    <!-- Usage / context status bar (mirrors the desktop ContextMeter). -->
-    <SessionUsageBar
-      :tokens="contextTokens"
-      :model="contextModel"
-      :engine="engine"
-      :rate-limit="rateLimit"
-      :usage="usage"
-    />
 
     <!-- Permission prompt: bottom sheet overlay so the transcript isn't squeezed. -->
     <div v-if="pending" class="absolute inset-x-0 bottom-0 z-10">
@@ -354,8 +356,10 @@ onUnmounted(() => {
       :sending="sending"
       :disabled="!isActive"
       :draft-key="runKey"
+      :outbox-entries="outboxEntries"
       @send="emit('send', $event)"
       @cancel="emit('cancel')"
+      @cancel-outbox="emit('cancelOutbox', $event)"
       @update:engine="emit('update:engine', $event)"
       @update:model="emit('update:model', $event)"
       @update:permission-mode="emit('update:permissionMode', $event)"

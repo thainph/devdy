@@ -17,7 +17,9 @@
     "send": "Gửi",
     "run": "Chạy",
     "placeholderRunning": "Gửi tin nhắn tiếp theo — Enter để gửi, Shift+Enter để xuống dòng",
+    "placeholderRunningTouch": "Gửi tin nhắn tiếp theo — nhấn Gửi",
     "placeholderIdle": "Nhập prompt — Enter để chạy (nhắc file bằng {'@'})",
+    "placeholderIdleTouch": "Nhập prompt — nhấn Chạy (nhắc file bằng {'@'})",
     "removeImage": "Xóa ảnh",
     "removeFile": "Xóa file",
     "permTitle": "Chế độ quyền (chỉ UI — host sẽ hỏi cho từng lệnh gọi công cụ)",
@@ -37,7 +39,9 @@
     "settingsLockedRunning": "Không đổi được thiết lập khi run đang chạy",
     "savedPrompts": "Chèn prompt đã lưu",
     "savedPromptsSearch": "Tìm prompt…",
-    "savedPromptsEmpty": "Không có prompt phù hợp"
+    "savedPromptsEmpty": "Không có prompt phù hợp",
+    "outboxNoText": "(chỉ tệp đính kèm)",
+    "cancelOutbox": "Hủy tin nhắn chờ gửi"
   },
   "session": {
     "joining": "Đang tham gia…",
@@ -51,7 +55,14 @@
     "verifiedFingerprint": "Fingerprint host đã xác minh: {fp}",
     "decodeErrorsTitle": "Một số frame không thể giải mã/phân tích",
     "disconnect": "Ngắt kết nối",
-    "newest": "Mới nhất"
+    "newest": "Mới nhất",
+    "loadingHistory": "Đang tải lịch sử…",
+    "disconnectedRetrying": "Mất kết nối — đang thử lại…"
+  },
+  "strip": {
+    "toggleDetails": "Hiện/ẩn thông tin kết nối",
+    "reconnecting": "Đang kết nối lại…",
+    "error": "Lỗi kết nối"
   },
   "otp": {
     "title": "Nhập mật khẩu hoặc mã",
