@@ -195,6 +195,28 @@ export interface HistoryKind {
   lines: string[]
   done: boolean
 }
+/** One page of a run log (host feature `history_paging`), batched like
+ * `history`: every frame repeats the cursors, `done` marks the last. Cursors
+ * are byte offsets into the run log, always on a record boundary. */
+export interface HistoryPageKind {
+  kind: 'history_page'
+  run_id: string
+  lines: string[]
+  done: boolean
+  /** What the page answers; a `reset` page is always a `tail`. */
+  mode: 'tail' | 'before' | 'after'
+  /** Where the first line starts (send as `before` for older lines). */
+  start: number
+  /** Just past the last line (send as `after` for newer lines). */
+  end: number
+  has_older: boolean
+  /** Fingerprint of the log's first record. */
+  log_id: string
+  /** The cursor sent no longer fits the log: this tail replaces the run. */
+  reset: boolean
+  /** The run's `system.init` record, when a tail starts past it. */
+  preamble: string | null
+}
 /** An advisory the Host sends (e.g. "already handled"). */
 export interface NoticeKind {
   kind: 'notice'
@@ -584,6 +606,7 @@ export type StreamPayload =
   | PermissionRequestKind
   | DoneKind
   | HistoryKind
+  | HistoryPageKind
   | NoticeKind
   | CommandAckKind
   | PermissionResolvedKind
@@ -657,6 +680,26 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             run_id: o.run_id,
             lines: (o.lines as unknown[]).map(String),
             done: o.done === true,
+          }
+        : null
+    case 'history_page':
+      return typeof o.run_id === 'string' &&
+        Array.isArray(o.lines) &&
+        (o.mode === 'tail' || o.mode === 'before' || o.mode === 'after') &&
+        typeof o.start === 'number' &&
+        typeof o.end === 'number'
+        ? {
+            kind: 'history_page',
+            run_id: o.run_id,
+            lines: (o.lines as unknown[]).map(String),
+            done: o.done === true,
+            mode: o.mode,
+            start: o.start,
+            end: o.end,
+            has_older: o.has_older === true,
+            log_id: typeof o.log_id === 'string' ? o.log_id : '',
+            reset: o.reset === true,
+            preamble: typeof o.preamble === 'string' ? o.preamble : null,
           }
         : null
     case 'notice':
@@ -1180,6 +1223,18 @@ export interface CmdPayload {
   auto?: boolean
   /** `push_events_set`: the kinds this device wants. */
   events?: PushEventsWire
+  // ---- History paging (host feature `history_paging`) ----
+  /** `request_history` / `open_run`: page the log instead of the full tail. */
+  history?: HistoryCursor
+}
+
+/** Which window of a run log to replay: `before` pages older, `after` catches
+ * up from a cached end (with that page's `log_id`), neither = newest `limit`. */
+export interface HistoryCursor {
+  before?: number
+  after?: number
+  limit?: number
+  log_id?: string
 }
 
 /** The fields a `todo_update` may change (the Host refuses any other key). */
@@ -1246,7 +1301,7 @@ export const FEATURE_PR = 'pr'
 
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
-export type HostFeature = 'data' | 'inbox' | 'remember' | 'push' | 'focus' | 'pr' | 'seen'
+export type HostFeature = 'data' | 'inbox' | 'remember' | 'push' | 'focus' | 'pr' | 'seen' | 'history_paging'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -1291,8 +1346,8 @@ export function cancelRunCmd(runId: string): CmdPayload {
 }
 
 /** `request_history` (FR-005). */
-export function requestHistoryCmd(runId: string): CmdPayload {
-  return { kind: 'cmd', action: 'request_history', run_id: runId }
+export function requestHistoryCmd(runId: string, history?: HistoryCursor | null): CmdPayload {
+  return { kind: 'cmd', action: 'request_history', run_id: runId, ...(history ? { history } : {}) }
 }
 
 /** `list_runs` — refresh the run browser. */
@@ -1315,8 +1370,8 @@ export function listProjectsCmd(): CmdPayload {
  * `open_run` — start streaming a run's transcript and pull everything the
  * composer needs for it (history, meta, usage, files) in one round trip.
  */
-export function openRunCmd(runId: string): CmdPayload {
-  return { kind: 'cmd', action: 'open_run', run_id: runId }
+export function openRunCmd(runId: string, history?: HistoryCursor | null): CmdPayload {
+  return { kind: 'cmd', action: 'open_run', run_id: runId, ...(history ? { history } : {}) }
 }
 
 /**

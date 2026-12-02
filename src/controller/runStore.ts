@@ -9,6 +9,15 @@
  * rebuilt from the batched raw NDJSON lines and live entries are appended after
  * it. A reconnect re-requests history; we reset the run's entries and rebuild,
  * so nothing is duplicated (FR-012/AC-15).
+ *
+ * Paged history (host feature `history_paging`): instead of the full tail the
+ * Host answers `history_page`s that carry byte cursors. Each run keeps the log
+ * slice it holds as a {@link HistoryWindow}; `entries` are that window parsed,
+ * followed by whatever arrived live since. Older pages are prepended and the
+ * whole window re-parsed, so a `tool_use` / `tool_result` pair split across a
+ * page boundary joins up (a result whose call is still above the window just
+ * doesn't attach). Windows go to the on-device cache (`historyCache.ts`), so an
+ * open or reconnect renders from it at once and asks only for newer lines.
  */
 import { markRaw, reactive, shallowReactive } from 'vue'
 import { i18n } from '@/i18n/core'
@@ -17,7 +26,9 @@ import {
   extractContextTokens,
   extractTurnTotalTokens,
   isCompactBoundary,
+  modelFromPreamble,
   parseStreamLog,
+  parseStreamLogWindow,
   pushLogLine,
   type ImageAttachment,
   type StreamEntry,
@@ -33,11 +44,22 @@ import {
   retainPending,
 } from '@/lib/remoteInbox'
 import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
+import {
+  appendPage,
+  emptyWindowAt,
+  historyCache,
+  prependPage,
+  windowFromTail,
+  type HistoryCache,
+  type HistoryWindow,
+} from './historyCache'
 import type {
   ClaudeAccountChoice,
   ClaudeAccountUsage,
   EngineModelOption,
   FetchedModel,
+  HistoryCursor,
+  HistoryPageKind,
   PlanBudget,
   ProjectInfo,
   RunInfo,
@@ -68,6 +90,18 @@ interface RunView {
   historyBuffer: string[]
   /** True once history has been received & folded in (so live can append). */
   historyDone: boolean
+  /** The log slice behind the history part of `entries` (paged history only;
+   * `null` after a legacy full replay). Raw: nothing renders it. */
+  window: HistoryWindow | null
+  /** How many of `entries` were parsed from history; the rest arrived live. */
+  historyEntries: number
+  /** A `history_page` whose frames are still arriving. `liveMark` = live
+   * entries already shown when it began (the Host read its log after those). */
+  page: { lines: string[]; liveMark: number } | null
+  /** The Host has older log lines than the window holds. */
+  hasOlder: boolean
+  /** A "load older" request is in flight. */
+  loadingOlder: boolean
   status: string | null
   /** Context-window occupancy (tokens), mirrors the desktop ContextMeter. */
   contextTokens: number
@@ -159,6 +193,42 @@ function shallowEntries(entries: StreamEntry[] = []): StreamEntry[] {
   return shallowReactive(entries)
 }
 
+/** Lines in the first page of a run nobody has cached. */
+const TAIL_LINES = 300
+/** Lines per "load older" page. */
+const OLDER_LINES = 200
+/** A "load older" without an answer by then is given up (can be retried). */
+const OLDER_TIMEOUT_MS = 20_000
+
+/** A finished page, waiting for the cached window it lands on. */
+type CompletedPage = HistoryPageKind & { liveMark: number }
+
+/** Context / usage / rate-limit metrics from parsed history (the parser folds
+ * context + model; the usage badge and rate limits come from the lines). */
+function foldHistoryMetrics(run: RunView, parsed: StreamState, lines: readonly string[]): void {
+  run.contextTokens = parsed.contextTokens
+  run.model = parsed.model
+  run.sawAssistantUsage = parsed.contextTokens > 0
+  const lastResult = [...parsed.entries].reverse().find((e) => e.kind === 'result')
+  if (lastResult && lastResult.kind === 'result') {
+    run.usage = {
+      totalTokens: lastResult.total_tokens,
+      costUsd: lastResult.cost_usd,
+      costEstimated: lastResult.cost_estimated,
+    }
+  }
+  // Rate-limit windows aren't captured by the parser — scan raw lines.
+  for (const line of lines) {
+    const t = line.trim()
+    if (!t.startsWith('{') || !t.includes('rate_limit')) continue
+    try {
+      captureRateLimit(run, JSON.parse(t) as Record<string, unknown>)
+    } catch {
+      // ignore malformed history line
+    }
+  }
+}
+
 /** Stream payload kinds batched per frame (see `apply`). */
 type QueuedPayload = Extract<StreamPayload, { kind: 'stream' | 'output' | 'output_batch' }>
 
@@ -219,7 +289,9 @@ export interface RunStoreState {
  * A tiny reactive store. Not Pinia (the controller app is deliberately minimal
  * and standalone) — a `reactive` object is enough and keeps the bundle small.
  */
-export function createRunStore() {
+export function createRunStore(opts: { cache?: HistoryCache } = {}) {
+  const cache = opts.cache ?? historyCache()
+  void cache.ready()
   const state = reactive<RunStoreState>({
     runIds: [],
     runs: {},
@@ -249,6 +321,9 @@ export function createRunStore() {
   const syncGate = createSyncGate()
   // Runs whose history is being replayed over entries already on screen.
   const rebuilding = new Set<string>()
+  // Runs whose cached window is being read: the cursor that was sent for it
+  // and pages that finished before the cache answered (applied after it).
+  const hydrating = new Map<string, { token: object; cursor: HistoryCursor; queue: CompletedPage[] }>()
 
   /** Replace the prompt queues and re-derive the per-run heads. */
   function setQueues(next: Record<string, PermissionRequest[]>): void {
@@ -269,6 +344,11 @@ export function createRunStore() {
         toolIndex: markRaw(new Map()),
         historyBuffer: [],
         historyDone: false,
+        window: null,
+        historyEntries: 0,
+        page: null,
+        hasOlder: false,
+        loadingOlder: false,
         status: null,
         contextTokens: 0,
         model: null,
@@ -333,6 +413,9 @@ export function createRunStore() {
     switch (payload.kind) {
       case 'history':
         applyHistory(payload.run_id, payload.lines, payload.done)
+        break
+      case 'history_page':
+        applyHistoryPage(payload)
         break
       case 'stream':
         ensureRun(payload.run_id).status = 'running'
@@ -484,33 +567,16 @@ export function createRunStore() {
     run.historyBuffer.push(...lines)
     if (!done) return
     const buffered = run.historyBuffer
+    // A full replay (older Host) supersedes any paged window or cached read.
+    hydrating.delete(runId)
+    run.window = null
+    run.hasOlder = false
+    run.loadingOlder = false
     const parsed: StreamState | null = parseStreamLog(buffered.join('\n'))
     if (parsed) {
       run.entries = shallowEntries(parsed.entries)
       run.toolIndex = markRaw(parsed.toolIndex)
-      // Context occupancy + model come folded from the parser.
-      run.contextTokens = parsed.contextTokens
-      run.model = parsed.model
-      run.sawAssistantUsage = parsed.contextTokens > 0
-      // Usage badge = the last result entry in history.
-      const lastResult = [...parsed.entries].reverse().find((e) => e.kind === 'result')
-      if (lastResult && lastResult.kind === 'result') {
-        run.usage = {
-          totalTokens: lastResult.total_tokens,
-          costUsd: lastResult.cost_usd,
-          costEstimated: lastResult.cost_estimated,
-        }
-      }
-      // Rate-limit windows aren't captured by parseStreamLog — scan raw lines.
-      for (const line of buffered) {
-        const t = line.trim()
-        if (!t.startsWith('{')) continue
-        try {
-          captureRateLimit(run, JSON.parse(t) as Record<string, unknown>)
-        } catch {
-          // ignore malformed history line
-        }
-      }
+      foldHistoryMetrics(run, parsed, buffered)
     } else if (rebuilding.has(runId)) {
       // An empty replay still replaces what was shown before it.
       run.entries = shallowEntries()
@@ -519,6 +585,156 @@ export function createRunStore() {
     rebuilding.delete(runId)
     run.historyBuffer = []
     run.historyDone = true
+    run.historyEntries = run.entries.length
+  }
+
+  // ── Paged history ───────────────────────────────────────────────────────
+
+  /**
+   * Make `win` the run's history: parse it and keep the live entries that came
+   * after it, minus the first `dropLive` of them (a fresh page already holds
+   * those). Results that only arrived live are carried onto the re-parsed
+   * calls, and live calls are re-indexed past the new history.
+   * `authoritative` refolds the context / usage metrics from the window.
+   */
+  function setWindow(run: RunView, win: HistoryWindow, dropLive: number, authoritative: boolean): void {
+    const prev = run.entries
+    const prevIndex = run.toolIndex
+    const live = prev.slice(Math.min(prev.length, run.historyEntries + Math.max(0, dropLive)))
+    const parsed = parseStreamLogWindow(win.lines, { seedModel: modelFromPreamble(win.preamble) })
+    for (const [id, i] of parsed.toolIndex) {
+      const e = parsed.entries[i]
+      if (e?.kind !== 'tool' || e.result) continue
+      const j = prevIndex.get(id)
+      const old = j === undefined ? undefined : prev[j]
+      if (old?.kind === 'tool' && old.id === id && old.result) {
+        parsed.entries[i] = { ...e, result: old.result, ...(old.resultTs !== undefined ? { resultTs: old.resultTs } : {}) }
+      }
+    }
+    const base = parsed.entries.length
+    live.forEach((e, i) => {
+      if (e.kind === 'tool' && e.id) parsed.toolIndex.set(e.id, base + i)
+    })
+    run.entries = shallowEntries(parsed.entries.concat(live))
+    run.toolIndex = markRaw(parsed.toolIndex)
+    run.historyEntries = base
+    run.window = markRaw(win)
+    run.hasOlder = win.hasOlder
+    if (authoritative) foldHistoryMetrics(run, parsed, win.lines)
+    else if (!run.model) run.model = parsed.model
+  }
+
+  function applyHistoryPage(p: HistoryPageKind): void {
+    const run = ensureRun(p.run_id)
+    if (!run.page) run.page = markRaw({ lines: [], liveMark: run.entries.length - run.historyEntries })
+    for (const l of p.lines) run.page.lines.push(l)
+    if (!p.done) return
+    const page: CompletedPage = { ...p, lines: run.page.lines, liveMark: run.page.liveMark }
+    run.page = null
+    const h = hydrating.get(p.run_id)
+    if (h) h.queue.push(page)
+    else finishPage(run, page)
+  }
+
+  function finishPage(run: RunView, p: CompletedPage): void {
+    const win = run.window
+    let next: HistoryWindow | null
+    if (p.mode === 'before' && !p.reset) {
+      run.loadingOlder = false
+      next = win ? prependPage(win, p, p.lines) : null
+      // Stale (the window moved on since it was asked for): drop it.
+      if (!next) return
+      setWindow(run, next, 0, false)
+    } else if (p.mode === 'after' && !p.reset) {
+      next = win ? appendPage(win, p, p.lines) : null
+      if (!next) {
+        // A duplicate answer for lines already held.
+        if (win && win.logId === p.log_id && p.start < win.end && p.end <= win.end) return
+        // Nothing to land on (cache unreadable / released): show what came;
+        // older lines load on demand from here.
+        next = appendPage(emptyWindowAt(p.start, p.log_id, win?.preamble ?? null), p, p.lines)
+        if (!next) return
+      }
+      setWindow(run, next, p.liveMark, true)
+    } else {
+      run.loadingOlder = false
+      next = windowFromTail(p, p.lines)
+      setWindow(run, next, p.liveMark, true)
+    }
+    run.historyDone = true
+    // A catch-up that brought nothing leaves the cached copy as it was.
+    if (next.lines !== win?.lines || next.start !== win.start || next.end !== win.end) cache.save(run.runId, next)
+  }
+
+  /** Read `runId`'s cached window; pages that finish meanwhile wait for it. */
+  function hydrate(runId: string, cursor: HistoryCursor): void {
+    const token = {}
+    hydrating.set(runId, { token, cursor, queue: [] })
+    const finish = (cached: HistoryWindow | null): void => {
+      const h = hydrating.get(runId)
+      if (!h || h.token !== token) return
+      hydrating.delete(runId)
+      flushQueued()
+      const run = ensureRun(runId)
+      if (cached && cached.end === cursor.after && cached.logId === cursor.log_id) {
+        // Render the cache now; live entries that already came stay after it.
+        setWindow(run, cached, 0, true)
+        run.historyDone = true
+      } else if (cursor.after !== undefined) {
+        setWindow(run, emptyWindowAt(cursor.after, cursor.log_id ?? ''), 0, false)
+      }
+      for (const p of h.queue) finishPage(run, p)
+    }
+    cache.load(runId).then(finish, () => finish(null))
+  }
+
+  /**
+   * The `history` cursor to send with `open_run` / `request_history` for
+   * `runId`: catch up from the window in memory or in the cache (rendering the
+   * cache as soon as it is read), else ask for a tail page. An older Host
+   * ignores the field and replays the full tail, which still lands correctly.
+   */
+  function historyQuery(runId: string): HistoryCursor {
+    const run = state.runs[runId]
+    if (run?.window && !run.page) return { after: run.window.end, log_id: run.window.logId }
+    const h = hydrating.get(runId)
+    if (h) return h.cursor
+    const cached = cache.peek(runId)
+    if (cached) {
+      const cursor: HistoryCursor = { after: cached.end, log_id: cached.logId }
+      hydrate(runId, cursor)
+      return cursor
+    }
+    return { limit: TAIL_LINES }
+  }
+
+  /** Start loading the page above `runId`'s window: the cursor to send with
+   * `request_history`, or null when there is nothing older or a load is
+   * already running. Pair a failed send with {@link olderFailed}. */
+  function requestOlder(runId: string): HistoryCursor | null {
+    flushQueued()
+    const run = state.runs[runId]
+    const win = run?.window
+    if (!run || !win || !win.hasOlder || run.loadingOlder || run.page || hydrating.has(runId)) return null
+    run.loadingOlder = true
+    const start = win.start
+    setTimeout(() => {
+      const r = state.runs[runId]
+      if (r?.loadingOlder && r.window?.start === start) r.loadingOlder = false
+    }, OLDER_TIMEOUT_MS)
+    return { before: win.start, log_id: win.logId, limit: OLDER_LINES }
+  }
+
+  /** The "load older" command never went out. */
+  function olderFailed(runId: string): void {
+    const run = state.runs[runId]
+    if (run) run.loadingOlder = false
+  }
+
+  /** Forget every cached transcript (Disconnect / pairing another Host). */
+  function clearCache(): Promise<void> {
+    hydrating.clear()
+    return cache.clear()
   }
 
   function applyLiveEvent(runId: string, event: unknown): void {
@@ -557,11 +773,17 @@ export function createRunStore() {
     for (const id of state.runIds) {
       if (id === state.activeRunId || id === lastLeftRunId) continue
       const run = state.runs[id]
-      if (!run || (!run.entries.length && !run.historyBuffer.length)) continue
+      if (!run || (!run.entries.length && !run.historyBuffer.length && !run.window)) continue
       run.entries = shallowEntries()
       run.toolIndex = markRaw(new Map())
       run.historyBuffer = []
       run.historyDone = false
+      // The cache keeps its window; reopening reads it back.
+      run.window = null
+      run.historyEntries = 0
+      run.page = null
+      run.hasOlder = false
+      run.loadingOlder = false
     }
   }
 
@@ -646,6 +868,7 @@ export function createRunStore() {
     state.activeRunId = null
     lastLeftRunId = null
     rebuilding.clear()
+    hydrating.clear()
     state.runList = []
     state.projectList = []
     state.pendingByRun = {}
@@ -677,6 +900,10 @@ export function createRunStore() {
     pendingElsewhere,
     clearNotice,
     reset,
+    historyQuery,
+    requestOlder,
+    olderFailed,
+    clearCache,
   }
 }
 

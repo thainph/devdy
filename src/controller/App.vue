@@ -327,6 +327,7 @@ onMounted(() => {
   // open the run the link names.
   if (hashLink && token && hashLink.host_fingerprint !== token.host_fingerprint) {
     tokenStore.clear()
+    void store.clearCache()
     onLink(hashLink)
     return
   }
@@ -415,12 +416,14 @@ function startConnection(secret: SecretSource | null): void {
     prs.apply(p)
     if (p.kind === 'appearance') setAppearance(p)
   })
+  c.historyCursorFor = (id) => store.historyQuery(id)
   conn.value = c
   void c.connect()
 }
 
 function disconnect(): void {
   tokenStore.clear()
+  void store.clearCache()
   conn.value?.close()
   conn.value = null
   store.reset()
@@ -470,7 +473,15 @@ function openRun(id: string): void {
   // Opening it marks it seen on the Host (`open_run`), for every device.
   draftProjectId.value = null
   store.setActiveRun(id)
-  conn.value?.openRun(id)
+  conn.value?.openRun(id, store.historyQuery(id))
+}
+
+/** Scrolled to the top of the transcript: fetch the page above it. */
+function loadOlder(): void {
+  const id = runId.value
+  const cursor = id ? store.requestOlder(id) : null
+  if (!id || !cursor) return
+  if (!conn.value?.sendCommand(requestHistoryCmd(id, cursor))) store.olderFailed(id)
 }
 
 /** Back to the browser: stop streaming the run we were reading (its prompts and
@@ -729,7 +740,7 @@ watch(
     })
     landOnLinkRun = false
     if (plan.show) store.setActiveRun(plan.show)
-    if (plan.reopen) c.openRun(plan.reopen)
+    if (plan.reopen) c.openRun(plan.reopen, store.historyQuery(plan.reopen))
     syncInbox()
     if (hasData.value) data.reload()
     if (hasPr.value) prs.reload()
@@ -746,7 +757,8 @@ watch(
   () => conn.value?.state.streamGaps.value ?? 0,
   (gaps) => {
     if (!gaps || !link.value) return
-    conn.value?.sendCommand(requestHistoryCmd(gapBackfillRun(store.state.activeRunId, link.value.run_id)))
+    const id = gapBackfillRun(store.state.activeRunId, link.value.run_id)
+    conn.value?.sendCommand(requestHistoryCmd(id, store.historyQuery(id)))
   },
 )
 const entries = computed(() => runView.value?.entries ?? [])
@@ -1154,6 +1166,8 @@ function onRequestSavedPrompts(): void {
     :last-error="lastError"
     :notice="store.state.notice"
     :entries="entries"
+    :has-older="runView?.hasOlder ?? false"
+    :loading-older="runView?.loadingOlder ?? false"
     :running="running"
     :pending="pending"
     :pending-elsewhere="pendingElsewhere"
@@ -1189,5 +1203,6 @@ function onRequestSavedPrompts(): void {
     @update:claude-account-id="onClaudeAccount"
     @request-files="onRequestFiles"
     @request-saved-prompts="onRequestSavedPrompts"
+    @load-older="loadOlder"
   />
 </template>

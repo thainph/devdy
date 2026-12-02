@@ -50,6 +50,8 @@
     "idle": "Idle",
     "verifiedFingerprint": "Verified host fingerprint: {fp}",
     "decodeErrorsTitle": "Some frames could not be decrypted/parsed",
+    "loadOlder": "Load older messages",
+    "loadingOlder": "Loading older messages…",
     "disconnect": "Disconnect",
     "newest": "Newest"
   },
