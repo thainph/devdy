@@ -89,8 +89,14 @@ async fn handle_kill(ctx: &HandlerCtx, cmd: &CmdPayload) {
         return;
     };
 
-    // SEC-013: only entries the ProcTracker actually tracks and has live processes for.
-    let targets = tracker.targets(Some(&[entry_id.to_string()]));
+    // SEC-013: only entries the ProcTracker actually tracks and has live
+    // processes for — and only the user's work the list shows: app plumbing
+    // (SSH agent, probes, translators…) is never stopped from a phone.
+    let targets: Vec<_> = tracker
+        .targets(Some(&[entry_id.to_string()]))
+        .into_iter()
+        .filter(|t| !t.kind.is_infra())
+        .collect();
     if targets.is_empty() {
         reject(ctx, action, None, RejectReason::NotFound).await;
         command_ack(ctx, cmd, false, Some(RejectReason::NotFound.as_str())).await;
