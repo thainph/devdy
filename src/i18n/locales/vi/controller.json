@@ -51,7 +51,8 @@
     "verifiedFingerprint": "Fingerprint host đã xác minh: {fp}",
     "decodeErrorsTitle": "Một số frame không thể giải mã/phân tích",
     "disconnect": "Ngắt kết nối",
-    "newest": "Mới nhất"
+    "newest": "Mới nhất",
+    "moreActions": "Thêm thao tác"
   },
   "otp": {
     "title": "Nhập mật khẩu hoặc mã",
@@ -109,6 +110,27 @@
       "failed": "Lỗi",
       "cancelled": "Đã hủy",
       "idle": "Đang chờ"
+    },
+    "filter": {
+      "all": "Tất cả",
+      "running": "Đang chạy ({count})",
+      "awaiting": "Chờ duyệt ({count})",
+      "failed": "Lỗi ({count})",
+      "pinned": "Đã ghim ({count})"
+    },
+    "runMenu": {
+      "rename": "Đổi tên",
+      "renamePlaceholder": "Tên phiên…",
+      "renameSave": "Lưu",
+      "pin": "Ghim",
+      "unpin": "Bỏ ghim",
+      "markUnread": "Đánh dấu chưa đọc",
+      "rerun": "Chạy lại",
+      "delete": "Xóa",
+      "confirmDelete": "Xóa run này?",
+      "confirmDeleteYes": "Xóa",
+      "confirmDeleteNo": "Hủy",
+      "protectedHint": "Run này được bảo vệ, không thể xóa."
     }
   },
   "tabs": {

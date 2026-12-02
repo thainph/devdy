@@ -688,11 +688,18 @@ pub const FEATURE_PUSH: &str = "push";
 /// reviews (`pr_*`). Without it those actions are refused.
 pub const FEATURE_PR: &str = "pr";
 
+/// Feature flag a Controller advertises to perform run lifecycle actions:
+/// rename, pin/unpin, delete, rerun, and mark-unread (`run_rename`,
+/// `run_set_pinned`, `run_delete`, `run_rerun`, `run_mark_unread`). Without
+/// it those actions are refused.
+pub const FEATURE_RUN_ACTIONS: &str = "run_actions";
+
 /// What this Host advertises in `session_token.host_features`: the data
 /// screens, the Inbox's `list_pending`, Always (`allow_always` /
-/// `deny_always`) from a Controller, Web Push, the Focus settings and the PR
-/// inbox, and runs' read state (`seen_at` + `run_seen`).
-pub const HOST_FEATURES: [&str; 7] = ["data", "inbox", "remember", "push", "focus", "pr", "seen"];
+/// `deny_always`) from a Controller, Web Push, the Focus settings, the PR
+/// inbox, runs' read state (`seen_at` + `run_seen`), and run lifecycle
+/// actions.
+pub const HOST_FEATURES: [&str; 8] = ["data", "inbox", "remember", "push", "focus", "pr", "seen", "run_actions"];
 
 /// One slash command exposed to the Controller's composer palette.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -796,6 +803,14 @@ pub struct RunInfo {
     pub worker_count: i64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub workers_running: i64,
+    /// True if the desktop has marked this run as protected (cannot be deleted
+    /// through the normal delete flow). Used by the Controller to disable the
+    /// delete action for this row.
+    #[serde(default)]
+    pub protected: bool,
+    /// Branch name of the worktree the run is bound to, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_branch: Option<String>,
 }
 
 fn is_zero(n: &i64) -> bool {
@@ -979,7 +994,7 @@ mod tests {
             host_features: HOST_FEATURES.iter().map(|f| f.to_string()).collect(),
         })
         .unwrap();
-        assert_eq!(v["host_features"], serde_json::json!(["data", "inbox", "remember", "push", "focus", "pr", "seen"]));
+        assert_eq!(v["host_features"], serde_json::json!(["data", "inbox", "remember", "push", "focus", "pr", "seen", "run_actions"]));
     }
 
     #[test]

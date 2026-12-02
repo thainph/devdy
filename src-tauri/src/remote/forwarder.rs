@@ -433,11 +433,14 @@ pub async fn build_run_list(db: &Db, only_run_id: Option<&str>) -> Vec<RunInfo> 
                 r.title AS title, r.type AS run_type, r.ref_number AS ref_number,
                 r.status AS status, r.engine AS engine, r.created_at AS created_at,
                 {ACTIVITY} AS updated_at, r.finished_at AS finished_at, r.pinned AS pinned,
-                r.seen_at AS seen_at,
+                r.seen_at AS seen_at, r.protected AS protected,
                 (SELECT COUNT(*) FROM runs w WHERE w.conductor_run_id = r.id) AS worker_count,
                 (SELECT COUNT(*) FROM runs w
-                  WHERE w.conductor_run_id = r.id AND w.status = 'running') AS workers_running
-         FROM runs r JOIN projects p ON p.id = r.project_id"
+                  WHERE w.conductor_run_id = r.id AND w.status = 'running') AS workers_running,
+                wt.branch AS worktree_branch
+         FROM runs r
+         JOIN projects p ON p.id = r.project_id
+         LEFT JOIN worktrees wt ON wt.path = r.worktree_path"
     );
     let rows = match only_run_id {
         Some(run_id) => sqlx::query(&format!("{columns} WHERE r.id = ?"))
@@ -476,6 +479,8 @@ pub async fn build_run_list(db: &Db, only_run_id: Option<&str>) -> Vec<RunInfo> 
             seen_at: r.get("seen_at"),
             worker_count: r.get("worker_count"),
             workers_running: r.get("workers_running"),
+            protected: r.get::<i64, _>("protected") != 0,
+            worktree_branch: r.get("worktree_branch"),
         })
         .collect()
 }

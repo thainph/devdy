@@ -51,7 +51,8 @@
     "verifiedFingerprint": "Verified host fingerprint: {fp}",
     "decodeErrorsTitle": "Some frames could not be decrypted/parsed",
     "disconnect": "Disconnect",
-    "newest": "Newest"
+    "newest": "Newest",
+    "moreActions": "More actions"
   },
   "otp": {
     "title": "Enter password or code",
@@ -109,6 +110,27 @@
       "failed": "Failed",
       "cancelled": "Cancelled",
       "idle": "Idle"
+    },
+    "filter": {
+      "all": "All",
+      "running": "Running ({count})",
+      "awaiting": "Awaiting ({count})",
+      "failed": "Failed ({count})",
+      "pinned": "Pinned ({count})"
+    },
+    "runMenu": {
+      "rename": "Rename",
+      "renamePlaceholder": "Session name…",
+      "renameSave": "Save",
+      "pin": "Pin",
+      "unpin": "Unpin",
+      "markUnread": "Mark as unread",
+      "rerun": "Rerun",
+      "delete": "Delete",
+      "confirmDelete": "Delete this run?",
+      "confirmDeleteYes": "Delete",
+      "confirmDeleteNo": "Cancel",
+      "protectedHint": "This run is protected and cannot be deleted."
     }
   },
   "tabs": {
