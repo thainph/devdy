@@ -1412,6 +1412,8 @@ const runOutbox = computed(() => (runId.value ? outboxEntries.value.filter((e) =
 // After a reconnect, wait for a fresh run list before judging which queued
 // runs still exist; a run that went away keeps its messages, never re-targeted.
 let outboxAwaitingRunList = true
+// How long to wait before re-asking about a message the Host still delivers.
+const OUTBOX_IN_FLIGHT_RETRY_MS = 1500
 // Runs whose send was refused this connection: retried after the next reconnect.
 const outboxPaused = new Set<string>()
 // Runs a queued turn already (re)started this connection: the rest of their
@@ -1462,7 +1464,11 @@ function sendOutboxEntry(entry: OutboxEntry): void {
   const sent = conn.value?.sendCommand(cmd, (accepted, reason) => {
     if (!accepted) {
       outboxModule.requeue(entry.id)
-      if (reason !== 'connection_lost' && reason !== 'disconnected') {
+      if (reason === 'in_flight') {
+        // An earlier send of it is still being delivered: ask again shortly
+        // (it then acks as delivered, or runs if that one failed).
+        setTimeout(pumpOutbox, OUTBOX_IN_FLIGHT_RETRY_MS)
+      } else if (reason !== 'connection_lost' && reason !== 'disconnected') {
         outboxPaused.add(id)
         store.state.notice = reason ? friendlyNotice(reason) : t('controller.app.hostRejected')
       }

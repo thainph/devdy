@@ -448,6 +448,9 @@ pub enum RejectReason {
     RunActive,
     /// A run action failed on the Host; the detail stays in the Host's log.
     ActionFailed,
+    /// The same `client_msg_id` is still being delivered: not accepted (yet),
+    /// the Controller keeps the message and retries.
+    InFlight,
 }
 
 impl RejectReason {
@@ -466,6 +469,7 @@ impl RejectReason {
             RejectReason::Protected => "protected",
             RejectReason::RunActive => "run_active",
             RejectReason::ActionFailed => "action_failed",
+            RejectReason::InFlight => "in_flight",
         }
     }
 }
@@ -490,6 +494,20 @@ pub struct IdempotencyGuard {
     /// Claim order, oldest at the front — the eviction queue.
     order: VecDeque<String>,
     capacity: usize,
+    /// Messages (`client_msg_id`) being delivered right now: a re-send that
+    /// arrives meanwhile must neither run twice nor be acked as delivered.
+    in_flight: HashSet<String>,
+}
+
+/// Where a `client_msg_id` stands when a send for it arrives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageClaim {
+    /// First sight (or a retry after a failed delivery): deliver it now.
+    Fresh,
+    /// Another send of it is still being delivered.
+    InFlight,
+    /// Already delivered: ack again, do not re-apply.
+    Delivered,
 }
 
 impl Default for IdempotencyGuard {
@@ -509,6 +527,29 @@ impl IdempotencyGuard {
             seen: HashSet::new(),
             order: VecDeque::new(),
             capacity: capacity.max(1),
+            in_flight: HashSet::new(),
+        }
+    }
+
+    /// Start delivering message `key` (see [`MessageClaim`]). A `Fresh` claim
+    /// must be closed with [`Self::finish_message`].
+    pub fn begin_message(&mut self, key: &str) -> MessageClaim {
+        if self.in_flight.contains(key) {
+            MessageClaim::InFlight
+        } else if self.seen.contains(key) {
+            MessageClaim::Delivered
+        } else {
+            self.in_flight.insert(key.to_string());
+            MessageClaim::Fresh
+        }
+    }
+
+    /// Delivery of `key` ended: remembered when it went through, forgotten
+    /// (so a retry runs) when it did not.
+    pub fn finish_message(&mut self, key: &str, delivered: bool) {
+        self.in_flight.remove(key);
+        if delivered {
+            self.claim(key);
         }
     }
 
@@ -914,6 +955,24 @@ mod tests {
         }
         assert_eq!(g.seen.len(), 8);
         assert_eq!(g.order.len(), 8);
+    }
+
+    #[test]
+    fn a_message_resent_while_in_flight_is_neither_rerun_nor_acked() {
+        let mut g = IdempotencyGuard::new();
+        assert_eq!(g.begin_message("msg:a"), MessageClaim::Fresh);
+        assert_eq!(g.begin_message("msg:a"), MessageClaim::InFlight, "still delivering");
+        g.finish_message("msg:a", true);
+        assert_eq!(g.begin_message("msg:a"), MessageClaim::Delivered);
+        assert_eq!(g.begin_message("msg:a"), MessageClaim::Delivered);
+    }
+
+    #[test]
+    fn a_failed_delivery_can_be_retried() {
+        let mut g = IdempotencyGuard::new();
+        assert_eq!(g.begin_message("msg:b"), MessageClaim::Fresh);
+        g.finish_message("msg:b", false);
+        assert_eq!(g.begin_message("msg:b"), MessageClaim::Fresh);
     }
 
     #[test]

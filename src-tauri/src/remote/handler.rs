@@ -22,7 +22,7 @@ use crate::remote::command::{
     is_process_action, is_push_action, is_radar_action, is_run_action, is_slack_action, map_remote_decision,
     mention_action_permitted, pr_action_permitted, process_action_permitted, push_action_permitted,
     radar_action_permitted, run_action_permitted, slack_action_permitted, CommandRateLimiter, IdempotencyGuard,
-    RejectReason,
+    MessageClaim, RejectReason,
 };
 use crate::remote::forwarder::{
     replay_history, replay_history_page, run_log_path, send_engine_model_options, send_plan_usage,
@@ -757,9 +757,9 @@ async fn handle_respond_permission(ctx: &HandlerCtx, cmd: &CmdPayload) {
 async fn handle_turn(ctx: &HandlerCtx, cmd: &CmdPayload) {
     let key = cmd.client_msg_id.as_deref().filter(|id| !id.is_empty()).map(|id| format!("msg:{id}"));
     if let Some(key) = &key {
-        if !ctx.idem.lock().await.claim(key) {
-            command_ack(ctx, cmd, true, Some(RejectReason::Duplicate.as_str())).await;
-            return;
+        match message_claim(ctx, cmd, key).await {
+            MessageClaim::Fresh => {}
+            _ => return,
         }
     }
     let delivered = if cmd.action == "start_run" {
@@ -767,11 +767,23 @@ async fn handle_turn(ctx: &HandlerCtx, cmd: &CmdPayload) {
     } else {
         handle_send_chat(ctx, cmd).await
     };
-    if !delivered {
-        if let Some(key) = &key {
-            ctx.idem.lock().await.release(key);
-        }
+    if let Some(key) = &key {
+        ctx.idem.lock().await.finish_message(key, delivered);
     }
+}
+
+/// Claim a `client_msg_id` (`key`). Anything but `Fresh` is answered here: a
+/// delivered one is acked again as a duplicate (accepted, not re-applied); one
+/// still in flight is not accepted, with a retryable code the Controller keeps
+/// the message for.
+pub(super) async fn message_claim(ctx: &HandlerCtx, cmd: &CmdPayload, key: &str) -> MessageClaim {
+    let claim = ctx.idem.lock().await.begin_message(key);
+    match claim {
+        MessageClaim::Fresh => {}
+        MessageClaim::Delivered => command_ack(ctx, cmd, true, Some(RejectReason::Duplicate.as_str())).await,
+        MessageClaim::InFlight => command_ack(ctx, cmd, false, Some(RejectReason::InFlight.as_str())).await,
+    }
+    claim
 }
 
 /// Returns whether the turn was delivered (accepted), for `client_msg_id` dedupe.
