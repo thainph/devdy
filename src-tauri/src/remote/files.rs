@@ -6,7 +6,14 @@
 //! - the file must resolve (symlinks followed) inside the run's working
 //!   directory (its worktree, or the project root); `..` is refused outright;
 //! - `.git` internals and obvious secret files (`.env*`, keys, keychains,
-//!   credential stores) are refused as `blocked`, whatever path reached them;
+//!   credential stores, Terraform state, …) are refused as `blocked`, whatever
+//!   path reached them; so are git-ignored files (build output, local config:
+//!   where secrets the list does not name tend to live). The host has no
+//!   notion of a session's changed files, so there is no exception for those:
+//!   an ignored file the agent wrote is refused too;
+//! - the file is opened once (final component not followed, never blocking)
+//!   and every check runs on that handle's real path, then the same handle is
+//!   read: a link swapped in between checks and read changes nothing;
 //! - read-only and bounded: text up to [`TEXT_MAX`] (longer is truncated),
 //!   images up to [`IMAGE_MAX`] as base64, other binaries are named, not sent.
 //!
@@ -66,7 +73,7 @@ impl ReadError {
 const BLOCKED_DIRS: [&str; 6] = [".git", ".ssh", ".gnupg", ".aws", ".azure", ".kube"];
 
 /// Whole file names that hold credentials.
-const BLOCKED_NAMES: [&str; 10] = [
+const BLOCKED_NAMES: [&str; 11] = [
     ".netrc",
     ".npmrc",
     ".pypirc",
@@ -74,10 +81,21 @@ const BLOCKED_NAMES: [&str; 10] = [
     ".htpasswd",
     ".git-credentials",
     ".dockercfg",
+    ".mcp.json",
+    ".vault-token",
     "credentials",
-    "credentials.json",
-    "secrets.json",
+    "secrets",
 ];
+
+/// Name prefixes of credential files (`terraform.tfstate.backup`,
+/// `kubeconfig-prod`, `secrets.yaml`, …).
+const BLOCKED_PREFIXES: [&str; 3] = ["terraform.tfstate", "kubeconfig", "secrets."];
+
+/// Name suffixes of credential files.
+const BLOCKED_SUFFIXES: [&str; 4] = [".tfstate", ".tfstate.backup", ".tfvars", ".tfvars.json"];
+
+/// A file name only secret inside a given directory: `(dir, name)`.
+const BLOCKED_IN_DIR: [(&str, &str); 2] = [(".claude", "settings.local.json"), (".docker", "config.json")];
 
 /// Extensions of key / certificate / keychain files.
 const BLOCKED_EXTS: [&str; 11] = [
@@ -98,7 +116,7 @@ const BLOCKED_EXTS: [&str; 11] = [
 /// pattern is kept simple and strict).
 const KEY_PREFIXES: [&str; 4] = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
 
-/// Whether a single path component is off-limits.
+/// Whether a single path component is off-limits (case-insensitive).
 pub fn is_blocked_name(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     if BLOCKED_DIRS.contains(&n.as_str()) || BLOCKED_NAMES.contains(&n.as_str()) {
@@ -107,30 +125,144 @@ pub fn is_blocked_name(name: &str) -> bool {
     if n.starts_with(".env") || KEY_PREFIXES.iter().any(|p| n.starts_with(p)) {
         return true;
     }
+    if BLOCKED_PREFIXES.iter().any(|p| n.starts_with(p)) || BLOCKED_SUFFIXES.iter().any(|s| n.ends_with(s)) {
+        return true;
+    }
+    // App Store Connect API keys, cloud service-account keys, OAuth client /
+    // token files (`credentials-prod.json`).
+    if (n.starts_with("authkey_") && n.ends_with(".p8"))
+        || (n.ends_with(".json")
+            && (n.starts_with("credentials") || n.contains("service-account") || n.contains("service_account")))
+    {
+        return true;
+    }
     match n.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() => BLOCKED_EXTS.contains(&ext),
         _ => false,
     }
 }
 
+/// Whether any component of `path` (or a directory / name pair such as
+/// `.docker/config.json`) is off-limits.
 fn any_blocked(path: &Path) -> bool {
-    path.components().any(|c| match c {
-        Component::Normal(s) => is_blocked_name(&s.to_string_lossy()),
-        _ => false,
-    })
+    let names: Vec<String> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect();
+    names.iter().any(|n| is_blocked_name(n))
+        || names
+            .windows(2)
+            .any(|w| BLOCKED_IN_DIR.iter().any(|(d, f)| w[0] == *d && w[1] == *f))
 }
 
-/// A path that passed confinement.
-#[derive(Debug, PartialEq)]
+/// A file that passed confinement, open for reading.
+#[derive(Debug)]
 pub struct Resolved {
-    /// Canonical absolute path.
+    /// The opened file's real absolute path (taken from the handle).
     pub abs: PathBuf,
     /// Relative POSIX path from the root it landed in (what the phone shows).
     pub rel: String,
+    /// The canonical root it landed in.
+    pub root: PathBuf,
+    /// The handle every check ran on; the body is read from it.
+    pub file: std::fs::File,
+}
+
+/// Compares where it landed; the handle is not compared.
+impl PartialEq for Resolved {
+    fn eq(&self, other: &Self) -> bool {
+        self.abs == other.abs && self.rel == other.rel && self.root == other.root
+    }
+}
+
+/// Open `path` read-only without following a final symlink and without
+/// blocking (a FIFO would otherwise hang the open).
+#[cfg(unix)]
+fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
+/// Whether an open failed because the final component is a symlink.
+fn is_symlink_refusal(e: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        e.raw_os_error() == Some(libc::ELOOP)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = e;
+        false
+    }
+}
+
+/// The real path of an open file, from the handle itself (not a re-walk of
+/// the path that reached it).
+#[cfg(target_os = "macos")]
+fn handle_path(file: &std::fs::File, _opened: &Path) -> std::io::Result<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::AsRawFd;
+    let mut buf = vec![0u8; libc::MAXPATHLEN as usize];
+    // SAFETY: F_GETPATH writes at most MAXPATHLEN bytes (NUL-terminated) into
+    // the buffer, which is that long and outlives the call.
+    let r = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) };
+    if r == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let len = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..len])))
+}
+
+#[cfg(target_os = "linux")]
+fn handle_path(file: &std::fs::File, _opened: &Path) -> std::io::Result<PathBuf> {
+    use std::os::unix::io::AsRawFd;
+    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+/// No handle-path lookup here: fall back to resolving the path (racy).
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn handle_path(_file: &std::fs::File, opened: &Path) -> std::io::Result<PathBuf> {
+    opened.canonicalize()
+}
+
+/// Open `path` and return the handle with its real path. A final-component
+/// symlink is never opened through: it is resolved once and its target opened
+/// (again not following), so whatever the link points at by then, the checks
+/// see the file actually opened.
+fn open_real(path: &Path) -> Result<(std::fs::File, PathBuf), ReadError> {
+    let (file, opened) = match open_no_follow(path) {
+        Ok(f) => (f, path.to_path_buf()),
+        Err(e) if is_symlink_refusal(&e) => {
+            let target = path.canonicalize().map_err(|_| ReadError::NotFound)?;
+            // Swapped for another link in between: refused, not chased.
+            let f = open_no_follow(&target).map_err(|e| {
+                if is_symlink_refusal(&e) {
+                    ReadError::Blocked
+                } else {
+                    ReadError::NotFound
+                }
+            })?;
+            (f, target)
+        }
+        Err(_) => return Err(ReadError::NotFound),
+    };
+    let real = handle_path(&file, &opened).map_err(|_| ReadError::NotFound)?;
+    Ok((file, real))
 }
 
 /// Resolve `requested` against `roots` (the first is the base for relative
-/// paths) and confine it. `roots` need not be canonical.
+/// paths), open it and confine what was opened. `roots` need not be canonical.
 pub fn resolve_confined(roots: &[PathBuf], requested: &str) -> Result<Resolved, ReadError> {
     let requested = requested.trim();
     if requested.is_empty() || requested.len() > PATH_MAX || requested.contains('\0') {
@@ -170,7 +302,9 @@ pub fn resolve_confined(roots: &[PathBuf], requested: &str) -> Result<Resolved, 
     } else {
         base.join(req)
     };
-    let abs = joined.canonicalize().map_err(|_| ReadError::NotFound)?;
+    // Everything below is about the open handle, not the path: intermediate
+    // links are covered by the handle's real path.
+    let (file, abs) = open_real(&joined)?;
     // The most specific root first (the worktree sits inside the project).
     let root = roots
         .iter()
@@ -182,13 +316,52 @@ pub fn resolve_confined(roots: &[PathBuf], requested: &str) -> Result<Resolved, 
     if any_blocked(rel) {
         return Err(ReadError::Blocked);
     }
-    if !abs.is_file() {
+    // A FIFO, socket or device opened without blocking is refused here.
+    if !file.metadata().map_err(|_| ReadError::Failed)?.is_file() {
         return Err(ReadError::NotAFile);
     }
     Ok(Resolved {
         rel: rel.to_string_lossy().replace('\\', "/"),
+        root: root.clone(),
         abs,
+        file,
     })
+}
+
+/// How long the git-ignore check may take before the read is refused.
+const GIT_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Refuse a git-ignored file. `rel` is relative to `root` (the run's
+/// worktree or project). Tracked files are never ignored to git. Local and
+/// read-only: no network, credential helpers and fsmonitor hooks are off.
+/// Allowed when there is no git or `root` is no repository (exit 128); a git
+/// that hangs or dies refuses.
+pub async fn check_not_ignored(root: &Path, rel: &str) -> Result<(), ReadError> {
+    let mut cmd = tokio::process::Command::new("git");
+    crate::runs::sidecar::augment_command_path(&mut cmd);
+    cmd.current_dir(root)
+        .args(["check-ignore", "-q", "--", rel])
+        .env("GIT_CONFIG_COUNT", "2")
+        .env("GIT_CONFIG_KEY_0", "credential.helper")
+        .env("GIT_CONFIG_VALUE_0", "")
+        .env("GIT_CONFIG_KEY_1", "core.fsmonitor")
+        .env("GIT_CONFIG_VALUE_1", "false")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    match tokio::time::timeout(GIT_CHECK_TIMEOUT, cmd.status()).await {
+        Err(_) => Err(ReadError::Blocked),
+        // No git to ask.
+        Ok(Err(_)) => Ok(()),
+        // 0 = ignored, 1 = not ignored, 128 = not a repository.
+        Ok(Ok(s)) => match s.code() {
+            Some(1) | Some(128) => Ok(()),
+            _ => Err(ReadError::Blocked),
+        },
+    }
 }
 
 /// What was read.
@@ -222,20 +395,25 @@ fn image_mime(path: &Path) -> Option<&'static str> {
     })
 }
 
-/// Read a resolved file within the caps. Returns the body and the file size.
-pub fn read_body(abs: &Path) -> Result<(Body, u64), ReadError> {
-    let size = std::fs::metadata(abs)
-        .map_err(|_| ReadError::NotFound)?
-        .len();
+/// Read an opened file within the caps (`abs` is its real path, for the
+/// image type). Returns the body and the file size.
+pub fn read_body(file: &std::fs::File, abs: &Path) -> Result<(Body, u64), ReadError> {
+    let size = file.metadata().map_err(|_| ReadError::Failed)?.len();
     if let Some(mime) = image_mime(abs) {
         if size > IMAGE_MAX {
             return Err(ReadError::TooLarge);
         }
-        let bytes = std::fs::read(abs).map_err(|_| ReadError::Failed)?;
+        let mut bytes = Vec::with_capacity(size as usize);
+        // Bounded even if it grew since the size was taken.
+        file.take(IMAGE_MAX + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| ReadError::Failed)?;
+        if bytes.len() as u64 > IMAGE_MAX {
+            return Err(ReadError::TooLarge);
+        }
         let data_base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
         return Ok((Body::Image { mime, data_base64 }, size));
     }
-    let file = std::fs::File::open(abs).map_err(|_| ReadError::Failed)?;
     let mut bytes = Vec::with_capacity((size as usize).min(TEXT_MAX + 1));
     file.take(TEXT_MAX as u64 + 1)
         .read_to_end(&mut bytes)
@@ -279,6 +457,21 @@ async fn run_roots(ctx: &HandlerCtx, run_id: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Open and confine `requested`, refuse it if git-ignored, then read the same
+/// handle. Returns the relative path, the body and the file size.
+async fn read_confined(roots: Vec<PathBuf>, requested: String) -> Result<(String, Body, u64), ReadError> {
+    let r = tokio::task::spawn_blocking(move || resolve_confined(&roots, &requested))
+        .await
+        .unwrap_or(Err(ReadError::Failed))?;
+    check_not_ignored(&r.root, &r.rel).await?;
+    tokio::task::spawn_blocking(move || {
+        let (body, size) = read_body(&r.file, &r.abs)?;
+        Ok((r.rel, body, size))
+    })
+    .await
+    .unwrap_or(Err(ReadError::Failed))
+}
+
 /// Handle `read_project_file` (already allow-listed and rate-limited).
 pub async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
     let action = "read_project_file";
@@ -297,14 +490,7 @@ pub async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
         return;
     }
     let roots = run_roots(ctx, &run_id).await;
-    let requested = path.to_string();
-    let result = tokio::task::spawn_blocking(move || {
-        let r = resolve_confined(&roots, &requested)?;
-        let (body, size) = read_body(&r.abs)?;
-        Ok::<_, ReadError>((r.rel, body, size))
-    })
-    .await
-    .unwrap_or(Err(ReadError::Failed));
+    let result = read_confined(roots, path.to_string()).await;
 
     let mut file = ProjectFileWire {
         kind: "text",
@@ -410,6 +596,10 @@ mod tests {
         }
     }
 
+    fn read_path(p: &Path) -> Result<(Body, u64), ReadError> {
+        read_body(&fs::File::open(p).unwrap(), p)
+    }
+
     #[test]
     fn reads_relative_and_absolute_paths_inside_the_root() {
         let t = Tree::new("inside");
@@ -418,7 +608,7 @@ mod tests {
         let abs = t.root().join("src/main.rs");
         let r = resolve_confined(&t.roots(), abs.to_str().unwrap()).unwrap();
         assert_eq!(r.rel, "src/main.rs");
-        let (body, size) = read_body(&r.abs).unwrap();
+        let (body, size) = read_body(&r.file, &r.abs).unwrap();
         assert_eq!(size, 13);
         assert_eq!(
             body,
@@ -569,7 +759,7 @@ mod tests {
         let t = Tree::new("caps");
         let big = t.root().join("big.txt");
         fs::write(&big, "a".repeat(TEXT_MAX + 10)).unwrap();
-        match read_body(&big).unwrap() {
+        match read_path(&big).unwrap() {
             (Body::Text { content, truncated }, size) => {
                 assert!(truncated);
                 assert_eq!(content.len(), TEXT_MAX);
@@ -579,11 +769,11 @@ mod tests {
         }
         let bin = t.root().join("blob.bin");
         fs::write(&bin, [0x7f, b'E', b'L', b'F', 0, 0, 1]).unwrap();
-        assert_eq!(read_body(&bin).unwrap().0, Body::Binary);
+        assert_eq!(read_path(&bin).unwrap().0, Body::Binary);
 
         let png = t.root().join("dot.png");
         fs::write(&png, [0x89, b'P', b'N', b'G']).unwrap();
-        match read_body(&png).unwrap().0 {
+        match read_path(&png).unwrap().0 {
             Body::Image { mime, data_base64 } => {
                 assert_eq!(mime, "image/png");
                 assert_eq!(data_base64, "iVBORw==");
@@ -595,7 +785,7 @@ mod tests {
             .unwrap()
             .set_len(IMAGE_MAX + 1)
             .unwrap();
-        assert_eq!(read_body(&huge), Err(ReadError::TooLarge));
+        assert_eq!(read_path(&huge), Err(ReadError::TooLarge));
     }
 
     #[test]
@@ -628,5 +818,157 @@ mod tests {
         ] {
             assert!(!is_blocked_name(n), "{n}");
         }
+    }
+
+    #[test]
+    fn denylist_covers_infra_and_tool_credentials_at_any_depth() {
+        for p in [
+            ".mcp.json",
+            "sub/.MCP.json",
+            ".claude/settings.local.json",
+            "pkg/.Claude/Settings.Local.json",
+            "terraform.tfstate",
+            "infra/prod/terraform.tfstate.backup",
+            "infra/x.tfstate",
+            "prod.tfvars",
+            "infra/Prod.auto.tfvars",
+            "infra/vars.tfvars.json",
+            ".docker/config.json",
+            "home/.vault-token",
+            "ios/AuthKey_ABC123.p8",
+            "certs/a.p12",
+            "certs/a.PFX",
+            "android/release.jks",
+            "android/debug.keystore",
+            "kubeconfig",
+            "ops/kubeconfig-prod.yaml",
+            "ops/.kube/config",
+            "gcp/my-service-account.json",
+            "gcp/prod_service_account_key.json",
+            "credentials.json",
+            "google/credentials-prod.json",
+            ".npmrc",
+            "web/.pypirc",
+            "a/b/c/.netrc",
+            "secrets",
+            "config/secrets.yaml",
+            "config/Secrets.toml",
+        ] {
+            assert!(any_blocked(Path::new(p)), "{p}");
+        }
+        for p in [
+            "src/main.rs",
+            ".claude/settings.json",
+            "settings.local.json",
+            "config.json",
+            "docker/config.json",
+            "infra/main.tf",
+            "infra/variables.tf",
+            "terraform.tfvars.example",
+            "docs/kube.md",
+            "service-account.ts",
+            "src/credentials.ts",
+            "src/my-secrets.ts",
+            "secret.txt",
+            "authkey.md",
+            "package.json",
+            ".mcp.json.example",
+        ] {
+            assert!(!any_blocked(Path::new(p)), "{p}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checks_run_on_the_opened_handle() {
+        use std::os::unix::fs::symlink;
+        let t = Tree::new("handle");
+        // A final-component link out of the root.
+        symlink(t.base.join("outside/secret.txt"), t.root().join("out.txt")).unwrap();
+        assert_eq!(resolve_confined(&t.roots(), "out.txt"), Err(ReadError::Outside));
+        // An intermediate directory link out of the root (O_NOFOLLOW alone
+        // would not see it; the handle's real path does).
+        symlink(t.base.join("outside"), t.root().join("src/escape")).unwrap();
+        assert_eq!(
+            resolve_confined(&t.roots(), "src/escape/secret.txt"),
+            Err(ReadError::Outside)
+        );
+        // A final-component link is opened at its target, whose real path is
+        // what the phone sees.
+        symlink(t.root().join("src/main.rs"), t.root().join("alias.rs")).unwrap();
+        let r = resolve_confined(&t.roots(), "alias.rs").unwrap();
+        assert_eq!(r.rel, "src/main.rs");
+        assert_eq!(r.abs, t.root().canonicalize().unwrap().join("src/main.rs"));
+        // The body comes from the handle: replacing the path afterwards (by a
+        // link to the secret) does not change what is read.
+        fs::remove_file(t.root().join("src/main.rs")).unwrap();
+        symlink(t.base.join("outside/secret.txt"), t.root().join("src/main.rs")).unwrap();
+        match read_body(&r.file, &r.abs).unwrap().0 {
+            Body::Text { content, .. } => assert_eq!(content, "fn main() {}\n"),
+            other => panic!("{other:?}"),
+        }
+        // Normal files read fine.
+        fs::write(t.root().join("src/lib.rs"), "pub fn x() {}\n").unwrap();
+        let r = resolve_confined(&t.roots(), "src/lib.rs").unwrap();
+        assert_eq!(read_body(&r.file, &r.abs).unwrap().1, 14);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_refused_without_blocking() {
+        let t = Tree::new("fifo");
+        let fifo = t.root().join("pipe");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        // No writer: a blocking open would hang here forever.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let roots = t.roots();
+        std::thread::spawn(move || {
+            let _ = tx.send(resolve_confined(&roots, "pipe").map(|r| r.rel));
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("opening a FIFO must not block");
+        assert_eq!(got, Err(ReadError::NotAFile));
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> bool {
+        std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    #[tokio::test]
+    async fn git_ignored_files_are_refused_unless_tracked() {
+        let t = Tree::new("ignored");
+        let root = t.root().canonicalize().unwrap();
+        // Not a repository (yet): allowed.
+        assert_eq!(check_not_ignored(&root, "src/main.rs").await, Ok(()));
+        if !git(&root, &["init", "-q"]) {
+            eprintln!("git unavailable; skipping");
+            return;
+        }
+        fs::write(root.join(".gitignore"), "dist/\n*.log\n").unwrap();
+        fs::create_dir_all(root.join("dist")).unwrap();
+        fs::write(root.join("dist/app.js"), "x").unwrap();
+        fs::write(root.join("debug.log"), "x").unwrap();
+        fs::write(root.join("kept.log"), "x").unwrap();
+        assert!(git(&root, &["add", "-f", "kept.log"]));
+        assert_eq!(check_not_ignored(&root, "src/main.rs").await, Ok(()));
+        assert_eq!(check_not_ignored(&root, "dist/app.js").await, Err(ReadError::Blocked));
+        assert_eq!(check_not_ignored(&root, "debug.log").await, Err(ReadError::Blocked));
+        // Tracked despite the pattern: not ignored.
+        assert_eq!(check_not_ignored(&root, "kept.log").await, Ok(()));
+        // End to end.
+        assert_eq!(
+            read_confined(vec![root.clone()], "dist/app.js".into()).await,
+            Err(ReadError::Blocked)
+        );
+        assert!(read_confined(vec![root], "src/main.rs".into()).await.is_ok());
     }
 }
