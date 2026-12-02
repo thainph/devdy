@@ -1067,8 +1067,11 @@ watch(
       // A "back on screen" sent while the socket was dying never arrived.
       if (document.visibilityState === 'visible') push.setVisible(true)
     }
-    // B6: Send any messages that were queued while the connection was down.
-    drainOutbox()
+    // B6: send what was queued while the connection was down, once the fresh
+    // run list (asked for by syncInbox above) says which runs still exist.
+    outboxAwaitingRunList = true
+    outboxPaused.clear()
+    outboxStarted.clear()
   },
 )
 
@@ -1174,8 +1177,8 @@ function onSend(turn: ComposerTurn): void {
   // B6: If the connection isn't active, queue the message in the outbox instead
   // of showing an error. It will be auto-sent on reconnect.
   if (!conn.value?.isActive) {
-    outboxModule.enqueue({ text: turn.text, mentions: turn.mentions, attachments: turn.attachments })
-    outboxEntries.value = [...outboxModule.peek()]
+    outboxModule.enqueue({ runId: id, text: turn.text, mentions: turn.mentions, attachments: turn.attachments })
+    syncOutbox()
     turn.accept() // Clear the textarea; the outbox holds the message safely now.
     return
   }
@@ -1224,27 +1227,102 @@ function sendTurnNow(id: string, turn: ComposerTurn): void {
   }
 }
 
-/** B6: Drain the outbox and send each queued message to the host (called on
- * reconnect, after the auth gate accepts us). */
-function drainOutbox(): void {
-  const id = runId.value
-  if (!id || outboxModule.size() === 0) return
-  const drained = outboxModule.drain()
-  outboxEntries.value = []
-  for (const entry of drained) {
-    sendTurnNow(id, {
-      text: entry.text,
-      mentions: entry.mentions,
-      attachments: entry.attachments,
-      accept: () => { /* no-op: drain echoes happen inside sendTurnNow's ack */ },
-    })
+// ── offline outbox (B6) ─────────────────────────────────────────────────────
+function syncOutbox(): void {
+  outboxEntries.value = outboxModule.peek().map((e) => ({ ...e }))
+}
+/** Queued messages are only ever shown in the run they were typed in. */
+const runOutbox = computed(() => (runId.value ? outboxEntries.value.filter((e) => e.runId === runId.value) : []))
+
+// After a reconnect, wait for a fresh run list before judging which queued
+// runs still exist; a run that went away keeps its messages, never re-targeted.
+let outboxAwaitingRunList = true
+// Runs whose send was refused this connection: retried after the next reconnect.
+const outboxPaused = new Set<string>()
+// Runs a queued turn already (re)started this connection: the rest of their
+// queue goes in as chat messages.
+const outboxStarted = new Set<string>()
+
+function outboxRunKnown(id: string): boolean {
+  return store.state.runList.some((r) => r.id === id) || id in conductors.state.parentOf
+}
+
+/** Send what the outbox holds: per run, in order, one at a time — each waits
+ * for the previous one's ack. The run on screen waits for its (B5) history
+ * catch-up first so the echo lands after what the Host already has. */
+function pumpOutbox(): void {
+  if (!conn.value?.isActive || outboxAwaitingRunList || outboxModule.size() === 0) return
+  const orphaned = outboxModule.reconcile(outboxRunKnown)
+  if (orphaned) store.state.notice = t('controller.composer.outboxOrphaned', orphaned)
+  for (const id of outboxModule.runIds()) {
+    if (outboxPaused.has(id)) continue
+    if (id === runId.value && !runView.value?.historyDone) continue
+    const entry = outboxModule.next(id)
+    if (entry) sendOutboxEntry(entry)
   }
+  syncOutbox()
+}
+
+function sendOutboxEntry(entry: OutboxEntry): void {
+  const id = entry.runId
+  const isRunning =
+    outboxStarted.has(id) ||
+    (id === runId.value ? running.value : store.state.runList.find((r) => r.id === id)?.status === 'running')
+  const cmd = {
+    ...sendTurnCmd(
+      id,
+      {
+        text: entry.text,
+        engine: id === runId.value ? engine.value : undefined,
+        model: id === runId.value ? model.value : undefined,
+        permissionMode: id === runId.value ? permissionMode.value : undefined,
+        mentions: entry.mentions,
+        attachments: entry.attachments,
+      },
+      isRunning,
+    ),
+    client_msg_id: entry.id,
+  }
+  outboxModule.markSending(entry.id)
+  const sent = conn.value?.sendCommand(cmd, (accepted, reason) => {
+    if (!accepted) {
+      outboxModule.requeue(entry.id)
+      if (reason !== 'connection_lost' && reason !== 'disconnected') {
+        outboxPaused.add(id)
+        store.state.notice = reason ? friendlyNotice(reason) : t('controller.app.hostRejected')
+      }
+      syncOutbox()
+      return
+    }
+    outboxStarted.add(id)
+    // A duplicate was delivered before its ack got lost: the Host already has it
+    // (and the history catch-up shows it), so no second echo.
+    if (outboxModule.delivered(entry.id) && reason !== 'duplicate_request' && store.state.runs[id]) {
+      store.pushUser(
+        id,
+        entry.text,
+        entry.attachments.map((a) => ({ media_type: a.mime, data: a.data_base64 })),
+      )
+      if (id === runId.value) running.value = true
+    }
+    pumpOutbox()
+  })
+  if (!sent) outboxModule.requeue(entry.id)
 }
 
 function onCancelOutbox(id: string): void {
   outboxModule.cancel(id)
-  outboxEntries.value = [...outboxModule.peek()]
+  syncOutbox()
 }
+
+watch(
+  () => store.state.runList,
+  () => {
+    outboxAwaitingRunList = false
+    pumpOutbox()
+  },
+)
+watch(() => [runView.value?.historyDone, conductors.state.parentOf] as const, () => pumpOutbox())
 
 /** First turn of a new session: the Host creates the run, subscribes us to it
  * and returns its id, then we switch the view onto it. */
@@ -1610,7 +1688,7 @@ function onRequestSavedPrompts(): void {
     :claude-account="claudeAccount"
     :claude-accounts="claudeAccounts"
     :history-loading="historyLoading"
-    :outbox-entries="outboxEntries"
+    :outbox-entries="runOutbox"
     @send="onSend"
     @cancel="onCancel"
     @stop-attention="onStopAttention"

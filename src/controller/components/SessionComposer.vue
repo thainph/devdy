@@ -800,7 +800,10 @@ defineExpose({ insertText })
         >
           <Clock class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" :stroke-width="2" />
           <span class="flex-1 truncate font-mono text-foreground/80">{{ entry.text || t('controller.composer.outboxNoText') }}</span>
+          <span v-if="entry.status === 'orphaned'" class="shrink-0 text-destructive">{{ t('controller.composer.outboxNotSent') }}</span>
+          <span v-else-if="entry.status === 'sending'" class="shrink-0 text-subtle-foreground">{{ t('controller.composer.outboxSending') }}</span>
           <button
+            v-if="entry.status !== 'sending'"
             type="button"
             class="relative shrink-0 text-subtle-foreground hover:text-foreground cursor-pointer before:absolute before:-inset-2.5"
             :title="t('controller.composer.cancelOutbox')"

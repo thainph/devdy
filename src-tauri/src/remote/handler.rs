@@ -447,9 +447,8 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
 
     match action {
         "respond_permission" => handle_respond_permission(ctx, &cmd).await,
-        "start_run" => handle_start_run(ctx, &cmd).await,
+        "start_run" | "send_chat_message" => handle_turn(ctx, &cmd).await,
         "cancel_run" => handle_cancel_run(ctx, &cmd).await,
-        "send_chat_message" => handle_send_chat(ctx, &cmd).await,
         "set_run_meta" => handle_set_run_meta(ctx, &cmd).await,
         "request_history" => handle_request_history(ctx, &cmd).await,
         "list_runs" => handle_list_runs(ctx).await,
@@ -669,7 +668,32 @@ async fn handle_respond_permission(ctx: &HandlerCtx, cmd: &CmdPayload) {
     }
 }
 
-async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) {
+/// A turn (`start_run` / `send_chat_message`). A Controller's offline outbox
+/// tags each queued message with a stable `client_msg_id` and re-sends it when an
+/// ack is lost: a message already delivered is acknowledged again without being
+/// re-applied. The claim is rolled back when delivery fails, so a retry runs.
+async fn handle_turn(ctx: &HandlerCtx, cmd: &CmdPayload) {
+    let key = cmd.client_msg_id.as_deref().filter(|id| !id.is_empty()).map(|id| format!("msg:{id}"));
+    if let Some(key) = &key {
+        if !ctx.idem.lock().await.claim(key) {
+            command_ack(ctx, cmd, true, Some(RejectReason::Duplicate.as_str())).await;
+            return;
+        }
+    }
+    let delivered = if cmd.action == "start_run" {
+        handle_start_run(ctx, cmd).await
+    } else {
+        handle_send_chat(ctx, cmd).await
+    };
+    if !delivered {
+        if let Some(key) = &key {
+            ctx.idem.lock().await.release(key);
+        }
+    }
+}
+
+/// Returns whether the turn was delivered (accepted), for `client_msg_id` dedupe.
+async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
     use sqlx::Row;
     use tauri::Manager;
     let action = "start_run";
@@ -691,7 +715,7 @@ async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) {
                 let reason = if ctx.multi_run { RejectReason::Malformed } else { RejectReason::NotAllowed };
                 reject(ctx, action, None, reason).await;
                 command_ack(ctx, cmd, false, Some(reason.as_str())).await;
-                return;
+                return false;
             }
             match create_session_run_for_remote(&ctx.db, &project_id, cmd.engine.clone()).await {
                 Ok(id) => {
@@ -705,14 +729,14 @@ async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) {
                     tracing::debug!(event = "remote_start_run_session_create_failed", error = %e);
                     reject(ctx, action, None, RejectReason::Malformed).await;
                     command_ack(ctx, cmd, false, Some("malformed")).await;
-                    return;
+                    return false;
                 }
             }
         }
         (None, None) => {
             reject(ctx, action, None, RejectReason::Malformed).await;
             command_ack(ctx, cmd, false, Some("malformed")).await;
-            return;
+            return false;
         }
     };
 
@@ -768,7 +792,7 @@ async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) {
         let images = convert_attachments(&cmd.attachments);
         if content.trim().is_empty() && images.is_empty() {
             reject(ctx, action, Some(&run_id), RejectReason::Malformed).await;
-            return;
+            return false;
         }
         // Reattach the idle session first (desktop resume→send); a live run skips
         // straight to injecting the message.
@@ -788,7 +812,7 @@ async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) {
             {
                 tracing::debug!(event = "remote_resume_run_failed", error = %e);
                 reject(ctx, action, Some(&run_id), RejectReason::Malformed).await;
-                return;
+                return false;
             }
         }
         let payload = crate::commands::runs::SendUserMessagePayload {
@@ -797,19 +821,20 @@ async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) {
             images,
             override_budget: false,
         };
-        match crate::commands::runs::send_user_message_inner(&ctx.db, &ctx.registry, payload, true).await {
+        return match crate::commands::runs::send_user_message_inner(&ctx.db, &ctx.registry, payload, true).await {
             Ok(()) => {
                 crate::remote::live_lists::emit_runs_changed(&ctx.app);
                 accept(ctx, action, Some(&run_id), None).await;
                 command_ack(ctx, cmd, true, None).await;
+                true
             }
             Err(e) => {
                 tracing::debug!(event = "remote_start_run_send_failed", error = %e);
                 reject(ctx, action, Some(&run_id), RejectReason::Malformed).await;
                 command_ack(ctx, cmd, false, Some("malformed")).await;
+                false
             }
-        }
-        return;
+        };
     }
 
     // Fresh launch: fetched issue/PR first run, or a brand-new session.
@@ -835,6 +860,7 @@ async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) {
         Ok(()) => {
             accept(ctx, action, Some(&run_id), None).await;
             command_ack_for(ctx, cmd, true, None, created.then(|| run_id.clone())).await;
+            true
         }
         Err(e) => {
             tracing::debug!(event = "remote_start_run_failed", error = %e);
@@ -848,6 +874,7 @@ async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) {
             }
             reject(ctx, action, Some(&run_id), RejectReason::Malformed).await;
             command_ack(ctx, cmd, false, Some("malformed")).await;
+            false
         }
     }
 }
@@ -942,18 +969,19 @@ async fn handle_cancel_run(ctx: &HandlerCtx, cmd: &CmdPayload) {
     }
 }
 
-async fn handle_send_chat(ctx: &HandlerCtx, cmd: &CmdPayload) {
+/// Returns whether the message was delivered (accepted), for `client_msg_id` dedupe.
+async fn handle_send_chat(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
     let action = "send_chat_message";
     let Some(run_id) = cmd.run_id.clone() else {
         reject(ctx, action, None, RejectReason::Malformed).await;
-        return;
+        return false;
     };
     // A turn must carry text/mentions or at least one attachment.
     let content = inline_mentions(cmd.text.as_deref(), &cmd.mentions).unwrap_or_default();
     let images = convert_attachments(&cmd.attachments);
     if content.trim().is_empty() && images.is_empty() {
         reject(ctx, action, Some(&run_id), RejectReason::Malformed).await;
-        return;
+        return false;
     }
     let payload = crate::commands::runs::SendUserMessagePayload {
         run_id: run_id.clone(),
@@ -966,11 +994,13 @@ async fn handle_send_chat(ctx: &HandlerCtx, cmd: &CmdPayload) {
             crate::remote::live_lists::emit_runs_changed(&ctx.app);
             accept(ctx, action, Some(&run_id), None).await;
             command_ack(ctx, cmd, true, None).await;
+            true
         }
         Err(e) => {
             tracing::debug!(event = "remote_send_chat_failed", error = %e);
             reject(ctx, action, Some(&run_id), RejectReason::Malformed).await;
             command_ack(ctx, cmd, false, Some("malformed")).await;
+            false
         }
     }
 }

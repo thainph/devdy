@@ -41,6 +41,9 @@
     "savedPromptsSearch": "Tìm prompt…",
     "savedPromptsEmpty": "Không có prompt phù hợp",
     "outboxNoText": "(chỉ tệp đính kèm)",
+    "outboxNotSent": "Chưa gửi",
+    "outboxSending": "Đang gửi…",
+    "outboxOrphaned": "{n} tin nhắn đang chờ chưa được gửi: phiên đã không còn | {n} tin nhắn đang chờ chưa được gửi: phiên đã không còn",
     "cancelOutbox": "Hủy tin nhắn chờ gửi"
   },
   "session": {

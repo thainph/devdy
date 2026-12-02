@@ -4,96 +4,97 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createOutbox } from '../../controller/outbox.ts'
 
-test('enqueue adds entries in arrival order', () => {
+const msg = (runId, text) => ({ runId, text, mentions: [], attachments: [] })
+
+test('enqueue adds queued entries in arrival order with unique ids', () => {
   const q = createOutbox()
-  const id1 = q.enqueue({ text: 'hello', mentions: [], attachments: [] })
-  const id2 = q.enqueue({ text: 'world', mentions: [], attachments: [] })
-  assert.equal(q.size(), 2)
-  const entries = q.peek()
-  assert.equal(entries[0].id, id1)
-  assert.equal(entries[1].id, id2)
-  assert.equal(entries[0].text, 'hello')
-  assert.equal(entries[1].text, 'world')
+  const id1 = q.enqueue(msg('r1', 'hello'))
+  const id2 = q.enqueue(msg('r1', 'world'))
+  assert.notEqual(id1, id2)
+  assert.deepEqual(q.peek().map((e) => [e.id, e.text, e.status]), [[id1, 'hello', 'queued'], [id2, 'world', 'queued']])
+  assert.equal(typeof q.peek()[0].queuedAt, 'number')
 })
 
-test('enqueue assigns unique ids', () => {
+test('entries stay with the run they were typed in', () => {
   const q = createOutbox()
-  const a = q.enqueue({ text: 'a', mentions: [], attachments: [] })
-  const b = q.enqueue({ text: 'b', mentions: [], attachments: [] })
-  assert.notEqual(a, b)
-  assert.equal(typeof a, 'string')
+  q.enqueue(msg('r1', 'a'))
+  q.enqueue(msg('r2', 'b'))
+  q.enqueue(msg('r1', 'c'))
+  assert.deepEqual(q.forRun('r1').map((e) => e.text), ['a', 'c'])
+  assert.deepEqual(q.forRun('r2').map((e) => e.text), ['b'])
+  assert.deepEqual(q.runIds().sort(), ['r1', 'r2'])
 })
 
-test('enqueue records a queuedAt timestamp', () => {
-  const before = Date.now()
+test('next is strictly sequential per run: nothing while one is in flight', () => {
   const q = createOutbox()
-  q.enqueue({ text: 'ts', mentions: [], attachments: [] })
-  const after = Date.now()
-  const { queuedAt } = q.peek()[0]
-  assert.ok(queuedAt >= before && queuedAt <= after)
+  const a = q.enqueue(msg('r1', 'a'))
+  const b = q.enqueue(msg('r1', 'b'))
+  const c = q.enqueue(msg('r2', 'c'))
+  assert.equal(q.next('r1').id, a)
+  q.markSending(a)
+  assert.equal(q.next('r1'), null, 'r1 waits for its first ack')
+  assert.equal(q.next('r2').id, c, 'other runs are independent')
+  assert.equal(q.delivered(a), true)
+  assert.equal(q.next('r1').id, b)
 })
 
-test('cancel removes an entry by id', () => {
+test('requeue puts a failed send back in its place', () => {
   const q = createOutbox()
-  const id1 = q.enqueue({ text: 'a', mentions: [], attachments: [] })
-  const id2 = q.enqueue({ text: 'b', mentions: [], attachments: [] })
-  assert.equal(q.cancel(id1), true)
-  assert.equal(q.size(), 1)
-  assert.equal(q.peek()[0].id, id2)
+  const a = q.enqueue(msg('r1', 'a'))
+  q.enqueue(msg('r1', 'b'))
+  q.markSending(a)
+  q.requeue(a)
+  assert.equal(q.next('r1').id, a)
+  assert.equal(q.peek()[0].status, 'queued')
 })
 
-test('cancel returns false for an unknown id', () => {
+test('delivered is idempotent (late ack after a re-send)', () => {
   const q = createOutbox()
-  q.enqueue({ text: 'x', mentions: [], attachments: [] })
-  assert.equal(q.cancel('unknown-id'), false)
-  assert.equal(q.size(), 1)
-})
-
-test('drain returns all entries in order and clears the queue', () => {
-  const q = createOutbox()
-  q.enqueue({ text: 'x', mentions: [], attachments: [] })
-  q.enqueue({ text: 'y', mentions: [], attachments: [] })
-  const drained = q.drain()
-  assert.equal(drained.length, 2)
-  assert.equal(drained[0].text, 'x')
-  assert.equal(drained[1].text, 'y')
+  const a = q.enqueue(msg('r1', 'a'))
+  q.markSending(a)
+  assert.equal(q.delivered(a), true)
+  assert.equal(q.delivered(a), false)
   assert.equal(q.size(), 0)
 })
 
-test('drain on empty queue returns empty array', () => {
+test('cancel removes a queued entry but not one in flight', () => {
   const q = createOutbox()
-  assert.deepEqual(q.drain(), [])
+  const a = q.enqueue(msg('r1', 'a'))
+  const b = q.enqueue(msg('r1', 'b'))
+  q.markSending(a)
+  assert.equal(q.cancel(a), false)
+  assert.equal(q.cancel(b), true)
+  assert.equal(q.cancel('nope'), false)
+  assert.deepEqual(q.peek().map((e) => e.id), [a])
 })
 
-test('peek reflects subsequent enqueue calls live', () => {
+test('reconcile orphans entries of unknown runs, never re-targets them, and heals', () => {
   const q = createOutbox()
-  const view = q.peek()
-  assert.equal(view.length, 0)
-  q.enqueue({ text: 'z', mentions: [], attachments: [] })
-  assert.equal(view.length, 1)
-  assert.equal(view[0].text, 'z')
+  q.enqueue(msg('gone', 'x'))
+  const keep = q.enqueue(msg('r1', 'y'))
+  let known = new Set(['r1'])
+  assert.equal(q.reconcile((id) => known.has(id)), 1)
+  assert.equal(q.next('gone'), null)
+  assert.deepEqual(q.runIds(), ['r1'])
+  assert.equal(q.next('r1').id, keep)
+  assert.equal(q.reconcile((id) => known.has(id)), 0, 'already orphaned is not re-counted')
+  known = new Set(['r1', 'gone'])
+  q.reconcile((id) => known.has(id))
+  assert.equal(q.next('gone').text, 'x')
 })
 
-test('peek reflects cancel live', () => {
+test('reconcile leaves an in-flight entry alone', () => {
   const q = createOutbox()
-  const id = q.enqueue({ text: 'del', mentions: [], attachments: [] })
-  const view = q.peek()
-  assert.equal(view.length, 1)
-  q.cancel(id)
-  assert.equal(view.length, 0)
+  const a = q.enqueue(msg('r1', 'a'))
+  q.markSending(a)
+  assert.equal(q.reconcile(() => false), 0)
+  assert.equal(q.peek()[0].status, 'sending')
 })
 
-test('attachments are stored intact', () => {
+test('attachments and mentions are stored intact', () => {
   const q = createOutbox()
-  const att = { name: 'img.png', mime: 'image/png', data_base64: 'abc123' }
-  q.enqueue({ text: '', mentions: [], attachments: [att] })
-  const { attachments } = q.peek()[0]
-  assert.equal(attachments.length, 1)
-  assert.deepEqual(attachments[0], att)
-})
-
-test('mentions are stored intact', () => {
-  const q = createOutbox()
-  q.enqueue({ text: 'check `src/foo.ts`', mentions: ['src/foo.ts'], attachments: [] })
-  assert.deepEqual(q.peek()[0].mentions, ['src/foo.ts'])
+  const att = { name: 'img.png', mime: 'image/png', data_base64: 'abc' }
+  q.enqueue({ runId: 'r1', text: '', mentions: ['src/a.ts'], attachments: [att] })
+  assert.deepEqual(q.peek()[0].attachments, [att])
+  assert.deepEqual(q.peek()[0].mentions, ['src/a.ts'])
 })

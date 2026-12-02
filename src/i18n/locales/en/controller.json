@@ -41,6 +41,9 @@
     "savedPromptsSearch": "Search prompts…",
     "savedPromptsEmpty": "No matching prompts",
     "outboxNoText": "(attachments only)",
+    "outboxNotSent": "Not sent",
+    "outboxSending": "Sending…",
+    "outboxOrphaned": "{n} queued message was not sent: its session is gone | {n} queued messages were not sent: their session is gone",
     "cancelOutbox": "Cancel queued message"
   },
   "session": {

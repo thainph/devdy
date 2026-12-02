@@ -1310,6 +1310,9 @@ export interface CmdPayload {
     | 'run_mark_unread'
   /** Per-send correlation id used for Host delivery acknowledgement. */
   command_id?: string
+  /** `start_run` / `send_chat_message` from the offline outbox: a stable id so
+   * a re-send after a lost ack is not delivered twice. */
+  client_msg_id?: string
   run_id?: string
   request_id?: string
   decision?: RemoteDecision

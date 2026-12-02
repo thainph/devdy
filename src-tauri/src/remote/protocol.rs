@@ -1114,6 +1114,10 @@ pub struct CmdPayload {
     /// directory, or absolute inside it).
     #[serde(default)]
     pub path: Option<String>,
+    /// `start_run` / `send_chat_message`: a stable id for a message queued
+    /// offline, so a re-send after a lost ack is not delivered twice.
+    #[serde(default)]
+    pub client_msg_id: Option<String>,
     // ---- History paging ([`FEATURE_HISTORY_PAGING`]) ----
     /// `request_history` / `open_run`: page the log instead of the full tail.
     #[serde(default)]
