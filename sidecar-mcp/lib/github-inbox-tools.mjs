@@ -190,6 +190,7 @@ export function mentionLine(m, now = Date.now()) {
   if (m.cc) facts.push('cc only');
   if (m.user_is_author) facts.push('you opened it');
   if (m.project_name) facts.push(`project ${m.project_name}`);
+  if (m.existing_run_id) facts.push(`Devdy session ${m.existing_run_id} (${m.existing_run_status || '?'})`);
   const lines = [
     `- [${m.category || '?'}] ${mentionRef(m)} (${m.kind}, ${m.state}) ${m.title}`,
     `  ${by}: "${oneLine(t?.body, 200)}"`,

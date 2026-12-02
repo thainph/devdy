@@ -1128,7 +1128,7 @@ async fn save_muted(db: &Db, list: &[MentionMute]) -> Result<(), String> {
 }
 
 /// Kept in insertion order so the oldest links drop first past the cap.
-async fn load_run_links(db: &Db) -> HashMap<String, String> {
+pub(crate) async fn load_run_links(db: &Db) -> HashMap<String, String> {
     load_run_link_list(db).await.into_iter().collect()
 }
 
@@ -1328,6 +1328,11 @@ pub async fn list_github_mentions(app: AppHandle, db: State<'_, Db>) -> Result<M
     refresh(&app, &db).await
 }
 
+/// The cached mentions (empty before the first fetch).
+pub fn cached_items() -> Vec<MentionItem> {
+    cached().map(|c| c.result.items).unwrap_or_default()
+}
+
 fn cached_item(key: &str) -> Result<MentionItem, String> {
     cached()
         .and_then(|c| c.result.items.into_iter().find(|i| i.key == key))
@@ -1482,14 +1487,18 @@ pub async fn set_github_mentions_ai_triage(app: AppHandle, db: State<'_, Db>, en
 /// shows it and a second click opens it instead of starting another.
 #[tauri::command]
 pub async fn link_github_mention_run(app: AppHandle, db: State<'_, Db>, key: String, run_id: String) -> Result<(), String> {
-    let mut list = load_run_link_list(&db).await;
+    link_run(&app, &db, key, run_id).await
+}
+
+pub async fn link_run(app: &AppHandle, db: &Db, key: String, run_id: String) -> Result<(), String> {
+    let mut list = load_run_link_list(db).await;
     list.retain(|(k, _)| k != &key);
     list.push((key.clone(), run_id.clone()));
     if list.len() > MAX_RUN_LINKS {
         list.drain(..list.len() - MAX_RUN_LINKS);
     }
-    set_setting(&db, RUNS_KEY, &serde_json::to_string(&list).unwrap_or_default()).await?;
-    patch_cache(&app, |items| {
+    set_setting(db, RUNS_KEY, &serde_json::to_string(&list).unwrap_or_default()).await?;
+    patch_cache(app, |items| {
         if let Some(i) = items.iter_mut().find(|i| i.key == key) {
             i.existing_run_id = Some(run_id);
             i.existing_run_status = Some("running".into());
@@ -1503,7 +1512,43 @@ pub async fn link_github_mention_run(app: AppHandle, db: State<'_, Db>, key: Str
 /// review prompt).
 #[tauri::command]
 pub async fn get_github_mentions_check_prompt(db: State<'_, Db>) -> Result<String, String> {
-    crate::pr_inbox::resolve_configured_prompt(db.inner(), CHECK_PROMPT_KEY, CHECK_PROMPT_ID_KEY, DEFAULT_CHECK_PROMPT).await
+    check_prompt(db.inner()).await
+}
+
+pub async fn check_prompt(db: &Db) -> Result<String, String> {
+    crate::pr_inbox::resolve_configured_prompt(db, CHECK_PROMPT_KEY, CHECK_PROMPT_ID_KEY, DEFAULT_CHECK_PROMPT).await
+}
+
+/// First message of a "Check with AI" session: the instruction, then the
+/// mention itself (names, links, the quoted comment). Same text as the
+/// desktop's `checkGoal` (src/lib/githubMentions.ts).
+pub fn check_goal(instruction: &str, item: &MentionItem) -> String {
+    let kind = if item.kind == "PullRequest" { "PR" } else { "Issue" };
+    let who = item.trigger.as_ref().map_or("?".to_string(), |t| format!("@{}", t.author_login));
+    let link = item.trigger.as_ref().map(|t| t.html_url.as_str()).filter(|u| !u.is_empty()).unwrap_or(&item.html_url);
+    let body = item.trigger.as_ref().map(|t| t.body.trim()).unwrap_or("");
+    let quote = if body.is_empty() { String::new() } else { body.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n") };
+    let number = item.number.map_or("null".to_string(), |n| n.to_string());
+    let context = format!(
+        "GitHub: {}/{} {kind} #{number} — \"{}\"\n{who} → @{}: {link}\n\n{quote}",
+        item.owner, item.repo, item.title, item.account_login
+    );
+    format!("{}\n\n---\n{}", instruction.trim(), context.trim())
+}
+
+/// The session title the desktop gives a "Check with AI" run: `Mention · #N · @who · title`.
+pub fn check_title(item: &MentionItem) -> String {
+    [
+        Some("Mention".to_string()),
+        item.number.map(|n| format!("#{n}")),
+        item.trigger.as_ref().map(|t| format!("@{}", t.author_login)),
+        Some(item.title.trim().to_string()),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|s| !s.is_empty())
+    .collect::<Vec<_>>()
+    .join(" · ")
 }
 
 /// What the prompt editor shows (same shape as the PR review prompts).
@@ -1525,7 +1570,7 @@ pub async fn set_github_mentions_prompt_id(db: State<'_, Db>, saved_prompt_id: O
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn mute(scope: &str, target: &str) -> MentionMute {
@@ -1539,5 +1584,36 @@ mod tests {
         assert!(set.mutes("acc:7", "Sora-Tech", "Noise"));
         assert!(!set.mutes("acc:7", "sora-tech", "app"));
         assert!(!set.mutes("other:42", "sora-tech", "app"));
+    }
+
+    pub(crate) fn item(over: serde_json::Value) -> MentionItem {
+        let mut v = serde_json::json!({
+            "key": "a1:1", "thread_id": "1", "account_id": "a1", "account_label": "work", "account_login": "me",
+            "reason": "mention", "unread": true, "kind": "Issue", "owner": "org", "repo": "api", "number": 7,
+            "title": "Fix sync", "html_url": "https://github.com/org/api/issues/7", "updated_at": "2026-11-10T00:00:00Z",
+            "trigger": { "id": 9, "author_login": "lam", "author_avatar_url": "", "body": "@me check this", "html_url": "",
+                         "created_at": "2026-11-10T00:00:00Z", "review_comment": false, "path": null, "source": "comment" },
+            "newer_comments": 0, "answered": false, "answered_at": null,
+            "project_id": "p1", "repo_id": "r1", "project_name": "API", "existing_run_id": null, "existing_run_status": null
+        });
+        for (k, val) in over.as_object().unwrap() {
+            v[k] = val.clone();
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// Same text as `checkGoal` in src/lib/githubMentions.ts (see its test).
+    #[test]
+    fn check_goal_matches_the_desktop() {
+        assert_eq!(
+            check_goal("  Trả lời bằng tiếng Việt.\n", &item(serde_json::json!({}))),
+            "Trả lời bằng tiếng Việt.\n\n---\nGitHub: org/api Issue #7 — \"Fix sync\"\n@lam → @me: https://github.com/org/api/issues/7\n\n> @me check this",
+        );
+        let mut pr = item(serde_json::json!({ "kind": "PullRequest" }));
+        let t = pr.trigger.as_mut().unwrap();
+        t.html_url = "https://c/1".into();
+        t.body = String::new();
+        assert_eq!(check_goal("x", &pr), "x\n\n---\nGitHub: org/api PR #7 — \"Fix sync\"\n@lam → @me: https://c/1");
+        assert_eq!(check_title(&pr), "Mention · #7 · @lam · Fix sync");
     }
 }

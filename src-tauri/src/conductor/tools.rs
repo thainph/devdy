@@ -182,24 +182,35 @@ fn path_pr_ref(path: &str) -> Option<(String, &str)> {
     }
 }
 
-/// The PR a review worker works on, mapped the way the PR Inbox maps it, so
-/// the inbox shows the worker as that PR's review.
-struct PrTarget {
-    /// `owner/repo#n`, lowercased (the inbox's `pr_key`).
+/// Which inbox a worker's GitHub item comes from, so that inbox shows the
+/// worker as the item's session.
+#[derive(Clone, Copy, PartialEq)]
+enum ItemSource {
+    /// PR Inbox: the worker is the PR's review (`review_pr` run).
+    PrInbox,
+    /// GitHub Mentions: the worker is the mention's "Check with AI" session.
+    Mention,
+}
+
+/// The issue / PR a worker works on, mapped to the project tracking its repo.
+struct ItemTarget {
+    source: ItemSource,
+    /// PR Inbox: `owner/repo#n` lowercased (its `pr_key`); Mentions: the mention key.
     key: String,
+    /// `owner/repo#n`, for messages.
+    label: String,
     project_id: String,
     repo_id: String,
     number: u64,
-    /// The account asked to review it (from the inbox), else the project's default.
+    is_pr: bool,
+    /// The account asked to review / tagged, else the project's default.
     account_id: Option<String>,
     title: String,
+    mention: Option<crate::github_mentions::MentionItem>,
 }
 
-async fn resolve_pr(db: &Db, raw: &str) -> Result<PrTarget, String> {
-    let (owner, repo, number) = parse_pr_ref(raw)
-        .ok_or_else(|| "`pr` must be a GitHub PR URL or owner/repo#number".to_string())?;
-    let key = format!("{}/{}#{}", owner.to_lowercase(), repo.to_lowercase(), number);
-    // Same rule as the inbox: the first tracked repo row (oldest) wins.
+/// The first tracked repo row (oldest) wins, the rule both inboxes use.
+async fn tracking_repo(db: &Db, owner: &str, repo: &str) -> Result<(String, String), String> {
     let row = sqlx::query(
         "SELECT id, project_id FROM repos
          WHERE lower(github_owner) = ? AND lower(github_repo) = ?
@@ -211,39 +222,115 @@ async fn resolve_pr(db: &Db, raw: &str) -> Result<PrTarget, String> {
     .await
     .map_err(|e| e.to_string())?
     .ok_or_else(|| format!("not_mapped: {owner}/{repo} is not tracked by any Devdy project — add it with repos_add first"))?;
+    Ok((row.get("id"), row.get("project_id")))
+}
+
+async fn resolve_pr(db: &Db, raw: &str) -> Result<ItemTarget, String> {
+    let (owner, repo, number) = parse_pr_ref(raw)
+        .ok_or_else(|| "`pr` must be a GitHub PR URL or owner/repo#number".to_string())?;
+    let key = format!("{}/{}#{}", owner.to_lowercase(), repo.to_lowercase(), number);
+    let (repo_id, project_id) = tracking_repo(db, &owner, &repo).await?;
     let cached = crate::pr_inbox::cached_item(&key);
-    Ok(PrTarget {
+    Ok(ItemTarget {
+        source: ItemSource::PrInbox,
+        label: key.clone(),
         key,
-        project_id: row.get("project_id"),
-        repo_id: row.get("id"),
+        project_id,
+        repo_id,
         number,
+        is_pr: true,
         account_id: cached.as_ref().map(|i| i.account_id.clone()),
         title: cached
             .as_ref()
             .map(crate::remote::pr::review_title)
             .unwrap_or_else(|| format!("PR #{number}")),
+        mention: None,
     })
 }
 
-/// A PR already being reviewed must not get a second review alongside. Checked
-/// under the worker start guard, so parallel spawns for one PR see each other.
-async fn ensure_pr_not_busy(db: &Db, pr: &PrTarget, own_run_id: &str) -> Result<(), String> {
-    let running: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM runs
-         WHERE type = 'review_pr' AND project_id = ? AND repo_id = ? AND ref_number = ?
-           AND status = 'running' AND id != ?
-         ORDER BY created_at DESC LIMIT 1",
-    )
-    .bind(&pr.project_id)
-    .bind(&pr.repo_id)
-    .bind(pr.number as i64)
-    .bind(own_run_id)
-    .fetch_optional(db)
-    .await
-    .map_err(|e| e.to_string())?;
-    match running {
-        Some(run_id) => Err(format!("pr_busy: {} is already being reviewed in run `{run_id}`", pr.key)),
-        None => Ok(()),
+/// A mention by its key (from mentions_list), or by `owner/repo#n` when exactly
+/// one listed mention is on that issue / PR.
+pub(crate) fn find_mention<'a>(
+    items: &'a [crate::github_mentions::MentionItem],
+    raw: &str,
+) -> Result<&'a crate::github_mentions::MentionItem, String> {
+    if let Some(m) = items.iter().find(|m| m.key == raw) {
+        return Ok(m);
+    }
+    let want = raw.trim_start_matches('#').to_lowercase();
+    let hits: Vec<_> = items
+        .iter()
+        .filter(|m| m.number.is_some_and(|n| format!("{}/{}#{}", m.owner, m.repo, n).to_lowercase() == want))
+        .collect();
+    match hits.as_slice() {
+        [m] => Ok(m),
+        [] => Err(format!("unknown mention `{raw}` — pass a key from mentions_list")),
+        _ => Err(format!("ambiguous mention `{raw}`: several accounts were tagged there — pass its key")),
+    }
+}
+
+async fn resolve_mention(db: &Db, raw: &str) -> Result<ItemTarget, String> {
+    let items = crate::github_mentions::cached_items();
+    let m = find_mention(&items, raw)?.clone();
+    let number = m
+        .number
+        .ok_or_else(|| format!("mention `{}` is on a {}: only issues and PRs can get a session", m.key, m.kind))?;
+    let label = format!("{}/{}#{}", m.owner, m.repo, number);
+    // The inbox's mapping, else look it up (it may predate a repo just added).
+    let (repo_id, project_id) = match (&m.repo_id, &m.project_id) {
+        (Some(r), Some(p)) => (r.clone(), p.clone()),
+        _ => tracking_repo(db, &m.owner, &m.repo).await?,
+    };
+    Ok(ItemTarget {
+        source: ItemSource::Mention,
+        key: m.key.clone(),
+        label,
+        project_id,
+        repo_id,
+        number,
+        is_pr: m.kind == "PullRequest",
+        account_id: Some(m.account_id.clone()),
+        title: crate::github_mentions::check_title(&m),
+        mention: Some(m),
+    })
+}
+
+/// An item already being worked on must not get a second session alongside.
+/// Checked under the worker start guard, so parallel spawns see each other.
+async fn ensure_item_not_busy(db: &Db, item: &ItemTarget, own_run_id: &str) -> Result<(), String> {
+    let running: Option<String> = match item.source {
+        ItemSource::PrInbox => sqlx::query_scalar(
+            "SELECT id FROM runs
+             WHERE type = 'review_pr' AND project_id = ? AND repo_id = ? AND ref_number = ?
+               AND status = 'running' AND id != ?
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(&item.project_id)
+        .bind(&item.repo_id)
+        .bind(item.number as i64)
+        .bind(own_run_id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?,
+        ItemSource::Mention => match crate::github_mentions::load_run_links(db).await.remove(&item.key) {
+            Some(run_id) if run_id != own_run_id => sqlx::query_scalar(
+                "SELECT id FROM runs WHERE id = ? AND status = 'running'",
+            )
+            .bind(&run_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?,
+            _ => None,
+        },
+    };
+    match (running, item.source) {
+        (Some(run_id), ItemSource::PrInbox) => {
+            Err(format!("pr_busy: {} is already being reviewed in run `{run_id}`", item.label))
+        }
+        (Some(run_id), ItemSource::Mention) => {
+            Err(format!("mention_busy: the mention on {} is already being checked in run `{run_id}`", item.label))
+        }
+        (None, _) => Ok(()),
     }
 }
 
@@ -272,17 +359,20 @@ async fn session_spawn(
         .session(conductor_run_id)
         .ok_or_else(|| "unknown session".to_string())?;
 
-    // A review worker may go without a prompt: it then runs the PR Inbox's review prompt.
+    // A worker on a PR / mention may go without a prompt: it then runs that
+    // inbox's prompt (review / "Check with AI").
     let prompt = arg_str(&args, "prompt");
     let pr_ref = arg_str(&args, "pr");
-    if prompt.is_none() && pr_ref.is_none() {
+    let mention_ref = arg_str(&args, "mention");
+    let todo_ref = arg_str(&args, "todo_id");
+    if [&todo_ref, &pr_ref, &mention_ref].iter().filter(|a| a.is_some()).count() > 1 {
+        return Err("pass only one of `todo_id`, `pr` and `mention`".to_string());
+    }
+    if prompt.is_none() && pr_ref.is_none() && mention_ref.is_none() {
         return Err("`prompt` is required".to_string());
     }
-    if pr_ref.is_some() && arg_str(&args, "todo_id").is_some() {
-        return Err("pass either `todo_id` or `pr`, not both".to_string());
-    }
-    let role_label = arg_str(&args, "role_label")
-        .unwrap_or_else(|| if pr_ref.is_some() { "reviewer" } else { "worker" }.to_string());
+    let default_role = if pr_ref.is_some() { "reviewer" } else if mention_ref.is_some() { "mention" } else { "worker" };
+    let role_label = arg_str(&args, "role_label").unwrap_or_else(|| default_role.to_string());
     let instruction = arg_str(&args, "instruction");
     // Passed through as the worker's model override. `start_run_inner` resolves it
     // against the WORKER's engine (which may differ from the conductor's) and drops
@@ -301,27 +391,40 @@ async fn session_spawn(
 
     // The worker can work on a todo, in its own worktree. A worker never runs
     // outside its todo's project (see `worker_project`).
-    let todo = match arg_str(&args, "todo_id") {
-        Some(id) => Some(crate::commands::todos::get_todo(&db, &id).await?),
+    let todo = match &todo_ref {
+        Some(id) => Some(crate::commands::todos::get_todo(&db, id).await?),
         None => None,
     };
     let explicit = match arg_str(&args, "project") {
         Some(p) => Some(resolve_project(&db, &p).await?),
         None => None,
     };
-    // A PR pins the worker to the project the PR Inbox maps it to, like a todo.
-    let pr = match &pr_ref {
-        Some(r) => Some(resolve_pr(&db, r).await?),
-        None => None,
+    // A PR / mention pins the worker to the project tracking its repo, like a todo.
+    let item = match (&pr_ref, &mention_ref) {
+        (Some(r), _) => Some(resolve_pr(&db, r).await?),
+        (_, Some(r)) => Some(resolve_mention(&db, r).await?),
+        _ => None,
     };
     let pinned = todo
         .as_ref()
         .map(|t| (t.id.as_str(), t.project_id.as_deref()))
-        .or_else(|| pr.as_ref().map(|p| (p.key.as_str(), Some(p.project_id.as_str()))));
+        .or_else(|| item.as_ref().map(|i| (i.key.as_str(), Some(i.project_id.as_str()))));
     let project_id = worker_project(&session.project_id, pinned, explicit.as_deref())?;
-    if let Some(pr) = &pr {
-        ensure_pr_not_busy(&db, pr, "").await?;
+    if let Some(item) = &item {
+        ensure_item_not_busy(&db, item, "").await?;
     }
+    // A mention's first message always carries the mention itself; the
+    // conductor's prompt (if any) replaces only the instruction.
+    let prompt = match item.as_ref().and_then(|i| i.mention.as_ref()) {
+        Some(m) => {
+            let instruction = match &prompt {
+                Some(p) => p.clone(),
+                None => crate::github_mentions::check_prompt(&db).await?,
+            };
+            Some(crate::github_mentions::check_goal(&instruction, m))
+        }
+        None => prompt,
+    };
     let use_worktree = args.get("worktree").and_then(|v| v.as_bool()).unwrap_or(false);
     // Prepared before taking the start guard: fetch + setup can take minutes and
     // must not hold up other spawns.
@@ -333,7 +436,7 @@ async fn session_spawn(
         let hint = todo
             .as_ref()
             .map(|t| t.text.clone())
-            .or_else(|| pr.as_ref().map(|p| p.title.clone()))
+            .or_else(|| item.as_ref().map(|i| i.title.clone()))
             .unwrap_or_else(|| role_label.clone());
         let hint = hint.lines().next().unwrap_or("").to_string();
         match crate::worktrees::create(&state.app, &db, &project_id, &hint, todo.as_ref().map(|t| t.id.as_str())).await {
@@ -353,22 +456,34 @@ async fn session_spawn(
         }
     };
 
-    // A review worker is a `review_pr` run, exactly like the inbox's "Review":
-    // the PR is fetched into its task file now (network — before the start guard).
-    let review_run = match &pr {
-        Some(p) => {
-            let fetched = crate::commands::github::fetch_pr(
-                state.app.state::<Db>(),
-                p.project_id.clone(),
-                p.repo_id.clone(),
-                p.number,
-                None,
-                // Review even when no linked issue can be resolved.
-                Some(true),
-                Some(p.title.clone()),
-                p.account_id.clone(),
-            )
-            .await;
+    // A worker on a PR / mention is a `review_pr` / `analyze_issue` run, exactly
+    // like the inbox's "Review" / "Check with AI": the item is fetched into its
+    // task file now (network — before the start guard).
+    let review_run = match &item {
+        Some(i) => {
+            let fetched = if i.is_pr {
+                crate::commands::github::fetch_pr(
+                    state.app.state::<Db>(),
+                    i.project_id.clone(),
+                    i.repo_id.clone(),
+                    i.number,
+                    None,
+                    // Review even when no linked issue can be resolved.
+                    Some(true),
+                    Some(i.title.clone()),
+                    i.account_id.clone(),
+                )
+                .await
+            } else {
+                crate::commands::github::fetch_issue(
+                    state.app.state::<Db>(),
+                    i.project_id.clone(),
+                    i.repo_id.clone(),
+                    i.number,
+                    i.account_id.clone(),
+                )
+                .await
+            };
             match fetched {
                 Ok(run) => Some(run.id),
                 Err(e) => {
@@ -395,8 +510,8 @@ async fn session_spawn(
             return Err(e);
         }
     };
-    if let (Some(p), Some(id)) = (&pr, &review_run) {
-        if let Err(e) = ensure_pr_not_busy(&db, p, id).await {
+    if let (Some(i), Some(id)) = (&item, &review_run) {
+        if let Err(e) = ensure_item_not_busy(&db, i, id).await {
             drop_review_run(db.clone(), review_run).await;
             drop_worktree(db.clone(), worktree).await;
             return Err(e);
@@ -428,12 +543,13 @@ async fn session_spawn(
     }
 
     let inserted = match &review_run {
-        // The review run becomes the worker: it keeps its PR title.
+        // The fetched run becomes the worker, titled like the inbox titles it.
         Some(id) => sqlx::query(
-            "UPDATE runs SET engine = ?, role = 'worker', conductor_run_id = ?, system_instruction = ?, worktree_path = ?
+            "UPDATE runs SET engine = ?, title = ?, role = 'worker', conductor_run_id = ?, system_instruction = ?, worktree_path = ?
              WHERE id = ?",
         )
         .bind(&engine)
+        .bind(item.as_ref().map(|i| i.title.as_str()))
         .bind(conductor_run_id)
         .bind(&instruction)
         .bind(worktree.as_ref().map(|w| w.path.as_str()))
@@ -486,7 +602,7 @@ async fn session_spawn(
         run_id: worker_id.clone(),
         engine_override: Some(engine.clone()),
         permission_mode_override: permission_mode,
-        // None on a review worker: the inbox's review prompt.
+        // None on a PR worker: the PR Inbox's review prompt.
         prompt_override: prompt.clone(),
         model_override: model,
         images: Vec::new(),
@@ -514,9 +630,15 @@ async fn session_spawn(
         drop_worktree(db.clone(), worktree).await;
         return Err(e);
     }
-    // The inbox shows the PR as under review right away, without a refetch.
-    if let Some(p) = &pr {
-        crate::pr_inbox::link_run(&state.app, &p.key, &worker_id);
+    // The inbox shows the item's session right away, without a refetch.
+    match item.as_ref().map(|i| (i.source, i.key.clone())) {
+        Some((ItemSource::PrInbox, key)) => crate::pr_inbox::link_run(&state.app, &key, &worker_id),
+        Some((ItemSource::Mention, key)) => {
+            if let Err(e) = crate::github_mentions::link_run(&state.app, &db, key, worker_id.clone()).await {
+                eprintln!("conductor: linking mention to worker {worker_id} failed: {e}");
+            }
+        }
+        None => {}
     }
 
     // The model the worker actually runs on: a pick from the other engine was
@@ -533,7 +655,7 @@ async fn session_spawn(
         state,
         conductor_run_id,
         "spawn",
-        json!({ "worker_id": worker_id, "role_label": role_label, "engine": engine, "model": model, "project_id": project_id, "todo_id": todo.as_ref().map(|t| t.id.clone()), "pr": pr.as_ref().map(|p| p.key.clone()) }),
+        json!({ "worker_id": worker_id, "role_label": role_label, "engine": engine, "model": model, "project_id": project_id, "todo_id": todo.as_ref().map(|t| t.id.clone()), "pr": pr_key(&item), "mention": mention_key(&item) }),
     )
     .await;
 
@@ -545,14 +667,29 @@ async fn session_spawn(
         "status": "running",
         "project_id": project_id,
         "todo_id": todo.as_ref().map(|t| t.id.clone()),
-        "pr": pr.as_ref().map(|p| p.key.clone()),
+        "pr": pr_key(&item),
+        "mention": mention_key(&item),
         "worktree": worktree.as_ref().map(|w| json!({ "path": w.path, "branch": w.branch, "base": w.base_ref })),
         "worktree_skipped": worktree_skipped,
     }))
 }
 
+fn pr_key(item: &Option<ItemTarget>) -> Option<String> {
+    item.as_ref().filter(|i| i.source == ItemSource::PrInbox).map(|i| i.key.clone())
+}
+
+fn mention_key(item: &Option<ItemTarget>) -> Option<String> {
+    item.as_ref().filter(|i| i.source == ItemSource::Mention).map(|i| i.key.clone())
+}
+
 async fn session_list(state: &HttpState, conductor_run_id: &str) -> Result<Value, String> {
     let db = db(state);
+    // run id -> mention key (the mentions' links are kept by mention).
+    let mentions: std::collections::HashMap<String, String> = crate::github_mentions::load_run_links(&db)
+        .await
+        .into_iter()
+        .map(|(key, run)| (run, key))
+        .collect();
     let rows = sqlx::query(
         "SELECT r.id, r.title, r.status, r.finished_at, r.engine, r.model, r.role, p.name AS project, w.branch AS worktree_branch,
                 CASE WHEN r.type = 'review_pr' THEN lower(rp.github_owner) || '/' || lower(rp.github_repo) || '#' || r.ref_number END AS pr,
@@ -582,6 +719,7 @@ async fn session_list(state: &HttpState, conductor_run_id: &str) -> Result<Value
                 "project": r.get::<String, _>("project"),
                 "todo_id": r.get::<Option<String>, _>("todo_id"),
                 "pr": r.get::<Option<String>, _>("pr"),
+                "mention": mentions.get(&id),
                 "worktree_branch": r.get::<Option<String>, _>("worktree_branch"),
             });
             with_awaiting_permission(entry, &id)
@@ -1435,6 +1573,26 @@ mod pr_ref_tests {
         for bad in ["", "acme/web", "web#3", "acme/web#x", "acme/web#0", "https://github.com/acme/web/issues/3", "a/b/c#1"] {
             assert_eq!(parse_pr_ref(bad), None, "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod find_mention_tests {
+    use super::find_mention;
+    use crate::github_mentions::tests::item;
+    use serde_json::json;
+
+    #[test]
+    fn by_key_or_by_a_unique_ref() {
+        let items = vec![
+            item(json!({})),
+            item(json!({ "key": "a1:2", "repo": "web", "number": 3 })),
+            item(json!({ "key": "a2:2", "account_id": "a2", "repo": "web", "number": 3 })),
+        ];
+        assert_eq!(find_mention(&items, "a1:2").unwrap().key, "a1:2");
+        assert_eq!(find_mention(&items, "Org/API#7").unwrap().key, "a1:1");
+        assert!(find_mention(&items, "org/web#3").unwrap_err().starts_with("ambiguous"));
+        assert!(find_mention(&items, "org/web#9").unwrap_err().starts_with("unknown"));
     }
 }
 

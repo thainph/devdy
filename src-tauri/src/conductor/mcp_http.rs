@@ -331,13 +331,14 @@ fn tool_specs() -> Value {
                 "type": "object",
                 "properties": {
                     "role_label": { "type": "string", "description": "Short label for this worker's role, e.g. 'implementer'." },
-                    "prompt": { "type": "string", "description": "The worker's first task message. Optional with `pr` (default: the PR Inbox's review prompt)." },
+                    "prompt": { "type": "string", "description": "The worker's first task message. Optional with `pr` (default: the PR Inbox's review prompt) or `mention` (default: the Mentions' \"Check with AI\" prompt; the mention itself is always appended)." },
                     "instruction": { "type": "string", "description": "Optional role/system framing appended to the worker's system prompt." },
                     "engine": { "type": "string", "enum": ["claude", "codex"], "description": "Engine for the worker. Defaults to project default." },
                     "model": { "type": "string", "description": "Optional model id (see session_models). Must belong to the worker's engine; a mismatched id is ignored and the worker uses that engine's global default model. Omit to use the global default. The result's `model` is the one the worker actually runs on." },
                     "permission_mode": { "type": "string", "enum": ["default", "acceptEdits", "bypassPermissions", "plan"], "description": "Worker permission mode. Defaults to the project's default; the human answers any prompts in the permission drawer." },
                     "todo_id": { "type": "string", "description": "Devdy todo the worker works on: runs in the todo's project, links the todo and keeps its status in step." },
-                    "pr": { "type": "string", "description": "GitHub PR to review (URL or owner/repo#number, e.g. from pr_inbox_list). The worker becomes that PR's review session: it runs in the project tracking the repo with the PR fetched into its task file, and the PR Inbox shows it as under review. Not with `todo_id`." },
+                    "pr": { "type": "string", "description": "GitHub PR to review (URL or owner/repo#number, e.g. from pr_inbox_list). The worker becomes that PR's review session: it runs in the project tracking the repo with the PR fetched into its task file, and the PR Inbox shows it as under review. Not with `todo_id` / `mention`." },
+                    "mention": { "type": "string", "description": "GitHub mention to work on: its `key` from mentions_list (or owner/repo#number when only one listed mention is there). The worker becomes that mention's \"Check with AI\" session: it runs in the project tracking the repo with the issue / PR fetched into its task file, and GitHub Mentions shows it linked. Not with `todo_id` / `pr`." },
                     "project": { "type": "string", "description": "Project id or name to run the worker in (default: the todo's project, else yours)." },
                     "worktree": { "type": "boolean", "description": "Run in a fresh git worktree of the project (own branch from the latest remote base) so workers can edit one repo in parallel." }
                 },
