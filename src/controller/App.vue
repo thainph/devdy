@@ -716,6 +716,7 @@ function openRun(id: string, pushLayer = true): void {
   // Opening it marks it seen on the Host (`open_run`), for every device.
   draftProjectId.value = null
   store.setActiveRun(id)
+  store.clearAttention(id)
   conn.value?.openRun(id, store.historyQuery(id))
   if (pushLayer) navPush('run')
 }
@@ -827,6 +828,8 @@ const workerTitles = computed(() => {
 })
 
 function refreshRuns(): void {
+  // The reply re-sends every active liveness notice.
+  if (conn.value?.isActive) store.clearAttention()
   conn.value?.sendCommand(listRunsCmd())
   conn.value?.sendCommand(listProjectsCmd())
 }
@@ -1099,7 +1102,10 @@ watch(
       openRun(brid)
     } else {
       if (plan.show) store.setActiveRun(plan.show)
-      if (plan.reopen) c.openRun(plan.reopen, store.historyQuery(plan.reopen))
+      if (plan.reopen) {
+        store.clearAttention(plan.reopen)
+        c.openRun(plan.reopen, store.historyQuery(plan.reopen))
+      }
     }
     syncInbox()
     if (hasData.value) data.reload()

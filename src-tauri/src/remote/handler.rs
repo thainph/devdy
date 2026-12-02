@@ -1043,7 +1043,21 @@ async fn handle_list_runs(ctx: &HandlerCtx) {
         ctx.list_filter(),
     )
     .await;
+    // The run list's warning dots: every active notice this Controller may see.
+    send_active_attention(ctx, ctx.list_filter()).await;
     accept(ctx, action, None, None).await;
+}
+
+/// Re-send the liveness notices active right now (the Controller clears its
+/// copy when it asks, so one that cleared while it was away is gone).
+async fn send_active_attention(ctx: &HandlerCtx, run_id: Option<&str>) {
+    use tauri::Manager;
+    let Some(bus) = ctx.app.try_state::<crate::remote::RemoteBus>() else {
+        return;
+    };
+    for ev in bus.active_attention(run_id) {
+        send_payload(ctx, crate::remote::forwarder::to_payload(ev)).await;
+    }
 }
 
 /// Re-send every permission prompt still open on this Host as ordinary
@@ -1107,6 +1121,8 @@ async fn handle_open_run(ctx: &HandlerCtx, cmd: &CmdPayload) {
         replay_for(ctx, cmd, &run_id, &path).await;
     }
     send_run_meta_for(ctx, &run_id).await;
+    // The Controller dropped this run's notices when it asked: re-send the live ones.
+    send_active_attention(ctx, Some(&run_id)).await;
     send_plan_usage(&ctx.db, &ctx.session, &ctx.room_id, &ctx.out, &ctx.seq, &run_id).await;
     send_project_file_list(
         &ctx.db,

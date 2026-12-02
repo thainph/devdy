@@ -9,6 +9,8 @@
 //! there is ZERO cost on the local run path when remote is disabled.
 
 use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
 /// One run event tapped at `drain_sidecar`. Mirrors the three frontend channels.
@@ -81,19 +83,57 @@ impl RemoteRunEvent {
 #[derive(Clone)]
 pub struct RemoteBus {
     tx: broadcast::Sender<RemoteRunEvent>,
+    /// The liveness notices active right now, per run and key: events alone
+    /// leave a Controller that was away (or re-opens a run) with stale ones.
+    attention: Arc<Mutex<HashMap<String, BTreeMap<String, RemoteRunEvent>>>>,
 }
 
 impl RemoteBus {
     /// Create a bus with a bounded ring buffer.
     pub fn new() -> Self {
         let (tx, _rx) = broadcast::channel(1024);
-        RemoteBus { tx }
+        RemoteBus { tx, attention: Arc::default() }
     }
 
     /// Publish an event. No-op when there are no subscribers (remote disabled).
     pub fn publish(&self, event: RemoteRunEvent) {
+        self.track_attention(&event);
         // Ignore the "no receivers" error — that is the normal disabled state.
         let _ = self.tx.send(event);
+    }
+
+    /// Keep the active-notice snapshot in step (also while no one listens, so a
+    /// Controller connecting later still gets it).
+    fn track_attention(&self, event: &RemoteRunEvent) {
+        let mut map = self.attention.lock().unwrap_or_else(|p| p.into_inner());
+        match event {
+            RemoteRunEvent::Attention { run_id, key, active: true, .. } => {
+                map.entry(run_id.clone()).or_default().insert(key.clone(), event.clone());
+            }
+            RemoteRunEvent::Attention { run_id, key, active: false, .. } => {
+                if let Some(run) = map.get_mut(run_id) {
+                    run.remove(key);
+                    if run.is_empty() {
+                        map.remove(run_id);
+                    }
+                }
+            }
+            // A finished run has nothing left to warn about.
+            RemoteRunEvent::Done { run_id, .. } => {
+                map.remove(run_id);
+            }
+            _ => {}
+        }
+    }
+
+    /// The active notices (as their `active` events) of `run_id`, or of every
+    /// run when `None`.
+    pub fn active_attention(&self, run_id: Option<&str>) -> Vec<RemoteRunEvent> {
+        let map = self.attention.lock().unwrap_or_else(|p| p.into_inner());
+        match run_id {
+            Some(id) => map.get(id).map(|r| r.values().cloned().collect()).unwrap_or_default(),
+            None => map.values().flat_map(|r| r.values().cloned()).collect(),
+        }
     }
 
     /// Subscribe to the live stream (called by the forwarder when a room opens).
@@ -105,5 +145,55 @@ impl RemoteBus {
 impl Default for RemoteBus {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn notice(run: &str, key: &str, active: bool) -> RemoteRunEvent {
+        RemoteRunEvent::Attention {
+            run_id: run.into(),
+            key: key.into(),
+            active,
+            kind: if active { "quiet".into() } else { String::new() },
+            message: String::new(),
+            params: Value::Null,
+        }
+    }
+
+    fn keys(events: &[RemoteRunEvent]) -> Vec<String> {
+        let mut out: Vec<String> = events
+            .iter()
+            .filter_map(|e| match e {
+                RemoteRunEvent::Attention { run_id, key, .. } => Some(format!("{run_id}/{key}")),
+                _ => None,
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn attention_snapshot_follows_notices_clears_and_done() {
+        let bus = RemoteBus::new();
+        bus.publish(notice("r1", "quiet", true));
+        bus.publish(notice("r1", "tool", true));
+        bus.publish(notice("r2", "quiet", true));
+        assert_eq!(keys(&bus.active_attention(Some("r1"))), ["r1/quiet", "r1/tool"]);
+        bus.publish(notice("r1", "quiet", false));
+        assert_eq!(keys(&bus.active_attention(Some("r1"))), ["r1/tool"]);
+        bus.publish(RemoteRunEvent::Done { run_id: "r1".into(), status: "done".into() });
+        assert!(bus.active_attention(Some("r1")).is_empty());
+        assert_eq!(keys(&bus.active_attention(None)), ["r2/quiet"]);
+    }
+
+    #[test]
+    fn a_renewed_notice_replaces_the_old_one() {
+        let bus = RemoteBus::new();
+        bus.publish(notice("r1", "quiet", true));
+        bus.publish(notice("r1", "quiet", true));
+        assert_eq!(bus.active_attention(None).len(), 1);
     }
 }

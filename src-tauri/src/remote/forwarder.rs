@@ -77,7 +77,7 @@ pub(crate) fn seal_stream(
 }
 
 /// Map a tapped [`RemoteRunEvent`] to the wire [`StreamPayload`].
-fn to_payload(ev: RemoteRunEvent) -> StreamPayload {
+pub(crate) fn to_payload(ev: RemoteRunEvent) -> StreamPayload {
     match ev {
         RemoteRunEvent::Event { run_id, event } => StreamPayload::Stream { run_id, event },
         RemoteRunEvent::Output {

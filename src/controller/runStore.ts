@@ -754,6 +754,18 @@ export function createRunStore(opts: { cache?: HistoryCache } = {}) {
     if (run) run.loadingOlder = false
   }
 
+  /** Forget the liveness notices of `runId` (or all): done right before asking
+   * the Host (`open_run` / `list_runs`), which re-sends the ones still active. */
+  function clearAttention(runId?: string): void {
+    if (runId === undefined) {
+      state.attentionByRun = {}
+    } else if (state.attentionByRun[runId]) {
+      const next = { ...state.attentionByRun }
+      delete next[runId]
+      state.attentionByRun = next
+    }
+  }
+
   /** Tie the on-device cache to Host `fp` (wiping another Host's transcripts). */
   function bindCacheHost(fp: string): Promise<void> {
     return cache.bindHost(fp).then(() => {
@@ -935,6 +947,7 @@ export function createRunStore(opts: { cache?: HistoryCache } = {}) {
     requestOlder,
     olderFailed,
     clearCache,
+    clearAttention,
     bindCacheHost,
   }
 }
