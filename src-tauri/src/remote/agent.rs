@@ -1302,6 +1302,8 @@ async fn try_authenticate_first_frame(
     let push = has_feature(crate::remote::protocol::FEATURE_PUSH);
     let focus = has_feature(crate::remote::protocol::FEATURE_FOCUS);
     let pr = has_feature(crate::remote::protocol::FEATURE_PR);
+    let mentions = has_feature(crate::remote::protocol::FEATURE_MENTIONS);
+    let slack = has_feature(crate::remote::protocol::FEATURE_SLACK);
     tracing::info!(
         event = "remote_client_features",
         room_id = %room_id,
@@ -1311,6 +1313,8 @@ async fn try_authenticate_first_frame(
         push = push,
         focus = focus,
         pr = pr,
+        mentions = mentions,
+        slack = slack,
     );
     // A phone that just authenticated is on screen (it reports otherwise with
     // `push_visibility`).
@@ -1402,14 +1406,18 @@ async fn try_authenticate_first_frame(
         focus,
         push,
         pr,
+        mentions,
+        slack,
         push_session_tag: crate::remote::push::session_tag(&session_secret),
         live_todos: Default::default(),
         live_lists: Default::default(),
         live_pr: Default::default(),
+        live_mentions: Default::default(),
     });
     crate::remote::focus::start_live_todos(&ctx);
     crate::remote::live_lists::start_live_lists(&ctx);
     crate::remote::pr::start_live_pr_inbox(&ctx);
+    crate::remote::mentions::start_live_mentions(&ctx);
     *room_ctx = Some(ctx.clone());
 
     // Dispatch the first (already-decrypted) frame as a normal command.

@@ -503,6 +503,33 @@ pub enum StreamPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    // ---- GitHub Mentions ([`FEATURE_MENTIONS`]) ----
+    /// The user's GitHub mentions from the Host's cache. Pushed on
+    /// `mentions_list` and after every fetch.
+    Mentions {
+        items: Vec<MentionWire>,
+        /// When the list was fetched; None before the first fetch.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fetched_at: Option<String>,
+        /// A fetch is running; a fresh `mentions` follows when it ends.
+        #[serde(default)]
+        refreshing: bool,
+        /// Labels of the accounts whose fetch failed.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed_accounts: Vec<String>,
+        /// The last fetch failed (a short code, never the error text).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    // ---- Slack Threads ([`FEATURE_SLACK`]) ----
+    /// The Slack threads list; pushed on `slack_threads_list`.
+    SlackThreadList {
+        threads: Vec<SlackThreadSummaryWire>,
+    },
+    /// One Slack thread's full detail; pushed on `slack_thread_get`.
+    SlackThreadDetail {
+        thread: Option<SlackThreadDetailWire>,
+    },
 }
 
 /// One PR of the inbox as the Controller sees it. No account ids or repo ids:
@@ -539,6 +566,82 @@ pub struct PrInboxInfo {
     pub existing_run_status: Option<String>,
     /// New commits landed after that review fetched the PR.
     pub updated_since_review: bool,
+}
+
+/// One GitHub mention as the Controller sees it (no account / repo ids).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MentionWire {
+    /// `{account_id}:{thread_id}` — what `mention_check_start` / `mention_dismiss` send back as `item_id`.
+    pub key: String,
+    pub account_label: String,
+    pub account_login: String,
+    /// `PullRequest` | `Issue` | `Discussion`
+    pub kind: String,
+    pub owner: String,
+    pub repo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u64>,
+    pub title: String,
+    pub html_url: String,
+    pub updated_at: String,
+    /// `reply` | `fyi` | `done`
+    pub category: String,
+    pub answered: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    /// The "Check with AI" session for this mention, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_run_status: Option<String>,
+    /// Snippet of the trigger comment body, for preview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_login: Option<String>,
+    /// `open` | `closed` | `merged`
+    pub state: String,
+}
+
+/// One Slack thread as the Controller sees it (a subset of `SlackThreadSummary`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SlackThreadSummaryWire {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    pub preview: String,
+    pub fetch_status: String,
+    pub new_count: i64,
+    pub reply_count: i64,
+    pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_at: Option<String>,
+}
+
+/// One Slack message as the Controller sees it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SlackMessageWire {
+    pub ts: String,
+    pub author_name: String,
+    /// Translated text when available, otherwise the raw text.
+    pub text: String,
+    pub posted_at: String,
+    pub is_bot: bool,
+}
+
+/// A Slack thread's full detail pushed by `slack_thread_get`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SlackThreadDetailWire {
+    #[serde(flatten)]
+    pub summary: SlackThreadSummaryWire,
+    pub messages: Vec<SlackMessageWire>,
 }
 
 /// One todo as the Controller sees it — no Focus fields (priority, estimate,
@@ -688,11 +791,21 @@ pub const FEATURE_PUSH: &str = "push";
 /// reviews (`pr_*`). Without it those actions are refused.
 pub const FEATURE_PR: &str = "pr";
 
+/// Feature flag a Controller advertises to browse GitHub mentions and start
+/// "Check with AI" sessions (`mentions_*`, `mention_*`). Without it those
+/// actions are refused.
+pub const FEATURE_MENTIONS: &str = "mentions";
+
+/// Feature flag a Controller advertises to browse and reply to Slack threads
+/// (`slack_*`). Without it those actions are refused.
+pub const FEATURE_SLACK: &str = "slack_threads";
+
 /// What this Host advertises in `session_token.host_features`: the data
 /// screens, the Inbox's `list_pending`, Always (`allow_always` /
-/// `deny_always`) from a Controller, Web Push, the Focus settings and the PR
-/// inbox, and runs' read state (`seen_at` + `run_seen`).
-pub const HOST_FEATURES: [&str; 7] = ["data", "inbox", "remember", "push", "focus", "pr", "seen"];
+/// `deny_always`) from a Controller, Web Push, the Focus settings, the PR
+/// inbox, runs' read state (`seen_at` + `run_seen`), GitHub mentions, and
+/// Slack threads.
+pub const HOST_FEATURES: [&str; 9] = ["data", "inbox", "remember", "push", "focus", "pr", "seen", "mentions", "slack_threads"];
 
 /// One slash command exposed to the Controller's composer palette.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -979,7 +1092,7 @@ mod tests {
             host_features: HOST_FEATURES.iter().map(|f| f.to_string()).collect(),
         })
         .unwrap();
-        assert_eq!(v["host_features"], serde_json::json!(["data", "inbox", "remember", "push", "focus", "pr", "seen"]));
+        assert_eq!(v["host_features"], serde_json::json!(["data", "inbox", "remember", "push", "focus", "pr", "seen", "mentions", "slack_threads"]));
     }
 
     #[test]

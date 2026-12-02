@@ -187,7 +187,9 @@
   "more": {
     "title": "More",
     "notes": "Notes",
-    "settings": "Settings"
+    "settings": "Settings",
+    "mentions": "GitHub Mentions",
+    "slack": "Slack Threads"
   },
   "confirm": {
     "disconnect": "Disconnect?",
@@ -363,6 +365,49 @@
       "failed": "The AI request failed — try again.",
       "invalid": "The host refused these settings (invalid values).",
       "no_source": "This link can't be read — check it and try again."
+    }
+  },
+  "mentions": {
+    "title": "GitHub Mentions",
+    "searchPlaceholder": "Search mentions",
+    "clearSearch": "Clear search",
+    "refresh": "Fetch from GitHub",
+    "refreshing": "Fetching…",
+    "fetchedAt": "Updated {age}",
+    "empty": "No GitHub mentions.",
+    "noResults": "No mentions match.",
+    "openOnGitHub": "Open on GitHub",
+    "checkAi": "Check with AI",
+    "viewSession": "View session",
+    "starting": "Starting…",
+    "accountsFailed": "Could not fetch for: {accounts}.",
+    "fetchFailed": "Could not fetch from GitHub.",
+    "category": {
+      "reply": "Needs reply",
+      "fyi": "FYI",
+      "done": "Done"
+    },
+    "errors": {
+      "busy": "Already starting a session for this mention.",
+      "not_found": "This mention is no longer cached — refresh the list.",
+      "not_mapped": "This repo is not in a Devdy project.",
+      "host_ack_timeout": "The desktop is working on it — check back soon."
+    }
+  },
+  "slack": {
+    "title": "Slack Threads",
+    "empty": "No Slack threads.",
+    "noResults": "No threads match.",
+    "refresh": "Refresh thread",
+    "refreshing": "Refreshing…",
+    "sendReply": "Send reply",
+    "replyPlaceholder": "Type a reply…",
+    "back": "Back",
+    "newMessages": "{count} new",
+    "errors": {
+      "busy": "Already working on this thread.",
+      "reply_failed": "Could not send reply.",
+      "host_ack_timeout": "The desktop is working on it."
     }
   },
   "prs": {
