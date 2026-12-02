@@ -155,7 +155,7 @@ impl HandlerCtx {
 
     /// The run a run-scoped read applies to: what the command named, else the
     /// run the Controller is currently viewing, else the linked run.
-    async fn target_run(&self, cmd: &CmdPayload) -> String {
+    pub(super) async fn target_run(&self, cmd: &CmdPayload) -> String {
         if let Some(rid) = cmd.run_id.clone().filter(|r| !r.trim().is_empty()) {
             return rid;
         }
@@ -166,7 +166,7 @@ impl HandlerCtx {
     }
 
     /// Whether this session may act on `run_id` at all.
-    async fn may_touch(&self, run_id: &str) -> bool {
+    pub(super) async fn may_touch(&self, run_id: &str) -> bool {
         if self.multi_run {
             // Device approval is the trust boundary (SRS BR-005 v1.1): any run
             // the Host actually has is fair game.
@@ -447,6 +447,7 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         "close_run" => handle_close_run(ctx, &cmd).await,
         "list_pending" => handle_list_pending(ctx, &cmd).await,
         "run_seen" => handle_run_seen(ctx, &cmd).await,
+        "read_project_file" => crate::remote::files::handle(ctx, &cmd).await,
         // Unreachable: allow-list already gated. Defensive audit.
         _ => reject(ctx, action, run_id.as_deref(), RejectReason::NotAllowed).await,
     }

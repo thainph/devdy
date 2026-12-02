@@ -387,6 +387,33 @@ pub enum StreamPayload {
     /// A bounded listing of files under the bound run's project path (for
     /// @mention completion in the controller composer).
     ProjectFileList { run_id: String, files: Vec<String> },
+    /// One file a `read_project_file` asked for (host feature `file_read`),
+    /// matched to it by `request_id`. Exactly one of `content` (text),
+    /// `data_base64` (image) or `error` (a short code) is set; a `binary` file
+    /// carries neither.
+    ProjectFile {
+        run_id: String,
+        request_id: String,
+        /// The path as asked.
+        path: String,
+        /// Relative to the run's working directory, once resolved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rel_path: Option<String>,
+        #[serde(default)]
+        size: u64,
+        /// `text` | `image` | `binary`.
+        file_kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content: Option<String>,
+        #[serde(default)]
+        truncated: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mime: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data_base64: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Subscription plan-usage badges (Claude + Codex), mirrored from the desktop
     /// `BudgetBadge`. Each field is a serialized `stats::BudgetStatus` (or null
     /// when unavailable). Pushed on pairing and after each turn finishes.
@@ -741,9 +768,10 @@ pub const FEATURE_CONDUCTOR_WORKERS: &str = "conductor_workers";
 /// What this Host advertises in `session_token.host_features`: the data
 /// screens, the Inbox's `list_pending`, Always (`allow_always` /
 /// `deny_always`) from a Controller, Web Push, the Focus settings and the PR
-/// inbox, runs' read state (`seen_at` + `run_seen`) and conductor workers.
-pub const HOST_FEATURES: [&str; 8] =
-    ["data", "inbox", "remember", "push", "focus", "pr", "seen", FEATURE_CONDUCTOR_WORKERS];
+/// inbox, runs' read state (`seen_at` + `run_seen`), conductor workers and
+/// the file viewer.
+pub const HOST_FEATURES: [&str; 9] =
+    ["data", "inbox", "remember", "push", "focus", "pr", "seen", FEATURE_CONDUCTOR_WORKERS, "file_read"];
 
 /// One slash command exposed to the Controller's composer palette.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -990,6 +1018,10 @@ pub struct CmdPayload {
     /// `conductor_set_max_workers`: the new cap (clamped by the Host).
     #[serde(default)]
     pub max_workers: Option<i64>,
+    /// `read_project_file`: the file to open (relative to the run's working
+    /// directory, or absolute inside it).
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 /// The E2E handshake exchange (spec §3). Ephemeral public keys are NOT secret,
@@ -1036,7 +1068,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             v["host_features"],
-            serde_json::json!(["data", "inbox", "remember", "push", "focus", "pr", "seen", "conductor_workers"])
+            serde_json::json!(["data", "inbox", "remember", "push", "focus", "pr", "seen", "conductor_workers", "file_read"])
         );
     }
 

@@ -7,7 +7,7 @@
  * Backend-agnostic: state comes in as props; user intent goes out as events. The
  * parent (`App.vue`) wires events to the {@link ControllerConnection}.
  */
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   ArrowDown, ChevronLeft, WifiOff,
@@ -31,6 +31,10 @@ import type {
   RemoteDecision, SavedPromptInfo, SlashCommand,
 } from '../protocol'
 import type { OutboxEntry } from '../outbox'
+// B3: open files / changed files (state in the injected file store).
+import { lineAwareMatcher } from '@/lib/sessionChanges'
+import { FILE_STORE_KEY } from '../fileStore'
+import SessionFiles from './SessionFiles.vue'
 
 const props = defineProps<{
   /** The run (or draft) on screen; a change re-pins the view to the bottom. */
@@ -112,6 +116,12 @@ const shellStyle = computed(() =>
 )
 
 const isActive = computed(() => props.status === 'connected')
+
+const files = inject(FILE_STORE_KEY, null)
+const fileMatcher = computed(() => (files?.enabled() ? lineAwareMatcher(props.projectFiles) : undefined))
+function openUrl(url: string): void {
+  window.open(url, '_blank', 'noopener,noreferrer')
+}
 
 const statusLabel = computed(() => {
   switch (props.status) {
@@ -321,7 +331,11 @@ onUnmounted(() => {
             <p class="text-sm text-muted-foreground">{{ t('controller.session.disconnectedRetrying') }}</p>
           </div>
           <!-- Normal stream -->
-          <StreamLog v-else :entries="entries" :running="running" :render-text="renderText" />
+          <StreamLog
+            v-else
+            :entries="entries" :running="running" :render-text="renderText" :file-matcher="fileMatcher"
+            @open-file="(p, l) => files?.open(p, l)" @open-url="openUrl"
+          />
         </div>
       </main>
       <button
@@ -332,6 +346,9 @@ onUnmounted(() => {
         <ArrowDown class="h-3.5 w-3.5" :stroke-width="2" /> {{ t('controller.session.newest') }}
       </button>
     </div>
+
+    <!-- B3: changed-files chip, just above the composer / permission area. -->
+    <SessionFiles :run-key="runKey" :entries="entries" :render-text="renderText" />
 
     <!-- Permission prompt: bottom sheet overlay so the transcript isn't squeezed. -->
     <div v-if="pending" class="absolute inset-x-0 bottom-0 z-10">

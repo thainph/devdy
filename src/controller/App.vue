@@ -43,6 +43,7 @@ import { setAppearance } from './appearance'
 import { createPushStore } from './pushStore'
 import { createPrStore } from './prStore'
 import { CONDUCTOR_STRIP_KEY, createConductorStore } from './conductorStore'
+import { createFileStore, FILE_STORE_KEY } from './fileStore'
 import { focusOpenFromMessage, focusOpenFromSearch, withoutFocusOpen, type FocusOpen } from '@/lib/remotePush'
 import BottomTabBar, { type ControllerTab } from './components/BottomTabBar.vue'
 import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
@@ -103,6 +104,13 @@ const push = createPushStore((cmd, onAck) => conn.value?.sendCommand(cmd, onAck)
 const prs = createPrStore((cmd, onAck) => conn.value?.sendCommand(cmd, onAck) ?? false, describePrError)
 // A conductor's workers (host feature `conductor_workers`).
 const conductors = createConductorStore((cmd, onAck) => conn.value?.sendCommand(cmd, onAck) ?? false)
+// B3: the session's file viewer / changed files (read by SessionView via inject).
+const files = createFileStore(
+  (cmd, onAck) => conn.value?.sendCommand(cmd, onAck) ?? false,
+  () => store.state.activeRunId,
+  () => hostHas(conn.value?.state.hostFeatures.value ?? null, 'file_read'),
+)
+provide(FILE_STORE_KEY, files)
 const noteEditorOpen = ref(false)
 // The todo editor: closed (null), a new todo (`todo: null`) or an existing one.
 const todoEditor = ref<{ todo: TodoInfo | null; today: string } | null>(null)
@@ -417,6 +425,7 @@ function startConnection(secret: SecretSource | null): void {
   data.reset()
   prs.reset()
   conductors.reset()
+  files.reset()
   running.value = false
   sending.value = false
   const c = new ControllerConnection(link.value, secret, (p) => {
@@ -432,6 +441,7 @@ function startConnection(secret: SecretSource | null): void {
         if (view && view.status !== w.run_status) view.status = w.run_status
       }
     }
+    files.apply(p)
     if (p.kind === 'appearance') setAppearance(p)
   })
   conn.value = c
@@ -446,6 +456,7 @@ function disconnect(): void {
   data.reset()
   prs.reset()
   conductors.reset()
+  files.reset()
   noteEditorOpen.value = false
   todoEditor.value = null
   link.value = null

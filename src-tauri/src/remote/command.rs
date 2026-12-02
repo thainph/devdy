@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 45] = [
+pub const ALLOW_LIST: [&str; 46] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -81,6 +81,8 @@ pub const ALLOW_LIST: [&str; 45] = [
     "conductor_workers_list",
     "conductor_worker_cancel",
     "conductor_set_max_workers",
+    // Read-only file viewer, confined to the run's working directory.
+    "read_project_file",
 ];
 
 /// The conductor-worker actions: list a conductor's workers, stop one, change
@@ -185,7 +187,7 @@ pub fn is_allowed_action(action: &str) -> bool {
 /// Browsing costs the Controller several of these per screen (open a run: list
 /// + history + meta + usage + files). Charging them to the 30/min command
 /// budget would make normal navigation trip the abuse limiter.
-pub const READ_ONLY_ACTIONS: [&str; 22] = [
+pub const READ_ONLY_ACTIONS: [&str; 23] = [
     "request_history",
     "list_runs",
     "list_projects",
@@ -220,6 +222,8 @@ pub const READ_ONLY_ACTIONS: [&str; 22] = [
     // A conductor's worker list. Stopping a worker and the cap stay on the
     // command budget.
     "conductor_workers_list",
+    // Opening a file the session touched.
+    "read_project_file",
 ];
 
 /// Whether `action` only reads state (and so uses the browse budget).
