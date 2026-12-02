@@ -56,7 +56,19 @@ import {
 import BottomTabBar, { type ControllerTab } from './components/BottomTabBar.vue'
 import GlobalToast from './components/GlobalToast.vue'
 import MoreSheet from './components/MoreSheet.vue'
-import { emptyNav, pushNav, popNav, popClosed, topNav, type NavLayer } from '@/lib/controllerNavHistory'
+import {
+  createNavDriver,
+  driverBack,
+  driverLanded,
+  driverPush,
+  emptyNav,
+  popClosed,
+  popNav,
+  pushNav,
+  topNav,
+  type NavActions,
+  type NavLayer,
+} from '@/lib/controllerNavHistory'
 import { hostErrorKey } from '@/lib/controllerHostErrors'
 import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
 import { aggregatePending, isUnread, pendingCount } from '@/lib/remoteInbox'
@@ -287,18 +299,24 @@ const moreOpen = ref(false)
 // ── Browser-back navigation (A5) ────────────────────────────────────────────
 const navState = ref(emptyNav())
 
-function navPush(layer: NavLayer): void {
-  navState.value = pushNav(navState.value, layer)
-  history.pushState({ navLayer: layer }, '')
+// Our own history traversals, one at a time; pushes wait for them to land.
+const navDriver = createNavDriver()
+
+function applyNav(actions: NavActions): void {
+  for (const layer of actions.push ?? []) history.pushState({ navLayer: layer }, '')
+  if (actions.go) history.go(actions.go)
 }
 
-// `history.go(-n)` calls of our own (consuming entries of layers closed on
-// screen): their popstate must not close anything else.
-let silentPops = 0
+function navPush(layer: NavLayer): void {
+  navState.value = pushNav(navState.value, layer)
+  applyNav(driverPush(navDriver, layer))
+}
 
 function onPopState(): void {
-  if (silentPops > 0) {
-    silentPops--
+  // Our own traversal (consuming entries of layers closed on screen) landed:
+  // it must not close anything else.
+  if (navDriver.inFlight) {
+    applyNav(driverLanded(navDriver))
     return
   }
   const { state, layer } = popNav(navState.value)
@@ -364,8 +382,7 @@ watch(
     const { state, popped } = popClosed(navState.value, navLayerOpen)
     if (!popped) return
     navState.value = state
-    silentPops++
-    history.go(-popped)
+    applyNav(driverBack(navDriver, popped))
   },
 )
 
@@ -766,6 +783,7 @@ function onSessionBackButton(): void {
   const id = runId.value
   const stack = navState.value.stack
   if (
+    !navDriver.inFlight &&
     parentConductor(id, conductors.state.parentOf) &&
     topNav(navState.value) === 'run' &&
     stack[stack.length - 2] === 'run'

@@ -8,6 +8,10 @@ import {
   hasNavLayer,
   removeNav,
   popClosed,
+  createNavDriver,
+  driverPush,
+  driverBack,
+  driverLanded,
 } from '../controllerNavHistory.ts'
 
 describe('emptyNav', () => {
@@ -137,5 +141,54 @@ describe('popClosed', () => {
     const r = popClosed(emptyNav(), openSet())
     assert.equal(r.popped, 0)
     assert.deepEqual(r.state.stack, [])
+  })
+})
+
+describe('nav driver', () => {
+  it('pushes straight away when nothing is in flight', () => {
+    const d = createNavDriver()
+    assert.deepEqual(driverPush(d, 'run'), { push: ['run'] })
+  })
+
+  it('holds a push made in the same tick as a back traversal until it lands', () => {
+    const d = createNavDriver()
+    assert.deepEqual(driverBack(d, 1), { go: -1 })
+    assert.deepEqual(driverPush(d, 'run'), {})
+    assert.deepEqual(driverLanded(d), { push: ['run'] })
+    assert.equal(d.inFlight, false)
+  })
+
+  it('serialises a second back request behind the one in flight', () => {
+    const d = createNavDriver()
+    assert.deepEqual(driverBack(d, 1), { go: -1 })
+    assert.deepEqual(driverBack(d, 2), {})
+    assert.deepEqual(driverLanded(d), { go: -2 }, 'the backlog goes next, still ours')
+    assert.equal(d.inFlight, true)
+    assert.deepEqual(driverLanded(d), {})
+    assert.equal(d.inFlight, false)
+  })
+
+  it('a layer pushed and closed while in flight never touches history', () => {
+    const d = createNavDriver()
+    driverBack(d, 1)
+    driverPush(d, 'file-viewer')
+    assert.deepEqual(driverBack(d, 1), {}, 'cancels the owed push instead of going back')
+    assert.deepEqual(driverLanded(d), {})
+  })
+
+  it('pending pushes wait for the backlog too, in order', () => {
+    const d = createNavDriver()
+    driverBack(d, 1)
+    driverBack(d, 1)
+    driverPush(d, 'run')
+    driverPush(d, 'changed-files')
+    assert.deepEqual(driverLanded(d), { go: -1 })
+    assert.deepEqual(driverLanded(d), { push: ['run', 'changed-files'] })
+  })
+
+  it('a back of zero does nothing', () => {
+    const d = createNavDriver()
+    assert.deepEqual(driverBack(d, 0), {})
+    assert.equal(d.inFlight, false)
   })
 })

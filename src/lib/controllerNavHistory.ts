@@ -83,3 +83,67 @@ export function popClosed(
   }
   return popped ? { state: { stack: arr }, popped } : { state, popped: 0 }
 }
+
+/**
+ * Sequencing of the browser-history calls behind the stack. `history.go(-n)`
+ * is asynchronous: a `pushState` made before its popstate lands would be
+ * truncated by (or shift) the traversal, and a second `go` while one is in
+ * flight is unreliable across browsers. So our own traversals run one at a
+ * time, and pushes wait until the traversal in flight has landed.
+ */
+export interface NavDriver {
+  /** One of our own `history.go(-n)` is in flight (its popstate is ours). */
+  inFlight: boolean
+  /** Entries still to go back over once the traversal in flight lands. */
+  backlog: number
+  /** Layers pushed meanwhile, whose `pushState` is still owed. */
+  pending: NavLayer[]
+}
+
+/** What to do to `window.history` now. */
+export interface NavActions {
+  go?: number
+  push?: NavLayer[]
+}
+
+export function createNavDriver(): NavDriver {
+  return { inFlight: false, backlog: 0, pending: [] }
+}
+
+/** A layer was pushed on the stack: its history entry, now or once landed. */
+export function driverPush(d: NavDriver, layer: NavLayer): NavActions {
+  if (d.inFlight) {
+    d.pending.push(layer)
+    return {}
+  }
+  return { push: [layer] }
+}
+
+/** `n` closed layers' entries must be consumed. A layer whose entry is still
+ * owed (pushed while a traversal was in flight) just loses that push. */
+export function driverBack(d: NavDriver, n: number): NavActions {
+  while (n > 0 && d.pending.length) {
+    d.pending.pop()
+    n--
+  }
+  if (n <= 0) return {}
+  if (d.inFlight) {
+    d.backlog += n
+    return {}
+  }
+  d.inFlight = true
+  return { go: -n }
+}
+
+/** A popstate arrived while one of ours was in flight: it was ours. Start the
+ * next traversal, or settle the pushes that waited. */
+export function driverLanded(d: NavDriver): NavActions {
+  if (d.backlog > 0) {
+    const n = d.backlog
+    d.backlog = 0
+    return { go: -n }
+  }
+  d.inFlight = false
+  if (!d.pending.length) return {}
+  return { push: d.pending.splice(0) }
+}
