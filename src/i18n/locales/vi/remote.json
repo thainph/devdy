@@ -3,6 +3,8 @@
     "title": "Máy này",
     "unnamed": "Chưa đặt tên",
     "toggle": "Điều khiển từ xa",
+    "keepAwake": "Giữ Mac không ngủ",
+    "keepAwakeHint": "Khi điều khiển từ xa đang bật, không cho Mac tự ngủ lúc rảnh để điện thoại không bị mất kết nối. Màn hình vẫn có thể tắt; gập máy thì vẫn ngủ.",
     "state": {
       "setup": "Chưa thiết lập",
       "off": "Đang tắt",

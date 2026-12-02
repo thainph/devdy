@@ -26,6 +26,7 @@ pub mod data;
 pub mod focus;
 pub mod forwarder;
 pub mod handler;
+pub mod keep_awake;
 pub mod live_lists;
 pub mod login;
 pub mod meta;
@@ -220,6 +221,8 @@ pub struct RemoteState {
     pub device_conflict: ConflictSlot,
     /// Why the agent is not connected right now (see [`last_error`]).
     pub last_error: ErrorSlot,
+    /// The opt-in idle-sleep assertion, held while the agent runs.
+    pub keep_awake: Arc<keep_awake::KeepAwake>,
     agent: Arc<TokioMutex<Option<AgentControl>>>,
 }
 
@@ -244,6 +247,7 @@ impl RemoteState {
             push: push::PushHub::default(),
             device_conflict: Arc::new(std::sync::Mutex::new(None)),
             last_error: Arc::new(std::sync::Mutex::new(None)),
+            keep_awake: Arc::new(keep_awake::KeepAwake::default()),
             agent: Arc::new(TokioMutex::new(None)),
         }
     }
@@ -306,6 +310,7 @@ impl RemoteState {
             handle,
             app: app.clone(),
         });
+        self.keep_awake.set(keep_awake_enabled(db).await);
         Ok(())
     }
 
@@ -320,6 +325,7 @@ impl RemoteState {
             None => None,
         };
         self.push.stop();
+        self.keep_awake.set(false);
         // Only meaningful while connected to the relay (and only ever set by a
         // running agent, so there is an app to tell).
         match &app {
@@ -392,6 +398,11 @@ pub(crate) async fn set_setting(db: &Db, key: &str, value: &str) -> Result<(), S
         .await
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Whether the owner opted into keeping the Mac awake while Remote Control runs.
+pub(crate) async fn keep_awake_enabled(db: &Db) -> bool {
+    get_setting(db, keep_awake::KEY_KEEP_AWAKE).await.as_deref() == Some("true")
 }
 
 /// The configured device alias, when set and valid.

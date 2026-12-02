@@ -160,8 +160,8 @@ use commands::translate::{cancel_translate, prewarm_translate, translate_text, T
 use remote::commands::{
     remote_clear_audit, remote_create_session_link, remote_disable, remote_enable,
     remote_end_session, remote_get_audit, remote_kick_controller, remote_regenerate_device_id,
-    remote_reveal_otp, remote_set_config, remote_set_device_alias, remote_set_master_password,
-    remote_status,
+    remote_reveal_otp, remote_set_config, remote_set_device_alias, remote_set_keep_awake,
+    remote_set_master_password, remote_status,
 };
 use remote::RemoteState;
 use runs::broker::approver::ModalApproverResolver;
@@ -844,6 +844,7 @@ pub fn run() {
             remote_get_audit,
             remote_clear_audit,
             remote_status,
+            remote_set_keep_awake,
             remote_regenerate_device_id,
             remote::push::commands::remote_push_overview,
             remote::push::commands::remote_push_remove,
@@ -902,6 +903,12 @@ pub fn run() {
                 // Exits that bypass the question (macOS Dock Quit, logout) still
                 // get the cleanup; a second run after a confirmed quit is cheap.
                 tauri::RunEvent::Exit => {
+                    // The assertion dies with the process anyway; release it
+                    // explicitly so sleep is allowed the moment we quit.
+                    use tauri::Manager;
+                    if let Some(remote) = app_handle.try_state::<RemoteState>() {
+                        remote.keep_awake.set(false);
+                    }
                     procs::quit::on_exit(app_handle);
                 }
                 _ => {}

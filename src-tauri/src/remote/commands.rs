@@ -62,6 +62,11 @@ pub struct RemoteStatus {
     /// `relay_auth_failed`, `relay_unsupported`, `relay_rate_limited`,
     /// `device_id_conflict`, `relay_not_configured`, `token_missing`.
     pub last_error: Option<&'static str>,
+    /// Whether the owner opted into keeping the Mac awake while Remote Control
+    /// runs (the setting, not whether the assertion is held).
+    pub keep_awake: bool,
+    /// Whether the idle-sleep assertion is held right now.
+    pub keep_awake_active: bool,
 }
 
 /// Persist relay config (DATA-001). `auth_token`, when provided (non-empty), is
@@ -411,7 +416,23 @@ pub async fn remote_status(
         session_idle_expires_at,
         device_conflict: state.device_conflict.lock().ok().and_then(|c| c.clone()),
         last_error: state.last_error.lock().ok().and_then(|c| *c),
+        keep_awake: remote::keep_awake_enabled(db.inner()).await,
+        keep_awake_active: state.keep_awake.active(),
     })
+}
+
+/// Turn "keep the Mac awake while Remote Control is on" on or off. Takes
+/// effect at once when the agent runs; otherwise on the next enable.
+#[tauri::command]
+pub async fn remote_set_keep_awake(
+    db: State<'_, Db>,
+    state: State<'_, RemoteState>,
+    enabled: bool,
+) -> Result<(), String> {
+    let value = if enabled { "true" } else { "false" };
+    remote::set_setting(db.inner(), remote::keep_awake::KEY_KEEP_AWAKE, value).await?;
+    state.keep_awake.set(enabled && state.is_running().await);
+    Ok(())
 }
 
 /// Give this Host a new device id, for when the relay reports a `device_id`
