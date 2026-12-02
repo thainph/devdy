@@ -334,8 +334,8 @@ const GIT_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3)
 /// Refuse a git-ignored file. `rel` is relative to `root` (the run's
 /// worktree or project). Tracked files are never ignored to git. Local and
 /// read-only: no network, credential helpers and fsmonitor hooks are off.
-/// Allowed when there is no git or `root` is no repository (exit 128); a git
-/// that hangs or dies refuses.
+/// Allowed only when git says so, or that `root` is no repository; anything
+/// else (git missing, a hang, a crash, a broken repo) refuses.
 pub async fn check_not_ignored(root: &Path, rel: &str) -> Result<(), ReadError> {
     let mut cmd = tokio::process::Command::new("git");
     crate::runs::sidecar::augment_command_path(&mut cmd);
@@ -348,19 +348,27 @@ pub async fn check_not_ignored(root: &Path, rel: &str) -> Result<(), ReadError> 
         .env("GIT_CONFIG_VALUE_1", "false")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
+        // An English "not a git repository" to recognise.
+        .env("LC_ALL", "C")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    match tokio::time::timeout(GIT_CHECK_TIMEOUT, cmd.status()).await {
-        Err(_) => Err(ReadError::Blocked),
-        // No git to ask.
-        Ok(Err(_)) => Ok(()),
-        // 0 = ignored, 1 = not ignored, 128 = not a repository.
-        Ok(Ok(s)) => match s.code() {
-            Some(1) | Some(128) => Ok(()),
-            _ => Err(ReadError::Blocked),
-        },
+    match tokio::time::timeout(GIT_CHECK_TIMEOUT, cmd.output()).await {
+        Ok(Ok(out)) => ignore_verdict(out.status.code(), &String::from_utf8_lossy(&out.stderr)),
+        // A hang, or no git to ask.
+        _ => Err(ReadError::Blocked),
+    }
+}
+
+/// `git check-ignore -q`'s answer: 1 = not ignored; 128 with "not a git
+/// repository" = nothing to ignore by. 0 (ignored) and every other failure
+/// refuse.
+fn ignore_verdict(code: Option<i32>, stderr: &str) -> Result<(), ReadError> {
+    match code {
+        Some(1) => Ok(()),
+        Some(128) if stderr.to_ascii_lowercase().contains("not a git repository") => Ok(()),
+        _ => Err(ReadError::Blocked),
     }
 }
 
@@ -941,6 +949,23 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|s| s.success())
+    }
+
+    #[test]
+    fn only_not_ignored_or_no_repository_is_allowed() {
+        assert_eq!(ignore_verdict(Some(1), ""), Ok(()));
+        assert_eq!(
+            ignore_verdict(Some(128), "fatal: not a git repository (or any of the parent directories): .git\n"),
+            Ok(())
+        );
+        assert_eq!(ignore_verdict(Some(0), ""), Err(ReadError::Blocked), "ignored");
+        assert_eq!(
+            ignore_verdict(Some(128), "fatal: bad config line 3 in file .git/config\n"),
+            Err(ReadError::Blocked),
+            "a broken repo is not a missing one"
+        );
+        assert_eq!(ignore_verdict(Some(129), "usage: git check-ignore"), Err(ReadError::Blocked));
+        assert_eq!(ignore_verdict(None, ""), Err(ReadError::Blocked), "killed by a signal");
     }
 
     #[tokio::test]
