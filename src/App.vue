@@ -72,11 +72,14 @@ import ErrorBoundary from '@/components/ErrorBoundary.vue'
 import { IS_SESSION_WINDOW, SESSION_WINDOW_PROJECT_ID, SESSION_WINDOW_RUN_ID } from '@/lib/windowMode'
 import { getVersion } from '@tauri-apps/api/app'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
+import { entryLabel } from '@/lib/tabMeta'
+import { routedKey } from '@/lib/surfaceOpen'
 import { useRunsStore } from '@/stores/runs'
 import { useConductorStore } from '@/stores/conductor'
 import {
   refreshTray,
   buildTrayItems,
+  runDisplayName,
   parseTrayAction,
   setNotificationPause,
   trayClock,
@@ -192,6 +195,36 @@ if (isSessionWindow && SESSION_WINDOW_RUN_ID) {
         /* outside the Tauri shell */
       }
       void refreshTray()
+    },
+    { immediate: true },
+  )
+}
+
+// Main window: OS title follows what's on screen — the focused tab (the right
+// half when split and focused), and for a project tab the run being viewed —
+// e.g. "Fix login — my-app — Devdy". Screens that aren't a tab keep plain "Devdy".
+if (!isPopoutWindow && !isSessionWindow) {
+  const appName = import.meta.env.DEV ? 'Devdy (dev)' : 'Devdy'
+  const projectName = (id: string) => projectsStore.projects.find((p) => p.id === id)?.name ?? t('misc.tabs.project')
+  watch(
+    () => {
+      const key =
+        tabsStore.isSplit && tabsStore.focusedPane === 'right' ? tabsStore.splitId : routedKey()
+      const e = tabsStore.entry(key)
+      if (!e) return appName
+      const label = entryLabel(e, t, projectName)
+      if (e.type !== 'project') return `${label} — ${appName}`
+      const runId = key === routedKey() ? router.currentRoute.value.params.runId : e.lastRunId
+      if (typeof runId !== 'string' || !runId) return `${label} — ${appName}`
+      const { name } = runDisplayName(runId, e.projectId)
+      return name && name !== label ? `${name} — ${label} — ${appName}` : `${label} — ${appName}`
+    },
+    async (title) => {
+      try {
+        await getCurrentWebviewWindow().setTitle(title)
+      } catch {
+        /* outside the Tauri shell */
+      }
     },
     { immediate: true },
   )
