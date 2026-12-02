@@ -154,6 +154,13 @@ export interface ControllerState {
   /** What the Host advertised on the last session token; null until then, and
    * empty from an older Host (see `hostHas`). */
   hostFeatures: Ref<string[] | null>
+  /** Bumps on every accepted gate (first pairing AND each reconnect). `auth`
+   * stays `authenticated` across a re-dial, so watch this to re-send what the
+   * Host forgot (it resets subscriptions to the link's run on every gate). */
+  authEpoch: Ref<number>
+  /** Bumps when the Host reports a hole in the live stream (throttled); the UI
+   * backfills the run it shows. */
+  streamGaps: Ref<number>
 }
 
 /**
@@ -260,6 +267,8 @@ export class ControllerConnection {
       auth: ref<AuthState | null>(null),
       superseded: ref<boolean>(false),
       hostFeatures: ref<string[] | null>(null),
+      authEpoch: ref(0),
+      streamGaps: ref(0),
     }
   }
 
@@ -876,9 +885,11 @@ export class ControllerConnection {
     // action and we simply render an ungrouped list.
     this.sendCommand(listRunsCmd())
     this.sendCommand(listProjectsCmd())
+    this.state.authEpoch.value += 1
   }
 
-  /** Re-pull the run log after the Host reported a gap in the live stream.
+  /** Ask the UI to re-pull the run log after the Host reported a gap in the
+   * live stream.
    *
    * Throttled: a congested Host can report several gaps in a row, and one
    * replay already covers all of them. */
@@ -886,7 +897,8 @@ export class ControllerConnection {
     const now = Date.now()
     if (now - this.lastGapBackfillAt < GAP_BACKFILL_THROTTLE_MS) return
     this.lastGapBackfillAt = now
-    this.sendCommand(requestHistoryCmd(this.link.run_id))
+    // The gap is not per run and only the UI knows which run is on screen.
+    this.state.streamGaps.value += 1
   }
 
   /** OTP rejected / expired / exhausted (or an equivalent silent close). The UI
