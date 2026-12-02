@@ -119,6 +119,31 @@
     "project": "Setting",
     "pr": "PR"
   },
+  "conductor": {
+    "workers": "Worker",
+    "summary": "{running}/{max} đang chạy",
+    "summaryNoCap": "{running} đang chạy",
+    "summaryWaiting": "{count} chờ duyệt",
+    "expand": "Hiện worker",
+    "collapse": "Ẩn worker",
+    "awaiting": "chờ duyệt",
+    "status": {
+      "running": "đang chạy",
+      "idle": "xong",
+      "failed": "lỗi",
+      "cancelled": "đã dừng"
+    },
+    "actions": "Thao tác với worker",
+    "open": "Mở",
+    "stop": "Dừng worker",
+    "stopping": "Đang dừng…",
+    "maxWorkers": "Số worker chạy cùng lúc",
+    "fewer": "Giảm số worker",
+    "more": "Tăng số worker",
+    "workerOf": "Worker của {name}",
+    "backToConductor": "Quay lại session",
+    "actionFailed": "Desktop từ chối thao tác ({reason})."
+  },
   "inbox": {
     "title": "Cần xử lý",
     "waiting": "Đang chờ bạn · {count}",

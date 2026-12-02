@@ -15,6 +15,7 @@ import {
 import StreamLog from '@/components/StreamLog.vue'
 import type { StreamEntry } from '@/lib/streamEvents'
 import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
+import ConductorWorkersStrip from './ConductorWorkersStrip.vue'
 import ConnectionBadge from './ConnectionBadge.vue'
 import ControllerHeader from './ControllerHeader.vue'
 import ControllerPermissionPrompt from './ControllerPermissionPrompt.vue'
@@ -257,6 +258,9 @@ onUnmounted(() => {
         <AlertTriangle class="h-3 w-3" :stroke-width="2" /> {{ decodeErrors }}
       </span>
     </ControllerHeader>
+
+    <!-- A conductor's workers (or the way back from a worker). -->
+    <ConductorWorkersStrip />
 
     <!-- Subscription usage (Claude + Codex), mirror of the desktop BudgetBadge.
          Kept above the run title so plan utilization is the first thing seen. -->

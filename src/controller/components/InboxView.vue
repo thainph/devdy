@@ -33,6 +33,10 @@ const props = defineProps<{
   hasSeenState?: boolean
   /** The Host accepts Always from a Controller. */
   allowAlways?: boolean
+  /** Conductor workers (not in `runs`): worker run id → its conductor's id. */
+  workerParents?: Record<string, string>
+  /** Worker run id → "role · title", for the workers this device knows. */
+  workerTitles?: Record<string, string>
 }>()
 
 const emit = defineEmits<{
@@ -75,10 +79,18 @@ function runTitle(run: RunInfo | undefined, runId: string): string {
   return title || t('controller.browser.untitled', { id: runId.slice(0, 8) })
 }
 
-/** "project · run · 2 min ago" for a prompt card. */
+/** "project · run · 2 min ago" for a prompt card; a worker's prompt reads
+ * "project · conductor › worker · 2 min ago". */
 function contextOf(req: PermissionRequest): string {
   const run = runsById.value.get(req.run_id)
-  const parts = [projectName(run), runTitle(run, req.run_id)]
+  const parentId = run ? undefined : props.workerParents?.[req.run_id]
+  const parent = parentId ? runsById.value.get(parentId) : undefined
+  const parts = parentId
+    ? [
+        projectName(parent),
+        `${runTitle(parent, parentId)} › ${props.workerTitles?.[req.run_id] ?? runTitle(undefined, req.run_id)}`,
+      ]
+    : [projectName(run), runTitle(run, req.run_id)]
   const seen = props.pendingSeenAt[req.request_id]
   if (seen) parts.push(ago(seen))
   return parts.join(' · ')

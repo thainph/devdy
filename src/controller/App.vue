@@ -11,7 +11,7 @@
  * sessions recently worked on) · Runs · PR · Todo · Note · Project. A fresh link
  * pairing lands on the link's run; re-opening the app lands on the Inbox.
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useMarkdown } from '@/lib/markdown'
 import { mergeContextModel } from '@/lib/contextLimits'
@@ -42,10 +42,12 @@ import { useControllerErrors } from './focusErrors'
 import { setAppearance } from './appearance'
 import { createPushStore } from './pushStore'
 import { createPrStore } from './prStore'
+import { CONDUCTOR_STRIP_KEY, createConductorStore } from './conductorStore'
 import { focusOpenFromMessage, focusOpenFromSearch, withoutFocusOpen, type FocusOpen } from '@/lib/remotePush'
 import BottomTabBar, { type ControllerTab } from './components/BottomTabBar.vue'
 import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
 import { aggregatePending, isUnread, pendingCount } from '@/lib/remoteInbox'
+import { parentConductor, workerLabel } from '@/lib/remoteConductor'
 import { gapBackfillRun, planReauth } from '@/lib/controllerResync'
 import type { ComposerTurn } from './components/SessionComposer.vue'
 import { ControllerConnection, type AuthState, type ConnStatus, type SecretSource } from './connection'
@@ -94,6 +96,8 @@ const data = createDataStore((cmd, onAck) => conn.value?.sendCommand(cmd, onAck)
 const push = createPushStore((cmd, onAck) => conn.value?.sendCommand(cmd, onAck) ?? false)
 // PR tab (host feature `pr`): the desktop PR Inbox and its review actions.
 const prs = createPrStore((cmd, onAck) => conn.value?.sendCommand(cmd, onAck) ?? false, describePrError)
+// A conductor's workers (host feature `conductor_workers`).
+const conductors = createConductorStore((cmd, onAck) => conn.value?.sendCommand(cmd, onAck) ?? false)
 const noteEditorOpen = ref(false)
 // The todo editor: closed (null), a new todo (`todo: null`) or an existing one.
 const todoEditor = ref<{ todo: TodoInfo | null; today: string } | null>(null)
@@ -153,6 +157,7 @@ const hasFocus = computed(() => hostHas(hostFeatures.value, 'focus'))
 const hasPr = computed(() => hostHas(hostFeatures.value, 'pr'))
 // The Host keeps runs' read state (`seen_at`, `run_seen`): the Inbox's dots.
 const hasSeen = computed(() => hostHas(hostFeatures.value, 'seen'))
+const hasConductorWorkers = computed(() => hostHas(hostFeatures.value, 'conductor_workers'))
 // Setting stays: it also holds this phone's look, notifications and Disconnect.
 const DATA_TABS: ControllerTab[] = ['todo', 'note']
 // Unknown until the token arrives: show the long-standing tabs rather than flicker.
@@ -406,6 +411,7 @@ function startConnection(secret: SecretSource | null): void {
   store.reset()
   data.reset()
   prs.reset()
+  conductors.reset()
   running.value = false
   sending.value = false
   const c = new ControllerConnection(link.value, secret, (p) => {
@@ -413,6 +419,14 @@ function startConnection(secret: SecretSource | null): void {
     data.apply(p)
     push.apply(p)
     prs.apply(p)
+    conductors.apply(p)
+    // Workers are not in the run list: their status comes with their conductor's.
+    if (p.kind === 'conductor_workers') {
+      for (const w of p.workers) {
+        const view = store.state.runs[w.id]
+        if (view && view.status !== w.run_status) view.status = w.run_status
+      }
+    }
     if (p.kind === 'appearance') setAppearance(p)
   })
   conn.value = c
@@ -426,6 +440,7 @@ function disconnect(): void {
   store.reset()
   data.reset()
   prs.reset()
+  conductors.reset()
   noteEditorOpen.value = false
   todoEditor.value = null
   link.value = null
@@ -482,6 +497,37 @@ function backToBrowser(): void {
   if (id) conn.value?.closeRun(id)
   refreshRuns()
 }
+
+/** Back from a session: a worker goes back to its conductor, anything else to
+ * the browser. */
+function onSessionBack(): void {
+  const id = runId.value
+  const parent = parentConductor(id, conductors.state.parentOf)
+  if (!id || !parent) return backToBrowser()
+  conn.value?.closeRun(id)
+  openRun(parent)
+}
+
+// The workers strip reads the app state it needs from here.
+provide(CONDUCTOR_STRIP_KEY, {
+  store: conductors,
+  enabled: hasConductorWorkers,
+  activeRunId: runId,
+  runList: computed(() => store.state.runList),
+  pendingRunIds: computed(() => new Set(Object.keys(store.state.pendingByRun))),
+  open: openRun,
+})
+
+// The Inbox names a worker's prompt by its conductor.
+const workerParents = computed(() => conductors.state.parentOf)
+const workerTitles = computed(() => {
+  const out: Record<string, string> = {}
+  for (const id of Object.keys(conductors.state.parentOf)) {
+    const w = conductors.worker(id)
+    if (w) out[id] = workerLabel(w)
+  }
+  return out
+})
 
 function refreshRuns(): void {
   conn.value?.sendCommand(listRunsCmd())
@@ -733,6 +779,7 @@ watch(
     syncInbox()
     if (hasData.value) data.reload()
     if (hasPr.value) prs.reload()
+    if (hasConductorWorkers.value) conductors.reload()
     if (hasPush.value) {
       void push.refresh()
       // A "back on screen" sent while the socket was dying never arrived.
@@ -786,7 +833,10 @@ const title = computed(() => {
   if (!id) return draftProjectId.value ? t('controller.browser.newSession') : 'Run'
   const info = store.state.runList.find((r) => r.id === id)
   const runTitle = info?.title?.trim()
-  return runTitle ? runTitle : `Run ${id.slice(0, 8)}`
+  if (runTitle) return runTitle
+  // A worker is not in the run list; its conductor's worker list names it.
+  const worker = conductors.worker(id)
+  return worker ? workerLabel(worker) : `Run ${id.slice(0, 8)}`
 })
 
 // The OTP screen's inline error: only while auth actually failed (not a
@@ -1032,6 +1082,8 @@ function onRequestSavedPrompts(): void {
         :projects="store.state.projectList"
         :has-seen-state="hasSeen"
         :allow-always="hasRemember"
+        :worker-parents="workerParents"
+        :worker-titles="workerTitles"
         @decide="respond"
         @answer="(req, answers) => respond(req, 'allow_once', answers)"
         @open="openRun"
@@ -1180,7 +1232,7 @@ function onRequestSavedPrompts(): void {
     @cancel="onCancel"
     @decide="onDecide"
     @answer="onAnswer"
-    @back="backToBrowser"
+    @back="onSessionBack"
     @open-inbox="openInbox"
     @clear-notice="store.clearNotice()"
     @update:engine="onEngine"

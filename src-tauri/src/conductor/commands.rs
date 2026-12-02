@@ -421,6 +421,9 @@ pub struct ConductorWorker {
     /// Project the worker runs in — may differ from the conductor's when it
     /// was spawned with `project` / `todo_id`.
     pub project_id: String,
+    /// Most recent activity (last activity / finish / start / creation), the
+    /// key the list is sorted on.
+    pub last_activity_at: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -444,13 +447,18 @@ pub async fn get_conductor_detail(
     db: State<'_, Db>,
     conductor_run_id: String,
 ) -> Result<ConductorDetail, String> {
+    conductor_detail(db.inner(), &conductor_run_id).await
+}
+
+/// [`get_conductor_detail`] without Tauri state, shared with Remote Control.
+pub(crate) async fn conductor_detail(db: &Db, conductor_run_id: &str) -> Result<ConductorDetail, String> {
     let srow = sqlx::query(
         "SELECT s.id, s.project_id, s.goal, s.status, s.max_workers, s.created_at, s.finished_at,
                 (SELECT COUNT(*) FROM runs w WHERE w.conductor_run_id = s.id) AS worker_count
          FROM conductor_sessions s WHERE s.id = ?",
     )
-    .bind(&conductor_run_id)
-    .fetch_optional(db.inner())
+    .bind(conductor_run_id)
+    .fetch_optional(db)
     .await
     .map_err(|e| e.to_string())?;
 
@@ -468,11 +476,13 @@ pub async fn get_conductor_detail(
     // Newest activity first, mirroring the History list's sort (list_runs) so the
     // most recently active worker sits at the top instead of forcing a scroll down.
     let wrows = sqlx::query(
-        "SELECT id, title, status, engine, model, claude_account_id, project_id FROM runs WHERE conductor_run_id = ?
-         ORDER BY COALESCE(last_activity_at, finished_at, started_at, created_at) DESC",
+        "SELECT id, title, status, engine, model, claude_account_id, project_id,
+                COALESCE(last_activity_at, finished_at, started_at, created_at) AS activity
+         FROM runs WHERE conductor_run_id = ?
+         ORDER BY activity DESC",
     )
-    .bind(&conductor_run_id)
-    .fetch_all(db.inner())
+    .bind(conductor_run_id)
+    .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
     let workers = wrows
@@ -485,14 +495,15 @@ pub async fn get_conductor_detail(
             model: r.get("model"),
             claude_account_id: r.get("claude_account_id"),
             project_id: r.get("project_id"),
+            last_activity_at: r.get("activity"),
         })
         .collect();
 
     let erows = sqlx::query(
         "SELECT ts, kind, payload_json FROM conductor_events WHERE session_id = ? ORDER BY id DESC LIMIT 200",
     )
-    .bind(&conductor_run_id)
-    .fetch_all(db.inner())
+    .bind(conductor_run_id)
+    .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
     let events = erows
@@ -530,12 +541,22 @@ pub async fn set_conductor_max_workers(
     conductor_run_id: String,
     max_workers: u32,
 ) -> Result<i64, String> {
+    set_max_workers_inner(db.inner(), conductor.inner(), &conductor_run_id, max_workers).await
+}
+
+/// [`set_conductor_max_workers`] without Tauri state, shared with Remote Control.
+pub(crate) async fn set_max_workers_inner(
+    db: &Db,
+    conductor: &ConductorState,
+    conductor_run_id: &str,
+    max_workers: u32,
+) -> Result<i64, String> {
     let clamped = max_workers.clamp(MIN_MAX_WORKERS, MAX_MAX_WORKERS) as i64;
 
     let affected = sqlx::query("UPDATE conductor_sessions SET max_workers = ? WHERE id = ?")
         .bind(clamped)
-        .bind(&conductor_run_id)
-        .execute(db.inner())
+        .bind(conductor_run_id)
+        .execute(db)
         .await
         .map_err(|e| e.to_string())?
         .rows_affected();
@@ -546,9 +567,7 @@ pub async fn set_conductor_max_workers(
     // Best-effort live update: a conductor that finished (or predates a restart)
     // may no longer be in memory — the persisted value above is what a resume
     // would reload, so a missing in-memory session is not an error.
-    conductor
-        .inner()
-        .set_max_workers(&conductor_run_id, clamped as usize);
+    conductor.set_max_workers(conductor_run_id, clamped as usize);
 
     Ok(clamped)
 }

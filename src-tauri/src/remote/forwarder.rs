@@ -103,6 +103,7 @@ fn to_payload(ev: RemoteRunEvent) -> StreamPayload {
             input,
             cwd,
             once_only,
+            conductor_run_id: None,
         },
         RemoteRunEvent::Done { run_id, status } => StreamPayload::Done { run_id, status },
         RemoteRunEvent::Meta {
@@ -276,12 +277,21 @@ pub async fn forward_loop(
                     }
                 }
 
+                // A worker's prompt names its conductor (workers are not in the
+                // run list, so the Inbox could not say whose it is otherwise).
+                let conductor = match &ev {
+                    RemoteRunEvent::PermissionRequest { .. } => {
+                        crate::remote::conductor_workers::worker_parent(&db, &run_id).await
+                    }
+                    _ => None,
+                };
+
                 // A prompt the desktop may still auto-answer: send it only if it
                 // is still open once that had its chance.
                 if let RemoteRunEvent::PermissionRequest { request_id, tool, .. } = &ev {
                     if settles_first(tool) {
                         let request_id = request_id.clone();
-                        let payload = to_payload(ev);
+                        let payload = crate::remote::conductor_workers::with_conductor(to_payload(ev), conductor);
                         let (session, room_id, out, seq) =
                             (session.clone(), room_id.clone(), out.clone(), seq.clone());
                         tokio::spawn(async move {
@@ -299,7 +309,7 @@ pub async fn forward_loop(
 
                 let is_done = matches!(ev, RemoteRunEvent::Done { .. });
                 // Live transcript is backfillable; status/permission/meta is not.
-                let payload = to_payload(ev);
+                let payload = crate::remote::conductor_workers::with_conductor(to_payload(ev), conductor);
                 if let Some(env) = seal_stream(&session, &room_id, &payload, seq.next()) {
                     let sent = if is_transcript {
                         out.send_lossy(env)

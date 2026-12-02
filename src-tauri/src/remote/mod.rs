@@ -27,6 +27,7 @@ pub mod focus;
 pub mod forwarder;
 pub mod handler;
 pub mod keep_awake;
+pub mod conductor_workers;
 pub mod live_lists;
 pub mod login;
 pub mod meta;

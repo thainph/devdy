@@ -119,6 +119,31 @@
     "project": "Setting",
     "pr": "PRs"
   },
+  "conductor": {
+    "workers": "Workers",
+    "summary": "{running}/{max} running",
+    "summaryNoCap": "{running} running",
+    "summaryWaiting": "{count} waiting",
+    "expand": "Show workers",
+    "collapse": "Hide workers",
+    "awaiting": "awaiting approval",
+    "status": {
+      "running": "running",
+      "idle": "done",
+      "failed": "failed",
+      "cancelled": "stopped"
+    },
+    "actions": "Worker actions",
+    "open": "Open",
+    "stop": "Stop worker",
+    "stopping": "Stopping…",
+    "maxWorkers": "Max workers at once",
+    "fewer": "Fewer workers",
+    "more": "More workers",
+    "workerOf": "Worker of {name}",
+    "backToConductor": "Back to the session",
+    "actionFailed": "The desktop refused that ({reason})."
+  },
   "inbox": {
     "title": "Inbox",
     "waiting": "Waiting for you · {count}",
