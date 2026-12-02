@@ -252,15 +252,17 @@ async fn check_start(ctx: &HandlerCtx, cmd: &CmdPayload) -> MentionResult {
         run.id
     };
 
-    // Empty goal: the default check prompt; default worker cap; global
-    // default permission mode (start_run_inner's fallback).
+    // The desktop's goal: the configured "Check with AI" prompt with the
+    // mention appended (an empty goal would run the plain issue / PR task).
+    // Default worker cap; global default permission mode.
+    let goal = github_mentions::check_goal(&github_mentions::check_prompt(&ctx.db).await.map_err(failed)?, &item);
     crate::conductor::commands::start_conductor(
         ctx.app.clone(),
         ctx.app.state::<crate::db::Db>(),
         ctx.app.state::<crate::runs::RunRegistry>(),
         ctx.app.state::<crate::conductor::ConductorState>(),
         run_id.clone(),
-        Some(String::new()),
+        Some(goal),
         None,
         None,
         None,
