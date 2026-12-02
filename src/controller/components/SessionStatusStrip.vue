@@ -70,7 +70,7 @@ const stripTextClass = computed(() => {
   return 'text-muted-foreground'
 })
 
-// ── context-window summary (mirrors SessionUsageBar) ─────────────────────────
+// ── context-window summary (mirrors the desktop ContextMeter) ────────────────
 const WARN_PERCENT = 80
 const contextLimit = computed(() => resolveContextLimit(props.contextModel, null))
 const contextRatio = computed(() => (contextLimit.value > 0 ? props.contextTokens / contextLimit.value : 0))
@@ -85,7 +85,7 @@ const contextTextClass = computed(() => {
   return isContextOver.value ? 'text-destructive' : isContextWarn.value ? 'text-warning' : 'text-muted-foreground'
 })
 
-// ── plan 5-hour usage hint (mirrors SessionUsageBar) ─────────────────────────
+// ── plan 5-hour usage hint ───────────────────────────────────────────────────
 const fiveHourText = computed(() => {
   const w = props.rateLimit?.fiveHour
   if (!w || w.utilization == null) return ''
