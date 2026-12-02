@@ -22,7 +22,7 @@ use crate::remote::command::{
     CommandRateLimiter, IdempotencyGuard, RejectReason,
 };
 use crate::remote::forwarder::{
-    replay_history, run_log_path, send_engine_model_options, send_plan_usage,
+    replay_history, replay_history_page, run_log_path, send_engine_model_options, send_plan_usage,
     send_project_file_list, send_project_list, send_run_list, send_saved_prompt_list,
     send_slash_command_list, SeqCounter,
 };
@@ -969,16 +969,19 @@ async fn handle_request_history(ctx: &HandlerCtx, cmd: &CmdPayload) {
         reject(ctx, action, Some(&run_id), RejectReason::Malformed).await;
         return;
     };
-    let sent = replay_history(
-        &ctx.session,
-        &ctx.room_id,
-        &run_id,
-        &path,
-        &ctx.out,
-        &ctx.seq,
-    )
-    .await;
+    let sent = replay_for(ctx, cmd, &run_id, &path).await;
     accept(ctx, action, Some(&run_id), Some(&format!("replayed={sent}"))).await;
+}
+
+/// Replay `run_id`'s log: the page `cmd.history` asks for, else the full tail
+/// an older Controller expects.
+async fn replay_for(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str, path: &std::path::Path) -> usize {
+    match cmd.history.clone() {
+        Some(q) => {
+            replay_history_page(&ctx.session, &ctx.room_id, run_id, path, q, &ctx.out, &ctx.seq).await
+        }
+        None => replay_history(&ctx.session, &ctx.room_id, run_id, path, &ctx.out, &ctx.seq).await,
+    }
 }
 
 /// Send the Controller the run list: every run for a multi-run Controller, the
@@ -1055,7 +1058,7 @@ async fn handle_open_run(ctx: &HandlerCtx, cmd: &CmdPayload) {
 
     // Replay first so the live stream that follows lands on top of real context.
     if let Some(path) = resolve_run_log(&ctx.db, &run_id).await {
-        replay_history(&ctx.session, &ctx.room_id, &run_id, &path, &ctx.out, &ctx.seq).await;
+        replay_for(ctx, cmd, &run_id, &path).await;
     }
     send_run_meta_for(ctx, &run_id).await;
     send_plan_usage(&ctx.db, &ctx.session, &ctx.room_id, &ctx.out, &ctx.seq, &run_id).await;

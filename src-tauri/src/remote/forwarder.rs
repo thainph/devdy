@@ -1088,6 +1088,310 @@ pub async fn replay_history(
     total
 }
 
+// ── History paging ([`FEATURE_HISTORY_PAGING`]) ─────────────────────────────
+//
+// [`FEATURE_HISTORY_PAGING`]: crate::remote::protocol::FEATURE_HISTORY_PAGING
+
+/// Lines in a history page when the Controller does not ask for a number.
+const PAGE_DEFAULT_LINES: usize = 300;
+/// Slimmed bytes one `tail` / `before` page may carry; the lines nearest its
+/// anchor win (the newest line always ships).
+const PAGE_MAX_BYTES: usize = 1024 * 1024;
+/// Raw log bytes a backward page reads before settling for the lines it has
+/// (inline images make single lines run to megabytes).
+const PAGE_SCAN_RAW_BYTES: usize = 8 * 1024 * 1024;
+/// An `after` catch-up further behind than this (raw bytes) is answered with a
+/// fresh tail instead; [`REPLAY_MAX_LINES`] / [`REPLAY_MAX_BYTES`] bound it
+/// after slimming too.
+const CATCHUP_MAX_RAW_BYTES: u64 = 16 * 1024 * 1024;
+/// How much of the log's head [`history_log_id`] fingerprints.
+const LOG_ID_HEAD_BYTES: usize = 4096;
+
+/// One page of a run log, ready to be batched onto the wire.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct HistoryPageData {
+    pub mode: &'static str,
+    pub lines: Vec<String>,
+    pub start: u64,
+    pub end: u64,
+    pub has_older: bool,
+    pub log_id: String,
+    pub reset: bool,
+    pub preamble: Option<String>,
+}
+
+/// A whole, non-blank log record: where it starts and its text.
+struct LogRecord {
+    start: u64,
+    text: String,
+}
+
+/// Offset just past the log's last newline. A final record still being
+/// written has no newline yet; the live stream delivers it, and a cursor never
+/// points into it.
+fn complete_len(f: &mut std::fs::File, len: u64) -> std::io::Result<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut pos = len;
+    while pos > 0 {
+        let from = pos.saturating_sub(chunk.len() as u64);
+        let n = (pos - from) as usize;
+        f.seek(SeekFrom::Start(from))?;
+        f.read_exact(&mut chunk[..n])?;
+        if let Some(i) = chunk[..n].iter().rposition(|b| *b == b'\n') {
+            return Ok(from + i as u64 + 1);
+        }
+        pos = from;
+    }
+    Ok(0)
+}
+
+/// Whether `at` starts a record: the top of the log or just past a newline.
+fn is_record_boundary(f: &mut std::fs::File, at: u64) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    if at == 0 {
+        return true;
+    }
+    let mut b = [0u8; 1];
+    f.seek(SeekFrom::Start(at - 1)).is_ok() && f.read_exact(&mut b).is_ok() && b[0] == b'\n'
+}
+
+/// Fingerprint of the log's first record (FNV-1a over at most
+/// [`LOG_ID_HEAD_BYTES`]). The first record never changes while a log only
+/// grows, so a different id means the file was replaced and byte cursors from
+/// the old one mean nothing.
+fn history_log_id(f: &mut std::fs::File, eof: u64) -> std::io::Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    if eof == 0 {
+        return Ok(String::new());
+    }
+    let mut head = vec![0u8; (eof as usize).min(LOG_ID_HEAD_BYTES)];
+    f.seek(SeekFrom::Start(0))?;
+    f.read_exact(&mut head)?;
+    if let Some(i) = head.iter().position(|b| *b == b'\n') {
+        head.truncate(i);
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in head {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    Ok(format!("{h:016x}"))
+}
+
+/// Split `buf` (starting on a record boundary at `base`, ending just past a
+/// newline) into its non-blank records.
+fn split_records(buf: &[u8], base: u64) -> Vec<LogRecord> {
+    let mut out = Vec::new();
+    let mut s = 0usize;
+    for (i, b) in buf.iter().enumerate() {
+        if *b != b'\n' {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&buf[s..i]).trim_end_matches('\r').to_string();
+        if !text.trim().is_empty() {
+            out.push(LogRecord { start: base + s as u64, text });
+        }
+        s = i + 1;
+    }
+    out
+}
+
+/// Read whole records backwards from `before` (a record boundary): at most
+/// `limit`, and stop early once [`PAGE_SCAN_RAW_BYTES`] are read and at least
+/// one record is whole. Oldest first.
+fn read_records_before(f: &mut std::fs::File, before: u64, limit: usize) -> std::io::Result<Vec<LogRecord>> {
+    use std::io::{Read, Seek, SeekFrom};
+    const CHUNK: u64 = 256 * 1024;
+    let mut region_start = before;
+    let mut buf: Vec<u8> = Vec::new();
+    while region_start > 0 {
+        let from = region_start.saturating_sub(CHUNK);
+        let mut chunk = vec![0u8; (region_start - from) as usize];
+        f.seek(SeekFrom::Start(from))?;
+        f.read_exact(&mut chunk)?;
+        chunk.extend_from_slice(&buf);
+        buf = chunk;
+        region_start = from;
+        // The first newline closes a record whose head is still unread.
+        let newlines = buf.iter().filter(|b| **b == b'\n').count();
+        let whole = if region_start == 0 { newlines } else { newlines.saturating_sub(1) };
+        if whole >= limit || (buf.len() >= PAGE_SCAN_RAW_BYTES && whole >= 1) {
+            break;
+        }
+    }
+    if region_start > 0 {
+        // Drop the partial head record.
+        let cut = buf.iter().position(|b| *b == b'\n').map_or(buf.len(), |i| i + 1);
+        buf.drain(..cut);
+        region_start += cut as u64;
+    }
+    let mut recs = split_records(&buf, region_start);
+    let extra = recs.len().saturating_sub(limit);
+    recs.drain(..extra);
+    Ok(recs)
+}
+
+/// Slim `recs` (oldest first) and keep the newest that fit [`PAGE_MAX_BYTES`].
+/// Returns the kept lines and where the oldest kept one starts.
+fn slim_page_from_end(recs: Vec<LogRecord>, fallback_start: u64) -> (Vec<String>, u64) {
+    let mut kept: Vec<String> = Vec::new();
+    let mut start = fallback_start;
+    let mut bytes = 0usize;
+    for rec in recs.into_iter().rev() {
+        let line = slim_replay_line(&rec.text);
+        if !kept.is_empty() && bytes + line.len() > PAGE_MAX_BYTES {
+            break;
+        }
+        bytes += line.len();
+        start = rec.start;
+        kept.push(line);
+    }
+    kept.reverse();
+    (kept, start)
+}
+
+/// A `tail` / `before` page ending at `before`.
+fn backward_page(
+    f: &mut std::fs::File,
+    path: &std::path::Path,
+    mode: &'static str,
+    before: u64,
+    limit: usize,
+    log_id: String,
+) -> std::io::Result<HistoryPageData> {
+    let recs = read_records_before(f, before, limit)?;
+    // Nothing but blank lines above `before`: nothing older worth paging to.
+    let (lines, start) = slim_page_from_end(recs, 0);
+    // The parser needs `system.init` for the model id; a tail past it ships it
+    // separately. An older page has had one already.
+    let preamble = if mode == "tail" && start > 0 {
+        crate::commands::runs::read_preamble(path).map(|l| slim_replay_line(&l))
+    } else {
+        None
+    };
+    Ok(HistoryPageData {
+        mode,
+        lines,
+        start,
+        end: before,
+        has_older: start > 0,
+        log_id,
+        reset: false,
+        preamble,
+    })
+}
+
+/// Read the page of `path` that `q` asks for. Cursors that no longer fit the
+/// log (rewritten, not on a record boundary, past its end, or an `after` too
+/// far behind) are answered with a fresh tail flagged `reset`. Lines are
+/// slimmed exactly like the full replay.
+pub(crate) fn read_history_page(
+    path: &std::path::Path,
+    q: &crate::remote::protocol::HistoryCursor,
+) -> std::io::Result<HistoryPageData> {
+    use std::io::{Read, Seek, SeekFrom};
+    let limit = q.limit.map_or(PAGE_DEFAULT_LINES, |l| l as usize).clamp(1, REPLAY_MAX_LINES);
+    let wants_cursor = q.after.is_some() || q.before.is_some();
+    let mut f = match std::fs::File::open(path) {
+        Ok(f) => f,
+        // No log (yet): an empty tail, which also clears a stale cache.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(HistoryPageData { mode: "tail", reset: wants_cursor, ..Default::default() });
+        }
+        Err(e) => return Err(e),
+    };
+    let len = f.metadata()?.len();
+    let eof = complete_len(&mut f, len)?;
+    let log_id = history_log_id(&mut f, eof)?;
+    let same_log = q.log_id.as_deref().is_none_or(|id| id == log_id);
+    let fits = |f: &mut std::fs::File, at: u64| same_log && at <= eof && is_record_boundary(f, at);
+
+    if let Some(after) = q.after {
+        if fits(&mut f, after) && eof - after <= CATCHUP_MAX_RAW_BYTES {
+            let mut buf = vec![0u8; (eof - after) as usize];
+            f.seek(SeekFrom::Start(after))?;
+            f.read_exact(&mut buf)?;
+            let lines: Vec<String> =
+                split_records(&buf, after).iter().map(|r| slim_replay_line(&r.text)).collect();
+            let bytes: usize = lines.iter().map(String::len).sum();
+            if lines.len() <= REPLAY_MAX_LINES && bytes <= REPLAY_MAX_BYTES {
+                return Ok(HistoryPageData {
+                    mode: "after",
+                    lines,
+                    start: after,
+                    end: eof,
+                    has_older: after > 0,
+                    log_id,
+                    reset: false,
+                    preamble: None,
+                });
+            }
+        }
+        let mut page = backward_page(&mut f, path, "tail", eof, limit, log_id)?;
+        page.reset = true;
+        return Ok(page);
+    }
+    if let Some(before) = q.before {
+        if fits(&mut f, before) {
+            return backward_page(&mut f, path, "before", before, limit, log_id);
+        }
+        let mut page = backward_page(&mut f, path, "tail", eof, limit, log_id)?;
+        page.reset = true;
+        return Ok(page);
+    }
+    backward_page(&mut f, path, "tail", eof, limit, log_id)
+}
+
+/// Answer a paged history request: read the page off the async workers, then
+/// send it in [`batch_replay_lines`] batches of
+/// [`StreamPayload::HistoryPage`], the last flagged `done` (an empty page is
+/// one `done` frame). Returns the number of lines sent.
+pub async fn replay_history_page(
+    session: &Session,
+    room_id: &str,
+    run_id: &str,
+    log_path: &std::path::Path,
+    query: crate::remote::protocol::HistoryCursor,
+    out: &OutboundTx,
+    seq: &SeqCounter,
+) -> usize {
+    let path = log_path.to_path_buf();
+    let page = tokio::task::spawn_blocking(move || read_history_page(&path, &query))
+        .await
+        .ok()
+        .and_then(|r| r.map_err(|e| tracing::debug!(event = "remote_history_page_failed", error = %e)).ok())
+        .unwrap_or(HistoryPageData { mode: "tail", ..Default::default() });
+    let HistoryPageData { mode, lines, start, end, has_older, log_id, reset, preamble } = page;
+    let total = lines.len();
+    let mut batches = batch_replay_lines(lines);
+    if batches.is_empty() {
+        batches.push(Vec::new());
+    }
+    let count = batches.len();
+    for (i, chunk) in batches.into_iter().enumerate() {
+        let payload = StreamPayload::HistoryPage {
+            run_id: run_id.to_string(),
+            lines: chunk,
+            done: i + 1 == count,
+            mode: mode.to_string(),
+            start,
+            end,
+            has_older,
+            log_id: log_id.clone(),
+            reset,
+            // Only the first frame needs it.
+            preamble: if i == 0 { preamble.clone() } else { None },
+        };
+        if let Some(env) = seal_stream(session, room_id, &payload, seq.next()) {
+            if out.send(env).is_err() {
+                break;
+            }
+        }
+    }
+    total
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1510,5 +1814,174 @@ mod tests {
         let env = rx.try_recv().unwrap();
         assert_eq!(env.t, FrameType::Stream);
         assert!(rx.try_recv().is_err());
+    }
+
+    // ── history paging ──────────────────────────────────────────────────────
+
+    use crate::remote::protocol::HistoryCursor;
+
+    fn write_log(tag: &str, body: &str) -> PathBuf {
+        let path = temp_log(tag);
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    fn numbered(n: usize) -> String {
+        (0..n).map(|i| format!("{{\"type\":\"x\",\"i\":{i}}}\n")).collect()
+    }
+
+    fn page(path: &std::path::Path, q: HistoryCursor) -> HistoryPageData {
+        read_history_page(path, &q).unwrap()
+    }
+
+    fn lim(n: u32) -> HistoryCursor {
+        HistoryCursor { limit: Some(n), ..Default::default() }
+    }
+
+    #[test]
+    fn paging_backwards_walks_the_whole_log_in_order() {
+        let body = numbered(25);
+        let path = write_log("page-back", &body);
+        let tail = page(&path, lim(10));
+        assert_eq!(tail.mode, "tail");
+        assert_eq!(tail.lines.len(), 10);
+        assert!(tail.lines[0].contains("\"i\":15"));
+        assert_eq!(tail.end, body.len() as u64);
+        assert!(tail.has_older);
+        // A tail that starts past `system.init` still ships the head record.
+        assert!(tail.preamble.as_deref().is_some_and(|p| p.contains("\"i\":0")));
+
+        let mut all = tail.lines.clone();
+        let mut before = tail.start;
+        while before > 0 {
+            let p = page(
+                &path,
+                HistoryCursor { before: Some(before), limit: Some(10), log_id: Some(tail.log_id.clone()), ..Default::default() },
+            );
+            assert_eq!(p.mode, "before");
+            assert!(!p.reset);
+            assert_eq!(p.end, before);
+            assert!(p.preamble.is_none());
+            let mut lines = p.lines;
+            lines.extend(all);
+            all = lines;
+            before = p.start;
+            assert_eq!(p.has_older, before > 0);
+        }
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(all.join("\n") + "\n", body);
+    }
+
+    #[test]
+    fn after_catches_up_only_the_new_lines_and_skips_a_partial_tail() {
+        let path = write_log("page-after", &numbered(5));
+        let first = page(&path, lim(100));
+        assert!(!first.has_older);
+        assert_eq!(first.lines.len(), 5);
+        // Two new records plus one still being written.
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        write!(f, "{{\"type\":\"x\",\"i\":5}}\n{{\"type\":\"x\",\"i\":6}}\n{{\"type\":\"x\",\"i").unwrap();
+        drop(f);
+        let next = page(
+            &path,
+            HistoryCursor { after: Some(first.end), log_id: Some(first.log_id.clone()), ..Default::default() },
+        );
+        assert_eq!(next.mode, "after");
+        assert!(!next.reset);
+        assert_eq!(next.start, first.end);
+        assert_eq!(next.lines.len(), 2);
+        assert!(next.lines[1].contains("\"i\":6"));
+        // Nothing new since: an empty page at the same cursor.
+        let none = page(
+            &path,
+            HistoryCursor { after: Some(next.end), log_id: Some(first.log_id.clone()), ..Default::default() },
+        );
+        assert!(none.lines.is_empty());
+        assert_eq!(none.end, next.end);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn stale_cursors_get_a_fresh_tail_flagged_reset() {
+        let path = write_log("page-reset", &numbered(5));
+        let first = page(&path, lim(100));
+        // Same size class but a different log: the fingerprint no longer matches.
+        std::fs::write(&path, "{\"type\":\"y\"}\n{\"type\":\"y\",\"n\":2}\n").unwrap();
+        let p = page(
+            &path,
+            HistoryCursor { after: Some(13), log_id: Some(first.log_id.clone()), ..Default::default() },
+        );
+        assert!(p.reset);
+        assert_eq!(p.mode, "tail");
+        assert_eq!(p.lines.len(), 2);
+        // Past the end, or not on a record boundary.
+        for q in [
+            HistoryCursor { after: Some(10_000), log_id: Some(p.log_id.clone()), ..Default::default() },
+            HistoryCursor { after: Some(3), log_id: Some(p.log_id.clone()), ..Default::default() },
+            HistoryCursor { before: Some(3), log_id: Some(p.log_id.clone()), ..Default::default() },
+        ] {
+            assert!(page(&path, q).reset);
+        }
+        // A missing log resets a cached view too.
+        let _ = std::fs::remove_file(&path);
+        let gone = page(&path, HistoryCursor { after: Some(4), ..Default::default() });
+        assert!(gone.reset && gone.lines.is_empty());
+    }
+
+    #[test]
+    fn pages_are_slimmed_and_byte_capped_newest_first() {
+        let user_img = serde_json::json!({
+            "type": "user",
+            "message": { "role": "user", "content": [image_block(50_000)] }
+        })
+        .to_string();
+        let big = format!("{{\"type\":\"x\",\"s\":\"{}\"}}", "b".repeat(60 * 1024));
+        let mut body = String::new();
+        for _ in 0..30 {
+            body.push_str(&big);
+            body.push('\n');
+        }
+        body.push_str(&user_img);
+        body.push('\n');
+        let path = write_log("page-slim", &body);
+        let tail = page(&path, lim(100));
+        let _ = std::fs::remove_file(&path);
+        assert!(tail.lines.last().unwrap().contains(REPLAY_IMAGE_PLACEHOLDER));
+        let bytes: usize = tail.lines.iter().map(String::len).sum();
+        assert!(bytes <= PAGE_MAX_BYTES);
+        assert!(tail.lines.len() < 31 && tail.has_older);
+        // `start` is exactly where the oldest kept record begins.
+        let skipped = 31 - tail.lines.len();
+        assert_eq!(tail.start, (skipped * (big.len() + 1)) as u64);
+    }
+
+    #[test]
+    fn a_page_answers_in_done_terminated_history_page_frames() {
+        let a = Keypair::generate();
+        let b = Keypair::generate();
+        let psk = b"replay-test-psk-0123456789";
+        let host = Session::new(psk, &a, &b.public).unwrap();
+        let ctrl = Session::new(psk, &b, &a.public).unwrap();
+        let path = write_log("page-wire", &numbered(450));
+        let (tx, mut rx) = crate::remote::outbound::channel();
+        let seq = SeqCounter::default();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let sent = rt.block_on(replay_history_page(&host, "rm_1", "r_1", &path, lim(400), &tx, &seq));
+        drop(tx);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(sent, 400);
+        let mut got = 0;
+        let mut dones = Vec::new();
+        while let Ok(env) = rx.try_recv() {
+            let pt = ctrl.open(env.cipher.as_deref().unwrap()).unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&pt).unwrap();
+            assert_eq!(v["kind"], "history_page");
+            assert_eq!(v["mode"], "tail");
+            assert_eq!(v["has_older"], true);
+            got += v["lines"].as_array().unwrap().len();
+            dones.push(v["done"] == true);
+        }
+        assert_eq!(got, 400);
+        assert_eq!(dones, [false, true]);
     }
 }

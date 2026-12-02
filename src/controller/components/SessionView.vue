@@ -24,6 +24,7 @@ import SessionComposer, { type ComposerTurn } from './SessionComposer.vue'
 import SessionStatusStrip from './SessionStatusStrip.vue'
 import { useViewport } from '../composables/useViewport'
 import type { UsageInfo } from '../runStore'
+import { useOlderHistory } from '../useOlderHistory'
 import type { RateLimitWindows } from '@/stores/liveRuns'
 import type { ConnStatus } from '../connection'
 import type {
@@ -49,6 +50,9 @@ const props = defineProps<{
   lastError: string | null
   notice: string | null
   entries: StreamEntry[]
+  /** The Host has log lines above what `entries` hold ("load older"). */
+  hasOlder?: boolean
+  loadingOlder?: boolean
   running: boolean
   pending: PermissionRequest | null
   renderText: (md: string) => string
@@ -106,6 +110,7 @@ const emit = defineEmits<{
   'update:claudeAccountId': [value: string]
   requestFiles: []
   requestSavedPrompts: []
+  loadOlder: []
 }>()
 
 const { t } = useI18n()
@@ -158,7 +163,16 @@ function onScroll(): void {
   const el = mainEl.value
   if (!el) return
   stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+  older.onScroll()
 }
+
+const older = useOlderHistory({
+  scroller: mainEl,
+  entries: () => props.entries,
+  hasOlder: () => !!props.hasOlder,
+  loading: () => !!props.loadingOlder,
+  request: () => emit('loadOlder'),
+})
 
 function onStreamPointerDown(): void {
   pointerDownInStream.value = true
@@ -192,6 +206,8 @@ function shouldAutoScroll(): boolean {
 watch(
   () => props.entries.length,
   (len, prevLen) => {
+    // Older entries are landing above the reader: they stay where they are.
+    if (older.anchored()) return
     // Your own turn just went out: always show it (and the reply under it).
     if (len > (prevLen ?? 0) && props.entries[len - 1]?.kind === 'user') {
       pinToBottom()
@@ -330,12 +346,22 @@ onUnmounted(() => {
             <WifiOff class="h-10 w-10 text-muted-foreground/40" :stroke-width="1.5" />
             <p class="text-sm text-muted-foreground">{{ t('controller.session.disconnectedRetrying') }}</p>
           </div>
-          <!-- Normal stream -->
-          <StreamLog
-            v-else
-            :entries="entries" :running="running" :render-text="renderText" :file-matcher="fileMatcher"
-            @open-file="(p, l) => files?.open(p, l)" @open-url="openUrl"
-          />
+          <!-- Normal stream (B5: "Load older" above it when the Host has more) -->
+          <template v-else>
+            <div v-if="hasOlder" class="flex justify-center pb-3">
+              <button
+                class="rounded-full border border-border bg-card px-3 py-1 text-xs text-subtle-foreground hover:text-foreground transition-colors cursor-pointer disabled:cursor-default"
+                :disabled="loadingOlder"
+                @click="older.load()"
+              >
+                {{ loadingOlder ? t('controller.session.loadingOlder') : t('controller.session.loadOlder') }}
+              </button>
+            </div>
+            <StreamLog
+              :entries="entries" :running="running" :render-text="renderText" :file-matcher="fileMatcher"
+              @open-file="(p, l) => files?.open(p, l)" @open-url="openUrl"
+            />
+          </template>
         </div>
       </main>
       <button

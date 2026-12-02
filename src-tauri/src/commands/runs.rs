@@ -2023,7 +2023,7 @@ pub struct RunLogPage {
 const PREAMBLE_SCAN_BYTES: u64 = 256 * 1024;
 
 /// Find the run's `system` init record near the start of the file.
-fn read_preamble(path: &Path) -> Option<String> {
+pub(crate) fn read_preamble(path: &Path) -> Option<String> {
     use std::io::Read;
     let mut f = fs::File::open(path).ok()?;
     let mut buf = vec![0u8; PREAMBLE_SCAN_BYTES as usize];

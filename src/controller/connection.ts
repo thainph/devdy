@@ -43,6 +43,7 @@ import {
   type AuthMode,
   type CmdPayload,
   type Envelope,
+  type HistoryCursor,
   type SessionLinkPayload,
   type StreamPayload,
 } from './protocol'
@@ -287,10 +288,15 @@ export class ControllerConnection {
     return this.link.run_id
   }
 
-  /** Ask the Host to stream `runId` and push its history/meta/usage/files. */
-  openRun(runId: string): boolean {
-    return this.sendCommand(openRunCmd(runId))
+  /** Ask the Host to stream `runId` and push its history/meta/usage/files.
+   * `history` pages the replay (see {@link historyCursorFor}). */
+  openRun(runId: string, history?: HistoryCursor | null): boolean {
+    return this.sendCommand(openRunCmd(runId, history))
   }
+
+  /** The `history` cursor the gate frame's replay of the link run carries
+   * (set by the UI, which knows what it already holds). */
+  historyCursorFor: ((runId: string) => HistoryCursor | null) | null = null
 
   /** Ask the Host to stop streaming `runId`'s transcript. Its permission
    * requests and status changes keep arriving. */
@@ -754,7 +760,7 @@ export class ControllerConnection {
     if (this.state.auth.value !== 'authenticated') this.state.auth.value = 'pending'
     this.otpAttemptAt = Date.now()
     this.sendSealedCommand({
-      ...requestHistoryCmd(this.link.run_id),
+      ...requestHistoryCmd(this.link.run_id, this.historyCursorFor?.(this.link.run_id)),
       auth_mode: this.authMode,
       // The gate frame is the only place the Host reads capabilities from.
       client_features: CLIENT_FEATURES,

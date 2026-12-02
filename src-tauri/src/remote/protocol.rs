@@ -284,6 +284,36 @@ pub enum StreamPayload {
         lines: Vec<String>,
         done: bool,
     },
+    /// One page of a run's log, answering a `request_history` / `open_run`
+    /// that carried a [`HistoryCursor`] ([`FEATURE_HISTORY_PAGING`]). Batched
+    /// like [`StreamPayload::History`]: every frame of a page repeats the same
+    /// cursors and `done` marks the last one. Cursors are byte offsets into the
+    /// run log, always on a record boundary.
+    HistoryPage {
+        run_id: String,
+        lines: Vec<String>,
+        done: bool,
+        /// `tail` | `before` | `after` — what the page answers. A `reset` page is
+        /// always a `tail`.
+        mode: String,
+        /// Byte offset the first line starts at (pass as `before` for older).
+        start: u64,
+        /// Byte offset just past the last line (pass as `after` for newer).
+        end: u64,
+        /// There is log content before `start`.
+        has_older: bool,
+        /// Fingerprint of the log's first record; a mismatch on `after` means
+        /// the log was rewritten.
+        log_id: String,
+        /// The `after` cursor no longer fits the log (rewritten / too far
+        /// behind): this is a fresh tail that replaces what the Controller has.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reset: bool,
+        /// The run's `system` init record, when a tail page starts past it (the
+        /// parser needs the model id).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preamble: Option<String>,
+    },
     /// An advisory the Host sends the Controller (e.g. "already handled").
     Notice {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -768,10 +798,41 @@ pub const FEATURE_CONDUCTOR_WORKERS: &str = "conductor_workers";
 /// What this Host advertises in `session_token.host_features`: the data
 /// screens, the Inbox's `list_pending`, Always (`allow_always` /
 /// `deny_always`) from a Controller, Web Push, the Focus settings and the PR
-/// inbox, runs' read state (`seen_at` + `run_seen`), conductor workers and
-/// the file viewer.
-pub const HOST_FEATURES: [&str; 9] =
-    ["data", "inbox", "remember", "push", "focus", "pr", "seen", FEATURE_CONDUCTOR_WORKERS, "file_read"];
+/// inbox, runs' read state (`seen_at` + `run_seen`), conductor workers, the
+/// file viewer and history paging.
+pub const HOST_FEATURES: [&str; 10] = [
+    "data",
+    "inbox",
+    "remember",
+    "push",
+    "focus",
+    "pr",
+    "seen",
+    FEATURE_CONDUCTOR_WORKERS,
+    "file_read",
+    FEATURE_HISTORY_PAGING,
+];
+
+/// Host feature: `request_history` / `open_run` accept a [`HistoryCursor`] and
+/// answer with [`StreamPayload::HistoryPage`]. Without a cursor both keep the
+/// old full tail replay, so older Controllers are unaffected.
+pub const FEATURE_HISTORY_PAGING: &str = "history_paging";
+
+/// Which window of a run log a paged history request wants. `before` pages
+/// older, `after` catches up from a cached end; neither means the newest
+/// `limit` lines.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct HistoryCursor {
+    #[serde(default)]
+    pub before: Option<u64>,
+    #[serde(default)]
+    pub after: Option<u64>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// `log_id` of the page the `after` cursor came from.
+    #[serde(default)]
+    pub log_id: Option<String>,
+}
 
 /// One slash command exposed to the Controller's composer palette.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1022,6 +1083,10 @@ pub struct CmdPayload {
     /// directory, or absolute inside it).
     #[serde(default)]
     pub path: Option<String>,
+    // ---- History paging ([`FEATURE_HISTORY_PAGING`]) ----
+    /// `request_history` / `open_run`: page the log instead of the full tail.
+    #[serde(default)]
+    pub history: Option<HistoryCursor>,
 }
 
 /// The E2E handshake exchange (spec §3). Ephemeral public keys are NOT secret,
@@ -1068,7 +1133,18 @@ mod tests {
         .unwrap();
         assert_eq!(
             v["host_features"],
-            serde_json::json!(["data", "inbox", "remember", "push", "focus", "pr", "seen", "conductor_workers", "file_read"])
+            serde_json::json!([
+                "data",
+                "inbox",
+                "remember",
+                "push",
+                "focus",
+                "pr",
+                "seen",
+                "conductor_workers",
+                "file_read",
+                "history_paging"
+            ])
         );
     }
 
