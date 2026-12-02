@@ -25,6 +25,7 @@ import RunAttentionBanner from './RunAttentionBanner.vue'
 import SessionComposer, { type ComposerTurn } from './SessionComposer.vue'
 import SessionStatusStrip from './SessionStatusStrip.vue'
 import { useViewport } from '../composables/useViewport'
+import { sheetHeight } from '@/lib/controllerSheet'
 import type { UsageInfo } from '../runStore'
 import { useOlderHistory } from '../useOlderHistory'
 import type { RateLimitWindows } from '@/stores/liveRuns'
@@ -143,6 +144,12 @@ const shellStyle = computed(() =>
 )
 
 const isActive = computed(() => props.status === 'connected')
+
+// A3 sheet over the stream: keep the last lines, "Newest" and the files chip
+// clear of the collapsed sheet (the expanded one covers them on purpose).
+const sheetClearance = computed(() => (props.pending ? sheetHeight(viewportHeight.value, false) : null))
+// Room for the files chip lifted onto the sheet's top edge.
+const CHIP_ROOM = '3rem'
 
 const files = inject(FILE_STORE_KEY, null)
 const fileMatcher = computed(() => (files?.enabled() ? lineAwareMatcher(props.projectFiles) : undefined))
@@ -388,6 +395,7 @@ onUnmounted(() => {
       <main
         ref="mainEl"
         class="flex-1 min-h-0 overflow-auto px-3 py-3"
+        :style="sheetClearance ? { paddingBottom: `calc(${sheetClearance} + ${CHIP_ROOM})` } : undefined"
         @scroll="onScroll"
         @pointerdown="onStreamPointerDown"
       >
@@ -433,15 +441,22 @@ onUnmounted(() => {
       </main>
       <button
         v-if="!stickToBottom && entries.length"
-        class="absolute bottom-3 left-1/2 -translate-x-1/2 inline-flex items-center gap-1 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground shadow-md hover:bg-accent transition-colors cursor-pointer"
+        class="absolute bottom-3 z-10 left-1/2 -translate-x-1/2 inline-flex items-center gap-1 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground shadow-md hover:bg-accent transition-colors cursor-pointer"
+        :style="sheetClearance ? { bottom: `calc(${sheetClearance} + ${CHIP_ROOM})` } : undefined"
         @click="jumpToNewest"
       >
         <ArrowDown class="h-3.5 w-3.5" :stroke-width="2" /> {{ t('controller.session.newest') }}
       </button>
     </div>
 
-    <!-- B3: changed-files chip, just above the composer / permission area. -->
-    <SessionFiles :run-key="runKey" :entries="entries" :render-text="renderText" />
+    <!-- B3: changed-files chip, just above the composer — lifted onto the
+         collapsed permission sheet's top edge while a prompt is pending. -->
+    <div
+      :class="sheetClearance ? 'absolute inset-x-0 z-10 flex flex-col' : 'shrink-0 flex flex-col'"
+      :style="sheetClearance ? { bottom: sheetClearance } : undefined"
+    >
+      <SessionFiles :run-key="runKey" :entries="entries" :render-text="renderText" />
+    </div>
 
     <!-- Permission prompt: bottom sheet overlay so the transcript isn't squeezed. -->
     <div v-if="pending" class="absolute inset-x-0 bottom-0 z-10">
@@ -449,6 +464,7 @@ onUnmounted(() => {
         :request="pending"
         :allow-always="allowAlways"
         :render-text="renderText"
+        :viewport-height="viewportHeight"
         @decide="emit('decide', $event)"
         @answer="emit('answer', $event)"
       />

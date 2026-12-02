@@ -42,6 +42,7 @@ const { t } = useI18n()
 import DiffView from '@/components/DiffView.vue'
 import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
 import type { QuestionAnswers, RemoteDecision } from '../protocol'
+import { sheetHeight } from '@/lib/controllerSheet'
 
 const props = withDefaults(
   defineProps<{
@@ -53,8 +54,10 @@ const props = withDefaults(
     allowAlways?: boolean
     /** Markdown renderer — used for ExitPlanMode plan text. */
     renderText?: ((md: string) => string) | null
+    /** Session only: the visible (visual-viewport) height the sheet sizes to. */
+    viewportHeight?: number | null
   }>(),
-  { variant: 'session', context: '', allowAlways: true, renderText: null },
+  { variant: 'session', context: '', allowAlways: true, renderText: null, viewportHeight: null },
 )
 const inbox = computed(() => props.variant === 'inbox')
 const emit = defineEmits<{
@@ -289,7 +292,7 @@ const inputPreview = computed(() => {
         ? (isQuestions ? 'border-l-info/70' : isPlan ? 'border-l-primary/70' : 'border-l-warning/70')
         : (isQuestions ? 'border-t-info/70' : isPlan ? 'border-t-primary/70' : 'border-t-warning/70'),
     ]"
-    :style="!inbox ? { height: expanded ? '85dvh' : '40dvh' } : undefined"
+    :style="!inbox ? { height: sheetHeight(viewportHeight, expanded) } : undefined"
     role="dialog"
     :aria-label="isQuestions ? t('permission.controller.questionAria') : isPlan ? t('permission.controller.planTitle') : t('permission.controller.requestAria')"
   >
