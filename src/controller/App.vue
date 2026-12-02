@@ -632,7 +632,15 @@ function startConnection(secret: SecretSource | null): void {
   })
   c.historyCursorFor = (id) => store.historyQuery(id)
   conn.value = c
-  void c.connect()
+  // Never show a transcript cached from another Host: check the cache's Host
+  // before the first history request goes out.
+  const fp = link.value.host_fingerprint
+  void store
+    .bindCacheHost(fp)
+    .catch(() => {})
+    .then(() => {
+      if (conn.value === c) void c.connect()
+    })
 }
 
 function disconnect(): void {

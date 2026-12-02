@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   appendPage,
+  cacheHostMismatch,
   emptyWindowAt,
   isWindow,
   linesSize,
@@ -96,4 +97,10 @@ test('malformed cached values are rejected', () => {
   assert.equal(isWindow(null), false)
   assert.equal(isWindow({ lines: ['a'], segments: [], start: 0, end: 1, hasOlder: false, logId: '' }), false)
   assert.equal(isWindow({ lines: [1], segments: [{ start: 0, count: 1 }], start: 0, end: 1, hasOlder: false, logId: '' }), false)
+})
+
+test('a cache recorded for another host must be wiped; a fresh or same-host one is kept', () => {
+  assert.equal(cacheHostMismatch('fpA', 'fpB'), true)
+  assert.equal(cacheHostMismatch('fpA', 'fpA'), false)
+  assert.equal(cacheHostMismatch(undefined, 'fpA'), false, 'nothing recorded yet: adopt it')
 })

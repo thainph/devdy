@@ -754,6 +754,14 @@ export function createRunStore(opts: { cache?: HistoryCache } = {}) {
     if (run) run.loadingOlder = false
   }
 
+  /** Tie the on-device cache to Host `fp` (wiping another Host's transcripts). */
+  function bindCacheHost(fp: string): Promise<void> {
+    return cache.bindHost(fp).then(() => {
+      // A wipe dropped the index: re-hydrate lazily from the (now empty) cache.
+      hydrating.clear()
+    })
+  }
+
   /** Forget every cached transcript (Disconnect / pairing another Host). */
   function clearCache(): Promise<void> {
     hydrating.clear()
@@ -927,6 +935,7 @@ export function createRunStore(opts: { cache?: HistoryCache } = {}) {
     requestOlder,
     olderFailed,
     clearCache,
+    bindCacheHost,
   }
 }
 

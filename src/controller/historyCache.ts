@@ -182,6 +182,12 @@ export function isWindow(v: unknown): v is HistoryWindow {
   return counted === o.lines.length && (o.lines as unknown[]).every((l) => typeof l === 'string')
 }
 
+/** Whether a cache recorded for `stored` (a host fingerprint, or nothing yet)
+ * belongs to another Host than `fp` — and must be wiped before use. */
+export function cacheHostMismatch(stored: unknown, fp: string): boolean {
+  return typeof stored === 'string' && stored !== fp
+}
+
 // ── IndexedDB + WebCrypto ────────────────────────────────────────────────
 
 const DB_NAME = 'devdy-controller-history'
@@ -190,6 +196,7 @@ const META = 'meta'
 const INDEX = 'index'
 const RUNS = 'runs'
 const KEY_ID = 'aes-key'
+const HOST_ID = 'host-fingerprint'
 
 interface SealedRun {
   iv: Uint8Array
@@ -426,6 +433,27 @@ export class HistoryCache {
       await done(tx)
     } catch {
       // ignore
+    }
+  }
+
+  /** Tie the cache to the Host it is filled from: transcripts recorded for
+   * another Host (paired before, never Disconnected) are wiped first. Resolves
+   * once the cache is safe to read for `fp`. */
+  async bindHost(fp: string): Promise<void> {
+    const db = await this.getDb()
+    if (!db) return
+    try {
+      const stored = await req(db.transaction(META).objectStore(META).get(HOST_ID))
+      if (stored === fp) return
+      if (cacheHostMismatch(stored, fp)) await this.clear()
+      const fresh = await this.getDb()
+      if (!fresh) return
+      const tx = fresh.transaction(META, 'readwrite')
+      tx.objectStore(META).put(fp, HOST_ID)
+      await done(tx)
+    } catch {
+      // Unreadable meta: start over rather than risk another Host's transcripts.
+      await this.clear()
     }
   }
 
