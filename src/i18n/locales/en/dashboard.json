@@ -135,6 +135,10 @@
     "loadError": "Couldn't load History: {error}",
     "noMatch": "No session matches",
     "noUnread": "Nothing unread",
+    "markAllRead": "Mark all as read",
+    "markAllReadMatching": "Mark matching sessions as read",
+    "markedAllRead": "Marked {n} session as read | Marked {n} sessions as read",
+    "undo": "Undo",
     "empty": "No session has run yet.",
     "loadingMore": "Loading older sessions…",
     "status": {

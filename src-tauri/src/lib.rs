@@ -689,6 +689,8 @@ pub fn run() {
             runs::runtime_snapshot::get_runtime_snapshot,
             runs::run_history::list_run_history,
             runs::run_history::mark_run_unread,
+            runs::run_history::mark_all_runs_seen,
+            runs::run_history::mark_runs_unread,
             send_user_message,
             end_run_input,
             read_run_input,

@@ -186,6 +186,58 @@ pub async fn mark_run_unread(app: AppHandle, db: State<'_, Db>, run_id: String) 
     Ok(())
 }
 
+/// The History rows a name search keeps: `WHERE` clause + its `LIKE` pattern.
+fn search_filter(query: Option<&str>) -> Option<String> {
+    query.map(str::trim).filter(|q| !q.is_empty()).map(like_pattern)
+}
+
+/// Mark every unread History run as seen (the Dashboard's "Mark all as read"),
+/// or only those matching the name search when there is one. Workers stay as
+/// they are (History leaves them out). Returns the runs it changed, so the
+/// caller can undo with [`mark_runs_unread_inner`].
+pub async fn mark_all_runs_seen_inner(db: &Db, query: Option<&str>) -> Result<Vec<String>, String> {
+    let pat = search_filter(query);
+    let mut sql = format!(
+        "UPDATE runs AS r SET seen_at = ? \
+         WHERE r.conductor_run_id IS NULL AND r.status != 'fetched' AND {UNREAD}"
+    );
+    if pat.is_some() {
+        sql.push_str(" AND (r.title LIKE ? ESCAPE '\\' OR r.ref_title LIKE ? ESCAPE '\\')");
+    }
+    sql.push_str(" RETURNING id");
+    let mut q = sqlx::query_scalar::<_, String>(&sql).bind(chrono::Utc::now().to_rfc3339());
+    if let Some(p) = pat {
+        q = q.bind(p.clone()).bind(p);
+    }
+    q.fetch_all(db).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn mark_all_runs_seen(app: AppHandle, db: State<'_, Db>, query: Option<String>) -> Result<Vec<String>, String> {
+    let ids = mark_all_runs_seen_inner(db.inner(), query.as_deref()).await?;
+    if !ids.is_empty() {
+        crate::remote::live_lists::emit_runs_changed(&app);
+    }
+    Ok(ids)
+}
+
+/// Undo of "Mark all as read": these runs read as unread again.
+pub async fn mark_runs_unread_inner(db: &Db, run_ids: &[String]) -> Result<u64, String> {
+    let mut changed = 0;
+    for id in run_ids {
+        changed += u64::from(mark_run_unread_inner(db, id).await?);
+    }
+    Ok(changed)
+}
+
+#[tauri::command]
+pub async fn mark_runs_unread(app: AppHandle, db: State<'_, Db>, run_ids: Vec<String>) -> Result<(), String> {
+    if mark_runs_unread_inner(db.inner(), &run_ids).await? > 0 {
+        crate::remote::live_lists::emit_runs_changed(&app);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,5 +340,35 @@ mod tests {
         assert_eq!(ids(&by_ref), ["y"]);
         assert_eq!(by_ref[0].title, None);
         assert!(list_run_history_inner(&db, Some("  "), false, None, 0).await.unwrap().len() == 2);
+    }
+
+    #[tokio::test]
+    async fn marks_all_read_and_undoes() {
+        let db = memory_db().await;
+        insert(&db, "a", "p1", "done", "2026-11-10T01:00:00+00:00", Some("2026-11-10T01:00:00+00:00"), None).await;
+        insert(&db, "b", "p2", "failed", "2026-11-11T01:00:00+00:00", Some("2026-11-11T01:00:00+00:00"), Some("2026-11-10T00:00:00+00:00")).await;
+        insert(&db, "c", "p1", "running", "2026-11-12T01:00:00+00:00", None, None).await;
+        insert(&db, "s", "p1", "done", "2026-11-09T01:00:00+00:00", Some("2026-11-09T01:00:00+00:00"), Some("2026-11-09T02:00:00+00:00")).await;
+        insert(&db, "w", "p1", "done", "2026-11-13T01:00:00+00:00", Some("2026-11-13T01:00:00+00:00"), None).await;
+        sqlx::query("UPDATE runs SET conductor_run_id = 'c' WHERE id = 'w'").execute(&db).await.unwrap();
+        sqlx::query("UPDATE runs SET title = 'Deploy relay' WHERE id = 'b'").execute(&db).await.unwrap();
+
+        // A search narrows it to the matching runs.
+        assert_eq!(mark_all_runs_seen_inner(&db, Some("relay")).await.unwrap(), ["b"]);
+        let unread = list_run_history_inner(&db, None, true, None, 0).await.unwrap();
+        assert_eq!(ids(&unread), ["a"]);
+
+        // No search: the rest; running, already-seen and worker runs are left alone.
+        let mut done = mark_all_runs_seen_inner(&db, None).await.unwrap();
+        done.sort();
+        assert_eq!(done, ["a"]);
+        assert!(list_run_history_inner(&db, None, true, None, 0).await.unwrap().is_empty());
+        let worker_unread: i64 = sqlx::query_scalar(&format!("SELECT {UNREAD} FROM runs r WHERE id = 'w'")).fetch_one(&db).await.unwrap();
+        assert_eq!(worker_unread, 1);
+
+        // Undo brings back exactly those.
+        assert_eq!(mark_runs_unread_inner(&db, &["a".into(), "b".into()]).await.unwrap(), 2);
+        let back = list_run_history_inner(&db, None, true, None, 0).await.unwrap();
+        assert_eq!(ids(&back), ["b", "a"]);
     }
 }

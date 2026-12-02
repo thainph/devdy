@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // App-wide toast stack. Mount once in App.vue; content is driven by useToast.
 import { useI18n } from 'vue-i18n'
-import { useToast, type ToastVariant } from '@/composables/useToast'
+import { useToast, type ToastItem, type ToastVariant } from '@/composables/useToast'
 import { CheckCircle2, XCircle, Info, X } from 'lucide-vue-next'
 import Button from './Button.vue'
 
@@ -31,6 +31,11 @@ function onFocusOut(e: FocusEvent) {
 function onToastClick(id: number) {
   if (window.getSelection()?.toString()) return
   dismiss(id)
+}
+
+function onAction(item: ToastItem) {
+  dismiss(item.id)
+  item.action?.run()
 }
 
 const ICONS = { success: CheckCircle2, error: XCircle, info: Info }
@@ -72,6 +77,9 @@ const TONES: Record<ToastVariant, string> = {
             :stroke-width="2"
           />
           <span class="flex-1 text-foreground leading-snug select-text">{{ item.message }}</span>
+          <Button v-if="item.action" variant="ghost" size="xs" class="shrink-0 font-semibold text-primary" @click.stop="onAction(item)">
+            {{ item.action.label }}
+          </Button>
           <Button
             variant="ghost"
             size="icon-xs"

@@ -5,6 +5,7 @@
 //   const { toast } = useToast()
 //   toast.success('Saved')
 //   toast.error(String(e))
+//   toast.success('Marked 6 read', { action: { label: 'Undo', run: undo } })
 //
 // Mirrors the useConfirm pattern (shared reactive state + one host) so toast
 // styling/behaviour lives in exactly one place and stays consistent everywhere.
@@ -17,11 +18,21 @@ import { pausableTimeout, toastDuration, type PausableTimer, type ToastVariant }
 
 export type { ToastVariant }
 
+/** A button on the toast (e.g. "Undo"); pressing it runs `run` and closes the toast. */
+export interface ToastAction {
+  label: string
+  run: () => void
+}
+
 export interface ToastItem {
   id: number
   message: string
   variant: ToastVariant
+  action?: ToastAction
 }
+
+/** A duration in ms, or options with an action button. */
+type ToastOptions = number | { duration?: number; action?: ToastAction }
 
 /** Oldest toasts beyond this are dropped, so sticky errors can't pile up. */
 const MAX_TOASTS = 5
@@ -38,9 +49,10 @@ function dismiss(id: number) {
   timers.delete(id)
 }
 
-function show(message: string, variant: ToastVariant, requested?: number): number {
+function show(message: string, variant: ToastVariant, opts?: ToastOptions): number {
+  const { duration: requested, action } = typeof opts === 'number' ? { duration: opts, action: undefined } : (opts ?? {})
   const id = ++seq
-  state.items.push({ id, message, variant })
+  state.items.push({ id, message, variant, action })
   while (state.items.length > MAX_TOASTS) dismiss(state.items[0]!.id)
   const duration = toastDuration(message, variant, requested)
   if (duration > 0) {
@@ -63,11 +75,11 @@ function resume() {
 }
 
 const toast = {
-  show: (message: string, variant: ToastVariant = 'info', duration?: number) =>
-    show(message, variant, duration),
-  success: (message: string, duration?: number) => show(message, 'success', duration),
-  error: (message: string, duration?: number) => show(message, 'error', duration),
-  info: (message: string, duration?: number) => show(message, 'info', duration),
+  show: (message: string, variant: ToastVariant = 'info', opts?: ToastOptions) =>
+    show(message, variant, opts),
+  success: (message: string, opts?: ToastOptions) => show(message, 'success', opts),
+  error: (message: string, opts?: ToastOptions) => show(message, 'error', opts),
+  info: (message: string, opts?: ToastOptions) => show(message, 'info', opts),
 }
 
 export function useToast() {

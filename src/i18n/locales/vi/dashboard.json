@@ -135,6 +135,10 @@
     "loadError": "Không tải được History: {error}",
     "noMatch": "Không có session nào khớp",
     "noUnread": "Không có gì chưa đọc",
+    "markAllRead": "Đánh dấu tất cả là đã đọc",
+    "markAllReadMatching": "Đánh dấu các session khớp tìm kiếm là đã đọc",
+    "markedAllRead": "Đã đánh dấu {n} session là đã đọc",
+    "undo": "Hoàn tác",
     "empty": "Chưa có session nào chạy.",
     "loadingMore": "Đang tải session cũ hơn…",
     "status": {

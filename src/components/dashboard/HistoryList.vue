@@ -5,7 +5,9 @@
 // user last saw them. Laid out like Running: a tray (`.rt-tray`) with the
 // header inside and every run a card on it; a read run's card sits back. A click asks the parent to open the run (in its own
 // window); the row stops reading as unread right away. A right-click (or the
-// Menu key / Shift+F10) opens the shared session menu (`SessionMenu`).
+// Menu key / Shift+F10) opens the shared session menu (`SessionMenu`). The ✓✓
+// next to the unread count marks every unread run read (only those matching
+// the search, when there is one), with an Undo on the toast.
 //
 // A row: a tile for its kind (session / PR / issue / conductor), its name, then
 // project · repo#n (issue / PR) or N workers (conductor) · account, a status
@@ -19,8 +21,9 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import { History, Search } from 'lucide-vue-next'
-import { Input, SegmentedControl } from '@/components/ui'
+import { CheckCheck, History, Search } from 'lucide-vue-next'
+import { Button, Input, SegmentedControl } from '@/components/ui'
+import { useToast } from '@/composables/useToast'
 import { invoke } from '@/lib/tauri'
 import {
   CMD_RUN_HISTORY,
@@ -46,6 +49,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ open: [run: HistoryRun, where: 'window' | 'main'] }>()
 const { t } = useI18n()
+const { toast } = useToast()
 
 const items = ref<HistoryRun[]>([])
 const query = ref('')
@@ -265,6 +269,40 @@ function onMenuRead(target: SessionMenuTarget, unread: boolean) {
   const r = findRun(target.runId)
   if (r) overrideRead(r, unread)
 }
+// ── Mark all as read ─────────────────────────────────────────────────────────
+const markAllLabel = computed(() => t(query.value.trim() ? 'dashboard.history.markAllReadMatching' : 'dashboard.history.markAllRead'))
+const marking = ref(false)
+/** Every unread run (or the search's matches), loaded or not; Undo restores exactly those. */
+async function markAllRead() {
+  if (marking.value) return
+  marking.value = true
+  try {
+    const ids = await invoke<string[]>('mark_all_runs_seen', { query: query.value.trim() || null })
+    setRead(ids, false)
+    if (!ids.length) return
+    toast.success(t('dashboard.history.markedAllRead', { n: ids.length }, ids.length), {
+      action: { label: t('dashboard.history.undo'), run: () => void undoMarkAll(ids) },
+    })
+  } catch (e) {
+    toast.error(String(e))
+  } finally {
+    marking.value = false
+  }
+}
+async function undoMarkAll(ids: string[]) {
+  try {
+    await invoke('mark_runs_unread', { runIds: ids })
+    setRead(ids, true)
+  } catch (e) {
+    toast.error(String(e))
+  }
+}
+function setRead(ids: string[], unread: boolean) {
+  for (const id of ids) {
+    const r = findRun(id)
+    if (r) overrideRead(r, unread)
+  }
+}
 function onDeleted(runId: string) {
   items.value = items.value.filter((x) => x.runId !== runId)
 }
@@ -291,6 +329,18 @@ defineExpose({ focusSearch })
       </span>
       <h2 class="text-body font-bold">{{ t('dashboard.history.title') }}</h2>
       <span v-if="unreadCount" class="rounded-full bg-primary/15 px-2 text-meta font-bold text-primary">{{ t('dashboard.history.unreadCount', { n: unreadCount }) }}</span>
+      <Button
+        v-if="unreadCount"
+        variant="ghost"
+        size="icon-xs"
+        class="-ml-1 text-muted-foreground hover:text-foreground"
+        :disabled="marking"
+        :title="markAllLabel"
+        :aria-label="markAllLabel"
+        @click="markAllRead"
+      >
+        <CheckCheck class="h-3.5 w-3.5" :stroke-width="2" />
+      </Button>
       <span class="ml-auto flex min-w-0 items-center gap-1.5">
         <label ref="searchBox" class="relative min-w-0 flex-[1_1_150px]">
           <span class="sr-only">{{ t('dashboard.history.searchLabel') }}</span>
