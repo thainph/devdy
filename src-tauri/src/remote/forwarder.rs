@@ -1112,9 +1112,13 @@ const PAGE_DEFAULT_LINES: usize = 300;
 /// Slimmed bytes one `tail` / `before` page may carry; the lines nearest its
 /// anchor win (the newest line always ships).
 const PAGE_MAX_BYTES: usize = 1024 * 1024;
-/// Raw log bytes a backward page reads before settling for the lines it has
-/// (inline images make single lines run to megabytes).
+/// Raw log bytes a backward page reads and holds at most (inline images make
+/// single lines run to megabytes): it settles for the whole records inside.
+/// A record nearest the anchor that alone does not fit is shipped as an
+/// [`oversize_record`] placeholder instead.
 const PAGE_SCAN_RAW_BYTES: usize = 8 * 1024 * 1024;
+/// Backward reads go in chunks of this size.
+const PAGE_SCAN_CHUNK: usize = 256 * 1024;
 /// An `after` catch-up further behind than this (raw bytes) is answered with a
 /// fresh tail instead; [`REPLAY_MAX_LINES`] / [`REPLAY_MAX_BYTES`] bound it
 /// after slimming too.
@@ -1212,34 +1216,93 @@ fn split_records(buf: &[u8], base: u64) -> Vec<LogRecord> {
     out
 }
 
+/// Where the record holding the byte just before `at` starts: just past the
+/// last newline before `at` (0 at the top). Scans backwards in small reads
+/// and keeps nothing, so a huge record costs I/O, never memory.
+fn record_start_before(f: &mut std::fs::File, at: u64) -> std::io::Result<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut pos = at;
+    while pos > 0 {
+        let from = pos.saturating_sub(chunk.len() as u64);
+        let n = (pos - from) as usize;
+        f.seek(SeekFrom::Start(from))?;
+        f.read_exact(&mut chunk[..n])?;
+        if let Some(i) = chunk[..n].iter().rposition(|b| *b == b'\n') {
+            return Ok(from + i as u64 + 1);
+        }
+        pos = from;
+    }
+    Ok(0)
+}
+
+/// Stand-in for a record too large to read for a page: its head plus the
+/// usual `…[truncated N bytes]` marker, kept under [`REPLAY_MAX_STRING`] so
+/// slimming leaves it alone. Not JSON: the Controller shows it as a plain line.
+fn oversize_record(f: &mut std::fs::File, start: u64, end: u64) -> std::io::Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let len = end - start;
+    let mut head = vec![0u8; (len as usize).min(REPLAY_MAX_STRING - 64)];
+    f.seek(SeekFrom::Start(start))?;
+    f.read_exact(&mut head)?;
+    let head = String::from_utf8_lossy(&head);
+    let mut cut = head.len().min(REPLAY_MAX_STRING - 64);
+    while !head.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    // Counted in raw bytes of the record (newline excluded).
+    let dropped = len.saturating_sub(1).saturating_sub(cut as u64);
+    Ok(format!("{}…[truncated {dropped} bytes]", &head[..cut]))
+}
+
 /// Read whole records backwards from `before` (a record boundary): at most
-/// `limit`, and stop early once [`PAGE_SCAN_RAW_BYTES`] are read and at least
-/// one record is whole. Oldest first.
+/// `limit`, holding at most [`PAGE_SCAN_RAW_BYTES`] raw bytes. Chunks are read
+/// newest first and their newlines counted as they come, so a page costs
+/// about what it ships. When even the record ending at `before` does not fit,
+/// it alone comes back as an [`oversize_record`] placeholder (its true start
+/// still anchors the next page). Oldest first.
 fn read_records_before(f: &mut std::fs::File, before: u64, limit: usize) -> std::io::Result<Vec<LogRecord>> {
     use std::io::{Read, Seek, SeekFrom};
-    const CHUNK: u64 = 256 * 1024;
+    let mut chunks: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new();
     let mut region_start = before;
-    let mut buf: Vec<u8> = Vec::new();
-    while region_start > 0 {
-        let from = region_start.saturating_sub(CHUNK);
+    let mut held = 0usize;
+    let mut newlines = 0usize;
+    while region_start > 0 && held < PAGE_SCAN_RAW_BYTES {
+        let want = PAGE_SCAN_CHUNK.min(PAGE_SCAN_RAW_BYTES - held) as u64;
+        let from = region_start.saturating_sub(want);
         let mut chunk = vec![0u8; (region_start - from) as usize];
         f.seek(SeekFrom::Start(from))?;
         f.read_exact(&mut chunk)?;
-        chunk.extend_from_slice(&buf);
-        buf = chunk;
+        newlines += chunk.iter().filter(|b| **b == b'\n').count();
+        held += chunk.len();
+        chunks.push_front(chunk);
         region_start = from;
-        // The first newline closes a record whose head is still unread.
-        let newlines = buf.iter().filter(|b| **b == b'\n').count();
+        // The oldest newline closes a record whose head is still unread.
         let whole = if region_start == 0 { newlines } else { newlines.saturating_sub(1) };
-        if whole >= limit || (buf.len() >= PAGE_SCAN_RAW_BYTES && whole >= 1) {
+        if whole >= limit {
             break;
         }
     }
+    let mut buf: Vec<u8> = Vec::with_capacity(held);
+    for c in chunks {
+        buf.extend_from_slice(&c);
+    }
     if region_start > 0 {
-        // Drop the partial head record.
-        let cut = buf.iter().position(|b| *b == b'\n').map_or(buf.len(), |i| i + 1);
-        buf.drain(..cut);
-        region_start += cut as u64;
+        // Only the newline ending the record at `before` was read: that
+        // record is bigger than the cap — unless the read stopped exactly on
+        // its start.
+        let only_last = buf.iter().rposition(|b| *b == b'\n') == buf.iter().position(|b| *b == b'\n');
+        if only_last && !is_record_boundary(f, region_start) {
+            let start = record_start_before(f, region_start)?;
+            let text = oversize_record(f, start, before)?;
+            return Ok(vec![LogRecord { start, text }]);
+        }
+        if !is_record_boundary(f, region_start) {
+            // Drop the partial head record.
+            let cut = buf.iter().position(|b| *b == b'\n').map_or(buf.len(), |i| i + 1);
+            buf.drain(..cut);
+            region_start += cut as u64;
+        }
     }
     let mut recs = split_records(&buf, region_start);
     let extra = recs.len().saturating_sub(limit);
@@ -1968,6 +2031,108 @@ mod tests {
         // `start` is exactly where the oldest kept record begins.
         let skipped = 31 - tail.lines.len();
         assert_eq!(tail.start, (skipped * (big.len() + 1)) as u64);
+    }
+
+    /// `read_records_before` on `path` from its end: (start, text) oldest first.
+    fn records_before(path: &std::path::Path, before: Option<u64>, limit: usize) -> Vec<(u64, String)> {
+        let mut f = std::fs::File::open(path).unwrap();
+        let end = before.unwrap_or_else(|| f.metadata().unwrap().len());
+        read_records_before(&mut f, end, limit).unwrap().into_iter().map(|r| (r.start, r.text)).collect()
+    }
+
+    #[test]
+    fn backward_reads_of_many_small_lines_stop_at_the_limit() {
+        let body = numbered(5000);
+        let path = write_log("recs-small", &body);
+        let recs = records_before(&path, None, 2000);
+        assert_eq!(recs.len(), 2000);
+        assert!(recs[0].1.contains("\"i\":3000"));
+        assert!(recs[1999].1.contains("\"i\":4999"));
+        // Each start is the record's true offset.
+        let at = body.find("{\"type\":\"x\",\"i\":3000}").unwrap() as u64;
+        assert_eq!(recs[0].0, at);
+        // Walking back from there yields everything older, in order.
+        let mut all: Vec<String> = recs.into_iter().map(|r| r.1).collect();
+        let mut before = at;
+        while before > 0 {
+            let older = records_before(&path, Some(before), 777);
+            before = older[0].0;
+            all.splice(0..0, older.into_iter().map(|r| r.1));
+        }
+        // Exactly as many records as asked when the log holds exactly that many.
+        assert_eq!(records_before(&path, None, 5000).len(), 5000);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(all.join("\n") + "\n", body);
+    }
+
+    #[test]
+    fn backward_reads_hold_at_most_the_raw_cap() {
+        // 20 records of ~1 MB: only those whole inside the cap come back.
+        let rec = format!("{{\"s\":\"{}\"}}", "a".repeat(1_000_000 - 9));
+        assert_eq!(rec.len() + 1, 1_000_000);
+        let body: String = (0..20).map(|_| format!("{rec}\n")).collect();
+        let path = write_log("recs-cap", &body);
+        let recs = records_before(&path, None, 100);
+        let fit = PAGE_SCAN_RAW_BYTES / 1_000_000;
+        assert_eq!(recs.len(), fit);
+        assert_eq!(recs[0].0, ((20 - fit) * 1_000_000) as u64);
+        assert!(recs.iter().all(|r| r.1 == rec));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn an_oversize_record_comes_back_as_a_placeholder_with_its_true_start() {
+        let head = numbered(3);
+        let huge = format!("{{\"type\":\"x\",\"s\":\"{}\"}}", "h".repeat(PAGE_SCAN_RAW_BYTES + 4096));
+        let body = format!("{head}{huge}\n{{\"type\":\"after\"}}\n");
+        let path = write_log("recs-huge", &body);
+        let huge_end = (head.len() + huge.len() + 1) as u64;
+        // The newest record is small; the oversize one is not read in full.
+        let tail = page(&path, lim(100));
+        assert_eq!(tail.lines, vec!["{\"type\":\"after\"}".to_string()]);
+        assert_eq!(tail.start, huge_end);
+        // Paging past it: one placeholder, anchored where the record starts.
+        let p = page(
+            &path,
+            HistoryCursor { before: Some(tail.start), limit: Some(100), log_id: Some(tail.log_id.clone()), ..Default::default() },
+        );
+        assert!(!p.reset);
+        assert_eq!(p.lines.len(), 1);
+        assert_eq!(p.start, head.len() as u64);
+        let line = &p.lines[0];
+        assert!(line.starts_with("{\"type\":\"x\",\"s\":\"hhh"));
+        let kept = line.rfind('…').unwrap();
+        assert!(line.ends_with(&format!("…[truncated {} bytes]", huge.len() - kept)), "{}", &line[line.len() - 40..]);
+        assert!(line.len() < REPLAY_MAX_STRING);
+        // …and the next page continues with what lies above it.
+        let older = page(
+            &path,
+            HistoryCursor { before: Some(p.start), limit: Some(100), log_id: Some(tail.log_id.clone()), ..Default::default() },
+        );
+        assert_eq!(older.lines.len(), 3);
+        assert_eq!((older.start, older.has_older), (0, false));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_record_exactly_the_cap_is_read_whole_one_byte_more_is_not() {
+        for (extra, whole) in [(0usize, true), (1, false)] {
+            let prefix = "{\"type\":\"first\"}\n";
+            // With its newline the record is exactly the cap (+ extra).
+            let pad = PAGE_SCAN_RAW_BYTES + extra - 1 - "{\"s\":\"\"}".len();
+            let rec = format!("{{\"s\":\"{}\"}}", "c".repeat(pad));
+            let body = format!("{prefix}{rec}\n");
+            let path = write_log("recs-exact", &body);
+            let recs = records_before(&path, None, 10);
+            let _ = std::fs::remove_file(&path);
+            assert_eq!(recs.len(), 1, "extra {extra}");
+            assert_eq!(recs[0].0, prefix.len() as u64);
+            if whole {
+                assert_eq!(recs[0].1, rec);
+            } else {
+                assert!(recs[0].1.ends_with("bytes]") && recs[0].1.len() < REPLAY_MAX_STRING);
+            }
+        }
     }
 
     #[test]
