@@ -168,6 +168,19 @@ function openPicker(): void {
   navPush('project-picker')
 }
 
+// The Inbox's "+": pick the project, then the usual new-session draft.
+const newSessionPickerOpen = ref(false)
+
+function openNewSessionPicker(): void {
+  newSessionPickerOpen.value = true
+  navPush('project-picker')
+}
+
+function onPickNewSessionProject(id: string | null): void {
+  newSessionPickerOpen.value = false
+  if (id) startNewSession(id)
+}
+
 function openMoreSheet(): void {
   moreOpen.value = true
   navPush('more-sheet')
@@ -309,6 +322,7 @@ function onPopState(): void {
       break
     case 'project-picker':
       pickerOpen.value = false
+      newSessionPickerOpen.value = false
       break
     case 'changed-files':
       files.state.changesOpen = false
@@ -333,7 +347,7 @@ function navLayerOpen(layer: NavLayer): boolean {
     case 'more-sheet':
       return moreOpen.value
     case 'project-picker':
-      return pickerOpen.value
+      return pickerOpen.value || newSessionPickerOpen.value
     case 'changed-files':
       return files.state.changesOpen
     case 'file-viewer':
@@ -1403,6 +1417,7 @@ function onRequestSavedPrompts(): void {
         @decide="respond"
         @answer="(req, answers) => respond(req, 'allow_once', answers)"
         @open="openRun"
+        @new-session="openNewSessionPicker"
       />
       <RunBrowserView
         v-else-if="tab === 'runs'"
@@ -1512,6 +1527,15 @@ function onRequestSavedPrompts(): void {
         :recent="recentProjects"
         @pick="onPickProject"
         @close="pickerOpen = false"
+      />
+      <ProjectPickerSheet
+        v-if="newSessionPickerOpen"
+        :projects="store.state.projectList"
+        :selected="null"
+        :allow-all="false"
+        :recent="recentProjects"
+        @pick="onPickNewSessionProject"
+        @close="newSessionPickerOpen = false"
       />
       <!-- C1: More sheet -->
       <Transition

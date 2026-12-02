@@ -18,6 +18,7 @@ import { CheckCircle2, CircleSlash, Loader2, XCircle } from 'lucide-vue-next'
 import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
 import { agoParts, finishedAt, finishedKind, isUnread, parseHostTime, recentRuns } from '@/lib/remoteInbox'
 import ControllerPermissionPrompt from './ControllerPermissionPrompt.vue'
+import FabButton from './FabButton.vue'
 import type { ConnStatus } from '../connection'
 import type { ProjectInfo, QuestionAnswers, RemoteDecision, RunInfo } from '../protocol'
 
@@ -45,6 +46,8 @@ const emit = defineEmits<{
   decide: [request: PermissionRequest, decision: RemoteDecision]
   answer: [request: PermissionRequest, answers: QuestionAnswers]
   open: [runId: string]
+  /** Start a new session (the parent asks which project first). */
+  'new-session': []
 }>()
 
 const { t, locale } = useI18n()
@@ -129,7 +132,7 @@ function recentLabel(run: RunInfo): string {
 <template>
   <div class="relative flex h-full min-h-0 flex-col text-foreground">
 
-    <main class="flex-1 min-h-0 overflow-auto">
+    <main class="flex-1 min-h-0 overflow-auto pb-24">
       <!-- ── Waiting for you ─────────────────────────────────────────────── -->
       <h2 class="px-3 pt-3 pb-1.5 text-2xs font-medium uppercase tracking-wider text-subtle-foreground">
         {{ t('controller.inbox.waiting', { count: pending.length }) }}
@@ -199,5 +202,11 @@ function recentLabel(run: RunInfo): string {
         />
       </button>
     </main>
+
+    <FabButton
+      :label="t('controller.browser.newSession')"
+      :disabled="status !== 'connected' || !projects.length"
+      @click="emit('new-session')"
+    />
   </div>
 </template>
