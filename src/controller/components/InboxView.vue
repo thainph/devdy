@@ -33,6 +33,8 @@ const props = defineProps<{
   hasSeenState?: boolean
   /** The Host accepts Always from a Controller. */
   allowAlways?: boolean
+  /** Run ids with active liveness attention notices. */
+  attentionRunIds?: Set<string>
 }>()
 
 const emit = defineEmits<{
@@ -174,7 +176,11 @@ function recentLabel(run: RunInfo): string {
           <span class="block text-2xs text-subtle-foreground truncate">{{ recentLabel(run) }}</span>
         </span>
         <span
-          v-if="isUnread(run, !!hasSeenState)"
+          v-if="attentionRunIds?.has(run.id)"
+          class="shrink-0 h-2 w-2 rounded-full bg-warning"
+        />
+        <span
+          v-else-if="isUnread(run, !!hasSeenState)"
           class="shrink-0 h-2 w-2 rounded-full bg-primary"
           :title="t('controller.inbox.unread')"
         />

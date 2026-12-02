@@ -166,3 +166,29 @@ export function withoutFocusOpen(href: string): string {
   url.searchParams.delete(FOCUS_TODO)
   return url.toString()
 }
+
+const RUN_OPEN_PARAM = 'run'
+
+function cleanRunId(v: unknown): string | null {
+  return typeof v === 'string' && v.trim() && v.length <= 128 ? v.trim() : null
+}
+
+/** Run id from a notification tap URL (`?run=<id>`), or null. */
+export function runOpenFromSearch(search: string): string | null {
+  return cleanRunId(new URLSearchParams(search).get(RUN_OPEN_PARAM))
+}
+
+/** Run id from a service worker `devdy:open-run` message, or null. */
+export function runOpenFromMessage(msg: unknown): string | null {
+  if (!msg || typeof msg !== 'object') return null
+  const m = msg as { type?: unknown; run_id?: unknown }
+  if (m.type !== 'devdy:open-run') return null
+  return cleanRunId(m.run_id)
+}
+
+/** `href` without the run-open param, so a reload does not reopen it. */
+export function withoutRunOpen(href: string): string {
+  const url = new URL(href)
+  url.searchParams.delete(RUN_OPEN_PARAM)
+  return url.toString()
+}

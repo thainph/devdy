@@ -274,6 +274,7 @@ mod tests {
             super::super::coalesce::BurstCounts { new_pending: 0, done: 1, failed: 0 },
             0,
             Default::default(),
+            None,
         )
         .unwrap();
         assert_eq!(urgency(&done), "normal");

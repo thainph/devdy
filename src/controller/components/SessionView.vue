@@ -19,6 +19,7 @@ import ConnectionBadge from './ConnectionBadge.vue'
 import ControllerHeader from './ControllerHeader.vue'
 import ControllerPermissionPrompt from './ControllerPermissionPrompt.vue'
 import HeaderButton from './HeaderButton.vue'
+import RunAttentionBanner from './RunAttentionBanner.vue'
 import SessionComposer, { type ComposerTurn } from './SessionComposer.vue'
 import SessionUsageBar from './SessionUsageBar.vue'
 import SessionPlanUsageBar from './SessionPlanUsageBar.vue'
@@ -27,7 +28,7 @@ import type { RateLimitWindows } from '@/stores/liveRuns'
 import type { ConnStatus } from '../connection'
 import type {
   ClaudeAccountChoice, ClaudeAccountUsage, FetchedModel, PlanBudget, QuestionAnswers,
-  RemoteDecision, SavedPromptInfo, SlashCommand,
+  RemoteDecision, RunAttentionNotice, SavedPromptInfo, SlashCommand,
 } from '../protocol'
 
 const props = defineProps<{
@@ -79,6 +80,8 @@ const props = defineProps<{
    * (to the Inbox) so a prompt in a run the user is not watching is never
    * silently queued. */
   pendingElsewhere: string[]
+  /** Active liveness notices for the run currently on screen. */
+  attention: RunAttentionNotice[]
 }>()
 
 const emit = defineEmits<{
@@ -89,6 +92,7 @@ const emit = defineEmits<{
   back: []
   openInbox: []
   clearNotice: []
+  stopAttention: []
   'update:engine': [value: string]
   'update:model': [value: string]
   'update:permissionMode': [value: string]
@@ -296,6 +300,9 @@ onUnmounted(() => {
         <X class="h-3 w-3" :stroke-width="2" />
       </button>
     </div>
+
+    <!-- Liveness attention banner (watchdog notices) -->
+    <RunAttentionBanner :notices="attention" @stop="emit('stopAttention')" />
 
     <!-- Stream -->
     <div class="relative flex-1 min-h-0 flex flex-col">

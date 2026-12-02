@@ -40,6 +40,7 @@ import type {
   FetchedModel,
   PlanBudget,
   ProjectInfo,
+  RunAttentionNotice,
   RunInfo,
   SavedPromptInfo,
   SlashCommand,
@@ -189,6 +190,8 @@ export interface RunStoreState {
   pendingSeenAt: Record<string, number>
   /** Transient advisory from the Host (e.g. "already handled"). */
   notice: string | null
+  /** Active liveness notices per run, keyed by run_id. Cleared on done. */
+  attentionByRun: Record<string, RunAttentionNotice[]>
   /** Slash commands the Host advertises for the bound run (composer palette). */
   slashCommands: SlashCommand[]
   /** The Host's saved prompt library (composer picker). */
@@ -230,6 +233,7 @@ export function createRunStore() {
     pendingQueues: {},
     pendingSeenAt: {},
     notice: null,
+    attentionByRun: {},
     slashCommands: [],
     savedPrompts: [],
     engineModelOptions: [],
@@ -369,6 +373,19 @@ export function createRunStore() {
         // prompts from every run, and yanking the user out of what they are
         // reading (or typing into) would be worse than a badge they can tap.
         break
+      case 'run_attention': {
+        const runId = payload.run_id
+        const existing = state.attentionByRun[runId] ?? []
+        if (payload.active && payload.notice) {
+          const rest = existing.filter((n) => n.key !== payload.key)
+          state.attentionByRun = { ...state.attentionByRun, [runId]: [...rest, payload.notice] }
+        } else {
+          const rest = existing.filter((n) => n.key !== payload.key)
+          if (rest.length) state.attentionByRun = { ...state.attentionByRun, [runId]: rest }
+          else { const next = { ...state.attentionByRun }; delete next[runId]; state.attentionByRun = next }
+        }
+        break
+      }
       case 'done':
         ensureRun(payload.run_id).status = payload.status
         // Reflect the new status in the browse list too, if present.
@@ -383,6 +400,12 @@ export function createRunStore() {
           // A finished run asks nothing any more.
           if (state.pendingQueues[payload.run_id]) {
             setQueues(dropRun(state.pendingQueues, payload.run_id))
+          }
+          // Clear attention notices for the finished run.
+          if (state.attentionByRun[payload.run_id]) {
+            const next = { ...state.attentionByRun }
+            delete next[payload.run_id]
+            state.attentionByRun = next
           }
         }
         break

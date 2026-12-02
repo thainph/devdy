@@ -485,6 +485,20 @@ pub enum StreamPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device_events: Option<crate::remote::push::coalesce::PushEvents>,
     },
+    // ---- Liveness notices (host feature `"attention"`) ----
+    /// A watchdog liveness notice for a run. `active: false` = clear the notice
+    /// for `key`; the other fields are absent on a clear.
+    RunAttention {
+        run_id: String,
+        key: String,
+        active: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none", rename = "notice_kind")]
+        kind: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        params: Option<serde_json::Value>,
+    },
     // ---- PR inbox ([`FEATURE_PR`]) ----
     /// The PRs waiting for the user's review (the desktop PR Inbox), from the
     /// Host's inbox cache. Pushed on `pr_inbox_list` and after every fetch.
@@ -690,9 +704,9 @@ pub const FEATURE_PR: &str = "pr";
 
 /// What this Host advertises in `session_token.host_features`: the data
 /// screens, the Inbox's `list_pending`, Always (`allow_always` /
-/// `deny_always`) from a Controller, Web Push, the Focus settings and the PR
-/// inbox, and runs' read state (`seen_at` + `run_seen`).
-pub const HOST_FEATURES: [&str; 7] = ["data", "inbox", "remember", "push", "focus", "pr", "seen"];
+/// `deny_always`) from a Controller, Web Push, the Focus settings, the PR
+/// inbox, runs' read state (`seen_at` + `run_seen`), and liveness notices.
+pub const HOST_FEATURES: [&str; 8] = ["data", "inbox", "remember", "push", "focus", "pr", "seen", "attention"];
 
 /// One slash command exposed to the Controller's composer palette.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -979,7 +993,7 @@ mod tests {
             host_features: HOST_FEATURES.iter().map(|f| f.to_string()).collect(),
         })
         .unwrap();
-        assert_eq!(v["host_features"], serde_json::json!(["data", "inbox", "remember", "push", "focus", "pr", "seen"]));
+        assert_eq!(v["host_features"], serde_json::json!(["data", "inbox", "remember", "push", "focus", "pr", "seen", "attention"]));
     }
 
     #[test]

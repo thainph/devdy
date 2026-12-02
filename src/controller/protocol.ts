@@ -577,6 +577,23 @@ export interface PrInboxKind {
 }
 
 /** Everything the Host can send the Controller inside a sealed `stream` frame. */
+/** One liveness notice from the Host watchdog for a run. */
+export interface RunAttentionNotice {
+  key: string
+  kind: string
+  message: string
+  params: { mins?: number; secs?: number; tool?: string }
+}
+
+/** `run_attention` — a watchdog liveness notice or clear (host feature `attention`). */
+export interface RunAttentionKind {
+  kind: 'run_attention'
+  run_id: string
+  key: string
+  active: boolean
+  notice: RunAttentionNotice | null
+}
+
 export type StreamPayload =
   | StreamKind
   | OutputKind
@@ -605,6 +622,7 @@ export type StreamPayload =
   | PushConfigKind
   | AppearanceKind
   | PrInboxKind
+  | RunAttentionKind
 
 /**
  * Narrow a decoded stream payload. Returns `null` for anything with an
@@ -896,6 +914,24 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             error: typeof o.error === 'string' ? o.error : null,
           }
         : null
+    case 'run_attention':
+      if (typeof o.run_id !== 'string' || typeof o.key !== 'string') return null
+      return {
+        kind: 'run_attention',
+        run_id: o.run_id,
+        key: o.key,
+        active: o.active === true,
+        notice: o.active === true && typeof o.notice_kind === 'string'
+          ? {
+              key: o.key,
+              kind: o.notice_kind,
+              message: typeof o.message === 'string' ? o.message : '',
+              params: o.params && typeof o.params === 'object'
+                ? (o.params as RunAttentionNotice['params'])
+                : {},
+            }
+          : null,
+      }
     default:
       return null
   }
@@ -1246,7 +1282,7 @@ export const FEATURE_PR = 'pr'
 
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
-export type HostFeature = 'data' | 'inbox' | 'remember' | 'push' | 'focus' | 'pr' | 'seen'
+export type HostFeature = 'data' | 'inbox' | 'remember' | 'push' | 'focus' | 'pr' | 'seen' | 'attention'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {

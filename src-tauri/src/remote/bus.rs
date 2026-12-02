@@ -47,6 +47,16 @@ pub enum RemoteRunEvent {
     /// A permission request was answered at the desktop (by hand or by a
     /// standing Always choice), so a Controller can drop its copy.
     PermissionResolved { run_id: String, request_id: String },
+    /// A liveness notice from the watchdog (was `run:attention:<id>`).
+    /// `active: false` = clear the notice for `key`.
+    Attention {
+        run_id: String,
+        key: String,
+        active: bool,
+        kind: String,
+        message: String,
+        params: Value,
+    },
 }
 
 impl RemoteRunEvent {
@@ -58,7 +68,8 @@ impl RemoteRunEvent {
             | RemoteRunEvent::PermissionRequest { run_id, .. }
             | RemoteRunEvent::Done { run_id, .. }
             | RemoteRunEvent::Meta { run_id, .. }
-            | RemoteRunEvent::PermissionResolved { run_id, .. } => run_id,
+            | RemoteRunEvent::PermissionResolved { run_id, .. }
+            | RemoteRunEvent::Attention { run_id, .. } => run_id,
         }
     }
 }

@@ -291,6 +291,11 @@ pub struct PushMessage {
     pub body: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub todo_id: Option<String>,
+    /// Opaque run id for single-run summary notifications. Present only when
+    /// the entire burst came from exactly one run. Absent for multi-run bursts
+    /// (the phone opens the Inbox instead). Never contains a title or content.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
 }
 
 /// Longest Focus title / body sent. A push payload is capped near 4 KB after
@@ -309,7 +314,7 @@ fn clip(s: &str, max: usize) -> String {
 
 impl PushMessage {
     fn bare(t: &'static str) -> Self {
-        PushMessage { v: 1, t, pending: None, done: None, failed: None, title: None, body: None, todo_id: None }
+        PushMessage { v: 1, t, pending: None, done: None, failed: None, title: None, body: None, todo_id: None, run_id: None }
     }
 
     pub fn test() -> Self {
@@ -345,8 +350,15 @@ pub fn compose_focus(msg: &PushMessage, events: PushEvents) -> Option<PushMessag
 
 /// The message one device gets for a burst, or `None` when nothing it opted
 /// into happened. `open_pending` is how many prompts are open NOW: a burst of
-/// prompts all answered before the window closed sends nothing.
-pub fn compose(counts: BurstCounts, open_pending: u32, events: PushEvents) -> Option<PushMessage> {
+/// prompts all answered before the window closed sends nothing. `single_run_id`
+/// is set when the entire burst came from exactly one run (None for multi-run
+/// or uncertain bursts — the phone then opens the Inbox).
+pub fn compose(
+    counts: BurstCounts,
+    open_pending: u32,
+    events: PushEvents,
+    single_run_id: Option<&str>,
+) -> Option<PushMessage> {
     let pending = if events.pending { open_pending } else { 0 };
     let done = if events.done { counts.done } else { 0 };
     let failed = if events.failed { counts.failed } else { 0 };
@@ -354,7 +366,13 @@ pub fn compose(counts: BurstCounts, open_pending: u32, events: PushEvents) -> Op
     if !triggered {
         return None;
     }
-    Some(PushMessage { pending: Some(pending), done: Some(done), failed: Some(failed), ..PushMessage::bare("summary") })
+    Some(PushMessage {
+        pending: Some(pending),
+        done: Some(done),
+        failed: Some(failed),
+        run_id: single_run_id.map(str::to_string),
+        ..PushMessage::bare("summary")
+    })
 }
 
 /// How long "on screen" holds without hearing from the phone. iOS can freeze
@@ -408,7 +426,7 @@ mod tests {
 
     #[test]
     fn compose_reports_counts_only() {
-        let m = compose(BurstCounts { new_pending: 1, done: 2, failed: 0 }, 3, ALL).unwrap();
+        let m = compose(BurstCounts { new_pending: 1, done: 2, failed: 0 }, 3, ALL, None).unwrap();
         assert_eq!(
             serde_json::to_value(&m).unwrap(),
             serde_json::json!({ "v": 1, "t": "summary", "pending": 3, "done": 2, "failed": 0 })
@@ -416,21 +434,31 @@ mod tests {
     }
 
     #[test]
+    fn single_run_id_is_included_when_burst_came_from_one_run() {
+        let m = compose(BurstCounts { new_pending: 1, done: 0, failed: 0 }, 1, ALL, Some("run-abc")).unwrap();
+        assert_eq!(m.run_id.as_deref(), Some("run-abc"));
+        // Multi-run: no run_id in the payload.
+        let m2 = compose(BurstCounts { new_pending: 0, done: 2, failed: 0 }, 0, ALL, None).unwrap();
+        // done=2, pending=0: triggered by done
+        assert_eq!(m2.run_id, None);
+    }
+
+    #[test]
     fn prompts_answered_before_the_window_closed_send_nothing() {
-        assert_eq!(compose(BurstCounts { new_pending: 2, done: 0, failed: 0 }, 0, ALL), None);
+        assert_eq!(compose(BurstCounts { new_pending: 2, done: 0, failed: 0 }, 0, ALL, None), None);
     }
 
     #[test]
     fn a_done_burst_still_mentions_open_prompts() {
-        let m = compose(BurstCounts { new_pending: 0, done: 1, failed: 0 }, 2, ALL).unwrap();
+        let m = compose(BurstCounts { new_pending: 0, done: 1, failed: 0 }, 2, ALL, None).unwrap();
         assert_eq!((m.pending, m.done), (Some(2), Some(1)));
     }
 
     #[test]
     fn switched_off_kinds_neither_trigger_nor_show() {
         let only_failed = PushEvents { pending: false, done: false, failed: true, focus: true };
-        assert_eq!(compose(BurstCounts { new_pending: 1, done: 3, failed: 0 }, 1, only_failed), None);
-        let m = compose(BurstCounts { new_pending: 1, done: 3, failed: 1 }, 1, only_failed).unwrap();
+        assert_eq!(compose(BurstCounts { new_pending: 1, done: 3, failed: 0 }, 1, only_failed, None), None);
+        let m = compose(BurstCounts { new_pending: 1, done: 3, failed: 1 }, 1, only_failed, None).unwrap();
         assert_eq!((m.pending, m.done, m.failed), (Some(0), Some(0), Some(1)));
     }
 
@@ -563,7 +591,7 @@ mod tests {
         let mut c = Coalescer::new(COALESCE_WINDOW);
         c.note(PushKind::Focus, Instant::now());
         assert_eq!(c.deadline(), None);
-        assert_eq!(compose(BurstCounts::one(PushKind::Focus), 0, ALL), None);
+        assert_eq!(compose(BurstCounts::one(PushKind::Focus), 0, ALL, None), None);
     }
 
     #[test]
