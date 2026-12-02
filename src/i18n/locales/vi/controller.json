@@ -465,6 +465,8 @@
       "done": "Xong"
     },
     "errors": {
+      "in_flight": "Đang mở session cho mention này — sẽ mở khi xong.",
+      "unavailable": "Chỉ issue hoặc pull request mới kiểm tra bằng AI được.",
       "busy": "Đang bắt đầu session cho mention này.",
       "not_found": "Mention này không còn trong cache — hãy làm mới danh sách.",
       "not_mapped": "Repo này chưa có trong project Devdy nào.",

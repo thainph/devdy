@@ -17,12 +17,52 @@ use crate::remote::command::RejectReason;
 use crate::remote::focus::error_code;
 use crate::remote::handler::{accept, command_ack, command_ack_for, reject, send_payload, HandlerCtx};
 use crate::remote::protocol::{CmdPayload, MentionWire, StreamPayload};
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Listener, Manager};
 
 /// How long the live listener waits for a burst to settle.
 const LIVE_DEBOUNCE: Duration = Duration::from_millis(300);
+
+/// A mention refresh started from a Controller is running (one at a time,
+/// whichever session or request asked).
+static REFRESHING: AtomicBool = AtomicBool::new(false);
+
+/// Mentions whose "Check with AI" session is being started right now.
+static CHECK_STARTS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Holds a one-at-a-time slot (`REFRESHING`, or a key in `CHECK_STARTS`);
+/// gives it back when dropped, whatever the outcome.
+enum Slot {
+    Refresh(&'static AtomicBool),
+    Check(&'static Mutex<BTreeSet<String>>, String),
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        match self {
+            Slot::Refresh(flag) => flag.store(false, Ordering::Release),
+            Slot::Check(keys, key) => {
+                keys.lock().unwrap_or_else(|p| p.into_inner()).remove(key);
+            }
+        }
+    }
+}
+
+/// Take the refresh slot, or None when a refresh is already running.
+fn begin_refresh(flag: &'static AtomicBool) -> Option<Slot> {
+    flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).ok().map(|_| Slot::Refresh(flag))
+}
+
+/// Take `key`'s check-start slot, or None when a start for it is running.
+fn begin_check(keys: &'static Mutex<BTreeSet<String>>, key: &str) -> Option<Slot> {
+    keys.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(key.to_string())
+        .then(|| Slot::Check(keys, key.to_string()))
+}
 /// A cached mention list older than this triggers a background refresh.
 const STALE_AFTER: Duration = Duration::from_secs(60);
 
@@ -187,15 +227,20 @@ async fn finish(ctx: &HandlerCtx, cmd: &CmdPayload, result: MentionResult) {
     }
 }
 
-/// Send the cached mention list immediately; refresh behind it when stale or
-/// forced (the refresh result is pushed live by `start_live_mentions`).
+/// Send the cached mention list immediately. `mentions_refresh` (`force`)
+/// fetches behind it; a plain list only when the cache is stale. Either way at
+/// most one fetch runs at a time — a list never fans out refreshes (the result
+/// is pushed live by `start_live_mentions`).
 async fn list(ctx: &Arc<HandlerCtx>, force: bool) -> MentionResult {
-    let refresh = force || github_mentions::cache_age().is_none_or(|a| a > STALE_AFTER);
-    if refresh {
+    let wanted = force || github_mentions::cache_age().is_none_or(|a| a > STALE_AFTER);
+    let slot = if wanted { begin_refresh(&REFRESHING) } else { None };
+    let refreshing = slot.is_some() || REFRESHING.load(Ordering::Acquire);
+    if let Some(slot) = slot {
         let app = ctx.app.clone();
         let db = ctx.db.clone();
         let weak = Arc::downgrade(ctx);
         tokio::spawn(async move {
+            let _slot = slot;
             if let Err(e) = github_mentions::refresh(&app, &db).await {
                 tracing::debug!(event = "remote_mentions_refresh_failed", error = %e);
                 if let Some(ctx) = weak.upgrade() {
@@ -204,7 +249,7 @@ async fn list(ctx: &Arc<HandlerCtx>, force: bool) -> MentionResult {
             }
         });
     }
-    send_mentions(ctx, refresh, None).await;
+    send_mentions(ctx, refreshing, None).await;
     Ok(None)
 }
 
@@ -217,7 +262,23 @@ fn cached_mention(cmd: &CmdPayload) -> Result<MentionItem, Failure> {
 /// Desktop "Check with AI": fetch the issue/PR into a run, start a conductor
 /// session for it, and link the run to the mention.
 async fn check_start(ctx: &HandlerCtx, cmd: &CmdPayload) -> MentionResult {
+    let key = cached_mention(cmd)?.key;
+    // Two taps (or two devices) must not start two sessions: one start per
+    // mention at a time, and the second is told to retry, not given a run.
+    let Some(_slot) = begin_check(&CHECK_STARTS, &key) else {
+        return Err(Failure::Rejected(RejectReason::InFlight));
+    };
+    // Re-read under the claim: a session linked meanwhile (here, on the
+    // desktop or by a conductor) is opened, never started again — the desktop
+    // opens any linked session.
     let item = cached_mention(cmd)?;
+    if let Some(run_id) = item.existing_run_id.clone().filter(|id| !id.is_empty()) {
+        return Ok(Some(run_id));
+    }
+    // As on the desktop, only an issue or a PR can be checked.
+    if item.kind != "PullRequest" && item.kind != "Issue" {
+        return Err(Failure::Failed("unavailable".into()));
+    }
     let (Some(project_id), Some(repo_id)) = (item.project_id.clone(), item.repo_id.clone()) else {
         return Err(Failure::Failed("not_mapped".into()));
     };
@@ -239,7 +300,7 @@ async fn check_start(ctx: &HandlerCtx, cmd: &CmdPayload) -> MentionResult {
         .map_err(failed)?;
         run.id
     } else {
-        // Issue | Discussion — both are fetched via fetch_issue.
+        // An Issue (a Discussion was refused above).
         let run = crate::commands::github::fetch_issue(
             ctx.app.state::<crate::db::Db>(),
             project_id,
@@ -296,6 +357,26 @@ async fn dismiss(ctx: &HandlerCtx, cmd: &CmdPayload) -> MentionResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_refresh_at_a_time() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let first = begin_refresh(&FLAG).expect("first refresh runs");
+        assert!(begin_refresh(&FLAG).is_none(), "a second one does not fan out");
+        drop(first);
+        assert!(begin_refresh(&FLAG).is_some(), "free again once it ended");
+    }
+
+    #[test]
+    fn one_check_start_per_mention() {
+        static KEYS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+        let a = begin_check(&KEYS, "o/r#1").expect("first start");
+        assert!(begin_check(&KEYS, "o/r#1").is_none(), "a concurrent start is refused");
+        let b = begin_check(&KEYS, "o/r#2");
+        assert!(b.is_some(), "other mentions are independent");
+        drop(a);
+        assert!(begin_check(&KEYS, "o/r#1").is_some(), "released when the start ends");
+    }
 
     #[test]
     fn mention_wire_payload_shape() {
