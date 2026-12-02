@@ -295,6 +295,38 @@ async fn resolve_mention(db: &Db, raw: &str) -> Result<ItemTarget, String> {
     })
 }
 
+/// The distinct GitHub PRs linked in `text` (`https://github.com/o/r/pull/n`),
+/// as lowercased `o/r#n` keys.
+pub(crate) fn pr_urls_in(text: &str) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for (i, _) in text.match_indices("github.com/") {
+        let end = text[i..].find(|c: char| c.is_whitespace() || "()<>[]\"'`,".contains(c)).map_or(text.len(), |e| i + e);
+        if let Some((o, r, n)) = parse_pr_ref(&text[i..end]) {
+            let key = format!("{}/{}#{}", o.to_lowercase(), r.to_lowercase(), n);
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    }
+    keys
+}
+
+/// A plain worker whose prompt links exactly one PR of the PR Inbox is that
+/// PR's review, as if it had been spawned with `pr`: a conductor that never
+/// learnt about `pr` (an older tool schema in its context) still links it.
+/// Anything that doesn't fit cleanly (other project, already under review)
+/// leaves the worker a plain session.
+async fn inferred_pr(db: &Db, prompt: Option<&str>, explicit: Option<&str>) -> Option<ItemTarget> {
+    let [key] = pr_urls_in(prompt?).try_into().ok()?;
+    crate::pr_inbox::cached_item(&key)?;
+    let item = resolve_pr(db, &key).await.ok()?;
+    if explicit.is_some_and(|p| p != item.project_id) {
+        return None;
+    }
+    ensure_item_not_busy(db, &item, "").await.ok()?;
+    Some(item)
+}
+
 /// An item already being worked on must not get a second session alongside.
 /// Checked under the worker start guard, so parallel spawns see each other.
 async fn ensure_item_not_busy(db: &Db, item: &ItemTarget, own_run_id: &str) -> Result<(), String> {
@@ -400,9 +432,10 @@ async fn session_spawn(
         None => None,
     };
     // A PR / mention pins the worker to the project tracking its repo, like a todo.
-    let item = match (&pr_ref, &mention_ref) {
-        (Some(r), _) => Some(resolve_pr(&db, r).await?),
-        (_, Some(r)) => Some(resolve_mention(&db, r).await?),
+    let item = match (&pr_ref, &mention_ref, &todo_ref) {
+        (Some(r), _, _) => Some(resolve_pr(&db, r).await?),
+        (_, Some(r), _) => Some(resolve_mention(&db, r).await?),
+        (None, None, None) => inferred_pr(&db, prompt.as_deref(), explicit.as_deref()).await,
         _ => None,
     };
     let pinned = todo
@@ -1573,6 +1606,23 @@ mod pr_ref_tests {
         for bad in ["", "acme/web", "web#3", "acme/web#x", "acme/web#0", "https://github.com/acme/web/issues/3", "a/b/c#1"] {
             assert_eq!(parse_pr_ref(bad), None, "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod pr_urls_tests {
+    use super::pr_urls_in;
+
+    #[test]
+    fn finds_distinct_pr_links_only() {
+        let text = "Review https://github.com/Acme/web/pull/12 (see https://github.com/acme/web/pull/12/files).\n\
+                    Issue https://github.com/acme/web/issues/3, repo https://github.com/acme/web";
+        assert_eq!(pr_urls_in(text), vec!["acme/web#12"]);
+        assert_eq!(
+            pr_urls_in("[a](https://github.com/o/a/pull/1) and <https://github.com/o/b/pull/2>"),
+            vec!["o/a#1", "o/b#2"]
+        );
+        assert!(pr_urls_in("acme/web#12, no link").is_empty());
     }
 }
 

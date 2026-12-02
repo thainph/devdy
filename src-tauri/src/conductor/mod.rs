@@ -59,7 +59,8 @@ You control workers with these MCP tools (server `conductor`):
        owner/repo#number) makes it that PR's review session: it runs in the
        project tracking the repo with the PR fetched into its task file, the
        PR Inbox shows it as under review, and without `prompt` it uses the
-       inbox's review prompt. `mention` (a key from mentions_list) does the
+       inbox's review prompt (a worker whose prompt links exactly one PR of
+       the PR Inbox gets this on its own). `mention` (a key from mentions_list) does the
        same for a GitHub mention: the worker becomes its "Check with AI"
        session, linked in GitHub Mentions; its first message always carries
        the mention, and `prompt` (optional) replaces only the instruction.
