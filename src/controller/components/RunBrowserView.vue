@@ -20,13 +20,16 @@
  */
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AlertTriangle, ChevronRight, FolderGit2, Pin } from 'lucide-vue-next'
+import { AlertTriangle, ChevronRight, FolderGit2, GitBranch, Pin } from 'lucide-vue-next'
 import FabButton from './FabButton.vue'
+import RunActionSheet from './RunActionSheet.vue'
 import SearchField from './SearchField.vue'
 import type { ConnStatus } from '../connection'
 import type { ProjectInfo, RunInfo } from '../protocol'
 import { browserProjectRows } from '@/lib/controllerRunBrowser'
+import { filterRuns, filterCounts, type RunFilter } from '@/lib/controllerRunFilter'
 import { runStatusIcon } from '@/lib/runDisplay'
+import { relativeAge } from '@/lib/itemText'
 
 const props = defineProps<{
   status: ConnStatus
@@ -36,6 +39,8 @@ const props = defineProps<{
   pendingRunIds: string[]
   /** Project being browsed; null shows the project list. Owned by the parent. */
   selectedProjectId: string | null
+  /** Whether the Host has negotiated FEATURE_RUN_ACTIONS. */
+  hasRunActions?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -43,6 +48,11 @@ const emit = defineEmits<{
   /** Start a new session in this project. */
   'new-session': [projectId: string]
   'update:selectedProjectId': [projectId: string | null]
+  'run-rename': [runId: string, title: string]
+  'run-toggle-pin': [runId: string]
+  'run-mark-unread': [runId: string]
+  'run-rerun': [runId: string]
+  'run-delete': [runId: string]
 }>()
 
 const { t } = useI18n()
@@ -98,6 +108,42 @@ const visibleRuns = computed(() => {
 /** Project list is the view only when nothing is selected and nothing is typed. */
 const showingProjects = computed(() => !searching.value && !props.selectedProjectId)
 
+const activeFilter = ref<RunFilter>('all')
+const filteredRuns = computed(() => filterRuns(visibleRuns.value, activeFilter.value, pending.value))
+const counts = computed(() => filterCounts(visibleRuns.value, pending.value))
+
+// Long-press to open the action sheet
+const sheetRun = ref<RunInfo | null>(null)
+let longPressTimer: ReturnType<typeof setTimeout> | null = null
+let longPressActivated = false
+
+function onTouchStart(run: RunInfo) {
+  longPressActivated = false
+  longPressTimer = setTimeout(() => {
+    longPressTimer = null
+    longPressActivated = true
+    sheetRun.value = run
+  }, 500)
+}
+
+function cancelLongPress() {
+  if (longPressTimer !== null) {
+    clearTimeout(longPressTimer)
+    longPressTimer = null
+  }
+}
+
+function onTouchEnd(run: RunInfo) {
+  if (longPressActivated) {
+    // Sheet already opened — block the subsequent click
+    longPressActivated = false
+    return
+  }
+  // Short tap: cancel timer and open the run
+  cancelLongPress()
+  emit('open', run.id)
+}
+
 const RUNNING_STATUSES = new Set(['running', 'streaming'])
 const FAILED_STATUSES = new Set(['failed', 'error', 'cancelled'])
 
@@ -125,6 +171,26 @@ const STATUS_TONE = {
       :placeholder="t('controller.browser.searchPlaceholder')"
       :clear-label="t('controller.browser.clearSearch')"
     />
+
+    <!-- Filter chips — only on the run list level -->
+    <div
+      v-if="!showingProjects"
+      class="flex gap-1.5 overflow-x-auto px-3 py-2 scrollbar-none shrink-0"
+    >
+      <button
+        v-for="f in (['all', 'running', 'awaiting', 'failed', 'pinned'] as RunFilter[])"
+        :key="f"
+        class="shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition-colors"
+        :class="activeFilter === f
+          ? 'border-primary bg-primary text-primary-foreground'
+          : 'border-border bg-background text-foreground active:bg-muted/60'"
+        @click="activeFilter = f"
+      >
+        {{ f === 'all'
+          ? t('controller.browser.filter.all')
+          : t(`controller.browser.filter.${f}`, { count: counts[f] }) }}
+      </button>
+    </div>
 
     <main class="flex-1 min-h-0 overflow-auto" :class="selectedProject && !searching ? 'pb-24' : ''">
       <!-- ── Level 1: projects ────────────────────────────────────────────── -->
@@ -164,15 +230,19 @@ const STATUS_TONE = {
 
       <!-- ── Level 2 (or search results): runs ────────────────────────────── -->
       <template v-else>
-        <p v-if="!visibleRuns.length" class="px-3 py-8 text-center text-sm text-subtle-foreground">
+        <p v-if="!filteredRuns.length" class="px-3 py-8 text-center text-sm text-subtle-foreground">
           {{ searching ? t('controller.browser.noResults') : t('controller.browser.noRuns') }}
         </p>
         <button
-          v-for="run in visibleRuns"
+          v-for="run in filteredRuns"
           :key="run.id"
-          class="w-full flex items-center gap-2.5 px-3 py-2.5 text-left border-b border-border/40 hover:bg-accent transition-colors cursor-pointer"
+          class="w-full flex items-center gap-2.5 px-3 py-2.5 text-left border-b border-border/40 active:bg-accent transition-colors cursor-pointer select-none"
           :title="t('controller.browser.openRun')"
           @click="emit('open', run.id)"
+          @touchstart.passive="onTouchStart(run)"
+          @touchmove.passive="cancelLongPress"
+          @touchend.passive="onTouchEnd(run)"
+          @touchcancel.passive="cancelLongPress"
         >
           <component
             :is="runStatusIcon(statusKind(run) === 'idle' ? '' : statusKind(run))"
@@ -184,10 +254,17 @@ const STATUS_TONE = {
           <span class="sr-only">{{ t(`controller.browser.status.${statusKind(run)}`) }}</span>
           <span class="min-w-0 flex-1">
             <span class="block text-sm truncate">{{ runTitle(run) }}</span>
-            <span class="block text-2xs text-subtle-foreground truncate">
-              <!-- While searching the project matters more than the engine: the
-                   results span projects, so it is the disambiguator. -->
-              {{ searching ? projectName(run) : run.engine || run.type }}
+            <span class="flex items-center gap-1 text-2xs text-subtle-foreground truncate">
+              <span>{{ searching ? projectName(run) : run.engine || run.type }}</span>
+              <template v-if="run.worktree_branch">
+                <span>·</span>
+                <GitBranch class="h-2.5 w-2.5 shrink-0" :stroke-width="2" />
+                <span class="truncate">{{ run.worktree_branch }}</span>
+              </template>
+              <template v-if="run.updated_at">
+                <span>·</span>
+                <span>{{ relativeAge(run.updated_at) }}</span>
+              </template>
             </span>
           </span>
           <span
@@ -213,6 +290,18 @@ const STATUS_TONE = {
       :label="t('controller.browser.newSession')"
       :disabled="!isActive"
       @click="emit('new-session', selectedProject.id)"
+    />
+
+    <!-- Run action sheet (long-press from the run list) -->
+    <RunActionSheet
+      :run="sheetRun"
+      :has-run-actions="!!hasRunActions"
+      @close="sheetRun = null"
+      @rename="(title) => { emit('run-rename', sheetRun!.id, title); sheetRun = null }"
+      @toggle-pin="() => { emit('run-toggle-pin', sheetRun!.id); sheetRun = null }"
+      @mark-unread="() => { emit('run-mark-unread', sheetRun!.id); sheetRun = null }"
+      @rerun="() => { emit('run-rerun', sheetRun!.id); sheetRun = null }"
+      @delete="() => { emit('run-delete', sheetRun!.id); sheetRun = null }"
     />
   </div>
 </template>

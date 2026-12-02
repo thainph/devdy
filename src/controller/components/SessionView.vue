@@ -10,7 +10,7 @@
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  ArrowDown, ChevronLeft, WifiOff,
+  ArrowDown, ChevronLeft, MoreHorizontal, WifiOff,
 } from 'lucide-vue-next'
 import StreamLog from '@/components/StreamLog.vue'
 import type { StreamEntry } from '@/lib/streamEvents'
@@ -20,6 +20,7 @@ import ConnectionBadge from './ConnectionBadge.vue'
 import ControllerHeader from './ControllerHeader.vue'
 import ControllerPermissionPrompt from './ControllerPermissionPrompt.vue'
 import HeaderButton from './HeaderButton.vue'
+import RunActionSheet from './RunActionSheet.vue'
 import SessionComposer, { type ComposerTurn } from './SessionComposer.vue'
 import SessionStatusStrip from './SessionStatusStrip.vue'
 import { useViewport } from '../composables/useViewport'
@@ -93,6 +94,16 @@ const props = defineProps<{
   historyLoading?: boolean
   /** B6: Messages queued while offline. */
   outboxEntries?: OutboxEntry[]
+  /** The id of the run currently on screen (for action sheet dispatch). */
+  runId?: string | null
+  /** Whether the current run is pinned (for toggle label). */
+  runPinned?: boolean
+  /** Whether the current run is protected (delete disabled). */
+  runProtected?: boolean
+  /** Whether the Host supports run lifecycle actions. */
+  hasRunActions?: boolean
+  /** Whether the Host supports editing and resending messages. */
+  canEditMessages?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -111,6 +122,11 @@ const emit = defineEmits<{
   requestFiles: []
   requestSavedPrompts: []
   loadOlder: []
+  'run-rename': [runId: string, title: string]
+  'run-toggle-pin': [runId: string]
+  'run-mark-unread': [runId: string]
+  'run-rerun': [runId: string]
+  'run-delete': [runId: string]
 }>()
 
 const { t } = useI18n()
@@ -146,6 +162,29 @@ const statusLabel = computed(() => {
       return t('controller.session.idle')
   }
 })
+
+// ── action sheet + composer prefill ─────────────────────────────────────────
+const showMenu = ref(false)
+const composerRef = ref<InstanceType<typeof SessionComposer> | null>(null)
+
+function handleEditMessage(text: string) {
+  composerRef.value?.insertText(text)
+}
+
+function runInfoForSheet() {
+  if (!props.runId) return null
+  return {
+    id: props.runId,
+    project_id: '',
+    project_name: '',
+    type: 'session',
+    status: 'done',
+    engine: '',
+    created_at: '',
+    pinned: props.runPinned ?? false,
+    protected: props.runProtected ?? false,
+  }
+}
 
 // ── auto-scroll ─────────────────────────────────────────────────────────────
 const mainEl = ref<HTMLElement | null>(null)
@@ -292,7 +331,23 @@ onUnmounted(() => {
       <template #badge>
         <ConnectionBadge :status="status" :live="live" :status-label="statusLabel" :host-fingerprint="hostFingerprint" />
       </template>
+      <HeaderButton v-if="hasRunActions && runId" :label="t('controller.session.moreActions')" @click="showMenu = true">
+        <MoreHorizontal class="h-4 w-4" :stroke-width="2" />
+      </HeaderButton>
     </ControllerHeader>
+
+    <!-- Run action sheet for the ⋯ button -->
+    <RunActionSheet
+      v-if="showMenu"
+      :run="runInfoForSheet()"
+      :has-run-actions="!!hasRunActions"
+      @close="showMenu = false"
+      @rename="(title) => { if (runId) { emit('run-rename', runId, title) } showMenu = false }"
+      @toggle-pin="() => { if (runId) emit('run-toggle-pin', runId); showMenu = false }"
+      @mark-unread="() => { if (runId) emit('run-mark-unread', runId); showMenu = false }"
+      @rerun="() => { if (runId) emit('run-rerun', runId); showMenu = false }"
+      @delete="() => { if (runId) emit('run-delete', runId); showMenu = false }"
+    />
 
     <!-- A conductor's workers (or the way back from a worker). -->
     <ConductorWorkersStrip />
@@ -359,7 +414,8 @@ onUnmounted(() => {
             </div>
             <StreamLog
               :entries="entries" :running="running" :render-text="renderText" :file-matcher="fileMatcher"
-              @open-file="(p, l) => files?.open(p, l)" @open-url="openUrl"
+              :can-edit-messages="canEditMessages"
+              @open-file="(p, l) => files?.open(p, l)" @open-url="openUrl" @edit-message="handleEditMessage"
             />
           </template>
         </div>
@@ -390,6 +446,7 @@ onUnmounted(() => {
     <!-- Composer -->
     <SessionComposer
       v-else
+      ref="composerRef"
       :slash-commands="slashCommands"
       :saved-prompts="savedPrompts"
       :project-files="projectFiles"

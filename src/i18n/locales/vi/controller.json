@@ -59,7 +59,8 @@
     "disconnect": "Ngắt kết nối",
     "newest": "Mới nhất",
     "loadingHistory": "Đang tải lịch sử…",
-    "disconnectedRetrying": "Mất kết nối — đang thử lại…"
+    "disconnectedRetrying": "Mất kết nối — đang thử lại…",
+    "moreActions": "Thêm thao tác"
   },
   "strip": {
     "toggleDetails": "Hiện/ẩn thông tin kết nối",
@@ -123,6 +124,27 @@
       "failed": "Lỗi",
       "cancelled": "Đã hủy",
       "idle": "Đang chờ"
+    },
+    "filter": {
+      "all": "Tất cả",
+      "running": "Đang chạy ({count})",
+      "awaiting": "Chờ duyệt ({count})",
+      "failed": "Lỗi ({count})",
+      "pinned": "Đã ghim ({count})"
+    },
+    "runMenu": {
+      "rename": "Đổi tên",
+      "renamePlaceholder": "Tên phiên…",
+      "renameSave": "Lưu",
+      "pin": "Ghim",
+      "unpin": "Bỏ ghim",
+      "markUnread": "Đánh dấu chưa đọc",
+      "rerun": "Chạy lại",
+      "delete": "Xóa",
+      "confirmDelete": "Xóa run này?",
+      "confirmDeleteYes": "Xóa",
+      "confirmDeleteNo": "Hủy",
+      "protectedHint": "Run này được bảo vệ, không thể xóa."
     }
   },
   "tabs": {

@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 46] = [
+pub const ALLOW_LIST: [&str; 51] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -83,6 +83,13 @@ pub const ALLOW_LIST: [&str; 46] = [
     "conductor_set_max_workers",
     // Read-only file viewer, confined to the run's working directory.
     "read_project_file",
+    // Run lifecycle actions (rename, pin, delete, rerun, mark-unread); refused
+    // unless the client advertised `run_actions` (see RUN_ACTIONS).
+    "run_rename",
+    "run_set_pinned",
+    "run_delete",
+    "run_rerun",
+    "run_mark_unread",
 ];
 
 /// The conductor-worker actions: list a conductor's workers, stop one, change
@@ -174,6 +181,26 @@ pub fn is_pr_action(action: &str) -> bool {
 /// Whether a session may run `action` given its negotiated `pr` flag.
 pub fn pr_action_permitted(action: &str, pr_enabled: bool) -> bool {
     pr_enabled || !is_pr_action(action)
+}
+
+/// Run lifecycle actions: allow-listed, but only for a Controller that
+/// advertised [`crate::remote::protocol::FEATURE_RUN_ACTIONS`].
+pub const RUN_ACTIONS: [&str; 5] = [
+    "run_rename",
+    "run_set_pinned",
+    "run_delete",
+    "run_rerun",
+    "run_mark_unread",
+];
+
+/// Whether `action` is one of the [`RUN_ACTIONS`].
+pub fn is_run_action(action: &str) -> bool {
+    RUN_ACTIONS.contains(&action)
+}
+
+/// Whether a session may run `action` given its negotiated `run_actions` flag.
+pub fn run_action_permitted(action: &str, run_actions_enabled: bool) -> bool {
+    run_actions_enabled || !is_run_action(action)
 }
 
 /// Whether `action` is in the frozen allow-list (AC-12).
@@ -566,7 +593,7 @@ mod tests {
     fn allow_list_has_no_duplicates() {
         let set: HashSet<&str> = ALLOW_LIST.iter().copied().collect();
         assert_eq!(set.len(), ALLOW_LIST.len());
-        for a in DATA_ACTIONS.iter().chain(FOCUS_ACTIONS.iter()).chain(PUSH_ACTIONS.iter()).chain(PR_ACTIONS.iter()) {
+        for a in DATA_ACTIONS.iter().chain(FOCUS_ACTIONS.iter()).chain(PUSH_ACTIONS.iter()).chain(PR_ACTIONS.iter()).chain(RUN_ACTIONS.iter()) {
             assert!(is_allowed_action(a), "{a}");
         }
     }
@@ -632,6 +659,22 @@ mod tests {
         assert!(is_read_only_action("pr_inbox_list"), "it only reads the cache");
         for a in ["pr_inbox_refresh", "pr_review_start", "pr_review_again"] {
             assert!(!is_read_only_action(a), "{a} is on the command budget");
+        }
+    }
+
+    // ---- Run lifecycle actions ----
+    #[test]
+    fn run_actions_are_allow_listed_and_gated() {
+        for a in RUN_ACTIONS {
+            assert!(is_allowed_action(a), "{a} must be allow-listed");
+            assert!(!run_action_permitted(a, false), "{a} needs the run_actions flag");
+            assert!(run_action_permitted(a, true));
+        }
+        for a in ["respond_permission", "todo_list", "list_runs", "push_test", "pr_inbox_list"] {
+            assert!(run_action_permitted(a, false), "{a} does not depend on run_actions");
+        }
+        for a in ["run_Rename", "run_DELETE", "rerun_run", "delete_run"] {
+            assert!(!is_allowed_action(a), "{a} must be rejected (case-sensitive / wrong spelling)");
         }
     }
 

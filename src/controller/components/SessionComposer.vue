@@ -735,6 +735,16 @@ function onKeydown(e: KeyboardEvent): void {
     submit()
   }
 }
+
+function insertText(val: string) {
+  text.value = val
+  nextTick(() => {
+    autoResize()
+    composerEl.value?.focus()
+  })
+}
+
+defineExpose({ insertText })
 </script>
 
 <template>

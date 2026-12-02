@@ -17,9 +17,9 @@ use crate::db::Db;
 use crate::remote::agent::{now_unix, IdleClock, IDLE_TTL_SECS};
 use crate::remote::audit;
 use crate::remote::command::{
-    data_action_permitted, focus_action_permitted, is_allowed_action, is_conductor_action, is_data_action, is_focus_action,
-    is_pr_action, is_push_action, map_remote_decision, pr_action_permitted, push_action_permitted,
-    CommandRateLimiter, IdempotencyGuard, RejectReason,
+    data_action_permitted, focus_action_permitted, is_allowed_action, is_conductor_action, is_data_action,
+    is_focus_action, is_pr_action, is_push_action, is_run_action, map_remote_decision, pr_action_permitted,
+    push_action_permitted, run_action_permitted, CommandRateLimiter, IdempotencyGuard, RejectReason,
 };
 use crate::remote::forwarder::{
     replay_history, replay_history_page, run_log_path, send_engine_model_options, send_plan_usage,
@@ -103,6 +103,11 @@ pub struct HandlerCtx {
     ///
     /// [`FEATURE_PR`]: crate::remote::protocol::FEATURE_PR
     pub pr: bool,
+    /// The Controller may rename, pin, delete, rerun or mark-unread runs
+    /// ([`FEATURE_RUN_ACTIONS`]).
+    ///
+    /// [`FEATURE_RUN_ACTIONS`]: crate::remote::protocol::FEATURE_RUN_ACTIONS
+    pub run_actions: bool,
     /// Tags the push subscriptions this session makes, so ending or kicking
     /// it drops them ([`crate::remote::push::session_tag`]).
     pub push_session_tag: String,
@@ -402,6 +407,13 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         return;
     }
 
+    // Gate 3d: run lifecycle actions only for a Controller that negotiated them.
+    if !run_action_permitted(action, ctx.run_actions) {
+        reject(ctx, action, None, RejectReason::NotAllowed).await;
+        command_ack(ctx, &cmd, false, Some(RejectReason::NotAllowed.as_str())).await;
+        return;
+    }
+
     // An accepted inbound command slides the idle window forward (never output).
     // A visibility report is the app switching in or out, not user activity.
     if action != "push_visibility" {
@@ -426,6 +438,10 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
     }
     if is_conductor_action(action) {
         crate::remote::conductor_workers::handle(ctx, &cmd).await;
+        return;
+    }
+    if is_run_action(action) {
+        handle_run_action(ctx, &cmd).await;
         return;
     }
 
@@ -1213,6 +1229,153 @@ async fn create_session_run_for_remote(
     .await
     .map_err(|e| e.to_string())?;
     Ok(new_id)
+}
+
+/// Dispatcher for all [`crate::remote::command::RUN_ACTIONS`]. Already gated
+/// by Gate 3d (run_actions flag) and the allow-list; every branch here just
+/// parses the payload and calls the matching inner function.
+async fn handle_run_action(ctx: &HandlerCtx, cmd: &CmdPayload) {
+    let action = cmd.action.as_str();
+    let run_id = match cmd.run_id.as_deref().filter(|s| !s.is_empty()) {
+        Some(id) => id,
+        None => {
+            reject(ctx, action, None, RejectReason::Malformed).await;
+            command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
+            return;
+        }
+    };
+
+    match action {
+        "run_rename" => handle_run_rename(ctx, cmd, run_id).await,
+        "run_set_pinned" => handle_run_set_pinned(ctx, cmd, run_id).await,
+        "run_delete" => handle_run_delete(ctx, cmd, run_id).await,
+        "run_rerun" => handle_run_rerun(ctx, cmd, run_id).await,
+        "run_mark_unread" => handle_run_mark_unread(ctx, cmd, run_id).await,
+        _ => {
+            reject(ctx, action, Some(run_id), RejectReason::NotAllowed).await;
+        }
+    }
+}
+
+async fn handle_run_rename(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str) {
+    let title: Option<String> = cmd.title.as_deref().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let result = sqlx::query("UPDATE runs SET title = ? WHERE id = ?")
+        .bind(title)
+        .bind(run_id)
+        .execute(&ctx.db)
+        .await;
+    match result {
+        Ok(_) => {
+            crate::remote::live_lists::emit_runs_changed(&ctx.app);
+            accept(ctx, cmd.action.as_str(), Some(run_id), None).await;
+            command_ack(ctx, cmd, true, None).await;
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            reject(ctx, cmd.action.as_str(), Some(run_id), RejectReason::Malformed).await;
+            command_ack(ctx, cmd, false, Some(&msg)).await;
+        }
+    }
+}
+
+async fn handle_run_set_pinned(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str) {
+    // `enabled` carries the new pinned state (reuses the existing field, same semantics).
+    let pinned = cmd.enabled.unwrap_or(false);
+    let result = sqlx::query("UPDATE runs SET pinned = ? WHERE id = ?")
+        .bind(if pinned { 1i64 } else { 0i64 })
+        .bind(run_id)
+        .execute(&ctx.db)
+        .await;
+    match result {
+        Ok(_) => {
+            crate::remote::live_lists::emit_runs_changed(&ctx.app);
+            accept(ctx, cmd.action.as_str(), Some(run_id), None).await;
+            command_ack(ctx, cmd, true, None).await;
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            reject(ctx, cmd.action.as_str(), Some(run_id), RejectReason::Malformed).await;
+            command_ack(ctx, cmd, false, Some(&msg)).await;
+        }
+    }
+}
+
+async fn handle_run_delete(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str) {
+    // Refuse delete of a protected run.
+    let protected: i64 = match sqlx::query_scalar("SELECT protected FROM runs WHERE id = ?")
+        .bind(run_id)
+        .fetch_optional(&ctx.db)
+        .await
+    {
+        Ok(Some(v)) => v,
+        Ok(None) => {
+            reject(ctx, cmd.action.as_str(), Some(run_id), RejectReason::Malformed).await;
+            command_ack(ctx, cmd, false, Some("run not found")).await;
+            return;
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            reject(ctx, cmd.action.as_str(), Some(run_id), RejectReason::Malformed).await;
+            command_ack(ctx, cmd, false, Some(&msg)).await;
+            return;
+        }
+    };
+    if protected != 0 {
+        reject(ctx, cmd.action.as_str(), Some(run_id), RejectReason::NotAllowed).await;
+        command_ack(ctx, cmd, false, Some("protected")).await;
+        return;
+    }
+    use tauri::Manager;
+    let conductor = ctx.app.try_state::<crate::conductor::ConductorState>();
+    match crate::commands::runs::delete_run_tree(
+        &ctx.db,
+        &ctx.registry,
+        conductor.as_ref().map(|c| c.inner()),
+        run_id,
+    )
+    .await
+    {
+        Ok(outcome) => {
+            crate::commands::runs::prune_run_audit(&ctx.db, &outcome.deleted_ids).await;
+            crate::remote::live_lists::emit_runs_changed(&ctx.app);
+            accept(ctx, cmd.action.as_str(), Some(run_id), None).await;
+            command_ack(ctx, cmd, true, None).await;
+        }
+        Err(e) => {
+            reject(ctx, cmd.action.as_str(), Some(run_id), RejectReason::Malformed).await;
+            command_ack(ctx, cmd, false, Some(&e)).await;
+        }
+    }
+}
+
+async fn handle_run_rerun(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str) {
+    match crate::commands::runs::rerun_run_for_remote(&ctx.db, run_id).await {
+        Ok(_new_id) => {
+            crate::remote::live_lists::emit_runs_changed(&ctx.app);
+            accept(ctx, cmd.action.as_str(), Some(run_id), None).await;
+            command_ack(ctx, cmd, true, None).await;
+        }
+        Err(e) => {
+            reject(ctx, cmd.action.as_str(), Some(run_id), RejectReason::Malformed).await;
+            command_ack(ctx, cmd, false, Some(&e)).await;
+        }
+    }
+}
+
+async fn handle_run_mark_unread(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str) {
+    match crate::runs::run_history::mark_run_unread_inner(&ctx.db, run_id).await {
+        Ok(changed) => {
+            if changed {
+                crate::remote::live_lists::emit_runs_changed(&ctx.app);
+            }
+            accept(ctx, cmd.action.as_str(), Some(run_id), None).await;
+            command_ack(ctx, cmd, true, None).await;
+        }
+        Err(e) => {
+            reject(ctx, cmd.action.as_str(), Some(run_id), RejectReason::Malformed).await;
+            command_ack(ctx, cmd, false, Some(&e)).await;
+        }
+    }
 }
 
 #[cfg(test)]

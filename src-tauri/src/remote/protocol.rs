@@ -799,8 +799,8 @@ pub const FEATURE_CONDUCTOR_WORKERS: &str = "conductor_workers";
 /// screens, the Inbox's `list_pending`, Always (`allow_always` /
 /// `deny_always`) from a Controller, Web Push, the Focus settings and the PR
 /// inbox, runs' read state (`seen_at` + `run_seen`), conductor workers, the
-/// file viewer and history paging.
-pub const HOST_FEATURES: [&str; 10] = [
+/// file viewer, history paging and run lifecycle actions.
+pub const HOST_FEATURES: [&str; 11] = [
     "data",
     "inbox",
     "remember",
@@ -811,6 +811,7 @@ pub const HOST_FEATURES: [&str; 10] = [
     FEATURE_CONDUCTOR_WORKERS,
     "file_read",
     FEATURE_HISTORY_PAGING,
+    FEATURE_RUN_ACTIONS,
 ];
 
 /// Host feature: `request_history` / `open_run` accept a [`HistoryCursor`] and
@@ -833,6 +834,13 @@ pub struct HistoryCursor {
     #[serde(default)]
     pub log_id: Option<String>,
 }
+
+/// Feature flag a Controller advertises to perform run lifecycle actions:
+/// rename, pin/unpin, delete, rerun, and mark-unread (`run_rename`,
+/// `run_set_pinned`, `run_delete`, `run_rerun`, `run_mark_unread`). Without
+/// it those actions are refused.
+pub const FEATURE_RUN_ACTIONS: &str = "run_actions";
+
 
 /// One slash command exposed to the Controller's composer palette.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -936,6 +944,14 @@ pub struct RunInfo {
     pub worker_count: i64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub workers_running: i64,
+    /// True if the desktop has marked this run as protected (cannot be deleted
+    /// through the normal delete flow). Used by the Controller to disable the
+    /// delete action for this row.
+    #[serde(default)]
+    pub protected: bool,
+    /// Branch name of the worktree the run is bound to, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_branch: Option<String>,
 }
 
 fn is_zero(n: &i64) -> bool {
@@ -1143,7 +1159,8 @@ mod tests {
                 "seen",
                 "conductor_workers",
                 "file_read",
-                "history_paging"
+                "history_paging",
+                "run_actions"
             ])
         );
     }

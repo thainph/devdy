@@ -429,6 +429,12 @@ export interface RunInfo {
    * from an older Host). Workers themselves are not listed. */
   worker_count?: number
   workers_running?: number
+  /** True if the desktop has protected this run (cannot be deleted). An older
+   * Host omits it; treat absence as false. */
+  protected?: boolean
+  /** Branch of the worktree the run is bound to (omitted when not in a worktree
+   * or from an older Host). */
+  worktree_branch?: string | null
 }
 
 /** A snapshot of every run the Controller may browse/control (FR-004+). */
@@ -1260,6 +1266,12 @@ export interface CmdPayload {
     | 'conductor_set_max_workers'
     // Read-only file viewer (host feature `file_read`).
     | 'read_project_file'
+    // Run lifecycle (a Controller that advertised FEATURE_RUN_ACTIONS).
+    | 'run_rename'
+    | 'run_set_pinned'
+    | 'run_delete'
+    | 'run_rerun'
+    | 'run_mark_unread'
   /** Per-send correlation id used for Host delivery acknowledgement. */
   command_id?: string
   run_id?: string
@@ -1415,6 +1427,9 @@ export const FEATURE_FOCUS = 'focus'
 /** Advertise the PR inbox and starting reviews (`pr_*`). */
 export const FEATURE_PR = 'pr'
 
+/** Advertise run lifecycle actions: rename, pin, delete, rerun, mark-unread. */
+export const FEATURE_RUN_ACTIONS = 'run_actions'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
@@ -1428,6 +1443,7 @@ export type HostFeature =
   | 'conductor_workers'
   | 'file_read'
   | 'history_paging'
+  | 'run_actions'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -1442,6 +1458,7 @@ export const CLIENT_FEATURES: string[] = [
   FEATURE_PUSH,
   FEATURE_FOCUS,
   FEATURE_PR,
+  FEATURE_RUN_ACTIONS,
 ]
 
 /**
@@ -1802,6 +1819,33 @@ export function pushTestCmd(endpoint: string): CmdPayload {
  * {@link PushConfigKind}. */
 export function pushEventsSetCmd(endpoint: string, events: PushEventsWire): CmdPayload {
   return { kind: 'cmd', action: 'push_events_set', endpoint, events }
+}
+
+// ---- Run lifecycle (FEATURE_RUN_ACTIONS) ----
+
+/** Rename (or clear) a run's title. An empty/whitespace title clears it. */
+export function runRenameCmd(runId: string, title: string): CmdPayload {
+  return { kind: 'cmd', action: 'run_rename', run_id: runId, title }
+}
+
+/** Pin or unpin a run. `enabled` = true → pinned. */
+export function runSetPinnedCmd(runId: string, pinned: boolean): CmdPayload {
+  return { kind: 'cmd', action: 'run_set_pinned', run_id: runId, enabled: pinned }
+}
+
+/** Delete a run (refused if protected on the Host). */
+export function runDeleteCmd(runId: string): CmdPayload {
+  return { kind: 'cmd', action: 'run_delete', run_id: runId }
+}
+
+/** Rerun (clone) an issue/PR run. The new run_id arrives via the next run_list push. */
+export function runRerunCmd(runId: string): CmdPayload {
+  return { kind: 'cmd', action: 'run_rerun', run_id: runId }
+}
+
+/** Mark a finished run unread again (shows the unread dot). */
+export function runMarkUnreadCmd(runId: string): CmdPayload {
+  return { kind: 'cmd', action: 'run_mark_unread', run_id: runId }
 }
 
 // ---- Session link payload (per-run link: QR / copy / manual) ----
