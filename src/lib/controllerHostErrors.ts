@@ -22,6 +22,11 @@ const CODE_MAP: Record<string, string> = {
   auth_failed: 'controller.errors.authFailed',
   authentication_failed: 'controller.errors.authFailed',
   room_not_found: 'controller.errors.roomNotFound',
+  // Run actions (rename / pin / delete / rerun / mark unread).
+  protected: 'controller.errors.protected',
+  run_active: 'controller.errors.runActive',
+  action_failed: 'controller.errors.actionFailed',
+  malformed: 'controller.errors.malformed',
 }
 
 /**

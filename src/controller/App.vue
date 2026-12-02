@@ -88,6 +88,7 @@ import {
   runSeenCmd,
   sendTurnCmd,
   setRunMetaCmd,
+  type CmdPayload,
   type NoteSummary,
   type QuestionAnswers,
   type RemoteDecision,
@@ -706,22 +707,38 @@ function loadOlder(): void {
 // The open run's list row: what the ⋯ sheet offers depends on its type/status.
 const runInfo = computed(() => (runId.value ? store.state.runList.find((r) => r.id === runId.value) ?? null : null))
 
+/** Send a run action; a refusal becomes a friendly notice, `onDone` runs on success. */
+function sendRunAction(cmd: CmdPayload, onDone?: (newRunId: string | null) => void): void {
+  const sent = conn.value?.sendCommand(cmd, (accepted, reason, newRunId) => {
+    if (!accepted) {
+      store.state.notice = friendlyNotice(reason || 'action_failed')
+      return
+    }
+    onDone?.(newRunId ?? null)
+  })
+  if (!sent) warnNotSent()
+}
 function onRunRename(id: string, title: string): void {
-  conn.value?.sendCommand(runRenameCmd(id, title))
+  sendRunAction(runRenameCmd(id, title))
 }
 function onRunTogglePin(id: string): void {
   const pinned = store.state.runList.find((r) => r.id === id)?.pinned ?? false
-  conn.value?.sendCommand(runSetPinnedCmd(id, !pinned))
+  sendRunAction(runSetPinnedCmd(id, !pinned))
 }
 function onRunMarkUnread(id: string): void {
-  conn.value?.sendCommand(runMarkUnreadCmd(id))
+  sendRunAction(runMarkUnreadCmd(id))
 }
+/** The Host clones the run and starts the clone (desktop parity): open it. */
 function onRunRerun(id: string): void {
-  conn.value?.sendCommand(runRerunCmd(id))
+  sendRunAction(runRerunCmd(id), (newRunId) => {
+    if (newRunId) openRun(newRunId)
+  })
 }
+/** Leave the run only once the Host confirms it is gone. */
 function onRunDelete(id: string): void {
-  conn.value?.sendCommand(runDeleteCmd(id))
-  if (runId.value === id) backToBrowser()
+  sendRunAction(runDeleteCmd(id), () => {
+    if (runId.value === id) backToBrowser()
+  })
 }
 
 /** Back to the browser: stop streaming the run we were reading (its prompts and

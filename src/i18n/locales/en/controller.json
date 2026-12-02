@@ -254,6 +254,10 @@
     "roomFull": "This session already has an active controller.",
     "authFailed": "Authentication failed.",
     "roomNotFound": "The session is no longer available.",
+    "protected": "This session (or one of its workers) is protected — unprotect it on the desktop first.",
+    "runActive": "Stop the session (and its workers) before deleting it.",
+    "actionFailed": "The host could not do that — check the desktop.",
+    "malformed": "The host refused the request.",
     "unknownCode": "{code}"
   },
   "more": {

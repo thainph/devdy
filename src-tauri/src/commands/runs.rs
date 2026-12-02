@@ -3107,7 +3107,12 @@ async fn load_handoff_source_run(
 /// calls start_run with the new id.
 #[tauri::command]
 pub async fn rerun_run(db: State<'_, Db>, run_id: String) -> Result<RunRecord, String> {
-    let src = load_clonable_run(db.inner(), &run_id).await?;
+    clone_run_record(db.inner(), &run_id).await
+}
+
+/// The clone behind [`rerun_run`], shared with the Remote Control.
+pub(crate) async fn clone_run_record(db: &Db, run_id: &str) -> Result<RunRecord, String> {
+    let src = load_clonable_run(db, run_id).await?;
 
     let new_id = Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
@@ -3126,7 +3131,7 @@ pub async fn rerun_run(db: State<'_, Db>, run_id: String) -> Result<RunRecord, S
     .bind(&src.resolved_input)
     .bind(&src.resolved_input)
     .bind(&now)
-    .execute(db.inner())
+    .execute(db)
     .await
     .map_err(|e| e.to_string())?;
 
@@ -3157,33 +3162,6 @@ pub async fn rerun_run(db: State<'_, Db>, run_id: String) -> Result<RunRecord, S
         ref_author: None,
         unread: false,
     })
-}
-
-/// Rerun an existing issue/PR run from the Remote Control. Returns the new run
-/// id so the handler can emit a run-list refresh; the caller must do that after
-/// returning. Does not handle `AppHandle` — the remote handler emits the event.
-pub(crate) async fn rerun_run_for_remote(db: &Db, run_id: &str) -> Result<String, String> {
-    let src = load_clonable_run(db, run_id).await?;
-    let new_id = Uuid::new_v4().to_string();
-    let now = chrono::Utc::now().to_rfc3339();
-    sqlx::query(
-        "INSERT INTO runs (id, project_id, repo_id, type, ref_number, status, engine, claude_account_id, input_path, output_path, created_at)
-         VALUES (?, ?, ?, ?, ?, 'fetched', ?, ?, ?, ?, ?)",
-    )
-    .bind(&new_id)
-    .bind(&src.project_id)
-    .bind(&src.repo_id)
-    .bind(&src.run_type)
-    .bind(src.ref_number)
-    .bind(&src.engine)
-    .bind(&src.claude_account_id)
-    .bind(&src.resolved_input)
-    .bind(&src.resolved_input)
-    .bind(&now)
-    .execute(db)
-    .await
-    .map_err(|e| e.to_string())?;
-    Ok(new_id)
 }
 
 #[derive(Debug, Serialize, Clone)]

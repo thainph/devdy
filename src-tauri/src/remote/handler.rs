@@ -1287,6 +1287,24 @@ async fn handle_run_action(ctx: &HandlerCtx, cmd: &CmdPayload) {
     }
 }
 
+/// Refuse a run action with a stable code; the raw error only goes to the log.
+async fn run_action_failed(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str, reason: RejectReason, detail: &str) {
+    tracing::debug!(event = "remote_run_action_failed", action = %cmd.action, reason = reason.as_str(), detail = %detail);
+    reject(ctx, cmd.action.as_str(), Some(run_id), reason).await;
+    command_ack(ctx, cmd, false, Some(reason.as_str())).await;
+}
+
+/// Map a `delete_run_tree` refusal onto a code (its messages are for the desktop).
+fn delete_reject_reason(err: &str) -> RejectReason {
+    if err.contains("not found") {
+        RejectReason::NotFound
+    } else if err.contains("still active") || err.contains("still running") {
+        RejectReason::RunActive
+    } else {
+        RejectReason::ActionFailed
+    }
+}
+
 async fn handle_run_rename(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str) {
     let title: Option<String> = cmd.title.as_deref().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let result = sqlx::query("UPDATE runs SET title = ? WHERE id = ?")
@@ -1295,16 +1313,15 @@ async fn handle_run_rename(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str) {
         .execute(&ctx.db)
         .await;
     match result {
+        Ok(r) if r.rows_affected() == 0 => {
+            run_action_failed(ctx, cmd, run_id, RejectReason::NotFound, "no such run").await;
+        }
         Ok(_) => {
             crate::remote::live_lists::emit_runs_changed(&ctx.app);
             accept(ctx, cmd.action.as_str(), Some(run_id), None).await;
             command_ack(ctx, cmd, true, None).await;
         }
-        Err(e) => {
-            let msg = e.to_string();
-            reject(ctx, cmd.action.as_str(), Some(run_id), RejectReason::Malformed).await;
-            command_ack(ctx, cmd, false, Some(&msg)).await;
-        }
+        Err(e) => run_action_failed(ctx, cmd, run_id, RejectReason::ActionFailed, &e.to_string()).await,
     }
 }
 
@@ -1317,43 +1334,50 @@ async fn handle_run_set_pinned(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str)
         .execute(&ctx.db)
         .await;
     match result {
+        Ok(r) if r.rows_affected() == 0 => {
+            run_action_failed(ctx, cmd, run_id, RejectReason::NotFound, "no such run").await;
+        }
         Ok(_) => {
             crate::remote::live_lists::emit_runs_changed(&ctx.app);
             accept(ctx, cmd.action.as_str(), Some(run_id), None).await;
             command_ack(ctx, cmd, true, None).await;
         }
-        Err(e) => {
-            let msg = e.to_string();
-            reject(ctx, cmd.action.as_str(), Some(run_id), RejectReason::Malformed).await;
-            command_ack(ctx, cmd, false, Some(&msg)).await;
-        }
+        Err(e) => run_action_failed(ctx, cmd, run_id, RejectReason::ActionFailed, &e.to_string()).await,
     }
 }
 
-async fn handle_run_delete(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str) {
-    // Refuse delete of a protected run.
-    let protected: i64 = match sqlx::query_scalar("SELECT protected FROM runs WHERE id = ?")
+/// How many runs of `run_id`'s tree (the run and its conductor workers) are
+/// protected, or None when the run does not exist.
+async fn protected_in_tree(db: &sqlx::SqlitePool, run_id: &str) -> Result<Option<i64>, sqlx::Error> {
+    let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM runs WHERE id = ?")
         .bind(run_id)
-        .fetch_optional(&ctx.db)
+        .fetch_optional(db)
+        .await?;
+    if exists.is_none() {
+        return Ok(None);
+    }
+    sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE (id = ? OR conductor_run_id = ?) AND protected != 0")
+        .bind(run_id)
+        .bind(run_id)
+        .fetch_one(db)
         .await
-    {
-        Ok(Some(v)) => v,
+        .map(Some)
+}
+
+async fn handle_run_delete(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str) {
+    // Deleting a session takes its conductor workers with it: refuse when the
+    // run or any of them is protected (the desktop's bulk delete keeps those).
+    match protected_in_tree(&ctx.db, run_id).await {
         Ok(None) => {
-            reject(ctx, cmd.action.as_str(), Some(run_id), RejectReason::Malformed).await;
-            command_ack(ctx, cmd, false, Some("run not found")).await;
-            return;
+            return run_action_failed(ctx, cmd, run_id, RejectReason::NotFound, "no such run").await;
         }
+        Ok(Some(n)) if n > 0 => {
+            return run_action_failed(ctx, cmd, run_id, RejectReason::Protected, "protected run in tree").await;
+        }
+        Ok(Some(_)) => {}
         Err(e) => {
-            let msg = e.to_string();
-            reject(ctx, cmd.action.as_str(), Some(run_id), RejectReason::Malformed).await;
-            command_ack(ctx, cmd, false, Some(&msg)).await;
-            return;
+            return run_action_failed(ctx, cmd, run_id, RejectReason::ActionFailed, &e.to_string()).await;
         }
-    };
-    if protected != 0 {
-        reject(ctx, cmd.action.as_str(), Some(run_id), RejectReason::NotAllowed).await;
-        command_ack(ctx, cmd, false, Some("protected")).await;
-        return;
     }
     use tauri::Manager;
     let conductor = ctx.app.try_state::<crate::conductor::ConductorState>();
@@ -1371,25 +1395,38 @@ async fn handle_run_delete(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str) {
             accept(ctx, cmd.action.as_str(), Some(run_id), None).await;
             command_ack(ctx, cmd, true, None).await;
         }
-        Err(e) => {
-            reject(ctx, cmd.action.as_str(), Some(run_id), RejectReason::Malformed).await;
-            command_ack(ctx, cmd, false, Some(&e)).await;
-        }
+        Err(e) => run_action_failed(ctx, cmd, run_id, delete_reject_reason(&e), &e).await,
     }
 }
 
+/// Rerun = what the desktop does: clone the run (`rerun_run`), then start the
+/// clone with its defaults. The ack names the new run so the Controller opens it.
 async fn handle_run_rerun(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str) {
-    match crate::commands::runs::rerun_run_for_remote(&ctx.db, run_id).await {
-        Ok(_new_id) => {
-            crate::remote::live_lists::emit_runs_changed(&ctx.app);
-            accept(ctx, cmd.action.as_str(), Some(run_id), None).await;
-            command_ack(ctx, cmd, true, None).await;
-        }
-        Err(e) => {
-            reject(ctx, cmd.action.as_str(), Some(run_id), RejectReason::Malformed).await;
-            command_ack(ctx, cmd, false, Some(&e)).await;
-        }
+    let new_id = match crate::commands::runs::clone_run_record(&ctx.db, run_id).await {
+        Ok(record) => record.id,
+        Err(e) => return run_action_failed(ctx, cmd, run_id, RejectReason::ActionFailed, &e).await,
+    };
+    crate::remote::live_lists::emit_runs_changed(&ctx.app);
+    let payload = crate::commands::runs::StartRunPayload {
+        run_id: new_id.clone(),
+        engine_override: None,
+        permission_mode_override: None,
+        prompt_override: None,
+        model_override: None,
+        images: Vec::new(),
+        override_budget: false,
+        append_system_prompt: None,
+        conductor_token: None,
+    };
+    if let Err(e) =
+        crate::commands::runs::start_run_inner(ctx.app.clone(), ctx.db.clone(), ctx.registry.clone(), payload).await
+    {
+        // The clone stays (as on the desktop, where it is listed as fetched and
+        // can be started again); report the failed start.
+        return run_action_failed(ctx, cmd, run_id, RejectReason::ActionFailed, &e).await;
     }
+    accept(ctx, cmd.action.as_str(), Some(run_id), None).await;
+    command_ack_for(ctx, cmd, true, None, Some(new_id)).await;
 }
 
 async fn handle_run_mark_unread(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str) {
@@ -1401,16 +1438,50 @@ async fn handle_run_mark_unread(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str
             accept(ctx, cmd.action.as_str(), Some(run_id), None).await;
             command_ack(ctx, cmd, true, None).await;
         }
-        Err(e) => {
-            reject(ctx, cmd.action.as_str(), Some(run_id), RejectReason::Malformed).await;
-            command_ack(ctx, cmd, false, Some(&e)).await;
-        }
+        Err(e) => run_action_failed(ctx, cmd, run_id, RejectReason::ActionFailed, &e).await,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delete_refusals_map_to_codes_not_messages() {
+        assert_eq!(delete_reject_reason("run not found"), RejectReason::NotFound);
+        assert_eq!(
+            delete_reject_reason("Run is still active — cancel it before deleting"),
+            RejectReason::RunActive
+        );
+        assert_eq!(
+            delete_reject_reason("A worker of this session is still running — cancel it before deleting"),
+            RejectReason::RunActive
+        );
+        assert_eq!(delete_reject_reason("disk I/O error at /Users/x/.devdy"), RejectReason::ActionFailed);
+    }
+
+    #[tokio::test]
+    async fn protected_in_tree_counts_protected_workers() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE runs (id TEXT PRIMARY KEY, conductor_run_id TEXT, protected INTEGER NOT NULL DEFAULT 0)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for (id, parent, protected) in [("c", None, 0), ("w1", Some("c"), 0), ("w2", Some("c"), 1), ("solo", None, 0)] {
+            sqlx::query("INSERT INTO runs (id, conductor_run_id, protected) VALUES (?, ?, ?)")
+                .bind(id)
+                .bind(parent)
+                .bind(protected)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        assert_eq!(protected_in_tree(&pool, "c").await.unwrap(), Some(1), "a protected worker blocks its session");
+        assert_eq!(protected_in_tree(&pool, "solo").await.unwrap(), Some(0));
+        assert_eq!(protected_in_tree(&pool, "w1").await.unwrap(), Some(0));
+        assert_eq!(protected_in_tree(&pool, "w2").await.unwrap(), Some(1));
+        assert_eq!(protected_in_tree(&pool, "nope").await.unwrap(), None);
+    }
 
     #[test]
     fn always_applies_only_to_per_tool_prompts() {

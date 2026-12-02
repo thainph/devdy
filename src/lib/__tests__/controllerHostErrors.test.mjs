@@ -12,6 +12,13 @@ describe('hostErrorKey', () => {
     assert.equal(hostErrorKey('authentication_failed'), 'controller.errors.authFailed')
   })
 
+  it('maps the run-action refusal codes', () => {
+    assert.equal(hostErrorKey('protected'), 'controller.errors.protected')
+    assert.equal(hostErrorKey('run_active'), 'controller.errors.runActive')
+    assert.equal(hostErrorKey('action_failed'), 'controller.errors.actionFailed')
+    assert.equal(hostErrorKey('malformed'), 'controller.errors.malformed')
+  })
+
   it('returns null for unknown codes', () => {
     assert.equal(hostErrorKey('some_unknown_code'), null)
     assert.equal(hostErrorKey('random'), null)

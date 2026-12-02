@@ -331,6 +331,12 @@ pub enum RejectReason {
     NotFound,
     /// Always (allow_always / deny_always) on a once-only broker prompt.
     RememberNotAllowed,
+    /// A run action on a protected run (or a tree holding one).
+    Protected,
+    /// A run action that needs the run (and its workers) stopped first.
+    RunActive,
+    /// A run action failed on the Host; the detail stays in the Host's log.
+    ActionFailed,
 }
 
 impl RejectReason {
@@ -346,6 +352,9 @@ impl RejectReason {
             RejectReason::WrongRun => "wrong_run",
             RejectReason::NotFound => "not_found",
             RejectReason::RememberNotAllowed => "remember_not_allowed",
+            RejectReason::Protected => "protected",
+            RejectReason::RunActive => "run_active",
+            RejectReason::ActionFailed => "action_failed",
         }
     }
 }

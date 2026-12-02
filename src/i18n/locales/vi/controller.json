@@ -254,6 +254,10 @@
     "roomFull": "Session này đã có controller khác đang kết nối.",
     "authFailed": "Xác thực thất bại.",
     "roomNotFound": "Session này không còn khả dụng.",
+    "protected": "Session này (hoặc một worker của nó) đang được bảo vệ — bỏ bảo vệ trên desktop trước.",
+    "runActive": "Hãy dừng session (và các worker) trước khi xóa.",
+    "actionFailed": "Host không thực hiện được — kiểm tra trên desktop.",
+    "malformed": "Host từ chối yêu cầu.",
     "unknownCode": "{code}"
   },
   "more": {
