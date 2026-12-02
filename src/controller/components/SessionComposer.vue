@@ -13,10 +13,11 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  BookMarked, ChevronDown, Cpu, FileText, Maximize2, Minimize2, Paperclip, Play, Search, Send, Square, X,
+  BookMarked, ChevronDown, Clock, Cpu, FileText, Maximize2, Minimize2, Paperclip, Play, Search, Send, Square, X,
 } from 'lucide-vue-next'
 import { Button, AppSelect } from '@/components/ui'
 import HeaderButton from './HeaderButton.vue'
+import type { OutboxEntry } from '../outbox'
 
 const { t } = useI18n()
 import {
@@ -63,8 +64,10 @@ const props = withDefaults(
     running?: boolean
     /** True while a turn is being sent (disables the primary button). */
     sending?: boolean
-    /** True when the connection isn't ready (disables everything). */
+    /** True when the connection isn't ready — typing stays enabled, but Send queues. */
     disabled?: boolean
+    /** Messages queued while offline (shown as "Waiting to send" above the input). */
+    outboxEntries?: OutboxEntry[]
     /** Where the unsent text is kept on this device (per run), so a page
      * reload does not lose it; null keeps it in memory only. */
     draftKey?: string | null
@@ -83,12 +86,14 @@ const props = withDefaults(
     sending: false,
     disabled: false,
     draftKey: null,
+    outboxEntries: () => [],
   },
 )
 
 const emit = defineEmits<{
   send: [turn: ComposerTurn]
   cancel: []
+  cancelOutbox: [id: string]
   'update:engine': [value: string]
   'update:model': [value: string]
   'update:permissionMode': [value: string]
@@ -143,6 +148,20 @@ watch(text, (value) => writeDraft(props.draftKey, value))
 const composerEl = ref<HTMLTextAreaElement | null>(null)
 const fileInputEl = ref<HTMLInputElement | null>(null)
 
+// A1: Detect touch devices (pointer: coarse) — evaluated once at setup. On touch
+// devices Enter inserts a newline; only the Send button submits the form.
+const isTouchDevice = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches
+
+// Inline error shown below the attachment strip instead of alert().
+const attachError = ref('')
+let attachErrorTimer: ReturnType<typeof setTimeout> | null = null
+function showAttachError(msg: string): void {
+  if (attachErrorTimer !== null) clearTimeout(attachErrorTimer)
+  attachError.value = msg
+  attachErrorTimer = setTimeout(() => { attachError.value = '' }, 5000)
+}
+onUnmounted(() => { if (attachErrorTimer !== null) clearTimeout(attachErrorTimer) })
+
 // ── unified model picker ───────────────────────────────────────────────────
 // One grouped list of Claude + Codex models (the engine is implied by the pick),
 // mirroring the desktop composer so the two never disagree. The leading Default
@@ -168,7 +187,7 @@ const selectedEngine = computed(
 const settingsOpen = ref(false)
 const settingsRoot = ref<HTMLElement | null>(null)
 
-function onSettingsPointerDown(e: MouseEvent): void {
+function onSettingsPointerDown(e: PointerEvent): void {
   if (!settingsOpen.value) return
   const target = e.target as HTMLElement | null
   if (!target) return
@@ -178,8 +197,8 @@ function onSettingsPointerDown(e: MouseEvent): void {
   if (target.closest('[data-app-select-dropdown]')) return
   settingsOpen.value = false
 }
-onMounted(() => document.addEventListener('mousedown', onSettingsPointerDown))
-onUnmounted(() => document.removeEventListener('mousedown', onSettingsPointerDown))
+onMounted(() => document.addEventListener('pointerdown', onSettingsPointerDown))
+onUnmounted(() => document.removeEventListener('pointerdown', onSettingsPointerDown))
 
 // ── saved prompt picker ───────────────────────────────────────────────────
 // Desktop parity (SavedPromptPicker): search title + body, ↑ ↓ move, Enter
@@ -259,14 +278,14 @@ watch(promptQuery, () => {
   promptIndex.value = 0
 })
 
-function onPromptsPointerDown(e: MouseEvent): void {
+function onPromptsPointerDown(e: PointerEvent): void {
   if (!promptsOpen.value) return
   const target = e.target as HTMLElement | null
   if (target && promptsRoot.value?.contains(target)) return
   promptsOpen.value = false
 }
-onMounted(() => document.addEventListener('mousedown', onPromptsPointerDown))
-onUnmounted(() => document.removeEventListener('mousedown', onPromptsPointerDown))
+onMounted(() => document.addEventListener('pointerdown', onPromptsPointerDown))
+onUnmounted(() => document.removeEventListener('pointerdown', onPromptsPointerDown))
 
 function onComposerBlur(): void {
   mentionOpen.value = false
@@ -344,7 +363,7 @@ function pushPendingImage(mime: string, data: string): void {
 function addImageFile(file: File | null): void {
   if (!file || !file.type.startsWith('image/')) return
   if (file.size > MAX_IMAGE_BYTES) {
-    alert(t('controller.composer.imageTooLarge', { size: MAX_IMAGE_BYTES / 1024 / 1024 }))
+    showAttachError(t('controller.composer.imageTooLarge', { size: MAX_IMAGE_BYTES / 1024 / 1024 }))
     return
   }
   const reader = new FileReader()
@@ -378,7 +397,7 @@ function addAttachedFile(file: File): void {
     return
   }
   if (file.size > MAX_IMAGE_BYTES) {
-    alert(t('controller.composer.fileTooLarge', { size: MAX_IMAGE_BYTES / 1024 / 1024 }))
+    showAttachError(t('controller.composer.fileTooLarge', { size: MAX_IMAGE_BYTES / 1024 / 1024 }))
     return
   }
   const id = `file-${fileSeq++}`
@@ -601,17 +620,25 @@ const sendLabel = computed(() => {
 })
 
 const primaryDisabled = computed(() => {
-  if (props.disabled || props.sending) return true
+  // B6: `disabled` (disconnected) no longer blocks the button — the message
+  // goes to the outbox and is sent on reconnect. Only `sending` (ack in flight)
+  // disables the button, since a double-send is worse than a brief block.
+  if (props.sending) return true
   // A "Run" with no content still triggers the default prompt on the host.
   if (!props.running) return false
   return !hasContent.value
 })
 
-const placeholder = computed(() =>
-  props.running
-    ? t('controller.composer.placeholderRunning')
-    : t('controller.composer.placeholderIdle'),
-)
+const placeholder = computed(() => {
+  if (props.running) {
+    return isTouchDevice
+      ? t('controller.composer.placeholderRunningTouch')
+      : t('controller.composer.placeholderRunning')
+  }
+  return isTouchDevice
+    ? t('controller.composer.placeholderIdleTouch')
+    : t('controller.composer.placeholderIdle')
+})
 
 function collectMentions(): string[] {
   // Extract backticked paths that match a known project file.
@@ -701,7 +728,9 @@ function onKeydown(e: KeyboardEvent): void {
       return
     }
   }
-  if (e.key === 'Enter' && !e.shiftKey) {
+  // A1: On touch devices Enter inserts a newline; only the Send button submits.
+  // On desktop/hardware-keyboard devices Enter sends (Shift+Enter = newline).
+  if (e.key === 'Enter' && !e.shiftKey && !isTouchDevice) {
     e.preventDefault()
     submit()
   }
@@ -709,7 +738,8 @@ function onKeydown(e: KeyboardEvent): void {
 </script>
 
 <template>
-  <div class="border-t border-border bg-card/40 px-3 py-2 shrink-0">
+  <!-- A1: Safe-area inset keeps composer above iOS home indicator / keyboard notch. -->
+  <div class="border-t border-border bg-card/40 px-3 pt-2 pb-2 shrink-0" style="padding-bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px))">
     <div class="relative">
       <!-- Slash-command palette -->
       <div
@@ -749,6 +779,27 @@ function onKeydown(e: KeyboardEvent): void {
             <span class="truncate">{{ item }}</span>
           </li>
         </ul>
+      </div>
+
+      <!-- B6: Offline outbox entries — messages queued while disconnected. -->
+      <div v-if="outboxEntries && outboxEntries.length" class="mb-2 space-y-1">
+        <div
+          v-for="entry in outboxEntries"
+          :key="entry.id"
+          class="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs"
+        >
+          <Clock class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" :stroke-width="2" />
+          <span class="flex-1 truncate font-mono text-foreground/80">{{ entry.text || t('controller.composer.outboxNoText') }}</span>
+          <button
+            type="button"
+            class="relative shrink-0 text-subtle-foreground hover:text-foreground cursor-pointer before:absolute before:-inset-2.5"
+            :title="t('controller.composer.cancelOutbox')"
+            :aria-label="t('controller.composer.cancelOutbox')"
+            @click="emit('cancelOutbox', entry.id)"
+          >
+            <X class="h-3 w-3" :stroke-width="2.5" />
+          </button>
+        </div>
       </div>
 
       <!-- Image thumbnails -->
@@ -794,7 +845,19 @@ function onKeydown(e: KeyboardEvent): void {
         </div>
       </div>
 
-      <input ref="fileInputEl" type="file" multiple class="hidden" @change="onPickFiles" />
+      <!-- A1: accept makes camera-roll + camera available on iOS while still
+           allowing other file types (the Files picker is always reachable). -->
+      <input
+        ref="fileInputEl"
+        type="file"
+        multiple
+        class="hidden"
+        accept="image/*,.pdf,.txt,.md,.json,.csv,.xml,.ts,.mjs,.js,.py,.rs,.go,.java,.c,.cpp,.h,.toml,.yaml,.yml"
+        @change="onPickFiles"
+      />
+
+      <!-- Inline attachment error (replaces alert()) -->
+      <p v-if="attachError" class="mb-1.5 px-1 text-xs text-destructive">{{ attachError }}</p>
 
       <!-- Prompt card -->
       <div class="ui-field relative rounded-lg border border-input-border bg-background focus-within:ring-1 focus-within:ring-ring transition-colors">
@@ -804,7 +867,7 @@ function onKeydown(e: KeyboardEvent): void {
           rows="2"
           :placeholder="placeholder"
           class="w-full resize-none px-3 pt-2.5 pb-1 bg-transparent text-xs focus:outline-none font-mono min-h-[2.75rem] leading-relaxed"
-          :disabled="disabled || sending"
+          :disabled="sending"
           @keydown="onKeydown"
           @input="onInput"
           @click="onInput"
@@ -819,7 +882,7 @@ function onKeydown(e: KeyboardEvent): void {
           <!-- Action row: attachments/expand on the left, Send/Cancel on the right. -->
           <div class="flex items-center gap-1.5">
             <HeaderButton
-              :disabled="disabled || sending"
+              :disabled="sending"
               :label="t('controller.composer.attachFile')"
               @click="fileInputEl?.click()"
             >
@@ -831,7 +894,7 @@ function onKeydown(e: KeyboardEvent): void {
               class="relative shrink-0"
             >
               <HeaderButton
-                :disabled="disabled || sending"
+                :disabled="sending"
                 :label="t('controller.composer.savedPrompts')"
                 :active="promptsOpen"
                 @click="togglePrompts"
@@ -968,6 +1031,8 @@ function onKeydown(e: KeyboardEvent): void {
               </div>
             </div>
 
+            <!-- A1: Send button is ALWAYS visible (even while running so a
+                 follow-up can be queued mid-run). Stop sits next to it. -->
             <div class="ml-auto flex items-center gap-1.5 shrink-0">
               <Button
                 v-if="running"
@@ -980,7 +1045,6 @@ function onKeydown(e: KeyboardEvent): void {
                 {{ t('controller.composer.cancel') }}
               </Button>
               <Button
-                v-if="!running"
                 class="px-3.5 shrink-0"
                 :disabled="primaryDisabled"
                 @click="submit"

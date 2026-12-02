@@ -17,7 +17,9 @@
     "send": "Send",
     "run": "Run",
     "placeholderRunning": "Send a follow-up — Enter to send, Shift+Enter for newline",
+    "placeholderRunningTouch": "Send a follow-up — tap Send",
     "placeholderIdle": "Type a prompt — Enter to run (mention files with {'@'})",
+    "placeholderIdleTouch": "Type a prompt — tap Run (mention files with {'@'})",
     "removeImage": "Remove image",
     "removeFile": "Remove file",
     "permTitle": "Permission mode (UI only — the host asks for each tool call)",
@@ -37,7 +39,9 @@
     "settingsLockedRunning": "Settings are locked while the run is executing",
     "savedPrompts": "Insert a saved prompt",
     "savedPromptsSearch": "Search prompts…",
-    "savedPromptsEmpty": "No matching prompts"
+    "savedPromptsEmpty": "No matching prompts",
+    "outboxNoText": "(attachments only)",
+    "cancelOutbox": "Cancel queued message"
   },
   "session": {
     "joining": "Joining…",
@@ -51,7 +55,14 @@
     "verifiedFingerprint": "Verified host fingerprint: {fp}",
     "decodeErrorsTitle": "Some frames could not be decrypted/parsed",
     "disconnect": "Disconnect",
-    "newest": "Newest"
+    "newest": "Newest",
+    "loadingHistory": "Loading history…",
+    "disconnectedRetrying": "Disconnected — retrying…"
+  },
+  "strip": {
+    "toggleDetails": "Toggle connection details",
+    "reconnecting": "Reconnecting…",
+    "error": "Connection error"
   },
   "otp": {
     "title": "Enter password or code",
