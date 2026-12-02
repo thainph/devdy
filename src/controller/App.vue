@@ -69,6 +69,11 @@ import {
   listProjectsCmd,
   listRunsCmd,
   requestHistoryCmd,
+  runDeleteCmd,
+  runMarkUnreadCmd,
+  runRenameCmd,
+  runRerunCmd,
+  runSetPinnedCmd,
   newSessionCmd,
   parseSessionLink,
   respondPermissionCmd,
@@ -190,6 +195,8 @@ const hasPush = computed(() => hostHas(hostFeatures.value, 'push'))
 const hasFocus = computed(() => hostHas(hostFeatures.value, 'focus'))
 // The Host serves the PR inbox (the PR tab).
 const hasPr = computed(() => hostHas(hostFeatures.value, 'pr'))
+// B4: rename / pin / mark unread / rerun / delete a run.
+const hasRunActions = computed(() => hostHas(hostFeatures.value, 'run_actions'))
 // The Host keeps runs' read state (`seen_at`, `run_seen`): the Inbox's dots.
 const hasSeen = computed(() => hostHas(hostFeatures.value, 'seen'))
 const hasConductorWorkers = computed(() => hostHas(hostFeatures.value, 'conductor_workers'))
@@ -624,6 +631,28 @@ function loadOlder(): void {
   const cursor = id ? store.requestOlder(id) : null
   if (!id || !cursor) return
   if (!conn.value?.sendCommand(requestHistoryCmd(id, cursor))) store.olderFailed(id)
+}
+
+// ── run actions (B4) ────────────────────────────────────────────────────────
+// The open run's list row: what the ⋯ sheet offers depends on its type/status.
+const runInfo = computed(() => (runId.value ? store.state.runList.find((r) => r.id === runId.value) ?? null : null))
+
+function onRunRename(id: string, title: string): void {
+  conn.value?.sendCommand(runRenameCmd(id, title))
+}
+function onRunTogglePin(id: string): void {
+  const pinned = store.state.runList.find((r) => r.id === id)?.pinned ?? false
+  conn.value?.sendCommand(runSetPinnedCmd(id, !pinned))
+}
+function onRunMarkUnread(id: string): void {
+  conn.value?.sendCommand(runMarkUnreadCmd(id))
+}
+function onRunRerun(id: string): void {
+  conn.value?.sendCommand(runRerunCmd(id))
+}
+function onRunDelete(id: string): void {
+  conn.value?.sendCommand(runDeleteCmd(id))
+  if (runId.value === id) backToBrowser()
 }
 
 /** Back to the browser: stop streaming the run we were reading (its prompts and
@@ -1278,8 +1307,14 @@ function onRequestSavedPrompts(): void {
         :pending-run-ids="Object.keys(store.state.pendingByRun)"
         :selected-project-id="browserProjectId"
         @update:selected-project-id="setScope"
+        :has-run-actions="hasRunActions"
         @open="openRun"
         @new-session="startNewSession"
+        @run-rename="onRunRename"
+        @run-toggle-pin="onRunTogglePin"
+        @run-mark-unread="onRunMarkUnread"
+        @run-rerun="onRunRerun"
+        @run-delete="onRunDelete"
       />
       <PrInboxView
         v-else-if="tab === 'pr'"
@@ -1410,6 +1445,12 @@ function onRequestSavedPrompts(): void {
     :live="live"
     :host-fingerprint="hostFp"
     :decode-errors="decodeErrors"
+    :run-id="runId"
+    :run-info="runInfo"
+    :run-pinned="runInfo?.pinned ?? false"
+    :run-protected="runInfo?.protected ?? false"
+    :has-run-actions="hasRunActions"
+    :can-edit-messages="true"
     :last-error="lastError"
     :notice="store.state.notice"
     :entries="entries"
@@ -1454,5 +1495,10 @@ function onRequestSavedPrompts(): void {
     @request-files="onRequestFiles"
     @request-saved-prompts="onRequestSavedPrompts"
     @load-older="loadOlder"
+    @run-rename="onRunRename"
+    @run-toggle-pin="onRunTogglePin"
+    @run-mark-unread="onRunMarkUnread"
+    @run-rerun="onRunRerun"
+    @run-delete="onRunDelete"
   />
 </template>

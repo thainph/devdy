@@ -30,7 +30,7 @@ import type { RateLimitWindows } from '@/stores/liveRuns'
 import type { ConnStatus } from '../connection'
 import type {
   ClaudeAccountChoice, ClaudeAccountUsage, FetchedModel, PlanBudget, QuestionAnswers,
-  RemoteDecision, SavedPromptInfo, SlashCommand,
+  RemoteDecision, RunInfo, SavedPromptInfo, SlashCommand,
 } from '../protocol'
 import type { OutboxEntry } from '../outbox'
 // B3: open files / changed files (state in the injected file store).
@@ -96,6 +96,8 @@ const props = defineProps<{
   outboxEntries?: OutboxEntry[]
   /** The id of the run currently on screen (for action sheet dispatch). */
   runId?: string | null
+  /** The open run's list row (its real type/status for the ⋯ sheet), if known. */
+  runInfo?: RunInfo | null
   /** Whether the current run is pinned (for toggle label). */
   runPinned?: boolean
   /** Whether the current run is protected (delete disabled). */
@@ -173,6 +175,7 @@ function handleEditMessage(text: string) {
 
 function runInfoForSheet() {
   if (!props.runId) return null
+  if (props.runInfo?.id === props.runId) return props.runInfo
   return {
     id: props.runId,
     project_id: '',
