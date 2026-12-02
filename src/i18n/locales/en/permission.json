@@ -41,11 +41,18 @@
     "requestAria": "Permission request",
     "questionTitle": "Claude has a question",
     "requestTitle": "Permission request",
+    "planTitle": "Plan review",
+    "planHint": "Review the plan below, then approve or keep planning.",
     "questionHint": "Pick an answer below, then submit.",
     "requestHint": "Allow or deny this tool call. \"Always\" remembers the choice for this tool in this project, as on the desktop.",
     "cancel": "Cancel",
+    "sending": "Sending…",
+    "approvePlan": "Approve plan",
     "allowAlways": "Always allow",
-    "allowAlwaysFor": "Always allow {tool} for this project"
+    "allowAlwaysFor": "Always allow {tool} for this project",
+    "denyAlwaysFor": "Always deny {tool} for this project",
+    "expandSheet": "Expand permission prompt",
+    "collapseSheet": "Collapse permission prompt"
   },
   "inline": {
     "regionLabel": "Pending permission requests",

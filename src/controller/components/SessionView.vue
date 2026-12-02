@@ -239,7 +239,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="app-shell flex h-dvh min-h-0 flex-col bg-background text-foreground">
+  <div class="app-shell relative flex h-dvh min-h-0 flex-col bg-background text-foreground">
     <ControllerHeader :title="title">
       <template #leading>
         <HeaderButton class="-ml-1.5" :label="t('controller.browser.backToRuns')" @click="emit('back')">
@@ -327,11 +327,12 @@ onUnmounted(() => {
       :usage="usage"
     />
 
-    <!-- Permission prompt takes over the bottom region when pending. -->
-    <div v-if="pending" class="shrink-0 max-h-[60dvh]">
+    <!-- Permission prompt: bottom sheet overlay so the transcript isn't squeezed. -->
+    <div v-if="pending" class="absolute inset-x-0 bottom-0 z-10">
       <ControllerPermissionPrompt
         :request="pending"
         :allow-always="allowAlways"
+        :render-text="renderText"
         @decide="emit('decide', $event)"
         @answer="emit('answer', $event)"
       />
