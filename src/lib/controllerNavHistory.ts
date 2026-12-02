@@ -26,6 +26,7 @@ export type NavLayer =
   | 'project-picker'
   | 'changed-files'
   | 'file-viewer'
+  | 'slack-thread'
 
 export interface NavHistoryState {
   readonly stack: readonly NavLayer[]

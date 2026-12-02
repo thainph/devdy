@@ -416,6 +416,9 @@ function onPopState(): void {
     case 'file-viewer':
       files.closeViewer()
       break
+    case 'slack-thread':
+      slack.back()
+      break
   }
 }
 
@@ -438,6 +441,8 @@ function navLayerOpen(layer: NavLayer): boolean {
       return files.state.changesOpen
     case 'file-viewer':
       return files.state.viewer !== null
+    case 'slack-thread':
+      return slackThreadOpen.value
   }
 }
 
@@ -452,6 +457,13 @@ watch(
     applyNav(driverBack(navDriver, popped))
   },
 )
+
+// A Slack thread opened from the More sheet's Slack list is full screen: Back
+// returns to the list. Only while that tab shows it (a tab switch closes it).
+const slackThreadOpen = computed(() => tab.value === 'slack' && slack.state.detailId !== null)
+watch(slackThreadOpen, (open) => {
+  if (open) navPush('slack-thread')
+})
 
 // B3's file sheets are opened from inside SessionView: give each a Back layer.
 watch(
@@ -1082,12 +1094,6 @@ const SETTINGS_TITLES: Record<SettingsPage, string> = {
   push: 'controller.push.title',
   focus: 'controller.focus.settings.title',
 }
-  }
-  if (hasProcesses.value) {
-    entries.push({ id: 'processes', icon: Activity, label: t('controllerC3C5.processes.title'), tab: 'processes' })
-  }
-  return entries
-})
 
 /** The Setting screen open over its menu (null = the menu). */
 const settingsPage = ref<SettingsPage | null>(null)

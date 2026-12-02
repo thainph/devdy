@@ -123,6 +123,13 @@ describe('popClosed', () => {
     assert.equal(r.popped, 2)
   })
 
+  it('consumes a Slack thread closed by its own back button', () => {
+    const s = pushNav(pushNav(emptyNav(), 'more-sheet'), 'slack-thread')
+    const r = popClosed(s, openSet('more-sheet'))
+    assert.equal(r.popped, 1)
+    assert.deepEqual(r.state.stack, ['more-sheet'])
+  })
+
   it('stops at the first open layer', () => {
     const s = pushNav(pushNav(pushNav(emptyNav(), 'note-editor'), 'run'), 'changed-files')
     const r = popClosed(s, openSet('run'))
