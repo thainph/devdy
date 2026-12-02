@@ -155,6 +155,98 @@ pub(crate) fn worker_project(
     }
 }
 
+/// A PR given to `session_spawn`: `https://github.com/o/r/pull/12`, `o/r#12`
+/// or `o/r/pull/12` → (owner, repo, number).
+pub(crate) fn parse_pr_ref(s: &str) -> Option<(String, String, u64)> {
+    let s = s.trim();
+    let (repo_part, num) = match s.find("github.com/") {
+        Some(i) => path_pr_ref(&s[i + "github.com/".len()..])?,
+        None => match s.split_once('#') {
+            Some((r, n)) if n.chars().all(|c| c.is_ascii_digit()) => (r.to_string(), n),
+            Some(_) => return None,
+            None => path_pr_ref(s)?,
+        },
+    };
+    let digits: String = num.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let number = digits.parse::<u64>().ok().filter(|n| *n > 0)?;
+    let (owner, repo) = repo_part.split_once('/')?;
+    let valid = |p: &str| !p.is_empty() && !p.contains(['/', '#']) && !p.contains(char::is_whitespace);
+    (valid(owner) && valid(repo)).then(|| (owner.to_string(), repo.to_string(), number))
+}
+
+fn path_pr_ref(path: &str) -> Option<(String, &str)> {
+    let parts: Vec<&str> = path.splitn(4, '/').collect();
+    match parts.as_slice() {
+        [owner, repo, "pull" | "pulls", num] => Some((format!("{owner}/{repo}"), *num)),
+        _ => None,
+    }
+}
+
+/// The PR a review worker works on, mapped the way the PR Inbox maps it, so
+/// the inbox shows the worker as that PR's review.
+struct PrTarget {
+    /// `owner/repo#n`, lowercased (the inbox's `pr_key`).
+    key: String,
+    project_id: String,
+    repo_id: String,
+    number: u64,
+    /// The account asked to review it (from the inbox), else the project's default.
+    account_id: Option<String>,
+    title: String,
+}
+
+async fn resolve_pr(db: &Db, raw: &str) -> Result<PrTarget, String> {
+    let (owner, repo, number) = parse_pr_ref(raw)
+        .ok_or_else(|| "`pr` must be a GitHub PR URL or owner/repo#number".to_string())?;
+    let key = format!("{}/{}#{}", owner.to_lowercase(), repo.to_lowercase(), number);
+    // Same rule as the inbox: the first tracked repo row (oldest) wins.
+    let row = sqlx::query(
+        "SELECT id, project_id FROM repos
+         WHERE lower(github_owner) = ? AND lower(github_repo) = ?
+         ORDER BY created_at ASC LIMIT 1",
+    )
+    .bind(owner.to_lowercase())
+    .bind(repo.to_lowercase())
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| format!("not_mapped: {owner}/{repo} is not tracked by any Devdy project — add it with repos_add first"))?;
+    let cached = crate::pr_inbox::cached_item(&key);
+    Ok(PrTarget {
+        key,
+        project_id: row.get("project_id"),
+        repo_id: row.get("id"),
+        number,
+        account_id: cached.as_ref().map(|i| i.account_id.clone()),
+        title: cached
+            .as_ref()
+            .map(crate::remote::pr::review_title)
+            .unwrap_or_else(|| format!("PR #{number}")),
+    })
+}
+
+/// A PR already being reviewed must not get a second review alongside. Checked
+/// under the worker start guard, so parallel spawns for one PR see each other.
+async fn ensure_pr_not_busy(db: &Db, pr: &PrTarget, own_run_id: &str) -> Result<(), String> {
+    let running: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM runs
+         WHERE type = 'review_pr' AND project_id = ? AND repo_id = ? AND ref_number = ?
+           AND status = 'running' AND id != ?
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(&pr.project_id)
+    .bind(&pr.repo_id)
+    .bind(pr.number as i64)
+    .bind(own_run_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    match running {
+        Some(run_id) => Err(format!("pr_busy: {} is already being reviewed in run `{run_id}`", pr.key)),
+        None => Ok(()),
+    }
+}
+
 fn db(state: &HttpState) -> Db {
     state.app.state::<Db>().inner().clone()
 }
@@ -180,9 +272,17 @@ async fn session_spawn(
         .session(conductor_run_id)
         .ok_or_else(|| "unknown session".to_string())?;
 
-    let prompt = arg_str(&args, "prompt")
-        .ok_or_else(|| "`prompt` is required".to_string())?;
-    let role_label = arg_str(&args, "role_label").unwrap_or_else(|| "worker".to_string());
+    // A review worker may go without a prompt: it then runs the PR Inbox's review prompt.
+    let prompt = arg_str(&args, "prompt");
+    let pr_ref = arg_str(&args, "pr");
+    if prompt.is_none() && pr_ref.is_none() {
+        return Err("`prompt` is required".to_string());
+    }
+    if pr_ref.is_some() && arg_str(&args, "todo_id").is_some() {
+        return Err("pass either `todo_id` or `pr`, not both".to_string());
+    }
+    let role_label = arg_str(&args, "role_label")
+        .unwrap_or_else(|| if pr_ref.is_some() { "reviewer" } else { "worker" }.to_string());
     let instruction = arg_str(&args, "instruction");
     // Passed through as the worker's model override. `start_run_inner` resolves it
     // against the WORKER's engine (which may differ from the conductor's) and drops
@@ -209,11 +309,19 @@ async fn session_spawn(
         Some(p) => Some(resolve_project(&db, &p).await?),
         None => None,
     };
-    let project_id = worker_project(
-        &session.project_id,
-        todo.as_ref().map(|t| (t.id.as_str(), t.project_id.as_deref())),
-        explicit.as_deref(),
-    )?;
+    // A PR pins the worker to the project the PR Inbox maps it to, like a todo.
+    let pr = match &pr_ref {
+        Some(r) => Some(resolve_pr(&db, r).await?),
+        None => None,
+    };
+    let pinned = todo
+        .as_ref()
+        .map(|t| (t.id.as_str(), t.project_id.as_deref()))
+        .or_else(|| pr.as_ref().map(|p| (p.key.as_str(), Some(p.project_id.as_str()))));
+    let project_id = worker_project(&session.project_id, pinned, explicit.as_deref())?;
+    if let Some(pr) = &pr {
+        ensure_pr_not_busy(&db, pr, "").await?;
+    }
     let use_worktree = args.get("worktree").and_then(|v| v.as_bool()).unwrap_or(false);
     // Prepared before taking the start guard: fetch + setup can take minutes and
     // must not hold up other spawns.
@@ -222,7 +330,11 @@ async fn session_spawn(
     // folder and the conductor is told (`worktree_skipped`).
     let mut worktree_skipped: Option<String> = None;
     let worktree = if use_worktree {
-        let hint = todo.as_ref().map(|t| t.text.clone()).unwrap_or_else(|| role_label.clone());
+        let hint = todo
+            .as_ref()
+            .map(|t| t.text.clone())
+            .or_else(|| pr.as_ref().map(|p| p.title.clone()))
+            .unwrap_or_else(|| role_label.clone());
         let hint = hint.lines().next().unwrap_or("").to_string();
         match crate::worktrees::create(&state.app, &db, &project_id, &hint, todo.as_ref().map(|t| t.id.as_str())).await {
             Ok(wt) => Some(wt),
@@ -241,15 +353,55 @@ async fn session_spawn(
         }
     };
 
+    // A review worker is a `review_pr` run, exactly like the inbox's "Review":
+    // the PR is fetched into its task file now (network — before the start guard).
+    let review_run = match &pr {
+        Some(p) => {
+            let fetched = crate::commands::github::fetch_pr(
+                state.app.state::<Db>(),
+                p.project_id.clone(),
+                p.repo_id.clone(),
+                p.number,
+                None,
+                // Review even when no linked issue can be resolved.
+                Some(true),
+                Some(p.title.clone()),
+                p.account_id.clone(),
+            )
+            .await;
+            match fetched {
+                Ok(run) => Some(run.id),
+                Err(e) => {
+                    drop_worktree(db.clone(), worktree).await;
+                    return Err(e);
+                }
+            }
+        }
+        None => None,
+    };
+    let drop_review_run = |db: Db, id: Option<String>| async move {
+        if let Some(id) = id {
+            let _ = sqlx::query("DELETE FROM runs WHERE id = ?").bind(&id).execute(&db).await;
+        }
+    };
+
     // Held until the worker is running, so parallel spawns see each other.
     let _start_guard = state.conductor.lock_worker_start().await;
     let running = match count_running_workers(&db, conductor_run_id).await {
         Ok(n) => n,
         Err(e) => {
+            drop_review_run(db.clone(), review_run).await;
             drop_worktree(db.clone(), worktree).await;
             return Err(e);
         }
     };
+    if let (Some(p), Some(id)) = (&pr, &review_run) {
+        if let Err(e) = ensure_pr_not_busy(&db, p, id).await {
+            drop_review_run(db.clone(), review_run).await;
+            drop_worktree(db.clone(), worktree).await;
+            return Err(e);
+        }
+    }
 
     // Preparing the worktree can take minutes: the todo may have moved to another
     // project meanwhile. Decide again on fresh data, right before the worker exists.
@@ -275,29 +427,50 @@ async fn session_spawn(
         }
     }
 
-    let worker_id = uuid::Uuid::new_v4().to_string();
-    let now = chrono::Utc::now().to_rfc3339();
-    let title = truncate(&format!("[{}] {}", role_label, prompt), 80);
-
-    let inserted = sqlx::query(
-        "INSERT INTO runs (id, project_id, type, status, engine, created_at, title, role, conductor_run_id, system_instruction, worktree_path)
-         VALUES (?, ?, 'session', 'fetched', ?, ?, ?, 'worker', ?, ?, ?)",
-    )
-    .bind(&worker_id)
-    .bind(&project_id)
-    .bind(&engine)
-    .bind(&now)
-    .bind(&title)
-    .bind(conductor_run_id)
-    // Persisted so a resume (session_send to a stopped worker) re-applies it.
-    .bind(&instruction)
-    .bind(worktree.as_ref().map(|w| w.path.as_str()))
-    .execute(&db)
-    .await;
-    if let Err(e) = inserted {
-        drop_worktree(db.clone(), worktree).await;
-        return Err(e.to_string());
-    }
+    let inserted = match &review_run {
+        // The review run becomes the worker: it keeps its PR title.
+        Some(id) => sqlx::query(
+            "UPDATE runs SET engine = ?, role = 'worker', conductor_run_id = ?, system_instruction = ?, worktree_path = ?
+             WHERE id = ?",
+        )
+        .bind(&engine)
+        .bind(conductor_run_id)
+        .bind(&instruction)
+        .bind(worktree.as_ref().map(|w| w.path.as_str()))
+        .bind(id)
+        .execute(&db)
+        .await
+        .map(|_| id.clone()),
+        None => {
+            let worker_id = uuid::Uuid::new_v4().to_string();
+            let now = chrono::Utc::now().to_rfc3339();
+            let title = truncate(&format!("[{}] {}", role_label, prompt.as_deref().unwrap_or_default()), 80);
+            sqlx::query(
+                "INSERT INTO runs (id, project_id, type, status, engine, created_at, title, role, conductor_run_id, system_instruction, worktree_path)
+                 VALUES (?, ?, 'session', 'fetched', ?, ?, ?, 'worker', ?, ?, ?)",
+            )
+            .bind(&worker_id)
+            .bind(&project_id)
+            .bind(&engine)
+            .bind(&now)
+            .bind(&title)
+            .bind(conductor_run_id)
+            // Persisted so a resume (session_send to a stopped worker) re-applies it.
+            .bind(&instruction)
+            .bind(worktree.as_ref().map(|w| w.path.as_str()))
+            .execute(&db)
+            .await
+            .map(|_| worker_id)
+        }
+    };
+    let worker_id = match inserted {
+        Ok(id) => id,
+        Err(e) => {
+            drop_review_run(db.clone(), review_run).await;
+            drop_worktree(db.clone(), worktree).await;
+            return Err(e.to_string());
+        }
+    };
 
     // Reserve the worker slot (enforces the per-conductor concurrency cap).
     if !state.conductor.add_worker(conductor_run_id, &worker_id, running) {
@@ -313,7 +486,8 @@ async fn session_spawn(
         run_id: worker_id.clone(),
         engine_override: Some(engine.clone()),
         permission_mode_override: permission_mode,
-        prompt_override: Some(prompt.clone()),
+        // None on a review worker: the inbox's review prompt.
+        prompt_override: prompt.clone(),
         model_override: model,
         images: Vec::new(),
         override_budget: false,
@@ -340,6 +514,10 @@ async fn session_spawn(
         drop_worktree(db.clone(), worktree).await;
         return Err(e);
     }
+    // The inbox shows the PR as under review right away, without a refetch.
+    if let Some(p) = &pr {
+        crate::pr_inbox::link_run(&state.app, &p.key, &worker_id);
+    }
 
     // The model the worker actually runs on: a pick from the other engine was
     // dropped for that engine's default, and the conductor should see that.
@@ -355,7 +533,7 @@ async fn session_spawn(
         state,
         conductor_run_id,
         "spawn",
-        json!({ "worker_id": worker_id, "role_label": role_label, "engine": engine, "model": model, "project_id": project_id, "todo_id": todo.as_ref().map(|t| t.id.clone()) }),
+        json!({ "worker_id": worker_id, "role_label": role_label, "engine": engine, "model": model, "project_id": project_id, "todo_id": todo.as_ref().map(|t| t.id.clone()), "pr": pr.as_ref().map(|p| p.key.clone()) }),
     )
     .await;
 
@@ -367,6 +545,7 @@ async fn session_spawn(
         "status": "running",
         "project_id": project_id,
         "todo_id": todo.as_ref().map(|t| t.id.clone()),
+        "pr": pr.as_ref().map(|p| p.key.clone()),
         "worktree": worktree.as_ref().map(|w| json!({ "path": w.path, "branch": w.branch, "base": w.base_ref })),
         "worktree_skipped": worktree_skipped,
     }))
@@ -376,9 +555,11 @@ async fn session_list(state: &HttpState, conductor_run_id: &str) -> Result<Value
     let db = db(state);
     let rows = sqlx::query(
         "SELECT r.id, r.title, r.status, r.finished_at, r.engine, r.model, r.role, p.name AS project, w.branch AS worktree_branch,
+                CASE WHEN r.type = 'review_pr' THEN lower(rp.github_owner) || '/' || lower(rp.github_repo) || '#' || r.ref_number END AS pr,
                 (SELECT ir.todo_id FROM todo_runs ir WHERE ir.run_id = r.id AND ir.source = 'created_from_item' ORDER BY ir.linked_at LIMIT 1) AS todo_id
          FROM runs r JOIN projects p ON p.id = r.project_id
          LEFT JOIN worktrees w ON w.path = r.worktree_path
+         LEFT JOIN repos rp ON rp.id = r.repo_id
          WHERE r.conductor_run_id = ? ORDER BY r.created_at",
     )
     .bind(conductor_run_id)
@@ -400,6 +581,7 @@ async fn session_list(state: &HttpState, conductor_run_id: &str) -> Result<Value
                 "status": normalize_status(&status),
                 "project": r.get::<String, _>("project"),
                 "todo_id": r.get::<Option<String>, _>("todo_id"),
+                "pr": r.get::<Option<String>, _>("pr"),
                 "worktree_branch": r.get::<Option<String>, _>("worktree_branch"),
             });
             with_awaiting_permission(entry, &id)
@@ -1229,6 +1411,30 @@ mod worker_project_tests {
         assert_eq!(worker_project("home", Some(("t", None)), Some("admin")).unwrap(), "admin");
         assert_eq!(worker_project("home", None, Some("admin")).unwrap(), "admin");
         assert_eq!(worker_project("home", None, None).unwrap(), "home");
+    }
+}
+
+#[cfg(test)]
+mod pr_ref_tests {
+    use super::parse_pr_ref;
+
+    fn pr(o: &str, r: &str, n: u64) -> Option<(String, String, u64)> {
+        Some((o.to_string(), r.to_string(), n))
+    }
+
+    #[test]
+    fn parses_urls_and_short_forms() {
+        assert_eq!(parse_pr_ref("https://github.com/Acme/web/pull/12"), pr("Acme", "web", 12));
+        assert_eq!(parse_pr_ref("https://github.com/acme/web/pull/12/files#diff"), pr("acme", "web", 12));
+        assert_eq!(parse_pr_ref(" acme/web#7 "), pr("acme", "web", 7));
+        assert_eq!(parse_pr_ref("acme/web/pull/3"), pr("acme", "web", 3));
+    }
+
+    #[test]
+    fn rejects_anything_else() {
+        for bad in ["", "acme/web", "web#3", "acme/web#x", "acme/web#0", "https://github.com/acme/web/issues/3", "a/b/c#1"] {
+            assert_eq!(parse_pr_ref(bad), None, "{bad}");
+        }
     }
 }
 

@@ -50,12 +50,16 @@ to end each turn within a minute or so.
 
 You control workers with these MCP tools (server `conductor`):
 - session_spawn(role_label, prompt, instruction?, engine?, model?, permission_mode?,
-                todo_id?, project?, worktree?)
+                todo_id?, pr?, project?, worktree?)
     -> spawns a worker and returns { worker_id }. `instruction` becomes the
        worker's role/system framing; `prompt` is its first task message.
        `todo_id` makes it work on that Devdy todo: it runs in the todo's project
        (with that project's settings, accounts, MCP servers and rules), the todo
-       is linked to it and its status follows the worker. `project` (id or name)
+       is linked to it and its status follows the worker. `pr` (GitHub PR URL or
+       owner/repo#number) makes it that PR's review session: it runs in the
+       project tracking the repo with the PR fetched into its task file, the
+       PR Inbox shows it as under review, and without `prompt` it uses the
+       inbox's review prompt. `project` (id or name)
        picks another project explicitly. `worktree: true` gives the worker its
        own fresh git worktree (branch devdy/<slug> from the latest remote base),
        so several workers can change the same repo in parallel; when the project
@@ -136,6 +140,17 @@ Working through a batch of todos (when the human hands you todos):
   todos done: the human does that after reviewing / opening the PR.
 - Finish with a short table: todo → project → branch → result / what needs the
   human.
+
+Reviewing PRs from the PR Inbox (when the human asks you to review them):
+- Find them with pr_inbox_list (devdy MCP); skip PRs whose Devdy review is
+  running, and PRs whose repo is not in any Devdy project (they can't be
+  linked).
+- Spawn one worker per PR with `pr` (the PR's URL), so each review is that
+  PR's review session in the PR Inbox. Leave out `prompt` to use the inbox's
+  review prompt, or give one only when the human asks for a special focus.
+  A `pr_busy` error means that PR is already being reviewed: skip it.
+- Stay within the worker limit; queue the rest. Finish with a short table:
+  PR → verdict / main findings → what needs the human.
 
 Typical loop when you delegate:
 1) Decide the roles you need (e.g. an implementer + a reviewer). Spawn them.
