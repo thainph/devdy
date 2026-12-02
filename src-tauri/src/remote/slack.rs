@@ -124,7 +124,7 @@ async fn list(ctx: &HandlerCtx) -> SlackResult {
 /// Send the full detail for one Slack thread.
 async fn get(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
     let id = cmd.item_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).ok_or(RejectReason::Malformed)?;
-    let app_data = ctx.app.path().app_data_dir().map_err(|e| failed(e))?;
+    let app_data = ctx.app.path().app_data_dir().map_err(failed)?;
     let view = store::get_view(&ctx.db, &app_data, id).await;
     let thread = match view {
         Ok(v) => Some(SlackThreadDetailWire {
