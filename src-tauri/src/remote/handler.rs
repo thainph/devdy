@@ -18,8 +18,8 @@ use crate::remote::agent::{now_unix, IdleClock, IDLE_TTL_SECS};
 use crate::remote::audit;
 use crate::remote::command::{
     data_action_permitted, focus_action_permitted, is_allowed_action, is_data_action, is_focus_action,
-    is_pr_action, is_push_action, map_remote_decision, pr_action_permitted, push_action_permitted,
-    CommandRateLimiter, IdempotencyGuard, RejectReason,
+    is_pr_action, is_process_action, is_push_action, map_remote_decision, pr_action_permitted,
+    process_action_permitted, push_action_permitted, CommandRateLimiter, IdempotencyGuard, RejectReason,
 };
 use crate::remote::forwarder::{
     replay_history, run_log_path, send_engine_model_options, send_plan_usage,
@@ -103,6 +103,10 @@ pub struct HandlerCtx {
     ///
     /// [`FEATURE_PR`]: crate::remote::protocol::FEATURE_PR
     pub pr: bool,
+    /// The Controller lists and stops background processes ([`FEATURE_PROCESSES`]).
+    ///
+    /// [`FEATURE_PROCESSES`]: crate::remote::protocol::FEATURE_PROCESSES
+    pub processes: bool,
     /// Tags the push subscriptions this session makes, so ending or kicking
     /// it drops them ([`crate::remote::push::session_tag`]).
     pub push_session_tag: String,
@@ -398,6 +402,13 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         return;
     }
 
+    // Gate 3d: process actions only for a Controller that negotiated them.
+    if !process_action_permitted(action, ctx.processes) {
+        reject(ctx, action, None, RejectReason::NotAllowed).await;
+        command_ack(ctx, &cmd, false, Some(RejectReason::NotAllowed.as_str())).await;
+        return;
+    }
+
     // An accepted inbound command slides the idle window forward (never output).
     // A visibility report is the app switching in or out, not user activity.
     if action != "push_visibility" {
@@ -418,6 +429,10 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
     }
     if is_pr_action(action) {
         crate::remote::pr::handle(ctx, &cmd).await;
+        return;
+    }
+    if is_process_action(action) {
+        crate::remote::processes::handle(ctx, &cmd).await;
         return;
     }
 

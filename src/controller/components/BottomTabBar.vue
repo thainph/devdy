@@ -13,7 +13,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { CheckSquare, GitPullRequest, Inbox, MessageSquare, MoreHorizontal } from 'lucide-vue-next'
 
-export type ControllerTab = 'inbox' | 'runs' | 'pr' | 'todo' | 'note' | 'project'
+export type ControllerTab = 'inbox' | 'runs' | 'pr' | 'todo' | 'note' | 'project' | 'dashboard' | 'processes'
 
 const props = defineProps<{
   tab: ControllerTab
@@ -56,7 +56,12 @@ function badgeFor(id: ControllerTab): number {
 
 /** More tab is active when the sheet is open or the active tab is in the sheet. */
 const moreActive = computed(
-  () => props.moreOpen || props.tab === 'note' || props.tab === 'project',
+  () =>
+    props.moreOpen ||
+    props.tab === 'note' ||
+    props.tab === 'project' ||
+    props.tab === 'dashboard' ||
+    props.tab === 'processes',
 )
 
 /** Total visible slots (primary tabs + More button). */

@@ -562,6 +562,24 @@ export interface PrInboxInfo {
   updated_since_review: boolean
 }
 
+/** One background process entry as the Controller sees it ([`FEATURE_PROCESSES`]). */
+export interface RemoteProcEntry {
+  id: string
+  label: string
+  run_id?: string
+  project_name?: string
+  pid?: number
+  uptime_secs: number
+  /** `"active"` | `"leftover"` | `"orphan"` */
+  state: string
+}
+
+/** Non-infra processes Devdy tracks. Pushed on `list_processes` and after `kill_process`. */
+export interface ProcessListKind {
+  kind: 'process_list'
+  entries: RemoteProcEntry[]
+}
+
 /** The PR inbox ({@link FEATURE_PR}): pushed on `pr_inbox_list` and after every fetch. */
 export interface PrInboxKind {
   kind: 'pr_inbox'
@@ -605,6 +623,7 @@ export type StreamPayload =
   | PushConfigKind
   | AppearanceKind
   | PrInboxKind
+  | ProcessListKind
 
 /**
  * Narrow a decoded stream payload. Returns `null` for anything with an
@@ -896,6 +915,27 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             error: typeof o.error === 'string' ? o.error : null,
           }
         : null
+    case 'process_list':
+      return Array.isArray(o.entries)
+        ? {
+            kind: 'process_list',
+            entries: (o.entries as unknown[]).flatMap((e) => {
+              if (!e || typeof e !== 'object') return []
+              const r = e as Record<string, unknown>
+              if (typeof r.id !== 'string' || typeof r.label !== 'string') return []
+              const entry: RemoteProcEntry = {
+                id: r.id,
+                label: r.label,
+                uptime_secs: typeof r.uptime_secs === 'number' ? r.uptime_secs : 0,
+                state: typeof r.state === 'string' ? r.state : 'active',
+              }
+              if (typeof r.run_id === 'string') entry.run_id = r.run_id
+              if (typeof r.project_name === 'string') entry.project_name = r.project_name
+              if (typeof r.pid === 'number') entry.pid = r.pid
+              return [entry]
+            }),
+          }
+        : null
     default:
       return null
   }
@@ -1106,6 +1146,9 @@ export interface CmdPayload {
     | 'pr_inbox_refresh'
     | 'pr_review_start'
     | 'pr_review_again'
+    // Background processes (a Controller that advertised FEATURE_PROCESSES).
+    | 'list_processes'
+    | 'kill_process'
   /** Per-send correlation id used for Host delivery acknowledgement. */
   command_id?: string
   run_id?: string
@@ -1244,9 +1287,16 @@ export const FEATURE_FOCUS = 'focus'
 /** Advertise the PR inbox and starting reviews (`pr_*`). */
 export const FEATURE_PR = 'pr'
 
+/** Advertise the compact dashboard (running sessions + quota). The Host only
+ * exposes the tab when this is present; no new actions are needed. */
+export const FEATURE_DASHBOARD = 'dashboard'
+
+/** Advertise background-process management (`list_processes`, `kill_process`). */
+export const FEATURE_PROCESSES = 'processes'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
-export type HostFeature = 'data' | 'inbox' | 'remember' | 'push' | 'focus' | 'pr' | 'seen'
+export type HostFeature = 'data' | 'inbox' | 'remember' | 'push' | 'focus' | 'pr' | 'seen' | 'dashboard' | 'processes'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -1261,6 +1311,8 @@ export const CLIENT_FEATURES: string[] = [
   FEATURE_PUSH,
   FEATURE_FOCUS,
   FEATURE_PR,
+  FEATURE_DASHBOARD,
+  FEATURE_PROCESSES,
 ]
 
 /**
@@ -1600,6 +1652,18 @@ export function pushTestCmd(endpoint: string): CmdPayload {
  * {@link PushConfigKind}. */
 export function pushEventsSetCmd(endpoint: string, events: PushEventsWire): CmdPayload {
   return { kind: 'cmd', action: 'push_events_set', endpoint, events }
+}
+
+// ---- Process commands ({@link FEATURE_PROCESSES}) ----
+
+/** `list_processes` — fetch the current background-process snapshot. */
+export function listProcessesCmd(): CmdPayload {
+  return { kind: 'cmd', action: 'list_processes' }
+}
+
+/** `kill_process` — stop a Devdy-managed process entry by its id (SEC-013). */
+export function killProcessCmd(entryId: string): CmdPayload {
+  return { kind: 'cmd', action: 'kill_process', item_id: entryId }
 }
 
 // ---- Session link payload (per-run link: QR / copy / manual) ----

@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 42] = [
+pub const ALLOW_LIST: [&str; 44] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -76,6 +76,10 @@ pub const ALLOW_LIST: [&str; 42] = [
     "pr_inbox_refresh",
     "pr_review_start",
     "pr_review_again",
+    // Background processes; refused unless the client advertised `processes`
+    // (see PROCESS_ACTIONS).
+    "list_processes",
+    "kill_process",
 ];
 
 /// The data actions: allow-listed, but only for a Controller that advertised
@@ -159,6 +163,20 @@ pub fn pr_action_permitted(action: &str, pr_enabled: bool) -> bool {
     pr_enabled || !is_pr_action(action)
 }
 
+/// The process actions: allow-listed, but only for a Controller that
+/// advertised [`crate::remote::protocol::FEATURE_PROCESSES`].
+pub const PROCESS_ACTIONS: [&str; 2] = ["list_processes", "kill_process"];
+
+/// Whether `action` is one of the [`PROCESS_ACTIONS`].
+pub fn is_process_action(action: &str) -> bool {
+    PROCESS_ACTIONS.contains(&action)
+}
+
+/// Whether a session may run `action` given its negotiated `processes` flag.
+pub fn process_action_permitted(action: &str, processes_enabled: bool) -> bool {
+    processes_enabled || !is_process_action(action)
+}
+
 /// Whether `action` is in the frozen allow-list (AC-12).
 pub fn is_allowed_action(action: &str) -> bool {
     ALLOW_LIST.contains(&action)
@@ -170,7 +188,7 @@ pub fn is_allowed_action(action: &str) -> bool {
 /// Browsing costs the Controller several of these per screen (open a run: list
 /// + history + meta + usage + files). Charging them to the 30/min command
 /// budget would make normal navigation trip the abuse limiter.
-pub const READ_ONLY_ACTIONS: [&str; 21] = [
+pub const READ_ONLY_ACTIONS: [&str; 22] = [
     "request_history",
     "list_runs",
     "list_projects",
@@ -202,6 +220,8 @@ pub const READ_ONLY_ACTIONS: [&str; 21] = [
     // The cached PR inbox. A refresh (GitHub fetches) and starting a review
     // stay on the command budget.
     "pr_inbox_list",
+    // Listing processes is a pure read; kill stays on the command budget.
+    "list_processes",
 ];
 
 /// Whether `action` only reads state (and so uses the browse budget).

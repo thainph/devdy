@@ -40,6 +40,7 @@ import type {
   FetchedModel,
   PlanBudget,
   ProjectInfo,
+  RemoteProcEntry,
   RunInfo,
   SavedPromptInfo,
   SlashCommand,
@@ -213,6 +214,8 @@ export interface RunStoreState {
   /** Every managed Claude account with its own usage — desktop badge parity.
    * Empty from an older Host, or when no accounts are configured. */
   claudeAccounts: ClaudeAccountUsage[]
+  /** Background process snapshot from the Host (`process_list`). */
+  processList: RemoteProcEntry[]
 }
 
 /**
@@ -241,6 +244,7 @@ export function createRunStore() {
     codexBudget: null,
     claudeAccount: null,
     claudeAccounts: [],
+    processList: [],
   })
 
   // Request ids re-sent since `beginPendingSync` (null when not syncing); the
@@ -419,6 +423,9 @@ export function createRunStore() {
         state.codexBudget = payload.codex ?? null
         state.claudeAccount = payload.claude_account ?? null
         state.claudeAccounts = payload.claude_accounts ?? []
+        break
+      case 'process_list':
+        state.processList = payload.entries
         break
       case 'run_list':
         state.runList = payload.runs

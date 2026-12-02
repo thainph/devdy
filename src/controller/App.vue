@@ -33,7 +33,7 @@ import ConnectionBadge from './components/ConnectionBadge.vue'
 import SettingsMenuView from './components/SettingsMenuView.vue'
 import PushSettingsView from './components/PushSettingsView.vue'
 import ThemeSettingsView from './components/ThemeSettingsView.vue'
-import { ChevronLeft } from 'lucide-vue-next'
+import { Activity, ChevronLeft, LayoutDashboard } from 'lucide-vue-next'
 import { isToggleGroup, type SettingsPage } from './settingsMenu'
 import ProjectPickerSheet from './components/ProjectPickerSheet.vue'
 import { concreteProject, rememberProject, validScope } from '@/lib/controllerProjectScope'
@@ -45,7 +45,9 @@ import { createPrStore } from './prStore'
 import { focusOpenFromMessage, focusOpenFromSearch, withoutFocusOpen, type FocusOpen } from '@/lib/remotePush'
 import BottomTabBar, { type ControllerTab } from './components/BottomTabBar.vue'
 import GlobalToast from './components/GlobalToast.vue'
-import MoreSheet from './components/MoreSheet.vue'
+import MoreSheet, { type MoreEntry } from './components/MoreSheet.vue'
+import DashboardView from './components/DashboardView.vue'
+import ProcessesView from './components/ProcessesView.vue'
 import { emptyNav, pushNav, popNav, type NavLayer } from '@/lib/controllerNavHistory'
 import { hostErrorKey } from '@/lib/controllerHostErrors'
 import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
@@ -60,6 +62,8 @@ import {
   cancelRunCmd,
   listPendingCmd,
   hostHas,
+  killProcessCmd,
+  listProcessesCmd,
   listProjectFilesCmd,
   listSavedPromptsCmd,
   listProjectsCmd,
@@ -74,6 +78,7 @@ import {
   type NoteSummary,
   type QuestionAnswers,
   type RemoteDecision,
+  type RemoteProcEntry,
   type SessionLinkPayload,
   type TodoInfo,
 } from './protocol'
@@ -175,6 +180,10 @@ const hasFocus = computed(() => hostHas(hostFeatures.value, 'focus'))
 const hasPr = computed(() => hostHas(hostFeatures.value, 'pr'))
 // The Host keeps runs' read state (`seen_at`, `run_seen`): the Inbox's dots.
 const hasSeen = computed(() => hostHas(hostFeatures.value, 'seen'))
+// The Host exposes the compact Dashboard view (C3).
+const hasDashboard = computed(() => hostHas(hostFeatures.value, 'dashboard'))
+// The Host exposes the Background Processes list (C5).
+const hasProcesses = computed(() => hostHas(hostFeatures.value, 'processes'))
 // Setting stays: it also holds this phone's look, notifications and Disconnect.
 // 'note' is now in the More sheet and not a primary tab; only 'todo' is gated.
 const DATA_TABS: ControllerTab[] = ['todo']
@@ -183,6 +192,8 @@ const hiddenTabs = computed<ControllerTab[]>(() => {
   // A tab that is new to the Host stays hidden until it says it has it.
   const hidden: ControllerTab[] = hasPr.value ? [] : ['pr']
   if (hostFeatures.value !== null && !hasData.value) hidden.push(...DATA_TABS)
+  if (hostFeatures.value !== null && !hasDashboard.value) hidden.push('dashboard')
+  if (hostFeatures.value !== null && !hasProcesses.value) hidden.push('processes')
   return hidden
 })
 watch(hiddenTabs, (hidden) => {
@@ -701,6 +712,10 @@ function onTab(next: ControllerTab): void {
     // Live statuses of the review sessions come from the run list.
     refreshRuns()
     prs.load()
+  } else if (next === 'dashboard') {
+    refreshRuns()
+  } else if (next === 'processes') {
+    loadProcesses()
   }
 }
 
@@ -715,6 +730,8 @@ const TAB_TITLES: Record<ControllerTab, string> = {
   todo: 'controller.todo.title',
   note: 'controller.notes.title',
   project: 'controller.projectToggles.title',
+  dashboard: 'controllerC3C5.dashboard.title',
+  processes: 'controllerC3C5.processes.title',
 }
 const SETTINGS_TITLES: Record<SettingsPage, string> = {
   mcp: 'controller.projectToggles.mcp',
@@ -726,6 +743,18 @@ const SETTINGS_TITLES: Record<SettingsPage, string> = {
   push: 'controller.push.title',
   focus: 'controller.focus.settings.title',
 }
+/** Extra entries pushed into MoreSheet for C3 Dashboard and C5 Processes. */
+const moreExtraEntries = computed<MoreEntry[]>(() => {
+  const entries: MoreEntry[] = []
+  if (hasDashboard.value) {
+    entries.push({ id: 'dashboard', icon: LayoutDashboard, label: t('controllerC3C5.dashboard.title'), tab: 'dashboard' })
+  }
+  if (hasProcesses.value) {
+    entries.push({ id: 'processes', icon: Activity, label: t('controllerC3C5.processes.title'), tab: 'processes' })
+  }
+  return entries
+})
+
 /** The Setting screen open over its menu (null = the menu). */
 const settingsPage = ref<SettingsPage | null>(null)
 const onSettingsPage = computed(() => tab.value === 'project' && settingsPage.value !== null)
@@ -856,6 +885,26 @@ const claudeBudget = computed(() => store.state.claudeBudget)
 const codexBudget = computed(() => store.state.codexBudget)
 const claudeAccount = computed(() => store.state.claudeAccount)
 const claudeAccounts = computed(() => store.state.claudeAccounts)
+
+// C5: Background Processes state.
+const processList = computed<RemoteProcEntry[]>(() => store.state.processList)
+const killing = ref<string | null>(null)
+const killError = ref<string | null>(null)
+
+function loadProcesses(): void {
+  conn.value?.sendCommand(listProcessesCmd())
+}
+
+function killProcess(id: string): void {
+  if (killing.value) return
+  killing.value = id
+  killError.value = null
+  conn.value?.sendCommand(killProcessCmd(id), (accepted, reason) => {
+    killing.value = null
+    if (!accepted) killError.value = reason ?? 'error'
+    else loadProcesses()
+  })
+}
 
 // Clear the running flag when the run reports a terminal status.
 watch(
@@ -1187,6 +1236,28 @@ function onRequestSavedPrompts(): void {
         @new="openNoteEditor(null)"
         @clear-error="data.clearError()"
       />
+      <DashboardView
+        v-else-if="tab === 'dashboard'"
+        :status="status"
+        :runs="store.state.runList"
+        :pending-run-ids="Object.keys(store.state.pendingByRun)"
+        :claude-budget="claudeBudget"
+        :codex-budget="codexBudget"
+        :claude-account="claudeAccount"
+        :claude-accounts="claudeAccounts"
+        @open="openRun"
+        @refresh="refreshRuns()"
+      />
+      <ProcessesView
+        v-else-if="tab === 'processes'"
+        :status="status"
+        :entries="processList"
+        :killing="killing"
+        :kill-error="killError"
+        @refresh="loadProcesses()"
+        @kill="killProcess"
+        @clear-error="killError = null"
+      />
       <SettingsMenuView
         v-else-if="settingsPage === null"
         :projects="hasData ? store.state.projectList : []"
@@ -1244,6 +1315,7 @@ function onRequestSavedPrompts(): void {
         <MoreSheet
           v-if="moreOpen"
           :has-data="hasData"
+          :extra-entries="moreExtraEntries"
           @navigate="onMoreNavigate"
           @close="closeMoreSheet"
         />
