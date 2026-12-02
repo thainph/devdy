@@ -41,11 +41,18 @@
     "requestAria": "Yêu cầu quyền",
     "questionTitle": "Claude có một câu hỏi",
     "requestTitle": "Yêu cầu quyền",
+    "planTitle": "Duyệt kế hoạch",
+    "planHint": "Xem kế hoạch bên dưới rồi phê duyệt hoặc tiếp tục lập kế hoạch.",
     "questionHint": "Chọn câu trả lời bên dưới rồi gửi.",
     "requestHint": "Cho phép hoặc từ chối lệnh gọi công cụ này. \"Luôn\" ghi nhớ lựa chọn cho công cụ này trong project, giống trên máy tính.",
     "cancel": "Hủy",
+    "sending": "Đang gửi…",
+    "approvePlan": "Phê duyệt kế hoạch",
     "allowAlways": "Luôn cho phép",
-    "allowAlwaysFor": "Luôn cho phép {tool} cho project này"
+    "allowAlwaysFor": "Luôn cho phép {tool} cho project này",
+    "denyAlwaysFor": "Luôn từ chối {tool} cho project này",
+    "expandSheet": "Mở rộng vùng quyền",
+    "collapseSheet": "Thu gọn vùng quyền"
   },
   "inline": {
     "regionLabel": "Yêu cầu quyền đang chờ",
