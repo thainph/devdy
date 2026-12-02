@@ -181,6 +181,9 @@ export interface PermissionRequestKind {
   /** A broker prompt (gh / glab / ssh / aws / az / terraform): answer once
    * only — the Host refuses Always for it. */
   once_only?: boolean
+  /** The prompt is a conductor worker's: its conductor's run id (host feature
+   * `conductor_workers`; workers are not in the run list). */
+  conductor_run_id?: string | null
 }
 /** The run finished (`run:done`). */
 export interface DoneKind {
@@ -576,6 +579,36 @@ export interface PrInboxKind {
   error: string | null
 }
 
+/** One worker of a conductor (mirror of Host `ConductorWorkerInfo`). */
+export interface ConductorWorkerInfo {
+  /** The worker's run id (opened like any run). */
+  id: string
+  role_label: string | null
+  /** The run title without its `[role]` prefix. */
+  title: string | null
+  /** `running` | `idle` | `failed` | `cancelled`. */
+  status: string
+  /** The raw run status (`done`, `error`, `fetched` …). */
+  run_status: string
+  /** Blocked on a permission prompt nobody answered yet. */
+  awaiting_permission: boolean
+  engine: string
+  model: string | null
+  last_activity_at: string | null
+  project_id: string
+}
+
+/** A conductor's workers (host feature `conductor_workers`): pushed on
+ * `conductor_workers_list` and whenever one of them changes. */
+export interface ConductorWorkersKind {
+  kind: 'conductor_workers'
+  conductor_run_id: string
+  /** null when the run has no conductor session. */
+  max_workers: number | null
+  /** Newest activity first. */
+  workers: ConductorWorkerInfo[]
+}
+
 /** Everything the Host can send the Controller inside a sealed `stream` frame. */
 export type StreamPayload =
   | StreamKind
@@ -605,6 +638,7 @@ export type StreamPayload =
   | PushConfigKind
   | AppearanceKind
   | PrInboxKind
+  | ConductorWorkersKind
 
 /**
  * Narrow a decoded stream payload. Returns `null` for anything with an
@@ -644,6 +678,7 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             input: o.input,
             cwd: typeof o.cwd === 'string' ? o.cwd : null,
             once_only: o.once_only === true,
+            conductor_run_id: typeof o.conductor_run_id === 'string' ? o.conductor_run_id : null,
           }
         : null
     case 'done':
@@ -896,8 +931,40 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             error: typeof o.error === 'string' ? o.error : null,
           }
         : null
+    case 'conductor_workers':
+      return typeof o.conductor_run_id === 'string' && Array.isArray(o.workers)
+        ? {
+            kind: 'conductor_workers',
+            conductor_run_id: o.conductor_run_id,
+            max_workers: typeof o.max_workers === 'number' ? o.max_workers : null,
+            workers: (o.workers as unknown[]).flatMap((w) => {
+              const info = toConductorWorkerInfo(w)
+              return info ? [info] : []
+            }),
+          }
+        : null
     default:
       return null
+  }
+}
+
+/** One worker row with every optional field defaulted, or null when malformed. */
+function toConductorWorkerInfo(v: unknown): ConductorWorkerInfo | null {
+  if (!v || typeof v !== 'object') return null
+  const o = v as Record<string, unknown>
+  if (typeof o.id !== 'string' || typeof o.status !== 'string' || typeof o.engine !== 'string') return null
+  const str = (x: unknown) => (typeof x === 'string' ? x : null)
+  return {
+    id: o.id,
+    role_label: str(o.role_label),
+    title: str(o.title),
+    status: o.status,
+    run_status: str(o.run_status) ?? o.status,
+    awaiting_permission: o.awaiting_permission === true,
+    engine: o.engine,
+    model: str(o.model),
+    last_activity_at: str(o.last_activity_at),
+    project_id: str(o.project_id) ?? '',
   }
 }
 
@@ -1106,6 +1173,10 @@ export interface CmdPayload {
     | 'pr_inbox_refresh'
     | 'pr_review_start'
     | 'pr_review_again'
+    // A conductor's workers (host feature `conductor_workers`).
+    | 'conductor_workers_list'
+    | 'conductor_worker_cancel'
+    | 'conductor_set_max_workers'
   /** Per-send correlation id used for Host delivery acknowledgement. */
   command_id?: string
   run_id?: string
@@ -1180,6 +1251,8 @@ export interface CmdPayload {
   auto?: boolean
   /** `push_events_set`: the kinds this device wants. */
   events?: PushEventsWire
+  /** `conductor_set_max_workers`: the new worker cap (the Host clamps it). */
+  max_workers?: number
 }
 
 /** The fields a `todo_update` may change (the Host refuses any other key). */
@@ -1246,7 +1319,7 @@ export const FEATURE_PR = 'pr'
 
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
-export type HostFeature = 'data' | 'inbox' | 'remember' | 'push' | 'focus' | 'pr' | 'seen'
+export type HostFeature = 'data' | 'inbox' | 'remember' | 'push' | 'focus' | 'pr' | 'seen' | 'conductor_workers'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -1288,6 +1361,21 @@ export function respondPermissionCmd(
 /** `cancel_run`. */
 export function cancelRunCmd(runId: string): CmdPayload {
   return { kind: 'cmd', action: 'cancel_run', run_id: runId }
+}
+
+/** `conductor_workers_list`: a conductor's workers, kept live afterwards. */
+export function conductorWorkersListCmd(conductorRunId: string): CmdPayload {
+  return { kind: 'cmd', action: 'conductor_workers_list', run_id: conductorRunId }
+}
+
+/** `conductor_worker_cancel`: stop one of the conductor's workers. */
+export function conductorWorkerCancelCmd(conductorRunId: string, workerRunId: string): CmdPayload {
+  return { kind: 'cmd', action: 'conductor_worker_cancel', run_id: conductorRunId, item_id: workerRunId }
+}
+
+/** `conductor_set_max_workers`: change the conductor's worker cap. */
+export function conductorSetMaxWorkersCmd(conductorRunId: string, maxWorkers: number): CmdPayload {
+  return { kind: 'cmd', action: 'conductor_set_max_workers', run_id: conductorRunId, max_workers: maxWorkers }
 }
 
 /** `request_history` (FR-005). */

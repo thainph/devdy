@@ -270,6 +270,11 @@ pub enum StreamPayload {
         /// once only — Always is refused for it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         once_only: bool,
+        /// The prompt comes from a conductor worker: its conductor's run id, so
+        /// the Controller can name the session it belongs to (workers are not in
+        /// the run list).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conductor_run_id: Option<String>,
     },
     /// The run finished (`run:done`).
     Done { run_id: String, status: String },
@@ -503,6 +508,45 @@ pub enum StreamPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    // ---- Conductor workers ([`FEATURE_CONDUCTOR_WORKERS`]) ----
+    /// A conductor run's workers. Pushed on `conductor_workers_list` and
+    /// whenever one of a listed conductor's workers changes status or starts /
+    /// stops waiting on a permission prompt.
+    ConductorWorkers {
+        conductor_run_id: String,
+        /// The concurrent-worker cap; None when the run has no conductor session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_workers: Option<i64>,
+        /// Newest activity first.
+        workers: Vec<ConductorWorkerInfo>,
+    },
+}
+
+/// One worker of a conductor as the Controller sees it. Run metadata only —
+/// never the conductor's bearer token, instructions or prompt.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ConductorWorkerInfo {
+    /// The worker's run id (openable like any run).
+    pub id: String,
+    /// The role the conductor gave it (`reviewer`, `worker` …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_label: Option<String>,
+    /// The run title without its `[role]` prefix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// `running` | `idle` | `failed` | `cancelled`.
+    pub status: String,
+    /// The raw run status (`done`, `error`, `fetched` …).
+    pub run_status: String,
+    /// Blocked on a permission prompt nobody answered yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting_permission: bool,
+    pub engine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_at: Option<String>,
+    pub project_id: String,
 }
 
 /// One PR of the inbox as the Controller sees it. No account ids or repo ids:
@@ -688,11 +732,18 @@ pub const FEATURE_PUSH: &str = "push";
 /// reviews (`pr_*`). Without it those actions are refused.
 pub const FEATURE_PR: &str = "pr";
 
+/// What this Host advertises (no client flag needed) for a conductor's
+/// workers: `conductor_workers_list`, `conductor_worker_cancel`,
+/// `conductor_set_max_workers`, the `conductor_workers` push and
+/// `permission_request.conductor_run_id`.
+pub const FEATURE_CONDUCTOR_WORKERS: &str = "conductor_workers";
+
 /// What this Host advertises in `session_token.host_features`: the data
 /// screens, the Inbox's `list_pending`, Always (`allow_always` /
 /// `deny_always`) from a Controller, Web Push, the Focus settings and the PR
-/// inbox, and runs' read state (`seen_at` + `run_seen`).
-pub const HOST_FEATURES: [&str; 7] = ["data", "inbox", "remember", "push", "focus", "pr", "seen"];
+/// inbox, runs' read state (`seen_at` + `run_seen`) and conductor workers.
+pub const HOST_FEATURES: [&str; 8] =
+    ["data", "inbox", "remember", "push", "focus", "pr", "seen", FEATURE_CONDUCTOR_WORKERS];
 
 /// One slash command exposed to the Controller's composer palette.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -935,6 +986,10 @@ pub struct CmdPayload {
     /// `push_events_set`: the kinds this device wants.
     #[serde(default)]
     pub events: Option<crate::remote::push::coalesce::PushEvents>,
+    // ---- Conductor workers ([`FEATURE_CONDUCTOR_WORKERS`]) ----
+    /// `conductor_set_max_workers`: the new cap (clamped by the Host).
+    #[serde(default)]
+    pub max_workers: Option<i64>,
 }
 
 /// The E2E handshake exchange (spec §3). Ephemeral public keys are NOT secret,
@@ -979,7 +1034,10 @@ mod tests {
             host_features: HOST_FEATURES.iter().map(|f| f.to_string()).collect(),
         })
         .unwrap();
-        assert_eq!(v["host_features"], serde_json::json!(["data", "inbox", "remember", "push", "focus", "pr", "seen"]));
+        assert_eq!(
+            v["host_features"],
+            serde_json::json!(["data", "inbox", "remember", "push", "focus", "pr", "seen", "conductor_workers"])
+        );
     }
 
     #[test]
@@ -1033,9 +1091,66 @@ mod tests {
             input: serde_json::Value::Null,
             cwd: None,
             once_only,
+            conductor_run_id: None,
         };
         assert_eq!(serde_json::to_value(req(true)).unwrap()["once_only"], true);
         assert!(serde_json::to_value(req(false)).unwrap().get("once_only").is_none());
+    }
+
+    #[test]
+    fn worker_prompts_name_their_conductor_on_the_wire() {
+        let v = serde_json::to_value(StreamPayload::PermissionRequest {
+            run_id: "w".into(),
+            request_id: "q".into(),
+            tool: "Bash".into(),
+            input: serde_json::Value::Null,
+            cwd: None,
+            once_only: false,
+            conductor_run_id: Some("c".into()),
+        })
+        .unwrap();
+        assert_eq!(v["conductor_run_id"], "c");
+    }
+
+    #[test]
+    fn conductor_workers_wire_matches_the_controller() {
+        let v = serde_json::to_value(StreamPayload::ConductorWorkers {
+            conductor_run_id: "c".into(),
+            max_workers: Some(3),
+            workers: vec![ConductorWorkerInfo {
+                id: "w".into(),
+                role_label: Some("reviewer".into()),
+                title: Some("Check the diff".into()),
+                status: "running".into(),
+                run_status: "running".into(),
+                awaiting_permission: true,
+                engine: "claude".into(),
+                model: None,
+                last_activity_at: None,
+                project_id: "p".into(),
+            }],
+        })
+        .unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "kind": "conductor_workers", "conductor_run_id": "c", "max_workers": 3,
+                "workers": [{
+                    "id": "w", "role_label": "reviewer", "title": "Check the diff",
+                    "status": "running", "run_status": "running", "awaiting_permission": true,
+                    "engine": "claude", "project_id": "p"
+                }]
+            })
+        );
+    }
+
+    #[test]
+    fn cmd_payload_parses_max_workers() {
+        let cmd: CmdPayload = serde_json::from_value(serde_json::json!({
+            "kind": "cmd", "action": "conductor_set_max_workers", "run_id": "c", "max_workers": 4
+        }))
+        .unwrap();
+        assert_eq!(cmd.max_workers, Some(4));
     }
 
     #[test]

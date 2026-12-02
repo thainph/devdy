@@ -1406,6 +1406,7 @@ async fn try_authenticate_first_frame(
         live_todos: Default::default(),
         live_lists: Default::default(),
         live_pr: Default::default(),
+        live_conductor: Default::default(),
     });
     crate::remote::focus::start_live_todos(&ctx);
     crate::remote::live_lists::start_live_lists(&ctx);

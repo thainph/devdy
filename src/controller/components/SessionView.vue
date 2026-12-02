@@ -15,6 +15,7 @@ import {
 import StreamLog from '@/components/StreamLog.vue'
 import type { StreamEntry } from '@/lib/streamEvents'
 import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
+import ConductorWorkersStrip from './ConductorWorkersStrip.vue'
 import ConnectionBadge from './ConnectionBadge.vue'
 import ControllerHeader from './ControllerHeader.vue'
 import ControllerPermissionPrompt from './ControllerPermissionPrompt.vue'
@@ -266,6 +267,9 @@ onUnmounted(() => {
         <ConnectionBadge :status="status" :live="live" :status-label="statusLabel" :host-fingerprint="hostFingerprint" />
       </template>
     </ControllerHeader>
+
+    <!-- A conductor's workers (or the way back from a worker). -->
+    <ConductorWorkersStrip />
 
     <!-- A8: Unified status strip — merges plan bar, error/reconnect, notice,
          pending-elsewhere and context-usage into one compact, expandable row. -->

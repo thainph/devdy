@@ -17,7 +17,7 @@ use crate::db::Db;
 use crate::remote::agent::{now_unix, IdleClock, IDLE_TTL_SECS};
 use crate::remote::audit;
 use crate::remote::command::{
-    data_action_permitted, focus_action_permitted, is_allowed_action, is_data_action, is_focus_action,
+    data_action_permitted, focus_action_permitted, is_allowed_action, is_conductor_action, is_data_action, is_focus_action,
     is_pr_action, is_push_action, map_remote_decision, pr_action_permitted, push_action_permitted,
     CommandRateLimiter, IdempotencyGuard, RejectReason,
 };
@@ -115,6 +115,10 @@ pub struct HandlerCtx {
     /// Re-pushes the PR inbox after every fetch; dropped with the context
     /// ([`crate::remote::pr::start_live_pr_inbox`]).
     pub live_pr: std::sync::OnceLock<crate::remote::pr::LivePrInbox>,
+    /// Re-pushes the worker lists of the conductors this Controller listed;
+    /// started on the first list, dropped with the context
+    /// ([`crate::remote::conductor_workers::LiveConductorWorkers`]).
+    pub live_conductor: std::sync::OnceLock<crate::remote::conductor_workers::LiveConductorWorkers>,
 }
 
 impl HandlerCtx {
@@ -418,6 +422,10 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
     }
     if is_pr_action(action) {
         crate::remote::pr::handle(ctx, &cmd).await;
+        return;
+    }
+    if is_conductor_action(action) {
+        crate::remote::conductor_workers::handle(ctx, &cmd).await;
         return;
     }
 
@@ -1001,6 +1009,7 @@ async fn handle_list_pending(ctx: &HandlerCtx, cmd: &CmdPayload) {
         if only.is_some_and(|rid| rid != ev.run_id) {
             continue;
         }
+        let conductor_run_id = crate::remote::conductor_workers::worker_parent(&ctx.db, &ev.run_id).await;
         send_payload(
             ctx,
             StreamPayload::PermissionRequest {
@@ -1010,6 +1019,7 @@ async fn handle_list_pending(ctx: &HandlerCtx, cmd: &CmdPayload) {
                 input: ev.tool_input,
                 cwd: ev.cwd,
                 once_only: ev.once_only,
+                conductor_run_id,
             },
         )
         .await;

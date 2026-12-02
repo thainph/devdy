@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 42] = [
+pub const ALLOW_LIST: [&str; 45] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -76,7 +76,22 @@ pub const ALLOW_LIST: [&str; 42] = [
     "pr_inbox_refresh",
     "pr_review_start",
     "pr_review_again",
+    // A conductor's workers (host feature `conductor_workers`, see
+    // CONDUCTOR_ACTIONS).
+    "conductor_workers_list",
+    "conductor_worker_cancel",
+    "conductor_set_max_workers",
 ];
+
+/// The conductor-worker actions: list a conductor's workers, stop one, change
+/// its worker cap. Advertised by the Host, so no client flag gates them.
+pub const CONDUCTOR_ACTIONS: [&str; 3] =
+    ["conductor_workers_list", "conductor_worker_cancel", "conductor_set_max_workers"];
+
+/// Whether `action` is one of the [`CONDUCTOR_ACTIONS`].
+pub fn is_conductor_action(action: &str) -> bool {
+    CONDUCTOR_ACTIONS.contains(&action)
+}
 
 /// The data actions: allow-listed, but only for a Controller that advertised
 /// [`crate::remote::protocol::FEATURE_DATA`].
@@ -170,7 +185,7 @@ pub fn is_allowed_action(action: &str) -> bool {
 /// Browsing costs the Controller several of these per screen (open a run: list
 /// + history + meta + usage + files). Charging them to the 30/min command
 /// budget would make normal navigation trip the abuse limiter.
-pub const READ_ONLY_ACTIONS: [&str; 21] = [
+pub const READ_ONLY_ACTIONS: [&str; 22] = [
     "request_history",
     "list_runs",
     "list_projects",
@@ -202,6 +217,9 @@ pub const READ_ONLY_ACTIONS: [&str; 21] = [
     // The cached PR inbox. A refresh (GitHub fetches) and starting a review
     // stay on the command budget.
     "pr_inbox_list",
+    // A conductor's worker list. Stopping a worker and the cap stay on the
+    // command budget.
+    "conductor_workers_list",
 ];
 
 /// Whether `action` only reads state (and so uses the browse budget).
@@ -579,6 +597,23 @@ mod tests {
             assert!(pr_action_permitted(a, false), "{a} does not depend on pr");
         }
         for a in ["pr_review_all", "pr_inbox_set_poll", "Pr_inbox_list", "pr_rereview_prompt_set"] {
+            assert!(!is_allowed_action(a), "{a} must be rejected");
+        }
+    }
+
+    // ---- Conductor workers ----
+    #[test]
+    fn conductor_actions_are_allow_listed_and_budgeted() {
+        for a in CONDUCTOR_ACTIONS {
+            assert!(is_allowed_action(a), "{a} must be allow-listed");
+            assert!(is_conductor_action(a));
+            assert!(!is_data_action(a) && !is_focus_action(a) && !is_push_action(a) && !is_pr_action(a));
+        }
+        assert!(is_read_only_action("conductor_workers_list"));
+        for a in ["conductor_worker_cancel", "conductor_set_max_workers"] {
+            assert!(!is_read_only_action(a), "{a} is on the command budget");
+        }
+        for a in ["conductor_spawn", "conductor_worker_send", "Conductor_workers_list"] {
             assert!(!is_allowed_action(a), "{a} must be rejected");
         }
     }
