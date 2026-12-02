@@ -138,9 +138,15 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 // A1: Adapt to iOS soft-keyboard viewport changes so the composer stays visible.
-const { height: viewportHeight } = useViewport()
+// iOS also scrolls the visual viewport down inside the layout one when the
+// keyboard opens (offsetTop > 0): follow it, or the header is cut off above.
+// `top` on the (relative) shell, not a transform, so the fixed file sheets
+// inside keep the window as their containing block.
+const { height: viewportHeight, offsetTop: viewportTop } = useViewport()
 const shellStyle = computed(() =>
-  viewportHeight.value ? { height: `${viewportHeight.value}px` } : undefined,
+  viewportHeight.value
+    ? { height: `${viewportHeight.value}px`, top: viewportTop.value ? `${viewportTop.value}px` : undefined }
+    : undefined,
 )
 
 const isActive = computed(() => props.status === 'connected')
@@ -330,7 +336,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <!-- A1: shellStyle binds visualViewport.height on iOS so the layout adapts to
+  <!-- A1: shellStyle binds visualViewport.height (and offsetTop) on iOS so the layout adapts to
        the soft keyboard without relying on dvh alone (buggy on older WebKit). -->
   <div
     class="app-shell relative flex min-h-0 flex-col bg-background text-foreground"
