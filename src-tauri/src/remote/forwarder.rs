@@ -134,9 +134,9 @@ fn to_payload(ev: RemoteRunEvent) -> StreamPayload {
                 run_id,
                 key,
                 active,
-                kind: active.then(|| kind).filter(|k| !k.is_empty()),
-                message: active.then(|| message).filter(|m| !m.is_empty()),
-                params: active.then(|| params),
+                kind: active.then_some(kind).filter(|k| !k.is_empty()),
+                message: active.then_some(message).filter(|m| !m.is_empty()),
+                params: active.then_some(params),
             }
         }
     }
