@@ -576,6 +576,18 @@ export interface PrInboxKind {
   error: string | null
 }
 
+/** One saved board snapshot from the Delivery Radar. */
+export interface RadarSnapshotWire {
+  projectId: string
+  board: unknown
+  savedAt: number
+}
+
+export interface RadarKind {
+  kind: 'radar'
+  snapshots: RadarSnapshotWire[]
+}
+
 /** Everything the Host can send the Controller inside a sealed `stream` frame. */
 export type StreamPayload =
   | StreamKind
@@ -605,6 +617,7 @@ export type StreamPayload =
   | PushConfigKind
   | AppearanceKind
   | PrInboxKind
+  | RadarKind
 
 /**
  * Narrow a decoded stream payload. Returns `null` for anything with an
@@ -896,6 +909,18 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             error: typeof o.error === 'string' ? o.error : null,
           }
         : null
+    case 'radar':
+      return Array.isArray(o.snapshots)
+        ? {
+            kind: 'radar',
+            snapshots: (o.snapshots as unknown[]).flatMap((s) => {
+              if (!s || typeof s !== 'object') return []
+              const snap = s as Record<string, unknown>
+              if (typeof snap.projectId !== 'string' || typeof snap.savedAt !== 'number') return []
+              return [{ projectId: snap.projectId, board: snap.board, savedAt: snap.savedAt }]
+            }),
+          }
+        : null
     default:
       return null
   }
@@ -1106,6 +1131,10 @@ export interface CmdPayload {
     | 'pr_inbox_refresh'
     | 'pr_review_start'
     | 'pr_review_again'
+    // Cross-engine handoff (a Controller that advertised FEATURE_HANDOFF).
+    | 'handoff_run'
+    // Delivery Radar (a Controller that advertised FEATURE_RADAR).
+    | 'radar_list'
   /** Per-send correlation id used for Host delivery acknowledgement. */
   command_id?: string
   run_id?: string
@@ -1180,6 +1209,9 @@ export interface CmdPayload {
   auto?: boolean
   /** `push_events_set`: the kinds this device wants. */
   events?: PushEventsWire
+  // ---- Delivery Radar ({@link FEATURE_RADAR}) ----
+  /** `radar_list`: project ids to fetch snapshots for (omit for all). */
+  project_ids?: string[]
 }
 
 /** The fields a `todo_update` may change (the Host refuses any other key). */
@@ -1244,9 +1276,15 @@ export const FEATURE_FOCUS = 'focus'
 /** Advertise the PR inbox and starting reviews (`pr_*`). */
 export const FEATURE_PR = 'pr'
 
+/** Advertise cross-engine handoff (`handoff_run`). */
+export const FEATURE_HANDOFF = 'handoff'
+
+/** Advertise Delivery Radar snapshots (`radar_list`). */
+export const FEATURE_RADAR = 'radar'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
-export type HostFeature = 'data' | 'inbox' | 'remember' | 'push' | 'focus' | 'pr' | 'seen'
+export type HostFeature = 'data' | 'inbox' | 'remember' | 'push' | 'focus' | 'pr' | 'seen' | 'handoff' | 'radar'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -1261,6 +1299,8 @@ export const CLIENT_FEATURES: string[] = [
   FEATURE_PUSH,
   FEATURE_FOCUS,
   FEATURE_PR,
+  FEATURE_HANDOFF,
+  FEATURE_RADAR,
 ]
 
 /**
@@ -1600,6 +1640,28 @@ export function pushTestCmd(endpoint: string): CmdPayload {
  * {@link PushConfigKind}. */
 export function pushEventsSetCmd(endpoint: string, events: PushEventsWire): CmdPayload {
   return { kind: 'cmd', action: 'push_events_set', endpoint, events }
+}
+
+// ---- Handoff commands ({@link FEATURE_HANDOFF}) ----
+
+/**
+ * `handoff_run` — create a cross-engine handoff run. The Host acks with the
+ * new run id; navigate to it and start it with the seed prompt.
+ */
+export function handoffRunCmd(runId: string, engine: string, transcript: string): CmdPayload {
+  return { kind: 'cmd', action: 'handoff_run', run_id: runId, engine, text: transcript }
+}
+
+// ---- Radar commands ({@link FEATURE_RADAR}) ----
+
+/**
+ * `radar_list` — fetch saved board snapshots. The ack carries a {@link RadarKind}
+ * frame with the boards. Pass an empty array to get all radar-covered projects.
+ */
+export function radarListCmd(projectIds: string[] = []): CmdPayload {
+  const cmd: CmdPayload = { kind: 'cmd', action: 'radar_list' }
+  if (projectIds.length) cmd.project_ids = projectIds
+  return cmd
 }
 
 // ---- Session link payload (per-run link: QR / copy / manual) ----

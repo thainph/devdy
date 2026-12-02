@@ -17,9 +17,10 @@ use crate::db::Db;
 use crate::remote::agent::{now_unix, IdleClock, IDLE_TTL_SECS};
 use crate::remote::audit;
 use crate::remote::command::{
-    data_action_permitted, focus_action_permitted, is_allowed_action, is_data_action, is_focus_action,
-    is_pr_action, is_push_action, map_remote_decision, pr_action_permitted, push_action_permitted,
-    CommandRateLimiter, IdempotencyGuard, RejectReason,
+    data_action_permitted, focus_action_permitted, handoff_action_permitted, is_allowed_action,
+    is_data_action, is_focus_action, is_handoff_action, is_pr_action, is_push_action,
+    is_radar_action, map_remote_decision, pr_action_permitted, push_action_permitted,
+    radar_action_permitted, CommandRateLimiter, IdempotencyGuard, RejectReason,
 };
 use crate::remote::forwarder::{
     replay_history, run_log_path, send_engine_model_options, send_plan_usage,
@@ -103,6 +104,14 @@ pub struct HandlerCtx {
     ///
     /// [`FEATURE_PR`]: crate::remote::protocol::FEATURE_PR
     pub pr: bool,
+    /// The Controller can create a cross-engine handoff run ([`FEATURE_HANDOFF`]).
+    ///
+    /// [`FEATURE_HANDOFF`]: crate::remote::protocol::FEATURE_HANDOFF
+    pub handoff: bool,
+    /// The Controller can read Delivery Radar snapshots ([`FEATURE_RADAR`]).
+    ///
+    /// [`FEATURE_RADAR`]: crate::remote::protocol::FEATURE_RADAR
+    pub radar: bool,
     /// Tags the push subscriptions this session makes, so ending or kicking
     /// it drops them ([`crate::remote::push::session_tag`]).
     pub push_session_tag: String,
@@ -398,6 +407,20 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         return;
     }
 
+    // Gate 3d: handoff only for a Controller that negotiated it.
+    if !handoff_action_permitted(action, ctx.handoff) {
+        reject(ctx, action, None, RejectReason::NotAllowed).await;
+        command_ack(ctx, &cmd, false, Some(RejectReason::NotAllowed.as_str())).await;
+        return;
+    }
+
+    // Gate 3e: radar only for a Controller that negotiated it.
+    if !radar_action_permitted(action, ctx.radar) {
+        reject(ctx, action, None, RejectReason::NotAllowed).await;
+        command_ack(ctx, &cmd, false, Some(RejectReason::NotAllowed.as_str())).await;
+        return;
+    }
+
     // An accepted inbound command slides the idle window forward (never output).
     // A visibility report is the app switching in or out, not user activity.
     if action != "push_visibility" {
@@ -410,6 +433,14 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
     }
     if is_focus_action(action) {
         crate::remote::focus::handle(ctx, &cmd).await;
+        return;
+    }
+    if is_handoff_action(action) {
+        crate::remote::handoff::handle(ctx, &cmd).await;
+        return;
+    }
+    if is_radar_action(action) {
+        crate::remote::radar::handle(ctx, &cmd).await;
         return;
     }
     if is_push_action(action) {

@@ -17,6 +17,7 @@ import {
 } from 'lucide-vue-next'
 import { Button, AppSelect } from '@/components/ui'
 import HeaderButton from './HeaderButton.vue'
+import HandoffButton from './HandoffButton.vue'
 
 const { t } = useI18n()
 import {
@@ -65,6 +66,8 @@ const props = withDefaults(
     sending?: boolean
     /** True when the connection isn't ready (disables everything). */
     disabled?: boolean
+    /** Whether the Host supports cross-engine handoff (FEATURE_HANDOFF). */
+    hasHandoff?: boolean
     /** Where the unsent text is kept on this device (per run), so a page
      * reload does not lose it; null keeps it in memory only. */
     draftKey?: string | null
@@ -83,6 +86,7 @@ const props = withDefaults(
     sending: false,
     disabled: false,
     draftKey: null,
+    hasHandoff: false,
   },
 )
 
@@ -97,6 +101,8 @@ const emit = defineEmits<{
   requestFiles: []
   /** Ask the parent to (re)fetch the saved prompt library. */
   requestSavedPrompts: []
+  /** User wants to switch engine for this run. */
+  handoff: [targetEngine: string]
 }>()
 
 const MENTION_LIMIT = 50
@@ -965,6 +971,13 @@ function onKeydown(e: KeyboardEvent): void {
                     @update:model-value="emit('update:permissionMode', $event)"
                   />
                 </div>
+
+                <HandoffButton
+                  v-if="hasHandoff"
+                  :current-engine="selectedEngine"
+                  :running="running"
+                  @handoff="(engine) => { settingsOpen = false; emit('handoff', engine) }"
+                />
               </div>
             </div>
 

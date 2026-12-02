@@ -13,7 +13,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { CheckSquare, GitPullRequest, Inbox, MessageSquare, MoreHorizontal } from 'lucide-vue-next'
 
-export type ControllerTab = 'inbox' | 'runs' | 'pr' | 'todo' | 'note' | 'project'
+export type ControllerTab = 'inbox' | 'runs' | 'pr' | 'todo' | 'note' | 'project' | 'radar'
 
 const props = defineProps<{
   tab: ControllerTab

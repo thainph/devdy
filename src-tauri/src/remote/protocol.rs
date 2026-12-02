@@ -503,6 +503,21 @@ pub enum StreamPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    // ---- Delivery Radar ([`FEATURE_RADAR`]) ----
+    /// Saved board snapshots for the requested projects. Sent in response to
+    /// `radar_list`; snapshots are written by the desktop radar window.
+    Radar { snapshots: Vec<RadarSnapshotWire> },
+}
+
+/// One Delivery Radar board snapshot as the Controller sees it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RadarSnapshotWire {
+    pub project_id: String,
+    /// The camelCase `MilestoneBoard` JSON value.
+    pub board: serde_json::Value,
+    /// Epoch milliseconds when the board was last saved.
+    pub saved_at: i64,
 }
 
 /// One PR of the inbox as the Controller sees it. No account ids or repo ids:
@@ -688,11 +703,20 @@ pub const FEATURE_PUSH: &str = "push";
 /// reviews (`pr_*`). Without it those actions are refused.
 pub const FEATURE_PR: &str = "pr";
 
+/// Feature flag a Controller advertises to create a cross-engine handoff run
+/// (`handoff_run`). Without it that action is refused.
+pub const FEATURE_HANDOFF: &str = "handoff";
+
+/// Feature flag a Controller advertises to read the Delivery Radar snapshots
+/// (`radar_list`). Without it that action is refused.
+pub const FEATURE_RADAR: &str = "radar";
+
 /// What this Host advertises in `session_token.host_features`: the data
 /// screens, the Inbox's `list_pending`, Always (`allow_always` /
-/// `deny_always`) from a Controller, Web Push, the Focus settings and the PR
-/// inbox, and runs' read state (`seen_at` + `run_seen`).
-pub const HOST_FEATURES: [&str; 7] = ["data", "inbox", "remember", "push", "focus", "pr", "seen"];
+/// `deny_always`) from a Controller, Web Push, the Focus settings, the PR
+/// inbox, runs' read state (`seen_at` + `run_seen`), engine handoff and the
+/// Delivery Radar.
+pub const HOST_FEATURES: [&str; 9] = ["data", "inbox", "remember", "push", "focus", "pr", "seen", "handoff", "radar"];
 
 /// One slash command exposed to the Controller's composer palette.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -935,6 +959,10 @@ pub struct CmdPayload {
     /// `push_events_set`: the kinds this device wants.
     #[serde(default)]
     pub events: Option<crate::remote::push::coalesce::PushEvents>,
+    // ---- Delivery Radar ([`FEATURE_RADAR`]) ----
+    /// `radar_list`: project ids to fetch snapshots for (empty = all).
+    #[serde(default)]
+    pub project_ids: Option<Vec<String>>,
 }
 
 /// The E2E handshake exchange (spec §3). Ephemeral public keys are NOT secret,
@@ -979,7 +1007,7 @@ mod tests {
             host_features: HOST_FEATURES.iter().map(|f| f.to_string()).collect(),
         })
         .unwrap();
-        assert_eq!(v["host_features"], serde_json::json!(["data", "inbox", "remember", "push", "focus", "pr", "seen"]));
+        assert_eq!(v["host_features"], serde_json::json!(["data", "inbox", "remember", "push", "focus", "pr", "seen", "handoff", "radar"]));
     }
 
     #[test]

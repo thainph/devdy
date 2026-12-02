@@ -25,6 +25,7 @@ pub mod commands;
 pub mod data;
 pub mod focus;
 pub mod forwarder;
+pub mod handoff;
 pub mod handler;
 pub mod keep_awake;
 pub mod live_lists;
@@ -34,6 +35,7 @@ pub mod outbound;
 pub mod pr;
 pub mod protocol;
 pub mod push;
+pub mod radar;
 pub mod session;
 
 pub use bus::{RemoteBus, RemoteRunEvent};

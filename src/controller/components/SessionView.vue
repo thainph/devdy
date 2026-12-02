@@ -79,6 +79,8 @@ const props = defineProps<{
    * (to the Inbox) so a prompt in a run the user is not watching is never
    * silently queued. */
   pendingElsewhere: string[]
+  /** Whether the Host supports cross-engine handoff (FEATURE_HANDOFF). */
+  hasHandoff?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -95,6 +97,7 @@ const emit = defineEmits<{
   'update:claudeAccountId': [value: string]
   requestFiles: []
   requestSavedPrompts: []
+  handoff: [targetEngine: string]
 }>()
 
 const { t } = useI18n()
@@ -353,6 +356,7 @@ onUnmounted(() => {
       :sending="sending"
       :disabled="!isActive"
       :draft-key="runKey"
+      :has-handoff="hasHandoff"
       @send="emit('send', $event)"
       @cancel="emit('cancel')"
       @update:engine="emit('update:engine', $event)"
@@ -361,6 +365,7 @@ onUnmounted(() => {
       @update:claude-account-id="emit('update:claudeAccountId', $event)"
       @request-files="emit('requestFiles')"
       @request-saved-prompts="emit('requestSavedPrompts')"
+      @handoff="emit('handoff', $event)"
     />
   </div>
 </template>
