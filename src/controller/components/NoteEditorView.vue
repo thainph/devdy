@@ -19,6 +19,36 @@ import HeaderButton from './HeaderButton.vue'
 import type { NoteInfo, ProjectInfo } from '../protocol'
 import type { NoteSave } from '../dataStore'
 
+// ── draft persistence ────────────────────────────────────────────────────────
+const DRAFT_PREFIX = 'devdy.controller.note-draft:'
+
+interface NoteDraft { title: string; content: string; projectId: string }
+
+function draftKey(noteId: string | null): string {
+  return DRAFT_PREFIX + (noteId ?? 'new')
+}
+
+function readDraft(noteId: string | null): NoteDraft | null {
+  try {
+    const raw = localStorage.getItem(draftKey(noteId))
+    if (!raw) return null
+    const v = JSON.parse(raw)
+    if (v && typeof v === 'object') return v as NoteDraft
+  } catch { /* storage unavailable */ }
+  return null
+}
+
+function writeDraft(noteId: string | null, draft: NoteDraft): void {
+  try {
+    if (draft.title || draft.content) localStorage.setItem(draftKey(noteId), JSON.stringify(draft))
+    else localStorage.removeItem(draftKey(noteId))
+  } catch { /* storage unavailable */ }
+}
+
+function clearDraft(noteId: string | null): void {
+  try { localStorage.removeItem(draftKey(noteId)) } catch { /* ignore */ }
+}
+
 const props = defineProps<{
   /** The note being shown; null while it loads, or for a new note. */
   note: NoteInfo | null
@@ -59,6 +89,8 @@ const base = ref<NoteInfo | null>(null)
 
 const isNew = computed(() => props.noteId === null)
 const loading = computed(() => !isNew.value && !props.note && !props.failed)
+/** True when a back-with-unsaved-changes confirmation overlay is showing. */
+const confirmingLeave = ref(false)
 
 watch(
   () => props.note,
@@ -73,10 +105,26 @@ watch(
     if (note && prev && note.id === prev.id && mode.value === 'edit') return
     mode.value = isNew.value && !note ? 'edit' : 'view'
     base.value = null
+    // Restore any saved draft when opening a new note.
+    if (isNew.value) {
+      const draft = readDraft(null)
+      if (draft) {
+        title.value = draft.title
+        content.value = draft.content
+        projectId.value = draft.projectId || props.defaultProjectId
+        return
+      }
+    }
     resetForm()
   },
   { immediate: true },
 )
+
+// Persist edits as a draft while in edit mode.
+watch([title, content, projectId, mode], ([t0, c, p, m]) => {
+  if (m !== 'edit') return
+  writeDraft(props.noteId, { title: t0, content: c, projectId: p })
+})
 
 function resetForm(): void {
   title.value = shown.value.title
@@ -89,9 +137,36 @@ function resetForm(): void {
 function setMode(next: 'view' | 'edit'): void {
   if (next === mode.value) return
   // Leaving Edit without saving drops the draft, like Cancel.
-  if (next === 'view') resetForm()
-  else base.value = props.note
+  if (next === 'view') {
+    clearDraft(props.noteId)
+    resetForm()
+  } else base.value = props.note
   mode.value = next
+}
+
+/** True when the user has edits that differ from the last saved state. */
+const hasUnsavedEdits = computed(() => {
+  if (mode.value !== 'edit') return false
+  return (
+    title.value !== shown.value.title ||
+    content.value !== shown.value.content ||
+    projectId.value !== shown.value.projectId
+  )
+})
+
+/** Intercept back when there are unsaved edits; otherwise emit. */
+function requestBack(): void {
+  if (hasUnsavedEdits.value) {
+    confirmingLeave.value = true
+  } else {
+    doBack()
+  }
+}
+
+function doBack(): void {
+  clearDraft(props.noteId)
+  confirmingLeave.value = false
+  emit('back')
 }
 
 const projectOptions = computed(() => [
@@ -128,6 +203,7 @@ async function submit(): Promise<void> {
     base: base.value,
   })
   if (!stored) return
+  clearDraft(props.noteId)
   // A new note stays open under its new id (the parent's store adopts it); an
   // id-less ack from an older Host can only send us back to the list.
   if (wasNew && !stored.id) {
@@ -160,7 +236,7 @@ function clearBanner(): void {
   <div class="app-shell relative flex h-dvh min-h-0 flex-col bg-background text-foreground">
     <ControllerHeader :title="heading">
       <template #leading>
-        <HeaderButton class="-ml-1.5" :label="t('controller.data.back')" @click="emit('back')">
+        <HeaderButton class="-ml-1.5" :label="t('controller.data.back')" @click="requestBack">
           <ChevronLeft class="h-5 w-5" :stroke-width="2" />
         </HeaderButton>
       </template>
@@ -242,7 +318,7 @@ function clearBanner(): void {
           <Button v-if="note" variant="destructive" size="md" :disabled="busy" @click="onDelete">
             {{ confirmingDelete ? t('controller.notes.confirmDelete') : t('controller.notes.delete') }}
           </Button>
-          <Button v-else variant="outline" size="md" :disabled="busy" @click="emit('back')">
+          <Button v-else variant="outline" size="md" :disabled="busy" @click="requestBack">
             {{ t('controller.data.cancel') }}
           </Button>
           <Button type="submit" size="md" :disabled="busy">
@@ -251,5 +327,30 @@ function clearBanner(): void {
         </div>
       </form>
     </main>
+
+    <!-- Unsaved-changes confirmation overlay (A6) -->
+    <Transition
+      enter-active-class="transition-opacity duration-150"
+      enter-from-class="opacity-0"
+      enter-to-class="opacity-100"
+      leave-active-class="transition-opacity duration-150"
+      leave-from-class="opacity-100"
+      leave-to-class="opacity-0"
+    >
+      <div v-if="confirmingLeave" class="absolute inset-0 z-10 flex items-end bg-black/40 backdrop-blur-[2px]">
+        <div class="w-full rounded-t-2xl bg-card p-5 pb-[calc(env(safe-area-inset-bottom)+1.25rem)]">
+          <p class="font-semibold text-foreground">{{ t('controller.confirm.unsavedChanges') }}</p>
+          <p class="mt-1 text-sm text-muted-foreground">{{ t('controller.confirm.unsavedBody') }}</p>
+          <div class="mt-4 grid grid-cols-2 gap-2">
+            <Button variant="outline" size="md" @click="confirmingLeave = false">
+              {{ t('controller.confirm.keep') }}
+            </Button>
+            <Button variant="destructive" size="md" @click="doBack">
+              {{ t('controller.confirm.discard') }}
+            </Button>
+          </div>
+        </div>
+      </div>
+    </Transition>
   </div>
 </template>

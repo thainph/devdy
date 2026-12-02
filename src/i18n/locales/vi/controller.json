@@ -115,6 +115,7 @@
     "noRuns": "Dự án này chưa có run nào.",
     "runCount": "{count} run",
     "pendingInInbox": "Run đang chờ quyền nằm ở tab Cần xử lý.",
+    "disconnectedRetrying": "Mất kết nối — đang thử lại…",
     "status": {
       "running": "Đang chạy",
       "failed": "Lỗi",
@@ -128,7 +129,8 @@
     "todo": "Todo",
     "note": "Note",
     "project": "Setting",
-    "pr": "PR"
+    "pr": "PR",
+    "more": "Thêm"
   },
   "conductor": {
     "workers": "Worker",
@@ -172,7 +174,9 @@
     "running": "đang chạy",
     "cancelledAgo": "đã dừng {ago}",
     "workers": "{count} worker",
-    "workersRunning": "{count} worker ({running} đang chạy)"
+    "workersRunning": "{count} worker ({running} đang chạy)",
+    "deliveryFailed": "Host chưa nhận được phản hồi — hãy thử lại.",
+    "disconnectedRetrying": "Mất kết nối — đang thử lại…"
   },
   "data": {
     "allProjects": "Tất cả project",
@@ -198,6 +202,37 @@
     },
     "loadFailed": "Không tải được.",
     "retry": "Thử lại"
+  },
+  "errors": {
+    "hostAckTimeout": "Host không phản hồi — hãy thử lại.",
+    "connectionLost": "Mất kết nối — hãy thử lại.",
+    "disconnected": "Đã ngắt kết nối.",
+    "notConnected": "Chưa kết nối tới host.",
+    "alreadyHandled": "Đã được xử lý.",
+    "deliveryFailed": "Host chưa nhận được phản hồi — hãy thử lại.",
+    "rememberNotAllowed": "Không thể lưu \"Luôn\" cho công cụ này.",
+    "notFound": "Không còn tồn tại trên host.",
+    "rateLimited": "Thao tác quá nhanh — đợi một chút.",
+    "forbidden": "Thao tác này không được phép.",
+    "pairInvalid": "Link không hợp lệ hoặc đã hết hạn.",
+    "roomFull": "Session này đã có controller khác đang kết nối.",
+    "authFailed": "Xác thực thất bại.",
+    "roomNotFound": "Session này không còn khả dụng.",
+    "unknownCode": "{code}"
+  },
+  "more": {
+    "title": "Thêm",
+    "notes": "Note",
+    "settings": "Setting"
+  },
+  "confirm": {
+    "disconnect": "Ngắt kết nối?",
+    "disconnectBody": "Bạn cần quét lại QR hoặc dán link mới để kết nối lại.",
+    "confirmDisconnect": "Ngắt kết nối",
+    "unsavedChanges": "Bỏ các thay đổi chưa lưu?",
+    "unsavedBody": "Các chỉnh sửa sẽ bị mất.",
+    "discard": "Bỏ",
+    "keep": "Tiếp tục sửa"
   },
   "todo": {
     "title": "Todo",

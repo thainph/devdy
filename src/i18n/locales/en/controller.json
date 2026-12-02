@@ -115,6 +115,7 @@
     "noRuns": "No runs in this project yet.",
     "runCount": "{count} run | {count} runs",
     "pendingInInbox": "Runs waiting for a decision are in the Inbox tab.",
+    "disconnectedRetrying": "Disconnected — retrying…",
     "status": {
       "running": "Running",
       "failed": "Failed",
@@ -128,7 +129,8 @@
     "todo": "Todo",
     "note": "Notes",
     "project": "Setting",
-    "pr": "PRs"
+    "pr": "PRs",
+    "more": "More"
   },
   "conductor": {
     "workers": "Workers",
@@ -172,7 +174,9 @@
     "running": "running",
     "cancelledAgo": "stopped {ago}",
     "workers": "{count} worker | {count} workers",
-    "workersRunning": "{count} worker ({running} running) | {count} workers ({running} running)"
+    "workersRunning": "{count} worker ({running} running) | {count} workers ({running} running)",
+    "deliveryFailed": "Host did not receive the response — try again.",
+    "disconnectedRetrying": "Disconnected — retrying…"
   },
   "data": {
     "allProjects": "All projects",
@@ -198,6 +202,37 @@
     },
     "loadFailed": "Could not load this.",
     "retry": "Try again"
+  },
+  "errors": {
+    "hostAckTimeout": "No response from the host — try again.",
+    "connectionLost": "Connection lost — try again.",
+    "disconnected": "Disconnected.",
+    "notConnected": "Not connected to the host.",
+    "alreadyHandled": "Already handled.",
+    "deliveryFailed": "Host did not receive the response — try again.",
+    "rememberNotAllowed": "Cannot be saved as Always.",
+    "notFound": "No longer exists on the host.",
+    "rateLimited": "Too many requests — wait a moment.",
+    "forbidden": "That action is not permitted.",
+    "pairInvalid": "Link is invalid or expired.",
+    "roomFull": "This session already has an active controller.",
+    "authFailed": "Authentication failed.",
+    "roomNotFound": "The session is no longer available.",
+    "unknownCode": "{code}"
+  },
+  "more": {
+    "title": "More",
+    "notes": "Notes",
+    "settings": "Settings"
+  },
+  "confirm": {
+    "disconnect": "Disconnect?",
+    "disconnectBody": "You will need to scan a new QR code or paste a new link to reconnect.",
+    "confirmDisconnect": "Disconnect",
+    "unsavedChanges": "Discard unsaved changes?",
+    "unsavedBody": "Your edits will be lost.",
+    "discard": "Discard",
+    "keep": "Keep editing"
   },
   "todo": {
     "title": "Todo",

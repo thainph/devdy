@@ -451,7 +451,7 @@ export function createRunStore() {
           setQueues(dequeuePending(state.pendingQueues, payload.run_id, payload.request_id))
         }
         if (!payload.accepted && payload.reason === 'delivery_failed') {
-          state.notice = 'Host chưa nhận được phản hồi permission — hãy thử lại.'
+          state.notice = i18n.global.t('controller.errors.deliveryFailed')
         }
         // This device answered, but the desktop (or a standing choice) was first.
         if (!payload.accepted && payload.reason === 'already_handled') {

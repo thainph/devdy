@@ -46,6 +46,10 @@ import { CONDUCTOR_STRIP_KEY, createConductorStore } from './conductorStore'
 import { createFileStore, FILE_STORE_KEY } from './fileStore'
 import { focusOpenFromMessage, focusOpenFromSearch, withoutFocusOpen, type FocusOpen } from '@/lib/remotePush'
 import BottomTabBar, { type ControllerTab } from './components/BottomTabBar.vue'
+import GlobalToast from './components/GlobalToast.vue'
+import MoreSheet from './components/MoreSheet.vue'
+import { emptyNav, pushNav, popNav, type NavLayer } from '@/lib/controllerNavHistory'
+import { hostErrorKey } from '@/lib/controllerHostErrors'
 import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
 import { aggregatePending, isUnread, pendingCount } from '@/lib/remoteInbox'
 import { parentConductor, workerLabel } from '@/lib/remoteConductor'
@@ -146,6 +150,24 @@ const settingsProjectId = computed(() =>
 )
 const pickerOpen = ref(false)
 
+function openPicker(): void {
+  pickerOpen.value = true
+  navPush('project-picker')
+}
+
+function openMoreSheet(): void {
+  moreOpen.value = true
+  navPush('more-sheet')
+}
+
+function closeMoreSheet(): void {
+  moreOpen.value = false
+}
+
+function onMoreNavigate(next: ControllerTab): void {
+  tab.value = next
+}
+
 // The Todo tab's search and Active / Done switch, kept across the editor; its
 // project is the shared scope ('' = all).
 const todoProjectId = computed<string>({
@@ -172,7 +194,8 @@ const hasPr = computed(() => hostHas(hostFeatures.value, 'pr'))
 const hasSeen = computed(() => hostHas(hostFeatures.value, 'seen'))
 const hasConductorWorkers = computed(() => hostHas(hostFeatures.value, 'conductor_workers'))
 // Setting stays: it also holds this phone's look, notifications and Disconnect.
-const DATA_TABS: ControllerTab[] = ['todo', 'note']
+// 'note' is now in the More sheet and not a primary tab; only 'todo' is gated.
+const DATA_TABS: ControllerTab[] = ['todo']
 // Unknown until the token arrives: show the long-standing tabs rather than flicker.
 const hiddenTabs = computed<ControllerTab[]>(() => {
   // A tab that is new to the Host stays hidden until it says it has it.
@@ -190,11 +213,13 @@ function openNoteEditor(note: NoteSummary | null): void {
   if (note) data.loadNote(note.id)
   else data.closeNote()
   noteEditorOpen.value = true
+  navPush('note-editor')
 }
 /** The editor on a todo (or a new one). */
 function openTodoEditor(todo: TodoInfo | null): void {
   data.clearError()
   todoEditor.value = { todo, today: localYmd() }
+  navPush('todo-editor')
 }
 function loadTodoTab(): void {
   data.loadTodos()
@@ -224,6 +249,68 @@ const tab = ref<ControllerTab>('inbox')
 // scanned (that run is what the QR was for); false when re-opening the app on a
 // stored token, which should land on the Inbox instead of an old run.
 let landOnLinkRun = true
+
+// ── More sheet (C1) ──────────────────────────────────────────────────────────
+const moreOpen = ref(false)
+
+// ── Browser-back navigation (A5) ────────────────────────────────────────────
+const navState = ref(emptyNav())
+
+function navPush(layer: NavLayer): void {
+  navState.value = pushNav(navState.value, layer)
+  history.pushState({ navLayer: layer }, '')
+}
+
+function onPopState(): void {
+  const { state, layer } = popNav(navState.value)
+  navState.value = state
+  if (!layer) return
+  switch (layer) {
+    case 'run':
+      if (runId.value) backToBrowser()
+      break
+    case 'note-editor':
+      closeNoteEditor()
+      break
+    case 'todo-editor':
+      closeTodoEditor()
+      break
+    case 'settings-page':
+      settingsPage.value = null
+      break
+    case 'more-sheet':
+      moreOpen.value = false
+      break
+    case 'project-picker':
+      pickerOpen.value = false
+      break
+  }
+}
+
+// ── PR badge count (C1) ──────────────────────────────────────────────────────
+const prBadgeCount = computed(() => {
+  const items = prs.state.items
+  if (!items) return 0
+  return items.filter((p) => p.mapped && (!p.existing_run_id || p.updated_since_review)).length
+})
+
+// ── Todo overdue badge count (C1) ────────────────────────────────────────────
+const overdueBadgeCount = computed(() => {
+  const todos = data.state.todos
+  if (!todos) return 0
+  const today = new Date().toISOString().slice(0, 10)
+  return todos.filter((td) => !td.done && td.due_date && td.due_date < today).length
+})
+
+// ── Global notice rendering (A2) ────────────────────────────────────────────
+/** Map a raw host error code to a friendly translated message. */
+function friendlyNotice(raw: string): string {
+  const key = hostErrorKey(raw)
+  if (key) return t(key)
+  if (te(`controller.errors.${raw}`)) return t(`controller.errors.${raw}`)
+  // Unknown code: show generic message with the raw code as secondary text
+  return `${t('controller.app.hostRejected')} (${raw})`
+}
 
 // Mirrored connection state (local refs for the template).
 const status = ref<ConnStatus>('idle')
@@ -334,6 +421,7 @@ const sending = ref(false)
 
 onMounted(() => {
   loadMarkdown()
+  window.addEventListener('popstate', onPopState)
   const token = tokenStore.load()
   const hashLink = parseHashLink()
   // A URL link for a DIFFERENT HOST is an explicit intent to connect THERE — it
@@ -383,6 +471,7 @@ onBeforeUnmount(() => {
   conn.value?.close()
   document.removeEventListener('visibilitychange', onVisibility)
   navigator.serviceWorker?.removeEventListener('message', onWorkerMessage)
+  window.removeEventListener('popstate', onPopState)
 })
 
 /** Parsed a link (from hash or paste) — connect IMMEDIATELY (join + pubkey
@@ -502,6 +591,7 @@ function openRun(id: string): void {
   draftProjectId.value = null
   store.setActiveRun(id)
   conn.value?.openRun(id)
+  navPush('run')
 }
 
 /** Back to the browser: stop streaming the run we were reading (its prompts and
@@ -655,6 +745,7 @@ watch(
 )
 
 function onTab(next: ControllerTab): void {
+  moreOpen.value = false
   if (next !== tab.value) {
     data.clearError()
     prs.clearError()
@@ -706,6 +797,7 @@ const tabTitle = computed(() =>
 function openSettingsPage(page: SettingsPage): void {
   data.clearError()
   settingsPage.value = page
+  navPush('settings-page')
 }
 
 // The Setting screens follow the shared scope (or, on "all", the most
@@ -935,7 +1027,7 @@ function sendTurnNow(id: string, turn: ComposerTurn): void {
         reason === 'connection_lost' || reason === 'disconnected'
           ? t('controller.app.connectionLost')
           : reason
-            ? t('controller.app.hostRejectedReason', { reason })
+            ? friendlyNotice(reason)
             : t('controller.app.hostRejected')
       return
     }
@@ -997,7 +1089,7 @@ function sendNewSession(projectId: string, turn: ComposerTurn): void {
         reason === 'connection_lost' || reason === 'disconnected'
           ? t('controller.app.connectionLost')
           : reason
-            ? t('controller.app.hostRejectedReason', { reason })
+            ? friendlyNotice(reason)
             : t('controller.app.hostRejected')
       return
     }
@@ -1116,7 +1208,7 @@ function onRequestSavedPrompts(): void {
   />
 
   <div v-else-if="!runId && !draftProjectId" class="app-shell flex h-dvh min-h-0 flex-col bg-background text-foreground">
-    <ControllerHeader :title="tabTitle" :scope="headerScope" @pick-scope="pickerOpen = true">
+    <ControllerHeader :title="tabTitle" :scope="headerScope" @pick-scope="openPicker">
       <template v-if="onSettingsPage" #leading>
         <HeaderButton class="-ml-1.5" :label="t('controller.data.back')" @click="settingsPage = null">
           <ChevronLeft class="h-4 w-4" :stroke-width="2" />
@@ -1126,6 +1218,8 @@ function onRequestSavedPrompts(): void {
         <ConnectionBadge :status="status" :live="live" :status-label="browserStatusLabel" :host-fingerprint="hostFp" />
       </template>
     </ControllerHeader>
+    <!-- A2: Global toast host (visible on every tab) -->
+    <GlobalToast :notice="store.state.notice" @clear="store.clearNotice()" />
     <div class="relative flex-1 min-h-0">
       <InboxView
         v-if="tab === 'inbox'"
@@ -1207,7 +1301,7 @@ function onRequestSavedPrompts(): void {
         :push-on="hasPush ? pushOn : null"
         :focus="hasFocus && hasData"
         @open="openSettingsPage"
-        @pick-project="pickerOpen = true"
+        @pick-project="openPicker"
         @refresh="refreshAll"
         @disconnect="disconnect"
       />
@@ -1244,8 +1338,33 @@ function onRequestSavedPrompts(): void {
         @pick="onPickProject"
         @close="pickerOpen = false"
       />
+      <!-- C1: More sheet -->
+      <Transition
+        enter-active-class="transition-opacity duration-200"
+        enter-from-class="opacity-0"
+        enter-to-class="opacity-100"
+        leave-active-class="transition-opacity duration-150"
+        leave-from-class="opacity-100"
+        leave-to-class="opacity-0"
+      >
+        <MoreSheet
+          v-if="moreOpen"
+          :has-data="hasData"
+          @navigate="onMoreNavigate"
+          @close="closeMoreSheet"
+        />
+      </Transition>
     </div>
-    <BottomTabBar :tab="tab" :inbox-count="inboxCount" :hidden="hiddenTabs" @update:tab="onTab" />
+    <BottomTabBar
+      :tab="tab"
+      :inbox-count="inboxCount"
+      :hidden="hiddenTabs"
+      :more-open="moreOpen"
+      :pr-count="prBadgeCount"
+      :overdue-count="overdueBadgeCount"
+      @update:tab="onTab"
+      @open-more="openMoreSheet"
+    />
   </div>
 
   <SessionView
