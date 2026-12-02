@@ -311,10 +311,9 @@ async fn dispatch(hub: PushHub, db: Db, bus: RemoteBus) {
                 // held counts may later merge with another burst. That path
                 // opens the Inbox, which is fine.
                 let suppressed = hub.is_suppressed();
-                let run = if suppressed { burst_run = None; None } else { burst_run.take() };
+                let run = burst_run.take();
                 co.take_due(Instant::now())
-                    .and_then(|counts| holder.on_due(counts, suppressed))
-                    .map(|c| (c, run))
+                    .and_then(|counts| close_burst(&mut holder, counts, run, suppressed))
             }
             _ = hub.release.notified() => {
                 settle(&mut holder, &mut desk);
@@ -334,7 +333,7 @@ async fn dispatch(hub: PushHub, db: Db, bus: RemoteBus) {
             desk.forget();
         }
         let ready = match ready {
-            Some((counts, run)) => desk.pass(counts, hub.desktop_in_use()).map(|c| (c, run)),
+            Some((counts, run)) => pass_desk(&mut desk, counts, run, hub.desktop_in_use()),
             None if look_at_desk && desk.is_waiting() && !hub.is_suppressed() => desk.release(hub.desktop_in_use()).map(|c| (c, None)),
             None => None,
         };
@@ -342,6 +341,31 @@ async fn dispatch(hub: PushHub, db: Db, bus: RemoteBus) {
             let _ = tx.send((counts, run));
         }
     }
+}
+
+/// A due burst through the [`Holder`]: what to send now and the run it may
+/// name. Held counts do not record their runs, so once any ride along the
+/// burst is no longer known to be single-run (the push opens the Inbox).
+fn close_burst(
+    holder: &mut Holder,
+    counts: BurstCounts,
+    run: Option<String>,
+    suppressed: bool,
+) -> Option<(BurstCounts, Option<String>)> {
+    let mixed = holder.is_holding();
+    holder.on_due(counts, suppressed).map(|c| (c, if mixed { None } else { run }))
+}
+
+/// A ready burst through the [`DeskGate`]: a prompt remembered from an
+/// earlier burst (any run) merged in clears the single run likewise.
+fn pass_desk(
+    desk: &mut DeskGate,
+    counts: BurstCounts,
+    run: Option<String>,
+    in_use: bool,
+) -> Option<(BurstCounts, Option<String>)> {
+    let mixed = desk.is_waiting();
+    desk.pass(counts, in_use).map(|c| (c, if mixed { None } else { run }))
 }
 
 async fn flush_worker(hub: PushHub, db: Db, mut work: mpsc::UnboundedReceiver<(BurstCounts, Option<String>)>) {
@@ -436,6 +460,32 @@ mod tests {
         hub.controller_detached();
         tokio::time::timeout(Duration::from_millis(100), hub.release.notified()).await.unwrap();
         assert!(!hub.take_left_screen(), "a lost room is not proof it saw anything");
+    }
+
+    #[test]
+    fn a_single_run_is_named_only_when_nothing_else_merged_in() {
+        let one = BurstCounts::one;
+        let run = || Some("run-a".to_string());
+        // Nothing held, nothing waiting: the burst's own run.
+        let mut h = Holder::default();
+        assert_eq!(close_burst(&mut h, one(PushKind::Done), run(), false), Some((one(PushKind::Done), run())));
+        // Still on screen: held, nothing sent.
+        assert_eq!(close_burst(&mut h, one(PushKind::Done), run(), true), None);
+        // Held counts (of whatever run) ride along: no single run any more.
+        let sent = close_burst(&mut h, one(PushKind::Failed), run(), false).unwrap();
+        assert_eq!(sent, (BurstCounts { new_pending: 0, done: 1, failed: 1 }, None));
+        // An event held while the phone looked, then a burst of another run.
+        h.hold(PushKind::Pending);
+        assert_eq!(close_burst(&mut h, one(PushKind::Done), run(), false).unwrap().1, None);
+
+        let mut d = DeskGate::default();
+        assert_eq!(pass_desk(&mut d, one(PushKind::Done), run(), false), Some((one(PushKind::Done), run())));
+        // A prompt remembered at the desk (another burst, any run) merges in.
+        assert_eq!(pass_desk(&mut d, one(PushKind::Pending), Some("run-b".into()), true), None);
+        let sent = pass_desk(&mut d, one(PushKind::Done), run(), false).unwrap();
+        assert_eq!(sent, (BurstCounts { new_pending: 1, done: 1, failed: 0 }, None));
+        // Handed out once: the next burst names its run again.
+        assert_eq!(pass_desk(&mut d, one(PushKind::Done), run(), false).unwrap().1, run());
     }
 
     #[test]
