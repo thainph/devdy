@@ -363,6 +363,7 @@ onUnmounted(() => {
          pending-elsewhere and context-usage into one compact, expandable row. -->
     <SessionStatusStrip
       :status="status"
+      :decode-errors="decodeErrors"
       :last-error="lastError"
       :notice="notice"
       :pending-elsewhere="pendingElsewhere"

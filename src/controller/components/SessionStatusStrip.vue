@@ -38,6 +38,8 @@ const props = defineProps<{
   codex: PlanBudget | null
   claudeAccount?: string | null
   claudeAccounts?: ClaudeAccountUsage[]
+  /** Frames that could not be decrypted / parsed this session. */
+  decodeErrors?: number
 }>()
 
 const emit = defineEmits<{
@@ -94,6 +96,7 @@ const fiveHourText = computed(() => {
 const show = computed(
   () =>
     hasWarning.value ||
+    !!props.decodeErrors ||
     props.contextTokens > 0 ||
     !!fiveHourText.value ||
     !!(props.claude ?? props.codex),
@@ -173,6 +176,15 @@ function dismissNotice(): void {
         {{ fiveHourText }}
       </span>
 
+      <!-- Undecodable frames (count) -->
+      <span
+        v-if="decodeErrors"
+        class="inline-flex items-center gap-0.5 shrink-0 font-mono tabular-nums text-warning"
+        :title="t('controller.session.decodeErrorsTitle')"
+      >
+        <AlertTriangle class="h-3 w-3" :stroke-width="2" />{{ decodeErrors }}
+      </span>
+
       <!-- Spacer + chevron -->
       <ChevronDown
         class="ml-auto h-3 w-3 shrink-0 text-muted-foreground/60 transition-transform duration-200"
@@ -208,6 +220,11 @@ function dismissNotice(): void {
         :class="isError ? 'bg-destructive/15 text-destructive' : 'bg-warning/15 text-warning'"
       >
         {{ lastError }}
+      </div>
+
+      <!-- Undecodable frames -->
+      <div v-if="decodeErrors" class="px-3 py-1.5 text-xs text-center bg-warning/15 text-warning">
+        {{ t('controller.strip.decodeErrors', { count: decodeErrors }) }}
       </div>
 
       <!-- Host advisory / notice -->

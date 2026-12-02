@@ -73,7 +73,8 @@
   "strip": {
     "toggleDetails": "Hiện/ẩn thông tin kết nối",
     "reconnecting": "Đang kết nối lại…",
-    "error": "Lỗi kết nối"
+    "error": "Lỗi kết nối",
+    "decodeErrors": "Khung dữ liệu không giải mã/đọc được: {count}"
   },
   "otp": {
     "title": "Nhập mật khẩu hoặc mã",

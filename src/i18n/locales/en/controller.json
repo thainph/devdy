@@ -73,7 +73,8 @@
   "strip": {
     "toggleDetails": "Toggle connection details",
     "reconnecting": "Reconnecting…",
-    "error": "Connection error"
+    "error": "Connection error",
+    "decodeErrors": "Frames that could not be decrypted/parsed: {count}"
   },
   "otp": {
     "title": "Enter password or code",
