@@ -263,7 +263,9 @@
   "more": {
     "title": "Thêm",
     "notes": "Note",
-    "settings": "Setting"
+    "settings": "Setting",
+    "mentions": "GitHub Mention",
+    "slack": "Slack Threads"
   },
   "confirm": {
     "disconnect": "Ngắt kết nối?",
@@ -439,6 +441,49 @@
       "failed": "Yêu cầu AI thất bại — hãy thử lại.",
       "invalid": "Host từ chối cài đặt này (giá trị không hợp lệ).",
       "no_source": "Không đọc được link này — kiểm tra lại rồi thử lại."
+    }
+  },
+  "mentions": {
+    "title": "Mention GitHub",
+    "searchPlaceholder": "Tìm mention",
+    "clearSearch": "Xoá tìm kiếm",
+    "refresh": "Lấy từ GitHub",
+    "refreshing": "Đang lấy…",
+    "fetchedAt": "Cập nhật {age}",
+    "empty": "Không có mention GitHub nào.",
+    "noResults": "Không có mention nào khớp.",
+    "openOnGitHub": "Mở trên GitHub",
+    "checkAi": "Kiểm tra với AI",
+    "viewSession": "Xem session",
+    "starting": "Đang bắt đầu…",
+    "accountsFailed": "Không lấy được cho: {accounts}.",
+    "fetchFailed": "Không lấy được từ GitHub.",
+    "category": {
+      "reply": "Cần trả lời",
+      "fyi": "Để tham khảo",
+      "done": "Xong"
+    },
+    "errors": {
+      "busy": "Đang bắt đầu session cho mention này.",
+      "not_found": "Mention này không còn trong cache — hãy làm mới danh sách.",
+      "not_mapped": "Repo này chưa có trong project Devdy nào.",
+      "host_ack_timeout": "Desktop vẫn đang xử lý — kiểm tra lại sau."
+    }
+  },
+  "slack": {
+    "title": "Slack Threads",
+    "empty": "Không có Slack thread nào.",
+    "noResults": "Không có thread nào khớp.",
+    "refresh": "Làm mới thread",
+    "refreshing": "Đang làm mới…",
+    "sendReply": "Gửi trả lời",
+    "replyPlaceholder": "Nhập tin nhắn trả lời…",
+    "back": "Quay lại",
+    "newMessages": "{count} mới",
+    "errors": {
+      "busy": "Đang xử lý thread này.",
+      "reply_failed": "Không gửi được trả lời.",
+      "host_ack_timeout": "Desktop vẫn đang xử lý."
     }
   },
   "prs": {

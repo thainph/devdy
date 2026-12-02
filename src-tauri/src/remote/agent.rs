@@ -1305,6 +1305,8 @@ async fn try_authenticate_first_frame(
     let run_actions = has_feature(crate::remote::protocol::FEATURE_RUN_ACTIONS);
     let handoff = has_feature(crate::remote::protocol::FEATURE_HANDOFF);
     let radar = has_feature(crate::remote::protocol::FEATURE_RADAR);
+    let mentions = has_feature(crate::remote::protocol::FEATURE_MENTIONS);
+    let slack = has_feature(crate::remote::protocol::FEATURE_SLACK);
     tracing::info!(
         event = "remote_client_features",
         room_id = %room_id,
@@ -1317,6 +1319,8 @@ async fn try_authenticate_first_frame(
         run_actions = run_actions,
         handoff = handoff,
         radar = radar,
+        mentions = mentions,
+        slack = slack,
     );
     // A phone that just authenticated is on screen (it reports otherwise with
     // `push_visibility`).
@@ -1411,15 +1415,19 @@ async fn try_authenticate_first_frame(
         run_actions,
         handoff,
         radar,
+        mentions,
+        slack,
         push_session_tag: crate::remote::push::session_tag(&session_secret),
         live_todos: Default::default(),
         live_lists: Default::default(),
         live_pr: Default::default(),
         live_conductor: Default::default(),
+        live_mentions: Default::default(),
     });
     crate::remote::focus::start_live_todos(&ctx);
     crate::remote::live_lists::start_live_lists(&ctx);
     crate::remote::pr::start_live_pr_inbox(&ctx);
+    crate::remote::mentions::start_live_mentions(&ctx);
     *room_ctx = Some(ctx.clone());
 
     // Dispatch the first (already-decrypted) frame as a normal command.

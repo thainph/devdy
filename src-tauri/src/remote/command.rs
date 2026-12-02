@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 53] = [
+pub const ALLOW_LIST: [&str; 62] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -94,6 +94,17 @@ pub const ALLOW_LIST: [&str; 53] = [
     "handoff_run",
     // Delivery Radar snapshot list; refused unless the client advertised `radar`.
     "radar_list",
+    // GitHub mentions; refused unless the client advertised `mentions` (see MENTION_ACTIONS).
+    "mentions_list",
+    "mentions_refresh",
+    "mention_check_start",
+    "mention_dismiss",
+    // Slack threads; refused unless the client advertised `slack_threads` (see SLACK_ACTIONS).
+    "slack_threads_list",
+    "slack_thread_get",
+    "slack_thread_reply",
+    "slack_thread_refresh",
+    "slack_thread_start_session",
 ];
 
 /// The conductor-worker actions: list a conductor's workers, stop one, change
@@ -235,6 +246,45 @@ pub fn radar_action_permitted(action: &str, radar_enabled: bool) -> bool {
     radar_enabled || !is_radar_action(action)
 }
 
+/// The GitHub mention actions: allow-listed, but only for a Controller that
+/// advertised [`crate::remote::protocol::FEATURE_MENTIONS`].
+pub const MENTION_ACTIONS: [&str; 4] = [
+    "mentions_list",
+    "mentions_refresh",
+    "mention_check_start",
+    "mention_dismiss",
+];
+
+/// Whether `action` is one of the [`MENTION_ACTIONS`].
+pub fn is_mention_action(action: &str) -> bool {
+    MENTION_ACTIONS.contains(&action)
+}
+
+/// Whether a session may run `action` given its negotiated `mentions` flag.
+pub fn mention_action_permitted(action: &str, mentions_enabled: bool) -> bool {
+    mentions_enabled || !is_mention_action(action)
+}
+
+/// The Slack thread actions: allow-listed, but only for a Controller that
+/// advertised [`crate::remote::protocol::FEATURE_SLACK`].
+pub const SLACK_ACTIONS: [&str; 5] = [
+    "slack_threads_list",
+    "slack_thread_get",
+    "slack_thread_reply",
+    "slack_thread_refresh",
+    "slack_thread_start_session",
+];
+
+/// Whether `action` is one of the [`SLACK_ACTIONS`].
+pub fn is_slack_action(action: &str) -> bool {
+    SLACK_ACTIONS.contains(&action)
+}
+
+/// Whether a session may run `action` given its negotiated `slack_threads` flag.
+pub fn slack_action_permitted(action: &str, slack_enabled: bool) -> bool {
+    slack_enabled || !is_slack_action(action)
+}
+
 /// Whether `action` is in the frozen allow-list (AC-12).
 pub fn is_allowed_action(action: &str) -> bool {
     ALLOW_LIST.contains(&action)
@@ -246,7 +296,7 @@ pub fn is_allowed_action(action: &str) -> bool {
 /// Browsing costs the Controller several of these per screen (open a run: list
 /// + history + meta + usage + files). Charging them to the 30/min command
 /// budget would make normal navigation trip the abuse limiter.
-pub const READ_ONLY_ACTIONS: [&str; 24] = [
+pub const READ_ONLY_ACTIONS: [&str; 27] = [
     "request_history",
     "list_runs",
     "list_projects",
@@ -285,6 +335,13 @@ pub const READ_ONLY_ACTIONS: [&str; 24] = [
     "read_project_file",
     // Delivery Radar snapshot list (read-only; snapshots are written by the desktop).
     "radar_list",
+    // Mentions browsing. A refresh (GitHub fetches) and starting a session
+    // stay on the command budget.
+    "mentions_list",
+    // Slack thread browsing. Reply, refresh and session start stay on the
+    // command budget.
+    "slack_threads_list",
+    "slack_thread_get",
 ];
 
 /// Whether `action` only reads state (and so uses the browse budget).
@@ -636,7 +693,15 @@ mod tests {
     fn allow_list_has_no_duplicates() {
         let set: HashSet<&str> = ALLOW_LIST.iter().copied().collect();
         assert_eq!(set.len(), ALLOW_LIST.len());
-        for a in DATA_ACTIONS.iter().chain(FOCUS_ACTIONS.iter()).chain(PUSH_ACTIONS.iter()).chain(PR_ACTIONS.iter()).chain(RUN_ACTIONS.iter()) {
+        for a in DATA_ACTIONS
+            .iter()
+            .chain(FOCUS_ACTIONS.iter())
+            .chain(PUSH_ACTIONS.iter())
+            .chain(PR_ACTIONS.iter())
+            .chain(RUN_ACTIONS.iter())
+            .chain(MENTION_ACTIONS.iter())
+            .chain(SLACK_ACTIONS.iter())
+        {
             assert!(is_allowed_action(a), "{a}");
         }
     }

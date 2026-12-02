@@ -684,6 +684,98 @@ export interface RadarKind {
   snapshots: RadarSnapshotWire[]
 }
 
+// ---- GitHub Mentions ({@link FEATURE_MENTIONS}) ----
+
+/** One GitHub mention item (mirror of Host `MentionInfo`). */
+export interface MentionInfo {
+  key: string
+  account_label: string
+  account_login: string
+  /** PullRequest | Issue | Discussion */
+  kind: string
+  owner: string
+  repo: string
+  number: number | null
+  title: string
+  html_url: string
+  updated_at: string
+  /** reply | fyi | done */
+  category: string
+  answered: boolean
+  project_id: string | null
+  project_name: string | null
+  existing_run_id: string | null
+  existing_run_status: string | null
+  snippet: string | null
+  author_login: string | null
+  /** open | closed | merged */
+  state: string
+}
+
+/** The GitHub mentions list ({@link FEATURE_MENTIONS}). */
+export interface MentionListKind {
+  kind: 'mentions'
+  items: MentionInfo[]
+  fetched_at: string | null
+  refreshing: boolean
+  failed_accounts: string[]
+  error: string | null
+}
+
+// ---- Slack Threads ({@link FEATURE_SLACK}) ----
+
+/** One Slack thread summary row. */
+export interface SlackThreadSummaryInfo {
+  id: string
+  title: string
+  workspace: string | null
+  channel: string | null
+  preview: string
+  fetch_status: string
+  new_count: number
+  reply_count: number
+  updated_at: string
+  project_id: string | null
+  fetched_at: string | null
+}
+
+/** One Slack message inside a thread detail. */
+export interface SlackMessageInfo {
+  ts: string
+  author_name: string
+  text: string
+  posted_at: string
+  is_bot: boolean
+}
+
+/** Full thread detail including messages. */
+export interface SlackThreadDetailInfo {
+  id: string
+  title: string
+  workspace: string | null
+  channel: string | null
+  preview: string
+  fetch_status: string
+  new_count: number
+  reply_count: number
+  updated_at: string
+  project_id: string | null
+  fetched_at: string | null
+  messages: SlackMessageInfo[]
+}
+
+/** The Slack thread list ({@link FEATURE_SLACK}). */
+export interface SlackThreadListKind {
+  kind: 'slack_thread_list'
+  threads: SlackThreadSummaryInfo[]
+}
+
+/** A single Slack thread detail ({@link FEATURE_SLACK}). */
+export interface SlackThreadDetailKind {
+  kind: 'slack_thread_detail'
+  thread: SlackThreadDetailInfo | null
+}
+
 /** Everything the Host can send the Controller inside a sealed `stream` frame. */
 export type StreamPayload =
   | StreamKind
@@ -718,6 +810,9 @@ export type StreamPayload =
   | ProjectFileKind
   | RunAttentionKind
   | RadarKind
+  | MentionListKind
+  | SlackThreadListKind
+  | SlackThreadDetailKind
 
 /**
  * Narrow a decoded stream payload. Returns `null` for anything with an
@@ -1091,6 +1186,36 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             }),
           }
         : null
+    case 'mentions':
+      return Array.isArray(o.items)
+        ? {
+            kind: 'mentions',
+            items: (o.items as unknown[]).flatMap((i) => {
+              const m = toMentionInfo(i)
+              return m ? [m] : []
+            }),
+            fetched_at: typeof o.fetched_at === 'string' ? o.fetched_at : null,
+            refreshing: o.refreshing === true,
+            failed_accounts: Array.isArray(o.failed_accounts)
+              ? o.failed_accounts.filter((a): a is string => typeof a === 'string')
+              : [],
+            error: typeof o.error === 'string' ? o.error : null,
+          }
+        : null
+    case 'slack_thread_list':
+      return Array.isArray(o.threads)
+        ? {
+            kind: 'slack_thread_list',
+            threads: (o.threads as unknown[]).flatMap((t) => {
+              const s = toSlackThreadSummary(t)
+              return s ? [s] : []
+            }),
+          }
+        : null
+    case 'slack_thread_detail': {
+      const thread = o.thread ? toSlackThreadDetail(o.thread) : null
+      return { kind: 'slack_thread_detail', thread }
+    }
     default:
       return null
   }
@@ -1113,6 +1238,93 @@ function toConductorWorkerInfo(v: unknown): ConductorWorkerInfo | null {
     model: str(o.model),
     last_activity_at: str(o.last_activity_at),
     project_id: str(o.project_id) ?? '',
+  }
+}
+
+/** One mention row with every optional field defaulted, or null when malformed. */
+function toMentionInfo(v: unknown): MentionInfo | null {
+  if (!v || typeof v !== 'object') return null
+  const o = v as Record<string, unknown>
+  if (typeof o.key !== 'string' || typeof o.owner !== 'string' || typeof o.repo !== 'string' || typeof o.title !== 'string') {
+    return null
+  }
+  const str = (x: unknown): string => (typeof x === 'string' ? x : '')
+  const opt = (x: unknown): string | null => (typeof x === 'string' && x ? x : null)
+  return {
+    key: o.key,
+    account_label: str(o.account_label),
+    account_login: str(o.account_login),
+    kind: str(o.kind),
+    owner: o.owner,
+    repo: o.repo,
+    number: typeof o.number === 'number' ? o.number : null,
+    title: o.title,
+    html_url: str(o.html_url),
+    updated_at: str(o.updated_at),
+    category: str(o.category),
+    answered: o.answered === true,
+    project_id: opt(o.project_id),
+    project_name: opt(o.project_name),
+    existing_run_id: opt(o.existing_run_id),
+    existing_run_status: opt(o.existing_run_status),
+    snippet: opt(o.snippet),
+    author_login: opt(o.author_login),
+    state: str(o.state),
+  }
+}
+
+/** One Slack thread summary row, or null when malformed. */
+function toSlackThreadSummary(v: unknown): SlackThreadSummaryInfo | null {
+  if (!v || typeof v !== 'object') return null
+  const o = v as Record<string, unknown>
+  if (typeof o.id !== 'string' || typeof o.title !== 'string') return null
+  const str = (x: unknown): string => (typeof x === 'string' ? x : '')
+  const opt = (x: unknown): string | null => (typeof x === 'string' && x ? x : null)
+  return {
+    id: o.id,
+    title: o.title,
+    workspace: opt(o.workspace),
+    channel: opt(o.channel),
+    preview: str(o.preview),
+    fetch_status: str(o.fetch_status),
+    new_count: typeof o.new_count === 'number' ? o.new_count : 0,
+    reply_count: typeof o.reply_count === 'number' ? o.reply_count : 0,
+    updated_at: str(o.updated_at),
+    project_id: opt(o.project_id),
+    fetched_at: opt(o.fetched_at),
+  }
+}
+
+/** One Slack thread detail (with messages), or null when malformed. */
+function toSlackThreadDetail(v: unknown): SlackThreadDetailInfo | null {
+  if (!v || typeof v !== 'object') return null
+  const o = v as Record<string, unknown>
+  if (typeof o.id !== 'string' || typeof o.title !== 'string') return null
+  const str = (x: unknown): string => (typeof x === 'string' ? x : '')
+  const opt = (x: unknown): string | null => (typeof x === 'string' && x ? x : null)
+  const messages: SlackMessageInfo[] = (Array.isArray(o.messages) ? o.messages : [])
+    .filter((m): m is Record<string, unknown> => !!m && typeof m === 'object')
+    .filter((m) => typeof m.ts === 'string')
+    .map((m) => ({
+      ts: m.ts as string,
+      author_name: str(m.author_name),
+      text: str(m.text),
+      posted_at: str(m.posted_at),
+      is_bot: m.is_bot === true,
+    }))
+  return {
+    id: o.id,
+    title: o.title,
+    workspace: opt(o.workspace),
+    channel: opt(o.channel),
+    preview: str(o.preview),
+    fetch_status: str(o.fetch_status),
+    new_count: typeof o.new_count === 'number' ? o.new_count : 0,
+    reply_count: typeof o.reply_count === 'number' ? o.reply_count : 0,
+    updated_at: str(o.updated_at),
+    project_id: opt(o.project_id),
+    fetched_at: opt(o.fetched_at),
+    messages,
   }
 }
 
@@ -1337,6 +1549,16 @@ export interface CmdPayload {
     | 'handoff_run'
     // Delivery Radar (a Controller that advertised FEATURE_RADAR).
     | 'radar_list'
+    // GitHub Mentions (a Controller that advertised FEATURE_MENTIONS).
+    | 'mentions_list'
+    | 'mentions_refresh'
+    | 'mention_check_start'
+    | 'mention_dismiss'
+    // Slack Threads (a Controller that advertised FEATURE_SLACK).
+    | 'slack_threads_list'
+    | 'slack_thread_get'
+    | 'slack_thread_reply'
+    | 'slack_thread_refresh'
   /** Per-send correlation id used for Host delivery acknowledgement. */
   command_id?: string
   /** `start_run` / `send_chat_message` from the offline outbox: a stable id so
@@ -1507,6 +1729,12 @@ export const FEATURE_HANDOFF = 'handoff'
 /** Advertise Delivery Radar snapshots (`radar_list`). */
 export const FEATURE_RADAR = 'radar'
 
+/** Advertise GitHub Mentions (`mentions_*`, `mention_*`). */
+export const FEATURE_MENTIONS = 'mentions'
+
+/** Advertise Slack Threads (`slack_thread*`). */
+export const FEATURE_SLACK = 'slack_threads'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
@@ -1524,6 +1752,8 @@ export type HostFeature =
   | 'attention'
   | 'handoff'
   | 'radar'
+  | 'mentions'
+  | 'slack_threads'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -1541,6 +1771,8 @@ export const CLIENT_FEATURES: string[] = [
   FEATURE_RUN_ACTIONS,
   FEATURE_HANDOFF,
   FEATURE_RADAR,
+  FEATURE_MENTIONS,
+  FEATURE_SLACK,
 ]
 
 /**
@@ -1861,6 +2093,50 @@ export function prReviewStartCmd(key: string): CmdPayload {
  * session with the re-review prompt; the ack carries the run id. */
 export function prReviewAgainCmd(key: string): CmdPayload {
   return { kind: 'cmd', action: 'pr_review_again', item_id: key }
+}
+
+// ---- GitHub Mentions commands ({@link FEATURE_MENTIONS}) ----
+
+/** `mentions_list` — the Host's cached mention list; re-fetched behind when stale. */
+export function mentionsListCmd(): CmdPayload {
+  return { kind: 'cmd', action: 'mentions_list' }
+}
+
+/** `mentions_refresh` — fetch from GitHub now; the result is pushed. */
+export function mentionsRefreshCmd(): CmdPayload {
+  return { kind: 'cmd', action: 'mentions_refresh' }
+}
+
+/** `mention_check_start` — start an AI session for a mention. */
+export function mentionCheckStartCmd(key: string): CmdPayload {
+  return { kind: 'cmd', action: 'mention_check_start', item_id: key }
+}
+
+/** `mention_dismiss` — dismiss a mention. */
+export function mentionDismissCmd(key: string): CmdPayload {
+  return { kind: 'cmd', action: 'mention_dismiss', item_id: key }
+}
+
+// ---- Slack Threads commands ({@link FEATURE_SLACK}) ----
+
+/** `slack_threads_list` — list all tracked threads. */
+export function slackThreadsListCmd(): CmdPayload {
+  return { kind: 'cmd', action: 'slack_threads_list' }
+}
+
+/** `slack_thread_get` — get a thread's full detail with messages. */
+export function slackThreadGetCmd(id: string): CmdPayload {
+  return { kind: 'cmd', action: 'slack_thread_get', item_id: id }
+}
+
+/** `slack_thread_reply` — post a reply to a thread. */
+export function slackThreadReplyCmd(id: string, text: string): CmdPayload {
+  return { kind: 'cmd', action: 'slack_thread_reply', item_id: id, text }
+}
+
+/** `slack_thread_refresh` — re-fetch a thread's messages. */
+export function slackThreadRefreshCmd(id: string): CmdPayload {
+  return { kind: 'cmd', action: 'slack_thread_refresh', item_id: id }
 }
 
 // ---- Web Push commands ({@link FEATURE_PUSH}) ----

@@ -18,9 +18,10 @@ use crate::remote::agent::{now_unix, IdleClock, IDLE_TTL_SECS};
 use crate::remote::audit;
 use crate::remote::command::{
     data_action_permitted, focus_action_permitted, handoff_action_permitted, is_allowed_action,
-    is_conductor_action, is_data_action, is_focus_action, is_handoff_action, is_pr_action, is_push_action,
-    is_radar_action, is_run_action, map_remote_decision, pr_action_permitted, push_action_permitted,
-    radar_action_permitted, run_action_permitted, CommandRateLimiter, IdempotencyGuard, RejectReason,
+    is_conductor_action, is_data_action, is_focus_action, is_handoff_action, is_mention_action, is_pr_action,
+    is_push_action, is_radar_action, is_run_action, is_slack_action, map_remote_decision,
+    mention_action_permitted, pr_action_permitted, push_action_permitted, radar_action_permitted,
+    run_action_permitted, slack_action_permitted, CommandRateLimiter, IdempotencyGuard, RejectReason,
 };
 use crate::remote::forwarder::{
     replay_history, replay_history_page, run_log_path, send_engine_model_options, send_plan_usage,
@@ -117,6 +118,15 @@ pub struct HandlerCtx {
     ///
     /// [`FEATURE_RADAR`]: crate::remote::protocol::FEATURE_RADAR
     pub radar: bool,
+    /// The Controller browses GitHub mentions and starts sessions
+    /// ([`FEATURE_MENTIONS`]).
+    ///
+    /// [`FEATURE_MENTIONS`]: crate::remote::protocol::FEATURE_MENTIONS
+    pub mentions: bool,
+    /// The Controller browses and replies to Slack threads ([`FEATURE_SLACK`]).
+    ///
+    /// [`FEATURE_SLACK`]: crate::remote::protocol::FEATURE_SLACK
+    pub slack: bool,
     /// Tags the push subscriptions this session makes, so ending or kicking
     /// it drops them ([`crate::remote::push::session_tag`]).
     pub push_session_tag: String,
@@ -133,6 +143,9 @@ pub struct HandlerCtx {
     /// started on the first list, dropped with the context
     /// ([`crate::remote::conductor_workers::LiveConductorWorkers`]).
     pub live_conductor: std::sync::OnceLock<crate::remote::conductor_workers::LiveConductorWorkers>,
+    /// Re-pushes GitHub mentions after every fetch; dropped with the context
+    /// ([`crate::remote::mentions::start_live_mentions`]).
+    pub live_mentions: std::sync::OnceLock<crate::remote::mentions::LiveMentions>,
 }
 
 impl HandlerCtx {
@@ -423,6 +436,13 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         return;
     }
 
+    // Gate 3g: GitHub mention actions only for a Controller that negotiated them.
+    if !mention_action_permitted(action, ctx.mentions) {
+        reject(ctx, action, None, RejectReason::NotAllowed).await;
+        command_ack(ctx, &cmd, false, Some(RejectReason::NotAllowed.as_str())).await;
+        return;
+    }
+
     // Gate 3e: handoff only for a Controller that negotiated it.
     if !handoff_action_permitted(action, ctx.handoff) {
         reject(ctx, action, None, RejectReason::NotAllowed).await;
@@ -432,6 +452,13 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
 
     // Gate 3f: radar only for a Controller that negotiated it.
     if !radar_action_permitted(action, ctx.radar) {
+        reject(ctx, action, None, RejectReason::NotAllowed).await;
+        command_ack(ctx, &cmd, false, Some(RejectReason::NotAllowed.as_str())).await;
+        return;
+    }
+
+    // Gate 3h: Slack thread actions only for a Controller that negotiated them.
+    if !slack_action_permitted(action, ctx.slack) {
         reject(ctx, action, None, RejectReason::NotAllowed).await;
         command_ack(ctx, &cmd, false, Some(RejectReason::NotAllowed.as_str())).await;
         return;
@@ -473,6 +500,14 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
     }
     if is_run_action(action) {
         handle_run_action(ctx, &cmd).await;
+        return;
+    }
+    if is_mention_action(action) {
+        crate::remote::mentions::handle(ctx, &cmd).await;
+        return;
+    }
+    if is_slack_action(action) {
+        crate::remote::slack::handle(ctx, &cmd).await;
         return;
     }
 

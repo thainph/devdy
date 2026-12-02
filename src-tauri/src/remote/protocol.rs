@@ -595,6 +595,33 @@ pub enum StreamPayload {
     /// Saved board snapshots for the requested projects. Sent in response to
     /// `radar_list`; snapshots are written by the desktop radar window.
     Radar { snapshots: Vec<RadarSnapshotWire> },
+    // ---- GitHub Mentions ([`FEATURE_MENTIONS`]) ----
+    /// The user's GitHub mentions from the Host's cache. Pushed on
+    /// `mentions_list` and after every fetch.
+    Mentions {
+        items: Vec<MentionWire>,
+        /// When the list was fetched; None before the first fetch.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fetched_at: Option<String>,
+        /// A fetch is running; a fresh `mentions` follows when it ends.
+        #[serde(default)]
+        refreshing: bool,
+        /// Labels of the accounts whose fetch failed.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed_accounts: Vec<String>,
+        /// The last fetch failed (a short code, never the error text).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    // ---- Slack Threads ([`FEATURE_SLACK`]) ----
+    /// The Slack threads list; pushed on `slack_threads_list`.
+    SlackThreadList {
+        threads: Vec<SlackThreadSummaryWire>,
+    },
+    /// One Slack thread's full detail; pushed on `slack_thread_get`.
+    SlackThreadDetail {
+        thread: Option<SlackThreadDetailWire>,
+    },
 }
 
 /// One worker of a conductor as the Controller sees it. Run metadata only —
@@ -669,6 +696,82 @@ pub struct PrInboxInfo {
     pub existing_run_status: Option<String>,
     /// New commits landed after that review fetched the PR.
     pub updated_since_review: bool,
+}
+
+/// One GitHub mention as the Controller sees it (no account / repo ids).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MentionWire {
+    /// `{account_id}:{thread_id}` — what `mention_check_start` / `mention_dismiss` send back as `item_id`.
+    pub key: String,
+    pub account_label: String,
+    pub account_login: String,
+    /// `PullRequest` | `Issue` | `Discussion`
+    pub kind: String,
+    pub owner: String,
+    pub repo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u64>,
+    pub title: String,
+    pub html_url: String,
+    pub updated_at: String,
+    /// `reply` | `fyi` | `done`
+    pub category: String,
+    pub answered: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    /// The "Check with AI" session for this mention, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_run_status: Option<String>,
+    /// Snippet of the trigger comment body, for preview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_login: Option<String>,
+    /// `open` | `closed` | `merged`
+    pub state: String,
+}
+
+/// One Slack thread as the Controller sees it (a subset of `SlackThreadSummary`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SlackThreadSummaryWire {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    pub preview: String,
+    pub fetch_status: String,
+    pub new_count: i64,
+    pub reply_count: i64,
+    pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_at: Option<String>,
+}
+
+/// One Slack message as the Controller sees it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SlackMessageWire {
+    pub ts: String,
+    pub author_name: String,
+    /// Translated text when available, otherwise the raw text.
+    pub text: String,
+    pub posted_at: String,
+    pub is_bot: bool,
+}
+
+/// A Slack thread's full detail pushed by `slack_thread_get`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SlackThreadDetailWire {
+    #[serde(flatten)]
+    pub summary: SlackThreadSummaryWire,
+    pub messages: Vec<SlackMessageWire>,
 }
 
 /// One todo as the Controller sees it — no Focus fields (priority, estimate,
@@ -829,8 +932,8 @@ pub const FEATURE_CONDUCTOR_WORKERS: &str = "conductor_workers";
 /// `deny_always`) from a Controller, Web Push, the Focus settings and the PR
 /// inbox, runs' read state (`seen_at` + `run_seen`), conductor workers, the
 /// file viewer, history paging, run lifecycle actions, liveness notices,
-/// engine handoff and the Delivery Radar.
-pub const HOST_FEATURES: [&str; 14] = [
+/// engine handoff, the Delivery Radar, GitHub mentions and Slack threads.
+pub const HOST_FEATURES: [&str; 16] = [
     "data",
     "inbox",
     "remember",
@@ -845,6 +948,8 @@ pub const HOST_FEATURES: [&str; 14] = [
     "attention",
     FEATURE_HANDOFF,
     FEATURE_RADAR,
+    FEATURE_MENTIONS,
+    FEATURE_SLACK,
 ];
 
 /// Host feature: `request_history` / `open_run` accept a [`HistoryCursor`] and
@@ -881,6 +986,15 @@ pub const FEATURE_HANDOFF: &str = "handoff";
 /// Feature flag a Controller advertises to read the Delivery Radar snapshots
 /// (`radar_list`). Without it that action is refused.
 pub const FEATURE_RADAR: &str = "radar";
+
+/// Feature flag a Controller advertises to browse GitHub mentions and start
+/// "Check with AI" sessions (`mentions_*`, `mention_*`). Without it those
+/// actions are refused.
+pub const FEATURE_MENTIONS: &str = "mentions";
+
+/// Feature flag a Controller advertises to browse and reply to Slack threads
+/// (`slack_*`). Without it those actions are refused.
+pub const FEATURE_SLACK: &str = "slack_threads";
 
 
 /// One slash command exposed to the Controller's composer palette.
@@ -1212,7 +1326,9 @@ mod tests {
                 "run_actions",
                 "attention",
                 "handoff",
-                "radar"
+                "radar",
+                "mentions",
+                "slack_threads"
             ])
         );
     }

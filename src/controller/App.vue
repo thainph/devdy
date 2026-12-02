@@ -24,6 +24,8 @@ import TodoView from './components/TodoView.vue'
 import TodoEditorView from './components/TodoEditorView.vue'
 import FocusSettingsView from './components/FocusSettingsView.vue'
 import PrInboxView from './components/PrInboxView.vue'
+import MentionsView from './components/MentionsView.vue'
+import SlackThreadsView from './components/SlackThreadsView.vue'
 import NoteListView from './components/NoteListView.vue'
 import RadarView from './components/RadarView.vue'
 import NoteEditorView from './components/NoteEditorView.vue'
@@ -34,7 +36,7 @@ import ConnectionBadge from './components/ConnectionBadge.vue'
 import SettingsMenuView from './components/SettingsMenuView.vue'
 import PushSettingsView from './components/PushSettingsView.vue'
 import ThemeSettingsView from './components/ThemeSettingsView.vue'
-import { ChevronLeft, BarChart2 } from 'lucide-vue-next'
+import { BarChart2, Bell, ChevronLeft, MessageSquareDashed } from 'lucide-vue-next'
 import { isToggleGroup, type SettingsPage } from './settingsMenu'
 import ProjectPickerSheet from './components/ProjectPickerSheet.vue'
 import { concreteProject, rememberProject, validScope } from '@/lib/controllerProjectScope'
@@ -54,6 +56,8 @@ import {
   runOpenFromSearch,
   withoutRunOpen,
 } from '@/lib/remotePush'
+import { createMentionsStore } from './mentionsStore'
+import { createSlackStore } from './slackStore'
 import BottomTabBar, { type ControllerTab } from './components/BottomTabBar.vue'
 import GlobalToast from './components/GlobalToast.vue'
 import MoreSheet, { type MoreEntry } from './components/MoreSheet.vue'
@@ -104,6 +108,8 @@ import {
   sendTurnCmd,
   setRunMetaCmd,
   type CmdPayload,
+  FEATURE_MENTIONS,
+  FEATURE_SLACK,
   type NoteSummary,
   type QuestionAnswers,
   type RadarSnapshotWire,
@@ -145,6 +151,20 @@ const files = createFileStore(
   () => hostHas(conn.value?.state.hostFeatures.value ?? null, 'file_read'),
 )
 provide(FILE_STORE_KEY, files)
+/** A mentions action's refusal. */
+function describeMentionsError(reason: string | null): string {
+  if (reason && te(`controller.mentions.errors.${reason}`)) return t(`controller.mentions.errors.${reason}`)
+  return errors.describe(reason)
+}
+/** A slack action's refusal. */
+function describeSlackError(reason: string | null): string {
+  if (reason && te(`controller.slack.errors.${reason}`)) return t(`controller.slack.errors.${reason}`)
+  return errors.describe(reason)
+}
+// GitHub Mentions tab (host feature `mentions`).
+const mentions = createMentionsStore((cmd, onAck) => conn.value?.sendCommand(cmd, onAck) ?? false, describeMentionsError)
+// Slack Threads tab (host feature `slack_threads`).
+const slack = createSlackStore((cmd, onAck) => conn.value?.sendCommand(cmd, onAck) ?? false, describeSlackError)
 const noteEditorOpen = ref(false)
 // The todo editor: closed (null), a new todo (`todo: null`) or an existing one.
 const todoEditor = ref<{ todo: TodoInfo | null; today: string } | null>(null)
@@ -244,9 +264,19 @@ const hasAttention = computed(() => hostHas(hostFeatures.value, 'attention'))
 const hasHandoff = computed(() => hostHas(hostFeatures.value, 'handoff'))
 // The Host serves Delivery Radar snapshots (radar_list).
 const hasRadar = computed(() => hostHas(hostFeatures.value, 'radar'))
-// Extra More-sheet entries for gated features (C7 Radar).
+// The Host serves GitHub Mentions.
+const hasMentions = computed(() => hostHas(hostFeatures.value, FEATURE_MENTIONS as 'mentions'))
+// The Host serves Slack Threads.
+const hasSlack = computed(() => hostHas(hostFeatures.value, FEATURE_SLACK as 'slack_threads'))
+// Extra More-sheet entries for gated features (C2 Mentions, C4 Slack, C7 Radar).
 const moreExtraEntries = computed<MoreEntry[]>(() => {
   const entries: MoreEntry[] = []
+  if (hasMentions.value) {
+    entries.push({ id: 'mentions', icon: Bell, label: t('controller.more.mentions'), tab: 'mentions' })
+  }
+  if (hasSlack.value) {
+    entries.push({ id: 'slack', icon: MessageSquareDashed, label: t('controller.more.slack'), tab: 'slack' })
+  }
   if (hasRadar.value) {
     entries.push({ id: 'radar', icon: BarChart2, label: t('controller.radar.moreLabel'), tab: 'radar' })
   }
@@ -261,6 +291,8 @@ const hiddenTabs = computed<ControllerTab[]>(() => {
   // A tab that is new to the Host stays hidden until it says it has it.
   const hidden: ControllerTab[] = hasPr.value ? [] : ['pr']
   if (hostFeatures.value !== null && !hasData.value) hidden.push(...DATA_TABS)
+  // mentions and slack only appear in More sheet — always hide from bottom bar.
+  hidden.push('mentions', 'slack')
   return hidden
 })
 watch(hiddenTabs, (hidden) => {
@@ -646,6 +678,8 @@ function startConnection(secret: SecretSource | null): void {
   prs.reset()
   conductors.reset()
   files.reset()
+  mentions.reset()
+  slack.reset()
   running.value = false
   sending.value = false
   const c = new ControllerConnection(link.value, secret, (p) => {
@@ -662,6 +696,8 @@ function startConnection(secret: SecretSource | null): void {
       }
     }
     files.apply(p)
+    mentions.apply(p)
+    slack.apply(p)
     if (p.kind === 'appearance') setAppearance(p)
   })
   c.historyCursorFor = (id) => store.historyQuery(id)
@@ -687,6 +723,8 @@ function disconnect(): void {
   prs.reset()
   conductors.reset()
   files.reset()
+  mentions.reset()
+  slack.reset()
   noteEditorOpen.value = false
   todoEditor.value = null
   link.value = null
@@ -970,6 +1008,8 @@ function onTab(next: ControllerTab): void {
   if (next !== tab.value) {
     data.clearError()
     prs.clearError()
+    mentions.clearError()
+    slack.clearError()
   }
   // Leaving the tab, or tapping Setting again, lands back on its menu.
   settingsPage.value = null
@@ -984,7 +1024,13 @@ function onTab(next: ControllerTab): void {
     // Live statuses of the review sessions come from the run list.
     refreshRuns()
     prs.load()
-  } else if (next === 'radar') loadRadar()
+  } else if (next === 'radar') {
+    loadRadar()
+  } else if (next === 'mentions') {
+    mentions.load()
+  } else if (next === 'slack') {
+    slack.load()
+  }
 }
 
 // ── tab header ──────────────────────────────────────────────────────────────
@@ -999,6 +1045,8 @@ const TAB_TITLES: Record<ControllerTab, string> = {
   note: 'controller.notes.title',
   project: 'controller.projectToggles.title',
   radar: 'controller.radar.title',
+  mentions: 'controller.mentions.title',
+  slack: 'controller.slack.title',
 }
 const SETTINGS_TITLES: Record<SettingsPage, string> = {
   mcp: 'controller.projectToggles.mcp',
@@ -1058,6 +1106,7 @@ const headerProjectId = computed<string | null>(() => {
 /** The header's project label, or undefined where the screen has no project. */
 const headerScope = computed<string | undefined>(() => {
   if (tab.value === 'inbox') return undefined
+  if (tab.value === 'mentions' || tab.value === 'slack') return undefined
   if (tab.value !== 'runs' && tab.value !== 'pr' && !hasData.value) return undefined
   if (tab.value === 'project' && !isToggleGroup(settingsPage.value)) return undefined
   const id = headerProjectId.value
@@ -1069,6 +1118,8 @@ function refreshAll(): void {
   syncInbox()
   refreshRuns()
   if (hasPr.value) prs.reload()
+  if (hasMentions.value) mentions.reload()
+  if (hasSlack.value) slack.reload()
   if (hasData.value) {
     loadTodoTab()
     data.loadNotes()
@@ -1483,6 +1534,25 @@ async function onPrReview(key: string, again: boolean): Promise<void> {
   refreshRuns()
 }
 
+/** Start an AI check session for a GitHub mention. Opens the session when it already exists. */
+async function onMentionCheckStart(key: string): Promise<void> {
+  const item = mentions.state.items?.find((m) => m.key === key)
+  if (item?.existing_run_id) {
+    openRun(item.existing_run_id)
+    return
+  }
+  const runId = await mentions.checkStart(key)
+  if (!runId) return
+  refreshRuns()
+}
+
+/** Send a reply to a Slack thread. */
+async function onSlackReply(id: string, text: string): Promise<void> {
+  await slack.reply(id, text)
+  // Re-fetch the thread so the new message appears.
+  slack.get(id)
+}
+
 /** Re-pull the saved prompt library (it is edited on the desktop). */
 function onRequestSavedPrompts(): void {
   conn.value?.sendCommand(listSavedPromptsCmd())
@@ -1659,6 +1729,40 @@ watch(
         @review-again="(key) => onPrReview(key, true)"
         @open="openRun"
         @clear-error="prs.clearError()"
+      />
+      <MentionsView
+        v-else-if="tab === 'mentions'"
+        :items="mentions.state.items"
+        :runs="store.state.runList"
+        :refreshing="mentions.state.refreshing"
+        :fetched-at="mentions.state.fetchedAt"
+        :failed-accounts="mentions.state.failedAccounts"
+        :fetch-error="mentions.state.fetchError"
+        :failed="mentions.state.loadFailed"
+        :busy="mentions.state.busy"
+        :error="mentions.state.error"
+        @refresh="mentions.refresh()"
+        @retry="mentions.load()"
+        @check-start="(key) => onMentionCheckStart(key)"
+        @open="openRun"
+        @clear-error="mentions.clearError()"
+      />
+      <SlackThreadsView
+        v-else-if="tab === 'slack'"
+        :threads="slack.state.threads"
+        :detail="slack.state.detail"
+        :detail-id="slack.state.detailId"
+        :detail-failed="slack.state.detailFailed"
+        :failed="slack.state.loadFailed"
+        :busy="slack.state.busy"
+        :error="slack.state.error"
+        @load="slack.load()"
+        @get="(id) => slack.get(id)"
+        @reply="(id, text) => onSlackReply(id, text)"
+        @refresh="(id) => slack.refresh(id)"
+        @retry="slack.load()"
+        @back="slack.back()"
+        @clear-error="slack.clearError()"
       />
       <TodoView
         v-else-if="tab === 'todo'"
