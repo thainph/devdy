@@ -1,6 +1,6 @@
 [package]
 name = "devdy"
-version = "1.2.0"
+version = "1.3.0"
 description = "AI coding agent for developers"
 authors = ["thainph"]
 edition = "2021"
