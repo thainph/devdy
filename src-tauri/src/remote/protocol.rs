@@ -547,6 +547,20 @@ pub enum StreamPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device_events: Option<crate::remote::push::coalesce::PushEvents>,
     },
+    // ---- Liveness notices (host feature `"attention"`) ----
+    /// A watchdog liveness notice for a run. `active: false` = clear the notice
+    /// for `key`; the other fields are absent on a clear.
+    RunAttention {
+        run_id: String,
+        key: String,
+        active: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none", rename = "notice_kind")]
+        kind: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        params: Option<serde_json::Value>,
+    },
     // ---- PR inbox ([`FEATURE_PR`]) ----
     /// The PRs waiting for the user's review (the desktop PR Inbox), from the
     /// Host's inbox cache. Pushed on `pr_inbox_list` and after every fetch.
@@ -799,8 +813,8 @@ pub const FEATURE_CONDUCTOR_WORKERS: &str = "conductor_workers";
 /// screens, the Inbox's `list_pending`, Always (`allow_always` /
 /// `deny_always`) from a Controller, Web Push, the Focus settings and the PR
 /// inbox, runs' read state (`seen_at` + `run_seen`), conductor workers, the
-/// file viewer, history paging and run lifecycle actions.
-pub const HOST_FEATURES: [&str; 11] = [
+/// file viewer, history paging, run lifecycle actions and liveness notices.
+pub const HOST_FEATURES: [&str; 12] = [
     "data",
     "inbox",
     "remember",
@@ -812,6 +826,7 @@ pub const HOST_FEATURES: [&str; 11] = [
     "file_read",
     FEATURE_HISTORY_PAGING,
     FEATURE_RUN_ACTIONS,
+    "attention",
 ];
 
 /// Host feature: `request_history` / `open_run` accept a [`HistoryCursor`] and
@@ -1160,7 +1175,8 @@ mod tests {
                 "conductor_workers",
                 "file_read",
                 "history_paging",
-                "run_actions"
+                "run_actions",
+                "attention"
             ])
         );
     }

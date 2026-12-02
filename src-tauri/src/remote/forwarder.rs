@@ -129,6 +129,16 @@ fn to_payload(ev: RemoteRunEvent) -> StreamPayload {
                 remembered: None,
             }
         }
+        RemoteRunEvent::Attention { run_id, key, active, kind, message, params } => {
+            StreamPayload::RunAttention {
+                run_id,
+                key,
+                active,
+                kind: active.then(|| kind).filter(|k| !k.is_empty()),
+                message: active.then(|| message).filter(|m| !m.is_empty()),
+                params: active.then(|| params),
+            }
+        }
     }
 }
 

@@ -37,6 +37,8 @@ const props = defineProps<{
   projects: ProjectInfo[]
   /** Run ids awaiting a permission decision. */
   pendingRunIds: string[]
+  /** Run ids with active liveness attention notices. */
+  attentionRunIds?: Set<string>
   /** Project being browsed; null shows the project list. Owned by the parent. */
   selectedProjectId: string | null
   /** Whether the Host has negotiated FEATURE_RUN_ACTIONS. */
@@ -274,6 +276,10 @@ const STATUS_TONE = {
           >
             <AlertTriangle class="h-3 w-3" :stroke-width="2" />
           </span>
+          <span
+            v-else-if="attentionRunIds?.has(run.id)"
+            class="shrink-0 h-2 w-2 rounded-full bg-warning"
+          />
           <Pin
             v-if="run.pinned"
             class="shrink-0 h-3.5 w-3.5 text-subtle-foreground"

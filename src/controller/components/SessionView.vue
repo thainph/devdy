@@ -21,6 +21,7 @@ import ControllerHeader from './ControllerHeader.vue'
 import ControllerPermissionPrompt from './ControllerPermissionPrompt.vue'
 import HeaderButton from './HeaderButton.vue'
 import RunActionSheet from './RunActionSheet.vue'
+import RunAttentionBanner from './RunAttentionBanner.vue'
 import SessionComposer, { type ComposerTurn } from './SessionComposer.vue'
 import SessionStatusStrip from './SessionStatusStrip.vue'
 import { useViewport } from '../composables/useViewport'
@@ -30,7 +31,7 @@ import type { RateLimitWindows } from '@/stores/liveRuns'
 import type { ConnStatus } from '../connection'
 import type {
   ClaudeAccountChoice, ClaudeAccountUsage, FetchedModel, PlanBudget, QuestionAnswers,
-  RemoteDecision, RunInfo, SavedPromptInfo, SlashCommand,
+  RemoteDecision, RunAttentionNotice, RunInfo, SavedPromptInfo, SlashCommand,
 } from '../protocol'
 import type { OutboxEntry } from '../outbox'
 // B3: open files / changed files (state in the injected file store).
@@ -106,6 +107,8 @@ const props = defineProps<{
   hasRunActions?: boolean
   /** Whether the Host supports editing and resending messages. */
   canEditMessages?: boolean
+  /** Active liveness notices for the run currently on screen. */
+  attention: RunAttentionNotice[]
 }>()
 
 const emit = defineEmits<{
@@ -117,6 +120,7 @@ const emit = defineEmits<{
   openInbox: []
   clearNotice: []
   cancelOutbox: [id: string]
+  stopAttention: []
   'update:engine': [value: string]
   'update:model': [value: string]
   'update:permissionMode': [value: string]
@@ -374,6 +378,9 @@ onUnmounted(() => {
       @clear-notice="emit('clearNotice')"
       @open-inbox="emit('openInbox')"
     />
+
+    <!-- B2: liveness attention (watchdog notices) right under the status strip. -->
+    <RunAttentionBanner :notices="attention" @stop="emit('stopAttention')" />
 
     <!-- Stream -->
     <div class="relative flex-1 min-h-0 flex flex-col">

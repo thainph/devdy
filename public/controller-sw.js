@@ -107,6 +107,7 @@ self.addEventListener('push', (event) => {
   // Every push must show a notification (iOS revokes a subscription whose
   // pushes stay silent), so a payload we cannot read still gets a generic one.
   const n = composeNotification(data, self.navigator && self.navigator.language)
+  const runId = !n.focus && data && typeof data.run_id === 'string' ? data.run_id : null
   const shown = self.registration.showNotification(n.title, {
     body: n.body,
     // Run summaries replace each other; each todo's reminder has its own slot.
@@ -114,7 +115,7 @@ self.addEventListener('push', (event) => {
     renotify: true,
     icon: '/pwa-icon-192.png',
     badge: '/pwa-icon-192.png',
-    data: n.focus ? { url: focusUrl(n.focus.todoId), focus: n.focus } : { url: APP_URL },
+    data: n.focus ? { url: focusUrl(n.focus.todoId), focus: n.focus } : { url: APP_URL, run_id: runId },
   })
   const nav = self.navigator
   // The app badge counts waiting prompts; a reminder leaves it alone.
@@ -132,14 +133,22 @@ self.addEventListener('notificationclick', (event) => {
   event.notification.close()
   const data = event.notification.data
   const focus = data && data.focus ? data.focus : null
+  const runId = !focus && data && typeof data.run_id === 'string' ? data.run_id : null
+  const newWindowUrl = focus
+    ? focusUrl(focus.todoId)
+    : runId
+      ? `${APP_URL}?run=${encodeURIComponent(runId)}`
+      : APP_URL
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
       const open = list.find((c) => new URL(c.url).pathname === APP_URL)
       if (open) {
-        open.postMessage(focus ? { type: 'devdy:open-todo', todo_id: focus.todoId } : { type: 'devdy:open-inbox' })
+        if (focus) open.postMessage({ type: 'devdy:open-todo', todo_id: focus.todoId })
+        else if (runId) open.postMessage({ type: 'devdy:open-run', run_id: runId })
+        else open.postMessage({ type: 'devdy:open-inbox' })
         return open.focus()
       }
-      return self.clients.openWindow(focus ? focusUrl(focus.todoId) : APP_URL)
+      return self.clients.openWindow(newWindowUrl)
     }),
   )
 })

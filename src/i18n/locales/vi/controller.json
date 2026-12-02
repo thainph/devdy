@@ -60,7 +60,15 @@
     "newest": "Mới nhất",
     "loadingHistory": "Đang tải lịch sử…",
     "disconnectedRetrying": "Mất kết nối — đang thử lại…",
-    "moreActions": "Thêm thao tác"
+    "moreActions": "Thêm thao tác",
+    "attentionQuiet": "Không có hoạt động trong {mins} phút — có thể bị kẹt. Dừng lại nếu đáng lẽ đã xong.",
+    "attentionLongTool": "{tool} đang chạy {mins} phút. Dừng lại nếu đáng lẽ đã xong.",
+    "attentionUnresponsive": "Session bridge không phản hồi trong {mins} phút. Dừng lại nếu không tự phục hồi.",
+    "attentionUnmonitored": "Không có hoạt động trong {mins} phút (không thể báo cáo tình trạng). Dừng lại nếu đáng lẽ đã xong.",
+    "attentionInputStalled": "Phiên không đọc đầu vào. Dừng lại nếu không tự phục hồi.",
+    "attentionNotStarted": "Phiên chưa khởi động sau {secs} giây. Dừng và thử lại.",
+    "attentionPermissionWaiting": "Quyền cho {tool} đang chờ {mins} phút. Phiên tạm dừng cho đến khi được trả lời.",
+    "attentionStop": "Dừng"
   },
   "strip": {
     "toggleDetails": "Hiện/ẩn thông tin kết nối",

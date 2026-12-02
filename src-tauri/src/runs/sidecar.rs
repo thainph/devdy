@@ -833,12 +833,32 @@ pub async fn drain_sidecar(
                             "message": msg, "params": notice.params(), "active": true,
                         }),
                     );
+                    if let Some(b) = bus {
+                        b.publish(crate::remote::RemoteRunEvent::Attention {
+                            run_id: run_id.to_string(),
+                            key: notice.key(),
+                            active: true,
+                            kind: notice.kind().to_string(),
+                            message: msg,
+                            params: notice.params(),
+                        });
+                    }
                 }
                 LivenessAction::Clear { key } => {
                     let _ = app.emit(
                         &format!("run:attention:{}", run_id),
                         serde_json::json!({ "run_id": run_id, "key": key, "active": false }),
                     );
+                    if let Some(b) = bus {
+                        b.publish(crate::remote::RemoteRunEvent::Attention {
+                            run_id: run_id.to_string(),
+                            key: key.clone(),
+                            active: false,
+                            kind: String::new(),
+                            message: String::new(),
+                            params: serde_json::Value::Null,
+                        });
+                    }
                 }
                 LivenessAction::RemindPermission { request_id } => {
                     let _ = app.emit(

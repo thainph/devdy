@@ -655,6 +655,23 @@ export interface ConductorWorkersKind {
   workers: ConductorWorkerInfo[]
 }
 
+/** One liveness notice from the Host watchdog for a run. */
+export interface RunAttentionNotice {
+  key: string
+  kind: string
+  message: string
+  params: { mins?: number; secs?: number; tool?: string }
+}
+
+/** `run_attention` — a watchdog liveness notice or clear (host feature `attention`). */
+export interface RunAttentionKind {
+  kind: 'run_attention'
+  run_id: string
+  key: string
+  active: boolean
+  notice: RunAttentionNotice | null
+}
+
 /** Everything the Host can send the Controller inside a sealed `stream` frame. */
 export type StreamPayload =
   | StreamKind
@@ -687,6 +704,7 @@ export type StreamPayload =
   | PrInboxKind
   | ConductorWorkersKind
   | ProjectFileKind
+  | RunAttentionKind
 
 /**
  * Narrow a decoded stream payload. Returns `null` for anything with an
@@ -1030,6 +1048,24 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
         error: s(o.error),
       }
     }
+    case 'run_attention':
+      if (typeof o.run_id !== 'string' || typeof o.key !== 'string') return null
+      return {
+        kind: 'run_attention',
+        run_id: o.run_id,
+        key: o.key,
+        active: o.active === true,
+        notice: o.active === true && typeof o.notice_kind === 'string'
+          ? {
+              key: o.key,
+              kind: o.notice_kind,
+              message: typeof o.message === 'string' ? o.message : '',
+              params: o.params && typeof o.params === 'object'
+                ? (o.params as RunAttentionNotice['params'])
+                : {},
+            }
+          : null,
+      }
     default:
       return null
   }
@@ -1444,6 +1480,7 @@ export type HostFeature =
   | 'file_read'
   | 'history_paging'
   | 'run_actions'
+  | 'attention'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {

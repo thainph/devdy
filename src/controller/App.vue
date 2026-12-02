@@ -44,7 +44,15 @@ import { createPushStore } from './pushStore'
 import { createPrStore } from './prStore'
 import { CONDUCTOR_STRIP_KEY, createConductorStore } from './conductorStore'
 import { createFileStore, FILE_STORE_KEY } from './fileStore'
-import { focusOpenFromMessage, focusOpenFromSearch, withoutFocusOpen, type FocusOpen } from '@/lib/remotePush'
+import {
+  focusOpenFromMessage,
+  focusOpenFromSearch,
+  withoutFocusOpen,
+  type FocusOpen,
+  runOpenFromMessage,
+  runOpenFromSearch,
+  withoutRunOpen,
+} from '@/lib/remotePush'
 import BottomTabBar, { type ControllerTab } from './components/BottomTabBar.vue'
 import GlobalToast from './components/GlobalToast.vue'
 import MoreSheet from './components/MoreSheet.vue'
@@ -200,6 +208,8 @@ const hasRunActions = computed(() => hostHas(hostFeatures.value, 'run_actions'))
 // The Host keeps runs' read state (`seen_at`, `run_seen`): the Inbox's dots.
 const hasSeen = computed(() => hostHas(hostFeatures.value, 'seen'))
 const hasConductorWorkers = computed(() => hostHas(hostFeatures.value, 'conductor_workers'))
+// The Host forwards liveness attention notices (watchdog warnings).
+const hasAttention = computed(() => hostHas(hostFeatures.value, 'attention'))
 // Setting stays: it also holds this phone's look, notifications and Disconnect.
 // 'note' is now in the More sheet and not a primary tab; only 'todo' is gated.
 const DATA_TABS: ControllerTab[] = ['todo']
@@ -755,13 +765,18 @@ function onVisibility(): void {
 }
 document.addEventListener('visibilitychange', onVisibility)
 
-// A tapped notification (service worker → open window): show the Inbox.
+// A tapped notification (service worker → open window): show the Inbox or a run.
 function onWorkerMessage(e: MessageEvent): void {
   const msg = e.data as { type?: unknown } | null
   if (msg?.type === 'devdy:open-inbox' && phase.value === 'session') openInbox()
   // A reminder: its todo (handled once the session is usable).
   const open = focusOpenFromMessage(msg)
   if (open) focusOpen.value = open
+  // A tapped run-summary push: open that run directly.
+  const openRunId = runOpenFromMessage(msg)
+  if (openRunId && phase.value === 'session') {
+    if (runId.value !== openRunId) openRun(openRunId)
+  }
   // The browser rotated the push subscription: re-sync it with the Host.
   if (msg?.type === 'devdy:subscription-changed' && hasPush.value) void push.refresh()
 }
@@ -774,6 +789,11 @@ navigator.serviceWorker?.addEventListener('message', onWorkerMessage)
 // editor as soon as a fresh list has it.
 const focusOpen = ref<FocusOpen | null>(focusOpenFromSearch(window.location.search))
 if (focusOpen.value) history.replaceState(history.state, '', withoutFocusOpen(window.location.href))
+
+// A tapped run-summary notification opened a new window with ?run=<id>.
+// Consume it once; a reload must not re-open the same run.
+let bootRunId: string | null = runOpenFromSearch(window.location.search)
+if (bootRunId) history.replaceState(history.state, '', withoutRunOpen(window.location.href))
 let focusOpenWait: { todoId: string; todos: unknown } | null = null
 watch(
   () =>
@@ -918,6 +938,14 @@ function refreshAll(): void {
 
 const pushOn = computed(() => push.ui() === 'on')
 
+// Attention notices: only surfaced when the host has the `attention` feature.
+const attentionRunIds = computed(() =>
+  hasAttention.value ? new Set(Object.keys(store.state.attentionByRun)) : new Set<string>(),
+)
+const activeRunAttention = computed(() =>
+  hasAttention.value ? (store.state.attentionByRun[runId.value ?? ''] ?? []) : [],
+)
+
 /** Open the Inbox from a session (the "another run needs you" banner). */
 function openInbox(): void {
   tab.value = 'inbox'
@@ -944,8 +972,16 @@ watch(
       landOnLinkRun,
     })
     landOnLinkRun = false
-    if (plan.show) store.setActiveRun(plan.show)
-    if (plan.reopen) c.openRun(plan.reopen, store.historyQuery(plan.reopen))
+    // A notification tap opened a new window with ?run=<id>: land there once,
+    // as a tap in the list would (a Back layer, paged history).
+    const brid = bootRunId
+    bootRunId = null
+    if (brid) {
+      openRun(brid)
+    } else {
+      if (plan.show) store.setActiveRun(plan.show)
+      if (plan.reopen) c.openRun(plan.reopen, store.historyQuery(plan.reopen))
+    }
     syncInbox()
     if (hasData.value) data.reload()
     if (hasPr.value) prs.reload()
@@ -1184,6 +1220,12 @@ function onCancel(): void {
   if (!conn.value?.sendCommand(cancelRunCmd(id))) warnNotSent()
 }
 
+function onStopAttention(): void {
+  const id = runId.value
+  if (!id) return
+  if (!conn.value?.sendCommand(cancelRunCmd(id))) warnNotSent()
+}
+
 /** Answer one prompt. It stays on screen until the Host confirms the
  * sidecar/broker accepted it (`permission_resolved`). */
 function respond(req: PermissionRequest, decision: RemoteDecision, answers?: QuestionAnswers): void {
@@ -1295,6 +1337,7 @@ function onRequestSavedPrompts(): void {
         :allow-always="hasRemember"
         :worker-parents="workerParents"
         :worker-titles="workerTitles"
+        :attention-run-ids="attentionRunIds"
         @decide="respond"
         @answer="(req, answers) => respond(req, 'allow_once', answers)"
         @open="openRun"
@@ -1305,6 +1348,7 @@ function onRequestSavedPrompts(): void {
         :runs="store.state.runList"
         :projects="store.state.projectList"
         :pending-run-ids="Object.keys(store.state.pendingByRun)"
+        :attention-run-ids="attentionRunIds"
         :selected-project-id="browserProjectId"
         @update:selected-project-id="setScope"
         :has-run-actions="hasRunActions"
@@ -1459,6 +1503,7 @@ function onRequestSavedPrompts(): void {
     :running="running"
     :pending="pending"
     :pending-elsewhere="pendingElsewhere"
+    :attention="activeRunAttention"
     :render-text="renderText"
     :slash-commands="store.state.slashCommands"
     :saved-prompts="store.state.savedPrompts"
@@ -1482,6 +1527,7 @@ function onRequestSavedPrompts(): void {
     :outbox-entries="outboxEntries"
     @send="onSend"
     @cancel="onCancel"
+    @stop-attention="onStopAttention"
     @decide="onDecide"
     @answer="onAnswer"
     @back="onSessionBack"

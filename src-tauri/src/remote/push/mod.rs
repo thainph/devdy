@@ -241,12 +241,15 @@ async fn sleep_until(at: Option<Instant>) {
 async fn dispatch(hub: PushHub, db: Db, bus: RemoteBus) {
     let mut rx = bus.subscribe();
     hub.away_only.store(store::away_only(&db).await, Ordering::SeqCst);
-    let (tx, work) = mpsc::unbounded_channel::<BurstCounts>();
+    let (tx, work) = mpsc::unbounded_channel::<(BurstCounts, Option<String>)>();
     // Ends by itself once `tx` is dropped with this task.
     tokio::spawn(flush_worker(hub.clone(), db, work));
     let mut co = Coalescer::new(COALESCE_WINDOW);
     let mut holder = Holder::default();
     let mut desk = DeskGate::default();
+    // Track whether the current coalescer burst came from one run (`Some(id)`)
+    // or multiple (`None`). Used to include the run id in single-run pushes.
+    let mut burst_run: Option<String> = None;
     // Kept across iterations: the bus is busy (every output line wakes this
     // loop), so a deadline recomputed each pass would never arrive.
     let mut recheck: Option<Instant> = None;
@@ -274,10 +277,22 @@ async fn dispatch(hub: PushHub, db: Db, bus: RemoteBus) {
                     Ok(ev) => {
                         if let Some(kind) = kind_of(&ev) {
                             settle(&mut holder, &mut desk);
+                            let ev_run = ev.run_id().to_string();
                             // On screen, the phone shows it live.
                             if hub.is_suppressed() {
                                 holder.hold(kind);
                             } else {
+                                // Track whether the burst is single-run. The
+                                // deadline being None means this is the first
+                                // event in a fresh burst.
+                                if co.deadline().is_none() {
+                                    burst_run = Some(ev_run);
+                                } else {
+                                    // A second run → multi-run; None signals that.
+                                    if burst_run.as_deref() != Some(ev.run_id()) {
+                                        burst_run = None;
+                                    }
+                                }
                                 co.note(kind, Instant::now());
                             }
                         }
@@ -291,18 +306,26 @@ async fn dispatch(hub: PushHub, db: Db, bus: RemoteBus) {
             }
             _ = sleep_until(due) => {
                 settle(&mut holder, &mut desk);
-                co.take_due(Instant::now()).and_then(|counts| holder.on_due(counts, hub.is_suppressed()))
+                // Consume the run tracker when the burst closes. If it goes
+                // into the holder (phone on screen), the run_id is lost: the
+                // held counts may later merge with another burst. That path
+                // opens the Inbox, which is fine.
+                let suppressed = hub.is_suppressed();
+                let run = if suppressed { burst_run = None; None } else { burst_run.take() };
+                co.take_due(Instant::now())
+                    .and_then(|counts| holder.on_due(counts, suppressed))
+                    .map(|c| (c, run))
             }
             _ = hub.release.notified() => {
                 settle(&mut holder, &mut desk);
                 look_at_desk = true;
-                holder.release(hub.is_suppressed())
+                holder.release(hub.is_suppressed()).map(|c| (c, None))
             }
             _ = sleep_until(recheck) => {
                 recheck = None;
                 settle(&mut holder, &mut desk);
                 look_at_desk = true;
-                holder.release(hub.is_suppressed())
+                holder.release(hub.is_suppressed()).map(|c| (c, None))
             }
         };
         // A prompt answered at the desktop no longer waits for the user to leave.
@@ -311,26 +334,26 @@ async fn dispatch(hub: PushHub, db: Db, bus: RemoteBus) {
             desk.forget();
         }
         let ready = match ready {
-            Some(counts) => desk.pass(counts, hub.desktop_in_use()),
-            None if look_at_desk && desk.is_waiting() && !hub.is_suppressed() => desk.release(hub.desktop_in_use()),
+            Some((counts, run)) => desk.pass(counts, hub.desktop_in_use()).map(|c| (c, run)),
+            None if look_at_desk && desk.is_waiting() && !hub.is_suppressed() => desk.release(hub.desktop_in_use()).map(|c| (c, None)),
             None => None,
         };
-        if let Some(counts) = ready {
-            let _ = tx.send(counts);
+        if let Some((counts, run)) = ready {
+            let _ = tx.send((counts, run));
         }
     }
 }
 
-async fn flush_worker(hub: PushHub, db: Db, mut work: mpsc::UnboundedReceiver<BurstCounts>) {
-    while let Some(counts) = work.recv().await {
-        flush(&hub, &db, counts).await;
+async fn flush_worker(hub: PushHub, db: Db, mut work: mpsc::UnboundedReceiver<(BurstCounts, Option<String>)>) {
+    while let Some((counts, run_id)) = work.recv().await {
+        flush(&hub, &db, counts, run_id.as_deref()).await;
     }
 }
 
 /// Send one burst to every device that opted into what happened, all at once.
-async fn flush(hub: &PushHub, db: &Db, counts: BurstCounts) {
+async fn flush(hub: &PushHub, db: &Db, counts: BurstCounts, single_run_id: Option<&str>) {
     let open_pending = crate::runs::permission::all_pending().len() as u32;
-    send_all(hub, db, |events| compose(counts, open_pending, events)).await;
+    send_all(hub, db, |events| compose(counts, open_pending, events, single_run_id)).await;
 }
 
 /// Send to every device what `pick` gives for its switches (combined with the

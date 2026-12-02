@@ -60,7 +60,15 @@
     "newest": "Newest",
     "loadingHistory": "Loading history…",
     "disconnectedRetrying": "Disconnected — retrying…",
-    "moreActions": "More actions"
+    "moreActions": "More actions",
+    "attentionQuiet": "No activity for {mins} min — may be stuck. Stop if it should have finished.",
+    "attentionLongTool": "{tool} running for {mins} min. Stop if it should have finished.",
+    "attentionUnresponsive": "Session bridge not responding for {mins} min. Stop if it doesn't recover.",
+    "attentionUnmonitored": "No activity for {mins} min (can't report liveness). Stop if it should have finished.",
+    "attentionInputStalled": "Session not reading input. Stop if it doesn't recover.",
+    "attentionNotStarted": "Session hasn't started after {secs}s. Stop and retry.",
+    "attentionPermissionWaiting": "Permission for {tool} waiting {mins} min. Session paused until answered.",
+    "attentionStop": "Stop"
   },
   "strip": {
     "toggleDetails": "Toggle connection details",
