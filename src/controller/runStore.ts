@@ -63,6 +63,7 @@ import type {
   PlanBudget,
   ProjectInfo,
   RunAttentionNotice,
+  RadarSnapshotWire,
   RunInfo,
   SavedPromptInfo,
   SlashCommand,
@@ -286,6 +287,8 @@ export interface RunStoreState {
   /** Every managed Claude account with its own usage — desktop badge parity.
    * Empty from an older Host, or when no accounts are configured. */
   claudeAccounts: ClaudeAccountUsage[]
+  /** Delivery Radar snapshots, refreshed on demand via `radar_list`. Null until first loaded. */
+  radarSnapshots: RadarSnapshotWire[] | null
 }
 
 /**
@@ -317,6 +320,7 @@ export function createRunStore(opts: { cache?: HistoryCache } = {}) {
     codexBudget: null,
     claudeAccount: null,
     claudeAccounts: [],
+    radarSnapshots: null,
   })
 
   // Request ids re-sent since `beginPendingSync` (null when not syncing); the
@@ -572,6 +576,9 @@ export function createRunStore(opts: { cache?: HistoryCache } = {}) {
         break
       case 'command_ack':
         // Transport correlation is consumed by connection.ts.
+        break
+      case 'radar':
+        state.radarSnapshots = payload.snapshots
         break
     }
   }
@@ -928,6 +935,7 @@ export function createRunStore(opts: { cache?: HistoryCache } = {}) {
     state.runMeta = { engine: '', model: '', permissionMode: '', claudeAccountId: '' }
     state.claudeAccountChoices = []
     state.claudeAccounts = []
+    state.radarSnapshots = null
   }
 
   return {

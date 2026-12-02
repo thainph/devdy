@@ -25,6 +25,7 @@ import TodoEditorView from './components/TodoEditorView.vue'
 import FocusSettingsView from './components/FocusSettingsView.vue'
 import PrInboxView from './components/PrInboxView.vue'
 import NoteListView from './components/NoteListView.vue'
+import RadarView from './components/RadarView.vue'
 import NoteEditorView from './components/NoteEditorView.vue'
 import ProjectTogglesView from './components/ProjectTogglesView.vue'
 import ControllerHeader from './components/ControllerHeader.vue'
@@ -33,7 +34,7 @@ import ConnectionBadge from './components/ConnectionBadge.vue'
 import SettingsMenuView from './components/SettingsMenuView.vue'
 import PushSettingsView from './components/PushSettingsView.vue'
 import ThemeSettingsView from './components/ThemeSettingsView.vue'
-import { ChevronLeft } from 'lucide-vue-next'
+import { ChevronLeft, BarChart2 } from 'lucide-vue-next'
 import { isToggleGroup, type SettingsPage } from './settingsMenu'
 import ProjectPickerSheet from './components/ProjectPickerSheet.vue'
 import { concreteProject, rememberProject, validScope } from '@/lib/controllerProjectScope'
@@ -55,7 +56,7 @@ import {
 } from '@/lib/remotePush'
 import BottomTabBar, { type ControllerTab } from './components/BottomTabBar.vue'
 import GlobalToast from './components/GlobalToast.vue'
-import MoreSheet from './components/MoreSheet.vue'
+import MoreSheet, { type MoreEntry } from './components/MoreSheet.vue'
 import {
   createNavDriver,
   driverBack,
@@ -82,12 +83,14 @@ import * as tokenStore from './sessionTokenStore'
 import type { LoginGrant } from './login'
 import {
   cancelRunCmd,
+  handoffRunCmd,
   listPendingCmd,
   hostHas,
   listProjectFilesCmd,
   listSavedPromptsCmd,
   listProjectsCmd,
   listRunsCmd,
+  radarListCmd,
   requestHistoryCmd,
   runDeleteCmd,
   runMarkUnreadCmd,
@@ -103,6 +106,7 @@ import {
   type CmdPayload,
   type NoteSummary,
   type QuestionAnswers,
+  type RadarSnapshotWire,
   type RemoteDecision,
   type SessionLinkPayload,
   type TodoInfo,
@@ -236,6 +240,19 @@ const hasSeen = computed(() => hostHas(hostFeatures.value, 'seen'))
 const hasConductorWorkers = computed(() => hostHas(hostFeatures.value, 'conductor_workers'))
 // The Host forwards liveness attention notices (watchdog warnings).
 const hasAttention = computed(() => hostHas(hostFeatures.value, 'attention'))
+// The Host supports cross-engine handoff (handoff_run).
+const hasHandoff = computed(() => hostHas(hostFeatures.value, 'handoff'))
+// The Host serves Delivery Radar snapshots (radar_list).
+const hasRadar = computed(() => hostHas(hostFeatures.value, 'radar'))
+// Extra More-sheet entries for gated features (C7 Radar).
+const moreExtraEntries = computed<MoreEntry[]>(() => {
+  const entries: MoreEntry[] = []
+  if (hasRadar.value) {
+    entries.push({ id: 'radar', icon: BarChart2, label: t('controller.radar.moreLabel'), tab: 'radar' })
+  }
+  return entries
+})
+
 // Setting stays: it also holds this phone's look, notifications and Disconnect.
 // 'note' is now in the More sheet and not a primary tab; only 'todo' is gated.
 const DATA_TABS: ControllerTab[] = ['todo']
@@ -967,7 +984,7 @@ function onTab(next: ControllerTab): void {
     // Live statuses of the review sessions come from the run list.
     refreshRuns()
     prs.load()
-  }
+  } else if (next === 'radar') loadRadar()
 }
 
 // ── tab header ──────────────────────────────────────────────────────────────
@@ -981,6 +998,7 @@ const TAB_TITLES: Record<ControllerTab, string> = {
   todo: 'controller.todo.title',
   note: 'controller.notes.title',
   project: 'controller.projectToggles.title',
+  radar: 'controller.radar.title',
 }
 const SETTINGS_TITLES: Record<SettingsPage, string> = {
   mcp: 'controller.projectToggles.mcp',
@@ -1469,6 +1487,82 @@ async function onPrReview(key: string, again: boolean): Promise<void> {
 function onRequestSavedPrompts(): void {
   conn.value?.sendCommand(listSavedPromptsCmd())
 }
+
+// ── Handoff (C6) ─────────────────────────────────────────────────────────────
+const handingOff = ref(false)
+
+/** Cross-engine handoff: create the new run on the Host and navigate to it. */
+async function onHandoff(targetEngine: string): Promise<void> {
+  const id = runId.value
+  if (!id || handingOff.value) return
+  handingOff.value = true
+
+  // Cancel if running first (best-effort, same as desktop).
+  if (running.value) {
+    conn.value?.sendCommand(cancelRunCmd(id))
+    // Brief wait to let the cancellation arrive before the handoff.
+    await new Promise((r) => setTimeout(r, 300))
+  }
+
+  // Collect the transcript text from the current run's stream entries.
+  const transcript = entries.value
+    .flatMap((e) => {
+      if (e.kind === 'user') return [`User: ${e.text}`]
+      if (e.kind === 'text') return [e.text]
+      return []
+    })
+    .join('\n\n')
+
+  const sent = conn.value?.sendCommand(
+    handoffRunCmd(id, targetEngine, transcript),
+    (accepted, reason, newRunId) => {
+      handingOff.value = false
+      if (!accepted || !newRunId) {
+        store.state.notice = reason ? friendlyNotice(reason) : t('controller.handoff.failed')
+        return
+      }
+      // Open the new run.
+      openRun(newRunId)
+      refreshRuns()
+    },
+  )
+  if (!sent) {
+    handingOff.value = false
+    warnNotSent()
+  }
+}
+
+// ── Radar (C7) ───────────────────────────────────────────────────────────────
+const radarSnapshots = ref<RadarSnapshotWire[]>([])
+const radarLoading = ref(false)
+const radarError = ref<string | null>(null)
+const radarFetchedAt = ref<number | null>(null)
+
+function loadRadar(): void {
+  if (!hasRadar.value || radarLoading.value) return
+  radarLoading.value = true
+  radarError.value = null
+  const sent = conn.value?.sendCommand(radarListCmd(), (accepted, reason) => {
+    radarLoading.value = false
+    if (!accepted) radarError.value = reason ?? 'unknown'
+  })
+  if (!sent) {
+    radarLoading.value = false
+    radarError.value = 'not_connected'
+  }
+}
+
+// Apply radar frames from the connection.
+watch(
+  () => store.state.radarSnapshots,
+  (snaps) => {
+    if (snaps) {
+      radarSnapshots.value = snaps
+      radarFetchedAt.value = Date.now()
+      radarLoading.value = false
+    }
+  },
+)
 </script>
 
 <template>
@@ -1664,6 +1758,16 @@ function onRequestSavedPrompts(): void {
         @pick="onPickNewSessionProject"
         @close="newSessionPickerOpen = false"
       />
+      <RadarView
+        v-if="tab === 'radar'"
+        :snapshots="radarSnapshots"
+        :loading="radarLoading"
+        :error="radarError"
+        :fetched-at="radarFetchedAt"
+        @refresh="loadRadar"
+        @retry="loadRadar"
+      />
+
       <!-- C1: More sheet -->
       <Transition
         enter-active-class="transition-opacity duration-200"
@@ -1676,6 +1780,7 @@ function onRequestSavedPrompts(): void {
         <MoreSheet
           v-if="moreOpen"
           :has-data="hasData"
+          :extra-entries="moreExtraEntries.length ? moreExtraEntries : undefined"
           @navigate="onMoreNavigate"
           @close="closeMoreSheet"
         />
@@ -1751,6 +1856,7 @@ function onRequestSavedPrompts(): void {
     @update:model="onModel"
     @update:permission-mode="onPermissionMode"
     @update:claude-account-id="onClaudeAccount"
+    :has-handoff="hasHandoff"
     @request-files="onRequestFiles"
     @request-saved-prompts="onRequestSavedPrompts"
     @load-older="loadOlder"
@@ -1759,5 +1865,6 @@ function onRequestSavedPrompts(): void {
     @run-mark-unread="onRunMarkUnread"
     @run-rerun="onRunRerun"
     @run-delete="onRunDelete"
+    @handoff="onHandoff"
   />
 </template>

@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 51] = [
+pub const ALLOW_LIST: [&str; 53] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -90,6 +90,10 @@ pub const ALLOW_LIST: [&str; 51] = [
     "run_delete",
     "run_rerun",
     "run_mark_unread",
+    // Cross-engine handoff; refused unless the client advertised `handoff`.
+    "handoff_run",
+    // Delivery Radar snapshot list; refused unless the client advertised `radar`.
+    "radar_list",
 ];
 
 /// The conductor-worker actions: list a conductor's workers, stop one, change
@@ -203,6 +207,34 @@ pub fn run_action_permitted(action: &str, run_actions_enabled: bool) -> bool {
     run_actions_enabled || !is_run_action(action)
 }
 
+/// The handoff action: allow-listed, but only for a Controller that advertised
+/// [`crate::remote::protocol::FEATURE_HANDOFF`].
+pub const HANDOFF_ACTIONS: [&str; 1] = ["handoff_run"];
+
+/// Whether `action` is one of the [`HANDOFF_ACTIONS`].
+pub fn is_handoff_action(action: &str) -> bool {
+    HANDOFF_ACTIONS.contains(&action)
+}
+
+/// Whether a session may run `action` given its negotiated `handoff` flag.
+pub fn handoff_action_permitted(action: &str, handoff_enabled: bool) -> bool {
+    handoff_enabled || !is_handoff_action(action)
+}
+
+/// The Delivery Radar actions: allow-listed, but only for a Controller that
+/// advertised [`crate::remote::protocol::FEATURE_RADAR`].
+pub const RADAR_ACTIONS: [&str; 1] = ["radar_list"];
+
+/// Whether `action` is one of the [`RADAR_ACTIONS`].
+pub fn is_radar_action(action: &str) -> bool {
+    RADAR_ACTIONS.contains(&action)
+}
+
+/// Whether a session may run `action` given its negotiated `radar` flag.
+pub fn radar_action_permitted(action: &str, radar_enabled: bool) -> bool {
+    radar_enabled || !is_radar_action(action)
+}
+
 /// Whether `action` is in the frozen allow-list (AC-12).
 pub fn is_allowed_action(action: &str) -> bool {
     ALLOW_LIST.contains(&action)
@@ -214,7 +246,7 @@ pub fn is_allowed_action(action: &str) -> bool {
 /// Browsing costs the Controller several of these per screen (open a run: list
 /// + history + meta + usage + files). Charging them to the 30/min command
 /// budget would make normal navigation trip the abuse limiter.
-pub const READ_ONLY_ACTIONS: [&str; 23] = [
+pub const READ_ONLY_ACTIONS: [&str; 24] = [
     "request_history",
     "list_runs",
     "list_projects",
@@ -251,6 +283,8 @@ pub const READ_ONLY_ACTIONS: [&str; 23] = [
     "conductor_workers_list",
     // Opening a file the session touched.
     "read_project_file",
+    // Delivery Radar snapshot list (read-only; snapshots are written by the desktop).
+    "radar_list",
 ];
 
 /// Whether `action` only reads state (and so uses the browse budget).

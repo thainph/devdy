@@ -476,5 +476,29 @@
       "not_found": "This PR is no longer in the inbox — refresh the list.",
       "host_ack_timeout": "The desktop is still working on it — the list updates when it is done."
     }
+  },
+  "handoff": {
+    "section": "Engine",
+    "continueInClaude": "Continue in Claude",
+    "continueInCodex": "Continue in Codex",
+    "disabledRunning": "Wait for the run to finish before switching engines.",
+    "failed": "Engine switch failed — try again."
+  },
+  "radar": {
+    "title": "Delivery Radar",
+    "moreLabel": "Delivery Radar",
+    "loading": "Loading radar…",
+    "empty": "No milestones found.",
+    "emptyBody": "Add milestones to your GitHub / GitLab projects to see delivery health here.",
+    "retry": "Retry",
+    "refresh": "Refresh",
+    "fetchedAt": "Updated {time}",
+    "openIssue": "Open on GitHub/GitLab",
+    "risk": "Risk",
+    "issues": "Issues",
+    "milestone": "Milestone",
+    "dueDate": "Due",
+    "open": "open",
+    "closed": "closed"
   }
 }

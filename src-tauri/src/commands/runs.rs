@@ -3184,11 +3184,22 @@ pub async fn create_handoff_run(
     target_engine: String,
     transcript: String,
 ) -> Result<HandoffResult, String> {
+    create_handoff_run_inner(db.inner(), run_id, target_engine, transcript).await
+}
+
+/// Inner implementation callable from outside Tauri command context (e.g. the
+/// Remote Control handler).
+pub async fn create_handoff_run_inner(
+    db: &Db,
+    run_id: String,
+    target_engine: String,
+    transcript: String,
+) -> Result<HandoffResult, String> {
     if target_engine != "claude" && target_engine != "codex" {
         return Err(format!("Unknown engine: {target_engine}"));
     }
 
-    let src = load_handoff_source_run(db.inner(), &run_id).await?;
+    let src = load_handoff_source_run(db, &run_id).await?;
 
     let new_id = Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
@@ -3206,8 +3217,8 @@ pub async fn create_handoff_run(
     let context_path = context_path.to_string_lossy().to_string();
 
     // A session on a todo that moved to another project can't go on, handed off or not.
-    crate::conductor::tools::ensure_worker_in_todo_project(db.inner(), &run_id).await?;
-    let mut tx = db.inner().begin().await.map_err(|e| e.to_string())?;
+    crate::conductor::tools::ensure_worker_in_todo_project(db, &run_id).await?;
+    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
     sqlx::query(
         // The handed-off run keeps working in the same checkout (worktree or root).
         "INSERT INTO runs (id, project_id, repo_id, type, ref_number, status, engine, input_path, output_path, created_at, title, worktree_path)

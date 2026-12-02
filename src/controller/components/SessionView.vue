@@ -110,6 +110,8 @@ const props = defineProps<{
   canEditMessages?: boolean
   /** Active liveness notices for the run currently on screen. */
   attention: RunAttentionNotice[]
+  /** Whether the Host supports cross-engine handoff (FEATURE_HANDOFF). */
+  hasHandoff?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -134,6 +136,7 @@ const emit = defineEmits<{
   'run-mark-unread': [runId: string]
   'run-rerun': [runId: string]
   'run-delete': [runId: string]
+  handoff: [targetEngine: string]
 }>()
 
 const { t } = useI18n()
@@ -494,6 +497,7 @@ onUnmounted(() => {
       :disabled="!isActive"
       :draft-key="runKey"
       :outbox-entries="outboxEntries"
+      :has-handoff="hasHandoff"
       @send="emit('send', $event)"
       @cancel="emit('cancel')"
       @cancel-outbox="emit('cancelOutbox', $event)"
@@ -503,6 +507,7 @@ onUnmounted(() => {
       @update:claude-account-id="emit('update:claudeAccountId', $event)"
       @request-files="emit('requestFiles')"
       @request-saved-prompts="emit('requestSavedPrompts')"
+      @handoff="emit('handoff', $event)"
     />
   </div>
 </template>

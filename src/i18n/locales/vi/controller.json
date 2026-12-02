@@ -476,5 +476,29 @@
       "not_found": "PR này không còn trong danh sách — hãy làm mới.",
       "host_ack_timeout": "Desktop vẫn đang xử lý — danh sách sẽ cập nhật khi xong."
     }
+  },
+  "handoff": {
+    "section": "Engine",
+    "continueInClaude": "Tiếp tục bằng Claude",
+    "continueInCodex": "Tiếp tục bằng Codex",
+    "disabledRunning": "Chờ run kết thúc trước khi đổi engine.",
+    "failed": "Đổi engine thất bại — thử lại."
+  },
+  "radar": {
+    "title": "Delivery Radar",
+    "moreLabel": "Delivery Radar",
+    "loading": "Đang tải radar…",
+    "empty": "Không tìm thấy milestone nào.",
+    "emptyBody": "Thêm milestone vào project GitHub / GitLab để xem tình trạng tiến độ ở đây.",
+    "retry": "Thử lại",
+    "refresh": "Làm mới",
+    "fetchedAt": "Cập nhật lúc {time}",
+    "openIssue": "Mở trên GitHub/GitLab",
+    "risk": "Rủi ro",
+    "issues": "Issue",
+    "milestone": "Milestone",
+    "dueDate": "Hạn",
+    "open": "mở",
+    "closed": "đã đóng"
   }
 }

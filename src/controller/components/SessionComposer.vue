@@ -18,6 +18,7 @@ import {
 import { Button, AppSelect } from '@/components/ui'
 import HeaderButton from './HeaderButton.vue'
 import type { OutboxEntry } from '../outbox'
+import HandoffButton from './HandoffButton.vue'
 
 const { t } = useI18n()
 import {
@@ -68,6 +69,8 @@ const props = withDefaults(
     disabled?: boolean
     /** Messages queued while offline (shown as "Waiting to send" above the input). */
     outboxEntries?: OutboxEntry[]
+    /** Whether the Host supports cross-engine handoff (FEATURE_HANDOFF). */
+    hasHandoff?: boolean
     /** Where the unsent text is kept on this device (per run), so a page
      * reload does not lose it; null keeps it in memory only. */
     draftKey?: string | null
@@ -87,6 +90,7 @@ const props = withDefaults(
     disabled: false,
     draftKey: null,
     outboxEntries: () => [],
+    hasHandoff: false,
   },
 )
 
@@ -102,6 +106,8 @@ const emit = defineEmits<{
   requestFiles: []
   /** Ask the parent to (re)fetch the saved prompt library. */
   requestSavedPrompts: []
+  /** User wants to switch engine for this run. */
+  handoff: [targetEngine: string]
 }>()
 
 const MENTION_LIMIT = 50
@@ -1041,6 +1047,13 @@ defineExpose({ insertText })
                     @update:model-value="emit('update:permissionMode', $event)"
                   />
                 </div>
+
+                <HandoffButton
+                  v-if="hasHandoff"
+                  :current-engine="selectedEngine"
+                  :running="running"
+                  @handoff="(engine) => { settingsOpen = false; emit('handoff', engine) }"
+                />
               </div>
             </div>
 

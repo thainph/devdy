@@ -591,6 +591,10 @@ pub enum StreamPayload {
         /// Newest activity first.
         workers: Vec<ConductorWorkerInfo>,
     },
+    // ---- Delivery Radar ([`FEATURE_RADAR`]) ----
+    /// Saved board snapshots for the requested projects. Sent in response to
+    /// `radar_list`; snapshots are written by the desktop radar window.
+    Radar { snapshots: Vec<RadarSnapshotWire> },
 }
 
 /// One worker of a conductor as the Controller sees it. Run metadata only —
@@ -618,6 +622,17 @@ pub struct ConductorWorkerInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity_at: Option<String>,
     pub project_id: String,
+}
+
+/// One Delivery Radar board snapshot as the Controller sees it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RadarSnapshotWire {
+    pub project_id: String,
+    /// The camelCase `MilestoneBoard` JSON value.
+    pub board: serde_json::Value,
+    /// Epoch milliseconds when the board was last saved.
+    pub saved_at: i64,
 }
 
 /// One PR of the inbox as the Controller sees it. No account ids or repo ids:
@@ -813,8 +828,9 @@ pub const FEATURE_CONDUCTOR_WORKERS: &str = "conductor_workers";
 /// screens, the Inbox's `list_pending`, Always (`allow_always` /
 /// `deny_always`) from a Controller, Web Push, the Focus settings and the PR
 /// inbox, runs' read state (`seen_at` + `run_seen`), conductor workers, the
-/// file viewer, history paging, run lifecycle actions and liveness notices.
-pub const HOST_FEATURES: [&str; 12] = [
+/// file viewer, history paging, run lifecycle actions, liveness notices,
+/// engine handoff and the Delivery Radar.
+pub const HOST_FEATURES: [&str; 14] = [
     "data",
     "inbox",
     "remember",
@@ -827,6 +843,8 @@ pub const HOST_FEATURES: [&str; 12] = [
     FEATURE_HISTORY_PAGING,
     FEATURE_RUN_ACTIONS,
     "attention",
+    FEATURE_HANDOFF,
+    FEATURE_RADAR,
 ];
 
 /// Host feature: `request_history` / `open_run` accept a [`HistoryCursor`] and
@@ -855,6 +873,14 @@ pub struct HistoryCursor {
 /// `run_set_pinned`, `run_delete`, `run_rerun`, `run_mark_unread`). Without
 /// it those actions are refused.
 pub const FEATURE_RUN_ACTIONS: &str = "run_actions";
+
+/// Feature flag a Controller advertises to create a cross-engine handoff run
+/// (`handoff_run`). Without it that action is refused.
+pub const FEATURE_HANDOFF: &str = "handoff";
+
+/// Feature flag a Controller advertises to read the Delivery Radar snapshots
+/// (`radar_list`). Without it that action is refused.
+pub const FEATURE_RADAR: &str = "radar";
 
 
 /// One slash command exposed to the Controller's composer palette.
@@ -1122,6 +1148,10 @@ pub struct CmdPayload {
     /// `request_history` / `open_run`: page the log instead of the full tail.
     #[serde(default)]
     pub history: Option<HistoryCursor>,
+    // ---- Delivery Radar ([`FEATURE_RADAR`]) ----
+    /// `radar_list`: project ids to fetch snapshots for (empty = all).
+    #[serde(default)]
+    pub project_ids: Option<Vec<String>>,
 }
 
 /// The E2E handshake exchange (spec §3). Ephemeral public keys are NOT secret,
@@ -1180,7 +1210,9 @@ mod tests {
                 "file_read",
                 "history_paging",
                 "run_actions",
-                "attention"
+                "attention",
+                "handoff",
+                "radar"
             ])
         );
     }
