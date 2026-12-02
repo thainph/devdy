@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 62] = [
+pub const ALLOW_LIST: [&str; 64] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -105,6 +105,10 @@ pub const ALLOW_LIST: [&str; 62] = [
     "slack_thread_reply",
     "slack_thread_refresh",
     "slack_thread_start_session",
+    // Background processes; refused unless the client advertised `processes`
+    // (see PROCESS_ACTIONS).
+    "list_processes",
+    "kill_process",
 ];
 
 /// The conductor-worker actions: list a conductor's workers, stop one, change
@@ -285,6 +289,20 @@ pub fn slack_action_permitted(action: &str, slack_enabled: bool) -> bool {
     slack_enabled || !is_slack_action(action)
 }
 
+/// The process actions: allow-listed, but only for a Controller that
+/// advertised [`crate::remote::protocol::FEATURE_PROCESSES`].
+pub const PROCESS_ACTIONS: [&str; 2] = ["list_processes", "kill_process"];
+
+/// Whether `action` is one of the [`PROCESS_ACTIONS`].
+pub fn is_process_action(action: &str) -> bool {
+    PROCESS_ACTIONS.contains(&action)
+}
+
+/// Whether a session may run `action` given its negotiated `processes` flag.
+pub fn process_action_permitted(action: &str, processes_enabled: bool) -> bool {
+    processes_enabled || !is_process_action(action)
+}
+
 /// Whether `action` is in the frozen allow-list (AC-12).
 pub fn is_allowed_action(action: &str) -> bool {
     ALLOW_LIST.contains(&action)
@@ -296,7 +314,7 @@ pub fn is_allowed_action(action: &str) -> bool {
 /// Browsing costs the Controller several of these per screen (open a run: list
 /// + history + meta + usage + files). Charging them to the 30/min command
 /// budget would make normal navigation trip the abuse limiter.
-pub const READ_ONLY_ACTIONS: [&str; 27] = [
+pub const READ_ONLY_ACTIONS: [&str; 28] = [
     "request_history",
     "list_runs",
     "list_projects",
@@ -342,6 +360,8 @@ pub const READ_ONLY_ACTIONS: [&str; 27] = [
     // command budget.
     "slack_threads_list",
     "slack_thread_get",
+    // Listing processes is a pure read; kill stays on the command budget.
+    "list_processes",
 ];
 
 /// Whether `action` only reads state (and so uses the browse budget).

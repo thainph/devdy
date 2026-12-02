@@ -611,6 +611,24 @@ export interface PrInboxInfo {
   updated_since_review: boolean
 }
 
+/** One background process entry as the Controller sees it ([`FEATURE_PROCESSES`]). */
+export interface RemoteProcEntry {
+  id: string
+  label: string
+  run_id?: string
+  project_name?: string
+  pid?: number
+  uptime_secs: number
+  /** `"active"` | `"leftover"` | `"orphan"` */
+  state: string
+}
+
+/** Non-infra processes Devdy tracks. Pushed on `list_processes` and after `kill_process`. */
+export interface ProcessListKind {
+  kind: 'process_list'
+  entries: RemoteProcEntry[]
+}
+
 /** The PR inbox ({@link FEATURE_PR}): pushed on `pr_inbox_list` and after every fetch. */
 export interface PrInboxKind {
   kind: 'pr_inbox'
@@ -813,6 +831,7 @@ export type StreamPayload =
   | MentionListKind
   | SlackThreadListKind
   | SlackThreadDetailKind
+  | ProcessListKind
 
 /**
  * Narrow a decoded stream payload. Returns `null` for anything with an
@@ -1216,6 +1235,27 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
       const thread = o.thread ? toSlackThreadDetail(o.thread) : null
       return { kind: 'slack_thread_detail', thread }
     }
+    case 'process_list':
+      return Array.isArray(o.entries)
+        ? {
+            kind: 'process_list',
+            entries: (o.entries as unknown[]).flatMap((e) => {
+              if (!e || typeof e !== 'object') return []
+              const r = e as Record<string, unknown>
+              if (typeof r.id !== 'string' || typeof r.label !== 'string') return []
+              const entry: RemoteProcEntry = {
+                id: r.id,
+                label: r.label,
+                uptime_secs: typeof r.uptime_secs === 'number' ? r.uptime_secs : 0,
+                state: typeof r.state === 'string' ? r.state : 'active',
+              }
+              if (typeof r.run_id === 'string') entry.run_id = r.run_id
+              if (typeof r.project_name === 'string') entry.project_name = r.project_name
+              if (typeof r.pid === 'number') entry.pid = r.pid
+              return [entry]
+            }),
+          }
+        : null
     default:
       return null
   }
@@ -1559,6 +1599,9 @@ export interface CmdPayload {
     | 'slack_thread_get'
     | 'slack_thread_reply'
     | 'slack_thread_refresh'
+    // Background processes (a Controller that advertised FEATURE_PROCESSES).
+    | 'list_processes'
+    | 'kill_process'
   /** Per-send correlation id used for Host delivery acknowledgement. */
   command_id?: string
   /** `start_run` / `send_chat_message` from the offline outbox: a stable id so
@@ -1735,6 +1778,13 @@ export const FEATURE_MENTIONS = 'mentions'
 /** Advertise Slack Threads (`slack_thread*`). */
 export const FEATURE_SLACK = 'slack_threads'
 
+/** Advertise the compact dashboard (running sessions + quota). The Host only
+ * exposes the tab when this is present; no new actions are needed. */
+export const FEATURE_DASHBOARD = 'dashboard'
+
+/** Advertise background-process management (`list_processes`, `kill_process`). */
+export const FEATURE_PROCESSES = 'processes'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
@@ -1754,6 +1804,8 @@ export type HostFeature =
   | 'radar'
   | 'mentions'
   | 'slack_threads'
+  | 'dashboard'
+  | 'processes'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -1773,6 +1825,8 @@ export const CLIENT_FEATURES: string[] = [
   FEATURE_RADAR,
   FEATURE_MENTIONS,
   FEATURE_SLACK,
+  FEATURE_DASHBOARD,
+  FEATURE_PROCESSES,
 ]
 
 /**
@@ -2227,6 +2281,18 @@ export function radarListCmd(projectIds: string[] = []): CmdPayload {
   const cmd: CmdPayload = { kind: 'cmd', action: 'radar_list' }
   if (projectIds.length) cmd.project_ids = projectIds
   return cmd
+}
+
+// ---- Process commands ({@link FEATURE_PROCESSES}) ----
+
+/** `list_processes` — fetch the current background-process snapshot. */
+export function listProcessesCmd(): CmdPayload {
+  return { kind: 'cmd', action: 'list_processes' }
+}
+
+/** `kill_process` — stop a Devdy-managed process entry by its id (SEC-013). */
+export function killProcessCmd(entryId: string): CmdPayload {
+  return { kind: 'cmd', action: 'kill_process', item_id: entryId }
 }
 
 // ---- Session link payload (per-run link: QR / copy / manual) ----

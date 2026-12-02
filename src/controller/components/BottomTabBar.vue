@@ -13,7 +13,18 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { CheckSquare, GitPullRequest, Inbox, MessageSquare, MoreHorizontal } from 'lucide-vue-next'
 
-export type ControllerTab = 'inbox' | 'runs' | 'pr' | 'todo' | 'note' | 'project' | 'radar' | 'mentions' | 'slack'
+export type ControllerTab =
+  | 'inbox'
+  | 'runs'
+  | 'pr'
+  | 'todo'
+  | 'note'
+  | 'project'
+  | 'radar'
+  | 'mentions'
+  | 'slack'
+  | 'dashboard'
+  | 'processes'
 
 const props = defineProps<{
   tab: ControllerTab
@@ -61,7 +72,9 @@ const moreActive = computed(
     props.tab === 'note' ||
     props.tab === 'project' ||
     props.tab === 'mentions' ||
-    props.tab === 'slack',
+    props.tab === 'slack' ||
+    props.tab === 'dashboard' ||
+    props.tab === 'processes',
 )
 
 /** Total visible slots (primary tabs + More button). */

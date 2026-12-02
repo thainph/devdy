@@ -1,0 +1,31 @@
+{
+  "dashboard": {
+    "title": "Bảng điều khiển",
+    "running": "Đang chạy",
+    "noRuns": "Không có phiên nào đang chạy.",
+    "conductor": "{count} worker | {count} workers",
+    "conductorRunning": "{count} worker ({running} đang chạy) | {count} workers ({running} đang chạy)",
+    "awaiting": "Chờ phê duyệt",
+    "refresh": "Làm mới",
+    "loading": "Đang tải…"
+  },
+  "processes": {
+    "title": "Tiến trình",
+    "empty": "Không có tiến trình nền nào đang chạy.",
+    "loading": "Đang tải…",
+    "refresh": "Làm mới",
+    "pid": "PID {pid}",
+    "state": {
+      "active": "Đang hoạt động",
+      "leftover": "Còn lại",
+      "orphan": "Mồ côi"
+    },
+    "kill": "Dừng",
+    "killConfirm": "Dừng tiến trình này?",
+    "killConfirmBody": "Tiến trình và các tiến trình con sẽ bị kết thúc.",
+    "killConfirmAction": "Dừng",
+    "killCancel": "Hủy",
+    "killing": "Đang dừng…",
+    "killFailed": "Không thể dừng tiến trình."
+  }
+}

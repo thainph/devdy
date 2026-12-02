@@ -561,6 +561,14 @@ pub enum StreamPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         params: Option<serde_json::Value>,
     },
+    // ---- Dashboard ([`FEATURE_DASHBOARD`]) ----
+    // Dashboard reuses RunList + PlanUsage; no extra variant needed.
+
+    // ---- Background processes ([`FEATURE_PROCESSES`]) ----
+    /// Non-infra background processes tracked by Devdy. Pushed on
+    /// `list_processes` and after a `kill_process`.
+    ProcessList { entries: Vec<RemoteProcEntry> },
+
     // ---- PR inbox ([`FEATURE_PR`]) ----
     /// The PRs waiting for the user's review (the desktop PR Inbox), from the
     /// Host's inbox cache. Pushed on `pr_inbox_list` and after every fetch.
@@ -660,6 +668,28 @@ pub struct RadarSnapshotWire {
     pub board: serde_json::Value,
     /// Epoch milliseconds when the board was last saved.
     pub saved_at: i64,
+}
+
+/// One background process entry as the Controller sees it.
+///
+/// Only non-infra entries are included. No command lines, env vars or file
+/// paths leave the Host (SEC-013).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RemoteProcEntry {
+    /// Devdy entry id — the only key `kill_process` accepts.
+    pub id: String,
+    /// Human-readable label (run title if a Run, otherwise the spec label).
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    /// Root process pid (the entry's own pid, not a child).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    pub uptime_secs: u64,
+    /// `"active"` | `"leftover"` | `"orphan"` (matches [`crate::procs::ProcState`] wire).
+    pub state: String,
 }
 
 /// One PR of the inbox as the Controller sees it. No account ids or repo ids:
@@ -927,13 +957,24 @@ pub const FEATURE_PR: &str = "pr";
 /// `permission_request.conductor_run_id`.
 pub const FEATURE_CONDUCTOR_WORKERS: &str = "conductor_workers";
 
+/// Feature flag: the Host exposes a compact read-only dashboard (running
+/// sessions + quota). The Controller shows the Dashboard tab only when this is
+/// present, since the tab reuses existing payloads and needs no new actions.
+pub const FEATURE_DASHBOARD: &str = "dashboard";
+
+/// Feature flag: the Host exposes the background-process list and accepts
+/// `kill_process` (`list_processes`, `kill_process`). Without it those actions
+/// are refused.
+pub const FEATURE_PROCESSES: &str = "processes";
+
 /// What this Host advertises in `session_token.host_features`: the data
 /// screens, the Inbox's `list_pending`, Always (`allow_always` /
 /// `deny_always`) from a Controller, Web Push, the Focus settings and the PR
 /// inbox, runs' read state (`seen_at` + `run_seen`), conductor workers, the
 /// file viewer, history paging, run lifecycle actions, liveness notices,
-/// engine handoff, the Delivery Radar, GitHub mentions and Slack threads.
-pub const HOST_FEATURES: [&str; 16] = [
+/// engine handoff, the Delivery Radar, GitHub mentions, Slack threads, the
+/// compact dashboard and background-process management.
+pub const HOST_FEATURES: [&str; 18] = [
     "data",
     "inbox",
     "remember",
@@ -950,6 +991,8 @@ pub const HOST_FEATURES: [&str; 16] = [
     FEATURE_RADAR,
     FEATURE_MENTIONS,
     FEATURE_SLACK,
+    FEATURE_DASHBOARD,
+    FEATURE_PROCESSES,
 ];
 
 /// Host feature: `request_history` / `open_run` accept a [`HistoryCursor`] and
@@ -1328,7 +1371,9 @@ mod tests {
                 "handoff",
                 "radar",
                 "mentions",
-                "slack_threads"
+                "slack_threads",
+                "dashboard",
+                "processes"
             ])
         );
     }

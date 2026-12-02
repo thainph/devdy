@@ -1,0 +1,31 @@
+{
+  "dashboard": {
+    "title": "Dashboard",
+    "running": "Running",
+    "noRuns": "No sessions are running.",
+    "conductor": "{count} worker | {count} workers",
+    "conductorRunning": "{count} worker ({running} running) | {count} workers ({running} running)",
+    "awaiting": "Needs approval",
+    "refresh": "Refresh",
+    "loading": "Loading…"
+  },
+  "processes": {
+    "title": "Processes",
+    "empty": "No background processes are running.",
+    "loading": "Loading…",
+    "refresh": "Refresh",
+    "pid": "PID {pid}",
+    "state": {
+      "active": "Active",
+      "leftover": "Leftover",
+      "orphan": "Orphan"
+    },
+    "kill": "Stop",
+    "killConfirm": "Stop this process?",
+    "killConfirmBody": "The process and its children will be terminated.",
+    "killConfirmAction": "Stop",
+    "killCancel": "Cancel",
+    "killing": "Stopping…",
+    "killFailed": "Could not stop the process."
+  }
+}

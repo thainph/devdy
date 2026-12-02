@@ -64,6 +64,7 @@ import type {
   ProjectInfo,
   RunAttentionNotice,
   RadarSnapshotWire,
+  RemoteProcEntry,
   RunInfo,
   SavedPromptInfo,
   SlashCommand,
@@ -289,6 +290,8 @@ export interface RunStoreState {
   claudeAccounts: ClaudeAccountUsage[]
   /** Delivery Radar snapshots, refreshed on demand via `radar_list`. Null until first loaded. */
   radarSnapshots: RadarSnapshotWire[] | null
+  /** Background process snapshot from the Host (`process_list`). */
+  processList: RemoteProcEntry[]
 }
 
 /**
@@ -321,6 +324,7 @@ export function createRunStore(opts: { cache?: HistoryCache } = {}) {
     claudeAccount: null,
     claudeAccounts: [],
     radarSnapshots: null,
+    processList: [],
   })
 
   // Request ids re-sent since `beginPendingSync` (null when not syncing); the
@@ -529,6 +533,9 @@ export function createRunStore(opts: { cache?: HistoryCache } = {}) {
         state.codexBudget = payload.codex ?? null
         state.claudeAccount = payload.claude_account ?? null
         state.claudeAccounts = payload.claude_accounts ?? []
+        break
+      case 'process_list':
+        state.processList = payload.entries
         break
       case 'run_list':
         state.runList = payload.runs

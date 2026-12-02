@@ -36,7 +36,7 @@ import ConnectionBadge from './components/ConnectionBadge.vue'
 import SettingsMenuView from './components/SettingsMenuView.vue'
 import PushSettingsView from './components/PushSettingsView.vue'
 import ThemeSettingsView from './components/ThemeSettingsView.vue'
-import { BarChart2, Bell, ChevronLeft, MessageSquareDashed } from 'lucide-vue-next'
+import { Activity, BarChart2, Bell, ChevronLeft, LayoutDashboard, MessageSquareDashed } from 'lucide-vue-next'
 import { isToggleGroup, type SettingsPage } from './settingsMenu'
 import ProjectPickerSheet from './components/ProjectPickerSheet.vue'
 import { concreteProject, rememberProject, validScope } from '@/lib/controllerProjectScope'
@@ -61,6 +61,8 @@ import { createSlackStore } from './slackStore'
 import BottomTabBar, { type ControllerTab } from './components/BottomTabBar.vue'
 import GlobalToast from './components/GlobalToast.vue'
 import MoreSheet, { type MoreEntry } from './components/MoreSheet.vue'
+import DashboardView from './components/DashboardView.vue'
+import ProcessesView from './components/ProcessesView.vue'
 import {
   createNavDriver,
   driverBack,
@@ -90,6 +92,8 @@ import {
   handoffRunCmd,
   listPendingCmd,
   hostHas,
+  killProcessCmd,
+  listProcessesCmd,
   listProjectFilesCmd,
   listSavedPromptsCmd,
   listProjectsCmd,
@@ -114,6 +118,7 @@ import {
   type QuestionAnswers,
   type RadarSnapshotWire,
   type RemoteDecision,
+  type RemoteProcEntry,
   type SessionLinkPayload,
   type TodoInfo,
 } from './protocol'
@@ -268,7 +273,12 @@ const hasRadar = computed(() => hostHas(hostFeatures.value, 'radar'))
 const hasMentions = computed(() => hostHas(hostFeatures.value, FEATURE_MENTIONS as 'mentions'))
 // The Host serves Slack Threads.
 const hasSlack = computed(() => hostHas(hostFeatures.value, FEATURE_SLACK as 'slack_threads'))
-// Extra More-sheet entries for gated features (C2 Mentions, C4 Slack, C7 Radar).
+// The Host exposes the compact Dashboard view (C3).
+const hasDashboard = computed(() => hostHas(hostFeatures.value, 'dashboard'))
+// The Host exposes the Background Processes list (C5).
+const hasProcesses = computed(() => hostHas(hostFeatures.value, 'processes'))
+// Extra More-sheet entries for gated features, each hidden without its host
+// feature (Notes and Settings are the sheet's own).
 const moreExtraEntries = computed<MoreEntry[]>(() => {
   const entries: MoreEntry[] = []
   if (hasMentions.value) {
@@ -276,6 +286,12 @@ const moreExtraEntries = computed<MoreEntry[]>(() => {
   }
   if (hasSlack.value) {
     entries.push({ id: 'slack', icon: MessageSquareDashed, label: t('controller.more.slack'), tab: 'slack' })
+  }
+  if (hasDashboard.value) {
+    entries.push({ id: 'dashboard', icon: LayoutDashboard, label: t('controllerC3C5.dashboard.title'), tab: 'dashboard' })
+  }
+  if (hasProcesses.value) {
+    entries.push({ id: 'processes', icon: Activity, label: t('controllerC3C5.processes.title'), tab: 'processes' })
   }
   if (hasRadar.value) {
     entries.push({ id: 'radar', icon: BarChart2, label: t('controller.radar.moreLabel'), tab: 'radar' })
@@ -293,6 +309,8 @@ const hiddenTabs = computed<ControllerTab[]>(() => {
   if (hostFeatures.value !== null && !hasData.value) hidden.push(...DATA_TABS)
   // mentions and slack only appear in More sheet — always hide from bottom bar.
   hidden.push('mentions', 'slack')
+  if (hostFeatures.value !== null && !hasDashboard.value) hidden.push('dashboard')
+  if (hostFeatures.value !== null && !hasProcesses.value) hidden.push('processes')
   return hidden
 })
 watch(hiddenTabs, (hidden) => {
@@ -1030,6 +1048,10 @@ function onTab(next: ControllerTab): void {
     mentions.load()
   } else if (next === 'slack') {
     slack.load()
+  } else if (next === 'dashboard') {
+    refreshRuns()
+  } else if (next === 'processes') {
+    loadProcesses()
   }
 }
 
@@ -1047,6 +1069,8 @@ const TAB_TITLES: Record<ControllerTab, string> = {
   radar: 'controller.radar.title',
   mentions: 'controller.mentions.title',
   slack: 'controller.slack.title',
+  dashboard: 'controllerC3C5.dashboard.title',
+  processes: 'controllerC3C5.processes.title',
 }
 const SETTINGS_TITLES: Record<SettingsPage, string> = {
   mcp: 'controller.projectToggles.mcp',
@@ -1058,6 +1082,13 @@ const SETTINGS_TITLES: Record<SettingsPage, string> = {
   push: 'controller.push.title',
   focus: 'controller.focus.settings.title',
 }
+  }
+  if (hasProcesses.value) {
+    entries.push({ id: 'processes', icon: Activity, label: t('controllerC3C5.processes.title'), tab: 'processes' })
+  }
+  return entries
+})
+
 /** The Setting screen open over its menu (null = the menu). */
 const settingsPage = ref<SettingsPage | null>(null)
 const onSettingsPage = computed(() => tab.value === 'project' && settingsPage.value !== null)
@@ -1219,6 +1250,26 @@ const claudeBudget = computed(() => store.state.claudeBudget)
 const codexBudget = computed(() => store.state.codexBudget)
 const claudeAccount = computed(() => store.state.claudeAccount)
 const claudeAccounts = computed(() => store.state.claudeAccounts)
+
+// C5: Background Processes state.
+const processList = computed<RemoteProcEntry[]>(() => store.state.processList)
+const killing = ref<string | null>(null)
+const killError = ref<string | null>(null)
+
+function loadProcesses(): void {
+  conn.value?.sendCommand(listProcessesCmd())
+}
+
+function killProcess(id: string): void {
+  if (killing.value) return
+  killing.value = id
+  killError.value = null
+  conn.value?.sendCommand(killProcessCmd(id), (accepted, reason) => {
+    killing.value = null
+    if (!accepted) killError.value = reason ?? 'error'
+    else loadProcesses()
+  })
+}
 
 // Clear the running flag when the run reports a terminal status.
 watch(
@@ -1790,6 +1841,28 @@ watch(
         @open="openNoteEditor"
         @new="openNoteEditor(null)"
         @clear-error="data.clearError()"
+      />
+      <DashboardView
+        v-else-if="tab === 'dashboard'"
+        :status="status"
+        :runs="store.state.runList"
+        :pending-run-ids="Object.keys(store.state.pendingByRun)"
+        :claude-budget="claudeBudget"
+        :codex-budget="codexBudget"
+        :claude-account="claudeAccount"
+        :claude-accounts="claudeAccounts"
+        @open="openRun"
+        @refresh="refreshRuns()"
+      />
+      <ProcessesView
+        v-else-if="tab === 'processes'"
+        :status="status"
+        :entries="processList"
+        :killing="killing"
+        :kill-error="killError"
+        @refresh="loadProcesses()"
+        @kill="killProcess"
+        @clear-error="killError = null"
       />
       <SettingsMenuView
         v-else-if="settingsPage === null"

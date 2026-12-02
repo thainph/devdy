@@ -1307,6 +1307,7 @@ async fn try_authenticate_first_frame(
     let radar = has_feature(crate::remote::protocol::FEATURE_RADAR);
     let mentions = has_feature(crate::remote::protocol::FEATURE_MENTIONS);
     let slack = has_feature(crate::remote::protocol::FEATURE_SLACK);
+    let processes = has_feature(crate::remote::protocol::FEATURE_PROCESSES);
     tracing::info!(
         event = "remote_client_features",
         room_id = %room_id,
@@ -1321,6 +1322,7 @@ async fn try_authenticate_first_frame(
         radar = radar,
         mentions = mentions,
         slack = slack,
+        processes = processes,
     );
     // A phone that just authenticated is on screen (it reports otherwise with
     // `push_visibility`).
@@ -1417,6 +1419,7 @@ async fn try_authenticate_first_frame(
         radar,
         mentions,
         slack,
+        processes,
         push_session_tag: crate::remote::push::session_tag(&session_secret),
         live_todos: Default::default(),
         live_lists: Default::default(),
