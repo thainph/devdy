@@ -210,7 +210,7 @@ const ROW_TEXT = 'min-w-0 flex-1 py-2.5 pl-3'
               type="button"
               class="relative mx-3 inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-default before:absolute before:inset-x-0 before:-inset-y-1"
               :class="row.action === 'view'
-                ? 'border-border bg-card/70 text-foreground hover:bg-accent'
+                ? 'ctl-glass-fill border-border bg-card/70 text-foreground hover:bg-accent'
                 : 'border-primary/45 bg-primary/10 text-primary hover:bg-primary/15'"
               :disabled="row.action === 'starting'"
               @click="onAction(row)"

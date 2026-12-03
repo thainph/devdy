@@ -7,5 +7,5 @@ export const STATUS_CHIP =
   'relative inline-flex h-6 shrink-0 items-center gap-[5px] rounded-full border px-2 text-[11.5px] font-medium leading-none whitespace-nowrap cursor-pointer transition-colors before:absolute before:inset-x-0 before:-inset-y-2.5'
 
 /** Neutral surface of a chip (warning / error chips swap the colors).
- *  `ctl-chip`: solid under Reduce transparency (skin.css). */
-export const STATUS_CHIP_NEUTRAL = 'ctl-chip border-border/80 bg-card/85 text-foreground hover:bg-accent'
+ *  `ctl-glass-fill`: solid under Reduce transparency (skin.css). */
+export const STATUS_CHIP_NEUTRAL = 'ctl-glass-fill border-border/80 bg-card/85 text-foreground hover:bg-accent'

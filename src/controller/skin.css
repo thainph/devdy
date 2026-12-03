@@ -141,20 +141,19 @@
 /* Reduce transparency (accessibility.css; OS setting or the desktop's): the
  * Controller-only glass above becomes its solid token fill. The --tahoe-* fills
  * already turn opaque there; these keep it so even where a surface's own
- * translucent utility shows through. Session / quota chips and other
- * translucent card / popover tints go solid too (hover still tints). */
+ * translucent utility shows through. Translucent tints opt in by class:
+ * `ctl-glass-fill` (a `bg-card/N` surface: session / quota chips, cards) and
+ * `ctl-glass-fill-bg` (a `bg-background/N` one); the transcript's `.log-card`
+ * (shared StreamLog) too. Hover keeps its own tint. */
 html[data-reduce-transparency='true'] .ctl-tabbar {
   background-color: hsl(var(--sidebar));
 }
 html[data-reduce-transparency='true'] :is(.ctl-sheet, .ctl-popover, .ctl-toast) {
   background-color: hsl(var(--popover));
 }
-html[data-reduce-transparency='true'] :is(.ctl-chip, [class*='bg-card/']):not(:hover) {
+html[data-reduce-transparency='true'] :is(.ctl-glass-fill, .log-card):not(:hover) {
   background-color: hsl(var(--card));
 }
-html[data-reduce-transparency='true'] [class*='bg-popover/']:not(:hover) {
-  background-color: hsl(var(--popover));
-}
-html[data-reduce-transparency='true'] [class*='bg-background/']:not(:hover) {
+html[data-reduce-transparency='true'] .ctl-glass-fill-bg:not(:hover) {
   background-color: hsl(var(--background));
 }

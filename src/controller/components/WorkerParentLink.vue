@@ -11,7 +11,7 @@ const { t } = useI18n()
 <template>
   <button
     type="button"
-    class="mx-2.5 mt-1.5 shrink-0 flex min-h-9 items-center gap-1.5 rounded-xl border border-border/60 bg-card/70 px-2.5 py-1.5 text-left text-xs text-muted-foreground hover:bg-accent transition-colors cursor-pointer"
+    class="mx-2.5 mt-1.5 shrink-0 flex min-h-9 items-center gap-1.5 rounded-xl ctl-glass-fill border border-border/60 bg-card/70 px-2.5 py-1.5 text-left text-xs text-muted-foreground hover:bg-accent transition-colors cursor-pointer"
     :title="t('controller.conductor.backToConductor')"
     @click="emit('open')"
   >

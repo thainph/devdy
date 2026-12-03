@@ -923,7 +923,7 @@ defineExpose({ insertText })
   <!-- A1: Safe-area inset keeps the composer above the iOS home indicator —
        dropped while the soft keyboard is up (the indicator sits under it). -->
   <div
-    class="border-t border-border bg-card/40 px-2 pt-1.5 shrink-0"
+    class="ctl-glass-fill border-t border-border bg-card/40 px-2 pt-1.5 shrink-0"
     :style="{ paddingBottom: keyboardUp ? '0.375rem' : 'calc(0.375rem + env(safe-area-inset-bottom, 0px))' }"
   >
     <div class="relative">
@@ -1002,7 +1002,7 @@ defineExpose({ insertText })
           <!-- Always shown (phones have no hover); the ::before pads the hit area to 44px. -->
           <button
             type="button"
-            class="absolute top-0.5 right-0.5 h-6 w-6 rounded-full bg-background/80 border border-border flex items-center justify-center text-foreground/70 hover:text-foreground hover:bg-background cursor-pointer before:absolute before:-inset-2.5"
+            class="ctl-glass-fill-bg absolute top-0.5 right-0.5 h-6 w-6 rounded-full bg-background/80 border border-border flex items-center justify-center text-foreground/70 hover:text-foreground hover:bg-background cursor-pointer before:absolute before:-inset-2.5"
             :title="t('controller.composer.removeImage')"
             :aria-label="t('controller.composer.removeImage')"
             @click="removePendingImage(img.id)"

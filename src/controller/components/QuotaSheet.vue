@@ -26,7 +26,7 @@ const TONE_TEXT = { ok: 'text-foreground', warn: 'text-warning', over: 'text-des
     :title="t('controller.quota.title')"
     @close="quota.sheetOpen.value = false"
   >
-    <div v-if="ctx" class="mx-4 mb-3 rounded-xl border border-border bg-card/70 px-3 py-2.5">
+    <div v-if="ctx" class="mx-4 mb-3 ctl-glass-fill rounded-xl border border-border bg-card/70 px-3 py-2.5">
       <div class="flex items-baseline gap-2 text-xs">
         <span class="flex-1 text-muted-foreground">{{ t('controller.quota.sessionContext') }}</span>
         <span class="font-mono tabular-nums" :class="TONE_TEXT[ctx.tone]">{{ ctx.used }} / {{ ctx.limit }} · {{ ctx.pct }}%</span>
