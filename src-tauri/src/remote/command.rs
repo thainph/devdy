@@ -12,7 +12,7 @@
 //! - AC-10 (BR-009): idempotency — a `request_id` is answered at most once.
 //! - AC-18 (BR-017): rate-limit 30 commands/minute per Controller.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 /// CMD_RATE_LIMIT — max commands a Controller may send per minute (BR-017).
@@ -510,6 +510,9 @@ pub struct IdempotencyGuard {
     /// Messages (`client_msg_id`) being delivered right now: a re-send that
     /// arrives meanwhile must neither run twice nor be acked as delivered.
     in_flight: HashSet<String>,
+    /// What a delivered message created (a run or item id), so a re-send can
+    /// be answered with it. Evicted together with `seen`.
+    results: HashMap<String, String>,
 }
 
 /// Where a `client_msg_id` stands when a send for it arrives.
@@ -541,6 +544,7 @@ impl IdempotencyGuard {
             order: VecDeque::new(),
             capacity: capacity.max(1),
             in_flight: HashSet::new(),
+            results: HashMap::new(),
         }
     }
 
@@ -566,6 +570,23 @@ impl IdempotencyGuard {
         }
     }
 
+    /// [`Self::finish_message`] for a delivery that created something: its id
+    /// is kept for [`Self::delivered_result`].
+    pub fn finish_message_with(&mut self, key: &str, result: Option<&str>) {
+        let delivered = result.is_some();
+        self.finish_message(key, delivered);
+        if let Some(id) = result {
+            if self.seen.contains(key) {
+                self.results.insert(key.to_string(), id.to_string());
+            }
+        }
+    }
+
+    /// The id a delivered message created, if it recorded one.
+    pub fn delivered_result(&self, key: &str) -> Option<String> {
+        self.results.get(key).cloned()
+    }
+
     /// Try to claim `request_id`. Returns `true` on the FIRST call for that id
     /// (proceed), `false` on every later call (duplicate — drop, AC-10).
     pub fn claim(&mut self, request_id: &str) -> bool {
@@ -576,6 +597,7 @@ impl IdempotencyGuard {
         while self.order.len() > self.capacity {
             if let Some(oldest) = self.order.pop_front() {
                 self.seen.remove(&oldest);
+                self.results.remove(&oldest);
             }
         }
         true
@@ -590,6 +612,7 @@ impl IdempotencyGuard {
     pub fn release(&mut self, request_id: &str) {
         if self.seen.remove(request_id) {
             self.order.retain(|id| id != request_id);
+            self.results.remove(request_id);
         }
     }
 
@@ -978,6 +1001,24 @@ mod tests {
         g.finish_message("msg:a", true);
         assert_eq!(g.begin_message("msg:a"), MessageClaim::Delivered);
         assert_eq!(g.begin_message("msg:a"), MessageClaim::Delivered);
+    }
+
+    #[test]
+    fn a_delivered_message_keeps_what_it_created() {
+        let mut g = IdempotencyGuard::with_capacity(1);
+        assert_eq!(g.begin_message("start:a"), MessageClaim::Fresh);
+        g.finish_message_with("start:a", Some("run-1"));
+        assert_eq!(g.begin_message("start:a"), MessageClaim::Delivered);
+        assert_eq!(g.delivered_result("start:a").as_deref(), Some("run-1"));
+        // A failed one records nothing and stays retryable.
+        assert_eq!(g.begin_message("start:b"), MessageClaim::Fresh);
+        g.finish_message_with("start:b", None);
+        assert_eq!(g.delivered_result("start:b"), None);
+        assert_eq!(g.begin_message("start:b"), MessageClaim::Fresh);
+        // Evicted with its claim.
+        g.finish_message_with("start:b", Some("run-2"));
+        assert_eq!(g.delivered_result("start:a"), None);
+        assert_eq!(g.delivered_result("start:b").as_deref(), Some("run-2"));
     }
 
     #[test]

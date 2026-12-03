@@ -5,8 +5,8 @@
 //! gate lives in [`crate::remote::handler::handle`].
 //!
 //! `list_processes` sends a sanitised snapshot: label, run id, project name,
-//! root-process pid, uptime, state, kind, cpu, rss and redacted/truncated
-//! child-process command lines. No raw env vars or full paths leave the Host.
+//! root-process pid, uptime, state, kind, cpu, rss and the child processes'
+//! command lines for display (see [`display_command`]).
 //!
 //! `kill_process` accepts only entry ids tracked by
 //! [`crate::procs::ProcTracker`] — never arbitrary pids from the client
@@ -16,7 +16,10 @@
 //! `kill_pid` accepts only pids owned by a non-infra tracked entry (SEC-013
 //! variant). The entry's ownership is verified before signalling.
 //!
-//! `cleanup_leftovers` stops all leftover / orphan non-infra entries at once.
+//! `cleanup_leftovers` stops the leftover / orphan entries the phone lists
+//! (`item_ids`): each must still be a settled leftover or orphan, non-infra
+//! entry — anything else (active again, still in its release grace, gone) is
+//! skipped.
 
 use crate::procs::{ProcHistorySamples, ProcKind, ProcState, ProcTracker};
 use crate::remote::command::RejectReason;
@@ -25,6 +28,25 @@ use crate::remote::protocol::{CmdPayload, RemoteChildProc, RemoteProcEntry, Stre
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::Manager;
+
+/// A process command line as the phone shows it: argv[0] reduced to its file
+/// name, home directories (`/Users/<name>`, `/home/<name>`) shown as `~`,
+/// secrets masked, truncated to `max` bytes.
+fn display_command(cmd: &str, max: usize) -> String {
+    let cmd = cmd.trim_start();
+    let (argv0, rest) = cmd.split_once(char::is_whitespace).unwrap_or((cmd, ""));
+    let name = argv0.rsplit('/').next().unwrap_or(argv0);
+    let line = if rest.is_empty() { name.to_string() } else { format!("{name} {rest}") };
+    redact_command(&strip_home_dirs(&line), max)
+}
+
+/// Replace `/Users/<name>` and `/home/<name>` with `~` so no account name
+/// leaves the Host.
+fn strip_home_dirs(s: &str) -> String {
+    static HOME: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"/(?:Users|home)/[^/\s]+").expect("valid regex"));
+    HOME.replace_all(s, "~").into_owned()
+}
 
 /// Mask secrets and truncate a process command line to at most `max` bytes.
 fn redact_command(cmd: &str, max: usize) -> String {
@@ -85,7 +107,7 @@ async fn send_snapshot(ctx: &HandlerCtx) {
                 .map(|p| RemoteChildProc {
                     pid: p.pid,
                     ppid: p.ppid,
-                    command: redact_command(&p.command, 200),
+                    command: display_command(&p.command, 200),
                     cpu: p.cpu,
                     rss_kb: p.rss_kb,
                     started_at: p.started_at.clone(),
@@ -171,27 +193,7 @@ async fn handle_kill(ctx: &HandlerCtx, cmd: &CmdPayload) {
         return;
     }
 
-    // For a live run entry: cancel via the registry first, mirroring the desktop's Stop.
-    for t in &targets {
-        if t.kind == ProcKind::Run && t.state == ProcState::Active {
-            if let Some(run_id) = &t.run_id {
-                if ctx.registry.lock().await.contains_key(run_id) {
-                    let _ = crate::commands::runs::cancel_run_inner(
-                        &ctx.registry,
-                        &ctx.db,
-                        run_id,
-                        true,
-                    )
-                    .await;
-                }
-            }
-        }
-    }
-
-    // Send SIGTERM → grace → SIGKILL to the process tree.
-    let pids: Vec<(u32, String)> = targets.iter().flat_map(|t| t.pids.clone()).collect();
-    let groups: Vec<u32> = targets.iter().flat_map(|t| t.groups.clone()).collect();
-    crate::procs::terminate(pids, groups, false, Duration::from_secs(3)).await;
+    stop_targets(ctx, &targets).await;
 
     accept(ctx, action, None, None).await;
     command_ack(ctx, cmd, true, None).await;
@@ -249,6 +251,19 @@ async fn handle_kill_pid(ctx: &HandlerCtx, cmd: &CmdPayload) {
 
 async fn handle_cleanup_leftovers(ctx: &HandlerCtx, cmd: &CmdPayload) {
     let action = "cleanup_leftovers";
+    let ids: Vec<String> = cmd
+        .item_ids
+        .iter()
+        .flatten()
+        .map(|id| id.trim())
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect();
+    if ids.is_empty() {
+        reject(ctx, action, None, RejectReason::Malformed).await;
+        command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
+        return;
+    }
 
     let Some(tracker) = ctx.app.try_state::<ProcTracker>() else {
         reject(ctx, action, None, RejectReason::NotAllowed).await;
@@ -256,39 +271,44 @@ async fn handle_cleanup_leftovers(ctx: &HandlerCtx, cmd: &CmdPayload) {
         return;
     };
 
-    // All non-infra leftover/orphan entries.
+    // Only what the phone listed, and only while it is still a settled
+    // leftover / orphan of the user's work.
     let targets: Vec<_> = tracker
-        .targets(None)
+        .settled_targets(&ids)
         .into_iter()
-        .filter(|t| !t.kind.is_infra() && t.state != ProcState::Active)
+        .filter(|t| is_cleanup_target(t.kind, t.state))
         .collect();
-
-    // Cancel any active-registry run entries first (they should not be Active
-    // at this point, but guard just in case the state transition races).
-    for t in &targets {
-        if t.kind == ProcKind::Run {
-            if let Some(run_id) = &t.run_id {
-                if ctx.registry.lock().await.contains_key(run_id) {
-                    let _ = crate::commands::runs::cancel_run_inner(
-                        &ctx.registry,
-                        &ctx.db,
-                        run_id,
-                        true,
-                    )
-                    .await;
-                }
-            }
-        }
-    }
-
-    let pids: Vec<(u32, String)> = targets.iter().flat_map(|t| t.pids.clone()).collect();
-    let groups: Vec<u32> = targets.iter().flat_map(|t| t.groups.clone()).collect();
-    crate::procs::terminate(pids, groups, false, Duration::from_secs(3)).await;
+    stop_targets(ctx, &targets).await;
 
     accept(ctx, action, None, None).await;
     command_ack(ctx, cmd, true, None).await;
 
     send_snapshot(ctx).await;
+}
+
+/// Whether "clean up" may stop an entry of this kind in this state.
+fn is_cleanup_target(kind: ProcKind, state: ProcState) -> bool {
+    !kind.is_infra() && matches!(state, ProcState::Leftover | ProcState::Orphan)
+}
+
+/// Stop entries as the desktop's Stop does: a live run is cancelled first,
+/// then each process tree gets SIGTERM → grace → SIGKILL.
+async fn stop_targets(ctx: &HandlerCtx, targets: &[crate::procs::StopTarget]) {
+    for t in targets {
+        if t.kind == ProcKind::Run && t.state == ProcState::Active {
+            if let Some(run_id) = &t.run_id {
+                if ctx.registry.lock().await.contains_key(run_id) {
+                    let _ = crate::commands::runs::cancel_run_inner(&ctx.registry, &ctx.db, run_id, true).await;
+                }
+            }
+        }
+    }
+    if targets.is_empty() {
+        return;
+    }
+    let pids: Vec<(u32, String)> = targets.iter().flat_map(|t| t.pids.clone()).collect();
+    let groups: Vec<u32> = targets.iter().flat_map(|t| t.groups.clone()).collect();
+    crate::procs::terminate(pids, groups, false, Duration::from_secs(3)).await;
 }
 
 #[cfg(test)]
@@ -389,6 +409,27 @@ mod tests {
         use super::redact_command;
         let s = "node index.js";
         assert_eq!(redact_command(s, 200), s);
+    }
+
+    #[test]
+    fn display_command_keeps_only_the_program_name() {
+        use super::display_command;
+        assert_eq!(
+            display_command("/Users/someone/.nvm/versions/node/v22/bin/node /Users/someone/app/server.js --port 3000", 200),
+            "node ~/app/server.js --port 3000"
+        );
+        assert_eq!(display_command("/home/dev/bin/tool", 200), "tool");
+        assert_eq!(display_command("sleep 60", 200), "sleep 60");
+    }
+
+    #[test]
+    fn cleanup_only_takes_settled_leftovers_of_user_work() {
+        use super::is_cleanup_target;
+        use crate::procs::{ProcKind, ProcState};
+        assert!(is_cleanup_target(ProcKind::Run, ProcState::Leftover));
+        assert!(is_cleanup_target(ProcKind::Run, ProcState::Orphan));
+        assert!(!is_cleanup_target(ProcKind::Run, ProcState::Active));
+        assert!(!is_cleanup_target(ProcKind::SshAgent, ProcState::Orphan));
     }
 
     #[test]

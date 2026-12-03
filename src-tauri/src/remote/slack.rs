@@ -14,7 +14,8 @@ use crate::remote::audit;
 use crate::remote::command::{MessageClaim, RejectReason};
 use crate::remote::focus::error_code;
 use crate::remote::handler::{
-    accept, command_ack, command_ack_for, command_ack_item, reject, send_payload, HandlerCtx,
+    accept, command_ack, command_ack_for, command_ack_item, message_claim_as, reject, send_payload, ClaimResult,
+    HandlerCtx,
 };
 use crate::remote::protocol::{
     CmdPayload, SlackFileWire, SlackMessageWire, SlackParticipantWire, SlackThreadDetailWire,
@@ -213,13 +214,13 @@ pub async fn handle(ctx: &std::sync::Arc<HandlerCtx>, cmd: &CmdPayload) {
             // A re-sent add (lost ack) is answered as a duplicate, not re-run.
             let key = claim_key(cmd, "slack-add");
             if let Some(key) = &key {
-                if crate::remote::handler::message_claim(ctx, cmd, key).await != MessageClaim::Fresh {
+                if message_claim_as(ctx, cmd, key, ClaimResult::Item).await != MessageClaim::Fresh {
                     return;
                 }
             }
             let result = add(ctx, cmd).await;
             if let Some(key) = &key {
-                ctx.idem.lock().await.finish_message(key, result.is_ok());
+                ctx.idem.lock().await.finish_message_with(key, result.as_ref().ok().map(String::as_str));
             }
             match result {
                 Ok(id) => {
@@ -234,13 +235,18 @@ pub async fn handle(ctx: &std::sync::Arc<HandlerCtx>, cmd: &CmdPayload) {
             // Two taps (or a re-send after a lost ack) start one session.
             let key = claim_key(cmd, "slack-start");
             if let Some(key) = &key {
-                if crate::remote::handler::message_claim(ctx, cmd, key).await != MessageClaim::Fresh {
+                if message_claim_as(ctx, cmd, key, ClaimResult::Run).await != MessageClaim::Fresh {
                     return;
                 }
             }
             let result = start_session(ctx, cmd).await;
             if let Some(key) = &key {
-                ctx.idem.lock().await.finish_message(key, result.is_ok());
+                let mut idem = ctx.idem.lock().await;
+                match &result {
+                    Ok(Some(run_id)) => idem.finish_message_with(key, Some(run_id)),
+                    Ok(None) => idem.finish_message(key, true),
+                    Err(_) => idem.finish_message(key, false),
+                }
             }
             finish(ctx, cmd, result).await
         }

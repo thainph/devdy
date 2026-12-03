@@ -399,9 +399,12 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         }
     }
 
-    // Gate 2: allow-list (FR-009/AC-12). Anything else → reject + audit.
+    // Gate 2: allow-list (FR-009/AC-12). Anything else → reject + audit, and
+    // a failed ack so a newer phone asking for an action this Host does not
+    // know gives up at once instead of waiting out its timeout.
     if !is_allowed_action(action) {
         reject(ctx, action, run_id.as_deref(), RejectReason::NotAllowed).await;
+        command_ack(ctx, &cmd, false, Some(RejectReason::NotAllowed.as_str())).await;
         return;
     }
 
@@ -777,10 +780,42 @@ async fn handle_turn(ctx: &HandlerCtx, cmd: &CmdPayload) {
 /// still in flight is not accepted, with a retryable code the Controller keeps
 /// the message for.
 pub(super) async fn message_claim(ctx: &HandlerCtx, cmd: &CmdPayload, key: &str) -> MessageClaim {
-    let claim = ctx.idem.lock().await.begin_message(key);
+    message_claim_as(ctx, cmd, key, ClaimResult::None).await
+}
+
+/// Where a duplicate's ack carries the id the first delivery created.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClaimResult {
+    None,
+    Run,
+    Item,
+}
+
+/// [`message_claim`] for a command whose ack names what it created: a
+/// duplicate is acked with the stored id (see
+/// [`crate::remote::command::IdempotencyGuard::finish_message_with`]).
+pub(super) async fn message_claim_as(
+    ctx: &HandlerCtx,
+    cmd: &CmdPayload,
+    key: &str,
+    slot: ClaimResult,
+) -> MessageClaim {
+    let (claim, stored) = {
+        let mut idem = ctx.idem.lock().await;
+        let claim = idem.begin_message(key);
+        (claim, idem.delivered_result(key))
+    };
     match claim {
         MessageClaim::Fresh => {}
-        MessageClaim::Delivered => command_ack(ctx, cmd, true, Some(RejectReason::Duplicate.as_str())).await,
+        MessageClaim::Delivered => {
+            let duplicate = Some(RejectReason::Duplicate.as_str());
+            let (run_id, item_id) = match slot {
+                ClaimResult::None => (None, None),
+                ClaimResult::Run => (stored, None),
+                ClaimResult::Item => (None, stored),
+            };
+            send_command_ack(ctx, cmd, true, duplicate, run_id, item_id).await
+        }
         MessageClaim::InFlight => command_ack(ctx, cmd, false, Some(RejectReason::InFlight.as_str())).await,
     }
     claim

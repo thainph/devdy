@@ -709,7 +709,8 @@ pub struct RadarSnapshotWire {
 pub struct RemoteChildProc {
     pub pid: u32,
     pub ppid: u32,
-    /// Redacted and truncated command line (≤ 200 chars).
+    /// Command line for display: argv[0] reduced to its file name, home
+    /// directories shown as `~`, secrets masked, truncated to 200 bytes.
     pub command: String,
     pub cpu: f32,
     pub rss_kb: u64,
@@ -1121,14 +1122,27 @@ pub const FEATURE_DASHBOARD: &str = "dashboard";
 /// are refused.
 pub const FEATURE_PROCESSES: &str = "processes";
 
+/// What this Host advertises (no client flag needed) for the Slack thread
+/// actions beyond read / reply / refresh: `slack_thread_rename`,
+/// `slack_thread_set_project`, `slack_thread_retranslate`, `slack_thread_add`
+/// and `slack_thread_start_session`. An older Host refuses them, so the
+/// phone hides them without it.
+pub const FEATURE_SLACK_ACTIONS: &str = "slack_actions";
+
+/// What this Host advertises (no client flag needed) for the richer process
+/// list: per-process rows, history, `kill_pid` and `cleanup_leftovers` (with
+/// `item_ids`). The phone hides those actions without it.
+pub const FEATURE_PROCESSES_V2: &str = "processes_v2";
+
 /// What this Host advertises in `session_token.host_features`: the data
 /// screens, the Inbox's `list_pending`, Always (`allow_always` /
 /// `deny_always`) from a Controller, Web Push, the Focus settings and the PR
 /// inbox, runs' read state (`seen_at` + `run_seen`), conductor workers, the
 /// file viewer, history paging, run lifecycle actions, liveness notices,
 /// engine handoff, the Delivery Radar, GitHub mentions, Slack threads, the
-/// compact dashboard and background-process management.
-pub const HOST_FEATURES: [&str; 18] = [
+/// compact dashboard and background-process management (with the Slack thread
+/// actions and the richer process list).
+pub const HOST_FEATURES: [&str; 20] = [
     "data",
     "inbox",
     "remember",
@@ -1147,6 +1161,8 @@ pub const HOST_FEATURES: [&str; 18] = [
     FEATURE_SLACK,
     FEATURE_DASHBOARD,
     FEATURE_PROCESSES,
+    FEATURE_SLACK_ACTIONS,
+    FEATURE_PROCESSES_V2,
 ];
 
 /// Host feature: `request_history` / `open_run` accept a [`HistoryCursor`] and
@@ -1467,6 +1483,11 @@ pub struct CmdPayload {
     /// `radar_list`: project ids to fetch snapshots for (empty = all).
     #[serde(default)]
     pub project_ids: Option<Vec<String>>,
+    // ---- Background processes ([`FEATURE_PROCESSES_V2`]) ----
+    /// `cleanup_leftovers`: the entry ids the phone shows as leftover / orphan
+    /// — only those are stopped.
+    #[serde(default)]
+    pub item_ids: Option<Vec<String>>,
 }
 
 /// The E2E handshake exchange (spec §3). Ephemeral public keys are NOT secret,
@@ -1531,7 +1552,9 @@ mod tests {
                 "mentions",
                 "slack_threads",
                 "dashboard",
-                "processes"
+                "processes",
+                "slack_actions",
+                "processes_v2"
             ])
         );
     }

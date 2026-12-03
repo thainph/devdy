@@ -433,6 +433,17 @@ impl ProcTracker {
     /// Stop targets for `ids` (all visible entries when `None`), from the
     /// latest sample.
     pub fn targets(&self, ids: Option<&[String]>) -> Vec<StopTarget> {
+        self.collect_targets(ids, true)
+    }
+
+    /// Stop targets for `ids` whose state has settled: an entry still inside
+    /// its release grace (not listed anywhere yet) is skipped rather than
+    /// treated as a leftover.
+    pub fn settled_targets(&self, ids: &[String]) -> Vec<StopTarget> {
+        self.collect_targets(Some(ids), false)
+    }
+
+    fn collect_targets(&self, ids: Option<&[String]>, include_unsettled: bool) -> Vec<StopTarget> {
         let inner = self.lock();
         let now = Instant::now();
         inner
@@ -440,7 +451,11 @@ impl ProcTracker {
             .values()
             .filter(|e| ids.is_none_or(|ids| ids.contains(&e.id)))
             .filter_map(|e| {
-                let state = e.state(&inner.session, now).unwrap_or(ProcState::Leftover);
+                let state = match e.state(&inner.session, now) {
+                    Some(state) => state,
+                    None if include_unsettled => ProcState::Leftover,
+                    None => return None,
+                };
                 let rows = inner.live.get(&e.id)?;
                 if rows.is_empty() {
                     return None;
@@ -703,6 +718,13 @@ pub fn startup_sweep(tracker: &ProcTracker) {
     }
 }
 
+/// Total CPU % and RSS of the user's work for the sparkline history: app
+/// plumbing (infra entries) is left out, as it is from the phone's list.
+fn history_totals(view: &[EntryView]) -> (f32, u64) {
+    let rows = || view.iter().filter(|e| !e.kind.is_infra()).flat_map(|e| &e.processes);
+    (rows().map(|p| p.cpu).sum(), rows().map(|p| p.rss_kb).sum())
+}
+
 /// Periodic sampler: keeps the live view fresh and emits [`CHANGED_EVENT`].
 pub fn start_sampler<R: tauri::Runtime>(app: AppHandle<R>, tracker: ProcTracker) {
     tauri::async_runtime::spawn(async move {
@@ -722,6 +744,10 @@ pub fn start_sampler<R: tauri::Runtime>(app: AppHandle<R>, tracker: ProcTracker)
                 if changed {
                     let _ = app.emit(CHANGED_EVENT, counts);
                 }
+                // Keep the sparkline moving: an idle tick is a zero sample.
+                if let Some(hist) = app.try_state::<ProcHistorySamples>() {
+                    hist.push(0.0, 0);
+                }
                 continue;
             }
             let rows = tokio::task::spawn_blocking(ps::snapshot)
@@ -735,12 +761,8 @@ pub fn start_sampler<R: tauri::Runtime>(app: AppHandle<R>, tracker: ProcTracker)
                 }
                 // Update the sparkline history with the new totals.
                 if let Some(hist) = app.try_state::<ProcHistorySamples>() {
-                    let view = tracker.view();
-                    let total_cpu: f32 =
-                        view.iter().flat_map(|e| &e.processes).map(|p| p.cpu).sum();
-                    let total_rss: u64 =
-                        view.iter().flat_map(|e| &e.processes).map(|p| p.rss_kb).sum();
-                    hist.push(total_cpu, total_rss);
+                    let (cpu, rss_kb) = history_totals(&tracker.view());
+                    hist.push(cpu, rss_kb);
                 }
             }
         }
@@ -862,6 +884,49 @@ mod tests {
         assert!(t.view().is_empty());
         assert!(t.targets(None).is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn settled_targets_skip_an_entry_still_in_its_grace() {
+        let t = ProcTracker::default();
+        let g = t.register(ProcSpec::new(ProcKind::Run, "r"), 100);
+        let id: Vec<String> = t.lock().entries.keys().cloned().collect();
+        t.apply_sample(&[row(100, 1, 100), row(102, 100, 102)]);
+        drop(g);
+        t.apply_sample(&[row(102, 1, 102)]);
+        // Just released: the desktop's Stop still reaches it, a cleanup does not.
+        assert_eq!(t.targets(Some(&id)).len(), 1);
+        assert!(t.settled_targets(&id).is_empty());
+        {
+            let mut inner = t.lock();
+            for e in inner.entries.values_mut() {
+                e.released = Some(Instant::now() - RELEASE_GRACE);
+            }
+        }
+        let settled = t.settled_targets(&id);
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0].state, ProcState::Leftover);
+        // Only the ids asked for.
+        assert!(t.settled_targets(&["other".to_string()]).is_empty());
+    }
+
+    #[test]
+    fn history_totals_leave_out_infra() {
+        let entry = |kind: ProcKind, cpu: f32, rss_kb: u64| EntryView {
+            id: "e".into(),
+            kind,
+            state: ProcState::Active,
+            label: "l".into(),
+            run_id: None,
+            project_id: None,
+            root_pid: 1,
+            created_at: String::new(),
+            released_at: None,
+            processes: vec![PsRow { cpu, rss_kb, ..row(1, 0, 1) }],
+        };
+        let view = vec![entry(ProcKind::Run, 2.5, 1000), entry(ProcKind::SshAgent, 9.0, 5000)];
+        assert_eq!(history_totals(&view), (2.5, 1000));
+        assert_eq!(history_totals(&[]), (0.0, 0));
     }
 
     #[test]
