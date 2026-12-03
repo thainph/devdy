@@ -403,7 +403,9 @@ function onPopState(): void {
       editorBack(todoEditorRef.value, layer, closeTodoEditor, () => todoEditor.value !== null)
       break
     case 'settings-page':
-      settingsPage.value = null
+      if (settingsPage.value === 'focus')
+        editorBack(focusSettingsRef.value, layer, closeSettingsPage, () => settingsPage.value !== null)
+      else closeSettingsPage()
       break
     case 'more-sheet':
       moreOpen.value = false
@@ -428,6 +430,10 @@ function onPopState(): void {
 type EditorHandle = { requestBack: () => void }
 const noteEditorRef = ref<EditorHandle | null>(null)
 const todoEditorRef = ref<EditorHandle | null>(null)
+const focusSettingsRef = ref<EditorHandle | null>(null)
+function closeSettingsPage(): void {
+  settingsPage.value = null
+}
 
 /** Browser / swipe Back on an editor: its own Back (which asks before dropping
  * unsaved edits). Staying on it puts its history entry back for the next Back. */
@@ -1791,6 +1797,20 @@ watch(shellShown, (shown) => {
     @clear-error="data.clearError()"
   />
 
+  <!-- Focus settings too: full height, Save in its header (P8). -->
+  <FocusSettingsView
+    ref="focusSettingsRef"
+    v-else-if="!runId && !draftProjectId && tab === 'project' && settingsPage === 'focus'"
+    :settings="data.state.settings"
+    :failed="data.state.failed.settings"
+    :busy="dataBusy"
+    :error="data.state.error"
+    :save="data.saveSettings"
+    @load="data.loadSettings()"
+    @back="closeSettingsPage"
+    @clear-error="data.clearError()"
+  />
+
   <div v-else-if="!runId && !draftProjectId" class="app-shell flex h-dvh min-h-0 flex-col bg-background text-foreground">
     <ControllerHeader :title="tabTitle" :scope="headerScope" @pick-scope="openPicker">
       <template v-if="onSettingsPage" #leading>
@@ -1967,18 +1987,9 @@ watch(shellShown, (shown) => {
       />
       <ThemeSettingsView v-else-if="settingsPage === 'theme'" />
       <PushSettingsView v-else-if="settingsPage === 'push'" :push="push" />
-      <FocusSettingsView
-        v-else-if="settingsPage === 'focus'"
-        :settings="data.state.settings"
-        :failed="data.state.failed.settings"
-        :busy="dataBusy"
-        :error="data.state.error"
-        :save="data.saveSettings"
-        @load="data.loadSettings()"
-        @clear-error="data.clearError()"
-      />
+      <!-- 'focus' is its own full-height screen (above). -->
       <ProjectTogglesView
-        v-else
+        v-else-if="settingsPage !== 'focus'"
         :group="settingsPage"
         :projects="store.state.projectList"
         :toggles="data.state.toggles"

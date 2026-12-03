@@ -8,13 +8,20 @@
  * Writes go through the `save` / `remove` props so the editor only moves on
  * once the Host accepted them. A save sends only the fields changed since the
  * user entered Edit. A new note stays open under the id the Host's ack carries.
+ *
+ * Save (in Edit) and the "⋯" menu (Delete) sit in the header, and the screen
+ * follows the visual viewport, so neither is ever under the soft keyboard (P8).
+ * Delete and leaving with unsaved edits are confirmed in a bottom sheet.
  */
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronLeft, Loader2, X } from 'lucide-vue-next'
 import { AppSelect, Banner, Button, Input, Textarea } from '@/components/ui'
 import { noteDisplayTitle } from '@/lib/remoteTodos'
+import { useViewportShellStyle } from '../composables/useViewport'
 import ControllerHeader from './ControllerHeader.vue'
+import EditorConfirmSheet from './EditorConfirmSheet.vue'
+import EditorHeaderActions from './EditorHeaderActions.vue'
 import HeaderButton from './HeaderButton.vue'
 import type { NoteInfo, ProjectInfo } from '../protocol'
 import type { NoteSave } from '../dataStore'
@@ -75,6 +82,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const shellStyle = useViewportShellStyle()
 
 /** What the note holds on the Host as far as we know (updated on save). */
 const shown = ref({ title: '', content: '', projectId: '' })
@@ -219,13 +227,15 @@ async function submit(): Promise<void> {
   mode.value = 'view'
 }
 
+/** Confirmed in the sheet; the sheet stays (busy) until the Host answers. */
 async function onDelete(): Promise<void> {
   if (!props.note || props.busy) return
-  if (!confirmingDelete.value) {
-    confirmingDelete.value = true
-    return
+  const ok = await props.remove(props.note.id)
+  confirmingDelete.value = false
+  if (ok) {
+    clearDraft(props.noteId)
+    emit('back')
   }
-  if (await props.remove(props.note.id)) emit('back')
 }
 
 const banner = computed(() => localError.value ?? props.error)
@@ -236,7 +246,7 @@ function clearBanner(): void {
 </script>
 
 <template>
-  <div class="app-shell relative flex h-dvh min-h-0 flex-col bg-background text-foreground">
+  <div class="app-shell relative flex min-h-0 flex-col bg-background text-foreground" :style="shellStyle">
     <ControllerHeader :title="heading">
       <template #leading>
         <HeaderButton class="-ml-1.5" :label="t('controller.data.back')" @click="requestBack">
@@ -254,6 +264,13 @@ function clearBanner(): void {
           {{ t(`controller.notes.${m}`) }}
         </button>
       </div>
+      <EditorHeaderActions
+        :no-save="mode !== 'edit'"
+        :saving="busy"
+        :delete-label="note ? t('controller.notes.delete') : undefined"
+        @save="submit"
+        @delete="confirmingDelete = true"
+      />
     </ControllerHeader>
 
     <Banner
@@ -274,7 +291,7 @@ function clearBanner(): void {
       </template>
     </Banner>
 
-    <main class="flex-1 min-h-0 overflow-auto px-3 py-3">
+    <main class="flex-1 min-h-0 overflow-auto px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
       <p v-if="loading" class="flex items-center justify-center gap-2 py-10 text-sm text-subtle-foreground">
         <Loader2 class="h-4 w-4 animate-spin" :stroke-width="2" /> {{ t('controller.data.loading') }}
       </p>
@@ -317,43 +334,29 @@ function clearBanner(): void {
             :placeholder="t('controller.notes.contentPlaceholder')"
           />
         </label>
-        <div class="grid grid-cols-2 gap-2 pb-[env(safe-area-inset-bottom)]">
-          <Button v-if="note" variant="destructive" size="md" :disabled="busy" @click="onDelete">
-            {{ confirmingDelete ? t('controller.notes.confirmDelete') : t('controller.notes.delete') }}
-          </Button>
-          <Button v-else variant="outline" size="md" :disabled="busy" @click="requestBack">
-            {{ t('controller.data.cancel') }}
-          </Button>
-          <Button type="submit" size="md" :disabled="busy">
-            {{ busy ? t('controller.data.saving') : t('controller.data.save') }}
-          </Button>
-        </div>
       </form>
     </main>
 
-    <!-- Unsaved-changes confirmation overlay (A6) -->
-    <Transition
-      enter-active-class="transition-opacity duration-150"
-      enter-from-class="opacity-0"
-      enter-to-class="opacity-100"
-      leave-active-class="transition-opacity duration-150"
-      leave-from-class="opacity-100"
-      leave-to-class="opacity-0"
-    >
-      <div v-if="confirmingLeave" class="absolute inset-0 z-10 flex items-end bg-black/40 backdrop-blur-[2px]">
-        <div class="w-full rounded-t-2xl bg-card p-5 pb-[calc(env(safe-area-inset-bottom)+1.25rem)]">
-          <p class="font-semibold text-foreground">{{ t('controller.confirm.unsavedChanges') }}</p>
-          <p class="mt-1 text-sm text-muted-foreground">{{ t('controller.confirm.unsavedBody') }}</p>
-          <div class="mt-4 grid grid-cols-2 gap-2">
-            <Button variant="outline" size="md" @click="confirmingLeave = false">
-              {{ t('controller.confirm.keep') }}
-            </Button>
-            <Button variant="destructive" size="md" @click="doBack">
-              {{ t('controller.confirm.discard') }}
-            </Button>
-          </div>
-        </div>
-      </div>
-    </Transition>
+    <EditorConfirmSheet
+      :open="confirmingDelete"
+      :title="t('controller.notes.deleteTitle')"
+      :body="t('controller.notes.deleteBody', { title: heading })"
+      :confirm-label="t('controller.notes.delete')"
+      :cancel-label="t('controller.data.cancel')"
+      :busy="busy"
+      trash
+      @confirm="onDelete"
+      @cancel="confirmingDelete = false"
+    />
+    <!-- Unsaved-changes confirmation (A6) -->
+    <EditorConfirmSheet
+      :open="confirmingLeave"
+      :title="t('controller.confirm.unsavedChanges')"
+      :body="t('controller.confirm.unsavedBody')"
+      :confirm-label="t('controller.confirm.discard')"
+      :cancel-label="t('controller.confirm.keep')"
+      @confirm="doBack"
+      @cancel="confirmingLeave = false"
+    />
   </div>
 </template>

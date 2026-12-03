@@ -5,13 +5,18 @@
  * Upcoming / No due date and a circle that toggles done. Tapping a row (or the
  * floating +) asks the parent to open the full-height todo editor.
  *
+ * Ticking an open todo done is held back for a few seconds (P14): the row stays,
+ * dimmed and struck through, and a "Done · Undo" toast floats over the list;
+ * only then is `toggle` emitted. Leaving the screen sends it right away.
+ *
  * Backend-agnostic like the other controller views: the list comes in as a
  * prop; `toggle` / `refresh` / `open` go out as events. The filter, search and
  * Active / Done switch are models owned by the parent, so they survive a trip
  * to the editor and back.
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { Check } from 'lucide-vue-next'
 import { localYmd } from '@/lib/todoDue'
 import {
   countTodos,
@@ -23,8 +28,10 @@ import {
   todoGroup,
   type TodoTab,
 } from '@/lib/remoteTodos'
+import { createDoneQueue, type PendingDone } from '@/lib/remoteTodoUndo'
 import ControllerErrorBanner from './ControllerErrorBanner.vue'
 import FabButton from './FabButton.vue'
+import GlobalToast from './GlobalToast.vue'
 import ListState from './ListState.vue'
 import SearchField from './SearchField.vue'
 import type { ProjectInfo, TodoInfo } from '../protocol'
@@ -72,7 +79,30 @@ onMounted(() => {
   document.addEventListener('visibilitychange', onVisibility)
   emit('refresh')
 })
+// ── Done · Undo (P14) ───────────────────────────────────────────────────────
+const pendingDone = shallowRef<PendingDone | null>(null)
+const doneQueue = createDoneQueue({
+  commit: (id) => emit('toggle', id),
+  onChange: (p) => (pendingDone.value = p),
+})
+const doneToast = computed(() =>
+  pendingDone.value ? t('controller.todo.doneToast', { title: pendingDone.value.title }) : null,
+)
+
+/** The open row's circle: tick it done (undoable), or untick the pending one. */
+function tickOpen(todo: TodoInfo): void {
+  if (pendingDone.value?.id === todo.id) doneQueue.undo()
+  else doneQueue.mark({ id: todo.id, title: splitTodoText(todo.text).title })
+}
+
+/** Opening a todo sends a pending tick first, so the editor sees it done. */
+function openTodo(todo: TodoInfo | null): void {
+  doneQueue.flush()
+  emit('open', todo)
+}
+
 onBeforeUnmount(() => {
+  doneQueue.flush()
   if (tick) clearInterval(tick)
   document.removeEventListener('visibilitychange', onVisibility)
 })
@@ -163,25 +193,37 @@ const CHIP_TONES: Record<string, string> = {
               <div
                 v-for="todo in g.todos"
                 :key="todo.id"
-                class="flex items-start gap-2.5 px-3 py-2.5 border-b border-border/60 last:border-b-0 cursor-pointer hover:bg-accent/50"
-                @click="emit('open', todo)"
+                class="flex items-start gap-2.5 px-3 py-2.5 border-b border-border/60 last:border-b-0 cursor-pointer transition-opacity hover:bg-accent/50 active:bg-accent"
+                :class="pendingDone?.id === todo.id && 'opacity-50'"
+                @click="openTodo(todo)"
               >
                 <!-- ::before pads the 20px circle to a 44px touch target. -->
                 <button
                   type="button"
-                  class="relative mt-0.5 h-5 w-5 shrink-0 rounded-full border-2 border-foreground/30 transition-colors hover:border-success cursor-pointer before:absolute before:-inset-3"
-                  :title="t('controller.todo.markDone')"
-                  :aria-label="t('controller.todo.markDone')"
-                  @click.stop="emit('toggle', todo.id)"
-                />
+                  class="relative mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full border-2 transition-colors cursor-pointer before:absolute before:-inset-3"
+                  :class="
+                    pendingDone?.id === todo.id
+                      ? 'border-success bg-success text-success-foreground'
+                      : 'border-foreground/30 hover:border-success'
+                  "
+                  :title="pendingDone?.id === todo.id ? t('controller.todo.undo') : t('controller.todo.markDone')"
+                  :aria-label="pendingDone?.id === todo.id ? t('controller.todo.undo') : t('controller.todo.markDone')"
+                  :aria-pressed="pendingDone?.id === todo.id"
+                  @click.stop="tickOpen(todo)"
+                >
+                  <Check v-if="pendingDone?.id === todo.id" class="h-3 w-3" :stroke-width="3" />
+                </button>
                 <div
                   class="min-w-0 flex-1 rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   role="button"
                   tabindex="0"
-                  @keydown.enter.prevent="emit('open', todo)"
-                  @keydown.space.prevent="emit('open', todo)"
+                  @keydown.enter.prevent="openTodo(todo)"
+                  @keydown.space.prevent="openTodo(todo)"
                 >
-                  <p class="text-sm font-medium break-words">{{ splitTodoText(todo.text).title }}</p>
+                  <p
+                    class="text-sm font-medium break-words"
+                    :class="pendingDone?.id === todo.id && 'line-through text-muted-foreground'"
+                  >{{ splitTodoText(todo.text).title }}</p>
                   <p v-if="splitTodoText(todo.text).note" class="mt-0.5 truncate text-xs text-muted-foreground">
                     {{ splitTodoText(todo.text).note }}
                   </p>
@@ -214,8 +256,8 @@ const CHIP_TONES: Record<string, string> = {
           <div
             v-for="todo in finished"
             :key="todo.id"
-            class="flex items-start gap-2.5 px-3 py-2.5 border-b border-border/60 last:border-b-0 cursor-pointer hover:bg-accent/50"
-            @click="emit('open', todo)"
+            class="flex items-start gap-2.5 px-3 py-2.5 border-b border-border/60 last:border-b-0 cursor-pointer hover:bg-accent/50 active:bg-accent"
+            @click="openTodo(todo)"
           >
             <button
               type="button"
@@ -230,8 +272,8 @@ const CHIP_TONES: Record<string, string> = {
               class="min-w-0 flex-1 rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               role="button"
               tabindex="0"
-              @keydown.enter.prevent="emit('open', todo)"
-              @keydown.space.prevent="emit('open', todo)"
+              @keydown.enter.prevent="openTodo(todo)"
+              @keydown.space.prevent="openTodo(todo)"
             >
               <p class="text-sm text-muted-foreground line-through break-words">{{ splitTodoText(todo.text).title }}</p>
               <div v-if="todo.project_id && projectNames.get(todo.project_id)" class="mt-1 flex flex-wrap gap-1">
@@ -245,9 +287,20 @@ const CHIP_TONES: Record<string, string> = {
       </ListState>
     </main>
 
+    <!-- Floats over the list (no layout shift); the FAB steps aside meanwhile. -->
+    <div class="pointer-events-none absolute inset-x-0 bottom-3 z-20 [&>*]:pointer-events-auto">
+      <GlobalToast
+        :notice="doneToast"
+        :action-label="t('controller.todo.undo')"
+        persistent
+        @action="doneQueue.undo()"
+        @clear="doneQueue.flush()"
+      />
+    </div>
     <FabButton
+      v-if="!pendingDone"
       :label="t('controller.todo.add')"
-      @click="emit('open', null)"
+      @click="openTodo(null)"
     />
   </div>
 </template>

@@ -2,8 +2,9 @@
 /**
  * PR tab of the phone Controller: the desktop PR Inbox — the PRs waiting for
  * the user's review — with a search, a "hide bots" switch and, per PR, the
- * desktop's Review / Re-review actions. Tapping a PR that has a review session
- * opens it.
+ * desktop's Review / Re-review actions. Tapping a row opens its review session,
+ * or else the PR on GitHub (`rowTap`); starting a review stays on the button.
+ * One status chip per row; repo #number · @author · age share one meta line.
  *
  * Backend-agnostic like the other controller views: the list comes in as a
  * prop (the review run's live status from the run list); actions go out as
@@ -14,6 +15,7 @@ import { useI18n } from 'vue-i18n'
 import { ExternalLink, Loader2, RefreshCw } from 'lucide-vue-next'
 import { Banner, Button } from '@/components/ui'
 import { relativeAge } from '@/lib/itemText'
+import { isSafeExternalUrl, rowTap, type RowTap } from '@/lib/remoteRowTap'
 import {
   botCount,
   filterPrs,
@@ -92,11 +94,12 @@ interface Row {
   pr: PrInboxInfo
   state: PrReviewState
   action: PrAction
+  tap: RowTap
 }
 const rows = computed<Row[]>(() =>
   shown.value.map((pr) => {
     const state = prReviewState(pr, reviewRunStatus(pr, props.runs))
-    return { pr, state, action: prAction(state, !!props.busy[pr.key]) }
+    return { pr, state, action: prAction(state, !!props.busy[pr.key]), tap: rowTap(pr) }
   }),
 )
 
@@ -110,7 +113,8 @@ const STATE_TONES: Record<PrReviewState, string> = {
 const CHIP_MUTED = 'border-border bg-secondary text-muted-foreground'
 
 function onCard(row: Row): void {
-  if (row.pr.existing_run_id) emit('open', row.pr.existing_run_id)
+  if (row.tap.kind === 'open') emit('open', row.tap.runId)
+  else if (row.tap.kind === 'external') window.open(row.tap.url, '_blank', 'noopener')
 }
 
 function onAction(row: Row): void {
@@ -120,7 +124,7 @@ function onAction(row: Row): void {
 }
 
 function openOnGitHub(pr: PrInboxInfo): void {
-  if (/^https:\/\//.test(pr.html_url)) window.open(pr.html_url, '_blank', 'noopener')
+  if (isSafeExternalUrl(pr.html_url)) window.open(pr.html_url, '_blank', 'noopener')
 }
 </script>
 
@@ -183,66 +187,65 @@ function openOnGitHub(pr: PrInboxInfo): void {
           <div
             v-for="row in rows"
             :key="row.pr.key"
-            class="px-3 py-2.5 border-b border-border/60 last:border-b-0"
-            :class="row.pr.existing_run_id && 'cursor-pointer hover:bg-accent/50'"
+            class="px-3 pt-2.5 pb-1.5 border-b border-border/60 last:border-b-0 transition-colors"
+            :class="row.tap.kind !== 'none' && 'cursor-pointer hover:bg-accent/50 active:bg-accent'"
             @click="onCard(row)"
           >
-            <div class="flex items-baseline gap-2 text-meta text-muted-foreground">
-              <span class="min-w-0 flex-1 truncate">{{ row.pr.owner }}/{{ row.pr.repo }} #{{ row.pr.number }}</span>
-              <span class="shrink-0">{{ relativeAge(row.pr.updated_at) }}</span>
+            <div class="flex items-center gap-2 text-meta text-muted-foreground">
+              <span class="shrink-0 rounded-full border px-1.5 py-px text-meta leading-4" :class="STATE_TONES[row.state]">
+                {{ t(`controller.prs.state.${row.state}`) }}
+              </span>
+              <span class="min-w-0 flex-1 truncate" :title="`${row.pr.owner}/${row.pr.repo} #${row.pr.number}`">
+                {{ row.pr.repo }} #{{ row.pr.number }} · @{{ row.pr.author_login }}<template v-if="row.pr.author_is_bot"> · bot</template>
+              </span>
+              <span class="shrink-0 tabular-nums">{{ relativeAge(row.pr.updated_at) }}</span>
+            </div>
+            <!-- Keyboard twin of the row tap. -->
+            <p
+              class="mt-1 line-clamp-2 text-sm font-medium break-words rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              :role="row.tap.kind !== 'none' ? 'button' : undefined"
+              :tabindex="row.tap.kind !== 'none' ? 0 : undefined"
+              @keydown.enter.prevent="onCard(row)"
+              @keydown.space.prevent="onCard(row)"
+            >{{ row.pr.title }}</p>
+            <p v-if="row.state === 'unmapped'" class="mt-1 text-meta text-muted-foreground">
+              {{ t('controller.prs.unmappedHint') }}
+            </p>
+
+            <div class="mt-1 flex min-h-11 items-center gap-2">
+              <span v-if="row.pr.draft" class="shrink-0 text-meta text-muted-foreground">{{ t('controller.prs.draft') }}</span>
+              <!-- The project only says something when the list spans several. -->
+              <span
+                v-if="projectId === null && row.pr.project_name"
+                class="min-w-0 max-w-40 truncate rounded-full border px-1.5 py-px text-meta leading-4"
+                :class="CHIP_MUTED"
+              >
+                {{ row.pr.project_name }}
+              </span>
+              <span class="flex-1" />
+              <!-- 36px tall, ::before pads it to a 44px touch target. -->
+              <Button
+                v-if="row.action !== 'none'"
+                :variant="row.action === 'review' || (row.action === 'review_again' && row.state === 'updated') ? 'primary' : 'outline'"
+                size="sm"
+                class="relative h-9 shrink-0 before:absolute before:inset-x-0 before:-inset-y-1"
+                :disabled="row.action === 'starting'"
+                @click.stop="onAction(row)"
+              >
+                <Loader2 v-if="row.action === 'starting'" class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
+                {{ t(`controller.prs.action.${row.action}`) }}
+              </Button>
               <button
                 v-if="row.pr.html_url"
-                class="shrink-0 self-center cursor-pointer text-muted-foreground hover:text-foreground"
+                type="button"
+                class="-mr-2.5 grid h-11 w-11 shrink-0 cursor-pointer place-items-center rounded-lg text-muted-foreground hover:text-foreground active:bg-accent"
                 :title="t('controller.prs.openOnGitHub')"
                 :aria-label="t('controller.prs.openOnGitHub')"
                 @click.stop="openOnGitHub(row.pr)"
               >
-                <ExternalLink class="h-3.5 w-3.5" :stroke-width="2" />
+                <ExternalLink class="h-4 w-4" :stroke-width="2" />
               </button>
             </div>
-            <!-- Keyboard twin of the row click (only rows with a session open one). -->
-            <p
-              class="mt-0.5 line-clamp-2 text-sm font-medium break-words rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              :role="row.pr.existing_run_id ? 'button' : undefined"
-              :tabindex="row.pr.existing_run_id ? 0 : undefined"
-              @keydown.enter.prevent="row.pr.existing_run_id && onCard(row)"
-              @keydown.space.prevent="row.pr.existing_run_id && onCard(row)"
-            >{{ row.pr.title }}</p>
-
-            <div class="mt-1.5 flex items-end gap-2">
-              <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-                <span class="rounded-full border px-1.5 py-px text-2xs" :class="STATE_TONES[row.state]">
-                  {{ t(`controller.prs.state.${row.state}`) }}
-                </span>
-                <span v-if="row.pr.draft" class="rounded-full border px-1.5 py-px text-2xs" :class="CHIP_MUTED">
-                  {{ t('controller.prs.draft') }}
-                </span>
-                <span
-                  v-if="row.pr.project_name"
-                  class="max-w-40 truncate rounded-full border px-1.5 py-px text-2xs"
-                  :class="CHIP_MUTED"
-                >
-                  {{ row.pr.project_name }}
-                </span>
-                <span class="truncate text-meta text-muted-foreground">
-                  @{{ row.pr.author_login }}<template v-if="row.pr.author_is_bot"> · bot</template>
-                </span>
-              </div>
-              <Button
-                v-if="row.action !== 'none'"
-                :variant="row.action === 'review' || (row.action === 'review_again' && row.state === 'updated') ? 'primary' : 'outline'"
-                size="xs"
-                class="shrink-0"
-                :disabled="row.action === 'starting'"
-                @click.stop="onAction(row)"
-              >
-                <Loader2 v-if="row.action === 'starting'" class="h-3 w-3 animate-spin" :stroke-width="2" />
-                {{ t(`controller.prs.action.${row.action}`) }}
-              </Button>
-            </div>
-            <p v-if="row.state === 'unmapped'" class="mt-1 text-meta text-muted-foreground">
-              {{ t('controller.prs.unmappedHint') }}
-            </p>
           </div>
         </div>
       </ListState>
