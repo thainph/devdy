@@ -5,25 +5,54 @@
 //! gate lives in [`crate::remote::handler::handle`].
 //!
 //! `list_processes` sends a sanitised snapshot: label, run id, project name,
-//! root-process pid, uptime and state. No command lines, no env, no paths.
+//! root-process pid, uptime, state, kind, cpu, rss and redacted/truncated
+//! child-process command lines. No raw env vars or full paths leave the Host.
 //!
 //! `kill_process` accepts only entry ids tracked by
 //! [`crate::procs::ProcTracker`] — never arbitrary pids from the client
 //! (SEC-013). An active run entry is cancelled first (mirrors the desktop's
 //! Stop button) before its process tree is terminated.
+//!
+//! `kill_pid` accepts only pids owned by a non-infra tracked entry (SEC-013
+//! variant). The entry's ownership is verified before signalling.
+//!
+//! `cleanup_leftovers` stops all leftover / orphan non-infra entries at once.
 
-use crate::procs::{ProcKind, ProcState, ProcTracker};
+use crate::procs::{ProcHistorySamples, ProcKind, ProcState, ProcTracker};
 use crate::remote::command::RejectReason;
 use crate::remote::handler::{accept, command_ack, reject, send_payload, HandlerCtx};
-use crate::remote::protocol::{CmdPayload, RemoteProcEntry, StreamPayload};
+use crate::remote::protocol::{CmdPayload, RemoteChildProc, RemoteProcEntry, StreamPayload};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::Manager;
 
+/// Mask secrets and truncate a process command line to at most `max` bytes.
+fn redact_command(cmd: &str, max: usize) -> String {
+    let redacted = crate::runs::runtime::sanitize(cmd);
+    if redacted.len() <= max {
+        redacted
+    } else {
+        // Truncate at a char boundary.
+        let mut end = max;
+        while !redacted.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}…", &redacted[..end])
+    }
+}
+
 /// Build and push the current non-infra process snapshot to the Controller.
 async fn send_snapshot(ctx: &HandlerCtx) {
     let Some(tracker) = ctx.app.try_state::<ProcTracker>() else {
-        send_payload(ctx, StreamPayload::ProcessList { entries: vec![] }).await;
+        send_payload(
+            ctx,
+            StreamPayload::ProcessList {
+                entries: vec![],
+                cpu_history: vec![],
+                rss_history: vec![],
+            },
+        )
+        .await;
         return;
     };
     let snap =
@@ -46,6 +75,23 @@ async fn send_snapshot(ctx: &HandlerCtx) {
                 .ok()
                 .and_then(|v| v.as_str().map(String::from))
                 .unwrap_or_else(|| "active".to_string());
+            let kind_str = serde_json::to_value(e.kind)
+                .ok()
+                .and_then(|v| v.as_str().map(String::from))
+                .unwrap_or_else(|| "run".to_string());
+            let processes: Vec<RemoteChildProc> = e
+                .processes
+                .iter()
+                .map(|p| RemoteChildProc {
+                    pid: p.pid,
+                    ppid: p.ppid,
+                    command: redact_command(&p.command, 200),
+                    cpu: p.cpu,
+                    rss_kb: p.rss_kb,
+                    started_at: p.started_at.clone(),
+                    is_root: p.is_root,
+                })
+                .collect();
             RemoteProcEntry {
                 id: e.id.clone(),
                 label: e.label.clone(),
@@ -54,16 +100,38 @@ async fn send_snapshot(ctx: &HandlerCtx) {
                 pid: root_pid,
                 uptime_secs: now_secs.saturating_sub(created_secs),
                 state: state_str,
+                kind: kind_str,
+                cpu: e.cpu,
+                rss_kb: e.rss_kb,
+                project_id: e.project_id.clone(),
+                created_at: e.created_at.clone(),
+                ended_at: e.ended_at.clone(),
+                processes,
             }
         })
         .collect();
-    send_payload(ctx, StreamPayload::ProcessList { entries }).await;
+    let (cpu_history, rss_history) = ctx
+        .app
+        .try_state::<ProcHistorySamples>()
+        .map(|h| h.read())
+        .unwrap_or_default();
+    send_payload(
+        ctx,
+        StreamPayload::ProcessList {
+            entries,
+            cpu_history,
+            rss_history,
+        },
+    )
+    .await;
 }
 
 pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) {
     match cmd.action.as_str() {
         "list_processes" => handle_list(ctx, cmd).await,
         "kill_process" => handle_kill(ctx, cmd).await,
+        "kill_pid" => handle_kill_pid(ctx, cmd).await,
+        "cleanup_leftovers" => handle_cleanup_leftovers(ctx, cmd).await,
         _ => reject(ctx, &cmd.action, None, RejectReason::NotAllowed).await,
     }
 }
@@ -132,9 +200,100 @@ async fn handle_kill(ctx: &HandlerCtx, cmd: &CmdPayload) {
     send_snapshot(ctx).await;
 }
 
+async fn handle_kill_pid(ctx: &HandlerCtx, cmd: &CmdPayload) {
+    let action = "kill_pid";
+    let Some(pid_str) = cmd.item_id.as_deref().filter(|s| !s.trim().is_empty()) else {
+        reject(ctx, action, None, RejectReason::Malformed).await;
+        command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
+        return;
+    };
+    let Ok(pid) = pid_str.trim().parse::<u32>() else {
+        reject(ctx, action, None, RejectReason::Malformed).await;
+        command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
+        return;
+    };
+
+    let Some(tracker) = ctx.app.try_state::<ProcTracker>() else {
+        reject(ctx, action, None, RejectReason::NotAllowed).await;
+        command_ack(ctx, cmd, false, Some("unavailable")).await;
+        return;
+    };
+
+    // SEC-013 variant: verify the pid belongs to a non-infra tracked entry.
+    let Some((entry_id, start)) = tracker.owner_of(pid) else {
+        reject(ctx, action, None, RejectReason::NotFound).await;
+        command_ack(ctx, cmd, false, Some(RejectReason::NotFound.as_str())).await;
+        return;
+    };
+
+    let targets = tracker.targets(Some(&[entry_id.clone()]));
+    let Some(target) = targets.first() else {
+        reject(ctx, action, None, RejectReason::NotFound).await;
+        command_ack(ctx, cmd, false, Some(RejectReason::NotFound.as_str())).await;
+        return;
+    };
+
+    if target.kind.is_infra() {
+        reject(ctx, action, None, RejectReason::NotAllowed).await;
+        command_ack(ctx, cmd, false, Some(RejectReason::NotAllowed.as_str())).await;
+        return;
+    }
+
+    crate::procs::terminate(vec![(pid, start)], vec![], false, Duration::from_secs(3)).await;
+
+    accept(ctx, action, None, None).await;
+    command_ack(ctx, cmd, true, None).await;
+
+    send_snapshot(ctx).await;
+}
+
+async fn handle_cleanup_leftovers(ctx: &HandlerCtx, cmd: &CmdPayload) {
+    let action = "cleanup_leftovers";
+
+    let Some(tracker) = ctx.app.try_state::<ProcTracker>() else {
+        reject(ctx, action, None, RejectReason::NotAllowed).await;
+        command_ack(ctx, cmd, false, Some("unavailable")).await;
+        return;
+    };
+
+    // All non-infra leftover/orphan entries.
+    let targets: Vec<_> = tracker
+        .targets(None)
+        .into_iter()
+        .filter(|t| !t.kind.is_infra() && t.state != ProcState::Active)
+        .collect();
+
+    // Cancel any active-registry run entries first (they should not be Active
+    // at this point, but guard just in case the state transition races).
+    for t in &targets {
+        if t.kind == ProcKind::Run {
+            if let Some(run_id) = &t.run_id {
+                if ctx.registry.lock().await.contains_key(run_id) {
+                    let _ = crate::commands::runs::cancel_run_inner(
+                        &ctx.registry,
+                        &ctx.db,
+                        run_id,
+                        true,
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+
+    let pids: Vec<(u32, String)> = targets.iter().flat_map(|t| t.pids.clone()).collect();
+    let groups: Vec<u32> = targets.iter().flat_map(|t| t.groups.clone()).collect();
+    crate::procs::terminate(pids, groups, false, Duration::from_secs(3)).await;
+
+    accept(ctx, action, None, None).await;
+    command_ack(ctx, cmd, true, None).await;
+
+    send_snapshot(ctx).await;
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::remote::protocol::RemoteProcEntry;
+    use crate::remote::protocol::{RemoteChildProc, RemoteProcEntry};
 
     #[test]
     fn remote_proc_entry_serializes_state() {
@@ -146,15 +305,28 @@ mod tests {
             pid: Some(1234),
             uptime_secs: 42,
             state: "active".into(),
+            kind: "run".into(),
+            cpu: 1.5,
+            rss_kb: 2048,
+            project_id: Some("proj1".into()),
+            created_at: "2024-01-01T00:00:00Z".into(),
+            ended_at: None,
+            processes: vec![],
         };
         let j = serde_json::to_value(&e).unwrap();
         assert_eq!(j["id"], "abc");
         assert_eq!(j["state"], "active");
         assert_eq!(j["pid"], 1234);
         assert_eq!(j["uptime_secs"], 42);
+        assert_eq!(j["kind"], "run");
+        assert_eq!(j["cpu"], 1.5);
+        assert_eq!(j["rss_kb"], 2048);
         // Optional fields present when Some.
         assert_eq!(j["run_id"], "r1");
         assert_eq!(j["project_name"], "my-project");
+        assert_eq!(j["project_id"], "proj1");
+        // Vec::is_empty → omitted.
+        assert!(j.get("processes").is_none());
     }
 
     #[test]
@@ -167,11 +339,63 @@ mod tests {
             pid: None,
             uptime_secs: 0,
             state: "orphan".into(),
+            kind: "run".into(),
+            cpu: 0.0,
+            rss_kb: 0,
+            project_id: None,
+            created_at: "2024-01-01T00:00:00Z".into(),
+            ended_at: None,
+            processes: vec![],
         };
         let j = serde_json::to_value(&e).unwrap();
         // skip_serializing_if = "Option::is_none" means these keys are absent.
         assert!(j.get("run_id").is_none());
         assert!(j.get("project_name").is_none());
         assert!(j.get("pid").is_none());
+        assert!(j.get("project_id").is_none());
+        assert!(j.get("ended_at").is_none());
+    }
+
+    #[test]
+    fn remote_child_proc_serializes() {
+        let p = RemoteChildProc {
+            pid: 123,
+            ppid: 1,
+            command: "node server.js".into(),
+            cpu: 0.5,
+            rss_kb: 512,
+            started_at: Some("2024-01-01T00:00:00Z".into()),
+            is_root: true,
+        };
+        let j = serde_json::to_value(&p).unwrap();
+        assert_eq!(j["pid"], 123);
+        assert_eq!(j["command"], "node server.js");
+        assert_eq!(j["is_root"], true);
+    }
+
+    #[test]
+    fn redact_command_truncates_long_strings() {
+        use super::redact_command;
+        let long = "a".repeat(300);
+        let out = redact_command(&long, 200);
+        // Should be ≤ 200 chars (the '…' might push byte length slightly over if
+        // the cutoff lands mid-multibyte, but for ASCII it's exactly 200).
+        assert!(out.chars().count() <= 201, "got {} chars", out.chars().count());
+        assert!(out.ends_with('…'));
+    }
+
+    #[test]
+    fn redact_command_short_string_unchanged() {
+        use super::redact_command;
+        let s = "node index.js";
+        assert_eq!(redact_command(s, 200), s);
+    }
+
+    #[test]
+    fn pid_owned_by_infra_entry_is_refused() {
+        // Infra guard: is_infra() returns true for non-Run kinds.
+        assert!(crate::procs::ProcKind::SshAgent.is_infra());
+        assert!(crate::procs::ProcKind::Probe.is_infra());
+        assert!(!crate::procs::ProcKind::Run.is_infra());
     }
 }

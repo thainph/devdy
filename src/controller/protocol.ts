@@ -638,22 +638,48 @@ export interface PrInboxInfo {
   updated_since_review: boolean
 }
 
+/** One child process inside a [`RemoteProcEntry`] (redacted command line). */
+export interface RemoteChildProc {
+  pid: number
+  ppid: number
+  /** Redacted and truncated command line (≤ 200 chars). */
+  command: string
+  cpu: number
+  rss_kb: number
+  started_at?: string
+  is_root: boolean
+}
+
 /** One background process entry as the Controller sees it ([`FEATURE_PROCESSES`]). */
 export interface RemoteProcEntry {
   id: string
   label: string
   run_id?: string
   project_name?: string
+  project_id?: string
   pid?: number
   uptime_secs: number
   /** `"active"` | `"leftover"` | `"orphan"` */
   state: string
+  /** Serialised ProcKind (snake_case). */
+  kind: string
+  /** Aggregate CPU (% per core, summed across child processes). */
+  cpu: number
+  /** Aggregate RSS in KiB. */
+  rss_kb: number
+  created_at: string
+  ended_at?: string
+  processes: RemoteChildProc[]
 }
 
-/** Non-infra processes Devdy tracks. Pushed on `list_processes` and after `kill_process`. */
+/** Non-infra processes Devdy tracks. Pushed on `list_processes` and after `kill_process` / `kill_pid` / `cleanup_leftovers`. */
 export interface ProcessListKind {
   kind: 'process_list'
   entries: RemoteProcEntry[]
+  /** Aggregate CPU history (% summed), oldest first (~12 samples). */
+  cpu_history: number[]
+  /** Aggregate RSS history (KiB summed), oldest first (~12 samples). */
+  rss_history: number[]
 }
 
 /** The PR inbox ({@link FEATURE_PR}): pushed on `pr_inbox_list` and after every fetch. */
@@ -1348,17 +1374,48 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
               if (!e || typeof e !== 'object') return []
               const r = e as Record<string, unknown>
               if (typeof r.id !== 'string' || typeof r.label !== 'string') return []
+              const processes: RemoteChildProc[] = Array.isArray(r.processes)
+                ? (r.processes as unknown[]).flatMap((p) => {
+                    if (!p || typeof p !== 'object') return []
+                    const rp = p as Record<string, unknown>
+                    if (typeof rp.pid !== 'number' || typeof rp.ppid !== 'number') return []
+                    return [
+                      {
+                        pid: rp.pid,
+                        ppid: rp.ppid,
+                        command: typeof rp.command === 'string' ? rp.command : '',
+                        cpu: typeof rp.cpu === 'number' ? rp.cpu : 0,
+                        rss_kb: typeof rp.rss_kb === 'number' ? rp.rss_kb : 0,
+                        started_at: typeof rp.started_at === 'string' ? rp.started_at : undefined,
+                        is_root: rp.is_root === true,
+                      } satisfies RemoteChildProc,
+                    ]
+                  })
+                : []
               const entry: RemoteProcEntry = {
                 id: r.id,
                 label: r.label,
                 uptime_secs: typeof r.uptime_secs === 'number' ? r.uptime_secs : 0,
                 state: typeof r.state === 'string' ? r.state : 'active',
+                kind: typeof r.kind === 'string' ? r.kind : 'run',
+                cpu: typeof r.cpu === 'number' ? r.cpu : 0,
+                rss_kb: typeof r.rss_kb === 'number' ? r.rss_kb : 0,
+                created_at: typeof r.created_at === 'string' ? r.created_at : '',
+                processes,
               }
               if (typeof r.run_id === 'string') entry.run_id = r.run_id
               if (typeof r.project_name === 'string') entry.project_name = r.project_name
+              if (typeof r.project_id === 'string') entry.project_id = r.project_id
               if (typeof r.pid === 'number') entry.pid = r.pid
+              if (typeof r.ended_at === 'string') entry.ended_at = r.ended_at
               return [entry]
             }),
+            cpu_history: Array.isArray(o.cpu_history)
+              ? (o.cpu_history as unknown[]).filter((v): v is number => typeof v === 'number')
+              : [],
+            rss_history: Array.isArray(o.rss_history)
+              ? (o.rss_history as unknown[]).filter((v): v is number => typeof v === 'number')
+              : [],
           }
         : null
     default:
@@ -1753,6 +1810,8 @@ export interface CmdPayload {
     // Background processes (a Controller that advertised FEATURE_PROCESSES).
     | 'list_processes'
     | 'kill_process'
+    | 'kill_pid'
+    | 'cleanup_leftovers'
   /** Per-send correlation id used for Host delivery acknowledgement. */
   command_id?: string
   /** `start_run` / `send_chat_message` from the offline outbox, and
@@ -2490,6 +2549,16 @@ export function listProcessesCmd(): CmdPayload {
 /** `kill_process` — stop a Devdy-managed process entry by its id (SEC-013). */
 export function killProcessCmd(entryId: string): CmdPayload {
   return { kind: 'cmd', action: 'kill_process', item_id: entryId }
+}
+
+/** `kill_pid` — stop one specific pid inside a tracked non-infra entry (SEC-013). */
+export function killPidCmd(pid: number): CmdPayload {
+  return { kind: 'cmd', action: 'kill_pid', item_id: String(pid) }
+}
+
+/** `cleanup_leftovers` — stop all leftover / orphan (non-infra) entries at once. */
+export function cleanupLeftoversCmd(): CmdPayload {
+  return { kind: 'cmd', action: 'cleanup_leftovers' }
 }
 
 // ---- Session link payload (per-run link: QR / copy / manual) ----

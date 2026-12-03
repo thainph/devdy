@@ -1,71 +1,127 @@
 <script setup lang="ts">
 /**
- * C5 — Background Processes.
- * Lists Devdy-managed background processes.  Kill action requires explicit
- * in-page confirm before sending `kill_process` to the Host.
+ * C5 — Background Processes (enhanced).
+ * Shows a summary card (CPU + RAM totals with sparklines and stray warning),
+ * a 3-way filter tab (active / leftover / orphan), sortable entry cards with
+ * expandable child-process trees, and per-entry / per-pid stop actions.
  *
  * Backend-agnostic: state comes in as props, actions go out as events.
  */
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Loader2, RefreshCw, X } from 'lucide-vue-next'
+import { ChevronDown, ChevronUp, Loader2, RefreshCw, X } from 'lucide-vue-next'
 import type { RemoteProcEntry } from '../protocol'
 import { Button } from '@/components/ui'
 import type { ConnStatus } from '../connection'
 import ControllerSheet from './ControllerSheet.vue'
+import { formatRss, formatCpu, filterEntries, sortByRss, sortByCpu, strayCount, tabCounts } from '@/lib/remoteProcs'
+import type { ProcFilter } from '@/lib/remoteProcs'
 
 const props = defineProps<{
   status: ConnStatus
   entries: RemoteProcEntry[]
-  /** ID of an entry currently being stopped (optimistic). */
-  killing: string | null
-  /** Last kill error (translated). */
+  cpuHistory: number[]
+  rssHistory: number[]
+  /** Set of entry ids currently being stopped. */
+  killing: Set<string>
+  /** Set of pids currently being stopped individually. */
+  killingPids: Set<number>
+  /** Last kill error message, or null. */
   killError: string | null
+  /** True while cleanup_leftovers is in-flight. */
+  cleaningUp: boolean
 }>()
 
 const emit = defineEmits<{
   refresh: []
   kill: [id: string]
+  'kill-pid': [pid: number]
+  cleanup: []
+  'open-session': [runId: string]
   'clear-error': []
 }>()
 
 const { t } = useI18n()
 
-/** Entry id whose confirm sheet is open. */
-const confirmId = ref<string | null>(null)
+// ---- filter + sort ----
+const filter = ref<ProcFilter>('active')
+const sort = ref<'rss' | 'cpu'>('rss')
 
-function openConfirm(id: string): void {
-  confirmId.value = id
+const counts = computed(() => tabCounts(props.entries))
+
+const visibleEntries = computed(() => {
+  const filtered = filterEntries(props.entries, filter.value)
+  return sort.value === 'cpu' ? sortByCpu(filtered) : sortByRss(filtered)
+})
+
+// ---- summary totals ----
+const totalCpuVal = computed(() => props.entries.reduce((s, e) => s + e.cpu, 0))
+const totalRssVal = computed(() => props.entries.reduce((s, e) => s + e.rss_kb, 0))
+const strayCnt = computed(() => strayCount(props.entries))
+
+// ---- sparklines (simple SVG polyline from history arrays) ----
+function sparklinePath(values: number[], width = 60, height = 20): string {
+  if (values.length < 2) return ''
+  const max = Math.max(...values, 1)
+  const pts = values.map((v, i) => {
+    const x = (i / (values.length - 1)) * width
+    const y = height - (v / max) * height
+    return `${x.toFixed(1)},${y.toFixed(1)}`
+  })
+  return pts.join(' ')
 }
 
-function closeConfirm(): void {
-  confirmId.value = null
+// ---- expand/collapse ----
+const expanded = ref<Set<string>>(new Set())
+
+function toggleExpand(id: string): void {
+  if (expanded.value.has(id)) expanded.value.delete(id)
+  else expanded.value.add(id)
+  // Trigger reactivity (Set is not deeply reactive by default).
+  expanded.value = new Set(expanded.value)
 }
 
+// ---- per-entry kill confirm ----
+const confirmKillId = ref<string | null>(null)
+
+function openKillConfirm(id: string): void {
+  confirmKillId.value = id
+}
+function closeKillConfirm(): void {
+  confirmKillId.value = null
+}
 function confirmKill(): void {
-  const id = confirmId.value
+  const id = confirmKillId.value
   if (!id) return
-  confirmId.value = null
+  confirmKillId.value = null
   emit('kill', id)
 }
 
-function stateLabel(state: string): string {
-  const key = `controllerC3C5.processes.state.${state}`
-  return t(key, state)
+// ---- per-pid kill confirm (tap-twice style: first tap arms, second fires) ----
+const armedPid = ref<number | null>(null)
+
+function handleKillPid(pid: number): void {
+  if (armedPid.value === pid) {
+    armedPid.value = null
+    emit('kill-pid', pid)
+  } else {
+    armedPid.value = pid
+    // Auto-disarm after 3 seconds if not tapped again.
+    setTimeout(() => {
+      if (armedPid.value === pid) armedPid.value = null
+    }, 3000)
+  }
 }
 
 function uptimeLabel(secs: number): string {
   if (secs < 60) return '<1m'
-  const totalMinutes = Math.floor(secs / 60)
-  const hours = Math.floor(totalMinutes / 60)
-  const minutes = totalMinutes % 60
-  if (hours > 0) return `${hours}h${minutes > 0 ? `${minutes}m` : ''}`
-  return `${minutes}m`
+  const m = Math.floor(secs / 60)
+  const h = Math.floor(m / 60)
+  if (h > 0) return `${h}h${m % 60 > 0 ? `${m % 60}m` : ''}`
+  return `${m}m`
 }
 
 const loading = ref(props.entries.length === 0 && props.status !== 'connected')
-// Once we've received entries or confirmed connected, stop showing the spinner.
-// The parent sends `list_processes` on mount; a reply clears entries === 0.
 </script>
 
 <template>
@@ -110,72 +166,272 @@ const loading = ref(props.entries.length === 0 && props.status !== 'connected')
       {{ t('controllerC3C5.processes.loading') }}
     </div>
 
-    <!-- Empty state -->
-    <p
-      v-else-if="entries.length === 0"
-      class="px-3 py-4 text-center text-sm text-subtle-foreground"
-    >
-      {{ t('controllerC3C5.processes.empty') }}
-    </p>
-
-    <!-- Process list -->
-    <ul v-else class="flex-1">
-      <li
-        v-for="entry in entries"
-        :key="entry.id"
-        class="flex items-center gap-2.5 px-3 py-2.5 border-b border-border/40"
-      >
-        <div class="min-w-0 flex-1">
-          <div class="flex items-center gap-1.5">
-            <span class="text-sm font-medium truncate">{{ entry.label }}</span>
-            <span
-              class="shrink-0 rounded-full px-1.5 py-0.5 text-2xs font-medium"
-              :class="
-                entry.state === 'active'
-                  ? 'bg-success/15 text-success'
-                  : 'bg-muted text-subtle-foreground'
-              "
+    <template v-else>
+      <!-- Summary card -->
+      <div class="mx-3 mb-3 rounded-xl bg-muted/40 px-4 py-3">
+        <div class="flex items-stretch gap-4">
+          <!-- CPU stat -->
+          <div class="flex flex-1 flex-col gap-0.5">
+            <span class="text-2xs text-subtle-foreground">{{ t('controllerC3C5.processes.summary.cpu') }}</span>
+            <span class="text-base font-semibold tabular-nums">{{ formatCpu(totalCpuVal) }}</span>
+            <!-- CPU sparkline -->
+            <svg
+              v-if="cpuHistory.length >= 2"
+              width="60"
+              height="20"
+              class="mt-1 text-primary"
+              aria-hidden="true"
             >
-              {{ stateLabel(entry.state) }}
-            </span>
+              <polyline
+                :points="sparklinePath(cpuHistory)"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linejoin="round"
+                stroke-linecap="round"
+              />
+            </svg>
           </div>
-          <div class="text-2xs text-subtle-foreground truncate tabular-nums">
-            <span v-if="entry.project_name">{{ entry.project_name }} · </span>
-            <span v-if="entry.pid">{{ t('controllerC3C5.processes.pid', { pid: entry.pid }) }} · </span>
-            <span>{{ uptimeLabel(entry.uptime_secs) }}</span>
+          <!-- RAM stat -->
+          <div class="flex flex-1 flex-col gap-0.5">
+            <span class="text-2xs text-subtle-foreground">{{ t('controllerC3C5.processes.summary.ram') }}</span>
+            <span class="text-base font-semibold tabular-nums">{{ formatRss(totalRssVal) }}</span>
+            <!-- RSS sparkline -->
+            <svg
+              v-if="rssHistory.length >= 2"
+              width="60"
+              height="20"
+              class="mt-1 text-primary"
+              aria-hidden="true"
+            >
+              <polyline
+                :points="sparklinePath(rssHistory)"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linejoin="round"
+                stroke-linecap="round"
+              />
+            </svg>
           </div>
         </div>
 
-        <!-- Kill button -->
-        <button
-          v-if="entry.id !== killing"
-          type="button"
-          class="-my-1 h-11 shrink-0 rounded-md px-3 text-xs font-medium text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
-          @click="openConfirm(entry.id)"
+        <!-- Stray warning row -->
+        <div
+          v-if="strayCnt > 0"
+          class="mt-3 flex items-center justify-between gap-2 rounded-lg bg-warning/10 px-3 py-2"
         >
-          {{ t('controllerC3C5.processes.kill') }}
-        </button>
-        <div v-else class="shrink-0 flex items-center gap-1 text-2xs text-subtle-foreground">
-          <Loader2 class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
-          {{ t('controllerC3C5.processes.killing') }}
+          <span class="text-xs text-warning-foreground">
+            {{ t('controllerC3C5.processes.strayWarning', { count: strayCnt }) }}
+          </span>
+          <button
+            v-if="!cleaningUp"
+            type="button"
+            class="shrink-0 cursor-pointer text-xs font-medium text-destructive hover:underline"
+            @click="emit('cleanup')"
+          >
+            {{ t('controllerC3C5.processes.cleanupAll') }}
+          </button>
+          <div v-else class="flex shrink-0 items-center gap-1 text-2xs text-subtle-foreground">
+            <Loader2 class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
+            {{ t('controllerC3C5.processes.cleaningUp') }}
+          </div>
         </div>
-      </li>
-    </ul>
+      </div>
 
-    <!-- Confirm kill sheet -->
+      <!-- Filter + sort row -->
+      <div class="flex items-center justify-between px-3 pb-2">
+        <!-- 3-way filter segment -->
+        <div class="flex gap-1 rounded-lg bg-muted/60 p-0.5">
+          <button
+            v-for="tab in (['active', 'leftover', 'orphan'] as ProcFilter[])"
+            :key="tab"
+            type="button"
+            class="flex h-7 items-center gap-1 rounded-md px-2.5 text-2xs font-medium transition-colors cursor-pointer"
+            :class="
+              filter === tab
+                ? 'bg-background text-foreground shadow-sm'
+                : 'text-subtle-foreground hover:text-foreground'
+            "
+            @click="filter = tab"
+          >
+            {{ t(`controllerC3C5.processes.filter.${tab}`) }}
+            <span
+              v-if="counts[tab] > 0"
+              class="rounded-full bg-muted px-1 py-0.5 text-2xs tabular-nums"
+            >
+              {{ counts[tab] }}
+            </span>
+          </button>
+        </div>
+
+        <!-- Sort control -->
+        <div class="flex gap-1">
+          <button
+            v-for="s in (['rss', 'cpu'] as const)"
+            :key="s"
+            type="button"
+            class="flex h-7 items-center gap-0.5 rounded-md px-2 text-2xs font-medium transition-colors cursor-pointer"
+            :class="
+              sort === s
+                ? 'bg-muted text-foreground'
+                : 'text-subtle-foreground hover:text-foreground'
+            "
+            @click="sort = s"
+          >
+            {{ t(`controllerC3C5.processes.sort.${s}`) }}
+            <ChevronDown v-if="sort === s" class="h-3 w-3" :stroke-width="2" />
+          </button>
+        </div>
+      </div>
+
+      <!-- Empty state for the current filter -->
+      <p
+        v-if="visibleEntries.length === 0"
+        class="px-3 py-4 text-center text-sm text-subtle-foreground"
+      >
+        {{ entries.length === 0 ? t('controllerC3C5.processes.empty') : t(`controllerC3C5.processes.no${filter.charAt(0).toUpperCase() + filter.slice(1)}`) }}
+      </p>
+
+      <!-- Entry list -->
+      <ul v-else class="flex-1 pb-4">
+        <li
+          v-for="entry in visibleEntries"
+          :key="entry.id"
+          class="border-b border-border/40 last:border-0"
+        >
+          <!-- Entry header row -->
+          <div
+            class="flex cursor-pointer items-center gap-2.5 px-3 py-2.5"
+            @click="toggleExpand(entry.id)"
+          >
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1.5">
+                <span class="truncate text-sm font-medium">{{ entry.label }}</span>
+                <span
+                  class="shrink-0 rounded-full px-1.5 py-0.5 text-2xs font-medium"
+                  :class="
+                    entry.state === 'active'
+                      ? 'bg-success/15 text-success'
+                      : 'bg-muted text-subtle-foreground'
+                  "
+                >
+                  {{ t(`controllerC3C5.processes.state.${entry.state}`, entry.state) }}
+                </span>
+              </div>
+              <div class="text-2xs text-subtle-foreground truncate tabular-nums">
+                <span v-if="entry.project_name">{{ entry.project_name }} · </span>
+                <span v-if="entry.pid">{{ t('controllerC3C5.processes.pid', { pid: entry.pid }) }} · </span>
+                <span>{{ uptimeLabel(entry.uptime_secs) }}</span>
+                <span v-if="entry.cpu > 0"> · {{ formatCpu(entry.cpu) }}</span>
+                <span v-if="entry.rss_kb > 0"> · {{ formatRss(entry.rss_kb) }}</span>
+              </div>
+            </div>
+
+            <!-- Right side: stop button + expand chevron -->
+            <div class="flex shrink-0 items-center gap-1">
+              <!-- Per-entry stop (only shown when not already killing) -->
+              <div
+                v-if="killing.has(entry.id)"
+                class="flex items-center gap-1 text-2xs text-subtle-foreground"
+              >
+                <Loader2 class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
+                {{ t('controllerC3C5.processes.killing') }}
+              </div>
+              <button
+                v-else
+                type="button"
+                class="-my-1 h-11 shrink-0 rounded-md px-3 text-xs font-medium text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
+                @click.stop="openKillConfirm(entry.id)"
+              >
+                {{ t('controllerC3C5.processes.stopGroup') }}
+              </button>
+
+              <!-- Open session (run entries only) -->
+              <button
+                v-if="entry.kind === 'run' && entry.run_id"
+                type="button"
+                class="-my-1 h-11 shrink-0 rounded-md px-2 text-xs font-medium text-primary hover:bg-primary/10 transition-colors cursor-pointer"
+                @click.stop="emit('open-session', entry.run_id!)"
+              >
+                {{ t('controllerC3C5.processes.openSession') }}
+              </button>
+
+              <ChevronUp v-if="expanded.has(entry.id)" class="h-4 w-4 text-subtle-foreground" :stroke-width="2" />
+              <ChevronDown v-else class="h-4 w-4 text-subtle-foreground" :stroke-width="2" />
+            </div>
+          </div>
+
+          <!-- Expanded: child process tree -->
+          <ul
+            v-if="expanded.has(entry.id) && entry.processes.length > 0"
+            class="border-t border-border/20 bg-muted/20"
+          >
+            <li
+              v-for="proc in entry.processes"
+              :key="proc.pid"
+              class="flex items-center gap-2 px-4 py-1.5 border-b border-border/10 last:border-0"
+            >
+              <!-- Indent marker for children -->
+              <div
+                class="shrink-0 w-3 text-subtle-foreground/40 text-2xs text-center select-none"
+                :class="proc.is_root ? '' : 'pl-1'"
+              >
+                {{ proc.is_root ? '●' : '○' }}
+              </div>
+
+              <div class="min-w-0 flex-1">
+                <!-- Command line (monospace) -->
+                <div class="truncate font-mono text-2xs text-foreground" :title="proc.command">
+                  {{ proc.command || '…' }}
+                </div>
+                <div class="text-2xs text-subtle-foreground tabular-nums">
+                  PID {{ proc.pid }}
+                  <span v-if="proc.cpu > 0"> · {{ formatCpu(proc.cpu) }}</span>
+                  <span v-if="proc.rss_kb > 0"> · {{ formatRss(proc.rss_kb) }}</span>
+                </div>
+              </div>
+
+              <!-- Per-pid stop button (tap-twice confirm) -->
+              <div
+                v-if="killingPids.has(proc.pid)"
+                class="flex shrink-0 items-center gap-1 text-2xs text-subtle-foreground"
+              >
+                <Loader2 class="h-3 w-3 animate-spin" :stroke-width="2" />
+              </div>
+              <button
+                v-else
+                type="button"
+                class="shrink-0 rounded-md px-2 py-1 text-2xs font-medium transition-colors cursor-pointer"
+                :class="
+                  armedPid === proc.pid
+                    ? 'bg-destructive/15 text-destructive'
+                    : 'text-subtle-foreground hover:text-destructive hover:bg-destructive/10'
+                "
+                @click.stop="handleKillPid(proc.pid)"
+              >
+                {{ armedPid === proc.pid ? t('controllerC3C5.processes.killPidConfirm').split('?')[0] + '?' : t('controllerC3C5.processes.killPid') }}
+              </button>
+            </li>
+          </ul>
+        </li>
+      </ul>
+    </template>
+
+    <!-- Confirm stop-group sheet -->
     <ControllerSheet
-      v-if="confirmId !== null"
+      v-if="confirmKillId !== null"
       role="alertdialog"
       :title="t('controllerC3C5.processes.killConfirm')"
       :closable="false"
-      @close="closeConfirm"
+      @close="closeKillConfirm"
     >
       <p class="px-4 pb-3 text-sm text-muted-foreground">{{ t('controllerC3C5.processes.killConfirmBody') }}</p>
       <div class="grid gap-2 px-4 pb-2">
         <Button variant="destructive" class="h-11 w-full" @click="confirmKill">
           {{ t('controllerC3C5.processes.killConfirmAction') }}
         </Button>
-        <Button variant="outline" class="h-11 w-full" @click="closeConfirm">
+        <Button variant="outline" class="h-11 w-full" @click="closeKillConfirm">
           {{ t('controllerC3C5.processes.killCancel') }}
         </Button>
       </div>

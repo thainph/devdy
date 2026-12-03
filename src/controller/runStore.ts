@@ -304,6 +304,10 @@ export interface RunStoreState {
   radarThresholds: unknown | null
   /** Background process snapshot from the Host (`process_list`). */
   processList: RemoteProcEntry[]
+  /** Aggregate CPU history (% summed), oldest first (~12 samples). */
+  procCpuHistory: number[]
+  /** Aggregate RSS history (KiB summed), oldest first (~12 samples). */
+  procRssHistory: number[]
 }
 
 /**
@@ -343,6 +347,8 @@ export function createRunStore(opts: { cache?: HistoryCache } = {}) {
     radarDoneRules: null,
     radarThresholds: null,
     processList: [],
+    procCpuHistory: [],
+    procRssHistory: [],
   })
 
   // Request ids re-sent since `beginPendingSync` (null when not syncing); the
@@ -558,6 +564,8 @@ export function createRunStore(opts: { cache?: HistoryCache } = {}) {
         break
       case 'process_list':
         state.processList = payload.entries
+        state.procCpuHistory = payload.cpu_history
+        state.procRssHistory = payload.rss_history
         break
       case 'run_list':
         state.runList = payload.runs

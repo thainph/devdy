@@ -579,8 +579,16 @@ pub enum StreamPayload {
 
     // ---- Background processes ([`FEATURE_PROCESSES`]) ----
     /// Non-infra background processes tracked by Devdy. Pushed on
-    /// `list_processes` and after a `kill_process`.
-    ProcessList { entries: Vec<RemoteProcEntry> },
+    /// `list_processes` and after a `kill_process` / `kill_pid` / `cleanup_leftovers`.
+    ProcessList {
+        entries: Vec<RemoteProcEntry>,
+        /// Aggregate CPU (% summed across all non-infra entries), oldest first (~12 samples).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cpu_history: Vec<f32>,
+        /// Aggregate RSS (KiB summed), oldest first (~12 samples).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rss_history: Vec<u64>,
+    },
 
     // ---- PR inbox ([`FEATURE_PR`]) ----
     /// The PRs waiting for the user's review (the desktop PR Inbox), from the
@@ -693,10 +701,27 @@ pub struct RadarSnapshotWire {
     pub saved_at: i64,
 }
 
+/// One child process inside a [`RemoteProcEntry`].
+///
+/// Command lines are redacted (secrets masked) and truncated to ~200 chars
+/// before leaving the Host (SEC-013).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RemoteChildProc {
+    pub pid: u32,
+    pub ppid: u32,
+    /// Redacted and truncated command line (≤ 200 chars).
+    pub command: String,
+    pub cpu: f32,
+    pub rss_kb: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    pub is_root: bool,
+}
+
 /// One background process entry as the Controller sees it.
 ///
-/// Only non-infra entries are included. No command lines, env vars or file
-/// paths leave the Host (SEC-013).
+/// Only non-infra entries are included. No raw env vars or full file paths
+/// leave the Host; command lines are redacted and truncated (SEC-013).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RemoteProcEntry {
     /// Devdy entry id — the only key `kill_process` accepts.
@@ -713,6 +738,21 @@ pub struct RemoteProcEntry {
     pub uptime_secs: u64,
     /// `"active"` | `"leftover"` | `"orphan"` (matches [`crate::procs::ProcState`] wire).
     pub state: String,
+    // ---- extended fields (additive; older Controllers ignore them) ----
+    /// Serialised [`crate::procs::ProcKind`] (snake_case).
+    pub kind: String,
+    /// Aggregate CPU (% per core, summed across all child processes).
+    pub cpu: f32,
+    /// Aggregate RSS in KiB.
+    pub rss_kb: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<String>,
+    /// Child processes (redacted command lines, truncated to 200 chars).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub processes: Vec<RemoteChildProc>,
 }
 
 /// One PR of the inbox as the Controller sees it. No account ids or repo ids:

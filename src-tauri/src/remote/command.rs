@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 68] = [
+pub const ALLOW_LIST: [&str; 70] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -113,6 +113,10 @@ pub const ALLOW_LIST: [&str; 68] = [
     // (see PROCESS_ACTIONS).
     "list_processes",
     "kill_process",
+    // kill one specific pid (SEC-013: ownership verified before signalling).
+    "kill_pid",
+    // stop all leftover / orphan (non-infra) entries at once.
+    "cleanup_leftovers",
 ];
 
 /// The conductor-worker actions: list a conductor's workers, stop one, change
@@ -299,7 +303,7 @@ pub fn slack_action_permitted(action: &str, slack_enabled: bool) -> bool {
 
 /// The process actions: allow-listed, but only for a Controller that
 /// advertised [`crate::remote::protocol::FEATURE_PROCESSES`].
-pub const PROCESS_ACTIONS: [&str; 2] = ["list_processes", "kill_process"];
+pub const PROCESS_ACTIONS: [&str; 4] = ["list_processes", "kill_process", "kill_pid", "cleanup_leftovers"];
 
 /// Whether `action` is one of the [`PROCESS_ACTIONS`].
 pub fn is_process_action(action: &str) -> bool {

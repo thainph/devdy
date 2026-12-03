@@ -102,9 +102,11 @@ import { CONNECTION_KEY } from './connectionContext'
 import type { LoginGrant } from './login'
 import {
   cancelRunCmd,
+  cleanupLeftoversCmd,
   handoffRunCmd,
   listPendingCmd,
   hostHas,
+  killPidCmd,
   killProcessCmd,
   listProcessesCmd,
   listProjectFilesCmd,
@@ -1425,19 +1427,45 @@ const contextModel = computed(() =>
 
 // C5: Background Processes state.
 const processList = computed<RemoteProcEntry[]>(() => store.state.processList)
-const killing = ref<string | null>(null)
+const procCpuHistory = computed<number[]>(() => store.state.procCpuHistory)
+const procRssHistory = computed<number[]>(() => store.state.procRssHistory)
+const killing = ref<Set<string>>(new Set())
+const killingPids = ref<Set<number>>(new Set())
 const killError = ref<string | null>(null)
+const cleaningUp = ref(false)
 
 function loadProcesses(): void {
   conn.value?.sendCommand(listProcessesCmd())
 }
 
 function killProcess(id: string): void {
-  if (killing.value) return
-  killing.value = id
+  if (killing.value.has(id)) return
+  killing.value = new Set([...killing.value, id])
   killError.value = null
   conn.value?.sendCommand(killProcessCmd(id), (accepted, reason) => {
-    killing.value = null
+    killing.value = new Set([...killing.value].filter((x) => x !== id))
+    if (!accepted) killError.value = reason ?? 'error'
+    else loadProcesses()
+  })
+}
+
+function killPid(pid: number): void {
+  if (killingPids.value.has(pid)) return
+  killingPids.value = new Set([...killingPids.value, pid])
+  killError.value = null
+  conn.value?.sendCommand(killPidCmd(pid), (accepted, reason) => {
+    killingPids.value = new Set([...killingPids.value].filter((x) => x !== pid))
+    if (!accepted) killError.value = reason ?? 'error'
+    else loadProcesses()
+  })
+}
+
+function cleanupLeftovers(): void {
+  if (cleaningUp.value) return
+  cleaningUp.value = true
+  killError.value = null
+  conn.value?.sendCommand(cleanupLeftoversCmd(), (accepted, reason) => {
+    cleaningUp.value = false
     if (!accepted) killError.value = reason ?? 'error'
     else loadProcesses()
   })
@@ -2171,10 +2199,17 @@ watch(shellShown, (shown) => {
         v-else-if="tab === 'processes'"
         :status="status"
         :entries="processList"
+        :cpu-history="procCpuHistory"
+        :rss-history="procRssHistory"
         :killing="killing"
+        :killing-pids="killingPids"
         :kill-error="killError"
+        :cleaning-up="cleaningUp"
         @refresh="loadProcesses()"
         @kill="killProcess"
+        @kill-pid="killPid"
+        @cleanup="cleanupLeftovers()"
+        @open-session="openRun"
         @clear-error="killError = null"
       />
       <RadarView
