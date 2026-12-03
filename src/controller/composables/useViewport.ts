@@ -7,7 +7,7 @@
  * layout adapts when the keyboard appears (the visual viewport shrinks) without
  * relying on `dvh` alone (older iOS WebKit does not fully honour it on resize).
  */
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 
 export function useViewport() {
   const height = ref<number | null>(null)
@@ -33,4 +33,18 @@ export function useViewport() {
   })
 
   return { height, offsetTop }
+}
+
+/**
+ * The root style of a full-height screen with text fields (editors): its height
+ * follows the visual viewport, like SessionView's shell, so the header (and its
+ * Save) stays above the iOS soft keyboard; `100dvh` where there is none.
+ */
+export function useViewportShellStyle() {
+  const { height, offsetTop } = useViewport()
+  return computed(() =>
+    height.value
+      ? { height: `${height.value}px`, top: offsetTop.value ? `${offsetTop.value}px` : undefined }
+      : { height: '100dvh' },
+  )
 }

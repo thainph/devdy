@@ -5,14 +5,22 @@
  * reminders on / off and per kind. The other settings (AI engine, Google
  * Calendar, calibration) are no longer shown: they are kept as loaded and saved
  * back untouched. The Host validates and answers with the stored settings.
+ *
+ * A full-height screen like the todo editor (P8): Save sits in the header, the
+ * screen follows the visual viewport, and Back with unsaved edits asks first.
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Loader2, X } from 'lucide-vue-next'
+import { ChevronLeft, Loader2, X } from 'lucide-vue-next'
 import { Banner, Button, Input, ToggleSwitch } from '@/components/ui'
 import { NOTIFY_KINDS, type FocusSettings } from '@/lib/focus'
 import { focusSettingsError, normaliseFocusSettings, toggleWorkDay } from '@/lib/remoteFocus'
 import type { WriteOutcome } from '../dataStore'
+import { useViewportShellStyle } from '../composables/useViewport'
+import ControllerHeader from './ControllerHeader.vue'
+import EditorConfirmSheet from './EditorConfirmSheet.vue'
+import EditorHeaderActions from './EditorHeaderActions.vue'
+import HeaderButton from './HeaderButton.vue'
 
 const props = defineProps<{
   /** The Host's settings; null while loading. */
@@ -26,10 +34,12 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   load: []
+  back: []
   'clear-error': []
 }>()
 
 const { t } = useI18n()
+const shellStyle = useViewportShellStyle()
 
 onMounted(() => emit('load'))
 
@@ -93,13 +103,40 @@ async function submit(): Promise<void> {
   }
 }
 
+/** Back with unsaved edits asks first (a sheet), like the todo / note editors. */
+const confirmingLeave = ref(false)
+function requestBack(): void {
+  if (dirty.value) confirmingLeave.value = true
+  else doBack()
+}
+function doBack(): void {
+  confirmingLeave.value = false
+  emit('back')
+}
+
+// Browser / swipe Back goes through the same unsaved-changes check.
+defineExpose({ requestBack })
+
 const heading = 'mt-4 mb-1.5 px-0.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground'
 const card = 'ui-card overflow-hidden rounded-xl border border-border bg-card'
 const row = 'flex items-center gap-2.5 px-3 py-2.5 border-b border-border/60 last:border-b-0 text-sm'
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 flex-col text-foreground">
+  <div class="app-shell relative flex min-h-0 flex-col bg-background text-foreground" :style="shellStyle">
+    <ControllerHeader :title="t('controller.focus.settings.title')">
+      <template #leading>
+        <HeaderButton class="-ml-1.5" :label="t('controller.data.back')" @click="requestBack">
+          <ChevronLeft class="h-5 w-5" :stroke-width="2" />
+        </HeaderButton>
+      </template>
+      <EditorHeaderActions
+        v-if="form"
+        :saving="busy"
+        :disabled="!!invalid || !dirty"
+        @save="submit"
+      />
+    </ControllerHeader>
     <Banner
       v-if="error"
       tone="destructive"
@@ -119,7 +156,7 @@ const row = 'flex items-center gap-2.5 px-3 py-2.5 border-b border-border/60 las
       </template>
     </Banner>
 
-    <main class="flex-1 min-h-0 overflow-auto px-3 py-3">
+    <main class="flex-1 min-h-0 overflow-auto px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
       <div v-if="!form && failed" class="flex flex-col items-center gap-3 py-10 text-sm text-subtle-foreground">
         {{ t('controller.data.loadFailed') }}
         <Button variant="outline" @click="emit('load')">{{ t('controller.data.retry') }}</Button>
@@ -197,12 +234,18 @@ const row = 'flex items-center gap-2.5 px-3 py-2.5 border-b border-border/60 las
         </p>
 
         <p v-if="invalid" class="mt-3 px-0.5 text-xs text-destructive">{{ invalid }}</p>
-        <div class="mt-3 pb-[env(safe-area-inset-bottom)]">
-          <Button type="submit" size="md" class="w-full" :disabled="busy || !!invalid || !dirty">
-            {{ busy ? t('controller.data.saving') : saved && !dirty ? t('controller.focus.settings.saved') : t('controller.data.save') }}
-          </Button>
-        </div>
+        <p v-else-if="saved && !dirty" role="status" class="mt-3 px-0.5 text-xs text-success">{{ t('controller.focus.settings.saved') }}</p>
       </form>
     </main>
+
+    <EditorConfirmSheet
+      :open="confirmingLeave"
+      :title="t('controller.confirm.unsavedChanges')"
+      :body="t('controller.confirm.unsavedBody')"
+      :confirm-label="t('controller.confirm.discard')"
+      :cancel-label="t('controller.confirm.keep')"
+      @confirm="doBack"
+      @cancel="confirmingLeave = false"
+    />
   </div>
 </template>

@@ -240,7 +240,8 @@
       "load_timeout": "Host không phản hồi — hãy thử tải lại."
     },
     "loadFailed": "Không tải được.",
-    "retry": "Thử lại"
+    "retry": "Thử lại",
+    "moreActions": "Thêm thao tác"
   },
   "errors": {
     "hostAckTimeout": "Host không phản hồi — hãy thử lại.",
@@ -307,8 +308,10 @@
       "due": "Hạn chót",
       "project": "Project",
       "delete": "Xoá",
-      "confirmDelete": "Bấm lần nữa để xoá",
-      "needsTitle": "Nhập tiêu đề trước đã."
+      "needsTitle": "Nhập tiêu đề trước đã.",
+      "deleteTitle": "Xoá todo này?",
+      "deleteBody": "“{title}” sẽ bị xoá trên mọi thiết bị.",
+      "deleteConfirm": "Xoá todo"
     },
     "chips": {
       "today": "Hôm nay",
@@ -318,7 +321,9 @@
     },
     "searchPlaceholder": "Tìm todo…",
     "clearSearch": "Xoá tìm kiếm",
-    "noResults": "Không có todo nào khớp."
+    "noResults": "Không có todo nào khớp.",
+    "doneToast": "Đã xong · {title}",
+    "undo": "Hoàn tác"
   },
   "notes": {
     "title": "Note",
@@ -336,10 +341,11 @@
     "contentLabel": "Nội dung (Markdown)",
     "contentPlaceholder": "Viết bằng Markdown…",
     "delete": "Xoá note",
-    "confirmDelete": "Bấm lần nữa để xoá",
     "emptyBody": "Note này trống.",
     "needsContent": "Hãy nhập tiêu đề hoặc nội dung trước.",
-    "gone": "Note này đã bị xoá."
+    "gone": "Note này đã bị xoá.",
+    "deleteTitle": "Xoá note này?",
+    "deleteBody": "“{title}” sẽ bị xoá trên mọi thiết bị."
   },
   "projectToggles": {
     "accounts": "Tài khoản",

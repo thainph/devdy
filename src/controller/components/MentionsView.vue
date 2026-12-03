@@ -3,6 +3,10 @@
  * GitHub Mentions tab of the phone Controller: mentions where the user was
  * tagged, grouped by category (reply → fyi → done). Supports search, AI
  * check sessions, and direct GitHub links.
+ *
+ * A row tap opens its check session, or else the mention on GitHub
+ * (`rowTap`); starting a check stays on the button. One status chip (the
+ * category) per row; repo#number · @author · age share one meta line.
  */
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -10,6 +14,7 @@ import { ExternalLink, Loader2 } from 'lucide-vue-next'
 import { Banner, Button } from '@/components/ui'
 import { relativeAge } from '@/lib/itemText'
 import { mentionAction, type MentionAction } from '@/lib/remoteMentions'
+import { isSafeExternalUrl, rowTap, type RowTap } from '@/lib/remoteRowTap'
 import ControllerErrorBanner from './ControllerErrorBanner.vue'
 import ListState from './ListState.vue'
 import SearchField from './SearchField.vue'
@@ -82,11 +87,12 @@ const CATEGORY_TONES: Record<string, string> = {
 const CHIP_MUTED = 'border-border bg-secondary text-muted-foreground'
 
 function openOnGitHub(m: MentionInfo): void {
-  if (/^https:\/\//.test(m.html_url)) window.open(m.html_url, '_blank', 'noopener')
+  if (isSafeExternalUrl(m.html_url)) window.open(m.html_url, '_blank', 'noopener')
 }
 
-function onCard(m: MentionInfo): void {
-  if (m.existing_run_id) emit('open', m.existing_run_id)
+function onCard(row: Row): void {
+  if (row.tap.kind === 'open') emit('open', row.tap.runId)
+  else if (row.tap.kind === 'external') window.open(row.tap.url, '_blank', 'noopener')
 }
 
 function runStatus(m: MentionInfo): string | null {
@@ -98,11 +104,16 @@ function runStatus(m: MentionInfo): string | null {
 interface Row {
   m: MentionInfo
   action: MentionAction
+  tap: RowTap
 }
 const rowGroups = computed(() =>
   groups.value.map((g) => ({
     category: g.category,
-    rows: g.items.map<Row>((m) => ({ m, action: mentionAction(m.existing_run_id, !!props.busy[m.key]) })),
+    rows: g.items.map<Row>((m) => ({
+      m,
+      action: mentionAction(m.existing_run_id, !!props.busy[m.key]),
+      tap: rowTap(m),
+    })),
   })),
 )
 
@@ -175,71 +186,61 @@ function onAction(row: Row): void {
           </p>
           <div class="ui-card overflow-hidden rounded-xl border border-border bg-card">
             <div
-              v-for="{ m, action } in group.rows"
-              :key="m.key"
-              class="px-3 py-2.5 border-b border-border/60 last:border-b-0"
-              :class="m.existing_run_id && 'cursor-pointer hover:bg-accent/50'"
-              @click="onCard(m)"
+              v-for="row in group.rows"
+              :key="row.m.key"
+              class="px-3 pt-2.5 pb-1.5 border-b border-border/60 last:border-b-0 transition-colors"
+              :class="row.tap.kind !== 'none' && 'cursor-pointer hover:bg-accent/50 active:bg-accent'"
+              @click="onCard(row)"
             >
-              <div class="flex items-baseline gap-2 text-meta text-muted-foreground">
-                <span class="min-w-0 flex-1 truncate">
-                  {{ m.owner }}/{{ m.repo }}<template v-if="m.number !== null"> #{{ m.number }}</template>
-                </span>
-                <span class="shrink-0">{{ relativeAge(m.updated_at) }}</span>
-                <button
-                  v-if="m.html_url"
-                  class="relative shrink-0 self-center cursor-pointer text-muted-foreground hover:text-foreground before:absolute before:-inset-[15px]"
-                  :title="t('controller.mentions.openOnGitHub')"
-                  :aria-label="t('controller.mentions.openOnGitHub')"
-                  @click.stop="openOnGitHub(m)"
+              <div class="flex items-center gap-2 text-meta text-muted-foreground">
+                <span
+                  class="shrink-0 rounded-full border px-1.5 py-px text-meta leading-4"
+                  :class="CATEGORY_TONES[row.m.category] ?? CHIP_MUTED"
                 >
-                  <ExternalLink class="h-3.5 w-3.5" :stroke-width="2" />
-                </button>
+                  {{ t(`controller.mentions.category.${row.m.category}`) }}
+                </span>
+                <span class="min-w-0 flex-1 truncate" :title="`${row.m.owner}/${row.m.repo}`">
+                  {{ row.m.repo }}<template v-if="row.m.number !== null">#{{ row.m.number }}</template><template
+                    v-if="row.m.author_login"
+                  > · @{{ row.m.author_login }}</template>
+                </span>
+                <span class="shrink-0 tabular-nums">{{ relativeAge(row.m.updated_at) }}</span>
               </div>
+              <!-- Keyboard twin of the row tap. -->
               <p
-                class="mt-0.5 line-clamp-2 text-sm font-medium break-words rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                :role="m.existing_run_id ? 'button' : undefined"
-                :tabindex="m.existing_run_id ? 0 : undefined"
-                @keydown.enter.prevent="m.existing_run_id && onCard(m)"
-                @keydown.space.prevent="m.existing_run_id && onCard(m)"
-              >{{ m.title }}</p>
+                class="mt-1 line-clamp-2 text-sm font-medium break-words rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                :role="row.tap.kind !== 'none' ? 'button' : undefined"
+                :tabindex="row.tap.kind !== 'none' ? 0 : undefined"
+                @keydown.enter.prevent="onCard(row)"
+                @keydown.space.prevent="onCard(row)"
+              >{{ row.m.title }}</p>
 
-              <p v-if="m.snippet" class="mt-0.5 line-clamp-1 text-xs text-muted-foreground italic">
-                {{ m.snippet }}
+              <p v-if="row.m.snippet" class="mt-0.5 line-clamp-1 text-xs text-muted-foreground italic">
+                {{ row.m.snippet }}
               </p>
 
-              <div class="mt-1.5 flex items-end gap-2">
-                <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-                  <span
-                    class="rounded-full border px-1.5 py-px text-2xs"
-                    :class="CATEGORY_TONES[m.category] ?? CHIP_MUTED"
-                  >
-                    {{ t(`controller.mentions.category.${m.category}`) }}
-                  </span>
-                  <span v-if="m.kind" class="rounded-full border px-1.5 py-px text-2xs" :class="CHIP_MUTED">
-                    {{ m.kind }}
-                  </span>
-                  <span
-                    v-if="m.project_name"
-                    class="max-w-40 truncate rounded-full border px-1.5 py-px text-2xs"
-                    :class="CHIP_MUTED"
-                  >
-                    {{ m.project_name }}
-                  </span>
-                  <span v-if="m.author_login" class="truncate text-meta text-muted-foreground">
-                    @{{ m.author_login }}
-                  </span>
-                </div>
+              <div class="mt-1 flex min-h-11 items-center justify-end gap-2">
+                <!-- 36px tall, ::before pads it to a 44px touch target. -->
                 <Button
-                  :variant="actionVariant({ m, action })"
-                  size="xs"
-                  class="shrink-0"
-                  :disabled="action === 'starting'"
-                  @click.stop="onAction({ m, action })"
+                  :variant="actionVariant(row)"
+                  size="sm"
+                  class="relative h-9 shrink-0 before:absolute before:inset-x-0 before:-inset-y-1"
+                  :disabled="row.action === 'starting'"
+                  @click.stop="onAction(row)"
                 >
-                  <Loader2 v-if="action === 'starting'" class="h-3 w-3 animate-spin" :stroke-width="2" />
-                  {{ t(ACTION_LABELS[action]) }}
+                  <Loader2 v-if="row.action === 'starting'" class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
+                  {{ t(ACTION_LABELS[row.action]) }}
                 </Button>
+                <button
+                  v-if="row.m.html_url"
+                  type="button"
+                  class="-mr-2.5 grid h-11 w-11 shrink-0 cursor-pointer place-items-center rounded-lg text-muted-foreground hover:text-foreground active:bg-accent"
+                  :title="t('controller.mentions.openOnGitHub')"
+                  :aria-label="t('controller.mentions.openOnGitHub')"
+                  @click.stop="openOnGitHub(row.m)"
+                >
+                  <ExternalLink class="h-4 w-4" :stroke-width="2" />
+                </button>
               </div>
             </div>
           </div>

@@ -240,7 +240,8 @@
       "load_timeout": "The host did not answer — pull to refresh or try again."
     },
     "loadFailed": "Could not load this.",
-    "retry": "Try again"
+    "retry": "Try again",
+    "moreActions": "More actions"
   },
   "errors": {
     "hostAckTimeout": "No response from the host — try again.",
@@ -307,8 +308,10 @@
       "due": "Due date",
       "project": "Project",
       "delete": "Delete",
-      "confirmDelete": "Tap again to delete",
-      "needsTitle": "Add a title first."
+      "needsTitle": "Add a title first.",
+      "deleteTitle": "Delete this todo?",
+      "deleteBody": "“{title}” will be deleted on every device.",
+      "deleteConfirm": "Delete todo"
     },
     "chips": {
       "today": "Today",
@@ -318,7 +321,9 @@
     },
     "searchPlaceholder": "Search todos…",
     "clearSearch": "Clear search",
-    "noResults": "No todo matches that."
+    "noResults": "No todo matches that.",
+    "doneToast": "Done · {title}",
+    "undo": "Undo"
   },
   "notes": {
     "title": "Notes",
@@ -336,10 +341,11 @@
     "contentLabel": "Content (Markdown)",
     "contentPlaceholder": "Write in Markdown…",
     "delete": "Delete note",
-    "confirmDelete": "Tap again to delete",
     "emptyBody": "This note is empty.",
     "needsContent": "Add a title or some content first.",
-    "gone": "This note was deleted."
+    "gone": "This note was deleted.",
+    "deleteTitle": "Delete this note?",
+    "deleteBody": "“{title}” will be deleted on every device."
   },
   "projectToggles": {
     "accounts": "Accounts",

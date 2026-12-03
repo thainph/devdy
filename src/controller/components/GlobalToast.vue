@@ -3,8 +3,11 @@
  * App-level toast host — displayed on every tab, floating just above the tab
  * bar over the content (it never pushes the list around). Mount it inside the
  * positioned content area. Shows `notice` messages (permission results, host
- * errors) in a glass-style banner. Auto-dismisses after TOAST_MS; the user can also dismiss manually.
- * An optional `onRetry` callback shows a "Retry" action button.
+ * errors) in a glass-style banner. Auto-dismisses after TOAST_MS; the user can
+ * also dismiss manually.
+ * An optional `onRetry` callback shows a "Retry" action button; a custom one
+ * (`actionLabel` + the `action` event) does the same with another label (Undo).
+ * `persistent` turns the auto-dismiss off: the owner clears `notice` itself.
  */
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -13,9 +16,13 @@ import { X } from 'lucide-vue-next'
 const props = defineProps<{
   notice: string | null
   onRetry?: (() => void) | null
+  /** A custom action button; tapping it emits `action`, then dismisses. */
+  actionLabel?: string | null
+  /** No auto-dismiss: the owner's own timer clears `notice`. */
+  persistent?: boolean
 }>()
 
-const emit = defineEmits<{ clear: [] }>()
+const emit = defineEmits<{ clear: []; action: [] }>()
 
 const { t } = useI18n()
 
@@ -33,6 +40,7 @@ watch(
     }
     if (msg) {
       visible.value = true
+      if (props.persistent) return
       dismissTimer = setTimeout(() => {
         visible.value = false
         emit('clear')
@@ -55,6 +63,11 @@ function dismiss(): void {
 
 function retry(): void {
   props.onRetry?.()
+  dismiss()
+}
+
+function runAction(): void {
+  emit('action')
   dismiss()
 }
 </script>
@@ -83,6 +96,14 @@ function retry(): void {
         @click="retry"
       >
         {{ t('controller.data.retry') }}
+      </button>
+      <button
+        v-else-if="actionLabel"
+        type="button"
+        class="h-11 shrink-0 rounded-full px-2.5 text-sm font-medium text-primary hover:bg-accent cursor-pointer"
+        @click="runAction"
+      >
+        {{ actionLabel }}
       </button>
       <button
         type="button"
