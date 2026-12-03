@@ -1319,11 +1319,21 @@ async fn handle_list_engine_models(ctx: &HandlerCtx) {
 }
 
 /// Send the Controller the subscription plan-usage badges (Claude + Codex) for
-/// the run it names, or the one it is currently viewing.
+/// the run it names, or the one it is currently viewing — at once from the
+/// stored snapshot, then again after a fresh probe when one is due (or asked
+/// for with `refresh`; rate-limited in [`crate::remote::quota`]).
 async fn handle_list_plan_usage(ctx: &HandlerCtx, cmd: &CmdPayload) {
     let action = "list_plan_usage";
     let run_id = ctx.target_run(cmd).await;
-    send_plan_usage(&ctx.db, &ctx.session, &ctx.room_id, &ctx.out, &ctx.seq, &run_id).await;
+    let reply = crate::remote::quota::Reply {
+        db: ctx.db.clone(),
+        session: ctx.session.clone(),
+        room_id: ctx.room_id.clone(),
+        out: ctx.out.clone(),
+        seq: ctx.seq.clone(),
+        run_id: run_id.clone(),
+    };
+    crate::remote::quota::refresh_and_send(&ctx.app, reply, cmd.refresh == Some(true)).await;
     accept(ctx, action, Some(&run_id), None).await;
 }
 

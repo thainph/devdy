@@ -15,6 +15,11 @@
 //! were shown there, and a prompt is pushed only if it is still open once the
 //! user leaves ([`coalesce::DeskGate`]). Focus reminders are skipped likewise.
 //!
+//! Quota alerts ([`quota_watch`]) are polled once a minute from the stored
+//! plan numbers and go out on their own, like Focus reminders, but are held
+//! back while the phone is on screen (it shows quota live) or the user is at
+//! the desktop.
+//!
 //! Focus reminders ([`focus_reminder`]) take a separate path: the scheduler
 //! hands over the notification it just showed on the desktop (already one per
 //! tick, already worded in the app language) and it goes to every device with
@@ -29,6 +34,7 @@ pub mod coalesce;
 pub mod commands;
 pub mod crypto;
 pub mod presence;
+pub mod quota_watch;
 pub mod send;
 pub mod store;
 
@@ -243,7 +249,13 @@ async fn dispatch(hub: PushHub, db: Db, bus: RemoteBus) {
     hub.away_only.store(store::away_only(&db).await, Ordering::SeqCst);
     let (tx, work) = mpsc::unbounded_channel::<(BurstCounts, Option<String>)>();
     // Ends by itself once `tx` is dropped with this task.
-    tokio::spawn(flush_worker(hub.clone(), db, work));
+    tokio::spawn(flush_worker(hub.clone(), db.clone(), work));
+    // Quota alerts: a look at the stored plan numbers once a tick, on its own
+    // task (it reads the DB and sends), ending likewise with `quota_tx`.
+    let (quota_tx, quota_ticks) = mpsc::unbounded_channel::<()>();
+    tokio::spawn(quota_watch::run(hub.clone(), db, quota_ticks));
+    let mut quota_tick = tokio::time::interval(quota_watch::TICK);
+    quota_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut co = Coalescer::new(COALESCE_WINDOW);
     let mut holder = Holder::default();
     let mut desk = DeskGate::default();
@@ -319,6 +331,10 @@ async fn dispatch(hub: PushHub, db: Db, bus: RemoteBus) {
                 settle(&mut holder, &mut desk);
                 look_at_desk = true;
                 holder.release(hub.is_suppressed()).map(|c| (c, None))
+            }
+            _ = quota_tick.tick() => {
+                let _ = quota_tx.send(());
+                None
             }
             _ = sleep_until(recheck) => {
                 recheck = None;

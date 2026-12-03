@@ -97,8 +97,9 @@ pub async fn send(client: &reqwest::Client, vapid: &SecretKey, subject: &str, su
     let audience = url.origin().ascii_serialization();
     let authorization = crypto::vapid_authorization(vapid, &audience, subject, crate::remote::agent::now_unix());
     let urgency = urgency(msg);
-    // A queued reminder must not be replaced by the next push.
-    let send_topic = sends_topic(&url) && !msg.is_focus();
+    // A queued reminder or quota alert must not be replaced by the next push
+    // (nor replace a queued run summary).
+    let send_topic = sends_topic(&url) && !msg.is_focus() && msg.t != "quota";
     let mut req = client
         .post(url)
         .header("TTL", TTL_SECS.to_string())
