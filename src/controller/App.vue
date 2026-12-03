@@ -27,6 +27,8 @@ import FocusSettingsView from './components/FocusSettingsView.vue'
 import PrInboxView from './components/PrInboxView.vue'
 import MentionsView from './components/MentionsView.vue'
 import SlackThreadsView from './components/SlackThreadsView.vue'
+import SlackThreadView from './components/SlackThreadView.vue'
+import SlackAddThreadSheet from './components/SlackAddThreadSheet.vue'
 import NoteListView from './components/NoteListView.vue'
 import RadarView from './components/RadarView.vue'
 import NoteEditorView from './components/NoteEditorView.vue'
@@ -42,7 +44,7 @@ import ConnectionBadge from './components/ConnectionBadge.vue'
 import SettingsMenuView from './components/SettingsMenuView.vue'
 import PushSettingsView from './components/PushSettingsView.vue'
 import ThemeSettingsView from './components/ThemeSettingsView.vue'
-import { Activity, BarChart2, Bell, ChevronLeft, MessageSquareDashed, RefreshCw } from 'lucide-vue-next'
+import { Activity, BarChart2, Bell, ChevronLeft, MessageSquareDashed, Plus, RefreshCw } from 'lucide-vue-next'
 import { isToggleGroup, type SettingsPage } from './settingsMenu'
 import ProjectPickerSheet from './components/ProjectPickerSheet.vue'
 import { concreteProject, rememberProject, validScope } from '@/lib/controllerProjectScope'
@@ -1254,8 +1256,8 @@ const headerProjectId = computed<string | null>(() => {
 const headerScope = computed<string | undefined>(() => {
   if (tab.value === 'inbox') return undefined
   // These screens are not filtered by project: no picker.
-  if (['mentions', 'slack', 'processes', 'radar'].includes(tab.value)) return undefined
-  if (tab.value !== 'runs' && tab.value !== 'pr' && !hasData.value) return undefined
+  if (['mentions', 'processes', 'radar'].includes(tab.value)) return undefined
+  if (tab.value !== 'runs' && tab.value !== 'pr' && tab.value !== 'slack' && !hasData.value) return undefined
   if (tab.value === 'project' && !isToggleGroup(settingsPage.value)) return undefined
   const id = headerProjectId.value
   return (id && store.state.projectList.find((p) => p.id === id)?.name) || t('controller.data.allProjects')
@@ -1734,18 +1736,20 @@ async function onMentionCheckStart(key: string): Promise<void> {
   refreshRuns()
 }
 
-/** Send a reply to a Slack thread. */
-async function onSlackReply(
-  id: string,
-  text: string,
-  clientMsgId: string,
-  done: (accepted: boolean) => void,
-): Promise<void> {
-  const accepted = await slack.reply(id, text, clientMsgId)
-  done(accepted)
-  // Re-fetch the thread so the new message appears — unless the user left it
-  // while the reply was posting.
-  if (accepted) slack.reloadIfOpen(id)
+// Slack "+": add a thread by link into the header's project, then open it.
+const slackAddOpen = ref(false)
+function onSlackAdded(id: string): void {
+  const existed = slack.state.threads?.some((t) => t.id === id) ?? false
+  slackAddOpen.value = false
+  store.state.notice = t(existed ? 'controller.slack.add.existing' : 'controller.slack.add.added')
+  slack.load()
+  slack.get(id)
+}
+
+/** A session started from a Slack thread: open it (Back returns to the thread). */
+function onSlackOpenRun(id: string): void {
+  refreshRuns()
+  openRun(id)
 }
 
 /** Re-pull the saved prompt library (it is edited on the desktop). */
@@ -1823,7 +1827,8 @@ const shellShown = computed(
     !runId.value &&
     !draftProjectId.value &&
     !(tab.value === 'note' && noteEditorOpen.value) &&
-    !(tab.value === 'todo' && todoEditor.value !== null),
+    !(tab.value === 'todo' && todoEditor.value !== null) &&
+    !slackThreadOpen.value,
 )
 let savedScroll: { tab: ControllerTab; tops: [number, number][] } | null = null
 watch(shellShown, (shown) => {
@@ -1913,6 +1918,17 @@ watch(shellShown, (shown) => {
     @clear-error="data.clearError()"
   />
 
+  <!-- A Slack thread: full height, its own header and reply box (P23). -->
+  <SlackThreadView
+    v-else-if="!runId && !draftProjectId && slackThreadOpen"
+    :slack="slack"
+    :projects="store.state.projectList"
+    :recent-projects="recentProjects"
+    :scope-project-id="projectScope"
+    @back="slack.back()"
+    @open-run="onSlackOpenRun"
+  />
+
   <div v-else-if="!runId && !draftProjectId" class="app-shell flex h-dvh min-h-0 flex-col bg-background text-foreground">
     <ControllerHeader :title="tabTitle" :scope="headerScope" @pick-scope="openPicker">
       <template v-if="onSettingsPage" #leading>
@@ -1920,6 +1936,13 @@ watch(shellShown, (shown) => {
           <ChevronLeft class="h-4 w-4" :stroke-width="2" />
         </HeaderButton>
       </template>
+      <HeaderButton
+        v-if="tab === 'slack'"
+        :label="t('controller.slack.add.button')"
+        @click="slack.clearError(); slackAddOpen = true"
+      >
+        <Plus class="h-5 w-5" :stroke-width="2" />
+      </HeaderButton>
       <HeaderButton
         v-if="tab === 'pr' || tab === 'mentions'"
         :label="t(tab === 'pr' ? 'controller.prs.refresh' : 'controller.mentions.refresh')"
@@ -2042,19 +2065,11 @@ watch(shellShown, (shown) => {
       <SlackThreadsView
         v-else-if="tab === 'slack'"
         :threads="slack.state.threads"
-        :detail="slack.state.detail"
-        :detail-id="slack.state.detailId"
-        :detail-failed="slack.state.detailFailed"
-        :detail-refreshing="slack.state.detailRefreshing"
+        :project-id="projectScope"
         :failed="slack.state.loadFailed"
-        :busy="slack.state.busy"
-        :error="slack.state.error"
-        @load="slack.load()"
-        @get="(id) => slack.get(id)"
-        @reply="(id, text, msgId, done) => onSlackReply(id, text, msgId, done)"
-        @refresh="(id) => slack.refresh(id)"
+        :error="slackAddOpen ? null : slack.state.error"
+        @open="(id) => slack.get(id)"
         @retry="slack.load()"
-        @back="slack.back()"
         @clear-error="slack.clearError()"
       />
       <TodoView
@@ -2131,6 +2146,14 @@ watch(shellShown, (shown) => {
         @select="selectToggleProject"
         @set="data.setToggle"
         @clear-error="data.clearError()"
+      />
+      <SlackAddThreadSheet
+        v-if="slackAddOpen && tab === 'slack'"
+        :slack="slack"
+        :project-id="projectScope"
+        :project-name="store.state.projectList.find((p) => p.id === projectScope)?.name ?? null"
+        @added="onSlackAdded"
+        @close="slackAddOpen = false"
       />
       <ProjectPickerSheet
         v-if="pickerOpen"

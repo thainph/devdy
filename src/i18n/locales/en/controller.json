@@ -479,7 +479,7 @@
     }
   },
   "slack": {
-    "title": "Slack Threads",
+    "title": "Slack",
     "empty": "No Slack threads.",
     "noResults": "No threads match.",
     "refresh": "Refresh thread",
@@ -491,7 +491,81 @@
     "errors": {
       "busy": "Already working on this thread.",
       "reply_failed": "Could not send reply.",
-      "host_ack_timeout": "The desktop is working on it."
+      "host_ack_timeout": "The desktop is working on it.",
+      "not_found": "That thread is no longer on the desktop.",
+      "invalid_link": "That is not a Slack thread link.",
+      "dm_unsupported": "Direct-message threads are not supported.",
+      "invalid_title": "The name must be 1–200 characters.",
+      "invalid_project": "That project no longer exists.",
+      "need_project": "Choose a project first.",
+      "prompt_too_long": "The request is too long.",
+      "no_token": "No Slack token is set up on the desktop.",
+      "legacy_no_url": "This old snapshot has no Slack link to fetch.",
+      "not_configured": "Slack threads are not set up on the desktop."
+    },
+    "filter": {
+      "label": "Show threads",
+      "new": "New",
+      "waiting": "Waiting on you",
+      "all": "All"
+    },
+    "emptyNew": "No threads with new messages.",
+    "emptyWaiting": "No thread is waiting on you.",
+    "you": "You",
+    "youName": "{name} (you)",
+    "people": "{count} people",
+    "today": "Today",
+    "yesterday": "Yesterday",
+    "newDivider": "New",
+    "bot": "BOT",
+    "translated": "Translated",
+    "showOriginal": "Show original",
+    "showTranslation": "Show translation",
+    "deleted": "This message was deleted.",
+    "edited": "(edited)",
+    "openFile": "Open {name} in Slack",
+    "noMessages": "No messages yet.",
+    "add": {
+      "button": "Add a thread by link",
+      "title": "Add a Slack thread",
+      "label": "Thread link",
+      "placeholder": "https://….slack.com/archives/…",
+      "hint": "Paste the link of any message in the thread. It is added to the project shown in the header.",
+      "submit": "Add thread",
+      "added": "Thread added.",
+      "existing": "That thread is already in the list."
+    },
+    "menu": {
+      "open": "Thread actions",
+      "title": "Thread",
+      "startSession": "Start a new session from this thread",
+      "rename": "Rename thread",
+      "copyId": "Copy thread ID",
+      "openInSlack": "Open in Slack",
+      "setProject": "Assign project",
+      "setProjectWith": "Assign project · {name}",
+      "retranslate": "Translate again"
+    },
+    "copied": "Thread ID copied.",
+    "copyFailed": "Could not copy the ID.",
+    "renamed": "Thread renamed.",
+    "projectSet": "Project assigned.",
+    "retranslating": "Translating the thread again…",
+    "rename": {
+      "title": "Rename thread",
+      "placeholder": "Thread name",
+      "hint": "The name only changes in Devdy, not in Slack.",
+      "save": "Save",
+      "cancel": "Cancel"
+    },
+    "start": {
+      "title": "New session from thread",
+      "project": "Project",
+      "pickProject": "Choose a project",
+      "prompt": "Request for the AI",
+      "defaultPrompt": "Look into this Slack thread and propose how to handle it.",
+      "context": "The thread ({count} messages) is attached as context.",
+      "submit": "Start session"
     }
   },
   "prs": {

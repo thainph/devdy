@@ -9,6 +9,11 @@ import {
   slackThreadGetCmd,
   slackThreadReplyCmd,
   slackThreadRefreshCmd,
+  slackThreadRetranslateCmd,
+  slackThreadRenameCmd,
+  slackThreadSetProjectCmd,
+  slackThreadAddCmd,
+  slackThreadStartSessionCmd,
   type CmdPayload,
   type SlackThreadSummaryInfo,
   type SlackThreadDetailInfo,
@@ -59,7 +64,34 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
       if (p.thread === null && state.detailId === null) return
       state.detail = p.thread
       state.detailFailed = p.thread === null
+      // Opening a thread marks it seen on the Host: clear its list badge now
+      // (the detail keeps its count for the "New" divider).
+      const row = p.thread && state.threads?.find((t) => t.id === p.thread!.id)
+      if (row) row.new_count = 0
     }
+  }
+
+  /** Send `cmd` once; resolves with the Host's answer (never rejects). Sets
+   * `busy[key]` meanwhile and `error` on a refusal. */
+  function act(
+    cmd: CmdPayload,
+    key: string,
+  ): Promise<{ accepted: boolean; runId: string | null; itemId: string | null }> {
+    if (state.busy[key]) return Promise.resolve({ accepted: false, runId: null, itemId: null })
+    state.error = null
+    return new Promise((resolve) => {
+      const sent = send(cmd, (accepted, reason, runId, itemId) => {
+        delete state.busy[key]
+        if (!accepted) state.error = describeError(reason ?? null)
+        resolve({ accepted, runId: runId ?? null, itemId: itemId ?? null })
+      })
+      if (sent) {
+        state.busy[key] = true
+      } else {
+        state.error = describeError('not_connected')
+        resolve({ accepted: false, runId: null, itemId: null })
+      }
+    })
   }
 
   function load(): void {
@@ -130,6 +162,44 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
     else state.error = describeError('not_connected')
   }
 
+  /** Translate every message again; the thread re-reads once queued. */
+  async function retranslate(id: string): Promise<boolean> {
+    const { accepted } = await act(slackThreadRetranslateCmd(id), id)
+    if (accepted) reloadIfOpen(id)
+    return accepted
+  }
+
+  /** Rename a thread in Devdy (the Host pushes the new list). */
+  async function rename(id: string, title: string): Promise<boolean> {
+    const { accepted } = await act(slackThreadRenameCmd(id, title), id)
+    if (accepted) reloadIfOpen(id)
+    return accepted
+  }
+
+  /** Assign a project (null clears it). */
+  async function setProject(id: string, projectId: string | null): Promise<boolean> {
+    const { accepted } = await act(slackThreadSetProjectCmd(id, projectId), id)
+    if (accepted) reloadIfOpen(id)
+    return accepted
+  }
+
+  /** Add a thread by its Slack link; resolves with its id (null when refused). */
+  async function add(link: string, projectId: string | null, clientMsgId?: string): Promise<string | null> {
+    const { accepted, itemId } = await act(slackThreadAddCmd(link, projectId, clientMsgId), 'add')
+    return accepted ? itemId : null
+  }
+
+  /** Start a session from a thread; resolves with the new run (null when refused). */
+  async function startSession(
+    id: string,
+    projectId: string,
+    prompt: string,
+    clientMsgId?: string,
+  ): Promise<string | null> {
+    const { accepted, runId } = await act(slackThreadStartSessionCmd(id, projectId, prompt, clientMsgId), `start:${id}`)
+    return accepted ? runId : null
+  }
+
   /** Close the detail pane and go back to the thread list. */
   function back(): void {
     state.detailId = null
@@ -158,7 +228,24 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
     state.detailRefreshing = false
   }
 
-  return { state, apply, load, get, reloadIfOpen, reply, refresh, back, reload, clearError, reset }
+  return {
+    state,
+    apply,
+    load,
+    get,
+    reloadIfOpen,
+    reply,
+    refresh,
+    retranslate,
+    rename,
+    setProject,
+    add,
+    startSession,
+    back,
+    reload,
+    clearError,
+    reset,
+  }
 }
 
 export type SlackStore = ReturnType<typeof createSlackStore>

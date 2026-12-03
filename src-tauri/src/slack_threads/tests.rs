@@ -2189,3 +2189,99 @@ async fn post_reply_maps_slack_errors() {
     // Nothing was refreshed: the thread stays ready.
     assert_eq!(env.status(&id).await.0, "ready");
 }
+
+// ---- Remote Control: thread activity ----------------------------------------
+
+async fn insert_activity_msg(db: &Db, thread: &str, seq: i64, user: Option<&str>, bot: Option<&str>, text: &str) {
+    sqlx::query(
+        "INSERT INTO slack_messages (thread_id, ts, seq, user_id, bot_id, author_name, \
+         author_icon_url, text_raw, src_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'h')",
+    )
+    .bind(thread)
+    .bind(format!("17000000{seq:02}.000100"))
+    .bind(seq)
+    .bind(user)
+    .bind(bot)
+    .bind(bot.map(|_| "Deploy bot"))
+    .bind(bot.map(|_| "https://icons.example.test/bot.png"))
+    .bind(text)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn activity_lists_recent_participants_and_who_spoke_last() {
+    let db = memory_db().await;
+    for (id, team) in [("t1", "T1"), ("t2", "T1"), ("t3", "T9")] {
+        sqlx::query(
+            "INSERT INTO slack_threads (id, title, team_id, created_at, updated_at) \
+             VALUES (?, 'x', ?, '2026-01-01', '2026-01-01')",
+        )
+        .bind(id)
+        .bind(team)
+        .execute(&db)
+        .await
+        .unwrap();
+    }
+    for (u, name, url) in [
+        ("U1", "Alice", "https://avatars.example.test/a.png"),
+        ("U2", "Bob", "http://insecure.example.test/b.png"),
+        ("UME", "Me", "https://avatars.example.test/me.png"),
+        ("U3", "Carol", "https://avatars.example.test/c.png"),
+    ] {
+        sqlx::query(
+            "INSERT INTO slack_users (team_id, user_id, display_name, avatar_url, fetched_at) \
+             VALUES ('T1', ?, ?, ?, '2026-01-01')",
+        )
+        .bind(u)
+        .bind(name)
+        .bind(url)
+        .execute(&db)
+        .await
+        .unwrap();
+    }
+    sqlx::query("INSERT INTO slack_identities (team_id, user_id, fetched_at) VALUES ('T1', 'UME', '2026')")
+        .execute(&db)
+        .await
+        .unwrap();
+
+    insert_activity_msg(&db, "t1", 0, Some("U1"), None, "Root <@UME>").await;
+    insert_activity_msg(&db, "t1", 1, Some("UME"), None, "Looking").await;
+    insert_activity_msg(&db, "t1", 2, Some("U2"), None, "Me too").await;
+    insert_activity_msg(&db, "t1", 3, Some("U3"), None, "And me").await;
+    insert_activity_msg(&db, "t1", 4, None, Some("B1"), "*Deployed* <@UME>\nline two").await;
+    insert_activity_msg(&db, "t2", 0, Some("U1"), None, "Q").await;
+    insert_activity_msg(&db, "t2", 1, Some("UME"), None, "A").await;
+    insert_activity_msg(&db, "t3", 0, Some("UX"), None, "elsewhere").await;
+
+    let all = store::activity(&db).await.unwrap();
+    let t1 = &all["t1"];
+    assert_eq!(t1.participant_count, 5);
+    let names: Vec<&str> = t1.participants.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["Deploy bot", "Carol", "Bob"], "newest senders first, capped");
+    assert!(t1.participants[0].is_bot);
+    assert_eq!(t1.participants[0].avatar_url.as_deref(), Some("https://icons.example.test/bot.png"));
+    assert_eq!(t1.participants[2].avatar_url, None, "non-https avatar dropped");
+    assert_eq!(t1.last_author.as_deref(), Some("Deploy bot"));
+    assert_eq!(t1.last_text.as_deref(), Some("*Deployed* @Me"));
+    assert_eq!(t1.last_by_me, Some(false));
+
+    assert_eq!(all["t2"].last_by_me, Some(true));
+    assert_eq!(all["t2"].participant_count, 2);
+    // No identity for that workspace: unknown, not "not mine".
+    assert_eq!(all["t3"].last_by_me, None);
+    assert_eq!(all["t3"].last_author.as_deref(), Some("UX"));
+}
+
+#[test]
+fn public_https_url_only_passes_plain_https() {
+    assert_eq!(
+        store::public_https_url(Some("https://avatars.example.test/a.png".into())).as_deref(),
+        Some("https://avatars.example.test/a.png")
+    );
+    for bad in ["http://x.test/a.png", "https://user:pw@x.test/a", "file:///etc/passwd", "javascript:alert(1)", ""] {
+        assert_eq!(store::public_https_url(Some(bad.into())), None, "{bad}");
+    }
+    assert_eq!(store::public_https_url(None), None);
+}

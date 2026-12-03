@@ -782,31 +782,74 @@ export interface SlackThreadSummaryInfo {
   updated_at: string
   project_id: string | null
   fetched_at: string | null
+  // ---- P23 (absent from an older Host: defaults below) ----
+  /** The title was set in Devdy. */
+  title_custom: boolean
+  /** The thread's Slack link ("Open in Slack"). */
+  thread_url: string | null
+  last_reply_at: string | null
+  /** Most recent senders first, at most three. */
+  participants: SlackParticipantInfo[]
+  participant_count: number
+  last_author: string | null
+  /** First line of the newest message, plain text. */
+  last_text: string | null
+  /** The newest message is the user's own; null = unknown. */
+  last_by_me: boolean | null
+}
+
+/** One sender on a thread row. */
+export interface SlackParticipantInfo {
+  user_id: string | null
+  name: string
+  /** Public https Slack CDN URL. */
+  avatar_url: string | null
+  is_bot: boolean
+}
+
+/** A file attached to a Slack message: metadata and its Slack page. */
+export interface SlackFileInfo {
+  name: string
+  size: number
+  mimetype: string | null
+  permalink: string | null
+}
+
+/** A user a thread names (sender or `<@U…>` mention). */
+export interface SlackUserInfo {
+  name: string
+  real_name: string | null
+  avatar_url: string | null
+  is_bot: boolean
 }
 
 /** One Slack message inside a thread detail. */
 export interface SlackMessageInfo {
   ts: string
   author_name: string
+  /** Slack mrkdwn: the translation when there is one. */
   text: string
   posted_at: string
   is_bot: boolean
+  user_id: string | null
+  avatar_url: string | null
+  /** The original when `text` is a translation. */
+  text_original: string | null
+  /** Slack subtype (`tombstone` = deleted parent). */
+  subtype: string | null
+  edited: boolean
+  files: SlackFileInfo[]
 }
 
 /** Full thread detail including messages. */
-export interface SlackThreadDetailInfo {
-  id: string
-  title: string
-  workspace: string | null
-  channel: string | null
-  preview: string
-  fetch_status: string
-  new_count: number
-  reply_count: number
-  updated_at: string
-  project_id: string | null
-  fetched_at: string | null
+export interface SlackThreadDetailInfo extends SlackThreadSummaryInfo {
   messages: SlackMessageInfo[]
+  /** user id → user, for `<@U…>` mentions. */
+  users: Record<string, SlackUserInfo>
+  /** channel id → name (without '#'). */
+  channels: Record<string, string>
+  /** The Slack user behind the desktop's token ("you"). */
+  self_user_id: string | null
 }
 
 /** The Slack thread list ({@link FEATURE_SLACK}). */
@@ -1369,35 +1412,68 @@ function toMentionInfo(v: unknown): MentionInfo | null {
   }
 }
 
+/** A string, or null when absent / empty. */
+function optStr(x: unknown): string | null {
+  return typeof x === 'string' && x ? x : null
+}
+
+function toSlackParticipant(v: unknown): SlackParticipantInfo | null {
+  if (!v || typeof v !== 'object') return null
+  const o = v as Record<string, unknown>
+  if (typeof o.name !== 'string') return null
+  return { user_id: optStr(o.user_id), name: o.name, avatar_url: optStr(o.avatar_url), is_bot: o.is_bot === true }
+}
+
 /** One Slack thread summary row, or null when malformed. */
 function toSlackThreadSummary(v: unknown): SlackThreadSummaryInfo | null {
   if (!v || typeof v !== 'object') return null
   const o = v as Record<string, unknown>
   if (typeof o.id !== 'string' || typeof o.title !== 'string') return null
   const str = (x: unknown): string => (typeof x === 'string' ? x : '')
-  const opt = (x: unknown): string | null => (typeof x === 'string' && x ? x : null)
+  const num = (x: unknown): number => (typeof x === 'number' && Number.isFinite(x) ? x : 0)
   return {
     id: o.id,
     title: o.title,
-    workspace: opt(o.workspace),
-    channel: opt(o.channel),
+    workspace: optStr(o.workspace),
+    channel: optStr(o.channel),
     preview: str(o.preview),
     fetch_status: str(o.fetch_status),
-    new_count: typeof o.new_count === 'number' ? o.new_count : 0,
-    reply_count: typeof o.reply_count === 'number' ? o.reply_count : 0,
+    new_count: num(o.new_count),
+    reply_count: num(o.reply_count),
     updated_at: str(o.updated_at),
-    project_id: opt(o.project_id),
-    fetched_at: opt(o.fetched_at),
+    project_id: optStr(o.project_id),
+    fetched_at: optStr(o.fetched_at),
+    title_custom: o.title_custom === true,
+    thread_url: optStr(o.thread_url),
+    last_reply_at: optStr(o.last_reply_at),
+    participants: (Array.isArray(o.participants) ? o.participants : [])
+      .map(toSlackParticipant)
+      .filter((p): p is SlackParticipantInfo => p !== null),
+    participant_count: num(o.participant_count),
+    last_author: optStr(o.last_author),
+    last_text: optStr(o.last_text),
+    last_by_me: typeof o.last_by_me === 'boolean' ? o.last_by_me : null,
+  }
+}
+
+function toSlackFile(v: unknown): SlackFileInfo | null {
+  if (!v || typeof v !== 'object') return null
+  const o = v as Record<string, unknown>
+  if (typeof o.name !== 'string') return null
+  return {
+    name: o.name,
+    size: typeof o.size === 'number' ? o.size : 0,
+    mimetype: optStr(o.mimetype),
+    permalink: optStr(o.permalink),
   }
 }
 
 /** One Slack thread detail (with messages), or null when malformed. */
-function toSlackThreadDetail(v: unknown): SlackThreadDetailInfo | null {
-  if (!v || typeof v !== 'object') return null
+export function toSlackThreadDetail(v: unknown): SlackThreadDetailInfo | null {
+  const summary = toSlackThreadSummary(v)
+  if (!summary) return null
   const o = v as Record<string, unknown>
-  if (typeof o.id !== 'string' || typeof o.title !== 'string') return null
   const str = (x: unknown): string => (typeof x === 'string' ? x : '')
-  const opt = (x: unknown): string | null => (typeof x === 'string' && x ? x : null)
   const messages: SlackMessageInfo[] = (Array.isArray(o.messages) ? o.messages : [])
     .filter((m): m is Record<string, unknown> => !!m && typeof m === 'object')
     .filter((m) => typeof m.ts === 'string')
@@ -1407,21 +1483,29 @@ function toSlackThreadDetail(v: unknown): SlackThreadDetailInfo | null {
       text: str(m.text),
       posted_at: str(m.posted_at),
       is_bot: m.is_bot === true,
+      user_id: optStr(m.user_id),
+      avatar_url: optStr(m.avatar_url),
+      text_original: optStr(m.text_original),
+      subtype: optStr(m.subtype),
+      edited: m.edited === true,
+      files: (Array.isArray(m.files) ? m.files : []).map(toSlackFile).filter((f): f is SlackFileInfo => f !== null),
     }))
-  return {
-    id: o.id,
-    title: o.title,
-    workspace: opt(o.workspace),
-    channel: opt(o.channel),
-    preview: str(o.preview),
-    fetch_status: str(o.fetch_status),
-    new_count: typeof o.new_count === 'number' ? o.new_count : 0,
-    reply_count: typeof o.reply_count === 'number' ? o.reply_count : 0,
-    updated_at: str(o.updated_at),
-    project_id: opt(o.project_id),
-    fetched_at: opt(o.fetched_at),
-    messages,
+  const users: Record<string, SlackUserInfo> = {}
+  if (o.users && typeof o.users === 'object') {
+    for (const [id, u] of Object.entries(o.users as Record<string, unknown>)) {
+      if (!u || typeof u !== 'object') continue
+      const r = u as Record<string, unknown>
+      if (typeof r.name !== 'string') continue
+      users[id] = { name: r.name, real_name: optStr(r.real_name), avatar_url: optStr(r.avatar_url), is_bot: r.is_bot === true }
+    }
   }
+  const channels: Record<string, string> = {}
+  if (o.channels && typeof o.channels === 'object') {
+    for (const [id, name] of Object.entries(o.channels as Record<string, unknown>)) {
+      if (typeof name === 'string') channels[id] = name
+    }
+  }
+  return { ...summary, messages, users, channels, self_user_id: optStr(o.self_user_id) }
 }
 
 /** One PR row with every optional field defaulted, or null when malformed. */
@@ -1655,14 +1739,19 @@ export interface CmdPayload {
     | 'slack_thread_get'
     | 'slack_thread_reply'
     | 'slack_thread_refresh'
+    | 'slack_thread_start_session'
+    | 'slack_thread_rename'
+    | 'slack_thread_set_project'
+    | 'slack_thread_retranslate'
+    | 'slack_thread_add'
     // Background processes (a Controller that advertised FEATURE_PROCESSES).
     | 'list_processes'
     | 'kill_process'
   /** Per-send correlation id used for Host delivery acknowledgement. */
   command_id?: string
   /** `start_run` / `send_chat_message` from the offline outbox, and
-   * `slack_thread_reply`: a stable id so a re-send after a lost ack is not
-   * delivered twice. */
+   * `slack_thread_reply` / `_add` / `_start_session`: a stable id so a re-send
+   * after a lost ack is not delivered twice. */
   client_msg_id?: string
   run_id?: string
   request_id?: string
@@ -2255,6 +2344,44 @@ export function slackThreadReplyCmd(id: string, text: string, clientMsgId?: stri
 /** `slack_thread_refresh` — re-fetch a thread's messages. */
 export function slackThreadRefreshCmd(id: string): CmdPayload {
   return { kind: 'cmd', action: 'slack_thread_refresh', item_id: id }
+}
+
+/** `slack_thread_retranslate` — translate every message again (and refresh). */
+export function slackThreadRetranslateCmd(id: string): CmdPayload {
+  return { kind: 'cmd', action: 'slack_thread_retranslate', item_id: id }
+}
+
+/** `slack_thread_rename` — rename a thread in Devdy only. */
+export function slackThreadRenameCmd(id: string, title: string): CmdPayload {
+  return { kind: 'cmd', action: 'slack_thread_rename', item_id: id, title }
+}
+
+/** `slack_thread_set_project` — assign a project; null clears it. */
+export function slackThreadSetProjectCmd(id: string, projectId: string | null): CmdPayload {
+  const cmd: CmdPayload = { kind: 'cmd', action: 'slack_thread_set_project', item_id: id }
+  if (projectId) cmd.project_id = projectId
+  return cmd
+}
+
+/** `slack_thread_add` — add a thread by link; the ack names the thread. */
+export function slackThreadAddCmd(link: string, projectId: string | null, clientMsgId?: string): CmdPayload {
+  const cmd: CmdPayload = { kind: 'cmd', action: 'slack_thread_add', text: link }
+  if (projectId) cmd.project_id = projectId
+  if (clientMsgId) cmd.client_msg_id = clientMsgId
+  return cmd
+}
+
+/** `slack_thread_start_session` — a new session in `projectId` asked `prompt`
+ * with the thread attached; the ack names the run. */
+export function slackThreadStartSessionCmd(
+  id: string,
+  projectId: string,
+  prompt: string,
+  clientMsgId?: string,
+): CmdPayload {
+  const cmd: CmdPayload = { kind: 'cmd', action: 'slack_thread_start_session', item_id: id, project_id: projectId, text: prompt }
+  if (clientMsgId) cmd.client_msg_id = clientMsgId
+  return cmd
 }
 
 // ---- Web Push commands ({@link FEATURE_PUSH}) ----

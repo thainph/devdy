@@ -60,6 +60,9 @@ pub struct SlackUser {
     pub display_name: String,
     pub real_name: Option<String>,
     pub avatar_path: Option<String>,
+    /// The Slack CDN avatar URL (`profile.image_72`), https only. Remote
+    /// Control shows it on the phone, which cannot read `avatar_path`.
+    pub avatar_url: Option<String>,
     pub is_bot: bool,
 }
 
@@ -98,6 +101,8 @@ pub struct SlackMessage {
     pub bot_id: Option<String>,
     pub author_name: String,
     pub avatar_path: Option<String>,
+    /// The sender's (or bot's) Slack CDN avatar URL, https only.
+    pub avatar_url: Option<String>,
     pub subtype: Option<String>,
     pub text_raw: String,
     pub text_vi: Option<String>,
@@ -628,8 +633,21 @@ pub async fn files_of(db: &Db, app_data: &Path, id: &str) -> Result<Vec<SlackFil
     Ok(rows.iter().map(|r| row_to_file(app_data, r)).collect())
 }
 
-/// `(user_id, display_name, real_name, avatar_path, is_bot)`
-type UserRow = (String, Option<String>, Option<String>, Option<String>, i64);
+/// `(user_id, display_name, real_name, avatar_path, avatar_url, is_bot)`
+type UserRow = (String, Option<String>, Option<String>, Option<String>, Option<String>, i64);
+
+/// A remote URL that is safe to hand to another device: https only, no
+/// credentials in it. Slack avatars / bot icons are public CDN URLs; file
+/// permalinks need the viewer's own Slack login.
+pub fn public_https_url(url: Option<String>) -> Option<String> {
+    let url = url?;
+    let parsed = reqwest::Url::parse(url.trim()).ok()?;
+    (parsed.scheme() == "https"
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.host_str().is_some())
+    .then(|| parsed.to_string())
+}
 
 /// Full view of a thread for the Slack window.
 pub async fn get_view(db: &Db, app_data: &Path, id: &str) -> Result<SlackThreadView, CodedError> {
@@ -652,7 +670,7 @@ pub async fn get_view(db: &Db, app_data: &Path, id: &str) -> Result<SlackThreadV
 
     // Users referenced by messages and mentions.
     let user_rows: Vec<UserRow> = sqlx::query_as(
-        "SELECT user_id, display_name, real_name, avatar_path, is_bot FROM slack_users \
+        "SELECT user_id, display_name, real_name, avatar_path, avatar_url, is_bot FROM slack_users \
              WHERE team_id = ?",
     )
     .bind(&team)
@@ -661,7 +679,7 @@ pub async fn get_view(db: &Db, app_data: &Path, id: &str) -> Result<SlackThreadV
     .map_err(internal)?;
     let known: HashMap<String, SlackUser> = user_rows
         .into_iter()
-        .map(|(uid, display, real, avatar, bot)| {
+        .map(|(uid, display, real, avatar, avatar_url, bot)| {
             let display_name = display
                 .clone()
                 .or_else(|| real.clone())
@@ -673,6 +691,7 @@ pub async fn get_view(db: &Db, app_data: &Path, id: &str) -> Result<SlackThreadV
                     display_name,
                     real_name: real,
                     avatar_path: abs(app_data, avatar),
+                    avatar_url: public_https_url(avatar_url),
                     is_bot: bot != 0,
                 },
             )
@@ -686,6 +705,7 @@ pub async fn get_view(db: &Db, app_data: &Path, id: &str) -> Result<SlackThreadV
                 display_name: uid.to_string(),
                 real_name: None,
                 avatar_path: None,
+                avatar_url: None,
                 is_bot: false,
             });
             users.insert(uid.to_string(), u);
@@ -731,6 +751,11 @@ pub async fn get_view(db: &Db, app_data: &Path, id: &str) -> Result<SlackThreadV
                 .or_else(|| bot_id.clone())
                 .unwrap_or_else(|| "Unknown".to_string()),
             avatar_path: user.and_then(|u| u.avatar_path.clone()).or(bot_avatar),
+            avatar_url: match user {
+                Some(u) => u.avatar_url.clone(),
+                None if bot_id.is_some() => public_https_url(icon),
+                None => None,
+            },
             ts,
             seq: row.get("seq"),
             user_id,
@@ -940,4 +965,153 @@ pub async fn prompt_text(
         truncated,
         chars,
     })
+}
+
+// ---- Thread activity (Remote Control list rows) ---------------------------------
+
+/// Most participants a list row carries.
+pub const MAX_PARTICIPANTS: usize = 3;
+
+/// One sender shown on a thread row.
+#[derive(Debug, Serialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadParticipant {
+    pub user_id: Option<String>,
+    pub name: String,
+    pub avatar_url: Option<String>,
+    pub is_bot: bool,
+}
+
+/// Who is talking in a thread and who spoke last.
+#[derive(Debug, Serialize, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadActivity {
+    /// Most recent sender first, at most [`MAX_PARTICIPANTS`].
+    pub participants: Vec<ThreadParticipant>,
+    /// Distinct senders in the whole thread.
+    pub participant_count: i64,
+    pub last_author: Option<String>,
+    /// First line of the newest message, plain text (translation preferred).
+    pub last_text: Option<String>,
+    /// The newest message is the token user's own; None when that user is not
+    /// known (no `slack_identities` row for the workspace).
+    pub last_by_me: Option<bool>,
+}
+
+/// `(display_name, real_name, avatar_url, is_bot)` per `(team, user)`.
+type UserInfo = (Option<String>, Option<String>, Option<String>, i64);
+
+/// The Slack user behind the workspace token, if recorded.
+pub async fn self_user_id(db: &Db, team_id: Option<&str>) -> Option<String> {
+    let team = team_id?;
+    sqlx::query_scalar("SELECT user_id FROM slack_identities WHERE team_id = ?")
+        .bind(team)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Participants and last message of every thread, keyed by thread id.
+pub async fn activity(db: &Db) -> Result<HashMap<String, ThreadActivity>, CodedError> {
+    let users: HashMap<(String, String), UserInfo> = sqlx::query_as::<
+        _,
+        (String, String, Option<String>, Option<String>, Option<String>, i64),
+    >(
+        "SELECT team_id, user_id, display_name, real_name, avatar_url, is_bot FROM slack_users",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(internal)?
+    .into_iter()
+    .map(|(t, u, d, r, a, b)| ((t, u), (d, r, a, b)))
+    .collect();
+    let me: HashMap<String, String> =
+        sqlx::query_as::<_, (String, String)>("SELECT team_id, user_id FROM slack_identities")
+            .fetch_all(db)
+            .await
+            .map_err(internal)?
+            .into_iter()
+            .collect();
+    let teams: HashMap<String, Option<String>> =
+        sqlx::query_as::<_, (String, Option<String>)>("SELECT id, team_id FROM slack_threads")
+            .fetch_all(db)
+            .await
+            .map_err(internal)?
+            .into_iter()
+            .collect();
+    let names = load_names(db).await.map_err(internal)?;
+
+    // Newest first within each thread; no message text (cheap on big threads).
+    let rows = sqlx::query(
+        "SELECT thread_id, seq, user_id, bot_id, author_name, author_icon_url \
+         FROM slack_messages ORDER BY thread_id, seq DESC",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(internal)?;
+    let last_texts: HashMap<String, String> = sqlx::query_as::<_, (String, String)>(
+        "SELECT m.thread_id, COALESCE(m.text_vi, m.text_raw) FROM slack_messages m \
+         JOIN (SELECT thread_id, MAX(seq) AS s FROM slack_messages GROUP BY thread_id) x \
+           ON x.thread_id = m.thread_id AND x.s = m.seq",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(internal)?
+    .into_iter()
+    .collect();
+
+    let mut out: HashMap<String, ThreadActivity> = HashMap::new();
+    let mut seen: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+    for row in &rows {
+        let thread_id: String = row.get("thread_id");
+        let team = teams.get(&thread_id).cloned().flatten().unwrap_or_default();
+        let user_id: Option<String> = row.get("user_id");
+        let bot_id: Option<String> = row.get("bot_id");
+        let author_name: Option<String> = row.get("author_name");
+        let icon: Option<String> = row.get("author_icon_url");
+        let user = user_id
+            .as_ref()
+            .and_then(|u| users.get(&(team.clone(), u.clone())));
+        let name = user
+            .and_then(|(d, r, _, _)| d.clone().or_else(|| r.clone()))
+            .or(author_name)
+            .or_else(|| user_id.clone())
+            .or_else(|| bot_id.clone())
+            .unwrap_or_else(|| "Unknown".to_string());
+        let key = user_id
+            .clone()
+            .or_else(|| bot_id.as_ref().map(|b| format!("bot:{b}")))
+            .unwrap_or_else(|| format!("name:{name}"));
+        let entry = out.entry(thread_id.clone()).or_default();
+        if entry.last_author.is_none() {
+            entry.last_author = Some(name.clone());
+            entry.last_by_me = me
+                .get(&team)
+                .map(|mine| user_id.as_deref() == Some(mine.as_str()));
+            entry.last_text = last_texts.get(&thread_id).map(|t| {
+                let n = names_for(&names, Some(&team));
+                mrkdwn::first_line(
+                    &mrkdwn::to_plain(t, &n, mrkdwn::Links::Label),
+                    PREVIEW_MAX_CHARS,
+                )
+            });
+        }
+        if seen.entry(thread_id).or_default().insert(key) {
+            entry.participant_count += 1;
+            if entry.participants.len() < MAX_PARTICIPANTS {
+                entry.participants.push(ThreadParticipant {
+                    avatar_url: match user {
+                        Some((_, _, url, _)) => public_https_url(url.clone()),
+                        None if bot_id.is_some() => public_https_url(icon),
+                        None => None,
+                    },
+                    is_bot: bot_id.is_some() || user.is_some_and(|(_, _, _, b)| *b != 0),
+                    user_id,
+                    name,
+                });
+            }
+        }
+    }
+    Ok(out)
 }
