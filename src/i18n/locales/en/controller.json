@@ -301,7 +301,6 @@
       "note": "Note",
       "notePlaceholder": "Details (optional)",
       "due": "Due date",
-      "project": "Project",
       "delete": "Delete",
       "needsTitle": "Add a title first.",
       "deleteTitle": "Delete this todo?",
@@ -346,7 +345,6 @@
     "delete": "Delete note",
     "emptyBody": "This note is empty.",
     "needsContent": "Add a title or some content first.",
-    "gone": "This note was deleted.",
     "deleteTitle": "Delete this note?",
     "deleteBody": "“{title}” will be deleted on every device."
   },
@@ -492,13 +490,10 @@
   "slack": {
     "title": "Slack",
     "empty": "No Slack threads.",
-    "noResults": "No threads match.",
     "refresh": "Refresh thread",
-    "refreshing": "Refreshing…",
     "sendReply": "Send reply",
     "replyPlaceholder": "Type a reply…",
     "back": "Back",
-    "newMessages": "{count} new",
     "errors": {
       "busy": "Already working on this thread.",
       "reply_failed": "Could not send reply.",
@@ -644,10 +639,7 @@
     "createTodo": "Create tracking todo",
     "copyLink": "Copy link",
     "copied": "Copied",
-    "risk": "Risk",
-    "issues": "Issues",
     "milestone": "Milestone",
-    "dueDate": "Due",
     "open": "open",
     "closed": "closed",
     "noMilestone": "No milestone",
@@ -678,20 +670,14 @@
       "done": "Done"
     },
     "xOfY": "{x}/{y}",
-    "doneCount": "{n} done",
     "lateIssues": "{n} late",
     "noIssues": "No open issues",
     "assignee": "Assignee",
     "project": "Project",
     "boardStatus": "Board status",
     "lastUpdated": "Updated",
-    "subIssues": "{done}/{total} sub-issues done",
     "health": {
-      "done": "done",
-      "noDue": "no due",
-      "late": "{days}d late",
-      "dueToday": "due today",
-      "left": "{days}d left"
+      "late": "{days}d late"
     },
     "age": {
       "justNow": "just now",

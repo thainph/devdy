@@ -16,7 +16,7 @@
     "killConfirmAction": "Dừng",
     "killCancel": "Hủy",
     "killing": "Đang dừng…",
-    "killFailed": "Không thể dừng tiến trình.",
+    "filterLabel": "Lọc tiến trình",
     "filter": {
       "active": "Đang chạy",
       "leftover": "Còn sót",
@@ -36,9 +36,7 @@
     "stopGroup": "Dừng cả nhóm",
     "killPid": "Dừng",
     "killPidConfirm": "Dừng tiến trình này?",
-    "killPidConfirmBody": "Tiến trình {pid} sẽ bị kết thúc.",
     "cleaningUp": "Đang dọn dẹp…",
-    "cleanupFailed": "Không thể dọn dẹp tiến trình.",
     "noActive": "Không có phiên nào đang chạy.",
     "noLeftover": "Không có tiến trình còn sót.",
     "noOrphan": "Không có tiến trình mồ côi."

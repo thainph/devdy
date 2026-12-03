@@ -182,10 +182,10 @@ test('a refresh the Host did not probe for, or refused, ends at the ack', () => 
 })
 
 test('accountAbbr: two letters per account', () => {
-  assert.equal(accountAbbr('work-malme'), 'WM')
+  assert.equal(accountAbbr('work-acme'), 'WA')
   assert.equal(accountAbbr('personal'), 'PE')
-  assert.equal(accountAbbr('sora'), 'SO')
-  assert.equal(accountAbbr('Thai Nguyen'), 'TN')
+  assert.equal(accountAbbr('ops'), 'OP')
+  assert.equal(accountAbbr('Jane Doe'), 'JD')
   assert.equal(accountAbbr('me.work@example.com'), 'MW')
   assert.equal(accountAbbr('x'), 'X')
   assert.equal(accountAbbr(''), '?')

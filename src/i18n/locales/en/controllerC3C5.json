@@ -16,7 +16,7 @@
     "killConfirmAction": "Stop",
     "killCancel": "Cancel",
     "killing": "Stopping…",
-    "killFailed": "Could not stop the process.",
+    "filterLabel": "Filter processes",
     "filter": {
       "active": "Active",
       "leftover": "Leftover",
@@ -36,9 +36,7 @@
     "stopGroup": "Stop group",
     "killPid": "Stop",
     "killPidConfirm": "Stop this process?",
-    "killPidConfirmBody": "Process {pid} will be terminated.",
     "cleaningUp": "Cleaning up…",
-    "cleanupFailed": "Could not clean up processes.",
     "noActive": "No active runs.",
     "noLeftover": "No leftover processes.",
     "noOrphan": "No orphan processes."

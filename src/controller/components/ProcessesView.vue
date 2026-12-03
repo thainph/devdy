@@ -14,7 +14,9 @@ import type { RemoteProcEntry } from '../protocol'
 import { Button } from '@/components/ui'
 import type { ConnStatus } from '../connection'
 import ControllerSheet from './ControllerSheet.vue'
-import { formatRss, formatCpu, filterEntries, sortByRss, sortByCpu, strayCount, tabCounts } from '@/lib/remoteProcs'
+import CountFilter, { type CountFilterOption } from './CountFilter.vue'
+import { useStoredChoice } from '../composables/useStoredChoice'
+import { formatRss, formatCpu, filterEntries, sortByRss, sortByCpu, strayCount, tabCounts, totalCpu, totalRss } from '@/lib/remoteProcs'
 import type { ProcFilter } from '@/lib/remoteProcs'
 
 const props = defineProps<{
@@ -44,10 +46,20 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 // ---- filter + sort ----
-const filter = ref<ProcFilter>('active')
+const PROC_FILTERS: readonly ProcFilter[] = ['active', 'leftover', 'orphan']
+const filter = useStoredChoice<ProcFilter>('devdy.controller.processesFilter', PROC_FILTERS, 'active')
 const sort = ref<'rss' | 'cpu'>('rss')
 
-const counts = computed(() => tabCounts(props.entries))
+const filterOptions = computed<CountFilterOption<ProcFilter>[]>(() => {
+  const counts = tabCounts(props.entries)
+  return PROC_FILTERS.map((value) => ({
+    value,
+    label: t(`controllerC3C5.processes.filter.${value}`),
+    count: counts[value],
+    // Leftovers and orphans want cleaning up: amber while there are any.
+    tone: value === 'active' ? undefined : 'warning',
+  }))
+})
 
 const visibleEntries = computed(() => {
   const filtered = filterEntries(props.entries, filter.value)
@@ -55,8 +67,8 @@ const visibleEntries = computed(() => {
 })
 
 // ---- summary totals ----
-const totalCpuVal = computed(() => props.entries.reduce((s, e) => s + e.cpu, 0))
-const totalRssVal = computed(() => props.entries.reduce((s, e) => s + e.rss_kb, 0))
+const totalCpuVal = computed(() => totalCpu(props.entries))
+const totalRssVal = computed(() => totalRss(props.entries))
 const strayCnt = computed(() => strayCount(props.entries))
 
 // ---- sparklines (simple SVG polyline from history arrays) ----
@@ -239,32 +251,10 @@ const loading = ref(props.entries.length === 0 && props.status !== 'connected')
         </div>
       </div>
 
-      <!-- Filter + sort row -->
-      <div class="flex items-center justify-between px-3 pb-2">
-        <!-- 3-way filter segment -->
-        <div class="flex gap-1 rounded-lg bg-muted/60 p-0.5">
-          <button
-            v-for="tab in (['active', 'leftover', 'orphan'] as ProcFilter[])"
-            :key="tab"
-            type="button"
-            class="flex h-7 items-center gap-1 rounded-md px-2.5 text-2xs font-medium transition-colors cursor-pointer"
-            :class="
-              filter === tab
-                ? 'bg-background text-foreground shadow-sm'
-                : 'text-subtle-foreground hover:text-foreground'
-            "
-            @click="filter = tab"
-          >
-            {{ t(`controllerC3C5.processes.filter.${tab}`) }}
-            <span
-              v-if="counts[tab] > 0"
-              class="rounded-full bg-muted px-1 py-0.5 text-2xs tabular-nums"
-            >
-              {{ counts[tab] }}
-            </span>
-          </button>
-        </div>
+      <CountFilter v-model="filter" :options="filterOptions" :label="t('controllerC3C5.processes.filterLabel')" />
 
+      <!-- Sort row -->
+      <div class="flex items-center justify-end px-3 py-2">
         <!-- Sort control -->
         <div class="flex gap-1">
           <button

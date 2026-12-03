@@ -301,7 +301,6 @@
       "note": "Ghi chú",
       "notePlaceholder": "Chi tiết (không bắt buộc)",
       "due": "Hạn chót",
-      "project": "Project",
       "delete": "Xoá",
       "needsTitle": "Nhập tiêu đề trước đã.",
       "deleteTitle": "Xoá todo này?",
@@ -346,7 +345,6 @@
     "delete": "Xoá note",
     "emptyBody": "Note này trống.",
     "needsContent": "Hãy nhập tiêu đề hoặc nội dung trước.",
-    "gone": "Note này đã bị xoá.",
     "deleteTitle": "Xoá note này?",
     "deleteBody": "“{title}” sẽ bị xoá trên mọi thiết bị."
   },
@@ -492,13 +490,10 @@
   "slack": {
     "title": "Slack",
     "empty": "Không có Slack thread nào.",
-    "noResults": "Không có thread nào khớp.",
     "refresh": "Làm mới thread",
-    "refreshing": "Đang làm mới…",
     "sendReply": "Gửi trả lời",
     "replyPlaceholder": "Nhập tin nhắn trả lời…",
     "back": "Quay lại",
-    "newMessages": "{count} mới",
     "errors": {
       "busy": "Đang xử lý thread này.",
       "reply_failed": "Không gửi được trả lời.",
@@ -644,10 +639,7 @@
     "createTodo": "Tạo todo theo dõi",
     "copyLink": "Sao chép link",
     "copied": "Đã sao chép",
-    "risk": "Rủi ro",
-    "issues": "Issue",
     "milestone": "Milestone",
-    "dueDate": "Hạn",
     "open": "mở",
     "closed": "đã đóng",
     "noMilestone": "Không có milestone",
@@ -678,20 +670,14 @@
       "done": "Hoàn thành"
     },
     "xOfY": "{x}/{y}",
-    "doneCount": "{n} xong",
     "lateIssues": "{n} trễ",
     "noIssues": "Không có issue nào",
     "assignee": "Người thực hiện",
     "project": "Project",
     "boardStatus": "Trạng thái board",
     "lastUpdated": "Cập nhật",
-    "subIssues": "{done}/{total} sub-issue xong",
     "health": {
-      "done": "xong",
-      "noDue": "chưa có hạn",
-      "late": "trễ {days} ngày",
-      "dueToday": "hạn hôm nay",
-      "left": "còn {days} ngày"
+      "late": "trễ {days} ngày"
     },
     "age": {
       "justNow": "vừa xong",

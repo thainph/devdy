@@ -272,7 +272,7 @@ export interface QuotaStripItem {
 
 /**
  * Two letters for an account: the first letters of its first two words
- * ("work-malme" → WM), else its first two letters ("sora" → SO); an email
+ * ("work-acme" → WA), else its first two letters ("personal" → PE); an email
  * counts its name part only. Codex is CX.
  */
 export function accountAbbr(label: string, engine: 'claude' | 'codex' = 'claude'): string {
