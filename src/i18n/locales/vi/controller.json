@@ -548,6 +548,20 @@
     "milestone": "Milestone",
     "dueDate": "Hạn",
     "open": "mở",
-    "closed": "đã đóng"
+    "closed": "đã đóng",
+    "health": {
+      "done": "xong",
+      "noDue": "chưa có hạn",
+      "late": "trễ {days} ngày",
+      "dueToday": "hạn hôm nay",
+      "left": "còn {days} ngày"
+    },
+    "age": {
+      "justNow": "vừa xong",
+      "minutes": "{n} phút trước",
+      "hours": "{n} giờ trước",
+      "days": "{n} ngày trước"
+    },
+    "date": "{day}/{month}/{year}"
   }
 }

@@ -1881,6 +1881,7 @@ watch(shellShown, (shown) => {
         :detail="slack.state.detail"
         :detail-id="slack.state.detailId"
         :detail-failed="slack.state.detailFailed"
+        :detail-refreshing="slack.state.detailRefreshing"
         :failed="slack.state.loadFailed"
         :busy="slack.state.busy"
         :error="slack.state.error"
@@ -1947,6 +1948,7 @@ watch(shellShown, (shown) => {
         :loading="radarLoading"
         :error="radarError"
         :fetched-at="radarFetchedAt"
+        :projects="store.state.projectList"
         @refresh="loadRadar"
         @retry="loadRadar"
       />

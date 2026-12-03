@@ -548,6 +548,20 @@
     "milestone": "Milestone",
     "dueDate": "Due",
     "open": "open",
-    "closed": "closed"
+    "closed": "closed",
+    "health": {
+      "done": "done",
+      "noDue": "no due",
+      "late": "{days}d late",
+      "dueToday": "due today",
+      "left": "{days}d left"
+    },
+    "age": {
+      "justNow": "just now",
+      "minutes": "{n}m ago",
+      "hours": "{n}h ago",
+      "days": "{n}d ago"
+    },
+    "date": "{day}/{month}/{year}"
   }
 }

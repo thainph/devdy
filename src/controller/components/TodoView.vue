@@ -12,8 +12,6 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Loader2, X } from 'lucide-vue-next'
-import { Banner, Button } from '@/components/ui'
 import { localYmd } from '@/lib/todoDue'
 import {
   countTodos,
@@ -25,7 +23,9 @@ import {
   todoGroup,
   type TodoTab,
 } from '@/lib/remoteTodos'
+import ControllerErrorBanner from './ControllerErrorBanner.vue'
 import FabButton from './FabButton.vue'
+import ListState from './ListState.vue'
 import SearchField from './SearchField.vue'
 import type { ProjectInfo, TodoInfo } from '../protocol'
 
@@ -119,23 +119,7 @@ const CHIP_TONES: Record<string, string> = {
 <template>
   <div class="relative flex h-full min-h-0 flex-col text-foreground">
 
-    <Banner
-      v-if="error"
-      tone="destructive"
-      class="shrink-0 gap-2 rounded-none border-x-0 border-t-0 px-3 py-2 text-xs"
-    >
-      {{ error }}
-      <template #actions>
-        <button
-          class="shrink-0 cursor-pointer text-destructive"
-          :title="t('controller.data.dismiss')"
-          :aria-label="t('controller.data.dismiss')"
-          @click="emit('clear-error')"
-        >
-          <X class="h-3.5 w-3.5" :stroke-width="2" />
-        </button>
-      </template>
-    </Banner>
+    <ControllerErrorBanner v-if="error" :message="error" @dismiss="emit('clear-error')" />
 
     <SearchField
       v-model="query"
@@ -157,116 +141,108 @@ const CHIP_TONES: Record<string, string> = {
         </button>
       </div>
 
-      <div v-if="todos === null && failed" class="flex flex-col items-center gap-3 py-10 text-sm text-subtle-foreground">
-        {{ t('controller.data.loadFailed') }}
-        <Button
-          variant="outline"
-          @click="emit('refresh')"
-        >
-          {{ t('controller.data.retry') }}
-        </Button>
-      </div>
-      <p v-else-if="todos === null" class="flex items-center justify-center gap-2 py-10 text-sm text-subtle-foreground">
-        <Loader2 class="h-4 w-4 animate-spin" :stroke-width="2" /> {{ t('controller.data.loading') }}
-      </p>
-      <p v-else-if="isEmpty" class="py-10 text-center text-sm text-subtle-foreground">
-        {{
+      <ListState
+        :failed="todos === null && failed"
+        :loading="todos === null"
+        :empty="isEmpty"
+        :empty-text="
           searching
             ? t('controller.todo.noResults')
             : tab === 'active'
               ? t('controller.todo.empty')
               : t('controller.todo.emptyDone')
-        }}
-      </p>
-
-      <template v-else-if="tab === 'active'">
-        <section v-for="g in groups" :key="g.key" class="mb-3">
-          <h2 class="mb-1.5 px-0.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
-            {{ t(`controller.todo.groups.${g.key}`) }}
-          </h2>
-          <div class="ui-card overflow-hidden rounded-xl border border-border bg-card">
-            <div
-              v-for="todo in g.todos"
-              :key="todo.id"
-              class="flex items-start gap-2.5 px-3 py-2.5 border-b border-border/60 last:border-b-0 cursor-pointer hover:bg-accent/50"
-              @click="emit('open', todo)"
-            >
-              <!-- ::before pads the 20px circle to a 44px touch target. -->
-              <button
-                type="button"
-                class="relative mt-0.5 h-5 w-5 shrink-0 rounded-full border-2 border-foreground/30 transition-colors hover:border-success cursor-pointer before:absolute before:-inset-3"
-                :title="t('controller.todo.markDone')"
-                :aria-label="t('controller.todo.markDone')"
-                @click.stop="emit('toggle', todo.id)"
-              />
+        "
+        @retry="emit('refresh')"
+      >
+        <template v-if="tab === 'active'">
+          <section v-for="g in groups" :key="g.key" class="mb-3">
+            <h2 class="mb-1.5 px-0.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+              {{ t(`controller.todo.groups.${g.key}`) }}
+            </h2>
+            <div class="ui-card overflow-hidden rounded-xl border border-border bg-card">
               <div
-                class="min-w-0 flex-1 rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                role="button"
-                tabindex="0"
-                @keydown.enter.prevent="emit('open', todo)"
-                @keydown.space.prevent="emit('open', todo)"
+                v-for="todo in g.todos"
+                :key="todo.id"
+                class="flex items-start gap-2.5 px-3 py-2.5 border-b border-border/60 last:border-b-0 cursor-pointer hover:bg-accent/50"
+                @click="emit('open', todo)"
               >
-                <p class="text-sm font-medium break-words">{{ splitTodoText(todo.text).title }}</p>
-                <p v-if="splitTodoText(todo.text).note" class="mt-0.5 truncate text-xs text-muted-foreground">
-                  {{ splitTodoText(todo.text).note }}
-                </p>
+                <!-- ::before pads the 20px circle to a 44px touch target. -->
+                <button
+                  type="button"
+                  class="relative mt-0.5 h-5 w-5 shrink-0 rounded-full border-2 border-foreground/30 transition-colors hover:border-success cursor-pointer before:absolute before:-inset-3"
+                  :title="t('controller.todo.markDone')"
+                  :aria-label="t('controller.todo.markDone')"
+                  @click.stop="emit('toggle', todo.id)"
+                />
                 <div
-                  v-if="dueChip(todo) || (todo.project_id && projectNames.get(todo.project_id))"
-                  class="mt-1 flex flex-wrap gap-1"
+                  class="min-w-0 flex-1 rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  role="button"
+                  tabindex="0"
+                  @keydown.enter.prevent="emit('open', todo)"
+                  @keydown.space.prevent="emit('open', todo)"
                 >
-                  <span
-                    v-if="dueChip(todo)"
-                    class="rounded-full border px-1.5 py-px text-2xs"
-                    :class="CHIP_TONES[dueChip(todo)!.tone]"
+                  <p class="text-sm font-medium break-words">{{ splitTodoText(todo.text).title }}</p>
+                  <p v-if="splitTodoText(todo.text).note" class="mt-0.5 truncate text-xs text-muted-foreground">
+                    {{ splitTodoText(todo.text).note }}
+                  </p>
+                  <div
+                    v-if="dueChip(todo) || (todo.project_id && projectNames.get(todo.project_id))"
+                    class="mt-1 flex flex-wrap gap-1"
                   >
-                    {{ dueChip(todo)!.label }}
-                  </span>
-                  <span
-                    v-if="todo.project_id && projectNames.get(todo.project_id)"
-                    class="rounded-full border px-1.5 py-px text-2xs"
-                    :class="CHIP_TONES.muted"
-                  >
-                    {{ projectNames.get(todo.project_id) }}
-                  </span>
+                    <span
+                      v-if="dueChip(todo)"
+                      class="rounded-full border px-1.5 py-px text-2xs"
+                      :class="CHIP_TONES[dueChip(todo)!.tone]"
+                    >
+                      {{ dueChip(todo)!.label }}
+                    </span>
+                    <span
+                      v-if="todo.project_id && projectNames.get(todo.project_id)"
+                      class="rounded-full border px-1.5 py-px text-2xs"
+                      :class="CHIP_TONES.muted"
+                    >
+                      {{ projectNames.get(todo.project_id) }}
+                    </span>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
-        </section>
-      </template>
+          </section>
+        </template>
 
-      <div v-else class="ui-card overflow-hidden rounded-xl border border-border bg-card">
-        <div
-          v-for="todo in finished"
-          :key="todo.id"
-          class="flex items-start gap-2.5 px-3 py-2.5 border-b border-border/60 last:border-b-0 cursor-pointer hover:bg-accent/50"
-          @click="emit('open', todo)"
-        >
-          <button
-            type="button"
-            class="relative mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full border-2 border-success bg-success text-meta font-black text-success-foreground cursor-pointer before:absolute before:-inset-3"
-            :title="t('controller.todo.markOpen')"
-            :aria-label="t('controller.todo.markOpen')"
-            @click.stop="emit('toggle', todo.id)"
-          >
-            ✓
-          </button>
+        <div v-else class="ui-card overflow-hidden rounded-xl border border-border bg-card">
           <div
-            class="min-w-0 flex-1 rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            role="button"
-            tabindex="0"
-            @keydown.enter.prevent="emit('open', todo)"
-            @keydown.space.prevent="emit('open', todo)"
+            v-for="todo in finished"
+            :key="todo.id"
+            class="flex items-start gap-2.5 px-3 py-2.5 border-b border-border/60 last:border-b-0 cursor-pointer hover:bg-accent/50"
+            @click="emit('open', todo)"
           >
-            <p class="text-sm text-muted-foreground line-through break-words">{{ splitTodoText(todo.text).title }}</p>
-            <div v-if="todo.project_id && projectNames.get(todo.project_id)" class="mt-1 flex flex-wrap gap-1">
-              <span class="rounded-full border px-1.5 py-px text-2xs" :class="CHIP_TONES.muted">
-                {{ projectNames.get(todo.project_id) }}
-              </span>
+            <button
+              type="button"
+              class="relative mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full border-2 border-success bg-success text-meta font-black text-success-foreground cursor-pointer before:absolute before:-inset-3"
+              :title="t('controller.todo.markOpen')"
+              :aria-label="t('controller.todo.markOpen')"
+              @click.stop="emit('toggle', todo.id)"
+            >
+              ✓
+            </button>
+            <div
+              class="min-w-0 flex-1 rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              role="button"
+              tabindex="0"
+              @keydown.enter.prevent="emit('open', todo)"
+              @keydown.space.prevent="emit('open', todo)"
+            >
+              <p class="text-sm text-muted-foreground line-through break-words">{{ splitTodoText(todo.text).title }}</p>
+              <div v-if="todo.project_id && projectNames.get(todo.project_id)" class="mt-1 flex flex-wrap gap-1">
+                <span class="rounded-full border px-1.5 py-px text-2xs" :class="CHIP_TONES.muted">
+                  {{ projectNames.get(todo.project_id) }}
+                </span>
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      </ListState>
     </main>
 
     <FabButton

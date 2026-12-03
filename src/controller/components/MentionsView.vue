@@ -6,9 +6,12 @@
  */
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ExternalLink, Loader2, RefreshCw, X } from 'lucide-vue-next'
+import { ExternalLink, Loader2, RefreshCw } from 'lucide-vue-next'
 import { Banner, Button } from '@/components/ui'
 import { relativeAge } from '@/lib/itemText'
+import { mentionAction, type MentionAction } from '@/lib/remoteMentions'
+import ControllerErrorBanner from './ControllerErrorBanner.vue'
+import ListState from './ListState.vue'
 import SearchField from './SearchField.vue'
 import type { MentionInfo, RunInfo } from '../protocol'
 
@@ -93,51 +96,38 @@ function runStatus(m: MentionInfo): string | null {
   return run?.status ?? m.existing_run_status ?? null
 }
 
-function actionLabel(m: MentionInfo): string {
-  if (props.busy[m.key]) return t('controller.mentions.starting')
-  const status = runStatus(m)
-  if (status && ['running', 'done', 'completed', 'fetched'].includes(status)) {
-    return t('controller.mentions.viewSession')
-  }
-  return t('controller.mentions.checkAi')
+interface Row {
+  m: MentionInfo
+  action: MentionAction
+}
+const rowGroups = computed(() =>
+  groups.value.map((g) => ({
+    category: g.category,
+    rows: g.items.map<Row>((m) => ({ m, action: mentionAction(m.existing_run_id, !!props.busy[m.key]) })),
+  })),
+)
+
+const ACTION_LABELS: Record<MentionAction, string> = {
+  starting: 'controller.mentions.starting',
+  view: 'controller.mentions.viewSession',
+  check: 'controller.mentions.checkAi',
 }
 
-function actionVariant(m: MentionInfo): 'primary' | 'outline' {
-  if (props.busy[m.key]) return 'outline'
-  const status = runStatus(m)
-  if (status && ['done', 'completed', 'fetched'].includes(status)) return 'outline'
-  return 'primary'
+function actionVariant(row: Row): 'primary' | 'outline' {
+  if (row.action === 'check') return 'primary'
+  if (row.action === 'view' && runStatus(row.m) === 'running') return 'primary'
+  return 'outline'
 }
 
-function onAction(m: MentionInfo): void {
-  const status = runStatus(m)
-  if (status && m.existing_run_id) {
-    emit('open', m.existing_run_id)
-  } else {
-    emit('check-start', m.key)
-  }
+function onAction(row: Row): void {
+  if (row.action === 'view' && row.m.existing_run_id) emit('open', row.m.existing_run_id)
+  else if (row.action === 'check') emit('check-start', row.m.key)
 }
 </script>
 
 <template>
   <div class="relative flex h-full min-h-0 flex-col text-foreground">
-    <Banner
-      v-if="error"
-      tone="destructive"
-      class="shrink-0 gap-2 rounded-none border-x-0 border-t-0 px-3 py-2 text-xs"
-    >
-      {{ error }}
-      <template #actions>
-        <button
-          class="shrink-0 cursor-pointer text-destructive"
-          :title="t('controller.data.dismiss')"
-          :aria-label="t('controller.data.dismiss')"
-          @click="emit('clear-error')"
-        >
-          <X class="h-3.5 w-3.5" :stroke-width="2" />
-        </button>
-      </template>
-    </Banner>
+    <ControllerErrorBanner v-if="error" :message="error" @dismiss="emit('clear-error')" />
     <Banner
       v-else-if="fetchError || failedAccounts.length"
       tone="warning"
@@ -179,25 +169,15 @@ function onAction(m: MentionInfo): void {
     </div>
 
     <main class="flex-1 min-h-0 overflow-auto px-3 pt-3 pb-6">
-      <div v-if="items === null && failed" class="flex flex-col items-center gap-3 py-10 text-sm text-subtle-foreground">
-        {{ t('controller.data.loadFailed') }}
-        <Button variant="outline" @click="emit('retry')">
-          {{ t('controller.data.retry') }}
-        </Button>
-      </div>
-      <p
-        v-else-if="items === null || (!items.length && refreshing && !fetchedAt)"
-        class="flex items-center justify-center gap-2 py-10 text-sm text-subtle-foreground"
+      <ListState
+        :failed="items === null && failed"
+        :loading="items === null || (!items.length && refreshing && !fetchedAt)"
+        :empty="!groups.length"
+        :empty-text="searching ? t('controller.mentions.noResults') : t('controller.mentions.empty')"
+        @retry="emit('retry')"
       >
-        <Loader2 class="h-4 w-4 animate-spin" :stroke-width="2" /> {{ t('controller.data.loading') }}
-      </p>
-      <p v-else-if="!groups.length" class="py-10 text-center text-sm text-subtle-foreground">
-        {{ searching ? t('controller.mentions.noResults') : t('controller.mentions.empty') }}
-      </p>
-
-      <template v-else>
         <div
-          v-for="group in groups"
+          v-for="group in rowGroups"
           :key="group.category"
           class="mb-4"
         >
@@ -206,7 +186,7 @@ function onAction(m: MentionInfo): void {
           </p>
           <div class="ui-card overflow-hidden rounded-xl border border-border bg-card">
             <div
-              v-for="m in group.items"
+              v-for="{ m, action } in group.rows"
               :key="m.key"
               class="px-3 py-2.5 border-b border-border/60 last:border-b-0"
               :class="m.existing_run_id && 'cursor-pointer hover:bg-accent/50'"
@@ -262,20 +242,20 @@ function onAction(m: MentionInfo): void {
                   </span>
                 </div>
                 <Button
-                  :variant="actionVariant(m)"
+                  :variant="actionVariant({ m, action })"
                   size="xs"
                   class="shrink-0"
-                  :disabled="!!props.busy[m.key]"
-                  @click.stop="onAction(m)"
+                  :disabled="action === 'starting'"
+                  @click.stop="onAction({ m, action })"
                 >
-                  <Loader2 v-if="props.busy[m.key]" class="h-3 w-3 animate-spin" :stroke-width="2" />
-                  {{ actionLabel(m) }}
+                  <Loader2 v-if="action === 'starting'" class="h-3 w-3 animate-spin" :stroke-width="2" />
+                  {{ t(ACTION_LABELS[action]) }}
                 </Button>
               </div>
             </div>
           </div>
         </div>
-      </template>
+      </ListState>
     </main>
   </div>
 </template>

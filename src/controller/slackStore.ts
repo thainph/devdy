@@ -33,6 +33,8 @@ export interface SlackState {
   detailId: string | null
   /** The detail request failed. */
   detailFailed: boolean
+  /** A refresh of the open thread is in flight. */
+  detailRefreshing: boolean
 }
 
 export function createSlackStore(send: SendCommand, describeError: (reason: string | null) => string) {
@@ -44,6 +46,7 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
     detail: null,
     detailId: null,
     detailFailed: false,
+    detailRefreshing: false,
   })
 
   function apply(p: StreamPayload): void {
@@ -51,6 +54,9 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
       state.threads = p.threads
       state.loadFailed = false
     } else if (p.kind === 'slack_thread_detail') {
+      // A late answer for a thread the user has since left is dropped.
+      if (p.thread !== null && p.thread.id !== state.detailId) return
+      if (p.thread === null && state.detailId === null) return
       state.detail = p.thread
       state.detailFailed = p.thread === null
     }
@@ -69,14 +75,17 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
     }
   }
 
+  /** Open a thread, or re-read the open one: a reload keeps the messages on
+   * screen until the new ones arrive (no spinner flash, no scroll jump). */
   function get(id: string): void {
+    const reload = state.detailId === id && state.detail !== null
     state.detailId = id
-    state.detail = null
+    if (!reload) state.detail = null
     state.detailFailed = false
     const sent = send(slackThreadGetCmd(id), (accepted) => {
-      if (!accepted) state.detailFailed = true
+      if (!accepted && state.detailId === id && !reload) state.detailFailed = true
     })
-    if (!sent) state.detailFailed = true
+    if (!sent && !reload) state.detailFailed = true
   }
 
   /** Post a reply to a thread; resolves true once the Host accepted it (also
@@ -99,9 +108,20 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
     })
   }
 
-  /** Re-fetch a thread's messages. */
+  /** Re-fetch a thread's messages from Slack, then re-read it. */
   function refresh(id: string): void {
-    send(slackThreadRefreshCmd(id))
+    if (state.detailRefreshing) return
+    state.error = null
+    const sent = send(slackThreadRefreshCmd(id), (accepted, reason) => {
+      state.detailRefreshing = false
+      if (!accepted) {
+        state.error = describeError(reason ?? null)
+        return
+      }
+      if (state.detailId === id) get(id)
+    })
+    if (sent) state.detailRefreshing = true
+    else state.error = describeError('not_connected')
   }
 
   /** Close the detail pane and go back to the thread list. */
@@ -109,6 +129,7 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
     state.detailId = null
     state.detail = null
     state.detailFailed = false
+    state.detailRefreshing = false
   }
 
   /** After a reconnect: re-fetch if the tab has been opened. */
@@ -128,6 +149,7 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
     state.detail = null
     state.detailId = null
     state.detailFailed = false
+    state.detailRefreshing = false
   }
 
   return { state, apply, load, get, reply, refresh, back, reload, clearError, reset }

@@ -11,7 +11,7 @@
  */
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ExternalLink, Loader2, RefreshCw, X } from 'lucide-vue-next'
+import { ExternalLink, Loader2, RefreshCw } from 'lucide-vue-next'
 import { Banner, Button } from '@/components/ui'
 import { relativeAge } from '@/lib/itemText'
 import {
@@ -23,6 +23,8 @@ import {
   type PrAction,
   type PrReviewState,
 } from '@/lib/remotePrInbox'
+import ControllerErrorBanner from './ControllerErrorBanner.vue'
+import ListState from './ListState.vue'
 import SearchField from './SearchField.vue'
 import type { PrInboxInfo, RunInfo } from '../protocol'
 
@@ -124,23 +126,7 @@ function openOnGitHub(pr: PrInboxInfo): void {
 
 <template>
   <div class="relative flex h-full min-h-0 flex-col text-foreground">
-    <Banner
-      v-if="error"
-      tone="destructive"
-      class="shrink-0 gap-2 rounded-none border-x-0 border-t-0 px-3 py-2 text-xs"
-    >
-      {{ error }}
-      <template #actions>
-        <button
-          class="shrink-0 cursor-pointer text-destructive"
-          :title="t('controller.data.dismiss')"
-          :aria-label="t('controller.data.dismiss')"
-          @click="emit('clear-error')"
-        >
-          <X class="h-3.5 w-3.5" :stroke-width="2" />
-        </button>
-      </template>
-    </Banner>
+    <ControllerErrorBanner v-if="error" :message="error" @dismiss="emit('clear-error')" />
     <Banner
       v-else-if="fetchError || failedAccounts.length"
       tone="warning"
@@ -186,88 +172,80 @@ function openOnGitHub(pr: PrInboxInfo): void {
     </div>
 
     <main class="flex-1 min-h-0 overflow-auto px-3 pt-3 pb-6">
-      <div v-if="items === null && failed" class="flex flex-col items-center gap-3 py-10 text-sm text-subtle-foreground">
-        {{ t('controller.data.loadFailed') }}
-        <Button variant="outline" @click="emit('retry')">
-          {{ t('controller.data.retry') }}
-        </Button>
-      </div>
-      <p
-        v-else-if="items === null || (!items.length && refreshing && !fetchedAt)"
-        class="flex items-center justify-center gap-2 py-10 text-sm text-subtle-foreground"
+      <ListState
+        :failed="items === null && failed"
+        :loading="items === null || (!items.length && refreshing && !fetchedAt)"
+        :empty="!rows.length"
+        :empty-text="searching ? t('controller.prs.noResults') : t('controller.prs.empty')"
+        @retry="emit('retry')"
       >
-        <Loader2 class="h-4 w-4 animate-spin" :stroke-width="2" /> {{ t('controller.data.loading') }}
-      </p>
-      <p v-else-if="!rows.length" class="py-10 text-center text-sm text-subtle-foreground">
-        {{ searching ? t('controller.prs.noResults') : t('controller.prs.empty') }}
-      </p>
-
-      <div v-else class="ui-card overflow-hidden rounded-xl border border-border bg-card">
-        <div
-          v-for="row in rows"
-          :key="row.pr.key"
-          class="px-3 py-2.5 border-b border-border/60 last:border-b-0"
-          :class="row.pr.existing_run_id && 'cursor-pointer hover:bg-accent/50'"
-          @click="onCard(row)"
-        >
-          <div class="flex items-baseline gap-2 text-meta text-muted-foreground">
-            <span class="min-w-0 flex-1 truncate">{{ row.pr.owner }}/{{ row.pr.repo }} #{{ row.pr.number }}</span>
-            <span class="shrink-0">{{ relativeAge(row.pr.updated_at) }}</span>
-            <button
-              v-if="row.pr.html_url"
-              class="shrink-0 self-center cursor-pointer text-muted-foreground hover:text-foreground"
-              :title="t('controller.prs.openOnGitHub')"
-              :aria-label="t('controller.prs.openOnGitHub')"
-              @click.stop="openOnGitHub(row.pr)"
-            >
-              <ExternalLink class="h-3.5 w-3.5" :stroke-width="2" />
-            </button>
-          </div>
-          <!-- Keyboard twin of the row click (only rows with a session open one). -->
-          <p
-            class="mt-0.5 line-clamp-2 text-sm font-medium break-words rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            :role="row.pr.existing_run_id ? 'button' : undefined"
-            :tabindex="row.pr.existing_run_id ? 0 : undefined"
-            @keydown.enter.prevent="row.pr.existing_run_id && onCard(row)"
-            @keydown.space.prevent="row.pr.existing_run_id && onCard(row)"
-          >{{ row.pr.title }}</p>
-
-          <div class="mt-1.5 flex items-end gap-2">
-            <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-              <span class="rounded-full border px-1.5 py-px text-2xs" :class="STATE_TONES[row.state]">
-                {{ t(`controller.prs.state.${row.state}`) }}
-              </span>
-              <span v-if="row.pr.draft" class="rounded-full border px-1.5 py-px text-2xs" :class="CHIP_MUTED">
-                {{ t('controller.prs.draft') }}
-              </span>
-              <span
-                v-if="row.pr.project_name"
-                class="max-w-40 truncate rounded-full border px-1.5 py-px text-2xs"
-                :class="CHIP_MUTED"
+        <div class="ui-card overflow-hidden rounded-xl border border-border bg-card">
+          <div
+            v-for="row in rows"
+            :key="row.pr.key"
+            class="px-3 py-2.5 border-b border-border/60 last:border-b-0"
+            :class="row.pr.existing_run_id && 'cursor-pointer hover:bg-accent/50'"
+            @click="onCard(row)"
+          >
+            <div class="flex items-baseline gap-2 text-meta text-muted-foreground">
+              <span class="min-w-0 flex-1 truncate">{{ row.pr.owner }}/{{ row.pr.repo }} #{{ row.pr.number }}</span>
+              <span class="shrink-0">{{ relativeAge(row.pr.updated_at) }}</span>
+              <button
+                v-if="row.pr.html_url"
+                class="shrink-0 self-center cursor-pointer text-muted-foreground hover:text-foreground"
+                :title="t('controller.prs.openOnGitHub')"
+                :aria-label="t('controller.prs.openOnGitHub')"
+                @click.stop="openOnGitHub(row.pr)"
               >
-                {{ row.pr.project_name }}
-              </span>
-              <span class="truncate text-meta text-muted-foreground">
-                @{{ row.pr.author_login }}<template v-if="row.pr.author_is_bot"> · bot</template>
-              </span>
+                <ExternalLink class="h-3.5 w-3.5" :stroke-width="2" />
+              </button>
             </div>
-            <Button
-              v-if="row.action !== 'none'"
-              :variant="row.action === 'review' || (row.action === 'review_again' && row.state === 'updated') ? 'primary' : 'outline'"
-              size="xs"
-              class="shrink-0"
-              :disabled="row.action === 'starting'"
-              @click.stop="onAction(row)"
-            >
-              <Loader2 v-if="row.action === 'starting'" class="h-3 w-3 animate-spin" :stroke-width="2" />
-              {{ t(`controller.prs.action.${row.action}`) }}
-            </Button>
+            <!-- Keyboard twin of the row click (only rows with a session open one). -->
+            <p
+              class="mt-0.5 line-clamp-2 text-sm font-medium break-words rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              :role="row.pr.existing_run_id ? 'button' : undefined"
+              :tabindex="row.pr.existing_run_id ? 0 : undefined"
+              @keydown.enter.prevent="row.pr.existing_run_id && onCard(row)"
+              @keydown.space.prevent="row.pr.existing_run_id && onCard(row)"
+            >{{ row.pr.title }}</p>
+
+            <div class="mt-1.5 flex items-end gap-2">
+              <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+                <span class="rounded-full border px-1.5 py-px text-2xs" :class="STATE_TONES[row.state]">
+                  {{ t(`controller.prs.state.${row.state}`) }}
+                </span>
+                <span v-if="row.pr.draft" class="rounded-full border px-1.5 py-px text-2xs" :class="CHIP_MUTED">
+                  {{ t('controller.prs.draft') }}
+                </span>
+                <span
+                  v-if="row.pr.project_name"
+                  class="max-w-40 truncate rounded-full border px-1.5 py-px text-2xs"
+                  :class="CHIP_MUTED"
+                >
+                  {{ row.pr.project_name }}
+                </span>
+                <span class="truncate text-meta text-muted-foreground">
+                  @{{ row.pr.author_login }}<template v-if="row.pr.author_is_bot"> · bot</template>
+                </span>
+              </div>
+              <Button
+                v-if="row.action !== 'none'"
+                :variant="row.action === 'review' || (row.action === 'review_again' && row.state === 'updated') ? 'primary' : 'outline'"
+                size="xs"
+                class="shrink-0"
+                :disabled="row.action === 'starting'"
+                @click.stop="onAction(row)"
+              >
+                <Loader2 v-if="row.action === 'starting'" class="h-3 w-3 animate-spin" :stroke-width="2" />
+                {{ t(`controller.prs.action.${row.action}`) }}
+              </Button>
+            </div>
+            <p v-if="row.state === 'unmapped'" class="mt-1 text-meta text-muted-foreground">
+              {{ t('controller.prs.unmappedHint') }}
+            </p>
           </div>
-          <p v-if="row.state === 'unmapped'" class="mt-1 text-meta text-muted-foreground">
-            {{ t('controller.prs.unmappedHint') }}
-          </p>
         </div>
-      </div>
+      </ListState>
     </main>
   </div>
 </template>

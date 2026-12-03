@@ -3,11 +3,13 @@
  * Slack Threads tab of the phone Controller: a list of tracked threads with
  * an inline detail pane and a reply composer.
  */
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ChevronLeft, Loader2, RefreshCw, Send, X } from 'lucide-vue-next'
-import { Banner, Button } from '@/components/ui'
+import { ChevronLeft, Loader2, RefreshCw, Send } from 'lucide-vue-next'
+import { Button } from '@/components/ui'
 import { relativeAge } from '@/lib/itemText'
+import ControllerErrorBanner from './ControllerErrorBanner.vue'
+import ListState from './ListState.vue'
 import type { SlackThreadSummaryInfo, SlackThreadDetailInfo } from '../protocol'
 
 const props = defineProps<{
@@ -19,6 +21,8 @@ const props = defineProps<{
   detailId: string | null
   /** The detail request failed. */
   detailFailed: boolean
+  /** A refresh of the open thread is in flight. */
+  detailRefreshing?: boolean
   /** The list request failed. */
   failed?: boolean
   /** Thread ids with an action in flight. */
@@ -66,11 +70,39 @@ function onBack(): void {
   emit('back')
 }
 
+// Scroll the message pane to the newest message: when a thread opens and
+// after a reply is sent (once the re-read thread has arrived).
+const scrollEl = ref<HTMLElement | null>(null)
+let scrollOnNextDetail = true
+function scrollToBottom(): void {
+  void nextTick(() => {
+    const el = scrollEl.value
+    if (el) el.scrollTop = el.scrollHeight
+  })
+}
+watch(
+  () => props.detailId,
+  () => {
+    scrollOnNextDetail = true
+  },
+)
+watch(
+  () => props.detail,
+  (detail) => {
+    if (!detail || !scrollOnNextDetail) return
+    scrollOnNextDetail = false
+    scrollToBottom()
+  },
+  { immediate: true },
+)
+
 function onSendReply(): void {
   const text = replyText.value.trim()
   if (!text || !props.detailId) return
   emit('reply', props.detailId, text, draftMsgId, (accepted) => {
-    if (accepted && replyText.value.trim() === text) replyText.value = ''
+    if (!accepted) return
+    if (replyText.value.trim() === text) replyText.value = ''
+    scrollOnNextDetail = true
   })
 }
 
@@ -78,81 +110,65 @@ function onRefresh(): void {
   if (props.detailId) emit('refresh', props.detailId)
 }
 
+function onRetryDetail(): void {
+  if (props.detailId) emit('get', props.detailId)
+}
+
+// On a touch keyboard Return inserts a newline and only the Send button sends;
+// with a hardware keyboard Enter sends and Shift+Enter adds a newline.
+const isTouchDevice =
+  typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse), (hover: none)').matches
+
 function onReplyKeydown(e: KeyboardEvent): void {
-  if (e.key === 'Enter' && !e.shiftKey) {
-    e.preventDefault()
-    onSendReply()
-  }
+  if (e.key !== 'Enter' || e.shiftKey || e.isComposing || isTouchDevice) return
+  e.preventDefault()
+  onSendReply()
 }
 </script>
 
 <template>
   <div class="relative flex h-full min-h-0 flex-col text-foreground">
-    <Banner
-      v-if="error"
-      tone="destructive"
-      class="shrink-0 gap-2 rounded-none border-x-0 border-t-0 px-3 py-2 text-xs"
-    >
-      {{ error }}
-      <template #actions>
-        <button
-          class="shrink-0 cursor-pointer text-destructive"
-          :title="t('controller.data.dismiss')"
-          :aria-label="t('controller.data.dismiss')"
-          @click="emit('clear-error')"
-        >
-          <X class="h-3.5 w-3.5" :stroke-width="2" />
-        </button>
-      </template>
-    </Banner>
+    <ControllerErrorBanner v-if="error" :message="error" @dismiss="emit('clear-error')" />
 
     <!-- Thread list -->
     <template v-if="!showingDetail">
       <main class="flex-1 min-h-0 overflow-auto px-3 pt-3 pb-6">
-        <div v-if="threads === null && failed" class="flex flex-col items-center gap-3 py-10 text-sm text-subtle-foreground">
-          {{ t('controller.data.loadFailed') }}
-          <Button variant="outline" @click="emit('retry')">
-            {{ t('controller.data.retry') }}
-          </Button>
-        </div>
-        <p
-          v-else-if="threads === null"
-          class="flex items-center justify-center gap-2 py-10 text-sm text-subtle-foreground"
+        <ListState
+          :failed="threads === null && failed"
+          :loading="threads === null"
+          :empty="!threads?.length"
+          :empty-text="t('controller.slack.empty')"
+          @retry="emit('retry')"
         >
-          <Loader2 class="h-4 w-4 animate-spin" :stroke-width="2" /> {{ t('controller.data.loading') }}
-        </p>
-        <p v-else-if="!threads.length" class="py-10 text-center text-sm text-subtle-foreground">
-          {{ t('controller.slack.empty') }}
-        </p>
-
-        <div v-else class="ui-card overflow-hidden rounded-xl border border-border bg-card">
-          <button
-            v-for="thread in threads"
-            :key="thread.id"
-            type="button"
-            class="flex w-full flex-col px-3 py-2.5 border-b border-border/60 last:border-b-0 text-left cursor-pointer hover:bg-accent/50 transition-colors"
-            @click="onSelectThread(thread)"
-          >
-            <div class="flex items-baseline gap-2 text-meta text-muted-foreground">
-              <span class="min-w-0 flex-1 truncate">
-                <template v-if="thread.workspace">{{ thread.workspace }}</template>
-                <template v-if="thread.workspace && thread.channel"> · </template>
-                <template v-if="thread.channel">#{{ thread.channel }}</template>
-              </span>
-              <span class="shrink-0">{{ relativeAge(thread.updated_at) }}</span>
-              <span
-                v-if="thread.new_count > 0"
-                class="shrink-0 min-w-5 h-5 px-1.5 rounded-full bg-warning text-2xs leading-5 text-warning-foreground text-center tabular-nums"
-              >
-                {{ thread.new_count > 99 ? '99+' : thread.new_count }}
-              </span>
-            </div>
-            <p class="mt-0.5 text-sm font-medium line-clamp-1">{{ thread.title }}</p>
-            <p v-if="thread.preview" class="mt-0.5 text-xs text-muted-foreground line-clamp-2">
-              {{ thread.preview }}
-            </p>
-          </button>
-        </div>
+          <div class="ui-card overflow-hidden rounded-xl border border-border bg-card">
+            <button
+              v-for="thread in threads ?? []"
+              :key="thread.id"
+              type="button"
+              class="flex w-full flex-col px-3 py-2.5 border-b border-border/60 last:border-b-0 text-left cursor-pointer hover:bg-accent/50 transition-colors"
+              @click="onSelectThread(thread)"
+            >
+              <div class="flex items-baseline gap-2 text-meta text-muted-foreground">
+                <span class="min-w-0 flex-1 truncate">
+                  <template v-if="thread.workspace">{{ thread.workspace }}</template>
+                  <template v-if="thread.workspace && thread.channel"> · </template>
+                  <template v-if="thread.channel">#{{ thread.channel }}</template>
+                </span>
+                <span class="shrink-0">{{ relativeAge(thread.updated_at) }}</span>
+                <span
+                  v-if="thread.new_count > 0"
+                  class="shrink-0 min-w-5 h-5 px-1.5 rounded-full bg-warning text-2xs leading-5 text-warning-foreground text-center tabular-nums"
+                >
+                  {{ thread.new_count > 99 ? '99+' : thread.new_count }}
+                </span>
+              </div>
+              <p class="mt-0.5 text-sm font-medium line-clamp-1">{{ thread.title }}</p>
+              <p v-if="thread.preview" class="mt-0.5 text-xs text-muted-foreground line-clamp-2">
+                {{ thread.preview }}
+              </p>
+            </button>
+          </div>
+        </ListState>
       </main>
     </template>
 
@@ -168,43 +184,37 @@ function onReplyKeydown(e: KeyboardEvent): void {
         <Button
           variant="ghost"
           size="icon-sm"
-          :disabled="!detailId || !!busy[detailId!]"
+          :disabled="!detailId || !!busy[detailId] || detailRefreshing"
           :title="t('controller.slack.refresh')"
           :aria-label="t('controller.slack.refresh')"
+          :aria-busy="detailRefreshing || undefined"
           @click="onRefresh"
         >
-          <RefreshCw class="h-3.5 w-3.5" :class="detailId && busy[detailId] && 'animate-spin'" :stroke-width="2" />
+          <RefreshCw class="h-3.5 w-3.5" :class="detailRefreshing && 'animate-spin'" :stroke-width="2" />
         </Button>
       </div>
 
-      <main class="flex-1 min-h-0 overflow-auto px-3 pt-3 pb-2">
-        <p
-          v-if="detail === null && detailFailed"
-          class="py-10 text-center text-sm text-subtle-foreground"
+      <main ref="scrollEl" class="flex-1 min-h-0 overflow-auto px-3 pt-3 pb-2">
+        <ListState
+          :failed="detail === null && detailFailed"
+          :loading="detail === null"
+          @retry="onRetryDetail"
         >
-          {{ t('controller.data.loadFailed') }}
-        </p>
-        <p
-          v-else-if="detail === null"
-          class="flex items-center justify-center gap-2 py-10 text-sm text-subtle-foreground"
-        >
-          <Loader2 class="h-4 w-4 animate-spin" :stroke-width="2" /> {{ t('controller.data.loading') }}
-        </p>
-
-        <div v-else class="flex flex-col gap-3 pb-2">
-          <div
-            v-for="msg in detail.messages"
-            :key="msg.ts"
-            class="rounded-xl border border-border bg-card px-3 py-2"
-          >
-            <div class="flex items-baseline gap-2 text-meta text-muted-foreground mb-0.5">
-              <span class="font-medium text-xs text-foreground">{{ msg.author_name }}</span>
-              <span v-if="msg.is_bot" class="text-2xs rounded-full border border-border px-1 py-px">bot</span>
-              <span class="ml-auto shrink-0">{{ relativeAge(msg.posted_at) }}</span>
+          <div class="flex flex-col gap-3 pb-2">
+            <div
+              v-for="msg in detail?.messages ?? []"
+              :key="msg.ts"
+              class="rounded-xl border border-border bg-card px-3 py-2"
+            >
+              <div class="flex items-baseline gap-2 text-meta text-muted-foreground mb-0.5">
+                <span class="font-medium text-xs text-foreground">{{ msg.author_name }}</span>
+                <span v-if="msg.is_bot" class="text-2xs rounded-full border border-border px-1 py-px">bot</span>
+                <span class="ml-auto shrink-0">{{ relativeAge(msg.posted_at) }}</span>
+              </div>
+              <p class="text-sm whitespace-pre-wrap break-words">{{ msg.text }}</p>
             </div>
-            <p class="text-sm whitespace-pre-wrap break-words">{{ msg.text }}</p>
           </div>
-        </div>
+        </ListState>
       </main>
 
       <!-- Reply composer -->

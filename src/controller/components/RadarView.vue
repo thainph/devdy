@@ -9,16 +9,19 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  AlertTriangle, ExternalLink, Loader2, RefreshCw, ChevronDown, ChevronRight,
+  ExternalLink, Loader2, RefreshCw, ChevronDown, ChevronRight,
 } from 'lucide-vue-next'
 import { Button } from '@/components/ui'
-import type { RadarSnapshotWire } from '../protocol'
+import ListState from './ListState.vue'
+import type { ProjectInfo, RadarSnapshotWire } from '../protocol'
 
 const props = defineProps<{
   snapshots: RadarSnapshotWire[]
   loading: boolean
   error: string | null
   fetchedAt: number | null
+  /** The Host's projects, to name each snapshot (falls back to its id). */
+  projects?: ProjectInfo[]
 }>()
 
 const emit = defineEmits<{
@@ -102,6 +105,11 @@ function parseSnapshot(s: RadarSnapshotWire): ParsedSnapshot {
 
 const parsed = computed<ParsedSnapshot[]>(() => props.snapshots.map(parseSnapshot))
 
+const projectNames = computed(() => new Map((props.projects ?? []).map((p) => [p.id, p.name])))
+function projectName(id: string): string {
+  return projectNames.value.get(id) || id
+}
+
 // ── Expand/collapse ──────────────────────────────────────────────────────────
 
 const expanded = ref<Set<string>>(new Set())
@@ -134,29 +142,29 @@ function healthClass(m: ParsedMilestone): string {
 }
 
 function healthLabel(m: ParsedMilestone): string {
-  if (m.closedAt) return 'done'
-  if (!m.dueOn) return 'no due'
+  if (m.closedAt) return t('controller.radar.health.done')
+  if (!m.dueOn) return t('controller.radar.health.noDue')
   const daysLeft = Math.ceil(
     (new Date(m.dueOn).getTime() - Date.now()) / 86400000,
   )
-  if (daysLeft < 0) return `${-daysLeft}d late`
-  if (daysLeft === 0) return 'due today'
-  return `${daysLeft}d left`
+  if (daysLeft < 0) return t('controller.radar.health.late', { days: -daysLeft })
+  if (daysLeft === 0) return t('controller.radar.health.dueToday')
+  return t('controller.radar.health.left', { days: daysLeft })
 }
 
 function formatDate(iso: string | null): string {
   if (!iso) return ''
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso)
   if (!m) return iso
-  return `${m[3]}/${m[2]}/${m[1]}`
+  return t('controller.radar.date', { day: m[3], month: m[2], year: m[1] })
 }
 
 function relativeTime(ms: number): string {
   const diff = Date.now() - ms
-  if (diff < 60_000) return 'just now'
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`
-  return `${Math.floor(diff / 86_400_000)}d ago`
+  if (diff < 60_000) return t('controller.radar.age.justNow')
+  if (diff < 3_600_000) return t('controller.radar.age.minutes', { n: Math.floor(diff / 60_000) })
+  if (diff < 86_400_000) return t('controller.radar.age.hours', { n: Math.floor(diff / 3_600_000) })
+  return t('controller.radar.age.days', { n: Math.floor(diff / 86_400_000) })
 }
 
 function openUrl(url: string): void {
@@ -190,21 +198,21 @@ function openUrl(url: string): void {
     </div>
 
     <main class="flex-1 min-h-0 overflow-auto px-3 pt-3 pb-6 space-y-4">
-      <!-- Error / retry -->
-      <div v-if="error && !snapshots.length" class="flex flex-col items-center gap-3 py-10 text-sm text-subtle-foreground">
-        <AlertTriangle class="h-6 w-6 text-warning" :stroke-width="1.5" />
-        {{ t('controller.data.loadFailed') }}
-        <Button variant="outline" @click="emit('retry')">{{ t('controller.radar.retry') }}</Button>
-      </div>
+      <ListState
+        :failed="!!error && !snapshots.length"
+        failed-icon
+        :retry-label="t('controller.radar.retry')"
+        :empty="!loading && !snapshots.length"
+        @retry="emit('retry')"
+      >
+        <template #empty>
+          <div class="py-10 text-center space-y-2">
+            <p class="text-sm text-subtle-foreground">{{ t('controller.radar.empty') }}</p>
+            <p class="text-xs text-muted-foreground">{{ t('controller.radar.emptyBody') }}</p>
+          </div>
+        </template>
 
-      <!-- Empty -->
-      <div v-else-if="!loading && !snapshots.length" class="py-10 text-center space-y-2">
-        <p class="text-sm text-subtle-foreground">{{ t('controller.radar.empty') }}</p>
-        <p class="text-xs text-muted-foreground">{{ t('controller.radar.emptyBody') }}</p>
-      </div>
-
-      <!-- Snapshots -->
-      <template v-else>
+        <!-- Snapshots -->
         <div
           v-for="(snap, si) in parsed"
           :key="snap.projectId"
@@ -212,7 +220,7 @@ function openUrl(url: string): void {
         >
           <!-- Snapshot header -->
           <div class="flex items-center gap-2 border-b border-border/60 px-3 py-2 text-xs text-muted-foreground">
-            <span class="flex-1 truncate font-medium text-foreground">{{ snap.projectId }}</span>
+            <span class="flex-1 truncate font-medium text-foreground">{{ projectName(snap.projectId) }}</span>
             <span>{{ relativeTime(snap.savedAt) }}</span>
           </div>
 
@@ -222,43 +230,48 @@ function openUrl(url: string): void {
             :key="m.title"
             class="border-b border-border/40 last:border-b-0"
           >
-            <!-- Milestone row -->
-            <button
-              type="button"
-              class="flex w-full items-center gap-2 px-3 py-2.5 text-left hover:bg-accent/40 transition-colors cursor-pointer"
-              @click="toggle(milestoneKey(si, m.title))"
-            >
-              <component
-                :is="expanded.has(milestoneKey(si, m.title)) ? ChevronDown : ChevronRight"
-                class="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                :stroke-width="2"
-              />
-              <span class="min-w-0 flex-1">
-                <span class="text-sm font-medium">{{ m.title }}</span>
-                <span v-if="m.dueOn" class="ml-2 text-xs text-muted-foreground">{{ formatDate(m.dueOn) }}</span>
-              </span>
-              <!-- Health badge -->
-              <span
-                class="shrink-0 rounded-full px-2 py-0.5 text-2xs font-medium"
-                :class="healthClass(m)"
+            <!-- Milestone row: the toggle and the external link are siblings
+                 (a button cannot hold another); the row keeps one hover. -->
+            <div class="flex w-full items-center gap-2 pr-3 hover:bg-accent/40 transition-colors">
+              <button
+                type="button"
+                class="flex min-w-0 flex-1 items-center gap-2 py-2.5 pl-3 text-left cursor-pointer"
+                :aria-expanded="expanded.has(milestoneKey(si, m.title))"
+                @click="toggle(milestoneKey(si, m.title))"
               >
-                {{ healthLabel(m) }}
-              </span>
-              <!-- Open / closed counts -->
-              <span class="shrink-0 text-xs text-muted-foreground tabular-nums">
-                {{ m.openCount }} {{ t('controller.radar.open') }}
-              </span>
+                <component
+                  :is="expanded.has(milestoneKey(si, m.title)) ? ChevronDown : ChevronRight"
+                  class="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                  :stroke-width="2"
+                />
+                <span class="min-w-0 flex-1">
+                  <span class="text-sm font-medium">{{ m.title }}</span>
+                  <span v-if="m.dueOn" class="ml-2 text-xs text-muted-foreground">{{ formatDate(m.dueOn) }}</span>
+                </span>
+                <!-- Health badge -->
+                <span
+                  class="shrink-0 rounded-full px-2 py-0.5 text-2xs font-medium"
+                  :class="healthClass(m)"
+                >
+                  {{ healthLabel(m) }}
+                </span>
+                <!-- Open / closed counts -->
+                <span class="shrink-0 text-xs text-muted-foreground tabular-nums">
+                  {{ m.openCount }} {{ t('controller.radar.open') }}
+                </span>
+              </button>
               <!-- External link to milestone on GitHub -->
               <button
                 v-if="m.htmlUrl"
                 type="button"
                 class="shrink-0 p-0.5 rounded text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
                 :title="t('controller.radar.openIssue')"
-                @click.stop="openUrl(m.htmlUrl!)"
+                :aria-label="t('controller.radar.openIssue')"
+                @click="openUrl(m.htmlUrl!)"
               >
                 <ExternalLink class="h-3.5 w-3.5" :stroke-width="2" />
               </button>
-            </button>
+            </div>
 
             <!-- Issue rows (expanded) -->
             <div
@@ -290,7 +303,7 @@ function openUrl(url: string): void {
             </div>
           </div>
         </div>
-      </template>
+      </ListState>
     </main>
   </div>
 </template>

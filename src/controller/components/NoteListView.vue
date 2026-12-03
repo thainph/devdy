@@ -10,11 +10,11 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Loader2, X } from 'lucide-vue-next'
-import { Banner, Button } from '@/components/ui'
 import { relativeAge } from '@/lib/itemText'
 import { noteDisplayTitle, noteListPreview } from '@/lib/remoteTodos'
+import ControllerErrorBanner from './ControllerErrorBanner.vue'
 import FabButton from './FabButton.vue'
+import ListState from './ListState.vue'
 import SearchField from './SearchField.vue'
 import type { NoteSummary, ProjectInfo } from '../protocol'
 
@@ -65,23 +65,7 @@ function previewOf(note: NoteSummary): string {
 <template>
   <div class="relative flex h-full min-h-0 flex-col text-foreground">
 
-    <Banner
-      v-if="error"
-      tone="destructive"
-      class="shrink-0 gap-2 rounded-none border-x-0 border-t-0 px-3 py-2 text-xs"
-    >
-      {{ error }}
-      <template #actions>
-        <button
-          class="shrink-0 cursor-pointer text-destructive"
-          :title="t('controller.data.dismiss')"
-          :aria-label="t('controller.data.dismiss')"
-          @click="emit('clear-error')"
-        >
-          <X class="h-3.5 w-3.5" :stroke-width="2" />
-        </button>
-      </template>
-    </Banner>
+    <ControllerErrorBanner v-if="error" :message="error" @dismiss="emit('clear-error')" />
 
     <SearchField
       v-model="search"
@@ -90,45 +74,38 @@ function previewOf(note: NoteSummary): string {
     />
 
     <main class="flex-1 min-h-0 overflow-auto px-3 pt-3 pb-24">
-      <div v-if="notes === null && failed" class="flex flex-col items-center gap-3 py-10 text-sm text-subtle-foreground">
-        {{ t('controller.data.loadFailed') }}
-        <Button
-          variant="outline"
-          @click="emit('filter', projectId, search)"
-        >
-          {{ t('controller.data.retry') }}
-        </Button>
-      </div>
-      <p v-else-if="notes === null" class="flex items-center justify-center gap-2 py-10 text-sm text-subtle-foreground">
-        <Loader2 class="h-4 w-4 animate-spin" :stroke-width="2" /> {{ t('controller.data.loading') }}
-      </p>
-      <p v-else-if="!notes.length" class="py-10 text-center text-sm text-subtle-foreground">
-        {{ searching ? t('controller.notes.noResults') : t('controller.notes.empty') }}
-      </p>
-      <div v-else class="ui-card overflow-hidden rounded-xl border border-border bg-card">
-        <button
-          v-for="note in notes"
-          :key="note.id"
-          class="block w-full px-3 py-2.5 text-left border-b border-border/60 last:border-b-0 hover:bg-accent/50 transition-colors cursor-pointer"
-          @click="emit('open', note)"
-        >
-          <span class="flex items-baseline gap-2">
-            <span class="min-w-0 flex-1 truncate text-sm font-medium">
-              {{ noteDisplayTitle({ title: note.title, content: note.preview }) || t('controller.notes.untitled') }}
-            </span>
-            <span class="shrink-0 text-2xs text-muted-foreground">{{ relativeAge(note.updated_at) }}</span>
-          </span>
-          <span v-if="previewOf(note)" class="mt-0.5 block line-clamp-2 text-xs text-muted-foreground">
-            {{ previewOf(note) }}
-          </span>
-          <span
-            v-if="note.project_id && projectNames.get(note.project_id)"
-            class="mt-1.5 inline-block rounded-full border border-border bg-secondary px-1.5 py-px text-2xs text-muted-foreground"
+      <ListState
+        :failed="notes === null && failed"
+        :loading="notes === null"
+        :empty="!notes?.length"
+        :empty-text="searching ? t('controller.notes.noResults') : t('controller.notes.empty')"
+        @retry="emit('filter', projectId, search)"
+      >
+        <div class="ui-card overflow-hidden rounded-xl border border-border bg-card">
+          <button
+            v-for="note in notes ?? []"
+            :key="note.id"
+            class="block w-full px-3 py-2.5 text-left border-b border-border/60 last:border-b-0 hover:bg-accent/50 transition-colors cursor-pointer"
+            @click="emit('open', note)"
           >
-            {{ projectNames.get(note.project_id) }}
-          </span>
-        </button>
-      </div>
+            <span class="flex items-baseline gap-2">
+              <span class="min-w-0 flex-1 truncate text-sm font-medium">
+                {{ noteDisplayTitle({ title: note.title, content: note.preview }) || t('controller.notes.untitled') }}
+              </span>
+              <span class="shrink-0 text-2xs text-muted-foreground">{{ relativeAge(note.updated_at) }}</span>
+            </span>
+            <span v-if="previewOf(note)" class="mt-0.5 block line-clamp-2 text-xs text-muted-foreground">
+              {{ previewOf(note) }}
+            </span>
+            <span
+              v-if="note.project_id && projectNames.get(note.project_id)"
+              class="mt-1.5 inline-block rounded-full border border-border bg-secondary px-1.5 py-px text-2xs text-muted-foreground"
+            >
+              {{ projectNames.get(note.project_id) }}
+            </span>
+          </button>
+        </div>
+      </ListState>
     </main>
 
     <FabButton
