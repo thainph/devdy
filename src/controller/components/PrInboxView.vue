@@ -7,11 +7,12 @@
  *
  * Backend-agnostic like the other controller views: the list comes in as a
  * prop (the review run's live status from the run list); actions go out as
- * events. The project filter is the tab header's dropdown (`projectId`).
+ * events. The project filter is the tab header's dropdown (`projectId`); its
+ * Refresh button sits in the tab header too.
  */
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ExternalLink, Loader2, RefreshCw } from 'lucide-vue-next'
+import { ExternalLink, Loader2 } from 'lucide-vue-next'
 import { Banner, Button } from '@/components/ui'
 import { relativeAge } from '@/lib/itemText'
 import {
@@ -49,7 +50,6 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  refresh: []
   retry: []
   review: [key: string]
   'review-again': [key: string]
@@ -159,16 +159,6 @@ function openOnGitHub(pr: PrInboxInfo): void {
               : ''
         }}
       </span>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        :disabled="refreshing"
-        :title="t('controller.prs.refresh')"
-        :aria-label="t('controller.prs.refresh')"
-        @click="emit('refresh')"
-      >
-        <RefreshCw class="h-3.5 w-3.5" :class="refreshing && 'animate-spin'" :stroke-width="2" />
-      </Button>
     </div>
 
     <main class="flex-1 min-h-0 overflow-auto px-3 pt-3 pb-6">
@@ -192,7 +182,7 @@ function openOnGitHub(pr: PrInboxInfo): void {
               <span class="shrink-0">{{ relativeAge(row.pr.updated_at) }}</span>
               <button
                 v-if="row.pr.html_url"
-                class="shrink-0 self-center cursor-pointer text-muted-foreground hover:text-foreground"
+                class="relative shrink-0 self-center cursor-pointer text-muted-foreground hover:text-foreground before:absolute before:-inset-[15px]"
                 :title="t('controller.prs.openOnGitHub')"
                 :aria-label="t('controller.prs.openOnGitHub')"
                 @click.stop="openOnGitHub(row.pr)"

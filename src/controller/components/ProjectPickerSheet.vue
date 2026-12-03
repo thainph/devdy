@@ -12,6 +12,7 @@ import { Check, Layers } from 'lucide-vue-next'
 import { pickerRows } from '@/lib/controllerProjectScope'
 import type { ProjectInfo } from '../protocol'
 import SearchField from './SearchField.vue'
+import ControllerSheet from './ControllerSheet.vue'
 
 const props = defineProps<{
   projects: ProjectInfo[]
@@ -49,44 +50,39 @@ const row =
 </script>
 
 <template>
-  <div class="absolute inset-0 z-20 flex flex-col justify-end">
-    <div class="ui-backdrop absolute inset-0 bg-black/50" @click="emit('close')" />
-    <div
-      class="ctl-sheet relative flex max-h-[85%] flex-col rounded-t-2xl border-t border-border bg-card pt-2.5 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl"
-    >
-      <div class="mx-auto mb-2 h-1.5 w-10 shrink-0 rounded-full bg-foreground/20" />
-      <p class="px-4 text-sm font-semibold">{{ t('controller.projectPicker.title') }}</p>
+  <ControllerSheet :title="t('controller.projectPicker.title')" @close="emit('close')">
+    <template #top>
       <SearchField
         v-model="query"
         class="!border-b-0"
         :placeholder="t('controller.projectPicker.search')"
         :clear-label="t('controller.projectPicker.clear')"
       />
+    </template>
 
-      <div class="min-h-0 overflow-auto px-3 pb-1">
-        <div v-if="allowAll && !query.trim()" class="ui-card overflow-hidden rounded-xl border border-border bg-card">
-          <button type="button" :class="row" @click="emit('pick', null)">
-            <Layers class="h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="2" />
-            <span class="min-w-0 flex-1 truncate">{{ t('controller.data.allProjects') }}</span>
-            <Check v-if="selected === null" class="h-4 w-4 shrink-0 text-primary" :stroke-width="2.5" />
+    <div class="px-3 pb-1">
+      <div v-if="allowAll && !query.trim()" class="ui-card overflow-hidden rounded-xl border border-border bg-card">
+        <button type="button" :class="row" @click="emit('pick', null)">
+          <Layers class="h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="2" />
+          <span class="min-w-0 flex-1 truncate">{{ t('controller.data.allProjects') }}</span>
+          <Check v-if="selected === null" class="h-4 w-4 shrink-0 text-primary" :stroke-width="2.5" />
+        </button>
+      </div>
+
+      <template v-for="s in sections" :key="s.key">
+        <h2 v-if="s.label" :class="heading">{{ s.label }}</h2>
+        <div class="ui-card overflow-hidden rounded-xl border border-border bg-card" :class="s.label ? '' : 'mt-3'">
+          <button v-for="p in s.items" :key="p.id" type="button" :class="row" @click="emit('pick', p.id)">
+            <span class="min-w-0 flex-1">
+              <span class="block truncate">{{ p.name }}</span>
+              <span v-if="p.path" class="block truncate text-meta font-normal text-muted-foreground">{{ p.path }}</span>
+            </span>
+            <Check v-if="selected === p.id" class="h-4 w-4 shrink-0 text-primary" :stroke-width="2.5" />
           </button>
         </div>
+      </template>
 
-        <template v-for="s in sections" :key="s.key">
-          <h2 v-if="s.label" :class="heading">{{ s.label }}</h2>
-          <div class="ui-card overflow-hidden rounded-xl border border-border bg-card" :class="s.label ? '' : 'mt-3'">
-            <button v-for="p in s.items" :key="p.id" type="button" :class="row" @click="emit('pick', p.id)">
-              <span class="min-w-0 flex-1">
-                <span class="block truncate">{{ p.name }}</span>
-                <span v-if="p.path" class="block truncate text-meta font-normal text-muted-foreground">{{ p.path }}</span>
-              </span>
-              <Check v-if="selected === p.id" class="h-4 w-4 shrink-0 text-primary" :stroke-width="2.5" />
-            </button>
-          </div>
-        </template>
-
-        <p v-if="empty" class="py-8 text-center text-sm text-subtle-foreground">{{ t('controller.projectPicker.empty') }}</p>
-      </div>
+      <p v-if="empty" class="py-8 text-center text-sm text-subtle-foreground">{{ t('controller.projectPicker.empty') }}</p>
     </div>
-  </div>
+  </ControllerSheet>
 </template>

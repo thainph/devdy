@@ -36,7 +36,7 @@ import ConnectionBadge from './components/ConnectionBadge.vue'
 import SettingsMenuView from './components/SettingsMenuView.vue'
 import PushSettingsView from './components/PushSettingsView.vue'
 import ThemeSettingsView from './components/ThemeSettingsView.vue'
-import { Activity, BarChart2, Bell, ChevronLeft, LayoutDashboard, MessageSquareDashed } from 'lucide-vue-next'
+import { Activity, BarChart2, Bell, ChevronLeft, LayoutDashboard, MessageSquareDashed, RefreshCw } from 'lucide-vue-next'
 import { isToggleGroup, type SettingsPage } from './settingsMenu'
 import ProjectPickerSheet from './components/ProjectPickerSheet.vue'
 import { concreteProject, rememberProject, validScope } from '@/lib/controllerProjectScope'
@@ -86,6 +86,7 @@ import { ControllerConnection, type AuthState, type ConnStatus, type SecretSourc
 import { createRunStore } from './runStore'
 import { createOutbox, type OutboxEntry } from './outbox'
 import * as tokenStore from './sessionTokenStore'
+import { CONNECTION_KEY } from './connectionContext'
 import type { LoginGrant } from './login'
 import {
   cancelRunCmd,
@@ -783,6 +784,19 @@ function disconnect(): void {
   running.value = false
 }
 
+/** The OTP screen's "Use another link": drop the pending link — and the URL
+ * hash it came from, or the link screen would pick it up again — and go back
+ * to link entry. */
+function useOtherLink(): void {
+  conn.value?.close()
+  conn.value = null
+  link.value = null
+  if (window.location.hash) {
+    history.replaceState(history.state, '', window.location.pathname + window.location.search)
+  }
+  phase.value = 'link'
+}
+
 // ── open run ────────────────────────────────────────────────────────────────
 // The run in view. Starts at the link's run (what the QR was minted for) and
 // moves as the user browses; null means the run browser is showing.
@@ -1356,6 +1370,20 @@ const browserStatusLabel = computed(() => {
   }
 })
 
+// Every screen's header reads the connection from here (reconnect bar,
+// connection details popover).
+provide(CONNECTION_KEY, {
+  status,
+  live,
+  statusLabel: browserStatusLabel,
+  hostFingerprint: hostFp,
+  relayUrl: computed(() => link.value?.relay_url ?? null),
+  reconnectAttempt: computed(() => conn.value?.state.reconnectAttempt.value ?? 0),
+  downSince: computed(() => conn.value?.state.downSince.value ?? null),
+  connectedSince: computed(() => conn.value?.state.connectedSince.value ?? null),
+  disconnect,
+})
+
 // ── composer / permission wiring ────────────────────────────────────────────
 function warnNotSent(): void {
   store.state.notice = t('controller.app.notConnected')
@@ -1754,6 +1782,7 @@ watch(shellShown, (shown) => {
     :connecting="otpConnecting"
     :error="otpError"
     @otp="onOtp"
+    @other-link="useOtherLink"
   />
 
   <!-- The note editor is full height, like a session: no tab bar. -->
@@ -1798,12 +1827,22 @@ watch(shellShown, (shown) => {
           <ChevronLeft class="h-4 w-4" :stroke-width="2" />
         </HeaderButton>
       </template>
+      <HeaderButton
+        v-if="tab === 'pr' || tab === 'mentions'"
+        :label="t(tab === 'pr' ? 'controller.prs.refresh' : 'controller.mentions.refresh')"
+        :disabled="tab === 'pr' ? prs.state.refreshing : mentions.state.refreshing"
+        @click="tab === 'pr' ? prs.refresh() : mentions.refresh()"
+      >
+        <RefreshCw
+          class="h-4 w-4"
+          :class="(tab === 'pr' ? prs.state.refreshing : mentions.state.refreshing) && 'animate-spin'"
+          :stroke-width="2"
+        />
+      </HeaderButton>
       <template #badge>
         <ConnectionBadge :status="status" :live="live" :status-label="browserStatusLabel" :host-fingerprint="hostFp" />
       </template>
     </ControllerHeader>
-    <!-- A2: Global toast host (visible on every tab) -->
-    <GlobalToast :notice="store.state.notice" @clear="store.clearNotice()" />
     <div ref="shellBody" class="relative flex-1 min-h-0">
       <InboxView
         v-if="tab === 'inbox'"
@@ -1852,7 +1891,6 @@ watch(shellShown, (shown) => {
         :failed="prs.state.loadFailed"
         :busy="prs.state.busy"
         :error="prs.state.error"
-        @refresh="prs.refresh()"
         @retry="prs.load()"
         @review="(key) => onPrReview(key, false)"
         @review-again="(key) => onPrReview(key, true)"
@@ -1870,7 +1908,6 @@ watch(shellShown, (shown) => {
         :failed="mentions.state.loadFailed"
         :busy="mentions.state.busy"
         :error="mentions.state.error"
-        @refresh="mentions.refresh()"
         @retry="mentions.load()"
         @check-start="(key) => onMentionCheckStart(key)"
         @open="openRun"
@@ -2008,22 +2045,15 @@ watch(shellShown, (shown) => {
         @close="newSessionPickerOpen = false"
       />
       <!-- C1: More sheet -->
-      <Transition
-        enter-active-class="transition-opacity duration-200"
-        enter-from-class="opacity-0"
-        enter-to-class="opacity-100"
-        leave-active-class="transition-opacity duration-150"
-        leave-from-class="opacity-100"
-        leave-to-class="opacity-0"
-      >
-        <MoreSheet
-          v-if="moreOpen"
-          :has-data="hasData"
-          :extra-entries="moreExtraEntries.length ? moreExtraEntries : undefined"
-          @navigate="onMoreNavigate"
-          @close="closeMoreSheet"
-        />
-      </Transition>
+      <MoreSheet
+        v-if="moreOpen"
+        :has-data="hasData"
+        :extra-entries="moreExtraEntries.length ? moreExtraEntries : undefined"
+        @navigate="onMoreNavigate"
+        @close="closeMoreSheet"
+      />
+      <!-- A2: Global toast host (every tab), floating above the tab bar -->
+      <GlobalToast :notice="store.state.notice" @clear="store.clearNotice()" />
     </div>
     <BottomTabBar
       :tab="tab"

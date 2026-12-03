@@ -162,6 +162,12 @@ export interface ControllerState {
   /** Bumps when the Host reports a hole in the live stream (throttled); the UI
    * backfills the run it shows. */
   streamGaps: Ref<number>
+  /** Re-dials since the connection last dropped (0 while connected). */
+  reconnectAttempt: Ref<number>
+  /** ms timestamp the current outage began; null while connected. */
+  downSince: Ref<number | null>
+  /** ms timestamp of the last accepted gate (pairing or reconnect). */
+  connectedSince: Ref<number | null>
 }
 
 /**
@@ -270,6 +276,9 @@ export class ControllerConnection {
       hostFeatures: ref<string[] | null>(null),
       authEpoch: ref(0),
       streamGaps: ref(0),
+      reconnectAttempt: ref(0),
+      downSince: ref<number | null>(null),
+      connectedSince: ref<number | null>(null),
     }
   }
 
@@ -871,6 +880,9 @@ export class ControllerConnection {
     this.otpAttemptAt = null
     this.state.auth.value = 'authenticated'
     this.state.status.value = 'connected'
+    this.state.reconnectAttempt.value = 0
+    this.state.downSince.value = null
+    this.state.connectedSince.value = Date.now()
     this.secret = { mode: 'session', token }
     this.authMode = 'session'
     tokenStore.save({
@@ -1001,6 +1013,8 @@ export class ControllerConnection {
     }
     this.state.status.value = 'reconnecting'
     this.state.lastError.value = reason
+    this.state.reconnectAttempt.value += 1
+    this.state.downSince.value ??= now
     const cap = durable ? BACKOFF_MAX_MS : this.reconnectDeadline - now
     const delay = Math.min(this.backoff, cap)
     this.backoff = Math.min(this.backoff * 2, BACKOFF_MAX_MS)

@@ -175,7 +175,7 @@ function onReplyKeydown(e: KeyboardEvent): void {
     <!-- Thread detail -->
     <template v-else>
       <div class="shrink-0 flex items-center gap-2 border-b border-border/40 px-2 py-1.5">
-        <Button variant="ghost" size="icon-sm" :aria-label="t('controller.slack.back')" @click="onBack">
+        <Button variant="ghost" size="icon-sm" class="relative before:absolute before:-inset-2" :aria-label="t('controller.slack.back')" @click="onBack">
           <ChevronLeft class="h-4 w-4" :stroke-width="2" />
         </Button>
         <span class="flex-1 min-w-0 truncate text-sm font-medium">
@@ -184,6 +184,7 @@ function onReplyKeydown(e: KeyboardEvent): void {
         <Button
           variant="ghost"
           size="icon-sm"
+          class="relative before:absolute before:-inset-2"
           :disabled="!detailId || !!busy[detailId] || detailRefreshing"
           :title="t('controller.slack.refresh')"
           :aria-label="t('controller.slack.refresh')"

@@ -6,7 +6,7 @@
  */
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ExternalLink, Loader2, RefreshCw } from 'lucide-vue-next'
+import { ExternalLink, Loader2 } from 'lucide-vue-next'
 import { Banner, Button } from '@/components/ui'
 import { relativeAge } from '@/lib/itemText'
 import { mentionAction, type MentionAction } from '@/lib/remoteMentions'
@@ -34,7 +34,6 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  refresh: []
   retry: []
   'check-start': [key: string]
   open: [runId: string]
@@ -156,16 +155,6 @@ function onAction(row: Row): void {
               : ''
         }}
       </span>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        :disabled="refreshing"
-        :title="t('controller.mentions.refresh')"
-        :aria-label="t('controller.mentions.refresh')"
-        @click="emit('refresh')"
-      >
-        <RefreshCw class="h-3.5 w-3.5" :class="refreshing && 'animate-spin'" :stroke-width="2" />
-      </Button>
     </div>
 
     <main class="flex-1 min-h-0 overflow-auto px-3 pt-3 pb-6">
@@ -199,7 +188,7 @@ function onAction(row: Row): void {
                 <span class="shrink-0">{{ relativeAge(m.updated_at) }}</span>
                 <button
                   v-if="m.html_url"
-                  class="shrink-0 self-center cursor-pointer text-muted-foreground hover:text-foreground"
+                  class="relative shrink-0 self-center cursor-pointer text-muted-foreground hover:text-foreground before:absolute before:-inset-[15px]"
                   :title="t('controller.mentions.openOnGitHub')"
                   :aria-label="t('controller.mentions.openOnGitHub')"
                   @click.stop="openOnGitHub(m)"

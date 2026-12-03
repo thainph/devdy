@@ -92,7 +92,7 @@ void rtf.value // suppress unused warning
       </h2>
       <button
         type="button"
-        class="flex items-center gap-1 text-2xs text-subtle-foreground hover:text-foreground transition-colors cursor-pointer"
+        class="-mr-2 -my-2 flex h-11 items-center gap-1 px-2 text-2xs text-subtle-foreground hover:text-foreground transition-colors cursor-pointer"
         @click="emit('refresh')"
       >
         <RefreshCw class="h-3.5 w-3.5" :stroke-width="2" />

@@ -233,7 +233,12 @@ function dismissNotice(): void {
         class="px-3 py-1.5 text-xs text-center bg-muted/60 text-foreground/70 flex items-center justify-center gap-2"
       >
         {{ notice }}
-        <button class="text-subtle-foreground hover:text-foreground" @click.stop="dismissNotice">
+        <button
+          type="button"
+          class="relative text-subtle-foreground hover:text-foreground before:absolute before:-inset-4"
+          :aria-label="t('controller.data.dismiss')"
+          @click.stop="dismissNotice"
+        >
           <X class="h-3 w-3" :stroke-width="2" />
         </button>
       </div>

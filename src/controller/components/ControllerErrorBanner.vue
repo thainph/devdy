@@ -27,7 +27,8 @@ const { t } = useI18n()
     {{ message }}
     <template #actions>
       <button
-        class="shrink-0 cursor-pointer text-destructive"
+        type="button"
+        class="relative shrink-0 cursor-pointer text-destructive before:absolute before:-inset-[15px]"
         :title="t('controller.data.dismiss')"
         :aria-label="t('controller.data.dismiss')"
         @click="emit('dismiss')"

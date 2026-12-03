@@ -108,7 +108,8 @@ const row = 'flex items-center gap-2.5 px-3 py-2.5 border-b border-border/60 las
       {{ error }}
       <template #actions>
         <button
-          class="shrink-0 cursor-pointer text-destructive"
+          type="button"
+          class="relative shrink-0 cursor-pointer text-destructive before:absolute before:-inset-[15px]"
           :title="t('controller.data.dismiss')"
           :aria-label="t('controller.data.dismiss')"
           @click="emit('clear-error')"
@@ -147,7 +148,7 @@ const row = 'flex items-center gap-2.5 px-3 py-2.5 border-b border-border/60 las
                 v-for="d in DAYS"
                 :key="d"
                 type="button"
-                class="rounded-md border py-1.5 text-xs transition-colors cursor-pointer"
+                class="h-10 rounded-md border text-xs transition-colors cursor-pointer"
                 :class="
                   form.work_days.includes(d)
                     ? 'border-primary bg-primary/15 font-semibold text-foreground'
