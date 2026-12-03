@@ -727,6 +727,10 @@ export interface RadarSnapshotWire {
 export interface RadarKind {
   kind: 'radar'
   snapshots: RadarSnapshotWire[]
+  /** Desktop done rules (stages, testers, hidden, hideUnassigned); absent from older Hosts. */
+  doneRules?: unknown
+  /** Desktop classification thresholds (dueSoonDays, staleDays, milestoneLagPct); absent from older Hosts. */
+  thresholds?: unknown
 }
 
 // ---- GitHub Mentions ({@link FEATURE_MENTIONS}) ----
@@ -1259,6 +1263,8 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
               if (typeof snap.projectId !== 'string' || typeof snap.savedAt !== 'number') return []
               return [{ projectId: snap.projectId, board: snap.board, savedAt: snap.savedAt }]
             }),
+            doneRules: o.done_rules,
+            thresholds: o.thresholds,
           }
         : null
     case 'mentions':

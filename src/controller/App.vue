@@ -108,6 +108,7 @@ import {
   listProjectsCmd,
   listRunsCmd,
   radarListCmd,
+  todoAddCmd,
   requestHistoryCmd,
   runDeleteCmd,
   runMarkUnreadCmd,
@@ -1800,6 +1801,10 @@ function loadRadar(): void {
   }
 }
 
+function radarCreateTodo(payload: { text: string; sourceUrl?: string }): void {
+  conn.value?.sendCommand(todoAddCmd({ text: payload.text, sourceUrl: payload.sourceUrl ?? null }))
+}
+
 // Apply radar frames from the connection.
 watch(
   () => store.state.radarSnapshots,
@@ -2102,8 +2107,11 @@ watch(shellShown, (shown) => {
         :error="radarError"
         :fetched-at="radarFetchedAt"
         :projects="store.state.projectList"
+        :done-rules="store.state.radarDoneRules"
+        :thresholds="store.state.radarThresholds"
         @refresh="loadRadar"
         @retry="loadRadar"
+        @create-todo="radarCreateTodo"
       />
       <SettingsMenuView
         v-else-if="settingsPage === null"
