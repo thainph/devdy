@@ -7,9 +7,9 @@
  *      OtpEntryView → on success (session_token) → the link's run.
  *
  * Once paired, the device can drive EVERY run on the Host (SRS BR-005 v1.1).
- * Behind the session screen sit bottom tabs — Inbox (the Work Dashboard: every
- * prompt waiting, running sessions, Slack, todos, PRs, projects at risk) · Runs ·
- * PR · Todo · More. A fresh link pairing lands on the link's run; re-opening the
+ * Behind the session screen sit bottom tabs — Inbox (quota, running sessions
+ * with those asking for the user first, unread results) · Runs · PR ·
+ * Mentions · More (Todo, Notes, Slack, Radar, Processes, Setting). A fresh link pairing lands on the link's run; re-opening the
  * app lands on the Inbox.
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
@@ -23,6 +23,7 @@ import RunBrowserView from './components/RunBrowserView.vue'
 import HomeDashboardView from './components/HomeDashboardView.vue'
 import TodoView from './components/TodoView.vue'
 import TodoEditorView from './components/TodoEditorView.vue'
+import TodoDetailView from './components/TodoDetailView.vue'
 import FocusSettingsView from './components/FocusSettingsView.vue'
 import PrInboxView from './components/PrInboxView.vue'
 import MentionsView from './components/MentionsView.vue'
@@ -30,6 +31,7 @@ import SlackThreadsView from './components/SlackThreadsView.vue'
 import NoteListView from './components/NoteListView.vue'
 import RadarView from './components/RadarView.vue'
 import NoteEditorView from './components/NoteEditorView.vue'
+import NoteDetailView from './components/NoteDetailView.vue'
 import ProjectTogglesView from './components/ProjectTogglesView.vue'
 import ControllerHeader from './components/ControllerHeader.vue'
 import QuotaIndicator from './components/QuotaIndicator.vue'
@@ -42,7 +44,7 @@ import ConnectionBadge from './components/ConnectionBadge.vue'
 import SettingsMenuView from './components/SettingsMenuView.vue'
 import PushSettingsView from './components/PushSettingsView.vue'
 import ThemeSettingsView from './components/ThemeSettingsView.vue'
-import { Activity, BarChart2, Bell, ChevronLeft, MessageSquareDashed, RefreshCw } from 'lucide-vue-next'
+import { Activity, BarChart2, ChevronLeft, MessageSquareDashed, RefreshCw } from 'lucide-vue-next'
 import { isToggleGroup, type SettingsPage } from './settingsMenu'
 import ProjectPickerSheet from './components/ProjectPickerSheet.vue'
 import { concreteProject, rememberProject, validScope } from '@/lib/controllerProjectScope'
@@ -133,7 +135,10 @@ import {
 } from './protocol'
 import { localYmd } from '@/lib/todoDue'
 import { prNeedsReview } from '@/lib/remoteDashboard'
-import type { TodoTab } from '@/lib/remoteTodos'
+import { mentionsToReply } from '@/lib/remoteMentions'
+import { TODO_FILTERS, splitTodoText, type TodoFilter } from '@/lib/remoteTodos'
+import type { PendingDone } from '@/lib/remoteTodoUndo'
+import { useStoredChoice } from './composables/useStoredChoice'
 
 const { t, te } = useI18n()
 const { renderText, loadMarkdown } = useMarkdown()
@@ -190,8 +195,17 @@ const mentions = createMentionsStore((cmd, onAck) => conn.value?.sendCommand(cmd
 // Slack Threads tab (host feature `slack_threads`).
 const slack = createSlackStore((cmd, onAck) => conn.value?.sendCommand(cmd, onAck) ?? false, describeSlackError)
 const noteEditorOpen = ref(false)
+// A note's read-only detail (P22), under its editor.
+const noteDetailOpen = ref(false)
 // The todo editor: closed (null), a new todo (`todo: null`) or an existing one.
 const todoEditor = ref<{ todo: TodoInfo | null; today: string } | null>(null)
+// The read-only todo detail (P21), by id so it follows the fresh list.
+const todoDetailId = ref<string | null>(null)
+const todoDetail = computed(() =>
+  todoDetailId.value ? data.state.todos?.find((x) => x.id === todoDetailId.value) ?? null : null,
+)
+// "Mark done" on the detail, handed to the list's undo toast.
+const todoTick = ref<PendingDone | null>(null)
 // ── shared project scope ─────────────────────────────────────────────────────
 // One project (null = all) that Sessions, Todo, Notes and Setting follow,
 // picked from the header title or Setting's Project row, kept on this device
@@ -255,13 +269,13 @@ function onMoreNavigate(next: ControllerTab): void {
   onTab(next)
 }
 
-// The Todo tab's search and Active / Done switch, kept across the editor; its
-// project is the shared scope ('' = all).
+// The Todo tab's search and filter, kept across the detail and the editor (the
+// filter on this device too); its project is the shared scope ('' = all).
 const todoProjectId = computed<string>({
   get: () => projectScope.value ?? '',
   set: (id) => setScope(id || null),
 })
-const todoTab = ref<TodoTab>('active')
+const todoFilter = useStoredChoice<TodoFilter>('devdy.controller.todoFilter', TODO_FILTERS, 'today')
 const todoQuery = ref('')
 const toggleProjectId = ref<string | null>(null)
 const dataBusy = computed(() => data.state.pending > 0)
@@ -295,12 +309,9 @@ const hasSlack = computed(() => hostHas(hostFeatures.value, FEATURE_SLACK as 'sl
 // The Host exposes the Background Processes list (C5).
 const hasProcesses = computed(() => hostHas(hostFeatures.value, 'processes'))
 // Extra More-sheet entries for gated features, each hidden without its host
-// feature (Notes and Settings are the sheet's own). Work first, then Monitor.
+// feature (Todo, Notes and Settings are the sheet's own). Work first, then Monitor.
 const moreExtraEntries = computed<MoreEntry[]>(() => {
   const entries: MoreEntry[] = []
-  if (hasMentions.value) {
-    entries.push({ id: 'mentions', icon: Bell, label: t('controller.more.mentions'), tab: 'mentions', group: 'work' })
-  }
   if (hasSlack.value) {
     entries.push({ id: 'slack', icon: MessageSquareDashed, label: t('controller.more.slack'), tab: 'slack', group: 'work' })
   }
@@ -314,15 +325,16 @@ const moreExtraEntries = computed<MoreEntry[]>(() => {
 })
 
 // Setting stays: it also holds this phone's look, notifications and Disconnect.
-// 'note' is now in the More sheet and not a primary tab; only 'todo' is gated.
 const DATA_TABS: ControllerTab[] = ['todo']
-// Unknown until the token arrives: show the long-standing tabs rather than flicker.
+// Tabs the Host cannot serve (the primary ones leave the tab bar; landing on
+// one goes back to the Inbox). Unknown until the token arrives: show the
+// long-standing tabs rather than flicker.
 const hiddenTabs = computed<ControllerTab[]>(() => {
   // A tab that is new to the Host stays hidden until it says it has it.
-  const hidden: ControllerTab[] = hasPr.value ? [] : ['pr']
+  const hidden: ControllerTab[] = []
+  if (!hasPr.value) hidden.push('pr')
+  if (!hasMentions.value) hidden.push('mentions')
   if (hostFeatures.value !== null && !hasData.value) hidden.push(...DATA_TABS)
-  // mentions and slack only appear in More sheet — always hide from bottom bar.
-  hidden.push('mentions', 'slack')
   if (hostFeatures.value !== null && !hasProcesses.value) hidden.push('processes')
   return hidden
 })
@@ -330,13 +342,36 @@ watch(hiddenTabs, (hidden) => {
   if (hidden.includes(tab.value)) tab.value = 'inbox'
 })
 
-/** Open the editor on a list row (fetched in full) or, with null, a new note. */
-function openNoteEditor(note: NoteSummary | null): void {
+/** A list row's read-only detail (the note is fetched in full). */
+function openNoteDetail(note: NoteSummary): void {
   data.clearError()
-  if (note) data.loadNote(note.id)
-  else data.closeNote()
+  data.loadNote(note.id)
+  noteDetailOpen.value = true
+  navPush('note-detail')
+}
+function closeNoteDetail(): void {
+  noteDetailOpen.value = false
+  if (!noteEditorOpen.value) data.closeNote()
+}
+/** The editor: on the note the detail shows, or (new) on a blank one. */
+function openNoteEditor(isNew: boolean): void {
+  data.clearError()
+  if (isNew) data.closeNote()
   noteEditorOpen.value = true
   navPush('note-editor')
+}
+/** Saved: back to the detail; a new note gets its detail in the editor's place. */
+function onNoteSaved(isNew: boolean): void {
+  noteEditorOpen.value = false
+  if (!isNew || !data.state.noteId) return
+  noteDetailOpen.value = true
+  // After the editor's history entry is consumed (a watcher, this tick).
+  void nextTick(() => navPush('note-detail'))
+}
+/** Deleted from the detail or the editor: back to the list. */
+function onNoteDeleted(): void {
+  noteEditorOpen.value = false
+  closeNoteDetail()
 }
 /** The editor on a todo (or a new one). */
 function openTodoEditor(todo: TodoInfo | null): void {
@@ -350,9 +385,32 @@ function loadTodoTab(): void {
 function closeTodoEditor(): void {
   todoEditor.value = null
 }
+/** A todo's read-only detail, over the Todo list. */
+function openTodoDetail(todo: TodoInfo): void {
+  data.clearError()
+  todoDetailId.value = todo.id
+  navPush('todo-detail')
+}
+function closeTodoDetail(): void {
+  todoDetailId.value = null
+}
+/** The detail's Mark done: back to the list, which ticks it (undoable). */
+function onTodoDetailDone(): void {
+  const todo = todoDetail.value
+  if (!todo) return
+  todoTick.value = { id: todo.id, title: splitTodoText(todo.text).title }
+  closeTodoDetail()
+}
+// Deleted (here, in the editor or elsewhere): the detail has nothing to show.
+watch(
+  () => [todoDetailId.value, data.state.todos] as const,
+  ([id, todos]) => {
+    if (id && todos && !todos.some((x) => x.id === id)) closeTodoDetail()
+  },
+)
 function closeNoteEditor(): void {
   noteEditorOpen.value = false
-  data.closeNote()
+  if (!noteDetailOpen.value) data.closeNote()
 }
 function selectToggleProject(projectId: string): void {
   toggleProjectId.value = projectId
@@ -439,8 +497,14 @@ function onPopState(): void {
     case 'note-editor':
       editorBack(noteEditorRef.value, layer, closeNoteEditor, () => noteEditorOpen.value)
       break
+    case 'note-detail':
+      closeNoteDetail()
+      break
     case 'todo-editor':
       editorBack(todoEditorRef.value, layer, closeTodoEditor, () => todoEditor.value !== null)
+      break
+    case 'todo-detail':
+      closeTodoDetail()
       break
     case 'settings-page':
       if (settingsPage.value === 'focus')
@@ -492,8 +556,12 @@ function navLayerOpen(layer: NavLayer): boolean {
       return !!runId.value || !!draftProjectId.value
     case 'note-editor':
       return noteEditorOpen.value
+    case 'note-detail':
+      return noteDetailOpen.value
     case 'todo-editor':
       return todoEditor.value !== null
+    case 'todo-detail':
+      return todoDetailId.value !== null
     case 'settings-page':
       return settingsPage.value !== null
     case 'more-sheet':
@@ -551,7 +619,10 @@ const prBadgeCount = computed(() => {
   return items.filter(prNeedsReview).length
 })
 
-// ── Todo overdue badge count (C1) ────────────────────────────────────────────
+// ── Mention badge: mentions waiting for a reply (P18) ────────────────────────
+const mentionBadgeCount = computed(() => mentionsToReply(mentions.state.items))
+
+// ── Todo overdue badge count (More sheet's Todo entry) ───────────────────────
 const overdueBadgeCount = computed(() => {
   const todos = data.state.todos
   if (!todos) return 0
@@ -821,7 +892,9 @@ function disconnect(): void {
   mentions.reset()
   slack.reset()
   noteEditorOpen.value = false
+  noteDetailOpen.value = false
   todoEditor.value = null
+  todoDetailId.value = null
   link.value = null
   phase.value = 'link'
   status.value = 'idle'
@@ -1014,42 +1087,23 @@ function syncInbox(): void {
   if (!sent) store.endPendingSync(token, false)
 }
 
-/** The first tab (Work Dashboard): the prompts and run list, plus what its
- * cards read — each only when the Host serves it. */
+/** The first tab: the prompts and run list, plus the lists behind the badges. */
 function loadHome(): void {
   syncInbox()
-  loadHomeCards()
+  loadBadges()
 }
-function loadHomeCards(): void {
-  if (hasSlack.value) slack.load()
+/** The lists the tab bar and More sheet badges count (PRs to review, mentions
+ * to reply to, overdue todos) — each only when the Host serves it. */
+function loadBadges(): void {
   if (hasData.value) loadTodoTab()
   if (hasPr.value) prs.load()
-  if (hasRadar.value) loadRadar()
-}
-
-/** A dashboard Slack row: that thread, full screen over the Slack list. */
-function openHomeSlackThread(id: string): void {
-  onTab('slack')
-  slack.get(id)
-}
-/** A dashboard todo row: its editor, over the Todo tab. */
-function openHomeTodo(todo: TodoInfo): void {
-  onTab('todo')
-  openTodoEditor(todo)
+  if (hasMentions.value) mentions.load()
 }
 
 const inboxPending = computed(() =>
   aggregatePending(store.state.pendingQueues, store.state.pendingSeenAt),
 )
 const inboxCount = computed(() => pendingCount(store.state.pendingQueues))
-const pendingRunIdSet = computed(() => new Set(Object.keys(store.state.pendingByRun)))
-// The dashboard cards the Host can feed (unknown features: hidden until it says).
-const homeFeatures = computed(() => ({
-  slack: hasSlack.value,
-  todo: hasData.value,
-  pr: hasPr.value,
-  radar: hasRadar.value,
-}))
 
 // The open run finished while on this screen: its result was seen. The Host
 // keeps that (`run_seen`), so the dot clears on every device. Re-checked when
@@ -1123,6 +1177,7 @@ watch(
     if (runId.value || draftProjectId.value) backToBrowser()
     onTab('todo')
     closeTodoEditor()
+    closeTodoDetail()
     focusOpenWait = target.todoId ? { todoId: target.todoId, todos: data.state.todos } : null
     loadTodoTab()
   },
@@ -1140,7 +1195,7 @@ watch(
     focusOpenWait = null
     // Gone meanwhile (deleted / done elsewhere): the tab alone.
     const todo = todos?.find((x) => x.id === wait.todoId)
-    if (todo && tab.value === 'todo') openTodoEditor(todo)
+    if (todo && tab.value === 'todo') openTodoDetail(todo)
   },
 )
 
@@ -1160,7 +1215,9 @@ function onTab(next: ControllerTab): void {
   // The run browser keeps its own project while a run is open; a tab switch
   // brings it back to the shared scope.
   if (next === 'runs') browserProjectId.value = projectScope.value
-  closeNoteEditor()
+  noteEditorOpen.value = false
+  closeNoteDetail()
+  closeTodoDetail()
   if (next === 'inbox') loadHome()
   else if (next === 'runs') refreshRuns()
   else if (next === 'pr') {
@@ -1328,8 +1385,8 @@ watch(
     if (hasData.value) data.reload()
     if (hasPr.value) prs.reload()
     if (hasConductorWorkers.value) conductors.reload()
-    // Landing on (or back on) the dashboard: its cards need their lists.
-    if (tab.value === 'inbox') loadHomeCards()
+    // The badges need their lists whichever tab is on screen.
+    loadBadges()
     if (hasPush.value) {
       void push.refresh()
       // A "back on screen" sent while the socket was dying never arrived.
@@ -1362,11 +1419,6 @@ const contextTokens = computed(() => runView.value?.contextTokens ?? 0)
 const contextModel = computed(() =>
   mergeContextModel(runView.value?.model ?? null, store.state.runMeta.model),
 )
-// Subscription plan-usage badges (Claude + Codex), pushed by the Host.
-const claudeBudget = computed(() => store.state.claudeBudget)
-const codexBudget = computed(() => store.state.codexBudget)
-const claudeAccount = computed(() => store.state.claudeAccount)
-const claudeAccounts = computed(() => store.state.claudeAccounts)
 
 // C5: Background Processes state.
 const processList = computed<RemoteProcEntry[]>(() => store.state.processList)
@@ -1822,8 +1874,8 @@ const shellShown = computed(
     phase.value === 'session' &&
     !runId.value &&
     !draftProjectId.value &&
-    !(tab.value === 'note' && noteEditorOpen.value) &&
-    !(tab.value === 'todo' && todoEditor.value !== null),
+    !(tab.value === 'note' && (noteEditorOpen.value || noteDetailOpen.value)) &&
+    !(tab.value === 'todo' && (todoEditor.value !== null || todoDetail.value !== null)),
 )
 let savedScroll: { tab: ControllerTab; tops: [number, number][] } | null = null
 watch(shellShown, (shown) => {
@@ -1875,11 +1927,29 @@ watch(shellShown, (shown) => {
     :default-project-id="data.state.noteFilter.projectId ?? ''"
     :busy="dataBusy"
     :error="data.state.error"
-    :render-text="renderText"
     :save="data.saveNote"
     :remove="data.deleteNote"
     @retry="data.state.noteId && data.loadNote(data.state.noteId)"
     @back="closeNoteEditor"
+    @saved="onNoteSaved"
+    @deleted="onNoteDeleted"
+    @clear-error="data.clearError()"
+  />
+
+  <!-- A note's read-only detail (P22): full height; Edit opens the editor above. -->
+  <NoteDetailView
+    v-else-if="!runId && !draftProjectId && tab === 'note' && noteDetailOpen"
+    :note="data.state.note"
+    :failed="data.state.failed.note"
+    :projects="store.state.projectList"
+    :busy="dataBusy"
+    :error="data.state.error"
+    :render-text="renderText"
+    :remove="data.deleteNote"
+    @back="closeNoteDetail"
+    @edit="openNoteEditor(false)"
+    @retry="data.state.noteId && data.loadNote(data.state.noteId)"
+    @deleted="onNoteDeleted"
     @clear-error="data.clearError()"
   />
 
@@ -1896,6 +1966,23 @@ watch(shellShown, (shown) => {
     :save="data.saveTodo"
     :remove="data.deleteTodo"
     @back="closeTodoEditor"
+    @clear-error="data.clearError()"
+  />
+
+  <!-- A todo's read-only detail (P21): full height; Edit opens the editor above. -->
+  <TodoDetailView
+    v-else-if="!runId && !draftProjectId && tab === 'todo' && todoDetail"
+    :todo="todoDetail"
+    :projects="store.state.projectList"
+    :today="localYmd()"
+    :busy="dataBusy"
+    :error="data.state.error"
+    :render-text="renderText"
+    :remove="data.deleteTodo"
+    @back="closeTodoDetail"
+    @edit="openTodoEditor(todoDetail)"
+    @done="onTodoDetailDone"
+    @reopen="data.toggleTodo(todoDetail.id)"
     @clear-error="data.clearError()"
   />
 
@@ -1944,43 +2031,15 @@ watch(shellShown, (shown) => {
         v-if="tab === 'inbox'"
         :status="status"
         :pending="inboxPending"
-        :pending-seen-at="store.state.pendingSeenAt"
         :runs="store.state.runList"
         :projects="store.state.projectList"
-        :pending-run-ids="pendingRunIdSet"
         :has-seen-state="hasSeen"
-        :allow-always="hasRemember"
         :worker-parents="workerParents"
         :worker-titles="workerTitles"
         :attention-run-ids="attentionRunIds"
-        :features="homeFeatures"
-        :slack-threads="slack.state.threads"
-        :slack-failed="slack.state.loadFailed"
-        :todos="data.state.todos"
-        :todos-failed="data.state.failed.todos"
-        :today="localYmd()"
-        :pr-items="prs.state.items"
-        :pr-fetched-at="prs.state.fetchedAt"
-        :pr-failed="prs.state.loadFailed"
-        :pr-busy="prs.state.busy"
-        :radar-snapshots="radarSnapshots"
-        :radar-loading="radarLoading"
-        :radar-error="radarError"
-        :radar-fetched-at="radarFetchedAt"
         :error="data.state.error"
-        @decide="respond"
-        @answer="(req, answers) => respond(req, 'allow_once', answers)"
         @open="openRun"
         @new-session="openNewSessionPicker"
-        @navigate="onTab"
-        @open-slack="openHomeSlackThread"
-        @open-todo="openHomeTodo"
-        @todo-done="data.completeTodo"
-        @pr-review="onPrReview"
-        @retry-slack="slack.load()"
-        @retry-todos="loadTodoTab"
-        @retry-pr="prs.load()"
-        @retry-radar="loadRadar"
         @clear-error="data.clearError()"
       >
         <template v-if="quota.hasData.value" #quota>
@@ -2060,13 +2119,16 @@ watch(shellShown, (shown) => {
       <TodoView
         v-else-if="tab === 'todo'"
         v-model:project-id="todoProjectId"
-        v-model:tab="todoTab"
+        v-model:filter="todoFilter"
         v-model:query="todoQuery"
         :todos="data.state.todos"
         :projects="store.state.projectList"
         :error="data.state.error"
         :failed="data.state.failed.todos"
-        @open="openTodoEditor"
+        :tick-request="todoTick"
+        @open="openTodoDetail"
+        @create="openTodoEditor(null)"
+        @tick-taken="todoTick = null"
         @toggle="data.toggleTodo"
         @complete="data.completeTodo"
         @refresh="loadTodoTab"
@@ -2081,8 +2143,8 @@ watch(shellShown, (shown) => {
         :error="data.state.error"
         :failed="data.state.failed.notes"
         @filter="(p, q) => data.loadNotes(p, q)"
-        @open="openNoteEditor"
-        @new="openNoteEditor(null)"
+        @open="openNoteDetail"
+        @new="openNoteEditor(true)"
         @clear-error="data.clearError()"
       />
       <ProcessesView
@@ -2154,6 +2216,7 @@ watch(shellShown, (shown) => {
       <MoreSheet
         v-if="moreOpen"
         :has-data="hasData"
+        :overdue-count="overdueBadgeCount"
         :extra-entries="moreExtraEntries.length ? moreExtraEntries : undefined"
         @navigate="onMoreNavigate"
         @close="closeMoreSheet"
@@ -2167,7 +2230,7 @@ watch(shellShown, (shown) => {
       :hidden="hiddenTabs"
       :more-open="moreOpen"
       :pr-count="prBadgeCount"
-      :overdue-count="overdueBadgeCount"
+      :mention-count="mentionBadgeCount"
       @update:tab="onTab"
       @open-more="openMoreSheet"
     />
@@ -2209,10 +2272,6 @@ watch(shellShown, (shown) => {
     :sending="sending"
     :context-tokens="contextTokens"
     :context-model="contextModel"
-    :claude-budget="claudeBudget"
-    :codex-budget="codexBudget"
-    :claude-account="claudeAccount"
-    :claude-accounts="claudeAccounts"
     :history-loading="historyLoading"
     :outbox-entries="runOutbox"
     @send="onSend"
@@ -2241,7 +2300,7 @@ watch(shellShown, (shown) => {
   >
     <!-- P2: the quota mini pill on the status line (not in the session header). -->
     <template v-if="quota.hasData.value" #quota>
-      <QuotaIndicator variant="chip" />
+      <QuotaIndicator variant="strip" />
     </template>
   </SessionView>
 

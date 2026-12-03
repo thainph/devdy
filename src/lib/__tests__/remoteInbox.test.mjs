@@ -1,5 +1,5 @@
 // Unit tests for lib/remoteInbox.ts (Remote Controller Inbox: pending queues,
-// cross-run aggregation, recent sessions).
+// cross-run aggregation, read state).
 // Run: node --test src/lib/__tests__/remoteInbox.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -16,9 +16,6 @@ import {
   isUnread,
   parseHostTime,
   pendingCount,
-  RECENT_MAX,
-  RECENT_WINDOW_MS,
-  recentRuns,
   retainPending,
 } from '../remoteInbox.ts'
 
@@ -118,34 +115,6 @@ test('isUnread: finished after the Host last saw it', () => {
   assert.equal(isUnread(run('a', { status: 'running', finished_at: null, seen_at: null }), true), false)
   // An older Host has no read state: no dots rather than every run lit.
   assert.equal(isUnread(run('a', { seen_at: undefined }), false), false)
-})
-
-test('recentRuns: last user activity first, within the window', () => {
-  const runs = [
-    run('old', { updated_at: iso(NOW - RECENT_WINDOW_MS - HOUR) }),
-    run('mid', { updated_at: iso(NOW - 5 * HOUR) }),
-    run('new', { updated_at: iso(NOW - HOUR), status: 'running', finished_at: null }),
-    // An agent turn finished just now, but the user touched it 2h ago: by activity.
-    run('agent', { updated_at: iso(NOW - 2 * HOUR), finished_at: iso(NOW - 60_000), seen_at: iso(NOW - 60_000) }),
-  ]
-  assert.deepEqual(recentRuns(runs, NOW, true).map((r) => r.id), ['new', 'agent', 'mid'])
-})
-
-test('recentRuns keeps an unread result whatever its age, and caps the rest', () => {
-  const stale = run('stale', {
-    updated_at: iso(NOW - RECENT_WINDOW_MS - 10 * HOUR),
-    finished_at: iso(NOW - 30 * 60_000),
-    seen_at: null,
-  })
-  const many = Array.from({ length: RECENT_MAX + 5 }, (_, i) => run(`r${i}`, { updated_at: iso(NOW - (i + 1) * 60_000) }))
-  const got = recentRuns([...many, stale], NOW, true)
-  assert.equal(got.length, RECENT_MAX)
-  assert.ok(got.some((r) => r.id === 'stale'), 'unread is never dropped')
-  assert.equal(got[got.length - 1].id, 'stale', 'still ordered by activity')
-  // Without read state it ages out like any other.
-  assert.ok(!recentRuns([...many, stale], NOW, false).some((r) => r.id === 'stale'))
-  // The input is left as it was.
-  assert.equal(many[0].id, 'r0')
 })
 
 test('agoParts picks the largest whole unit', () => {

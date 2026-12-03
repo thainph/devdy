@@ -1,174 +1,115 @@
-// Unit tests for lib/remoteDashboard.ts (Remote Controller first-tab dashboard).
+// Unit tests for lib/remoteDashboard.ts (Remote Controller first tab).
 // Run: node --test src/lib/__tests__/remoteDashboard.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import {
-  CARD_ROWS,
-  prNeedsReview,
-  projectRisk,
-  projectRisks,
-  prsWaiting,
-  runningSessions,
-  slackFetchedAt,
-  slackWaiting,
-  snapshotMilestones,
-  todosNeedingAction,
-} from '../remoteDashboard.ts'
+import { ASK_DETAIL_MAX, askOf, homeSections, isRunning, prNeedsReview } from '../remoteDashboard.ts'
 
-const ids = (list) => list.map((x) => x.id ?? x.key ?? x.projectId)
+const run = (id, extra = {}) => ({ id, status: 'running', created_at: '2026-12-03 10:00:00', ...extra })
+const done = (id, finished, extra = {}) =>
+  run(id, { status: 'done', finished_at: finished, seen_at: null, ...extra })
+const ask = (runId, tool = 'Bash', input = { command: 'ls' }) => ({
+  run_id: runId,
+  request_id: `${runId}-req`,
+  tool_name: tool,
+  tool_input: input,
+})
 
-test('runningSessions: running only, waiting-on-prompt first, then longest running', () => {
+test('isRunning: running and an issue run being prepared', () => {
+  assert.equal(isRunning({ status: 'running' }), true)
+  assert.equal(isRunning({ status: 'fetched' }), true)
+  assert.equal(isRunning({ status: 'done' }), false)
+})
+
+test('homeSections: asking runs lead Running in prompt order, then the longest running', () => {
   const runs = [
-    { id: 'new', status: 'running', created_at: '2026-12-03 10:00:00' },
-    { id: 'old', status: 'running', created_at: '2026-12-03 08:00:00' },
-    { id: 'done', status: 'done', created_at: '2026-12-03 07:00:00' },
-    { id: 'prep', status: 'fetched', created_at: '2026-12-03 09:00:00' },
-    { id: 'asks', status: 'running', created_at: '2026-12-03 11:00:00' },
+    run('new', { created_at: '2026-12-03 10:00:00' }),
+    run('old', { created_at: '2026-12-03 08:00:00' }),
+    run('prep', { status: 'fetched', created_at: '2026-12-03 09:00:00' }),
+    run('asks2'),
+    run('asks1'),
+    done('fin', '2026-12-03 09:00:00'),
   ]
-  const r = runningSessions(runs, new Set(['asks']))
-  assert.equal(r.total, 4)
-  assert.equal(r.top.length, CARD_ROWS)
-  assert.deepEqual(ids(r.top), ['asks', 'old', 'prep'])
+  const { running } = homeSections(runs, [ask('asks1'), ask('asks2')], {}, true)
+  assert.deepEqual(
+    running.map((r) => r.runId),
+    ['asks1', 'asks2', 'old', 'prep', 'new'],
+  )
+  assert.equal(running[0].ask.kind, 'permission')
+  assert.equal(running[2].ask, null)
 })
 
-test('slackWaiting: threads with unread messages, longest waiting first', () => {
-  const th = (id, new_count, updated_at, fetched_at = null) => ({ id, new_count, updated_at, fetched_at })
-  const list = [
-    th('read', 0, '2026-12-01T00:00:00Z'),
-    th('recent', 2, '2026-12-03T09:00:00Z', '2026-12-03T09:05:00Z'),
-    th('waiting', 1, '2026-12-02T09:00:00Z', '2026-12-03T08:00:00Z'),
-  ]
-  const r = slackWaiting(list)
-  assert.equal(r.total, 2)
-  assert.deepEqual(ids(r.top), ['waiting', 'recent'])
-  assert.equal(slackFetchedAt(list), Date.parse('2026-12-03T09:05:00Z'))
-  assert.equal(slackFetchedAt([th('x', 0, '', null)]), null)
+test('homeSections: one row per asking run (its head prompt only)', () => {
+  const reqs = [ask('a'), { ...ask('a', 'Edit', { file_path: '/x' }), request_id: 'a-2' }]
+  const { running } = homeSections([run('a')], reqs, {}, true)
+  assert.equal(running.length, 1)
+  assert.equal(running[0].ask.tool, 'Bash')
 })
 
-test('todosNeedingAction: overdue (most late first) then today by time; counts both', () => {
-  const td = (id, due_date, over = {}) => ({ id, done: false, due_date, created_at: '2026-11-01T00:00:00Z', ...over })
-  const todos = [
-    td('later', '2026-12-05'),
-    td('today-untimed', '2026-12-03'),
-    td('today-9', '2026-12-03', { due_time: '09:00' }),
-    td('late-1', '2026-12-02'),
-    td('late-5', '2026-11-28'),
-    td('done-late', '2026-11-01', { done: true }),
-    td('none', null),
-  ]
-  const r = todosNeedingAction(todos, '2026-12-03')
-  assert.equal(r.total, 4)
-  assert.equal(r.overdue, 2)
-  assert.equal(r.today, 2)
-  assert.deepEqual(ids(r.top), ['late-5', 'late-1', 'today-9'])
+test('homeSections: a worker asking shows under its conductor and opens the worker', () => {
+  const { running } = homeSections([run('cond')], [ask('w1')], { w1: 'cond' }, true)
+  assert.equal(running.length, 2)
+  assert.equal(running[0].runId, 'w1')
+  assert.equal(running[0].run.id, 'cond')
+  assert.equal(running[0].workerOf, 'cond')
+  assert.equal(running[1].runId, 'cond')
+  assert.equal(running[1].workerOf, null)
 })
 
-test('prsWaiting: the PR badge rule, updated-since-review first, drafts and bots last', () => {
-  const pr = (key, over = {}) => ({
-    key,
-    author_is_bot: false,
-    draft: false,
-    updated_at: '2026-12-02T00:00:00Z',
-    mapped: true,
-    existing_run_id: null,
-    updated_since_review: false,
-    ...over,
+test('homeSections: a prompt for an unknown run still gets a row', () => {
+  const { running } = homeSections([], [ask('ghost')], {}, true)
+  assert.equal(running.length, 1)
+  assert.equal(running[0].run, null)
+})
+
+test('homeSections: Unread = finished after last seen, not running, newest finish first', () => {
+  const runs = [
+    done('older', '2026-12-03 08:00:00'),
+    done('newer', '2026-12-03 09:00:00'),
+    done('seen', '2026-12-03 09:00:00', { seen_at: '2026-12-03 09:30:00' }),
+    done('failed', '2026-12-03 08:30:00', { status: 'failed' }),
+    // Running again after an unseen turn: Running only.
+    run('again', { finished_at: '2026-12-03 07:00:00', seen_at: null }),
+    // Asking with an unseen result: Running only.
+    done('asking', '2026-12-03 09:10:00'),
+  ]
+  const { running, unread } = homeSections(runs, [ask('asking')], {}, true)
+  assert.deepEqual(
+    unread.map((r) => r.id),
+    ['newer', 'failed', 'older'],
+  )
+  assert.deepEqual(
+    running.map((r) => r.runId),
+    ['asking', 'again'],
+  )
+})
+
+test('homeSections: without read state nothing is unread', () => {
+  assert.equal(homeSections([done('x', '2026-12-03 08:00:00')], [], {}, false).unread.length, 0)
+})
+
+test('askOf: a permission names the tool and its short command', () => {
+  assert.deepEqual(askOf(ask('r', 'Bash', { command: 'pnpm  test\n  --grep remote' })), {
+    kind: 'permission',
+    tool: 'Bash',
+    detail: 'pnpm test --grep remote',
   })
-  const items = [
-    pr('bot', { author_is_bot: true, updated_at: '2026-11-01T00:00:00Z' }),
-    pr('draft', { draft: true, updated_at: '2026-11-02T00:00:00Z' }),
-    pr('new'),
-    pr('older', { updated_at: '2026-12-01T00:00:00Z' }),
-    pr('reviewed', { existing_run_id: 'r1' }),
-    pr('updated', { existing_run_id: 'r2', updated_since_review: true }),
-    pr('unmapped', { mapped: false }),
-  ]
-  assert.equal(prNeedsReview(items[4]), false)
-  assert.equal(prNeedsReview(items[6]), false)
-  const r = prsWaiting(items)
-  assert.equal(r.total, 5)
-  assert.deepEqual(ids(r.top), ['updated', 'older', 'new'])
+  assert.deepEqual(askOf(ask('r', 'Edit', { file_path: 'src/a.ts', old_string: 'x' })).detail, 'src/a.ts')
+  assert.deepEqual(askOf(ask('r', 'mcp__x__y', null)), { kind: 'permission', tool: 'mcp__x__y', detail: '' })
+  const long = askOf(ask('r', 'Bash', { command: 'x'.repeat(200) })).detail
+  assert.equal(long.length, ASK_DETAIL_MAX)
+  assert.ok(long.endsWith('…'))
 })
 
-// ── Radar ───────────────────────────────────────────────────────────────────
-const NOW = new Date(2026, 11, 3, 12).getTime()
-const issue = (number, over = {}) => ({
-  repo: 'r',
-  number,
-  title: `Issue ${number}`,
-  htmlUrl: '',
-  updatedAt: new Date(NOW).toISOString(),
-  assignees: ['duc'],
-  startDate: null,
-  deadline: null,
-  status: 'In progress',
-  statusColor: null,
-  state: 'OPEN',
-  ...over,
-})
-const board = (...milestones) => ({ milestones })
-const ms = (title, over = {}) => ({ title, dueOn: null, openCount: 1, closedCount: 0, countsKnown: true, issues: [], ...over })
-
-test('projectRisk: an overdue issue is red with the issue and its assignee', () => {
-  const r = projectRisk(
-    { projectId: 'p', savedAt: 1, board: board(ms('v1', { issues: [issue(88, { deadline: '2026-11-30' })] })) },
-    NOW,
-  )
-  assert.equal(r.level, 'risk')
-  assert.equal(r.lateIssues, 1)
-  assert.deepEqual(r.reason, { kind: 'issue_overdue', number: 88, title: 'Issue 88', days: 3, assignee: 'duc' })
+test('askOf: a question carries its first question text', () => {
+  const q = askOf(ask('r', 'AskUserQuestion', { questions: [{ question: 'Which env?' }, { question: 'b' }] }))
+  assert.deepEqual(q, { kind: 'question', text: 'Which env?' })
+  assert.deepEqual(askOf(ask('r', 'AskUserQuestion', {})), { kind: 'question', text: '' })
 })
 
-test('projectRisk: an overdue milestone wins over an overdue issue', () => {
-  const r = projectRisk(
-    {
-      projectId: 'p',
-      savedAt: 1,
-      board: board(ms('v2', { dueOn: '2026-12-01', issues: [issue(1, { deadline: '2026-11-25' })] })),
-    },
-    NOW,
-  )
-  assert.equal(r.level, 'risk')
-  assert.deepEqual(r.reason, { kind: 'milestone_overdue', title: 'v2', days: 2 })
-})
-
-test('projectRisk: due soon is amber; nothing is ok; closed issues do not count', () => {
-  const soon = projectRisk(
-    { projectId: 'p', savedAt: 1, board: board(ms('v', { issues: [issue(5, { deadline: '2026-12-04' })] })) },
-    NOW,
-  )
-  assert.equal(soon.level, 'attention')
-  assert.deepEqual(soon.reason, { kind: 'issue_due_soon', number: 5, title: 'Issue 5', days: 1 })
-
-  const ok = projectRisk(
-    {
-      projectId: 'p',
-      savedAt: 1,
-      board: board(ms('v', { issues: [issue(6, { deadline: '2026-12-30' }), issue(7, { deadline: '2026-11-01', state: 'CLOSED' })] })),
-    },
-    NOW,
-  )
-  assert.equal(ok.level, 'ok')
-  assert.equal(ok.reason, null)
-})
-
-test('projectRisk / snapshotMilestones: unreadable boards and partial issues are tolerated', () => {
-  assert.deepEqual(snapshotMilestones(null), [])
-  assert.deepEqual(snapshotMilestones({ milestones: 'x' }), [])
-  const r = projectRisk({ projectId: 'p', savedAt: 1, board: board({ title: 'm', issues: [{ number: 3 }] }) }, NOW)
-  assert.ok(['ok', 'attention', 'risk'].includes(r.level))
-})
-
-test('projectRisks: red before amber, counts red and ok', () => {
-  const snaps = [
-    { projectId: 'amber', savedAt: 1, board: board(ms('v', { issues: [issue(1, { deadline: '2026-12-04' })] })) },
-    { projectId: 'ok', savedAt: 1, board: board(ms('v', { issues: [issue(2, { deadline: '2026-12-30' })] })) },
-    { projectId: 'red', savedAt: 1, board: board(ms('v', { issues: [issue(3, { deadline: '2026-12-01' })] })) },
-    { projectId: 'empty', savedAt: 1, board: null },
-  ]
-  const r = projectRisks(snaps, NOW)
-  assert.deepEqual(ids(r.top), ['red', 'amber'])
-  assert.equal(r.total, 2)
-  assert.equal(r.risk, 1)
-  assert.equal(r.ok, 2)
+test('prNeedsReview: mapped, never reviewed or new commits since', () => {
+  const pr = (o) => ({ mapped: true, existing_run_id: null, updated_since_review: false, ...o })
+  assert.equal(prNeedsReview(pr({})), true)
+  assert.equal(prNeedsReview(pr({ existing_run_id: 'r' })), false)
+  assert.equal(prNeedsReview(pr({ existing_run_id: 'r', updated_since_review: true })), true)
+  assert.equal(prNeedsReview(pr({ mapped: false })), false)
 })

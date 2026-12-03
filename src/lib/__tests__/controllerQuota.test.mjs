@@ -3,6 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  accountAbbr,
   ageParts,
   countdownParts,
   hasQuotaData,
@@ -11,6 +12,7 @@ import {
   quotaAccounts,
   quotaPill,
   quotaRefreshStep,
+  quotaStrip,
   sortByHeadroom,
   windowTone,
   worstTone,
@@ -177,4 +179,34 @@ test('a refresh the Host did not probe for, or refused, ends at the ack', () => 
   assert.equal(quotaRefreshStep('sent', { kind: 'ack', ok: false, refreshing: true }), 'idle')
   assert.equal(quotaRefreshStep('idle', { kind: 'frame', refreshing: false }), 'idle')
   assert.equal(quotaRefreshStep('idle', { kind: 'ack', ok: true, refreshing: true }), 'idle')
+})
+
+test('accountAbbr: two letters per account', () => {
+  assert.equal(accountAbbr('work-malme'), 'WM')
+  assert.equal(accountAbbr('personal'), 'PE')
+  assert.equal(accountAbbr('sora'), 'SO')
+  assert.equal(accountAbbr('Thai Nguyen'), 'TN')
+  assert.equal(accountAbbr('me.work@example.com'), 'MW')
+  assert.equal(accountAbbr('x'), 'X')
+  assert.equal(accountAbbr(''), '?')
+  assert.equal(accountAbbr('Codex', 'codex'), 'CX')
+})
+
+test('quotaStrip: one item per account with numbers, the one in use first', () => {
+  const strip = quotaStrip(quotaAccounts(input({ engine: 'codex' }), NOW))
+  assert.deepEqual(
+    strip.map((i) => [i.abbr, i.percent, i.tone, i.active]),
+    [
+      ['CX', 12, 'ok', true],
+      ['WO', 78, 'ok', false],
+      ['PE', 23, 'ok', false],
+      ['SO', 100, 'over', false],
+    ],
+  )
+  // The 5-hour window, else the week.
+  const weekOnly = input({ codexWindows: null, claudeAccounts: [{ id: 'w', label: 'w', active: true, windows: { week: win(40) } }] })
+  assert.deepEqual(
+    quotaStrip(quotaAccounts(weekOnly, NOW)).map((i) => i.percent),
+    [40],
+  )
 })

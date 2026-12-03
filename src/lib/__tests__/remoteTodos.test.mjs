@@ -5,7 +5,6 @@ import assert from 'node:assert/strict'
 import {
   activeDueChip,
   addDays,
-  countTodos,
   doneTodos,
   dueFromChip,
   filterByProject,
@@ -16,7 +15,10 @@ import {
   notePreview,
   searchTodos,
   splitTodoText,
+  todoFilterCounts,
+  todoFilterOf,
   todoGroup,
+  todosIn,
 } from '../remoteTodos.ts'
 
 const todo = (id, over = {}) => ({ id, text: id, done: false, created_at: '2026-10-01T00:00:00Z', ...over })
@@ -36,11 +38,10 @@ test('joinTodoText round-trips and needs a title', () => {
   assert.deepEqual({ title, note }, { title: 'T', note: 'n1\nn2' })
 })
 
-test('filterByProject and countTodos', () => {
+test('filterByProject', () => {
   const list = [todo('a', { project_id: 'p1' }), todo('b', { project_id: 'p2', done: true }), todo('c')]
   assert.deepEqual(filterByProject(list, null).map((t) => t.id), ['a', 'b', 'c'])
   assert.deepEqual(filterByProject(list, 'p2').map((t) => t.id), ['b'])
-  assert.deepEqual(countTodos(list), { active: 2, done: 1 })
 })
 
 test('todoGroup buckets against today', () => {
@@ -131,4 +132,24 @@ test('searchTodos matches every word in title + note, ignoring case and accents'
   assert.deepEqual(searchTodos(todos, 'token sua').map((t) => t.id), ['a'])
   assert.deepEqual(searchTodos(todos, 'relay').map((t) => t.id), ['b'])
   assert.deepEqual(searchTodos(todos, 'relay token'), [])
+})
+
+test('todo filters: today (overdue first) · next (dated, then undated) · done', () => {
+  const today = '2026-10-31'
+  const list = [
+    todo('n1'),
+    todo('t1', { due_date: today }),
+    todo('u2', { due_date: '2026-11-09' }),
+    todo('o1', { due_date: '2026-10-20' }),
+    todo('u1', { due_date: '2026-11-02' }),
+    todo('d1', { due_date: '2026-10-01', done: true, completed_at: '2026-10-02T00:00:00Z' }),
+    todo('n2'),
+  ]
+  assert.equal(todoFilterOf(list[3], today), 'today')
+  assert.equal(todoFilterOf(list[0], today), 'next')
+  assert.equal(todoFilterOf(list[5], today), 'done')
+  assert.deepEqual(todoFilterCounts(list, today), { today: 2, next: 4, done: 1 })
+  assert.deepEqual(todosIn(list, 'today', today).map((t) => t.id), ['o1', 't1'])
+  assert.deepEqual(todosIn(list, 'next', today).map((t) => t.id), ['u1', 'u2', 'n1', 'n2'])
+  assert.deepEqual(todosIn(list, 'done', today).map((t) => t.id), ['d1'])
 })

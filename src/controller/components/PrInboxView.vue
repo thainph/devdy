@@ -1,10 +1,15 @@
 <script setup lang="ts">
 /**
- * PR tab of the phone Controller: the desktop PR Inbox — the PRs waiting for
- * the user's review — with a search, a "hide bots" switch and, per PR, the
- * desktop's Review / Re-review actions. Tapping a row opens its review session,
- * or else the PR on GitHub (`rowTap`); starting a review stays on the button.
- * One status chip per row; repo #number · @author · age share one meta line.
+ * PR tab of the phone Controller (mockup P20): the desktop PR Inbox — the PRs
+ * waiting for the user's review — filtered To review · Reviewing · Reviewed
+ * (with counts; the choice is kept on this device), with a search and a
+ * "hide bots" switch.
+ *
+ * A row tap always opens the PR on GitHub. Only the AI button on the right
+ * reaches a session: AI review starts one, Review again re-reviews after new
+ * commits, View session opens a running or finished one; a repo Devdy does not
+ * know gets none. A short note line says what stands out (draft, new commits,
+ * being reviewed, reviewed when).
  *
  * Backend-agnostic like the other controller views: the list comes in as a
  * prop (the review run's live status from the run list); actions go out as
@@ -13,22 +18,31 @@
  */
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ExternalLink, Loader2 } from 'lucide-vue-next'
-import { Banner, Button } from '@/components/ui'
+import { ExternalLink, Loader2, RefreshCw, Sparkles } from 'lucide-vue-next'
+import { Banner } from '@/components/ui'
 import { relativeAge } from '@/lib/itemText'
-import { isSafeExternalUrl, rowTap, type RowTap } from '@/lib/remoteRowTap'
+import { parseHostTime } from '@/lib/remoteInbox'
+import { rowTap } from '@/lib/remoteRowTap'
 import {
+  PR_FILTERS,
   botCount,
   filterPrs,
   prAction,
+  prCounts,
+  prFilterOf,
+  prNote,
   prReviewState,
   reviewRunStatus,
   type PrAction,
+  type PrFilterTab,
+  type PrNote,
   type PrReviewState,
 } from '@/lib/remotePrInbox'
 import ControllerErrorBanner from './ControllerErrorBanner.vue'
+import CountFilter, { type CountFilterOption } from './CountFilter.vue'
 import ListState from './ListState.vue'
 import SearchField from './SearchField.vue'
+import { useStoredChoice } from '../composables/useStoredChoice'
 import type { PrInboxInfo, RunInfo } from '../protocol'
 
 const props = defineProps<{
@@ -62,6 +76,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
+const filter = useStoredChoice<PrFilterTab>('devdy.controller.prFilter', PR_FILTERS, 'need')
 const query = ref('')
 
 // Hiding bots is a reading choice of this phone, like the desktop's.
@@ -90,31 +105,68 @@ const bots = computed(() =>
 )
 const searching = computed(() => query.value.trim().length > 0)
 
+const runsById = computed(() => new Map(props.runs.map((r) => [r.id, r])))
+
 interface Row {
   pr: PrInboxInfo
   state: PrReviewState
   action: PrAction
-  tap: RowTap
+  url: string | null
+  note: PrNote | null
 }
-const rows = computed<Row[]>(() =>
+const allRows = computed<Row[]>(() =>
   shown.value.map((pr) => {
     const state = prReviewState(pr, reviewRunStatus(pr, props.runs))
-    return { pr, state, action: prAction(state, !!props.busy[pr.key]), tap: rowTap(pr) }
+    const tap = rowTap(pr)
+    return {
+      pr,
+      state,
+      action: prAction(state, !!props.busy[pr.key]),
+      url: tap.kind === 'external' ? tap.url : null,
+      note: prNote(pr, state),
+    }
   }),
 )
+const rows = computed(() => allRows.value.filter((row) => prFilterOf(row.state) === filter.value))
 
-const STATE_TONES: Record<PrReviewState, string> = {
-  unmapped: 'border-border bg-secondary text-muted-foreground',
-  not_reviewed: 'border-primary/40 bg-primary/10 text-primary',
-  running: 'border-warning/40 bg-warning/10 text-warning',
-  reviewed: 'border-success/40 bg-success/10 text-success',
-  updated: 'border-destructive/40 bg-destructive/10 text-destructive',
+const filterOptions = computed<CountFilterOption<PrFilterTab>[]>(() => {
+  const counts = props.items ? prCounts(allRows.value.map((row) => row.state)) : null
+  return PR_FILTERS.map((value) => ({
+    value,
+    label: t(`controller.prs.filter.${value}`),
+    count: counts ? counts[value] : null,
+    tone: value === 'need' ? 'warning' : undefined,
+  }))
+})
+
+/** A Host time as the compact age ("2h"). */
+function hostAge(ts: string | null | undefined): string | null {
+  const ms = parseHostTime(ts)
+  return ms === null ? null : relativeAge(new Date(ms).toISOString())
 }
-const CHIP_MUTED = 'border-border bg-secondary text-muted-foreground'
 
-function onCard(row: Row): void {
-  if (row.tap.kind === 'open') emit('open', row.tap.runId)
-  else if (row.tap.kind === 'external') window.open(row.tap.url, '_blank', 'noopener')
+/** The note line's words; with no note, the tap hint. */
+function noteText(row: Row): string {
+  const run = row.pr.existing_run_id ? runsById.value.get(row.pr.existing_run_id) : undefined
+  switch (row.note) {
+    case 'running': {
+      const since = hostAge(run?.updated_at ?? run?.created_at)
+      return since ? t('controller.prs.note.runningSince', { age: since }) : t('controller.prs.note.running')
+    }
+    case 'reviewed': {
+      const done = hostAge(run?.finished_at)
+      return done ? t('controller.prs.note.reviewedAgo', { age: done }) : t('controller.prs.note.reviewed')
+    }
+    case null:
+      return t('controller.prs.tapToOpen')
+    default:
+      return t(`controller.prs.note.${row.note}`)
+  }
+}
+
+const NOTE_TONES: Partial<Record<PrNote, string>> = {
+  updated: 'text-info',
+  running: 'text-success',
 }
 
 function onAction(row: Row): void {
@@ -123,9 +175,11 @@ function onAction(row: Row): void {
   else if (row.action === 'view' && row.pr.existing_run_id) emit('open', row.pr.existing_run_id)
 }
 
-function openOnGitHub(pr: PrInboxInfo): void {
-  if (isSafeExternalUrl(pr.html_url)) window.open(pr.html_url, '_blank', 'noopener')
-}
+const emptyText = computed(() => {
+  if (searching.value) return t('controller.prs.noResults')
+  if (!shown.value.length) return t('controller.prs.empty')
+  return t('controller.prs.emptyFilter', { name: t(`controller.prs.filter.${filter.value}`) })
+})
 </script>
 
 <template>
@@ -142,6 +196,8 @@ function openOnGitHub(pr: PrInboxInfo): void {
           : t('controller.prs.accountsFailed', { accounts: failedAccounts.join(', ') })
       }}
     </Banner>
+
+    <CountFilter v-model="filter" :options="filterOptions" :label="t('controller.prs.filterLabel')" />
 
     <SearchField
       v-model="query"
@@ -170,74 +226,67 @@ function openOnGitHub(pr: PrInboxInfo): void {
         :failed="items === null && failed"
         :loading="items === null || (!items.length && refreshing && !fetchedAt)"
         :empty="!rows.length"
-        :empty-text="searching ? t('controller.prs.noResults') : t('controller.prs.empty')"
+        :empty-text="emptyText"
         @retry="emit('retry')"
       >
-        <div class="ui-card overflow-hidden rounded-xl border border-border bg-card">
+        <div class="ui-card overflow-hidden rounded-xl border border-border bg-card divide-y divide-border/60">
           <div
             v-for="row in rows"
             :key="row.pr.key"
-            class="px-3 pt-2.5 pb-1.5 border-b border-border/60 last:border-b-0 transition-colors"
-            :class="row.tap.kind !== 'none' && 'cursor-pointer hover:bg-accent/50 active:bg-accent'"
-            @click="onCard(row)"
+            class="flex items-center transition-colors"
+            :class="row.url && 'hover:bg-accent/50 active:bg-accent'"
           >
-            <div class="flex items-center gap-2 text-meta text-muted-foreground">
-              <span class="shrink-0 rounded-full border px-1.5 py-px text-meta leading-4" :class="STATE_TONES[row.state]">
-                {{ t(`controller.prs.state.${row.state}`) }}
+            <component
+              :is="row.url ? 'a' : 'div'"
+              :href="row.url ?? undefined"
+              :target="row.url ? '_blank' : undefined"
+              :rel="row.url ? 'noopener noreferrer' : undefined"
+              class="block min-w-0 flex-1 rounded-sm py-2.5 pl-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              :class="row.action === 'none' && 'pr-3'"
+            >
+              <span class="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <span class="min-w-0 flex-1 truncate" :title="`${row.pr.owner}/${row.pr.repo} #${row.pr.number}`">
+                  {{ row.pr.repo }} #{{ row.pr.number }} · @{{ row.pr.author_login }}<template v-if="row.pr.author_is_bot"> · bot</template>
+                </span>
+                <span class="shrink-0 tabular-nums">{{ relativeAge(row.pr.updated_at) }}</span>
               </span>
-              <span class="min-w-0 flex-1 truncate" :title="`${row.pr.owner}/${row.pr.repo} #${row.pr.number}`">
-                {{ row.pr.repo }} #{{ row.pr.number }} · @{{ row.pr.author_login }}<template v-if="row.pr.author_is_bot"> · bot</template>
-              </span>
-              <span class="shrink-0 tabular-nums">{{ relativeAge(row.pr.updated_at) }}</span>
-            </div>
-            <!-- Keyboard twin of the row tap. -->
-            <p
-              class="mt-1 line-clamp-2 text-sm font-medium break-words rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              :role="row.tap.kind !== 'none' ? 'button' : undefined"
-              :tabindex="row.tap.kind !== 'none' ? 0 : undefined"
-              @keydown.enter.prevent="onCard(row)"
-              @keydown.space.prevent="onCard(row)"
-            >{{ row.pr.title }}</p>
-            <p v-if="row.state === 'unmapped'" class="mt-1 text-meta text-muted-foreground">
-              {{ t('controller.prs.unmappedHint') }}
-            </p>
-
-            <div class="mt-1 flex min-h-11 items-center gap-2">
-              <span v-if="row.pr.draft" class="shrink-0 text-meta text-muted-foreground">{{ t('controller.prs.draft') }}</span>
-              <!-- The project only says something when the list spans several. -->
+              <span class="mt-0.5 line-clamp-2 text-sm font-medium break-words">{{ row.pr.title }}</span>
               <span
-                v-if="projectId === null && row.pr.project_name"
-                class="min-w-0 max-w-40 truncate rounded-full border px-1.5 py-px text-meta leading-4"
-                :class="CHIP_MUTED"
+                class="mt-1 flex min-w-0 items-center gap-1 text-2xs"
+                :class="(row.note && NOTE_TONES[row.note]) || 'text-subtle-foreground'"
               >
-                {{ row.pr.project_name }}
+                <RefreshCw v-if="row.note === 'updated'" class="h-3 w-3 shrink-0" :stroke-width="2" />
+                <ExternalLink v-else-if="row.url" class="h-3 w-3 shrink-0" :stroke-width="2" />
+                <span class="truncate">{{ noteText(row) }}</span>
               </span>
-              <span class="flex-1" />
-              <!-- 36px tall, ::before pads it to a 44px touch target. -->
-              <Button
-                v-if="row.action !== 'none'"
-                :variant="row.action === 'review' || (row.action === 'review_again' && row.state === 'updated') ? 'primary' : 'outline'"
-                size="sm"
-                class="relative h-9 shrink-0 before:absolute before:inset-x-0 before:-inset-y-1"
-                :disabled="row.action === 'starting'"
-                @click.stop="onAction(row)"
+            </component>
+
+            <!-- The only way into a session. 36px tall, ::before pads it to 44px. -->
+            <button
+              v-if="row.action !== 'none'"
+              type="button"
+              class="relative mx-3 inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-default before:absolute before:inset-x-0 before:-inset-y-1"
+              :class="row.action === 'view'
+                ? 'border-border bg-card/70 text-foreground hover:bg-accent'
+                : 'border-primary/45 bg-primary/10 text-primary hover:bg-primary/15'"
+              :disabled="row.action === 'starting'"
+              @click="onAction(row)"
+            >
+              <Loader2 v-if="row.action === 'starting'" class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
+              <span
+                v-else-if="row.action === 'view' && row.state === 'running'"
+                class="inline-flex h-4 items-center gap-1 rounded-full bg-success/15 px-1.5 text-2xs font-semibold text-success"
               >
-                <Loader2 v-if="row.action === 'starting'" class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
-                {{ t(`controller.prs.action.${row.action}`) }}
-              </Button>
-              <button
-                v-if="row.pr.html_url"
-                type="button"
-                class="-mr-2.5 grid h-11 w-11 shrink-0 cursor-pointer place-items-center rounded-lg text-muted-foreground hover:text-foreground active:bg-accent"
-                :title="t('controller.prs.openOnGitHub')"
-                :aria-label="t('controller.prs.openOnGitHub')"
-                @click.stop="openOnGitHub(row.pr)"
-              >
-                <ExternalLink class="h-4 w-4" :stroke-width="2" />
-              </button>
-            </div>
+                <span class="h-1.5 w-1.5 rounded-full bg-success motion-safe:animate-pulse" />
+                AI
+              </span>
+              <RefreshCw v-else-if="row.action === 'review_again'" class="h-3.5 w-3.5" :stroke-width="2" />
+              <Sparkles v-else class="h-3.5 w-3.5" :stroke-width="2" />
+              {{ t(`controller.prs.action.${row.action}`) }}
+            </button>
           </div>
         </div>
+        <p class="pt-3 text-center text-xs text-subtle-foreground">{{ t('controller.prs.tapHint') }}</p>
       </ListState>
     </main>
   </div>

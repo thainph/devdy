@@ -1,13 +1,14 @@
 <script setup lang="ts">
 /**
- * One note on the phone Controller (spec §2.B2): View renders the Markdown,
- * Edit is a plain title / project / Markdown form with Delete and Save. A new
- * note (`noteId` null) opens straight in Edit; an existing one is fetched in
- * full (`note_get` — the list only has previews) and shows a spinner meanwhile.
+ * Edit one note on the phone Controller (spec §2.B2): a plain title / project /
+ * Markdown form with Delete and Save. Reading a note is its detail view (P22);
+ * this screen opens from the detail's Edit, or blank for a new note (`noteId`
+ * null). The note is normally loaded already; a spinner covers a refetch.
  *
  * Writes go through the `save` / `remove` props so the editor only moves on
  * once the Host accepted them. A save sends only the fields changed since the
- * user entered Edit. A new note stays open under the id the Host's ack carries.
+ * editor opened, then reports `saved` (a new note: with the id the Host's ack
+ * carries, so the parent can show it).
  *
  * Save (in Edit) and the "⋯" menu (Delete) sit in the header, and the screen
  * follows the visual viewport, so neither is ever under the soft keyboard (P8).
@@ -68,7 +69,6 @@ const props = defineProps<{
   defaultProjectId: string
   busy: boolean
   error: string | null
-  renderText: (md: string) => string
   /** Resolves to the note as stored, or null when refused. */
   save: (input: NoteSave) => Promise<NoteInfo | null>
   remove: (id: string) => Promise<boolean>
@@ -78,6 +78,10 @@ const emit = defineEmits<{
   /** Fetch the note again after a failure. */
   retry: []
   back: []
+  /** Stored; `isNew` = it was a new note, now under the id the Host gave it. */
+  saved: [isNew: boolean]
+  /** Deleted on the Host. */
+  deleted: []
   'clear-error': []
 }>()
 
@@ -86,13 +90,12 @@ const shellStyle = useViewportShellStyle()
 
 /** What the note holds on the Host as far as we know (updated on save). */
 const shown = ref({ title: '', content: '', projectId: '' })
-const mode = ref<'view' | 'edit'>('view')
 const title = ref('')
 const content = ref('')
 const projectId = ref('')
 const confirmingDelete = ref(false)
 const localError = ref<string | null>(null)
-/** The note as it was when the user entered Edit: what a save diffs against. */
+/** The note as it was when the editor opened: what a save diffs against. */
 const base = ref<NoteInfo | null>(null)
 
 const isNew = computed(() => props.noteId === null)
@@ -110,9 +113,8 @@ watch(
     }
     // A refresh of the note being edited (a reconnect re-fetches it) must not
     // wipe the draft.
-    if (note && prev && note.id === prev.id && mode.value === 'edit') return
-    mode.value = isNew.value && !note ? 'edit' : 'view'
-    base.value = null
+    if (note && prev && note.id === prev.id) return
+    base.value = note
     // Restore any saved draft when opening a new note.
     if (isNew.value) {
       const draft = readDraft(null)
@@ -128,9 +130,8 @@ watch(
   { immediate: true },
 )
 
-// Persist edits as a draft while in edit mode.
-watch([title, content, projectId, mode], ([t0, c, p, m]) => {
-  if (m !== 'edit') return
+// Persist edits as a draft.
+watch([title, content, projectId], ([t0, c, p]) => {
   writeDraft(props.noteId, { title: t0, content: c, projectId: p })
 })
 
@@ -142,19 +143,8 @@ function resetForm(): void {
   localError.value = null
 }
 
-function setMode(next: 'view' | 'edit'): void {
-  if (next === mode.value) return
-  // Leaving Edit without saving drops the draft, like Cancel.
-  if (next === 'view') {
-    clearDraft(props.noteId)
-    resetForm()
-  } else base.value = props.note
-  mode.value = next
-}
-
 /** True when the user has edits that differ from the last saved state. */
 const hasUnsavedEdits = computed(() => {
-  if (mode.value !== 'edit') return false
   return (
     title.value !== shown.value.title ||
     content.value !== shown.value.content ||
@@ -190,13 +180,6 @@ const heading = computed(() =>
     ? noteDisplayTitle(shown.value) || t('controller.notes.untitled')
     : t('controller.notes.newNote'),
 )
-const projectName = computed(() => props.projects.find((p) => p.id === shown.value.projectId)?.name ?? '')
-const body = computed(() => {
-  // The title is the heading already; render it on top only when it is not
-  // repeated as the first line of the body.
-  const { title: t0, content: c } = shown.value
-  return t0.trim() && !c.trimStart().startsWith(`# ${t0.trim()}`) ? `# ${t0.trim()}\n\n${c}` : c
-})
 
 async function submit(): Promise<void> {
   if (props.busy) return
@@ -215,16 +198,13 @@ async function submit(): Promise<void> {
   })
   if (!stored) return
   clearDraft(props.noteId)
-  // A new note stays open under its new id (the parent's store adopts it); an
+  // A new note goes on under its new id (the parent's store adopts it); an
   // id-less ack from an older Host can only send us back to the list.
   if (wasNew && !stored.id) {
     emit('back')
     return
   }
-  base.value = null
-  shown.value = { title: stored.title, content: stored.content, projectId: stored.project_id ?? '' }
-  resetForm()
-  mode.value = 'view'
+  emit('saved', wasNew)
 }
 
 /** Confirmed in the sheet; the sheet stays (busy) until the Host answers. */
@@ -234,7 +214,7 @@ async function onDelete(): Promise<void> {
   confirmingDelete.value = false
   if (ok) {
     clearDraft(props.noteId)
-    emit('back')
+    emit('deleted')
   }
 }
 
@@ -253,19 +233,7 @@ function clearBanner(): void {
           <ChevronLeft class="h-5 w-5" :stroke-width="2" />
         </HeaderButton>
       </template>
-      <div v-if="note" class="ui-segmented flex shrink-0 gap-0.5 rounded-lg border border-border bg-card p-0.5">
-        <button
-          v-for="m in (['view', 'edit'] as const)"
-          :key="m"
-          class="rounded-md px-2.5 py-1 text-xs transition-colors cursor-pointer"
-          :class="mode === m ? 'is-active bg-secondary font-semibold text-foreground' : 'text-muted-foreground'"
-          @click="setMode(m)"
-        >
-          {{ t(`controller.notes.${m}`) }}
-        </button>
-      </div>
       <EditorHeaderActions
-        :no-save="mode !== 'edit'"
         :saving="busy"
         :delete-label="note ? t('controller.notes.delete') : undefined"
         @save="submit"
@@ -299,17 +267,6 @@ function clearBanner(): void {
         {{ t('controller.data.loadFailed') }}
         <Button variant="outline" size="sm" @click="emit('retry')">{{ t('controller.data.retry') }}</Button>
       </div>
-      <template v-else-if="mode === 'view'">
-        <span
-          v-if="projectName"
-          class="mb-2 inline-block rounded-full border border-border bg-secondary px-1.5 py-px text-2xs text-muted-foreground"
-        >
-          {{ projectName }}
-        </span>
-        <div v-if="body.trim()" class="markdown-output text-sm leading-relaxed text-foreground" v-html="renderText(body)" />
-        <p v-else class="py-10 text-center text-sm text-subtle-foreground">{{ t('controller.notes.emptyBody') }}</p>
-      </template>
-
       <form v-else class="flex min-h-full flex-col" @submit.prevent="submit">
         <label class="mb-3 block">
           <span class="mb-1 block text-meta text-muted-foreground">{{ t('controller.notes.titleLabel') }}</span>

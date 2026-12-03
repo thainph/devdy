@@ -5,11 +5,6 @@
     "hostRejected": "Host rejected the command.",
     "hostRejectedReason": "Host rejected the command: {reason}"
   },
-  "planBar": {
-    "noPlanData": "no plan data",
-    "soon": "soon",
-    "accountActive": "Claude — {label} (this run)"
-  },
   "composer": {
     "imageTooLarge": "Image is too large (max {size}MB).",
     "fileTooLarge": "File is too large (max {size}MB).",
@@ -162,7 +157,8 @@
     "note": "Notes",
     "project": "Setting",
     "pr": "PRs",
-    "more": "More"
+    "more": "More",
+    "mentions": "Mentions"
   },
   "conductor": {
     "workers": "Workers",
@@ -187,8 +183,6 @@
   },
   "inbox": {
     "title": "Inbox",
-    "waiting": "Waiting for you · {count}",
-    "nothingWaiting": "Nothing is waiting for you.",
     "finishedOk": "finished {ago}",
     "finishedFailed": "failed {ago}",
     "unread": "New",
@@ -196,10 +190,6 @@
     "alreadyHandled": "Already handled on the desktop.",
     "notRemembered": "Allowed this once — Always could not be saved for this tool.",
     "onceOnly": "This prompt can only be answered once (no Always).",
-    "recent": "Recent sessions",
-    "noneRecent": "No session you worked on in the last 3 days.",
-    "activeAgo": "you {ago}",
-    "running": "running",
     "cancelledAgo": "stopped {ago}",
     "workers": "{count} worker | {count} workers",
     "workersRunning": "{count} worker ({running} running) | {count} workers ({running} running)",
@@ -258,13 +248,13 @@
     "title": "More",
     "notes": "Notes",
     "settings": "Settings",
-    "mentions": "GitHub Mentions",
     "slack": "Slack Threads",
     "groups": {
       "work": "Work",
       "track": "Monitor"
     },
-    "settingsHint": "Device · project"
+    "settingsHint": "Device · project",
+    "todo": "Todo"
   },
   "confirm": {
     "disconnect": "Disconnect?",
@@ -277,16 +267,27 @@
   },
   "todo": {
     "title": "Todo",
-    "active": "Active · {count}",
-    "done": "Done · {count}",
-    "groups": {
-      "overdue": "Overdue",
+    "filterLabel": "Show todos",
+    "filter": {
       "today": "Today",
-      "upcoming": "Upcoming",
+      "next": "Upcoming",
+      "done": "Done"
+    },
+    "empty": {
+      "today": "Nothing due today.",
+      "next": "Nothing upcoming.",
+      "done": "Nothing done yet."
+    },
+    "overdueBy": "Overdue {days} day | Overdue {days} days",
+    "doneOn": "Done {date}",
+    "doneNoDate": "Done",
+    "hasNote": "Has a note",
+    "edit": "Edit",
+    "noNote": "No note.",
+    "reopen": "Reopen",
+    "groups": {
       "none": "No due date"
     },
-    "empty": "Nothing to do here.",
-    "emptyDone": "No finished todos.",
     "add": "New todo",
     "markDone": "Mark as done",
     "markOpen": "Mark as not done",
@@ -325,10 +326,18 @@
     "clearSearch": "Clear search",
     "empty": "No notes yet.",
     "noResults": "No note matches that.",
+    "filterLabel": "Show notes",
+    "filter": {
+      "week": "7 days",
+      "month": "30 days",
+      "all": "All"
+    },
+    "emptyFilter": "No note edited in this period.",
+    "editedAgo": "Edited {age} ago",
+    "editedJustNow": "Edited just now",
     "untitled": "Untitled",
     "add": "New note",
     "newNote": "New note",
-    "view": "View",
     "edit": "Edit",
     "titleLabel": "Title",
     "titlePlaceholder": "Title",
@@ -458,17 +467,19 @@
     "fetchedAt": "Updated {age}",
     "empty": "No GitHub mentions.",
     "noResults": "No mentions match.",
-    "openOnGitHub": "Open on GitHub",
-    "checkAi": "Check with AI",
+    "filterLabel": "Show mentions",
+    "filter": {
+      "reply": "To reply",
+      "fyi": "FYI",
+      "done": "Done"
+    },
+    "emptyFilter": "Nothing in {name}.",
+    "tapToOpen": "Tap to open on GitHub",
+    "ai": "AI",
     "viewSession": "View session",
     "starting": "Starting…",
     "accountsFailed": "Could not fetch for: {accounts}.",
     "fetchFailed": "Could not fetch from GitHub.",
-    "category": {
-      "reply": "Needs reply",
-      "fyi": "FYI",
-      "done": "Done"
-    },
     "errors": {
       "in_flight": "Already starting a session for this mention — it opens when ready.",
       "unavailable": "Only an issue or a pull request can be checked with AI.",
@@ -504,22 +515,30 @@
     "fetchedAt": "Updated {age}",
     "empty": "No PRs waiting for your review.",
     "noResults": "No PRs match.",
-    "draft": "Draft",
-    "openOnGitHub": "Open on GitHub",
-    "unmappedHint": "This repo is not in a Devdy project — add it on the desktop to review here.",
+    "filterLabel": "Show PRs",
+    "filter": {
+      "need": "To review",
+      "running": "Reviewing",
+      "reviewed": "Reviewed"
+    },
+    "emptyFilter": "No PR in {name}.",
+    "tapToOpen": "Tap to open on GitHub",
+    "tapHint": "Tap a PR to open it on GitHub",
+    "note": {
+      "draft": "Draft",
+      "updated": "New commits since the review",
+      "running": "AI is reviewing",
+      "runningSince": "AI is reviewing · {age}",
+      "reviewed": "Reviewed",
+      "reviewedAgo": "Reviewed {age}",
+      "unmapped": "Repo not in Devdy yet"
+    },
     "fetchFailed": "Could not fetch from GitHub — showing the last list.",
     "accountsFailed": "Could not fetch for: {accounts}. Some PRs may be missing.",
-    "state": {
-      "unmapped": "Not in Devdy",
-      "not_reviewed": "Not reviewed",
-      "running": "Reviewing",
-      "reviewed": "Reviewed",
-      "updated": "Updated since review"
-    },
     "action": {
-      "review": "Review",
+      "review": "AI review",
       "starting": "Starting…",
-      "view": "View review",
+      "view": "View session",
       "review_again": "Re-review"
     },
     "errors": {
@@ -613,72 +632,25 @@
       "m": "{m} min"
     },
     "noData": "No usage captured yet.",
-    "forecast": "runs out ~{time} at this pace"
+    "forecast": "runs out ~{time} at this pace",
+    "strip": "Quota (5 h): {list}"
   },
   "home": {
-    "needNow": "Needs you now",
-    "jumpTo": "Go to {name}",
-    "updated": "updated {ago}",
-    "seeAll": "See all",
-    "seeAllCount": "See all ({count})",
-    "tiles": {
-      "pending": "waiting approval",
-      "slack": "Slack waiting",
-      "overdue": "overdue todos",
-      "pr": "PRs to review",
-      "risk": "projects at risk"
-    },
     "running": {
-      "title": "Running sessions",
+      "title": "Running",
       "empty": "No session is running.",
-      "open": "Open",
-      "viewRequest": "View request",
-      "awaiting": "waiting approval",
       "workers": "{count} worker | {count} workers"
     },
-    "slack": {
-      "title": "Slack waiting for you",
-      "empty": "No thread has unread messages.",
-      "newCount": "{count} new",
-      "open": "Open"
+    "unread": {
+      "title": "Unread",
+      "empty": "Nothing unread."
     },
-    "todo": {
-      "title": "Todos to handle",
-      "empty": "Nothing overdue or due today.",
-      "late": "{days} day late | {days} days late",
-      "today": "today",
-      "todayAt": "today {time}",
-      "done": "Done"
-    },
-    "pr": {
-      "title": "PRs waiting for your review",
-      "empty": "No PR is waiting for your review.",
-      "review": "AI review",
-      "reviewAgain": "Review again",
-      "newCommits": "new commits",
-      "draft": "draft",
-      "bot": "bot"
-    },
-    "risk": {
-      "title": "Projects at risk",
-      "openRadar": "Open Delivery Radar",
-      "radar": "Radar",
-      "ok": "{count} project on track | {count} projects on track",
-      "level": {
-        "risk": "Late risk",
-        "attention": "Needs attention"
-      },
-      "reason": {
-        "milestone_overdue": "Milestone {title} is {days} day late | Milestone {title} is {days} days late",
-        "milestone_lag": "{title}: {elapsed}% of the time used, {closed}% closed",
-        "issue_overdue": "#{number} {days} day late | #{number} {days} days late",
-        "issue_overdue_by": "#{number} {days} day late ({'@'}{who}) | #{number} {days} days late ({'@'}{who})",
-        "issue_due_soon": "#{number} due in {days} day | #{number} due in {days} days",
-        "issue_due_today": "#{number} due today",
-        "issue_not_started": "#{number} not started yet",
-        "issue_stale": "#{number} not updated for a while",
-        "milestone_at_risk": "{title}: issues late or due after the milestone"
-      }
+    "ask": {
+      "permission": "Waiting approval · {what}",
+      "question": "Claude is asking: {text}",
+      "questionBare": "Claude has a question",
+      "review": "Review",
+      "answer": "Answer"
     }
   }
 }

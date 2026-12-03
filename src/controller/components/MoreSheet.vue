@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
  * "More" bottom sheet — opened from the fifth tab-bar slot.
- * Grouped (mockup P11): Work (Notes if the host has data, then the gated work
- * screens) · Monitor (the gated monitoring screens) · Settings last, also
+ * Grouped (mockup P11, P18): Work (Todo and Notes if the host has data, then
+ * the gated work screens) · Monitor (the gated monitoring screens) · Settings last, also
  * reachable from the gear in the sheet header. Gated entries come in
  * `extraEntries`, each tagged with its group.
  *
@@ -11,7 +11,7 @@
  */
 import { computed, type Component } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ChevronRight, FileText, Settings2 } from 'lucide-vue-next'
+import { CheckSquare, ChevronRight, FileText, Settings2 } from 'lucide-vue-next'
 import HeaderButton from './HeaderButton.vue'
 import type { ControllerTab } from './BottomTabBar.vue'
 import ControllerSheet from './ControllerSheet.vue'
@@ -21,6 +21,8 @@ export interface MoreEntry {
   icon: Component
   label: string
   badge?: number
+  /** Badge colour: warning (the default) or destructive (overdue). */
+  badgeTone?: 'warning' | 'destructive'
   tab: ControllerTab
   /** Which group of the sheet it sits in. */
   group: MoreGroup
@@ -31,6 +33,8 @@ const GROUPS: MoreGroup[] = ['work', 'track']
 
 const props = defineProps<{
   hasData: boolean
+  /** Overdue todos (the Todo entry's badge). */
+  overdueCount?: number
   /** Additional entries registered by future features. */
   extraEntries?: MoreEntry[]
 }>()
@@ -45,6 +49,10 @@ const { t } = useI18n()
 const groups = computed(() => {
   const list: MoreEntry[] = []
   if (props.hasData) {
+    list.push({
+      id: 'todo', icon: CheckSquare, label: t('controller.more.todo'), tab: 'todo', group: 'work',
+      badge: props.overdueCount, badgeTone: 'destructive',
+    })
     list.push({ id: 'note', icon: FileText, label: t('controller.more.notes'), tab: 'note', group: 'work' })
   }
   if (props.extraEntries) list.push(...props.extraEntries)
@@ -85,7 +93,8 @@ function pick(entry: MoreEntry): void {
             <span class="flex-1">{{ entry.label }}</span>
             <span
               v-if="entry.badge && entry.badge > 0"
-              class="shrink-0 min-w-5 h-5 px-1.5 rounded-full bg-warning text-2xs leading-5 text-warning-foreground text-center tabular-nums"
+              class="shrink-0 min-w-5 h-5 px-1.5 rounded-full text-2xs leading-5 text-center tabular-nums"
+              :class="entry.badgeTone === 'destructive' ? 'bg-destructive text-destructive-foreground' : 'bg-warning text-warning-foreground'"
             >
               {{ entry.badge > 99 ? '99+' : entry.badge }}
             </span>

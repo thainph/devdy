@@ -37,7 +37,10 @@ export function joinTodoText(title: string, note: string): string {
   return n ? `${t}\n${n}` : t
 }
 
-export type TodoTab = 'active' | 'done'
+/** The Todo list's filter (mockup P21): due today or overdue · later or no
+ * due date · done. */
+export type TodoFilter = 'today' | 'next' | 'done'
+export const TODO_FILTERS: readonly TodoFilter[] = ['today', 'next', 'done']
 
 /** Todos in `projectId` (null = every project). */
 export function filterByProject<T extends TodoLike>(todos: T[], projectId: string | null): T[] {
@@ -65,12 +68,6 @@ function foldText(s: string): string {
     .toLowerCase()
 }
 
-/** Open / done counts for the segmented control. */
-export function countTodos(todos: TodoLike[]): Record<TodoTab, number> {
-  let done = 0
-  for (const t of todos) if (t.done) done += 1
-  return { active: todos.length - done, done }
-}
 
 /** Sections of the open list, in display order. `upcoming` holds dated todos
  * past today so a future deadline never drops off the list. */
@@ -106,6 +103,33 @@ export function groupOpenTodos<T extends TodoLike>(todos: T[], today: string): T
     const list = buckets.get(key)!
     return { key, todos: key === 'none' ? list : [...list].sort(byDue) }
   }).filter((g) => g.todos.length > 0)
+}
+
+/** Which filter a todo sits under on `today`. */
+export function todoFilterOf(todo: TodoLike, today: string): TodoFilter {
+  if (todo.done) return 'done'
+  const g = todoGroup(todo, today)
+  return g === 'overdue' || g === 'today' ? 'today' : 'next'
+}
+
+/** How many todos each filter holds. */
+export function todoFilterCounts(todos: TodoLike[], today: string): Record<TodoFilter, number> {
+  const out: Record<TodoFilter, number> = { today: 0, next: 0, done: 0 }
+  for (const t of todos) out[todoFilterOf(t, today)]++
+  return out
+}
+
+/**
+ * The todos under one filter, in display order: Today = the overdue ones
+ * (earliest deadline first) then today's; Next = dated ones by deadline, then
+ * the undated in the Host's order; Done = most recently completed first.
+ */
+export function todosIn<T extends TodoLike>(todos: T[], filter: TodoFilter, today: string): T[] {
+  if (filter === 'done') return doneTodos(todos)
+  const keys: TodoGroupKey[] = filter === 'today' ? ['overdue', 'today'] : ['upcoming', 'none']
+  return groupOpenTodos(todos, today)
+    .filter((g) => keys.includes(g.key))
+    .flatMap((g) => g.todos)
 }
 
 /** Done todos, most recently completed first. */

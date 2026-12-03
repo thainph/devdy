@@ -5,11 +5,6 @@
     "hostRejected": "Host từ chối lệnh.",
     "hostRejectedReason": "Host từ chối lệnh: {reason}"
   },
-  "planBar": {
-    "noPlanData": "chưa có dữ liệu gói",
-    "soon": "sắp",
-    "accountActive": "Claude — {label} (run này)"
-  },
   "composer": {
     "imageTooLarge": "Ảnh quá lớn (tối đa {size}MB).",
     "fileTooLarge": "File quá lớn (tối đa {size}MB).",
@@ -162,7 +157,8 @@
     "note": "Note",
     "project": "Setting",
     "pr": "PR",
-    "more": "Thêm"
+    "more": "Thêm",
+    "mentions": "Mention"
   },
   "conductor": {
     "workers": "Worker",
@@ -187,8 +183,6 @@
   },
   "inbox": {
     "title": "Cần xử lý",
-    "waiting": "Đang chờ bạn · {count}",
-    "nothingWaiting": "Không có việc nào đang chờ bạn.",
     "finishedOk": "xong {ago}",
     "finishedFailed": "lỗi {ago}",
     "unread": "Mới",
@@ -196,10 +190,6 @@
     "alreadyHandled": "Đã được xử lý trên máy tính.",
     "notRemembered": "Chỉ áp dụng lần này — không lưu được \"Luôn\" cho công cụ này.",
     "onceOnly": "Yêu cầu này chỉ trả lời được một lần (không có \"Luôn\").",
-    "recent": "Session gần đây",
-    "noneRecent": "3 ngày qua bạn chưa thao tác session nào.",
-    "activeAgo": "bạn thao tác {ago}",
-    "running": "đang chạy",
     "cancelledAgo": "đã dừng {ago}",
     "workers": "{count} worker",
     "workersRunning": "{count} worker ({running} đang chạy)",
@@ -258,13 +248,13 @@
     "title": "Thêm",
     "notes": "Note",
     "settings": "Setting",
-    "mentions": "GitHub Mention",
     "slack": "Slack Threads",
     "groups": {
       "work": "Làm việc",
       "track": "Theo dõi"
     },
-    "settingsHint": "Thiết bị · project"
+    "settingsHint": "Thiết bị · project",
+    "todo": "Todo"
   },
   "confirm": {
     "disconnect": "Ngắt kết nối?",
@@ -277,16 +267,27 @@
   },
   "todo": {
     "title": "Todo",
-    "active": "Đang làm · {count}",
-    "done": "Đã xong · {count}",
-    "groups": {
-      "overdue": "Quá hạn",
+    "filterLabel": "Lọc todo",
+    "filter": {
       "today": "Hôm nay",
-      "upcoming": "Sắp tới",
+      "next": "Sắp tới",
+      "done": "Đã xong"
+    },
+    "empty": {
+      "today": "Hôm nay không có việc nào.",
+      "next": "Không có việc nào sắp tới.",
+      "done": "Chưa có việc nào xong."
+    },
+    "overdueBy": "Quá hạn {days} ngày",
+    "doneOn": "Xong {date}",
+    "doneNoDate": "Đã xong",
+    "hasNote": "Có ghi chú",
+    "edit": "Sửa",
+    "noNote": "Không có ghi chú.",
+    "reopen": "Mở lại",
+    "groups": {
       "none": "Không có hạn"
     },
-    "empty": "Không có việc nào.",
-    "emptyDone": "Chưa có việc nào xong.",
     "add": "Thêm todo",
     "markDone": "Đánh dấu xong",
     "markOpen": "Đánh dấu chưa xong",
@@ -325,10 +326,18 @@
     "clearSearch": "Xoá tìm kiếm",
     "empty": "Chưa có note nào.",
     "noResults": "Không có note nào khớp.",
+    "filterLabel": "Lọc ghi chú",
+    "filter": {
+      "week": "7 ngày",
+      "month": "30 ngày",
+      "all": "Tất cả"
+    },
+    "emptyFilter": "Không có ghi chú nào sửa trong khoảng này.",
+    "editedAgo": "Sửa {age} trước",
+    "editedJustNow": "Vừa sửa",
     "untitled": "Không có tiêu đề",
     "add": "Thêm note",
     "newNote": "Note mới",
-    "view": "Xem",
     "edit": "Sửa",
     "titleLabel": "Tiêu đề",
     "titlePlaceholder": "Tiêu đề",
@@ -458,17 +467,19 @@
     "fetchedAt": "Cập nhật {age}",
     "empty": "Không có mention GitHub nào.",
     "noResults": "Không có mention nào khớp.",
-    "openOnGitHub": "Mở trên GitHub",
-    "checkAi": "Kiểm tra với AI",
+    "filterLabel": "Lọc mention",
+    "filter": {
+      "reply": "Cần trả lời",
+      "fyi": "FYI",
+      "done": "Done"
+    },
+    "emptyFilter": "Không có mention nào ở mục {name}.",
+    "tapToOpen": "Chạm để mở trên GitHub",
+    "ai": "AI",
     "viewSession": "Xem session",
     "starting": "Đang bắt đầu…",
     "accountsFailed": "Không lấy được cho: {accounts}.",
     "fetchFailed": "Không lấy được từ GitHub.",
-    "category": {
-      "reply": "Cần trả lời",
-      "fyi": "Để tham khảo",
-      "done": "Xong"
-    },
     "errors": {
       "in_flight": "Đang mở session cho mention này — sẽ mở khi xong.",
       "unavailable": "Chỉ issue hoặc pull request mới kiểm tra bằng AI được.",
@@ -504,22 +515,30 @@
     "fetchedAt": "Cập nhật {age}",
     "empty": "Không có PR nào đang chờ bạn review.",
     "noResults": "Không có PR nào khớp.",
-    "draft": "Nháp",
-    "openOnGitHub": "Mở trên GitHub",
-    "unmappedHint": "Repo này chưa có trong project Devdy nào — thêm trên desktop để review ở đây.",
+    "filterLabel": "Lọc PR",
+    "filter": {
+      "need": "Cần review",
+      "running": "Đang review",
+      "reviewed": "Đã review"
+    },
+    "emptyFilter": "Không có PR nào ở mục {name}.",
+    "tapToOpen": "Chạm để mở trên GitHub",
+    "tapHint": "Chạm vào PR để mở trên GitHub",
+    "note": {
+      "draft": "Draft",
+      "updated": "Có commit mới sau lần review",
+      "running": "AI đang review",
+      "runningSince": "AI đang review · {age}",
+      "reviewed": "Đã review",
+      "reviewedAgo": "Review xong {age}",
+      "unmapped": "Repo chưa có trong Devdy"
+    },
     "fetchFailed": "Không lấy được từ GitHub — đang hiện danh sách lần trước.",
     "accountsFailed": "Không lấy được cho: {accounts}. Có thể thiếu vài PR.",
-    "state": {
-      "unmapped": "Chưa có trong Devdy",
-      "not_reviewed": "Chưa review",
-      "running": "Đang review",
-      "reviewed": "Đã review",
-      "updated": "Có cập nhật mới"
-    },
     "action": {
-      "review": "Review",
+      "review": "AI review",
       "starting": "Đang bắt đầu…",
-      "view": "Xem review",
+      "view": "Xem session",
       "review_again": "Review lại"
     },
     "errors": {
@@ -613,72 +632,25 @@
       "m": "{m} phút"
     },
     "noData": "Chưa có số liệu.",
-    "forecast": "hết lúc ~{time} nếu giữ tốc độ này"
+    "forecast": "hết lúc ~{time} nếu giữ tốc độ này",
+    "strip": "Quota 5 giờ: {list}"
   },
   "home": {
-    "needNow": "Cần bạn ngay",
-    "jumpTo": "Tới {name}",
-    "updated": "cập nhật {ago}",
-    "seeAll": "Xem tất cả",
-    "seeAllCount": "Xem tất cả ({count})",
-    "tiles": {
-      "pending": "chờ duyệt",
-      "slack": "Slack chờ bạn",
-      "overdue": "todo trễ hạn",
-      "pr": "PR chờ review",
-      "risk": "dự án rủi ro"
-    },
     "running": {
-      "title": "Session đang chạy",
+      "title": "Đang chạy",
       "empty": "Không có session nào đang chạy.",
-      "open": "Mở",
-      "viewRequest": "Xem yêu cầu",
-      "awaiting": "chờ duyệt",
       "workers": "{count} worker"
     },
-    "slack": {
-      "title": "Slack chờ bạn",
-      "empty": "Không có thread nào có tin mới.",
-      "newCount": "{count} tin mới",
-      "open": "Mở"
+    "unread": {
+      "title": "Chưa đọc",
+      "empty": "Không có gì chưa đọc."
     },
-    "todo": {
-      "title": "Todo cần xử lý",
-      "empty": "Không có việc trễ hạn hay đến hạn hôm nay.",
-      "late": "trễ {days} ngày",
-      "today": "hôm nay",
-      "todayAt": "hôm nay {time}",
-      "done": "Xong"
-    },
-    "pr": {
-      "title": "PR chờ bạn review",
-      "empty": "Không có PR nào chờ bạn review.",
-      "review": "AI review",
-      "reviewAgain": "Review lại",
-      "newCommits": "có commit mới",
-      "draft": "draft",
-      "bot": "bot"
-    },
-    "risk": {
-      "title": "Dự án có rủi ro",
-      "openRadar": "Mở Delivery Radar",
-      "radar": "Radar",
-      "ok": "{count} dự án ổn",
-      "level": {
-        "risk": "Rủi ro trễ",
-        "attention": "Cần chú ý"
-      },
-      "reason": {
-        "milestone_overdue": "Milestone {title} quá hạn {days} ngày",
-        "milestone_lag": "{title}: đã qua {elapsed}% thời gian, mới đóng {closed}%",
-        "issue_overdue": "#{number} quá hạn {days} ngày",
-        "issue_overdue_by": "#{number} quá hạn {days} ngày ({'@'}{who})",
-        "issue_due_soon": "#{number} còn {days} ngày tới hạn",
-        "issue_due_today": "#{number} đến hạn hôm nay",
-        "issue_not_started": "#{number} chưa bắt đầu",
-        "issue_stale": "#{number} lâu không cập nhật",
-        "milestone_at_risk": "{title}: có issue trễ hoặc hạn sau milestone"
-      }
+    "ask": {
+      "permission": "Chờ duyệt · {what}",
+      "question": "Claude đang hỏi: {text}",
+      "questionBare": "Claude có một câu hỏi",
+      "review": "Duyệt",
+      "answer": "Trả lời"
     }
   }
 }

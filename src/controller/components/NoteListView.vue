@@ -1,8 +1,10 @@
 <script setup lang="ts">
 /**
- * Note list of the phone Controller (spec §2.B2): search, a plain-text
- * preview per note and a floating + for a new one. The project filter is the
- * tab header's dropdown (the `projectId` prop).
+ * Note list of the phone Controller (spec §2.B2, mockup P22): a filter by last
+ * edit (7 days · 30 days · all, with counts, kept on this device), search, a
+ * plain-text preview per note and a floating + for a new one. A tap opens the
+ * note's read-only detail. The project filter is the tab header's dropdown
+ * (the `projectId` prop).
  *
  * Search runs on the Host (title + content), so the filter goes out as a
  * debounced `filter` event and the matching notes come back in via `notes`.
@@ -10,9 +12,13 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { ChevronRight } from 'lucide-vue-next'
 import { relativeAge } from '@/lib/itemText'
+import { NOTE_AGES, noteAgeCounts, notesIn, type NoteAge } from '@/lib/remoteNotes'
 import { noteDisplayTitle, noteListPreview } from '@/lib/remoteTodos'
 import ControllerErrorBanner from './ControllerErrorBanner.vue'
+import CountFilter, { type CountFilterOption } from './CountFilter.vue'
+import { useStoredChoice } from '../composables/useStoredChoice'
 import FabButton from './FabButton.vue'
 import ListState from './ListState.vue'
 import SearchField from './SearchField.vue'
@@ -41,6 +47,22 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 const search = ref(props.query)
+const age = useStoredChoice<NoteAge>('devdy.controller.notesFilter', NOTE_AGES, 'week')
+// "Edited 7 days ago" is measured against now; a list left open drifts a little.
+const now = ref(Date.now())
+const shown = computed(() => notesIn(props.notes ?? [], age.value, now.value))
+const filterOptions = computed<CountFilterOption<NoteAge>[]>(() => {
+  const counts = props.notes ? noteAgeCounts(props.notes, now.value) : null
+  return NOTE_AGES.map((value) => ({
+    value,
+    label: t(`controller.notes.filter.${value}`),
+    count: counts ? counts[value] : null,
+  }))
+})
+watch(
+  () => props.notes,
+  () => (now.value = Date.now()),
+)
 
 onMounted(() => emit('filter', props.projectId, search.value))
 
@@ -60,12 +82,26 @@ const searching = computed(() => search.value.trim().length > 0)
 function previewOf(note: NoteSummary): string {
   return noteListPreview({ title: note.title, content: note.preview })
 }
+
+/** "devdy · 2h". */
+function metaOf(note: NoteSummary): string {
+  const project = note.project_id ? projectNames.value.get(note.project_id) : undefined
+  return [project, relativeAge(note.updated_at)].filter(Boolean).join(' · ')
+}
+
+const emptyText = computed(() => {
+  if (searching.value) return t('controller.notes.noResults')
+  if (!props.notes?.length) return t('controller.notes.empty')
+  return t('controller.notes.emptyFilter')
+})
 </script>
 
 <template>
   <div class="relative flex h-full min-h-0 flex-col text-foreground">
 
     <ControllerErrorBanner v-if="error" :message="error" @dismiss="emit('clear-error')" />
+
+    <CountFilter v-model="age" :options="filterOptions" :label="t('controller.notes.filterLabel')" />
 
     <SearchField
       v-model="search"
@@ -77,32 +113,28 @@ function previewOf(note: NoteSummary): string {
       <ListState
         :failed="notes === null && failed"
         :loading="notes === null"
-        :empty="!notes?.length"
-        :empty-text="searching ? t('controller.notes.noResults') : t('controller.notes.empty')"
+        :empty="!shown.length"
+        :empty-text="emptyText"
         @retry="emit('filter', projectId, search)"
       >
-        <div class="ui-card overflow-hidden rounded-xl border border-border bg-card">
+        <div class="ui-card overflow-hidden rounded-xl border border-border bg-card divide-y divide-border/60">
           <button
-            v-for="note in notes ?? []"
+            v-for="note in shown"
             :key="note.id"
-            class="block w-full px-3 py-2.5 text-left border-b border-border/60 last:border-b-0 hover:bg-accent/50 transition-colors cursor-pointer"
+            type="button"
+            class="flex min-h-14 w-full items-center gap-2 px-3 py-2.5 text-left hover:bg-accent/50 active:bg-accent transition-colors cursor-pointer"
             @click="emit('open', note)"
           >
-            <span class="flex items-baseline gap-2">
-              <span class="min-w-0 flex-1 truncate text-sm font-medium">
+            <span class="min-w-0 flex-1">
+              <span class="block truncate text-sm font-medium">
                 {{ noteDisplayTitle({ title: note.title, content: note.preview }) || t('controller.notes.untitled') }}
               </span>
-              <span class="shrink-0 text-2xs text-muted-foreground">{{ relativeAge(note.updated_at) }}</span>
+              <span v-if="previewOf(note)" class="mt-0.5 block line-clamp-2 text-xs text-muted-foreground">
+                {{ previewOf(note) }}
+              </span>
+              <span class="mt-0.5 block truncate text-xs text-subtle-foreground">{{ metaOf(note) }}</span>
             </span>
-            <span v-if="previewOf(note)" class="mt-0.5 block line-clamp-2 text-xs text-muted-foreground">
-              {{ previewOf(note) }}
-            </span>
-            <span
-              v-if="note.project_id && projectNames.get(note.project_id)"
-              class="mt-1.5 inline-block rounded-full border border-border bg-secondary px-1.5 py-px text-2xs text-muted-foreground"
-            >
-              {{ projectNames.get(note.project_id) }}
-            </span>
+            <ChevronRight class="h-4 w-4 shrink-0 text-subtle-foreground" :stroke-width="2" />
           </button>
         </div>
       </ListState>

@@ -1,36 +1,39 @@
 <script setup lang="ts">
 /**
- * Todo screen of the phone Controller (spec §2.B1): a project filter, a
- * search, an Active / Done switch, open todos grouped Overdue / Today /
- * Upcoming / No due date and a circle that toggles done. Tapping a row (or the
- * floating +) asks the parent to open the full-height todo editor.
+ * Todo screen of the phone Controller (spec §2.B1, mockup P21): a filter
+ * Today (overdue first, then due today) · Next (later or no due date) · Done,
+ * with counts and kept on this device by the parent; a search; and a circle
+ * that ticks a todo done. Tapping a row asks the parent to open its read-only
+ * detail; the floating + opens the editor on a new todo.
  *
  * Ticking an open todo done is held back for a few seconds (P14): the row stays,
  * dimmed and struck through, and a "Done · Undo" toast floats over the list;
  * only then is `complete` emitted. Leaving the screen, or the app going to the
- * background (a phone may kill it there), sends it right away.
+ * background (a phone may kill it there), sends it right away. The detail's
+ * "Mark done" comes back here as `tickRequest` and takes the same path.
  *
  * Backend-agnostic like the other controller views: the list comes in as a
- * prop; `toggle` / `refresh` / `open` go out as events. The filter, search and
- * Active / Done switch are models owned by the parent, so they survive a trip
- * to the editor and back.
+ * prop; `toggle` / `refresh` / `open` / `create` go out as events. The filter
+ * and search are models owned by the parent, so they survive a trip to the
+ * detail or the editor and back.
  */
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Check } from 'lucide-vue-next'
-import { localYmd } from '@/lib/todoDue'
+import { Check, ChevronRight, FileText } from 'lucide-vue-next'
+import { daysUntil, localYmd } from '@/lib/todoDue'
 import {
-  countTodos,
-  doneTodos,
+  TODO_FILTERS,
   filterByProject,
-  groupOpenTodos,
   searchTodos,
   splitTodoText,
+  todoFilterCounts,
   todoGroup,
-  type TodoTab,
+  todosIn,
+  type TodoFilter,
 } from '@/lib/remoteTodos'
 import { createDoneQueue, type PendingDone } from '@/lib/remoteTodoUndo'
 import ControllerErrorBanner from './ControllerErrorBanner.vue'
+import CountFilter, { type CountFilterOption } from './CountFilter.vue'
 import FabButton from './FabButton.vue'
 import GlobalToast from './GlobalToast.vue'
 import ListState from './ListState.vue'
@@ -45,6 +48,8 @@ const props = defineProps<{
   error: string | null
   /** The list request failed (refused / no answer). */
   failed?: boolean
+  /** A todo the detail asked to tick done (through the undo toast here). */
+  tickRequest?: PendingDone | null
 }>()
 
 const emit = defineEmits<{
@@ -53,8 +58,12 @@ const emit = defineEmits<{
   /** Tick an open todo done (the parent sends it only if it is still open). */
   complete: [id: string]
   refresh: []
-  /** Open the editor on this todo, or on a new one (null). */
-  open: [todo: TodoInfo | null]
+  /** Open this todo's detail. */
+  open: [todo: TodoInfo]
+  /** Open the editor on a new todo. */
+  create: []
+  /** `tickRequest` was taken. */
+  'tick-taken': []
   'clear-error': []
 }>()
 
@@ -62,11 +71,11 @@ const { t, locale } = useI18n()
 
 /** Project filter ('' = every project), picked in the tab header. */
 const projectFilter = defineModel<string>('projectId', { required: true })
-const tab = defineModel<TodoTab>('tab', { required: true })
+const filter = defineModel<TodoFilter>('filter', { required: true })
 const query = defineModel<string>('query', { required: true })
 // The phone's local calendar date. Re-read every minute and whenever the app
 // comes back to the foreground, so a screen left open past midnight (or a
-// phone woken the next morning) regroups Today / Overdue on its own.
+// phone woken the next morning) regroups Today / Next on its own.
 const today = ref(localYmd())
 function refreshToday(): void {
   const now = localYmd()
@@ -104,11 +113,26 @@ function tickOpen(todo: TodoInfo): void {
   else doneQueue.mark({ id: todo.id, title: splitTodoText(todo.text).title })
 }
 
-/** Opening a todo sends a pending tick first, so the editor sees it done. */
-function openTodo(todo: TodoInfo | null): void {
+/** Opening a todo sends a pending tick first, so the detail sees it done. */
+function openTodo(todo: TodoInfo): void {
   doneQueue.flush()
   emit('open', todo)
 }
+function createTodo(): void {
+  doneQueue.flush()
+  emit('create')
+}
+
+// "Mark done" from the detail: the same undoable tick, here on the list.
+watch(
+  () => props.tickRequest,
+  (req) => {
+    if (!req) return
+    emit('tick-taken')
+    doneQueue.mark(req)
+  },
+  { immediate: true },
+)
 
 onBeforeUnmount(() => {
   doneQueue.flush()
@@ -123,43 +147,63 @@ const searching = computed(() => query.value.trim().length > 0)
 const scoped = computed(() =>
   searchTodos(filterByProject(props.todos ?? [], projectFilter.value || null), query.value),
 )
-const counts = computed(() => countTodos(scoped.value))
-const groups = computed(() => groupOpenTodos(scoped.value, today.value))
-const finished = computed(() => doneTodos(scoped.value))
-const isEmpty = computed(() => (tab.value === 'active' ? groups.value.length === 0 : finished.value.length === 0))
+const rows = computed(() => todosIn(scoped.value, filter.value, today.value))
 
-function formatDay(ymd: string): string {
-  const [y, m, d] = ymd.split('-').map(Number)
+const filterOptions = computed<CountFilterOption<TodoFilter>[]>(() => {
+  const counts = props.todos ? todoFilterCounts(scoped.value, today.value) : null
+  return TODO_FILTERS.map((value) => ({
+    value,
+    label: t(`controller.todo.filter.${value}`),
+    count: counts ? counts[value] : null,
+    tone: value === 'today' ? 'warning' : undefined,
+  }))
+})
+
+function formatDay(ymd: string, weekday = false): string {
+  const [y, m, d] = ymd.slice(0, 10).split('-').map(Number)
   if (!y || !m || !d) return ymd
-  return new Date(y, m - 1, d).toLocaleDateString(locale.value, { day: '2-digit', month: '2-digit' })
+  return new Date(y, m - 1, d).toLocaleDateString(locale.value, {
+    ...(weekday ? { weekday: 'long' } : {}),
+    day: '2-digit',
+    month: '2-digit',
+  })
 }
 
-/** The due chip of a row: text + tone. */
-function dueChip(todo: TodoInfo): { label: string; tone: string } | null {
-  if (!todo.due_date) return null
-  if (todo.done) return { label: formatDay(todo.due_date), tone: 'muted' }
-  switch (todoGroup(todo, today.value)) {
-    case 'overdue':
-      return { label: t('controller.todo.dueOn', { date: formatDay(todo.due_date) }), tone: 'red' }
-    case 'today':
-      return { label: t('controller.todo.dueToday'), tone: 'amber' }
-    default:
-      return { label: formatDay(todo.due_date), tone: 'muted' }
+/** Overdue (not done): its subtitle reads in red. */
+function late(todo: TodoInfo): boolean {
+  return !todo.done && todoGroup(todo, today.value) === 'overdue'
+}
+
+/** "Overdue 1 day · devdy" / "Today 15:00" / "Monday 08/12" / "No due date" / "Done 01/12". */
+function sub(todo: TodoInfo): string {
+  const parts: string[] = []
+  if (todo.done) {
+    parts.push(todo.completed_at ? t('controller.todo.doneOn', { date: formatDay(todo.completed_at) }) : t('controller.todo.doneNoDate'))
+  } else if (!todo.due_date || todoGroup(todo, today.value) === 'none') {
+    parts.push(t('controller.todo.groups.none'))
+  } else {
+    const days = daysUntil(todo.due_date, today.value) ?? 0
+    if (days < 0) parts.push(t('controller.todo.overdueBy', { days: -days }, -days))
+    else if (days === 0) parts.push(todo.due_time ? `${t('controller.todo.dueToday')} ${todo.due_time.slice(0, 5)}` : t('controller.todo.dueToday'))
+    else parts.push(formatDay(todo.due_date, true))
   }
+  const project = todo.project_id ? projectNames.value.get(todo.project_id) : undefined
+  if (project) parts.push(project)
+  return parts.join(' · ')
 }
 
-const CHIP_TONES: Record<string, string> = {
-  red: 'border-destructive/40 bg-destructive/10 text-destructive',
-  amber: 'border-warning/40 bg-warning/10 text-warning',
-  muted: 'border-border bg-secondary text-muted-foreground',
-}
-
+const emptyText = computed(() => {
+  if (searching.value) return t('controller.todo.noResults')
+  return t(`controller.todo.empty.${filter.value}`)
+})
 </script>
 
 <template>
   <div class="relative flex h-full min-h-0 flex-col text-foreground">
 
     <ControllerErrorBanner v-if="error" :message="error" @dismiss="emit('clear-error')" />
+
+    <CountFilter v-model="filter" :options="filterOptions" :label="t('controller.todo.filterLabel')" />
 
     <SearchField
       v-model="query"
@@ -168,115 +212,47 @@ const CHIP_TONES: Record<string, string> = {
     />
 
     <main class="flex-1 min-h-0 overflow-auto px-3 pt-3 pb-24">
-      <!-- Active / Done -->
-      <div class="ui-segmented mb-3 flex gap-1 rounded-lg border border-border bg-card p-0.5">
-        <button
-          v-for="key in (['active', 'done'] as const)"
-          :key="key"
-          class="flex-1 rounded-md px-2 py-1.5 text-xs transition-colors cursor-pointer"
-          :class="tab === key ? 'is-active bg-secondary font-semibold text-foreground' : 'text-muted-foreground'"
-          @click="tab = key"
-        >
-          {{ t(`controller.todo.${key}`, { count: counts[key] }) }}
-        </button>
-      </div>
-
       <ListState
         :failed="todos === null && failed"
         :loading="todos === null"
-        :empty="isEmpty"
-        :empty-text="
-          searching
-            ? t('controller.todo.noResults')
-            : tab === 'active'
-              ? t('controller.todo.empty')
-              : t('controller.todo.emptyDone')
-        "
+        :empty="!rows.length"
+        :empty-text="emptyText"
         @retry="emit('refresh')"
       >
-        <template v-if="tab === 'active'">
-          <section v-for="g in groups" :key="g.key" class="mb-3">
-            <h2 class="mb-1.5 px-0.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
-              {{ t(`controller.todo.groups.${g.key}`) }}
-            </h2>
-            <div class="ui-card overflow-hidden rounded-xl border border-border bg-card">
-              <div
-                v-for="todo in g.todos"
-                :key="todo.id"
-                class="flex items-start gap-2.5 px-3 py-2.5 border-b border-border/60 last:border-b-0 cursor-pointer transition-opacity hover:bg-accent/50 active:bg-accent"
-                :class="pendingDone?.id === todo.id && 'opacity-50'"
-                @click="openTodo(todo)"
-              >
-                <!-- ::before pads the 20px circle to a 44px touch target. -->
-                <button
-                  type="button"
-                  class="relative mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full border-2 transition-colors cursor-pointer before:absolute before:-inset-3"
-                  :class="
-                    pendingDone?.id === todo.id
-                      ? 'border-success bg-success text-success-foreground'
-                      : 'border-foreground/30 hover:border-success'
-                  "
-                  :title="pendingDone?.id === todo.id ? t('controller.todo.undo') : t('controller.todo.markDone')"
-                  :aria-label="pendingDone?.id === todo.id ? t('controller.todo.undo') : t('controller.todo.markDone')"
-                  :aria-pressed="pendingDone?.id === todo.id"
-                  @click.stop="tickOpen(todo)"
-                >
-                  <Check v-if="pendingDone?.id === todo.id" class="h-3 w-3" :stroke-width="3" />
-                </button>
-                <div
-                  class="min-w-0 flex-1 rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  role="button"
-                  tabindex="0"
-                  @keydown.enter.prevent="openTodo(todo)"
-                  @keydown.space.prevent="openTodo(todo)"
-                >
-                  <p
-                    class="text-sm font-medium break-words"
-                    :class="pendingDone?.id === todo.id && 'line-through text-muted-foreground'"
-                  >{{ splitTodoText(todo.text).title }}</p>
-                  <p v-if="splitTodoText(todo.text).note" class="mt-0.5 truncate text-xs text-muted-foreground">
-                    {{ splitTodoText(todo.text).note }}
-                  </p>
-                  <div
-                    v-if="dueChip(todo) || (todo.project_id && projectNames.get(todo.project_id))"
-                    class="mt-1 flex flex-wrap gap-1"
-                  >
-                    <span
-                      v-if="dueChip(todo)"
-                      class="rounded-full border px-1.5 py-px text-2xs"
-                      :class="CHIP_TONES[dueChip(todo)!.tone]"
-                    >
-                      {{ dueChip(todo)!.label }}
-                    </span>
-                    <span
-                      v-if="todo.project_id && projectNames.get(todo.project_id)"
-                      class="rounded-full border px-1.5 py-px text-2xs"
-                      :class="CHIP_TONES.muted"
-                    >
-                      {{ projectNames.get(todo.project_id) }}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </section>
-        </template>
-
-        <div v-else class="ui-card overflow-hidden rounded-xl border border-border bg-card">
+        <div class="ui-card overflow-hidden rounded-xl border border-border bg-card divide-y divide-border/60">
           <div
-            v-for="todo in finished"
+            v-for="todo in rows"
             :key="todo.id"
-            class="flex items-start gap-2.5 px-3 py-2.5 border-b border-border/60 last:border-b-0 cursor-pointer hover:bg-accent/50 active:bg-accent"
+            class="flex min-h-14 items-start gap-2.5 px-3 py-2.5 cursor-pointer transition-opacity hover:bg-accent/50 active:bg-accent"
+            :class="pendingDone?.id === todo.id && 'opacity-50'"
             @click="openTodo(todo)"
           >
+            <!-- ::before pads the 22px circle to a 44px touch target. -->
             <button
+              v-if="todo.done"
               type="button"
-              class="relative mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full border-2 border-success bg-success text-meta font-black text-success-foreground cursor-pointer before:absolute before:-inset-3"
+              class="relative mt-px grid h-[22px] w-[22px] shrink-0 place-items-center rounded-full border-2 border-success bg-success text-success-foreground cursor-pointer before:absolute before:-inset-3"
               :title="t('controller.todo.markOpen')"
               :aria-label="t('controller.todo.markOpen')"
               @click.stop="emit('toggle', todo.id)"
             >
-              ✓
+              <Check class="h-3 w-3" :stroke-width="3" />
+            </button>
+            <button
+              v-else
+              type="button"
+              class="relative mt-px grid h-[22px] w-[22px] shrink-0 place-items-center rounded-full border-2 transition-colors cursor-pointer before:absolute before:-inset-3"
+              :class="
+                pendingDone?.id === todo.id
+                  ? 'border-success bg-success text-success-foreground'
+                  : 'border-foreground/30 hover:border-success'
+              "
+              :title="pendingDone?.id === todo.id ? t('controller.todo.undo') : t('controller.todo.markDone')"
+              :aria-label="pendingDone?.id === todo.id ? t('controller.todo.undo') : t('controller.todo.markDone')"
+              :aria-pressed="pendingDone?.id === todo.id"
+              @click.stop="tickOpen(todo)"
+            >
+              <Check v-if="pendingDone?.id === todo.id" class="h-3 w-3" :stroke-width="3" />
             </button>
             <div
               class="min-w-0 flex-1 rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -285,13 +261,21 @@ const CHIP_TONES: Record<string, string> = {
               @keydown.enter.prevent="openTodo(todo)"
               @keydown.space.prevent="openTodo(todo)"
             >
-              <p class="text-sm text-muted-foreground line-through break-words">{{ splitTodoText(todo.text).title }}</p>
-              <div v-if="todo.project_id && projectNames.get(todo.project_id)" class="mt-1 flex flex-wrap gap-1">
-                <span class="rounded-full border px-1.5 py-px text-2xs" :class="CHIP_TONES.muted">
-                  {{ projectNames.get(todo.project_id) }}
-                </span>
-              </div>
+              <p
+                class="text-sm font-medium break-words"
+                :class="(todo.done || pendingDone?.id === todo.id) && 'line-through text-muted-foreground'"
+              >{{ splitTodoText(todo.text).title }}</p>
+              <p class="mt-0.5 flex min-w-0 items-center gap-1 text-xs" :class="late(todo) ? 'text-destructive' : 'text-muted-foreground'">
+                <span class="truncate">{{ sub(todo) }}</span>
+                <FileText
+                  v-if="splitTodoText(todo.text).note"
+                  class="h-3 w-3 shrink-0"
+                  :stroke-width="2"
+                  :aria-label="t('controller.todo.hasNote')"
+                />
+              </p>
             </div>
+            <ChevronRight class="mt-0.5 h-4 w-4 shrink-0 text-subtle-foreground" :stroke-width="2" />
           </div>
         </div>
       </ListState>
@@ -308,7 +292,7 @@ const CHIP_TONES: Record<string, string> = {
     <FabButton
       v-if="!pendingDone"
       :label="t('controller.todo.add')"
-      @click="openTodo(null)"
+      @click="createTodo"
     />
   </div>
 </template>
