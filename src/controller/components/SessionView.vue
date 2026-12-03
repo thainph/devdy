@@ -24,6 +24,8 @@ import RunActionSheet from './RunActionSheet.vue'
 import RunAttentionBanner from './RunAttentionBanner.vue'
 import SessionComposer, { type ComposerTurn } from './SessionComposer.vue'
 import SessionStatusStrip from './SessionStatusStrip.vue'
+import SessionFoldedChips from './SessionFoldedChips.vue'
+import { foldedChips, foldedStatusTone, type FoldedChip } from '@/lib/controllerComposer'
 import { useViewport } from '../composables/useViewport'
 import { sheetHeight } from '@/lib/controllerSheet'
 import type { UsageInfo } from '../runStore'
@@ -36,7 +38,7 @@ import type {
 } from '../protocol'
 import type { OutboxEntry } from '../outbox'
 // B3: open files / changed files (state in the injected file store).
-import { lineAwareMatcher } from '@/lib/sessionChanges'
+import { lineAwareMatcher, sessionChanges } from '@/lib/sessionChanges'
 import { FILE_STORE_KEY } from '../fileStore'
 import SessionFiles from './SessionFiles.vue'
 
@@ -145,7 +147,7 @@ const { t } = useI18n()
 // keyboard opens (offsetTop > 0): follow it, or the header is cut off above.
 // `top` on the (relative) shell, not a transform, so the fixed file sheets
 // inside keep the window as their containing block.
-const { height: viewportHeight, offsetTop: viewportTop } = useViewport()
+const { height: viewportHeight, offsetTop: viewportTop, keyboardOpen } = useViewport()
 const shellStyle = computed(() =>
   viewportHeight.value
     ? { height: `${viewportHeight.value}px`, top: viewportTop.value ? `${viewportTop.value}px` : undefined }
@@ -161,6 +163,30 @@ const sheetClearance = computed(() => (props.pending ? sheetHeight(viewportHeigh
 const CHIP_ROOM = '3rem'
 
 const files = inject(FILE_STORE_KEY, null)
+
+// ── P1: while typing, fold the strips above the stream into one chip row ────
+const isTouch = typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches
+const composerFocused = ref(false)
+const folded = computed(() => composerFocused.value && (keyboardOpen.value || isTouch))
+const changedFiles = computed(() => (files ? sessionChanges(props.entries).length : 0))
+const chips = computed(() =>
+  foldedChips({
+    attentionCount: props.attention.length,
+    statusTone: foldedStatusTone({
+      status: props.status,
+      notice: props.notice,
+      pendingElsewhere: props.pendingElsewhere.length,
+      decodeErrors: props.decodeErrors,
+    }),
+    changedFiles: changedFiles.value,
+  }),
+)
+/** A chip re-expands what it stands for: dropping the keyboard unfolds the row. */
+function onChip(kind: FoldedChip['kind']): void {
+  ;(document.activeElement as HTMLElement | null)?.blur?.()
+  composerFocused.value = false
+  if (kind === 'files' && files) files.state.changesOpen = true
+}
 const fileMatcher = computed(() => (files?.enabled() ? lineAwareMatcher(props.projectFiles) : undefined))
 function openUrl(url: string): void {
   window.open(url, '_blank', 'noopener,noreferrer')
@@ -373,11 +399,16 @@ onUnmounted(() => {
     />
 
     <!-- A conductor's workers (or the way back from a worker). -->
-    <ConductorWorkersStrip />
+    <SessionFoldedChips v-if="folded && chips.length" :chips="chips" @select="onChip">
+      <!-- P2: the conductor workers chip slots in here (#leading). -->
+    </SessionFoldedChips>
+
+    <ConductorWorkersStrip v-show="!folded" />
 
     <!-- A8: Unified status strip — merges plan bar, error/reconnect, notice,
          pending-elsewhere and context-usage into one compact, expandable row. -->
     <SessionStatusStrip
+      v-show="!folded"
       :status="status"
       :decode-errors="decodeErrors"
       :last-error="lastError"
@@ -397,7 +428,7 @@ onUnmounted(() => {
     />
 
     <!-- B2: liveness attention (watchdog notices) right under the status strip. -->
-    <RunAttentionBanner :notices="attention" @stop="emit('stopAttention')" />
+    <RunAttentionBanner v-show="!folded" :notices="attention" @stop="emit('stopAttention')" />
 
     <!-- Stream -->
     <div class="relative flex-1 min-h-0 flex flex-col">
@@ -464,7 +495,7 @@ onUnmounted(() => {
       :class="sheetClearance ? 'absolute inset-x-0 z-10 flex flex-col' : 'shrink-0 flex flex-col'"
       :style="sheetClearance ? { bottom: sheetClearance } : undefined"
     >
-      <SessionFiles :run-key="runKey" :entries="entries" :render-text="renderText" />
+      <SessionFiles :run-key="runKey" :entries="entries" :render-text="renderText" :hide-chip="folded" />
     </div>
 
     <!-- Permission prompt: bottom sheet overlay so the transcript isn't squeezed. -->
@@ -474,7 +505,9 @@ onUnmounted(() => {
         :allow-always="allowAlways"
         :render-text="renderText"
         :viewport-height="viewportHeight"
+        :can-stop="running"
         @decide="emit('decide', $event)"
+        @stop="emit('cancel')"
         @answer="emit('answer', $event)"
       />
     </div>
@@ -498,6 +531,9 @@ onUnmounted(() => {
       :draft-key="runKey"
       :outbox-entries="outboxEntries"
       :has-handoff="hasHandoff"
+      :viewport-height="viewportHeight"
+      :keyboard-open="keyboardOpen"
+      @focus-change="composerFocused = $event"
       @send="emit('send', $event)"
       @cancel="emit('cancel')"
       @cancel-outbox="emit('cancelOutbox', $event)"

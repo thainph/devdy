@@ -19,6 +19,8 @@ const props = defineProps<{
   runKey: string | null
   entries: StreamEntry[]
   renderText: (md: string) => string
+  /** Keep the sheets but hide the chip (folded into the session's chip row). */
+  hideChip?: boolean
 }>()
 
 const { t } = useI18n()
@@ -54,7 +56,7 @@ function openFromList(path: string): void {
 <template>
   <template v-if="files">
     <button
-      v-if="changes.length"
+      v-if="changes.length && !hideChip"
       type="button"
       class="shrink-0 mx-3 mb-1.5 flex items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1.5 text-left text-xs shadow-sm hover:bg-accent transition-colors cursor-pointer"
       @click="files.state.changesOpen = true"

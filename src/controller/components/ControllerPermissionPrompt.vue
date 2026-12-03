@@ -8,9 +8,11 @@
  *
  * Two layouts:
  *  - `session` (default): bottom sheet anchored at the bottom of the session
- *    view; starts at ~40 dvh (collapsed), drag handle or tap to expand to
- *    ~85 dvh. Provides Deny / Allow and an "Always deny | Always allow" row
- *    when canRemember is true.
+ *    view; starts at ~40 dvh (collapsed) — or expanded (~85 dvh) when there is
+ *    a diff or a long command to read. The whole header drags / taps to
+ *    toggle, and carries a tap-twice "Stop run" (the composer is hidden while
+ *    the sheet is up). Big Deny / Allow; the "Always …" choices sit behind
+ *    "More options…" and a confirm dialog, so they are never hit by accident.
  *  - `inbox`: a card in the Inbox list with a 2×2 grid (Deny, Allow, Always
  *    deny, Always allow) and a context line naming the run.
  *
@@ -30,13 +32,15 @@
  * It reuses the shared design tokens, the `Button` primitive and `DiffView` so
  * it stays visually consistent with the main app.
  */
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   ShieldAlert, FileEdit, HelpCircle, Check, CheckCheck, Ban,
-  ChevronRight, X, Loader2, ClipboardList,
+  ChevronRight, ChevronUp, X, Loader2, ClipboardList, Square,
 } from 'lucide-vue-next'
 import { Button } from '@/components/ui'
+import ControllerConfirmDialog from './ControllerConfirmDialog.vue'
+import { createTapConfirm, permissionStartsExpanded, splitFilePath } from '@/lib/controllerComposer'
 
 const { t } = useI18n()
 import DiffView from '@/components/DiffView.vue'
@@ -56,8 +60,10 @@ const props = withDefaults(
     renderText?: ((md: string) => string) | null
     /** Session only: the visible (visual-viewport) height the sheet sizes to. */
     viewportHeight?: number | null
+    /** Session only: the run is executing — offer Stop in the sheet header. */
+    canStop?: boolean
   }>(),
-  { variant: 'session', context: '', allowAlways: true, renderText: null, viewportHeight: null },
+  { variant: 'session', context: '', allowAlways: true, renderText: null, viewportHeight: null, canStop: false },
 )
 const inbox = computed(() => props.variant === 'inbox')
 const emit = defineEmits<{
@@ -65,6 +71,8 @@ const emit = defineEmits<{
   answer: [answers: QuestionAnswers]
   /** Inbox only: the context line was tapped — open the asking run. */
   open: []
+  /** Session only: stop the run (confirmed by a second tap). */
+  stop: []
 }>()
 
 // --- helpers ----------------------------------------------------------------
@@ -106,24 +114,43 @@ function decide(d: RemoteDecision): void {
 const expanded = ref(false)
 let dragStartY = 0
 
+let dragging = false
+
+// The whole header is the handle; its own buttons (Stop) are not.
 function onHandlePointerDown(e: PointerEvent): void {
+  dragging = !(e.target as HTMLElement | null)?.closest('button')
   dragStartY = e.clientY
 }
 function onHandlePointerUp(e: PointerEvent): void {
+  if (!dragging) return
+  dragging = false
   const delta = e.clientY - dragStartY
   if (delta < -30) expanded.value = true
   else if (delta > 30) expanded.value = false
   else expanded.value = !expanded.value
 }
 
-// Reset submitting + sheet state when the host sends a new request.
-watch(
-  () => props.request.request_id,
-  () => {
-    clearSubmitting()
-    expanded.value = false
-  },
-)
+// --- Stop run (session header) -----------------------------------------------
+const stopArmed = ref(false)
+const stopConfirm = createTapConfirm({
+  onConfirm: () => emit('stop'),
+  onChange: (armed) => { stopArmed.value = armed },
+})
+onUnmounted(() => stopConfirm.reset())
+
+// --- "More options…": the Always choices, each confirmed ---------------------
+const moreOpen = ref(false)
+const confirmAlways = ref<'allow_always' | 'deny_always' | null>(null)
+
+function pickAlways(d: 'allow_always' | 'deny_always'): void {
+  moreOpen.value = false
+  confirmAlways.value = d
+}
+function confirmAlwaysDecision(): void {
+  const d = confirmAlways.value
+  confirmAlways.value = null
+  if (d) decide(d)
+}
 
 // --- ExitPlanMode plan review -----------------------------------------------
 const isPlan = computed(() => props.request.tool_name === 'ExitPlanMode')
@@ -281,6 +308,24 @@ const inputPreview = computed(() => {
     return String(inp)
   }
 })
+
+/** Session header: file name first, its folder (relative to cwd) dimmed. */
+const fileParts = computed(() => (filePath.value ? splitFilePath(filePath.value, props.request.cwd ?? '') : null))
+
+// Reset submitting + sheet state when the host sends a new request; a diff or
+// a long command opens the sheet expanded straight away.
+watch(
+  () => props.request.request_id,
+  () => {
+    clearSubmitting()
+    stopConfirm.reset()
+    moreOpen.value = false
+    confirmAlways.value = null
+    expanded.value = permissionStartsExpanded({ hasDiff: hasDiff.value, command: commandPreview.value })
+  },
+  { immediate: true, flush: 'sync' },
+)
+
 </script>
 
 <template>
@@ -296,20 +341,64 @@ const inputPreview = computed(() => {
     role="dialog"
     :aria-label="isQuestions ? t('permission.controller.questionAria') : isPlan ? t('permission.controller.planTitle') : t('permission.controller.requestAria')"
   >
-    <!-- Drag handle (session only): tap to toggle, drag up/down to expand/collapse. -->
+    <!-- Session: the whole header is the drag handle (tap toggles, drag up /
+         down expands / collapses); Stop in it works while the composer is hidden. -->
     <div
       v-if="!inbox"
-      class="shrink-0 flex justify-center items-center pt-2 pb-1 cursor-pointer select-none"
+      class="shrink-0 border-b border-border cursor-pointer select-none"
       style="touch-action: none"
       role="button"
       :aria-label="expanded ? t('permission.controller.collapseSheet') : t('permission.controller.expandSheet')"
+      :aria-expanded="expanded"
       @pointerdown="onHandlePointerDown"
       @pointerup="onHandlePointerUp"
+      @pointercancel="dragging = false"
     >
-      <div class="w-10 h-1 rounded-full bg-foreground/25" />
+      <div class="flex justify-center pt-2 pb-1">
+        <div class="w-10 h-1 rounded-full bg-foreground/25" />
+      </div>
+      <div class="flex items-center gap-2.5 pl-4 pr-2 pb-2.5">
+        <component
+          :is="isQuestions ? HelpCircle : isPlan ? ClipboardList : hasDiff ? FileEdit : ShieldAlert"
+          class="h-5 w-5 shrink-0"
+          :class="isQuestions ? 'text-info' : isPlan ? 'text-primary' : 'text-warning'"
+          :stroke-width="1.75"
+        />
+        <div class="flex-1 min-w-0">
+          <template v-if="!isQuestions && !isPlan">
+            <div class="flex min-w-0 items-baseline gap-1.5">
+              <span class="shrink-0 font-mono text-meta font-semibold text-primary">{{ request.tool_name }}</span>
+              <h2 class="truncate text-sm font-semibold text-foreground">
+                {{ fileParts ? fileParts.name : t('permission.controller.requestTitle') }}
+              </h2>
+            </div>
+            <p v-if="fileParts?.dir" class="truncate font-mono text-meta text-subtle-foreground">{{ fileParts.dir }}</p>
+            <p v-else-if="!fileParts" class="truncate text-meta text-subtle-foreground">{{ t('permission.controller.requestHint') }}</p>
+          </template>
+          <template v-else>
+            <h2 class="text-sm font-medium text-foreground">
+              {{ isQuestions ? t('permission.controller.questionTitle') : t('permission.controller.planTitle') }}
+            </h2>
+            <p class="truncate text-meta text-subtle-foreground">
+              {{ isQuestions ? t('permission.controller.questionHint') : t('permission.controller.planHint') }}
+            </p>
+          </template>
+        </div>
+        <Button
+          v-if="canStop"
+          variant="destructive"
+          class="h-11 shrink-0 px-3 transition-colors"
+          :class="stopArmed ? 'bg-destructive text-destructive-foreground hover:bg-destructive' : ''"
+          :aria-label="stopArmed ? t('controllerSession.permission.stopConfirm') : t('controllerSession.permission.stopRun')"
+          @click="stopConfirm.tap()"
+        >
+          <Square class="h-3.5 w-3.5" :stroke-width="2" fill="currentColor" />
+          {{ stopArmed ? t('controllerSession.permission.stopConfirm') : t('controllerSession.permission.stopRun') }}
+        </Button>
+      </div>
     </div>
 
-    <div class="flex items-start gap-2.5 border-b border-border shrink-0" :class="inbox ? 'px-3 py-2.5' : 'px-4 py-3'">
+    <div v-else class="flex items-start gap-2.5 border-b border-border shrink-0 px-3 py-2.5">
       <component
         :is="isQuestions ? HelpCircle : isPlan ? ClipboardList : hasDiff ? FileEdit : ShieldAlert"
         class="h-5 w-5 mt-0.5 shrink-0"
@@ -327,7 +416,7 @@ const inputPreview = computed(() => {
           }}
         </h2>
         <button
-          v-if="inbox && context"
+          v-if="context"
           type="button"
           class="flex w-full items-center gap-0.5 text-left text-xs text-subtle-foreground mt-0.5 hover:text-foreground cursor-pointer"
           @click="emit('open')"
@@ -427,7 +516,7 @@ const inputPreview = computed(() => {
       class="flex-1 min-h-0 space-y-3 overflow-auto"
       :class="inbox ? 'px-3 py-3 max-h-[40dvh]' : 'px-4 py-4'"
     >
-      <div class="flex items-center gap-2 flex-wrap">
+      <div v-if="inbox" class="flex items-center gap-2 flex-wrap">
         <span class="text-2xs uppercase tracking-wider text-subtle-foreground">{{ t('permission.tool') }}</span>
         <span class="font-mono text-sm text-primary">{{ request.tool_name }}</span>
         <span v-if="filePath" class="font-mono text-xs text-subtle-foreground truncate">{{ filePath }}</span>
@@ -437,7 +526,14 @@ const inputPreview = computed(() => {
       </span>
 
       <div v-if="hasDiff" class="space-y-3">
-        <DiffView v-for="(part, i) in diffParts" :key="i" :before="part.before" :after="part.after" />
+        <!-- The sheet scrolls: no second scroller inside it. -->
+        <DiffView
+          v-for="(part, i) in diffParts"
+          :key="i"
+          :before="part.before"
+          :after="part.after"
+          :class="inbox ? '' : 'max-h-none!'"
+        />
       </div>
 
       <div
@@ -453,7 +549,7 @@ const inputPreview = computed(() => {
         <pre class="px-3 pb-2 text-meta font-mono text-foreground/70 whitespace-pre-wrap break-words max-h-80 overflow-auto">{{ inputPreview }}</pre>
       </details>
 
-      <p v-if="broadRememberWarning" class="text-meta text-warning">
+      <p v-if="broadRememberWarning && inbox" class="text-meta text-warning">
         {{ t('permission.broadScopeWarning') }}
       </p>
     </div>
@@ -520,47 +616,94 @@ const inputPreview = computed(() => {
       </template>
     </div>
 
-    <!-- Footer: Session — Deny / Allow, then Always deny | Always allow row. -->
-    <div v-else class="px-4 pt-3 pb-[max(1.25rem,calc(env(safe-area-inset-bottom)+0.75rem))] border-t border-border shrink-0 flex flex-col gap-2">
-      <div class="grid grid-cols-2 gap-2 sm:flex sm:justify-end">
-        <Button size="md" variant="destructive" class="w-full sm:w-auto" :disabled="submitting !== null" @click="decide('deny_once')">
+    <!-- Footer: Session — big Deny / Allow; "Always …" behind More options. -->
+    <div v-else class="px-4 pt-3 pb-[max(1rem,calc(env(safe-area-inset-bottom)+0.5rem))] border-t border-border shrink-0 flex flex-col gap-1">
+      <div class="grid grid-cols-2 gap-2">
+        <Button
+          variant="outline"
+          class="h-13 w-full text-base text-destructive hover:text-destructive"
+          :disabled="submitting !== null"
+          @click="decide('deny_once')"
+        >
           <Loader2 v-if="submitting === 'deny_once'" class="h-4 w-4 animate-spin" :stroke-width="2" />
           <X v-else class="h-4 w-4" :stroke-width="2" />
           {{ submitting === 'deny_once' ? t('permission.controller.sending') : t('permission.deny') }}
         </Button>
-        <Button size="md" variant="primary" class="w-full sm:w-auto" :disabled="submitting !== null" @click="decide('allow_once')">
+        <Button
+          variant="primary"
+          class="h-13 w-full text-base"
+          :disabled="submitting !== null"
+          @click="decide('allow_once')"
+        >
           <Loader2 v-if="submitting === 'allow_once'" class="h-4 w-4 animate-spin" :stroke-width="2" />
           <Check v-else class="h-4 w-4" :stroke-width="2" />
           {{ submitting === 'allow_once' ? t('permission.controller.sending') : t('permission.allow') }}
         </Button>
       </div>
-      <!-- Always deny | Always allow (shown together so neither is hit by accident). -->
-      <div v-if="canRemember" class="grid grid-cols-2 gap-2">
-        <Button
-          size="md"
-          variant="outline"
-          class="w-full min-w-0"
-          :title="t('permission.denyAlwaysTitle')"
-          :disabled="submitting !== null"
-          @click="decide('deny_always')"
+      <button
+        v-if="canRemember"
+        type="button"
+        class="mx-auto inline-flex min-h-11 items-center gap-1 px-3 text-sm text-muted-foreground hover:text-foreground cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+        :disabled="submitting !== null"
+        @click="moreOpen = true"
+      >
+        <Loader2 v-if="submitting === 'allow_always' || submitting === 'deny_always'" class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
+        {{ t('controllerSession.permission.moreOptions') }}
+        <ChevronUp class="h-3.5 w-3.5" :stroke-width="2" />
+      </button>
+    </div>
+
+    <!-- "More options": the two standing (per-project) choices. -->
+    <div v-if="moreOpen" class="fixed inset-0 z-40 flex flex-col justify-end">
+      <button
+        type="button"
+        class="absolute inset-0 bg-black/50 cursor-default"
+        tabindex="-1"
+        :aria-label="t('controllerSession.permission.cancel')"
+        @click="moreOpen = false"
+      />
+      <div
+        class="relative rounded-t-2xl border-t border-border bg-card pt-2.5 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl"
+        role="dialog"
+        :aria-label="t('controllerSession.permission.moreOptionsTitle')"
+      >
+        <div class="mx-auto mb-2 h-1.5 w-10 rounded-full bg-foreground/20" />
+        <p class="px-4 pb-2 text-meta font-medium text-muted-foreground">{{ t('controllerSession.permission.moreOptionsTitle') }}</p>
+        <button
+          type="button"
+          class="flex min-h-13 w-full items-center gap-3 border-t border-border/60 px-4 text-left text-sm font-medium text-foreground active:bg-muted/60 cursor-pointer"
+          @click="pickAlways('allow_always')"
         >
-          <Loader2 v-if="submitting === 'deny_always'" class="h-4 w-4 shrink-0 animate-spin" :stroke-width="2" />
-          <Ban v-else class="h-4 w-4 shrink-0" :stroke-width="2" />
-          <span class="truncate">{{ submitting === 'deny_always' ? t('permission.controller.sending') : t('permission.controller.denyAlwaysFor', { tool: request.tool_name }) }}</span>
-        </Button>
-        <Button
-          size="md"
-          variant="outline"
-          class="w-full min-w-0"
-          :title="t('permission.allowAlwaysTitle')"
-          :disabled="submitting !== null"
-          @click="decide('allow_always')"
+          <CheckCheck class="h-5 w-5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+          <span class="min-w-0 flex-1">{{ t('permission.controller.allowAlwaysFor', { tool: request.tool_name }) }}</span>
+        </button>
+        <button
+          type="button"
+          class="flex min-h-13 w-full items-center gap-3 border-t border-border/60 px-4 text-left text-sm font-medium text-destructive active:bg-muted/60 cursor-pointer"
+          @click="pickAlways('deny_always')"
         >
-          <Loader2 v-if="submitting === 'allow_always'" class="h-4 w-4 shrink-0 animate-spin" :stroke-width="2" />
-          <CheckCheck v-else class="h-4 w-4 shrink-0" :stroke-width="2" />
-          <span class="truncate">{{ submitting === 'allow_always' ? t('permission.controller.sending') : t('permission.controller.allowAlwaysFor', { tool: request.tool_name }) }}</span>
-        </Button>
+          <Ban class="h-5 w-5 shrink-0" :stroke-width="1.75" />
+          <span class="min-w-0 flex-1">{{ t('permission.controller.denyAlwaysFor', { tool: request.tool_name }) }}</span>
+        </button>
+        <p v-if="broadRememberWarning" class="px-4 pt-2 text-meta text-warning">
+          {{ t('permission.broadScopeWarning') }}
+        </p>
       </div>
     </div>
+
+    <ControllerConfirmDialog
+      :open="confirmAlways !== null"
+      :title="confirmAlways === 'deny_always'
+        ? t('controllerSession.permission.confirmDenyTitle', { tool: request.tool_name })
+        : t('controllerSession.permission.confirmAllowTitle', { tool: request.tool_name })"
+      :message="confirmAlways === 'deny_always'
+        ? t('controllerSession.permission.confirmDenyBody', { tool: request.tool_name })
+        : t('controllerSession.permission.confirmAllowBody', { tool: request.tool_name })"
+      :confirm-label="confirmAlways === 'deny_always' ? t('permission.denyAlways') : t('permission.controller.allowAlways')"
+      :cancel-label="t('controllerSession.permission.cancel')"
+      :destructive="confirmAlways === 'deny_always'"
+      @confirm="confirmAlwaysDecision"
+      @cancel="confirmAlways = null"
+    />
   </div>
 </template>

@@ -1,0 +1,39 @@
+{
+  "menu": {
+    "title": "More composer actions",
+    "attach": "Attach file",
+    "savedPrompts": "Saved prompts",
+    "expand": "Expand",
+    "collapse": "Collapse",
+    "handoff": "Handoff",
+    "modelDefault": "Default model",
+    "stop": "Stop run",
+    "stopConfirm": "Tap again to stop",
+    "holdHint": "Hold for more options"
+  },
+  "replaceDraft": {
+    "title": "Replace the current draft?",
+    "message": "The message you are typing will be replaced by the one you chose to edit.",
+    "keep": "Keep draft",
+    "replace": "Replace"
+  },
+  "folded": {
+    "label": "Session status",
+    "attention": "{n} warning | {n} warnings",
+    "reconnecting": "Reconnecting",
+    "error": "Connection error",
+    "warning": "Notice",
+    "files": "{n} file | {n} files"
+  },
+  "permission": {
+    "stopRun": "Stop run",
+    "stopConfirm": "Tap again",
+    "moreOptions": "More options…",
+    "moreOptionsTitle": "More options",
+    "confirmAllowTitle": "Always allow {tool}?",
+    "confirmAllowBody": "Every {tool} call in this project will run without asking again. You can change this in Settings on the desktop.",
+    "confirmDenyTitle": "Always deny {tool}?",
+    "confirmDenyBody": "Every {tool} call in this project will be refused without asking again. You can change this in Settings on the desktop.",
+    "cancel": "Cancel"
+  }
+}
