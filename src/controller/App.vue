@@ -7,9 +7,9 @@
  *      OtpEntryView → on success (session_token) → the link's run.
  *
  * Once paired, the device can drive EVERY run on the Host (SRS BR-005 v1.1).
- * Behind the session screen sit bottom tabs — Inbox (the Work Dashboard: every
- * prompt waiting, running sessions, Slack, todos, PRs, projects at risk) · Runs ·
- * PR · Todo · More. A fresh link pairing lands on the link's run; re-opening the
+ * Behind the session screen sit bottom tabs — Inbox (quota, running sessions
+ * with those asking for the user first, unread results) · Runs · PR ·
+ * Mentions · More (Todo, Notes, Slack, Radar, Processes, Setting). A fresh link pairing lands on the link's run; re-opening the
  * app lands on the Inbox.
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
@@ -42,7 +42,7 @@ import ConnectionBadge from './components/ConnectionBadge.vue'
 import SettingsMenuView from './components/SettingsMenuView.vue'
 import PushSettingsView from './components/PushSettingsView.vue'
 import ThemeSettingsView from './components/ThemeSettingsView.vue'
-import { Activity, BarChart2, Bell, ChevronLeft, MessageSquareDashed, RefreshCw } from 'lucide-vue-next'
+import { Activity, BarChart2, ChevronLeft, MessageSquareDashed, RefreshCw } from 'lucide-vue-next'
 import { isToggleGroup, type SettingsPage } from './settingsMenu'
 import ProjectPickerSheet from './components/ProjectPickerSheet.vue'
 import { concreteProject, rememberProject, validScope } from '@/lib/controllerProjectScope'
@@ -133,6 +133,7 @@ import {
 } from './protocol'
 import { localYmd } from '@/lib/todoDue'
 import { prNeedsReview } from '@/lib/remoteDashboard'
+import { mentionsToReply } from '@/lib/remoteMentions'
 import type { TodoTab } from '@/lib/remoteTodos'
 
 const { t, te } = useI18n()
@@ -295,12 +296,9 @@ const hasSlack = computed(() => hostHas(hostFeatures.value, FEATURE_SLACK as 'sl
 // The Host exposes the Background Processes list (C5).
 const hasProcesses = computed(() => hostHas(hostFeatures.value, 'processes'))
 // Extra More-sheet entries for gated features, each hidden without its host
-// feature (Notes and Settings are the sheet's own). Work first, then Monitor.
+// feature (Todo, Notes and Settings are the sheet's own). Work first, then Monitor.
 const moreExtraEntries = computed<MoreEntry[]>(() => {
   const entries: MoreEntry[] = []
-  if (hasMentions.value) {
-    entries.push({ id: 'mentions', icon: Bell, label: t('controller.more.mentions'), tab: 'mentions', group: 'work' })
-  }
   if (hasSlack.value) {
     entries.push({ id: 'slack', icon: MessageSquareDashed, label: t('controller.more.slack'), tab: 'slack', group: 'work' })
   }
@@ -314,15 +312,16 @@ const moreExtraEntries = computed<MoreEntry[]>(() => {
 })
 
 // Setting stays: it also holds this phone's look, notifications and Disconnect.
-// 'note' is now in the More sheet and not a primary tab; only 'todo' is gated.
 const DATA_TABS: ControllerTab[] = ['todo']
-// Unknown until the token arrives: show the long-standing tabs rather than flicker.
+// Tabs the Host cannot serve (the primary ones leave the tab bar; landing on
+// one goes back to the Inbox). Unknown until the token arrives: show the
+// long-standing tabs rather than flicker.
 const hiddenTabs = computed<ControllerTab[]>(() => {
   // A tab that is new to the Host stays hidden until it says it has it.
-  const hidden: ControllerTab[] = hasPr.value ? [] : ['pr']
+  const hidden: ControllerTab[] = []
+  if (!hasPr.value) hidden.push('pr')
+  if (!hasMentions.value) hidden.push('mentions')
   if (hostFeatures.value !== null && !hasData.value) hidden.push(...DATA_TABS)
-  // mentions and slack only appear in More sheet — always hide from bottom bar.
-  hidden.push('mentions', 'slack')
   if (hostFeatures.value !== null && !hasProcesses.value) hidden.push('processes')
   return hidden
 })
@@ -551,7 +550,10 @@ const prBadgeCount = computed(() => {
   return items.filter(prNeedsReview).length
 })
 
-// ── Todo overdue badge count (C1) ────────────────────────────────────────────
+// ── Mention badge: mentions waiting for a reply (P18) ────────────────────────
+const mentionBadgeCount = computed(() => mentionsToReply(mentions.state.items))
+
+// ── Todo overdue badge count (More sheet's Todo entry) ───────────────────────
 const overdueBadgeCount = computed(() => {
   const todos = data.state.todos
   if (!todos) return 0
@@ -1014,42 +1016,23 @@ function syncInbox(): void {
   if (!sent) store.endPendingSync(token, false)
 }
 
-/** The first tab (Work Dashboard): the prompts and run list, plus what its
- * cards read — each only when the Host serves it. */
+/** The first tab: the prompts and run list, plus the lists behind the badges. */
 function loadHome(): void {
   syncInbox()
-  loadHomeCards()
+  loadBadges()
 }
-function loadHomeCards(): void {
-  if (hasSlack.value) slack.load()
+/** The lists the tab bar and More sheet badges count (PRs to review, mentions
+ * to reply to, overdue todos) — each only when the Host serves it. */
+function loadBadges(): void {
   if (hasData.value) loadTodoTab()
   if (hasPr.value) prs.load()
-  if (hasRadar.value) loadRadar()
-}
-
-/** A dashboard Slack row: that thread, full screen over the Slack list. */
-function openHomeSlackThread(id: string): void {
-  onTab('slack')
-  slack.get(id)
-}
-/** A dashboard todo row: its editor, over the Todo tab. */
-function openHomeTodo(todo: TodoInfo): void {
-  onTab('todo')
-  openTodoEditor(todo)
+  if (hasMentions.value) mentions.load()
 }
 
 const inboxPending = computed(() =>
   aggregatePending(store.state.pendingQueues, store.state.pendingSeenAt),
 )
 const inboxCount = computed(() => pendingCount(store.state.pendingQueues))
-const pendingRunIdSet = computed(() => new Set(Object.keys(store.state.pendingByRun)))
-// The dashboard cards the Host can feed (unknown features: hidden until it says).
-const homeFeatures = computed(() => ({
-  slack: hasSlack.value,
-  todo: hasData.value,
-  pr: hasPr.value,
-  radar: hasRadar.value,
-}))
 
 // The open run finished while on this screen: its result was seen. The Host
 // keeps that (`run_seen`), so the dot clears on every device. Re-checked when
@@ -1328,8 +1311,8 @@ watch(
     if (hasData.value) data.reload()
     if (hasPr.value) prs.reload()
     if (hasConductorWorkers.value) conductors.reload()
-    // Landing on (or back on) the dashboard: its cards need their lists.
-    if (tab.value === 'inbox') loadHomeCards()
+    // The badges need their lists whichever tab is on screen.
+    loadBadges()
     if (hasPush.value) {
       void push.refresh()
       // A "back on screen" sent while the socket was dying never arrived.
@@ -1944,43 +1927,15 @@ watch(shellShown, (shown) => {
         v-if="tab === 'inbox'"
         :status="status"
         :pending="inboxPending"
-        :pending-seen-at="store.state.pendingSeenAt"
         :runs="store.state.runList"
         :projects="store.state.projectList"
-        :pending-run-ids="pendingRunIdSet"
         :has-seen-state="hasSeen"
-        :allow-always="hasRemember"
         :worker-parents="workerParents"
         :worker-titles="workerTitles"
         :attention-run-ids="attentionRunIds"
-        :features="homeFeatures"
-        :slack-threads="slack.state.threads"
-        :slack-failed="slack.state.loadFailed"
-        :todos="data.state.todos"
-        :todos-failed="data.state.failed.todos"
-        :today="localYmd()"
-        :pr-items="prs.state.items"
-        :pr-fetched-at="prs.state.fetchedAt"
-        :pr-failed="prs.state.loadFailed"
-        :pr-busy="prs.state.busy"
-        :radar-snapshots="radarSnapshots"
-        :radar-loading="radarLoading"
-        :radar-error="radarError"
-        :radar-fetched-at="radarFetchedAt"
         :error="data.state.error"
-        @decide="respond"
-        @answer="(req, answers) => respond(req, 'allow_once', answers)"
         @open="openRun"
         @new-session="openNewSessionPicker"
-        @navigate="onTab"
-        @open-slack="openHomeSlackThread"
-        @open-todo="openHomeTodo"
-        @todo-done="data.completeTodo"
-        @pr-review="onPrReview"
-        @retry-slack="slack.load()"
-        @retry-todos="loadTodoTab"
-        @retry-pr="prs.load()"
-        @retry-radar="loadRadar"
         @clear-error="data.clearError()"
       >
         <template v-if="quota.hasData.value" #quota>
@@ -2154,6 +2109,7 @@ watch(shellShown, (shown) => {
       <MoreSheet
         v-if="moreOpen"
         :has-data="hasData"
+        :overdue-count="overdueBadgeCount"
         :extra-entries="moreExtraEntries.length ? moreExtraEntries : undefined"
         @navigate="onMoreNavigate"
         @close="closeMoreSheet"
@@ -2167,7 +2123,7 @@ watch(shellShown, (shown) => {
       :hidden="hiddenTabs"
       :more-open="moreOpen"
       :pr-count="prBadgeCount"
-      :overdue-count="overdueBadgeCount"
+      :mention-count="mentionBadgeCount"
       @update:tab="onTab"
       @open-more="openMoreSheet"
     />

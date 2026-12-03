@@ -6,15 +6,12 @@
  * `*_once` for this call, `*_always` for the desktop's per-project standing
  * choice, keyed by tool name exactly like the desktop's Always buttons.
  *
- * Two layouts:
- *  - `session` (default): bottom sheet anchored at the bottom of the session
- *    view; starts at ~40 dvh (collapsed) — or expanded (~85 dvh) when there is
- *    a diff or a long command to read. The whole header drags / taps to
- *    toggle, and carries a tap-twice "Stop run" (the composer is hidden while
- *    the sheet is up). Big Deny / Allow; the "Always …" choices sit behind
- *    "More options…" and a confirm dialog, so they are never hit by accident.
- *  - `inbox`: a card in the Inbox list with a 2×2 grid (Deny, Allow, Always
- *    deny, Always allow) and a context line naming the run.
+ * A bottom sheet anchored at the bottom of the session view; starts at
+ * ~40 dvh (collapsed) — or expanded (~85 dvh) when there is a diff or a long
+ * command to read. The whole header drags / taps to toggle, and carries a
+ * tap-twice "Stop run" (the composer is hidden while the sheet is up). Big
+ * Deny / Allow; the "Always …" choices sit behind "More options…" and a
+ * confirm dialog, so they are never hit by accident.
  *
  * For `AskUserQuestion` there is no "allow/deny" — Claude is asking the user to
  * pick from structured options. We mirror the desktop `PermissionPrompt.vue`
@@ -36,7 +33,7 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   ShieldAlert, FileEdit, HelpCircle, Check, CheckCheck, Ban,
-  ChevronRight, ChevronUp, X, Loader2, ClipboardList, Square,
+  ChevronUp, X, Loader2, ClipboardList, Square,
 } from 'lucide-vue-next'
 import { Button } from '@/components/ui'
 import ControllerConfirmDialog from './ControllerConfirmDialog.vue'
@@ -52,27 +49,21 @@ import { sheetHeight } from '@/lib/controllerSheet'
 const props = withDefaults(
   defineProps<{
     request: PermissionRequest
-    variant?: 'session' | 'inbox'
-    /** Inbox only: which run is asking (project · run · age). */
-    context?: string
     /** The Host accepts Always from a Controller (an older one does not). */
     allowAlways?: boolean
     /** Markdown renderer — used for ExitPlanMode plan text. */
     renderText?: ((md: string) => string) | null
-    /** Session only: the visible (visual-viewport) height the sheet sizes to. */
+    /** The visible (visual-viewport) height the sheet sizes to. */
     viewportHeight?: number | null
-    /** Session only: the run is executing — offer Stop in the sheet header. */
+    /** The run is executing — offer Stop in the sheet header. */
     canStop?: boolean
   }>(),
-  { variant: 'session', context: '', allowAlways: true, renderText: null, viewportHeight: null, canStop: false },
+  { allowAlways: true, renderText: null, viewportHeight: null, canStop: false },
 )
-const inbox = computed(() => props.variant === 'inbox')
 const emit = defineEmits<{
   decide: [decision: RemoteDecision]
   answer: [answers: QuestionAnswers]
-  /** Inbox only: the context line was tapped — open the asking run. */
-  open: []
-  /** Session only: stop the run (confirmed by a second tap). */
+  /** Stop the run (confirmed by a second tap). */
   stop: []
 }>()
 
@@ -111,7 +102,7 @@ function decide(d: RemoteDecision): void {
   emit('decide', d)
 }
 
-// --- Bottom sheet (session variant) ----------------------------------------
+// --- Bottom sheet ------------------------------------------------------------
 const expanded = ref(false)
 let dragStartY = 0
 
@@ -331,21 +322,15 @@ watch(
 
 <template>
   <div
-    class="flex min-h-0 flex-col bg-card"
-    :class="[
-      inbox ? 'rounded-lg border border-border border-l-2' : 'border-t-2 overflow-hidden transition-[height] duration-300 ease-out',
-      inbox
-        ? (isQuestions ? 'border-l-info/70' : isPlan ? 'border-l-primary/70' : 'border-l-warning/70')
-        : (isQuestions ? 'border-t-info/70' : isPlan ? 'border-t-primary/70' : 'border-t-warning/70'),
-    ]"
-    :style="!inbox ? { height: sheetHeight(viewportHeight, expanded) } : undefined"
+    class="flex min-h-0 flex-col bg-card border-t-2 overflow-hidden transition-[height] duration-300 ease-out"
+    :class="isQuestions ? 'border-t-info/70' : isPlan ? 'border-t-primary/70' : 'border-t-warning/70'"
+    :style="{ height: sheetHeight(viewportHeight, expanded) }"
     role="dialog"
     :aria-label="isQuestions ? t('permission.controller.questionAria') : isPlan ? t('permission.controller.planTitle') : t('permission.controller.requestAria')"
   >
-    <!-- Session: the whole header is the drag handle (tap toggles, drag up /
-         down expands / collapses); Stop in it works while the composer is hidden. -->
+    <!-- The whole header is the drag handle (tap toggles, drag up / down
+         expands / collapses); Stop in it works while the composer is hidden. -->
     <div
-      v-if="!inbox"
       class="shrink-0 border-b border-border cursor-pointer select-none"
       style="touch-action: none"
       role="button"
@@ -399,45 +384,10 @@ watch(
       </div>
     </div>
 
-    <div v-else class="flex items-start gap-2.5 border-b border-border shrink-0 px-3 py-2.5">
-      <component
-        :is="isQuestions ? HelpCircle : isPlan ? ClipboardList : hasDiff ? FileEdit : ShieldAlert"
-        class="h-5 w-5 mt-0.5 shrink-0"
-        :class="isQuestions ? 'text-info' : isPlan ? 'text-primary' : 'text-warning'"
-        :stroke-width="1.75"
-      />
-      <div class="flex-1 min-w-0">
-        <h2 class="text-sm font-medium text-foreground">
-          {{
-            isQuestions
-              ? t('permission.controller.questionTitle')
-              : isPlan
-              ? t('permission.controller.planTitle')
-              : t('permission.controller.requestTitle')
-          }}
-        </h2>
-        <button
-          v-if="context"
-          type="button"
-          class="flex w-full items-center gap-0.5 text-left text-xs text-subtle-foreground mt-0.5 hover:text-foreground cursor-pointer"
-          @click="emit('open')"
-        >
-          <span class="truncate">{{ context }}</span>
-          <ChevronRight class="h-3 w-3 shrink-0" :stroke-width="2" />
-        </button>
-        <p v-else class="text-xs text-subtle-foreground mt-0.5">
-          <template v-if="isQuestions">{{ t('permission.controller.questionHint') }}</template>
-          <template v-else-if="isPlan">{{ t('permission.controller.planHint') }}</template>
-          <template v-else>{{ t('permission.controller.requestHint') }}</template>
-        </p>
-      </div>
-    </div>
-
     <!-- AskUserQuestion: structured options (single/multi select + Other). -->
     <div
       v-if="isQuestions"
-      class="flex-1 min-h-0 space-y-4 overflow-auto"
-      :class="inbox ? 'px-3 py-3 max-h-[50dvh]' : 'px-4 py-4'"
+      class="flex-1 min-h-0 space-y-4 overflow-auto px-4 py-4"
     >
       <div v-for="(q, qi) in questions" :key="qi" class="space-y-2">
         <div class="flex items-center gap-2 flex-wrap">
@@ -497,8 +447,7 @@ watch(
     <!-- ExitPlanMode: render the plan as markdown, not raw JSON. -->
     <div
       v-else-if="isPlan"
-      class="flex-1 min-h-0 overflow-auto"
-      :class="inbox ? 'px-3 py-3 max-h-[40dvh]' : 'px-4 py-4'"
+      class="flex-1 min-h-0 overflow-auto px-4 py-4"
     >
       <div
         v-if="planHtml"
@@ -514,14 +463,8 @@ watch(
     <!-- Generic tool permission. -->
     <div
       v-else
-      class="flex-1 min-h-0 space-y-3 overflow-auto"
-      :class="inbox ? 'px-3 py-3 max-h-[40dvh]' : 'px-4 py-4'"
+      class="flex-1 min-h-0 space-y-3 overflow-auto px-4 py-4"
     >
-      <div v-if="inbox" class="flex items-center gap-2 flex-wrap">
-        <span class="text-2xs uppercase tracking-wider text-subtle-foreground">{{ t('permission.tool') }}</span>
-        <span class="font-mono text-sm text-primary">{{ request.tool_name }}</span>
-        <span v-if="filePath" class="font-mono text-xs text-subtle-foreground truncate">{{ filePath }}</span>
-      </div>
       <span v-if="request.cwd" class="block font-mono text-meta text-subtle-foreground truncate">
         cwd: {{ request.cwd }}
       </span>
@@ -533,7 +476,7 @@ watch(
           :key="i"
           :before="part.before"
           :after="part.after"
-          :class="inbox ? '' : 'max-h-none!'"
+          class="max-h-none!"
         />
       </div>
 
@@ -550,16 +493,12 @@ watch(
         <pre class="px-3 pb-2 text-meta font-mono text-foreground/70 whitespace-pre-wrap break-words max-h-80 overflow-auto">{{ inputPreview }}</pre>
       </details>
 
-      <p v-if="broadRememberWarning && inbox" class="text-meta text-warning">
-        {{ t('permission.broadScopeWarning') }}
-      </p>
     </div>
 
     <!-- Footer: AskUserQuestion — cancel + submit. -->
     <div
       v-if="isQuestions"
-      class="border-t border-border shrink-0 flex flex-col gap-2 sm:flex-row sm:justify-end"
-      :class="inbox ? 'px-3 py-2.5' : 'px-4 pt-3 pb-[max(1.25rem,calc(env(safe-area-inset-bottom)+0.75rem))]'"
+      class="border-t border-border shrink-0 flex flex-col gap-2 sm:flex-row sm:justify-end px-4 pt-3 pb-[max(1.25rem,calc(env(safe-area-inset-bottom)+0.75rem))]"
     >
       <Button size="md" variant="destructive" class="w-full sm:w-auto" :disabled="submitting !== null" @click="decide('deny_once')">
         <Loader2 v-if="submitting === 'deny_once'" class="h-4 w-4 animate-spin" :stroke-width="2" />
@@ -576,8 +515,7 @@ watch(
     <!-- Footer: ExitPlanMode — keep planning (deny) + approve plan (allow). -->
     <div
       v-else-if="isPlan"
-      class="border-t border-border shrink-0 flex gap-2"
-      :class="inbox ? 'px-3 py-2.5 flex-row' : 'px-4 pt-3 pb-[max(1.25rem,calc(env(safe-area-inset-bottom)+0.75rem))] flex-col sm:flex-row sm:justify-end'"
+      class="border-t border-border shrink-0 flex gap-2 px-4 pt-3 pb-[max(1.25rem,calc(env(safe-area-inset-bottom)+0.75rem))] flex-col sm:flex-row sm:justify-end"
     >
       <Button size="md" variant="outline" class="w-full sm:w-auto" :disabled="submitting !== null" @click="decide('deny_once')">
         <Loader2 v-if="submitting === 'deny_once'" class="h-4 w-4 animate-spin" :stroke-width="2" />
@@ -591,33 +529,7 @@ watch(
       </Button>
     </div>
 
-    <!-- Footer: Inbox — 2×2 grid of Deny / Allow / Always deny / Always allow. -->
-    <div v-else-if="inbox" class="px-3 py-2.5 border-t border-border shrink-0 grid grid-cols-2 gap-2">
-      <Button size="md" variant="destructive" class="w-full" :disabled="submitting !== null" @click="decide('deny_once')">
-        <Loader2 v-if="submitting === 'deny_once'" class="h-4 w-4 animate-spin" :stroke-width="2" />
-        <X v-else class="h-4 w-4" :stroke-width="2" />
-        {{ submitting === 'deny_once' ? t('permission.controller.sending') : t('permission.deny') }}
-      </Button>
-      <Button size="md" variant="primary" class="w-full" :disabled="submitting !== null" @click="decide('allow_once')">
-        <Loader2 v-if="submitting === 'allow_once'" class="h-4 w-4 animate-spin" :stroke-width="2" />
-        <Check v-else class="h-4 w-4" :stroke-width="2" />
-        {{ submitting === 'allow_once' ? t('permission.controller.sending') : t('permission.allow') }}
-      </Button>
-      <template v-if="canRemember">
-        <Button size="md" variant="outline" class="w-full" :title="t('permission.denyAlwaysTitle')" :disabled="submitting !== null" @click="decide('deny_always')">
-          <Loader2 v-if="submitting === 'deny_always'" class="h-4 w-4 animate-spin" :stroke-width="2" />
-          <Ban v-else class="h-4 w-4" :stroke-width="2" />
-          {{ submitting === 'deny_always' ? t('permission.controller.sending') : t('permission.denyAlways') }}
-        </Button>
-        <Button size="md" variant="outline" class="w-full" :title="t('permission.allowAlwaysTitle')" :disabled="submitting !== null" @click="decide('allow_always')">
-          <Loader2 v-if="submitting === 'allow_always'" class="h-4 w-4 animate-spin" :stroke-width="2" />
-          <CheckCheck v-else class="h-4 w-4" :stroke-width="2" />
-          {{ submitting === 'allow_always' ? t('permission.controller.sending') : t('permission.controller.allowAlways') }}
-        </Button>
-      </template>
-    </div>
-
-    <!-- Footer: Session — big Deny / Allow; "Always …" behind More options. -->
+    <!-- Footer: big Deny / Allow; "Always …" behind More options. -->
     <div v-else class="px-4 pt-3 pb-[max(1rem,calc(env(safe-area-inset-bottom)+0.5rem))] border-t border-border shrink-0 flex flex-col gap-1">
       <div class="grid grid-cols-2 gap-2">
         <Button

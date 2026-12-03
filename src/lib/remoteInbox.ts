@@ -1,7 +1,6 @@
 // Pure logic behind the Remote Controller's Inbox ("needs attention") screen:
-// the per-run queue of open permission prompts, the cross-run list the Inbox
-// renders, and the sessions the user recently worked on (read state from the
-// Host, so every device shows the same).
+// the per-run queue of open permission prompts, the cross-run list, and the
+// runs' read state (from the Host, so every device shows the same).
 // No Vue / DOM here so it is unit-testable with node:test.
 
 /** The fields of a permission prompt this module needs (structural). */
@@ -142,34 +141,6 @@ export function isUnread(run: RunLike, hasSeenState: boolean): boolean {
   if (done === null) return false
   const seen = parseHostTime(run.seen_at)
   return seen === null || done > seen
-}
-
-/** "Recent" covers sessions the user touched in this window. */
-export const RECENT_WINDOW_MS = 3 * 24 * 60 * 60 * 1000
-/** At most this many rows (unread ones always make it in). */
-export const RECENT_MAX = 15
-
-/**
- * The sessions the user recently worked on, most recent first: ordered by the
- * Host's last USER activity (`updated_at` = start, message, resume — not a
- * turn ending or an agent waking itself), within {@link RECENT_WINDOW_MS}.
- * An unread result is kept whatever its age, so nothing finished goes unseen.
- * The same Host data on every device gives the same list.
- */
-export function recentRuns<T extends RunLike>(
-  runs: readonly T[],
-  nowMs: number,
-  hasSeenState: boolean,
-  max: number = RECENT_MAX,
-): T[] {
-  const activity = (r: T) => parseHostTime(r.updated_at) ?? parseHostTime(r.created_at) ?? 0
-  const sorted = runs
-    .filter((r) => isUnread(r, hasSeenState) || nowMs - activity(r) <= RECENT_WINDOW_MS)
-    .sort((a, b) => activity(b) - activity(a))
-  const unread = sorted.filter((r) => isUnread(r, hasSeenState))
-  const room = Math.max(0, max - unread.length)
-  const keep = new Set([...unread, ...sorted.filter((r) => !isUnread(r, hasSeenState)).slice(0, room)])
-  return sorted.filter((r) => keep.has(r))
 }
 
 /** `then` relative to `now` as the largest whole unit, for
