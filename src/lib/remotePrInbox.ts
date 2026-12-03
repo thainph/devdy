@@ -1,6 +1,6 @@
 // Pure logic behind the Remote Controller's PR tab (the desktop PR Inbox on a
-// phone): which review state a PR is in, which action its button offers, and
-// the search / bot / project filter. Tauri- and i18n-free so node:test can run it.
+// phone): which review state a PR is in, which filter it sits under, which
+// action its AI button offers, and the search / bot / project filter. Tauri- and i18n-free so node:test can run it.
 
 /** The fields of a PR these helpers read (a subset of the wire `PrInboxInfo`). */
 export interface PrLike {
@@ -13,6 +13,7 @@ export interface PrLike {
   author_is_bot: boolean
   labels: string[]
   updated_at: string
+  draft?: boolean
   mapped: boolean
   project_id: string | null
   existing_run_id: string | null
@@ -29,7 +30,12 @@ export interface RunStatusLike {
 /** Where a PR's review stands (desktop `reviewStatusOf`). */
 export type PrReviewState = 'unmapped' | 'not_reviewed' | 'running' | 'reviewed' | 'updated'
 
-/** What the PR's main button does. */
+/** The tab's filter (mockup P20): to review (never reviewed, new commits since,
+ * or a repo Devdy does not know yet), being reviewed, reviewed. */
+export type PrFilterTab = 'need' | 'running' | 'reviewed'
+export const PR_FILTERS: readonly PrFilterTab[] = ['need', 'running', 'reviewed']
+
+/** What the PR's AI button does (the only way into a session from the row). */
 export type PrAction = 'review' | 'starting' | 'view' | 'review_again' | 'none'
 
 /**
@@ -53,10 +59,10 @@ export function prReviewState(pr: PrLike, runStatus: string | null): PrReviewSta
 }
 
 /**
- * The main button: Review a PR with no session, open a running one, offer
- * Review again on a finished one (highlighted when new commits landed — the
- * card itself still opens the session). `busy` = a start / re-review this
- * phone sent is in flight.
+ * The AI button: AI review on a PR with no session, Review again once new
+ * commits landed, otherwise open the session (running or done); none for a
+ * repo Devdy does not know. `busy` = a start / re-review this phone sent is
+ * in flight.
  */
 export function prAction(state: PrReviewState, busy: boolean): PrAction {
   if (busy) return 'starting'
@@ -65,12 +71,35 @@ export function prAction(state: PrReviewState, busy: boolean): PrAction {
       return 'none'
     case 'not_reviewed':
       return 'review'
-    case 'running':
-      return 'view'
-    case 'reviewed':
     case 'updated':
       return 'review_again'
+    case 'running':
+    case 'reviewed':
+      return 'view'
   }
+}
+
+/** Which filter a review state sits under. */
+export function prFilterOf(state: PrReviewState): PrFilterTab {
+  if (state === 'running') return 'running'
+  if (state === 'reviewed') return 'reviewed'
+  return 'need'
+}
+
+/** How many PRs each filter holds. */
+export function prCounts(states: readonly PrReviewState[]): Record<PrFilterTab, number> {
+  const out: Record<PrFilterTab, number> = { need: 0, running: 0, reviewed: 0 }
+  for (const s of states) out[prFilterOf(s)]++
+  return out
+}
+
+/** The row's one-line note, most telling first (null = nothing to say). */
+export type PrNote = 'unmapped' | 'updated' | 'running' | 'draft' | 'reviewed'
+
+export function prNote(pr: PrLike, state: PrReviewState): PrNote | null {
+  if (state === 'unmapped' || state === 'updated' || state === 'running') return state
+  if (pr.draft) return 'draft'
+  return state === 'reviewed' ? 'reviewed' : null
 }
 
 export interface PrFilter {

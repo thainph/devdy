@@ -501,22 +501,30 @@
     "fetchedAt": "Cập nhật {age}",
     "empty": "Không có PR nào đang chờ bạn review.",
     "noResults": "Không có PR nào khớp.",
-    "draft": "Nháp",
-    "openOnGitHub": "Mở trên GitHub",
-    "unmappedHint": "Repo này chưa có trong project Devdy nào — thêm trên desktop để review ở đây.",
+    "filterLabel": "Lọc PR",
+    "filter": {
+      "need": "Cần review",
+      "running": "Đang review",
+      "reviewed": "Đã review"
+    },
+    "emptyFilter": "Không có PR nào ở mục {name}.",
+    "tapToOpen": "Chạm để mở trên GitHub",
+    "tapHint": "Chạm vào PR để mở trên GitHub",
+    "note": {
+      "draft": "Draft",
+      "updated": "Có commit mới sau lần review",
+      "running": "AI đang review",
+      "runningSince": "AI đang review · {age}",
+      "reviewed": "Đã review",
+      "reviewedAgo": "Review xong {age}",
+      "unmapped": "Repo chưa có trong Devdy"
+    },
     "fetchFailed": "Không lấy được từ GitHub — đang hiện danh sách lần trước.",
     "accountsFailed": "Không lấy được cho: {accounts}. Có thể thiếu vài PR.",
-    "state": {
-      "unmapped": "Chưa có trong Devdy",
-      "not_reviewed": "Chưa review",
-      "running": "Đang review",
-      "reviewed": "Đã review",
-      "updated": "Có cập nhật mới"
-    },
     "action": {
-      "review": "Review",
+      "review": "AI review",
       "starting": "Đang bắt đầu…",
-      "view": "Xem review",
+      "view": "Xem session",
       "review_again": "Review lại"
     },
     "errors": {

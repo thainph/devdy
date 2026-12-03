@@ -501,22 +501,30 @@
     "fetchedAt": "Updated {age}",
     "empty": "No PRs waiting for your review.",
     "noResults": "No PRs match.",
-    "draft": "Draft",
-    "openOnGitHub": "Open on GitHub",
-    "unmappedHint": "This repo is not in a Devdy project — add it on the desktop to review here.",
+    "filterLabel": "Show PRs",
+    "filter": {
+      "need": "To review",
+      "running": "Reviewing",
+      "reviewed": "Reviewed"
+    },
+    "emptyFilter": "No PR in {name}.",
+    "tapToOpen": "Tap to open on GitHub",
+    "tapHint": "Tap a PR to open it on GitHub",
+    "note": {
+      "draft": "Draft",
+      "updated": "New commits since the review",
+      "running": "AI is reviewing",
+      "runningSince": "AI is reviewing · {age}",
+      "reviewed": "Reviewed",
+      "reviewedAgo": "Reviewed {age}",
+      "unmapped": "Repo not in Devdy yet"
+    },
     "fetchFailed": "Could not fetch from GitHub — showing the last list.",
     "accountsFailed": "Could not fetch for: {accounts}. Some PRs may be missing.",
-    "state": {
-      "unmapped": "Not in Devdy",
-      "not_reviewed": "Not reviewed",
-      "running": "Reviewing",
-      "reviewed": "Reviewed",
-      "updated": "Updated since review"
-    },
     "action": {
-      "review": "Review",
+      "review": "AI review",
       "starting": "Starting…",
-      "view": "View review",
+      "view": "View session",
       "review_again": "Re-review"
     },
     "errors": {

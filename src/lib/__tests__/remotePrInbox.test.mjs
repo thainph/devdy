@@ -7,6 +7,9 @@ import {
   filterPrs,
   matchesPrQuery,
   prAction,
+  prCounts,
+  prFilterOf,
+  prNote,
   prReviewState,
   reviewRunStatus,
 } from '../remotePrInbox.ts'
@@ -50,11 +53,11 @@ test('review state follows the desktop', () => {
   assert.equal(prReviewState({ ...linked, updated_since_review: true }, 'running'), 'running')
 })
 
-test('the main button per state', () => {
+test('the AI button per state', () => {
   assert.equal(prAction('unmapped', false), 'none')
   assert.equal(prAction('not_reviewed', false), 'review')
   assert.equal(prAction('running', false), 'view')
-  assert.equal(prAction('reviewed', false), 'review_again')
+  assert.equal(prAction('reviewed', false), 'view')
   assert.equal(prAction('updated', false), 'review_again')
   for (const s of ['unmapped', 'not_reviewed', 'running', 'reviewed', 'updated']) {
     assert.equal(prAction(s, true), 'starting')
@@ -86,4 +89,26 @@ test('filter: bots, project scope, newest first', () => {
   assert.equal(botCount(items), 1)
   // The input is left as it was.
   assert.equal(items[0].key, 'a#1')
+})
+
+test('filters: to review (new, updated, unmapped) · running · reviewed', () => {
+  assert.equal(prFilterOf('not_reviewed'), 'need')
+  assert.equal(prFilterOf('updated'), 'need')
+  assert.equal(prFilterOf('unmapped'), 'need')
+  assert.equal(prFilterOf('running'), 'running')
+  assert.equal(prFilterOf('reviewed'), 'reviewed')
+  assert.deepEqual(prCounts(['not_reviewed', 'updated', 'running', 'reviewed', 'reviewed']), {
+    need: 2,
+    running: 1,
+    reviewed: 2,
+  })
+})
+
+test('row note: the most telling state, then draft', () => {
+  assert.equal(prNote(pr({ draft: true }), 'unmapped'), 'unmapped')
+  assert.equal(prNote(pr({ draft: true }), 'updated'), 'updated')
+  assert.equal(prNote(pr({ draft: true }), 'running'), 'running')
+  assert.equal(prNote(pr({ draft: true }), 'not_reviewed'), 'draft')
+  assert.equal(prNote(pr(), 'not_reviewed'), null)
+  assert.equal(prNote(pr(), 'reviewed'), 'reviewed')
 })
