@@ -31,6 +31,7 @@ import SlackThreadsView from './components/SlackThreadsView.vue'
 import NoteListView from './components/NoteListView.vue'
 import RadarView from './components/RadarView.vue'
 import NoteEditorView from './components/NoteEditorView.vue'
+import NoteDetailView from './components/NoteDetailView.vue'
 import ProjectTogglesView from './components/ProjectTogglesView.vue'
 import ControllerHeader from './components/ControllerHeader.vue'
 import QuotaIndicator from './components/QuotaIndicator.vue'
@@ -194,6 +195,8 @@ const mentions = createMentionsStore((cmd, onAck) => conn.value?.sendCommand(cmd
 // Slack Threads tab (host feature `slack_threads`).
 const slack = createSlackStore((cmd, onAck) => conn.value?.sendCommand(cmd, onAck) ?? false, describeSlackError)
 const noteEditorOpen = ref(false)
+// A note's read-only detail (P22), under its editor.
+const noteDetailOpen = ref(false)
 // The todo editor: closed (null), a new todo (`todo: null`) or an existing one.
 const todoEditor = ref<{ todo: TodoInfo | null; today: string } | null>(null)
 // The read-only todo detail (P21), by id so it follows the fresh list.
@@ -339,13 +342,36 @@ watch(hiddenTabs, (hidden) => {
   if (hidden.includes(tab.value)) tab.value = 'inbox'
 })
 
-/** Open the editor on a list row (fetched in full) or, with null, a new note. */
-function openNoteEditor(note: NoteSummary | null): void {
+/** A list row's read-only detail (the note is fetched in full). */
+function openNoteDetail(note: NoteSummary): void {
   data.clearError()
-  if (note) data.loadNote(note.id)
-  else data.closeNote()
+  data.loadNote(note.id)
+  noteDetailOpen.value = true
+  navPush('note-detail')
+}
+function closeNoteDetail(): void {
+  noteDetailOpen.value = false
+  if (!noteEditorOpen.value) data.closeNote()
+}
+/** The editor: on the note the detail shows, or (new) on a blank one. */
+function openNoteEditor(isNew: boolean): void {
+  data.clearError()
+  if (isNew) data.closeNote()
   noteEditorOpen.value = true
   navPush('note-editor')
+}
+/** Saved: back to the detail; a new note gets its detail in the editor's place. */
+function onNoteSaved(isNew: boolean): void {
+  noteEditorOpen.value = false
+  if (!isNew || !data.state.noteId) return
+  noteDetailOpen.value = true
+  // After the editor's history entry is consumed (a watcher, this tick).
+  void nextTick(() => navPush('note-detail'))
+}
+/** Deleted from the detail or the editor: back to the list. */
+function onNoteDeleted(): void {
+  noteEditorOpen.value = false
+  closeNoteDetail()
 }
 /** The editor on a todo (or a new one). */
 function openTodoEditor(todo: TodoInfo | null): void {
@@ -384,7 +410,7 @@ watch(
 )
 function closeNoteEditor(): void {
   noteEditorOpen.value = false
-  data.closeNote()
+  if (!noteDetailOpen.value) data.closeNote()
 }
 function selectToggleProject(projectId: string): void {
   toggleProjectId.value = projectId
@@ -471,6 +497,9 @@ function onPopState(): void {
     case 'note-editor':
       editorBack(noteEditorRef.value, layer, closeNoteEditor, () => noteEditorOpen.value)
       break
+    case 'note-detail':
+      closeNoteDetail()
+      break
     case 'todo-editor':
       editorBack(todoEditorRef.value, layer, closeTodoEditor, () => todoEditor.value !== null)
       break
@@ -527,6 +556,8 @@ function navLayerOpen(layer: NavLayer): boolean {
       return !!runId.value || !!draftProjectId.value
     case 'note-editor':
       return noteEditorOpen.value
+    case 'note-detail':
+      return noteDetailOpen.value
     case 'todo-editor':
       return todoEditor.value !== null
     case 'todo-detail':
@@ -861,6 +892,7 @@ function disconnect(): void {
   mentions.reset()
   slack.reset()
   noteEditorOpen.value = false
+  noteDetailOpen.value = false
   todoEditor.value = null
   todoDetailId.value = null
   link.value = null
@@ -1183,7 +1215,8 @@ function onTab(next: ControllerTab): void {
   // The run browser keeps its own project while a run is open; a tab switch
   // brings it back to the shared scope.
   if (next === 'runs') browserProjectId.value = projectScope.value
-  closeNoteEditor()
+  noteEditorOpen.value = false
+  closeNoteDetail()
   closeTodoDetail()
   if (next === 'inbox') loadHome()
   else if (next === 'runs') refreshRuns()
@@ -1841,7 +1874,7 @@ const shellShown = computed(
     phase.value === 'session' &&
     !runId.value &&
     !draftProjectId.value &&
-    !(tab.value === 'note' && noteEditorOpen.value) &&
+    !(tab.value === 'note' && (noteEditorOpen.value || noteDetailOpen.value)) &&
     !(tab.value === 'todo' && (todoEditor.value !== null || todoDetail.value !== null)),
 )
 let savedScroll: { tab: ControllerTab; tops: [number, number][] } | null = null
@@ -1894,11 +1927,29 @@ watch(shellShown, (shown) => {
     :default-project-id="data.state.noteFilter.projectId ?? ''"
     :busy="dataBusy"
     :error="data.state.error"
-    :render-text="renderText"
     :save="data.saveNote"
     :remove="data.deleteNote"
     @retry="data.state.noteId && data.loadNote(data.state.noteId)"
     @back="closeNoteEditor"
+    @saved="onNoteSaved"
+    @deleted="onNoteDeleted"
+    @clear-error="data.clearError()"
+  />
+
+  <!-- A note's read-only detail (P22): full height; Edit opens the editor above. -->
+  <NoteDetailView
+    v-else-if="!runId && !draftProjectId && tab === 'note' && noteDetailOpen"
+    :note="data.state.note"
+    :failed="data.state.failed.note"
+    :projects="store.state.projectList"
+    :busy="dataBusy"
+    :error="data.state.error"
+    :render-text="renderText"
+    :remove="data.deleteNote"
+    @back="closeNoteDetail"
+    @edit="openNoteEditor(false)"
+    @retry="data.state.noteId && data.loadNote(data.state.noteId)"
+    @deleted="onNoteDeleted"
     @clear-error="data.clearError()"
   />
 
@@ -2092,8 +2143,8 @@ watch(shellShown, (shown) => {
         :error="data.state.error"
         :failed="data.state.failed.notes"
         @filter="(p, q) => data.loadNotes(p, q)"
-        @open="openNoteEditor"
-        @new="openNoteEditor(null)"
+        @open="openNoteDetail"
+        @new="openNoteEditor(true)"
         @clear-error="data.clearError()"
       />
       <ProcessesView

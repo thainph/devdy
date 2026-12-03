@@ -19,6 +19,7 @@
 
 export type NavLayer =
   | 'run'
+  | 'note-detail'
   | 'note-editor'
   | 'todo-detail'
   | 'todo-editor'
