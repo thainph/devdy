@@ -20,6 +20,7 @@
 export type NavLayer =
   | 'run'
   | 'note-editor'
+  | 'todo-detail'
   | 'todo-editor'
   | 'settings-page'
   | 'more-sheet'

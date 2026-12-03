@@ -23,6 +23,7 @@ import RunBrowserView from './components/RunBrowserView.vue'
 import HomeDashboardView from './components/HomeDashboardView.vue'
 import TodoView from './components/TodoView.vue'
 import TodoEditorView from './components/TodoEditorView.vue'
+import TodoDetailView from './components/TodoDetailView.vue'
 import FocusSettingsView from './components/FocusSettingsView.vue'
 import PrInboxView from './components/PrInboxView.vue'
 import MentionsView from './components/MentionsView.vue'
@@ -134,7 +135,9 @@ import {
 import { localYmd } from '@/lib/todoDue'
 import { prNeedsReview } from '@/lib/remoteDashboard'
 import { mentionsToReply } from '@/lib/remoteMentions'
-import type { TodoTab } from '@/lib/remoteTodos'
+import { TODO_FILTERS, splitTodoText, type TodoFilter } from '@/lib/remoteTodos'
+import type { PendingDone } from '@/lib/remoteTodoUndo'
+import { useStoredChoice } from './composables/useStoredChoice'
 
 const { t, te } = useI18n()
 const { renderText, loadMarkdown } = useMarkdown()
@@ -193,6 +196,13 @@ const slack = createSlackStore((cmd, onAck) => conn.value?.sendCommand(cmd, onAc
 const noteEditorOpen = ref(false)
 // The todo editor: closed (null), a new todo (`todo: null`) or an existing one.
 const todoEditor = ref<{ todo: TodoInfo | null; today: string } | null>(null)
+// The read-only todo detail (P21), by id so it follows the fresh list.
+const todoDetailId = ref<string | null>(null)
+const todoDetail = computed(() =>
+  todoDetailId.value ? data.state.todos?.find((x) => x.id === todoDetailId.value) ?? null : null,
+)
+// "Mark done" on the detail, handed to the list's undo toast.
+const todoTick = ref<PendingDone | null>(null)
 // ── shared project scope ─────────────────────────────────────────────────────
 // One project (null = all) that Sessions, Todo, Notes and Setting follow,
 // picked from the header title or Setting's Project row, kept on this device
@@ -256,13 +266,13 @@ function onMoreNavigate(next: ControllerTab): void {
   onTab(next)
 }
 
-// The Todo tab's search and Active / Done switch, kept across the editor; its
-// project is the shared scope ('' = all).
+// The Todo tab's search and filter, kept across the detail and the editor (the
+// filter on this device too); its project is the shared scope ('' = all).
 const todoProjectId = computed<string>({
   get: () => projectScope.value ?? '',
   set: (id) => setScope(id || null),
 })
-const todoTab = ref<TodoTab>('active')
+const todoFilter = useStoredChoice<TodoFilter>('devdy.controller.todoFilter', TODO_FILTERS, 'today')
 const todoQuery = ref('')
 const toggleProjectId = ref<string | null>(null)
 const dataBusy = computed(() => data.state.pending > 0)
@@ -349,6 +359,29 @@ function loadTodoTab(): void {
 function closeTodoEditor(): void {
   todoEditor.value = null
 }
+/** A todo's read-only detail, over the Todo list. */
+function openTodoDetail(todo: TodoInfo): void {
+  data.clearError()
+  todoDetailId.value = todo.id
+  navPush('todo-detail')
+}
+function closeTodoDetail(): void {
+  todoDetailId.value = null
+}
+/** The detail's Mark done: back to the list, which ticks it (undoable). */
+function onTodoDetailDone(): void {
+  const todo = todoDetail.value
+  if (!todo) return
+  todoTick.value = { id: todo.id, title: splitTodoText(todo.text).title }
+  closeTodoDetail()
+}
+// Deleted (here, in the editor or elsewhere): the detail has nothing to show.
+watch(
+  () => [todoDetailId.value, data.state.todos] as const,
+  ([id, todos]) => {
+    if (id && todos && !todos.some((x) => x.id === id)) closeTodoDetail()
+  },
+)
 function closeNoteEditor(): void {
   noteEditorOpen.value = false
   data.closeNote()
@@ -441,6 +474,9 @@ function onPopState(): void {
     case 'todo-editor':
       editorBack(todoEditorRef.value, layer, closeTodoEditor, () => todoEditor.value !== null)
       break
+    case 'todo-detail':
+      closeTodoDetail()
+      break
     case 'settings-page':
       if (settingsPage.value === 'focus')
         editorBack(focusSettingsRef.value, layer, closeSettingsPage, () => settingsPage.value !== null)
@@ -493,6 +529,8 @@ function navLayerOpen(layer: NavLayer): boolean {
       return noteEditorOpen.value
     case 'todo-editor':
       return todoEditor.value !== null
+    case 'todo-detail':
+      return todoDetailId.value !== null
     case 'settings-page':
       return settingsPage.value !== null
     case 'more-sheet':
@@ -824,6 +862,7 @@ function disconnect(): void {
   slack.reset()
   noteEditorOpen.value = false
   todoEditor.value = null
+  todoDetailId.value = null
   link.value = null
   phase.value = 'link'
   status.value = 'idle'
@@ -1106,6 +1145,7 @@ watch(
     if (runId.value || draftProjectId.value) backToBrowser()
     onTab('todo')
     closeTodoEditor()
+    closeTodoDetail()
     focusOpenWait = target.todoId ? { todoId: target.todoId, todos: data.state.todos } : null
     loadTodoTab()
   },
@@ -1123,7 +1163,7 @@ watch(
     focusOpenWait = null
     // Gone meanwhile (deleted / done elsewhere): the tab alone.
     const todo = todos?.find((x) => x.id === wait.todoId)
-    if (todo && tab.value === 'todo') openTodoEditor(todo)
+    if (todo && tab.value === 'todo') openTodoDetail(todo)
   },
 )
 
@@ -1144,6 +1184,7 @@ function onTab(next: ControllerTab): void {
   // brings it back to the shared scope.
   if (next === 'runs') browserProjectId.value = projectScope.value
   closeNoteEditor()
+  closeTodoDetail()
   if (next === 'inbox') loadHome()
   else if (next === 'runs') refreshRuns()
   else if (next === 'pr') {
@@ -1801,7 +1842,7 @@ const shellShown = computed(
     !runId.value &&
     !draftProjectId.value &&
     !(tab.value === 'note' && noteEditorOpen.value) &&
-    !(tab.value === 'todo' && todoEditor.value !== null),
+    !(tab.value === 'todo' && (todoEditor.value !== null || todoDetail.value !== null)),
 )
 let savedScroll: { tab: ControllerTab; tops: [number, number][] } | null = null
 watch(shellShown, (shown) => {
@@ -1874,6 +1915,23 @@ watch(shellShown, (shown) => {
     :save="data.saveTodo"
     :remove="data.deleteTodo"
     @back="closeTodoEditor"
+    @clear-error="data.clearError()"
+  />
+
+  <!-- A todo's read-only detail (P21): full height; Edit opens the editor above. -->
+  <TodoDetailView
+    v-else-if="!runId && !draftProjectId && tab === 'todo' && todoDetail"
+    :todo="todoDetail"
+    :projects="store.state.projectList"
+    :today="localYmd()"
+    :busy="dataBusy"
+    :error="data.state.error"
+    :render-text="renderText"
+    :remove="data.deleteTodo"
+    @back="closeTodoDetail"
+    @edit="openTodoEditor(todoDetail)"
+    @done="onTodoDetailDone"
+    @reopen="data.toggleTodo(todoDetail.id)"
     @clear-error="data.clearError()"
   />
 
@@ -2010,13 +2068,16 @@ watch(shellShown, (shown) => {
       <TodoView
         v-else-if="tab === 'todo'"
         v-model:project-id="todoProjectId"
-        v-model:tab="todoTab"
+        v-model:filter="todoFilter"
         v-model:query="todoQuery"
         :todos="data.state.todos"
         :projects="store.state.projectList"
         :error="data.state.error"
         :failed="data.state.failed.todos"
-        @open="openTodoEditor"
+        :tick-request="todoTick"
+        @open="openTodoDetail"
+        @create="openTodoEditor(null)"
+        @tick-taken="todoTick = null"
         @toggle="data.toggleTodo"
         @complete="data.completeTodo"
         @refresh="loadTodoTab"

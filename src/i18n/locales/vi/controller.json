@@ -267,16 +267,27 @@
   },
   "todo": {
     "title": "Todo",
-    "active": "Đang làm · {count}",
-    "done": "Đã xong · {count}",
-    "groups": {
-      "overdue": "Quá hạn",
+    "filterLabel": "Lọc todo",
+    "filter": {
       "today": "Hôm nay",
-      "upcoming": "Sắp tới",
+      "next": "Sắp tới",
+      "done": "Đã xong"
+    },
+    "empty": {
+      "today": "Hôm nay không có việc nào.",
+      "next": "Không có việc nào sắp tới.",
+      "done": "Chưa có việc nào xong."
+    },
+    "overdueBy": "Quá hạn {days} ngày",
+    "doneOn": "Xong {date}",
+    "doneNoDate": "Đã xong",
+    "hasNote": "Có ghi chú",
+    "edit": "Sửa",
+    "noNote": "Không có ghi chú.",
+    "reopen": "Mở lại",
+    "groups": {
       "none": "Không có hạn"
     },
-    "empty": "Không có việc nào.",
-    "emptyDone": "Chưa có việc nào xong.",
     "add": "Thêm todo",
     "markDone": "Đánh dấu xong",
     "markOpen": "Đánh dấu chưa xong",

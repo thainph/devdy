@@ -267,16 +267,27 @@
   },
   "todo": {
     "title": "Todo",
-    "active": "Active · {count}",
-    "done": "Done · {count}",
-    "groups": {
-      "overdue": "Overdue",
+    "filterLabel": "Show todos",
+    "filter": {
       "today": "Today",
-      "upcoming": "Upcoming",
+      "next": "Upcoming",
+      "done": "Done"
+    },
+    "empty": {
+      "today": "Nothing due today.",
+      "next": "Nothing upcoming.",
+      "done": "Nothing done yet."
+    },
+    "overdueBy": "Overdue {days} day | Overdue {days} days",
+    "doneOn": "Done {date}",
+    "doneNoDate": "Done",
+    "hasNote": "Has a note",
+    "edit": "Edit",
+    "noNote": "No note.",
+    "reopen": "Reopen",
+    "groups": {
       "none": "No due date"
     },
-    "empty": "Nothing to do here.",
-    "emptyDone": "No finished todos.",
     "add": "New todo",
     "markDone": "Mark as done",
     "markOpen": "Mark as not done",
