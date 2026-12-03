@@ -74,10 +74,12 @@ import {
   driverLanded,
   driverPush,
   emptyNav,
-  navCountThrough,
+  openLayerBelowTop,
   popClosed,
   popNav,
   pushNav,
+  sheetHandleOf,
+  sheetLayer,
   topNav,
   type NavActions,
   type NavLayer,
@@ -374,29 +376,30 @@ let landOnLinkRun = true
 // ── More sheet (C1) ──────────────────────────────────────────────────────────
 const moreOpen = ref(false)
 
-// ── Other bottom sheets: each open ControllerSheet gets a 'sheet' Back layer ──
+// ── Other bottom sheets: each open ControllerSheet gets its own Back layer ────
 const openSheets = ref<{ handle: number; close: () => void }[]>([])
 let nextSheetHandle = 0
 provide(SHEET_NAV_KEY, {
   opened(close) {
     const handle = ++nextSheetHandle
     openSheets.value.push({ handle, close })
-    navPush('sheet')
+    navPush(sheetLayer(handle))
     return handle
   },
   closed(handle) {
     openSheets.value = openSheets.value.filter((s) => s.handle !== handle)
   },
 })
+const sheetOpen = (handle: number): boolean => openSheets.value.some((s) => s.handle === handle)
 
-/** Back on a sheet: close the top-most one; one that stays (its owner kept it
- * open) puts its history entry back. */
-function sheetBack(): void {
-  const top = openSheets.value[openSheets.value.length - 1]
-  if (!top) return
-  top.close()
+/** Back on a sheet's entry: close that sheet. One its owner keeps open (a
+ * confirmation that is busy) puts its entry back once the close has run. */
+function sheetBack(handle: number): void {
+  const sheet = openSheets.value.find((s) => s.handle === handle)
+  if (!sheet) return
+  sheet.close()
   void nextTick(() => {
-    if (openSheets.value.some((s) => s.handle === top.handle)) navPush('sheet')
+    if (sheetOpen(handle)) navPush(sheetLayer(handle))
   })
 }
 
@@ -426,6 +429,8 @@ function onPopState(): void {
   const { state, layer } = popNav(navState.value)
   navState.value = state
   if (!layer) return
+  const sheet = sheetHandleOf(layer)
+  if (sheet !== null) return sheetBack(sheet)
   switch (layer) {
     case 'run':
       // A worker goes back to its conductor (B1), anything else to the browser.
@@ -458,9 +463,6 @@ function onPopState(): void {
     case 'slack-thread':
       slack.back()
       break
-    case 'sheet':
-      sheetBack()
-      break
   }
 }
 
@@ -481,9 +483,10 @@ function editorBack(editor: EditorHandle | null, layer: NavLayer, close: () => v
   if (open()) navPush(layer)
 }
 
-/** Whether `layer` (at `index` in the stack) is still on screen (a stale one
- * only has a dead history entry). */
-function navLayerOpen(layer: NavLayer, index: number): boolean {
+/** Whether `layer` is still on screen (a stale one only has a dead history entry). */
+function navLayerOpen(layer: NavLayer): boolean {
+  const sheet = sheetHandleOf(layer)
+  if (sheet !== null) return sheetOpen(sheet)
   switch (layer) {
     case 'run':
       return !!runId.value || !!draftProjectId.value
@@ -503,15 +506,15 @@ function navLayerOpen(layer: NavLayer, index: number): boolean {
       return files.state.viewer !== null
     case 'slack-thread':
       return slackThreadOpen.value
-    case 'sheet':
-      return navCountThrough(navState.value, 'sheet', index) <= openSheets.value.length
+    default:
+      return false
   }
 }
 
 // A layer closed on screen (button, tab switch, delete, Inbox jump…) rather
 // than by Back: consume its history entry so the next Back is never dead.
 watch(
-  () => navState.value.stack.map(navLayerOpen).join(),
+  () => navState.value.stack.map((l) => navLayerOpen(l)).join(),
   () => {
     const { state, popped } = popClosed(navState.value, navLayerOpen)
     if (!popped) return
@@ -938,16 +941,17 @@ function backToBrowser(): void {
 }
 
 /** The session's on-screen Back. A worker opened from its conductor's screen
- * has that conductor's `run` layer right under its own: go back through history
- * (popstate re-opens the conductor) instead of stacking a third layer. */
+ * has that conductor's `run` layer under its own (perhaps past the dead entry
+ * of the workers sheet it was opened from): go back through history (popstate
+ * re-opens the conductor, the dead entry is consumed after) instead of
+ * stacking a third layer. */
 function onSessionBackButton(): void {
   const id = runId.value
-  const stack = navState.value.stack
   if (
     !navDriver.inFlight &&
     parentConductor(id, conductors.state.parentOf) &&
     topNav(navState.value) === 'run' &&
-    stack[stack.length - 2] === 'run'
+    openLayerBelowTop(navState.value, navLayerOpen) === 'run'
   ) {
     history.back()
     return

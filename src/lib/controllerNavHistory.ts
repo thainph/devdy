@@ -27,8 +27,9 @@ export type NavLayer =
   | 'changed-files'
   | 'file-viewer'
   | 'slack-thread'
-  /** Any other bottom sheet (ControllerSheet registers itself), one per sheet. */
-  | 'sheet'
+  /** Any other bottom sheet (ControllerSheet registers itself): one entry per
+   * open sheet, tagged with that sheet's handle (see {@link sheetLayer}). */
+  | `sheet:${number}`
 
 export interface NavHistoryState {
   readonly stack: readonly NavLayer[]
@@ -73,16 +74,14 @@ export function removeNav(state: NavHistoryState, layer: NavLayer): NavHistorySt
  * caller consumes `popped` history entries (`history.go(-popped)`) so the next
  * hardware Back always closes something. Stops at the first open layer: a
  * stale entry under an open one is dropped once that one closes too.
- * `isOpen` also gets the layer's index in the stack, for a layer that can be
- * on it more than once ('sheet').
  */
 export function popClosed(
   state: NavHistoryState,
-  isOpen: (layer: NavLayer, index: number) => boolean,
+  isOpen: (layer: NavLayer) => boolean,
 ): { state: NavHistoryState; popped: number } {
   const arr = [...state.stack]
   let popped = 0
-  while (arr.length && !isOpen(arr[arr.length - 1], arr.length - 1)) {
+  while (arr.length && !isOpen(arr[arr.length - 1])) {
     arr.pop()
     popped++
   }
@@ -153,9 +152,25 @@ export function driverLanded(d: NavDriver): NavActions {
   return { push: d.pending.splice(0) }
 }
 
-/** How many `layer` entries the stack holds up to and including `index`. */
-export function navCountThrough(state: NavHistoryState, layer: NavLayer, index: number): number {
-  let n = 0
-  for (let i = 0; i <= index && i < state.stack.length; i++) if (state.stack[i] === layer) n++
-  return n
+/** The history layer of the sheet registered as `handle`. Each open sheet has
+ * its own entry, so a sheet closed out of order (its owner navigated on in the
+ * same tick) leaves a dead entry that can never be mistaken for another one. */
+export function sheetLayer(handle: number): NavLayer {
+  return `sheet:${handle}`
+}
+
+/** The sheet handle of a layer, or null when it is not a sheet's. */
+export function sheetHandleOf(layer: NavLayer): number | null {
+  if (!layer.startsWith('sheet:')) return null
+  const n = Number(layer.slice(6))
+  return Number.isInteger(n) ? n : null
+}
+
+/** The nearest layer under the top one that is still open (dead entries of
+ * layers closed on screen are skipped), or null. */
+export function openLayerBelowTop(state: NavHistoryState, isOpen: (layer: NavLayer) => boolean): NavLayer | null {
+  for (let i = state.stack.length - 2; i >= 0; i--) {
+    if (isOpen(state.stack[i])) return state.stack[i]
+  }
+  return null
 }

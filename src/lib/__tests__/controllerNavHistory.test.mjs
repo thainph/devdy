@@ -8,7 +8,9 @@ import {
   hasNavLayer,
   removeNav,
   popClosed,
-  navCountThrough,
+  sheetLayer,
+  sheetHandleOf,
+  openLayerBelowTop,
   createNavDriver,
   driverPush,
   driverBack,
@@ -104,12 +106,19 @@ describe('removeNav', () => {
 describe('popClosed', () => {
   const openSet = (...open) => (layer) => open.includes(layer)
 
-  it('pops only the sheets that closed when several are stacked', () => {
-    const s = pushNav(pushNav(pushNav(emptyNav(), 'run'), 'sheet'), 'sheet')
-    // One sheet still open: the second 'sheet' entry is stale.
-    const r = popClosed(s, (layer, i) => layer !== 'sheet' || navCountThrough(s, 'sheet', i) <= 1)
-    assert.equal(r.popped, 1)
-    assert.deepEqual(r.state.stack, ['run', 'sheet'])
+  it('matches sheet entries to their own sheet, not by count', () => {
+    // The workers sheet closed while its row opened a worker in the same tick:
+    // [run, sheet:1 (dead), run]; then a new sheet opens on the worker.
+    const s = [sheetLayer(1), 'run', sheetLayer(2)].reduce(pushNav, pushNav(emptyNav(), 'run'))
+    const open = new Set(['run', sheetLayer(2)])
+    const r = popClosed(s, (l) => open.has(l))
+    assert.equal(r.popped, 0, 'the new sheet keeps its entry')
+    // Back closes sheet 2, then the worker (back to the conductor): only then
+    // is the dead entry of sheet 1 on top, and consumed.
+    open.delete(sheetLayer(2))
+    const after = popClosed(popNav(popClosed(s, (l) => open.has(l)).state).state, (l) => open.has(l))
+    assert.deepEqual(after.state.stack, ['run'])
+    assert.equal(after.popped, 1)
   })
 
   it('pops the closed top layer so its history entry can be consumed', () => {
@@ -206,5 +215,26 @@ describe('nav driver', () => {
     const d = createNavDriver()
     assert.deepEqual(driverBack(d, 0), {})
     assert.equal(d.inFlight, false)
+  })
+})
+
+describe('sheet layers', () => {
+  it('round-trips a handle and rejects other layers', () => {
+    assert.equal(sheetHandleOf(sheetLayer(7)), 7)
+    assert.equal(sheetHandleOf('run'), null)
+    assert.equal(sheetHandleOf('more-sheet'), null)
+  })
+})
+
+describe('openLayerBelowTop', () => {
+  it('skips dead entries under the top layer', () => {
+    const s = [sheetLayer(1), 'run'].reduce(pushNav, pushNav(emptyNav(), 'run'))
+    assert.equal(openLayerBelowTop(s, (l) => l === 'run'), 'run')
+  })
+
+  it('is null with nothing open underneath', () => {
+    assert.equal(openLayerBelowTop(pushNav(emptyNav(), 'run'), () => true), null)
+    const s = pushNav(pushNav(emptyNav(), sheetLayer(3)), 'run')
+    assert.equal(openLayerBelowTop(s, (l) => l === 'run'), null)
   })
 })
