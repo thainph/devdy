@@ -12,13 +12,13 @@
 import { useI18n } from 'vue-i18n'
 import { AlertTriangle, FileDiff, Loader } from 'lucide-vue-next'
 import type { FoldedChip } from '@/lib/controllerComposer'
+import { STATUS_CHIP, STATUS_CHIP_NEUTRAL } from './statusChip'
 
 defineProps<{ chips: FoldedChip[] }>()
 const emit = defineEmits<{ select: [kind: FoldedChip['kind']] }>()
 const { t } = useI18n()
 
-const chip =
-  'inline-flex h-7 shrink-0 items-center gap-1 rounded-full border px-2.5 text-2xs font-medium transition-colors cursor-pointer relative before:absolute before:inset-x-0 before:-inset-y-2'
+const chip = STATUS_CHIP
 </script>
 
 <template>
@@ -28,7 +28,7 @@ const chip =
     :aria-label="t('controllerSession.folded.label')"
     @pointerdown.prevent
   >
-    <!-- Conductor workers chip (P2) goes first, when there is one. -->
+    <!-- The conductor workers chip goes first, when there is one. -->
     <slot name="leading" />
     <template v-for="c in chips" :key="c.kind">
       <button
@@ -53,7 +53,7 @@ const chip =
       <button
         v-else
         type="button"
-        :class="[chip, 'border-border bg-card text-foreground/80 hover:bg-accent']"
+        :class="[chip, STATUS_CHIP_NEUTRAL]"
         @click="emit('select', c.kind)"
       >
         <FileDiff class="h-3 w-3 text-info" :stroke-width="1.75" />

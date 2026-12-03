@@ -35,5 +35,21 @@
     "confirmDenyTitle": "Always deny {tool}?",
     "confirmDenyBody": "Every {tool} call in this project will be refused without asking again. You can change this in Settings on the desktop.",
     "cancel": "Cancel"
+  },
+  "workers": {
+    "chip": "{total} workers · {running} running · {awaiting} awaiting approval",
+    "close": "Close workers",
+    "stop": "Stop"
+  },
+  "header": {
+    "running": "Running",
+    "waiting": "Awaiting approval",
+    "done": "Done",
+    "error": "Error"
+  },
+  "strip": {
+    "context": "Context {used} / {limit} ({pct}%)",
+    "contextLabel": "Context",
+    "dismissNotice": "Dismiss notice"
   }
 }

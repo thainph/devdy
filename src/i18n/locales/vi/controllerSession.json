@@ -35,5 +35,21 @@
     "confirmDenyTitle": "Luôn từ chối {tool}?",
     "confirmDenyBody": "Mọi lệnh {tool} trong project này sẽ bị từ chối, không hỏi lại. Có thể đổi trong Setting trên máy tính.",
     "cancel": "Huỷ"
+  },
+  "workers": {
+    "chip": "{total} worker · {running} đang chạy · {awaiting} chờ duyệt",
+    "close": "Đóng danh sách worker",
+    "stop": "Dừng"
+  },
+  "header": {
+    "running": "Đang chạy",
+    "waiting": "Chờ duyệt",
+    "done": "Xong",
+    "error": "Lỗi"
+  },
+  "strip": {
+    "context": "Context {used} / {limit} ({pct}%)",
+    "contextLabel": "Context",
+    "dismissNotice": "Ẩn thông báo"
   }
 }

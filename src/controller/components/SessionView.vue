@@ -7,7 +7,7 @@
  * Backend-agnostic: state comes in as props; user intent goes out as events. The
  * parent (`App.vue`) wires events to the {@link ControllerConnection}.
  */
-import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, onUnmounted, ref, useSlots, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   ArrowDown, ChevronLeft, MoreHorizontal, WifiOff,
@@ -15,7 +15,13 @@ import {
 import StreamLog from '@/components/StreamLog.vue'
 import type { StreamEntry } from '@/lib/streamEvents'
 import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
-import ConductorWorkersStrip from './ConductorWorkersStrip.vue'
+import WorkerParentLink from './WorkerParentLink.vue'
+import WorkersChip from './WorkersChip.vue'
+import WorkersSheet from './WorkersSheet.vue'
+import SessionTitle from './SessionTitle.vue'
+import { useConductorWorkers } from '../composables/useConductorWorkers'
+import { sessionStatusKind, sessionSubtitle } from '@/lib/controllerSessionStatus'
+import { effectiveModelOptions } from '@/lib/engineOptions'
 import ConnectionBadge from './ConnectionBadge.vue'
 import ControllerHeader from './ControllerHeader.vue'
 import ControllerPermissionPrompt from './ControllerPermissionPrompt.vue'
@@ -164,6 +170,34 @@ const CHIP_ROOM = '3rem'
 
 const files = inject(FILE_STORE_KEY, null)
 
+// ── P4: header status chip + "project · model" ──────────────────────────────
+const statusKind = computed(() =>
+  sessionStatusKind({
+    hasRun: !!props.runId,
+    running: props.running,
+    pending: !!props.pending,
+    runStatus: props.runInfo?.id === props.runId ? props.runInfo?.status : null,
+  }),
+)
+const modelLabel = computed(() => {
+  const id = props.model || props.contextModel || ''
+  if (!id) return ''
+  const engine = props.engine || 'claude'
+  return effectiveModelOptions(engine, props.discoveredModels).find((o) => o.value === id)?.label ?? id
+})
+const subtitle = computed(() =>
+  sessionSubtitle(props.runInfo?.id === props.runId ? props.runInfo?.project_name : null, modelLabel.value),
+)
+
+// ── P2: conductor workers (chip on the status line → bottom sheet) ──────────
+const workers = useConductorWorkers()
+const workersOpen = ref(false)
+watch(() => props.runKey, () => { workersOpen.value = false })
+
+// The quota mini pill is plugged in by the app through the #quota slot.
+const slots = useSlots()
+const hasQuota = computed(() => !!slots.quota)
+
 // ── P1: while typing, fold the strips above the stream into one chip row ────
 const isTouch = typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches
 const composerFocused = ref(false)
@@ -182,10 +216,11 @@ const chips = computed(() =>
   }),
 )
 /** A chip re-expands what it stands for: dropping the keyboard unfolds the row. */
-function onChip(kind: FoldedChip['kind']): void {
+function onChip(kind: FoldedChip['kind'] | 'workers'): void {
   ;(document.activeElement as HTMLElement | null)?.blur?.()
   composerFocused.value = false
   if (kind === 'files' && files) files.state.changesOpen = true
+  if (kind === 'workers') workersOpen.value = true
 }
 const fileMatcher = computed(() => (files?.enabled() ? lineAwareMatcher(props.projectFiles) : undefined))
 function openUrl(url: string): void {
@@ -372,6 +407,9 @@ onUnmounted(() => {
     :style="[{ height: shellStyle?.height ?? '100dvh' }, shellStyle ?? {}]"
   >
     <ControllerHeader :title="title">
+      <template #title>
+        <SessionTitle :title="title" :status="statusKind" :subtitle="subtitle" />
+      </template>
       <template #leading>
         <HeaderButton class="-ml-1.5" :label="t('controller.browser.backToRuns')" @click="emit('back')">
           <ChevronLeft class="h-4 w-4" :stroke-width="2" />
@@ -398,34 +436,51 @@ onUnmounted(() => {
       @delete="() => { if (runId) emit('run-delete', runId); showMenu = false }"
     />
 
-    <!-- A conductor's workers (or the way back from a worker). -->
-    <SessionFoldedChips v-if="folded && chips.length" :chips="chips" @select="onChip">
-      <!-- P2: the conductor workers chip slots in here (#leading). -->
+    <!-- While typing: everything below folds into one chip row. -->
+    <SessionFoldedChips v-if="folded && (chips.length || workers.show.value)" :chips="chips" @select="onChip">
+      <template #leading>
+        <WorkersChip
+          v-if="workers.show.value"
+          v-bind="workers.summary.value"
+          @open="onChip('workers')"
+        />
+      </template>
     </SessionFoldedChips>
 
-    <ConductorWorkersStrip v-show="!folded" />
+    <!-- A conductor worker's own session: the way back to its conductor. -->
+    <WorkerParentLink
+      v-if="workers.enabled.value && workers.parentId.value"
+      v-show="!folded"
+      :name="workers.parentTitle.value"
+      @open="workers.parentId.value && workers.open(workers.parentId.value)"
+    />
 
-    <!-- A8: Unified status strip — merges plan bar, error/reconnect, notice,
-         pending-elsewhere and context-usage into one compact, expandable row. -->
+    <!-- P2: status line — workers · context | quota · details. -->
     <SessionStatusStrip
       v-show="!folded"
-      :status="status"
       :decode-errors="decodeErrors"
-      :last-error="lastError"
       :notice="notice"
       :pending-elsewhere="pendingElsewhere"
       :context-tokens="contextTokens"
       :context-model="contextModel"
-      :engine="engine"
-      :rate-limit="rateLimit"
-      :usage="usage"
+      :show-workers="workers.show.value"
+      :show-quota="hasQuota"
       :claude="claudeBudget"
       :codex="codexBudget"
       :claude-account="claudeAccount"
       :claude-accounts="claudeAccounts"
       @clear-notice="emit('clearNotice')"
       @open-inbox="emit('openInbox')"
-    />
+    >
+      <template #workers>
+        <WorkersChip v-if="workers.show.value" v-bind="workers.summary.value" @open="workersOpen = true" />
+      </template>
+      <template #quota>
+        <slot name="quota" />
+      </template>
+    </SessionStatusStrip>
+
+    <WorkersSheet v-if="workersOpen && workers.show.value" :workers="workers" @close="workersOpen = false" />
 
     <!-- B2: liveness attention (watchdog notices) right under the status strip. -->
     <RunAttentionBanner v-show="!folded" :notices="attention" @stop="emit('stopAttention')" />

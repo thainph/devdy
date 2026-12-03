@@ -37,7 +37,10 @@ const { t } = useI18n()
       <span class="min-w-0 truncate text-base font-normal text-muted-foreground">· {{ scope }}</span>
       <ChevronDown class="h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="2" />
     </button>
-    <h1 v-else class="min-w-0 shrink truncate text-base font-semibold">{{ title }}</h1>
+    <!-- #title replaces the plain title (e.g. the session's title + status). -->
+    <slot v-else name="title">
+      <h1 class="min-w-0 shrink truncate text-base font-semibold">{{ title }}</h1>
+    </slot>
     <div class="ml-auto flex min-w-0 shrink-0 items-center gap-1">
       <slot />
     </div>
