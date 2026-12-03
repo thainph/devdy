@@ -18,13 +18,45 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// How long a released entry stays hidden while its processes exit normally,
 /// before it is reported as a leftover.
 const RELEASE_GRACE: Duration = Duration::from_secs(3);
 /// Background sampling period.
 pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
+/// Number of aggregate CPU/RSS samples kept for sparkline history.
+pub const HISTORY_SAMPLES: usize = 12;
+
+/// Rolling ring of aggregate (total-CPU, total-RSS) samples, managed state.
+pub struct ProcHistorySamples {
+    inner: Arc<Mutex<std::collections::VecDeque<(f32, u64)>>>,
+}
+
+impl ProcHistorySamples {
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(std::collections::VecDeque::with_capacity(
+                HISTORY_SAMPLES + 1,
+            ))),
+        }
+    }
+
+    /// Push a new (cpu, rss_kb) pair, dropping the oldest when full.
+    pub fn push(&self, cpu: f32, rss_kb: u64) {
+        let mut q = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if q.len() >= HISTORY_SAMPLES {
+            q.pop_front();
+        }
+        q.push_back((cpu, rss_kb));
+    }
+
+    /// Read current samples, oldest first.
+    pub fn read(&self) -> (Vec<f32>, Vec<u64>) {
+        let q = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        q.iter().map(|&(c, r)| (c, r)).unzip()
+    }
+}
 /// Event carrying [`Counts`] whenever they change.
 pub const CHANGED_EVENT: &str = "procs:changed";
 
@@ -700,6 +732,15 @@ pub fn start_sampler<R: tauri::Runtime>(app: AppHandle<R>, tracker: ProcTracker)
                 let (counts, changed) = tracker.apply_sample(&rows);
                 if changed {
                     let _ = app.emit(CHANGED_EVENT, counts);
+                }
+                // Update the sparkline history with the new totals.
+                if let Some(hist) = app.try_state::<ProcHistorySamples>() {
+                    let view = tracker.view();
+                    let total_cpu: f32 =
+                        view.iter().flat_map(|e| &e.processes).map(|p| p.cpu).sum();
+                    let total_rss: u64 =
+                        view.iter().flat_map(|e| &e.processes).map(|p| p.rss_kb).sum();
+                    hist.push(total_cpu, total_rss);
                 }
             }
         }

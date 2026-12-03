@@ -266,6 +266,9 @@ pub fn install(app: &tauri::App, app_data_dir: &std::path::Path) {
         }
     }
     super::set_global(tracker.clone());
+    // Register history state before the sampler starts so it is available on
+    // the very first sample tick (the spawned task yields before reading state).
+    app.manage(super::ProcHistorySamples::new());
     super::start_sampler(app.handle().clone(), tracker.clone());
     app.manage(tracker);
     app.manage(super::quit::QuitState::default());

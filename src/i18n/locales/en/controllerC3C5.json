@@ -16,6 +16,31 @@
     "killConfirmAction": "Stop",
     "killCancel": "Cancel",
     "killing": "Stopping…",
-    "killFailed": "Could not stop the process."
+    "killFailed": "Could not stop the process.",
+    "filter": {
+      "active": "Active",
+      "leftover": "Leftover",
+      "orphan": "Orphan"
+    },
+    "sort": {
+      "rss": "RAM",
+      "cpu": "CPU"
+    },
+    "summary": {
+      "cpu": "CPU",
+      "ram": "RAM"
+    },
+    "strayWarning": "{count} stray processes",
+    "cleanupAll": "Clean up all",
+    "openSession": "Open session",
+    "stopGroup": "Stop group",
+    "killPid": "Stop",
+    "killPidConfirm": "Stop this process?",
+    "killPidConfirmBody": "Process {pid} will be terminated.",
+    "cleaningUp": "Cleaning up…",
+    "cleanupFailed": "Could not clean up processes.",
+    "noActive": "No active runs.",
+    "noLeftover": "No leftover processes.",
+    "noOrphan": "No orphan processes."
   }
 }
