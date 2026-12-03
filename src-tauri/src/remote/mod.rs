@@ -38,6 +38,7 @@ pub mod mentions;
 pub mod pr;
 pub mod processes;
 pub mod protocol;
+pub mod quota;
 pub mod slack;
 pub mod push;
 pub mod radar;

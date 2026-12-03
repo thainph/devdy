@@ -31,6 +31,8 @@ import RadarView from './components/RadarView.vue'
 import NoteEditorView from './components/NoteEditorView.vue'
 import ProjectTogglesView from './components/ProjectTogglesView.vue'
 import ControllerHeader from './components/ControllerHeader.vue'
+import QuotaIndicator from './components/QuotaIndicator.vue'
+import { QUOTA_KEY, createQuotaContext } from './quotaContext'
 import HeaderButton from './components/HeaderButton.vue'
 import ConnectionBadge from './components/ConnectionBadge.vue'
 import SettingsMenuView from './components/SettingsMenuView.vue'
@@ -157,6 +159,15 @@ const files = createFileStore(
   () => hostHas(conn.value?.state.hostFeatures.value ?? null, 'file_read'),
 )
 provide(FILE_STORE_KEY, files)
+// P17: quota for the header pill / sheet on every screen (read via inject).
+provide(
+  QUOTA_KEY,
+  createQuotaContext(
+    store.state,
+    () => (store.state.activeRunId ? engine.value || null : null),
+    (cmd, onAck) => conn.value?.sendCommand(cmd, onAck) ?? false,
+  ),
+)
 /** A mentions action's refusal. */
 function describeMentionsError(reason: string | null): string {
   if (reason && te(`controller.mentions.errors.${reason}`)) return t(`controller.mentions.errors.${reason}`)
@@ -1859,6 +1870,7 @@ watch(shellShown, (shown) => {
           :stroke-width="2"
         />
       </HeaderButton>
+      <QuotaIndicator />
       <template #badge>
         <ConnectionBadge :status="status" :live="live" :status-label="browserStatusLabel" :host-fingerprint="hostFp" />
       </template>

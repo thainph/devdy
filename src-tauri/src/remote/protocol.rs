@@ -465,6 +465,18 @@ pub enum StreamPayload {
         /// which case `claude` above is the whole story.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         claude_accounts: Vec<ClaudeAccountUsage>,
+        /// Both windows (5h + weekly) of the `claude` snapshot above. Older
+        /// controllers ignore it and keep reading `claude`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        claude_windows: Option<serde_json::Value>,
+        /// Both windows of the Codex snapshot (serialized
+        /// `stats::PlanWindowsStatus`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        codex_windows: Option<serde_json::Value>,
+        /// True when the Host started a fresh probe for this request: another
+        /// `plan_usage` follows once it finishes (with this false/absent).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        refreshing: bool,
     },
     /// The bound run's live engine/model/permission-mode selection. Pushed on
     /// pairing (initial snapshot) and whenever either surface changes one, so the
@@ -909,6 +921,10 @@ pub struct ClaudeAccountUsage {
     /// Serialized `stats::BudgetStatus`, or null when no snapshot exists yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<serde_json::Value>,
+    /// Both windows (5h + weekly) of this account — serialized
+    /// `stats::PlanWindowsStatus`. Absent from an older Host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows: Option<serde_json::Value>,
 }
 
 /// One console line inside a [`StreamPayload::OutputBatch`].
@@ -1286,6 +1302,10 @@ pub struct CmdPayload {
     /// "turn on"), so a removal on the desktop stands.
     #[serde(default)]
     pub auto: Option<bool>,
+    /// `list_plan_usage`: the user asked for fresh numbers (the sheet's
+    /// Refresh button) — probe even when the snapshot is not stale yet.
+    #[serde(default)]
+    pub refresh: Option<bool>,
     /// `push_events_set`: the kinds this device wants.
     #[serde(default)]
     pub events: Option<crate::remote::push::coalesce::PushEvents>,
@@ -1391,10 +1411,55 @@ mod tests {
             v,
             serde_json::json!({
                 "kind": "push_config", "vapid_public_key": "BPk", "subscribed": true,
-                "events": { "pending": true, "done": true, "failed": true, "focus": true },
-                "device_events": { "pending": true, "done": false, "failed": true, "focus": true }
+                "events": { "pending": true, "done": true, "failed": true, "focus": true, "quota": true },
+                "device_events": { "pending": true, "done": false, "failed": true, "focus": true, "quota": true }
             })
         );
+    }
+
+    #[test]
+    fn plan_usage_wire_is_additive() {
+        // An older Host's frame (no windows, not refreshing) still serializes
+        // exactly as before.
+        let old = serde_json::to_value(StreamPayload::PlanUsage {
+            claude: None,
+            codex: None,
+            claude_account: None,
+            claude_accounts: vec![ClaudeAccountUsage {
+                id: "a".into(),
+                label: "work".into(),
+                active: true,
+                budget: None,
+                windows: None,
+            }],
+            claude_windows: None,
+            codex_windows: None,
+            refreshing: false,
+        })
+        .unwrap();
+        assert_eq!(
+            old,
+            serde_json::json!({
+                "kind": "plan_usage",
+                "claude_accounts": [{ "id": "a", "label": "work", "active": true }]
+            })
+        );
+        let new = serde_json::to_value(StreamPayload::PlanUsage {
+            claude: None,
+            codex: None,
+            claude_account: None,
+            claude_accounts: vec![],
+            claude_windows: None,
+            codex_windows: Some(serde_json::json!({ "five_hour": { "percent": 12 } })),
+            refreshing: true,
+        })
+        .unwrap();
+        assert_eq!(new["refreshing"], true);
+        assert_eq!(new["codex_windows"]["five_hour"]["percent"], 12);
+        let cmd: CmdPayload =
+            serde_json::from_value(serde_json::json!({ "kind": "cmd", "action": "list_plan_usage", "refresh": true }))
+                .unwrap();
+        assert_eq!(cmd.refresh, Some(true));
     }
 
     #[test]
@@ -1404,7 +1469,7 @@ mod tests {
             "events": { "pending": true, "done": false, "failed": true }
         }))
         .unwrap();
-        // A Controller that predates Focus reminders leaves them on.
+        // A Controller that predates Focus reminders (or quota alerts) leaves them on.
         assert_eq!(cmd.events, Some(PushEvents { done: false, ..Default::default() }));
     }
 

@@ -61,6 +61,7 @@ import type {
   HistoryCursor,
   HistoryPageKind,
   PlanBudget,
+  PlanWindowsWire,
   ProjectInfo,
   RunAttentionNotice,
   RadarSnapshotWire,
@@ -288,6 +289,13 @@ export interface RunStoreState {
   /** Every managed Claude account with its own usage — desktop badge parity.
    * Empty from an older Host, or when no accounts are configured. */
   claudeAccounts: ClaudeAccountUsage[]
+  /** Both windows of `claudeBudget` / `codexBudget` (null from an older Host). */
+  claudeWindows: PlanWindowsWire | null
+  codexWindows: PlanWindowsWire | null
+  /** The Host is probing for fresh plan numbers (a frame follows when done). */
+  planRefreshing: boolean
+  /** When the last `plan_usage` frame arrived (epoch ms), or 0. */
+  planReceivedAt: number
   /** Delivery Radar snapshots, refreshed on demand via `radar_list`. Null until first loaded. */
   radarSnapshots: RadarSnapshotWire[] | null
   /** Background process snapshot from the Host (`process_list`). */
@@ -323,6 +331,10 @@ export function createRunStore(opts: { cache?: HistoryCache } = {}) {
     codexBudget: null,
     claudeAccount: null,
     claudeAccounts: [],
+    claudeWindows: null,
+    codexWindows: null,
+    planRefreshing: false,
+    planReceivedAt: 0,
     radarSnapshots: null,
     processList: [],
   })
@@ -533,6 +545,10 @@ export function createRunStore(opts: { cache?: HistoryCache } = {}) {
         state.codexBudget = payload.codex ?? null
         state.claudeAccount = payload.claude_account ?? null
         state.claudeAccounts = payload.claude_accounts ?? []
+        state.claudeWindows = payload.claude_windows ?? null
+        state.codexWindows = payload.codex_windows ?? null
+        state.planRefreshing = payload.refreshing === true
+        state.planReceivedAt = Date.now()
         break
       case 'process_list':
         state.processList = payload.entries
@@ -942,6 +958,9 @@ export function createRunStore(opts: { cache?: HistoryCache } = {}) {
     state.runMeta = { engine: '', model: '', permissionMode: '', claudeAccountId: '' }
     state.claudeAccountChoices = []
     state.claudeAccounts = []
+    state.claudeWindows = null
+    state.codexWindows = null
+    state.planRefreshing = false
     state.radarSnapshots = null
   }
 

@@ -392,7 +392,8 @@
       "pending": "Requests waiting for you",
       "done": "Finished runs",
       "failed": "Failed runs",
-      "focus": "Focus reminders"
+      "focus": "Focus reminders",
+      "quota": "Account quota"
     },
     "state": {
       "on": "On — this phone is notified when something needs you or a run finishes.",
@@ -419,7 +420,8 @@
       "subscribe": "This browser could not subscribe to notifications.",
       "host": "The desktop did not accept this device — check your connection and try again.",
       "test": "The test notification could not be sent."
-    }
+    },
+    "quotaHint": "Notifies when an account reaches 80%, runs out, and when its window resets."
   },
   "theme": {
     "title": "Appearance",
@@ -584,5 +586,40 @@
     "relay": "Relay",
     "since": "Connected since",
     "cancel": "Cancel"
+  },
+  "quota": {
+    "title": "Quota",
+    "cardTitle": "Quota",
+    "open": "Open quota",
+    "pill": "Quota: {label} at {percent}% — open quota",
+    "close": "Close",
+    "refresh": "Refresh",
+    "refreshing": "Refreshing…",
+    "mostLeft": "Most left:",
+    "thisRun": "this run",
+    "stale": "old data",
+    "updated": "updated {age}",
+    "age": {
+      "now": "just now",
+      "m": "{n} min ago",
+      "h": "{n} h ago",
+      "d": "{n} d ago"
+    },
+    "window": {
+      "five": "5h",
+      "week": "Week"
+    },
+    "resetIn": "resets in {time}",
+    "resetDue": "resetting now",
+    "rolledOver": "reset — a new window",
+    "dur": {
+      "dh": "{d} d {h} h",
+      "d": "{d} d",
+      "hm": "{h} h {m} min",
+      "h": "{h} h",
+      "m": "{m} min"
+    },
+    "noData": "No usage captured yet.",
+    "forecast": "runs out ~{time} at this pace"
   }
 }

@@ -748,6 +748,29 @@ pub async fn send_plan_usage(
     seq: &SeqCounter,
     bound_run_id: &str,
 ) {
+    send_plan_usage_frame(db, session, room_id, out, seq, bound_run_id, false).await;
+}
+
+/// [`send_plan_usage`], saying whether a fresh probe is still under way
+/// (`refreshing`: another frame follows once it is done).
+pub async fn send_plan_usage_frame(
+    db: &Db,
+    session: &Session,
+    room_id: &str,
+    out: &OutboundTx,
+    seq: &SeqCounter,
+    bound_run_id: &str,
+    refreshing: bool,
+) {
+    let payload = plan_usage_payload(db, bound_run_id, refreshing).await;
+    if let Some(env) = seal_stream(session, room_id, &payload, seq.next()) {
+        let _ = out.send(env);
+    }
+}
+
+/// The `plan_usage` frame for the run `bound_run_id`: the run's own account
+/// (legacy fields), every managed account, and Codex — each with both windows.
+pub(crate) async fn plan_usage_payload(db: &Db, bound_run_id: &str, refreshing: bool) -> StreamPayload {
     // Which account this run actually executes with (its snapshotted account,
     // else the current default). Used to mark the row that matters right now.
     let account_id = match crate::commands::claude_accounts::run_account_id(db, bound_run_id).await {
@@ -756,7 +779,9 @@ pub async fn send_plan_usage(
     };
     let claude_key = crate::commands::stats::claude_plan_usage_key(account_id.as_deref());
     let claude = crate::commands::stats::budget_status(db, &claude_key).await;
+    let claude_windows = crate::commands::stats::plan_windows_status(db, &claude_key).await;
     let codex = crate::commands::stats::budget_status(db, "plan_usage_codex").await;
+    let codex_windows = crate::commands::stats::plan_windows_status(db, "plan_usage_codex").await;
 
     // Desktop BudgetBadge parity: one row per managed account, not just the
     // run's own. With several accounts in play the interesting question is
@@ -774,11 +799,13 @@ pub async fn send_plan_usage(
         let id: String = r.get("id");
         let key = crate::commands::stats::claude_plan_usage_key(Some(&id));
         let budget = crate::commands::stats::budget_status(db, &key).await;
+        let windows = crate::commands::stats::plan_windows_status(db, &key).await;
         claude_accounts.push(ClaudeAccountUsage {
             active: account_id.as_deref() == Some(id.as_str()),
             label: r.get("label"),
             id,
             budget: serde_json::to_value(&budget).ok(),
+            windows: serde_json::to_value(&windows).ok(),
         });
     }
 
@@ -787,14 +814,14 @@ pub async fn send_plan_usage(
         .find(|a| a.active)
         .map(|a| a.label.clone());
 
-    let payload = StreamPayload::PlanUsage {
+    StreamPayload::PlanUsage {
         claude: serde_json::to_value(&claude).ok(),
         codex: serde_json::to_value(&codex).ok(),
         claude_account,
         claude_accounts,
-    };
-    if let Some(env) = seal_stream(session, room_id, &payload, seq.next()) {
-        let _ = out.send(env);
+        claude_windows: serde_json::to_value(&claude_windows).ok(),
+        codex_windows: serde_json::to_value(&codex_windows).ok(),
+        refreshing,
     }
 }
 

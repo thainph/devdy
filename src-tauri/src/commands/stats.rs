@@ -619,8 +619,19 @@ pub async fn refresh_plan_usage(
     db: State<'_, Db>,
     account_id: Option<String>,
 ) -> Result<Option<PlanUsage>, String> {
+    probe_claude_plan_usage(&app, db.inner(), account_id.as_deref()).await
+}
+
+/// The `/usage` probe behind [`refresh_plan_usage`], callable off the command
+/// path (Remote Control's quota refresh). `account_id` = that managed account,
+/// else the default one.
+pub async fn probe_claude_plan_usage(
+    app: &AppHandle,
+    db: &Db,
+    account_id: Option<&str>,
+) -> Result<Option<PlanUsage>, String> {
     let rows = sqlx::query("SELECT key, value FROM settings")
-        .fetch_all(db.inner())
+        .fetch_all(db)
         .await
         .map_err(|e| e.to_string())?;
     let mut node_path = "node".to_string();
@@ -638,7 +649,7 @@ pub async fn refresh_plan_usage(
     }
 
     let cwd: String = sqlx::query_scalar("SELECT path FROM projects ORDER BY created_at DESC LIMIT 1")
-        .fetch_optional(db.inner())
+        .fetch_optional(db)
         .await
         .ok()
         .flatten()
@@ -648,7 +659,7 @@ pub async fn refresh_plan_usage(
                 .unwrap_or_else(|_| ".".to_string())
         });
 
-    let (node_bin, sidecar_script) = resolve_sidecar(&app, &node_path, &sidecar_path)?;
+    let (node_bin, sidecar_script) = resolve_sidecar(app, &node_path, &sidecar_path)?;
     let mut cmd = Command::new(&node_bin);
     cmd.current_dir(&cwd).arg(&sidecar_script);
     augment_command_path(&mut cmd);
@@ -658,9 +669,9 @@ pub async fn refresh_plan_usage(
     // Probe /usage for a specific Claude account when `account_id` is given
     // (per-account badge refresh), else the default account's profile (if any).
     let claude_account = crate::commands::claude_accounts::resolve_runtime_account(
-        db.inner(),
+        db,
         None,
-        account_id.as_deref(),
+        account_id,
     )
     .await?;
     apply_claude_config_dir(&mut cmd, claude_account.as_ref().map(|a| a.config_dir.as_str()));
@@ -691,7 +702,7 @@ pub async fn refresh_plan_usage(
         .map_err(|e| format!("write usage probe: {}", e))?;
     stdin.flush().await.map_err(|e| format!("flush usage probe: {}", e))?;
 
-    let db_pool = db.inner().clone();
+    let db_pool = db.clone();
     // The idle probe runs on the resolved account (requested or default), so its
     // snapshot lands under that account's key (or the global key when none).
     let plan_usage_key = claude_plan_usage_key(claude_account.as_ref().map(|a| a.id.as_str()));
@@ -750,7 +761,7 @@ pub async fn refresh_plan_usage(
 
     match outcome {
         // Return the snapshot of the account actually probed, not the default's.
-        Ok(Ok(true)) => load_plan_usage_key(db.inner(), &plan_usage_key).await,
+        Ok(Ok(true)) => load_plan_usage_key(db, &plan_usage_key).await,
         Ok(Ok(false)) => Err("usage probe completed without a fresh usage snapshot".to_string()),
         Ok(Err(e)) => Err(e),
         Err(_) => Err("usage probe timed out".to_string()),
@@ -766,8 +777,14 @@ pub async fn refresh_codex_plan_usage(
     app: AppHandle,
     db: State<'_, Db>,
 ) -> Result<Option<PlanUsage>, String> {
+    probe_codex_plan_usage(&app, db.inner()).await
+}
+
+/// The Codex rate-limit probe behind [`refresh_codex_plan_usage`], callable off
+/// the command path.
+pub async fn probe_codex_plan_usage(app: &AppHandle, db: &Db) -> Result<Option<PlanUsage>, String> {
     let rows = sqlx::query("SELECT key, value FROM settings")
-        .fetch_all(db.inner())
+        .fetch_all(db)
         .await
         .map_err(|e| e.to_string())?;
     let mut node_path = "node".to_string();
@@ -785,7 +802,7 @@ pub async fn refresh_codex_plan_usage(
     }
 
     let cwd: String = sqlx::query_scalar("SELECT path FROM projects ORDER BY created_at DESC LIMIT 1")
-        .fetch_optional(db.inner())
+        .fetch_optional(db)
         .await
         .ok()
         .flatten()
@@ -795,7 +812,7 @@ pub async fn refresh_codex_plan_usage(
                 .unwrap_or_else(|_| ".".to_string())
         });
 
-    let (node_bin, sidecar_script) = resolve_codex_sidecar(&app, &node_path, &codex_sidecar_path)?;
+    let (node_bin, sidecar_script) = resolve_codex_sidecar(app, &node_path, &codex_sidecar_path)?;
     let mut cmd = Command::new(&node_bin);
     cmd.current_dir(&cwd).arg(&sidecar_script);
     augment_command_path(&mut cmd);
@@ -819,7 +836,7 @@ pub async fn refresh_codex_plan_usage(
     let stdout = child.stdout.take().ok_or("codex usage probe stdout unavailable")?;
     let mut lines = BufReader::new(stdout).lines();
 
-    let db_pool = db.inner().clone();
+    let db_pool = db.clone();
     let read_usage = async {
         while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
@@ -855,7 +872,7 @@ pub async fn refresh_codex_plan_usage(
     let _ = child.kill().await;
 
     match outcome {
-        Ok(Ok(true)) => load_plan_usage_key(db.inner(), "plan_usage_codex").await,
+        Ok(Ok(true)) => load_plan_usage_key(db, "plan_usage_codex").await,
         Ok(Ok(false)) => Err("codex usage probe completed without a fresh usage snapshot".to_string()),
         Ok(Err(e)) => Err(e),
         Err(_) => Err("codex usage probe timed out".to_string()),
@@ -1050,6 +1067,86 @@ fn plan_display_status(plan_json: Option<&str>, stale_secs: i64) -> BudgetStatus
         status: None,
         rolled_over: false,
     }
+}
+
+/// One plan window as the badge would show it (same warning/over rules as
+/// [`plan_display_status`]), for surfaces that show BOTH windows at once.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PlanWindowStatus {
+    /// 0-100+; percent of the window consumed (0 once it rolled over).
+    pub percent: i64,
+    pub is_warning: bool,
+    pub is_over: bool,
+    /// RFC3339 reset instant.
+    pub reset: Option<String>,
+    pub captured_at: Option<String>,
+    pub is_stale: bool,
+    pub rolled_over: bool,
+}
+
+/// The rolling 5h window and the binding weekly window of one snapshot; a
+/// window with no data is `None`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct PlanWindowsStatus {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub five_hour: Option<PlanWindowStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub week: Option<PlanWindowStatus>,
+    /// The subscription tier the snapshot reports ('pro' | 'max' | …).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+}
+
+fn window_status(view: PlanWindowView) -> PlanWindowStatus {
+    let percent = view.utilization.round() as i64;
+    let blocked = view.status.as_deref() == Some("blocked");
+    PlanWindowStatus {
+        percent,
+        is_warning: !view.rolled_over && percent >= PLAN_DISPLAY_WARN_PERCENT,
+        is_over: !view.rolled_over && (percent >= 100 || blocked),
+        reset: view.resets_at,
+        captured_at: view.captured_at,
+        is_stale: view.is_stale,
+        rolled_over: view.rolled_over,
+    }
+}
+
+/// Both windows of a plan snapshot (pure; see [`plan_windows_status`]).
+pub(crate) fn plan_windows_from(plan_json: Option<&str>, stale_secs: i64) -> PlanWindowsStatus {
+    let Some(snapshot) = plan_json.and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok()) else {
+        return PlanWindowsStatus::default();
+    };
+    PlanWindowsStatus {
+        five_hour: plan_window_by_key("five_hour", &snapshot, stale_secs).map(window_status),
+        week: weekly_window(&snapshot, stale_secs).map(window_status),
+        plan: snapshot
+            .get("subscription_type")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+    }
+}
+
+/// Both plan windows for a snapshot key, off the Tauri command path (the
+/// Remote Control forwarder and quota notifications). Empty on read errors.
+pub async fn plan_windows_status(db: &Db, key: &str) -> PlanWindowsStatus {
+    match read_plan_snapshot(db, key).await {
+        Ok((plan_json, stale_secs)) => plan_windows_from(plan_json.as_deref(), stale_secs),
+        Err(_) => PlanWindowsStatus::default(),
+    }
+}
+
+/// Whether a snapshot key has ever captured plan data (used to skip probing a
+/// provider the user never runs).
+pub async fn has_plan_snapshot(db: &Db, key: &str) -> bool {
+    sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = ?")
+        .bind(key)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .is_some()
 }
 
 /// Warning margin: a window is "approaching" its block threshold once it reaches
@@ -1457,5 +1554,52 @@ mod plan_window_tests {
         });
         let v = weekly_window(&snap, 120).expect("weekly window");
         assert_eq!(v.utilization.round() as i64, 71);
+    }
+
+    #[test]
+    fn both_windows_are_reported_with_their_own_tone() {
+        let now = Utc::now().to_rfc3339();
+        let soon = (Utc::now() + Duration::hours(1)).to_rfc3339();
+        let later = (Utc::now() + Duration::hours(60)).to_rfc3339();
+        let json = serde_json::json!({
+            "captured_at": now,
+            "subscription_type": "max",
+            "rate_limits_available": true,
+            "windows": {
+                "five_hour": { "utilization": 100.0, "resets_at": soon },
+                "seven_day": { "utilization": 81.0, "resets_at": later },
+                "seven_day_opus": { "utilization": 12.0, "resets_at": later },
+            },
+        })
+        .to_string();
+        let w = plan_windows_from(Some(&json), 120);
+        let five = w.five_hour.expect("5h");
+        assert_eq!((five.percent, five.is_warning, five.is_over), (100, true, true));
+        assert_eq!(five.reset.as_deref(), Some(soon.as_str()));
+        let week = w.week.expect("week");
+        assert_eq!((week.percent, week.is_warning, week.is_over), (81, true, false));
+        assert_eq!(w.plan.as_deref(), Some("max"));
+        assert!(!five.is_stale);
+    }
+
+    #[test]
+    fn a_rolled_over_window_is_quiet_and_missing_data_is_absent() {
+        let now = Utc::now().to_rfc3339();
+        let past = (Utc::now() - Duration::minutes(1)).to_rfc3339();
+        let json = serde_json::json!({
+            "captured_at": now,
+            "rate_limits_available": true,
+            "windows": { "five_hour": { "utilization": 97.0, "resets_at": past } },
+        })
+        .to_string();
+        let w = plan_windows_from(Some(&json), 120);
+        let five = w.five_hour.expect("5h");
+        assert_eq!((five.percent, five.is_warning, five.is_over, five.rolled_over), (0, false, false, true));
+        assert!(w.week.is_none());
+        assert_eq!(plan_windows_from(None, 120), PlanWindowsStatus::default());
+        assert_eq!(plan_windows_from(Some("not json"), 120), PlanWindowsStatus::default());
+        // An API-key session has no plan windows at all.
+        let api = serde_json::json!({ "captured_at": now, "rate_limits_available": false, "windows": {} }).to_string();
+        assert_eq!(plan_windows_from(Some(&api), 120).five_hour, None);
     }
 }

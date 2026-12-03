@@ -22,6 +22,9 @@ pub enum PushKind {
     /// A Focus reminder (`crate::focus::scheduler`). Sent as composed, never
     /// counted into a burst.
     Focus,
+    /// A plan-usage window crossed its warning line, ran out, or reset
+    /// (`super::quota_watch`). Sent on its own, never counted into a burst.
+    Quota,
 }
 
 impl PushKind {
@@ -31,6 +34,7 @@ impl PushKind {
             PushKind::Done => "done",
             PushKind::Failed => "failed",
             PushKind::Focus => "focus",
+            PushKind::Quota => "quota",
         }
     }
 }
@@ -54,6 +58,9 @@ pub struct PushEvents {
     /// Added after the others: a setting saved before it existed means on.
     #[serde(default = "on")]
     pub focus: bool,
+    /// Added later still; on unless switched off, like `focus`.
+    #[serde(default = "on")]
+    pub quota: bool,
 }
 
 fn on() -> bool {
@@ -64,10 +71,12 @@ fn on() -> bool {
 /// before the kind existed do not name it and must keep getting reminders, so
 /// unlike the other kinds it is on unless switched off explicitly.
 const NO_FOCUS: &str = "-focus";
+/// The opt-out token for [`PushKind::Quota`], on by default for the same reason.
+const NO_QUOTA: &str = "-quota";
 
 impl Default for PushEvents {
     fn default() -> Self {
-        PushEvents { pending: true, done: true, failed: true, focus: true }
+        PushEvents { pending: true, done: true, failed: true, focus: true, quota: true }
     }
 }
 
@@ -78,6 +87,7 @@ impl PushEvents {
             PushKind::Done => self.done,
             PushKind::Failed => self.failed,
             PushKind::Focus => self.focus,
+            PushKind::Quota => self.quota,
         }
     }
 
@@ -88,14 +98,21 @@ impl PushEvents {
             done: self.done && other.done,
             failed: self.failed && other.failed,
             focus: self.focus && other.focus,
+            quota: self.quota && other.quota,
         }
     }
 
-    /// From the `events` column: a comma list of kind names (`focus` is on
-    /// unless listed as [`NO_FOCUS`]).
+    /// From the `events` column: a comma list of kind names (`focus` / `quota`
+    /// are on unless listed as [`NO_FOCUS`] / [`NO_QUOTA`]).
     pub fn from_list(list: &str) -> PushEvents {
         let has = |k: &str| list.split(',').any(|x| x.trim() == k);
-        PushEvents { pending: has("pending"), done: has("done"), failed: has("failed"), focus: !has(NO_FOCUS) }
+        PushEvents {
+            pending: has("pending"),
+            done: has("done"),
+            failed: has("failed"),
+            focus: !has(NO_FOCUS),
+            quota: !has(NO_QUOTA),
+        }
     }
 
     pub fn to_list(self) -> String {
@@ -104,6 +121,7 @@ impl PushEvents {
             .filter(|k| self.has(*k))
             .map(PushKind::as_str)
             .chain((!self.focus).then_some(NO_FOCUS))
+            .chain((!self.quota).then_some(NO_QUOTA))
             .collect::<Vec<_>>()
             .join(",")
     }
@@ -126,7 +144,7 @@ impl BurstCounts {
             PushKind::Pending => c.new_pending = 1,
             PushKind::Done => c.done = 1,
             PushKind::Failed => c.failed = 1,
-            PushKind::Focus => {}
+            PushKind::Focus | PushKind::Quota => {}
         }
         c
     }
@@ -241,7 +259,7 @@ impl Coalescer {
     }
 
     pub fn note(&mut self, kind: PushKind, now: Instant) {
-        if kind == PushKind::Focus {
+        if matches!(kind, PushKind::Focus | PushKind::Quota) {
             return;
         }
         let (_, c) = self.burst.get_or_insert((now + self.window, BurstCounts::default()));
@@ -249,7 +267,7 @@ impl Coalescer {
             PushKind::Pending => c.new_pending += 1,
             PushKind::Done => c.done += 1,
             PushKind::Failed => c.failed += 1,
-            PushKind::Focus => {}
+            PushKind::Focus | PushKind::Quota => {}
         }
     }
 
@@ -296,12 +314,26 @@ pub struct PushMessage {
     /// (the phone opens the Inbox instead). Never contains a title or content.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+    /// Quota (`t: "quota"`): the account's label as the user named it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// Quota: percent of the window used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pct: Option<i64>,
+    /// Quota: `5h` | `week`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<&'static str>,
+    /// Quota: `warning` | `over` | `reset`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event: Option<&'static str>,
 }
 
 /// Longest Focus title / body sent. A push payload is capped near 4 KB after
 /// encryption; this keeps even all-Vietnamese text well inside it.
 pub const MAX_FOCUS_TITLE_CHARS: usize = 80;
 pub const MAX_FOCUS_BODY_CHARS: usize = 600;
+/// Longest account label sent in a quota alert.
+pub const MAX_ACCOUNT_CHARS: usize = 64;
 /// A todo id longer than this is not one of ours: dropped (opens the board).
 pub const MAX_TODO_ID_CHARS: usize = 128;
 
@@ -314,7 +346,21 @@ fn clip(s: &str, max: usize) -> String {
 
 impl PushMessage {
     fn bare(t: &'static str) -> Self {
-        PushMessage { v: 1, t, pending: None, done: None, failed: None, title: None, body: None, todo_id: None, run_id: None }
+        PushMessage {
+            v: 1,
+            t,
+            pending: None,
+            done: None,
+            failed: None,
+            title: None,
+            body: None,
+            todo_id: None,
+            run_id: None,
+            account: None,
+            pct: None,
+            window: None,
+            event: None,
+        }
     }
 
     pub fn test() -> Self {
@@ -335,11 +381,29 @@ impl PushMessage {
         }
     }
 
+    /// A quota alert: only the account label, the %, the window and what
+    /// happened — never a project, run or command.
+    pub fn quota(account: &str, pct: i64, window: &'static str, event: &'static str) -> Self {
+        PushMessage {
+            account: Some(clip(account.trim(), MAX_ACCOUNT_CHARS)),
+            pct: Some(pct.clamp(0, 999)),
+            window: Some(window),
+            event: Some(event),
+            ..PushMessage::bare("quota")
+        }
+    }
+
     /// A reminder must not be dropped or replaced while it waits at the push
     /// service (see `send::send`).
     pub fn is_focus(&self) -> bool {
         self.t == "focus"
     }
+}
+
+/// The quota alert one device gets: only if it (and the desktop) have the
+/// kind on.
+pub fn compose_quota(msg: &PushMessage, events: PushEvents) -> Option<PushMessage> {
+    events.has(PushKind::Quota).then(|| msg.clone())
 }
 
 /// The Focus reminder one device gets: only if it (and the desktop) have the
@@ -394,7 +458,7 @@ pub fn suppressed(phone_connected: bool, phone_visible: bool, since_heard: Durat
 mod tests {
     use super::*;
 
-    const ALL: PushEvents = PushEvents { pending: true, done: true, failed: true, focus: true };
+    const ALL: PushEvents = PushEvents { pending: true, done: true, failed: true, focus: true, quota: true };
 
     #[test]
     fn a_burst_waits_for_the_window_then_closes() {
@@ -456,7 +520,7 @@ mod tests {
 
     #[test]
     fn switched_off_kinds_neither_trigger_nor_show() {
-        let only_failed = PushEvents { pending: false, done: false, failed: true, focus: true };
+        let only_failed = PushEvents { pending: false, done: false, failed: true, focus: true, quota: true };
         assert_eq!(compose(BurstCounts { new_pending: 1, done: 3, failed: 0 }, 1, only_failed, None), None);
         let m = compose(BurstCounts { new_pending: 1, done: 3, failed: 1 }, 1, only_failed, None).unwrap();
         assert_eq!((m.pending, m.done, m.failed), (Some(0), Some(0), Some(1)));
@@ -465,12 +529,12 @@ mod tests {
     #[test]
     fn device_and_desktop_switches_combine() {
         let device = PushEvents::from_list("pending,failed");
-        let desktop = PushEvents { pending: true, done: true, failed: false, focus: true };
-        assert_eq!(device.and(desktop), PushEvents { pending: true, done: false, failed: false, focus: true });
+        let desktop = PushEvents { pending: true, done: true, failed: false, focus: true, quota: true };
+        assert_eq!(device.and(desktop), PushEvents { pending: true, done: false, failed: false, focus: true, quota: true });
         assert_eq!(PushEvents::default().to_list(), "pending,done,failed");
         assert_eq!(
             PushEvents::from_list(" done ,bogus"),
-            PushEvents { pending: false, done: true, failed: false, focus: true }
+            PushEvents { pending: false, done: true, failed: false, focus: true, quota: true }
         );
     }
 
@@ -542,7 +606,7 @@ mod tests {
     #[test]
     fn the_focus_switch_defaults_on_for_settings_and_rows_saved_before_it() {
         let old: PushEvents = serde_json::from_str(r#"{"pending":true,"done":false,"failed":true}"#).unwrap();
-        assert_eq!(old, PushEvents { pending: true, done: false, failed: true, focus: true });
+        assert_eq!(old, PushEvents { pending: true, done: false, failed: true, focus: true, quota: true });
         let off: PushEvents =
             serde_json::from_str(r#"{"pending":true,"done":true,"failed":true,"focus":false}"#).unwrap();
         assert!(!off.has(PushKind::Focus));
@@ -585,13 +649,41 @@ mod tests {
         assert_eq!(compose_focus(&m, ALL), Some(m.clone()));
         assert_eq!(compose_focus(&m, PushEvents { focus: false, ..ALL }), None);
         // The run switches do not matter for a reminder.
-        let runs_off = PushEvents { pending: false, done: false, failed: false, focus: true };
+        let runs_off = PushEvents { pending: false, done: false, failed: false, focus: true, quota: true };
         assert!(compose_focus(&m, runs_off).is_some());
         // And a reminder never enters a run burst.
         let mut c = Coalescer::new(COALESCE_WINDOW);
         c.note(PushKind::Focus, Instant::now());
         assert_eq!(c.deadline(), None);
         assert_eq!(compose(BurstCounts::one(PushKind::Focus), 0, ALL, None), None);
+    }
+
+    #[test]
+    fn a_quota_alert_names_only_the_account_percent_and_window() {
+        let m = PushMessage::quota("  work ", 81, "5h", "warning");
+        assert_eq!(
+            serde_json::to_value(&m).unwrap(),
+            serde_json::json!({ "v": 1, "t": "quota", "account": "work", "pct": 81, "window": "5h", "event": "warning" })
+        );
+        assert!(!m.is_focus());
+        assert_eq!(PushMessage::quota(&"a".repeat(200), 5, "week", "reset").account.unwrap().chars().count(), MAX_ACCOUNT_CHARS);
+        assert_eq!(compose_quota(&m, ALL), Some(m.clone()));
+        assert_eq!(compose_quota(&m, PushEvents { quota: false, ..ALL }), None);
+        // Never part of a run burst.
+        let mut c = Coalescer::new(COALESCE_WINDOW);
+        c.note(PushKind::Quota, Instant::now());
+        assert_eq!(c.deadline(), None);
+    }
+
+    #[test]
+    fn the_quota_switch_defaults_on_and_round_trips() {
+        let old: PushEvents = serde_json::from_str(r#"{"pending":true,"done":true,"failed":true,"focus":false}"#).unwrap();
+        assert!(old.quota);
+        assert!(PushEvents::from_list("pending,done,failed,-focus").quota);
+        let off = PushEvents { quota: false, ..PushEvents::default() };
+        assert_eq!(off.to_list(), "pending,done,failed,-quota");
+        assert_eq!(PushEvents::from_list(&off.to_list()), off);
+        assert!(!PushEvents::default().and(off).quota);
     }
 
     #[test]
