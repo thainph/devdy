@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   composerButtonMode,
   composerHeights,
+  createLongPressGuard,
   createTapConfirm,
   editNeedsConfirm,
   foldedChips,
@@ -151,5 +152,30 @@ describe('foldedStatusTone', () => {
     assert.equal(foldedStatusTone({ ...base, notice: 'x' }), 'warning')
     assert.equal(foldedStatusTone({ ...base, pendingElsewhere: 2 }), 'warning')
     assert.equal(foldedStatusTone({ ...base, decodeErrors: 1 }), 'warning')
+  })
+})
+
+describe('createLongPressGuard', () => {
+  it("swallows only the long-press's own click", () => {
+    const g = createLongPressGuard(700)
+    assert.equal(g.takeClick(0), false, 'a plain tap')
+    g.fired()
+    g.released(1000)
+    assert.equal(g.takeClick(1010), true, 'the release after the long-press')
+    assert.equal(g.takeClick(1020), false, 'only once')
+  })
+
+  it('lets a later tap through when the release never clicked', () => {
+    const g = createLongPressGuard(700)
+    g.fired()
+    g.released(1000) // released off the button: no click followed
+    assert.equal(g.takeClick(5000), false)
+  })
+
+  it('a cancelled press or a press on the other button clears it', () => {
+    const g = createLongPressGuard(700)
+    g.fired()
+    g.reset()
+    assert.equal(g.takeClick(10), false)
   })
 })

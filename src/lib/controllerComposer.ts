@@ -168,3 +168,47 @@ export function editNeedsConfirm(draft: string, incoming: string): boolean {
   const d = draft.trim()
   return d.length > 0 && d !== incoming.trim()
 }
+
+/**
+ * Swallows the click that ends a long-press on the Send button (the press
+ * already opened the menu), and only that one: a press that was cancelled,
+ * a tap on the "⋯" button, or a click long after the release is a real tap.
+ */
+export interface LongPressGuard {
+  /** The long-press fired (the menu opened). */
+  fired: () => void
+  /** The pointer went up or left the button at `now` (ms). */
+  released: (now: number) => void
+  /** Forget it: a new press, a cancelled one, the other button pressed. */
+  reset: () => void
+  /** A click at `now`: true when it is the long-press's own release. */
+  takeClick: (now: number) => boolean
+}
+
+/** How long after the release the long-press's own click may still arrive. */
+export const LONG_PRESS_CLICK_MS = 700
+
+export function createLongPressGuard(windowMs = LONG_PRESS_CLICK_MS): LongPressGuard {
+  let pressed = false
+  let releasedAt: number | null = null
+  return {
+    fired() {
+      pressed = true
+      releasedAt = null
+    },
+    released(now) {
+      if (pressed) releasedAt = now
+    },
+    reset() {
+      pressed = false
+      releasedAt = null
+    },
+    takeClick(now) {
+      if (!pressed) return false
+      pressed = false
+      const at = releasedAt
+      releasedAt = null
+      return at === null || now - at <= windowMs
+    },
+  }
+}

@@ -20,7 +20,13 @@ import { Button, AppSelect } from '@/components/ui'
 import ControllerConfirmDialog from './ControllerConfirmDialog.vue'
 import type { OutboxEntry } from '../outbox'
 import HandoffButton from './HandoffButton.vue'
-import { composerButtonMode, composerHeights, createTapConfirm, editNeedsConfirm } from '@/lib/controllerComposer'
+import {
+  composerButtonMode,
+  composerHeights,
+  createLongPressGuard,
+  createTapConfirm,
+  editNeedsConfirm,
+} from '@/lib/controllerComposer'
 
 const { t } = useI18n()
 import {
@@ -800,28 +806,35 @@ function closeMenu(): void {
 
 const LONG_PRESS_MS = 450
 let pressTimer: ReturnType<typeof setTimeout> | null = null
-let longPressed = false
+const longPress = createLongPressGuard()
 function clearPress(): void {
   if (pressTimer) clearTimeout(pressTimer)
   pressTimer = null
 }
 function onActionPressStart(): void {
-  longPressed = false
+  longPress.reset()
   clearPress()
   if (buttonMode.value !== 'send') return
   pressTimer = setTimeout(() => {
-    longPressed = true
+    longPress.fired()
     markHoldHintSeen()
     openMenu()
   }, LONG_PRESS_MS)
 }
+/** The Send button's pointer went up or left it. */
+function onActionRelease(): void {
+  clearPress()
+  longPress.released(Date.now())
+}
+/** The press was cancelled (scroll, system gesture): no click follows. */
+function onActionCancel(): void {
+  clearPress()
+  longPress.reset()
+}
 function onActionClick(): void {
   clearPress()
   // The long-press already opened the menu; its release is not a tap.
-  if (longPressed) {
-    longPressed = false
-    return
-  }
+  if (longPress.takeClick(Date.now())) return
   if (buttonMode.value === 'send') {
     closeMenu()
     submit()
@@ -1278,9 +1291,9 @@ defineExpose({ insertText })
             :aria-label="sendLabel"
             aria-haspopup="menu"
             @pointerdown.prevent="onActionPressStart"
-            @pointerup="clearPress"
-            @pointercancel="clearPress"
-            @pointerleave="clearPress"
+            @pointerup="onActionRelease"
+            @pointercancel="onActionCancel"
+            @pointerleave="onActionRelease"
             @contextmenu.prevent
             @click="onActionClick"
           >
@@ -1295,7 +1308,7 @@ defineExpose({ insertText })
             :aria-label="t('controllerSession.menu.title')"
             aria-haspopup="menu"
             :aria-expanded="menuOpen"
-            @pointerdown.prevent
+            @pointerdown.prevent="longPress.reset()"
             @click="onActionClick"
           >
             <!-- Running: a spinning ring around "⋯". -->
