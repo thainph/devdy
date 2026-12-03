@@ -116,7 +116,8 @@ function isDefaultAccount(item: ToggleItem | ClaudeAccountToggle): boolean {
       {{ error }}
       <template #actions>
         <button
-          class="shrink-0 cursor-pointer text-destructive"
+          type="button"
+          class="relative shrink-0 cursor-pointer text-destructive before:absolute before:-inset-[15px]"
           :title="t('controller.data.dismiss')"
           :aria-label="t('controller.data.dismiss')"
           @click="emit('clear-error')"
@@ -160,7 +161,7 @@ function isDefaultAccount(item: ToggleItem | ClaudeAccountToggle): boolean {
               <!-- The built-in server heads the MCP section. -->
               <div
                 v-if="s.kind === 'mcp'"
-                class="flex items-center gap-2.5 px-3 py-2.5 border-b border-border/60 last:border-b-0"
+                class="relative flex min-h-13 items-center gap-2.5 px-3 py-2 border-b border-border/60 last:border-b-0 active:bg-accent/50"
               >
                 <div class="min-w-0 flex-1">
                   <p class="truncate text-sm font-medium">{{ t('controller.projectToggles.builtin') }}</p>
@@ -181,7 +182,7 @@ function isDefaultAccount(item: ToggleItem | ClaudeAccountToggle): boolean {
                       ? t('controller.projectToggles.disable', { name: t('controller.projectToggles.builtin') })
                       : t('controller.projectToggles.enable', { name: t('controller.projectToggles.builtin') })
                   "
-                  class="ui-switch relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                  class="ui-switch inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 before:absolute before:inset-0"
                   :class="current.builtin_devdy.enabled ? 'bg-success' : 'bg-muted'"
                   @click="emit('set', 'builtin_mcp', null, !current.builtin_devdy.enabled)"
                 >
@@ -202,7 +203,7 @@ function isDefaultAccount(item: ToggleItem | ClaudeAccountToggle): boolean {
               <div
                 v-for="item in s.items"
                 :key="item.id"
-                class="flex items-center gap-2.5 px-3 py-2.5 border-b border-border/60 last:border-b-0"
+                class="relative flex min-h-13 items-center gap-2.5 px-3 py-2 border-b border-border/60 last:border-b-0 active:bg-accent/50"
               >
                 <div class="min-w-0 flex-1">
                   <p class="truncate text-sm font-medium">{{ item.name }}</p>
@@ -219,7 +220,7 @@ function isDefaultAccount(item: ToggleItem | ClaudeAccountToggle): boolean {
                       ? t('controller.projectToggles.disable', { name: item.name })
                       : t('controller.projectToggles.enable', { name: item.name })
                   "
-                  class="ui-switch relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                  class="ui-switch inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 before:absolute before:inset-0"
                   :class="item.enabled ? 'bg-success' : 'bg-muted'"
                   @click="emit('set', s.kind, item.id, !item.enabled)"
                 >

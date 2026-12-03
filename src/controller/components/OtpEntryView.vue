@@ -5,10 +5,13 @@
  * a wrong code just yields a different key and the connection never opens — we
  * surface that as a retryable error. The Host limits attempts and closes the
  * room after 5 bad codes.
+ *
+ * A wrong QR / expired link must not strand the user here: "Use another link"
+ * (top-left and under Connect) goes back to link entry (`other-link`).
  */
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { KeyRound, ShieldCheck, Loader2 } from 'lucide-vue-next'
+import { ArrowLeft, KeyRound, ShieldCheck, Loader2 } from 'lucide-vue-next'
 import { Button } from '@/components/ui'
 
 const { t } = useI18n()
@@ -25,7 +28,7 @@ const props = withDefaults(
   { shortFingerprint: '', connecting: false, error: null },
 )
 
-const emit = defineEmits<{ otp: [code: string] }>()
+const emit = defineEmits<{ otp: [code: string]; 'other-link': [] }>()
 
 const code = ref('')
 const inputEl = ref<HTMLInputElement | null>(null)
@@ -59,7 +62,17 @@ watch(
 </script>
 
 <template>
-  <div class="app-shell min-h-dvh flex items-center justify-center px-4 py-10 bg-background text-foreground">
+  <div class="app-shell relative min-h-dvh flex items-center justify-center px-4 py-14 bg-background text-foreground">
+    <div class="absolute left-0 top-0 pt-[env(safe-area-inset-top)] pl-[max(0.25rem,env(safe-area-inset-left))]">
+      <button
+        type="button"
+        class="inline-flex h-11 items-center gap-1.5 rounded-full px-3 text-sm font-medium text-primary hover:bg-accent cursor-pointer"
+        @click="emit('other-link')"
+      >
+        <ArrowLeft class="h-4 w-4" :stroke-width="2" />
+        {{ t('controller.otp.otherLink') }}
+      </button>
+    </div>
     <div class="w-full max-w-sm space-y-6">
       <div class="text-center space-y-2">
         <div class="inline-flex h-12 w-12 items-center justify-center rounded-xl bg-primary/15 text-primary">
@@ -91,11 +104,18 @@ watch(
           @input="onInput"
           @keydown.enter="submit"
         />
-        <Button variant="primary" class="w-full" :disabled="!canSubmit" @click="submit">
+        <Button variant="primary" class="h-11 w-full" :disabled="!canSubmit" @click="submit">
           <Loader2 v-if="connecting" class="h-4 w-4 animate-spin" :stroke-width="2" />
           {{ connecting ? t('controller.otp.connecting') : t('controller.otp.connect') }}
         </Button>
         <p v-if="error" class="text-sm text-destructive text-center">{{ error }}</p>
+        <button
+          type="button"
+          class="flex h-11 w-full items-center justify-center rounded-lg text-sm font-medium text-primary hover:bg-accent cursor-pointer"
+          @click="emit('other-link')"
+        >
+          {{ t('controller.otp.otherLinkHint') }}
+        </button>
       </div>
     </div>
   </div>

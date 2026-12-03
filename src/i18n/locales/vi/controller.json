@@ -85,7 +85,9 @@
     "host": "host {fp}…",
     "placeholder": "Mật khẩu hoặc mã",
     "connecting": "Đang kết nối…",
-    "connect": "Kết nối"
+    "connect": "Kết nối",
+    "otherLink": "Dùng link khác",
+    "otherLinkHint": "Quét QR hoặc dán link khác"
   },
   "link": {
     "title": "Devdy Remote",
@@ -156,7 +158,8 @@
       "confirmDelete": "Xóa run này?",
       "confirmDeleteYes": "Xóa",
       "confirmDeleteNo": "Hủy",
-      "protectedHint": "Run này được bảo vệ, không thể xóa."
+      "protectedHint": "Run này được bảo vệ, không thể xóa.",
+      "title": "Thao tác run"
     }
   },
   "tabs": {
@@ -563,5 +566,17 @@
       "days": "{n} ngày trước"
     },
     "date": "{day}/{month}/{year}"
+  },
+  "sheet": {
+    "close": "Đóng"
+  },
+  "connection": {
+    "title": "Kết nối",
+    "attempt": "lần {n} · {s} giây",
+    "secure": "Đã kết nối · mã hoá đầu-cuối",
+    "fingerprint": "Fingerprint",
+    "relay": "Relay",
+    "since": "Kết nối từ",
+    "cancel": "Huỷ"
   }
 }

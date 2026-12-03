@@ -12,6 +12,7 @@ import { computed, type Component } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronRight, FileText, Settings2 } from 'lucide-vue-next'
 import type { ControllerTab } from './BottomTabBar.vue'
+import ControllerSheet from './ControllerSheet.vue'
 
 export interface MoreEntry {
   id: string
@@ -51,33 +52,12 @@ function pick(entry: MoreEntry): void {
 </script>
 
 <template>
-  <!-- Backdrop -->
-  <div
-    class="fixed inset-0 z-40 bg-black/30 backdrop-blur-[2px]"
-    aria-hidden="true"
-    @click="emit('close')"
-  />
-
-  <!-- Sheet -->
-  <div
-    role="dialog"
-    :aria-label="t('controller.more.title')"
-    class="fixed bottom-0 left-0 right-0 z-50 rounded-t-2xl bg-card border-t border-border shadow-2xl pb-[env(safe-area-inset-bottom)]"
-  >
-    <!-- Handle -->
-    <div class="flex justify-center pt-2.5 pb-1">
-      <div class="h-1 w-9 rounded-full bg-border" />
-    </div>
-
-    <h2 class="px-4 pt-1 pb-2 text-xs font-semibold uppercase tracking-widest text-subtle-foreground">
-      {{ t('controller.more.title') }}
-    </h2>
-
-    <ul class="pb-2">
+  <ControllerSheet :title="t('controller.more.title')" @close="emit('close')">
+    <ul class="px-2 pb-1">
       <li v-for="entry in entries" :key="entry.id">
         <button
           type="button"
-          class="flex w-full items-center gap-3 px-4 py-3 text-left text-sm font-medium hover:bg-accent transition-colors cursor-pointer"
+          class="flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-left text-sm font-medium hover:bg-accent active:bg-accent transition-colors cursor-pointer"
           @click="pick(entry)"
         >
           <component :is="entry.icon" class="h-5 w-5 shrink-0 text-muted-foreground" :stroke-width="2" />
@@ -92,5 +72,5 @@ function pick(entry: MoreEntry): void {
         </button>
       </li>
     </ul>
-  </div>
+  </ControllerSheet>
 </template>

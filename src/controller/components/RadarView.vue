@@ -188,6 +188,7 @@ function openUrl(url: string): void {
       <Button
         variant="ghost"
         size="icon-sm"
+        class="relative before:absolute before:-inset-2"
         :disabled="loading"
         :title="t('controller.radar.refresh')"
         :aria-label="t('controller.radar.refresh')"
@@ -264,7 +265,7 @@ function openUrl(url: string): void {
               <button
                 v-if="m.htmlUrl"
                 type="button"
-                class="shrink-0 p-0.5 rounded text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                class="relative shrink-0 p-0.5 rounded text-muted-foreground hover:text-foreground transition-colors cursor-pointer before:absolute before:-inset-[13px]"
                 :title="t('controller.radar.openIssue')"
                 :aria-label="t('controller.radar.openIssue')"
                 @click="openUrl(m.htmlUrl!)"

@@ -10,7 +10,9 @@ import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Loader2, RefreshCw, X } from 'lucide-vue-next'
 import type { RemoteProcEntry } from '../protocol'
+import { Button } from '@/components/ui'
 import type { ConnStatus } from '../connection'
+import ControllerSheet from './ControllerSheet.vue'
 
 const props = defineProps<{
   status: ConnStatus
@@ -75,7 +77,7 @@ const loading = ref(props.entries.length === 0 && props.status !== 'connected')
       </h2>
       <button
         type="button"
-        class="flex items-center gap-1 text-2xs text-subtle-foreground hover:text-foreground transition-colors cursor-pointer"
+        class="-mr-2 -my-2 flex h-11 items-center gap-1 px-2 text-2xs text-subtle-foreground hover:text-foreground transition-colors cursor-pointer"
         @click="emit('refresh')"
       >
         <RefreshCw class="h-3.5 w-3.5" :stroke-width="2" />
@@ -89,7 +91,12 @@ const loading = ref(props.entries.length === 0 && props.status !== 'connected')
       class="mx-3 mb-2 flex items-center justify-between gap-2 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive"
     >
       <span>{{ killError }}</span>
-      <button type="button" class="shrink-0 cursor-pointer" @click="emit('clear-error')">
+      <button
+        type="button"
+        class="relative shrink-0 cursor-pointer before:absolute before:-inset-3.5"
+        :aria-label="t('controller.data.dismiss')"
+        @click="emit('clear-error')"
+      >
         <X class="h-4 w-4" :stroke-width="2" />
       </button>
     </div>
@@ -143,7 +150,7 @@ const loading = ref(props.entries.length === 0 && props.status !== 'connected')
         <button
           v-if="entry.id !== killing"
           type="button"
-          class="shrink-0 rounded-md px-2.5 py-1 text-2xs font-medium text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
+          class="-my-1 h-11 shrink-0 rounded-md px-3 text-xs font-medium text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
           @click="openConfirm(entry.id)"
         >
           {{ t('controllerC3C5.processes.kill') }}
@@ -156,42 +163,22 @@ const loading = ref(props.entries.length === 0 && props.status !== 'connected')
     </ul>
 
     <!-- Confirm kill sheet -->
-    <template v-if="confirmId !== null">
-      <!-- Backdrop -->
-      <div
-        class="fixed inset-0 z-40 bg-black/30 backdrop-blur-[2px]"
-        aria-hidden="true"
-        @click="closeConfirm"
-      />
-      <!-- Sheet -->
-      <div
-        role="alertdialog"
-        class="fixed bottom-0 left-0 right-0 z-50 rounded-t-2xl bg-card border-t border-border shadow-2xl pb-[env(safe-area-inset-bottom)]"
-      >
-        <div class="flex justify-center pt-2.5 pb-1">
-          <div class="h-1 w-9 rounded-full bg-border" />
-        </div>
-        <div class="px-4 py-3">
-          <p class="text-base font-semibold">{{ t('controllerC3C5.processes.killConfirm') }}</p>
-          <p class="mt-1 text-sm text-subtle-foreground">{{ t('controllerC3C5.processes.killConfirmBody') }}</p>
-        </div>
-        <div class="flex gap-3 px-4 pb-4">
-          <button
-            type="button"
-            class="flex-1 rounded-lg border border-border py-2.5 text-sm font-medium hover:bg-accent transition-colors cursor-pointer"
-            @click="closeConfirm"
-          >
-            {{ t('controllerC3C5.processes.killCancel') }}
-          </button>
-          <button
-            type="button"
-            class="flex-1 rounded-lg bg-destructive py-2.5 text-sm font-medium text-destructive-foreground hover:bg-destructive/90 transition-colors cursor-pointer"
-            @click="confirmKill"
-          >
-            {{ t('controllerC3C5.processes.killConfirmAction') }}
-          </button>
-        </div>
+    <ControllerSheet
+      v-if="confirmId !== null"
+      role="alertdialog"
+      :title="t('controllerC3C5.processes.killConfirm')"
+      :closable="false"
+      @close="closeConfirm"
+    >
+      <p class="px-4 pb-3 text-sm text-muted-foreground">{{ t('controllerC3C5.processes.killConfirmBody') }}</p>
+      <div class="grid gap-2 px-4 pb-2">
+        <Button variant="destructive" class="h-11 w-full" @click="confirmKill">
+          {{ t('controllerC3C5.processes.killConfirmAction') }}
+        </Button>
+        <Button variant="outline" class="h-11 w-full" @click="closeConfirm">
+          {{ t('controllerC3C5.processes.killCancel') }}
+        </Button>
       </div>
-    </template>
+    </ControllerSheet>
   </div>
 </template>

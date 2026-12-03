@@ -85,7 +85,9 @@
     "host": "host {fp}…",
     "placeholder": "Password or code",
     "connecting": "Connecting…",
-    "connect": "Connect"
+    "connect": "Connect",
+    "otherLink": "Use another link",
+    "otherLinkHint": "Scan a QR or paste another link"
   },
   "link": {
     "title": "Devdy Remote",
@@ -156,7 +158,8 @@
       "confirmDelete": "Delete this run?",
       "confirmDeleteYes": "Delete",
       "confirmDeleteNo": "Cancel",
-      "protectedHint": "This run is protected and cannot be deleted."
+      "protectedHint": "This run is protected and cannot be deleted.",
+      "title": "Run actions"
     }
   },
   "tabs": {
@@ -563,5 +566,17 @@
       "days": "{n}d ago"
     },
     "date": "{day}/{month}/{year}"
+  },
+  "sheet": {
+    "close": "Close"
+  },
+  "connection": {
+    "title": "Connection",
+    "attempt": "attempt {n} · {s}s",
+    "secure": "Connected · end-to-end encrypted",
+    "fingerprint": "Fingerprint",
+    "relay": "Relay",
+    "since": "Connected since",
+    "cancel": "Cancel"
   }
 }
