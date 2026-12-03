@@ -117,6 +117,29 @@ test('the service worker words counts in the phone language', () => {
   assert.equal(compose({ pending: -3, done: 'x' }, 'en').body, 'Something needs your attention.')
 })
 
+test('the service worker words a quota alert from the account, % and window only', () => {
+  const { compose } = loadServiceWorker()
+  const n = compose({ v: 1, t: 'quota', account: 'work', pct: 81, window: '5h', event: 'warning' }, 'vi-VN')
+  assert.deepEqual(JSON.parse(JSON.stringify(n)), {
+    title: 'Quota: work 81% (5 giờ)',
+    body: 'Sắp chạm giới hạn.',
+    badge: null,
+    quota: { tag: 'devdy-quota:work:5h' },
+  })
+  const over = compose({ v: 1, t: 'quota', account: 'sora', pct: 100, window: 'week', event: 'over' }, 'en')
+  assert.equal(over.title, 'Quota: sora is out (week)')
+  assert.equal(compose({ v: 1, t: 'quota', account: 'sora', pct: 0, window: '5h', event: 'reset' }, 'en').title, 'Quota: sora has reset (5h)')
+  // Malformed fields degrade, never throw.
+  const odd = compose({ v: 1, t: 'quota', account: 7, pct: 'x', window: 'day', event: '?' }, 'en')
+  assert.equal(odd.title, 'Quota: Claude at 0% (week)')
+})
+
+test('a quota alert keeps its own slot and leaves the badge alone', async () => {
+  const w = fakeWorkerEnv()
+  await w.fire('push', { data: { json: () => ({ v: 1, t: 'quota', account: 'a', pct: 80, window: '5h', event: 'warning' }) } })
+  assert.deepEqual(w.calls, [['show', 'Quota: a at 80% (5h)', 'devdy-quota:a:5h']])
+})
+
 test('the service worker caches nothing', () => {
   const { listeners } = loadServiceWorker()
   assert.deepEqual(Object.keys(listeners).sort(), [

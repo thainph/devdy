@@ -1,0 +1,109 @@
+/**
+ * Quota for every Controller screen (P17): the plan-usage numbers mirrored in
+ * the run store, shaped by `@/lib/controllerQuota`, plus the Refresh request.
+ * App provides one context; the header pill ({@link QuotaIndicator}) and any
+ * other quota surface inject it, so App only wires it once.
+ */
+import { computed, onScopeDispose, ref, watch, type ComputedRef, type InjectionKey, type Ref } from 'vue'
+import {
+  noteQuotaSamples,
+  quotaAccounts,
+  type QuotaAccountView,
+  type QuotaInput,
+} from '@/lib/controllerQuota'
+import type { QuotaSample } from '@/lib/runtimeDashboard'
+import type { SendCommand } from './dataStore'
+import { listPlanUsageCmd } from './protocol.ts'
+import type { RunStoreState } from './runStore'
+
+/** Give up on a refresh the Host never finished (a lost frame, an old Host). */
+const REFRESH_TIMEOUT_MS = 25_000
+/** Countdowns and "updated X ago" tick at this pace. */
+const CLOCK_MS = 30_000
+
+export interface QuotaContext {
+  /** Every account, in the Host's order. */
+  accounts: ComputedRef<QuotaAccountView[]>
+  /** The clock countdowns are measured against (ticks every 30 s). */
+  now: Ref<number>
+  /** A refresh is under way (asked here, or the Host is probing). */
+  refreshing: ComputedRef<boolean>
+  /** Ask the Host for fresh numbers (it rate-limits the probes). */
+  refresh: () => void
+}
+
+export const QUOTA_KEY: InjectionKey<QuotaContext> = Symbol('controller-quota')
+
+type PlanState = Pick<
+  RunStoreState,
+  | 'claudeAccounts'
+  | 'claudeBudget'
+  | 'claudeWindows'
+  | 'claudeAccount'
+  | 'codexBudget'
+  | 'codexWindows'
+  | 'planRefreshing'
+  | 'planReceivedAt'
+>
+
+/** `engine`: the open run's engine (null on the tabs), to mark Codex in use. */
+export function createQuotaContext(state: PlanState, engine: () => string | null, send: SendCommand): QuotaContext {
+  const now = ref(Date.now())
+  const clock = setInterval(() => (now.value = Date.now()), CLOCK_MS)
+  const samples = ref<Record<string, QuotaSample[]>>({})
+
+  const input = computed<QuotaInput>(() => ({
+    claudeAccounts: state.claudeAccounts,
+    claude: state.claudeBudget,
+    claudeWindows: state.claudeWindows,
+    claudeAccount: state.claudeAccount,
+    codex: state.codexBudget,
+    codexWindows: state.codexWindows,
+    engine: engine(),
+  }))
+  const accounts = computed(() => quotaAccounts(input.value, now.value, samples.value))
+
+  // Remember each frame's 5-hour readings for the pace forecast.
+  watch(
+    () => state.planReceivedAt,
+    (at) => {
+      if (!at) return
+      now.value = at
+      samples.value = noteQuotaSamples(samples.value, quotaAccounts(input.value, at), at)
+    },
+  )
+
+  const requested = ref(false)
+  let timeout: ReturnType<typeof setTimeout> | null = null
+  function settle(): void {
+    requested.value = false
+    if (timeout) clearTimeout(timeout)
+    timeout = null
+  }
+  // The Host's answer: a frame that is not still probing ends the request.
+  watch(
+    () => state.planReceivedAt,
+    () => {
+      if (requested.value && !state.planRefreshing) settle()
+    },
+  )
+
+  function refresh(): void {
+    if (requested.value || state.planRefreshing) return
+    if (!send(listPlanUsageCmd(true))) return
+    requested.value = true
+    timeout = setTimeout(settle, REFRESH_TIMEOUT_MS)
+  }
+
+  onScopeDispose(() => {
+    clearInterval(clock)
+    if (timeout) clearTimeout(timeout)
+  })
+
+  return {
+    accounts,
+    now,
+    refreshing: computed(() => requested.value || state.planRefreshing),
+    refresh,
+  }
+}

@@ -20,11 +20,14 @@ const { t } = useI18n()
 const s = computed(() => props.push.state)
 const ui = computed(() => props.push.ui())
 
-const RUN_KINDS = ['pending', 'done', 'failed'] as const
-// Focus reminders only from a Host that sends them.
-const kinds = computed(() =>
-  s.value.events?.focus === undefined ? RUN_KINDS : ([...RUN_KINDS, 'focus'] as const),
-)
+type Kind = 'pending' | 'done' | 'failed' | 'focus' | 'quota'
+const RUN_KINDS: Kind[] = ['pending', 'done', 'failed']
+// Focus reminders and quota alerts only from a Host that sends them.
+const kinds = computed<Kind[]>(() => [
+  ...RUN_KINDS,
+  ...(['focus', 'quota'] as const).filter((k) => s.value.events?.[k] !== undefined),
+])
+const hasQuota = computed(() => kinds.value.includes('quota'))
 const switchable = computed(() => ui.value === 'on' || ui.value === 'off')
 /** Per-device switches: subscribed, and a Host that can store them. */
 const perDevice = computed(() => ui.value === 'on' && !!s.value.deviceEvents)
@@ -123,6 +126,7 @@ const row = 'flex w-full items-center gap-2.5 px-3 py-2.5 border-b border-border
           </button>
         </div>
       </div>
+      <p v-if="hasQuota" class="mt-1.5 px-0.5 text-meta text-muted-foreground">{{ t('controller.push.quotaHint') }}</p>
       <p class="mt-1.5 px-0.5 text-meta text-muted-foreground">{{ t('controller.push.deviceHint') }}</p>
     </template>
     <template v-else-if="switchable && s.events">

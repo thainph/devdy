@@ -18,6 +18,7 @@ import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
 import ConductorWorkersStrip from './ConductorWorkersStrip.vue'
 import ConnectionBadge from './ConnectionBadge.vue'
 import ControllerHeader from './ControllerHeader.vue'
+import QuotaIndicator from './QuotaIndicator.vue'
 import ControllerPermissionPrompt from './ControllerPermissionPrompt.vue'
 import HeaderButton from './HeaderButton.vue'
 import RunActionSheet from './RunActionSheet.vue'
@@ -354,6 +355,7 @@ onUnmounted(() => {
       <template #badge>
         <ConnectionBadge :status="status" :live="live" :status-label="statusLabel" :host-fingerprint="hostFingerprint" />
       </template>
+      <QuotaIndicator />
       <HeaderButton v-if="hasRunActions && runId" :label="t('controller.session.moreActions')" @click="showMenu = true">
         <MoreHorizontal class="h-4 w-4" :stroke-width="2" />
       </HeaderButton>

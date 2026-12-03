@@ -381,6 +381,24 @@ export interface PlanBudget {
   status?: string | null
   rolled_over?: boolean
 }
+/** One plan window (mirror of Host `stats::PlanWindowStatus`). */
+export interface PlanWindowWire {
+  percent: number
+  is_warning: boolean
+  is_over: boolean
+  reset?: string | null
+  captured_at?: string | null
+  is_stale: boolean
+  rolled_over?: boolean
+}
+/** Both windows of one snapshot (Host `stats::PlanWindowsStatus`); a window
+ * with no data is absent. */
+export interface PlanWindowsWire {
+  five_hour?: PlanWindowWire | null
+  week?: PlanWindowWire | null
+  /** Subscription tier ('pro' | 'max' | …). */
+  plan?: string | null
+}
 /** One managed Claude account's plan utilization — a desktop `BudgetBadge` row. */
 export interface ClaudeAccountUsage {
   id: string
@@ -388,6 +406,8 @@ export interface ClaudeAccountUsage {
   /** Whether the focused run actually executes with this account. */
   active: boolean
   budget?: PlanBudget | null
+  /** Both windows; absent from an older Host. */
+  windows?: PlanWindowsWire | null
 }
 /** Subscription plan-usage badges (Claude + Codex), mirror of the desktop
  * `BudgetBadge`. Pushed on pairing and after each turn finishes. */
@@ -403,6 +423,11 @@ export interface PlanUsageKind {
   /** Every managed Claude account with its own usage. Empty from an older Host,
    * or when no accounts are configured. */
   claude_accounts?: ClaudeAccountUsage[]
+  /** Both windows of `claude` / `codex`; absent from an older Host. */
+  claude_windows?: PlanWindowsWire | null
+  codex_windows?: PlanWindowsWire | null
+  /** The Host started a fresh probe: another frame follows when it is done. */
+  refreshing?: boolean
 }
 
 /** Non-secret run metadata (mirror of Host `protocol.rs::RunInfo`). */
@@ -569,6 +594,8 @@ export interface PushEventsWire {
   failed: boolean
   /** Focus reminders; absent from a Host without them. */
   focus?: boolean
+  /** Quota alerts (warning / out / reset); absent from a Host without them. */
+  quota?: boolean
 }
 
 /** Web Push setup (`push_config`): the VAPID key to subscribe with, whether
@@ -1038,6 +1065,29 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
         v && typeof v === 'object' && typeof (v as Record<string, unknown>).source === 'string'
           ? (v as PlanBudget)
           : null
+      const asWindow = (v: unknown): PlanWindowWire | null => {
+        if (!v || typeof v !== 'object') return null
+        const w = v as Record<string, unknown>
+        if (typeof w.percent !== 'number' || !Number.isFinite(w.percent)) return null
+        return {
+          percent: w.percent,
+          is_warning: w.is_warning === true,
+          is_over: w.is_over === true,
+          reset: typeof w.reset === 'string' ? w.reset : null,
+          captured_at: typeof w.captured_at === 'string' ? w.captured_at : null,
+          is_stale: w.is_stale === true,
+          rolled_over: w.rolled_over === true,
+        }
+      }
+      const asWindows = (v: unknown): PlanWindowsWire | null => {
+        if (!v || typeof v !== 'object') return null
+        const w = v as Record<string, unknown>
+        return {
+          five_hour: asWindow(w.five_hour),
+          week: asWindow(w.week),
+          plan: typeof w.plan === 'string' ? w.plan : null,
+        }
+      }
       // Drop malformed account entries rather than the whole list, so one bad
       // row cannot cost the user every other account's headroom.
       const accounts = (Array.isArray(o.claude_accounts) ? o.claude_accounts : [])
@@ -1048,6 +1098,7 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
           label: a.label as string,
           active: a.active === true,
           budget: asBudget(a.budget),
+          windows: asWindows(a.windows),
         }))
       return {
         kind: 'plan_usage',
@@ -1055,6 +1106,9 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
         codex: asBudget(o.codex),
         claude_account: typeof o.claude_account === 'string' ? o.claude_account : null,
         claude_accounts: accounts,
+        claude_windows: asWindows(o.claude_windows),
+        codex_windows: asWindows(o.codex_windows),
+        refreshing: o.refreshing === true,
       }
     }
     case 'todo_list':
@@ -1083,6 +1137,8 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
         const out: PushEventsWire = { pending: e.pending !== false, done: e.done !== false, failed: e.failed !== false }
         // Kept absent from a Host without Focus reminders (the row is hidden).
         if (typeof e.focus === 'boolean') out.focus = e.focus
+        // Likewise quota alerts.
+        if (typeof e.quota === 'boolean') out.quota = e.quota
         return out
       }
       return {
@@ -1678,6 +1734,8 @@ export interface CmdPayload {
   /** `push_subscribe`: sent on the phone's own initiative (a desktop removal
    * stands), not from a tap on "turn on". */
   auto?: boolean
+  /** `list_plan_usage`: probe for fresh numbers now (see {@link listPlanUsageCmd}). */
+  refresh?: boolean
   /** `push_events_set`: the kinds this device wants. */
   events?: PushEventsWire
   // ---- Delivery Radar ({@link FEATURE_RADAR}) ----
@@ -1921,9 +1979,11 @@ export function listSavedPromptsCmd(): CmdPayload {
   return { kind: 'cmd', action: 'list_saved_prompts' }
 }
 
-/** `list_plan_usage` — refresh the subscription usage badges (Claude + Codex). */
-export function listPlanUsageCmd(): CmdPayload {
-  return { kind: 'cmd', action: 'list_plan_usage' }
+/** `list_plan_usage` — refresh the subscription usage badges (Claude + Codex).
+ * `refresh`: the user asked (Refresh button) — the Host probes even when its
+ * numbers are not stale yet (still rate-limited). */
+export function listPlanUsageCmd(refresh = false): CmdPayload {
+  return refresh ? { kind: 'cmd', action: 'list_plan_usage', refresh: true } : { kind: 'cmd', action: 'list_plan_usage' }
 }
 
 /** `list_engine_models` — refresh the composer's engine/model selectors. */

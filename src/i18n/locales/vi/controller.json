@@ -383,7 +383,8 @@
       "pending": "Việc cần duyệt",
       "done": "Phiên đã xong",
       "failed": "Phiên bị lỗi",
-      "focus": "Nhắc việc Focus"
+      "focus": "Nhắc việc Focus",
+      "quota": "Quota tài khoản"
     },
     "state": {
       "on": "Đang bật — điện thoại sẽ báo khi có việc cần duyệt hoặc phiên chạy xong.",
@@ -410,7 +411,8 @@
       "subscribe": "Trình duyệt này không đăng ký nhận thông báo được.",
       "host": "Máy tính không nhận thiết bị này — kiểm tra kết nối rồi thử lại.",
       "test": "Không gửi được thông báo thử."
-    }
+    },
+    "quotaHint": "Báo khi tài khoản chạm 80%, hết quota, và khi cửa sổ reset."
   },
   "theme": {
     "title": "Giao diện",
@@ -563,5 +565,40 @@
       "days": "{n} ngày trước"
     },
     "date": "{day}/{month}/{year}"
+  },
+  "quota": {
+    "title": "Quota",
+    "cardTitle": "Hạn mức",
+    "open": "Mở quota",
+    "pill": "Quota: {label} đã dùng {percent}% — mở quota",
+    "close": "Đóng",
+    "refresh": "Làm mới",
+    "refreshing": "Đang làm mới…",
+    "mostLeft": "Còn nhiều nhất:",
+    "thisRun": "run này",
+    "stale": "dữ liệu cũ",
+    "updated": "cập nhật {age}",
+    "age": {
+      "now": "vừa xong",
+      "m": "{n} phút trước",
+      "h": "{n} giờ trước",
+      "d": "{n} ngày trước"
+    },
+    "window": {
+      "five": "5 giờ",
+      "week": "Tuần"
+    },
+    "resetIn": "reset sau {time}",
+    "resetDue": "sắp reset",
+    "rolledOver": "đã reset — cửa sổ mới",
+    "dur": {
+      "dh": "{d} ngày {h} giờ",
+      "d": "{d} ngày",
+      "hm": "{h} giờ {m} phút",
+      "h": "{h} giờ",
+      "m": "{m} phút"
+    },
+    "noData": "Chưa có số liệu.",
+    "forecast": "hết lúc ~{time} nếu giữ tốc độ này"
   }
 }
