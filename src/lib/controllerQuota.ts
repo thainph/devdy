@@ -357,7 +357,9 @@ export function quotaRefreshStep(phase: QuotaRefreshPhase, ev: QuotaRefreshEvent
 }
 
 /** A finger travelling at least this far sideways is a swipe, not a tap. */
-export const SWIPE_SLOP_PX = 8
+export const SWIPE_SLOP_PX = 10
+/** The strip scrolling at least this far (iOS reports sub-pixel offsets) is a swipe. */
+export const SWIPE_SCROLL_PX = 4
 
 /**
  * Whether a click on the quota strip ended a sideways swipe (the finger moved
@@ -365,5 +367,5 @@ export const SWIPE_SLOP_PX = 8
  * it scrolled the strip and must not open the quota sheet.
  */
 export function endedSwipe(dx: number, dScroll: number): boolean {
-  return Math.abs(dx) >= SWIPE_SLOP_PX || Math.abs(dScroll) >= 1
+  return Math.abs(dx) >= SWIPE_SLOP_PX || Math.abs(dScroll) >= SWIPE_SCROLL_PX
 }

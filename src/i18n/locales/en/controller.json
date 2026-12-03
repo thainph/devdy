@@ -734,7 +734,8 @@
     },
     "noData": "No usage captured yet.",
     "forecast": "runs out ~{time} at this pace",
-    "strip": "Quota (5 h): {list}"
+    "strip": "Quota (5 h): {list}",
+    "sessionContext": "This session’s context"
   },
   "home": {
     "running": {

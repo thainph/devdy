@@ -39,6 +39,15 @@ export interface QuotaContext {
   hasData: ComputedRef<boolean>
   /** The quota sheet is open (App renders it). */
   sheetOpen: Ref<boolean>
+  /** The open session's context window, shown on top of the sheet (null on the tabs). */
+  sessionContext: Ref<SessionContextInfo | null>
+}
+
+export interface SessionContextInfo {
+  used: string
+  limit: string
+  pct: number
+  tone: 'ok' | 'warn' | 'over'
 }
 
 export const QUOTA_KEY: InjectionKey<QuotaContext> = Symbol('controller-quota')
@@ -121,5 +130,6 @@ export function createQuotaContext(state: PlanState, engine: () => string | null
     refresh,
     hasData: computed(() => hasQuotaData(accounts.value)),
     sheetOpen: ref(false),
+    sessionContext: ref(null),
   }
 }

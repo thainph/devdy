@@ -215,6 +215,9 @@ test('quotaStrip: one item per account with numbers, the one in use first', () =
 test('endedSwipe: a sideways swipe or a scroll is not a tap', () => {
   assert.equal(endedSwipe(0, 0), false)
   assert.equal(endedSwipe(3, 0), false)
+  assert.equal(endedSwipe(9, 0), false)
   assert.equal(endedSwipe(-12, 0), true)
   assert.equal(endedSwipe(2, 5), true)
+  // iOS reports sub-pixel scroll offsets on a plain tap.
+  assert.equal(endedSwipe(1, 0.5), false)
 })

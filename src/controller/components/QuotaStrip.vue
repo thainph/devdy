@@ -56,38 +56,45 @@ function onClick(e: MouseEvent): void {
 </script>
 
 <template>
+  <!-- The outer box takes the taps (its padding gives the strip a 44px-tall
+       target, which the scroller's overflow would otherwise clip); the inner
+       box scrolls. -->
   <div
     v-if="items.length"
-    ref="el"
-    :class="[
-      STATUS_CHIP,
-      STATUS_CHIP_NEUTRAL,
-      'min-w-0 shrink! gap-0 overflow-x-auto px-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
-      clipped && 'quota-strip-fade',
-    ]"
-    @scroll.passive="measure"
-    @pointerdown.passive="onPointerDown"
+    class="-my-2.5 flex min-w-0 shrink cursor-pointer py-2.5"
+    @pointerdown="onPointerDown"
+    @click="onClick"
   >
-    <button
-      type="button"
-      class="flex h-full shrink-0 cursor-pointer items-center px-[3px]"
-      :aria-label="label"
-      :title="label"
-      aria-haspopup="dialog"
-      @click="onClick"
+    <div
+      ref="el"
+      :class="[
+        STATUS_CHIP,
+        STATUS_CHIP_NEUTRAL,
+        'min-w-0 shrink! gap-0 overflow-x-auto px-0 before:hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
+        clipped && 'quota-strip-fade',
+      ]"
+      @scroll.passive="measure"
     >
-      <span
-        v-for="i in items"
-        :key="i.key"
-        class="inline-flex h-[18px] shrink-0 items-baseline gap-0.5 rounded-full px-1 leading-[18px]"
-        :class="i.active && 'bg-primary/15'"
+      <button
+        type="button"
+        class="flex h-full shrink-0 cursor-pointer items-center px-[3px]"
+        :aria-label="label"
+        :title="label"
+        aria-haspopup="dialog"
       >
-        <small class="text-[9.5px] font-semibold tracking-wide" :class="i.active ? 'text-primary' : 'text-muted-foreground'">
-          {{ i.abbr }}
-        </small>
-        <b class="font-semibold tabular-nums" :class="TONE_TEXT[i.tone]">{{ i.percent }}<i class="not-italic text-[9.5px] opacity-75">%</i></b>
-      </span>
-    </button>
+        <span
+          v-for="i in items"
+          :key="i.key"
+          class="inline-flex h-[18px] shrink-0 items-baseline gap-0.5 rounded-full px-1 leading-[18px]"
+          :class="i.active && 'bg-primary/15'"
+        >
+          <small class="text-[9.5px] font-semibold tracking-wide" :class="i.active ? 'text-primary' : 'text-muted-foreground'">
+            {{ i.abbr }}
+          </small>
+          <b class="font-semibold tabular-nums" :class="TONE_TEXT[i.tone]">{{ i.percent }}<i class="not-italic text-[9.5px] opacity-75">%</i></b>
+        </span>
+      </button>
+    </div>
   </div>
 </template>
 

@@ -734,7 +734,8 @@
     },
     "noData": "Chưa có số liệu.",
     "forecast": "hết lúc ~{time} nếu giữ tốc độ này",
-    "strip": "Quota 5 giờ: {list}"
+    "strip": "Quota 5 giờ: {list}",
+    "sessionContext": "Context của session này"
   },
   "home": {
     "running": {

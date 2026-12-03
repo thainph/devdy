@@ -8,16 +8,18 @@
  *  - right: the context chip (with workers) and the quota strip (`#quota`
  *    slot, one item per account, it opens the quota sheet). The strip gives
  *    way first: it scrolls sideways rather than overflow the line.
- * The context chip (12px ring + %, amber from 80 %) is display only. Every
+ * The context chip (12px ring + %, amber from 80 %) and the quota strip both
+ * open the quota sheet, which shows this session's context on top. Every
  * chip follows {@link STATUS_CHIP}. Connection loss is not shown here: the
  * app-wide reconnect bar covers it.
  */
-import { computed, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, ref, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AlertTriangle, X } from 'lucide-vue-next'
 import { resolveContextLimit, formatTokensShort } from '@/lib/contextLimits'
 import { contextPercent, contextTone, ringDash } from '@/lib/controllerSessionStatus'
 import { STATUS_CHIP, STATUS_CHIP_NEUTRAL } from './statusChip'
+import { QUOTA_KEY } from '../quotaContext'
 
 const { t } = useI18n()
 
@@ -63,6 +65,26 @@ const contextTitle = computed(() =>
   }),
 )
 
+// The quota sheet shows this session's context on top while the strip is up.
+const quota = inject(QUOTA_KEY, null)
+watchEffect(() => {
+  if (!quota) return
+  quota.sessionContext.value = props.contextTokens > 0
+    ? {
+        used: formatTokensShort(props.contextTokens),
+        limit: formatTokensShort(contextLimit.value),
+        pct: contextPct.value,
+        tone: tone.value,
+      }
+    : null
+})
+onBeforeUnmount(() => {
+  if (quota) quota.sessionContext.value = null
+})
+function openDetails(): void {
+  if (quota) quota.sheetOpen.value = true
+}
+
 const show = computed(() => !!props.showWorkers || !!props.showQuota || hasWarning.value || props.contextTokens > 0)
 </script>
 
@@ -74,12 +96,15 @@ const show = computed(() => !!props.showWorkers || !!props.showQuota || hasWarni
       <span v-if="showWorkers" class="order-1 flex shrink-0">
         <slot name="workers" />
       </span>
-      <span
+      <button
         v-if="contextTokens > 0"
-        role="img"
-        :class="[STATUS_CHIP, STATUS_CHIP_NEUTRAL, 'cursor-default hover:bg-card/85', showWorkers ? 'order-3 ml-auto' : 'order-1']"
+        type="button"
+        :class="[STATUS_CHIP, STATUS_CHIP_NEUTRAL, quota ? 'cursor-pointer' : 'cursor-default', showWorkers ? 'order-3 ml-auto' : 'order-1']"
         :title="contextTitle"
         :aria-label="contextTitle"
+        :disabled="!quota"
+        aria-haspopup="dialog"
+        @click="openDetails"
       >
         <svg width="12" height="12" viewBox="0 0 16 16" class="shrink-0 -rotate-90" aria-hidden="true">
           <circle cx="8" cy="8" :r="RING_R" fill="none" class="stroke-foreground/15" stroke-width="2.5" />
@@ -89,7 +114,7 @@ const show = computed(() => !!props.showWorkers || !!props.showQuota || hasWarni
           />
         </svg>
         <b class="font-semibold tabular-nums" :class="contextText">{{ contextPct }}%</b>
-      </span>
+      </button>
       <button
         v-if="hasWarning"
         type="button"
