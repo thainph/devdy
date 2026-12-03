@@ -83,6 +83,8 @@ test('the schedule resolves on the device clock with the desktop function', () =
   for (const [now, dark, tone] of [
     [at(9), false, 'cool'],
     [at(20), true, 'paper'],
+    // Past midnight, before the first slot: last night's slot carries on.
+    [at(0, 30), true, 'paper'],
   ]) {
     const r = resolveControllerAppearance(look, now, false, false)
     assert.equal(r.dark, dark)

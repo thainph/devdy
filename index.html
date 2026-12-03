@@ -24,13 +24,17 @@
         if (c.mode === 'schedule' && Array.isArray(c.slots) && c.slots.length > 0) {
           var now = new Date()
           var mins = now.getHours() * 60 + now.getMinutes()
-          var active = c.slots[0]
+          // Mirrors slotAt (lib/appearanceSchedule.ts): latest start at or
+          // before now, else the latest of all (past midnight).
+          var today = null, todayM = -1, latest = c.slots[0], latestM = -1
           for (var i = 0; i < c.slots.length; i++) {
             var s = c.slots[i]
             var parts = String(s.start || '').split(':')
-            var slotMins = parseInt(parts[0] || '0', 10) * 60 + parseInt(parts[1] || '0', 10)
-            if (slotMins <= mins) active = s
+            var slotMins = (parseInt(parts[0], 10) || 0) * 60 + (parseInt(parts[1], 10) || 0)
+            if (slotMins <= mins && slotMins > todayM) { today = s; todayM = slotMins }
+            if (slotMins > latestM) { latest = s; latestM = slotMins }
           }
+          var active = today || latest
           dark = active.dark === true
           bg = typeof active.bgHex === 'string' && HEX.test(active.bgHex) ? active.bgHex : dark ? FALLBACK_DARK : FALLBACK_LIGHT
         } else {

@@ -6,6 +6,7 @@ import {
   parseSchedule,
   serializeSchedule,
   activeSlot,
+  slotAt,
   nextBoundary,
 } from '../appearanceSchedule.ts'
 import { DEFAULT_SCHEDULE } from '../appearanceContract.ts'
@@ -351,4 +352,27 @@ test('nextBoundary: unsorted input (should still work because parseSchedule sort
   now.setHours(10, 0, 0, 0)
   const boundary = nextBoundary(slots, now)
   assert.equal(boundary.getHours(), 12)
+})
+
+test('slotAt: wraps past midnight and ignores order', () => {
+  const at = (h, m) => new Date(2026, 0, 15, h, m)
+  const sorted = [{ start: '07:00' }, { start: '12:00' }, { start: '20:00' }]
+  const unsorted = [{ start: '20:00' }, { start: '07:00' }, { start: '12:00' }]
+  for (const slots of [sorted, unsorted]) {
+    assert.equal(slotAt(slots, at(0, 30)).start, '20:00')
+    assert.equal(slotAt(slots, at(6, 59)).start, '20:00')
+    assert.equal(slotAt(slots, at(7, 0)).start, '07:00')
+    assert.equal(slotAt(slots, at(12, 30)).start, '12:00')
+    assert.equal(slotAt(slots, at(23, 59)).start, '20:00')
+  }
+  assert.equal(slotAt([], at(9, 0)), undefined)
+})
+
+test('activeSlot: unsorted schedule picks by time', () => {
+  const slots = [
+    { start: '20:00', mode: 'dark', tone: 'paper', softness: 1 },
+    { start: '07:00', mode: 'light', tone: 'cool', softness: -1 },
+  ]
+  assert.equal(activeSlot(slots, new Date(2026, 0, 15, 0, 30)).start, '20:00')
+  assert.equal(activeSlot(slots, new Date(2026, 0, 15, 7, 0)).start, '07:00')
 })

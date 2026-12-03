@@ -16,6 +16,7 @@ import {
   type Softness,
   type TahoeTone,
 } from './appearanceContract.ts'
+import { slotAt } from './appearanceSchedule.ts'
 
 export const THEME_CACHE_KEY = 'devdy:theme'
 
@@ -123,15 +124,9 @@ export function resolveReduceTransparency(pref: TransparencyPref, osReduce: bool
   return osReduce || osMoreContrast
 }
 
-/** Find the active slot from boot data by local time. */
+/** The active slot from boot data by local time (wraps past midnight; `slots` must be non-empty). */
 export function activeBootSlot(slots: readonly SlotBoot[], now: Date): SlotBoot {
-  const mins = now.getHours() * 60 + now.getMinutes()
-  let active = slots[0]
-  for (const slot of slots) {
-    const [hh = 0, mm = 0] = slot.start.split(':').map(Number)
-    if (hh * 60 + mm <= mins) active = slot
-  }
-  return active
+  return slotAt(slots, now) ?? slots[0]
 }
 
 /** Background to paint before CSS loads: schedule picks the slot, otherwise uses measured bg. */

@@ -69,30 +69,33 @@ export function serializeSchedule(slots: readonly ScheduleSlot[]): string {
   return JSON.stringify(slots)
 }
 
+function startMinutes(start: string): number {
+  const [hh = 0, mm = 0] = start.split(':').map((x) => Number.parseInt(x, 10) || 0)
+  return hh * 60 + mm
+}
+
+/**
+ * The entry in effect at local time `now`: the one with the latest start at or
+ * before now; before the day's first start, the latest start of all (last
+ * night's slot carries on past midnight). Order-independent; undefined when
+ * `slots` is empty. The one slot lookup for the schedule (resolveAppearance,
+ * the boot cache, the timers); index.html's boot script mirrors it.
+ */
+export function slotAt<T extends { start: string }>(slots: readonly T[], now: Date): T | undefined {
+  const mins = now.getHours() * 60 + now.getMinutes()
+  let today: T | undefined
+  let latest: T | undefined
+  for (const slot of slots) {
+    const m = startMinutes(slot.start)
+    if (m <= mins && (!today || m > startMinutes(today.start))) today = slot
+    if (!latest || m > startMinutes(latest.start)) latest = slot
+  }
+  return today ?? latest
+}
+
 /** The slot in effect at local time `now` (wraps past midnight). */
 export function activeSlot(slots: readonly ScheduleSlot[], now: Date): ScheduleSlot {
-  if (slots.length === 0) return DEFAULT_SCHEDULE[0]
-  if (slots.length === 1) return slots[0]
-
-  const hours = now.getHours()
-  const minutes = now.getMinutes()
-  const nowTime = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`
-
-  // Find the slot with the latest start time <= now
-  let activeIdx = -1
-  for (let i = slots.length - 1; i >= 0; i--) {
-    if (slots[i].start <= nowTime) {
-      activeIdx = i
-      break
-    }
-  }
-
-  // If no slot found before now, wrap to the last slot
-  if (activeIdx === -1) {
-    return slots[slots.length - 1]
-  }
-
-  return slots[activeIdx]
+  return slotAt(slots, now) ?? DEFAULT_SCHEDULE[0]
 }
 
 /** The next moment (local time, after `now`) at which the active slot changes. */

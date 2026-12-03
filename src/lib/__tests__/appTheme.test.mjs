@@ -71,11 +71,11 @@ test('increase_contrast=system follows osMoreContrast', () => {
 test('schedule mode: picks slot by local time', () => {
   const s = { theme: 'schedule', tahoe_tone: 'neutral', tahoe_softness: '0', increase_contrast: 'system' }
 
-  // 06:30 → before 07:00 → first slot (07:00 light cool -1)
+  // 06:30 → before 07:00 → last night's slot (20:00 dark paper 1)
   const r0 = resolveAppearance(s, SCHEDULE, at(6, 30), false, false)
-  assert.equal(r0.dark, false)
-  assert.equal(r0.tone, 'cool')
-  assert.equal(r0.softness, -1)
+  assert.equal(r0.dark, true)
+  assert.equal(r0.tone, 'paper')
+  assert.equal(r0.softness, 1)
 
   // 09:00 → 07:00 slot still
   assert.equal(resolveAppearance(s, SCHEDULE, at(9, 0), false, false).tone, 'cool')
@@ -91,6 +91,25 @@ test('schedule mode: picks slot by local time', () => {
   assert.equal(r3.dark, true)
   assert.equal(r3.tone, 'paper')
   assert.equal(r3.softness, 1)
+})
+
+test('schedule mode wraps past midnight: before the first slot the last one applies', () => {
+  const s = { theme: 'schedule' }
+  for (const [h, m, dark, tone] of [
+    [0, 30, true, 'paper'],
+    [6, 59, true, 'paper'],
+    [7, 0, false, 'cool'],
+    [23, 59, true, 'paper'],
+  ]) {
+    const r = resolveAppearance(s, SCHEDULE, at(h, m), false, false)
+    assert.equal(r.dark, dark, `${h}:${m}`)
+    assert.equal(r.tone, tone, `${h}:${m}`)
+  }
+  // Order of the stored slots does not matter.
+  const unsorted = [SCHEDULE[2], SCHEDULE[3], SCHEDULE[0], SCHEDULE[1]]
+  assert.equal(resolveAppearance(s, unsorted, at(0, 30), false, false).dark, true)
+  assert.equal(resolveAppearance(s, unsorted, at(7, 0), false, false).tone, 'cool')
+  assert.equal(resolveAppearance(s, unsorted, at(13, 0), false, false).tone, 'neutral')
 })
 
 test('schedule mode: slot tone/softness override settings tone/softness', () => {

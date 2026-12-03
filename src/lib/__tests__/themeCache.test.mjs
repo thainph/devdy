@@ -86,20 +86,26 @@ test('resolveReduceTransparency: explicit choice wins, system follows reduce or 
   assert.equal(resolveReduceTransparency('system', false, true), true)
 })
 
-test('activeBootSlot returns first slot before any start, correct slot by minutes', () => {
+test('activeBootSlot wraps past midnight, correct slot by minutes', () => {
   const slots = [
     { start: '07:00', dark: false, bgHex: '#f0f0ee' },
     { start: '12:00', dark: false, bgHex: '#f4f4f0' },
     { start: '20:00', dark: true, bgHex: '#1a1a22' },
   ]
-  // 06:30 → before 07:00 → first slot
-  assert.equal(activeBootSlot(slots, fakeDate(6, 30)).start, '07:00')
+  // Before 07:00 → last night's slot
+  assert.equal(activeBootSlot(slots, fakeDate(0, 30)).start, '20:00')
+  assert.equal(activeBootSlot(slots, fakeDate(6, 59)).start, '20:00')
+  assert.equal(activeBootSlot(slots, fakeDate(7, 0)).start, '07:00')
   // 09:00 → after 07:00, before 12:00
   assert.equal(activeBootSlot(slots, fakeDate(9, 0)).start, '07:00')
   // 12:00 exactly
   assert.equal(activeBootSlot(slots, fakeDate(12, 0)).start, '12:00')
   // 23:59 → last slot (20:00)
   assert.equal(activeBootSlot(slots, fakeDate(23, 59)).start, '20:00')
+  // Unsorted
+  const shuffled = [slots[1], slots[2], slots[0]]
+  assert.equal(activeBootSlot(shuffled, fakeDate(0, 30)).start, '20:00')
+  assert.equal(activeBootSlot(shuffled, fakeDate(9, 0)).start, '07:00')
 })
 
 test('bootBackground uses slot bgHex in schedule mode', () => {
@@ -231,15 +237,23 @@ test('boot script resolves schedule mode: picks slot by local time', () => {
   ]
   const stored = JSON.stringify({ mode: 'schedule', tone: 'paper', softness: 1, highContrast: false, reduceTransparency: 'system', slots })
   const cases = [
-    { h: 6, m: 30, expectedBg: '#f0f0ee', expectedDark: false },
+    { h: 0, m: 30, expectedBg: '#1c1d21', expectedDark: true },
+    { h: 6, m: 59, expectedBg: '#1c1d21', expectedDark: true },
+    { h: 7, m: 0, expectedBg: '#f0f0ee', expectedDark: false },
     { h: 9, m: 0, expectedBg: '#f0f0ee', expectedDark: false },
     { h: 12, m: 0, expectedBg: '#f4f4f0', expectedDark: false },
     { h: 20, m: 30, expectedBg: '#1c1d21', expectedDark: true },
+    { h: 23, m: 59, expectedBg: '#1c1d21', expectedDark: true },
   ]
+  const unsorted = JSON.stringify({ ...JSON.parse(stored), slots: [slots[2], slots[0], slots[1]] })
   for (const { h, m, expectedBg, expectedDark } of cases) {
-    const got = runBoot(stored, {}, h, m)
-    assert.equal(got.bg, expectedBg, `h=${h}:${m}`)
-    assert.equal(got.dark, expectedDark, `h=${h}:${m} dark`)
-    assert.equal(got.theme, 'tahoe')
+    for (const s of [stored, unsorted]) {
+      const got = runBoot(s, {}, h, m)
+      assert.equal(got.bg, expectedBg, `h=${h}:${m}`)
+      assert.equal(got.dark, expectedDark, `h=${h}:${m} dark`)
+      assert.equal(got.theme, 'tahoe')
+      // Same slot as the TypeScript lookup.
+      assert.equal(got.bg, bootBackground(parseThemeCache(s), false, fakeDate(h, m)), `parity h=${h}:${m}`)
+    }
   }
 })
