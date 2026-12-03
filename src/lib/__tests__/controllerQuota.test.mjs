@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   accountAbbr,
+  endedSwipe,
   ageParts,
   countdownParts,
   hasQuotaData,
@@ -209,4 +210,11 @@ test('quotaStrip: one item per account with numbers, the one in use first', () =
     quotaStrip(quotaAccounts(weekOnly, NOW)).map((i) => i.percent),
     [40],
   )
+})
+
+test('endedSwipe: a sideways swipe or a scroll is not a tap', () => {
+  assert.equal(endedSwipe(0, 0), false)
+  assert.equal(endedSwipe(3, 0), false)
+  assert.equal(endedSwipe(-12, 0), true)
+  assert.equal(endedSwipe(2, 5), true)
 })
