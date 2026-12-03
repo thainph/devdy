@@ -7,7 +7,8 @@
  *
  * Ticking an open todo done is held back for a few seconds (P14): the row stays,
  * dimmed and struck through, and a "Done · Undo" toast floats over the list;
- * only then is `toggle` emitted. Leaving the screen sends it right away.
+ * only then is `complete` emitted. Leaving the screen, or the app going to the
+ * background (a phone may kill it there), sends it right away.
  *
  * Backend-agnostic like the other controller views: the list comes in as a
  * prop; `toggle` / `refresh` / `open` go out as events. The filter, search and
@@ -47,7 +48,10 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  /** Reopen a done todo. */
   toggle: [id: string]
+  /** Tick an open todo done (the parent sends it only if it is still open). */
+  complete: [id: string]
   refresh: []
   /** Open the editor on this todo, or on a new one (null). */
   open: [todo: TodoInfo | null]
@@ -70,6 +74,10 @@ function refreshToday(): void {
 }
 function onVisibility(): void {
   if (document.visibilityState === 'visible') refreshToday()
+  else doneQueue.flush()
+}
+function onPageHide(): void {
+  doneQueue.flush()
 }
 let tick: ReturnType<typeof setInterval> | null = null
 
@@ -77,12 +85,13 @@ onMounted(() => {
   refreshToday()
   tick = setInterval(refreshToday, 60_000)
   document.addEventListener('visibilitychange', onVisibility)
+  window.addEventListener('pagehide', onPageHide)
   emit('refresh')
 })
 // ── Done · Undo (P14) ───────────────────────────────────────────────────────
 const pendingDone = shallowRef<PendingDone | null>(null)
 const doneQueue = createDoneQueue({
-  commit: (id) => emit('toggle', id),
+  commit: (id) => emit('complete', id),
   onChange: (p) => (pendingDone.value = p),
 })
 const doneToast = computed(() =>
@@ -105,6 +114,7 @@ onBeforeUnmount(() => {
   doneQueue.flush()
   if (tick) clearInterval(tick)
   document.removeEventListener('visibilitychange', onVisibility)
+  window.removeEventListener('pagehide', onPageHide)
 })
 
 const projectNames = computed(() => new Map(props.projects.map((p) => [p.id, p.name])))

@@ -15,6 +15,7 @@
 import { reactive } from 'vue'
 import type { FocusSettings } from '@/lib/focus'
 import { focusErrorCode, phoneSettings } from '../lib/remoteFocus.ts'
+import { isRetryableSendFailure, overlayDone, planDoneRetries, shouldSendDone } from '../lib/remoteTodoUndo.ts'
 import type { CommandAckHandler } from './connection'
 import {
   noteAddCmd,
@@ -129,9 +130,18 @@ export function createDataStore(send: SendCommand, describeError: (reason: strin
 
   function apply(p: StreamPayload): void {
     switch (p.kind) {
-      case 'todo_list':
-        state.todos = p.todos
+      case 'todo_list': {
+        // The Host is reachable again: deliver the Dones held while it was not,
+        // those it still shows open (see completeTodo).
+        const { send, drop } = planDoneRetries(p.todos, heldDone)
+        for (const id of drop) heldDone.delete(id)
+        state.todos = overlayDone(p.todos, heldDone)
+        for (const id of send) {
+          heldDone.delete(id)
+          sendDone(id)
+        }
         break
+      }
       case 'focus_settings':
         state.settings = p.settings
         break
@@ -222,6 +232,28 @@ export function createDataStore(send: SendCommand, describeError: (reason: strin
   }
 
   /** Flip done optimistically; the Host's pushed list is the truth either way. */
+  /** Dones that could not reach the Host (offline), sent with the next list. */
+  const heldDone = new Set<string>()
+
+  /** Tick a todo done (the "Done · Undo" toast's commit, the first tab's Done):
+   * only while the list still shows it open — `todo_toggle` flips, so a todo
+   * completed elsewhere meanwhile would be reopened. One that cannot reach the
+   * Host stays ticked and is retried once the Host is back. */
+  function completeTodo(id: string): void {
+    if (!shouldSendDone(state.todos, id)) return
+    const t = state.todos?.find((x) => x.id === id)
+    if (t) t.done = true
+    sendDone(id)
+  }
+
+  function sendDone(id: string): void {
+    void writeAck(todoToggleCmd(id)).then((r) => {
+      if (r.ok) return
+      if (isRetryableSendFailure(r.code)) heldDone.add(id)
+      else loadTodos()
+    })
+  }
+
   function toggleTodo(id: string): void {
     const t = state.todos?.find((x) => x.id === id)
     if (t) t.done = !t.done
@@ -359,7 +391,7 @@ export function createDataStore(send: SendCommand, describeError: (reason: strin
 
   /** After a reconnect: re-fetch whatever a screen has already loaded. */
   function reload(): void {
-    if (state.todos) loadTodos()
+    if (state.todos || heldDone.size) loadTodos()
     if (state.notes) loadNotes()
     if (state.togglesProjectId) loadToggles(state.togglesProjectId)
     if (state.noteId) loadNote(state.noteId)
@@ -371,6 +403,7 @@ export function createDataStore(send: SendCommand, describeError: (reason: strin
   }
 
   function reset(): void {
+    heldDone.clear()
     state.todos = null
     state.notes = null
     state.note = null
@@ -390,6 +423,7 @@ export function createDataStore(send: SendCommand, describeError: (reason: strin
     loadTodos,
     saveTodo,
     toggleTodo,
+    completeTodo,
     deleteTodo,
     loadSettings,
     saveSettings,

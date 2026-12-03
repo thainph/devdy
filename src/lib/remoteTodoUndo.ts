@@ -72,3 +72,40 @@ export function createDoneQueue(opts: DoneQueueOptions): DoneQueue {
     current: () => pending,
   }
 }
+
+// ── Delivering the Done ─────────────────────────────────────────────────────
+
+interface TodoDoneState {
+  id: string
+  done: boolean
+}
+
+/** Send a Done only while the list still shows the todo open: `todo_toggle`
+ * flips it, so one completed (or deleted) elsewhere meanwhile must be left alone. */
+export function shouldSendDone(todos: readonly TodoDoneState[] | null, id: string): boolean {
+  return !!todos?.some((t) => t.id === id && !t.done)
+}
+
+/** A send that never reached the Host (offline, link dropped): hold it and
+ * retry once the Host is back, rather than give the tick up. */
+export function isRetryableSendFailure(code: string | null): boolean {
+  return code === 'not_connected' || code === 'connection_lost'
+}
+
+/** Held Dones against a fresh list from the Host: resend the ones still open,
+ * drop the ones done or gone. */
+export function planDoneRetries(
+  todos: readonly TodoDoneState[],
+  held: Iterable<string>,
+): { send: string[]; drop: string[] } {
+  const send: string[] = []
+  const drop: string[] = []
+  for (const id of held) (shouldSendDone(todos, id) ? send : drop).push(id)
+  return { send, drop }
+}
+
+/** The list as shown: held Dones stay ticked until they are delivered. */
+export function overlayDone<T extends TodoDoneState>(todos: T[], held: ReadonlySet<string>): T[] {
+  if (!held.size) return todos
+  return todos.map((t) => (held.has(t.id) && !t.done ? { ...t, done: true } : t))
+}

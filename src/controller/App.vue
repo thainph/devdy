@@ -1971,7 +1971,7 @@ watch(shellShown, (shown) => {
         @navigate="onTab"
         @open-slack="openHomeSlackThread"
         @open-todo="openHomeTodo"
-        @todo-done="data.toggleTodo"
+        @todo-done="data.completeTodo"
         @pr-review="onPrReview"
         @retry-slack="slack.load()"
         @retry-todos="loadTodoTab"
@@ -2064,6 +2064,7 @@ watch(shellShown, (shown) => {
         :failed="data.state.failed.todos"
         @open="openTodoEditor"
         @toggle="data.toggleTodo"
+        @complete="data.completeTodo"
         @refresh="loadTodoTab"
         @clear-error="data.clearError()"
       />
