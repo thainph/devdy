@@ -74,7 +74,8 @@ const moreActive = computed(
     props.tab === 'mentions' ||
     props.tab === 'slack' ||
     props.tab === 'dashboard' ||
-    props.tab === 'processes',
+    props.tab === 'processes' ||
+    props.tab === 'radar',
 )
 
 /** Total visible slots (primary tabs + More button). */

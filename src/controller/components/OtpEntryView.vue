@@ -6,7 +6,7 @@
  * surface that as a retryable error. The Host limits attempts and closes the
  * room after 5 bad codes.
  */
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { KeyRound, ShieldCheck, Loader2 } from 'lucide-vue-next'
 import { Button } from '@/components/ui'
@@ -43,6 +43,8 @@ function submit(): void {
   if (!canSubmit.value) return
   emit('otp', code.value.trim())
 }
+
+onMounted(() => inputEl.value?.focus())
 
 // Clear the field after a failed attempt so the user can retype cleanly.
 watch(

@@ -169,6 +169,9 @@ function doBack(): void {
   emit('back')
 }
 
+// Browser / swipe Back goes through the same unsaved-changes check.
+defineExpose({ requestBack })
+
 const projectOptions = computed(() => [
   { value: '', label: t('controller.data.noProject') },
   ...props.projects.map((p) => ({ value: p.id, label: p.name })),

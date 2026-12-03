@@ -26,7 +26,7 @@ import RunActionSheet from './RunActionSheet.vue'
 import SearchField from './SearchField.vue'
 import type { ConnStatus } from '../connection'
 import type { ProjectInfo, RunInfo } from '../protocol'
-import { browserProjectRows } from '@/lib/controllerRunBrowser'
+import { browserProjectRows, exceedsTapSlop } from '@/lib/controllerRunBrowser'
 import { filterRuns, filterCounts, type RunFilter } from '@/lib/controllerRunFilter'
 import { runStatusIcon } from '@/lib/runDisplay'
 import { relativeAge } from '@/lib/itemText'
@@ -114,18 +114,30 @@ const activeFilter = ref<RunFilter>('all')
 const filteredRuns = computed(() => filterRuns(visibleRuns.value, activeFilter.value, pending.value))
 const counts = computed(() => filterCounts(visibleRuns.value, pending.value))
 
-// Long-press to open the action sheet
+// Long-press to open the action sheet. A row opens only from its click (one
+// tap = one open; a scroll never clicks); touches just arm the long-press.
 const sheetRun = ref<RunInfo | null>(null)
 let longPressTimer: ReturnType<typeof setTimeout> | null = null
-let longPressActivated = false
+let touchStart: { x: number; y: number } | null = null
+// The long-press opened the sheet: swallow the click its release may fire.
+let suppressClick = false
 
-function onTouchStart(run: RunInfo) {
-  longPressActivated = false
+function onTouchStart(run: RunInfo, e: TouchEvent) {
+  cancelLongPress()
+  suppressClick = false
+  const touch = e.touches[0]
+  touchStart = touch ? { x: touch.clientX, y: touch.clientY } : null
   longPressTimer = setTimeout(() => {
     longPressTimer = null
-    longPressActivated = true
+    suppressClick = true
     sheetRun.value = run
   }, 500)
+}
+
+function onTouchMove(e: TouchEvent) {
+  const touch = e.touches[0]
+  if (!touchStart || !touch) return
+  if (exceedsTapSlop(touchStart, { x: touch.clientX, y: touch.clientY })) cancelLongPress()
 }
 
 function cancelLongPress() {
@@ -135,14 +147,11 @@ function cancelLongPress() {
   }
 }
 
-function onTouchEnd(run: RunInfo) {
-  if (longPressActivated) {
-    // Sheet already opened — block the subsequent click
-    longPressActivated = false
+function onRowClick(run: RunInfo) {
+  if (suppressClick) {
+    suppressClick = false
     return
   }
-  // Short tap: cancel timer and open the run
-  cancelLongPress()
   emit('open', run.id)
 }
 
@@ -240,10 +249,10 @@ const STATUS_TONE = {
           :key="run.id"
           class="w-full flex items-center gap-2.5 px-3 py-2.5 text-left border-b border-border/40 active:bg-accent transition-colors cursor-pointer select-none"
           :title="t('controller.browser.openRun')"
-          @click="emit('open', run.id)"
-          @touchstart.passive="onTouchStart(run)"
-          @touchmove.passive="cancelLongPress"
-          @touchend.passive="onTouchEnd(run)"
+          @click="onRowClick(run)"
+          @touchstart.passive="onTouchStart(run, $event)"
+          @touchmove.passive="onTouchMove"
+          @touchend.passive="cancelLongPress"
           @touchcancel.passive="cancelLongPress"
         >
           <component

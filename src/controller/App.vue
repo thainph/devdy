@@ -235,7 +235,7 @@ function closeMoreSheet(): void {
 }
 
 function onMoreNavigate(next: ControllerTab): void {
-  tab.value = next
+  onTab(next)
 }
 
 // The Todo tab's search and Active / Done switch, kept across the editor; its
@@ -397,10 +397,10 @@ function onPopState(): void {
       if (runId.value) onSessionBack(false)
       break
     case 'note-editor':
-      closeNoteEditor()
+      editorBack(noteEditorRef.value, layer, closeNoteEditor, () => noteEditorOpen.value)
       break
     case 'todo-editor':
-      closeTodoEditor()
+      editorBack(todoEditorRef.value, layer, closeTodoEditor, () => todoEditor.value !== null)
       break
     case 'settings-page':
       settingsPage.value = null
@@ -422,6 +422,19 @@ function onPopState(): void {
       slack.back()
       break
   }
+}
+
+// The open editor, so Back can run its unsaved-changes check.
+type EditorHandle = { requestBack: () => void }
+const noteEditorRef = ref<EditorHandle | null>(null)
+const todoEditorRef = ref<EditorHandle | null>(null)
+
+/** Browser / swipe Back on an editor: its own Back (which asks before dropping
+ * unsaved edits). Staying on it puts its history entry back for the next Back. */
+function editorBack(editor: EditorHandle | null, layer: NavLayer, close: () => void, open: () => boolean): void {
+  if (!editor) return close()
+  editor.requestBack()
+  if (open()) navPush(layer)
 }
 
 /** Whether `layer` is still on screen (a stale one only has a dead history entry). */
@@ -492,7 +505,7 @@ const prBadgeCount = computed(() => {
 const overdueBadgeCount = computed(() => {
   const todos = data.state.todos
   if (!todos) return 0
-  const today = new Date().toISOString().slice(0, 10)
+  const today = localYmd()
   return todos.filter((td) => !td.done && td.due_date && td.due_date < today).length
 })
 
@@ -1037,6 +1050,8 @@ watch(
 
 function onTab(next: ControllerTab): void {
   moreOpen.value = false
+  pickerOpen.value = false
+  newSessionPickerOpen.value = false
   if (next !== tab.value) {
     data.clearError()
     prs.clearError()
@@ -1145,7 +1160,8 @@ const headerProjectId = computed<string | null>(() => {
 /** The header's project label, or undefined where the screen has no project. */
 const headerScope = computed<string | undefined>(() => {
   if (tab.value === 'inbox') return undefined
-  if (tab.value === 'mentions' || tab.value === 'slack') return undefined
+  // These screens are not filtered by project: no picker.
+  if (['mentions', 'slack', 'dashboard', 'processes', 'radar'].includes(tab.value)) return undefined
   if (tab.value !== 'runs' && tab.value !== 'pr' && !hasData.value) return undefined
   if (tab.value === 'project' && !isToggleGroup(settingsPage.value)) return undefined
   const id = headerProjectId.value
@@ -1687,6 +1703,45 @@ watch(
     }
   },
 )
+
+// ── list scroll across a full-screen editor / session ───────────────────────
+// Opening the note / todo editor (or a run) replaces the tab shell, so its list
+// remounts at the top. Keep where each scroller was and put it back when the
+// same tab shows again.
+const shellBody = ref<HTMLElement | null>(null)
+const shellShown = computed(
+  () =>
+    phase.value === 'session' &&
+    !runId.value &&
+    !draftProjectId.value &&
+    !(tab.value === 'note' && noteEditorOpen.value) &&
+    !(tab.value === 'todo' && todoEditor.value !== null),
+)
+let savedScroll: { tab: ControllerTab; tops: [number, number][] } | null = null
+watch(shellShown, (shown) => {
+  if (!shown) {
+    // Before the shell unmounts (a pre-flush watcher): its DOM is still here.
+    const root = shellBody.value
+    if (!root) return
+    const tops: [number, number][] = []
+    root.querySelectorAll<HTMLElement>('*').forEach((el, i) => {
+      if (el.scrollTop > 0) tops.push([i, el.scrollTop])
+    })
+    savedScroll = { tab: tab.value, tops }
+    return
+  }
+  const saved = savedScroll
+  savedScroll = null
+  if (!saved || saved.tab !== tab.value || !saved.tops.length) return
+  void nextTick(() => {
+    const els = shellBody.value?.querySelectorAll<HTMLElement>('*')
+    if (!els) return
+    for (const [i, top] of saved.tops) {
+      const el = els[i]
+      if (el) el.scrollTop = top
+    }
+  })
+})
 </script>
 
 <template>
@@ -1702,6 +1757,7 @@ watch(
 
   <!-- The note editor is full height, like a session: no tab bar. -->
   <NoteEditorView
+    ref="noteEditorRef"
     v-else-if="!runId && !draftProjectId && tab === 'note' && noteEditorOpen"
     :note="data.state.note"
     :note-id="data.state.noteId"
@@ -1720,6 +1776,7 @@ watch(
 
   <!-- The todo editor too: full height, like the note editor. -->
   <TodoEditorView
+    ref="todoEditorRef"
     v-else-if="!runId && !draftProjectId && tab === 'todo' && todoEditor"
     :todo="todoEditor.todo"
     :projects="store.state.projectList"
@@ -1746,7 +1803,7 @@ watch(
     </ControllerHeader>
     <!-- A2: Global toast host (visible on every tab) -->
     <GlobalToast :notice="store.state.notice" @clear="store.clearNotice()" />
-    <div class="relative flex-1 min-h-0">
+    <div ref="shellBody" class="relative flex-1 min-h-0">
       <InboxView
         v-if="tab === 'inbox'"
         :status="status"
@@ -1884,6 +1941,15 @@ watch(
         @kill="killProcess"
         @clear-error="killError = null"
       />
+      <RadarView
+        v-else-if="tab === 'radar'"
+        :snapshots="radarSnapshots"
+        :loading="radarLoading"
+        :error="radarError"
+        :fetched-at="radarFetchedAt"
+        @refresh="loadRadar"
+        @retry="loadRadar"
+      />
       <SettingsMenuView
         v-else-if="settingsPage === null"
         :projects="hasData ? store.state.projectList : []"
@@ -1938,16 +2004,6 @@ watch(
         @pick="onPickNewSessionProject"
         @close="newSessionPickerOpen = false"
       />
-      <RadarView
-        v-if="tab === 'radar'"
-        :snapshots="radarSnapshots"
-        :loading="radarLoading"
-        :error="radarError"
-        :fetched-at="radarFetchedAt"
-        @refresh="loadRadar"
-        @retry="loadRadar"
-      />
-
       <!-- C1: More sheet -->
       <Transition
         enter-active-class="transition-opacity duration-200"
