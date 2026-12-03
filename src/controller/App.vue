@@ -7,9 +7,10 @@
  *      OtpEntryView → on success (session_token) → the link's run.
  *
  * Once paired, the device can drive EVERY run on the Host (SRS BR-005 v1.1).
- * Behind the session screen sit bottom tabs — Inbox (every prompt waiting, the
- * sessions recently worked on) · Runs · PR · Todo · Note · Project. A fresh link
- * pairing lands on the link's run; re-opening the app lands on the Inbox.
+ * Behind the session screen sit bottom tabs — Inbox (the Work Dashboard: every
+ * prompt waiting, running sessions, Slack, todos, PRs, projects at risk) · Runs ·
+ * PR · Todo · More. A fresh link pairing lands on the link's run; re-opening the
+ * app lands on the Inbox.
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -19,7 +20,7 @@ import LinkEntryView from './components/LinkEntryView.vue'
 import OtpEntryView from './components/OtpEntryView.vue'
 import SessionView from './components/SessionView.vue'
 import RunBrowserView from './components/RunBrowserView.vue'
-import InboxView from './components/InboxView.vue'
+import HomeDashboardView from './components/HomeDashboardView.vue'
 import TodoView from './components/TodoView.vue'
 import TodoEditorView from './components/TodoEditorView.vue'
 import FocusSettingsView from './components/FocusSettingsView.vue'
@@ -36,7 +37,7 @@ import ConnectionBadge from './components/ConnectionBadge.vue'
 import SettingsMenuView from './components/SettingsMenuView.vue'
 import PushSettingsView from './components/PushSettingsView.vue'
 import ThemeSettingsView from './components/ThemeSettingsView.vue'
-import { Activity, BarChart2, Bell, ChevronLeft, LayoutDashboard, MessageSquareDashed } from 'lucide-vue-next'
+import { Activity, BarChart2, Bell, ChevronLeft, MessageSquareDashed } from 'lucide-vue-next'
 import { isToggleGroup, type SettingsPage } from './settingsMenu'
 import ProjectPickerSheet from './components/ProjectPickerSheet.vue'
 import { concreteProject, rememberProject, validScope } from '@/lib/controllerProjectScope'
@@ -61,7 +62,6 @@ import { createSlackStore } from './slackStore'
 import BottomTabBar, { type ControllerTab } from './components/BottomTabBar.vue'
 import GlobalToast from './components/GlobalToast.vue'
 import MoreSheet, { type MoreEntry } from './components/MoreSheet.vue'
-import DashboardView from './components/DashboardView.vue'
 import ProcessesView from './components/ProcessesView.vue'
 import {
   createNavDriver,
@@ -123,6 +123,7 @@ import {
   type TodoInfo,
 } from './protocol'
 import { localYmd } from '@/lib/todoDue'
+import { prNeedsReview } from '@/lib/remoteDashboard'
 import type { TodoTab } from '@/lib/remoteTodos'
 
 const { t, te } = useI18n()
@@ -275,28 +276,23 @@ const hasRadar = computed(() => hostHas(hostFeatures.value, 'radar'))
 const hasMentions = computed(() => hostHas(hostFeatures.value, FEATURE_MENTIONS as 'mentions'))
 // The Host serves Slack Threads.
 const hasSlack = computed(() => hostHas(hostFeatures.value, FEATURE_SLACK as 'slack_threads'))
-// The Host exposes the compact Dashboard view (C3).
-const hasDashboard = computed(() => hostHas(hostFeatures.value, 'dashboard'))
 // The Host exposes the Background Processes list (C5).
 const hasProcesses = computed(() => hostHas(hostFeatures.value, 'processes'))
 // Extra More-sheet entries for gated features, each hidden without its host
-// feature (Notes and Settings are the sheet's own).
+// feature (Notes and Settings are the sheet's own). Work first, then Monitor.
 const moreExtraEntries = computed<MoreEntry[]>(() => {
   const entries: MoreEntry[] = []
   if (hasMentions.value) {
-    entries.push({ id: 'mentions', icon: Bell, label: t('controller.more.mentions'), tab: 'mentions' })
+    entries.push({ id: 'mentions', icon: Bell, label: t('controller.more.mentions'), tab: 'mentions', group: 'work' })
   }
   if (hasSlack.value) {
-    entries.push({ id: 'slack', icon: MessageSquareDashed, label: t('controller.more.slack'), tab: 'slack' })
-  }
-  if (hasDashboard.value) {
-    entries.push({ id: 'dashboard', icon: LayoutDashboard, label: t('controllerC3C5.dashboard.title'), tab: 'dashboard' })
-  }
-  if (hasProcesses.value) {
-    entries.push({ id: 'processes', icon: Activity, label: t('controllerC3C5.processes.title'), tab: 'processes' })
+    entries.push({ id: 'slack', icon: MessageSquareDashed, label: t('controller.more.slack'), tab: 'slack', group: 'work' })
   }
   if (hasRadar.value) {
-    entries.push({ id: 'radar', icon: BarChart2, label: t('controller.radar.moreLabel'), tab: 'radar' })
+    entries.push({ id: 'radar', icon: BarChart2, label: t('controller.radar.moreLabel'), tab: 'radar', group: 'track' })
+  }
+  if (hasProcesses.value) {
+    entries.push({ id: 'processes', icon: Activity, label: t('controllerC3C5.processes.title'), tab: 'processes', group: 'track' })
   }
   return entries
 })
@@ -311,7 +307,6 @@ const hiddenTabs = computed<ControllerTab[]>(() => {
   if (hostFeatures.value !== null && !hasData.value) hidden.push(...DATA_TABS)
   // mentions and slack only appear in More sheet — always hide from bottom bar.
   hidden.push('mentions', 'slack')
-  if (hostFeatures.value !== null && !hasDashboard.value) hidden.push('dashboard')
   if (hostFeatures.value !== null && !hasProcesses.value) hidden.push('processes')
   return hidden
 })
@@ -498,7 +493,7 @@ watch(
 const prBadgeCount = computed(() => {
   const items = prs.state.items
   if (!items) return 0
-  return items.filter((p) => p.mapped && (!p.existing_run_id || p.updated_since_review)).length
+  return items.filter(prNeedsReview).length
 })
 
 // ── Todo overdue badge count (C1) ────────────────────────────────────────────
@@ -950,10 +945,42 @@ function syncInbox(): void {
   if (!sent) store.endPendingSync(token, false)
 }
 
+/** The first tab (Work Dashboard): the prompts and run list, plus what its
+ * cards read — each only when the Host serves it. */
+function loadHome(): void {
+  syncInbox()
+  loadHomeCards()
+}
+function loadHomeCards(): void {
+  if (hasSlack.value) slack.load()
+  if (hasData.value) loadTodoTab()
+  if (hasPr.value) prs.load()
+  if (hasRadar.value) loadRadar()
+}
+
+/** A dashboard Slack row: that thread, full screen over the Slack list. */
+function openHomeSlackThread(id: string): void {
+  onTab('slack')
+  slack.get(id)
+}
+/** A dashboard todo row: its editor, over the Todo tab. */
+function openHomeTodo(todo: TodoInfo): void {
+  onTab('todo')
+  openTodoEditor(todo)
+}
+
 const inboxPending = computed(() =>
   aggregatePending(store.state.pendingQueues, store.state.pendingSeenAt),
 )
 const inboxCount = computed(() => pendingCount(store.state.pendingQueues))
+const pendingRunIdSet = computed(() => new Set(Object.keys(store.state.pendingByRun)))
+// The dashboard cards the Host can feed (unknown features: hidden until it says).
+const homeFeatures = computed(() => ({
+  slack: hasSlack.value,
+  todo: hasData.value,
+  pr: hasPr.value,
+  radar: hasRadar.value,
+}))
 
 // The open run finished while on this screen: its result was seen. The Host
 // keeps that (`run_seen`), so the dot clears on every device. Re-checked when
@@ -1065,7 +1092,7 @@ function onTab(next: ControllerTab): void {
   // brings it back to the shared scope.
   if (next === 'runs') browserProjectId.value = projectScope.value
   closeNoteEditor()
-  if (next === 'inbox') syncInbox()
+  if (next === 'inbox') loadHome()
   else if (next === 'runs') refreshRuns()
   else if (next === 'pr') {
     // Live statuses of the review sessions come from the run list.
@@ -1077,8 +1104,6 @@ function onTab(next: ControllerTab): void {
     mentions.load()
   } else if (next === 'slack') {
     slack.load()
-  } else if (next === 'dashboard') {
-    refreshRuns()
   } else if (next === 'processes') {
     loadProcesses()
   }
@@ -1098,7 +1123,6 @@ const TAB_TITLES: Record<ControllerTab, string> = {
   radar: 'controller.radar.title',
   mentions: 'controller.mentions.title',
   slack: 'controller.slack.title',
-  dashboard: 'controllerC3C5.dashboard.title',
   processes: 'controllerC3C5.processes.title',
 }
 const SETTINGS_TITLES: Record<SettingsPage, string> = {
@@ -1161,7 +1185,7 @@ const headerProjectId = computed<string | null>(() => {
 const headerScope = computed<string | undefined>(() => {
   if (tab.value === 'inbox') return undefined
   // These screens are not filtered by project: no picker.
-  if (['mentions', 'slack', 'dashboard', 'processes', 'radar'].includes(tab.value)) return undefined
+  if (['mentions', 'slack', 'processes', 'radar'].includes(tab.value)) return undefined
   if (tab.value !== 'runs' && tab.value !== 'pr' && !hasData.value) return undefined
   if (tab.value === 'project' && !isToggleGroup(settingsPage.value)) return undefined
   const id = headerProjectId.value
@@ -1196,7 +1220,7 @@ const activeRunAttention = computed(() =>
 function openInbox(): void {
   tab.value = 'inbox'
   backToBrowser()
-  syncInbox()
+  loadHome()
 }
 
 // Each time the Host accepts the session (first pairing AND every reconnect —
@@ -1235,6 +1259,8 @@ watch(
     if (hasData.value) data.reload()
     if (hasPr.value) prs.reload()
     if (hasConductorWorkers.value) conductors.reload()
+    // Landing on (or back on) the dashboard: its cards need their lists.
+    if (tab.value === 'inbox') loadHomeCards()
     if (hasPush.value) {
       void push.refresh()
       // A "back on screen" sent while the socket was dying never arrived.
@@ -1805,22 +1831,49 @@ watch(shellShown, (shown) => {
     <!-- A2: Global toast host (visible on every tab) -->
     <GlobalToast :notice="store.state.notice" @clear="store.clearNotice()" />
     <div ref="shellBody" class="relative flex-1 min-h-0">
-      <InboxView
+      <!-- P17c: the compact quota card goes in the #quota slot. -->
+      <HomeDashboardView
         v-if="tab === 'inbox'"
         :status="status"
         :pending="inboxPending"
         :pending-seen-at="store.state.pendingSeenAt"
         :runs="store.state.runList"
         :projects="store.state.projectList"
+        :pending-run-ids="pendingRunIdSet"
         :has-seen-state="hasSeen"
         :allow-always="hasRemember"
         :worker-parents="workerParents"
         :worker-titles="workerTitles"
         :attention-run-ids="attentionRunIds"
+        :features="homeFeatures"
+        :slack-threads="slack.state.threads"
+        :slack-failed="slack.state.loadFailed"
+        :todos="data.state.todos"
+        :todos-failed="data.state.failed.todos"
+        :today="localYmd()"
+        :pr-items="prs.state.items"
+        :pr-fetched-at="prs.state.fetchedAt"
+        :pr-failed="prs.state.loadFailed"
+        :pr-busy="prs.state.busy"
+        :radar-snapshots="radarSnapshots"
+        :radar-loading="radarLoading"
+        :radar-error="radarError"
+        :radar-fetched-at="radarFetchedAt"
+        :error="data.state.error"
         @decide="respond"
         @answer="(req, answers) => respond(req, 'allow_once', answers)"
         @open="openRun"
         @new-session="openNewSessionPicker"
+        @navigate="onTab"
+        @open-slack="openHomeSlackThread"
+        @open-todo="openHomeTodo"
+        @todo-done="data.toggleTodo"
+        @pr-review="onPrReview"
+        @retry-slack="slack.load()"
+        @retry-todos="loadTodoTab"
+        @retry-pr="prs.load()"
+        @retry-radar="loadRadar"
+        @clear-error="data.clearError()"
       />
       <RunBrowserView
         v-else-if="tab === 'runs'"
@@ -1920,18 +1973,6 @@ watch(shellShown, (shown) => {
         @open="openNoteEditor"
         @new="openNoteEditor(null)"
         @clear-error="data.clearError()"
-      />
-      <DashboardView
-        v-else-if="tab === 'dashboard'"
-        :status="status"
-        :runs="store.state.runList"
-        :pending-run-ids="Object.keys(store.state.pendingByRun)"
-        :claude-budget="claudeBudget"
-        :codex-budget="codexBudget"
-        :claude-account="claudeAccount"
-        :claude-accounts="claudeAccounts"
-        @open="openRun"
-        @refresh="refreshRuns()"
       />
       <ProcessesView
         v-else-if="tab === 'processes'"

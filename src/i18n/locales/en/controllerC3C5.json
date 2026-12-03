@@ -1,14 +1,4 @@
 {
-  "dashboard": {
-    "title": "Dashboard",
-    "running": "Running",
-    "noRuns": "No sessions are running.",
-    "conductor": "{count} worker | {count} workers",
-    "conductorRunning": "{count} worker ({running} running) | {count} workers ({running} running)",
-    "awaiting": "Needs approval",
-    "refresh": "Refresh",
-    "loading": "Loading…"
-  },
   "processes": {
     "title": "Processes",
     "empty": "No background processes are running.",
