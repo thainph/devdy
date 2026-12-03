@@ -127,7 +127,7 @@ onMounted(load)
 
 <template>
   <div class="fixed inset-0 z-40 flex flex-col bg-background text-foreground ctl-sheet">
-    <header class="shrink-0 flex items-center gap-1.5 border-b border-border px-2 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2">
+    <header class="ctl-standalone-top shrink-0 flex items-center gap-1.5 border-b border-border px-2 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2">
       <HeaderButton :label="t('controllerFiles.close')" @click="emit('close')">
         <ChevronLeft class="h-4 w-4" :stroke-width="2" />
       </HeaderButton>

@@ -103,6 +103,22 @@
   }
 }
 
+/* iOS 26 Home Screen apps draw a soft scroll-edge blur over the first ~24pt
+ * under the (opaque) status bar, smearing whatever sits there — the header
+ * titles. Keep a strip of plain shell background above the header so no text
+ * lands in it. Standalone only: a Safari tab has its own toolbar edge. */
+@media (display-mode: standalone) {
+  @layer base {
+    .app-shell {
+      padding-top: 1.5rem;
+    }
+  }
+  /* Full-screen overlays outside the shell (file viewer). */
+  .ctl-standalone-top {
+    padding-top: 1.5rem;
+  }
+}
+
 /* Floating add button: accent glass, same sheen as `.ui-btn-primary`. */
 [data-theme='tahoe'] .ctl-fab {
   background-image: linear-gradient(to bottom, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0) 55%);
