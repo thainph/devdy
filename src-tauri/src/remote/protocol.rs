@@ -11,6 +11,7 @@
 //! seals/opens it with the E2E session key (`remote_e2e`).
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Frame type carried in the envelope's `t` field — identical wire strings to
 /// the relay's `FrameType` (snake_case).
@@ -795,6 +796,42 @@ pub struct SlackThreadSummaryWire {
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fetched_at: Option<String>,
+    // ---- P23 (all optional: an older Controller ignores them) ----
+    /// The title was set in Devdy (kept on refresh).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub title_custom: bool,
+    /// The canonical Slack link of the thread ("Open in Slack").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_reply_at: Option<String>,
+    /// Most recent senders first, at most three.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub participants: Vec<SlackParticipantWire>,
+    /// Distinct senders in the whole thread.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub participant_count: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_author: Option<String>,
+    /// First line of the newest message, plain text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_text: Option<String>,
+    /// The newest message is the user's own; absent when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_by_me: Option<bool>,
+}
+
+/// One sender on a Slack thread row.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SlackParticipantWire {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    pub name: String,
+    /// Public https Slack CDN URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_bot: bool,
 }
 
 /// One Slack message as the Controller sees it.
@@ -802,9 +839,50 @@ pub struct SlackThreadSummaryWire {
 pub struct SlackMessageWire {
     pub ts: String,
     pub author_name: String,
-    /// Translated text when available, otherwise the raw text.
+    /// Translated text when available, otherwise the raw text (Slack mrkdwn).
     pub text: String,
     pub posted_at: String,
+    pub is_bot: bool,
+    // ---- P23 (all optional: an older Controller ignores them) ----
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    /// Public https Slack CDN URL of the sender's avatar / bot icon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
+    /// The original text, only when `text` is a translation of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_original: Option<String>,
+    /// Slack subtype (`tombstone` = a deleted parent kept for its replies).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtype: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edited: bool,
+    /// File metadata only — never the bytes, a local path or a private URL.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<SlackFileWire>,
+}
+
+/// A file attached to a Slack message: metadata and its Slack permalink.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SlackFileWire {
+    pub name: String,
+    pub size: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mimetype: Option<String>,
+    /// The file's Slack page (needs the viewer's own Slack login).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permalink: Option<String>,
+}
+
+/// A Slack user referenced by a thread (sender or `<@U…>` mention).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SlackUserWire {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub real_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_bot: bool,
 }
 
@@ -814,6 +892,16 @@ pub struct SlackThreadDetailWire {
     #[serde(flatten)]
     pub summary: SlackThreadSummaryWire,
     pub messages: Vec<SlackMessageWire>,
+    // ---- P23 (all optional) ----
+    /// user id → user, for senders and `<@U…>` mentions.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub users: BTreeMap<String, SlackUserWire>,
+    /// channel id → name (without '#'), for `<#C…>` mentions.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub channels: BTreeMap<String, String>,
+    /// The Slack user behind the workspace token ("you").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_user_id: Option<String>,
 }
 
 /// One todo as the Controller sees it — no Focus fields (priority, estimate,

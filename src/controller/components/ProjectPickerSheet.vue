@@ -21,6 +21,8 @@ const props = defineProps<{
   /** Offer "All projects" (not on screens that need one project). */
   allowAll: boolean
   recent: string[]
+  /** Register with the phone's Back itself (a picker App does not layer). */
+  ownBack?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -50,7 +52,7 @@ const row =
 </script>
 
 <template>
-  <ControllerSheet :title="t('controller.projectPicker.title')" :back="false" @close="emit('close')">
+  <ControllerSheet :title="t('controller.projectPicker.title')" :back="!!ownBack" @close="emit('close')">
     <template #top>
       <SearchField
         v-model="query"

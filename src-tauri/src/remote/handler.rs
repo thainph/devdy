@@ -1356,7 +1356,7 @@ async fn handle_list_project_files(ctx: &HandlerCtx, cmd: &CmdPayload) {
 
 /// Create a session run remotely (mirrors `create_session_run`), using the given
 /// engine hint or the project's default engine. Returns the new run id.
-async fn create_session_run_for_remote(
+pub(super) async fn create_session_run_for_remote(
     db: &Db,
     project_id: &str,
     engine_hint: Option<String>,

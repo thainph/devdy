@@ -490,7 +490,7 @@
     }
   },
   "slack": {
-    "title": "Slack Threads",
+    "title": "Slack",
     "empty": "Không có Slack thread nào.",
     "noResults": "Không có thread nào khớp.",
     "refresh": "Làm mới thread",
@@ -502,7 +502,81 @@
     "errors": {
       "busy": "Đang xử lý thread này.",
       "reply_failed": "Không gửi được trả lời.",
-      "host_ack_timeout": "Desktop vẫn đang xử lý."
+      "host_ack_timeout": "Desktop vẫn đang xử lý.",
+      "not_found": "Thread này không còn trên desktop.",
+      "invalid_link": "Đây không phải link Slack thread.",
+      "dm_unsupported": "Chưa hỗ trợ thread tin nhắn riêng.",
+      "invalid_title": "Tên phải dài 1–200 ký tự.",
+      "invalid_project": "Project này không còn tồn tại.",
+      "need_project": "Hãy chọn project trước.",
+      "prompt_too_long": "Yêu cầu quá dài.",
+      "no_token": "Desktop chưa cài token Slack.",
+      "legacy_no_url": "Bản lưu cũ này không có link Slack để tải lại.",
+      "not_configured": "Desktop chưa bật Slack threads."
+    },
+    "filter": {
+      "label": "Hiện thread",
+      "new": "Tin mới",
+      "waiting": "Chờ bạn",
+      "all": "Tất cả"
+    },
+    "emptyNew": "Không có thread nào có tin mới.",
+    "emptyWaiting": "Không có thread nào đang chờ bạn.",
+    "you": "Bạn",
+    "youName": "{name} (bạn)",
+    "people": "{count} người",
+    "today": "Hôm nay",
+    "yesterday": "Hôm qua",
+    "newDivider": "Tin mới",
+    "bot": "BOT",
+    "translated": "Đã dịch",
+    "showOriginal": "Xem bản gốc",
+    "showTranslation": "Xem bản dịch",
+    "deleted": "Tin nhắn này đã bị xoá.",
+    "edited": "(đã sửa)",
+    "openFile": "Mở {name} trên Slack",
+    "noMessages": "Chưa có tin nhắn.",
+    "add": {
+      "button": "Thêm thread bằng link",
+      "title": "Thêm Slack thread",
+      "label": "Link thread",
+      "placeholder": "https://….slack.com/archives/…",
+      "hint": "Dán link của một tin bất kỳ trong thread. Thread được gán vào project đang chọn trên header.",
+      "submit": "Thêm thread",
+      "added": "Đã thêm thread.",
+      "existing": "Thread này đã có trong danh sách."
+    },
+    "menu": {
+      "open": "Thao tác thread",
+      "title": "Thread",
+      "startSession": "Bắt đầu session mới từ thread",
+      "rename": "Đổi tên thread",
+      "copyId": "Sao chép ID thread",
+      "openInSlack": "Mở trên Slack",
+      "setProject": "Gán project",
+      "setProjectWith": "Gán project · {name}",
+      "retranslate": "Dịch lại"
+    },
+    "copied": "Đã sao chép ID thread.",
+    "copyFailed": "Không sao chép được ID.",
+    "renamed": "Đã đổi tên thread.",
+    "projectSet": "Đã gán project.",
+    "retranslating": "Đang dịch lại thread…",
+    "rename": {
+      "title": "Đổi tên thread",
+      "placeholder": "Tên thread",
+      "hint": "Tên chỉ đổi trong Devdy, không đổi trên Slack.",
+      "save": "Lưu",
+      "cancel": "Huỷ"
+    },
+    "start": {
+      "title": "Session mới từ thread",
+      "project": "Project",
+      "pickProject": "Chọn project",
+      "prompt": "Yêu cầu cho AI",
+      "defaultPrompt": "Tìm hiểu thread Slack này và đề xuất cách xử lý.",
+      "context": "Thread ({count} tin) được gửi kèm làm ngữ cảnh.",
+      "submit": "Bắt đầu session"
     }
   },
   "prs": {

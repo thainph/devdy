@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 64] = [
+pub const ALLOW_LIST: [&str; 68] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -105,6 +105,10 @@ pub const ALLOW_LIST: [&str; 64] = [
     "slack_thread_reply",
     "slack_thread_refresh",
     "slack_thread_start_session",
+    "slack_thread_rename",
+    "slack_thread_set_project",
+    "slack_thread_retranslate",
+    "slack_thread_add",
     // Background processes; refused unless the client advertised `processes`
     // (see PROCESS_ACTIONS).
     "list_processes",
@@ -271,12 +275,16 @@ pub fn mention_action_permitted(action: &str, mentions_enabled: bool) -> bool {
 
 /// The Slack thread actions: allow-listed, but only for a Controller that
 /// advertised [`crate::remote::protocol::FEATURE_SLACK`].
-pub const SLACK_ACTIONS: [&str; 5] = [
+pub const SLACK_ACTIONS: [&str; 9] = [
     "slack_threads_list",
     "slack_thread_get",
     "slack_thread_reply",
     "slack_thread_refresh",
     "slack_thread_start_session",
+    "slack_thread_rename",
+    "slack_thread_set_project",
+    "slack_thread_retranslate",
+    "slack_thread_add",
 ];
 
 /// Whether `action` is one of the [`SLACK_ACTIONS`].
@@ -356,8 +364,9 @@ pub const READ_ONLY_ACTIONS: [&str; 28] = [
     // Mentions browsing. A refresh (GitHub fetches) and starting a session
     // stay on the command budget.
     "mentions_list",
-    // Slack thread browsing. Reply, refresh and session start stay on the
-    // command budget.
+    // Slack thread browsing (opening a thread also marks it seen, as on the
+    // desktop). Reply, refresh, rename, project, retranslate, add and session
+    // start stay on the command budget.
     "slack_threads_list",
     "slack_thread_get",
     // Listing processes is a pure read; kill stays on the command budget.
