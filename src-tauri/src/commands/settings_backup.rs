@@ -1785,6 +1785,7 @@ async fn apply_bundle(
     remap_bundle_paths(&mut bundle, std::env::var("HOME").ok().as_deref());
 
     import_settings(db, &bundle, &mut report).await;
+    crate::remote::live_lists::emit_appearance_changed(&app);
 
     for entry in &bundle.skills {
         let result = import_skill(&app, db, entry).await;

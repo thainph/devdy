@@ -34,8 +34,15 @@ pub fn emit_runs_changed(app: &AppHandle) {
 /// is one the `appearance` frame mirrors.
 pub fn emit_setting_changed(app: &AppHandle, key: &str) {
     if crate::remote::forwarder::APPEARANCE_SETTING_KEYS.contains(&key) {
-        let _ = app.emit(APPEARANCE_CHANGED_EVENT, ());
+        emit_appearance_changed(app);
     }
+}
+
+/// Tell every Remote Control session the desktop's look may have changed
+/// (settings imported in bulk: device sync, a backup). A re-send of an
+/// unchanged look is harmless.
+pub fn emit_appearance_changed(app: &AppHandle) {
+    let _ = app.emit(APPEARANCE_CHANGED_EVENT, ());
 }
 
 /// What a burst of change events owes the Controller.

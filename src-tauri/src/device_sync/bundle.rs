@@ -357,6 +357,9 @@ pub async fn apply_sync_bundle(
     if cats.notes && src.notes {
         crate::item_links::emit_changed(app, Some(ItemKind::Note));
     }
+    if cats.settings && src.settings {
+        crate::remote::live_lists::emit_appearance_changed(app);
+    }
     Ok(report)
 }
 
