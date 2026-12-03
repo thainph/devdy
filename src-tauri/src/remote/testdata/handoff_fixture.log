@@ -1,0 +1,44 @@
+{"type":"user","message":{"role":"user","content":"Fix the flaky test"},"timestamp":"2026-12-01T10:00:00.000Z"}
+{"type":"system","subtype":"init","model":"claude-opus-5-5","cwd":"/w","session_id":"s1","claude_code_version":"2.1.300","tools":["Bash"]}
+{"type":"system","subtype":"status","status":"thinking"}
+{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"thinking","thinking":""}}}
+{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"Let me"}}}
+{"type":"assistant","message":{"id":"m1","content":[{"type":"thinking","thinking":"Let me look at the test."}]}}
+{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Checking two files."}]}}
+{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Edit","input":{"file_path":"/w/a.ts","old_string":"x","new_string":"y","replace_all":false,"n":1.0,"f":0.5}}]}}
+{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t2","name":"mcp__devdy__todos_list","input":{}}]},"tool_use_meta":[{"id":"t2","display_name":"List todos","server_display_name":"Devdy"}]}
+{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t3","name":"Write","input":{"content":"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀tail","file_path":"/w/e.txt"}}]}}
+{"type":"system","subtype":"task_progress","x":1}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":[{"type":"text","text":"todo A"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}},{"type":"resource","uri":"x://y"}]}]}}
+{"type":"rate_limit_event","rate_limit_info":{}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"1\n2\n3\n4\n5\n6\n7\n8"},{"type":"tool_result","tool_use_id":"t3","is_error":true,"content":"denied"}]}}
+{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":""}]}}
+{"type":"assistant","message":{"id":"m3","content":[{"type":"text","text":"Fixed it."}]}}
+{"type":"result","subtype":"success","is_error":false,"duration_ms":1250,"num_turns":3,"total_cost_usd":0.5,"result":"Fixed it.","modelUsage":{"claude-opus-5-5":{"inputTokens":100,"outputTokens":50,"cacheReadInputTokens":0,"cacheCreationInputTokens":0,"costUSD":0.123456}}}
+{"type":"user","isMeta":true,"message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill: /Users/me/.claude/skills/git-flow/\n\n# Git flow body"}]}}
+{"type":"user","message":{"role":"user","content":"[session] A worker finished: w1"}}
+{"type":"user","isSynthetic":true,"message":{"role":"user","content":"A meta note"}}
+{"type":"user","message":{"role":"user","content":"<local-command-caveat>Caveat: do not respond.</local-command-caveat>"}}
+{"type":"user","message":{"role":"user","content":"<command-name>/model</command-name>\n            <command-message>model</command-message>\n            <command-args>sonnet</command-args>"}}
+{"type":"user","message":{"role":"user","content":"<local-command-stdout>Set model to sonnet</local-command-stdout>"}}
+{"type":"user","message":{"role":"user","content":"<local-command-stdout>orphan out</local-command-stdout>"}}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"<ide_opened_file>The user opened the file /w/a.ts in the IDE. This may or may not be related.</ide_opened_file>"}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"<ide_selection>The user selected the lines 3 to 9 from /w/b.ts:\nconst a = 1</ide_selection>"},{"type":"text","text":"why is this slow?"},{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"/9j/"}}]}}
+{"type":"system","subtype":"init","model":"claude-opus-5-5","claude_code_version":"2.1.300"}
+{"type":"assistant","message":{"id":"m4","content":[{"type":"text","text":"Looking."}]}}
+{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":1000}}
+{"type":"user","isCompactSummary":true,"message":{"role":"user","content":"This session is being continued from a previous conversation that ran out of context. Summary: ..."}}
+{"type":"user","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}}
+{"type":"result","subtype":"success","is_error":false,"duration_ms":63000,"num_turns":1,"total_cost_usd":0.9,"result":"Different final text.","modelUsage":{"claude-opus-5-5":{"inputTokens":300,"outputTokens":80,"cacheReadInputTokens":0,"cacheCreationInputTokens":0,"costUSD":0.2}}}
+[log:info] codex: starting
+[log:info] codex: ready
+[stderr]  Error: something broke 
+not json at all
+
+{"type":"system","subtype":"init","model":"gpt-5.5","tools":[]}
+{"type":"user","message":{"role":"user","content":"Continue on codex"}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"c1","name":"Bash","input":"ls -la"},{"type":"tool_use","name":"NoId","input":null}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":"ok"}]}}
+{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text","text":""}}}
+{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Interrupted mid"}}}
+{"type":"result","is_error":true,"usage":{"input_tokens":20000,"output_tokens":3000,"cache_read_input_tokens":100000}}

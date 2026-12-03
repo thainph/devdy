@@ -1,6 +1,8 @@
 # Logs
 logs
 *.log
+# Byte-exact parity fixture shared by the Rust and node handoff tests.
+!src-tauri/src/remote/testdata/handoff_fixture.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
