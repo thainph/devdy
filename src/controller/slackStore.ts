@@ -108,6 +108,12 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
     })
   }
 
+  /** Re-read a thread only if it is still the open one: an answer that lands
+   * after the user went Back (or opened another thread) must not reopen it. */
+  function reloadIfOpen(id: string): void {
+    if (state.detailId === id) get(id)
+  }
+
   /** Re-fetch a thread's messages from Slack, then re-read it. */
   function refresh(id: string): void {
     if (state.detailRefreshing) return
@@ -118,7 +124,7 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
         state.error = describeError(reason ?? null)
         return
       }
-      if (state.detailId === id) get(id)
+      reloadIfOpen(id)
     })
     if (sent) state.detailRefreshing = true
     else state.error = describeError('not_connected')
@@ -152,7 +158,7 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
     state.detailRefreshing = false
   }
 
-  return { state, apply, load, get, reply, refresh, back, reload, clearError, reset }
+  return { state, apply, load, get, reloadIfOpen, reply, refresh, back, reload, clearError, reset }
 }
 
 export type SlackStore = ReturnType<typeof createSlackStore>

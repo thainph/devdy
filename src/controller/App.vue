@@ -1636,8 +1636,9 @@ async function onSlackReply(
 ): Promise<void> {
   const accepted = await slack.reply(id, text, clientMsgId)
   done(accepted)
-  // Re-fetch the thread so the new message appears.
-  if (accepted) slack.get(id)
+  // Re-fetch the thread so the new message appears — unless the user left it
+  // while the reply was posting.
+  if (accepted) slack.reloadIfOpen(id)
 }
 
 /** Re-pull the saved prompt library (it is edited on the desktop). */
