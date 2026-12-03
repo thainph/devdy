@@ -637,6 +637,8 @@
     "fetchedAt": "Cập nhật lúc {time}",
     "openIssue": "Mở trên GitHub",
     "createTodo": "Tạo todo theo dõi",
+    "todoCreated": "Đã tạo todo theo dõi.",
+    "todoFailed": "Không tạo được todo: {reason}",
     "copyLink": "Sao chép link",
     "copied": "Đã sao chép",
     "milestone": "Milestone",

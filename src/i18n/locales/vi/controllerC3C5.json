@@ -30,15 +30,29 @@
       "cpu": "CPU",
       "ram": "RAM"
     },
-    "strayWarning": "{count} tiến trình sót",
+    "strayWarning": "Process còn sót đang giữ {ram}",
     "cleanupAll": "Dọn hết",
     "openSession": "Mở session",
     "stopGroup": "Dừng cả nhóm",
     "killPid": "Dừng",
-    "killPidConfirm": "Dừng tiến trình này?",
     "cleaningUp": "Đang dọn dẹp…",
     "noActive": "Không có phiên nào đang chạy.",
     "noLeftover": "Không có tiến trình còn sót.",
-    "noOrphan": "Không có tiến trình mồ côi."
+    "noOrphan": "Không có tiến trình mồ côi.",
+    "killPidArmed": "Dừng?",
+    "cleanupConfirm": "Dọn {count} mục còn sót?",
+    "cleanupConfirmBody": "Các tiến trình của chúng sẽ bị dừng. Mục nào đã chạy lại thì được giữ nguyên.",
+    "errors": {
+      "message": "{action} {reason}",
+      "kill": "Không dừng được cả nhóm.",
+      "killPid": "Không dừng được tiến trình.",
+      "cleanup": "Không dọn được.",
+      "reason": {
+        "gone": "Tiến trình đã kết thúc.",
+        "unsupported": "Ứng dụng desktop không cho phép — hãy cập nhật Devdy.",
+        "offline": "Ứng dụng desktop không phản hồi.",
+        "failed": "Hãy thử lại."
+      }
+    }
   }
 }

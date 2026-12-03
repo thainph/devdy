@@ -50,7 +50,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   refresh: []
   retry: []
-  'create-todo': [payload: { text: string; sourceUrl?: string }]
+  'create-todo': [payload: { text: string; sourceUrl?: string; projectId: string }]
 }>()
 
 const { t } = useI18n()
@@ -154,6 +154,7 @@ function handleCreateTodo(): void {
   emit('create-todo', {
     text: `${issue.repo}#${issue.number} — ${issue.title}`,
     sourceUrl: issue.htmlUrl,
+    projectId: issue.projectId,
   })
   closeSheet()
 }

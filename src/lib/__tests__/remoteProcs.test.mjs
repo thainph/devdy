@@ -6,9 +6,11 @@ import {
   filterEntries,
   formatCpu,
   formatRss,
+  procErrorKind,
   sortByCpu,
   sortByRss,
   strayCount,
+  strayIds,
   strayRss,
   tabCounts,
   totalCpu,
@@ -125,4 +127,19 @@ test('sortByCpu does not mutate the original array', () => {
   const orig = [...es]
   sortByCpu(es)
   assert.deepEqual(es.map((e) => e.id), orig.map((e) => e.id))
+})
+
+test('strayIds lists leftover and orphan entries only', () => {
+  const es = [entry('a', 'active'), entry('b', 'leftover'), entry('c', 'orphan'), entry('d', 'weird')]
+  assert.deepEqual(strayIds(es), ['b', 'c'])
+})
+
+test('procErrorKind words refused acks', () => {
+  assert.equal(procErrorKind('not_found'), 'gone')
+  assert.equal(procErrorKind('not_allowed'), 'unsupported')
+  assert.equal(procErrorKind('unavailable'), 'unsupported')
+  assert.equal(procErrorKind('host_ack_timeout'), 'offline')
+  assert.equal(procErrorKind('connection_lost'), 'offline')
+  assert.equal(procErrorKind('rate_limited'), 'failed')
+  assert.equal(procErrorKind(undefined), 'failed')
 })

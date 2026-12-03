@@ -141,6 +141,7 @@ import {
 import { localYmd } from '@/lib/todoDue'
 import { prNeedsReview } from '@/lib/remoteDashboard'
 import { mentionsToReply } from '@/lib/remoteMentions'
+import { procErrorKind } from '@/lib/remoteProcs'
 import { TODO_FILTERS, splitTodoText, type TodoFilter } from '@/lib/remoteTodos'
 import type { PendingDone } from '@/lib/remoteTodoUndo'
 import { useStoredChoice } from './composables/useStoredChoice'
@@ -313,6 +314,10 @@ const hasMentions = computed(() => hostHas(hostFeatures.value, FEATURE_MENTIONS 
 const hasSlack = computed(() => hostHas(hostFeatures.value, FEATURE_SLACK as 'slack_threads'))
 // The Host exposes the Background Processes list (C5).
 const hasProcesses = computed(() => hostHas(hostFeatures.value, 'processes'))
+// The Host stops single pids and cleans up leftovers (P25).
+const hasProcessesV2 = computed(() => hostHas(hostFeatures.value, 'processes_v2'))
+// The Host renames, re-files, re-translates, adds and starts sessions from Slack threads (P23).
+const hasSlackActions = computed(() => hostHas(hostFeatures.value, 'slack_actions'))
 // Extra More-sheet entries for gated features, each hidden without its host
 // feature (Todo, Notes and Settings are the sheet's own). Work first, then Monitor.
 const moreExtraEntries = computed<MoreEntry[]>(() => {
@@ -1438,13 +1443,21 @@ function loadProcesses(): void {
   conn.value?.sendCommand(listProcessesCmd())
 }
 
+/** A refused stop / cleanup, worded for the banner (never a raw code). */
+function procError(action: 'kill' | 'killPid' | 'cleanup', reason: string | null | undefined): string {
+  return t('controllerC3C5.processes.errors.message', {
+    action: t(`controllerC3C5.processes.errors.${action}`),
+    reason: t(`controllerC3C5.processes.errors.reason.${procErrorKind(reason)}`),
+  })
+}
+
 function killProcess(id: string): void {
   if (killing.value.has(id)) return
   killing.value = new Set([...killing.value, id])
   killError.value = null
   conn.value?.sendCommand(killProcessCmd(id), (accepted, reason) => {
     killing.value = new Set([...killing.value].filter((x) => x !== id))
-    if (!accepted) killError.value = reason ?? 'error'
+    if (!accepted) killError.value = procError('kill', reason)
     else loadProcesses()
   })
 }
@@ -1455,18 +1468,19 @@ function killPid(pid: number): void {
   killError.value = null
   conn.value?.sendCommand(killPidCmd(pid), (accepted, reason) => {
     killingPids.value = new Set([...killingPids.value].filter((x) => x !== pid))
-    if (!accepted) killError.value = reason ?? 'error'
+    if (!accepted) killError.value = procError('killPid', reason)
     else loadProcesses()
   })
 }
 
-function cleanupLeftovers(): void {
-  if (cleaningUp.value) return
+/** Stop the leftover / orphan entries the screen shows (`ids`). */
+function cleanupLeftovers(ids: string[]): void {
+  if (cleaningUp.value || ids.length === 0) return
   cleaningUp.value = true
   killError.value = null
-  conn.value?.sendCommand(cleanupLeftoversCmd(), (accepted, reason) => {
+  conn.value?.sendCommand(cleanupLeftoversCmd(ids), (accepted, reason) => {
     cleaningUp.value = false
-    if (!accepted) killError.value = reason ?? 'error'
+    if (!accepted) killError.value = procError('cleanup', reason)
     else loadProcesses()
   })
 }
@@ -1885,8 +1899,15 @@ function loadRadar(): void {
   }
 }
 
-function radarCreateTodo(payload: { text: string; sourceUrl?: string }): void {
-  conn.value?.sendCommand(todoAddCmd({ text: payload.text, sourceUrl: payload.sourceUrl ?? null }))
+/** Radar issue → a tracking todo in the issue's project; a toast either way. */
+function radarCreateTodo(payload: { text: string; sourceUrl?: string; projectId: string }): void {
+  const cmd = todoAddCmd({ text: payload.text, sourceUrl: payload.sourceUrl ?? null, projectId: payload.projectId })
+  const sent = conn.value?.sendCommand(cmd, (accepted, reason) => {
+    store.state.notice = accepted
+      ? t('controller.radar.todoCreated')
+      : t('controller.radar.todoFailed', { reason: friendlyNotice(reason || 'action_failed') })
+  })
+  if (!sent) store.state.notice = t('controller.app.notConnected')
 }
 
 // Apply radar frames from the connection.
@@ -2045,6 +2066,7 @@ watch(shellShown, (shown) => {
     :projects="store.state.projectList"
     :recent-projects="recentProjects"
     :scope-project-id="projectScope"
+    :can-act="hasSlackActions"
     @back="slack.back()"
     @open-run="onSlackOpenRun"
   />
@@ -2057,7 +2079,7 @@ watch(shellShown, (shown) => {
         </HeaderButton>
       </template>
       <HeaderButton
-        v-if="tab === 'slack'"
+        v-if="tab === 'slack' && hasSlackActions"
         :label="t('controller.slack.add.button')"
         @click="slack.clearError(); slackAddOpen = true"
       >
@@ -2208,7 +2230,8 @@ watch(shellShown, (shown) => {
         @refresh="loadProcesses()"
         @kill="killProcess"
         @kill-pid="killPid"
-        @cleanup="cleanupLeftovers()"
+        :can-manage="hasProcessesV2"
+        @cleanup="cleanupLeftovers"
         @open-session="openRun"
         @clear-error="killError = null"
       />

@@ -48,6 +48,9 @@ const props = defineProps<{
   recentProjects: string[]
   /** The header scope, the session project when the thread has none. */
   scopeProjectId: string | null
+  /** The Host takes the thread actions beyond reply (`slack_actions`): start a
+   * session, rename, set project, translate again. An older Host refuses them. */
+  canAct: boolean
 }>()
 
 const emit = defineEmits<{
@@ -344,11 +347,11 @@ const fieldLabel = 'grid gap-1 text-xs text-muted-foreground'
     <!-- ⋯ : the desktop window's thread actions. -->
     <ControllerSheet v-if="sheet === 'menu' && detail" :title="t('controller.slack.menu.title')" @close="sheet = null">
       <div class="mx-3 mb-1 ui-card overflow-hidden rounded-xl border border-border bg-card">
-        <button type="button" :class="menuRow" @click="openStart">
+        <button v-if="canAct" type="button" :class="menuRow" @click="openStart">
           <MessageSquarePlus class="h-5 w-5 shrink-0 text-muted-foreground" :stroke-width="2" />
           {{ t('controller.slack.menu.startSession') }}
         </button>
-        <button type="button" :class="menuRow" @click="openRename">
+        <button v-if="canAct" type="button" :class="menuRow" @click="openRename">
           <Pencil class="h-5 w-5 shrink-0 text-muted-foreground" :stroke-width="2" />
           {{ t('controller.slack.menu.rename') }}
         </button>
@@ -360,7 +363,7 @@ const fieldLabel = 'grid gap-1 text-xs text-muted-foreground'
           <ExternalLink class="h-5 w-5 shrink-0 text-muted-foreground" :stroke-width="2" />
           {{ t('controller.slack.menu.openInSlack') }}
         </button>
-        <button type="button" :class="menuRow" @click="sheet = 'project'">
+        <button v-if="canAct" type="button" :class="menuRow" @click="sheet = 'project'">
           <FolderKanban class="h-5 w-5 shrink-0 text-muted-foreground" :stroke-width="2" />
           <span class="min-w-0 truncate">
             {{
@@ -370,7 +373,7 @@ const fieldLabel = 'grid gap-1 text-xs text-muted-foreground'
             }}
           </span>
         </button>
-        <button type="button" :class="menuRow" @click="retranslate">
+        <button v-if="canAct" type="button" :class="menuRow" @click="retranslate">
           <Languages class="h-5 w-5 shrink-0 text-muted-foreground" :stroke-width="2" />
           {{ t('controller.slack.menu.retranslate') }}
         </button>

@@ -1895,6 +1895,8 @@ export interface CmdPayload {
   // ---- Delivery Radar ({@link FEATURE_RADAR}) ----
   /** `radar_list`: project ids to fetch snapshots for (omit for all). */
   project_ids?: string[]
+  /** `cleanup_leftovers`: the entry ids to stop. */
+  item_ids?: string[]
   /** `conductor_set_max_workers`: the new worker cap (the Host clamps it). */
   max_workers?: number
   /** `read_project_file`: the file to open (relative to the run's working
@@ -1998,6 +2000,13 @@ export const FEATURE_DASHBOARD = 'dashboard'
 /** Advertise background-process management (`list_processes`, `kill_process`). */
 export const FEATURE_PROCESSES = 'processes'
 
+/** Host only: the Slack thread actions beyond read / reply / refresh —
+ * rename, set project, translate again, add by link, start a session. */
+export const FEATURE_SLACK_ACTIONS = 'slack_actions'
+
+/** Host only: the richer process list with `kill_pid` and `cleanup_leftovers`. */
+export const FEATURE_PROCESSES_V2 = 'processes_v2'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
@@ -2019,6 +2028,8 @@ export type HostFeature =
   | 'slack_threads'
   | 'dashboard'
   | 'processes'
+  | 'slack_actions'
+  | 'processes_v2'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -2556,9 +2567,10 @@ export function killPidCmd(pid: number): CmdPayload {
   return { kind: 'cmd', action: 'kill_pid', item_id: String(pid) }
 }
 
-/** `cleanup_leftovers` — stop all leftover / orphan (non-infra) entries at once. */
-export function cleanupLeftoversCmd(): CmdPayload {
-  return { kind: 'cmd', action: 'cleanup_leftovers' }
+/** `cleanup_leftovers` — stop the leftover / orphan entries the screen lists
+ * (the Host skips any that are no longer leftover / orphan). */
+export function cleanupLeftoversCmd(ids: string[]): CmdPayload {
+  return { kind: 'cmd', action: 'cleanup_leftovers', item_ids: ids }
 }
 
 // ---- Session link payload (per-run link: QR / copy / manual) ----

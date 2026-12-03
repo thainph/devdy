@@ -8,7 +8,8 @@ export { formatRss, formatCpu } from './backgroundProcesses.ts'
 export interface RemoteChildProc {
   pid: number
   ppid: number
-  /** Redacted and truncated command line (≤ 200 chars). */
+  /** Command line for display: program file name, home dirs as `~`, secrets
+   * masked, ≤ 200 bytes. */
   command: string
   /** Percent of one core. */
   cpu: number
@@ -87,4 +88,30 @@ export function tabCounts(entries: RemoteProcEntry[]): Record<ProcFilter, number
     }
   }
   return out
+}
+
+/** Ids of the leftover + orphan entries the screen lists: all a cleanup may
+ * stop (the Host re-checks each one). */
+export function strayIds(entries: RemoteProcEntry[]): string[] {
+  return entries.filter((e) => e.state === 'leftover' || e.state === 'orphan').map((e) => e.id)
+}
+
+/** Why a stop / cleanup failed, as the screen words it. */
+export type ProcErrorKind = 'gone' | 'unsupported' | 'offline' | 'failed'
+
+/** Map a refused ack's `reason` to {@link ProcErrorKind}. */
+export function procErrorKind(reason: string | null | undefined): ProcErrorKind {
+  switch (reason) {
+    case 'not_found':
+      return 'gone'
+    case 'not_allowed':
+    case 'unavailable':
+      return 'unsupported'
+    case 'host_ack_timeout':
+    case 'disconnected':
+    case 'connection_lost':
+      return 'offline'
+    default:
+      return 'failed'
+  }
 }

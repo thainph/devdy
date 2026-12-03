@@ -16,7 +16,7 @@ import type { ConnStatus } from '../connection'
 import ControllerSheet from './ControllerSheet.vue'
 import CountFilter, { type CountFilterOption } from './CountFilter.vue'
 import { useStoredChoice } from '../composables/useStoredChoice'
-import { formatRss, formatCpu, filterEntries, sortByRss, sortByCpu, strayCount, tabCounts, totalCpu, totalRss } from '@/lib/remoteProcs'
+import { formatRss, formatCpu, filterEntries, sortByRss, sortByCpu, strayIds, strayRss, tabCounts, totalCpu, totalRss } from '@/lib/remoteProcs'
 import type { ProcFilter } from '@/lib/remoteProcs'
 
 const props = defineProps<{
@@ -32,13 +32,15 @@ const props = defineProps<{
   killError: string | null
   /** True while cleanup_leftovers is in-flight. */
   cleaningUp: boolean
+  /** The Host stops single pids and cleans up leftovers (`processes_v2`). */
+  canManage: boolean
 }>()
 
 const emit = defineEmits<{
   refresh: []
   kill: [id: string]
   'kill-pid': [pid: number]
-  cleanup: []
+  cleanup: [ids: string[]]
   'open-session': [runId: string]
   'clear-error': []
 }>()
@@ -69,7 +71,8 @@ const visibleEntries = computed(() => {
 // ---- summary totals ----
 const totalCpuVal = computed(() => totalCpu(props.entries))
 const totalRssVal = computed(() => totalRss(props.entries))
-const strayCnt = computed(() => strayCount(props.entries))
+const strays = computed(() => strayIds(props.entries))
+const strayRssVal = computed(() => strayRss(props.entries))
 
 // ---- sparklines (simple SVG polyline from history arrays) ----
 function sparklinePath(values: number[], width = 60, height = 20): string {
@@ -107,6 +110,15 @@ function confirmKill(): void {
   if (!id) return
   confirmKillId.value = null
   emit('kill', id)
+}
+
+// ---- cleanup confirm: stops exactly the strays listed when it opened ----
+const confirmCleanupIds = ref<string[] | null>(null)
+
+function confirmCleanup(): void {
+  const ids = confirmCleanupIds.value
+  confirmCleanupIds.value = null
+  if (ids && ids.length > 0) emit('cleanup', ids)
 }
 
 // ---- per-pid kill confirm (tap-twice style: first tap arms, second fires) ----
@@ -230,21 +242,21 @@ const loading = ref(props.entries.length === 0 && props.status !== 'connected')
 
         <!-- Stray warning row -->
         <div
-          v-if="strayCnt > 0"
+          v-if="strays.length > 0"
           class="mt-3 flex items-center justify-between gap-2 rounded-lg bg-warning/10 px-3 py-2"
         >
           <span class="text-xs text-warning-foreground">
-            {{ t('controllerC3C5.processes.strayWarning', { count: strayCnt }) }}
+            {{ t('controllerC3C5.processes.strayWarning', { count: strays.length, ram: formatRss(strayRssVal) }) }}
           </span>
           <button
-            v-if="!cleaningUp"
+            v-if="canManage && !cleaningUp"
             type="button"
-            class="shrink-0 cursor-pointer text-xs font-medium text-destructive hover:underline"
-            @click="emit('cleanup')"
+            class="-my-2 h-11 shrink-0 cursor-pointer text-xs font-medium text-destructive hover:underline"
+            @click="confirmCleanupIds = [...strays]"
           >
             {{ t('controllerC3C5.processes.cleanupAll') }}
           </button>
-          <div v-else class="flex shrink-0 items-center gap-1 text-2xs text-subtle-foreground">
+          <div v-else-if="cleaningUp" class="flex shrink-0 items-center gap-1 text-2xs text-subtle-foreground">
             <Loader2 class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
             {{ t('controllerC3C5.processes.cleaningUp') }}
           </div>
@@ -383,25 +395,27 @@ const loading = ref(props.entries.length === 0 && props.status !== 'connected')
               </div>
 
               <!-- Per-pid stop button (tap-twice confirm) -->
-              <div
-                v-if="killingPids.has(proc.pid)"
-                class="flex shrink-0 items-center gap-1 text-2xs text-subtle-foreground"
-              >
-                <Loader2 class="h-3 w-3 animate-spin" :stroke-width="2" />
-              </div>
-              <button
-                v-else
-                type="button"
-                class="shrink-0 rounded-md px-2 py-1 text-2xs font-medium transition-colors cursor-pointer"
-                :class="
-                  armedPid === proc.pid
-                    ? 'bg-destructive/15 text-destructive'
-                    : 'text-subtle-foreground hover:text-destructive hover:bg-destructive/10'
-                "
-                @click.stop="handleKillPid(proc.pid)"
-              >
-                {{ armedPid === proc.pid ? t('controllerC3C5.processes.killPidConfirm').split('?')[0] + '?' : t('controllerC3C5.processes.killPid') }}
-              </button>
+              <template v-if="canManage">
+                <div
+                  v-if="killingPids.has(proc.pid)"
+                  class="flex shrink-0 items-center gap-1 text-2xs text-subtle-foreground"
+                >
+                  <Loader2 class="h-3 w-3 animate-spin" :stroke-width="2" />
+                </div>
+                <button
+                  v-else
+                  type="button"
+                  class="shrink-0 rounded-md px-2 py-1 text-2xs font-medium transition-colors cursor-pointer"
+                  :class="
+                    armedPid === proc.pid
+                      ? 'bg-destructive/15 text-destructive'
+                      : 'text-subtle-foreground hover:text-destructive hover:bg-destructive/10'
+                  "
+                  @click.stop="handleKillPid(proc.pid)"
+                >
+                  {{ armedPid === proc.pid ? t('controllerC3C5.processes.killPidArmed') : t('controllerC3C5.processes.killPid') }}
+                </button>
+              </template>
             </li>
           </ul>
         </li>
@@ -422,6 +436,25 @@ const loading = ref(props.entries.length === 0 && props.status !== 'connected')
           {{ t('controllerC3C5.processes.killConfirmAction') }}
         </Button>
         <Button variant="outline" class="h-11 w-full" @click="closeKillConfirm">
+          {{ t('controllerC3C5.processes.killCancel') }}
+        </Button>
+      </div>
+    </ControllerSheet>
+
+    <!-- Confirm cleanup sheet -->
+    <ControllerSheet
+      v-if="confirmCleanupIds !== null"
+      role="alertdialog"
+      :title="t('controllerC3C5.processes.cleanupConfirm', { count: confirmCleanupIds.length })"
+      :closable="false"
+      @close="confirmCleanupIds = null"
+    >
+      <p class="px-4 pb-3 text-sm text-muted-foreground">{{ t('controllerC3C5.processes.cleanupConfirmBody') }}</p>
+      <div class="grid gap-2 px-4 pb-2">
+        <Button variant="destructive" class="h-11 w-full" @click="confirmCleanup">
+          {{ t('controllerC3C5.processes.cleanupAll') }}
+        </Button>
+        <Button variant="outline" class="h-11 w-full" @click="confirmCleanupIds = null">
           {{ t('controllerC3C5.processes.killCancel') }}
         </Button>
       </div>

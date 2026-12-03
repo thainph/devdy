@@ -637,6 +637,8 @@
     "fetchedAt": "Updated {time}",
     "openIssue": "Open on GitHub",
     "createTodo": "Create tracking todo",
+    "todoCreated": "Tracking todo created.",
+    "todoFailed": "Could not create the todo: {reason}",
     "copyLink": "Copy link",
     "copied": "Copied",
     "milestone": "Milestone",

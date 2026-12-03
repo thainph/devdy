@@ -30,15 +30,29 @@
       "cpu": "CPU",
       "ram": "RAM"
     },
-    "strayWarning": "{count} stray processes",
+    "strayWarning": "Leftover processes are holding {ram}",
     "cleanupAll": "Clean up all",
     "openSession": "Open session",
     "stopGroup": "Stop group",
     "killPid": "Stop",
-    "killPidConfirm": "Stop this process?",
     "cleaningUp": "Cleaning up…",
     "noActive": "No active runs.",
     "noLeftover": "No leftover processes.",
-    "noOrphan": "No orphan processes."
+    "noOrphan": "No orphan processes.",
+    "killPidArmed": "Stop?",
+    "cleanupConfirm": "Clean up {count} leftover entries?",
+    "cleanupConfirmBody": "Their processes will be stopped. Anything that is running again by now is left alone.",
+    "errors": {
+      "message": "{action} {reason}",
+      "kill": "Couldn't stop the group.",
+      "killPid": "Couldn't stop the process.",
+      "cleanup": "Couldn't clean up.",
+      "reason": {
+        "gone": "It has already ended.",
+        "unsupported": "The desktop app does not allow it — update Devdy.",
+        "offline": "The desktop app did not answer.",
+        "failed": "Try again."
+      }
+    }
   }
 }
