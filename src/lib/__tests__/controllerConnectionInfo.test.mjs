@@ -24,7 +24,7 @@ describe('secondsSince', () => {
 
 describe('relayHost', () => {
   it('keeps the host (and port) of a WSS URL', () => {
-    assert.equal(relayHost('wss://relay.papay.vn/ws'), 'relay.papay.vn')
+    assert.equal(relayHost('wss://relay.example.com/ws'), 'relay.example.com')
     assert.equal(relayHost('wss://127.0.0.1:8443/ws'), '127.0.0.1:8443')
   })
 
