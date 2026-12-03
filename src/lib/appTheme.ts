@@ -7,7 +7,8 @@
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { invoke } from '@/lib/tauri'
 import { applySystemAccent } from '@/lib/systemAccent'
-import { tahoeBackgroundHex, tahoeTokens } from '@/lib/tahoePalette'
+import { tahoeBackgroundHex } from '@/lib/tahoePalette'
+import { createScheduleTimer, triggerCrossfade, writeResolvedAppearance } from '@/lib/appearanceDom'
 import {
   DEFAULT_CONTRAST,
   DEFAULT_SCHEDULE,
@@ -24,7 +25,7 @@ import {
   type Softness,
   type TahoeTone,
 } from '@/lib/appearanceContract'
-import { activeSlot, nextBoundary, parseSchedule } from '@/lib/appearanceSchedule'
+import { activeSlot, parseSchedule } from '@/lib/appearanceSchedule'
 import {
   FALLBACK_BG_DARK,
   FALLBACK_BG_LIGHT,
@@ -62,8 +63,7 @@ interface State {
 
 const state: State = readInitialState()
 let listening = false
-let scheduleTimer: ReturnType<typeof setTimeout> | null = null
-let crossfadeTimer: ReturnType<typeof setTimeout> | null = null
+const scheduleTimer = createScheduleTimer(() => applyFromState())
 let lastSlotStart: string | null = null
 let lastTokenKeys: Set<string> = new Set()
 
@@ -90,48 +90,6 @@ function readInitialState(): State {
   }
 }
 
-function ensureCrossfadeStyle(): void {
-  if (document.getElementById('appearance-crossfade-style')) return
-  const style = document.createElement('style')
-  style.id = 'appearance-crossfade-style'
-  style.textContent =
-    'html.appearance-crossfade,html.appearance-crossfade *{transition:background-color .4s,color .4s,border-color .4s!important}' +
-    '@media(prefers-reduced-motion:reduce){html.appearance-crossfade,html.appearance-crossfade *{transition:none!important}}'
-  document.head.appendChild(style)
-}
-
-function triggerCrossfade(): void {
-  ensureCrossfadeStyle()
-  const el = root()
-  if (crossfadeTimer) {
-    clearTimeout(crossfadeTimer)
-    el.classList.remove('appearance-crossfade')
-  }
-  el.classList.add('appearance-crossfade')
-  crossfadeTimer = setTimeout(() => {
-    el.classList.remove('appearance-crossfade')
-    crossfadeTimer = null
-  }, 400)
-}
-
-function clearScheduleTimer(): void {
-  if (scheduleTimer) {
-    clearTimeout(scheduleTimer)
-    scheduleTimer = null
-  }
-}
-
-function armScheduleTimer(): void {
-  clearScheduleTimer()
-  const now = new Date()
-  const boundary = nextBoundary(state.schedule, now)
-  const delay = Math.max(0, boundary.getTime() - now.getTime())
-  scheduleTimer = setTimeout(() => {
-    scheduleTimer = null
-    applyFromState()
-  }, delay)
-}
-
 function syncTransparency(): void {
   const on = resolveReduceTransparency(state.reduceTransparency, media(REDUCE_Q).matches, media(CONTRAST_Q).matches)
   root().dataset.reduceTransparency = on ? 'true' : 'false'
@@ -140,23 +98,8 @@ function syncTransparency(): void {
 /** Apply the resolved appearance to the DOM. */
 export function applyAppearance(resolved: ResolvedAppearance): void {
   const el = root()
-  el.classList.toggle('dark', resolved.dark)
-  el.style.colorScheme = resolved.dark ? 'dark' : 'light'
   el.setAttribute('data-theme', 'tahoe')
-  el.setAttribute('data-tone', resolved.tone)
-  el.setAttribute('data-softness', String(resolved.softness))
-  el.setAttribute('data-high-contrast', resolved.highContrast ? 'true' : 'false')
-
-  // Write Tahoe CSS tokens (palette worker implements tahoeTokens fully)
-  const tokens = tahoeTokens(resolved)
-  const newKeys = new Set(Object.keys(tokens))
-  for (const key of lastTokenKeys) {
-    if (!newKeys.has(key)) el.style.removeProperty(key)
-  }
-  for (const [prop, val] of Object.entries(tokens)) {
-    el.style.setProperty(prop, val)
-  }
-  lastTokenKeys = newKeys
+  lastTokenKeys = writeResolvedAppearance(el, resolved, lastTokenKeys)
 
   // System accent refits surfaces on every tone/softness/contrast change
   applySystemAccent('tahoe')
@@ -185,9 +128,9 @@ function applyFromState(): void {
     const isSlotChange = lastSlotStart !== null && lastSlotStart !== slot.start
     if (isSlotChange) triggerCrossfade()
     lastSlotStart = slot.start
-    armScheduleTimer()
+    scheduleTimer.arm(state.schedule)
   } else {
-    clearScheduleTimer()
+    scheduleTimer.clear()
     lastSlotStart = null
   }
 

@@ -59,7 +59,7 @@ function onBodyClick(e: MouseEvent): void {
         <b class="min-w-0 truncate text-[14.5px] font-semibold">{{ name }}</b>
         <span
           v-if="message.is_bot"
-          class="shrink-0 rounded bg-foreground/10 px-1 text-[10px] font-bold leading-4 text-muted-foreground"
+          class="shrink-0 rounded bg-foreground/10 px-1 text-2xs font-bold leading-4 text-muted-foreground"
         >{{ t('controller.slack.bot') }}</span>
         <small class="shrink-0 text-[11.5px] tabular-nums text-muted-foreground">{{ formatClock(message.posted_at) }}</small>
       </div>

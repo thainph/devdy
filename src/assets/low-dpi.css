@@ -13,8 +13,9 @@
  * re-evaluates live when the window moves between screens.
  *
  * Unlayered on purpose: it must beat the base layer, the theme skins and the
- * Tailwind utilities it adjusts. Imported by main.css only (the phone
- * Controller is always high-DPI).
+ * Tailwind utilities it adjusts. Imported by main.css and by the Remote
+ * Control web client (controller.css): phones never match, but the Controller
+ * also runs in desktop browsers, often on 1x external monitors.
  * ------------------------------------------------------------------------- */
 @media (max-resolution: 1.5dppx), (-webkit-max-device-pixel-ratio: 1.5) {
   body {

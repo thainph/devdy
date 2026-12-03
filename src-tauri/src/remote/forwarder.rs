@@ -827,8 +827,74 @@ pub(crate) async fn plan_usage_payload(db: &Db, bound_run_id: &str, refreshing: 
     }
 }
 
-/// Seal + send the desktop's theme + color palette so the Controller renders
-/// with the same look. Unset keys fall back to the desktop defaults.
+/// The settings the `appearance` frame mirrors. Saving any of them re-pushes
+/// the frame to every Controller ([`crate::remote::live_lists`]). Look
+/// preferences only — nothing secret.
+pub const APPEARANCE_SETTING_KEYS: &[&str] = &[
+    "theme",
+    "color_theme",
+    "tahoe_tone",
+    "tahoe_softness",
+    "increase_contrast",
+    "appearance_schedule",
+    "reduce_transparency",
+];
+
+/// The `appearance` frame for the stored settings (key → value). Unset or
+/// unknown values fall back to the desktop defaults.
+pub fn appearance_payload(stored: &HashMap<String, String>) -> StreamPayload {
+    use crate::commands::settings::{
+        normalize_color_theme, normalize_contrast_pref, normalize_tahoe_softness,
+        normalize_tahoe_tone,
+    };
+    let get = |key: &str| {
+        stored
+            .get(key)
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+            .unwrap_or("")
+    };
+    let theme = match get("theme") {
+        "" => "system",
+        v => v,
+    };
+    let schedule = serde_json::from_str::<serde_json::Value>(get("appearance_schedule"))
+        .ok()
+        .filter(|v| v.is_array());
+    let reduce_transparency = match get("reduce_transparency") {
+        v @ ("on" | "off") => v,
+        _ => "system",
+    };
+    StreamPayload::Appearance {
+        theme: theme.to_string(),
+        color_theme: normalize_color_theme(get("color_theme")),
+        tone: Some(normalize_tahoe_tone(get("tahoe_tone"))),
+        softness: normalize_tahoe_softness(get("tahoe_softness")).parse().ok(),
+        contrast: Some(normalize_contrast_pref(get("increase_contrast"))),
+        schedule,
+        reduce_transparency: Some(reduce_transparency.to_string()),
+    }
+}
+
+/// The stored values of [`APPEARANCE_SETTING_KEYS`].
+async fn stored_appearance(db: &Db) -> HashMap<String, String> {
+    let mut stored = HashMap::new();
+    for key in APPEARANCE_SETTING_KEYS {
+        let value = sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = ?")
+            .bind(key)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten();
+        if let Some(value) = value {
+            stored.insert(key.to_string(), value);
+        }
+    }
+    stored
+}
+
+/// Seal + send the desktop's look (light / dark mode, Tahoe tone, softness,
+/// contrast, schedule, reduce transparency) so the Controller renders the same.
 pub async fn send_appearance(
     db: &Db,
     session: &Session,
@@ -836,20 +902,7 @@ pub async fn send_appearance(
     out: &OutboundTx,
     seq: &SeqCounter,
 ) {
-    let read = |key: &'static str, fallback: &'static str| async move {
-        sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = ?")
-            .bind(key)
-            .fetch_optional(db)
-            .await
-            .ok()
-            .flatten()
-            .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| fallback.to_string())
-    };
-    let payload = StreamPayload::Appearance {
-        theme: read("theme", "system").await,
-        color_theme: crate::commands::settings::normalize_color_theme(&read("color_theme", "default").await),
-    };
+    let payload = appearance_payload(&stored_appearance(db).await);
     if let Some(env) = seal_stream(session, room_id, &payload, seq.next()) {
         let _ = out.send(env);
     }
@@ -1526,6 +1579,100 @@ mod tests {
     use super::*;
     use remote_e2e::Keypair;
     use std::io::Write;
+
+    fn stored(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn appearance_frame_carries_the_eye_comfort_settings() {
+        let payload = appearance_payload(&stored(&[
+            ("theme", "schedule"),
+            ("color_theme", "nord"),
+            ("tahoe_tone", "paper"),
+            ("tahoe_softness", "-2"),
+            ("increase_contrast", "on"),
+            ("appearance_schedule", r#"[{"start":"08:00","mode":"light","tone":"cool","softness":1}]"#),
+            ("reduce_transparency", "off"),
+            ("github_token_ref", "not-mirrored"),
+        ]));
+        let v = serde_json::to_value(&payload).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "kind": "appearance",
+                "theme": "schedule",
+                "color_theme": "tahoe",
+                "tone": "paper",
+                "softness": -2,
+                "contrast": "on",
+                "schedule": [{"start":"08:00","mode":"light","tone":"cool","softness":1}],
+                "reduce_transparency": "off",
+            })
+        );
+    }
+
+    #[test]
+    fn appearance_frame_defaults_unset_and_unknown_values() {
+        let payload = appearance_payload(&stored(&[
+            ("theme", "  "),
+            ("tahoe_tone", "warm"),
+            ("tahoe_softness", "7"),
+            ("increase_contrast", "maybe"),
+            ("appearance_schedule", "{not json"),
+            ("reduce_transparency", "sometimes"),
+        ]));
+        let v = serde_json::to_value(&payload).unwrap();
+        assert_eq!(v["theme"], "system");
+        assert_eq!(v["tone"], "neutral");
+        assert_eq!(v["softness"], 0);
+        assert_eq!(v["contrast"], "system");
+        assert_eq!(v["reduce_transparency"], "system");
+        // No usable schedule: the field is left out, the Controller uses its default.
+        assert!(v.get("schedule").is_none());
+
+        let empty = serde_json::to_value(appearance_payload(&HashMap::new())).unwrap();
+        assert_eq!(empty["theme"], "system");
+        assert!(empty.get("schedule").is_none());
+        let object = appearance_payload(&stored(&[("appearance_schedule", r#"{"start":"08:00"}"#)]));
+        assert!(serde_json::to_value(object).unwrap().get("schedule").is_none());
+    }
+
+    #[test]
+    fn appearance_frame_stays_readable_by_old_and_new_ends() {
+        // What an older Host sends still parses (the new fields are optional)…
+        let old: StreamPayload =
+            serde_json::from_str(r#"{"kind":"appearance","theme":"dark","color_theme":"tahoe"}"#).unwrap();
+        match old {
+            StreamPayload::Appearance { theme, tone, schedule, .. } => {
+                assert_eq!(theme, "dark");
+                assert!(tone.is_none() && schedule.is_none());
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        // …and the new frame keeps the two fields an older Controller requires.
+        let v = serde_json::to_value(appearance_payload(&HashMap::new())).unwrap();
+        assert!(v["theme"].is_string() && v["color_theme"].is_string());
+    }
+
+    #[test]
+    fn appearance_keys_are_the_ones_the_frame_reads() {
+        for key in ["theme", "tahoe_tone", "tahoe_softness", "increase_contrast", "appearance_schedule", "reduce_transparency"] {
+            assert!(APPEARANCE_SETTING_KEYS.contains(&key), "{key}");
+        }
+        // The desktop rewrites its window colors on every apply: not a look change.
+        assert!(!APPEARANCE_SETTING_KEYS.contains(&"tahoe_bg_light"));
+    }
+
+    #[tokio::test]
+    async fn appearance_reads_the_stored_settings() {
+        let db = list_db().await;
+        crate::commands::settings::set_setting(&db, "tahoe_tone", "cool").await.unwrap();
+        crate::commands::settings::set_setting(&db, "theme", "dark").await.unwrap();
+        let v = serde_json::to_value(appearance_payload(&stored_appearance(&db).await)).unwrap();
+        assert_eq!(v["tone"], "cool");
+        assert_eq!(v["theme"], "dark");
+    }
 
     fn test_session() -> Session {
         // Two ephemeral keypairs + a shared psk → a real session key. Both ends

@@ -574,11 +574,18 @@ export interface ProjectTogglesKind {
   claude_accounts: ClaudeAccountToggle[]
 }
 
-/** The desktop's theme (`light` / `dark` / `system`) + named color palette. */
+/** The desktop's theme (`light` / `dark` / `system` / `schedule`) + named color
+ *  palette. The rest is absent from an older Host (it only mirrors light / dark);
+ *  values are validated by `parseAppearance` (lib/controllerAppearance.ts). */
 export interface AppearanceKind {
   kind: 'appearance'
   theme: string
   color_theme: string
+  tone?: unknown
+  softness?: unknown
+  contrast?: unknown
+  schedule?: unknown
+  reduce_transparency?: unknown
 }
 
 /** One full note (`note_get`). */
@@ -1255,7 +1262,12 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
     }
     case 'appearance':
       return typeof o.theme === 'string' && typeof o.color_theme === 'string'
-        ? { kind: 'appearance', theme: o.theme, color_theme: o.color_theme }
+        ? {
+            kind: 'appearance',
+            theme: o.theme,
+            color_theme: o.color_theme,
+            ...pickDefined(o, ['tone', 'softness', 'contrast', 'schedule', 'reduce_transparency'] as const),
+          }
         : null
     case 'pr_inbox':
       return Array.isArray(o.items)
@@ -1476,6 +1488,13 @@ function toMentionInfo(v: unknown): MentionInfo | null {
 }
 
 /** A string, or null when absent / empty. */
+/** The listed fields of `o` that are present (an absent field stays absent). */
+function pickDefined<K extends string>(o: Record<string, unknown>, keys: readonly K[]): Partial<Record<K, unknown>> {
+  const out: Partial<Record<K, unknown>> = {}
+  for (const k of keys) if (o[k] !== undefined) out[k] = o[k]
+  return out
+}
+
 function optStr(x: unknown): string | null {
   return typeof x === 'string' && x ? x : null
 }

@@ -1,20 +1,21 @@
 <script setup lang="ts">
 /**
  * Setting → Giao diện: this phone's look — light / dark / system, either
- * following the desktop or picked here; one row per choice, like the other
+ * following the desktop (which may also be its time-of-day schedule) or
+ * picked here; one row per choice, like the other
  * Setting screens. The choice is stored on this device only (see
  * ../appearance.ts) — nothing goes to the Host.
  */
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Check } from 'lucide-vue-next'
-import { FOLLOW_HOST, THEME_MODES } from '@/lib/controllerAppearance'
+import { FOLLOW_HOST, THEME_MODES, type AppearanceOverride } from '@/lib/controllerAppearance'
 import { appearanceOverride, hostAppearance, setAppearanceOverride } from '../appearance'
 
 const { t } = useI18n()
 
 function modeLabel(mode: string): string {
-  const key = { light: 'themeLight', dark: 'themeDark', system: 'themeSystem' }[mode]
+  const key = { light: 'themeLight', dark: 'themeDark', system: 'themeSystem', schedule: 'themeSchedule' }[mode]
   return key ? t(`settings.general.${key}`) : mode
 }
 
@@ -23,12 +24,12 @@ function followLabel(value: string | undefined): string {
   return value ? t('controller.theme.followHostValue', { value: modeLabel(value) }) : t('controller.theme.followHost')
 }
 
-const modeOptions = computed(() => [
+const modeOptions = computed((): { value: AppearanceOverride['theme']; label: string }[] => [
   { value: FOLLOW_HOST, label: followLabel(hostAppearance.value?.theme) },
   ...THEME_MODES.map((m) => ({ value: m, label: modeLabel(m) })),
 ])
 
-function setMode(theme: string): void {
+function setMode(theme: AppearanceOverride['theme']): void {
   setAppearanceOverride({ theme })
 }
 </script>

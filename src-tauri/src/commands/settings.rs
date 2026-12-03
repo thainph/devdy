@@ -391,11 +391,14 @@ pub async fn resolve_default_engine(db: &Db) -> String {
 
 #[tauri::command]
 pub async fn update_setting(
+    app: tauri::AppHandle,
     db: State<'_, Db>,
     key: String,
     value: String,
 ) -> Result<(), String> {
-    set_setting(db.inner(), &key, &value).await
+    set_setting(db.inner(), &key, &value).await?;
+    crate::remote::live_lists::emit_setting_changed(&app, &key);
+    Ok(())
 }
 
 pub async fn set_setting(db: &Db, key: &str, value: &str) -> Result<(), String> {

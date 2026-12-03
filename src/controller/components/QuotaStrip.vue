@@ -88,10 +88,10 @@ function onClick(e: MouseEvent): void {
           class="inline-flex h-[18px] shrink-0 items-baseline gap-0.5 rounded-full px-1 leading-[18px]"
           :class="i.active && 'bg-primary/15'"
         >
-          <small class="text-[9.5px] font-semibold tracking-wide" :class="i.active ? 'text-primary' : 'text-muted-foreground'">
+          <small class="text-2xs font-semibold" :class="i.active ? 'text-primary' : 'text-muted-foreground'">
             {{ i.abbr }}
           </small>
-          <b class="font-semibold tabular-nums" :class="TONE_TEXT[i.tone]">{{ i.percent }}<i class="not-italic text-[9.5px] opacity-75">%</i></b>
+          <b class="font-semibold tabular-nums" :class="TONE_TEXT[i.tone]">{{ i.percent }}<i class="not-italic text-2xs opacity-75">%</i></b>
         </span>
       </button>
     </div>

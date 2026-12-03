@@ -537,12 +537,35 @@ pub enum StreamPayload {
         claude_accounts: Vec<ClaudeAccountToggle>,
     },
     /// The desktop's look (Settings → Appearance) so the Controller renders
-    /// with the same palette. Pushed on pairing.
+    /// with the same palette. Pushed on pairing and again whenever one of
+    /// [`crate::remote::forwarder::APPEARANCE_SETTING_KEYS`] changes.
+    ///
+    /// Everything after `color_theme` was added later: an older Controller
+    /// ignores it, and a Controller that gets no `tone` treats the Host as one
+    /// that only mirrors light / dark.
     Appearance {
-        /// `light` / `dark` / `system`.
+        /// `light` / `dark` / `system` / `schedule` (an older Controller shows
+        /// `schedule` as `system`).
         theme: String,
         /// The named palette (`default`, …).
         color_theme: String,
+        /// Tahoe tone: `cool` / `neutral` / `paper`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tone: Option<String>,
+        /// Softness step, -2 (crisp) ..= 2 (soft).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        softness: Option<i8>,
+        /// Increase contrast: `system` / `on` / `off`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contrast: Option<String>,
+        /// The time-of-day slots `theme: schedule` follows (the stored
+        /// `appearance_schedule` array, as is; the Controller validates it).
+        /// Absent when none is stored or it is not an array.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schedule: Option<serde_json::Value>,
+        /// Reduce transparency: `system` / `on` / `off`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reduce_transparency: Option<String>,
     },
     /// One full note (`note_get`).
     Note { note: NoteInfo },

@@ -158,3 +158,11 @@ test('appearance needs both fields', () => {
   })
   assert.equal(parseStreamPayload({ kind: 'appearance', theme: 'dark' }), null)
 })
+
+test('appearance passes the newer Host fields through for the appearance parser', () => {
+  const frame = {
+    kind: 'appearance', theme: 'schedule', color_theme: 'tahoe', tone: 'paper', softness: 1,
+    contrast: 'on', schedule: [{ start: '08:00', mode: 'dark' }], reduce_transparency: 'off',
+  }
+  assert.deepEqual(parseStreamPayload({ ...frame, extra: 1 }), frame)
+})

@@ -1,6 +1,7 @@
 //! Live run / project lists: re-push them to a Controller whenever the desktop
 //! changes what they show or their order (pin, rename, delete, project
-//! reorder …), so the phone's run browser never lags behind the desktop.
+//! reorder …), so the phone's run browser never lags behind the desktop. The
+//! desktop's look (the `appearance` frame) rides the same listener.
 //!
 //! Same shape as the live todo list ([`crate::remote::focus::start_live_todos`]):
 //! one app-wide listener per session, bursts coalesced, the task holding only a
@@ -11,13 +12,15 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Listener};
 
-use crate::remote::forwarder::{send_project_list, send_run_list};
+use crate::remote::forwarder::{send_appearance, send_project_list, send_run_list};
 use crate::remote::handler::HandlerCtx;
 
 /// A run was added, removed, renamed or (un)pinned on the Host.
 pub const RUNS_CHANGED_EVENT: &str = "runs:list_changed";
 /// A project was added, removed, renamed or reordered on the Host.
 pub const PROJECTS_CHANGED_EVENT: &str = "projects:list_changed";
+/// One of [`crate::remote::forwarder::APPEARANCE_SETTING_KEYS`] was saved.
+pub const APPEARANCE_CHANGED_EVENT: &str = "appearance:changed";
 
 /// Coalesces a burst (e.g. "Clear all" deleting many runs) into one push.
 const LIVE_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -27,18 +30,27 @@ pub fn emit_runs_changed(app: &AppHandle) {
     let _ = app.emit(RUNS_CHANGED_EVENT, ());
 }
 
+/// Tell every Remote Control session the desktop's look changed, when `key`
+/// is one the `appearance` frame mirrors.
+pub fn emit_setting_changed(app: &AppHandle, key: &str) {
+    if crate::remote::forwarder::APPEARANCE_SETTING_KEYS.contains(&key) {
+        let _ = app.emit(APPEARANCE_CHANGED_EVENT, ());
+    }
+}
+
 /// What a burst of change events owes the Controller.
 #[derive(Default, Clone, Copy)]
 struct Due {
     runs: bool,
     projects: bool,
+    appearance: bool,
 }
 
 /// The listeners of one session and the task that turns them into pushes.
 /// Dropped with the session's [`HandlerCtx`].
 pub struct LiveLists {
     app: AppHandle,
-    listeners: [tauri::EventId; 2],
+    listeners: [tauri::EventId; 3],
     task: tokio::task::AbortHandle,
 }
 
@@ -55,11 +67,16 @@ pub fn start_live_lists(ctx: &Arc<HandlerCtx>) {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Due>();
     let runs_tx = tx.clone();
     let runs = ctx.app.listen_any(RUNS_CHANGED_EVENT, move |_| {
-        let _ = runs_tx.send(Due { runs: true, projects: false });
+        let _ = runs_tx.send(Due { runs: true, ..Due::default() });
     });
+    let projects_tx = tx.clone();
     let projects = ctx.app.listen_any(PROJECTS_CHANGED_EVENT, move |_| {
         // Runs carry their project's name, so a rename re-sends them too.
-        let _ = tx.send(Due { runs: true, projects: true });
+        let _ = projects_tx.send(Due { runs: true, projects: true, ..Due::default() });
+    });
+    // A slider drag saves softness step by step: the debounce sends the last.
+    let appearance = ctx.app.listen_any(APPEARANCE_CHANGED_EVENT, move |_| {
+        let _ = tx.send(Due { appearance: true, ..Due::default() });
     });
     let weak = Arc::downgrade(ctx);
     let task = tokio::spawn(async move {
@@ -69,8 +86,12 @@ pub fn start_live_lists(ctx: &Arc<HandlerCtx>) {
             while let Ok(more) = rx.try_recv() {
                 due.runs |= more.runs;
                 due.projects |= more.projects;
+                due.appearance |= more.appearance;
             }
             let Some(ctx) = weak.upgrade() else { break };
+            if due.appearance {
+                send_appearance(&ctx.db, &ctx.session, &ctx.room_id, &ctx.out, &ctx.seq).await;
+            }
             if due.projects {
                 send_project_list(&ctx.db, &ctx.session, &ctx.room_id, &ctx.out, &ctx.seq).await;
             }
@@ -89,7 +110,7 @@ pub fn start_live_lists(ctx: &Arc<HandlerCtx>) {
     });
     let _ = ctx.live_lists.set(LiveLists {
         app: ctx.app.clone(),
-        listeners: [runs, projects],
+        listeners: [runs, projects, appearance],
         task: task.abort_handle(),
     });
 }

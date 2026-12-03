@@ -11,6 +11,11 @@
 @source "../components/ui";
 @source "../lib";
 @import "../assets/base.css";
+/* Same as the desktop: 1x screens (a desktop browser on an external monitor),
+ * then Reduce transparency / Increase contrast / forced colors (data-reduce-
+ * transparency is set by ./appearance.ts). Controller-only glass is in skin.css. */
+@import "../assets/low-dpi.css";
+@import "../assets/accessibility.css";
 
 /* Pinch zoom stays allowed (controller.html's viewport), so iOS would also zoom
  * into any focused field set under 16px. Touch screens get 16px fields instead.
