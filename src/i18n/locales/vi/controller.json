@@ -640,13 +640,52 @@
     "retry": "Thử lại",
     "refresh": "Làm mới",
     "fetchedAt": "Cập nhật lúc {time}",
-    "openIssue": "Mở trên GitHub/GitLab",
+    "openIssue": "Mở trên GitHub",
+    "createTodo": "Tạo todo theo dõi",
+    "copyLink": "Sao chép link",
+    "copied": "Đã sao chép",
     "risk": "Rủi ro",
     "issues": "Issue",
     "milestone": "Milestone",
     "dueDate": "Hạn",
     "open": "mở",
     "closed": "đã đóng",
+    "noMilestone": "Không có milestone",
+    "unassigned": "Chưa giao",
+    "mode": {
+      "milestone": "Milestone",
+      "issue": "Issue"
+    },
+    "group": {
+      "byPerson": "Theo người",
+      "byProject": "Theo project"
+    },
+    "status": {
+      "overdue": "Trễ hạn",
+      "due-soon": "Sắp hạn",
+      "not-started": "Chưa bắt đầu",
+      "stale": "Lâu không cập nhật",
+      "no-deadline": "Không hạn",
+      "on-track": "Đúng tiến độ"
+    },
+    "milestoneHealth": {
+      "overdue": "Trễ hạn",
+      "lag": "Chậm tiến độ",
+      "at-risk": "Có rủi ro",
+      "due-soon": "Sắp hạn",
+      "on-track": "Đúng tiến độ",
+      "no-due": "Chưa có hạn",
+      "done": "Hoàn thành"
+    },
+    "xOfY": "{x}/{y}",
+    "doneCount": "{n} xong",
+    "lateIssues": "{n} trễ",
+    "noIssues": "Không có issue nào",
+    "assignee": "Người thực hiện",
+    "project": "Project",
+    "boardStatus": "Trạng thái board",
+    "lastUpdated": "Cập nhật",
+    "subIssues": "{done}/{total} sub-issue xong",
     "health": {
       "done": "xong",
       "noDue": "chưa có hạn",

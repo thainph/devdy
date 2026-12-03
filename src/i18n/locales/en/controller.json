@@ -640,13 +640,52 @@
     "retry": "Retry",
     "refresh": "Refresh",
     "fetchedAt": "Updated {time}",
-    "openIssue": "Open on GitHub/GitLab",
+    "openIssue": "Open on GitHub",
+    "createTodo": "Create tracking todo",
+    "copyLink": "Copy link",
+    "copied": "Copied",
     "risk": "Risk",
     "issues": "Issues",
     "milestone": "Milestone",
     "dueDate": "Due",
     "open": "open",
     "closed": "closed",
+    "noMilestone": "No milestone",
+    "unassigned": "Unassigned",
+    "mode": {
+      "milestone": "Milestone",
+      "issue": "Issue"
+    },
+    "group": {
+      "byPerson": "By person",
+      "byProject": "By project"
+    },
+    "status": {
+      "overdue": "Overdue",
+      "due-soon": "Due soon",
+      "not-started": "Not started",
+      "stale": "Stale",
+      "no-deadline": "No deadline",
+      "on-track": "On track"
+    },
+    "milestoneHealth": {
+      "overdue": "Overdue",
+      "lag": "Lagging",
+      "at-risk": "At risk",
+      "due-soon": "Due soon",
+      "on-track": "On track",
+      "no-due": "No due date",
+      "done": "Done"
+    },
+    "xOfY": "{x}/{y}",
+    "doneCount": "{n} done",
+    "lateIssues": "{n} late",
+    "noIssues": "No open issues",
+    "assignee": "Assignee",
+    "project": "Project",
+    "boardStatus": "Board status",
+    "lastUpdated": "Updated",
+    "subIssues": "{done}/{total} sub-issues done",
     "health": {
       "done": "done",
       "noDue": "no due",

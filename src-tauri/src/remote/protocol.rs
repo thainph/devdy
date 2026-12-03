@@ -615,7 +615,17 @@ pub enum StreamPayload {
     // ---- Delivery Radar ([`FEATURE_RADAR`]) ----
     /// Saved board snapshots for the requested projects. Sent in response to
     /// `radar_list`; snapshots are written by the desktop radar window.
-    Radar { snapshots: Vec<RadarSnapshotWire> },
+    Radar {
+        snapshots: Vec<RadarSnapshotWire>,
+        /// Desktop done rules (stages, testers, hidden, hideUnassigned).
+        /// Absent from older Hosts — the phone falls back to defaults.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        done_rules: Option<serde_json::Value>,
+        /// Desktop classification thresholds (dueSoonDays, staleDays, milestoneLagPct).
+        /// Absent from older Hosts.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thresholds: Option<serde_json::Value>,
+    },
     // ---- GitHub Mentions ([`FEATURE_MENTIONS`]) ----
     /// The user's GitHub mentions from the Host's cache. Pushed on
     /// `mentions_list` and after every fetch.

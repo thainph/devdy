@@ -298,6 +298,10 @@ export interface RunStoreState {
   planReceivedAt: number
   /** Delivery Radar snapshots, refreshed on demand via `radar_list`. Null until first loaded. */
   radarSnapshots: RadarSnapshotWire[] | null
+  /** Desktop done rules included in the last `radar` frame; null = Host did not send them. */
+  radarDoneRules: unknown | null
+  /** Desktop thresholds included in the last `radar` frame; null = Host did not send them. */
+  radarThresholds: unknown | null
   /** Background process snapshot from the Host (`process_list`). */
   processList: RemoteProcEntry[]
 }
@@ -336,6 +340,8 @@ export function createRunStore(opts: { cache?: HistoryCache } = {}) {
     planRefreshing: false,
     planReceivedAt: 0,
     radarSnapshots: null,
+    radarDoneRules: null,
+    radarThresholds: null,
     processList: [],
   })
 
@@ -602,6 +608,8 @@ export function createRunStore(opts: { cache?: HistoryCache } = {}) {
         break
       case 'radar':
         state.radarSnapshots = payload.snapshots
+        state.radarDoneRules = payload.doneRules ?? null
+        state.radarThresholds = payload.thresholds ?? null
         break
     }
   }
@@ -962,6 +970,8 @@ export function createRunStore(opts: { cache?: HistoryCache } = {}) {
     state.codexWindows = null
     state.planRefreshing = false
     state.radarSnapshots = null
+    state.radarDoneRules = null
+    state.radarThresholds = null
   }
 
   return {
