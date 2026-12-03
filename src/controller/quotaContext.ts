@@ -9,9 +9,12 @@ import { computed, onScopeDispose, ref, watch, type ComputedRef, type InjectionK
 import {
   hasQuotaData,
   noteQuotaSamples,
+  quotaRefreshStep,
   quotaAccounts,
   type QuotaAccountView,
   type QuotaInput,
+  type QuotaRefreshEvent,
+  type QuotaRefreshPhase,
 } from '@/lib/controllerQuota'
 import type { QuotaSample } from '@/lib/runtimeDashboard'
 import type { SendCommand } from './dataStore'
@@ -79,26 +82,31 @@ export function createQuotaContext(state: PlanState, engine: () => string | null
     },
   )
 
-  const requested = ref(false)
+  const phase = ref<QuotaRefreshPhase>('idle')
+  const requested = computed(() => phase.value !== 'idle')
   let timeout: ReturnType<typeof setTimeout> | null = null
-  function settle(): void {
-    requested.value = false
-    if (timeout) clearTimeout(timeout)
-    timeout = null
+  function step(ev: QuotaRefreshEvent): void {
+    phase.value = quotaRefreshStep(phase.value, ev)
+    if (phase.value === 'idle' && timeout) {
+      clearTimeout(timeout)
+      timeout = null
+    }
   }
-  // The Host's answer: a frame that is not still probing ends the request.
+  // Only a frame after the ack can end a refresh that is probing.
   watch(
     () => state.planReceivedAt,
-    () => {
-      if (requested.value && !state.planRefreshing) settle()
-    },
+    () => step({ kind: 'frame', refreshing: state.planRefreshing }),
   )
 
   function refresh(): void {
     if (requested.value || state.planRefreshing) return
-    if (!send(listPlanUsageCmd(true))) return
-    requested.value = true
-    timeout = setTimeout(settle, REFRESH_TIMEOUT_MS)
+    const sent = send(listPlanUsageCmd(true), (ok) => step({ kind: 'ack', ok, refreshing: state.planRefreshing }))
+    if (!sent) return
+    phase.value = 'sent'
+    timeout = setTimeout(() => {
+      timeout = null
+      phase.value = 'idle'
+    }, REFRESH_TIMEOUT_MS)
   }
 
   onScopeDispose(() => {

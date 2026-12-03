@@ -300,3 +300,23 @@ export function noteQuotaSamples(
   }
   return next
 }
+
+/**
+ * Where a quota Refresh stands. `sent`: waiting for the Host's ack, which it
+ * sends right after its first (stored-snapshot) frame, so frames before it —
+ * a post-turn push, say — say nothing about this request. `probing`: that
+ * first frame said the Host is probing; the next frame that no longer says so
+ * carries the fresh numbers.
+ */
+export type QuotaRefreshPhase = 'idle' | 'sent' | 'probing'
+
+export type QuotaRefreshEvent =
+  /** The ack; `refreshing` is what the latest frame (the reply's) said. */
+  | { kind: 'ack'; ok: boolean; refreshing: boolean }
+  | { kind: 'frame'; refreshing: boolean }
+
+export function quotaRefreshStep(phase: QuotaRefreshPhase, ev: QuotaRefreshEvent): QuotaRefreshPhase {
+  if (phase === 'sent' && ev.kind === 'ack') return ev.ok && ev.refreshing ? 'probing' : 'idle'
+  if (phase === 'probing' && ev.kind === 'frame' && !ev.refreshing) return 'idle'
+  return phase
+}

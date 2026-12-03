@@ -12,6 +12,7 @@ mod gitlab;
 mod http;
 mod inbox_api;
 mod item_links;
+mod plan_probe;
 mod pr_inbox;
 mod preview_server;
 mod procs;

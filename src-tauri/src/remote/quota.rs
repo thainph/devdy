@@ -3,30 +3,18 @@
 //! The Controller asks on connect and from its quota sheet's Refresh button.
 //! The Host answers at once with the stored snapshot, and — when a probe is
 //! worth it — re-runs the same idle `/usage` / Codex rate-limit probes the
-//! desktop's badge uses, then sends the result in a second frame. Probes spawn
-//! a CLI process, so [`ProbeGate`] keeps them rare: one at a time per account,
-//! not again soon after a success, and backing off after a failure. Nothing about the probe (paths, errors, tokens)
-//! reaches the Controller: it only sees the numbers.
+//! desktop's badge uses, then sends the result in a second frame. Those probes
+//! share one rate limit with the desktop's ([`crate::plan_probe`]). Nothing
+//! about the probe (paths, errors, tokens) reaches the Controller: it only
+//! sees the numbers.
 
 use crate::db::Db;
+use crate::plan_probe;
 use crate::remote::forwarder::{send_plan_usage_frame, SeqCounter};
 use crate::remote::outbound::OutboundTx;
 use remote_e2e::Session;
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 use tauri::AppHandle;
-
-/// No new probe this soon after a successful one, even when asked.
-pub const MIN_GAP_FORCED: Duration = Duration::from_secs(30);
-/// …and without the user asking (on connect), this soon. The phone reconnects
-/// on every return to the app, and a snapshot counts as stale after only two
-/// minutes, so this — not staleness — is what bounds automatic probes.
-pub const MIN_GAP_AUTO: Duration = Duration::from_secs(600);
-/// After a failed probe, wait this long before an automatic retry (longer
-/// than [`MIN_GAP_AUTO`]: a probe that failed likely fails again — no CLI, an
-/// API-key login). A tap still only waits [`MIN_GAP_FORCED`].
-pub const FAIL_BACKOFF: Duration = Duration::from_secs(900);
 
 /// Which probe to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,49 +29,9 @@ impl ProbeTarget {
     pub fn key(&self) -> String {
         match self {
             ProbeTarget::Claude(id) => crate::commands::stats::claude_plan_usage_key(id.as_deref()),
-            ProbeTarget::Codex => "plan_usage_codex".to_string(),
+            ProbeTarget::Codex => crate::commands::stats::CODEX_PLAN_USAGE_KEY.to_string(),
         }
     }
-}
-
-/// Rate limit over probes, shared by every Controller room.
-#[derive(Debug, Default)]
-pub struct ProbeGate {
-    inflight: HashSet<String>,
-    /// Last finished probe per key: when, and whether it succeeded.
-    last: HashMap<String, (Instant, bool)>,
-}
-
-impl ProbeGate {
-    /// Claim a probe of `key` (it is then in flight until [`finish`](Self::finish)),
-    /// or refuse: one already runs, or one ran too recently.
-    pub fn admit(&mut self, key: &str, now: Instant, forced: bool) -> bool {
-        if self.inflight.contains(key) {
-            return false;
-        }
-        if let Some((at, ok)) = self.last.get(key) {
-            let gap = match (ok, forced) {
-                (_, true) => MIN_GAP_FORCED,
-                (true, false) => MIN_GAP_AUTO,
-                (false, false) => FAIL_BACKOFF,
-            };
-            if now.saturating_duration_since(*at) < gap {
-                return false;
-            }
-        }
-        self.inflight.insert(key.to_string());
-        true
-    }
-
-    pub fn finish(&mut self, key: &str, now: Instant, ok: bool) {
-        self.inflight.remove(key);
-        self.last.insert(key.to_string(), (now, ok));
-    }
-}
-
-fn gate() -> &'static Mutex<ProbeGate> {
-    static GATE: OnceLock<Mutex<ProbeGate>> = OnceLock::new();
-    GATE.get_or_init(|| Mutex::new(ProbeGate::default()))
 }
 
 /// Whether a target is worth probing without the user asking: no data yet,
@@ -127,7 +75,9 @@ pub struct Reply {
 }
 
 /// Answer a `list_plan_usage`: the stored numbers now, then — if any probe
-/// was admitted — fresh ones once the probes finish.
+/// may run — fresh ones once the probes finish. The gate is only asked here
+/// (a probe claims it itself), so a desktop refresh racing in just means that
+/// probe returns the stored snapshot and the second frame repeats it.
 pub async fn refresh_and_send(app: &AppHandle, reply: Reply, forced: bool) {
     let mut admitted = Vec::new();
     for t in targets(&reply.db).await {
@@ -135,7 +85,7 @@ pub async fn refresh_and_send(app: &AppHandle, reply: Reply, forced: bool) {
         if !forced && !needs_probe(&crate::commands::stats::plan_windows_status(&reply.db, &key).await) {
             continue;
         }
-        if gate().lock().unwrap_or_else(|e| e.into_inner()).admit(&key, Instant::now(), forced) {
+        if plan_probe::would_admit(&key, forced) {
             admitted.push(t);
         }
     }
@@ -151,16 +101,14 @@ pub async fn refresh_and_send(app: &AppHandle, reply: Reply, forced: bool) {
         for t in admitted {
             let result = match &t {
                 ProbeTarget::Claude(id) => {
-                    crate::commands::stats::probe_claude_plan_usage(&app, &reply.db, id.as_deref()).await
+                    crate::commands::stats::probe_claude_plan_usage(&app, &reply.db, id.as_deref(), forced).await
                 }
-                ProbeTarget::Codex => crate::commands::stats::probe_codex_plan_usage(&app, &reply.db).await,
+                ProbeTarget::Codex => crate::commands::stats::probe_codex_plan_usage(&app, &reply.db, forced).await,
             };
-            let ok = result.is_ok();
-            if !ok {
+            if result.is_err() {
                 // The reason may name local paths: log the kind only.
                 tracing::info!(event = "remote_plan_probe_failed", provider = if t == ProbeTarget::Codex { "codex" } else { "claude" });
             }
-            gate().lock().unwrap_or_else(|e| e.into_inner()).finish(&t.key(), Instant::now(), ok);
         }
         send_plan_usage_frame(&reply.db, &reply.session, &reply.room_id, &reply.out, &reply.seq, &reply.run_id, false)
             .await;
@@ -171,34 +119,6 @@ pub async fn refresh_and_send(app: &AppHandle, reply: Reply, forced: bool) {
 mod tests {
     use super::*;
     use crate::commands::stats::{PlanWindowStatus, PlanWindowsStatus};
-
-    #[test]
-    fn one_probe_per_account_at_a_time() {
-        let t0 = Instant::now();
-        let mut g = ProbeGate::default();
-        assert!(g.admit("plan_usage:a", t0, true));
-        assert!(!g.admit("plan_usage:a", t0, true), "already in flight");
-        assert!(g.admit("plan_usage:b", t0, true), "accounts are independent");
-        g.finish("plan_usage:a", t0, true);
-        assert!(!g.admit("plan_usage:a", t0 + Duration::from_secs(10), true), "just refreshed");
-        assert!(g.admit("plan_usage:a", t0 + MIN_GAP_FORCED, true));
-    }
-
-    #[test]
-    fn automatic_refreshes_wait_longer_and_back_off_after_a_failure() {
-        let t0 = Instant::now();
-        let mut g = ProbeGate::default();
-        assert!(g.admit("k", t0, false), "never probed");
-        g.finish("k", t0, true);
-        assert!(!g.admit("k", t0 + MIN_GAP_FORCED, false));
-        assert!(g.admit("k", t0 + MIN_GAP_AUTO, false));
-        g.finish("k", t0 + MIN_GAP_AUTO, false);
-        let failed = t0 + MIN_GAP_AUTO;
-        assert!(!g.admit("k", failed + MIN_GAP_AUTO, false), "backing off after a failure");
-        assert!(g.admit("k", failed + MIN_GAP_FORCED, true), "a tap retries sooner");
-        g.finish("k", failed + MIN_GAP_FORCED, false);
-        assert!(g.admit("k", failed + MIN_GAP_FORCED + FAIL_BACKOFF, false));
-    }
 
     #[test]
     fn only_missing_or_stale_numbers_are_probed_unasked() {

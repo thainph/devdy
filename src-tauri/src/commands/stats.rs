@@ -619,16 +619,20 @@ pub async fn refresh_plan_usage(
     db: State<'_, Db>,
     account_id: Option<String>,
 ) -> Result<Option<PlanUsage>, String> {
-    probe_claude_plan_usage(&app, db.inner(), account_id.as_deref()).await
+    probe_claude_plan_usage(&app, db.inner(), account_id.as_deref(), true).await
 }
 
 /// The `/usage` probe behind [`refresh_plan_usage`], callable off the command
 /// path (Remote Control's quota refresh). `account_id` = that managed account,
-/// else the default one.
+/// else the default one. Every caller shares one rate limit
+/// ([`crate::plan_probe`]): when it refuses (a probe of this account is in
+/// flight or just ran), the stored snapshot is returned without probing.
+/// `forced`: the user asked, rather than an automatic refresh.
 pub async fn probe_claude_plan_usage(
     app: &AppHandle,
     db: &Db,
     account_id: Option<&str>,
+    forced: bool,
 ) -> Result<Option<PlanUsage>, String> {
     let rows = sqlx::query("SELECT key, value FROM settings")
         .fetch_all(db)
@@ -674,6 +678,12 @@ pub async fn probe_claude_plan_usage(
         account_id,
     )
     .await?;
+    // The idle probe runs on the resolved account (requested or default), so its
+    // snapshot lands under that account's key (or the global key when none).
+    let plan_usage_key = claude_plan_usage_key(claude_account.as_ref().map(|a| a.id.as_str()));
+    let Some(claim) = crate::plan_probe::claim(&plan_usage_key, forced) else {
+        return load_plan_usage_key(db, &plan_usage_key).await;
+    };
     apply_claude_config_dir(&mut cmd, claude_account.as_ref().map(|a| a.config_dir.as_str()));
     cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -703,9 +713,6 @@ pub async fn probe_claude_plan_usage(
     stdin.flush().await.map_err(|e| format!("flush usage probe: {}", e))?;
 
     let db_pool = db.clone();
-    // The idle probe runs on the resolved account (requested or default), so its
-    // snapshot lands under that account's key (or the global key when none).
-    let plan_usage_key = claude_plan_usage_key(claude_account.as_ref().map(|a| a.id.as_str()));
     let read_usage = async {
         while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
@@ -759,13 +766,15 @@ pub async fn probe_claude_plan_usage(
     }
     let _ = child.kill().await;
 
-    match outcome {
+    let result = match outcome {
         // Return the snapshot of the account actually probed, not the default's.
         Ok(Ok(true)) => load_plan_usage_key(db, &plan_usage_key).await,
         Ok(Ok(false)) => Err("usage probe completed without a fresh usage snapshot".to_string()),
         Ok(Err(e)) => Err(e),
         Err(_) => Err("usage probe timed out".to_string()),
-    }
+    };
+    claim.finish(result.is_ok());
+    result
 }
 
 /// Probe Codex now for fresh plan rate-limits via the app-server
@@ -777,12 +786,16 @@ pub async fn refresh_codex_plan_usage(
     app: AppHandle,
     db: State<'_, Db>,
 ) -> Result<Option<PlanUsage>, String> {
-    probe_codex_plan_usage(&app, db.inner()).await
+    probe_codex_plan_usage(&app, db.inner(), true).await
 }
 
 /// The Codex rate-limit probe behind [`refresh_codex_plan_usage`], callable off
-/// the command path.
-pub async fn probe_codex_plan_usage(app: &AppHandle, db: &Db) -> Result<Option<PlanUsage>, String> {
+/// the command path. Shares the probe rate limit like
+/// [`probe_claude_plan_usage`] (refused → the stored snapshot).
+pub async fn probe_codex_plan_usage(app: &AppHandle, db: &Db, forced: bool) -> Result<Option<PlanUsage>, String> {
+    let Some(claim) = crate::plan_probe::claim(CODEX_PLAN_USAGE_KEY, forced) else {
+        return load_plan_usage_key(db, CODEX_PLAN_USAGE_KEY).await;
+    };
     let rows = sqlx::query("SELECT key, value FROM settings")
         .fetch_all(db)
         .await
@@ -871,13 +884,18 @@ pub async fn probe_codex_plan_usage(app: &AppHandle, db: &Db) -> Result<Option<P
     }
     let _ = child.kill().await;
 
-    match outcome {
-        Ok(Ok(true)) => load_plan_usage_key(db, "plan_usage_codex").await,
+    let result = match outcome {
+        Ok(Ok(true)) => load_plan_usage_key(db, CODEX_PLAN_USAGE_KEY).await,
         Ok(Ok(false)) => Err("codex usage probe completed without a fresh usage snapshot".to_string()),
         Ok(Err(e)) => Err(e),
         Err(_) => Err("codex usage probe timed out".to_string()),
-    }
+    };
+    claim.finish(result.is_ok());
+    result
 }
+
+/// The Codex snapshot key (also its probe gate key).
+pub const CODEX_PLAN_USAGE_KEY: &str = "plan_usage_codex";
 
 /// A single plan window resolved from the latest `/usage` snapshot: its
 /// utilization plus the freshness/rollover metadata needed by both the badge

@@ -752,7 +752,9 @@ pub async fn send_plan_usage(
 }
 
 /// [`send_plan_usage`], saying whether a fresh probe is still under way
-/// (`refreshing`: another frame follows once it is done).
+/// (`refreshing`: another frame follows once it is done). Any frame sent while
+/// a probe runs (a post-turn push, say) says so too, so the phone's Refresh
+/// only ends on the numbers that follow the probe.
 pub async fn send_plan_usage_frame(
     db: &Db,
     session: &Session,
@@ -821,7 +823,7 @@ pub(crate) async fn plan_usage_payload(db: &Db, bound_run_id: &str, refreshing: 
         claude_accounts,
         claude_windows: serde_json::to_value(&claude_windows).ok(),
         codex_windows: serde_json::to_value(&codex_windows).ok(),
-        refreshing,
+        refreshing: refreshing || crate::plan_probe::any_inflight(),
     }
 }
 

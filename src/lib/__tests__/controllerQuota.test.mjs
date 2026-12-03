@@ -10,6 +10,7 @@ import {
   noteQuotaSamples,
   quotaAccounts,
   quotaPill,
+  quotaRefreshStep,
   sortByHeadroom,
   windowTone,
   worstTone,
@@ -157,4 +158,23 @@ test('the 5-hour forecast uses the window pace and remembered samples', () => {
   // Same reading half an hour later: flat pace, safe.
   const flat = quotaAccounts(input(), NOW, samples)[0]
   assert.equal(flat.forecast.kind, 'safe')
+})
+
+test('a refresh ignores frames before its ack and ends on the first non-probing frame after', () => {
+  let p = 'sent'
+  p = quotaRefreshStep(p, { kind: 'frame', refreshing: false })
+  assert.equal(p, 'sent', 'a post-turn push before the reply does not end it')
+  p = quotaRefreshStep(p, { kind: 'ack', ok: true, refreshing: true })
+  assert.equal(p, 'probing')
+  p = quotaRefreshStep(p, { kind: 'frame', refreshing: true })
+  assert.equal(p, 'probing', 'a frame sent while the Host still probes')
+  p = quotaRefreshStep(p, { kind: 'frame', refreshing: false })
+  assert.equal(p, 'idle')
+})
+
+test('a refresh the Host did not probe for, or refused, ends at the ack', () => {
+  assert.equal(quotaRefreshStep('sent', { kind: 'ack', ok: true, refreshing: false }), 'idle')
+  assert.equal(quotaRefreshStep('sent', { kind: 'ack', ok: false, refreshing: true }), 'idle')
+  assert.equal(quotaRefreshStep('idle', { kind: 'frame', refreshing: false }), 'idle')
+  assert.equal(quotaRefreshStep('idle', { kind: 'ack', ok: true, refreshing: true }), 'idle')
 })
