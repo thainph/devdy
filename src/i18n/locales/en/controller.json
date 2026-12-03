@@ -5,11 +5,6 @@
     "hostRejected": "Host rejected the command.",
     "hostRejectedReason": "Host rejected the command: {reason}"
   },
-  "planBar": {
-    "noPlanData": "no plan data",
-    "soon": "soon",
-    "accountActive": "Claude — {label} (this run)"
-  },
   "composer": {
     "imageTooLarge": "Image is too large (max {size}MB).",
     "fileTooLarge": "File is too large (max {size}MB).",
@@ -618,7 +613,8 @@
       "m": "{m} min"
     },
     "noData": "No usage captured yet.",
-    "forecast": "runs out ~{time} at this pace"
+    "forecast": "runs out ~{time} at this pace",
+    "strip": "Quota (5 h): {list}"
   },
   "home": {
     "running": {

@@ -259,6 +259,41 @@ export function quotaPill(list: readonly QuotaAccountView[]): QuotaPillModel {
   }
 }
 
+/** One account on the session status line (P2): its 2-letter tag and 5-hour %. */
+export interface QuotaStripItem {
+  key: string
+  abbr: string
+  label: string
+  /** The 5-hour window's % (else the week's), as reported. */
+  percent: number
+  tone: QuotaTone
+  active: boolean
+}
+
+/**
+ * Two letters for an account: the first letters of its first two words
+ * ("work-malme" → WM), else its first two letters ("sora" → SO); an email
+ * counts its name part only. Codex is CX.
+ */
+export function accountAbbr(label: string, engine: 'claude' | 'codex' = 'claude'): string {
+  if (engine === 'codex') return 'CX'
+  const name = label.trim().split('@')[0] ?? ''
+  const words = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+  const abbr = words.length >= 2 ? `${[...words[0]][0]}${[...words[1]][0]}` : [...(words[0] ?? '')].slice(0, 2).join('')
+  return (abbr || '?').toUpperCase()
+}
+
+/** Every account with numbers, the one in use first, then the Host's order. */
+export function quotaStrip(list: readonly QuotaAccountView[]): QuotaStripItem[] {
+  const items: QuotaStripItem[] = []
+  for (const a of list) {
+    const w = a.five ?? a.week
+    if (!w) continue
+    items.push({ key: a.key, abbr: accountAbbr(a.label, a.engine), label: a.label, percent: w.percent, tone: w.tone, active: a.active })
+  }
+  return [...items.filter((i) => i.active), ...items.filter((i) => !i.active)]
+}
+
 /** A countdown as its two largest units: `{ d, h }`, `{ h, m }` or `{ m }`
  * (at least 1 minute); null once due or unknown. */
 export function countdownParts(

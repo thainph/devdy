@@ -46,7 +46,6 @@
   },
   "strip": {
     "context": "Context {used} / {limit} ({pct}%)",
-    "contextLabel": "Context",
     "dismissNotice": "Dismiss notice"
   }
 }

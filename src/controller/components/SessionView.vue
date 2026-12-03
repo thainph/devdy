@@ -37,7 +37,7 @@ import { sheetHeight } from '@/lib/controllerSheet'
 import { useOlderHistory } from '../useOlderHistory'
 import type { ConnStatus } from '../connection'
 import type {
-  ClaudeAccountChoice, ClaudeAccountUsage, FetchedModel, PlanBudget, QuestionAnswers,
+  ClaudeAccountChoice, FetchedModel, QuestionAnswers,
   RemoteDecision, RunAttentionNotice, RunInfo, SavedPromptInfo, SlashCommand,
 } from '../protocol'
 import type { OutboxEntry } from '../outbox'
@@ -82,13 +82,6 @@ const props = defineProps<{
   contextTokens: number
   /** Model id from system.init (resolves the context limit). */
   contextModel: string | null
-  /** Subscription plan-usage badges (mirror of the desktop BudgetBadge). */
-  claudeBudget: PlanBudget | null
-  codexBudget: PlanBudget | null
-  /** Label of the Claude account the bound run is using (null = global/legacy). */
-  claudeAccount: string | null
-  /** Every managed Claude account with its own usage (desktop badge parity). */
-  claudeAccounts: ClaudeAccountUsage[]
   /** Other runs awaiting a permission decision. Surfaced as a tappable banner
    * (to the Inbox) so a prompt in a run the user is not watching is never
    * silently queued. */
@@ -457,10 +450,6 @@ onUnmounted(() => {
       :context-model="contextModel"
       :show-workers="workers.show.value"
       :show-quota="hasQuota"
-      :claude="claudeBudget"
-      :codex="codexBudget"
-      :claude-account="claudeAccount"
-      :claude-accounts="claudeAccounts"
       @clear-notice="emit('clearNotice')"
       @open-inbox="emit('openInbox')"
     >

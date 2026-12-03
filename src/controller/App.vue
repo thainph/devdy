@@ -1345,11 +1345,6 @@ const contextTokens = computed(() => runView.value?.contextTokens ?? 0)
 const contextModel = computed(() =>
   mergeContextModel(runView.value?.model ?? null, store.state.runMeta.model),
 )
-// Subscription plan-usage badges (Claude + Codex), pushed by the Host.
-const claudeBudget = computed(() => store.state.claudeBudget)
-const codexBudget = computed(() => store.state.codexBudget)
-const claudeAccount = computed(() => store.state.claudeAccount)
-const claudeAccounts = computed(() => store.state.claudeAccounts)
 
 // C5: Background Processes state.
 const processList = computed<RemoteProcEntry[]>(() => store.state.processList)
@@ -2165,10 +2160,6 @@ watch(shellShown, (shown) => {
     :sending="sending"
     :context-tokens="contextTokens"
     :context-model="contextModel"
-    :claude-budget="claudeBudget"
-    :codex-budget="codexBudget"
-    :claude-account="claudeAccount"
-    :claude-accounts="claudeAccounts"
     :history-loading="historyLoading"
     :outbox-entries="runOutbox"
     @send="onSend"
@@ -2197,7 +2188,7 @@ watch(shellShown, (shown) => {
   >
     <!-- P2: the quota mini pill on the status line (not in the session header). -->
     <template v-if="quota.hasData.value" #quota>
-      <QuotaIndicator variant="chip" />
+      <QuotaIndicator variant="strip" />
     </template>
   </SessionView>
 

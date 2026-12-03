@@ -5,11 +5,6 @@
     "hostRejected": "Host từ chối lệnh.",
     "hostRejectedReason": "Host từ chối lệnh: {reason}"
   },
-  "planBar": {
-    "noPlanData": "chưa có dữ liệu gói",
-    "soon": "sắp",
-    "accountActive": "Claude — {label} (run này)"
-  },
   "composer": {
     "imageTooLarge": "Ảnh quá lớn (tối đa {size}MB).",
     "fileTooLarge": "File quá lớn (tối đa {size}MB).",
@@ -618,7 +613,8 @@
       "m": "{m} phút"
     },
     "noData": "Chưa có số liệu.",
-    "forecast": "hết lúc ~{time} nếu giữ tốc độ này"
+    "forecast": "hết lúc ~{time} nếu giữ tốc độ này",
+    "strip": "Quota 5 giờ: {list}"
   },
   "home": {
     "running": {
