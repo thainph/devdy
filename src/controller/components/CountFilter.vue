@@ -34,7 +34,7 @@ const model = defineModel<T>({ required: true })
         v-for="o in options"
         :key="o.value"
         type="button"
-        class="relative flex h-10 min-w-0 items-center justify-center gap-1.5 rounded-full px-2 text-sm font-medium transition-colors cursor-pointer before:absolute before:inset-x-0 before:-inset-y-0.5"
+        class="relative flex h-10 min-w-0 items-center justify-center gap-1 rounded-full px-1.5 text-[13px] font-medium transition-colors cursor-pointer before:absolute before:inset-x-0 before:-inset-y-0.5"
         :class="model === o.value ? 'is-active bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
         :aria-pressed="model === o.value"
         @click="model = o.value"
