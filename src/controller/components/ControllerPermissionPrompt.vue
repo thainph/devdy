@@ -40,6 +40,7 @@ import {
 } from 'lucide-vue-next'
 import { Button } from '@/components/ui'
 import ControllerConfirmDialog from './ControllerConfirmDialog.vue'
+import ControllerSheet from './ControllerSheet.vue'
 import { createTapConfirm, permissionStartsExpanded, splitFilePath } from '@/lib/controllerComposer'
 
 const { t } = useI18n()
@@ -654,42 +655,31 @@ watch(
     </div>
 
     <!-- "More options": the two standing (per-project) choices. -->
-    <div v-if="moreOpen" class="fixed inset-0 z-40 flex flex-col justify-end">
+    <ControllerSheet
+      v-if="moreOpen"
+      :title="t('controllerSession.permission.moreOptionsTitle')"
+      @close="moreOpen = false"
+    >
       <button
         type="button"
-        class="absolute inset-0 bg-black/50 cursor-default"
-        tabindex="-1"
-        :aria-label="t('controllerSession.permission.cancel')"
-        @click="moreOpen = false"
-      />
-      <div
-        class="relative rounded-t-2xl border-t border-border bg-card pt-2.5 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-2xl"
-        role="dialog"
-        :aria-label="t('controllerSession.permission.moreOptionsTitle')"
+        class="flex min-h-13 w-full items-center gap-3 border-t border-border/60 px-4 text-left text-sm font-medium text-foreground active:bg-muted/60 cursor-pointer"
+        @click="pickAlways('allow_always')"
       >
-        <div class="mx-auto mb-2 h-1.5 w-10 rounded-full bg-foreground/20" />
-        <p class="px-4 pb-2 text-meta font-medium text-muted-foreground">{{ t('controllerSession.permission.moreOptionsTitle') }}</p>
-        <button
-          type="button"
-          class="flex min-h-13 w-full items-center gap-3 border-t border-border/60 px-4 text-left text-sm font-medium text-foreground active:bg-muted/60 cursor-pointer"
-          @click="pickAlways('allow_always')"
-        >
-          <CheckCheck class="h-5 w-5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-          <span class="min-w-0 flex-1">{{ t('permission.controller.allowAlwaysFor', { tool: request.tool_name }) }}</span>
-        </button>
-        <button
-          type="button"
-          class="flex min-h-13 w-full items-center gap-3 border-t border-border/60 px-4 text-left text-sm font-medium text-destructive active:bg-muted/60 cursor-pointer"
-          @click="pickAlways('deny_always')"
-        >
-          <Ban class="h-5 w-5 shrink-0" :stroke-width="1.75" />
-          <span class="min-w-0 flex-1">{{ t('permission.controller.denyAlwaysFor', { tool: request.tool_name }) }}</span>
-        </button>
-        <p v-if="broadRememberWarning" class="px-4 pt-2 text-meta text-warning">
-          {{ t('permission.broadScopeWarning') }}
-        </p>
-      </div>
-    </div>
+        <CheckCheck class="h-5 w-5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+        <span class="min-w-0 flex-1">{{ t('permission.controller.allowAlwaysFor', { tool: request.tool_name }) }}</span>
+      </button>
+      <button
+        type="button"
+        class="flex min-h-13 w-full items-center gap-3 border-t border-border/60 px-4 text-left text-sm font-medium text-destructive active:bg-muted/60 cursor-pointer"
+        @click="pickAlways('deny_always')"
+      >
+        <Ban class="h-5 w-5 shrink-0" :stroke-width="1.75" />
+        <span class="min-w-0 flex-1">{{ t('permission.controller.denyAlwaysFor', { tool: request.tool_name }) }}</span>
+      </button>
+      <p v-if="broadRememberWarning" class="px-4 pt-2 text-meta text-warning">
+        {{ t('permission.broadScopeWarning') }}
+      </p>
+    </ControllerSheet>
 
     <ControllerConfirmDialog
       :open="confirmAlways !== null"

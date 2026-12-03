@@ -8,6 +8,7 @@ import {
   hasNavLayer,
   removeNav,
   popClosed,
+  navCountThrough,
   createNavDriver,
   driverPush,
   driverBack,
@@ -102,6 +103,14 @@ describe('removeNav', () => {
 
 describe('popClosed', () => {
   const openSet = (...open) => (layer) => open.includes(layer)
+
+  it('pops only the sheets that closed when several are stacked', () => {
+    const s = pushNav(pushNav(pushNav(emptyNav(), 'run'), 'sheet'), 'sheet')
+    // One sheet still open: the second 'sheet' entry is stale.
+    const r = popClosed(s, (layer, i) => layer !== 'sheet' || navCountThrough(s, 'sheet', i) <= 1)
+    assert.equal(r.popped, 1)
+    assert.deepEqual(r.state.stack, ['run', 'sheet'])
+  })
 
   it('pops the closed top layer so its history entry can be consumed', () => {
     const s = pushNav(pushNav(emptyNav(), 'run'), 'file-viewer')

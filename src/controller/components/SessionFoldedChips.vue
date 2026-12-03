@@ -10,7 +10,7 @@
  * otherwise the blur would unfold the row (and move the chip) mid-tap.
  */
 import { useI18n } from 'vue-i18n'
-import { AlertTriangle, FileDiff, Loader } from 'lucide-vue-next'
+import { AlertTriangle, FileDiff } from 'lucide-vue-next'
 import type { FoldedChip } from '@/lib/controllerComposer'
 import { STATUS_CHIP, STATUS_CHIP_NEUTRAL } from './statusChip'
 
@@ -43,11 +43,10 @@ const chip = STATUS_CHIP
       <button
         v-else-if="c.kind === 'status'"
         type="button"
-        :class="[chip, c.tone === 'error' ? 'border-destructive/40 bg-destructive/10 text-destructive' : 'border-warning/40 bg-warning/10 text-warning']"
+        :class="[chip, 'border-warning/40 bg-warning/10 text-warning']"
         @click="emit('select', c.kind)"
       >
-        <Loader v-if="c.tone === 'reconnecting'" class="h-3 w-3 animate-spin" :stroke-width="2" />
-        <AlertTriangle v-else class="h-3 w-3" :stroke-width="2" />
+        <AlertTriangle class="h-3 w-3" :stroke-width="2" />
         {{ t(`controllerSession.folded.${c.tone}`) }}
       </button>
       <button

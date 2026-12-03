@@ -123,18 +123,19 @@ export function splitFilePath(path: string, cwd = ''): { name: string; dir: stri
   return { name: p.slice(slash + 1), dir: p.slice(0, slash + 1) }
 }
 
-/** What the folded status chip reports (the strip's own alert states). */
-export type FoldedStatusTone = 'error' | 'reconnecting' | 'warning'
+/**
+ * What the folded status chip reports (the strip's own alerts). A lost or
+ * failing connection is not one: the reconnect bar under the header stays
+ * visible while typing and already says so.
+ */
+export type FoldedStatusTone = 'warning'
 
-/** The status strip's alert state, if any, in order of severity. */
+/** The status strip's alert state, if any. */
 export function foldedStatusTone(s: {
-  status: string
   notice: string | null
   pendingElsewhere: number
   decodeErrors: number
 }): FoldedStatusTone | null {
-  if (s.status === 'error') return 'error'
-  if (s.status === 'reconnecting') return 'reconnecting'
   if (s.notice || s.pendingElsewhere > 0 || s.decodeErrors > 0) return 'warning'
   return null
 }

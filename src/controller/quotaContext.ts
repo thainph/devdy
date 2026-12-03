@@ -1,11 +1,13 @@
 /**
  * Quota for every Controller screen (P17): the plan-usage numbers mirrored in
  * the run store, shaped by `@/lib/controllerQuota`, plus the Refresh request.
- * App provides one context; the header pill ({@link QuotaIndicator}) and any
- * other quota surface inject it, so App only wires it once.
+ * App provides one context and hosts the one quota sheet; the header pill, the
+ * session's status-line pill and the first tab's card ({@link QuotaIndicator},
+ * {@link QuotaCompactCard}) inject it and open that sheet.
  */
 import { computed, onScopeDispose, ref, watch, type ComputedRef, type InjectionKey, type Ref } from 'vue'
 import {
+  hasQuotaData,
   noteQuotaSamples,
   quotaAccounts,
   type QuotaAccountView,
@@ -30,6 +32,10 @@ export interface QuotaContext {
   refreshing: ComputedRef<boolean>
   /** Ask the Host for fresh numbers (it rate-limits the probes). */
   refresh: () => void
+  /** Some account has numbers (else the quota surfaces stay hidden). */
+  hasData: ComputedRef<boolean>
+  /** The quota sheet is open (App renders it). */
+  sheetOpen: Ref<boolean>
 }
 
 export const QUOTA_KEY: InjectionKey<QuotaContext> = Symbol('controller-quota')
@@ -105,5 +111,7 @@ export function createQuotaContext(state: PlanState, engine: () => string | null
     now,
     refreshing: computed(() => requested.value || state.planRefreshing),
     refresh,
+    hasData: computed(() => hasQuotaData(accounts.value)),
+    sheetOpen: ref(false),
   }
 }

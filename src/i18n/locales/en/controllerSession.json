@@ -20,8 +20,6 @@
   "folded": {
     "label": "Session status",
     "attention": "{n} warning | {n} warnings",
-    "reconnecting": "Reconnecting",
-    "error": "Connection error",
     "warning": "Notice",
     "files": "{n} file | {n} files"
   },
@@ -38,7 +36,6 @@
   },
   "workers": {
     "chip": "{total} workers · {running} running · {awaiting} awaiting approval",
-    "close": "Close workers",
     "stop": "Stop"
   },
   "header": {

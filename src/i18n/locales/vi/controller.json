@@ -24,11 +24,7 @@
     "removeFile": "Xóa file",
     "permTitle": "Chế độ quyền (chỉ UI — host sẽ hỏi cho từng lệnh gọi công cụ)",
     "modelTitle": "Model (để trống = mặc định theo engine/cài đặt)",
-    "attachFile": "Đính kèm file hoặc ảnh (hoặc dán từ clipboard)",
-    "collapseComposer": "Thu gọn ô soạn thảo",
-    "expandComposer": "Mở rộng ô soạn thảo",
     "cancel": "Hủy",
-    "cancelTitle": "Hủy lượt đang chạy",
     "runSettings": "Thiết lập run",
     "claudeAccountSetting": "Tài khoản Claude",
     "permissionSetting": "Quyền",
@@ -56,7 +52,6 @@
     "disconnected": "Đã ngắt kết nối",
     "idle": "Chờ",
     "verifiedFingerprint": "Fingerprint host đã xác minh: {fp}",
-    "decodeErrorsTitle": "Một số frame không thể giải mã/phân tích",
     "loadOlder": "Tải tin nhắn cũ hơn",
     "loadingOlder": "Đang tải tin nhắn cũ hơn…",
     "disconnect": "Ngắt kết nối",
@@ -75,8 +70,6 @@
   },
   "strip": {
     "toggleDetails": "Hiện/ẩn thông tin kết nối",
-    "reconnecting": "Đang kết nối lại…",
-    "error": "Lỗi kết nối",
     "decodeErrors": "Khung dữ liệu không giải mã/đọc được: {count}"
   },
   "otp": {
@@ -175,9 +168,6 @@
     "workers": "Worker",
     "summary": "{running}/{max} đang chạy",
     "summaryNoCap": "{running} đang chạy",
-    "summaryWaiting": "{count} chờ duyệt",
-    "expand": "Hiện worker",
-    "collapse": "Ẩn worker",
     "awaiting": "chờ duyệt",
     "status": {
       "running": "đang chạy",
@@ -185,7 +175,6 @@
       "failed": "lỗi",
       "cancelled": "đã dừng"
     },
-    "actions": "Thao tác với worker",
     "open": "Mở",
     "stop": "Dừng worker",
     "stopping": "Đang dừng…",
@@ -597,7 +586,6 @@
     "cardTitle": "Hạn mức",
     "open": "Mở quota",
     "pill": "Quota: {label} đã dùng {percent}% — mở quota",
-    "close": "Đóng",
     "refresh": "Làm mới",
     "refreshing": "Đang làm mới…",
     "mostLeft": "Còn nhiều nhất:",
@@ -673,7 +661,6 @@
     },
     "risk": {
       "title": "Dự án có rủi ro",
-      "empty": "Không có dự án nào có rủi ro.",
       "openRadar": "Mở Delivery Radar",
       "radar": "Radar",
       "ok": "{count} dự án ổn",

@@ -62,7 +62,7 @@ function pick(entry: MoreEntry): void {
 </script>
 
 <template>
-  <ControllerSheet :label="t('controller.more.title')" @close="emit('close')">
+  <ControllerSheet :label="t('controller.more.title')" :back="false" @close="emit('close')">
     <template #header>
       <h2 class="min-w-0 flex-1 truncate text-base font-semibold">{{ t('controller.more.title') }}</h2>
       <HeaderButton :label="t('controller.more.settings')" @click="pick(settings)">

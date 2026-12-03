@@ -20,8 +20,6 @@
   "folded": {
     "label": "Trạng thái session",
     "attention": "{n} cảnh báo | {n} cảnh báo",
-    "reconnecting": "Đang kết nối lại",
-    "error": "Lỗi kết nối",
     "warning": "Thông báo",
     "files": "{n} file | {n} file"
   },
@@ -38,7 +36,6 @@
   },
   "workers": {
     "chip": "{total} worker · {running} đang chạy · {awaiting} chờ duyệt",
-    "close": "Đóng danh sách worker",
     "stop": "Dừng"
   },
   "header": {

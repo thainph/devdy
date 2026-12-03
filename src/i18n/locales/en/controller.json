@@ -24,11 +24,7 @@
     "removeFile": "Remove file",
     "permTitle": "Permission mode (UI only — the host asks for each tool call)",
     "modelTitle": "Model (empty = engine/settings default)",
-    "attachFile": "Attach files or images (or paste from clipboard)",
-    "collapseComposer": "Collapse the composer",
-    "expandComposer": "Expand the composer",
     "cancel": "Cancel",
-    "cancelTitle": "Cancel the running turn",
     "runSettings": "Run settings",
     "claudeAccountSetting": "Claude account",
     "permissionSetting": "Permission",
@@ -56,7 +52,6 @@
     "disconnected": "Disconnected",
     "idle": "Idle",
     "verifiedFingerprint": "Verified host fingerprint: {fp}",
-    "decodeErrorsTitle": "Some frames could not be decrypted/parsed",
     "loadOlder": "Load older messages",
     "loadingOlder": "Loading older messages…",
     "disconnect": "Disconnect",
@@ -75,8 +70,6 @@
   },
   "strip": {
     "toggleDetails": "Toggle connection details",
-    "reconnecting": "Reconnecting…",
-    "error": "Connection error",
     "decodeErrors": "Frames that could not be decrypted/parsed: {count}"
   },
   "otp": {
@@ -175,9 +168,6 @@
     "workers": "Workers",
     "summary": "{running}/{max} running",
     "summaryNoCap": "{running} running",
-    "summaryWaiting": "{count} waiting",
-    "expand": "Show workers",
-    "collapse": "Hide workers",
     "awaiting": "awaiting approval",
     "status": {
       "running": "running",
@@ -185,7 +175,6 @@
       "failed": "failed",
       "cancelled": "stopped"
     },
-    "actions": "Worker actions",
     "open": "Open",
     "stop": "Stop worker",
     "stopping": "Stopping…",
@@ -597,7 +586,6 @@
     "cardTitle": "Quota",
     "open": "Open quota",
     "pill": "Quota: {label} at {percent}% — open quota",
-    "close": "Close",
     "refresh": "Refresh",
     "refreshing": "Refreshing…",
     "mostLeft": "Most left:",
@@ -673,7 +661,6 @@
     },
     "risk": {
       "title": "Projects at risk",
-      "empty": "No project at risk.",
       "openRadar": "Open Delivery Radar",
       "radar": "Radar",
       "ok": "{count} project on track | {count} projects on track",

@@ -27,6 +27,8 @@ export type NavLayer =
   | 'changed-files'
   | 'file-viewer'
   | 'slack-thread'
+  /** Any other bottom sheet (ControllerSheet registers itself), one per sheet. */
+  | 'sheet'
 
 export interface NavHistoryState {
   readonly stack: readonly NavLayer[]
@@ -71,14 +73,16 @@ export function removeNav(state: NavHistoryState, layer: NavLayer): NavHistorySt
  * caller consumes `popped` history entries (`history.go(-popped)`) so the next
  * hardware Back always closes something. Stops at the first open layer: a
  * stale entry under an open one is dropped once that one closes too.
+ * `isOpen` also gets the layer's index in the stack, for a layer that can be
+ * on it more than once ('sheet').
  */
 export function popClosed(
   state: NavHistoryState,
-  isOpen: (layer: NavLayer) => boolean,
+  isOpen: (layer: NavLayer, index: number) => boolean,
 ): { state: NavHistoryState; popped: number } {
   const arr = [...state.stack]
   let popped = 0
-  while (arr.length && !isOpen(arr[arr.length - 1])) {
+  while (arr.length && !isOpen(arr[arr.length - 1], arr.length - 1)) {
     arr.pop()
     popped++
   }
@@ -147,4 +151,11 @@ export function driverLanded(d: NavDriver): NavActions {
   d.inFlight = false
   if (!d.pending.length) return {}
   return { push: d.pending.splice(0) }
+}
+
+/** How many `layer` entries the stack holds up to and including `index`. */
+export function navCountThrough(state: NavHistoryState, layer: NavLayer, index: number): number {
+  let n = 0
+  for (let i = 0; i <= index && i < state.stack.length; i++) if (state.stack[i] === layer) n++
+  return n
 }

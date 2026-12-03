@@ -24,7 +24,6 @@ import { sessionStatusKind, sessionSubtitle } from '@/lib/controllerSessionStatu
 import { effectiveModelOptions } from '@/lib/engineOptions'
 import ConnectionBadge from './ConnectionBadge.vue'
 import ControllerHeader from './ControllerHeader.vue'
-import QuotaIndicator from './QuotaIndicator.vue'
 import ControllerPermissionPrompt from './ControllerPermissionPrompt.vue'
 import HeaderButton from './HeaderButton.vue'
 import RunActionSheet from './RunActionSheet.vue'
@@ -35,9 +34,7 @@ import SessionFoldedChips from './SessionFoldedChips.vue'
 import { foldedChips, foldedStatusTone, type FoldedChip } from '@/lib/controllerComposer'
 import { useViewport } from '../composables/useViewport'
 import { sheetHeight } from '@/lib/controllerSheet'
-import type { UsageInfo } from '../runStore'
 import { useOlderHistory } from '../useOlderHistory'
-import type { RateLimitWindows } from '@/stores/liveRuns'
 import type { ConnStatus } from '../connection'
 import type {
   ClaudeAccountChoice, ClaudeAccountUsage, FetchedModel, PlanBudget, QuestionAnswers,
@@ -59,7 +56,6 @@ const props = defineProps<{
   live: boolean
   hostFingerprint: string | null
   decodeErrors: number
-  lastError: string | null
   notice: string | null
   entries: StreamEntry[]
   /** The Host has log lines above what `entries` hold ("load older"). */
@@ -86,10 +82,6 @@ const props = defineProps<{
   contextTokens: number
   /** Model id from system.init (resolves the context limit). */
   contextModel: string | null
-  /** claude.ai rate-limit windows, if reported. */
-  rateLimit: RateLimitWindows | null
-  /** Latest turn's usage (tokens + cost). */
-  usage: UsageInfo | null
   /** Subscription plan-usage badges (mirror of the desktop BudgetBadge). */
   claudeBudget: PlanBudget | null
   codexBudget: PlanBudget | null
@@ -208,7 +200,6 @@ const chips = computed(() =>
   foldedChips({
     attentionCount: props.attention.length,
     statusTone: foldedStatusTone({
-      status: props.status,
       notice: props.notice,
       pendingElsewhere: props.pendingElsewhere.length,
       decodeErrors: props.decodeErrors,
@@ -419,7 +410,6 @@ onUnmounted(() => {
       <template #badge>
         <ConnectionBadge :status="status" :live="live" :status-label="statusLabel" :host-fingerprint="hostFingerprint" />
       </template>
-      <QuotaIndicator />
       <HeaderButton v-if="hasRunActions && runId" :label="t('controller.session.moreActions')" @click="showMenu = true">
         <MoreHorizontal class="h-4 w-4" :stroke-width="2" />
       </HeaderButton>

@@ -1,10 +1,10 @@
 <script setup lang="ts">
 /**
- * P17c (pending P11's first tab): the compact quota card — one row per
+ * P17c: the compact quota card at the top of the first tab — one row per
  * account with its 5-hour and weekly bars, the run's account marked, the
  * account with the most left, and the nearest run-out forecast. Tapping it
- * opens the quota sheet (`open`). Ready to drop onto the first tab; it takes
- * the same accounts as {@link QuotaPanel}.
+ * opens the quota sheet (`open`). It takes the same accounts as
+ * {@link QuotaPanel}.
  */
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'

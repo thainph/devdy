@@ -145,12 +145,11 @@ describe('editNeedsConfirm', () => {
 })
 
 describe('foldedStatusTone', () => {
-  it('reports the most severe strip alert', () => {
-    const base = { status: 'connected', notice: null, pendingElsewhere: 0, decodeErrors: 0 }
+  it('reports a strip alert, never the connection (the reconnect bar does)', () => {
+    const base = { notice: null, pendingElsewhere: 0, decodeErrors: 0 }
     assert.equal(foldedStatusTone(base), null)
     assert.equal(foldedStatusTone({ ...base, notice: 'x' }), 'warning')
     assert.equal(foldedStatusTone({ ...base, pendingElsewhere: 2 }), 'warning')
-    assert.equal(foldedStatusTone({ ...base, status: 'reconnecting', notice: 'x' }), 'reconnecting')
-    assert.equal(foldedStatusTone({ ...base, status: 'error', pendingElsewhere: 1 }), 'error')
+    assert.equal(foldedStatusTone({ ...base, decodeErrors: 1 }), 'warning')
   })
 })

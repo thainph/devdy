@@ -386,6 +386,9 @@ const todoTone = computed<DashboardTone>(() =>
 const riskTone = computed<DashboardTone>(() =>
   risks.value.risk > 0 ? 'destructive' : risks.value.total > 0 ? 'warning' : radarPending.value ? 'muted' : 'success',
 )
+
+/** Row buttons: 36px tall, the ::before pads them to a 44px touch target. */
+const ROW_BUTTON = 'relative h-9 before:absolute before:inset-x-0 before:-inset-y-1'
 </script>
 
 <template>
@@ -469,7 +472,7 @@ const riskTone = computed<DashboardTone>(() =>
           @open="emit('open', run.id)"
         >
           <template #action>
-            <Button size="sm" variant="outline" @click="emit('open', run.id)">
+            <Button size="sm" variant="outline" :class="ROW_BUTTON" @click="emit('open', run.id)">
               {{ pendingRunIds.has(run.id) ? t('controller.home.running.viewRequest') : t('controller.home.running.open') }}
             </Button>
           </template>
@@ -503,7 +506,7 @@ const riskTone = computed<DashboardTone>(() =>
           @open="emit('open-slack', th.id)"
         >
           <template #action>
-            <Button size="sm" variant="outline" @click="emit('open-slack', th.id)">
+            <Button size="sm" variant="outline" :class="ROW_BUTTON" @click="emit('open-slack', th.id)">
               {{ t('controller.home.slack.open') }}
             </Button>
           </template>
@@ -536,7 +539,7 @@ const riskTone = computed<DashboardTone>(() =>
           @open="emit('open-todo', todo)"
         >
           <template #action>
-            <Button size="sm" variant="outline" @click="emit('todo-done', todo.id)">
+            <Button size="sm" variant="outline" :class="ROW_BUTTON" @click="emit('todo-done', todo.id)">
               {{ t('controller.home.todo.done') }}
             </Button>
           </template>
@@ -573,6 +576,7 @@ const riskTone = computed<DashboardTone>(() =>
             <Button
               size="sm"
               variant="outline"
+              :class="ROW_BUTTON"
               :disabled="!!prBusy[pr.key]"
               @click="emit('pr-review', pr.key, !!pr.existing_run_id)"
             >
@@ -609,7 +613,7 @@ const riskTone = computed<DashboardTone>(() =>
           @open="emit('navigate', 'radar')"
         >
           <template #action>
-            <Button size="sm" variant="outline" @click="emit('navigate', 'radar')">
+            <Button size="sm" variant="outline" :class="ROW_BUTTON" @click="emit('navigate', 'radar')">
               {{ t('controller.home.risk.radar') }}
             </Button>
           </template>

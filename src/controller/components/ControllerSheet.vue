@@ -9,13 +9,16 @@
  * under it.
  *
  * Mount it with `v-if` and drop it on `close`. It is not teleported, so a
- * later full-screen overlay (the file viewer) still stacks above it.
+ * later full-screen overlay (the file viewer) still stacks above it. While
+ * open it registers with App's history ({@link SHEET_NAV_KEY}) so the phone's
+ * Back closes it first; `back: false` for a sheet App already layers itself.
  */
-import { onBeforeUnmount, onMounted, ref, useSlots } from 'vue'
+import { inject, onBeforeUnmount, onMounted, ref, useSlots } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { X } from 'lucide-vue-next'
 import { sheetDragOffset, shouldDismissSheet } from '@/lib/controllerSheetDrag'
 import HeaderButton from './HeaderButton.vue'
+import { SHEET_NAV_KEY } from '../sheetNav'
 
 const props = withDefaults(
   defineProps<{
@@ -27,8 +30,10 @@ const props = withDefaults(
     closable?: boolean
     /** `alertdialog` for a confirmation. */
     role?: 'dialog' | 'alertdialog'
+    /** Register with the phone's Back (default on). */
+    back?: boolean
   }>(),
-  { title: undefined, label: undefined, closable: true, role: 'dialog' },
+  { title: undefined, label: undefined, closable: true, role: 'dialog', back: true },
 )
 
 const emit = defineEmits<{ close: [] }>()
@@ -72,8 +77,16 @@ function onPointerCancel(): void {
 function onKey(e: KeyboardEvent): void {
   if (e.key === 'Escape') emit('close')
 }
-onMounted(() => window.addEventListener('keydown', onKey))
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+const sheetNav = props.back ? inject(SHEET_NAV_KEY, null) : null
+let navHandle: number | null = null
+onMounted(() => {
+  window.addEventListener('keydown', onKey)
+  navHandle = sheetNav?.opened(() => emit('close')) ?? null
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey)
+  if (navHandle !== null) sheetNav?.closed(navHandle)
+})
 
 const hasHeader = () => !!(props.title || slots.header || props.closable)
 </script>

@@ -50,7 +50,7 @@ const row =
 </script>
 
 <template>
-  <ControllerSheet :title="t('controller.projectPicker.title')" @close="emit('close')">
+  <ControllerSheet :title="t('controller.projectPicker.title')" :back="false" @close="emit('close')">
     <template #top>
       <SearchField
         v-model="query"

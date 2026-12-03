@@ -33,6 +33,7 @@ const row =
   <ControllerSheet
     :title="selected ? undefined : t('controllerFiles.changedTitle', changes.length)"
     :label="selected?.name"
+    :back="false"
     @close="emit('close')"
   >
     <!-- One file: back + its name in the header -->

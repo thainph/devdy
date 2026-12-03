@@ -33,6 +33,9 @@ import NoteEditorView from './components/NoteEditorView.vue'
 import ProjectTogglesView from './components/ProjectTogglesView.vue'
 import ControllerHeader from './components/ControllerHeader.vue'
 import QuotaIndicator from './components/QuotaIndicator.vue'
+import QuotaCompactCard from './components/QuotaCompactCard.vue'
+import QuotaSheet from './components/QuotaSheet.vue'
+import { SHEET_NAV_KEY } from './sheetNav'
 import { QUOTA_KEY, createQuotaContext } from './quotaContext'
 import HeaderButton from './components/HeaderButton.vue'
 import ConnectionBadge from './components/ConnectionBadge.vue'
@@ -71,6 +74,7 @@ import {
   driverLanded,
   driverPush,
   emptyNav,
+  navCountThrough,
   popClosed,
   popNav,
   pushNav,
@@ -160,15 +164,13 @@ const files = createFileStore(
   () => hostHas(conn.value?.state.hostFeatures.value ?? null, 'file_read'),
 )
 provide(FILE_STORE_KEY, files)
-// P17: quota for the header pill / sheet on every screen (read via inject).
-provide(
-  QUOTA_KEY,
-  createQuotaContext(
-    store.state,
-    () => (store.state.activeRunId ? engine.value || null : null),
-    (cmd, onAck) => conn.value?.sendCommand(cmd, onAck) ?? false,
-  ),
+// P17: quota for the pills, the first tab's card and the one quota sheet.
+const quota = createQuotaContext(
+  store.state,
+  () => (store.state.activeRunId ? engine.value || null : null),
+  (cmd, onAck) => conn.value?.sendCommand(cmd, onAck) ?? false,
 )
+provide(QUOTA_KEY, quota)
 /** A mentions action's refusal. */
 function describeMentionsError(reason: string | null): string {
   if (reason && te(`controller.mentions.errors.${reason}`)) return t(`controller.mentions.errors.${reason}`)
@@ -372,6 +374,32 @@ let landOnLinkRun = true
 // ── More sheet (C1) ──────────────────────────────────────────────────────────
 const moreOpen = ref(false)
 
+// ── Other bottom sheets: each open ControllerSheet gets a 'sheet' Back layer ──
+const openSheets = ref<{ handle: number; close: () => void }[]>([])
+let nextSheetHandle = 0
+provide(SHEET_NAV_KEY, {
+  opened(close) {
+    const handle = ++nextSheetHandle
+    openSheets.value.push({ handle, close })
+    navPush('sheet')
+    return handle
+  },
+  closed(handle) {
+    openSheets.value = openSheets.value.filter((s) => s.handle !== handle)
+  },
+})
+
+/** Back on a sheet: close the top-most one; one that stays (its owner kept it
+ * open) puts its history entry back. */
+function sheetBack(): void {
+  const top = openSheets.value[openSheets.value.length - 1]
+  if (!top) return
+  top.close()
+  void nextTick(() => {
+    if (openSheets.value.some((s) => s.handle === top.handle)) navPush('sheet')
+  })
+}
+
 // ── Browser-back navigation (A5) ────────────────────────────────────────────
 const navState = ref(emptyNav())
 
@@ -430,6 +458,9 @@ function onPopState(): void {
     case 'slack-thread':
       slack.back()
       break
+    case 'sheet':
+      sheetBack()
+      break
   }
 }
 
@@ -450,8 +481,9 @@ function editorBack(editor: EditorHandle | null, layer: NavLayer, close: () => v
   if (open()) navPush(layer)
 }
 
-/** Whether `layer` is still on screen (a stale one only has a dead history entry). */
-function navLayerOpen(layer: NavLayer): boolean {
+/** Whether `layer` (at `index` in the stack) is still on screen (a stale one
+ * only has a dead history entry). */
+function navLayerOpen(layer: NavLayer, index: number): boolean {
   switch (layer) {
     case 'run':
       return !!runId.value || !!draftProjectId.value
@@ -471,6 +503,8 @@ function navLayerOpen(layer: NavLayer): boolean {
       return files.state.viewer !== null
     case 'slack-thread':
       return slackThreadOpen.value
+    case 'sheet':
+      return navCountThrough(navState.value, 'sheet', index) <= openSheets.value.length
   }
 }
 
@@ -1324,8 +1358,6 @@ const contextTokens = computed(() => runView.value?.contextTokens ?? 0)
 const contextModel = computed(() =>
   mergeContextModel(runView.value?.model ?? null, store.state.runMeta.model),
 )
-const rateLimit = computed(() => runView.value?.rateLimit ?? null)
-const usage = computed(() => runView.value?.usage ?? null)
 // Subscription plan-usage badges (Claude + Codex), pushed by the Host.
 const claudeBudget = computed(() => store.state.claudeBudget)
 const codexBudget = computed(() => store.state.codexBudget)
@@ -1896,13 +1928,14 @@ watch(shellShown, (shown) => {
           :stroke-width="2"
         />
       </HeaderButton>
-      <QuotaIndicator />
+      <!-- P17a: list tabs only (the first tab has its card, a session its status line). -->
+      <QuotaIndicator v-if="tab !== 'inbox' && tab !== 'project'" />
       <template #badge>
         <ConnectionBadge :status="status" :live="live" :status-label="browserStatusLabel" :host-fingerprint="hostFp" />
       </template>
     </ControllerHeader>
     <div ref="shellBody" class="relative flex-1 min-h-0">
-      <!-- P17c: the compact quota card goes in the #quota slot. -->
+      <!-- P17c: the compact quota card leads the first tab. -->
       <HomeDashboardView
         v-if="tab === 'inbox'"
         :status="status"
@@ -1945,7 +1978,11 @@ watch(shellShown, (shown) => {
         @retry-pr="prs.load()"
         @retry-radar="loadRadar"
         @clear-error="data.clearError()"
-      />
+      >
+        <template v-if="quota.hasData.value" #quota>
+          <QuotaCompactCard :accounts="quota.accounts.value" @open="quota.sheetOpen.value = true" />
+        </template>
+      </HomeDashboardView>
       <RunBrowserView
         v-else-if="tab === 'runs'"
         :status="status"
@@ -2146,7 +2183,6 @@ watch(shellShown, (shown) => {
     :run-protected="runInfo?.protected ?? false"
     :has-run-actions="hasRunActions"
     :can-edit-messages="true"
-    :last-error="lastError"
     :notice="store.state.notice"
     :entries="entries"
     :has-older="runView?.hasOlder ?? false"
@@ -2168,8 +2204,6 @@ watch(shellShown, (shown) => {
     :sending="sending"
     :context-tokens="contextTokens"
     :context-model="contextModel"
-    :rate-limit="rateLimit"
-    :usage="usage"
     :claude-budget="claudeBudget"
     :codex-budget="codexBudget"
     :claude-account="claudeAccount"
@@ -2199,5 +2233,13 @@ watch(shellShown, (shown) => {
     @run-rerun="onRunRerun"
     @run-delete="onRunDelete"
     @handoff="onHandoff"
-  />
+  >
+    <!-- P2: the quota mini pill on the status line (not in the session header). -->
+    <template v-if="quota.hasData.value" #quota>
+      <QuotaIndicator variant="chip" />
+    </template>
+  </SessionView>
+
+  <!-- P17b: the one quota sheet, opened from any quota pill or card. -->
+  <QuotaSheet />
 </template>
