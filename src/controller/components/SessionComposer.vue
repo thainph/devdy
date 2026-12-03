@@ -1144,7 +1144,7 @@ defineExpose({ insertText })
         v-if="promptsOpen"
         ref="promptsRoot"
         role="dialog"
-        class="absolute bottom-full left-0 z-30 mb-2 w-80 max-w-full rounded-md border border-border bg-popover p-1.5 shadow-lg shadow-black/20"
+        class="absolute bottom-full right-0 z-30 mb-2 w-80 max-w-full rounded-md border border-border bg-popover p-1.5 shadow-lg shadow-black/20"
         :aria-label="t('controller.composer.savedPrompts')"
       >
         <div class="relative mb-1">
