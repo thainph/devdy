@@ -270,7 +270,12 @@
     "notes": "Notes",
     "settings": "Settings",
     "mentions": "GitHub Mentions",
-    "slack": "Slack Threads"
+    "slack": "Slack Threads",
+    "groups": {
+      "work": "Work",
+      "track": "Monitor"
+    },
+    "settingsHint": "Device · project"
   },
   "confirm": {
     "disconnect": "Disconnect?",
@@ -621,5 +626,72 @@
     },
     "noData": "No usage captured yet.",
     "forecast": "runs out ~{time} at this pace"
+  },
+  "home": {
+    "needNow": "Needs you now",
+    "jumpTo": "Go to {name}",
+    "updated": "updated {ago}",
+    "seeAll": "See all",
+    "seeAllCount": "See all ({count})",
+    "tiles": {
+      "pending": "waiting approval",
+      "slack": "Slack waiting",
+      "overdue": "overdue todos",
+      "pr": "PRs to review",
+      "risk": "projects at risk"
+    },
+    "running": {
+      "title": "Running sessions",
+      "empty": "No session is running.",
+      "open": "Open",
+      "viewRequest": "View request",
+      "awaiting": "waiting approval",
+      "workers": "{count} worker | {count} workers"
+    },
+    "slack": {
+      "title": "Slack waiting for you",
+      "empty": "No thread has unread messages.",
+      "newCount": "{count} new",
+      "open": "Open"
+    },
+    "todo": {
+      "title": "Todos to handle",
+      "empty": "Nothing overdue or due today.",
+      "late": "{days} day late | {days} days late",
+      "today": "today",
+      "todayAt": "today {time}",
+      "done": "Done"
+    },
+    "pr": {
+      "title": "PRs waiting for your review",
+      "empty": "No PR is waiting for your review.",
+      "review": "AI review",
+      "reviewAgain": "Review again",
+      "newCommits": "new commits",
+      "draft": "draft",
+      "bot": "bot"
+    },
+    "risk": {
+      "title": "Projects at risk",
+      "empty": "No project at risk.",
+      "openRadar": "Open Delivery Radar",
+      "radar": "Radar",
+      "ok": "{count} project on track | {count} projects on track",
+      "level": {
+        "risk": "Late risk",
+        "attention": "Needs attention"
+      },
+      "reason": {
+        "milestone_overdue": "Milestone {title} is {days} day late | Milestone {title} is {days} days late",
+        "milestone_lag": "{title}: {elapsed}% of the time used, {closed}% closed",
+        "issue_overdue": "#{number} {days} day late | #{number} {days} days late",
+        "issue_overdue_by": "#{number} {days} day late ({'@'}{who}) | #{number} {days} days late ({'@'}{who})",
+        "issue_due_soon": "#{number} due in {days} day | #{number} due in {days} days",
+        "issue_due_today": "#{number} due today",
+        "issue_not_started": "#{number} not started yet",
+        "issue_stale": "#{number} not updated for a while",
+        "milestone_at_risk": "{title}: issues late or due after the milestone"
+      }
+    }
   }
 }

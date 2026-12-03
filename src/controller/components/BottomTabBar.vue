@@ -23,7 +23,6 @@ export type ControllerTab =
   | 'radar'
   | 'mentions'
   | 'slack'
-  | 'dashboard'
   | 'processes'
 
 const props = defineProps<{
@@ -73,7 +72,6 @@ const moreActive = computed(
     props.tab === 'project' ||
     props.tab === 'mentions' ||
     props.tab === 'slack' ||
-    props.tab === 'dashboard' ||
     props.tab === 'processes' ||
     props.tab === 'radar',
 )

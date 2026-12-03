@@ -270,7 +270,12 @@
     "notes": "Note",
     "settings": "Setting",
     "mentions": "GitHub Mention",
-    "slack": "Slack Threads"
+    "slack": "Slack Threads",
+    "groups": {
+      "work": "Làm việc",
+      "track": "Theo dõi"
+    },
+    "settingsHint": "Thiết bị · project"
   },
   "confirm": {
     "disconnect": "Ngắt kết nối?",
@@ -621,5 +626,72 @@
     },
     "noData": "Chưa có số liệu.",
     "forecast": "hết lúc ~{time} nếu giữ tốc độ này"
+  },
+  "home": {
+    "needNow": "Cần bạn ngay",
+    "jumpTo": "Tới {name}",
+    "updated": "cập nhật {ago}",
+    "seeAll": "Xem tất cả",
+    "seeAllCount": "Xem tất cả ({count})",
+    "tiles": {
+      "pending": "chờ duyệt",
+      "slack": "Slack chờ bạn",
+      "overdue": "todo trễ hạn",
+      "pr": "PR chờ review",
+      "risk": "dự án rủi ro"
+    },
+    "running": {
+      "title": "Session đang chạy",
+      "empty": "Không có session nào đang chạy.",
+      "open": "Mở",
+      "viewRequest": "Xem yêu cầu",
+      "awaiting": "chờ duyệt",
+      "workers": "{count} worker"
+    },
+    "slack": {
+      "title": "Slack chờ bạn",
+      "empty": "Không có thread nào có tin mới.",
+      "newCount": "{count} tin mới",
+      "open": "Mở"
+    },
+    "todo": {
+      "title": "Todo cần xử lý",
+      "empty": "Không có việc trễ hạn hay đến hạn hôm nay.",
+      "late": "trễ {days} ngày",
+      "today": "hôm nay",
+      "todayAt": "hôm nay {time}",
+      "done": "Xong"
+    },
+    "pr": {
+      "title": "PR chờ bạn review",
+      "empty": "Không có PR nào chờ bạn review.",
+      "review": "AI review",
+      "reviewAgain": "Review lại",
+      "newCommits": "có commit mới",
+      "draft": "draft",
+      "bot": "bot"
+    },
+    "risk": {
+      "title": "Dự án có rủi ro",
+      "empty": "Không có dự án nào có rủi ro.",
+      "openRadar": "Mở Delivery Radar",
+      "radar": "Radar",
+      "ok": "{count} dự án ổn",
+      "level": {
+        "risk": "Rủi ro trễ",
+        "attention": "Cần chú ý"
+      },
+      "reason": {
+        "milestone_overdue": "Milestone {title} quá hạn {days} ngày",
+        "milestone_lag": "{title}: đã qua {elapsed}% thời gian, mới đóng {closed}%",
+        "issue_overdue": "#{number} quá hạn {days} ngày",
+        "issue_overdue_by": "#{number} quá hạn {days} ngày ({'@'}{who})",
+        "issue_due_soon": "#{number} còn {days} ngày tới hạn",
+        "issue_due_today": "#{number} đến hạn hôm nay",
+        "issue_not_started": "#{number} chưa bắt đầu",
+        "issue_stale": "#{number} lâu không cập nhật",
+        "milestone_at_risk": "{title}: có issue trễ hoặc hạn sau milestone"
+      }
+    }
   }
 }

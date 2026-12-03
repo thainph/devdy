@@ -1,14 +1,4 @@
 {
-  "dashboard": {
-    "title": "Bảng điều khiển",
-    "running": "Đang chạy",
-    "noRuns": "Không có phiên nào đang chạy.",
-    "conductor": "{count} worker | {count} workers",
-    "conductorRunning": "{count} worker ({running} đang chạy) | {count} workers ({running} đang chạy)",
-    "awaiting": "Chờ phê duyệt",
-    "refresh": "Làm mới",
-    "loading": "Đang tải…"
-  },
   "processes": {
     "title": "Tiến trình",
     "empty": "Không có tiến trình nền nào đang chạy.",
