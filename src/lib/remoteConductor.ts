@@ -1,7 +1,7 @@
 /**
  * Remote Controller: a conductor's workers strip (host feature
  * `conductor_workers`). Pure helpers — the reactive state lives in
- * `src/controller/conductorStore.ts`, the UI in `ConductorWorkersStrip.vue`.
+ * `src/controller/conductorStore.ts`, the UI in `WorkersChip.vue` / `WorkersSheet.vue`.
  */
 
 /** Host bounds for the worker cap (`conductor/commands.rs`). */

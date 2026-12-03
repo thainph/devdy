@@ -13,12 +13,14 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  BookMarked, ChevronDown, Clock, Cpu, FileText, Maximize2, Minimize2, Paperclip, Play, Search, Send, Square, X,
+  ArrowLeftRight, ArrowUp, BookMarked, ChevronRight, Clock, Cpu, FileText, Maximize2, Minimize2, MoreHorizontal,
+  Paperclip, Play, Search, Square, X,
 } from 'lucide-vue-next'
 import { Button, AppSelect } from '@/components/ui'
-import HeaderButton from './HeaderButton.vue'
+import ControllerConfirmDialog from './ControllerConfirmDialog.vue'
 import type { OutboxEntry } from '../outbox'
 import HandoffButton from './HandoffButton.vue'
+import { composerButtonMode, composerHeights, createTapConfirm, editNeedsConfirm } from '@/lib/controllerComposer'
 
 const { t } = useI18n()
 import {
@@ -74,6 +76,10 @@ const props = withDefaults(
     /** Where the unsent text is kept on this device (per run), so a page
      * reload does not lose it; null keeps it in memory only. */
     draftKey?: string | null
+    /** The visible (visual-viewport) height — the composer's height limits follow it. */
+    viewportHeight?: number | null
+    /** The soft keyboard is up: no safe-area padding under the field. */
+    keyboardOpen?: boolean
   }>(),
   {
     slashCommands: () => [],
@@ -91,6 +97,8 @@ const props = withDefaults(
     draftKey: null,
     outboxEntries: () => [],
     hasHandoff: false,
+    viewportHeight: null,
+    keyboardOpen: false,
   },
 )
 
@@ -108,6 +116,8 @@ const emit = defineEmits<{
   requestSavedPrompts: []
   /** User wants to switch engine for this run. */
   handoff: [targetEngine: string]
+  /** The prompt field gained / lost focus (the session folds its strips meanwhile). */
+  focusChange: [focused: boolean]
 }>()
 
 const MENTION_LIMIT = 50
@@ -193,19 +203,6 @@ const selectedEngine = computed(
 const settingsOpen = ref(false)
 const settingsRoot = ref<HTMLElement | null>(null)
 
-function onSettingsPointerDown(e: PointerEvent): void {
-  if (!settingsOpen.value) return
-  const target = e.target as HTMLElement | null
-  if (!target) return
-  if (settingsRoot.value?.contains(target)) return
-  // The select's dropdown teleports outside our root, so clicking an option
-  // would otherwise close the whole menu before the choice registers.
-  if (target.closest('[data-app-select-dropdown]')) return
-  settingsOpen.value = false
-}
-onMounted(() => document.addEventListener('pointerdown', onSettingsPointerDown))
-onUnmounted(() => document.removeEventListener('pointerdown', onSettingsPointerDown))
-
 // ── saved prompt picker ───────────────────────────────────────────────────
 // Desktop parity (SavedPromptPicker): search title + body, ↑ ↓ move, Enter
 // inserts. The prompt goes in at the caret on its own line and is never sent,
@@ -284,20 +281,37 @@ watch(promptQuery, () => {
   promptIndex.value = 0
 })
 
-function onPromptsPointerDown(e: PointerEvent): void {
-  if (!promptsOpen.value) return
+// One outside-tap handler for the three popovers (menu, saved prompts, run
+// settings): a tap on the action button or inside the open popover keeps it.
+function onDocPointerDown(e: PointerEvent): void {
   const target = e.target as HTMLElement | null
-  if (target && promptsRoot.value?.contains(target)) return
-  promptsOpen.value = false
+  if (!target) return
+  if (actionRoot.value?.contains(target)) return
+  // The select's dropdown teleports outside our root, so clicking an option
+  // would otherwise close the whole menu before the choice registers.
+  if (target.closest('[data-app-select-dropdown]')) return
+  if (menuOpen.value && !menuRoot.value?.contains(target)) closeMenu()
+  if (promptsOpen.value && !promptsRoot.value?.contains(target)) promptsOpen.value = false
+  if (settingsOpen.value && !settingsRoot.value?.contains(target)) settingsOpen.value = false
 }
-onMounted(() => document.addEventListener('pointerdown', onPromptsPointerDown))
-onUnmounted(() => document.removeEventListener('pointerdown', onPromptsPointerDown))
+onMounted(() => document.addEventListener('pointerdown', onDocPointerDown))
+onUnmounted(() => document.removeEventListener('pointerdown', onDocPointerDown))
 
+const focused = ref(false)
+function onComposerFocus(): void {
+  focused.value = true
+  emit('focusChange', true)
+}
 function onComposerBlur(): void {
   mentionOpen.value = false
   slashOpen.value = false
   lastCaret = composerEl.value?.selectionStart ?? null
+  focused.value = false
+  emit('focusChange', false)
 }
+onUnmounted(() => {
+  if (focused.value) emit('focusChange', false)
+})
 
 /** Accounts are a Claude-only concept, and only worth showing when the Host
  * actually manages some (or the run already points at one). */
@@ -334,8 +348,13 @@ const defaultAccountLabel = computed(() => {
  * the setting most likely to surprise you mid-conversation. */
 const settingsBadge = computed(() => {
   const acct = props.claudeAccounts.find((a) => a.id === props.claudeAccountId)
-  if (acct) return acct.label
-  return selectedEngine.value
+  const model = modelOptions.value.find((o) => !o.header && o.value === props.model)
+  const perm = PERMISSION_MODE_OPTIONS.find((o) => o.value === props.permissionMode)
+  return [
+    acct?.label,
+    props.model ? model?.label ?? props.model : t('controllerSession.menu.modelDefault'),
+    props.permissionMode ? perm?.label ?? props.permissionMode : null,
+  ].filter(Boolean).join(' · ')
 })
 
 // Picking a model drives the engine too: Default (empty) follows the Host's
@@ -446,15 +465,24 @@ function onComposerPaste(e: ClipboardEvent): void {
 // ── auto-resize / expand ───────────────────────────────────────────────────
 const composerExpanded = ref(false)
 
+// Both limits follow the VISIBLE height (above the soft keyboard), not
+// innerHeight, which on iOS keeps the full layout height behind the keyboard.
 function autoResize(): void {
   const el = composerEl.value
   if (!el) return
+  const heights = composerHeights(props.viewportHeight, window.innerHeight)
   if (composerExpanded.value) {
-    el.style.height = `${Math.round(window.innerHeight * 0.5)}px`
+    el.style.height = `${heights.expanded}px`
     el.style.overflowY = 'auto'
     return
   }
-  const maxPx = 180
+  // Empty: one row — a long placeholder must not grow the field.
+  if (!text.value) {
+    el.style.height = ''
+    el.style.overflowY = 'hidden'
+    return
+  }
+  const maxPx = heights.max
   el.style.height = 'auto'
   const next = Math.min(el.scrollHeight, maxPx)
   el.style.height = `${next}px`
@@ -470,6 +498,7 @@ function toggleExpand(): void {
 }
 
 watch(text, () => autoResize(), { flush: 'post' })
+watch(() => props.viewportHeight, () => autoResize(), { flush: 'post' })
 
 // ── slash-command palette ──────────────────────────────────────────────────
 const slashOpen = ref(false)
@@ -608,6 +637,8 @@ const hasContent = computed(
   () => text.value.trim().length > 0 || pendingImages.value.length > 0 || pendingFiles.value.length > 0,
 )
 
+const buttonMode = computed(() => composerButtonMode({ hasContent: hasContent.value }))
+
 const sendKind = computed<'sending' | 'send' | 'run'>(() => {
   if (props.sending) return 'sending'
   if (props.running) return 'send'
@@ -742,7 +773,115 @@ function onKeydown(e: KeyboardEvent): void {
   }
 }
 
-function insertText(val: string) {
+// ── the one action button: Send with content, "⋯" (menu) without ──────────
+const menuOpen = ref(false)
+const menuRoot = ref<HTMLElement | null>(null)
+const actionRoot = ref<HTMLElement | null>(null)
+const stopArmed = ref(false)
+const stopConfirm = createTapConfirm({
+  onConfirm: () => {
+    closeMenu()
+    emit('cancel')
+  },
+  onChange: (armed) => { stopArmed.value = armed },
+})
+onUnmounted(() => stopConfirm.reset())
+watch(() => props.running, (running) => { if (!running) stopConfirm.reset() })
+
+function openMenu(): void {
+  promptsOpen.value = false
+  settingsOpen.value = false
+  menuOpen.value = true
+}
+function closeMenu(): void {
+  menuOpen.value = false
+  stopConfirm.reset()
+}
+
+const LONG_PRESS_MS = 450
+let pressTimer: ReturnType<typeof setTimeout> | null = null
+let longPressed = false
+function clearPress(): void {
+  if (pressTimer) clearTimeout(pressTimer)
+  pressTimer = null
+}
+function onActionPressStart(): void {
+  longPressed = false
+  clearPress()
+  if (buttonMode.value !== 'send') return
+  pressTimer = setTimeout(() => {
+    longPressed = true
+    markHoldHintSeen()
+    openMenu()
+  }, LONG_PRESS_MS)
+}
+function onActionClick(): void {
+  clearPress()
+  // The long-press already opened the menu; its release is not a tap.
+  if (longPressed) {
+    longPressed = false
+    return
+  }
+  if (buttonMode.value === 'send') {
+    closeMenu()
+    submit()
+  } else if (menuOpen.value) {
+    closeMenu()
+  } else {
+    openMenu()
+  }
+}
+onUnmounted(clearPress)
+
+function menuAction(fn: () => void): void {
+  closeMenu()
+  fn()
+}
+function menuSubmit(): void {
+  closeMenu()
+  submit()
+}
+
+// One-time hint that the Send button also holds the menu.
+const HOLD_HINT_KEY = 'devdy.controller.composerHoldHintSeen'
+const holdHint = ref(false)
+let holdHintTimer: ReturnType<typeof setTimeout> | null = null
+function holdHintSeen(): boolean {
+  try {
+    return localStorage.getItem(HOLD_HINT_KEY) === '1'
+  } catch {
+    return true
+  }
+}
+function markHoldHintSeen(): void {
+  holdHint.value = false
+  if (holdHintTimer) clearTimeout(holdHintTimer)
+  holdHintTimer = null
+  try {
+    localStorage.setItem(HOLD_HINT_KEY, '1')
+  } catch {
+    // Storage unavailable: the hint may show again next visit.
+  }
+}
+watch(buttonMode, (mode) => {
+  if (mode !== 'send' || !isTouchDevice || holdHint.value || holdHintSeen()) return
+  holdHint.value = true
+  holdHintTimer = setTimeout(markHoldHintSeen, 4000)
+})
+onUnmounted(() => { if (holdHintTimer) clearTimeout(holdHintTimer) })
+
+const handoffTarget = computed(() => (selectedEngine.value === 'codex' ? 'claude' : 'codex'))
+const handoffLabel = computed(() =>
+  selectedEngine.value === 'codex' ? t('controller.handoff.continueInClaude') : t('controller.handoff.continueInCodex'),
+)
+
+/** No safe-area gap above the soft keyboard (the home indicator is under it). */
+const keyboardUp = computed(() => props.keyboardOpen || (focused.value && isTouchDevice))
+
+// ── edit & resend: never silently overwrite a draft ────────────────────────
+const pendingReplace = ref<string | null>(null)
+
+function applyText(val: string): void {
   text.value = val
   nextTick(() => {
     autoResize()
@@ -750,12 +889,30 @@ function insertText(val: string) {
   })
 }
 
+function insertText(val: string) {
+  if (editNeedsConfirm(text.value, val)) {
+    pendingReplace.value = val
+    return
+  }
+  applyText(val)
+}
+
+function confirmReplace(): void {
+  const val = pendingReplace.value
+  pendingReplace.value = null
+  if (val !== null) applyText(val)
+}
+
 defineExpose({ insertText })
 </script>
 
 <template>
-  <!-- A1: Safe-area inset keeps composer above iOS home indicator / keyboard notch. -->
-  <div class="border-t border-border bg-card/40 px-3 pt-2 pb-2 shrink-0" style="padding-bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px))">
+  <!-- A1: Safe-area inset keeps the composer above the iOS home indicator —
+       dropped while the soft keyboard is up (the indicator sits under it). -->
+  <div
+    class="border-t border-border bg-card/40 px-2 pt-1.5 shrink-0"
+    :style="{ paddingBottom: keyboardUp ? '0.375rem' : 'calc(0.375rem + env(safe-area-inset-bottom, 0px))' }"
+  >
     <div class="relative">
       <!-- Slash-command palette -->
       <div
@@ -878,210 +1035,290 @@ defineExpose({ insertText })
       <!-- Inline attachment error (replaces alert()) -->
       <p v-if="attachError" class="mb-1.5 px-1 text-xs text-destructive">{{ attachError }}</p>
 
-      <!-- Prompt card -->
-      <div class="ui-field relative rounded-lg border border-input-border bg-background focus-within:ring-1 focus-within:ring-ring transition-colors">
+      <!-- Composer menu ("⋯", or a long-press on Send). -->
+      <div
+        v-if="menuOpen"
+        ref="menuRoot"
+        role="menu"
+        class="absolute bottom-full right-0 z-30 mb-2 w-80 max-w-full rounded-xl border border-border bg-popover p-1.5 shadow-lg shadow-black/20"
+        :aria-label="t('controllerSession.menu.title')"
+        @pointerdown.prevent
+      >
+        <div class="grid grid-flow-col auto-cols-fr gap-1">
+          <button
+            type="button"
+            role="menuitem"
+            class="flex min-h-14 flex-col items-center justify-center gap-1 rounded-lg px-1 text-2xs text-popover-foreground hover:bg-accent active:bg-accent cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            :disabled="sending"
+            @click="menuAction(() => fileInputEl?.click())"
+          >
+            <Paperclip class="h-5 w-5 text-muted-foreground" :stroke-width="1.75" />
+            <span class="truncate max-w-full">{{ t('controllerSession.menu.attach') }}</span>
+          </button>
+          <button
+            v-if="savedPrompts.length"
+            type="button"
+            role="menuitem"
+            class="flex min-h-14 flex-col items-center justify-center gap-1 rounded-lg px-1 text-2xs text-popover-foreground hover:bg-accent active:bg-accent cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            :disabled="sending"
+            @click="menuAction(togglePrompts)"
+          >
+            <BookMarked class="h-5 w-5 text-muted-foreground" :stroke-width="1.75" />
+            <span class="truncate max-w-full">{{ t('controllerSession.menu.savedPrompts') }}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            class="flex min-h-14 flex-col items-center justify-center gap-1 rounded-lg px-1 text-2xs text-popover-foreground hover:bg-accent active:bg-accent cursor-pointer"
+            @click="menuAction(toggleExpand)"
+          >
+            <component :is="composerExpanded ? Minimize2 : Maximize2" class="h-5 w-5 text-muted-foreground" :stroke-width="1.75" />
+            <span class="truncate max-w-full">{{ composerExpanded ? t('controllerSession.menu.collapse') : t('controllerSession.menu.expand') }}</span>
+          </button>
+          <button
+            v-if="hasHandoff"
+            type="button"
+            role="menuitem"
+            class="flex min-h-14 flex-col items-center justify-center gap-1 rounded-lg px-1 text-2xs text-popover-foreground hover:bg-accent active:bg-accent cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            :disabled="running"
+            :title="running ? t('controller.handoff.disabledRunning') : handoffLabel"
+            @click="menuAction(() => emit('handoff', handoffTarget))"
+          >
+            <ArrowLeftRight class="h-5 w-5 text-muted-foreground" :stroke-width="1.75" />
+            <span class="truncate max-w-full">{{ t('controllerSession.menu.handoff') }}</span>
+          </button>
+        </div>
+
+        <div class="mt-1 border-t border-border/60 pt-1 space-y-0.5">
+          <button
+            type="button"
+            role="menuitem"
+            class="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-sm text-popover-foreground hover:bg-accent active:bg-accent cursor-pointer"
+            @click="menuAction(() => { settingsOpen = true })"
+          >
+            <Cpu class="h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+            <span class="shrink-0">{{ t('controller.composer.runSettings') }}</span>
+            <span class="min-w-0 flex-1 truncate text-right text-meta text-muted-foreground">{{ settingsBadge }}</span>
+            <ChevronRight class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="2" />
+          </button>
+          <button
+            v-if="running"
+            type="button"
+            role="menuitem"
+            class="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-sm cursor-pointer transition-colors"
+            :class="stopArmed ? 'bg-destructive text-destructive-foreground' : 'text-destructive hover:bg-destructive/10 active:bg-destructive/10'"
+            @click="stopConfirm.tap()"
+          >
+            <Square class="h-3.5 w-3.5 shrink-0" :stroke-width="2" fill="currentColor" />
+            <span class="flex-1 truncate">{{ stopArmed ? t('controllerSession.menu.stopConfirm') : t('controllerSession.menu.stop') }}</span>
+          </button>
+          <button
+            v-if="hasContent || !running"
+            type="button"
+            role="menuitem"
+            class="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-sm font-medium text-primary hover:bg-primary/10 active:bg-primary/10 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            :disabled="primaryDisabled"
+            @click="menuSubmit"
+          >
+            <component :is="sendKind === 'run' && !hasContent ? Play : ArrowUp" class="h-4 w-4 shrink-0" :stroke-width="2" />
+            <span class="flex-1 truncate">{{ sendKind === 'run' && !hasContent ? t('controller.composer.run') : t('controller.composer.send') }}</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Saved prompt picker (from the menu). -->
+      <div
+        v-if="promptsOpen"
+        ref="promptsRoot"
+        role="dialog"
+        class="absolute bottom-full left-0 z-30 mb-2 w-80 max-w-full rounded-md border border-border bg-popover p-1.5 shadow-lg shadow-black/20"
+        :aria-label="t('controller.composer.savedPrompts')"
+      >
+        <div class="relative mb-1">
+          <Search
+            class="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
+            :stroke-width="1.75"
+          />
+          <input
+            ref="promptSearchEl"
+            v-model="promptQuery"
+            type="text"
+            class="h-8 w-full rounded border border-border bg-background pl-7 pr-2 text-xs text-foreground outline-none focus:ring-1 focus:ring-ring"
+            :placeholder="t('controller.composer.savedPromptsSearch')"
+            @keydown="onPromptSearchKeydown"
+          >
+        </div>
+        <div class="max-h-72 overflow-y-auto">
+          <p
+            v-if="promptItems.length === 0"
+            class="px-2.5 py-4 text-center text-meta text-muted-foreground"
+          >
+            {{ t('controller.composer.savedPromptsEmpty') }}
+          </p>
+          <button
+            v-for="(p, i) in promptItems"
+            v-else
+            :key="p.id"
+            type="button"
+            class="flex w-full cursor-pointer items-start gap-2 rounded px-2.5 py-1.5 text-left transition-colors"
+            :class="promptIndex === i ? 'bg-accent' : 'hover:bg-accent'"
+            @mouseenter="promptIndex = i"
+            @click="insertPrompt(p)"
+          >
+            <BookMarked class="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+            <span class="block min-w-0 flex-1">
+              <span class="block w-full truncate text-body text-popover-foreground">{{ promptLabel(p) }}</span>
+              <span
+                v-if="promptPreview(p)"
+                class="block w-full truncate text-meta text-muted-foreground"
+              >{{ promptPreview(p) }}</span>
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Run settings (from the menu): engine / account / permission / model,
+           mirroring the desktop run-settings menu. -->
+      <div
+        v-if="settingsOpen"
+        ref="settingsRoot"
+        role="dialog"
+        class="absolute bottom-full right-0 z-30 mb-2 w-72 max-w-full rounded-md border border-border bg-popover p-3 shadow-lg shadow-black/20 space-y-3"
+        :aria-label="t('controller.composer.runSettings')"
+        @keydown.esc.stop="settingsOpen = false"
+      >
+        <div class="space-y-1.5">
+          <p class="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+            {{ t('controller.composer.modelSetting') }}
+          </p>
+          <AppSelect
+            :model-value="model"
+            size="sm"
+            :options="modelOptions"
+            :disabled="running"
+            class="h-8 w-full"
+            :title="t('controller.composer.modelTitle')"
+            @update:model-value="onModelSelect"
+          />
+        </div>
+
+        <!-- Claude-only, and only when the Host actually manages accounts. -->
+        <div v-if="showAccountSelect" class="space-y-1.5">
+          <p class="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+            {{ t('controller.composer.claudeAccountSetting') }}
+          </p>
+          <AppSelect
+            :model-value="claudeAccountId"
+            size="sm"
+            :options="accountOptions"
+            :disabled="running"
+            :title="running ? t('controller.composer.settingsLockedRunning') : ''"
+            class="h-8 w-full"
+            @update:model-value="emit('update:claudeAccountId', $event)"
+          />
+        </div>
+
+        <div class="space-y-1.5">
+          <p class="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+            {{ t('controller.composer.permissionSetting') }}
+          </p>
+          <AppSelect
+            :model-value="permissionMode"
+            size="sm"
+            :options="PERMISSION_MODE_OPTIONS"
+            :disabled="running"
+            class="h-8 w-full"
+            :title="t('controller.composer.permTitle')"
+            @update:model-value="emit('update:permissionMode', $event)"
+          />
+        </div>
+
+        <HandoffButton
+          v-if="hasHandoff"
+          :current-engine="selectedEngine"
+          :running="running"
+          @handoff="(engine) => { settingsOpen = false; emit('handoff', engine) }"
+        />
+      </div>
+
+      <!-- Prompt field: text from the left edge, ONE 44px button on the right. -->
+      <div class="ui-field relative flex items-end gap-1 rounded-2xl border border-input-border bg-background pr-0.5 focus-within:ring-1 focus-within:ring-ring transition-colors">
         <textarea
           ref="composerEl"
           v-model="text"
-          rows="2"
+          rows="1"
           :placeholder="placeholder"
-          class="w-full resize-none px-3 pt-2.5 pb-1 bg-transparent text-xs focus:outline-none font-mono min-h-[2.75rem] leading-relaxed"
+          class="block min-w-0 flex-1 resize-none bg-transparent py-[11px] pl-3.5 pr-1 text-xs leading-5 font-mono focus:outline-none placeholder:overflow-hidden placeholder:text-ellipsis placeholder:whitespace-nowrap"
           :disabled="sending"
           @keydown="onKeydown"
           @input="onInput"
           @click="onInput"
           @compositionend="onInput"
           @paste="onComposerPaste"
+          @focus="onComposerFocus"
           @blur="onComposerBlur"
         />
 
-        <!-- Footer toolbar — two rows so nothing overflows on a phone: the
-             selectors share the width (flex-1 + min-w-0), actions sit below. -->
-        <div class="px-1.5 pb-1.5 space-y-1.5">
-          <!-- Action row: attachments/expand on the left, Send/Cancel on the right. -->
-          <div class="flex items-center gap-1.5">
-            <HeaderButton
-              :disabled="sending"
-              :label="t('controller.composer.attachFile')"
-              @click="fileInputEl?.click()"
-            >
-              <Paperclip class="h-4 w-4" :stroke-width="2" />
-            </HeaderButton>
-            <div
-              v-if="savedPrompts.length"
-              ref="promptsRoot"
-              class="relative shrink-0"
-            >
-              <HeaderButton
-                :disabled="sending"
-                :label="t('controller.composer.savedPrompts')"
-                :active="promptsOpen"
-                @click="togglePrompts"
-              >
-                <BookMarked class="h-4 w-4" :stroke-width="2" />
-              </HeaderButton>
-              <div
-                v-if="promptsOpen"
-                role="dialog"
-                class="absolute bottom-full left-0 z-30 mb-2 w-80 max-w-[calc(100vw-2rem)] rounded-md border border-border bg-popover p-1.5 shadow-lg shadow-black/20"
-                :aria-label="t('controller.composer.savedPrompts')"
-              >
-                <div class="relative mb-1">
-                  <Search
-                    class="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
-                    :stroke-width="1.75"
-                  />
-                  <input
-                    ref="promptSearchEl"
-                    v-model="promptQuery"
-                    type="text"
-                    class="h-8 w-full rounded border border-border bg-background pl-7 pr-2 text-xs text-foreground outline-none focus:ring-1 focus:ring-ring"
-                    :placeholder="t('controller.composer.savedPromptsSearch')"
-                    @keydown="onPromptSearchKeydown"
-                  >
-                </div>
-                <div class="max-h-72 overflow-y-auto">
-                  <p
-                    v-if="promptItems.length === 0"
-                    class="px-2.5 py-4 text-center text-meta text-muted-foreground"
-                  >
-                    {{ t('controller.composer.savedPromptsEmpty') }}
-                  </p>
-                  <button
-                    v-for="(p, i) in promptItems"
-                    v-else
-                    :key="p.id"
-                    type="button"
-                    class="flex w-full cursor-pointer items-start gap-2 rounded px-2.5 py-1.5 text-left transition-colors"
-                    :class="promptIndex === i ? 'bg-accent' : 'hover:bg-accent'"
-                    @mouseenter="promptIndex = i"
-                    @click="insertPrompt(p)"
-                  >
-                    <BookMarked class="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-                    <span class="block min-w-0 flex-1">
-                      <span class="block w-full truncate text-body text-popover-foreground">{{ promptLabel(p) }}</span>
-                      <span
-                        v-if="promptPreview(p)"
-                        class="block w-full truncate text-meta text-muted-foreground"
-                      >{{ promptPreview(p) }}</span>
-                    </span>
-                  </button>
-                </div>
-              </div>
-            </div>
-            <HeaderButton
-              :label="composerExpanded ? t('controller.composer.collapseComposer') : t('controller.composer.expandComposer')"
-              @click="toggleExpand"
-            >
-              <component :is="composerExpanded ? Minimize2 : Maximize2" class="h-4 w-4" :stroke-width="2" />
-            </HeaderButton>
-
-            <!-- One dropdown for every run setting, mirroring the desktop
-                 run-settings menu. Three separate selects fought for width on a
-                 phone and pushed the send button around. -->
-            <div ref="settingsRoot" class="relative shrink-0" @keydown.esc.stop="settingsOpen = false">
-              <button
-                class="ui-btn ui-btn-ghost inline-flex items-center gap-1 h-8 px-2 rounded-md text-foreground/70 hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
-                :title="t('controller.composer.runSettings')"
-                :aria-label="t('controller.composer.runSettings')"
-                aria-haspopup="dialog"
-                :aria-expanded="settingsOpen"
-                @click.stop="settingsOpen = !settingsOpen"
-              >
-                <Cpu class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
-                <span class="text-meta font-medium max-w-20 truncate">{{ settingsBadge }}</span>
-                <ChevronDown
-                  class="h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-200"
-                  :class="{ 'rotate-180': settingsOpen }"
-                  :stroke-width="2"
-                />
-              </button>
-              <div
-                v-if="settingsOpen"
-                role="dialog"
-                class="absolute bottom-full left-0 z-30 mb-2 w-64 max-w-[calc(100vw-2rem)] rounded-md border border-border bg-popover p-3 shadow-lg shadow-black/20 space-y-3"
-                :aria-label="t('controller.composer.runSettings')"
-              >
-                <div class="space-y-1.5">
-                  <p class="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
-                    {{ t('controller.composer.modelSetting') }}
-                  </p>
-                  <AppSelect
-                    :model-value="model"
-                    size="sm"
-                    :options="modelOptions"
-                    :disabled="running"
-                    class="h-8 w-full"
-                    :title="t('controller.composer.modelTitle')"
-                    @update:model-value="onModelSelect"
-                  />
-                </div>
-
-                <!-- Claude-only, and only when the Host actually manages accounts. -->
-                <div v-if="showAccountSelect" class="space-y-1.5">
-                  <p class="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
-                    {{ t('controller.composer.claudeAccountSetting') }}
-                  </p>
-                  <AppSelect
-                    :model-value="claudeAccountId"
-                    size="sm"
-                    :options="accountOptions"
-                    :disabled="running"
-                    :title="running ? t('controller.composer.settingsLockedRunning') : ''"
-                    class="h-8 w-full"
-                    @update:model-value="emit('update:claudeAccountId', $event)"
-                  />
-                </div>
-
-                <div class="space-y-1.5">
-                  <p class="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
-                    {{ t('controller.composer.permissionSetting') }}
-                  </p>
-                  <AppSelect
-                    :model-value="permissionMode"
-                    size="sm"
-                    :options="PERMISSION_MODE_OPTIONS"
-                    :disabled="running"
-                    class="h-8 w-full"
-                    :title="t('controller.composer.permTitle')"
-                    @update:model-value="emit('update:permissionMode', $event)"
-                  />
-                </div>
-
-                <HandoffButton
-                  v-if="hasHandoff"
-                  :current-engine="selectedEngine"
-                  :running="running"
-                  @handoff="(engine) => { settingsOpen = false; emit('handoff', engine) }"
-                />
-              </div>
-            </div>
-
-            <!-- A1: Send button is ALWAYS visible (even while running so a
-                 follow-up can be queued mid-run). Stop sits next to it. -->
-            <div class="ml-auto flex items-center gap-1.5 shrink-0">
-              <Button
-                v-if="running"
-                variant="destructive"
-                class="shrink-0"
-                :title="t('controller.composer.cancelTitle')"
-                @click="emit('cancel')"
-              >
-                <Square class="h-3.5 w-3.5" :stroke-width="2" fill="currentColor" />
-                {{ t('controller.composer.cancel') }}
-              </Button>
-              <Button
-                class="px-3.5 shrink-0"
-                :disabled="primaryDisabled"
-                @click="submit"
-              >
-                <component :is="sendKind === 'run' ? Play : Send" class="h-3.5 w-3.5" :stroke-width="2" />
-                {{ sendLabel }}
-              </Button>
-            </div>
-          </div>
+        <div ref="actionRoot" class="relative shrink-0 self-end pb-px">
+          <!-- One-time hint: Send also holds the menu. -->
+          <p
+            v-if="holdHint"
+            class="pointer-events-none absolute bottom-full right-0 mb-2 whitespace-nowrap rounded-md border border-border bg-popover px-2.5 py-1.5 text-meta text-popover-foreground shadow-md"
+            role="status"
+          >
+            {{ t('controllerSession.menu.holdHint') }}
+          </p>
+          <!-- pointerdown.prevent keeps the prompt focused (and the keyboard up). -->
+          <Button
+            v-if="buttonMode === 'send'"
+            size="icon"
+            class="composer-action h-11 w-11 rounded-full"
+            :disabled="primaryDisabled"
+            :title="sendLabel"
+            :aria-label="sendLabel"
+            aria-haspopup="menu"
+            @pointerdown.prevent="onActionPressStart"
+            @pointerup="clearPress"
+            @pointercancel="clearPress"
+            @pointerleave="clearPress"
+            @contextmenu.prevent
+            @click="onActionClick"
+          >
+            <ArrowUp class="h-5 w-5" :stroke-width="2.25" />
+          </Button>
+          <Button
+            v-else
+            size="icon"
+            variant="ghost"
+            class="composer-action relative h-11 w-11 rounded-full"
+            :title="t('controllerSession.menu.title')"
+            :aria-label="t('controllerSession.menu.title')"
+            aria-haspopup="menu"
+            :aria-expanded="menuOpen"
+            @pointerdown.prevent
+            @click="onActionClick"
+          >
+            <!-- Running: a spinning ring around "⋯". -->
+            <span
+              v-if="running"
+              class="pointer-events-none absolute inset-1 rounded-full border-2 border-primary/25 border-t-primary animate-spin"
+              aria-hidden="true"
+            />
+            <MoreHorizontal class="h-5 w-5" :stroke-width="2" />
+          </Button>
         </div>
       </div>
     </div>
+
+    <!-- Editing an older message over an unsent draft. -->
+    <ControllerConfirmDialog
+      :open="pendingReplace !== null"
+      :title="t('controllerSession.replaceDraft.title')"
+      :message="t('controllerSession.replaceDraft.message')"
+      :confirm-label="t('controllerSession.replaceDraft.replace')"
+      :cancel-label="t('controllerSession.replaceDraft.keep')"
+      @confirm="confirmReplace"
+      @cancel="pendingReplace = null"
+    />
   </div>
 </template>

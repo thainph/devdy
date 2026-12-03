@@ -1,0 +1,55 @@
+{
+  "menu": {
+    "title": "Thêm thao tác cho ô nhập",
+    "attach": "Đính file",
+    "savedPrompts": "Prompt đã lưu",
+    "expand": "Mở rộng",
+    "collapse": "Thu gọn",
+    "handoff": "Handoff",
+    "modelDefault": "Model mặc định",
+    "stop": "Dừng run",
+    "stopConfirm": "Chạm lần nữa để dừng",
+    "holdHint": "Nhấn giữ để xem thêm"
+  },
+  "replaceDraft": {
+    "title": "Thay bản nháp hiện tại?",
+    "message": "Tin nhắn bạn đang gõ sẽ được thay bằng tin nhắn bạn chọn sửa.",
+    "keep": "Giữ bản nháp",
+    "replace": "Thay"
+  },
+  "folded": {
+    "label": "Trạng thái session",
+    "attention": "{n} cảnh báo | {n} cảnh báo",
+    "reconnecting": "Đang kết nối lại",
+    "error": "Lỗi kết nối",
+    "warning": "Thông báo",
+    "files": "{n} file | {n} file"
+  },
+  "permission": {
+    "stopRun": "Dừng run",
+    "stopConfirm": "Chạm lần nữa",
+    "moreOptions": "Tuỳ chọn khác…",
+    "moreOptionsTitle": "Tuỳ chọn khác",
+    "confirmAllowTitle": "Luôn cho phép {tool}?",
+    "confirmAllowBody": "Mọi lệnh {tool} trong project này sẽ tự chạy, không hỏi lại. Có thể đổi trong Setting trên máy tính.",
+    "confirmDenyTitle": "Luôn từ chối {tool}?",
+    "confirmDenyBody": "Mọi lệnh {tool} trong project này sẽ bị từ chối, không hỏi lại. Có thể đổi trong Setting trên máy tính.",
+    "cancel": "Huỷ"
+  },
+  "workers": {
+    "chip": "{total} worker · {running} đang chạy · {awaiting} chờ duyệt",
+    "close": "Đóng danh sách worker",
+    "stop": "Dừng"
+  },
+  "header": {
+    "running": "Đang chạy",
+    "waiting": "Chờ duyệt",
+    "done": "Xong",
+    "error": "Lỗi"
+  },
+  "strip": {
+    "context": "Context {used} / {limit} ({pct}%)",
+    "contextLabel": "Context",
+    "dismissNotice": "Ẩn thông báo"
+  }
+}

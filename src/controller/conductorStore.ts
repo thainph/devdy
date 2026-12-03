@@ -125,8 +125,8 @@ export function createConductorStore(send: SendCommand) {
 
 export type ConductorStore = ReturnType<typeof createConductorStore>
 
-/** What `ConductorWorkersStrip` reads from the app (provided by `App.vue`), so
- * the session screen only has to mount it. */
+/** What the session's workers chip / sheet read from the app (provided by
+ * `App.vue`, read through `useConductorWorkers`). */
 export interface ConductorStripContext {
   store: ConductorStore
   /** The Host advertised `conductor_workers`. */

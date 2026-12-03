@@ -720,6 +720,30 @@
   opacity: 1;
 }
 
+/* Touch screens have no hover: keep the copy / edit actions visible (dimmed)
+   with 44px hit areas — the code-copy button pads its hit area with ::before,
+   the user-message actions (StreamLog `.stream-msg-action`) grow to 44px.
+   Unlayered, so it beats the Tailwind opacity-0 / size utilities. */
+@media (hover: none) {
+  .code-copy-btn {
+    opacity: 0.7;
+  }
+  .code-copy-btn::before {
+    content: '';
+    position: absolute;
+    inset: -0.6rem;
+  }
+  .stream-msg-action {
+    opacity: 0.6;
+    width: 2.75rem;
+    height: 2.75rem;
+    margin-block: -0.5rem;
+  }
+  .stream-msg-action:active {
+    opacity: 1;
+  }
+}
+
 /* Inline code that resolves to a real project file — clickable to preview. */
 .markdown-output code.file-link {
   cursor: pointer;

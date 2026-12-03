@@ -8,16 +8,20 @@
  * relying on `dvh` alone (older iOS WebKit does not fully honour it on resize).
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { isKeyboardOpen } from '@/lib/controllerComposer'
 
 export function useViewport() {
   const height = ref<number | null>(null)
   const offsetTop = ref(0)
+  /** The soft keyboard is up (the visible area is well below the layout one). */
+  const keyboardOpen = ref(false)
 
   function update(): void {
     const vv = window.visualViewport
     if (!vv) return
     height.value = vv.height
     offsetTop.value = vv.offsetTop
+    keyboardOpen.value = isKeyboardOpen(window.innerHeight, vv.height)
   }
 
   onMounted(() => {
@@ -32,7 +36,7 @@ export function useViewport() {
     window.visualViewport?.removeEventListener('scroll', update)
   })
 
-  return { height, offsetTop }
+  return { height, offsetTop, keyboardOpen }
 }
 
 /**
