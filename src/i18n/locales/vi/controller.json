@@ -453,17 +453,19 @@
     "fetchedAt": "Cập nhật {age}",
     "empty": "Không có mention GitHub nào.",
     "noResults": "Không có mention nào khớp.",
-    "openOnGitHub": "Mở trên GitHub",
-    "checkAi": "Kiểm tra với AI",
+    "filterLabel": "Lọc mention",
+    "filter": {
+      "reply": "Cần trả lời",
+      "fyi": "FYI",
+      "done": "Done"
+    },
+    "emptyFilter": "Không có mention nào ở mục {name}.",
+    "tapToOpen": "Chạm để mở trên GitHub",
+    "ai": "AI",
     "viewSession": "Xem session",
     "starting": "Đang bắt đầu…",
     "accountsFailed": "Không lấy được cho: {accounts}.",
     "fetchFailed": "Không lấy được từ GitHub.",
-    "category": {
-      "reply": "Cần trả lời",
-      "fyi": "Để tham khảo",
-      "done": "Xong"
-    },
     "errors": {
       "in_flight": "Đang mở session cho mention này — sẽ mở khi xong.",
       "unavailable": "Chỉ issue hoặc pull request mới kiểm tra bằng AI được.",

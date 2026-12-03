@@ -453,17 +453,19 @@
     "fetchedAt": "Updated {age}",
     "empty": "No GitHub mentions.",
     "noResults": "No mentions match.",
-    "openOnGitHub": "Open on GitHub",
-    "checkAi": "Check with AI",
+    "filterLabel": "Show mentions",
+    "filter": {
+      "reply": "To reply",
+      "fyi": "FYI",
+      "done": "Done"
+    },
+    "emptyFilter": "Nothing in {name}.",
+    "tapToOpen": "Tap to open on GitHub",
+    "ai": "AI",
     "viewSession": "View session",
     "starting": "Starting…",
     "accountsFailed": "Could not fetch for: {accounts}.",
     "fetchFailed": "Could not fetch from GitHub.",
-    "category": {
-      "reply": "Needs reply",
-      "fyi": "FYI",
-      "done": "Done"
-    },
     "errors": {
       "in_flight": "Already starting a session for this mention — it opens when ready.",
       "unavailable": "Only an issue or a pull request can be checked with AI.",

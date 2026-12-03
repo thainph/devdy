@@ -1,5 +1,6 @@
-// Pure logic behind the Remote Controller's Mentions tab: which action a
-// mention's button offers. Tauri- and i18n-free so node:test can run it.
+// Pure logic behind the Remote Controller's Mentions tab: the reply / FYI /
+// done filter and which action a mention's AI button offers. Tauri- and
+// i18n-free so node:test can run it.
 
 /** What a mention's button does (and says). */
 export type MentionAction = 'starting' | 'view' | 'check'
@@ -30,7 +31,21 @@ export function mentionCategory(m: MentionCategoryLike): MentionCategory {
   return m.answered ? 'done' : 'reply'
 }
 
+export const MENTION_FILTERS: readonly MentionCategory[] = ['reply', 'fyi', 'done']
+
+/** How many mentions each filter holds. */
+export function mentionCounts(items: readonly MentionCategoryLike[]): Record<MentionCategory, number> {
+  const out: Record<MentionCategory, number> = { reply: 0, fyi: 0, done: 0 }
+  for (const m of items) out[mentionCategory(m)]++
+  return out
+}
+
+/** The mentions under one filter, in the Host's order. */
+export function mentionsIn<T extends MentionCategoryLike>(items: readonly T[], filter: MentionCategory): T[] {
+  return items.filter((m) => mentionCategory(m) === filter)
+}
+
 /** Mentions waiting for the user's reply (the Mention tab badge). */
 export function mentionsToReply(items: readonly MentionCategoryLike[] | null): number {
-  return items ? items.filter((m) => mentionCategory(m) === 'reply').length : 0
+  return items ? mentionCounts(items).reply : 0
 }

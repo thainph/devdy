@@ -113,7 +113,7 @@ const STATE_TONES: Record<PrReviewState, string> = {
 const CHIP_MUTED = 'border-border bg-secondary text-muted-foreground'
 
 function onCard(row: Row): void {
-  if (row.tap.kind === 'open') emit('open', row.tap.runId)
+  if (row.pr.existing_run_id) emit('open', row.pr.existing_run_id)
   else if (row.tap.kind === 'external') window.open(row.tap.url, '_blank', 'noopener')
 }
 
@@ -178,7 +178,7 @@ function openOnGitHub(pr: PrInboxInfo): void {
             v-for="row in rows"
             :key="row.pr.key"
             class="px-3 pt-2.5 pb-1.5 border-b border-border/60 last:border-b-0 transition-colors"
-            :class="row.tap.kind !== 'none' && 'cursor-pointer hover:bg-accent/50 active:bg-accent'"
+            :class="(row.pr.existing_run_id || row.tap.kind !== 'none') && 'cursor-pointer hover:bg-accent/50 active:bg-accent'"
             @click="onCard(row)"
           >
             <div class="flex items-center gap-2 text-meta text-muted-foreground">
@@ -193,8 +193,8 @@ function openOnGitHub(pr: PrInboxInfo): void {
             <!-- Keyboard twin of the row tap. -->
             <p
               class="mt-1 line-clamp-2 text-sm font-medium break-words rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              :role="row.tap.kind !== 'none' ? 'button' : undefined"
-              :tabindex="row.tap.kind !== 'none' ? 0 : undefined"
+              :role="row.pr.existing_run_id || row.tap.kind !== 'none' ? 'button' : undefined"
+              :tabindex="row.pr.existing_run_id || row.tap.kind !== 'none' ? 0 : undefined"
               @keydown.enter.prevent="onCard(row)"
               @keydown.space.prevent="onCard(row)"
             >{{ row.pr.title }}</p>

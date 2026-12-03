@@ -2,7 +2,7 @@
 // Run: node --test src/lib/__tests__/remoteMentions.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mentionAction, mentionCategory, mentionsToReply } from '../remoteMentions.ts'
+import { mentionAction, mentionCategory, mentionCounts, mentionsIn, mentionsToReply } from '../remoteMentions.ts'
 
 test('mentionAction: a start in flight wins', () => {
   assert.equal(mentionAction(null, true), 'starting')
@@ -30,5 +30,23 @@ test('mentionsToReply: counts the reply category (the tab badge)', () => {
   assert.equal(
     mentionsToReply([{ category: 'reply' }, { category: 'fyi' }, { category: '', answered: false }, { category: 'done' }]),
     2,
+  )
+})
+
+test('mentionCounts / mentionsIn: one filter per category, Host order kept', () => {
+  const items = [
+    { key: 'a', category: 'fyi' },
+    { key: 'b', category: 'reply' },
+    { key: 'c', category: '', answered: true },
+    { key: 'd', category: 'reply' },
+  ]
+  assert.deepEqual(mentionCounts(items), { reply: 2, fyi: 1, done: 1 })
+  assert.deepEqual(
+    mentionsIn(items, 'reply').map((m) => m.key),
+    ['b', 'd'],
+  )
+  assert.deepEqual(
+    mentionsIn(items, 'done').map((m) => m.key),
+    ['c'],
   )
 })
