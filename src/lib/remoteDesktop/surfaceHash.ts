@@ -1,7 +1,7 @@
 // The Remote Control desktop layout's routes: what a pane shows (`SurfaceRef`),
 // its URL hash and its workspace-tab key. No vue-router — the hash carries the
 // left pane so a reload or a deep link lands on the same screen:
-//   #/dashboard  #/processes  #/projects  #/settings       web pages
+//   #/dashboard  #/processes  #/projects  #/settings  #/about   web pages
 //   #/pr-inbox   #/github-mentions  #/slack?id=…  …        surfaces (lib/surfaces)
 //   #/p/<projectId>   #/p/<projectId>/run/<runId>          a project tab / session
 //   #/run/<runId>                                         a session whose project is unknown
@@ -13,13 +13,14 @@ import { cleanParams, SURFACE_KINDS, SURFACE_PATHS, surfaceTabId, type SurfaceKi
 import { pageTabId, type TabEntry } from '../workspaceState.ts'
 
 /** Screens of the web layout that are not desktop surfaces. */
-export type WebPageKind = 'dashboard' | 'processes' | 'projects' | 'settings'
+export type WebPageKind = 'dashboard' | 'processes' | 'projects' | 'settings' | 'about'
 
 export const WEB_PAGE_PATHS: Record<WebPageKind, string> = {
   dashboard: '/dashboard',
   processes: '/processes',
   projects: '/projects',
   settings: '/settings',
+  about: '/about',
 }
 
 const WEB_PAGES = Object.keys(WEB_PAGE_PATHS) as WebPageKind[]

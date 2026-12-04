@@ -99,3 +99,13 @@ test('only empty or route hashes may be rewritten', () => {
   assert.ok(!isRouteOrEmptyHash('#relay_url=wss%3A%2F%2Fx&run_id=r'))
   assert.ok(!isRouteOrEmptyHash('#/nope'))
 })
+
+test('the About page (shortcuts) is a web page route', () => {
+  assert.deepEqual(parseSurfaceHash('#/about'), { kind: 'page', page: 'about' })
+  assert.equal(surfaceHash({ kind: 'page', page: 'about' }), '#/about')
+  assert.equal(paneKeyOf({ kind: 'page', page: 'about' }), 'about')
+  assert.deepEqual(refForEntry({ type: 'page', id: 'page:/about', path: '/about', fullPath: '/about' }), {
+    kind: 'page',
+    page: 'about',
+  })
+})
