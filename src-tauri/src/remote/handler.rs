@@ -565,6 +565,10 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         crate::remote::processes::handle(ctx, &cmd).await;
         return;
     }
+    if crate::remote::app_settings::is_action(action) {
+        crate::remote::app_settings::handle(ctx, &cmd).await;
+        return;
+    }
     // Gated per target (`link_kind`) inside, once the payload is parsed.
     if crate::remote::command::is_link_action(action) {
         crate::remote::links::handle(ctx, &cmd).await;

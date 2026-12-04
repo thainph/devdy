@@ -406,6 +406,13 @@ pub enum StreamPayload {
     /// The user's saved prompt library (Settings → Prompt Templates), for the
     /// composer's "insert saved prompt" picker.
     SavedPromptList { prompts: Vec<SavedPromptInfo> },
+    /// The desktop settings a Controller may edit ([`FEATURE_APP_SETTINGS`]:
+    /// run defaults, AI & translation, usage & budget), key → stored value.
+    /// Never a path, argument, account or secret.
+    AppSettings { settings: std::collections::BTreeMap<String, String> },
+    /// The devices that receive this Host's notifications (Web Push), as the
+    /// desktop's Devices list shows them — never an endpoint or its keys.
+    Devices { devices: Vec<PushDeviceWire> },
     /// Engine + model options the Controller may offer in its selectors.
     EngineModelOptions {
         /// LEGACY: the curated alias table, duplicated host-side. No shipped
@@ -886,6 +893,16 @@ pub struct ConductorWorkerInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity_at: Option<String>,
     pub project_id: String,
+}
+
+/// A paired device in [`StreamPayload::Devices`]: label and times only.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PushDeviceWire {
+    pub id: String,
+    pub label: String,
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_ok_at: Option<String>,
 }
 
 /// A project the Delivery Radar covers (it has a linked GitHub Project board).
@@ -1640,6 +1657,13 @@ pub const FEATURE_FOCUS_AI: &str = "focus_ai";
 /// the `radar` frame. Still under the client's `radar` flag.
 pub const FEATURE_RADAR_ACTIONS: &str = "radar_actions";
 
+/// What this Host advertises (no client flag needed) for the desktop settings
+/// a browser may edit (`app_settings_get` / `app_settings_set`: run defaults,
+/// AI & translation, usage & budget), the saved prompt library
+/// (`saved_prompt_add` / `_update` / `_delete`, `saved_prompts_reorder`) and
+/// the paired devices (`devices_list`). See [`crate::remote::app_settings`].
+pub const FEATURE_APP_SETTINGS: &str = "app_settings";
+
 /// What this Host advertises (no client flag needed) when `kill_process`
 /// takes `force` (SIGKILL at once, the desktop's Force kill).
 pub const FEATURE_PROCESS_FORCE: &str = "process_force";
@@ -1655,8 +1679,8 @@ pub const FEATURE_PROCESS_FORCE: &str = "process_force";
 /// actions, the PR inbox's reviewed-elsewhere list, the inbox settings,
 /// the Slack window parity (with its images), the Notes / Todos extras,
 /// the todo AI, the session menu / Dashboard History, the Delivery Radar's
-/// refresh and settings, and Force kill.
-pub const HOST_FEATURES: [&str; 31] = [
+/// refresh and settings, Force kill and the editable app settings.
+pub const HOST_FEATURES: [&str; 32] = [
     "data",
     "inbox",
     "remember",
@@ -1688,6 +1712,7 @@ pub const HOST_FEATURES: [&str; 31] = [
     FEATURE_RUN_MENU,
     FEATURE_RADAR_ACTIONS,
     FEATURE_PROCESS_FORCE,
+    FEATURE_APP_SETTINGS,
 ];
 
 /// Host feature: `request_history` / `open_run` accept a [`HistoryCursor`] and
@@ -2209,7 +2234,8 @@ mod tests {
                 "focus_ai",
                 "run_menu",
                 "radar_actions",
-                "process_force"
+                "process_force",
+                "app_settings"
             ])
         );
     }

@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 104] = [
+pub const ALLOW_LIST: [&str; 111] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -166,6 +166,15 @@ pub const ALLOW_LIST: [&str; 104] = [
     "runs_mark_all_seen",
     "runs_mark_unread",
     "runs_clear_all",
+    // Desktop settings a browser may edit, the saved prompt library and the
+    // paired devices (host feature `app_settings`, see remote::app_settings).
+    "app_settings_get",
+    "app_settings_set",
+    "saved_prompt_add",
+    "saved_prompt_update",
+    "saved_prompt_delete",
+    "saved_prompts_reorder",
+    "devices_list",
 ];
 
 /// The conductor-worker actions: list a conductor's workers, stop one, change
@@ -469,7 +478,7 @@ pub fn is_allowed_action(action: &str) -> bool {
 /// Browsing costs the Controller several of these per screen (open a run: list
 /// + history + meta + usage + files). Charging them to the 30/min command
 /// budget would make normal navigation trip the abuse limiter.
-pub const READ_ONLY_ACTIONS: [&str; 37] = [
+pub const READ_ONLY_ACTIONS: [&str; 39] = [
     "request_history",
     "list_runs",
     "list_projects",
@@ -539,6 +548,10 @@ pub const READ_ONLY_ACTIONS: [&str; 37] = [
     // unread and Clear all stay on the command budget.
     "run_history_list",
     "run_log_read",
+    // The editable settings and the paired devices; writes stay on the
+    // command budget.
+    "app_settings_get",
+    "devices_list",
 ];
 
 /// Whether `action` only reads state (and so uses the browse budget).

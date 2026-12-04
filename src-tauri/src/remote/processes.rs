@@ -441,6 +441,15 @@ mod tests {
     }
 
     #[test]
+    fn kill_process_reads_force_and_defaults_to_graceful() {
+        let parse = |v: serde_json::Value| serde_json::from_value::<crate::remote::protocol::CmdPayload>(v).unwrap();
+        let forced = parse(serde_json::json!({ "kind": "cmd", "action": "kill_process", "item_id": "e1", "force": true }));
+        assert_eq!(forced.force, Some(true));
+        let plain = parse(serde_json::json!({ "kind": "cmd", "action": "kill_process", "item_id": "e1" }));
+        assert_eq!(plain.force, None, "an older Controller stops gracefully");
+    }
+
+    #[test]
     fn cleanup_only_takes_settled_leftovers_of_user_work() {
         use super::is_cleanup_target;
         use crate::procs::{ProcKind, ProcState};
