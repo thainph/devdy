@@ -350,7 +350,9 @@ export interface ProjectFileListKind {
  * (`blocked`, `outside`, `not_found`, `too_large`, …). */
 export interface ProjectFileKind {
   kind: 'project_file'
+  /** '' for a project-scoped read (`project_id` set instead). */
   run_id: string
+  project_id?: string | null
   request_id: string
   path: string
   rel_path: string | null
@@ -501,7 +503,8 @@ export interface ProjectListKind {
 // ══ region: data: todos, notes, toggles, focus, appearance, push ════════════
 // Data features ({@link FEATURE_DATA}).
 
-/** One todo (mirror of Host `TodoInfo`). No Focus fields. */
+/** One todo (mirror of Host `TodoInfo`). Of the Focus fields only what the
+ * web Todos list needs for its lateness; an older Host sends none of them. */
 export interface TodoInfo {
   id: string
   /** The full text: the first line is the title, the rest a note. */
@@ -513,6 +516,15 @@ export interface TodoInfo {
   due_time?: string | null
   created_at: string
   completed_at?: string | null
+  status?: TodoStatus | null
+  priority?: TodoPriority | null
+  estimate_min?: number | null
+  /** RFC3339. */
+  snoozed_until?: string | null
+  /** RFC3339 with the Host's offset: deadline + time, or the end of its working day. */
+  effective_due?: string | null
+  /** Linked sessions whose run still exists. */
+  linked_run_count?: number
 }
 
 /** Every todo; the Controller filters by project / done locally. */
@@ -534,6 +546,8 @@ export interface NoteInfo {
   content: string
   project_id?: string | null
   updated_at: string
+  created_at?: string | null
+  linked_run_count?: number
 }
 
 /** One note-list row: title + the start of the body (mirror of Host `NoteSummary`). */
@@ -544,6 +558,8 @@ export interface NoteSummary {
   preview: string
   project_id?: string | null
   updated_at: string
+  created_at?: string | null
+  linked_run_count?: number
 }
 
 /** Notes matching a `note_list` / `note_search`, echoing the filter so a stale
@@ -1604,6 +1620,7 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
       return {
         kind: 'project_file',
         run_id: o.run_id,
+        project_id: s(o.project_id),
         request_id: o.request_id,
         path: o.path,
         rel_path: s(o.rel_path),
@@ -2599,6 +2616,11 @@ export const FEATURE_SLACK_FILES = 'slack_files'
 /** Client flag: push the Slack list / open thread / job progress live. */
 export const FEATURE_SLACK_LIVE = 'slack_live'
 
+/** Host only: the web Notes / Todos extras — `run_id` on `todo_add` /
+ * `note_add` (a `captured` link) and a project-scoped `read_project_file`
+ * (`project_id` without `run_id`) for a note / todo's relative links. */
+export const FEATURE_ITEMS_V2 = 'items_v2'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
@@ -2628,6 +2650,7 @@ export type HostFeature =
   | 'inbox_settings'
   | 'slack_parity'
   | 'slack_files'
+  | 'items_v2'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -2766,6 +2789,12 @@ export function readProjectFileCmd(runId: string, path: string, requestId: strin
   return { kind: 'cmd', action: 'read_project_file', run_id: runId, path, request_id: requestId }
 }
 
+/** `read_project_file` confined to a project's root, no run (a note / todo's
+ * relative link; host feature `items_v2`). */
+export function readItemFileCmd(projectId: string, path: string, requestId: string): CmdPayload {
+  return { kind: 'cmd', action: 'read_project_file', project_id: projectId, path, request_id: requestId }
+}
+
 /**
  * Push the controller's engine/model/permission-mode selection to the Host so
  * the desktop composer + the shared store mirror it (realtime, both ways). Blank
@@ -2856,9 +2885,13 @@ export function todoAddCmd(input: {
   /** A stable id so a re-send after a lost ack adds it once (host feature
    * `linked_sessions`; an older Host ignores it). */
   clientMsgId?: string
+  /** The session it was captured from: a `captured` link (host feature
+   * `items_v2`; only with the run's own project). */
+  runId?: string | null
 }): CmdPayload {
   const cmd: CmdPayload = { kind: 'cmd', action: 'todo_add', text: input.text }
   if (input.clientMsgId) cmd.client_msg_id = input.clientMsgId
+  if (input.runId && input.projectId) cmd.run_id = input.runId
   if (input.projectId) cmd.project_id = input.projectId
   if (input.dueDate) cmd.due_date = input.dueDate
   if (input.dueDate && input.dueTime) cmd.due_time = input.dueTime
@@ -2914,9 +2947,12 @@ export function noteAddCmd(input: {
   projectId?: string | null
   /** See {@link todoAddCmd}. */
   clientMsgId?: string
+  /** See {@link todoAddCmd}. */
+  runId?: string | null
 }): CmdPayload {
   const cmd: CmdPayload = { kind: 'cmd', action: 'note_add', title: input.title, content: input.content }
   if (input.clientMsgId) cmd.client_msg_id = input.clientMsgId
+  if (input.runId && input.projectId) cmd.run_id = input.runId
   if (input.projectId) cmd.project_id = input.projectId
   return cmd
 }

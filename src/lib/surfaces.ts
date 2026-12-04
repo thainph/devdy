@@ -53,7 +53,7 @@ const PARAM_KEYS: Record<SurfaceKind, readonly string[]> = {
   notes: ['id', 'projectId'],
   // `runId`: the web layout's file tab reads through the run it was opened for
   // (it never puts the Host's absolute project path in the URL).
-  file: ['projectPath', 'runId', 'path', 'line'],
+  file: ['projectPath', 'runId', 'projectId', 'path', 'line'],
 }
 
 export type SurfaceParams = Record<string, string>
@@ -80,7 +80,9 @@ export function cleanParams(kind: SurfaceKind, params: Record<string, unknown> |
  */
 export function surfaceTabId(kind: SurfaceKind, params: SurfaceParams = {}): string {
   if (kind === 'file') {
-    const scope = params.projectPath ?? (params.runId ? `run:${params.runId}` : '')
+    const scope =
+      params.projectPath ??
+      (params.runId ? `run:${params.runId}` : params.projectId ? `project:${params.projectId}` : '')
     return `surface:file:${scope}|${params.path ?? ''}`
   }
   return `surface:${kind}`

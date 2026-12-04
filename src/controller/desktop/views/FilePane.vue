@@ -4,7 +4,9 @@
  * Reads the file through the Host's `read_project_file` action via the shared
  * FileStore, for the run the tab was opened from (its `runId` param: the file
  * stays that project's after switching sessions or a reload). A tab without
- * one (saved before it existed) falls back to the active session's run.
+ * one (saved before it existed) falls back to the active session's run. A
+ * note / todo's relative link opens with a `projectId` instead: the file is
+ * read from that project's root (host feature `items_v2`).
  */
 import { computed, inject, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -30,6 +32,8 @@ const params = computed(() => {
 
 const path = computed(() => params.value?.path ?? null)
 const runId = computed(() => params.value?.runId ?? null)
+/** A note / todo link: the file of a project, read without a run. */
+const projectId = computed(() => (runId.value ? null : params.value?.projectId ?? null))
 const targetLine = computed(() => {
   const l = params.value?.line
   return l ? (parseInt(l, 10) || null) : null
@@ -40,8 +44,8 @@ const loading = ref(false)
 let seq = 0
 
 watch(
-  [path, runId, authEpoch],
-  async ([p, run]) => {
+  [path, runId, projectId, authEpoch],
+  async ([p, run, project]) => {
     const mine = ++seq
     result.value = null
     if (!p || !fileStore) {
@@ -50,7 +54,7 @@ watch(
       return
     }
     loading.value = true
-    const r = await fileStore.read(p, run)
+    const r = project ? await fileStore.readInProject(project, p) : await fileStore.read(p, run)
     if (mine !== seq) return
     loading.value = false
     result.value = r

@@ -97,6 +97,10 @@ export interface DataState {
   noteId: string | null
   /** The filter of the last note request; replies for another one are dropped. */
   noteFilter: { projectId: string | null; query: string }
+  /** The web Notes pane's full-body search (`note_search`, every project): the
+   * ids whose title or body holds `query`, beside the list it keeps showing;
+   * `ids` is null until the Host answers. */
+  noteSearch: { query: string; ids: string[] | null }
   toggles: ProjectTogglesKind | null
   /** The project whose switches were last asked for. */
   togglesProjectId: string | null
@@ -120,6 +124,7 @@ export function createDataStore(send: SendCommand, describeError: (reason: strin
     note: null,
     noteId: null,
     noteFilter: { projectId: null, query: '' },
+    noteSearch: { query: '', ids: null },
     toggles: null,
     togglesProjectId: null,
     pending: 0,
@@ -152,6 +157,9 @@ export function createDataStore(send: SendCommand, describeError: (reason: strin
           (p.query ?? '') === state.noteFilter.query
         ) {
           state.notes = p.notes
+        }
+        if (!p.project_id && p.query && p.query === state.noteSearch.query) {
+          state.noteSearch = { query: p.query, ids: p.notes.map((n) => n.id) }
         }
         break
       case 'project_toggles':
@@ -214,11 +222,14 @@ export function createDataStore(send: SendCommand, describeError: (reason: strin
   }
 
   async function saveTodo(input: TodoSave): Promise<boolean> {
+    return (await saveTodoAck(input)).ok
+  }
+
+  /** {@link saveTodo} with the Host's refusal code (`run_active`: a todo being
+   * worked on cannot change project). */
+  async function saveTodoAck(input: TodoSave): Promise<WriteOutcome> {
     if (!input.id) {
-      const { ok } = await writeAck(
-        todoAddCmd({ text: input.text, projectId: input.projectId, dueDate: input.dueDate }),
-      )
-      return ok
+      return writeAck(todoAddCmd({ text: input.text, projectId: input.projectId, dueDate: input.dueDate }))
     }
     // Diff against what the sheet opened with — not the live list, which may
     // already carry a desktop edit the user never saw.
@@ -227,8 +238,8 @@ export function createDataStore(send: SendCommand, describeError: (reason: strin
     if (!current || current.text !== input.text) patch.text = input.text
     if (!current || (current.due_date ?? '') !== input.dueDate) patch.due_date = input.dueDate || null
     if (!current || (current.project_id ?? '') !== input.projectId) patch.project_id = input.projectId || null
-    if (Object.keys(patch).length === 0) return true
-    return write(todoUpdateCmd(input.id, patch))
+    if (Object.keys(patch).length === 0) return { ok: true, code: null, runId: null, itemId: null }
+    return writeAck(todoUpdateCmd(input.id, patch))
   }
 
   /** A new todo with its Focus fields (the web Todos pane's create form);
@@ -362,6 +373,27 @@ export function createDataStore(send: SendCommand, describeError: (reason: strin
     return ok
   }
 
+  /** Delete several todos / notes one by one (the Host has no batch delete);
+   * stops at the first refusal. Resolves to how many went. Notes re-list once
+   * at the end; each todo delete pushes the fresh todo list. */
+  async function deleteMany(kind: 'todo' | 'note', ids: string[]): Promise<number> {
+    let gone = 0
+    for (const id of ids) {
+      if (!(await write(kind === 'todo' ? todoDeleteCmd(id) : noteDeleteCmd(id)))) break
+      gone++
+    }
+    if (kind === 'note' && gone) loadNotes()
+    return gone
+  }
+
+  /** Search every note's title and full body (`note_search`); the hits land in
+   * `state.noteSearch` without replacing the list. A blank query clears it. */
+  function searchNotes(query: string): void {
+    const q = query.trim()
+    state.noteSearch = { query: q, ids: null }
+    if (q) send(noteListCmd(null, q))
+  }
+
   // ---- project switches ----
 
   function loadToggles(projectId: string): void {
@@ -427,6 +459,7 @@ export function createDataStore(send: SendCommand, describeError: (reason: strin
     state.failed = emptyFailures()
     state.settings = null
     state.noteFilter = { projectId: null, query: '' }
+    state.noteSearch = { query: '', ids: null }
     state.toggles = null
     state.togglesProjectId = null
     state.pending = 0
@@ -438,6 +471,7 @@ export function createDataStore(send: SendCommand, describeError: (reason: strin
     apply,
     loadTodos,
     saveTodo,
+    saveTodoAck,
     addTodo,
     toggleTodo,
     completeTodo,
@@ -450,6 +484,8 @@ export function createDataStore(send: SendCommand, describeError: (reason: strin
     saveNote,
     addNote,
     deleteNote,
+    deleteMany,
+    searchNotes,
     loadToggles,
     setToggle,
     reload,

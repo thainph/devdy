@@ -9,7 +9,7 @@
 import { reactive, type InjectionKey } from 'vue'
 import { splitLineRef } from '@/lib/sessionChanges'
 import type { CommandAckHandler } from './connection'
-import { listProjectFilesCmd, readProjectFileCmd, type CmdPayload, type ProjectFileKind, type StreamPayload } from './protocol'
+import { listProjectFilesCmd, readItemFileCmd, readProjectFileCmd, type CmdPayload, type ProjectFileKind, type StreamPayload } from './protocol'
 
 type Send = (cmd: CmdPayload, onAck?: CommandAckHandler) => boolean
 
@@ -49,6 +49,16 @@ export function createFileStore(send: Send, runId: () => string | null, enabled:
   function read(path: string, forRun?: string | null): Promise<FileReadResult> {
     const run = forRun || runId()
     if (!run) return Promise.resolve({ error: 'no_run' })
+    return request((id) => readProjectFileCmd(run, path, id))
+  }
+
+  /** One file under a project's root, no run (a note / todo's relative link;
+   * host feature `items_v2`). */
+  function readInProject(projectId: string, path: string): Promise<FileReadResult> {
+    return request((id) => readItemFileCmd(projectId, path, id))
+  }
+
+  function request(cmd: (requestId: string) => CmdPayload): Promise<FileReadResult> {
     const id =
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID()
@@ -56,7 +66,7 @@ export function createFileStore(send: Send, runId: () => string | null, enabled:
     return new Promise((resolve) => {
       const timer = setTimeout(() => settle(id, { error: 'timeout' }), READ_TIMEOUT_MS)
       pending.set(id, { resolve, timer })
-      const sent = send(readProjectFileCmd(run, path, id), (accepted, reason) => {
+      const sent = send(cmd(id), (accepted, reason) => {
         if (!accepted) settle(id, { error: reason ?? 'rejected' })
       })
       if (!sent) settle(id, { error: 'offline' })
@@ -90,7 +100,7 @@ export function createFileStore(send: Send, runId: () => string | null, enabled:
     state.changesOpen = false
   }
 
-  return { state, enabled, read, apply, open, closeViewer, requestFiles, reset }
+  return { state, enabled, read, readInProject, apply, open, closeViewer, requestFiles, reset }
 }
 
 export type FileStore = ReturnType<typeof createFileStore>
