@@ -33,6 +33,7 @@
   },
   "attach": {
     "tooLarge": "{name} is larger than {size} MB.",
+    "notImage": "{name} is not an image: only PNG, JPEG, GIF or WebP can be attached.",
     "label": "Attach files"
   }
 }

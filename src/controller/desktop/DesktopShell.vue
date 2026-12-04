@@ -10,7 +10,7 @@
  * Tabs, the split, its ratio and the sidebar / Focus state are per browser
  * (stores/workspaceTabs, stores/uiLayout: localStorage).
  */
-import { computed, onBeforeUnmount, provide, ref } from 'vue'
+import { computed, onBeforeUnmount, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Columns2 } from 'lucide-vue-next'
 import AppSidebar from '@/components/shell/AppSidebar.vue'
@@ -51,6 +51,19 @@ const { t } = useI18n()
 const { toast } = useToast()
 
 const source = createShellSource(session)
+
+// The session's one-line notices (a turn the Host refused, an attachment that
+// is not an image, "Always" not kept…): the phone shows them in its toast, this
+// layout in its own.
+watch(
+  () => session.runStore.state.notice,
+  (notice) => {
+    if (!notice) return
+    toast.info(notice)
+    session.runStore.clearNotice()
+  },
+  { immediate: true },
+)
 const nav = useShellNav(router, source)
 const mac = isMacPlatform()
 

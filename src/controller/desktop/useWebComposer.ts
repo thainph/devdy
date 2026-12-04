@@ -1,14 +1,16 @@
 /**
  * The web RunPane's composer state behind the shared RunComposer: the draft
- * (kept per session in the browser, like the desktop's), the `/` and `@`
- * palettes, attachments read in the browser (no host paths: the bytes go with
- * the turn), keys, auto-resize, and the run-settings menu.
+ * (text and attached images, kept per session in the browser like the
+ * desktop's), the `/` and `@` palettes, attachments read in the browser (no
+ * host paths: the bytes go with the turn; images only — PNG / JPEG / GIF /
+ * WebP, what the engines take), keys, auto-resize, and the run-settings menu.
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useChatDraftsStore } from '@/stores/chatDrafts'
 import {
   insertMention,
+  isSendableImage,
   mentionAt,
   mentionMatches,
   slashMatches,
@@ -41,21 +43,46 @@ export function useWebComposer(opts: {
   const { source } = opts
 
   // ── the draft ──────────────────────────────────────────────────────────────
-  const text = ref(drafts.get(opts.draftKey.value).text)
-  watch(opts.draftKey, (key, prev) => {
-    if (prev) drafts.set(prev, { text: text.value, images: [], files: [] })
-    text.value = drafts.get(key).text
-    images.value = []
+  let seq = 0
+  const text = ref('')
+  const images = ref<PendingImage[]>([])
+  const files = ref<PendingFile[]>([])
+
+  /** Put the draft kept under `key` into the composer. */
+  function restore(key: string): void {
+    const d = drafts.get(key)
+    text.value = d.text
+    images.value = d.images.map((i) => ({
+      id: `att-${seq++}`,
+      mime: i.media_type,
+      data: i.data,
+      url: `data:${i.media_type};base64,${i.data}`,
+    }))
     files.value = []
+  }
+  function save(key: string): void {
+    drafts.set(key, { text: text.value, images: images.value.map((i) => ({ media_type: i.mime, data: i.data })), files: [] })
+  }
+
+  restore(opts.draftKey.value)
+  let restoring = false
+  watch(opts.draftKey, (key, prev) => {
+    if (prev) save(prev)
+    restoring = true
+    restore(key)
     slashOpen.value = false
     mentionOpen.value = false
   })
-  watch(text, (v) => drafts.set(opts.draftKey.value, { text: v, images: [], files: [] }))
+  watch([text, images], () => {
+    // Loading a draft is not an edit of it.
+    if (restoring) {
+      restoring = false
+      return
+    }
+    save(opts.draftKey.value)
+  }, { deep: true })
 
   // ── attachments ──────────────────────────────────────────────────────────────
-  const images = ref<PendingImage[]>([])
-  const files = ref<PendingFile[]>([])
-  let seq = 0
 
   function read(file: File): Promise<string | null> {
     return new Promise((resolve) => {
@@ -75,15 +102,17 @@ export function useWebComposer(opts: {
       opts.notice(t('remoteRun.attach.tooLarge', { name: file.name, size: MAX_ATTACHMENT_BYTES / 1024 / 1024 }))
       return
     }
-    const data = await read(file)
-    if (data === null) return
-    const mime = file.type || 'application/octet-stream'
-    const id = `att-${seq++}`
-    if (mime.startsWith('image/')) {
-      images.value.push({ id, mime, data, url: `data:${mime};base64,${data}` })
-    } else {
-      files.value.push({ id, name: file.name, path: file.name, attachment: { name: file.name, mime, data_base64: data } })
+    // Only images go with a turn (the engines take them as image blocks).
+    if (!isSendableImage(file.type)) {
+      opts.notice(t('remoteRun.attach.notImage', { name: file.name }))
+      return
     }
+    const key = opts.draftKey.value
+    const data = await read(file)
+    // Read while the composer moved to another session: the file was meant for that one.
+    if (data === null || opts.draftKey.value !== key) return
+    const mime = file.type.toLowerCase()
+    images.value.push({ id: `att-${seq++}`, mime, data, url: `data:${mime};base64,${data}` })
   }
 
   function addFiles(list: FileList | readonly File[] | null | undefined): void {
@@ -199,10 +228,12 @@ export function useWebComposer(opts: {
       attachments,
     })
     if (!ok) return
+    if (opts.draftKey.value === key) {
+      text.value = ''
+      images.value = images.value.filter((i) => !sentImages.includes(i))
+      files.value = files.value.filter((f) => !sentFiles.includes(f))
+    }
     drafts.clear(key)
-    if (opts.draftKey.value === key) text.value = ''
-    images.value = images.value.filter((i) => !sentImages.includes(i))
-    files.value = files.value.filter((f) => !sentFiles.includes(f))
     closePalettes()
   }
 

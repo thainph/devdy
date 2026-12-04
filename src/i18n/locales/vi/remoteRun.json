@@ -33,6 +33,7 @@
   },
   "attach": {
     "tooLarge": "{name} lớn hơn {size} MB.",
+    "notImage": "{name} không phải ảnh: chỉ đính kèm được PNG, JPEG, GIF hoặc WebP.",
     "label": "Đính kèm file"
   }
 }

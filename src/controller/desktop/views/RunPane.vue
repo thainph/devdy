@@ -35,7 +35,7 @@ import { changedFiles } from '@/lib/toolFiles'
 import { bashHistory } from '@/lib/bashHistory'
 import { combinedModelOptions, effectiveModelOptions, engineForModel, PERMISSION_MODE_OPTIONS } from '@/lib/engineOptions'
 import { webProjectRuns, webRunLabel, webRunRow } from '@/lib/remoteDesktop/runRows'
-import { wireDecision } from '@/lib/remoteDesktop/runComposer'
+import { SENDABLE_IMAGE_TYPES, wireDecision } from '@/lib/remoteDesktop/runComposer'
 import type { RunHistoryDensity } from '@/lib/runViewTypes'
 import type { PermissionRequest } from '@/lib/viewTypes'
 import type { StreamEntry } from '@/lib/streamEvents'
@@ -660,6 +660,7 @@ function newSession(): void {
           ref="fileInput"
           type="file"
           multiple
+          :accept="SENDABLE_IMAGE_TYPES.join(',')"
           class="hidden"
           :aria-label="t('remoteRun.attach.label')"
           @change="onFileInput"

@@ -9,6 +9,7 @@ import {
   slashMatches,
   slashQuery,
   turnMentions,
+  isSendableImage,
   webAllowAlways,
   wireDecision,
 } from '../remoteDesktop/runComposer.ts'
@@ -61,4 +62,16 @@ test('Always is never offered for a broker prompt or a Host without remember', (
   assert.equal(webAllowAlways({}, true), true)
   assert.equal(webAllowAlways({ once_only: true }, true), false)
   assert.equal(webAllowAlways({}, false), false)
+  // The Host refuses Always for these tools (handler.rs remember_applies).
+  for (const tool_name of ['MCP', 'ExitPlanMode', 'AskUserQuestion']) {
+    assert.equal(webAllowAlways({ tool_name }, true), false, tool_name)
+  }
+  assert.equal(webAllowAlways({ tool_name: 'Bash' }, true), true)
+  assert.equal(webAllowAlways({ tool_name: 'mcp__devdy__notes_list' }, true), true)
+})
+
+test('only PNG / JPEG / GIF / WebP go with a turn', () => {
+  for (const mime of ['image/png', 'image/jpeg', 'IMAGE/GIF', 'image/webp']) assert.equal(isSendableImage(mime), true, mime)
+  for (const mime of ['application/pdf', 'application/zip', 'image/svg+xml', 'image/heic', 'text/plain', ''])
+    assert.equal(isSendableImage(mime), false, mime)
 })

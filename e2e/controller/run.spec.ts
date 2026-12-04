@@ -31,7 +31,9 @@ async function drag(page: Page, type: 'dragenter' | 'dragleave' | 'drop', select
   await page.evaluate(
     ([t, sel]) => {
       const dt = new DataTransfer()
-      dt.items.add(new File(['hello'], 'notes.txt', { type: 'text/plain' }))
+      // A 1×1 PNG: only images go with a turn.
+      const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='), (c) => c.charCodeAt(0))
+      dt.items.add(new File([png], 'shot.png', { type: 'image/png' }))
       document.querySelector(sel)!.dispatchEvent(new DragEvent(t, { bubbles: true, cancelable: true, dataTransfer: dt }))
     },
     [type, selector] as const,
@@ -125,7 +127,7 @@ for (const [size, viewport] of Object.entries(SIZES)) {
       await drag(page, 'dragenter', field)
       await drag(page, 'drop', field)
       await expect(hint).toHaveCount(0)
-      await expect(run.locator('.run-composer').getByText('notes.txt')).toBeVisible()
+      await expect(run.locator('.run-composer img[src^="data:image/png"]')).toHaveCount(1)
     })
 
     test('the corner answers with the right decision; a broker prompt has no Always', async ({ page }, info) => {

@@ -99,8 +99,22 @@ export function wireDecision(
   return remember ? 'deny_always' : 'deny_once'
 }
 
+/** Tools an Always never applies to (the Host refuses it): a bare MCP prompt
+ * (the server/tool unnamed), a plan review, a question. */
+const NEVER_REMEMBERED: readonly string[] = ['MCP', 'ExitPlanMode', 'AskUserQuestion']
+
 /** "Always" may be offered for a prompt: the Host accepts remembered answers
- * (feature `remember`) and it is not a broker prompt (gh / ssh / aws …). */
-export function webAllowAlways(req: { once_only?: boolean }, hostRemembers: boolean): boolean {
-  return hostRemembers && !req.once_only
+ * (feature `remember`), it is not a broker prompt (gh / ssh / aws …) and its
+ * tool is one an Always applies to. */
+export function webAllowAlways(req: { once_only?: boolean; tool_name?: string }, hostRemembers: boolean): boolean {
+  return hostRemembers && !req.once_only && !NEVER_REMEMBERED.includes(req.tool_name ?? '')
+}
+
+/** Image types a turn can carry: the engines take these as image blocks, and
+ * the Host refuses anything else. */
+export const SENDABLE_IMAGE_TYPES: readonly string[] = ['image/png', 'image/jpeg', 'image/gif', 'image/webp']
+
+/** Whether a picked / pasted / dropped file of type `mime` can go with a turn. */
+export function isSendableImage(mime: string): boolean {
+  return SENDABLE_IMAGE_TYPES.includes(mime.toLowerCase())
 }
