@@ -128,7 +128,16 @@ export function entriesRightOf(e: TabEntry): TabEntry[] {
 /** Close the tabs right of `e`; when the one on screen goes, `e` takes its place. */
 export async function closeEntriesRightOf(e: TabEntry) {
   const gone = entriesRightOf(e)
-  if (gone.some((x) => tabEntryKey(x) === routedKey())) await goToEntry(sanitized(e))
+  const routed = gone.find((x) => tabEntryKey(x) === routedKey())
+  if (routed && useWorkspaceTabsStore().isSplit) {
+    // The left half's session goes too: going to `e` would land it in the
+    // right half and leave the session on screen without its tab. Close it
+    // last, as its own close does (another session, else the split ends).
+    gone.filter((x) => x !== routed).forEach(dropEntry)
+    await removeTab(routed)
+    return
+  }
+  if (routed) await goToEntry(sanitized(e))
   gone.forEach(dropEntry)
 }
 

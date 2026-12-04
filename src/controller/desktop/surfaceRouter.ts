@@ -28,7 +28,7 @@ import {
 } from 'vue'
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
 import type { SurfaceKind, SurfaceParams } from '@/lib/surfaces'
-import { tabEntryKey, type PaneSide, type TabEntry } from '@/lib/workspaceState'
+import { DEFAULT_SPLIT_RATIO, tabEntryKey, type PaneSide, type TabEntry } from '@/lib/workspaceState'
 import {
   DEFAULT_SURFACE,
   isRouteOrEmptyHash,
@@ -68,6 +68,9 @@ export interface SurfaceRouter {
   resolve: (ref: SurfaceRef) => Component
   /** Stop following the URL hash. */
   dispose: () => void
+  /** Forget every tab, the split and the hash (the device unpaired: another
+   * Host's projects must not show up under its tabs). */
+  forgetAll: () => void
 
   // ── The tab strip (the desktop's lib/tabActions, for this router) ──────────
   /** The tab the user is on: the focused half's. */
@@ -99,6 +102,9 @@ export interface SurfaceRouter {
   goToTabOffset: (delta: number) => void
   closeCurrentTab: () => void
 }
+
+/** Where stores/workspaceTabs keeps the strip (per browser). */
+const WORKSPACE_TABS_KEY = 'devdy.workspaceTabs'
 
 export const SURFACE_ROUTER_KEY: InjectionKey<SurfaceRouter> = Symbol('controller-surface-router')
 
@@ -302,9 +308,12 @@ export function createSurfaceRouter(projectOf: (runId: string) => string | undef
   function closeEntry(e: TabEntry): void {
     const wasLeft = tabEntryKey(e) === leftKey.value
     const next = dropEntry(e)
-    if (!wasLeft) return
-    // The left pane's tab went: its neighbour takes its place (while split,
-    // another session, else the split ends).
+    if (wasLeft) leftClosed(next)
+  }
+
+  /** The left pane's tab went: its neighbour `next` takes its place (while
+   * split, another session, else the split ends). */
+  function leftClosed(next: TabEntry | null): void {
     if (tabs.isSplit) {
       const session = storedSession()
       if (session) return setLeft(session)
@@ -334,8 +343,11 @@ export function createSurfaceRouter(projectOf: (runId: string) => string | undef
 
   function closeEntriesRightOf(e: TabEntry): void {
     const gone = entriesRightOf(e)
-    if (gone.some((x) => tabEntryKey(x) === leftKey.value)) open(refOf(e))
+    const leftGoes = gone.some((x) => tabEntryKey(x) === leftKey.value)
     gone.forEach(dropEntry)
+    // As closing that tab alone: `e` takes its place, or (split) another
+    // session does, else the split ends — never a session without its tab.
+    if (leftGoes) leftClosed(e)
   }
 
   function idleEntries(busy: (e: TabEntry) => boolean): TabEntry[] {
@@ -407,6 +419,21 @@ export function createSurfaceRouter(projectOf: (runId: string) => string | undef
     dispose() {
       window.removeEventListener('hashchange', onHashChange)
       stopUpgrade()
+    },
+    forgetAll() {
+      tabs.setSplitMode(false)
+      tabs.setRight(null)
+      for (const e of [...tabs.entries]) dropEntry(e)
+      for (const key of Object.keys(tabs.colors)) tabs.setColor(key, null)
+      tabs.setAutoSort(false)
+      tabs.setRatio(DEFAULT_SPLIT_RATIO)
+      try {
+        localStorage.removeItem(WORKSPACE_TABS_KEY)
+      } catch {
+        /* storage unavailable: nothing was kept */
+      }
+      left.value = DEFAULT_SURFACE
+      history.replaceState(null, '', `${window.location.pathname}${window.location.search}`)
     },
     currentEntry,
     lookOf,

@@ -39,7 +39,13 @@ const offLayout = session.setLayout({
   showTodo: (todoId) => router.openSurface('todos', todoId ? { id: todoId } : {}),
 })
 
+// Unpairing forgets this browser's tabs: they name the old Host's projects.
+const offReset = session.onReset((reason) => {
+  if (reason === 'disconnect') router.forgetAll()
+})
+
 onBeforeUnmount(() => {
+  offReset()
   offLayout()
   router.dispose()
 })
