@@ -8,6 +8,8 @@ import { installHomeEndKeys } from './lib/homeEndKeys'
 import { installGlobalErrorLogging } from './lib/globalErrors'
 import { describeError } from './lib/errorBoundary'
 import { useToast } from './composables/useToast'
+import { PLATFORM_KEY } from './lib/platform'
+import { createTauriPlatform } from './platform/tauri'
 
 installHomeEndKeys()
 
@@ -21,4 +23,7 @@ router.onError((err) => {
 app.use(createPinia())
 app.use(router)
 app.use(i18n)
+// Shared components reach the opener / file URLs / session windows through this
+// (lib/platform.ts); every window boots from this entry.
+app.provide(PLATFORM_KEY, createTauriPlatform(router))
 app.mount('#app')
