@@ -135,6 +135,14 @@ pub struct HandlerCtx {
     ///
     /// [`FEATURE_SLACK`]: crate::remote::protocol::FEATURE_SLACK
     pub slack: bool,
+    /// The Controller wants Slack changes pushed live
+    /// ([`FEATURE_SLACK_LIVE`]; only with `slack`).
+    ///
+    /// [`FEATURE_SLACK_LIVE`]: crate::remote::protocol::FEATURE_SLACK_LIVE
+    pub slack_live: bool,
+    /// What this Controller looks at in Slack (list query, open thread), so a
+    /// live push re-sends what it shows ([`crate::remote::slack`]).
+    pub slack_view: std::sync::Mutex<crate::remote::slack::SlackView>,
     /// The Controller lists and stops background processes ([`FEATURE_PROCESSES`]).
     ///
     /// [`FEATURE_PROCESSES`]: crate::remote::protocol::FEATURE_PROCESSES
@@ -158,6 +166,9 @@ pub struct HandlerCtx {
     /// Re-pushes GitHub mentions after every fetch; dropped with the context
     /// ([`crate::remote::mentions::start_live_mentions`]).
     pub live_mentions: std::sync::OnceLock<crate::remote::mentions::LiveMentions>,
+    /// Re-pushes the Slack list / open thread / job progress; dropped with the
+    /// context ([`crate::remote::slack::start_live_slack`]).
+    pub live_slack: std::sync::OnceLock<crate::remote::slack::LiveSlack>,
 }
 
 impl HandlerCtx {

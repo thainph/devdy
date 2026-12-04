@@ -140,19 +140,29 @@ pub async fn translate_slack_reply(
     state: State<'_, TranslateState>,
     text: String,
 ) -> CmdResult<String> {
+    translate_reply(&app, &db, &state, &text).await.map_err(err)
+}
+
+/// [`translate_slack_reply`] for any caller (the Remote Control Host too).
+pub async fn translate_reply(
+    app: &AppHandle,
+    db: &Db,
+    state: &TranslateState,
+    text: &str,
+) -> Result<String, CodedError> {
     let text = text.trim();
     if text.is_empty() {
-        return Err(err(CodedError::new("empty_reply", "reply text is empty")));
+        return Err(CodedError::new("empty_reply", "reply text is empty"));
     }
     if text.chars().count() > MAX_REPLY_CHARS {
-        return Err(err(CodedError::new(
+        return Err(CodedError::new(
             "reply_too_long",
             format!("reply exceeds {MAX_REPLY_CHARS} characters"),
-        )));
+        ));
     }
-    let fail = |d: String| err(CodedError::new("reply_translate_failed", d));
+    let fail = |d: String| CodedError::new("reply_translate_failed", d);
     let prompt = build_reply_prompt(text);
-    let (turn, rx) = submit_prompt(&app, &db, &state, prompt, true)
+    let (turn, rx) = submit_prompt(app, db, state, prompt, true)
         .await
         .map_err(fail)?;
     let mut rx = rx.ok_or_else(|| fail("no result channel".into()))?;
@@ -269,7 +279,7 @@ pub async fn list_run_slack_threads(
 
 /// Tell every window the customer list changed; thread classifications depend
 /// on it, so the thread list is announced as changed too.
-fn customers_changed(app: &AppHandle) {
+pub(crate) fn customers_changed(app: &AppHandle) {
     let _ = app.emit(customers::CUSTOMERS_CHANGED_EVENT, ());
     crate::slack_threads::emit_all_changed(app);
 }

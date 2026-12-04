@@ -1323,6 +1323,7 @@ async fn try_authenticate_first_frame(
     let radar = has_feature(crate::remote::protocol::FEATURE_RADAR);
     let mentions = has_feature(crate::remote::protocol::FEATURE_MENTIONS);
     let slack = has_feature(crate::remote::protocol::FEATURE_SLACK);
+    let slack_live = slack && has_feature(crate::remote::protocol::FEATURE_SLACK_LIVE);
     let processes = has_feature(crate::remote::protocol::FEATURE_PROCESSES);
     tracing::info!(
         event = "remote_client_features",
@@ -1437,6 +1438,8 @@ async fn try_authenticate_first_frame(
         radar,
         mentions,
         slack,
+        slack_live,
+        slack_view: Default::default(),
         processes,
         push_session_tag: crate::remote::push::session_tag(&session_secret),
         live_todos: Default::default(),
@@ -1444,11 +1447,13 @@ async fn try_authenticate_first_frame(
         live_pr: Default::default(),
         live_conductor: Default::default(),
         live_mentions: Default::default(),
+        live_slack: Default::default(),
     });
     crate::remote::focus::start_live_todos(&ctx);
     crate::remote::live_lists::start_live_lists(&ctx);
     crate::remote::pr::start_live_pr_inbox(&ctx);
     crate::remote::mentions::start_live_mentions(&ctx);
+    crate::remote::slack::start_live_slack(&ctx);
     *room_ctx = Some(ctx.clone());
 
     // Dispatch the first (already-decrypted) frame as a normal command.

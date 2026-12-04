@@ -8,7 +8,16 @@
 //!
 //! Failures only ever put a short code on the wire; every outcome is audited
 //! exactly once. What reaches the phone is message text, names, public avatar
-//! URLs and file metadata — never file bytes, local paths or tokens.
+//! URLs and file metadata — never local paths or tokens. The only file bytes
+//! are a downloaded image's (`slack_file_get`, [`FEATURE_SLACK_FILES`]): read
+//! from the Host's own copy, size-limited and checked to be an image, so the
+//! Slack token and the file's private URL stay on the Host.
+//!
+//! With [`FEATURE_SLACK_LIVE`] the list, the open thread and job progress are
+//! pushed as the desktop window's events fire ([`start_live_slack`]).
+//!
+//! [`FEATURE_SLACK_FILES`]: crate::remote::protocol::FEATURE_SLACK_FILES
+//! [`FEATURE_SLACK_LIVE`]: crate::remote::protocol::FEATURE_SLACK_LIVE
 
 use crate::remote::audit;
 use crate::remote::command::{MessageClaim, RejectReason};
@@ -18,15 +27,48 @@ use crate::remote::handler::{
     HandlerCtx,
 };
 use crate::remote::protocol::{
-    CmdPayload, SlackFileWire, SlackMessageWire, SlackParticipantWire, SlackThreadDetailWire,
-    SlackThreadSummaryWire, SlackUserWire, StreamPayload,
+    CmdPayload, SlackCustomerWire, SlackFileWire, SlackMessageWire, SlackParticipantWire, SlackProgressWire,
+    SlackReactionWire, SlackThreadDetailWire, SlackThreadSummaryWire, SlackUserWire, StreamPayload,
 };
 use crate::slack_threads::store::{self, SlackThreadSummary, SlackThreadView, ThreadActivity};
-use std::collections::HashMap;
-use tauri::Manager;
+use base64::Engine as _;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{Listener, Manager};
 
 /// The longest request a phone may type when starting a session from a thread.
 pub const MAX_START_PROMPT_CHARS: usize = 8000;
+/// Longest search a Controller may send with `slack_threads_list`.
+pub const MAX_QUERY_CHARS: usize = 200;
+/// A job error's English detail is cut to this many characters.
+const MAX_ERROR_DETAIL_CHARS: usize = 500;
+/// A legacy snapshot's markdown is cut to this many characters.
+const MAX_LEGACY_CHARS: usize = 256 * 1024;
+/// Largest image `slack_file_get` hands over (the file viewer's limit).
+pub const MAX_IMAGE_BYTES: u64 = crate::remote::files::IMAGE_MAX;
+/// Reply translations one Controller may have in flight at once.
+const MAX_TRANSLATIONS_IN_FLIGHT: usize = 2;
+/// How long the live listener lets a burst of changes settle.
+const LIVE_DEBOUNCE: Duration = Duration::from_millis(300);
+
+/// What one Controller looks at in Slack, so a live push re-sends what it
+/// shows: the list (with its search) once asked for, and the open thread.
+#[derive(Debug, Default)]
+pub struct SlackView {
+    listed: bool,
+    query: Option<String>,
+    open_id: Option<String>,
+    translating: usize,
+}
+
+fn cut(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => s[..i].to_string(),
+        None => s.to_string(),
+    }
+}
 
 // ---- Wire shape ----------------------------------------------------------------
 
@@ -51,6 +93,13 @@ pub fn to_wire_summary(s: &SlackThreadSummary) -> SlackThreadSummaryWire {
         last_author: None,
         last_text: None,
         last_by_me: None,
+        workspace_domain: s.workspace_domain.clone(),
+        team_id: s.team_id.clone(),
+        fetch_error_code: s.fetch_error_code.clone(),
+        fetch_error: s.fetch_error.as_deref().map(|e| cut(e, MAX_ERROR_DETAIL_CHARS)),
+        warnings: s.warnings.clone(),
+        legacy: s.legacy,
+        linked_run_count: s.linked_run_count,
     }
 }
 
@@ -91,6 +140,9 @@ pub fn to_wire_message(m: &crate::slack_threads::store::SlackMessage) -> SlackMe
         subtype: m.subtype.clone(),
         edited: m.edited_ts.is_some(),
         files: Vec::new(),
+        translate_status: Some(m.translate_status.clone()).filter(|s| !s.is_empty()),
+        translate_error: m.translate_error.as_deref().map(|e| cut(e, MAX_ERROR_DETAIL_CHARS)),
+        reactions: m.reactions.iter().map(|r| SlackReactionWire { name: r.name.clone(), count: r.count }).collect(),
     }
 }
 
@@ -112,6 +164,13 @@ pub fn to_wire_detail(view: &SlackThreadView, self_user_id: Option<String>) -> S
                     size: f.size,
                     mimetype: f.mime.clone(),
                     permalink: store::public_https_url(f.permalink.clone()),
+                    id: Some(f.id.clone()),
+                    title: f.title.clone(),
+                    filetype: f.filetype.clone(),
+                    download_status: Some(f.download_status.clone()),
+                    is_image: f.is_image && image_mime_allowed(f.mime.as_deref()) && f.size as u64 <= MAX_IMAGE_BYTES,
+                    width: f.width,
+                    height: f.height,
                 })
                 .collect();
             w
@@ -137,7 +196,46 @@ pub fn to_wire_detail(view: &SlackThreadView, self_user_id: Option<String>) -> S
             .collect(),
         channels: view.channels.clone(),
         self_user_id,
+        legacy_content: if view.summary.legacy && view.messages.is_empty() {
+            view.legacy_content.as_deref().map(|c| cut(c, MAX_LEGACY_CHARS))
+        } else {
+            None
+        },
     }
+}
+
+/// The image types `slack_file_get` hands over: raster formats a browser
+/// shows in an `<img>` (no SVG, which can carry script).
+fn image_mime_allowed(mime: Option<&str>) -> bool {
+    matches!(mime, Some("image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp"))
+}
+
+/// The image type of `bytes` from their magic number, if one we hand over.
+pub fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// `rel` (a `slack_files.file_path`, relative to the app data dir) as a path
+/// inside `app_data`, or None when it would leave it.
+pub fn file_inside(app_data: &Path, rel: &str) -> Option<std::path::PathBuf> {
+    use std::path::Component;
+    let rel_path = Path::new(rel);
+    if rel.is_empty() || !rel_path.components().all(|c| matches!(c, Component::Normal(_))) {
+        return None;
+    }
+    let root = app_data.canonicalize().ok()?;
+    let full = app_data.join(rel_path).canonicalize().ok()?;
+    full.starts_with(&root).then_some(full)
 }
 
 /// What a session started from a thread is asked: the phone's request, then the
@@ -189,8 +287,15 @@ type SlackResult = Result<Option<String>, Failure>;
 /// Run one Slack action (already allow-listed, rate-limited and flag-gated).
 pub async fn handle(ctx: &std::sync::Arc<HandlerCtx>, cmd: &CmdPayload) {
     match cmd.action.as_str() {
-        "slack_threads_list" => finish(ctx, cmd, list(ctx).await).await,
+        "slack_threads_list" => finish(ctx, cmd, list_cmd(ctx, cmd).await).await,
         "slack_thread_get" => finish(ctx, cmd, get(ctx, cmd).await).await,
+        "slack_thread_delete" => finish(ctx, cmd, delete(ctx, cmd).await).await,
+        "slack_reply_translate" => finish(ctx, cmd, translate_reply(ctx, cmd).await).await,
+        "slack_customers_list" => finish(ctx, cmd, customers(ctx).await).await,
+        "slack_customer_mark" => finish(ctx, cmd, customer_mark(ctx, cmd, true).await).await,
+        "slack_customer_unmark" => finish(ctx, cmd, customer_mark(ctx, cmd, false).await).await,
+        "slack_token_status" => finish(ctx, cmd, token_status(ctx).await).await,
+        "slack_file_get" => finish(ctx, cmd, file_get(ctx, cmd).await).await,
         "slack_thread_reply" => {
             // A re-sent reply (lost ack) carries the same client_msg_id: posted
             // once; a re-send while the first is still posting is not accepted.
@@ -294,13 +399,28 @@ async fn finish(ctx: &HandlerCtx, cmd: &CmdPayload, result: SlackResult) {
     }
 }
 
-/// Send the full Slack thread list.
+/// `slack_threads_list`: the list, filtered by `query` (the desktop's search:
+/// titles, channels, workspaces and message text). Live pushes keep using it.
+async fn list_cmd(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
+    let query = cmd.query.as_deref().map(str::trim).filter(|q| !q.is_empty());
+    if query.is_some_and(|q| q.chars().count() > MAX_QUERY_CHARS) {
+        return Err(RejectReason::Malformed.into());
+    }
+    if let Ok(mut view) = ctx.slack_view.lock() {
+        view.listed = true;
+        view.query = query.map(str::to_string);
+    }
+    list(ctx).await
+}
+
+/// Send the Slack thread list (with the Controller's current search).
 async fn list(ctx: &HandlerCtx) -> SlackResult {
-    let threads = store::list(&ctx.db, None, None).await.map_err(failed_coded)?;
+    let query = ctx.slack_view.lock().ok().and_then(|v| v.query.clone());
+    let threads = store::list(&ctx.db, None, query.as_deref()).await.map_err(failed_coded)?;
     // Rows without activity still list (the phone falls back to `preview`).
     let activity = store::activity(&ctx.db).await.unwrap_or_default();
     let threads = threads.iter().map(|s| to_wire_summary_with(s, activity.get(&s.id))).collect();
-    send_payload(ctx, StreamPayload::SlackThreadList { threads }).await;
+    send_payload(ctx, StreamPayload::SlackThreadList { threads, query }).await;
     Ok(None)
 }
 
@@ -309,6 +429,15 @@ async fn list(ctx: &HandlerCtx) -> SlackResult {
 /// the phone can draw its "New" divider.
 async fn get(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
     let id = item_id(cmd)?;
+    if let Ok(mut view) = ctx.slack_view.lock() {
+        view.open_id = Some(id.to_string());
+    }
+    send_detail(ctx, id, true).await
+}
+
+/// Push one thread's detail (None when it is gone); `mark_seen` marks it seen
+/// afterwards when it had unseen messages.
+async fn send_detail(ctx: &HandlerCtx, id: &str, mark_seen: bool) -> SlackResult {
     let app_data = ctx.app.path().app_data_dir().map_err(failed)?;
     let view = store::get_view(&ctx.db, &app_data, id).await;
     let thread = match view {
@@ -319,7 +448,7 @@ async fn get(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
         Err(e) if e.code == "not_found" => None,
         Err(e) => return Err(failed_coded(e)),
     };
-    let unseen = thread.as_ref().is_some_and(|t| t.summary.new_count > 0);
+    let unseen = mark_seen && thread.as_ref().is_some_and(|t| t.summary.new_count > 0);
     send_payload(ctx, StreamPayload::SlackThreadDetail { thread }).await;
     if unseen && store::mark_seen(&ctx.db, id).await.is_ok() {
         emit_changed(ctx, id);
@@ -372,6 +501,298 @@ async fn add(ctx: &HandlerCtx, cmd: &CmdPayload) -> Result<String, Failure> {
     let project = cmd.project_id.as_deref().map(str::trim).filter(|p| !p.is_empty());
     let added = slack_state(ctx)?.add_thread(url, project, None, false).await.map_err(failed_coded)?;
     Ok(added.id)
+}
+
+/// Delete a thread (its messages, files and folder), as the desktop's
+/// Delete; the list is pushed again.
+async fn delete(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
+    let id = item_id(cmd)?;
+    store::get_summary(&ctx.db, id).await.map_err(failed_coded)?;
+    slack_state(ctx)?.delete(&[id.to_string()]).await.map_err(failed_coded)?;
+    if let Ok(mut view) = ctx.slack_view.lock() {
+        if view.open_id.as_deref() == Some(id) {
+            view.open_id = None;
+        }
+    }
+    // A live Controller hears it from the `deleted` event as well.
+    if !ctx.slack_live {
+        send_payload(ctx, StreamPayload::SlackThreadRemoved { id: id.to_string() }).await;
+    }
+    list(ctx).await
+}
+
+/// Translate a reply draft into English, as the desktop composer does (the
+/// popover's warm translate sidecar). A model turn can take a while, so it
+/// runs on its own task: the command is acked once queued and the result is
+/// pushed as a [`StreamPayload::SlackReplyTranslation`] for `client_msg_id`.
+async fn translate_reply(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) -> SlackResult {
+    let key = cmd.client_msg_id.as_deref().map(str::trim).filter(|k| !k.is_empty() && k.len() <= 128);
+    let key = key.ok_or(RejectReason::Malformed)?.to_string();
+    let text = cmd.text.as_deref().map(str::trim).filter(|t| !t.is_empty()).ok_or(RejectReason::Malformed)?;
+    if text.chars().count() > crate::slack_threads::MAX_REPLY_CHARS {
+        return Err(Failure::Failed("reply_too_long".into()));
+    }
+    {
+        let mut view = ctx.slack_view.lock().map_err(|_| Failure::Failed("failed".into()))?;
+        if view.translating >= MAX_TRANSLATIONS_IN_FLIGHT {
+            return Err(Failure::Failed("busy".into()));
+        }
+        view.translating += 1;
+    }
+    let text = text.to_string();
+    let weak = Arc::downgrade(ctx);
+    let app = ctx.app.clone();
+    tokio::spawn(async move {
+        let db = app.state::<crate::db::Db>();
+        let state = app.state::<crate::commands::translate::TranslateState>();
+        let result = crate::commands::slack_threads::translate_reply(&app, &db, &state, &text).await;
+        let Some(ctx) = weak.upgrade() else { return };
+        if let Ok(mut view) = ctx.slack_view.lock() {
+            view.translating = view.translating.saturating_sub(1);
+        }
+        let (text, error_code) = match result {
+            Ok(t) => (Some(t), None),
+            Err(e) => {
+                tracing::debug!(event = "remote_slack_translate_failed", error = %e);
+                (None, Some(e.code))
+            }
+        };
+        send_payload(&ctx, StreamPayload::SlackReplyTranslation { client_msg_id: key, text, error_code }).await;
+    });
+    Ok(None)
+}
+
+/// Push the customer keys (team + user ids).
+async fn customers(ctx: &HandlerCtx) -> SlackResult {
+    let app_data = ctx.app.path().app_data_dir().map_err(failed)?;
+    let list = crate::slack_threads::customers::list(&ctx.db, &app_data).await.map_err(failed_coded)?;
+    let customers = list
+        .into_iter()
+        .map(|c| SlackCustomerWire { team_id: c.team_id, user_id: c.user_id })
+        .collect();
+    send_payload(ctx, StreamPayload::SlackCustomers { customers }).await;
+    Ok(None)
+}
+
+/// Mark (or unmark) a thread's sender as a customer of its workspace, with
+/// the thread's project as the desktop does; the list is pushed again.
+async fn customer_mark(ctx: &HandlerCtx, cmd: &CmdPayload, mark: bool) -> SlackResult {
+    let id = item_id(cmd)?;
+    let user = cmd.user_id.as_deref().map(str::trim).filter(|u| !u.is_empty()).ok_or(RejectReason::Malformed)?;
+    let summary = store::get_summary(&ctx.db, id).await.map_err(failed_coded)?;
+    let team = summary.team_id.as_deref().ok_or_else(|| Failure::Failed("invalid_user".into()))?;
+    let changed = if mark {
+        crate::slack_threads::customers::set(&ctx.db, team, user, summary.project_id.as_deref(), None)
+            .await
+            .map_err(failed_coded)?;
+        true
+    } else {
+        crate::slack_threads::customers::remove(&ctx.db, team, user).await.map_err(failed_coded)?
+    };
+    if changed {
+        crate::commands::slack_threads::customers_changed(&ctx.app);
+    }
+    customers(ctx).await
+}
+
+/// Whether a Slack token is set up (the "+ New" dialog's warning). Only the
+/// state crosses the wire — never the token or which MCP server holds it.
+async fn token_status(ctx: &HandlerCtx) -> SlackResult {
+    let state = slack_state(ctx)?;
+    let status = crate::slack_threads::token::token_status(&state.ctx().db, &state.ctx().lookup)
+        .await
+        .map_err(failed)?;
+    send_payload(ctx, StreamPayload::SlackTokenStatus { state: status.state.to_string() }).await;
+    Ok(None)
+}
+
+/// A downloaded image of a thread, from the Host's own copy: an allowed
+/// raster type (checked on the bytes too), at most [`MAX_IMAGE_BYTES`], and
+/// inside the app data dir.
+async fn file_get(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
+    let id = item_id(cmd)?;
+    let row: Option<(Option<String>, Option<String>, String)> =
+        sqlx::query_as("SELECT file_path, mime, download_status FROM slack_files WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&ctx.db)
+            .await
+            .map_err(failed)?;
+    let (rel, mime, status) = row.ok_or_else(|| Failure::Failed("not_found".into()))?;
+    if status != "done" {
+        return Err(Failure::Failed("not_found".into()));
+    }
+    if !image_mime_allowed(mime.as_deref()) {
+        return Err(Failure::Failed("not_image".into()));
+    }
+    let app_data = slack_state(ctx)?.ctx().app_data.clone();
+    let path = rel
+        .as_deref()
+        .and_then(|r| file_inside(&app_data, r))
+        .ok_or_else(|| Failure::Failed("not_found".into()))?;
+    let meta = tokio::fs::metadata(&path).await.map_err(|_| Failure::Failed("not_found".into()))?;
+    if !meta.is_file() {
+        return Err(Failure::Failed("not_found".into()));
+    }
+    if meta.len() > MAX_IMAGE_BYTES {
+        return Err(Failure::Failed("too_large".into()));
+    }
+    let bytes = tokio::fs::read(&path).await.map_err(|_| Failure::Failed("failed".into()))?;
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Err(Failure::Failed("too_large".into()));
+    }
+    let mime = sniff_image(&bytes).ok_or_else(|| Failure::Failed("not_image".into()))?;
+    let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    send_payload(ctx, StreamPayload::SlackFileData { file_id: id.to_string(), mime: mime.to_string(), data }).await;
+    Ok(None)
+}
+
+// ---- Live ----------------------------------------------------------------------
+
+/// What a burst of Slack events owes the Controller.
+#[derive(Debug, Default)]
+struct LiveDue {
+    /// Threads that changed; `""` = every thread.
+    changed: HashSet<String>,
+    removed: HashSet<String>,
+    customers: bool,
+}
+
+enum LiveEvent {
+    Changed { id: String, action: String },
+    Customers,
+}
+
+/// The listeners of one `slack_live` session and the task that pushes.
+/// Dropped with the session's [`HandlerCtx`].
+pub struct LiveSlack {
+    app: tauri::AppHandle,
+    listeners: [tauri::EventId; 3],
+    task: tokio::task::AbortHandle,
+}
+
+impl Drop for LiveSlack {
+    fn drop(&mut self) {
+        for listener in self.listeners {
+            self.app.unlisten(listener);
+        }
+        self.task.abort();
+    }
+}
+
+/// The `{ id, action }` of a `slack-threads://changed` event.
+fn parse_changed(payload: &str) -> Option<(String, String)> {
+    let v: serde_json::Value = serde_json::from_str(payload).ok()?;
+    let id = v.get("id")?.as_str()?.to_string();
+    let action = v.get("action").and_then(|a| a.as_str()).unwrap_or("updated").to_string();
+    Some((id, action))
+}
+
+/// A `slack-threads://progress` event as the wire's progress.
+pub fn parse_progress(payload: &str) -> Option<SlackProgressWire> {
+    let v: serde_json::Value = serde_json::from_str(payload).ok()?;
+    Some(SlackProgressWire {
+        id: v.get("id")?.as_str()?.to_string(),
+        status: v.get("status")?.as_str()?.to_string(),
+        phase: v.get("phase")?.as_str()?.to_string(),
+        done: v.get("done").and_then(|d| d.as_i64()).unwrap_or(0),
+        total: v.get("total").and_then(|t| t.as_i64()),
+        error_code: v.get("errorCode").and_then(|e| e.as_str()).map(str::to_string),
+    })
+}
+
+/// Push the Slack list, the open thread and job progress to a `slack_live`
+/// session as they change on the Host — the desktop window's
+/// `slack-threads://changed` / `progress` listeners. Nothing is pushed
+/// before the Controller first lists threads.
+pub fn start_live_slack(ctx: &Arc<HandlerCtx>) {
+    if !ctx.slack || !ctx.slack_live {
+        return;
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<LiveEvent>();
+    let changed_tx = tx.clone();
+    let changed = ctx.app.listen_any(crate::slack_threads::CHANGED_EVENT, move |e| {
+        if let Some((id, action)) = parse_changed(e.payload()) {
+            let _ = changed_tx.send(LiveEvent::Changed { id, action });
+        }
+    });
+    let customers_tx = tx;
+    let customers_listener = ctx.app.listen_any(crate::slack_threads::customers::CUSTOMERS_CHANGED_EVENT, move |_| {
+        let _ = customers_tx.send(LiveEvent::Customers);
+    });
+    // Progress is already throttled by the job (≤ 4/s per thread): forwarded
+    // as it comes, from its own small task so it never waits on a list push.
+    let (ptx, mut prx) = tokio::sync::mpsc::unbounded_channel::<SlackProgressWire>();
+    let progress = ctx.app.listen_any(crate::slack_threads::PROGRESS_EVENT, move |e| {
+        if let Some(p) = parse_progress(e.payload()) {
+            let _ = ptx.send(p);
+        }
+    });
+    let weak = Arc::downgrade(ctx);
+    let weak_progress = weak.clone();
+    let progress_task = tokio::spawn(async move {
+        while let Some(p) = prx.recv().await {
+            let Some(ctx) = weak_progress.upgrade() else { break };
+            if ctx.slack_view.lock().is_ok_and(|v| v.listed) {
+                send_payload(&ctx, StreamPayload::SlackThreadProgress { progress: p }).await;
+            }
+        }
+    });
+    let task = tokio::spawn(async move {
+        while let Some(first) = rx.recv().await {
+            tokio::time::sleep(LIVE_DEBOUNCE).await;
+            let mut due = LiveDue::default();
+            let take = |ev: LiveEvent, due: &mut LiveDue| match ev {
+                LiveEvent::Changed { id, action } => {
+                    if action == "deleted" {
+                        due.removed.insert(id.clone());
+                    }
+                    due.changed.insert(id);
+                }
+                LiveEvent::Customers => due.customers = true,
+            };
+            take(first, &mut due);
+            while let Ok(more) = rx.try_recv() {
+                take(more, &mut due);
+            }
+            let Some(ctx) = weak.upgrade() else { break };
+            push_due(&ctx, due).await;
+        }
+        progress_task.abort();
+    });
+    let _ = ctx.live_slack.set(LiveSlack {
+        app: ctx.app.clone(),
+        listeners: [changed, customers_listener, progress],
+        task: task.abort_handle(),
+    });
+}
+
+async fn push_due(ctx: &HandlerCtx, due: LiveDue) {
+    let (listed, open_id) = match ctx.slack_view.lock() {
+        Ok(v) => (v.listed, v.open_id.clone()),
+        Err(_) => return,
+    };
+    if !listed {
+        return;
+    }
+    for id in &due.removed {
+        send_payload(ctx, StreamPayload::SlackThreadRemoved { id: id.clone() }).await;
+    }
+    if due.customers {
+        let _ = customers(ctx).await;
+    }
+    if !due.changed.is_empty() {
+        let _ = list(ctx).await;
+    }
+    if let Some(open) = open_id {
+        if due.removed.contains(&open) {
+            if let Ok(mut v) = ctx.slack_view.lock() {
+                v.open_id = None;
+            }
+        } else if due.changed.contains(&open) || due.changed.contains("") {
+            // Not marked seen here: the Controller re-opens it once on screen.
+            let _ = send_detail(ctx, &open, false).await;
+        }
+    }
 }
 
 /// Desktop "New session from thread": a fresh session in the chosen project
@@ -508,7 +929,7 @@ mod tests {
 
     #[test]
     fn slack_thread_list_payload_shape() {
-        let p = StreamPayload::SlackThreadList { threads: vec![] };
+        let p = StreamPayload::SlackThreadList { threads: vec![], query: None };
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(v["kind"], "slack_thread_list");
         assert!(v["threads"].is_array());
@@ -657,6 +1078,183 @@ mod tests {
         assert_eq!(start_prompt("  Fix it ", "t1", "Login error"), "Fix it\n\n[Slack] Login error (id: t1)");
         assert_eq!(start_prompt("", "t1", "Login error"), "[Slack] Login error (id: t1)");
         assert_eq!(start_prompt("Go", "t1", " "), "Go\n\n[Slack] (id: t1)");
+    }
+
+    #[test]
+    fn parity_actions_are_allowed_and_slack_gated() {
+        for a in [
+            "slack_thread_delete",
+            "slack_reply_translate",
+            "slack_customers_list",
+            "slack_customer_mark",
+            "slack_customer_unmark",
+            "slack_token_status",
+            "slack_file_get",
+        ] {
+            assert!(is_allowed_action(a), "{a}");
+            assert!(!slack_action_permitted(a, false), "{a} needs the flag");
+            assert!(slack_action_permitted(a, true), "{a}");
+        }
+        for a in ["slack_customers_list", "slack_token_status", "slack_file_get"] {
+            assert!(is_read_only_action(a), "{a} is a read");
+        }
+        for a in ["slack_thread_delete", "slack_reply_translate", "slack_customer_mark", "slack_customer_unmark"] {
+            assert!(!is_read_only_action(a), "{a} is mutating");
+        }
+    }
+
+    #[test]
+    fn hello_advertises_the_parity_features() {
+        use crate::remote::protocol::{FEATURE_SLACK_FILES, FEATURE_SLACK_PARITY, HOST_FEATURES};
+        assert!(HOST_FEATURES.contains(&FEATURE_SLACK_PARITY));
+        assert!(HOST_FEATURES.contains(&FEATURE_SLACK_FILES));
+    }
+
+    #[test]
+    fn summary_wire_carries_status_fields() {
+        let mut s = summary();
+        s.fetch_status = "error".into();
+        s.fetch_error_code = Some("no_token".into());
+        s.fetch_error = Some("x".repeat(2000));
+        s.warnings = vec!["files_partial".into()];
+        s.legacy = true;
+        s.linked_run_count = 2;
+        let v = serde_json::to_value(to_wire_summary(&s)).unwrap();
+        assert_eq!(v["fetch_error_code"], "no_token");
+        assert_eq!(v["fetch_error"].as_str().unwrap().chars().count(), MAX_ERROR_DETAIL_CHARS);
+        assert_eq!(v["warnings"][0], "files_partial");
+        assert_eq!(v["legacy"], true);
+        assert_eq!(v["linked_run_count"], 2);
+        assert_eq!(v["workspace_domain"], "acme.slack.com");
+        assert_eq!(v["team_id"], "T1");
+    }
+
+    #[test]
+    fn message_wire_carries_translate_status_and_reactions() {
+        let mut m = message("hi", None);
+        m.translate_status = "error".into();
+        m.translate_error = Some("model failed".into());
+        m.reactions = vec![crate::slack_threads::store::SlackReaction { name: "thumbsup".into(), count: 3 }];
+        let v = serde_json::to_value(to_wire_message(&m)).unwrap();
+        assert_eq!(v["translate_status"], "error");
+        assert_eq!(v["translate_error"], "model failed");
+        assert_eq!(v["reactions"][0]["name"], "thumbsup");
+        assert_eq!(v["reactions"][0]["count"], 3);
+    }
+
+    #[test]
+    fn only_raster_images_under_the_limit_are_offered() {
+        assert!(image_mime_allowed(Some("image/png")));
+        assert!(image_mime_allowed(Some("image/jpeg")));
+        assert!(!image_mime_allowed(Some("image/svg+xml")));
+        assert!(!image_mime_allowed(Some("text/html")));
+        assert!(!image_mime_allowed(None));
+        assert_eq!(sniff_image(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0]), Some("image/png"));
+        assert_eq!(sniff_image(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
+        assert_eq!(sniff_image(b"GIF89a.."), Some("image/gif"));
+        assert_eq!(sniff_image(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
+        assert_eq!(sniff_image(b"<svg xmlns="), None);
+        assert_eq!(sniff_image(b"<html>"), None);
+    }
+
+    #[test]
+    fn file_paths_never_leave_the_app_data_dir() {
+        let root = std::env::temp_dir().join(format!("devdy-slack-file-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("slack-threads/t1")).unwrap();
+        std::fs::write(root.join("slack-threads/t1/a.png"), b"x").unwrap();
+        let outside = root.with_extension("outside");
+        std::fs::write(&outside, b"secret").unwrap();
+        assert!(file_inside(&root, "slack-threads/t1/a.png").is_some());
+        assert!(file_inside(&root, "slack-threads/../slack-threads/t1/a.png").is_none());
+        assert!(file_inside(&root, "../devdy-x.outside").is_none());
+        assert!(file_inside(&root, outside.to_str().unwrap()).is_none());
+        assert!(file_inside(&root, "").is_none());
+        assert!(file_inside(&root, "slack-threads/t1/missing.png").is_none());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, root.join("slack-threads/t1/link.png")).unwrap();
+            assert!(file_inside(&root, "slack-threads/t1/link.png").is_none(), "a symlink out is refused");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_file(&outside);
+    }
+
+    #[test]
+    fn detail_marks_images_and_legacy_content() {
+        let mut m = message("see", None);
+        m.file_ids = vec!["f1".into(), "f2".into()];
+        let ts = m.ts.clone();
+        let img = |id: &str, mime: &str, size: i64| SlackFile {
+            id: id.into(),
+            slack_file_id: Some("F".into()),
+            message_ts: Some(ts.clone()),
+            name: format!("{id}.img"),
+            title: None,
+            mime: Some(mime.into()),
+            filetype: None,
+            size,
+            file_path: Some("/local/x".into()),
+            download_status: "done".into(),
+            download_error: None,
+            width: Some(10),
+            height: Some(5),
+            permalink: None,
+            is_image: true,
+        };
+        let mut sum = summary();
+        sum.legacy = true;
+        let view = SlackThreadView {
+            summary: sum,
+            messages: vec![m],
+            users: BTreeMap::new(),
+            channels: BTreeMap::new(),
+            files: vec![img("f1", "image/png", 10), img("f2", "image/svg+xml", 10)],
+            legacy_content: Some("old".into()),
+        };
+        let w = to_wire_detail(&view, None);
+        let files = &w.messages[0].files;
+        assert_eq!(files[0].id.as_deref(), Some("f1"));
+        assert!(files[0].is_image);
+        assert!(!files[1].is_image, "svg is never handed over");
+        assert_eq!(files[0].width, Some(10));
+        // Messages exist: the legacy markdown is not needed.
+        assert!(w.legacy_content.is_none());
+        let s = serde_json::to_string(&w).unwrap();
+        assert!(!s.contains("/local/"));
+    }
+
+    #[test]
+    fn live_events_parse() {
+        assert_eq!(
+            parse_changed(r#"{"id":"t1","action":"deleted"}"#),
+            Some(("t1".to_string(), "deleted".to_string()))
+        );
+        assert!(parse_changed("nope").is_none());
+        let p = parse_progress(r#"{"id":"t1","status":"fetching","phase":"files","done":3,"total":8,"errorCode":null,"error":"x"}"#)
+            .unwrap();
+        assert_eq!(p.phase, "files");
+        assert_eq!(p.done, 3);
+        assert_eq!(p.total, Some(8));
+        let v = serde_json::to_value(StreamPayload::SlackThreadProgress { progress: p }).unwrap();
+        assert_eq!(v["kind"], "slack_thread_progress");
+        assert!(v["progress"].get("error").is_none(), "no error detail on the progress frame");
+    }
+
+    #[test]
+    fn new_payload_shapes() {
+        let v = serde_json::to_value(StreamPayload::SlackReplyTranslation {
+            client_msg_id: "m1".into(),
+            text: Some("Hello".into()),
+            error_code: None,
+        })
+        .unwrap();
+        assert_eq!(v["kind"], "slack_reply_translation");
+        assert_eq!(v["client_msg_id"], "m1");
+        assert!(v.get("error_code").is_none());
+        let v = serde_json::to_value(StreamPayload::SlackTokenStatus { state: "none".into() }).unwrap();
+        assert_eq!(v["kind"], "slack_token_status");
+        let v = serde_json::to_value(StreamPayload::SlackThreadList { threads: vec![], query: Some("x".into()) }).unwrap();
+        assert_eq!(v["query"], "x");
     }
 
     #[test]

@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 85] = [
+pub const ALLOW_LIST: [&str; 92] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -127,6 +127,15 @@ pub const ALLOW_LIST: [&str; 85] = [
     "slack_thread_set_project",
     "slack_thread_retranslate",
     "slack_thread_add",
+    // The Slack window's remaining actions (host feature `slack_parity` /
+    // `slack_files`, still under the client's `slack_threads` flag).
+    "slack_thread_delete",
+    "slack_reply_translate",
+    "slack_customers_list",
+    "slack_customer_mark",
+    "slack_customer_unmark",
+    "slack_token_status",
+    "slack_file_get",
     // Background processes; refused unless the client advertised `processes`
     // (see PROCESS_ACTIONS).
     "list_processes",
@@ -319,7 +328,7 @@ pub fn mention_action_permitted(action: &str, mentions_enabled: bool) -> bool {
 
 /// The Slack thread actions: allow-listed, but only for a Controller that
 /// advertised [`crate::remote::protocol::FEATURE_SLACK`].
-pub const SLACK_ACTIONS: [&str; 9] = [
+pub const SLACK_ACTIONS: [&str; 16] = [
     "slack_threads_list",
     "slack_thread_get",
     "slack_thread_reply",
@@ -329,6 +338,13 @@ pub const SLACK_ACTIONS: [&str; 9] = [
     "slack_thread_set_project",
     "slack_thread_retranslate",
     "slack_thread_add",
+    "slack_thread_delete",
+    "slack_reply_translate",
+    "slack_customers_list",
+    "slack_customer_mark",
+    "slack_customer_unmark",
+    "slack_token_status",
+    "slack_file_get",
 ];
 
 /// Whether `action` is one of the [`SLACK_ACTIONS`].
@@ -406,7 +422,7 @@ pub fn is_allowed_action(action: &str) -> bool {
 /// Browsing costs the Controller several of these per screen (open a run: list
 /// + history + meta + usage + files). Charging them to the 30/min command
 /// budget would make normal navigation trip the abuse limiter.
-pub const READ_ONLY_ACTIONS: [&str; 32] = [
+pub const READ_ONLY_ACTIONS: [&str; 35] = [
     "request_history",
     "list_runs",
     "list_projects",
@@ -461,6 +477,12 @@ pub const READ_ONLY_ACTIONS: [&str; 32] = [
     // start stay on the command budget.
     "slack_threads_list",
     "slack_thread_get",
+    // The customer list, whether a token is set up, and a thread's images
+    // (one request per image as a thread opens). Delete, translate and
+    // (un)marking a customer stay on the command budget.
+    "slack_customers_list",
+    "slack_token_status",
+    "slack_file_get",
     // Listing processes is a pure read; kill stays on the command budget.
     "list_processes",
     // A target's linked sessions. Unlinking and starting a session stay on the

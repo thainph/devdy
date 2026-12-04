@@ -733,10 +733,51 @@ pub enum StreamPayload {
     /// The Slack threads list; pushed on `slack_threads_list`.
     SlackThreadList {
         threads: Vec<SlackThreadSummaryWire>,
+        /// The search the list answers ([`FEATURE_SLACK_PARITY`]); absent = all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
     },
     /// One Slack thread's full detail; pushed on `slack_thread_get`.
     SlackThreadDetail {
         thread: Option<SlackThreadDetailWire>,
+    },
+    /// A thread's fetch / translate job moved on ([`FEATURE_SLACK_LIVE`]):
+    /// pushed as the desktop's `slack-threads://progress` event fires.
+    SlackThreadProgress {
+        progress: SlackProgressWire,
+    },
+    /// A thread was deleted on the Host ([`FEATURE_SLACK_LIVE`]).
+    SlackThreadRemoved {
+        id: String,
+    },
+    /// The Slack users marked as customers ([`FEATURE_SLACK_PARITY`]); pushed
+    /// on `slack_customers_list` and after every mark / unmark.
+    SlackCustomers {
+        customers: Vec<SlackCustomerWire>,
+    },
+    /// Whether a Slack token is set up ([`FEATURE_SLACK_PARITY`]): `ok` |
+    /// `none` | `multiple`. Pushed on `slack_token_status`; never the token
+    /// or where it lives.
+    SlackTokenStatus {
+        state: String,
+    },
+    /// A reply draft translated into English ([`FEATURE_SLACK_PARITY`]),
+    /// answering the `slack_reply_translate` with this `client_msg_id`:
+    /// either `text` or a short `error_code`.
+    SlackReplyTranslation {
+        client_msg_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error_code: Option<String>,
+    },
+    /// One downloaded Slack image of a thread, base64 ([`FEATURE_SLACK_FILES`]),
+    /// answering `slack_file_get`. Read from the Host's own copy: the Slack
+    /// token and the file's private URL never leave the Host.
+    SlackFileData {
+        file_id: String,
+        mime: String,
+        data: String,
     },
     // ---- Linked sessions ([`FEATURE_LINKED_SESSIONS`]) ----
     /// The sessions linked to one Slack thread / note / todo; pushed on
@@ -1069,6 +1110,28 @@ pub struct SlackThreadSummaryWire {
     /// The newest message is the user's own; absent when unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_by_me: Option<bool>,
+    // ---- [`FEATURE_SLACK_PARITY`] (all optional) ----
+    /// `acme.slack.com`, for `<#C…>` channel links.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_domain: Option<String>,
+    /// The Slack workspace id (customers are per workspace).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_id: Option<String>,
+    /// Why the last job failed: a short code …
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_error_code: Option<String>,
+    /// … and its English detail (never a token).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_error: Option<String>,
+    /// Warning codes the last job left.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    /// An old snapshot not re-fetched from Slack yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy: bool,
+    /// Linked sessions whose run still exists.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub linked_run_count: i64,
 }
 
 /// One sender on a Slack thread row.
@@ -1110,6 +1173,42 @@ pub struct SlackMessageWire {
     /// File metadata only — never the bytes, a local path or a private URL.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<SlackFileWire>,
+    // ---- [`FEATURE_SLACK_PARITY`] (all optional) ----
+    /// `pending` | `done` | `skipped` | `error`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translate_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translate_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<SlackReactionWire>,
+}
+
+/// One reaction chip of a Slack message.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SlackReactionWire {
+    pub name: String,
+    pub count: i64,
+}
+
+/// A Slack job's progress, as the desktop's `slack-threads://progress`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SlackProgressWire {
+    pub id: String,
+    pub status: String,
+    /// `queued` | `auth` | `messages` | `users` | `files` | `translate` | `done`.
+    pub phase: String,
+    pub done: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+}
+
+/// A Slack user marked as a customer: the key only.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SlackCustomerWire {
+    pub team_id: String,
+    pub user_id: String,
 }
 
 /// A file attached to a Slack message: metadata and its Slack permalink.
@@ -1122,6 +1221,24 @@ pub struct SlackFileWire {
     /// The file's Slack page (needs the viewer's own Slack login).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permalink: Option<String>,
+    // ---- [`FEATURE_SLACK_PARITY`] (all optional) ----
+    /// Devdy's id of the file (what `slack_file_get` asks for).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filetype: Option<String>,
+    /// `done` | `pending` | `error` | `too_large` | `unavailable`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download_status: Option<String>,
+    /// A downloaded image the Host can hand over (`slack_file_get`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_image: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<i64>,
 }
 
 /// A Slack user referenced by a thread (sender or `<@U…>` mention).
@@ -1152,6 +1269,10 @@ pub struct SlackThreadDetailWire {
     /// The Slack user behind the workspace token ("you").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub self_user_id: Option<String>,
+    /// A legacy snapshot's old markdown, while it has no fetched messages
+    /// ([`FEATURE_SLACK_PARITY`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_content: Option<String>,
 }
 
 /// One todo as the Controller sees it — no Focus fields (priority, estimate,
@@ -1371,6 +1492,21 @@ pub const FEATURE_PR_REVIEWED_ELSEWHERE: &str = "pr_reviewed_elsewhere";
 /// the mention cards' times. Without it the web client hides those settings.
 pub const FEATURE_INBOX_SETTINGS: &str = "inbox_settings";
 
+/// What this Host advertises (no client flag needed) for the Slack window's
+/// remaining parity: `slack_threads_list` with a `query`, `slack_thread_delete`,
+/// `slack_reply_translate`, the customer actions, `slack_token_status`, and the
+/// richer thread fields (errors, warnings, reactions, translate status, …).
+pub const FEATURE_SLACK_PARITY: &str = "slack_parity";
+
+/// What this Host advertises (no client flag needed) for `slack_file_get`: a
+/// downloaded Slack image, size-limited, read from the Host's own copy.
+pub const FEATURE_SLACK_FILES: &str = "slack_files";
+
+/// Client flag: the Controller wants the Slack list / open thread / job
+/// progress pushed as they change on the Host (as the desktop window's
+/// `slack-threads://changed` / `progress` events). Needs [`FEATURE_SLACK`].
+pub const FEATURE_SLACK_LIVE: &str = "slack_live";
+
 /// What this Host advertises in `session_token.host_features`: the data
 /// screens, the Inbox's `list_pending`, Always (`allow_always` /
 /// `deny_always`) from a Controller, Web Push, the Focus settings and the PR
@@ -1379,8 +1515,9 @@ pub const FEATURE_INBOX_SETTINGS: &str = "inbox_settings";
 /// engine handoff, the Delivery Radar, GitHub mentions, Slack threads, the
 /// compact dashboard and background-process management (with the Slack thread
 /// actions and the richer process list), linked sessions, the mention
-/// actions, the PR inbox's reviewed-elsewhere list and the inbox settings.
-pub const HOST_FEATURES: [&str; 24] = [
+/// actions, the PR inbox's reviewed-elsewhere list, the inbox settings and
+/// the Slack window parity (with its images).
+pub const HOST_FEATURES: [&str; 26] = [
     "data",
     "inbox",
     "remember",
@@ -1405,6 +1542,8 @@ pub const HOST_FEATURES: [&str; 24] = [
     FEATURE_MENTION_ACTIONS,
     FEATURE_PR_REVIEWED_ELSEWHERE,
     FEATURE_INBOX_SETTINGS,
+    FEATURE_SLACK_PARITY,
+    FEATURE_SLACK_FILES,
 ];
 
 /// Host feature: `request_history` / `open_run` accept a [`HistoryCursor`] and
@@ -1816,6 +1955,11 @@ pub struct CmdPayload {
     /// `mentions_set_lookback`: how many days back to look.
     #[serde(default)]
     pub days: Option<i64>,
+    // ---- Slack ([`FEATURE_SLACK_PARITY`]) ----
+    /// `slack_customer_mark` / `_unmark`: the Slack user (`item_id` is the
+    /// thread, whose workspace it belongs to).
+    #[serde(default)]
+    pub user_id: Option<String>,
 }
 
 /// The E2E handshake exchange (spec §3). Ephemeral public keys are NOT secret,
@@ -1888,7 +2032,9 @@ mod tests {
                 "linked_sessions",
                 "mention_actions",
                 "pr_reviewed_elsewhere",
-                "inbox_settings"
+                "inbox_settings",
+                "slack_parity",
+                "slack_files"
             ])
         );
     }
