@@ -207,3 +207,100 @@ test('a reconnect re-pulls what the shell shows', async ({ page }) => {
   await expect.poll(() => count('list_pending')).toBeGreaterThan(pending)
   await expect(page.locator('[data-connection-dot] .bg-success')).toBeVisible()
 })
+
+/** Deliver a Host frame through the fake connection. */
+async function emitFrame(page: Page, frame: unknown): Promise<void> {
+  await page.evaluate((f) => {
+    ;(window as unknown as { __controllerFake: { emit: (x: unknown) => void } }).__controllerFake.emit(f)
+  }, frame)
+}
+
+test('⌥ keys type in a text field and wait behind a dialog; ⌘K still works there', async ({ page }) => {
+  await open(page, '#/dashboard')
+  await sidebar(page).getByTitle('Settings', { exact: true }).click()
+  await sidebar(page).getByTitle('About', { exact: true }).click()
+  const tabsBefore = await tabStrip(page).locator('[data-drag-index]').count()
+  // A field of some screen: every ⌥ remap goes to it, none acts on the shell.
+  await page.evaluate(() => {
+    const ta = document.createElement('textarea')
+    ta.id = 'probe'
+    document.querySelector('[data-pane="left"]')!.prepend(ta)
+    ;(window as unknown as { __prevented: string[] }).__prevented = []
+    window.addEventListener('keydown', (e) => {
+      if (e.defaultPrevented) (window as unknown as { __prevented: string[] }).__prevented.push(e.code)
+    })
+  })
+  const probe = page.locator('#probe')
+  await probe.focus()
+  for (const k of ['Alt+Shift+BracketRight', 'Alt+Shift+BracketLeft', 'Alt+Shift+KeyW', 'Alt+KeyN', 'Alt+Digit1', 'Alt+Digit9', 'Alt+Comma']) {
+    await page.keyboard.press(k)
+  }
+  await probe.pressSequentially('’”„ñ¡,')
+  await expect(probe).toHaveValue('’”„ñ¡,')
+  expect(new URL(page.url()).hash).toBe('#/about')
+  await expect(tabStrip(page).locator('[data-drag-index]')).toHaveCount(tabsBefore)
+  expect(await page.evaluate(() => (window as unknown as { __prevented: string[] }).__prevented)).toEqual([])
+
+  // AltGr (Ctrl+Alt with AltGraph) types ś / ń: not the sidebar chord.
+  await page.evaluate(() => {
+    for (const [key, code] of [['ś', 'KeyS'], ['ń', 'KeyN']]) {
+      document.getElementById('probe')!.dispatchEvent(
+        new KeyboardEvent('keydown', { key, code, ctrlKey: true, altKey: true, modifierAltGraph: true, bubbles: true } as KeyboardEventInit),
+      )
+    }
+  })
+  await expect(sidebar(page)).toBeVisible()
+
+  // ⌘K from the field opens the palette, as on the desktop.
+  const m = await mod(page)
+  await page.keyboard.press(`${m}+KeyK`)
+  await expect(page.getByRole('combobox')).toBeFocused()
+  // Behind the open palette (a dialog) ⌥1 does nothing.
+  await page.keyboard.press('Alt+Digit1')
+  await expect(page.getByRole('combobox')).toBeVisible()
+  expect(new URL(page.url()).hash).toBe('#/about')
+})
+
+test('Close tabs to the right that takes the split’s session ends the split', async ({ page }) => {
+  await open(page, '#/about')
+  await page.evaluate(() => {
+    window.location.hash = '#/p/proj-demo/run/run-alpha'
+  })
+  await expect(leftPane(page).locator('[data-pane-key="run"]')).toBeVisible()
+  await page.keyboard.press(`${await mod(page)}+Backslash`)
+  await expect(page.locator('.split-host.is-split')).toBeVisible()
+
+  await tab(page, 'About').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: /close tabs to the right/i }).click()
+  await expect(tab(page, 'demo-app')).toHaveCount(0)
+  // No session left for the left half: the split ends on the tab that stayed.
+  await expect(page.locator('.split-host.is-split')).toHaveCount(0)
+  await expect(leftPane(page).locator('[data-pane-key="about"]')).toBeVisible()
+  expect(new URL(page.url()).hash).toBe('#/about')
+})
+
+test('the palette lists only the files of the session on screen', async ({ page }) => {
+  await open(page, '#/p/proj-demo/run/run-alpha')
+  // A list for another project's run (asked for by some other screen).
+  await emitFrame(page, { kind: 'project_file_list', run_id: 'run-gamma', files: ['site/index.html'] })
+  await page.keyboard.press(`${await mod(page)}+KeyP`)
+  await expect(page.getByRole('combobox')).toBeFocused()
+  await expect(page.getByRole('option', { name: /index\.html/ })).toHaveCount(0)
+  await expect.poll(() => sentActions(page)).toContain('list_project_files')
+
+  await emitFrame(page, { kind: 'project_file_list', run_id: 'run-alpha', files: ['src/login.ts'] })
+  await expect(page.getByRole('option', { name: /login\.ts/ })).toBeVisible()
+  await expect(page.getByRole('option', { name: /index\.html/ })).toHaveCount(0)
+})
+
+test('Disconnect forgets this browser’s tabs and the route', async ({ page }) => {
+  await open(page, '#/p/proj-demo/run/run-alpha')
+  await sidebar(page).getByTitle('Settings', { exact: true }).click()
+  await expect(tab(page, 'demo-app')).toBeVisible()
+  await leftPane(page).locator('[data-settings-section="device"]').click()
+  await leftPane(page).locator('[data-disconnect]').click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Disconnect' }).click()
+  await expect(shell(page)).toHaveCount(0)
+  expect(await page.evaluate(() => localStorage.getItem('devdy.workspaceTabs'))).toBeNull()
+  expect(new URL(page.url()).hash).toBe('')
+})
