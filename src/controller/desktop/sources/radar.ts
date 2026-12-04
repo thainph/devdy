@@ -187,10 +187,11 @@ export function createRadarSource(): WebRadarSource {
     if (saveTimer) flush()
   })
 
-  /** Send a read; a refusal / undelivered command ends the loading at once. */
-  function request(cmd: CmdPayload, onFail: () => void): void {
+  /** Send a read; a refusal / undelivered command ends the loading at once.
+   * An accepted list ends it too (its frame, if any, came first). */
+  function request(cmd: CmdPayload, onFail: () => void, onOk?: () => void): void {
     const sent = send(cmd, (accepted, reason) => {
-      if (accepted) return
+      if (accepted) return onOk?.()
       failed.value = reason ?? 'failed'
       onFail()
     })
@@ -210,7 +211,14 @@ export function createRadarSource(): WebRadarSource {
       return
     }
     listing.value = true
-    request(radarListCmd(projectIds), () => (listing.value = false))
+    request(
+      radarListCmd(projectIds),
+      () => (listing.value = false),
+      () => {
+        listing.value = false
+        failed.value = null
+      },
+    )
   }
 
   return {

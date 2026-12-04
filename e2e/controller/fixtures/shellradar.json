@@ -1,0 +1,634 @@
+{
+  "hostFeatures": [
+    "data",
+    "inbox",
+    "remember",
+    "focus",
+    "pr",
+    "run_actions",
+    "seen",
+    "radar",
+    "processes",
+    "processes_v2",
+    "radar_actions",
+    "process_force",
+    "app_settings"
+  ],
+  "otp": "123456",
+  "onAuth": [
+    {
+      "kind": "plan_usage",
+      "claude": null,
+      "codex": null,
+      "claude_account": "acct-1",
+      "claude_accounts": [
+        {
+          "id": "acct-1",
+          "label": "Personal",
+          "active": true,
+          "budget": null,
+          "windows": {
+            "five_hour": {
+              "percent": 20,
+              "is_warning": false,
+              "is_over": false,
+              "reset": "2026-06-01T12:00:00Z",
+              "captured_at": "2026-06-01T09:55:00Z"
+            },
+            "week": {
+              "percent": 30,
+              "is_warning": false,
+              "is_over": false,
+              "reset": "2026-06-04T00:00:00Z",
+              "captured_at": "2026-06-01T09:55:00Z"
+            },
+            "plan": "max"
+          }
+        }
+      ],
+      "claude_windows": {
+        "five_hour": {
+          "percent": 20,
+          "is_warning": false,
+          "is_over": false,
+          "reset": "2026-06-01T12:00:00Z",
+          "captured_at": "2026-06-01T09:55:00Z"
+        },
+        "week": {
+          "percent": 30,
+          "is_warning": false,
+          "is_over": false,
+          "reset": "2026-06-04T00:00:00Z",
+          "captured_at": "2026-06-01T09:55:00Z"
+        },
+        "plan": "max"
+      },
+      "codex_windows": null
+    }
+  ],
+  "replies": {
+    "list_runs": [
+      {
+        "kind": "run_list",
+        "runs": [
+          {
+            "id": "run-mon-1",
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "title": "Fix the login redirect",
+            "type": "session",
+            "status": "running",
+            "engine": "claude",
+            "created_at": "2026-06-01T08:00:00Z",
+            "updated_at": "2026-06-01T09:50:00Z"
+          }
+        ]
+      }
+    ],
+    "list_projects": [
+      {
+        "kind": "project_list",
+        "projects": [
+          {
+            "id": "proj-demo",
+            "name": "demo-app",
+            "path": "/work/demo-app"
+          },
+          {
+            "id": "proj-nodl",
+            "name": "no-deadline",
+            "path": "/work/no-deadline"
+          },
+          {
+            "id": "proj-plain",
+            "name": "plain",
+            "path": "/work/plain"
+          }
+        ]
+      }
+    ],
+    "list_pending": [],
+    "radar_list": [
+      {
+        "kind": "radar",
+        "snapshots": [
+          {
+            "projectId": "proj-demo",
+            "savedAt": 1748772000000,
+            "board": {
+              "milestones": [
+                {
+                  "title": "v1.2 – Auth refactor",
+                  "dueOn": "2026-06-15",
+                  "openCount": 3,
+                  "closedCount": 5,
+                  "countsKnown": true,
+                  "repos": [
+                    "acme/demo-app"
+                  ],
+                  "links": [
+                    {
+                      "repo": "acme/demo-app",
+                      "number": 12,
+                      "htmlUrl": "https://example.test/acme/demo-app/milestone/12"
+                    }
+                  ],
+                  "issues": [
+                    {
+                      "repo": "acme/demo-app",
+                      "number": 101,
+                      "title": "Replace JWT with session tokens",
+                      "htmlUrl": "https://example.test/acme/demo-app/issues/101",
+                      "updatedAt": "2026-05-29T10:00:00Z",
+                      "assignees": [
+                        "alice"
+                      ],
+                      "startDate": "2026-05-20",
+                      "deadline": "2026-06-10",
+                      "status": "In Progress",
+                      "statusColor": "YELLOW",
+                      "state": "open"
+                    },
+                    {
+                      "repo": "acme/demo-app",
+                      "number": 102,
+                      "title": "Add OAuth2 provider support",
+                      "htmlUrl": "https://example.test/acme/demo-app/issues/102",
+                      "updatedAt": "2026-05-25T14:00:00Z",
+                      "assignees": [
+                        "bob"
+                      ],
+                      "startDate": null,
+                      "deadline": "2026-06-14",
+                      "status": "Todo",
+                      "statusColor": "GRAY",
+                      "state": "open"
+                    },
+                    {
+                      "repo": "acme/demo-app",
+                      "number": 103,
+                      "title": "Remove legacy password reset flow",
+                      "htmlUrl": "https://example.test/acme/demo-app/issues/103",
+                      "updatedAt": "2026-05-10T08:00:00Z",
+                      "assignees": [],
+                      "startDate": null,
+                      "deadline": null,
+                      "status": "Todo",
+                      "statusColor": "GRAY",
+                      "state": "open"
+                    }
+                  ]
+                },
+                {
+                  "title": "v1.3 – Dashboard",
+                  "dueOn": "2026-07-15",
+                  "openCount": 2,
+                  "closedCount": 1,
+                  "countsKnown": true,
+                  "repos": [
+                    "acme/demo-app"
+                  ],
+                  "issues": [
+                    {
+                      "repo": "acme/demo-app",
+                      "number": 110,
+                      "title": "Build analytics widget",
+                      "htmlUrl": "https://example.test/acme/demo-app/issues/110",
+                      "updatedAt": "2026-05-31T12:00:00Z",
+                      "assignees": [
+                        "alice"
+                      ],
+                      "startDate": "2026-06-01",
+                      "deadline": "2026-07-01",
+                      "status": "In Progress",
+                      "statusColor": "YELLOW",
+                      "state": "open"
+                    },
+                    {
+                      "repo": "acme/demo-app",
+                      "number": 111,
+                      "title": "Export to CSV",
+                      "htmlUrl": "https://example.test/acme/demo-app/issues/111",
+                      "updatedAt": "2026-05-28T09:00:00Z",
+                      "assignees": [],
+                      "startDate": null,
+                      "deadline": null,
+                      "status": "Todo",
+                      "statusColor": "GRAY",
+                      "state": "open"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "done_rules": {
+          "testers": [
+            "bob"
+          ],
+          "hidden": [
+            "carol"
+          ],
+          "stages": {}
+        },
+        "thresholds": {
+          "dueSoonDays": 3,
+          "staleDays": 7,
+          "milestoneLagPct": 15
+        },
+        "boards": [
+          {
+            "project_id": "proj-demo",
+            "deadline_mapped": true
+          },
+          {
+            "project_id": "proj-nodl",
+            "deadline_mapped": false
+          }
+        ]
+      }
+    ],
+    "list_processes": [
+      {
+        "kind": "process_list",
+        "entries": [
+          {
+            "id": "entry-run-1",
+            "label": "Fix the login redirect",
+            "run_id": "run-mon-1",
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "pid": 12345,
+            "uptime_secs": 3600,
+            "state": "active",
+            "kind": "run",
+            "cpu": 12.5,
+            "rss_kb": 102400,
+            "created_at": "2026-06-01T08:00:00Z",
+            "processes": [
+              {
+                "pid": 12345,
+                "ppid": 1,
+                "command": "node sidecar/index.js",
+                "cpu": 8.0,
+                "rss_kb": 65536,
+                "started_at": "2026-06-01T08:00:00Z",
+                "is_root": true
+              },
+              {
+                "pid": 12346,
+                "ppid": 12345,
+                "command": "claude --model sonnet",
+                "cpu": 4.5,
+                "rss_kb": 36864,
+                "started_at": "2026-06-01T08:00:05Z",
+                "is_root": false
+              }
+            ]
+          },
+          {
+            "id": "entry-svc-1",
+            "label": "MCP: github",
+            "run_id": null,
+            "project_id": null,
+            "project_name": null,
+            "pid": 23456,
+            "uptime_secs": 7200,
+            "state": "active",
+            "kind": "mcp_test",
+            "cpu": 0.5,
+            "rss_kb": 20480,
+            "created_at": "2026-06-01T06:00:00Z",
+            "processes": [
+              {
+                "pid": 23456,
+                "ppid": 1,
+                "command": "npx @modelcontextprotocol/server-github",
+                "cpu": 0.5,
+                "rss_kb": 20480,
+                "started_at": "2026-06-01T06:00:00Z",
+                "is_root": true
+              }
+            ]
+          },
+          {
+            "id": "entry-leftover-1",
+            "label": "Migrate the database schema",
+            "run_id": "run-old-1",
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "pid": 34567,
+            "uptime_secs": 86400,
+            "state": "leftover",
+            "kind": "run",
+            "cpu": 0.0,
+            "rss_kb": 8192,
+            "created_at": "2026-05-31T10:00:00Z",
+            "ended_at": "2026-05-31T11:00:00Z",
+            "processes": [
+              {
+                "pid": 34567,
+                "ppid": 1,
+                "command": "node sidecar/index.js",
+                "cpu": 0.0,
+                "rss_kb": 8192,
+                "started_at": "2026-05-31T10:00:00Z",
+                "is_root": true
+              }
+            ]
+          }
+        ],
+        "cpu_history": [
+          2.1,
+          3.4,
+          5.0,
+          8.2,
+          11.5,
+          13.0,
+          12.5
+        ],
+        "rss_history": [
+          90000,
+          95000,
+          100000,
+          102400,
+          102400,
+          102400,
+          123072
+        ],
+        "sys_mem_total": 16777216,
+        "sys_cpu_count": 8
+      }
+    ],
+    "kill_process": [],
+    "cleanup_leftovers": [],
+    "todo_add": [],
+    "open_run:run-mon-1": [
+      {
+        "kind": "run_meta",
+        "run_id": "run-mon-1",
+        "engine": "claude",
+        "model": "sonnet",
+        "permission_mode": "default"
+      },
+      {
+        "kind": "history",
+        "run_id": "run-mon-1",
+        "lines": [],
+        "done": true
+      }
+    ],
+    "radar_refresh": [
+      {
+        "kind": "radar",
+        "snapshots": [
+          {
+            "projectId": "proj-demo",
+            "savedAt": 1748772000000,
+            "board": {
+              "milestones": [
+                {
+                  "title": "v1.2 – Auth refactor",
+                  "dueOn": "2026-06-15",
+                  "openCount": 3,
+                  "closedCount": 5,
+                  "countsKnown": true,
+                  "repos": [
+                    "acme/demo-app"
+                  ],
+                  "links": [
+                    {
+                      "repo": "acme/demo-app",
+                      "number": 12,
+                      "htmlUrl": "https://example.test/acme/demo-app/milestone/12"
+                    }
+                  ],
+                  "issues": [
+                    {
+                      "repo": "acme/demo-app",
+                      "number": 101,
+                      "title": "Replace JWT with session tokens",
+                      "htmlUrl": "https://example.test/acme/demo-app/issues/101",
+                      "updatedAt": "2026-05-29T10:00:00Z",
+                      "assignees": [
+                        "alice"
+                      ],
+                      "startDate": "2026-05-20",
+                      "deadline": "2026-06-10",
+                      "status": "In Progress",
+                      "statusColor": "YELLOW",
+                      "state": "open"
+                    },
+                    {
+                      "repo": "acme/demo-app",
+                      "number": 102,
+                      "title": "Add OAuth2 provider support",
+                      "htmlUrl": "https://example.test/acme/demo-app/issues/102",
+                      "updatedAt": "2026-05-25T14:00:00Z",
+                      "assignees": [
+                        "bob"
+                      ],
+                      "startDate": null,
+                      "deadline": "2026-06-14",
+                      "status": "Todo",
+                      "statusColor": "GRAY",
+                      "state": "open"
+                    },
+                    {
+                      "repo": "acme/demo-app",
+                      "number": 103,
+                      "title": "Remove legacy password reset flow",
+                      "htmlUrl": "https://example.test/acme/demo-app/issues/103",
+                      "updatedAt": "2026-05-10T08:00:00Z",
+                      "assignees": [],
+                      "startDate": null,
+                      "deadline": null,
+                      "status": "Todo",
+                      "statusColor": "GRAY",
+                      "state": "open"
+                    }
+                  ]
+                },
+                {
+                  "title": "v1.3 – Dashboard",
+                  "dueOn": "2026-07-15",
+                  "openCount": 2,
+                  "closedCount": 1,
+                  "countsKnown": true,
+                  "repos": [
+                    "acme/demo-app"
+                  ],
+                  "issues": [
+                    {
+                      "repo": "acme/demo-app",
+                      "number": 110,
+                      "title": "Build analytics widget",
+                      "htmlUrl": "https://example.test/acme/demo-app/issues/110",
+                      "updatedAt": "2026-05-31T12:00:00Z",
+                      "assignees": [
+                        "alice"
+                      ],
+                      "startDate": "2026-06-01",
+                      "deadline": "2026-07-01",
+                      "status": "In Progress",
+                      "statusColor": "YELLOW",
+                      "state": "open"
+                    },
+                    {
+                      "repo": "acme/demo-app",
+                      "number": 111,
+                      "title": "Export to CSV",
+                      "htmlUrl": "https://example.test/acme/demo-app/issues/111",
+                      "updatedAt": "2026-05-28T09:00:00Z",
+                      "assignees": [],
+                      "startDate": null,
+                      "deadline": null,
+                      "status": "Todo",
+                      "statusColor": "GRAY",
+                      "state": "open"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "done_rules": {
+          "testers": [
+            "bob"
+          ],
+          "hidden": [
+            "carol"
+          ],
+          "stages": {}
+        },
+        "thresholds": {
+          "dueSoonDays": 3,
+          "staleDays": 7,
+          "milestoneLagPct": 15
+        },
+        "boards": [
+          {
+            "project_id": "proj-demo",
+            "deadline_mapped": true
+          },
+          {
+            "project_id": "proj-nodl",
+            "deadline_mapped": false
+          }
+        ],
+        "errors": {
+          "proj-demo": "GitHub said no"
+        }
+      }
+    ],
+    "todo_list": [
+      {
+        "kind": "todo_list",
+        "todos": [
+          {
+            "id": "t-late-time",
+            "text": "Ship the hotfix",
+            "done": false,
+            "project_id": "proj-demo",
+            "due_date": "2026-06-01",
+            "due_time": "09:00",
+            "created_at": "2026-05-29T10:00:00Z"
+          },
+          {
+            "id": "t-today",
+            "text": "Plan the sprint",
+            "done": false,
+            "project_id": null,
+            "due_date": "2026-06-01",
+            "created_at": "2026-05-29T10:00:00Z"
+          },
+          {
+            "id": "t-past",
+            "text": "Old thing",
+            "done": false,
+            "project_id": null,
+            "due_date": "2026-05-20",
+            "created_at": "2026-05-19T10:00:00Z"
+          }
+        ]
+      }
+    ],
+    "app_settings_get": [
+      {
+        "kind": "app_settings",
+        "settings": {
+          "default_engine": "claude",
+          "claude_model": "",
+          "codex_model": "",
+          "default_permission_mode": "default",
+          "mcp_strict_config": "false",
+          "translate_engine": "claude",
+          "translate_model": "",
+          "translate_target_lang": "vi",
+          "translate_style": "natural",
+          "context_warn_percent": "80",
+          "context_limit_override": "",
+          "budget_5h_percent": "",
+          "budget_week_percent": ""
+        }
+      },
+      {
+        "kind": "saved_prompt_list",
+        "prompts": [
+          {
+            "id": "sp-1",
+            "title": "Review this PR",
+            "body": "Please review"
+          },
+          {
+            "id": "sp-2",
+            "title": "Write tests",
+            "body": "Add tests"
+          }
+        ]
+      }
+    ],
+    "devices_list": [
+      {
+        "kind": "devices",
+        "devices": [
+          {
+            "id": "dev-1",
+            "label": "Pixel 9",
+            "created_at": "2026-05-01T08:00:00Z",
+            "last_ok_at": "2026-05-31T08:00:00Z"
+          }
+        ]
+      }
+    ],
+    "focus_settings_get": [
+      {
+        "kind": "focus_settings",
+        "settings": {
+          "work_start": "09:00",
+          "work_end": "18:00",
+          "work_days": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "morning_time": "09:00",
+          "notify_enabled": true,
+          "notify_kinds": {
+            "morning": false
+          },
+          "calendar_account_id": null,
+          "calendar_ids": [],
+          "calibration_enabled": false,
+          "ai_engine": "",
+          "ai_model": ""
+        }
+      }
+    ]
+  },
+  "hostVersion": "9.9.9"
+}
