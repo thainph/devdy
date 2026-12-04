@@ -636,6 +636,12 @@ pub enum StreamPayload {
         /// The last fetch failed (a short code, never the error text).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+        /// PRs already reviewed with another of the user's accounts, kept out
+        /// of `items` (the phone never shows them); the web desktop layout
+        /// shows them on request, like the desktop's "hide reviewed elsewhere"
+        /// switch ([`FEATURE_PR_REVIEWED_ELSEWHERE`]). Absent when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        reviewed_elsewhere: Vec<PrInboxInfo>,
     },
     // ---- Conductor workers ([`FEATURE_CONDUCTOR_WORKERS`]) ----
     /// A conductor run's workers. Pushed on `conductor_workers_list` and
@@ -680,6 +686,12 @@ pub enum StreamPayload {
         /// The last fetch failed (a short code, never the error text).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+    },
+    /// The muted mention threads / repos ("Not interested"), newest first.
+    /// Pushed on `mention_mutes_list` and after `mention_mute` /
+    /// `mention_unmute` ([`FEATURE_MENTION_ACTIONS`]).
+    MentionMutes {
+        mutes: Vec<MentionMuteWire>,
     },
     // ---- Slack Threads ([`FEATURE_SLACK`]) ----
     /// The Slack threads list; pushed on `slack_threads_list`.
@@ -860,6 +872,18 @@ pub struct PrInboxInfo {
     pub reviewer_accounts: Option<Vec<ReviewerAccountWire>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewed_elsewhere_by: Option<String>,
+}
+
+/// One muted mention thread / repo as the Controller sees it. `target` is
+/// the mention key (thread) or `owner/repo` (repo), both already on the wire.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MentionMuteWire {
+    /// `thread` | `repo`.
+    pub scope: String,
+    pub target: String,
+    /// `owner/repo#N title` or `owner/repo`.
+    pub label: String,
+    pub muted_at: String,
 }
 
 /// One GitHub mention as the Controller sees it (no account / repo ids).
@@ -1263,6 +1287,17 @@ pub const FEATURE_PROCESSES_V2: &str = "processes_v2";
 /// `client_msg_id` on `todo_add` / `note_add`. Slack targets still need the
 /// Controller's `slack_threads` flag, notes / todos its `data` flag.
 pub const FEATURE_LINKED_SESSIONS: &str = "linked_sessions";
+/// What this Host advertises (no client flag needed) for the GitHub mention
+/// actions beyond list / check / dismiss: `mention_mark_read`,
+/// `mention_set_category`, `mention_mute`, `mention_unmute` and
+/// `mention_mutes_list` (all under the client's `mentions` flag). An older
+/// Host refuses them, so the web client hides them without it.
+pub const FEATURE_MENTION_ACTIONS: &str = "mention_actions";
+
+/// What this Host advertises (no client flag needed) when its `pr_inbox`
+/// frame carries `reviewed_elsewhere`. Without it the web client hides the
+/// "hide reviewed elsewhere" switch.
+pub const FEATURE_PR_REVIEWED_ELSEWHERE: &str = "pr_reviewed_elsewhere";
 
 /// What this Host advertises in `session_token.host_features`: the data
 /// screens, the Inbox's `list_pending`, Always (`allow_always` /
@@ -1271,8 +1306,9 @@ pub const FEATURE_LINKED_SESSIONS: &str = "linked_sessions";
 /// file viewer, history paging, run lifecycle actions, liveness notices,
 /// engine handoff, the Delivery Radar, GitHub mentions, Slack threads, the
 /// compact dashboard and background-process management (with the Slack thread
-/// actions and the richer process list), and linked sessions.
-pub const HOST_FEATURES: [&str; 21] = [
+/// actions and the richer process list), linked sessions, the mention
+/// actions and the PR inbox's reviewed-elsewhere list.
+pub const HOST_FEATURES: [&str; 23] = [
     "data",
     "inbox",
     "remember",
@@ -1294,6 +1330,8 @@ pub const HOST_FEATURES: [&str; 21] = [
     FEATURE_SLACK_ACTIONS,
     FEATURE_PROCESSES_V2,
     FEATURE_LINKED_SESSIONS,
+    FEATURE_MENTION_ACTIONS,
+    FEATURE_PR_REVIEWED_ELSEWHERE,
 ];
 
 /// Host feature: `request_history` / `open_run` accept a [`HistoryCursor`] and
@@ -1683,6 +1721,14 @@ pub struct CmdPayload {
     /// Controller prefills its composer).
     #[serde(default)]
     pub draft: Option<bool>,
+    // ---- GitHub Mentions ([`FEATURE_MENTION_ACTIONS`]) ----
+    /// `mention_set_category`: `reply` | `fyi` | `done`, or `auto` to let
+    /// Devdy sort the mention again.
+    #[serde(default)]
+    pub category: Option<String>,
+    /// `mention_mute` / `mention_unmute`: `thread` | `repo`.
+    #[serde(default)]
+    pub scope: Option<String>,
 }
 
 /// The E2E handshake exchange (spec §3). Ephemeral public keys are NOT secret,
@@ -1750,7 +1796,9 @@ mod tests {
                 "processes",
                 "slack_actions",
                 "processes_v2",
-                "linked_sessions"
+                "linked_sessions",
+                "mention_actions",
+                "pr_reviewed_elsewhere"
             ])
         );
     }

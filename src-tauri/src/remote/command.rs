@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 73] = [
+pub const ALLOW_LIST: [&str; 78] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -99,6 +99,13 @@ pub const ALLOW_LIST: [&str; 73] = [
     "mentions_refresh",
     "mention_check_start",
     "mention_dismiss",
+    // The desktop card menu's other mention actions (host feature
+    // `mention_actions`, still under the client's `mentions` flag).
+    "mention_mark_read",
+    "mention_set_category",
+    "mention_mute",
+    "mention_unmute",
+    "mention_mutes_list",
     // Slack threads; refused unless the client advertised `slack_threads` (see SLACK_ACTIONS).
     "slack_threads_list",
     "slack_thread_get",
@@ -265,11 +272,16 @@ pub fn radar_action_permitted(action: &str, radar_enabled: bool) -> bool {
 
 /// The GitHub mention actions: allow-listed, but only for a Controller that
 /// advertised [`crate::remote::protocol::FEATURE_MENTIONS`].
-pub const MENTION_ACTIONS: [&str; 4] = [
+pub const MENTION_ACTIONS: [&str; 9] = [
     "mentions_list",
     "mentions_refresh",
     "mention_check_start",
     "mention_dismiss",
+    "mention_mark_read",
+    "mention_set_category",
+    "mention_mute",
+    "mention_unmute",
+    "mention_mutes_list",
 ];
 
 /// Whether `action` is one of the [`MENTION_ACTIONS`].
@@ -371,7 +383,7 @@ pub fn is_allowed_action(action: &str) -> bool {
 /// Browsing costs the Controller several of these per screen (open a run: list
 /// + history + meta + usage + files). Charging them to the 30/min command
 /// budget would make normal navigation trip the abuse limiter.
-pub const READ_ONLY_ACTIONS: [&str; 29] = [
+pub const READ_ONLY_ACTIONS: [&str; 30] = [
     "request_history",
     "list_runs",
     "list_projects",
@@ -413,6 +425,9 @@ pub const READ_ONLY_ACTIONS: [&str; 29] = [
     // Mentions browsing. A refresh (GitHub fetches) and starting a session
     // stay on the command budget.
     "mentions_list",
+    // The muted list (Filter & display). Mark read, move, mute and unmute stay
+    // on the command budget.
+    "mention_mutes_list",
     // Slack thread browsing (opening a thread also marks it seen, as on the
     // desktop). Reply, refresh, rename, project, retranslate, add and session
     // start stay on the command budget.
@@ -905,6 +920,30 @@ mod tests {
     #[test]
     fn run_seen_is_browse_traffic() {
         assert!(is_read_only_action("run_seen"), "opening runs must not eat the command budget");
+    }
+
+    // ---- GitHub mentions ----
+    #[test]
+    fn mention_actions_are_allow_listed_and_gated() {
+        for a in MENTION_ACTIONS {
+            assert!(is_allowed_action(a), "{a} must be allow-listed");
+            assert!(!mention_action_permitted(a, false), "{a} needs the mentions flag");
+            assert!(mention_action_permitted(a, true));
+            assert!(!is_data_action(a) && !is_pr_action(a) && !is_slack_action(a));
+        }
+        for a in ["mention_mark_unread", "mentions_set_lookback", "mention_set_prompt", "Mention_mute"] {
+            assert!(!is_allowed_action(a), "{a} must be rejected");
+        }
+    }
+
+    #[test]
+    fn mention_reads_and_writes_use_the_right_budget() {
+        for a in ["mentions_list", "mention_mutes_list"] {
+            assert!(is_read_only_action(a), "{a} only reads");
+        }
+        for a in ["mention_mark_read", "mention_set_category", "mention_mute", "mention_unmute", "mention_dismiss"] {
+            assert!(!is_read_only_action(a), "{a} is on the command budget");
+        }
     }
 
     #[test]

@@ -84,17 +84,23 @@ pub fn to_wire(item: &PrInboxItem) -> PrInboxInfo {
 
 /// The `pr_inbox` frame for `cached` (None before the first fetch).
 pub fn inbox_payload(cached: Option<CachedPrInbox>, refreshing: bool, error: Option<String>) -> StreamPayload {
-    let (items, failed_accounts, fetched_at) = match cached {
-        Some(c) => (
-            // Reviewed with another of the user's accounts: hidden on the phone
-            // (the desktop inbox shows them on request).
-            c.result.items.iter().filter(|i| i.stats.reviewed_elsewhere_by.is_none()).map(to_wire).collect(),
-            c.result.errors.iter().map(|e| e.account_label.clone()).collect(),
-            Some(c.fetched_at),
-        ),
-        None => (Vec::new(), Vec::new(), None),
+    let (items, reviewed_elsewhere, failed_accounts, fetched_at) = match cached {
+        Some(c) => {
+            // Reviewed with another of the user's accounts: never in `items`
+            // (the phone hides them); their own list lets the web desktop
+            // layout show them on request, as the desktop inbox does.
+            let (elsewhere, items): (Vec<_>, Vec<_>) =
+                c.result.items.iter().partition(|i| i.stats.reviewed_elsewhere_by.is_some());
+            (
+                items.into_iter().map(to_wire).collect(),
+                elsewhere.into_iter().map(to_wire).collect(),
+                c.result.errors.iter().map(|e| e.account_label.clone()).collect(),
+                Some(c.fetched_at),
+            )
+        }
+        None => (Vec::new(), Vec::new(), Vec::new(), None),
     };
-    StreamPayload::PrInbox { items, fetched_at, refreshing, failed_accounts, error }
+    StreamPayload::PrInbox { items, fetched_at, refreshing, failed_accounts, error, reviewed_elsewhere }
 }
 
 async fn send_inbox(ctx: &HandlerCtx, refreshing: bool, error: Option<&str>) {
@@ -460,11 +466,33 @@ mod tests {
         };
         let v = serde_json::to_value(inbox_payload(Some(cached), false, Some("refresh_failed".into()))).unwrap();
         assert_eq!(v["items"][0]["number"], 42);
+        assert!(v.get("reviewed_elsewhere").is_none(), "absent when empty");
         assert_eq!(v["fetched_at"], "2026-11-16T01:00:00Z");
         assert_eq!(v["failed_accounts"], json!(["personal"]));
         assert_eq!(v["error"], "refresh_failed");
         // A fetch error's text (it may quote a token or a provider answer) never leaves.
         assert!(!v.to_string().contains("Bad credentials"));
+    }
+
+    #[test]
+    fn reviewed_elsewhere_prs_get_their_own_list() {
+        let mut elsewhere = item();
+        elsewhere.number = 43;
+        elsewhere.stats.reviewed_elsewhere_by = Some("personal".into());
+        let cached = CachedPrInbox {
+            result: PrInboxResult { items: vec![item(), elsewhere], errors: Vec::new(), fetched_accounts: Vec::new() },
+            fetched_at: "2026-11-16T01:00:00Z".into(),
+        };
+        let v = serde_json::to_value(inbox_payload(Some(cached), false, None)).unwrap();
+        // The phone's list is unchanged: only the PR still waiting on this account.
+        assert_eq!(v["items"].as_array().unwrap().len(), 1);
+        assert_eq!(v["items"][0]["number"], 42);
+        assert_eq!(v["reviewed_elsewhere"].as_array().unwrap().len(), 1);
+        assert_eq!(v["reviewed_elsewhere"][0]["number"], 43);
+        assert_eq!(v["reviewed_elsewhere"][0]["reviewed_elsewhere_by"], "personal");
+        for hidden in ["account_id", "repo_id"] {
+            assert!(v["reviewed_elsewhere"][0].get(hidden).is_none(), "{hidden} must stay on the Host");
+        }
     }
 
     #[test]

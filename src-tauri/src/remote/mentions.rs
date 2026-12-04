@@ -7,6 +7,11 @@
 //! mention cache (`crate::github_mentions`), and `mention_check_start` takes
 //! the same steps as the desktop's "Check with AI" button.
 //!
+//! With [`FEATURE_MENTION_ACTIONS`](crate::remote::protocol::FEATURE_MENTION_ACTIONS)
+//! the desktop card menu's other actions follow — mark read, move to another
+//! tab (or back to auto-sorting), mute the thread / repo — plus the muted list
+//! and unmuting from Filter & display. Each calls the desktop's own command.
+//!
 //! The phone names a mention by its `key` only. Project, repo and account are
 //! looked up in the cache, so a Controller can only act on what the cache
 //! actually lists.
@@ -15,8 +20,8 @@ use crate::github_mentions::{self, MentionItem};
 use crate::remote::audit;
 use crate::remote::command::RejectReason;
 use crate::remote::focus::error_code;
-use crate::remote::handler::{accept, command_ack, command_ack_for, reject, send_payload, HandlerCtx};
-use crate::remote::protocol::{CmdPayload, MentionWire, StreamPayload};
+use crate::remote::handler::{accept, command_ack, command_ack_for, command_ack_item, reject, send_payload, HandlerCtx};
+use crate::remote::protocol::{CmdPayload, MentionMuteWire, MentionWire, StreamPayload};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -193,7 +198,14 @@ fn failed(e: String) -> Failure {
     Failure::Failed(error_code(&e).to_string())
 }
 
-type MentionResult = Result<Option<String>, Failure>;
+/// What a successful action answers with: the run it started / found, or the
+/// mention (or muted entry) it changed — named in the accepted ack.
+enum Done {
+    Run(Option<String>),
+    Item(String),
+}
+
+type MentionResult = Result<Done, Failure>;
 
 /// Run one mention action (already allow-listed, rate-limited and flag-gated).
 ///
@@ -212,6 +224,22 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) {
             });
         }
         "mention_dismiss" => finish(ctx, cmd, dismiss(ctx, cmd).await).await,
+        // Mark read talks to GitHub: its own task, like a check start.
+        "mention_mark_read" => {
+            let ctx = ctx.clone();
+            let cmd = cmd.clone();
+            tokio::spawn(async move {
+                let result = mark_read(&ctx, &cmd).await;
+                finish(&ctx, &cmd, result).await;
+            });
+        }
+        "mention_set_category" => finish(ctx, cmd, set_category(ctx, cmd).await).await,
+        "mention_mute" => finish(ctx, cmd, mute(ctx, cmd).await).await,
+        "mention_unmute" => finish(ctx, cmd, unmute(ctx, cmd).await).await,
+        "mention_mutes_list" => {
+            send_mutes(ctx).await;
+            finish(ctx, cmd, Ok(Done::Run(None))).await
+        }
         _ => finish(ctx, cmd, Err(Failure::Rejected(RejectReason::NotAllowed))).await,
     }
 }
@@ -219,9 +247,13 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) {
 async fn finish(ctx: &HandlerCtx, cmd: &CmdPayload, result: MentionResult) {
     let action = cmd.action.as_str();
     match result {
-        Ok(run_id) => {
+        Ok(Done::Run(run_id)) => {
             accept(ctx, action, run_id.as_deref(), None).await;
             command_ack_for(ctx, cmd, true, None, run_id).await;
+        }
+        Ok(Done::Item(item_id)) => {
+            accept(ctx, action, None, None).await;
+            command_ack_item(ctx, cmd, Some(item_id)).await;
         }
         Err(Failure::Rejected(reason)) => {
             reject(ctx, action, None, reason).await;
@@ -258,7 +290,7 @@ async fn list(ctx: &Arc<HandlerCtx>, force: bool) -> MentionResult {
         });
     }
     send_mentions(ctx, refreshing, None).await;
-    Ok(None)
+    Ok(Done::Run(None))
 }
 
 /// The cached mention item named by `cmd.item_id`.
@@ -281,7 +313,7 @@ async fn check_start(ctx: &HandlerCtx, cmd: &CmdPayload) -> MentionResult {
     // opens any linked session.
     let item = cached_mention(cmd)?;
     if let Some(run_id) = item.existing_run_id.clone().filter(|id| !id.is_empty()) {
-        return Ok(Some(run_id));
+        return Ok(Done::Run(Some(run_id)));
     }
     // As on the desktop, only an issue or a PR can be checked.
     if item.kind != "PullRequest" && item.kind != "Issue" {
@@ -346,7 +378,7 @@ async fn check_start(ctx: &HandlerCtx, cmd: &CmdPayload) -> MentionResult {
         .await
         .map_err(failed)?;
     crate::remote::live_lists::emit_runs_changed(&ctx.app);
-    Ok(Some(run_id))
+    Ok(Done::Run(Some(run_id)))
 }
 
 /// Dismiss a mention from the cache (mirrors the desktop dismiss button).
@@ -359,12 +391,172 @@ async fn dismiss(ctx: &HandlerCtx, cmd: &CmdPayload) -> MentionResult {
     )
     .await
     .map_err(failed)?;
-    Ok(None)
+    Ok(Done::Item(key.to_string()))
+}
+
+// ---- Card menu actions ([`FEATURE_MENTION_ACTIONS`]) ------------------------
+
+/// `mention_set_category`'s target: a tab, or None (`auto`) to let Devdy sort
+/// the mention again. Anything else is malformed.
+fn parse_category(cmd: &CmdPayload) -> Result<Option<String>, RejectReason> {
+    match cmd.category.as_deref().map(str::trim) {
+        Some("auto") => Ok(None),
+        Some(c @ ("reply" | "fyi" | "done")) => Ok(Some(c.to_string())),
+        _ => Err(RejectReason::Malformed),
+    }
+}
+
+/// `mention_mute` / `mention_unmute`'s scope: `thread` or `repo`.
+fn parse_scope(cmd: &CmdPayload) -> Result<String, RejectReason> {
+    match cmd.scope.as_deref().map(str::trim) {
+        Some(s @ ("thread" | "repo")) => Ok(s.to_string()),
+        _ => Err(RejectReason::Malformed),
+    }
+}
+
+/// The muted list as the Controller sees it (scope, target, label, date).
+pub fn mutes_payload(mutes: Vec<github_mentions::MentionMute>) -> StreamPayload {
+    StreamPayload::MentionMutes {
+        mutes: mutes
+            .into_iter()
+            .map(|m| MentionMuteWire { scope: m.scope, target: m.target, label: m.label, muted_at: m.muted_at })
+            .collect(),
+    }
+}
+
+async fn muted_list(ctx: &HandlerCtx) -> Vec<github_mentions::MentionMute> {
+    github_mentions::list_github_mention_mutes(ctx.app.state::<crate::db::Db>()).await.unwrap_or_default()
+}
+
+async fn send_mutes(ctx: &HandlerCtx) {
+    send_payload(ctx, mutes_payload(muted_list(ctx).await)).await;
+}
+
+/// Desktop "Mark as read": clears the unread dot on GitHub and in the cache
+/// (the cache patch is pushed live).
+async fn mark_read(ctx: &HandlerCtx, cmd: &CmdPayload) -> MentionResult {
+    let item = cached_mention(cmd)?;
+    github_mentions::mark_github_mention_read(ctx.app.clone(), item.key.clone()).await.map_err(failed)?;
+    Ok(Done::Item(item.key))
+}
+
+/// Desktop "Move to …" / "Sort automatically".
+async fn set_category(ctx: &HandlerCtx, cmd: &CmdPayload) -> MentionResult {
+    let category = parse_category(cmd)?;
+    let item = cached_mention(cmd)?;
+    github_mentions::set_github_mention_category(
+        ctx.app.clone(),
+        ctx.app.state::<crate::db::Db>(),
+        item.key.clone(),
+        category,
+    )
+    .await
+    .map_err(failed)?;
+    Ok(Done::Item(item.key))
+}
+
+/// Desktop "Not interested in this thread" / "… anything from owner/repo".
+/// The Host drops it from the cache (pushed live) and the new muted list
+/// follows.
+async fn mute(ctx: &HandlerCtx, cmd: &CmdPayload) -> MentionResult {
+    let scope = parse_scope(cmd)?;
+    let item = cached_mention(cmd)?;
+    github_mentions::mute_github_mention(ctx.app.clone(), ctx.app.state::<crate::db::Db>(), item.key.clone(), scope)
+        .await
+        .map_err(failed)?;
+    send_mutes(ctx).await;
+    Ok(Done::Item(item.key))
+}
+
+/// Unmute from Filter & display: only an entry the muted list holds, then a
+/// fetch so the thread / repo comes back (as the desktop does).
+async fn unmute(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) -> MentionResult {
+    let scope = parse_scope(cmd)?;
+    let target = cmd.item_id.as_deref().map(str::trim).filter(|t| !t.is_empty()).ok_or(RejectReason::Malformed)?;
+    if !is_muted(&muted_list(ctx).await, &scope, target) {
+        return Err(RejectReason::NotFound.into());
+    }
+    github_mentions::unmute_github_mention(ctx.app.state::<crate::db::Db>(), scope, target.to_string())
+        .await
+        .map_err(failed)?;
+    send_mutes(ctx).await;
+    list(ctx, true).await?;
+    Ok(Done::Item(target.to_string()))
+}
+
+/// Whether `scope` / `target` is on the muted list.
+fn is_muted(mutes: &[github_mentions::MentionMute], scope: &str, target: &str) -> bool {
+    mutes.iter().any(|m| m.scope == scope && m.target == target)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn cmd(v: serde_json::Value) -> CmdPayload {
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn mute_entry(scope: &str, target: &str) -> github_mentions::MentionMute {
+        github_mentions::MentionMute {
+            scope: scope.into(),
+            target: target.into(),
+            label: "acme/web#7 Fix login".into(),
+            muted_at: "2026-12-01T00:00:00Z".into(),
+        }
+    }
+
+    #[test]
+    fn category_is_a_tab_or_auto() {
+        let c = |v| parse_category(&cmd(json!({ "action": "mention_set_category", "category": v })));
+        assert_eq!(c(json!("reply")).ok(), Some(Some("reply".to_string())));
+        assert_eq!(c(json!("fyi")).ok(), Some(Some("fyi".to_string())));
+        assert_eq!(c(json!("done")).ok(), Some(Some("done".to_string())));
+        assert_eq!(c(json!("auto")).ok(), Some(None), "auto lets Devdy sort it again");
+        for bad in [json!("Reply"), json!("later"), json!(""), json!(null)] {
+            assert!(matches!(c(bad.clone()), Err(RejectReason::Malformed)), "{bad} is malformed");
+        }
+        assert!(parse_category(&cmd(json!({ "action": "mention_set_category" }))).is_err());
+    }
+
+    #[test]
+    fn scope_is_thread_or_repo() {
+        let s = |v| parse_scope(&cmd(json!({ "action": "mention_mute", "scope": v })));
+        assert_eq!(s(json!("thread")).ok().as_deref(), Some("thread"));
+        assert_eq!(s(json!("repo")).ok().as_deref(), Some("repo"));
+        for bad in [json!("org"), json!("all"), json!(""), json!(null)] {
+            assert!(matches!(s(bad.clone()), Err(RejectReason::Malformed)), "{bad} is malformed");
+        }
+    }
+
+    #[test]
+    fn unmute_only_touches_a_listed_entry() {
+        let list = vec![mute_entry("thread", "acc:123"), mute_entry("repo", "acme/web")];
+        assert!(is_muted(&list, "thread", "acc:123"));
+        assert!(is_muted(&list, "repo", "acme/web"));
+        assert!(!is_muted(&list, "repo", "acc:123"), "the scope must match too");
+        assert!(!is_muted(&list, "thread", "acc:999"));
+    }
+
+    #[test]
+    fn mutes_payload_shape() {
+        let v = serde_json::to_value(mutes_payload(vec![mute_entry("repo", "acme/web")])).unwrap();
+        assert_eq!(
+            v,
+            json!({
+                "kind": "mention_mutes",
+                "mutes": [{
+                    "scope": "repo",
+                    "target": "acme/web",
+                    "label": "acme/web#7 Fix login",
+                    "muted_at": "2026-12-01T00:00:00Z"
+                }]
+            })
+        );
+        let empty = serde_json::to_value(mutes_payload(Vec::new())).unwrap();
+        assert_eq!(empty, json!({ "kind": "mention_mutes", "mutes": [] }));
+    }
 
     #[test]
     fn one_refresh_at_a_time() {
