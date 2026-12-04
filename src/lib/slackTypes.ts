@@ -12,3 +12,10 @@ export type SlackFetchStatus = 'pending' | 'fetching' | 'translating' | 'ready' 
 export function isBusy(status: SlackFetchStatus): boolean {
   return status === 'pending' || status === 'fetching' || status === 'translating'
 }
+
+/** Split a backend error `"code: detail"` into its parts (code null when absent). */
+export function errorCode(e: unknown): { code: string | null; detail: string } {
+  const msg = String(e instanceof Error ? e.message : e)
+  const m = /^([a-z_]+):\s*(.*)$/s.exec(msg)
+  return m ? { code: m[1], detail: m[2] } : { code: null, detail: msg }
+}

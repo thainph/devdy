@@ -25,11 +25,13 @@ import { useI18n } from 'vue-i18n'
 import { Languages, Loader2, SendHorizontal } from 'lucide-vue-next'
 import { Button, Textarea, ToggleSwitch } from '@/components/ui'
 import { useToast } from '@/composables/useToast'
+import { errorCode } from '@/lib/slackTypes'
 import { useSlackText } from './useSlackText'
 
 const props = defineProps<{
   threadId: string
-  onSend: (text: string) => Promise<boolean>
+  /** Posts the reply; rejects with the (`"code: detail"`) error on failure. */
+  onSend: (text: string) => Promise<unknown>
   onTranslate?: (text: string) => Promise<string>
 }>()
 
@@ -136,7 +138,8 @@ async function translate() {
     translatedFrom.value = text
   } catch (e) {
     if (seq !== requestSeq) return
-    translateError.value = errorText(null, String(e instanceof Error ? e.message : e))
+    const { code, detail } = errorCode(e)
+    translateError.value = errorText(code, detail)
   } finally {
     if (seq === requestSeq) translating.value = false
   }
@@ -154,16 +157,13 @@ async function send() {
   sending.value = true
   try {
     const text = autoTranslate.value && translateAvailable.value ? english.value.trim() : trimmed.value
-    const ok = await props.onSend(text)
-    if (ok) {
-      toast.success(t('slackThread.reply.sent'))
-      drafts.delete(id)
-      if (id === props.threadId) load(id)
-    } else {
-      toast.error(t('slackThread.reply.sendFailed', { error: t('common.unknownError') }))
-    }
+    await props.onSend(text)
+    toast.success(t('slackThread.reply.sent'))
+    drafts.delete(id)
+    if (id === props.threadId) load(id)
   } catch (e) {
-    toast.error(t('slackThread.reply.sendFailed', { error: String(e instanceof Error ? e.message : e) }))
+    const { code, detail } = errorCode(e)
+    toast.error(t('slackThread.reply.sendFailed', { error: errorText(code, detail) }))
   } finally {
     sending.value = false
   }

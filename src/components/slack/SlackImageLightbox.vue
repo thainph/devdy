@@ -6,6 +6,7 @@ import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronLeft, ChevronRight, ExternalLink, X } from 'lucide-vue-next'
 import { Button } from '@/components/ui'
+import { useToast } from '@/composables/useToast'
 import { usePlatform } from '@/lib/platform'
 import { formatSize } from '@/lib/slackThreadUtils'
 import type { SlackFile } from '@/stores/slackThreads'
@@ -20,6 +21,7 @@ const props = defineProps<{
 const emit = defineEmits<{ close: []; select: [fileId: string] }>()
 
 const { t } = useI18n()
+const { toast } = useToast()
 const platform = usePlatform()
 
 const index = computed(() => Math.max(0, props.images.findIndex((f) => f.id === props.currentId)))
@@ -31,9 +33,13 @@ function step(delta: number) {
   emit('select', props.images[(index.value + delta + n) % n].id)
 }
 
-function openDefault() {
+async function openDefault() {
   if (!current.value?.filePath) return
-  platform.openPath?.(current.value.filePath)
+  try {
+    await platform.openPath?.(current.value.filePath)
+  } catch (e) {
+    toast.error(t('slackThread.file.openFailed', { error: String(e) }))
+  }
 }
 
 function onKey(e: KeyboardEvent) {

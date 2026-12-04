@@ -15,9 +15,7 @@ export function createTauriPlatform(router: Router): PlatformServices {
       })
     },
     resolveFileSrc: (path) => convertFileSrc(path),
-    openPath(path) {
-      tauriOpenPath(path).catch(() => {})
-    },
+    openPath: (path) => tauriOpenPath(path),
     openSession(runId, projectId) {
       // Without its project there is no tab to open: focus its own window, if any.
       if (!projectId) {

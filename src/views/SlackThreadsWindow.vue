@@ -579,7 +579,7 @@ onBeforeUnmount(() => {
         :copied-id="copiedId"
         :project-options="allProjectOptions"
         :customer-mgr="customers"
-        :on-send="(threadId, text) => store.postReply(threadId, text).then(() => true).catch(() => false)"
+        :on-send="(threadId, text) => store.postReply(threadId, text)"
         :on-translate="(text) => store.translateReply(text)"
         @start-rename="renaming = true"
         @commit-rename="commitRename"

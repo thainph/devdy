@@ -17,8 +17,9 @@ export interface PlatformServices {
   /** A local file path as a loadable URL (desktop: `convertFileSrc`). Absent
    * on the web, where host-local files cannot be shown: hide the image. */
   resolveFileSrc?(path: string): string | null
-  /** Open a local file with the OS default app (Tauri only; absent on web). */
-  openPath?(path: string): void
+  /** Open a local file with the OS default app; rejects when the OS refuses.
+   * Absent on the web (no host-local files): hide the action. */
+  openPath?(path: string): Promise<void>
   /** Show a session (desktop: its window or project tab; web: its project tab). */
   openSession(runId: string, projectId?: string): void
   /** Pop-out windows, docking and "Open in Finder / editor" exist (false on the web). */

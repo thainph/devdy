@@ -54,8 +54,8 @@ const props = defineProps<{
     mark(teamId: string, userId: string, projectId: string | null): Promise<void>
     unmark(teamId: string, userId: string): Promise<void>
   } | null
-  /** Post a reply to this thread; return true on success. */
-  onSend?: (threadId: string, text: string) => Promise<boolean>
+  /** Post a reply to this thread; rejects with the error on failure. */
+  onSend?: (threadId: string, text: string) => Promise<unknown>
   /** Translate text; absent = no auto-translate. */
   onTranslate?: (text: string) => Promise<string>
 }>()
@@ -198,7 +198,9 @@ function onLegacyClick(e: MouseEvent) {
     return url && url === href
   })
   if (file?.filePath) {
-    platform.openPath?.(file.filePath)
+    platform.openPath?.(file.filePath).catch(() => {
+      /* opener unavailable */
+    })
   } else if (/^(https?:|mailto:)/i.test(href)) {
     platform.openExternal(href)
   }

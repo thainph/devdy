@@ -5,6 +5,7 @@
 // dimmed cards with the reason + "Open in Slack" (permalink).
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useToast } from '@/composables/useToast'
 import { usePlatform } from '@/lib/platform'
 import {
   ExternalLink,
@@ -24,6 +25,7 @@ const props = defineProps<{ files: SlackFile[] }>()
 const emit = defineEmits<{ openImage: [fileId: string] }>()
 
 const { t } = useI18n()
+const { toast } = useToast()
 const platform = usePlatform()
 
 const images = computed(() => props.files.filter((f) => f.isImage && f.filePath))
@@ -64,7 +66,11 @@ function thumbStyle(f: SlackFile) {
 
 async function openFile(f: SlackFile) {
   if (f.filePath && f.downloadStatus === 'done') {
-    platform.openPath?.(f.filePath)
+    try {
+      await platform.openPath?.(f.filePath)
+    } catch (e) {
+      toast.error(t('slackThread.file.openFailed', { error: String(e) }))
+    }
   } else if (f.permalink) {
     platform.openExternal(f.permalink)
   }
