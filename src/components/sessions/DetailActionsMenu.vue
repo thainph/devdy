@@ -12,7 +12,9 @@ withDefaults(defineProps<{
   copiedId: boolean
   /** false when the host already shows Copy ID as its own button. */
   showCopyId?: boolean
-}>(), { showCopyId: true })
+  /** false where the host cannot delete (the web layout). */
+  showDelete?: boolean
+}>(), { showCopyId: true, showDelete: true })
 
 const emit = defineEmits<{ copyId: []; delete: [] }>()
 
@@ -37,10 +39,12 @@ const { t } = useI18n()
       {{ t('item.copyId') }}
     </DropdownItem>
     <slot />
-    <DropdownSeparator />
-    <DropdownItem variant="destructive" @click="emit('delete')">
-      <Trash2 class="h-3.5 w-3.5" :stroke-width="1.75" />
-      {{ t('common.delete') }}
-    </DropdownItem>
+    <template v-if="showDelete">
+      <DropdownSeparator />
+      <DropdownItem variant="destructive" @click="emit('delete')">
+        <Trash2 class="h-3.5 w-3.5" :stroke-width="1.75" />
+        {{ t('common.delete') }}
+      </DropdownItem>
+    </template>
   </DropdownMenu>
 </template>

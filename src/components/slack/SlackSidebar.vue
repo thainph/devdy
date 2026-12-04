@@ -52,7 +52,7 @@ import type { SlackThreadProgress, SlackThreadSummary } from '@/stores/slackThre
 import { rowClass, rowListClass, rowSubClass, rowTitleClass } from '@/components/listDetail/rowStyles'
 import SlackStatusIcon from './SlackStatusIcon.vue'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   /** Already filtered by the view and the search. */
   threads: SlackThreadSummary[]
   /** True when there are no threads at all (vs. none matching the filters). */
@@ -71,7 +71,9 @@ const props = defineProps<{
   embedded?: boolean
   /** Counts behind the filter menu's activities (lib/slackListView slackActivityCounts). */
   counts: Record<ActivityFilter, number>
-}>()
+  /** "+ New" (add a thread by link) is offered. */
+  canAdd?: boolean
+}>(), { canAdd: true })
 
 const search = defineModel<string>('search', { required: true })
 const view = defineModel<SlackListView>('view', { required: true })
@@ -206,7 +208,7 @@ function rowAgeTitle(th: SlackThreadSummary): string {
     <ListSidebarHeader
       :title="t('slackThread.nav')"
       :count="threads.length"
-      :new-label="t('common.new')"
+      :new-label="canAdd ? t('common.new') : undefined"
       :new-title="t('slackThread.sidebar.add')"
       :new-item-label="t('slackThread.sidebar.add')"
       @new="emit('add')"

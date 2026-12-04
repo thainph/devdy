@@ -58,7 +58,7 @@ import { IS_MAC } from '@/lib/platformFlag'
 import type { ItemRow } from './itemRow'
 import { rowClass, rowListClass, rowSubClass, rowTitleClass } from '@/components/listDetail/rowStyles'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   kind: 'note' | 'todo'
   /** Already filtered by the view and the search. */
   rows: ItemRow[]
@@ -80,7 +80,9 @@ const props = defineProps<{
   counts: Record<ItemStatusFilter, number>
   /** While the new-item form is open: its row pinned on top of the list. */
   draft?: { title: string; sub: string } | null
-}>()
+  /** "+ New" is offered. */
+  canAdd?: boolean
+}>(), { canAdd: true })
 
 const search = defineModel<string>('search', { required: true })
 const view = defineModel<ItemListView>('view', { required: true })
@@ -280,7 +282,7 @@ const groups = computed(() => {
     <ListSidebarHeader
       :title="kind === 'note' ? t('item.navNotes') : t('item.navTodos')"
       :count="rows.length"
-      :new-label="t('common.new')"
+      :new-label="canAdd ? t('common.new') : undefined"
       :new-title="newTitle"
       :new-item-label="kind === 'note' ? t('item.newNote') : t('item.newTodo')"
       :new-kbd="kind === 'todo' ? (IS_MAC ? '⌥⌘N' : 'Ctrl+Alt+N') : undefined"

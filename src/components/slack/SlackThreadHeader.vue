@@ -27,7 +27,7 @@ import DetailActionsMenu from '@/components/sessions/DetailActionsMenu.vue'
 import type { SessionLink } from '@/lib/sessionLinks'
 import type { ProjectOption } from '@/lib/projectOptions'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   thread: SlackThreadSummary
   /** Sessions linked to the thread. */
   links: SlackThreadRunLink[]
@@ -38,7 +38,13 @@ const props = defineProps<{
   copiedId: boolean
   /** Pre-computed project options; absent = no project picker shown. */
   projectOptions?: ProjectOption[]
-}>()
+  /** The title renames inline on click. */
+  canRename?: boolean
+  /** ⋯ offers Delete. */
+  canDelete?: boolean
+  /** The Sessions menu (linked sessions, New session) is shown. */
+  showSessions?: boolean
+}>(), { canRename: true, canDelete: true, showSessions: true })
 
 const emit = defineEmits<{
   startRename: []
@@ -91,9 +97,10 @@ const metaTitle = computed(() =>
           />
           <template v-else>
             <h1
-              class="min-w-0 cursor-text line-clamp-3 break-words rounded px-0.5 -mx-0.5 text-title font-bold leading-snug transition-colors hover:bg-accent/50"
-              :title="`${thread.title}\n${t('slackThread.header.renameHint')}`"
-              @click="emit('startRename')"
+              class="min-w-0 line-clamp-3 break-words rounded px-0.5 -mx-0.5 text-title font-bold leading-snug"
+              :class="canRename && 'cursor-text transition-colors hover:bg-accent/50'"
+              :title="canRename ? `${thread.title}\n${t('slackThread.header.renameHint')}` : thread.title"
+              @click="canRename && emit('startRename')"
             >
               {{ thread.title || t('slackThread.untitled') }}
             </h1>
@@ -123,6 +130,7 @@ const metaTitle = computed(() =>
           />
         </div>
         <LinkedSessionsMenu
+          v-if="showSessions"
           class="shrink-0"
           :links="links"
           :new-session-label="t('slackThread.links.newSession')"
@@ -169,6 +177,7 @@ const metaTitle = computed(() =>
         </Button>
         <DetailActionsMenu
           :copied-id="copiedId"
+          :show-delete="canDelete"
           @copy-id="emit('copyId')"
           @delete="emit('delete')"
         >

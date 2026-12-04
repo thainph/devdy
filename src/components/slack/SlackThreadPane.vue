@@ -33,7 +33,7 @@ import { useToast } from '@/composables/useToast'
 import type { SessionLink } from '@/lib/sessionLinks'
 import type { ProjectOption } from '@/lib/projectOptions'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   view: SlackThreadView
   /** Sessions linked to the thread (header chips). */
   links: SlackThreadRunLink[]
@@ -58,7 +58,11 @@ const props = defineProps<{
   onSend?: (threadId: string, text: string) => Promise<unknown>
   /** Translate text; absent = no auto-translate. */
   onTranslate?: (text: string) => Promise<string>
-}>()
+  /** Header capabilities (SlackThreadHeader). */
+  canRename?: boolean
+  canDelete?: boolean
+  showSessions?: boolean
+}>(), { canRename: true, canDelete: true, showSessions: true })
 
 const emit = defineEmits<{
   startRename: []
@@ -332,6 +336,9 @@ watch(
       :refreshing="refreshing || isBusy(view.fetchStatus)"
       :copied-id="copiedId"
       :project-options="projectOptions"
+      :can-rename="canRename"
+      :can-delete="canDelete"
+      :show-sessions="showSessions"
       @start-rename="emit('startRename')"
       @commit-rename="emit('commitRename', $event)"
       @cancel-rename="emit('cancelRename')"

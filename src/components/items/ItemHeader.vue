@@ -33,7 +33,7 @@ import type { Note } from '@/stores/notes'
 import type { Todo } from '@/stores/todos'
 import type { ProjectOption } from '@/lib/projectOptions'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   kind: 'note' | 'todo'
   item: Note | Todo
   /** Sessions linked to the item. */
@@ -50,7 +50,13 @@ const props = defineProps<{
   canStartWithAi?: boolean
   /** Pre-computed project options for the header picker; absent = no picker. */
   projectOptions?: ProjectOption[]
-}>()
+  /** A note's title renames inline on click. */
+  canRename?: boolean
+  /** ⋯ offers Delete. */
+  canDelete?: boolean
+  /** The Sessions menu (linked sessions, New session) is shown. */
+  showSessions?: boolean
+}>(), { canRename: true, canDelete: true, showSessions: true })
 
 const emit = defineEmits<{
   startRename: []
@@ -135,7 +141,7 @@ const newSessionLabel = computed(() =>
       <div class="min-w-0 flex-1">
         <div class="flex min-w-0 items-center gap-1.5">
           <InlineRenameInput
-            v-if="renaming && note"
+            v-if="renaming && note && canRename"
             class="w-full text-title font-bold leading-snug"
             :value="note.title"
             :placeholder="t('item.titlePlaceholder')"
@@ -144,10 +150,13 @@ const newSessionLabel = computed(() =>
           />
           <h1
             v-else
-            class="min-w-0 cursor-text line-clamp-3 break-words rounded px-0.5 -mx-0.5 text-title font-bold leading-snug transition-colors hover:bg-accent/50"
-            :class="todo?.done && 'text-muted-foreground line-through decoration-muted-foreground/60'"
-            :title="`${heading}\n${note ? t('item.renameHint') : t('item.editTitle')}`"
-            @click="note ? emit('startRename') : emit('edit')"
+            class="min-w-0 line-clamp-3 break-words rounded px-0.5 -mx-0.5 text-title font-bold leading-snug"
+            :class="[
+              (!note || canRename) && 'cursor-text transition-colors hover:bg-accent/50',
+              todo?.done && 'text-muted-foreground line-through decoration-muted-foreground/60',
+            ]"
+            :title="!note || canRename ? `${heading}\n${note ? t('item.renameHint') : t('item.editTitle')}` : heading"
+            @click="note ? canRename && emit('startRename') : emit('edit')"
           >
             {{ heading }}
           </h1>
@@ -199,6 +208,7 @@ const newSessionLabel = computed(() =>
           </button>
         </div>
         <LinkedSessionsMenu
+          v-if="showSessions"
           class="shrink-0"
           :links="links"
           :new-session-label="newSessionLabel"
@@ -271,8 +281,10 @@ const newSessionLabel = computed(() =>
             <component :is="copiedId ? Check : Copy" class="h-3.5 w-3.5" :stroke-width="1.75" />
           </Button>
           <DetailActionsMenu
+            v-if="!note || canDelete || canMakeSecret"
             :copied-id="copiedId"
             :show-copy-id="!note"
+            :show-delete="canDelete"
             @copy-id="emit('copyId')"
             @delete="emit('delete')"
           >
