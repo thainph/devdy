@@ -44,6 +44,7 @@ import ItemSidebar from '@/components/items/ItemSidebar.vue'
 import ItemHeader from '@/components/items/ItemHeader.vue'
 import ItemBody from '@/components/items/ItemBody.vue'
 import { noteRow, todoRow, type ItemRow } from '@/components/items/itemRow'
+import { useMarkdownLinks } from '@/composables/useMarkdownLinks'
 import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
 import { useFloatingWindow } from '@/composables/useFloatingWindow'
@@ -74,7 +75,7 @@ import {
   type WindowOpenRun,
 } from '@/lib/sessionLinks'
 import { firstLine } from '@/lib/itemText'
-import { projectOptionsForIds } from '@/lib/projectOptions'
+import { projectOptions as computeProjectOptions, projectOptionsForIds } from '@/lib/projectOptions'
 import { refreshTray } from '@/lib/tray'
 import { secretNoteFromNote, vaultError } from '@/lib/secretVault'
 import { latenessById } from '@/lib/focusRadar'
@@ -199,6 +200,9 @@ const projectOptions = computed(() => {
 
 const emptyStore = computed(() => allRows.value.length === 0)
 
+/** All projects for the detail header's project picker. */
+const allProjectOptions = computed(() => computeProjectOptions(projects.projects))
+
 // ── Selection ───────────────────────────────────────────────────────────────
 
 const selectedId = ref<string | null>(null)
@@ -209,6 +213,31 @@ const item = computed<Note | Todo | null>(() => {
     ? notes.notes.find((n) => n.id === id) ?? null
     : todos.todos.find((x) => x.id === id) ?? null
 })
+
+const { onLinkClick } = useMarkdownLinks(() => item.value?.project_id)
+
+/** Save callback for ItemBody. */
+async function itemSaveFn(title: string, content: string): Promise<string | null> {
+  const it = item.value
+  if (!it) return 'no item'
+  if (kind === 'note') {
+    notes.error = null
+    try {
+      await notes.update(it.id, title, content)
+      return notes.error
+    } catch (e) {
+      return String(e)
+    }
+  } else {
+    todos.error = null
+    try {
+      await todos.update(it.id, content)
+      return todos.error
+    } catch (e) {
+      return String(e)
+    }
+  }
+}
 
 /** Sessions linked to the selected item. */
 const links = ref<SessionLink[]>([])
@@ -798,6 +827,7 @@ onBeforeUnmount(() => {
         :copied-id="copiedId"
         :can-make-secret="canSecret"
         :can-start-with-ai="kind === 'todo' && focus.loaded"
+        :project-options="allProjectOptions"
         @start-rename="startRename"
         @commit-rename="commitRename"
         @cancel-rename="renaming = false"
@@ -820,6 +850,8 @@ onBeforeUnmount(() => {
         :kind="kind"
         :item="item"
         :editing="editing"
+        :save-fn="itemSaveFn"
+        :on-body-link-click="onLinkClick"
         @saved="onSaved"
         @cancel="cancelEdit"
       />

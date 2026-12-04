@@ -53,7 +53,8 @@ import { requestDock } from '@/lib/surfaceDock'
 import { useDockAll } from '@/composables/useDockAll'
 import { useFocusRefresh } from '@/composables/useFocusRefresh'
 import { refreshTray } from '@/lib/tray'
-import { projectOptionsForIds } from '@/lib/projectOptions'
+import { projectOptions as computeProjectOptions, projectOptionsForIds } from '@/lib/projectOptions'
+import AddTodoButton from '@/components/focus/AddTodoButton.vue'
 import { createSeenGuard } from '@/lib/slackThreadUtils'
 import {
   SLACK_NO_PROJECT,
@@ -90,6 +91,7 @@ import {
   type SlackThreadProgress,
   type SlackThreadsChanged,
 } from '@/stores/slackThreads'
+import { useSlackCustomersStore } from '@/stores/slackCustomers'
 
 const props = defineProps<{
   /** A tab of the main window, not its own OS window. */
@@ -110,6 +112,8 @@ const { confirm } = useConfirm()
 const { errorText } = useSlackText()
 const store = useSlackThreadsStore()
 const projects = useProjectsStore()
+const customers = useSlackCustomersStore()
+void customers.start()
 // Embedded, the window is the main one: never float / pin it.
 const { pinned, togglePin } = props.embedded ? { pinned: ref(false), togglePin: () => {} } : useFloatingWindow()
 
@@ -167,6 +171,9 @@ const projectOptions = computed(() => {
   if (scopedProject.value) ids.add(scopedProject.value)
   return projectOptionsForIds(ids, (id) => projects.projects.find((p) => p.id === id)?.name)
 })
+
+/** All projects for the detail header's project picker. */
+const allProjectOptions = computed(() => computeProjectOptions(projects.projects))
 
 /** Store empty with no search: the "nothing yet" hint rather than "no results". */
 const emptyStore = computed(() => store.threads.length === 0 && !store.query.trim())
@@ -570,6 +577,10 @@ onBeforeUnmount(() => {
         :renaming="renaming"
         :refreshing="refreshing"
         :copied-id="copiedId"
+        :project-options="allProjectOptions"
+        :customer-mgr="customers"
+        :on-send="(threadId, text) => store.postReply(threadId, text).then(() => true).catch(() => false)"
+        :on-translate="(text) => store.translateReply(text)"
         @start-rename="renaming = true"
         @commit-rename="commitRename"
         @cancel-rename="renaming = false"
@@ -584,7 +595,11 @@ onBeforeUnmount(() => {
         @copy-id="copyId"
         @delete="removeThread"
         @set-project="onProjectChange"
-      />
+      >
+        <template #add-todo>
+          <AddTodoButton :prefill="view ? { text: view.title, projectId: view.projectId, sourceUrl: view.threadUrl } : undefined" variant="label" size="sm" />
+        </template>
+      </SlackThreadPane>
       <div v-else class="relative flex min-w-0 flex-1 items-center justify-center p-6">
         <div class="absolute left-3 top-3"><ListPaneButtons mode="show" /></div>
         <div class="text-center">
