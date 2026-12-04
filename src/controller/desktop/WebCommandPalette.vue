@@ -210,10 +210,12 @@ const items = computed<PaletteItem[]>(() => {
     : [...tabItems(), ...sessions, ...files, ...screenItems(), ...actionItems(), ...projectItems(false)]
 })
 
-// The files of the session on screen: asked for when the palette opens.
+// The files of the session on screen: asked for when the palette opens — and
+// again once the Host (re)accepts the session, as one asked for before that
+// went nowhere.
 watch(
-  () => props.mode,
-  (mode) => {
+  () => [props.mode, session.conn.value?.state.authEpoch.value ?? 0] as const,
+  ([mode]) => {
     const run = screenRun.value
     if (mode && mode !== 'project' && run) session.send(listProjectFilesCmd(run.runId))
   },
