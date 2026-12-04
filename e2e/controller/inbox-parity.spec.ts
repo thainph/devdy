@@ -5,7 +5,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { prepare } from './helpers'
 
-type Sent = { action: string; item_id?: string; category?: string; scope?: string; source_url?: string; text?: string }
+type Sent = { action: string; client_msg_id?: string; item_id?: string; category?: string; scope?: string; source_url?: string; text?: string }
 
 async function sent(page: Page): Promise<Sent[]> {
   return page.evaluate(() => (window as unknown as { __controllerFake?: { sent: Sent[] } }).__controllerFake?.sent ?? [])
@@ -141,6 +141,7 @@ test.describe('PR inbox pane', () => {
     await dlg.getByRole('button', { name: 'Add todo' }).click()
     const cmd = await waitSent(page, c => c.action === 'todo_add')
     expect(cmd.source_url).toBe('https://example.test/acme/demo-app/pull/7')
+    expect(cmd.client_msg_id, 'a re-send after a lost ack adds the todo once').toBeTruthy()
     expect(cmd.text).toContain('#7')
   })
 

@@ -12,6 +12,7 @@ import TodoMetaFields from '@/components/focus/TodoMetaFields.vue'
 import { useToast } from '@/composables/useToast'
 import { draftToInput, emptyTodoDraft, type TodoDraft, type TodoPrefill } from '@/lib/focus'
 import { projectOptions } from '@/lib/projectOptions'
+import { createRetryMsgId } from '@/lib/remoteDesktop/retryMsgId'
 import { useControllerSession } from '../session'
 
 const props = defineProps<{ open: boolean; prefill?: TodoPrefill | null }>()
@@ -26,6 +27,16 @@ const saving = ref(false)
 const textRef = ref<InstanceType<typeof Textarea> | null>(null)
 
 const input = computed(() => draftToInput(draft.value))
+
+function newMsgId(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+/** The `client_msg_id`, as the web Todos pane sends it: the same id for a
+ * retry of the same content (a save whose ack was lost is not added twice), a
+ * new one once it changed (an older Host, without `linked_sessions`, ignores it). */
+const msgId = createRetryMsgId(newMsgId)
 
 const NO_PROJECT = ''
 const options = computed(() => [
@@ -54,8 +65,9 @@ async function submit() {
   if (!args || saving.value) return
   saving.value = true
   try {
-    const { ok } = await session.dataStore.addTodo(args)
+    const { ok } = await session.dataStore.addTodo({ ...args, clientMsgId: msgId.idFor(args) })
     if (ok) {
+      msgId.done()
       toast.success(t('focus.toast.added'))
       emit('close')
     } else {
