@@ -3,8 +3,8 @@
  * The Setting tab: a menu, each row opening its own screen. The first row
  * picks the project (the shared project picker); the rows under it act on
  * that project (their "on / total" counts come from its switches once
- * loaded); then the Host's Focus settings (on a Focus Host), this phone's look
- * and notifications, and the connection
+ * loaded); then the Host's Focus settings (on a Focus Host), this phone's look,
+ * language and notifications, and the connection
  * itself (Refresh re-fetches every tab, Disconnect).
  */
 import { computed, inject, ref, type Component } from 'vue'
@@ -14,6 +14,7 @@ import {
   BellOff,
   ChevronRight,
   FolderOpen,
+  Languages,
   Layout,
   LogOut,
   Palette,
@@ -27,6 +28,8 @@ import {
 } from 'lucide-vue-next'
 import { FOLLOW_HOST } from '@/lib/controllerAppearance'
 import { appearanceOverride } from '../appearance'
+import { languageChoice } from '../language'
+import { SUPPORTED_LOCALES } from '@/i18n/core'
 import type { ProjectInfo, ProjectTogglesKind } from '../protocol'
 import { LAYOUT_CHOICE_KEY } from '../layoutPreference'
 import type { SettingsPage, ToggleGroup } from '../settingsMenu'
@@ -88,6 +91,12 @@ const themeValue = computed(() => {
   return key ? t(`settings.general.${key}`) : mode
 })
 
+const languageValue = computed(() =>
+  languageChoice.value === 'host'
+    ? t('controller.language.followHost')
+    : (SUPPORTED_LOCALES.find((l) => l.value === languageChoice.value)?.label ?? languageChoice.value),
+)
+
 const heading = 'mt-4 mb-1.5 px-0.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground'
 const row =
   'flex w-full cursor-pointer items-center gap-2.5 px-3 py-2.5 border-b border-border/60 last:border-b-0 text-left text-sm font-medium'
@@ -143,6 +152,12 @@ function useAutoLayout(): void {
         <Palette class="h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="2" />
         <span class="min-w-0 flex-1 truncate">{{ t('controller.theme.title') }}</span>
         <span class="shrink-0 text-xs text-muted-foreground">{{ themeValue }}</span>
+        <ChevronRight class="h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="2" />
+      </button>
+      <button type="button" :class="row" data-settings-row="language" @click="emit('open', 'language')">
+        <Languages class="h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="2" />
+        <span class="min-w-0 flex-1 truncate">{{ t('settings.language') }}</span>
+        <span class="shrink-0 text-xs text-muted-foreground">{{ languageValue }}</span>
         <ChevronRight class="h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="2" />
       </button>
       <button v-if="pushOn !== null" type="button" :class="row" @click="emit('open', 'push')">

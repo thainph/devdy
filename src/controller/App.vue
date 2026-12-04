@@ -46,6 +46,7 @@ import ConnectionBadge from './components/ConnectionBadge.vue'
 import SettingsMenuView from './components/SettingsMenuView.vue'
 import PushSettingsView from './components/PushSettingsView.vue'
 import ThemeSettingsView from './components/ThemeSettingsView.vue'
+import LanguageSettingsView from './components/LanguageSettingsView.vue'
 import { Activity, BarChart2, ChevronLeft, MessageSquareDashed, Plus, RefreshCw } from 'lucide-vue-next'
 import { isToggleGroup, type SettingsPage } from './settingsMenu'
 import ProjectPickerSheet from './components/ProjectPickerSheet.vue'
@@ -1006,6 +1007,7 @@ const SETTINGS_TITLES: Record<SettingsPage, string> = {
   server: 'controller.projectToggles.servers',
   account: 'controller.projectToggles.accounts',
   theme: 'controller.theme.title',
+  language: 'settings.language',
   push: 'controller.push.title',
   focus: 'controller.focus.settings.title',
 }
@@ -1867,6 +1869,7 @@ watch(shellShown, (shown) => {
         @disconnect="disconnect"
       />
       <ThemeSettingsView v-else-if="settingsPage === 'theme'" />
+      <LanguageSettingsView v-else-if="settingsPage === 'language'" />
       <PushSettingsView v-else-if="settingsPage === 'push'" :push="push" />
       <!-- 'focus' is its own full-height screen (above). -->
       <ProjectTogglesView

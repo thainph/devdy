@@ -433,6 +433,11 @@
     "followHostValue": "Giống máy tính ({value})",
     "hint": "Chỉ đổi trên thiết bị này — máy tính vẫn giữ giao diện của nó."
   },
+  "language": {
+    "followHost": "Giống máy tính",
+    "followHostValue": "Giống máy tính ({value})",
+    "hint": "Chỉ đổi trên thiết bị này — máy tính giữ ngôn ngữ riêng."
+  },
   "projectPicker": {
     "title": "Chọn project",
     "search": "Tìm project",

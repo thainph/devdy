@@ -1,18 +1,19 @@
 <script setup lang="ts">
 /**
  * Settings (web): only what belongs to this browser or the Remote Control
- * protocol serves — the look (Appearance), push notifications, the Host's
+ * protocol serves — the look (Appearance), the language, push notifications, the Host's
  * working hours & reminders (a Focus Host), and this device's connection
  * (Disconnect). The phone's Setting screens, in a desktop-styled settings
  * surface. App settings, accounts and secrets stay on the desktop.
  */
 import { computed, inject, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Bell, Layout, LogOut, Palette, Plug, Settings, Target, type LucideIcon } from 'lucide-vue-next'
+import { Bell, Languages, Layout, LogOut, Palette, Plug, Settings, Target, type LucideIcon } from 'lucide-vue-next'
 import { Button } from '@/components/ui'
 import { useConfirm } from '@/composables/useConfirm'
 import { relayHost, shortFingerprint } from '@/lib/controllerConnectionInfo'
 import FocusSettingsView from '../../components/FocusSettingsView.vue'
+import LanguageSettingsView from '../../components/LanguageSettingsView.vue'
 import PushSettingsView from '../../components/PushSettingsView.vue'
 import ThemeSettingsView from '../../components/ThemeSettingsView.vue'
 import { LAYOUT_CHOICE_KEY, type LayoutChoice } from '../../layoutPreference'
@@ -33,7 +34,7 @@ function setLayout(c: LayoutChoice): void {
   if (layoutChoice) layoutChoice.value = c
 }
 
-type Section = 'appearance' | 'push' | 'focus' | 'layout' | 'device'
+type Section = 'appearance' | 'language' | 'push' | 'focus' | 'layout' | 'device'
 
 const hasPush = computed(() => hostHas(session.hostFeatures.value, 'push'))
 const hasFocus = computed(
@@ -43,6 +44,7 @@ const hasFocus = computed(
 const sections = computed(() => {
   const out: { id: Section; label: string; icon: LucideIcon }[] = [
     { id: 'appearance', label: t('controller.theme.title'), icon: Palette },
+    { id: 'language', label: t('settings.language'), icon: Languages },
   ]
   if (hasPush.value) out.push({ id: 'push', label: t('controller.push.title'), icon: Bell })
   if (hasFocus.value) out.push({ id: 'focus', label: t('controller.focus.settings.title'), icon: Target })
@@ -106,6 +108,7 @@ async function disconnect(): Promise<void> {
       <div class="min-w-0 flex-1 overflow-auto">
         <div class="mx-auto flex h-full w-full max-w-2xl flex-col">
           <ThemeSettingsView v-if="section === 'appearance'" />
+          <LanguageSettingsView v-else-if="section === 'language'" />
           <PushSettingsView v-else-if="section === 'push'" :push="pushStore" />
           <FocusSettingsView
             v-else-if="section === 'focus'"

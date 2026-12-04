@@ -433,6 +433,11 @@
     "followHostValue": "Same as desktop ({value})",
     "hint": "Only changes this device — the desktop keeps its own look."
   },
+  "language": {
+    "followHost": "Same as desktop",
+    "followHostValue": "Same as desktop ({value})",
+    "hint": "Only changes this device — the desktop keeps its own language."
+  },
   "projectPicker": {
     "title": "Choose a project",
     "search": "Search projects",
