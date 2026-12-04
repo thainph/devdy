@@ -321,6 +321,9 @@ export function splitLabels(labels: readonly string[], max = 3): { shown: string
 
 export const BULK_REVIEW_CAP = 10
 
+/** Choices for the background check interval, in minutes (0 = off). */
+export const PR_POLL_MINUTES_OPTIONS = [0, 2, 5, 15, 30] as const
+
 /**
  * Whether a review run may still be started for a PR, judged on its CURRENT
  * store entry (undefined = gone after a refresh): mapped (project + repo

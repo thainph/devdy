@@ -100,8 +100,7 @@ export interface CachedPrInbox extends PrInboxResult {
 const PR_INBOX_UPDATED = 'pr-inbox-updated'
 /** A cached inbox older than this is re-fetched behind the shown list. */
 const CACHE_FRESH_MS = 60_000
-/** Choices for the background check interval, in minutes (0 = off). */
-export const PR_POLL_MINUTES_OPTIONS = [0, 2, 5, 15, 30] as const
+export { PR_POLL_MINUTES_OPTIONS } from '@/lib/prInboxFilters'
 
 /** Stable key for a PR across accounts (owner/repo#number). */
 export function prKey(item: Pick<PrInboxItem, 'owner' | 'repo' | 'number'>): string {
