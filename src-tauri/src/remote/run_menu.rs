@@ -153,21 +153,26 @@ fn safe_file_stem(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// `<project>/.devdy/runs/<id>.log`, when it is a regular file inside that
-/// folder (no symlink out of the project).
+/// `<project>/.devdy/runs/<id>.log`, when it is a regular file there: neither
+/// `.devdy`, `runs` nor the log is a symlink, and its real path lies under the
+/// canonical project's own `.devdy/runs` (not wherever a link points).
 fn own_log_file(project_path: &Path, id: &str) -> Option<PathBuf> {
     if !safe_file_stem(id) {
         return None;
     }
-    let dir = project_path.join(".devdy").join("runs");
+    let project = project_path.canonicalize().ok()?;
+    let devdy = project.join(".devdy");
+    let dir = devdy.join("runs");
     let path = dir.join(format!("{id}.log"));
-    let meta = std::fs::symlink_metadata(&path).ok()?;
-    if !meta.is_file() {
+    for p in [&devdy, &dir] {
+        if !std::fs::symlink_metadata(p).ok()?.is_dir() {
+            return None;
+        }
+    }
+    if !std::fs::symlink_metadata(&path).ok()?.is_file() {
         return None;
     }
-    let real = path.canonicalize().ok()?;
-    let real_dir = dir.canonicalize().ok()?;
-    real.starts_with(&real_dir).then_some(path)
+    path.canonicalize().ok()?.starts_with(&dir).then_some(path)
 }
 
 /// The end of `path`: at most `max` bytes, cut to whole lines when cut at all.
@@ -214,14 +219,18 @@ async fn handle_log_read(ctx: &HandlerCtx, cmd: &CmdPayload) {
     let Some(project_path) = project_path else {
         return refuse(ctx, cmd, RejectReason::NotFound).await;
     };
-    let file = own_log_file(Path::new(&project_path), id);
-    let (path, text, size, truncated) = match &file {
-        Some(p) => match read_tail(p, LOG_READ_MAX) {
-            Ok((text, size, truncated)) => (Some(display_path(p)), text, size, truncated),
-            Err(e) => return failed(ctx, cmd, &e.to_string()).await,
-        },
+    // Path checks and the read touch the disk: off the async workers.
+    let run = id.to_string();
+    let read = tokio::task::spawn_blocking(move || match own_log_file(Path::new(&project_path), &run) {
+        Some(p) => read_tail(&p, LOG_READ_MAX).map(|(text, size, truncated)| (Some(display_path(&p)), text, size, truncated)),
         // No log yet: the Controller says so ("no log file yet").
-        None => (None, String::new(), 0, false),
+        None => Ok((None, String::new(), 0, false)),
+    })
+    .await;
+    let (path, text, size, truncated) = match read {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => return failed(ctx, cmd, &e.to_string()).await,
+        Err(e) => return failed(ctx, cmd, &e.to_string()).await,
     };
     send_payload(
         ctx,
@@ -403,6 +412,33 @@ mod tests {
             std::os::unix::fs::symlink(&outside, runs.join("r2.log")).unwrap();
             assert!(own_log_file(&project, "r2").is_none());
         }
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_devdy_or_runs_folder_is_not_read() {
+        let tmp = scratch("linked");
+        // `.devdy` pointing at another folder that has a runs/r1.log.
+        let elsewhere = tmp.join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join("runs")).unwrap();
+        std::fs::write(elsewhere.join("runs/r1.log"), "other\n").unwrap();
+        let a = tmp.join("a");
+        std::fs::create_dir_all(&a).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, a.join(".devdy")).unwrap();
+        assert!(own_log_file(&a, "r1").is_none());
+        // `runs` itself a link.
+        let b = tmp.join("b");
+        std::fs::create_dir_all(b.join(".devdy")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.join("runs"), b.join(".devdy/runs")).unwrap();
+        assert!(own_log_file(&b, "r1").is_none());
+        // A project reached through a link is judged by its canonical path.
+        let c = tmp.join("c");
+        std::fs::create_dir_all(c.join(".devdy/runs")).unwrap();
+        std::fs::write(c.join(".devdy/runs/r1.log"), "ok\n").unwrap();
+        std::os::unix::fs::symlink(&c, tmp.join("c-link")).unwrap();
+        let got = own_log_file(&tmp.join("c-link"), "r1").unwrap();
+        assert!(got.starts_with(c.canonicalize().unwrap()));
         let _ = std::fs::remove_dir_all(tmp);
     }
 
