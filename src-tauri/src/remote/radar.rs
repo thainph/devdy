@@ -9,12 +9,16 @@
 //! `radar_snapshots` table and returns the boards as a `StreamPayload::Radar`
 //! frame. `radar_refresh` fetches the boards from GitHub first, as the desktop
 //! radar's Refresh does (`commands::radar::refresh_projects`: the projects' own
-//! accounts, through the Host — no token leaves it). `radar_settings_set`
+//! accounts, through the Host — no token leaves it). One refresh runs at a
+//! time Host-wide and another starts at most every [`REFRESH_MIN_INTERVAL`];
+//! a refresh asked for meanwhile gets the saved boards. Per-project failures
+//! cross as short codes ([`error_code`]), never the error text. `radar_settings_set`
 //! saves the radar settings the desktop keeps (thresholds, done-status rules,
 //! testers, hidden members) and tells the desktop windows.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tauri::Emitter;
 
@@ -35,8 +39,8 @@ pub(crate) async fn handle(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) {
     }
 }
 
-/// Longest fetch error passed on per project.
-const MAX_ERROR_CHARS: usize = 300;
+/// Shortest gap between two GitHub refreshes started from Remote Control.
+pub const REFRESH_MIN_INTERVAL: Duration = Duration::from_secs(30);
 
 /// At most this many project ids are honoured from one request.
 const MAX_REQUESTED_PROJECTS: usize = 64;
@@ -173,6 +177,7 @@ async fn handle_radar_list(ctx: &HandlerCtx, cmd: &CmdPayload) {
         Ok(ids) => ids,
         Err(e) => {
             tracing::warn!(event = "remote_radar_list_failed", error = %e);
+            reject(ctx, &cmd.action, None, RejectReason::ActionFailed).await;
             command_ack(ctx, cmd, false, Some("db_error")).await;
             return;
         }
@@ -183,6 +188,7 @@ async fn handle_radar_list(ctx: &HandlerCtx, cmd: &CmdPayload) {
         Ok(p) => p,
         Err(e) => {
             tracing::warn!(event = "remote_radar_load_failed", error = %e);
+            reject(ctx, &cmd.action, None, RejectReason::ActionFailed).await;
             command_ack(ctx, cmd, false, Some("db_error")).await;
             return;
         }
@@ -192,39 +198,109 @@ async fn handle_radar_list(ctx: &HandlerCtx, cmd: &CmdPayload) {
     command_ack(ctx, cmd, true, None).await;
 }
 
-/// A fetch error as the Controller may see it: one line, bounded.
-fn clip_error(e: &str) -> String {
-    let line = e.lines().next().unwrap_or("").trim();
-    let mut out: String = line.chars().take(MAX_ERROR_CHARS).collect();
-    if line.chars().count() > MAX_ERROR_CHARS {
-        out.push('…');
+/// A fetch error as the Controller may see it: a short code, never the text
+/// (it can quote URLs, account names or response bodies).
+pub(crate) fn error_code(e: &str) -> &'static str {
+    let e = e.to_ascii_lowercase();
+    if e.contains("rate limit") || e.contains("secondary rate") {
+        "rate_limited"
+    } else if e.contains("401")
+        || e.contains("403")
+        || e.contains("bad credentials")
+        || e.contains("unauthorized")
+        || e.contains("forbidden")
+        || e.contains("account")
+        || e.contains("token")
+    {
+        "auth"
+    } else if e.contains("404") || e.contains("not found") || e.contains("no board") || e.contains("no repo") {
+        "not_found"
+    } else if e.contains("timed out") || e.contains("timeout") || e.contains("connect") || e.contains("network") {
+        "network"
+    } else {
+        "failed"
     }
-    out
+}
+
+/// The Host-wide refresh gate: at most one in flight, and starts spaced by
+/// [`REFRESH_MIN_INTERVAL`].
+#[derive(Debug, Default)]
+pub(crate) struct RefreshGate {
+    running: bool,
+    last_start: Option<Instant>,
+}
+
+impl RefreshGate {
+    /// Take the gate at `now`; `false` = a refresh is running or just ran.
+    pub(crate) fn try_start(&mut self, now: Instant) -> bool {
+        if self.running || self.last_start.is_some_and(|t| now.duration_since(t) < REFRESH_MIN_INTERVAL) {
+            return false;
+        }
+        self.running = true;
+        self.last_start = Some(now);
+        true
+    }
+
+    pub(crate) fn finish(&mut self) {
+        self.running = false;
+    }
+}
+
+fn refresh_gate() -> &'static Mutex<RefreshGate> {
+    static GATE: std::sync::OnceLock<Mutex<RefreshGate>> = std::sync::OnceLock::new();
+    GATE.get_or_init(Default::default)
+}
+
+/// Releases the gate however the refresh task ends (a panic included).
+struct GateRelease;
+
+impl Drop for GateRelease {
+    fn drop(&mut self) {
+        if let Ok(mut g) = refresh_gate().lock() {
+            g.finish();
+        }
+    }
 }
 
 /// `radar_refresh` — fetch the scoped boards from GitHub (the desktop's
-/// Refresh), then send them like `radar_list`, with each failure. Acked at
-/// once; the frame follows when the fetch ends (it can outlast the ack wait).
+/// Refresh), then send them like `radar_list`, with each failure's code.
+/// Acked at once; the frame follows when the fetch ends (it can outlast the
+/// ack wait). While another refresh runs, or right after one, the saved
+/// boards are sent instead.
 async fn handle_radar_refresh(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) {
     let covered = match crate::commands::radar::radar_project_ids(&ctx.db).await {
         Ok(ids) => ids,
         Err(e) => {
             tracing::warn!(event = "remote_radar_refresh_failed", error = %e);
+            reject(ctx, &cmd.action, None, RejectReason::ActionFailed).await;
             command_ack(ctx, cmd, false, Some("db_error")).await;
             return;
         }
     };
     let project_ids = scope_projects(covered, cmd.project_ids.as_deref());
-    accept(ctx, &cmd.action, None, None).await;
+    let started = refresh_gate().lock().map(|mut g| g.try_start(Instant::now())).unwrap_or(false);
+    accept(ctx, &cmd.action, None, (!started).then_some("coalesced")).await;
     command_ack(ctx, cmd, true, None).await;
+    if !started {
+        match radar_payload(&ctx.db, &project_ids, None).await {
+            Ok(p) => send_payload(ctx, p).await,
+            Err(e) => tracing::warn!(event = "remote_radar_load_failed", error = %e),
+        }
+        return;
+    }
 
     let ctx = ctx.clone();
     tokio::spawn(async move {
+        let release = GateRelease;
         let errors: BTreeMap<String, String> = crate::commands::radar::refresh_projects(&ctx.db, project_ids.clone())
             .await
             .into_iter()
-            .map(|(id, e)| (id, clip_error(&e)))
+            .map(|(id, e)| {
+                tracing::debug!(event = "remote_radar_fetch_failed", project_id = %id, error = %e);
+                (id, error_code(&e).to_string())
+            })
             .collect();
+        drop(release);
         match radar_payload(&ctx.db, &project_ids, Some(errors)).await {
             Ok(p) => send_payload(&ctx, p).await,
             Err(e) => tracing::warn!(event = "remote_radar_load_failed", error = %e),
@@ -301,6 +377,7 @@ async fn handle_radar_settings_set(ctx: &HandlerCtx, cmd: &CmdPayload) {
     };
     if let Err(e) = crate::commands::radar::save_settings(&ctx.db, &settings).await {
         tracing::warn!(event = "remote_radar_settings_failed", error = %e);
+        reject(ctx, &cmd.action, None, RejectReason::ActionFailed).await;
         command_ack(ctx, cmd, false, Some("db_error")).await;
         return;
     }
@@ -394,10 +471,29 @@ mod tests {
     }
 
     #[test]
-    fn a_fetch_error_is_one_bounded_line() {
-        assert_eq!(clip_error("bad\nsecond"), "bad");
-        let long = "x".repeat(MAX_ERROR_CHARS + 10);
-        assert_eq!(clip_error(&long).chars().count(), MAX_ERROR_CHARS + 1);
+    fn a_fetch_error_crosses_as_a_code_only() {
+        for (e, code) in [
+            ("API rate limit exceeded for user acme", "rate_limited"),
+            ("GitHub returned 401: Bad credentials (token ghp_SECRET)", "auth"),
+            ("no GitHub account linked to this project", "auth"),
+            ("HTTP 404 https://api.github.com/orgs/acme/projects/1", "not_found"),
+            ("error sending request: operation timed out", "network"),
+            ("unexpected response body: {\"secret\":1}", "failed"),
+        ] {
+            assert_eq!(error_code(e), code, "{e}");
+        }
+    }
+
+    #[test]
+    fn refreshes_are_single_flight_and_spaced() {
+        let mut g = RefreshGate::default();
+        let t0 = Instant::now();
+        assert!(g.try_start(t0));
+        assert!(!g.try_start(t0), "one at a time");
+        g.finish();
+        assert!(!g.try_start(t0 + Duration::from_secs(5)), "too soon after the last one");
+        assert!(g.try_start(t0 + REFRESH_MIN_INTERVAL + Duration::from_secs(1)));
+        assert!(!g.try_start(t0 + REFRESH_MIN_INTERVAL * 5), "still running");
     }
 
     #[tokio::test]
