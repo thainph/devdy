@@ -43,6 +43,7 @@ import {
   headOf,
   retainPending,
 } from '@/lib/remoteInbox'
+import { listedRunStatus } from '@/lib/remoteDashboard'
 import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
 import {
   appendPage,
@@ -582,7 +583,7 @@ export function createRunStore(
       case 'run_list':
         state.runList = payload.runs
         for (const info of payload.runs) {
-          ensureRun(info.id).status = info.status
+          ensureRun(info.id).status = listedRunStatus(info)
         }
         break
       case 'project_list':

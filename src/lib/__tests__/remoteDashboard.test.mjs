@@ -2,7 +2,7 @@
 // Run: node --test src/lib/__tests__/remoteDashboard.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ASK_DETAIL_MAX, askOf, homeSections, isRunning, prNeedsReview } from '../remoteDashboard.ts'
+import { ASK_DETAIL_MAX, askOf, homeSections, isRunning, listedRunStatus, prNeedsReview } from '../remoteDashboard.ts'
 
 const run = (id, extra = {}) => ({ id, status: 'running', created_at: '2026-12-03 10:00:00', ...extra })
 const done = (id, finished, extra = {}) =>
@@ -14,10 +14,40 @@ const ask = (runId, tool = 'Bash', input = { command: 'ls' }) => ({
   tool_input: input,
 })
 
-test('isRunning: running and an issue run being prepared', () => {
+test('isRunning (older Host, no live flag): only `running`, never a fetched run that never started', () => {
   assert.equal(isRunning({ status: 'running' }), true)
-  assert.equal(isRunning({ status: 'fetched' }), true)
+  assert.equal(isRunning({ status: 'fetched' }), false)
   assert.equal(isRunning({ status: 'done' }), false)
+})
+
+test("isRunning follows the Host's run registry when it reports `live`", () => {
+  // A row left `running` in the DB with no live sidecar: nothing to show.
+  assert.equal(isRunning({ status: 'running', live: false }), false)
+  assert.equal(isRunning({ status: 'fetched', live: false }), false)
+  assert.equal(isRunning({ status: 'running', live: true }), true)
+  // A conductor between turns while its workers run (desktop Dashboard lists it).
+  assert.equal(isRunning({ status: 'done', live: true }), true)
+})
+
+test('listedRunStatus: a leftover running row is not shown as running in its own view', () => {
+  assert.equal(listedRunStatus({ status: 'running', live: false }), 'cancelled')
+  assert.equal(listedRunStatus({ status: 'running', live: true }), 'running')
+  assert.equal(listedRunStatus({ status: 'running' }), 'running')
+  assert.equal(listedRunStatus({ status: 'fetched', live: false }), 'fetched')
+  assert.equal(listedRunStatus({ status: 'done', live: true }), 'done')
+})
+
+test('homeSections: never-started and leftover runs stay out of Running', () => {
+  const runs = [
+    run('live', { live: true }),
+    run('stale', { live: false }),
+    run('prep', { status: 'fetched', live: false, created_at: '2026-11-01 09:00:00' }),
+    run('legacy-prep', { status: 'fetched', created_at: '2026-11-02 09:00:00' }),
+  ]
+  const { running, unread } = homeSections(runs, [], {}, true)
+  assert.deepEqual(running.map((r) => r.runId), ['live'])
+  // Never finished either, so not Unread.
+  assert.deepEqual(unread.map((r) => r.id), [])
 })
 
 test('homeSections: asking runs lead Running in prompt order, then the longest running', () => {
@@ -32,7 +62,7 @@ test('homeSections: asking runs lead Running in prompt order, then the longest r
   const { running } = homeSections(runs, [ask('asks1'), ask('asks2')], {}, true)
   assert.deepEqual(
     running.map((r) => r.runId),
-    ['asks1', 'asks2', 'old', 'prep', 'new'],
+    ['asks1', 'asks2', 'old', 'new'],
   )
   assert.equal(running[0].ask.kind, 'permission')
   assert.equal(running[2].ask, null)

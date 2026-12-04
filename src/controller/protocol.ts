@@ -460,6 +460,11 @@ export interface RunInfo {
   /** Branch of the worktree the run is bound to (omitted when not in a worktree
    * or from an older Host). */
   worktree_branch?: string | null
+  /** Running right now by the Host's run registry (a live sidecar, or a
+   * conductor with a live worker) — `status` alone can be a leftover
+   * `running` or a never-started `fetched`. An older Host omits it; see
+   * `isRunning` in `@/lib/remoteDashboard`. */
+  live?: boolean
 }
 
 /** A snapshot of every run the Controller may browse/control (FR-004+). */

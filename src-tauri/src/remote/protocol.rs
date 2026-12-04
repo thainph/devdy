@@ -1343,6 +1343,13 @@ pub struct RunInfo {
     /// Branch name of the worktree the run is bound to, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_branch: Option<String>,
+    /// Running right now, by the desktop Dashboard's rule: its sidecar is in
+    /// the run registry, or it is a conductor with a live worker. `status`
+    /// alone can say `running` for a row nothing drives any more, or
+    /// `fetched` for an issue / PR run that never started. Always sent, so a
+    /// Controller can tell an older Host (no field) apart.
+    #[serde(default)]
+    pub live: bool,
 }
 
 fn is_zero(n: &i64) -> bool {

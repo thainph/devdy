@@ -1165,6 +1165,7 @@ async fn handle_list_runs(ctx: &HandlerCtx) {
     let action = "list_runs";
     send_run_list(
         &ctx.db,
+        &ctx.registry,
         &ctx.session,
         &ctx.room_id,
         &ctx.out,

@@ -27,7 +27,7 @@ import SearchField from './SearchField.vue'
 import type { ConnStatus } from '../connection'
 import type { ProjectInfo, RunInfo } from '../protocol'
 import { browserProjectRows, exceedsTapSlop } from '@/lib/controllerRunBrowser'
-import { filterRuns, filterCounts, type RunFilter } from '@/lib/controllerRunFilter'
+import { filterRuns, filterCounts, isRunRunning, type RunFilter } from '@/lib/controllerRunFilter'
 import { runStatusIcon } from '@/lib/runDisplay'
 import { relativeAge } from '@/lib/itemText'
 
@@ -155,12 +155,11 @@ function onRowClick(run: RunInfo) {
   emit('open', run.id)
 }
 
-const RUNNING_STATUSES = new Set(['running', 'streaming'])
 const FAILED_STATUSES = new Set(['failed', 'error', 'cancelled'])
 
 /** Coarse status of a row: drives its glyph (shape, not just colour) and spoken label. */
 function statusKind(run: RunInfo): 'running' | 'failed' | 'cancelled' | 'idle' {
-  if (RUNNING_STATUSES.has(run.status)) return 'running'
+  if (isRunRunning(run)) return 'running'
   if (run.status === 'cancelled') return 'cancelled'
   if (FAILED_STATUSES.has(run.status)) return 'failed'
   return 'idle'

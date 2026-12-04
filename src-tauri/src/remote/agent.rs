@@ -1356,6 +1356,7 @@ async fn try_authenticate_first_frame(
             initial_run_id: run_id.clone(),
             multi_run,
             batch_output,
+            registry: deps.registry.clone(),
         },
     ));
     if let Some(old) = forward_task.replace(ft) {
@@ -1367,6 +1368,7 @@ async fn try_authenticate_first_frame(
     let list_filter = if multi_run { None } else { Some(run_id.as_str()) };
     crate::remote::forwarder::send_run_list(
         &deps.db,
+        &deps.registry,
         &session,
         &room_id,
         out_tx,

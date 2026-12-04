@@ -139,7 +139,7 @@ import {
   type TodoInfo,
 } from './protocol'
 import { localYmd } from '@/lib/todoDue'
-import { prNeedsReview } from '@/lib/remoteDashboard'
+import { isRunning as runIsRunning, prNeedsReview } from '@/lib/remoteDashboard'
 import { mentionsToReply } from '@/lib/remoteMentions'
 import { procErrorKind } from '@/lib/remoteProcs'
 import { TODO_FILTERS, splitTodoText, type TodoFilter } from '@/lib/remoteTodos'
@@ -1669,7 +1669,7 @@ function sendOutboxEntry(entry: OutboxEntry): void {
   const id = entry.runId
   const isRunning =
     outboxStarted.has(id) ||
-    (id === runId.value ? running.value : store.state.runList.find((r) => r.id === id)?.status === 'running')
+    (id === runId.value ? running.value : runIsRunning(store.state.runList.find((r) => r.id === id) ?? { status: '' }))
   const cmd = {
     ...sendTurnCmd(
       id,

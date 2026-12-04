@@ -23,7 +23,7 @@ use crate::remote::protocol::{
 };
 use remote_e2e::Session;
 use sqlx::Row;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -175,6 +175,8 @@ pub struct ForwardScope {
     pub multi_run: bool,
     /// Whether the Controller understands [`StreamPayload::OutputBatch`].
     pub batch_output: bool,
+    /// Live sidecars: which listed runs are actually running.
+    pub registry: crate::runs::RunRegistry,
 }
 
 /// Forward live run events to the Controller until the room closes.
@@ -339,7 +341,7 @@ pub async fn forward_loop(
                     }
                     // A finished run changes the browse list; refresh it so the
                     // Controller's run list does not show a stale status.
-                    send_run_list(&db, &session, &room_id, &out, &seq, scope.list_filter()).await;
+                    send_run_list(&db, &scope.registry, &session, &room_id, &out, &seq, scope.list_filter()).await;
                 }
             }
             Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
@@ -446,7 +448,43 @@ pub const RUN_LIST_PER_PROJECT_MAX: i64 = 50;
 /// project's runs (capped at [`RUN_LIST_PER_PROJECT_MAX`] each), which is what
 /// the run browser needs; the trust boundary is device approval, not per-run
 /// share (SRS BR-005 v1.1).
-pub async fn build_run_list(db: &Db, only_run_id: Option<&str>) -> Vec<RunInfo> {
+/// The ids of runs with a live sidecar — what the desktop Dashboard lists as
+/// running (`list_active_runs`).
+pub async fn live_run_ids(registry: &crate::runs::RunRegistry) -> HashSet<String> {
+    registry.lock().await.keys().cloned().collect()
+}
+
+/// Whether a listed run is running now (the desktop Dashboard's rule): a run in
+/// the registry still marked `running` (one finishing this instant is already
+/// `done` in the DB), or a conductor between turns whose workers still run.
+/// A `fetched` issue / PR run never started, and a `running` row outside the
+/// registry is left over: neither has anything to show.
+pub(crate) fn run_is_live(id: &str, status: &str, live: &HashSet<String>, live_workers: i64) -> bool {
+    (status == "running" && live.contains(id)) || live_workers > 0
+}
+
+/// Live workers per conductor, among `live` (workers are not listed).
+async fn live_workers_by_conductor(db: &Db, live: &HashSet<String>) -> HashMap<String, i64> {
+    let mut out = HashMap::new();
+    if live.is_empty() {
+        return out;
+    }
+    let rows = sqlx::query(
+        "SELECT id, conductor_run_id FROM runs WHERE conductor_run_id IS NOT NULL AND status = 'running'",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    for r in rows {
+        let id: String = r.get("id");
+        if live.contains(&id) {
+            *out.entry(r.get::<String, _>("conductor_run_id")).or_insert(0) += 1;
+        }
+    }
+    out
+}
+
+pub async fn build_run_list(db: &Db, only_run_id: Option<&str>, live: &HashSet<String>) -> Vec<RunInfo> {
     const ACTIVITY: &str = "COALESCE(r.last_activity_at, r.finished_at, r.started_at, r.created_at)";
     let columns = format!(
         "SELECT r.id AS id, r.project_id AS project_id, p.name AS project_name,
@@ -455,8 +493,6 @@ pub async fn build_run_list(db: &Db, only_run_id: Option<&str>) -> Vec<RunInfo> 
                 {ACTIVITY} AS updated_at, r.finished_at AS finished_at, r.pinned AS pinned,
                 r.seen_at AS seen_at, r.protected AS protected,
                 (SELECT COUNT(*) FROM runs w WHERE w.conductor_run_id = r.id) AS worker_count,
-                (SELECT COUNT(*) FROM runs w
-                  WHERE w.conductor_run_id = r.id AND w.status = 'running') AS workers_running,
                 wt.branch AS worktree_branch
          FROM runs r
          JOIN projects p ON p.id = r.project_id
@@ -482,15 +518,21 @@ pub async fn build_run_list(db: &Db, only_run_id: Option<&str>) -> Vec<RunInfo> 
         .await,
     }
     .unwrap_or_default();
+    let live_workers = live_workers_by_conductor(db, live).await;
     rows.into_iter()
-        .map(|r| RunInfo {
-            id: r.get("id"),
+        .map(|r| {
+            let id: String = r.get("id");
+            let status: String = r.get("status");
+            let workers_running = live_workers.get(&id).copied().unwrap_or(0);
+            let live = run_is_live(&id, &status, live, workers_running);
+            RunInfo {
+            id,
             project_id: r.get("project_id"),
             project_name: r.get("project_name"),
             title: r.get("title"),
             run_type: r.get("run_type"),
             ref_number: r.get("ref_number"),
-            status: r.get("status"),
+            status,
             engine: r.get("engine"),
             created_at: r.get("created_at"),
             updated_at: r.get("updated_at"),
@@ -498,9 +540,11 @@ pub async fn build_run_list(db: &Db, only_run_id: Option<&str>) -> Vec<RunInfo> 
             pinned: r.get::<i64, _>("pinned") != 0,
             seen_at: r.get("seen_at"),
             worker_count: r.get("worker_count"),
-            workers_running: r.get("workers_running"),
+            workers_running,
             protected: r.get::<i64, _>("protected") != 0,
             worktree_branch: r.get("worktree_branch"),
+            live,
+            }
         })
         .collect()
 }
@@ -508,13 +552,14 @@ pub async fn build_run_list(db: &Db, only_run_id: Option<&str>) -> Vec<RunInfo> 
 /// Seal + send a fresh (scoped) run-list snapshot to the Controller.
 pub async fn send_run_list(
     db: &Db,
+    registry: &crate::runs::RunRegistry,
     session: &Session,
     room_id: &str,
     out: &OutboundTx,
     seq: &SeqCounter,
     only_run_id: Option<&str>,
 ) {
-    let runs = build_run_list(db, only_run_id).await;
+    let runs = build_run_list(db, only_run_id, &live_run_ids(registry).await).await;
     let payload = StreamPayload::RunList { runs };
     if let Some(env) = seal_stream(session, room_id, &payload, seq.next()) {
         let _ = out.send(env);
@@ -1691,6 +1736,7 @@ mod tests {
             initial_run_id: "r_linked".to_string(),
             multi_run,
             batch_output: false,
+            registry: crate::runs::new_registry(),
         }
     }
 
@@ -1740,7 +1786,7 @@ mod tests {
         // A conductor worker lives in its conductor's panel, not in History.
         add_run(&db, "worker", "p", "2026-04-01", false, Some("newest")).await;
 
-        let runs = build_run_list(&db, None).await;
+        let runs = build_run_list(&db, None, &HashSet::new()).await;
         let ids: Vec<&str> = runs.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["old_pinned", "newest", "older"]);
         assert!(runs[0].pinned);
@@ -1748,6 +1794,79 @@ mod tests {
         // ...but its conductor carries the count.
         assert_eq!(runs[1].worker_count, 1);
         assert_eq!(runs[0].worker_count, 0);
+    }
+
+    async fn set_status(db: &Db, id: &str, status: &str) {
+        sqlx::query("UPDATE runs SET status = ? WHERE id = ?").bind(status).bind(id).execute(db).await.unwrap();
+    }
+
+    #[test]
+    fn liveness_follows_the_registry_not_the_db_status() {
+        let live: HashSet<String> = ["on".to_string(), "finishing".to_string()].into();
+        assert!(run_is_live("on", "running", &live, 0));
+        // A `running` row nothing drives (left over), and a fetched issue / PR
+        // run that never started: not running, whatever the status says.
+        assert!(!run_is_live("stale", "running", &live, 0));
+        assert!(!run_is_live("prep", "fetched", &live, 0));
+        // Its turn just ended: the DB already says done.
+        assert!(!run_is_live("finishing", "done", &live, 0));
+        // A conductor between turns while a worker runs.
+        assert!(run_is_live("cond", "done", &live, 1));
+    }
+
+    #[tokio::test]
+    async fn run_list_marks_only_registry_runs_live() {
+        let db = list_db().await;
+        add_project(&db, "p", "proj", 0).await;
+        for (id, status) in [("on", "running"), ("stale", "running"), ("prep", "fetched"), ("cond", "done"), ("fin", "done")] {
+            add_run(&db, id, "p", "2026-01-01", false, None).await;
+            set_status(&db, id, status).await;
+        }
+        // Two workers marked running; only one has a live sidecar.
+        add_run(&db, "w_live", "p", "2026-01-01", false, Some("cond")).await;
+        add_run(&db, "w_stale", "p", "2026-01-01", false, Some("cond")).await;
+        set_status(&db, "w_live", "running").await;
+        set_status(&db, "w_stale", "running").await;
+
+        let live: HashSet<String> = ["on".to_string(), "w_live".to_string()].into();
+        let runs = build_run_list(&db, None, &live).await;
+        let by_id: HashMap<&str, &RunInfo> = runs.iter().map(|r| (r.id.as_str(), r)).collect();
+        assert!(by_id["on"].live);
+        assert!(!by_id["stale"].live);
+        assert!(!by_id["prep"].live);
+        assert!(!by_id["fin"].live);
+        assert!(by_id["cond"].live);
+        assert_eq!(by_id["cond"].worker_count, 2);
+        assert_eq!(by_id["cond"].workers_running, 1);
+        // Nothing live at all (e.g. right after a restart).
+        let none = build_run_list(&db, None, &HashSet::new()).await;
+        assert!(none.iter().all(|r| !r.live && r.workers_running == 0));
+    }
+
+    #[test]
+    fn run_info_always_carries_live() {
+        let info = RunInfo {
+            id: "r".into(),
+            project_id: "p".into(),
+            project_name: "proj".into(),
+            title: None,
+            run_type: "session".into(),
+            ref_number: None,
+            status: "fetched".into(),
+            engine: "claude".into(),
+            created_at: "2026-01-01".into(),
+            updated_at: None,
+            finished_at: None,
+            pinned: false,
+            seen_at: None,
+            worker_count: 0,
+            workers_running: 0,
+            protected: false,
+            worktree_branch: None,
+            live: false,
+        };
+        let v = serde_json::to_value(&info).unwrap();
+        assert_eq!(v["live"], false);
     }
 
     #[tokio::test]
@@ -1763,7 +1882,7 @@ mod tests {
         // A pinned run is never the one cut, however old.
         add_run(&db, "busy_pinned", "busy", "2020-01-01", true, None).await;
 
-        let runs = build_run_list(&db, None).await;
+        let runs = build_run_list(&db, None, &HashSet::new()).await;
         let busy = runs.iter().filter(|r| r.project_id == "busy").count() as i64;
         assert_eq!(busy, RUN_LIST_PER_PROJECT_MAX);
         assert!(runs.iter().any(|r| r.id == "quiet_run"));

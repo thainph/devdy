@@ -9,13 +9,17 @@ export interface FilterableRun {
   id: string
   status: string
   pinned?: boolean
+  /** Running by the Host's run registry (an older Host omits it). */
+  live?: boolean
 }
 
 const RUNNING_STATUSES = new Set(['running', 'streaming'])
 const FAILED_STATUSES = new Set(['failed', 'error', 'cancelled'])
 
-export function isRunRunning(run: { status: string }): boolean {
-  return RUNNING_STATUSES.has(run.status)
+/** The Host's `live` (run registry) when it reports it — a leftover `running`
+ * row is not running — else the status. */
+export function isRunRunning(run: { status: string; live?: boolean }): boolean {
+  return run.live ?? RUNNING_STATUSES.has(run.status)
 }
 
 export function isRunFailed(run: { status: string }): boolean {

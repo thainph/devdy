@@ -2,7 +2,7 @@
 // Run: node --test src/lib/__tests__/controllerRunFilter.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { filterRuns, filterCounts } from '../controllerRunFilter.ts'
+import { filterRuns, filterCounts, isRunRunning } from '../controllerRunFilter.ts'
 
 const runs = [
   { id: 'a', status: 'running', pinned: true },
@@ -60,4 +60,17 @@ test('filterRuns does not mutate the input array', () => {
   const input = [...runs]
   filterRuns(runs, 'all', new Set())
   assert.equal(input.length, runs.length)
+})
+
+test("isRunRunning follows the Host's run registry when it reports `live`", () => {
+  assert.equal(isRunRunning({ status: 'running', live: false }), false)
+  assert.equal(isRunRunning({ status: 'done', live: true }), true)
+  assert.equal(isRunRunning({ status: 'running' }), true)
+  const runs = [
+    { id: 'a', status: 'running', live: true },
+    { id: 'b', status: 'running', live: false },
+    { id: 'c', status: 'fetched', live: false },
+  ]
+  assert.deepEqual(filterRuns(runs, 'running', new Set()).map((r) => r.id), ['a'])
+  assert.equal(filterCounts(runs, new Set()).running, 1)
 })

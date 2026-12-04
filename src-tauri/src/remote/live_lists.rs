@@ -105,6 +105,7 @@ pub fn start_live_lists(ctx: &Arc<HandlerCtx>) {
             if due.runs {
                 send_run_list(
                     &ctx.db,
+                    &ctx.registry,
                     &ctx.session,
                     &ctx.room_id,
                     &ctx.out,

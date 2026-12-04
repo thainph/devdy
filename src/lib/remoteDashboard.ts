@@ -8,11 +8,25 @@ export interface RunLike extends InboxRunLike {
   id: string
   status: string
   created_at: string
+  /** Running now by the Host's run registry (an older Host omits it). */
+  live?: boolean
 }
 
-/** Runs still working (`fetched` = an issue run being prepared). */
-export function isRunning(run: { status: string }): boolean {
-  return run.status === 'running' || run.status === 'fetched'
+/**
+ * Running now — the desktop Dashboard's rule: a Host that reports `live`
+ * decides from its run registry (a live sidecar, or a conductor whose workers
+ * still run). An older Host only has the DB status: `running`, never
+ * `fetched` (an issue / PR run whose input was fetched but that never
+ * started — it has no transcript).
+ */
+export function isRunning(run: { status: string; live?: boolean }): boolean {
+  return typeof run.live === 'boolean' ? run.live : run.status === 'running'
+}
+
+/** The status a listed run's own view takes: a `running` row the Host does not
+ * actually run (left over in the DB) is not shown as running. */
+export function listedRunStatus(run: { status: string; live?: boolean }): string {
+  return run.status === 'running' && run.live === false ? 'cancelled' : run.status
 }
 
 function ms(ts: string | null | undefined): number {
