@@ -21,13 +21,12 @@ for (const [label, vp] of [['1440', DESKTOP_1440], ['1920', DESKTOP_1920]] as co
 
     test('stat tiles are visible', async ({ page }) => {
       await openDashboard(page, vp)
-      // i18n keys are not translated in the controller fixture; Playwright's
-      // default name match is case-insensitive substring, so 'sessions' matches
-      // aria-label="dashboard.stat.sessions.title" and so on.
-      await expect(page.getByRole('region', { name: 'sessions' })).toBeVisible()
-      await expect(page.getByRole('link', { name: 'quota' })).toBeVisible()
-      await expect(page.getByRole('link', { name: 'resources' })).toBeVisible()
-      await expect(page.getByRole('region', { name: 'today' })).toBeVisible()
+      // Sessions / Today: BentoCard role="region", aria-label = translated title.
+      await expect(page.getByRole('region', { name: 'Sessions', exact: true })).toBeVisible()
+      await expect(page.getByRole('region', { name: 'Today', exact: true })).toBeVisible()
+      // Quota / Resources: StatQuota/StatResources override role="link" with openTitle.
+      await expect(page.getByRole('link', { name: 'Open Usage Stats', exact: true })).toBeVisible()
+      await expect(page.getByRole('link', { name: 'Open Processes', exact: true })).toBeVisible()
     })
 
     test('running session row appears in the tray', async ({ page }) => {
