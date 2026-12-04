@@ -3,6 +3,9 @@
 // `ai`) — run defaults and translation — over the Host's settings. The
 // desktop's Validate / Reload buttons run the CLI on the Host's machine and
 // stay there; the Codex list is the Host's discovered one when it has it.
+// A browser may tighten the run defaults but not loosen them: bypassing
+// permissions and turning strict MCP config off are desktop-only (the Host
+// refuses them), so neither is offered here.
 import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Cpu, ShieldAlert, Sparkles } from 'lucide-vue-next'
@@ -44,12 +47,16 @@ const ENGINE_OPTIONS = [
   { value: 'claude', label: 'claude' },
   { value: 'codex', label: 'codex' },
 ]
+const settingsBypass = computed(() => props.source.settings.value?.default_permission_mode === 'bypassPermissions')
+/** Strict MCP config on the Host: can be turned on here, only off on the desktop. */
+const strictLocked = computed(() => props.source.settings.value?.mcp_strict_config === 'true')
 const permissionOptions = computed(() => [
   { value: 'default', label: t('settings.ai.permAskUi') },
   { value: 'acceptEdits', label: t('settings.ai.permAcceptEdits') },
   { value: 'plan', label: t('settings.ai.permPlan') },
   { value: 'auto', label: t('settings.ai.permAuto') },
-  { value: 'bypassPermissions', label: t('settings.ai.permBypass') },
+  // Shown only when the desktop already chose it (so the select tells the truth).
+  ...(settingsBypass.value ? [{ value: 'bypassPermissions', label: t('settings.ai.permBypass') }] : []),
 ])
 const TRANSLATE_TARGET_OPTIONS = [
   { value: 'vi', label: 'Tiếng Việt' },
@@ -96,20 +103,28 @@ const translateStyleOptions = computed(() => [
         <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
           <ShieldAlert class="h-3 w-3" :stroke-width="1.75" />{{ t('settings.ai.defaultPermissionMode') }}
         </label>
-        <AppSelect size="sm" :model-value="s.default_permission_mode" :options="permissionOptions" @update:model-value="(v: string) => set('default_permission_mode', v)" />
+        <AppSelect size="sm" :model-value="s.default_permission_mode" :options="permissionOptions" data-setting="default_permission_mode" @update:model-value="(v: string) => set('default_permission_mode', v)" />
         <p class="text-meta text-muted-foreground leading-relaxed">
           {{ t('settings.ai.permissionHint') }}
+        </p>
+        <p class="text-meta text-muted-foreground leading-relaxed" data-bypass-desktop-only>
+          {{ t('remoteDesktop.settings.bypassOnDesktop') }}
         </p>
       </div>
       <div class="flex items-start justify-between gap-3">
         <div class="min-w-0">
           <div class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.ai.strictMcp') }}</div>
           <p class="text-meta text-muted-foreground leading-relaxed mt-0.5">{{ t('settings.ai.strictMcpHint') }}</p>
+          <p v-if="strictLocked" class="text-meta text-muted-foreground leading-relaxed mt-0.5" data-strict-desktop-only>
+            {{ t('remoteDesktop.settings.strictMcpOffOnDesktop') }}
+          </p>
         </div>
         <ToggleSwitch
           size="md"
           :checked="s.mcp_strict_config === 'true'"
+          :disabled="strictLocked"
           :label="t('settings.ai.strictMcp')"
+          data-setting="mcp_strict_config"
           @toggle="set('mcp_strict_config', s.mcp_strict_config === 'true' ? 'false' : 'true')"
         />
       </div>

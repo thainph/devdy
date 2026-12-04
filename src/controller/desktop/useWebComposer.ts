@@ -12,8 +12,11 @@ import { useI18n } from 'vue-i18n'
 import { useChatDraftsStore } from '@/stores/chatDrafts'
 import {
   composeFilePrompt,
+  attachmentLimit,
   insertMention,
   isSendableImage,
+  MAX_ATTACHMENT_BYTES,
+  MAX_UPLOAD_BYTES,
   mentionAt,
   mentionMatches,
   slashMatches,
@@ -23,8 +26,7 @@ import {
 import type { RunMentionItem, RunPendingFile, RunPendingImage } from '@/lib/runViewTypes'
 import type { RunAttachment, RunSource } from '@/lib/ports/run'
 
-/** Biggest file a turn may carry (the phone composer's limit). */
-export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+export { MAX_ATTACHMENT_BYTES, MAX_UPLOAD_BYTES }
 
 interface PendingImage extends RunPendingImage {
   mime: string
@@ -109,8 +111,9 @@ export function useWebComposer(opts: {
   const uploading = ref(0)
 
   async function addFile(file: File): Promise<void> {
-    if (file.size > MAX_ATTACHMENT_BYTES) {
-      opts.notice(t('remoteRun.attach.tooLarge', { name: file.name, size: MAX_ATTACHMENT_BYTES / 1024 / 1024 }))
+    const limit = attachmentLimit(file.type)
+    if (file.size > limit) {
+      opts.notice(t('remoteRun.attach.tooLarge', { name: file.name, size: limit / 1024 / 1024 }))
       return
     }
     const key = opts.draftKey.value

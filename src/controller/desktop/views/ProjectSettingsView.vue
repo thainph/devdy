@@ -276,7 +276,8 @@ async function revokeTool(tool: string): Promise<void> {
   report(await props.admin.setToolPerm('reset', tool), t('projectDetail.toastToolRevoked', { tool }))
 }
 
-async function flipTool(tool: string, to: 'allow' | 'deny'): Promise<void> {
+/** Remotely a tool can only lose permission: allowing one is desktop-only. */
+async function flipTool(tool: string, to: 'deny'): Promise<void> {
   report(await props.admin.setToolPerm(to, tool), t('projectDetail.toastToolFlipped', { tool, to }))
 }
 
@@ -540,6 +541,7 @@ const settingsLoading = computed(() => hasAdmin.value && !settings.value)
               :base-branch="settings.worktree_base_branch"
               :setup-cmd="settings.worktree_setup_cmd"
               :worktrees="worktreeRows"
+              :setup-cmd-readonly-note="t('remoteDesktop.projects.setupCmdOnDesktop')"
               @save="saveWorktree"
               @remove="removeWorktree"
             />
@@ -650,13 +652,15 @@ const settingsLoading = computed(() => hasAdmin.value && !settings.value)
                     >
                       <p class="flex-1 min-w-0 text-xs font-mono truncate" :title="tool">{{ tool }}</p>
                       <Badge tone="error" size="xs" class="shrink-0">{{ t('projectDetail.deny') }}</Badge>
-                      <Button variant="ghost" size="xs" class="shrink-0" :title="t('projectDetail.flipToAllow')" @click="flipTool(tool, 'allow')">→ {{ t('projectDetail.allow') }}</Button>
                       <Button variant="destructive-ghost" size="icon-sm" class="shrink-0" :title="t('projectDetail.revoke')" :aria-label="t('projectDetail.revoke')" @click="revokeTool(tool)">
                         <Trash2 class="h-3.5 w-3.5" :stroke-width="1.75" />
                       </Button>
                     </div>
                   </div>
                   <p v-else class="text-meta text-muted-foreground">{{ t('projectDetail.noTools') }}</p>
+                  <p class="mt-2 text-2xs text-muted-foreground" data-allow-desktop-only>
+                    {{ t('remoteDesktop.projects.allowOnDesktop') }}
+                  </p>
                 </div>
               </template>
             </Card>

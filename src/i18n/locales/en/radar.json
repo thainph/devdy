@@ -191,5 +191,12 @@
       "allClosed": "{n} issue closed | {n} issues closed",
       "pace": "Time {time}% · done {done}%"
     }
+  },
+  "fetchError": {
+    "rate_limited": "GitHub's rate limit was hit; try again in a few minutes.",
+    "auth": "the GitHub account for this project was refused (check it in the Devdy desktop app).",
+    "not_found": "the board or repository was not found.",
+    "network": "GitHub could not be reached.",
+    "failed": "the board could not be loaded."
   }
 }

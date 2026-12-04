@@ -71,10 +71,12 @@ test('Add Project: a typed folder, the desktop dialog, then the new project', as
   // Step 1: the folder (no picker on the Host's machine); the Host refuses one outside home.
   const path = dialog(page).getByLabel('Path')
   await expect(path).toBeFocused()
-  await refuse(page, 'project_detect', 'path_outside_home')
+  await refuse(page, 'project_detect', 'path_refused')
   await path.fill('/etc')
   await dialog(page).getByRole('button', { name: 'Continue' }).click()
-  await expect(dialog(page).getByRole('alert')).toHaveText("Only folders inside the Host user's home folder can be added.")
+  await expect(dialog(page).getByRole('alert')).toHaveText(
+    "That folder can't be added from here. It must be an existing git repository inside the Host user's home folder, not a hidden folder or ~/Library. Add other folders in the Devdy desktop app.",
+  )
   await page.evaluate(() => {
     delete (window as unknown as { __controllerFake: Fake }).__controllerFake.refuse.project_detect
   })
@@ -173,11 +175,17 @@ test('project settings: Overview renames, adds / removes repos and edits worktre
   await dialog(page).getByRole('button', { name: 'Remove' }).click()
   await expect.poll(async () => (await sent(page, 'project_repo_remove')).at(-1)).toMatchObject({ item_id: 'r1' })
 
-  // Worktrees: saved on blur when changed; removing one asks first.
+  // Worktrees: the base branch is saved on blur when changed; the setup
+  // command is read-only (desktop-only); removing one asks first.
   const setup = overview.getByPlaceholder('pnpm install')
-  await setup.fill('pnpm i')
-  await setup.blur()
-  await expect.poll(async () => (await sent(page, 'project_worktree_set')).at(-1)?.patch).toEqual({ base_branch: 'main', setup_cmd: 'pnpm i' })
+  await expect(setup).toHaveAttribute('readonly', '')
+  await expect(overview.locator('[data-setup-cmd-note]')).toHaveText(
+    'The setup command runs on the Host for every new worktree, so it can only be changed in the Devdy desktop app.',
+  )
+  const base = overview.getByPlaceholder(/^Default:/)
+  await base.fill('develop')
+  await base.blur()
+  await expect.poll(async () => (await sent(page, 'project_worktree_set')).at(-1)?.patch).toEqual({ base_branch: 'develop', setup_cmd: null })
   await overview.getByRole('button', { name: 'Delete worktree' }).click()
   await dialog(page).getByRole('button', { name: 'Delete' }).click()
   await expect.poll(async () => (await sent(page, 'project_worktree_remove')).at(-1)).toMatchObject({ item_id: 'wt1' })
@@ -221,12 +229,15 @@ test('project settings: board, groups, warnings, conflicts and tool permissions'
   await groups.getByRole('switch').first().click()
   await expect.poll(async () => (await sent(page, 'project_group_set')).at(-1)).toMatchObject({ item_id: 'g1', enabled: false })
 
-  // Tool permissions: flip, revoke, reset all (behind a confirm).
+  // Tool permissions: deny, revoke, reset all (behind a confirm); allowing a
+  // tool is desktop-only, so no "→ Allow" is offered.
   await s.getByRole('button', { name: 'Tool Permissions', exact: true }).click()
   const tools = s.locator('[data-tool-row]')
   await expect(tools).toHaveCount(3)
-  await tools.filter({ hasText: 'WebFetch' }).getByRole('button', { name: /allow/i }).click()
-  await expect.poll(async () => (await sent(page, 'project_tool_perm_set')).at(-1)?.patch).toEqual({ op: 'allow', tool: 'WebFetch' })
+  await expect(tools.filter({ hasText: 'WebFetch' }).getByRole('button', { name: /allow/i })).toHaveCount(0)
+  await expect(s.locator('[data-allow-desktop-only]')).toBeVisible()
+  await tools.filter({ hasText: 'Bash' }).getByRole('button', { name: /deny/i }).click()
+  await expect.poll(async () => (await sent(page, 'project_tool_perm_set')).at(-1)?.patch).toEqual({ op: 'deny', tool: 'Bash' })
   await tools.filter({ hasText: 'Bash' }).getByRole('button', { name: 'Revoke' }).click()
   await expect.poll(async () => (await sent(page, 'project_tool_perm_set')).at(-1)?.patch).toEqual({ op: 'reset', tool: 'Bash' })
   await s.getByRole('button', { name: 'Reset all' }).click()

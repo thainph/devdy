@@ -46,7 +46,7 @@ import type { PaneEmits, PaneProps } from '../panes'
 const props = defineProps<PaneProps>()
 const emit = defineEmits<PaneEmits>()
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const platform = usePlatform()
 const session = useControllerSession()
 const { toast } = useToast()
@@ -209,6 +209,11 @@ const members = computed(() => {
 })
 
 // ── Banners ──────────────────────────────────────────────────────────────────
+/** A refresh failure as the Host sends it: a short code (an older Host sent
+ * the error text, shown as is). */
+function fetchErrorText(code: string): string {
+  return te(`radar.fetchError.${code}`) ? t(`radar.fetchError.${code}`) : code
+}
 type BannerRow = {
   id: string
   tone: 'destructive' | 'warning' | 'info'
@@ -221,7 +226,7 @@ const banners = computed(() => {
   const out: BannerRow[] = []
   for (const p of scopeProjects.value) {
     const err = source.errors.value[p.id]
-    if (err) out.push({ id: `${p.id}:err`, tone: 'destructive', text: t('radar.bannerError', { project: p.name, error: err }), projectId: p.id, retry: canAct.value })
+    if (err) out.push({ id: `${p.id}:err`, tone: 'destructive', text: t('radar.bannerError', { project: p.name, error: fetchErrorText(err) }), projectId: p.id, retry: canAct.value })
     const info = boardInfo.value.get(p.id)
     if (info && !info.deadline_mapped) out.push({ id: `${p.id}:dl`, tone: 'warning', text: t('radar.bannerNoBoard', { project: p.name }), projectId: p.id, settings: true })
     const board = source.boardOf(p.id)

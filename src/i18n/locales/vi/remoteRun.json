@@ -38,6 +38,7 @@
     "tooLarge": "{name} lớn hơn {size} MB.",
     "uploadFailed": "Không đính kèm được {name}: {error}",
     "notImage": "{name} không phải ảnh: chỉ đính kèm được PNG, JPEG, GIF hoặc WebP.",
-    "label": "Đính kèm file"
+    "label": "Đính kèm file",
+    "limits": "Đính kèm tệp (tối đa {image} MB mỗi ảnh, {file} MB mỗi tệp khác)"
   }
 }

@@ -11,6 +11,8 @@ import { focusErrorCode } from '@/lib/remoteFocus'
 const DATA_ERRORS = new Set([
   'not_connected', 'connection_lost', 'host_ack_timeout', 'not_found', 'malformed',
   'rate_limited', 'action_not_allowed', 'failed', 'load_timeout',
+  // Refused by the Host's Remote Control policy / limits.
+  'desktop_only', 'upload_quota',
 ])
 
 export function useControllerErrors() {

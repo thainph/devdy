@@ -61,6 +61,9 @@ defineProps<{
   accountDisabled?: boolean
   accountTitle?: string
   permissionOptions: RunSelectOption[]
+  /** The attach button's tooltip (the Remote web adds its size limits);
+   * unset: the desktop's. */
+  attachTitle?: string
 }>()
 
 const text = defineModel<string>({ required: true })
@@ -221,8 +224,8 @@ defineExpose({ textareaEl, settingsRoot })
             size="icon"
             class="shrink-0"
             :disabled="sending"
-            :title="t('run.attachFile')"
-            :aria-label="t('run.attachFile')"
+            :title="attachTitle ?? t('run.attachFile')"
+            :aria-label="attachTitle ?? t('run.attachFile')"
             @click="emit('attach')"
           >
             <Paperclip class="h-3.5 w-3.5" :stroke-width="1.75" />

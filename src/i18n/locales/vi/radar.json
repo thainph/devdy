@@ -191,5 +191,12 @@
       "allClosed": "{n} issue đã đóng",
       "pace": "Thời gian {time}% · xong {done}%"
     }
+  },
+  "fetchError": {
+    "rate_limited": "đã chạm giới hạn gọi GitHub; hãy thử lại sau vài phút.",
+    "auth": "tài khoản GitHub của dự án bị từ chối (kiểm tra trong ứng dụng Devdy trên máy tính).",
+    "not_found": "không tìm thấy board hoặc repository.",
+    "network": "không kết nối được tới GitHub.",
+    "failed": "không tải được board."
   }
 }

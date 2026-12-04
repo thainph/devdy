@@ -119,6 +119,18 @@ export function isSendableImage(mime: string): boolean {
   return SENDABLE_IMAGE_TYPES.includes(mime.toLowerCase())
 }
 
+/** Biggest image a turn may carry (the phone composer's limit). */
+export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+/** Biggest non-image file uploaded to the Host first (`MAX_UPLOAD_BYTES` in
+ * src-tauri/src/remote/uploads.rs: what fits one sealed WebSocket message). */
+export const MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+
+/** The largest size a file of type `mime` may have: images go with the turn,
+ * other files are uploaded to the Host first. */
+export function attachmentLimit(mime: string): number {
+  return isSendableImage(mime) ? MAX_ATTACHMENT_BYTES : MAX_UPLOAD_BYTES
+}
+
 /** One account of the quota context, as {@link runOverBudget} reads it. */
 export interface BudgetAccount {
   key: string

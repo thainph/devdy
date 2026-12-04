@@ -10,6 +10,9 @@ import {
   slashQuery,
   turnMentions,
   isSendableImage,
+  attachmentLimit,
+  MAX_ATTACHMENT_BYTES,
+  MAX_UPLOAD_BYTES,
   webAllowAlways,
   wireDecision,
 } from '../remoteDesktop/runComposer.ts'
@@ -99,4 +102,13 @@ test('attached files go in as their Host paths, like the desktop composePrompt',
     'Read this\n\nAttached files:\n- `/p/.devdy/uploads/a/spec.pdf`',
   )
   assert.equal(composeFilePrompt('', ['/x', '/y'], 'Files:'), 'Files:\n- `/x`\n- `/y`')
+})
+
+test('attachmentLimit: images go with the turn (10 MB), other files are uploaded (8 MB, the Host cap)', () => {
+  assert.equal(attachmentLimit('image/png'), MAX_ATTACHMENT_BYTES)
+  assert.equal(attachmentLimit('IMAGE/JPEG'), 10 * 1024 * 1024)
+  assert.equal(attachmentLimit('application/pdf'), MAX_UPLOAD_BYTES)
+  assert.equal(attachmentLimit(''), 8 * 1024 * 1024)
+  // An SVG is not sent as an image block: uploaded, so the smaller cap.
+  assert.equal(attachmentLimit('image/svg+xml'), MAX_UPLOAD_BYTES)
 })

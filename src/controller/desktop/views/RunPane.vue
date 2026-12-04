@@ -85,7 +85,7 @@ import { createCaptureSource } from '../sources/capture'
 import { createRunSource } from '../sources/run'
 import { createWorkerSource } from '../sources/workers'
 import { useSurfaceRouter } from '../surfaceRouter'
-import { useWebComposer } from '../useWebComposer'
+import { MAX_ATTACHMENT_BYTES, MAX_UPLOAD_BYTES, useWebComposer } from '../useWebComposer'
 import WebFileViewer from '../WebFileViewer.vue'
 import WebTodoCaptureModal from '../WebTodoCaptureModal.vue'
 import WebWorkerSidePanel from './WebWorkerSidePanel.vue'
@@ -524,6 +524,13 @@ function uploadFile(name: string, data: string): Promise<string | null> {
     }
   })
 }
+/** The attach button names the limits (images go with the turn, other files
+ * are uploaded to the Host first). */
+const attachTitle = computed(() =>
+  has('file_upload')
+    ? t('remoteRun.attach.limits', { image: MAX_ATTACHMENT_BYTES / 1024 / 1024, file: MAX_UPLOAD_BYTES / 1024 / 1024 })
+    : undefined,
+)
 composer.bindSettingsRoot(() => composerRef.value?.settingsRoot ?? null)
 
 const status = computed(() => source.status.value ?? (runId.value ? '' : 'fetched'))
@@ -1340,6 +1347,7 @@ function newSession(): void {
           v-model:slash-index="composer.slashIndex.value"
           v-model:mention-index="composer.mentionIndex.value"
           v-model:permission-mode="permissionMode"
+          :attach-title="attachTitle"
           :placeholder="placeholder"
           :sending="source.sending.value"
           :status="status"

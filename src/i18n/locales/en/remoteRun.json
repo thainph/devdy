@@ -38,6 +38,7 @@
     "tooLarge": "{name} is larger than {size} MB.",
     "uploadFailed": "Could not attach {name}: {error}",
     "notImage": "{name} is not an image: only PNG, JPEG, GIF or WebP can be attached.",
-    "label": "Attach files"
+    "label": "Attach files",
+    "limits": "Attach files (up to {image} MB per image, {file} MB per other file)"
   }
 }

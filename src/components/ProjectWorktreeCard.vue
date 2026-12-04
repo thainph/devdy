@@ -18,6 +18,9 @@ const props = defineProps<{
   baseBranch: string | null
   setupCmd: string | null
   worktrees: WorktreeRow[]
+  /** Set: the setup command is shown read-only with this note (Remote
+   * Control edits it on the desktop only). Unset: editable (the desktop). */
+  setupCmdReadonlyNote?: string
 }>()
 
 const emit = defineEmits<{
@@ -55,8 +58,17 @@ function save() {
     </div>
     <div class="space-y-1.5">
       <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('projectDetail.worktrees.setupCmd') }}</label>
-      <Input v-model="setupCmd" size="sm" class="font-mono" placeholder="pnpm install" @blur="save" />
+      <Input
+        v-model="setupCmd"
+        size="sm"
+        class="font-mono"
+        placeholder="pnpm install"
+        :readonly="!!setupCmdReadonlyNote"
+        data-setup-cmd
+        @blur="save"
+      />
       <p class="text-meta text-muted-foreground">{{ t('projectDetail.worktrees.setupCmdHint') }}</p>
+      <p v-if="setupCmdReadonlyNote" class="text-meta text-muted-foreground" data-setup-cmd-note>{{ setupCmdReadonlyNote }}</p>
     </div>
     <div v-if="worktrees.length" class="border-t border-border/60 pt-3 space-y-1.5">
       <div
