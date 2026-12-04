@@ -1885,7 +1885,7 @@ export type HandoffAction = 'handoff_run'
 export type RadarAction = 'radar_list'
 
 /** GitHub Mentions (a Controller that advertised FEATURE_MENTIONS). Owner: T4. */
-export type MentionsAction = 'mentions_list' | 'mentions_refresh' | 'mention_check_start' | 'mention_dismiss' | 'mention_mark_read'
+export type MentionsAction = 'mentions_list' | 'mentions_refresh' | 'mention_check_start' | 'mention_dismiss'
 
 /** Slack Threads (a Controller that advertised FEATURE_SLACK). Owner: T5. */
 export type SlackAction =
