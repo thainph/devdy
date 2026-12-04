@@ -220,7 +220,7 @@ test('the file pane stops its spinner when its path goes away mid-read', async (
 
 // ── #6b: the pending pill on a worker's prompt ────────────────────────────────
 
-test("the pending pill brings a worker's hidden card forward in its conductor's session", async ({ page }) => {
+test("the pending pill brings a worker's hidden card forward", async ({ page }) => {
   await prepare(page, { token: true })
   await page.setViewportSize(WIDE)
   await page.goto('/controller.html?fixture=default&layout=desktop#/projects')
@@ -237,9 +237,9 @@ test("the pending pill brings a worker's hidden card forward in its conductor's 
   await expect(corner(page).getByText('ls -la /tmp/worker')).toHaveCount(0)
 
   await pill.click()
-  await expect(leftPane(page).locator('[data-pane-key="run"]')).toBeVisible()
-  expect(new URL(page.url()).hash).toBe('#/p/proj-demo/run/run-alpha')
+  // As on the desktop: the card comes back to the front; the screen stays.
   await expect(corner(page).getByText('ls -la /tmp/worker').first()).toBeVisible()
+  expect(new URL(page.url()).hash).toBe('#/projects')
 })
 
 // ── #6 / #17: composer attachments ────────────────────────────────────────────

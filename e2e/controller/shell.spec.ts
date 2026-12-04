@@ -185,12 +185,12 @@ test('⌃⌘S hides the sidebar, ⌘. is Focus mode (Esc leaves it)', async ({ p
   await expect(tabStrip(page)).toBeVisible()
 })
 
-test('the pending pill opens the waiting session in its project tab', async ({ page }) => {
+test('the pending pill brings the front card forward, as on the desktop (no navigation)', async ({ page }) => {
   await open(page, '#/dashboard')
   await tabStrip(page).getByRole('button', { name: /waiting/i }).click()
-  await expect.poll(() => new URL(page.url()).hash).toBe('#/p/proj-demo/run/run-alpha')
-  // The project tab carries the prompt count.
-  await expect(tab(page, 'demo-app')).toContainText('1')
+  // The prompt is answered in its card: the keyboard goes there, the screen stays.
+  await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('[role="dialog"]'))).toBe(true)
+  expect(new URL(page.url()).hash).toBe('#/dashboard')
 })
 
 test('a reconnect re-pulls what the shell shows', async ({ page }) => {
