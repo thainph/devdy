@@ -75,3 +75,28 @@ test('only PNG / JPEG / GIF / WebP go with a turn', () => {
   for (const mime of ['application/pdf', 'application/zip', 'image/svg+xml', 'image/heic', 'text/plain', ''])
     assert.equal(isSendableImage(mime), false, mime)
 })
+
+test('budget preflight: reads the account the turn runs on', async () => {
+  const { runOverBudget } = await import('../remoteDesktop/runComposer.ts')
+  const accounts = [
+    { key: 'claude:a1', engine: 'claude', active: false, tone: 'ok' },
+    { key: 'claude:a2', engine: 'claude', active: true, tone: 'over' },
+    { key: 'codex', engine: 'codex', active: false, tone: 'warning' },
+  ]
+  assert.equal(runOverBudget(accounts, 'claude', ''), true, 'the account in use')
+  assert.equal(runOverBudget(accounts, 'claude', 'a1'), false, 'the picked account wins')
+  assert.equal(runOverBudget(accounts, 'codex', 'a2'), false, 'codex has its own window')
+  assert.equal(runOverBudget([{ key: 'codex', engine: 'codex', active: true, tone: 'over' }], 'codex', ''), true)
+  assert.equal(runOverBudget([], 'claude', ''), false, 'no numbers: never blocks')
+  assert.equal(runOverBudget([{ key: 'claude', engine: 'claude', active: false, tone: 'over' }], '', ''), true, 'an older Host: the one Claude row')
+})
+
+test('attached files go in as their Host paths, like the desktop composePrompt', async () => {
+  const { composeFilePrompt } = await import('../remoteDesktop/runComposer.ts')
+  assert.equal(composeFilePrompt('Read this', [], 'Attached files:'), 'Read this')
+  assert.equal(
+    composeFilePrompt('Read this', ['/p/.devdy/uploads/a/spec.pdf'], 'Attached files:'),
+    'Read this\n\nAttached files:\n- `/p/.devdy/uploads/a/spec.pdf`',
+  )
+  assert.equal(composeFilePrompt('', ['/x', '/y'], 'Files:'), 'Files:\n- `/x`\n- `/y`')
+})
