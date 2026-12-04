@@ -16,11 +16,11 @@ function fakeSend() {
   return { sent, send }
 }
 
-test('focus_settings parses; the removed Focus board / AI payloads do not', () => {
+test('focus_settings parses; the removed Focus board payload does not', () => {
   assert.equal(parseStreamPayload({ kind: 'focus_settings', settings: DEFAULT_FOCUS_SETTINGS }).settings.work_start, '09:00')
   assert.equal(parseStreamPayload({ kind: 'focus_settings', settings: { work_start: 1 } }), null)
   assert.equal(parseStreamPayload({ kind: 'focus_board', board: { now: 'n', items: [], top: [] } }), null)
-  assert.equal(parseStreamPayload({ kind: 'focus_ai_result', request_id: 'r', ai_kind: 'suggest', ok: false, error: 'x' }), null)
+  // focus_ai_result is back for the web Todos AI (remoteItemsWire.test.mjs).
 })
 
 test('command builders', () => {
