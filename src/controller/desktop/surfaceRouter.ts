@@ -63,6 +63,9 @@ export interface SurfaceRouter {
   openSession: (runId: string, projectId?: string) => void
   /** Show a surface or web page. */
   openSurface: (kind: SurfaceKind | WebPageKind, params?: SurfaceParams) => void
+  /** Re-point the surface `shown` (on screen in either half) at `params` in
+   * place: its tab keeps its place and half, the URL is replaced, not pushed. */
+  setParams: (shown: SurfaceRef, params: SurfaceParams) => void
   setFocused: (pane: PaneSide) => void
   /** The component that renders `ref` (its pane, or a placeholder). */
   resolve: (ref: SurfaceRef) => Component
@@ -411,6 +414,14 @@ export function createSurfaceRouter(projectOf: (runId: string) => string | undef
     },
     openSurface(kind, params = {}) {
       open(isWebPage(kind) ? { kind: 'page', page: kind } : { kind: 'surface', surface: kind, params })
+    },
+    setParams(shown, params) {
+      if (shown.kind !== 'surface') return
+      const r: SurfaceRef = { kind: 'surface', surface: shown.surface, params }
+      // Same tab (files are keyed by their path: those are opened, not re-pointed).
+      if (surfaceRefKey(r) !== surfaceRefKey(shown)) return
+      register(r)
+      if (sameSurface(left.value, shown)) setLeft(r, true)
     },
     setFocused(pane) {
       tabs.focusedPane = pane

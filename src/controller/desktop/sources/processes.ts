@@ -3,11 +3,12 @@
  * Backed by the controller session's onFrame('process_list', …) and
  * list/kill/cleanup commands. Auto-refresh is started by the pane.
  */
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, type ComputedRef } from 'vue'
 import type { ProcessesSource } from '@/lib/ports/index'
 import type { RemoteProcEntry } from '@/lib/remoteProcs'
 import {
   FEATURE_PROCESSES,
+  FEATURE_PROCESSES_V2,
   hostHas,
   killProcessCmd,
   killPidCmd,
@@ -16,7 +17,7 @@ import {
 } from '../../protocol'
 import { useControllerSession } from '../../session'
 
-export function createProcessesSource(): ProcessesSource {
+export function createProcessesSource(): ProcessesSource & { canManage: ComputedRef<boolean> } {
   const session = useControllerSession()
   const { send, onFrame, hostFeatures } = session
 
@@ -43,6 +44,8 @@ export function createProcessesSource(): ProcessesSource {
   function available(): boolean {
     return hostHas(hostFeatures.value, FEATURE_PROCESSES)
   }
+  /** Single-pid stop and leftover cleanup need `processes_v2` (an older Host refuses them). */
+  const canManage = computed(() => available() && hostHas(hostFeatures.value, FEATURE_PROCESSES_V2))
 
   function refresh(): void {
     if (!available()) return
@@ -64,7 +67,7 @@ export function createProcessesSource(): ProcessesSource {
   }
 
   async function killPid(pid: number): Promise<void> {
-    if (!available()) return
+    if (!canManage.value) return
     const [ok, reason] = await new Promise<[boolean, string | null | undefined]>((resolve) => {
       const sent = send(killPidCmd(pid), (accepted, r) => resolve([accepted, r]))
       if (!sent) resolve([false, 'connection_lost'])
@@ -73,7 +76,7 @@ export function createProcessesSource(): ProcessesSource {
   }
 
   async function cleanupLeftovers(ids: string[]): Promise<void> {
-    if (!available() || ids.length === 0) return
+    if (!canManage.value || ids.length === 0) return
     const [ok, reason] = await new Promise<[boolean, string | null | undefined]>((resolve) => {
       const sent = send(cleanupLeftoversCmd(ids), (accepted, r) => resolve([accepted, r]))
       if (!sent) resolve([false, 'connection_lost'])
@@ -93,5 +96,6 @@ export function createProcessesSource(): ProcessesSource {
     killEntry,
     killPid,
     cleanupLeftovers,
+    canManage,
   }
 }

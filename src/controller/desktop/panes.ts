@@ -31,6 +31,9 @@ export type PaneEmits = {
   'open-session': [runId: string, projectId?: string]
   /** Show a surface or web page. */
   'open-surface': [kind: SurfaceKind | WebPageKind, params?: SurfaceParams]
+  /** Re-point this pane's own surface at new params in place (the item picked in
+   * a list), so a reload or a restored tab shows it again. No history entry. */
+  'set-params': [params: SurfaceParams]
 }
 
 export const PANES: Partial<Record<PaneKey, () => Promise<Component | { default: Component }>>> = {

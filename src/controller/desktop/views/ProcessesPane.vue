@@ -35,6 +35,8 @@ const { confirm } = useConfirm()
 const { toast } = useToast()
 
 const source = createProcessesSource()
+/** The Host stops single pids and cleans up leftovers (`processes_v2`), as on the phone. */
+const canManage = source.canManage
 
 // Map wire entries to BgEntry for existing UI components.
 const bgEntries = computed(() => source.entries.value.map(remoteEntryToBg))
@@ -209,7 +211,7 @@ function openSession(e: ReturnType<typeof remoteEntryToBg>) {
           <RefreshCw class="h-3.5 w-3.5" :stroke-width="1.75" />
         </Button>
         <PageHeaderButton
-          v-if="strays.length > 0"
+          v-if="canManage && strays.length > 0"
           variant="destructive"
           :label="t('processes.stopAllLeftovers')"
           :disabled="bulkBusy"
@@ -305,6 +307,7 @@ function openSession(e: ReturnType<typeof remoteEntryToBg>) {
                   :rss-max="rssMax"
                   :busy="busy.has(e.id) || bulkBusy"
                   :can-force="false"
+                  :can-kill-pid="canManage"
                   @stop="stopEntry(e)"
                   @open="openSession(e)"
                   @kill-pid="(pid) => killPid(e, pid)"

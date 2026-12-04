@@ -3,8 +3,11 @@
 // SlackThreadPane over the controller's slackStore. Rename, project,
 // re-translate, refresh and replies go to the Host; what the web cannot do
 // (add, delete, linked sessions, customers, reply translation) is not shown.
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { RotateCw, Slack } from 'lucide-vue-next'
+import { Button } from '@/components/ui'
+import DetailEmpty from '@/components/listDetail/DetailEmpty.vue'
 import { usePlatform } from '@/lib/platform'
 import { provideListPane } from '@/composables/useListPane'
 import { useToast } from '@/composables/useToast'
@@ -18,12 +21,13 @@ import {
 import { projectOptions as allProjectOptions, projectOptionsForIds } from '@/lib/projectOptions'
 import SlackSidebar from '@/components/slack/SlackSidebar.vue'
 import SlackThreadPane from '@/components/slack/SlackThreadPane.vue'
+import { FEATURE_SLACK_ACTIONS, hostHas } from '../../protocol'
 import { useControllerSession } from '../../session'
 import { createSlackSource } from '../sources/slack'
 import type { PaneProps, PaneEmits } from '../panes'
 
-defineProps<PaneProps>()
-defineEmits<PaneEmits>()
+const props = defineProps<PaneProps>()
+const emit = defineEmits<PaneEmits>()
 
 provideListPane('slack', { autoHide: true })
 
@@ -50,7 +54,7 @@ const visibleThreads = computed(() => {
 
 const activityCounts = computed(() => slackActivityCounts(threads.value, listView.value))
 const emptyStore = computed(() => threads.value.length === 0)
-const errorLine = computed(() => slackStore.state.error ?? (slackStore.state.loadFailed ? t('common.loadFailed') : null))
+const errorLine = computed(() => slackStore.state.error ?? (slackStore.state.loadFailed ? t('controller.data.loadFailed') : null))
 
 const projectName = (id: string) => runStore.state.projectList.find((p) => p.id === id)?.name
 
@@ -63,6 +67,8 @@ const filterOptions = computed(() => {
   return projectOptionsForIds(ids, projectName)
 })
 const pickerOptions = computed(() => allProjectOptions(runStore.state.projectList))
+/** Rename, project and re-translate need `slack_actions` (an older Host refuses them), as on the phone. */
+const canAct = computed(() => hostHas(session.hostFeatures.value, FEATURE_SLACK_ACTIONS))
 
 // ── Detail state ─────────────────────────────────────────────────────────────
 
@@ -78,9 +84,20 @@ function select(id: string) {
   slackStore.get(id)
 }
 
+/** The detail side with no thread to show: loading the picked one, its load
+ * failed, the list failed, or nothing picked yet. Always offers the list back. */
+const emptyRetry = computed(
+  () => (!!slackStore.state.detailId && slackStore.state.detailFailed) || slackStore.state.loadFailed,
+)
+const emptyText = computed(() => {
+  if (emptyRetry.value) return t('controller.data.loadFailed')
+  if (slackStore.state.detailId) return t('common.loading')
+  return t('slackThread.noSelection')
+})
+
 /** A refused action: the store has already put it into words. */
 function refused() {
-  toast.error(slackStore.state.error ?? t('common.unknownError'))
+  toast.error(slackStore.state.error ?? t('controller.data.errors.failed'))
 }
 
 async function commitRename(title: string) {
@@ -117,8 +134,24 @@ async function copyId() {
 
 /** Rejects on a refusal, so the composer keeps the draft and shows why. */
 async function onSend(threadId: string, text: string): Promise<void> {
-  if (!(await slackStore.reply(threadId, text))) throw new Error(slackStore.state.error ?? t('common.unknownError'))
+  if (!(await slackStore.reply(threadId, text))) throw new Error(slackStore.state.error ?? t('controller.data.errors.failed'))
 }
+
+/** The thread the surface asks for (`?id=`: a reload, a restored tab). */
+const surfaceId = computed(() => {
+  const id = props.surface.kind === 'surface' ? props.surface.params?.id : undefined
+  return typeof id === 'string' && id ? id : null
+})
+
+// The picked thread goes into the surface params (and the URL), so a reload
+// keeps it.
+watch(
+  () => slackStore.state.detailId,
+  (id) => {
+    if (!id || id === surfaceId.value || props.surface.kind !== 'surface') return
+    emit('set-params', { ...props.surface.params, id })
+  },
+)
 
 // ── Load ─────────────────────────────────────────────────────────────────────
 
@@ -127,6 +160,13 @@ onMounted(() => {
     slackStore.load()
   }
 })
+watch(
+  surfaceId,
+  (id) => {
+    if (id && id !== slackStore.state.detailId) select(id)
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
@@ -160,10 +200,12 @@ onMounted(() => {
       :renaming="renaming"
       :refreshing="slackStore.state.detailRefreshing"
       :copied-id="copiedId"
-      :project-options="pickerOptions"
+      :project-options="canAct ? pickerOptions : undefined"
       :customer-mgr="null"
       :on-send="onSend"
+      :can-rename="canAct"
       :can-delete="false"
+      :can-retranslate="canAct"
       :show-sessions="false"
       @start-rename="renaming = true"
       @commit-rename="commitRename"
@@ -176,8 +218,17 @@ onMounted(() => {
       @set-project="setProject"
     />
 
-    <div v-else-if="!slackStore.state.loadFailed" class="flex flex-1 items-center justify-center">
-      <p class="text-sm text-muted-foreground">{{ t('slackThread.noSelection') }}</p>
-    </div>
+    <DetailEmpty v-else :icon="Slack" :text="emptyText">
+      <Button
+        v-if="emptyRetry"
+        variant="outline"
+        size="xs"
+        class="mt-2"
+        @click="slackStore.state.detailId ? slackStore.get(slackStore.state.detailId) : slackStore.load()"
+      >
+        <RotateCw class="h-3 w-3" :stroke-width="1.75" />
+        {{ t('slackThread.banner.retry') }}
+      </Button>
+    </DetailEmpty>
   </div>
 </template>

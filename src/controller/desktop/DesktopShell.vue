@@ -30,6 +30,7 @@ import { entryLabel } from '@/lib/tabMeta'
 import { activityRank, sortByActivity } from '@/lib/tabSort'
 import { tabEntryKey, type TabColor, type TabEntry } from '@/lib/workspaceState'
 import { runIdOf } from '@/lib/remoteDesktop/surfaceHash'
+import type { SurfaceParams } from '@/lib/surfaces'
 import type { WebCommand } from '@/lib/shortcutsWeb'
 import { useUILayoutStore } from '@/stores/uiLayout'
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
@@ -286,6 +287,7 @@ const CONNECTION_DOT = { ok: 'bg-success', wait: 'bg-warning', down: 'bg-destruc
                 :focused="router.focused.value === 'left'"
                 @open-session="router.openSession"
                 @open-surface="router.openSurface"
+                @set-params="(p: SurfaceParams) => router.setParams(router.left.value, p)"
               />
             </template>
             <template #right>
@@ -297,6 +299,7 @@ const CONNECTION_DOT = { ok: 'bg-success', wait: 'bg-warning', down: 'bg-destruc
                 :focused="router.focused.value === 'right'"
                 @open-session="router.openSession"
                 @open-surface="router.openSurface"
+                @set-params="(p: SurfaceParams) => router.right.value && router.setParams(router.right.value, p)"
               />
               <div
                 v-else-if="router.isSplit.value"

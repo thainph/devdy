@@ -6,7 +6,13 @@ import ItemsPaneBody from './ItemsPaneBody.vue'
 import type { PaneProps, PaneEmits } from '../panes'
 
 const props = defineProps<PaneProps>()
-defineEmits<PaneEmits>()
+const emit = defineEmits<PaneEmits>()
+
+/** The picked item goes into the surface params (and the URL): a reload keeps it. */
+function onSelect(id: string): void {
+  if (props.surface.kind !== 'surface' || id === selectId.value) return
+  emit('set-params', { ...props.surface.params, id })
+}
 
 const kind = computed<'note' | 'todo'>(() =>
   props.surface.kind === 'surface' && props.surface.surface === 'notes' ? 'note' : 'todo',
@@ -18,5 +24,5 @@ const selectId = computed(() => {
 </script>
 
 <template>
-  <ItemsPaneBody :key="kind" :kind="kind" :select-id="selectId" />
+  <ItemsPaneBody :key="kind" :kind="kind" :select-id="selectId" @select="onSelect" />
 </template>

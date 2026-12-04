@@ -4,8 +4,10 @@
 // text save through saveTodo / saveNote; what the web cannot do (new items,
 // delete, linked sessions, start with AI, secret notes, reorder) is not shown.
 // A note edits only once its full text has loaded — the list carries previews.
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { ListTodo, StickyNote } from 'lucide-vue-next'
+import DetailEmpty from '@/components/listDetail/DetailEmpty.vue'
 import { provideListPane } from '@/composables/useListPane'
 import { useToast } from '@/composables/useToast'
 import {
@@ -30,6 +32,8 @@ const props = defineProps<{
   /** Open this item first (the surface's `id` param). */
   selectId: string | null
 }>()
+/** The item picked in the list (for the surface params / URL). */
+const emit = defineEmits<{ select: [id: string] }>()
 
 provideListPane(props.kind === 'note' ? 'notes' : 'todos', { autoHide: true })
 
@@ -59,7 +63,7 @@ const listView = ref<ItemListView>(defaultItemListView(props.kind))
 const statusCounts = computed(() => itemStatusCounts(props.kind, allRows.value, listView.value, null))
 const emptyStore = computed(() => allRows.value.length === 0)
 const errorLine = computed(() =>
-  dataStore.state.error ?? (dataStore.state.failed.todos || dataStore.state.failed.notes ? t('common.loadFailed') : null),
+  dataStore.state.error ?? (dataStore.state.failed.todos || dataStore.state.failed.notes ? t('controller.data.loadFailed') : null),
 )
 
 /** Projects of the filter menu: those with items, plus the one filtered on. */
@@ -100,6 +104,7 @@ function select(id: string) {
   editing.value = false
   renaming.value = false
   if (isNote) dataStore.loadNote(id)
+  emit('select', id)
 }
 
 // ── Edit ─────────────────────────────────────────────────────────────────────
@@ -118,7 +123,7 @@ function startRename() {
   if (editable.value) renaming.value = true
 }
 
-const failed = () => dataStore.state.error ?? t('common.unknownError')
+const failed = () => dataStore.state.error ?? t('controller.data.errors.failed')
 
 async function itemSaveFn(title: string, content: string): Promise<string | null> {
   if (fullNote.value) {
@@ -176,8 +181,16 @@ onMounted(() => {
   const failedLoad = isNote ? dataStore.state.failed.notes : dataStore.state.failed.todos
   const list = isNote ? dataStore.state.notes : dataStore.state.todos
   if (list === null && !failedLoad) reload()
-  if (props.selectId) select(props.selectId)
 })
+// The surface's `id`: on open, and when the open tab is re-pointed (a session's
+// linked todo, Back / Forward).
+watch(
+  () => props.selectId,
+  (id) => {
+    if (id) select(id)
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
@@ -239,10 +252,10 @@ onMounted(() => {
       />
     </section>
 
-    <div v-else class="flex flex-1 items-center justify-center">
-      <p class="text-sm text-muted-foreground">
-        {{ isNote ? t('item.noSelectionNote') : t('item.noSelectionTodo') }}
-      </p>
-    </div>
+    <DetailEmpty
+      v-else
+      :icon="isNote ? StickyNote : ListTodo"
+      :text="isNote ? t('item.noSelectionNote') : t('item.noSelectionTodo')"
+    />
   </div>
 </template>
