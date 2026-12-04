@@ -510,6 +510,18 @@ pub enum StreamPayload {
     TodoList { todos: Vec<TodoInfo> },
     /// The Focus settings ([`FEATURE_FOCUS`]), as stored (normalised).
     FocusSettings { settings: serde_json::Value },
+    /// The answer to a `focus_ai_suggest` ([`FEATURE_FOCUS_AI`]), matched by
+    /// `request_id`: the suggestion when `ok`, else a short `error` code.
+    FocusAiResult {
+        request_id: String,
+        /// `suggest`.
+        ai_kind: String,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Notes matching a `note_list` / `note_search`, echoing the filter so the
     /// Controller can drop a stale reply. Title + a short preview only; the
     /// editor fetches the full note with `note_get`.
@@ -1544,6 +1556,12 @@ pub const FEATURE_SLACK_LIVE: &str = "slack_live";
 /// (`project_id` without `run_id`, for a note / todo's relative links).
 pub const FEATURE_ITEMS_V2: &str = "items_v2";
 
+/// What this Host advertises (no client flag needed) for the web Todos AI:
+/// `todo_start_ai` (🚀 Start with AI) and `focus_ai_suggest` /
+/// `focus_ai_cancel` (✨ Suggest, answered by a `focus_ai_result`). They are
+/// Focus actions: the client must advertise `data` and `focus`.
+pub const FEATURE_FOCUS_AI: &str = "focus_ai";
+
 /// What this Host advertises in `session_token.host_features`: the data
 /// screens, the Inbox's `list_pending`, Always (`allow_always` /
 /// `deny_always`) from a Controller, Web Push, the Focus settings and the PR
@@ -1553,8 +1571,9 @@ pub const FEATURE_ITEMS_V2: &str = "items_v2";
 /// compact dashboard and background-process management (with the Slack thread
 /// actions and the richer process list), linked sessions, the mention
 /// actions, the PR inbox's reviewed-elsewhere list, the inbox settings and
-/// the Slack window parity (with its images) and the Notes / Todos extras.
-pub const HOST_FEATURES: [&str; 27] = [
+/// the Slack window parity (with its images), the Notes / Todos extras and
+/// the todo AI.
+pub const HOST_FEATURES: [&str; 28] = [
     "data",
     "inbox",
     "remember",
@@ -1582,6 +1601,7 @@ pub const HOST_FEATURES: [&str; 27] = [
     FEATURE_SLACK_PARITY,
     FEATURE_SLACK_FILES,
     FEATURE_ITEMS_V2,
+    FEATURE_FOCUS_AI,
 ];
 
 /// Host feature: `request_history` / `open_run` accept a [`HistoryCursor`] and
@@ -2073,7 +2093,8 @@ mod tests {
                 "inbox_settings",
                 "slack_parity",
                 "slack_files",
-                "items_v2"
+                "items_v2",
+                "focus_ai"
             ])
         );
     }

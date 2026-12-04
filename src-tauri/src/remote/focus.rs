@@ -1,5 +1,6 @@
 //! Remote Control Focus actions — the Focus settings (working hours &
-//! reminders) — plus the live todo list.
+//! reminders), and the todo AI of the web Todos pane (🚀 Start with AI, ✨
+//! Suggest in "+ Todo"; host feature `focus_ai`) — plus the live todo list.
 //!
 //! Only reached for a Controller that advertised both
 //! [`FEATURE_DATA`](crate::remote::protocol::FEATURE_DATA) and
@@ -10,17 +11,29 @@
 //!
 //! Failures only ever put a short code on the wire ([`error_code`]); every
 //! outcome is audited exactly once.
+//!
+//! The AI actions were dropped with the phone's Focus tab (a product call, not
+//! a safety one) and come back for the web desktop layout, narrower: Start with
+//! AI never makes a worktree, needs a Controller that browses every run
+//! (`multi_run`) and is deduplicated by `client_msg_id` (a re-send after a lost
+//! ack does not open a second session); Suggest answers later with a
+//! `focus_ai_result` carrying the suggestion or a short code, and a Controller
+//! can only cancel its own requests (namespaced ids). Neither sends the source
+//! content, the prompt or the engine's raw answer.
 
+use crate::commands::focus_ai::{self, FocusAiState};
 use crate::focus::settings::{self as focus_settings, FocusSettings};
 use crate::remote::audit;
-use crate::remote::command::RejectReason;
-use crate::remote::data;
-use crate::remote::handler::{accept, command_ack, reject, send_payload, HandlerCtx};
+use crate::remote::command::{MessageClaim, RejectReason};
+use crate::remote::data::{self, optional_id, source_url, valid_id, MAX_TODO_TEXT};
+use crate::remote::handler::{
+    accept, command_ack, command_ack_for, message_claim_as, reject, send_payload, ClaimResult, HandlerCtx,
+};
 use crate::remote::protocol::{CmdPayload, StreamPayload};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Listener};
+use tauri::{AppHandle, Listener, Manager};
 
 /// Longest error code put on the wire.
 const MAX_CODE_LEN: usize = 40;
@@ -141,18 +154,36 @@ fn failed(e: String) -> Failure {
 
 type FocusResult = Result<(), Failure>;
 
+/// The id a Controller's AI request runs under in [`FocusAiState`]:
+/// namespaced, so a Controller can only ever cancel its own requests.
+fn engine_request_id(request_id: &str) -> String {
+    format!("remote:{request_id}")
+}
+
 /// Run one Focus action (already allow-listed, rate-limited and flag-gated).
 pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) {
     let action = cmd.action.as_str();
+    if action == "todo_start_ai" {
+        // Acks with the new run, deduplicated by `client_msg_id`.
+        return start_ai(ctx, cmd).await;
+    }
     let result = match action {
         "focus_settings_get" => settings_get(ctx).await,
         "focus_settings_set" => settings_set(ctx, cmd).await,
+        "focus_ai_suggest" => ai_suggest(ctx, cmd).await,
+        "focus_ai_cancel" => ai_cancel(ctx, cmd).await,
         _ => Err(Failure::Rejected(RejectReason::NotAllowed)),
     };
+    finish(ctx, cmd, result.map(|()| None)).await;
+}
+
+/// Audit once and ack; `Ok(Some(run))` names the run an action created.
+async fn finish(ctx: &HandlerCtx, cmd: &CmdPayload, result: Result<Option<String>, Failure>) {
+    let action = cmd.action.as_str();
     match result {
-        Ok(()) => {
-            accept(ctx, action, None, None).await;
-            command_ack(ctx, cmd, true, None).await;
+        Ok(run_id) => {
+            accept(ctx, action, run_id.as_deref(), None).await;
+            command_ack_for(ctx, cmd, true, None, run_id).await;
         }
         Err(Failure::Rejected(reason)) => {
             reject(ctx, action, None, reason).await;
@@ -164,6 +195,146 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) {
             command_ack(ctx, cmd, false, Some(&code)).await;
         }
     }
+}
+
+fn ai_state(ctx: &HandlerCtx) -> Result<FocusAiState, Failure> {
+    ctx.app
+        .try_state::<FocusAiState>()
+        .map(|s| s.inner().clone())
+        .ok_or_else(|| failed("no Focus AI state".into()))
+}
+
+/// The validated input of a `focus_ai_suggest`.
+#[derive(Debug, PartialEq)]
+pub struct SuggestInput {
+    pub request_id: String,
+    pub source_url: String,
+    pub project_id: Option<String>,
+    pub title: Option<String>,
+}
+
+/// Validate a `focus_ai_suggest`: a request id, a source link (the same
+/// normalisation `todo_add` applies), an optional project and draft title.
+pub fn suggest_input(cmd: &CmdPayload) -> Result<SuggestInput, RejectReason> {
+    let request_id = valid_id(cmd.request_id.as_deref())?;
+    let source_url = source_url(cmd.source_url.as_deref())?.ok_or(RejectReason::Malformed)?;
+    let project_id = optional_id(cmd.project_id.as_deref())?;
+    let title = cmd.title.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    if title.is_some_and(|t| t.chars().count() > MAX_TODO_TEXT) {
+        return Err(RejectReason::Malformed);
+    }
+    Ok(SuggestInput {
+        request_id,
+        source_url,
+        project_id,
+        title: title.map(str::to_string),
+    })
+}
+
+/// Validate, spawn and ack; the answer follows as a `focus_ai_result`.
+async fn ai_suggest(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) -> FocusResult {
+    let input = suggest_input(cmd)?;
+    if let Some(pid) = input.project_id.as_deref() {
+        if !data::exists(&ctx.db, "projects", pid).await {
+            return Err(RejectReason::NotFound.into());
+        }
+    }
+    let state = ai_state(ctx)?;
+    let weak = Arc::downgrade(ctx);
+    let (app, db) = (ctx.app.clone(), ctx.db.clone());
+    tokio::spawn(async move {
+        let SuggestInput {
+            request_id,
+            source_url,
+            project_id,
+            title,
+        } = input;
+        let rid = Some(engine_request_id(&request_id));
+        let out = focus_ai::suggest_inner(&app, &db, &state, source_url, project_id, title, rid).await;
+        // The session ended meanwhile: nobody to tell.
+        let Some(ctx) = weak.upgrade() else { return };
+        send_payload(&ctx, suggest_result(request_id, out)).await;
+    });
+    Ok(())
+}
+
+/// The `focus_ai_result` of a suggestion: the suggestion, or a short code only.
+pub fn suggest_result(request_id: String, out: Result<crate::focus::ai::Suggestion, String>) -> StreamPayload {
+    let out = out.and_then(|s| serde_json::to_value(s).map_err(|e| e.to_string()));
+    match out {
+        Ok(result) => StreamPayload::FocusAiResult {
+            request_id,
+            ai_kind: "suggest".into(),
+            ok: true,
+            result: Some(result),
+            error: None,
+        },
+        Err(e) => {
+            tracing::debug!(event = "remote_focus_ai_failed", ai_kind = "suggest", error = %e);
+            StreamPayload::FocusAiResult {
+                request_id,
+                ai_kind: "suggest".into(),
+                ok: false,
+                result: None,
+                error: Some(error_code(&e).to_string()),
+            }
+        }
+    }
+}
+
+/// Accepted even when nothing runs under that id (any more).
+async fn ai_cancel(ctx: &HandlerCtx, cmd: &CmdPayload) -> FocusResult {
+    let request_id = valid_id(cmd.request_id.as_deref())?;
+    let state = ai_state(ctx)?;
+    state.cancel(&engine_request_id(&request_id)).await;
+    Ok(())
+}
+
+/// 🚀 Start with AI: a session in the todo's project working on it (no
+/// worktree), acked with the run. Like a `start_run` that creates a session,
+/// only for a Controller that can navigate to a run other than its linked one.
+async fn start_ai(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) {
+    let key = cmd
+        .client_msg_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| format!("todo_start_ai:{id}"));
+    if let Some(key) = &key {
+        if message_claim_as(ctx, cmd, key, ClaimResult::Run).await != MessageClaim::Fresh {
+            return;
+        }
+    }
+    let result = start_ai_run(ctx, cmd).await;
+    if let Some(key) = &key {
+        let mut idem = ctx.idem.lock().await;
+        match &result {
+            Ok(run_id) => idem.finish_message_with(key, Some(run_id)),
+            Err(_) => idem.finish_message(key, false),
+        }
+    }
+    let pushed = result.is_ok();
+    finish(ctx, cmd, result.map(Some)).await;
+    // The todo is now being worked on (status, linked session).
+    if pushed {
+        data::push_todos(ctx).await;
+    }
+}
+
+async fn start_ai_run(ctx: &HandlerCtx, cmd: &CmdPayload) -> Result<String, Failure> {
+    if !ctx.multi_run {
+        return Err(RejectReason::NotAllowed.into());
+    }
+    let todo_id = valid_id(cmd.item_id.as_deref())?;
+    if !data::exists(&ctx.db, "todos", &todo_id).await {
+        return Err(RejectReason::NotFound.into());
+    }
+    let run_id = focus_ai::start_with_ai_inner(&ctx.app, &ctx.db, &ctx.registry, todo_id, false)
+        .await
+        .map_err(failed)?;
+    ctx.subscriptions.lock().await.insert(run_id.clone());
+    *ctx.focus_run_id.lock().await = Some(run_id.clone());
+    Ok(run_id)
 }
 
 async fn send_settings(ctx: &HandlerCtx, settings: &FocusSettings) -> Result<(), Failure> {
@@ -280,5 +451,76 @@ mod tests {
         assert_eq!(cmd.settings, Some(json!({ "work_start": "08:00" })));
         let old: CmdPayload = serde_json::from_value(json!({ "action": "todo_list" })).unwrap();
         assert!(old.settings.is_none());
+    }
+
+    fn cmd(v: Value) -> CmdPayload {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn suggest_input_is_validated() {
+        let ok = suggest_input(&cmd(json!({
+            "action": "focus_ai_suggest",
+            "request_id": "r1",
+            "source_url": " https://github.com/o/r/issues/12 ",
+            "project_id": "p1",
+            "title": "  Fix it ",
+        })))
+        .unwrap();
+        assert_eq!(ok.request_id, "r1");
+        assert_eq!(ok.project_id.as_deref(), Some("p1"));
+        assert_eq!(ok.title.as_deref(), Some("Fix it"));
+        assert!(!ok.source_url.is_empty());
+        let blank_title = suggest_input(&cmd(json!({
+            "action": "focus_ai_suggest", "request_id": "r1", "source_url": "https://example.com/x", "title": "  ",
+        })))
+        .unwrap();
+        assert_eq!(blank_title.title, None);
+        for bad in [
+            json!({ "action": "focus_ai_suggest", "source_url": "https://example.com/x" }),
+            json!({ "action": "focus_ai_suggest", "request_id": "r1" }),
+            json!({ "action": "focus_ai_suggest", "request_id": "r1", "source_url": "  " }),
+            json!({ "action": "focus_ai_suggest", "request_id": "r1", "source_url": "https://example.com/x",
+                    "title": "x".repeat(MAX_TODO_TEXT + 1) }),
+        ] {
+            assert_eq!(suggest_input(&cmd(bad)), Err(RejectReason::Malformed));
+        }
+    }
+
+    #[test]
+    fn a_controller_cancels_only_its_own_requests() {
+        assert_eq!(engine_request_id("r1"), "remote:r1");
+        assert_ne!(engine_request_id("r1"), "r1", "never a desktop request id");
+    }
+
+    #[test]
+    fn suggest_results_carry_the_suggestion_or_a_code_only() {
+        let s = crate::focus::ai::Suggestion {
+            title: "Fix login".into(),
+            due_date: Some("2026-06-02".into()),
+            due_time: None,
+            due_evidence: Some("by Tuesday".into()),
+            priority: 1,
+            estimate_min: 45,
+            reason: "blocking".into(),
+        };
+        let v = serde_json::to_value(suggest_result("r1".into(), Ok(s))).unwrap();
+        assert_eq!(v["kind"], "focus_ai_result");
+        assert_eq!(v["request_id"], "r1");
+        assert_eq!(v["ai_kind"], "suggest");
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["result"]["title"], "Fix login");
+        assert_eq!(v["result"]["estimate_min"], 45);
+        assert!(v.get("error").is_none());
+
+        let v = serde_json::to_value(suggest_result(
+            "r2".into(),
+            Err("engine_failed: provider said token sk-SECRET in https://x".into()),
+        ))
+        .unwrap();
+        assert_eq!(v["ok"], false);
+        assert_eq!(v["error"], "engine_failed");
+        assert!(v.get("result").is_none());
+        assert!(!v.to_string().contains("SECRET"));
     }
 }

@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 92] = [
+pub const ALLOW_LIST: [&str; 95] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -60,10 +60,14 @@ pub const ALLOW_LIST: [&str; 92] = [
     "project_toggles_get",
     "project_toggle_set",
     "note_get",
-    // Focus settings (working hours & reminders); refused unless the client
-    // advertised both `data` and `focus` (see FOCUS_ACTIONS).
+    // Focus settings (working hours & reminders) and the todo AI (host
+    // feature `focus_ai`); refused unless the client advertised both `data`
+    // and `focus` (see FOCUS_ACTIONS).
     "focus_settings_get",
     "focus_settings_set",
+    "todo_start_ai",
+    "focus_ai_suggest",
+    "focus_ai_cancel",
     // Web Push; refused unless the client advertised `push` (see PUSH_ACTIONS).
     "push_config",
     "push_visibility",
@@ -193,7 +197,13 @@ pub fn data_action_permitted(action: &str, data_enabled: bool) -> bool {
 /// The Focus actions: allow-listed, but only for a Controller that advertised
 /// both [`crate::remote::protocol::FEATURE_DATA`] and
 /// [`crate::remote::protocol::FEATURE_FOCUS`].
-pub const FOCUS_ACTIONS: [&str; 2] = ["focus_settings_get", "focus_settings_set"];
+pub const FOCUS_ACTIONS: [&str; 5] = [
+    "focus_settings_get",
+    "focus_settings_set",
+    "todo_start_ai",
+    "focus_ai_suggest",
+    "focus_ai_cancel",
+];
 
 /// Whether `action` is one of the [`FOCUS_ACTIONS`].
 pub fn is_focus_action(action: &str) -> bool {
@@ -876,16 +886,14 @@ mod tests {
         for a in ["focus_ai_run", "focus_settings_reset", "Focus_settings_get", "todo_start", "focus_take_open_todo"] {
             assert!(!is_allowed_action(a), "{a} must be rejected");
         }
-        // The phone's Focus board, AI and day plan are gone.
+        // The phone's Focus board, analysis and day plan stay gone; Start with
+        // AI and Suggest are back for the web Todos pane (in FOCUS_ACTIONS).
         for a in [
             "focus_board",
-            "focus_ai_suggest",
             "focus_ai_analyze",
             "focus_ai_plan_today",
-            "focus_ai_cancel",
             "focus_day_plan_get",
             "focus_plan_to_calendar",
-            "todo_start_ai",
             "focus_suggest_actual",
             "focus_calendar_refresh",
         ] {
