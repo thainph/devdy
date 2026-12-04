@@ -81,12 +81,56 @@ export interface ListDetailSource<Item> {
   refresh(): void
 }
 
+// ── T6: Delivery Radar ───────────────────────────────────────────────────────
+
+import type { RadarSnapshotWire } from '@/controller/protocol'
+import type { DoneRules, RadarThresholds } from '@/lib/deliveryRadar'
+
+export type { RadarSnapshotWire }
+
 /** T6: Delivery Radar. */
 export interface RadarSource {
-  refresh(): void
+  /** Snapshots received from the most recent `radar_list` ack. */
+  snapshots: PortValue<readonly RadarSnapshotWire[]>
+  /** Map of project id → project name from the host's project list. */
+  projectNames: PortValue<Record<string, string>>
+  /** Desktop done-rules advertised by the host (stage/tester/hidden). */
+  doneRules: PortValue<DoneRules>
+  /** Desktop classification thresholds advertised by the host. */
+  thresholds: PortValue<RadarThresholds>
+  /** Timestamp (ms) of the oldest snapshot in `snapshots`; null when none. */
+  updatedAt: PortValue<number | null>
+  loading: PortValue<boolean>
+  /** Refresh all (or specific) projects; `projectIds = []` means all. */
+  refresh(projectIds?: string[]): void
+}
+
+// ── T6: Background processes ─────────────────────────────────────────────────
+
+import type { RemoteProcEntry } from '@/lib/remoteProcs'
+
+export type { RemoteProcEntry }
+
+/** Add-todo request forwarded by the RadarPane. */
+export interface TodoAddRequest {
+  text: string
+  projectId?: string | null
+  dueDate?: string | null
+  sourceUrl?: string | null
 }
 
 /** T6: Background processes. */
 export interface ProcessesSource {
+  entries: PortValue<readonly RemoteProcEntry[]>
+  cpuHistory: PortValue<readonly number[]>
+  rssHistory: PortValue<readonly number[]>
+  loading: PortValue<boolean>
+  error: PortValue<string | null>
   refresh(): void
+  /** Stop an entry gracefully (force=false) or immediately (force=true). */
+  killEntry(id: string, force: boolean): Promise<void>
+  /** Kill a specific pid inside a tracked entry. */
+  killPid(pid: number): Promise<void>
+  /** Stop a batch of leftover/orphan entries (cleanup). */
+  cleanupLeftovers(ids: string[]): Promise<void>
 }

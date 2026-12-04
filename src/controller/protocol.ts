@@ -783,10 +783,13 @@ export interface RunAttentionKind {
 
 // ══ region: radar (T6) ══════════════════════════════════════════════════════
 
+export type { MilestoneBoard } from '../lib/radarPhone.ts'
+
 /** One saved board snapshot from the Delivery Radar. */
 export interface RadarSnapshotWire {
   projectId: string
-  board: unknown
+  /** Typed board payload (G19). Use `parseBoardJson` from `lib/radarPhone.ts` to parse. */
+  board: import('../lib/radarPhone.ts').MilestoneBoard | null | unknown
   savedAt: number
 }
 

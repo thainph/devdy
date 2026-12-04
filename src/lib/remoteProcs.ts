@@ -96,6 +96,29 @@ export function strayIds(entries: RemoteProcEntry[]): string[] {
   return entries.filter((e) => e.state === 'leftover' || e.state === 'orphan').map((e) => e.id)
 }
 
+/** Map a `RemoteProcEntry` to `BgEntry` so the existing desktop UI components
+ * can render remote processes without change.
+ * No Vue / Tauri / `@/` imports — testable with `node --test`. */
+export function remoteEntryToBg(e: RemoteProcEntry): import('./backgroundProcesses.ts').BgEntry {
+  return {
+    id: e.id,
+    kind: e.kind as import('./backgroundProcesses.ts').ProcKind,
+    state: (e.state === 'active' || e.state === 'leftover' || e.state === 'orphan'
+      ? e.state
+      : 'leftover') as import('./backgroundProcesses.ts').ProcState,
+    label: e.label,
+    run_id: e.run_id ?? null,
+    project_id: e.project_id ?? null,
+    project_name: e.project_name ?? null,
+    created_at: e.created_at,
+    ended_at: e.ended_at ?? null,
+    infra: e.kind !== 'run',
+    processes: e.processes.map((p) => ({ ...p, pgid: 0, started_at: p.started_at ?? null })),
+    cpu: e.cpu,
+    rss_kb: e.rss_kb,
+  }
+}
+
 /** Why a stop / cleanup failed, as the screen words it. */
 export type ProcErrorKind = 'gone' | 'unsupported' | 'offline' | 'failed'
 

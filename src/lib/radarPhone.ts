@@ -32,7 +32,9 @@ export interface PhoneSnapshotWire {
 
 // ── Wire-snapshot parsing ────────────────────────────────────────────────────
 
-interface MilestoneBoard {
+/** The board payload inside a saved radar snapshot. Shared with protocol.ts
+ * via the `MilestoneBoard` export (G19 type unification). */
+export interface MilestoneBoard {
   milestones: RadarMilestoneGroup[]
   fetchedAt?: number
   boardLinked?: boolean
