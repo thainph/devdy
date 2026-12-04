@@ -48,6 +48,8 @@ export interface FakeControl {
   connections: number
   /** Deliver a frame as if the Host sent it. */
   emit: (frame: unknown) => void
+  /** Drop and re-accept the session, as a relay re-dial would (a new gate). */
+  reconnect: () => void
 }
 
 declare global {
@@ -67,7 +69,7 @@ async function loadFixture(): Promise<FakeFixture> {
 
 function control(): FakeControl {
   if (!window.__controllerFake) {
-    window.__controllerFake = { sent: [], connections: 0, emit: () => {} }
+    window.__controllerFake = { sent: [], connections: 0, emit: () => {}, reconnect: () => {} }
   }
   return window.__controllerFake
 }
@@ -105,6 +107,11 @@ class FakeConnection {
     const ctl = control()
     ctl.connections += 1
     ctl.emit = (frame) => this.deliver(frame)
+    ctl.reconnect = () => {
+      if (this.closed || this.state.auth.value !== 'authenticated') return
+      this.state.status.value = 'reconnecting'
+      setTimeout(() => this.authenticate(), 0)
+    }
   }
 
   get isActive(): boolean {

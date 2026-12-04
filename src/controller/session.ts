@@ -9,6 +9,12 @@
  * layout that keeps such state resets it through {@link ControllerSession.onReset};
  * a layout that needs frames beyond what the stores keep subscribes with
  * {@link ControllerSession.onFrame} rather than editing the fan-out here.
+ *
+ * What does not depend on the layout lives here too: the re-pull after every
+ * accepted gate, the stream-gap backfill, push visibility and service-worker
+ * taps, the offline outbox and the `?run=` / `?open=todo` boot links. Where such
+ * behaviour has to SHOW something (a run, the inbox, a todo) it asks the layout
+ * on screen through {@link SessionLayout} ({@link ControllerSession.setLayout}).
  */
 import {
   computed,
@@ -23,6 +29,16 @@ import {
 } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { hostErrorKey } from '@/lib/controllerHostErrors'
+import { isRunning as runIsRunning } from '@/lib/remoteDashboard'
+import {
+  focusOpenFromMessage,
+  focusOpenFromSearch,
+  runOpenFromMessage,
+  runOpenFromSearch,
+  withoutFocusOpen,
+  withoutRunOpen,
+  type FocusOpen,
+} from '@/lib/remotePush'
 import { createConductorStore } from './conductorStore'
 import type { SecretSource } from './connection'
 import { createConnection, type ControllerConnectionLike } from './connectionFactory'
@@ -31,8 +47,19 @@ import { createFileStore } from './fileStore'
 import { useControllerErrors } from './focusErrors'
 import type { LoginGrant } from './login'
 import { createMentionsStore } from './mentionsStore'
+import { createOutbox, type OutboxEntry } from './outbox'
 import { createPrStore } from './prStore'
-import { hostHas, parseSessionLink, requestHistoryCmd, type SessionLinkPayload, type StreamPayload } from './protocol'
+import {
+  hostHas,
+  listPendingCmd,
+  listProjectsCmd,
+  listRunsCmd,
+  parseSessionLink,
+  requestHistoryCmd,
+  sendTurnCmd,
+  type SessionLinkPayload,
+  type StreamPayload,
+} from './protocol'
 import { createPushStore } from './pushStore'
 import { createQuotaContext } from './quotaContext'
 import { createRunStore } from './runStore'
@@ -54,6 +81,54 @@ export interface ControllerSessionState {
   phase: Ref<ControllerPhase>
   /** The link being paired / re-attached; null on link entry. */
   link: Ref<SessionLinkPayload | null>
+}
+
+/** How a run is to be shown (see {@link SessionLayout.showRun}). */
+export type ShowRunReason =
+  /** The first landing after pairing on the link's run (no navigation step). */
+  | 'land'
+  /** A `?run=<id>` notification window, on its first gate (as a tap in a list). */
+  | 'boot'
+  /** A notification tapped while the app is open (the run may already show). */
+  | 'tap'
+
+/** The composer state of a run on screen, for an outbox send. */
+export interface ComposerState {
+  engine: string
+  model: string
+  permissionMode: string
+  /** The run is executing (a turn goes in as a chat message). */
+  running: boolean
+}
+
+/** What the layout on screen tells the session (registered with
+ * {@link ControllerSession.setLayout}). */
+export interface SessionLayout {
+  /** The runs on screen whose stream must keep flowing: re-opened after a
+   * reconnect, backfilled after a stream gap, waited on by the outbox. Read
+   * reactively. */
+  openRunIds(): readonly string[]
+  /** Show a run. */
+  showRun(runId: string, reason: ShowRunReason): void
+  /** A notification asked for the Inbox (the phone's first tab). */
+  showInbox(): void
+  /** A reminder / `?open=todo` link: the todo list, then `todoId` if given.
+   * Called once the Host is ready and serves data. */
+  showTodo(todoId: string | null): void
+  /** Composer state of `runId` if it is on screen (null otherwise). */
+  composerFor?(runId: string): ComposerState | null
+  /** An outbox turn was accepted for `runId` (on screen: it now runs). */
+  onOutboxStarted?(runId: string): void
+  /** The page came back on screen, before the session's catch-up. */
+  onVisible?(): void
+}
+
+/** The offline message queue (B6): turns typed while disconnected, sent in
+ * order per run once the connection and a fresh run list are back. */
+export interface SessionOutbox {
+  entries: Readonly<Ref<OutboxEntry[]>>
+  enqueue: (entry: Omit<OutboxEntry, 'id' | 'queuedAt' | 'status'>) => void
+  cancel: (id: string) => void
 }
 
 export interface ControllerSession {
@@ -78,8 +153,8 @@ export interface ControllerSession {
    * The phone points it at its composer selection. */
   quotaEngine: ShallowRef<() => string | null>
   /** Whether the next accepted gate should land on the link's run (a link just
-   * scanned) rather than wherever the device was. The layout handling the gate
-   * reads it and clears it. */
+   * scanned) rather than wherever the device was. The session reads and clears
+   * it on the gate ({@link SessionLayout.showRun} with `land`). */
   landOnLinkRun: boolean
   /** Pairing screen helpers, derived from the connection. */
   pairing: {
@@ -110,6 +185,21 @@ export interface ControllerSession {
   }
   /** Register a layout's screen-state reset. Returns the unregister function. */
   onReset: (cb: (reason: ResetReason) => void) => () => void
+  /** Point the quota surfaces at `fn`. The disposer restores the previous engine
+   * only if `fn` is still the current one. */
+  setQuotaEngine: (fn: () => string | null) => () => void
+  /** Register the layout on screen. Requests made while none was registered are
+   * delivered to it. The disposer unregisters it only if it is still current. */
+  setLayout: (layout: SessionLayout) => () => void
+  /** Re-pull the run and project lists. */
+  refreshRuns: () => void
+  /** Re-pull the run list and every open permission prompt. */
+  syncInbox: () => void
+  /** Re-pull the lists behind the badges (todos, PRs, mentions) the Host serves. */
+  loadBadges: () => void
+  /** A raw Host error code in words. */
+  friendlyNotice: (raw: string) => string
+  outbox: SessionOutbox
 }
 
 export const CONTROLLER_SESSION_KEY: InjectionKey<ControllerSession> = Symbol('controller-session')
@@ -247,6 +337,297 @@ export function createControllerSession(): ControllerSession {
     emitFrame(p)
   }
 
+  // ── layout hooks ─────────────────────────────────────────────────────────────
+  const layout = shallowRef<SessionLayout | null>(null)
+  /** Requests that need a layout, waiting for one to register. */
+  let pendingForLayout: ((l: SessionLayout) => void)[] = []
+  function withLayout(fn: (l: SessionLayout) => void): void {
+    if (layout.value) fn(layout.value)
+    else pendingForLayout.push(fn)
+  }
+  function setLayout(l: SessionLayout): () => void {
+    layout.value = l
+    const pending = pendingForLayout
+    pendingForLayout = []
+    for (const fn of pending) fn(l)
+    return () => {
+      if (layout.value === l) layout.value = null
+    }
+  }
+  const openRunIds = (): readonly string[] => layout.value?.openRunIds() ?? []
+
+  function setQuotaEngine(fn: () => string | null): () => void {
+    const previous = quotaEngine.value
+    quotaEngine.value = fn
+    return () => {
+      if (quotaEngine.value === fn) quotaEngine.value = previous
+    }
+  }
+
+  const has = (feature: Parameters<typeof hostHas>[1]) => hostHas(hostFeatures.value, feature)
+  const ready = (): boolean =>
+    conn.value?.state.status.value === 'connected' && conn.value?.state.auth.value === 'authenticated'
+
+  /** Map a raw host error code to a friendly translated message. */
+  function friendlyNotice(raw: string): string {
+    const key = hostErrorKey(raw)
+    if (key) return t(key)
+    if (te(`controller.errors.${raw}`)) return t(`controller.errors.${raw}`)
+    // Unknown code: show generic message with the raw code as secondary text
+    return `${t('controller.app.hostRejected')} (${raw})`
+  }
+
+  // ── re-pulls ────────────────────────────────────────────────────────────────
+  function refreshRuns(): void {
+    // The reply re-sends every active liveness notice.
+    if (conn.value?.isActive) store.clearAttention()
+    conn.value?.sendCommand(listRunsCmd())
+    conn.value?.sendCommand(listProjectsCmd())
+  }
+
+  /** Re-pull every open prompt (live ones that fired while this device was away
+   * went nowhere) plus the run list. */
+  function syncInbox(): void {
+    const c = conn.value
+    if (!c) return
+    refreshRuns()
+    // An older Host has no `list_pending`: live prompts are all it can offer.
+    if (!has('inbox')) return
+    // One sync at a time; the one in flight covers this request too.
+    const token = store.beginPendingSync()
+    if (token === null) return
+    const sent = c.sendCommand(listPendingCmd(), (accepted) => store.endPendingSync(token, accepted))
+    if (!sent) store.endPendingSync(token, false)
+  }
+
+  function loadBadges(): void {
+    if (has('data')) data.loadTodos()
+    if (has('pr')) prs.load()
+    if (has('mentions')) mentions.load()
+  }
+
+  // ── boot links: `?run=<id>` / `?open=todo` (consumed once) ─────────────────
+  // A tapped run-summary notification opened a new window with ?run=<id>: land
+  // there on the first gate. A reload must not re-open it, so it leaves the URL.
+  let bootRunId: string | null = runOpenFromSearch(window.location.search)
+  if (bootRunId) history.replaceState(history.state, '', withoutRunOpen(window.location.href))
+  // A tapped reminder: the worker posts `devdy:open-todo` to an open window, or
+  // opens one on `?open=todo&todo=<id>`. Shown once the session is usable.
+  const focusOpen = ref<FocusOpen | null>(focusOpenFromSearch(window.location.search))
+  if (focusOpen.value) history.replaceState(history.state, '', withoutFocusOpen(window.location.href))
+  watch(
+    () => [focusOpen.value, ready(), hostFeatures.value] as const,
+    ([target, isReady, features]) => {
+      if (!target || !isReady || features === null) return
+      focusOpen.value = null
+      if (!has('data')) return
+      withLayout((l) => l.showTodo(target.todoId))
+    },
+  )
+
+  // ── offline outbox (B6) ─────────────────────────────────────────────────────
+  const outboxModule = createOutbox()
+  const outboxEntries = ref<OutboxEntry[]>([])
+  function syncOutbox(): void {
+    outboxEntries.value = outboxModule.peek().map((e) => ({ ...e }))
+  }
+  // After a reconnect, wait for a fresh run list before judging which queued
+  // runs still exist; a run that went away keeps its messages, never re-targeted.
+  let outboxAwaitingRunList = true
+  // How long to wait before re-asking about a message the Host still delivers.
+  const OUTBOX_IN_FLIGHT_RETRY_MS = 1500
+  // Runs whose send was refused this connection: retried after the next reconnect.
+  const outboxPaused = new Set<string>()
+  // Runs a queued turn already (re)started this connection: the rest of their
+  // queue goes in as chat messages.
+  const outboxStarted = new Set<string>()
+
+  function outboxRunKnown(id: string): boolean {
+    return store.state.runList.some((r) => r.id === id) || id in conductors.state.parentOf
+  }
+
+  /** Send what the outbox holds: per run, in order, one at a time — each waits
+   * for the previous one's ack. A run on screen waits for its (B5) history
+   * catch-up first so the echo lands after what the Host already has. */
+  function pumpOutbox(): void {
+    if (!conn.value?.isActive || outboxAwaitingRunList || outboxModule.size() === 0) return
+    const orphaned = outboxModule.reconcile(outboxRunKnown)
+    if (orphaned) store.state.notice = t('controller.composer.outboxOrphaned', orphaned)
+    const onScreen = openRunIds()
+    for (const id of outboxModule.runIds()) {
+      if (outboxPaused.has(id)) continue
+      if (onScreen.includes(id) && !store.state.runs[id]?.historyDone) continue
+      const entry = outboxModule.next(id)
+      if (entry) sendOutboxEntry(entry)
+    }
+    syncOutbox()
+  }
+
+  function sendOutboxEntry(entry: OutboxEntry): void {
+    const id = entry.runId
+    const composer = layout.value?.composerFor?.(id) ?? null
+    const isRunning =
+      outboxStarted.has(id) ||
+      (composer ? composer.running : runIsRunning(store.state.runList.find((r) => r.id === id) ?? { status: '' }))
+    const cmd = {
+      ...sendTurnCmd(
+        id,
+        {
+          text: entry.text,
+          engine: composer?.engine,
+          model: composer?.model,
+          permissionMode: composer?.permissionMode,
+          mentions: entry.mentions,
+          attachments: entry.attachments,
+        },
+        isRunning,
+      ),
+      client_msg_id: entry.id,
+    }
+    outboxModule.markSending(entry.id)
+    const sent = conn.value?.sendCommand(cmd, (accepted, reason) => {
+      if (!accepted) {
+        outboxModule.requeue(entry.id)
+        if (reason === 'in_flight') {
+          // An earlier send of it is still being delivered: ask again shortly
+          // (it then acks as delivered, or runs if that one failed).
+          setTimeout(pumpOutbox, OUTBOX_IN_FLIGHT_RETRY_MS)
+        } else if (reason !== 'connection_lost' && reason !== 'disconnected') {
+          outboxPaused.add(id)
+          store.state.notice = reason ? friendlyNotice(reason) : t('controller.app.hostRejected')
+        }
+        syncOutbox()
+        return
+      }
+      outboxStarted.add(id)
+      // A duplicate was delivered before its ack got lost: the Host already has it
+      // (and the history catch-up shows it), so no second echo.
+      if (outboxModule.delivered(entry.id) && reason !== 'duplicate_request' && store.state.runs[id]) {
+        store.pushUser(
+          id,
+          entry.text,
+          entry.attachments.map((a) => ({ media_type: a.mime, data: a.data_base64 })),
+        )
+        layout.value?.onOutboxStarted?.(id)
+      }
+      pumpOutbox()
+    })
+    if (!sent) outboxModule.requeue(entry.id)
+  }
+
+  watch(
+    () => store.state.runList,
+    () => {
+      outboxAwaitingRunList = false
+      pumpOutbox()
+    },
+  )
+  watch(
+    () => [openRunIds().map((id) => store.state.runs[id]?.historyDone).join(), conductors.state.parentOf] as const,
+    () => pumpOutbox(),
+  )
+
+  const outbox: SessionOutbox = {
+    entries: outboxEntries,
+    enqueue(entry) {
+      outboxModule.enqueue(entry)
+      syncOutbox()
+    },
+    cancel(id) {
+      outboxModule.cancel(id)
+      syncOutbox()
+    },
+  }
+
+  // ── every accepted gate ─────────────────────────────────────────────────────
+  // Each time the Host accepts the session (first pairing AND every reconnect —
+  // `auth` stays `authenticated` across a re-dial, so it cannot be the trigger)
+  // the connection bumps `authEpoch`. The Host has just reset its subscriptions
+  // to the link's run, so:
+  // - land on the link's run on the first pairing, or re-open the runs on screen
+  //   (re-subscribe + history replay, rebuilt in place) so they keep streaming;
+  // - re-pull everything the screens show: prompts that fired while the socket
+  //   was down never arrived, and ones this device holds may have been answered
+  //   at the desktop meanwhile.
+  watch(
+    () => [conn.value, conn.value?.state.authEpoch.value ?? 0] as const,
+    ([c, epoch]) => {
+      if (!c || !epoch || !link.value) return
+      const linkRunId = link.value.run_id
+      const onScreen = openRunIds()
+      const land = session.landOnLinkRun
+      session.landOnLinkRun = false
+      const brid = bootRunId
+      bootRunId = null
+      if (brid) {
+        withLayout((l) => l.showRun(brid, 'boot'))
+      } else {
+        if (!onScreen.length && land) withLayout((l) => l.showRun(linkRunId, 'land'))
+        for (const id of onScreen) {
+          if (id === linkRunId) continue
+          store.clearAttention(id)
+          c.openRun(id, store.historyQuery(id))
+        }
+      }
+      syncInbox()
+      if (has('data')) data.reload()
+      if (has('pr')) prs.reload()
+      if (has('conductor_workers')) conductors.reload()
+      // The badges need their lists whichever screen is on.
+      loadBadges()
+      if (has('push')) {
+        void push.refresh()
+        // A "back on screen" sent while the socket was dying never arrived.
+        if (document.visibilityState === 'visible') push.setVisible(true)
+      }
+      // B6: send what was queued while the connection was down, once the fresh
+      // run list (asked for by syncInbox above) says which runs still exist.
+      outboxAwaitingRunList = true
+      outboxPaused.clear()
+      outboxStarted.clear()
+    },
+  )
+
+  // The Host dropped live events (bus lag): backfill the runs on screen (else
+  // the link's run, the only one subscribed by default).
+  watch(
+    () => conn.value?.state.streamGaps.value ?? 0,
+    (gaps) => {
+      if (!gaps || !link.value) return
+      const onScreen = openRunIds()
+      for (const id of onScreen.length ? onScreen : [link.value.run_id]) {
+        conn.value?.sendCommand(requestHistoryCmd(id, store.historyQuery(id)))
+      }
+    },
+  )
+
+  // ── page visibility and notification taps ───────────────────────────────────
+  function onVisibility(): void {
+    // Pushes are held back while the app is on screen; say when that changes
+    // (the socket may still carry this before the OS suspends the page).
+    if (has('push') && ready()) push.setVisible(document.visibilityState === 'visible')
+    if (document.visibilityState === 'hidden') return
+    layout.value?.onVisible?.()
+    // The connection re-dials itself on wake; once live, catch up right away.
+    if (ready()) syncInbox()
+  }
+  document.addEventListener('visibilitychange', onVisibility)
+
+  // A tapped notification (service worker → open window): the Inbox, a todo or a run.
+  function onWorkerMessage(e: MessageEvent): void {
+    const msg = e.data as { type?: unknown } | null
+    if (msg?.type === 'devdy:open-inbox' && phase.value === 'session') withLayout((l) => l.showInbox())
+    // A reminder: its todo (handled once the session is usable).
+    const open = focusOpenFromMessage(msg)
+    if (open) focusOpen.value = open
+    // A tapped run-summary push: open that run directly.
+    const tapped = runOpenFromMessage(msg)
+    if (tapped && phase.value === 'session') withLayout((l) => l.showRun(tapped, 'tap'))
+    // The browser rotated the push subscription: re-sync it with the Host.
+    if (msg?.type === 'devdy:subscription-changed' && has('push')) void push.refresh()
+  }
+  navigator.serviceWorker?.addEventListener('message', onWorkerMessage)
+
   // ── pairing flow ──────────────────────────────────────────────────────────
   const session: ControllerSession = {
     conn,
@@ -291,6 +672,13 @@ export function createControllerSession(): ControllerSession {
     close,
     onFrame: onFrame as ControllerSession['onFrame'],
     onReset,
+    setQuotaEngine,
+    setLayout,
+    refreshRuns,
+    syncInbox,
+    loadBadges,
+    friendlyNotice,
+    outbox,
   }
 
   // The auth verdict drives the screen. Kept here (not in a layout) so it
@@ -420,6 +808,8 @@ export function createControllerSession(): ControllerSession {
 
   function close(): void {
     conn.value?.close()
+    document.removeEventListener('visibilitychange', onVisibility)
+    navigator.serviceWorker?.removeEventListener('message', onWorkerMessage)
   }
 
   return session

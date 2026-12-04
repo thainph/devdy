@@ -52,15 +52,6 @@ import ProjectPickerSheet from './components/ProjectPickerSheet.vue'
 import { concreteProject, rememberProject, validScope } from '@/lib/controllerProjectScope'
 import { CONDUCTOR_STRIP_KEY } from './conductorStore'
 import { FILE_STORE_KEY } from './fileStore'
-import {
-  focusOpenFromMessage,
-  focusOpenFromSearch,
-  withoutFocusOpen,
-  type FocusOpen,
-  runOpenFromMessage,
-  runOpenFromSearch,
-  withoutRunOpen,
-} from '@/lib/remotePush'
 import BottomTabBar, { type ControllerTab } from './components/BottomTabBar.vue'
 import GlobalToast from './components/GlobalToast.vue'
 import MoreSheet, { type MoreEntry } from './components/MoreSheet.vue'
@@ -81,29 +72,23 @@ import {
   type NavActions,
   type NavLayer,
 } from '@/lib/controllerNavHistory'
-import { hostErrorKey } from '@/lib/controllerHostErrors'
 import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
 import { aggregatePending, isUnread, pendingCount } from '@/lib/remoteInbox'
 import { parentConductor, workerLabel } from '@/lib/remoteConductor'
-import { gapBackfillRun, planReauth } from '@/lib/controllerResync'
 import type { ComposerTurn } from './components/SessionComposer.vue'
 import type { AuthState, ConnStatus } from './connection'
-import { createOutbox, type OutboxEntry } from './outbox'
 import { CONNECTION_KEY } from './connectionContext'
 import { useControllerSession } from './session'
 import {
   cancelRunCmd,
   cleanupLeftoversCmd,
   handoffRunCmd,
-  listPendingCmd,
   hostHas,
   killPidCmd,
   killProcessCmd,
   listProcessesCmd,
   listProjectFilesCmd,
   listSavedPromptsCmd,
-  listProjectsCmd,
-  listRunsCmd,
   radarListCmd,
   todoAddCmd,
   requestHistoryCmd,
@@ -128,14 +113,14 @@ import {
   type TodoInfo,
 } from './protocol'
 import { localYmd } from '@/lib/todoDue'
-import { isRunning as runIsRunning, listedRunTitle, prNeedsReview } from '@/lib/remoteDashboard'
+import { listedRunTitle, prNeedsReview } from '@/lib/remoteDashboard'
 import { mentionsToReply } from '@/lib/remoteMentions'
 import { procErrorKind } from '@/lib/remoteProcs'
 import { TODO_FILTERS, splitTodoText, type TodoFilter } from '@/lib/remoteTodos'
 import type { PendingDone } from '@/lib/remoteTodoUndo'
 import { useStoredChoice } from './composables/useStoredChoice'
 
-const { t, te } = useI18n()
+const { t } = useI18n()
 const { renderText, loadMarkdown } = useMarkdown()
 
 // The connection, its stores and the pairing flow live in the session
@@ -144,10 +129,6 @@ const { renderText, loadMarkdown } = useMarkdown()
 const session = useControllerSession()
 const store = session.runStore
 const conn = session.conn
-
-// B6: Offline message queue — messages typed while disconnected.
-const outboxModule = createOutbox()
-const outboxEntries = ref<OutboxEntry[]>([])
 
 // Todo / Note / project-switch screens (FEATURE_DATA).
 const data = session.dataStore
@@ -162,8 +143,7 @@ const files = session.fileStore
 provide(FILE_STORE_KEY, files)
 // P17: quota for the pills, the first tab's card and the one quota sheet.
 const quota = session.quotaCtx
-const defaultQuotaEngine = session.quotaEngine.value
-session.quotaEngine.value = () => (store.state.activeRunId ? engine.value || null : null)
+const offQuotaEngine = session.setQuotaEngine(() => (store.state.activeRunId ? engine.value || null : null))
 provide(QUOTA_KEY, quota)
 // GitHub Mentions tab (host feature `mentions`).
 const mentions = session.mentionsStore
@@ -259,7 +239,6 @@ const dataBusy = computed(() => data.state.pending > 0)
 // none: hide what it would only refuse rather than let it fail on use.
 const hostFeatures = computed(() => conn.value?.state.hostFeatures.value ?? null)
 const hasData = computed(() => hostHas(hostFeatures.value, 'data'))
-const hasInbox = computed(() => hostHas(hostFeatures.value, 'inbox'))
 const hasRemember = computed(() => hostHas(hostFeatures.value, 'remember'))
 const hasPush = computed(() => hostHas(hostFeatures.value, 'push'))
 // The Host has the working hours & reminders settings (Setting → Focus).
@@ -609,13 +588,7 @@ const overdueBadgeCount = computed(() => {
 
 // ── Global notice rendering (A2) ────────────────────────────────────────────
 /** Map a raw host error code to a friendly translated message. */
-function friendlyNotice(raw: string): string {
-  const key = hostErrorKey(raw)
-  if (key) return t(key)
-  if (te(`controller.errors.${raw}`)) return t(`controller.errors.${raw}`)
-  // Unknown code: show generic message with the raw code as secondary text
-  return `${t('controller.app.hostRejected')} (${raw})`
-}
+const friendlyNotice = session.friendlyNotice
 
 // Mirrored connection state (local refs for the template).
 const status = ref<ConnStatus>('idle')
@@ -729,11 +702,14 @@ onMounted(() => {
 onBeforeUnmount(() => {
   // The connection outlives this screen (the desktop layout takes it over past
   // the breakpoint); Root closes it.
-  document.removeEventListener('visibilitychange', onVisibility)
-  navigator.serviceWorker?.removeEventListener('message', onWorkerMessage)
   window.removeEventListener('popstate', onPopState)
   offReset()
-  session.quotaEngine.value = defaultQuotaEngine
+  offQuotaEngine()
+  offLayout()
+  // Leaving for the desktop layout: drop this screen's Back layers from the
+  // browser history, so Back there does not walk through dead phone entries.
+  const layers = navState.value.stack.length
+  if (layers) history.go(-layers)
 })
 
 const onLink = session.onLink
@@ -904,28 +880,10 @@ const workerTitles = computed(() => {
   return out
 })
 
-function refreshRuns(): void {
-  // The reply re-sends every active liveness notice.
-  if (conn.value?.isActive) store.clearAttention()
-  conn.value?.sendCommand(listRunsCmd())
-  conn.value?.sendCommand(listProjectsCmd())
-}
+const refreshRuns = session.refreshRuns
 
 // ── inbox ───────────────────────────────────────────────────────────────────
-/** Re-pull every open prompt (live ones that fired while this device was away
- * went nowhere) plus the run list the "recent sessions" section reads. */
-function syncInbox(): void {
-  const c = conn.value
-  if (!c) return
-  refreshRuns()
-  // An older Host has no `list_pending`: live prompts are all it can offer.
-  if (!hasInbox.value) return
-  // One sync at a time; the one in flight covers this request too.
-  const token = store.beginPendingSync()
-  if (token === null) return
-  const sent = c.sendCommand(listPendingCmd(), (accepted) => store.endPendingSync(token, accepted))
-  if (!sent) store.endPendingSync(token, false)
-}
+const syncInbox = session.syncInbox
 
 /** The first tab: the prompts and run list, plus the lists behind the badges. */
 function loadHome(): void {
@@ -934,11 +892,7 @@ function loadHome(): void {
 }
 /** The lists the tab bar and More sheet badges count (PRs to review, mentions
  * to reply to, overdue todos) — each only when the Host serves it. */
-function loadBadges(): void {
-  if (hasData.value) loadTodoTab()
-  if (hasPr.value) prs.load()
-  if (hasMentions.value) mentions.load()
-}
+const loadBadges = session.loadBadges
 
 const inboxPending = computed(() =>
   aggregatePending(store.state.pendingQueues, store.state.pendingSeenAt),
@@ -964,64 +918,18 @@ watch(
   markActiveSeen,
 )
 
-function onVisibility(): void {
-  // Pushes are held back while the app is on screen; say when that changes
-  // (the socket may still carry this before the OS suspends the page).
-  if (hasPush.value && auth.value === 'authenticated' && status.value === 'connected') {
-    push.setVisible(document.visibilityState === 'visible')
-  }
-  if (document.visibilityState === 'hidden') return
-  markActiveSeen()
-  // The connection re-dials itself on wake; once live, catch up right away.
-  if (auth.value === 'authenticated' && status.value === 'connected') syncInbox()
-}
-document.addEventListener('visibilitychange', onVisibility)
-
-// A tapped notification (service worker → open window): show the Inbox or a run.
-function onWorkerMessage(e: MessageEvent): void {
-  const msg = e.data as { type?: unknown } | null
-  if (msg?.type === 'devdy:open-inbox' && phase.value === 'session') openInbox()
-  // A reminder: its todo (handled once the session is usable).
-  const open = focusOpenFromMessage(msg)
-  if (open) focusOpen.value = open
-  // A tapped run-summary push: open that run directly.
-  const openRunId = runOpenFromMessage(msg)
-  if (openRunId && phase.value === 'session') {
-    if (runId.value !== openRunId) openRun(openRunId)
-  }
-  // The browser rotated the push subscription: re-sync it with the Host.
-  if (msg?.type === 'devdy:subscription-changed' && hasPush.value) void push.refresh()
-}
-navigator.serviceWorker?.addEventListener('message', onWorkerMessage)
-
 // ── tapped reminder ───────────────────────────────────────────────────
-// The worker posts `devdy:open-todo` to an open window, or opens one on
-// `?open=todo&todo=<id>` (dropped from the address so a reload does not
-// repeat it). Once the session is usable: the Todo tab, then that todo's
-// editor as soon as a fresh list has it.
-const focusOpen = ref<FocusOpen | null>(focusOpenFromSearch(window.location.search))
-if (focusOpen.value) history.replaceState(history.state, '', withoutFocusOpen(window.location.href))
-
-// A tapped run-summary notification opened a new window with ?run=<id>.
-// Consume it once; a reload must not re-open the same run.
-let bootRunId: string | null = runOpenFromSearch(window.location.search)
-if (bootRunId) history.replaceState(history.state, '', withoutRunOpen(window.location.href))
+// The session consumes `?open=todo` / `devdy:open-todo` and asks for the Todo
+// tab (`showTodo` below), then that todo's detail as soon as a fresh list has it.
 let focusOpenWait: { todoId: string; todos: unknown } | null = null
-watch(
-  () =>
-    [focusOpen.value, status.value === 'connected' && auth.value === 'authenticated', hostFeatures.value] as const,
-  ([target, ready, features]) => {
-    if (!target || !ready || features === null) return
-    focusOpen.value = null
-    if (!hasData.value) return
-    if (runId.value || draftProjectId.value) backToBrowser()
-    onTab('todo')
-    closeTodoEditor()
-    closeTodoDetail()
-    focusOpenWait = target.todoId ? { todoId: target.todoId, todos: data.state.todos } : null
-    loadTodoTab()
-  },
-)
+function showTodo(todoId: string | null): void {
+  if (runId.value || draftProjectId.value) backToBrowser()
+  onTab('todo')
+  closeTodoEditor()
+  closeTodoDetail()
+  focusOpenWait = todoId ? { todoId, todos: data.state.todos } : null
+  loadTodoTab()
+}
 watch(
   () => [data.state.todos, data.state.failed.todos] as const,
   ([todos, failed]) => {
@@ -1189,66 +1097,27 @@ function openInbox(): void {
   loadHome()
 }
 
-// Each time the Host accepts the session (first pairing AND every reconnect —
-// `auth` stays `authenticated` across a re-dial, so it cannot be the trigger)
-// the connection bumps `authEpoch`. The Host has just reset its subscriptions
-// to the link's run, so:
-// - land on the link's run on the first pairing, or re-open the run on screen
-//   (re-subscribe + history replay, rebuilt in place) so it keeps streaming;
-// - re-pull everything the other tabs show: prompts that fired while the
-//   socket was down never arrived, and ones this device holds may have been
-//   answered at the desktop meanwhile.
-watch(
-  () => [conn.value, conn.value?.state.authEpoch.value ?? 0] as const,
-  ([c, epoch]) => {
-    if (!c || !epoch || !link.value) return
-    const plan = planReauth({
-      activeRunId: store.state.activeRunId,
-      linkRunId: link.value.run_id,
-      landOnLinkRun: session.landOnLinkRun,
-    })
-    session.landOnLinkRun = false
-    // A notification tap opened a new window with ?run=<id>: land there once,
+// Every accepted gate (pairing / reconnect) re-pulls in the session; it asks
+// this screen to land on or re-open its run through the layout below.
+const offLayout = session.setLayout({
+  openRunIds: () => (store.state.activeRunId ? [store.state.activeRunId] : []),
+  showRun(id, reason) {
+    // The first landing shows the link's run in place; a notification opens it
     // as a tap in the list would (a Back layer, paged history).
-    const brid = bootRunId
-    bootRunId = null
-    if (brid) {
-      openRun(brid)
-    } else {
-      if (plan.show) store.setActiveRun(plan.show)
-      if (plan.reopen) {
-        store.clearAttention(plan.reopen)
-        c.openRun(plan.reopen, store.historyQuery(plan.reopen))
-      }
-    }
-    syncInbox()
-    if (hasData.value) data.reload()
-    if (hasPr.value) prs.reload()
-    if (hasConductorWorkers.value) conductors.reload()
-    // The badges need their lists whichever tab is on screen.
-    loadBadges()
-    if (hasPush.value) {
-      void push.refresh()
-      // A "back on screen" sent while the socket was dying never arrived.
-      if (document.visibilityState === 'visible') push.setVisible(true)
-    }
-    // B6: send what was queued while the connection was down, once the fresh
-    // run list (asked for by syncInbox above) says which runs still exist.
-    outboxAwaitingRunList = true
-    outboxPaused.clear()
-    outboxStarted.clear()
+    if (reason === 'land') store.setActiveRun(id)
+    else if (reason === 'boot' || runId.value !== id) openRun(id)
   },
-)
-
-// The Host dropped live events (bus lag): backfill the run on screen.
-watch(
-  () => conn.value?.state.streamGaps.value ?? 0,
-  (gaps) => {
-    if (!gaps || !link.value) return
-    const id = gapBackfillRun(store.state.activeRunId, link.value.run_id)
-    conn.value?.sendCommand(requestHistoryCmd(id, store.historyQuery(id)))
+  showInbox: openInbox,
+  showTodo,
+  composerFor: (id) =>
+    id === runId.value
+      ? { engine: engine.value, model: model.value, permissionMode: permissionMode.value, running: running.value }
+      : null,
+  onOutboxStarted(id) {
+    if (id === runId.value) running.value = true
   },
-)
+  onVisible: markActiveSeen,
+})
 const entries = computed(() => runView.value?.entries ?? [])
 // A7: True while a run is open but its history replay hasn't finished yet.
 const historyLoading = computed(() => !!runId.value && !runView.value?.historyDone && !entries.value.length)
@@ -1404,8 +1273,7 @@ function onSend(turn: ComposerTurn): void {
   // B6: If the connection isn't active, queue the message in the outbox instead
   // of showing an error. It will be auto-sent on reconnect.
   if (!conn.value?.isActive) {
-    outboxModule.enqueue({ runId: id, text: turn.text, mentions: turn.mentions, attachments: turn.attachments })
-    syncOutbox()
+    session.outbox.enqueue({ runId: id, text: turn.text, mentions: turn.mentions, attachments: turn.attachments })
     turn.accept() // Clear the textarea; the outbox holds the message safely now.
     return
   }
@@ -1455,107 +1323,15 @@ function sendTurnNow(id: string, turn: ComposerTurn): void {
 }
 
 // ── offline outbox (B6) ─────────────────────────────────────────────────────
-function syncOutbox(): void {
-  outboxEntries.value = outboxModule.peek().map((e) => ({ ...e }))
-}
+// Queued and sent by the session (it outlives a layout switch).
 /** Queued messages are only ever shown in the run they were typed in. */
-const runOutbox = computed(() => (runId.value ? outboxEntries.value.filter((e) => e.runId === runId.value) : []))
-
-// After a reconnect, wait for a fresh run list before judging which queued
-// runs still exist; a run that went away keeps its messages, never re-targeted.
-let outboxAwaitingRunList = true
-// How long to wait before re-asking about a message the Host still delivers.
-const OUTBOX_IN_FLIGHT_RETRY_MS = 1500
-// Runs whose send was refused this connection: retried after the next reconnect.
-const outboxPaused = new Set<string>()
-// Runs a queued turn already (re)started this connection: the rest of their
-// queue goes in as chat messages.
-const outboxStarted = new Set<string>()
-
-function outboxRunKnown(id: string): boolean {
-  return store.state.runList.some((r) => r.id === id) || id in conductors.state.parentOf
-}
-
-/** Send what the outbox holds: per run, in order, one at a time — each waits
- * for the previous one's ack. The run on screen waits for its (B5) history
- * catch-up first so the echo lands after what the Host already has. */
-function pumpOutbox(): void {
-  if (!conn.value?.isActive || outboxAwaitingRunList || outboxModule.size() === 0) return
-  const orphaned = outboxModule.reconcile(outboxRunKnown)
-  if (orphaned) store.state.notice = t('controller.composer.outboxOrphaned', orphaned)
-  for (const id of outboxModule.runIds()) {
-    if (outboxPaused.has(id)) continue
-    if (id === runId.value && !runView.value?.historyDone) continue
-    const entry = outboxModule.next(id)
-    if (entry) sendOutboxEntry(entry)
-  }
-  syncOutbox()
-}
-
-function sendOutboxEntry(entry: OutboxEntry): void {
-  const id = entry.runId
-  const isRunning =
-    outboxStarted.has(id) ||
-    (id === runId.value ? running.value : runIsRunning(store.state.runList.find((r) => r.id === id) ?? { status: '' }))
-  const cmd = {
-    ...sendTurnCmd(
-      id,
-      {
-        text: entry.text,
-        engine: id === runId.value ? engine.value : undefined,
-        model: id === runId.value ? model.value : undefined,
-        permissionMode: id === runId.value ? permissionMode.value : undefined,
-        mentions: entry.mentions,
-        attachments: entry.attachments,
-      },
-      isRunning,
-    ),
-    client_msg_id: entry.id,
-  }
-  outboxModule.markSending(entry.id)
-  const sent = conn.value?.sendCommand(cmd, (accepted, reason) => {
-    if (!accepted) {
-      outboxModule.requeue(entry.id)
-      if (reason === 'in_flight') {
-        // An earlier send of it is still being delivered: ask again shortly
-        // (it then acks as delivered, or runs if that one failed).
-        setTimeout(pumpOutbox, OUTBOX_IN_FLIGHT_RETRY_MS)
-      } else if (reason !== 'connection_lost' && reason !== 'disconnected') {
-        outboxPaused.add(id)
-        store.state.notice = reason ? friendlyNotice(reason) : t('controller.app.hostRejected')
-      }
-      syncOutbox()
-      return
-    }
-    outboxStarted.add(id)
-    // A duplicate was delivered before its ack got lost: the Host already has it
-    // (and the history catch-up shows it), so no second echo.
-    if (outboxModule.delivered(entry.id) && reason !== 'duplicate_request' && store.state.runs[id]) {
-      store.pushUser(
-        id,
-        entry.text,
-        entry.attachments.map((a) => ({ media_type: a.mime, data: a.data_base64 })),
-      )
-      if (id === runId.value) running.value = true
-    }
-    pumpOutbox()
-  })
-  if (!sent) outboxModule.requeue(entry.id)
-}
+const runOutbox = computed(() =>
+  runId.value ? session.outbox.entries.value.filter((e) => e.runId === runId.value) : [],
+)
 
 function onCancelOutbox(id: string): void {
-  outboxModule.cancel(id)
-  syncOutbox()
+  session.outbox.cancel(id)
 }
-
-watch(
-  () => store.state.runList,
-  () => {
-    outboxAwaitingRunList = false
-    pumpOutbox()
-  },
-)
-watch(() => [runView.value?.historyDone, conductors.state.parentOf] as const, () => pumpOutbox())
 
 /** First turn of a new session: the Host creates the run, subscribes us to it
  * and returns its id, then we switch the view onto it. */
