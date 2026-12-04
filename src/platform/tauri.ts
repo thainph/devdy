@@ -2,7 +2,7 @@
 // the app in main.ts.
 import type { Router } from 'vue-router'
 import { convertFileSrc } from '@tauri-apps/api/core'
-import { openUrl } from '@tauri-apps/plugin-opener'
+import { openPath as tauriOpenPath, openUrl } from '@tauri-apps/plugin-opener'
 import type { PlatformServices } from '@/lib/platform'
 import { focusSessionWindow } from '@/lib/sessionWindow'
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
@@ -15,6 +15,9 @@ export function createTauriPlatform(router: Router): PlatformServices {
       })
     },
     resolveFileSrc: (path) => convertFileSrc(path),
+    openPath(path) {
+      tauriOpenPath(path).catch(() => {})
+    },
     openSession(runId, projectId) {
       // Without its project there is no tab to open: focus its own window, if any.
       if (!projectId) {
