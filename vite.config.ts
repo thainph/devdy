@@ -6,7 +6,13 @@ import { fileURLToPath, URL } from 'node:url'
 
 const host = process.env.TAURI_DEV_HOST
 
-export default defineConfig(async () => ({
+export default defineConfig(async ({ mode }) => ({
+  // `vite --mode fake` (the Controller Playwright harness, e2e/controller/)
+  // swaps the relay connection for a fixture-replaying fake. A literal in every
+  // other build, so the fake is tree-shaken out (src/controller/connectionFactory.ts).
+  define: {
+    'import.meta.env.VITE_CONTROLLER_FAKE': JSON.stringify(mode === 'fake' ? '1' : ''),
+  },
   plugins: [
     vue(),
     tailwindcss(),

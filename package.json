@@ -13,6 +13,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "typecheck": "vue-tsc --noEmit",
+    "test:e2e:controller": "playwright test -c e2e/controller/playwright.config.ts",
     "lint": "eslint . --ext .vue,.js,.jsx,.cjs,.mjs,.ts,.tsx,.cts,.mts --fix",
     "format": "prettier --write src/"
   },
@@ -55,6 +56,7 @@
   },
   "devDependencies": {
     "@intlify/unplugin-vue-i18n": "^11.2.8",
+    "@playwright/test": "~1.65.2",
     "@tailwindcss/vite": "^4.2.4",
     "@tauri-apps/cli": "^2",
     "@types/markdown-it": "^14.1.2",

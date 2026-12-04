@@ -94,7 +94,8 @@ import { aggregatePending, isUnread, pendingCount } from '@/lib/remoteInbox'
 import { parentConductor, workerLabel } from '@/lib/remoteConductor'
 import { gapBackfillRun, planReauth } from '@/lib/controllerResync'
 import type { ComposerTurn } from './components/SessionComposer.vue'
-import { ControllerConnection, type AuthState, type ConnStatus, type SecretSource } from './connection'
+import type { AuthState, ConnStatus, SecretSource } from './connection'
+import { createConnection, type ControllerConnectionLike } from './connectionFactory'
 import { createRunStore } from './runStore'
 import { createOutbox, type OutboxEntry } from './outbox'
 import * as tokenStore from './sessionTokenStore'
@@ -153,7 +154,7 @@ const { renderText, loadMarkdown } = useMarkdown()
 const store = createRunStore({
   refetch: (id, cursor) => !!conn.value?.sendCommand(requestHistoryCmd(id, cursor)),
 })
-const conn = shallowRef<ControllerConnection | null>(null)
+const conn = shallowRef<ControllerConnectionLike | null>(null)
 
 // B6: Offline message queue — messages typed while disconnected.
 const outboxModule = createOutbox()
@@ -861,7 +862,7 @@ function startConnection(secret: SecretSource | null): void {
   slack.reset()
   running.value = false
   sending.value = false
-  const c = new ControllerConnection(link.value, secret, (p) => {
+  const c = createConnection(link.value, secret, (p) => {
     store.apply(p)
     data.apply(p)
     push.apply(p)

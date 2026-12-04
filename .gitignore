@@ -39,3 +39,6 @@ CLAUDE.md
 src-tauri/*.db
 src-tauri/*.db-shm
 src-tauri/*.db-wal
+# Playwright (e2e/controller) run output
+test-results/
+playwright-report/

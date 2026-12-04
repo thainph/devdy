@@ -1,0 +1,85 @@
+// Phone layout baselines (<1024px). These screenshots guard the Controller's
+// phone screens against any visual change while the app around them is
+// refactored (session extraction, the desktop layout switch). Re-baseline only
+// for an intended phone change: pnpm test:e2e:controller --update-snapshots
+import { expect, test, type Page } from '@playwright/test'
+import { LINK, PHONE, TABLET, prepare, sentActions } from './helpers'
+
+const VIEWPORTS = { phone: PHONE, tablet: TABLET }
+
+async function openInbox(page: Page): Promise<void> {
+  await prepare(page, { token: true })
+  await page.goto('/controller.html?fixture=default')
+  await expect(page.getByText('npm test -- --watch=false').first()).toBeVisible()
+  await expect(page.getByText('Add pagination to the orders API').first()).toBeVisible()
+}
+
+for (const [name, viewport] of Object.entries(VIEWPORTS)) {
+  test.describe(`phone layout @ ${name}`, () => {
+    test.use({ viewport })
+
+    test('link entry', async ({ page }) => {
+      await prepare(page)
+      await page.goto('/controller.html?fixture=default')
+      await expect(page.locator('#app')).not.toBeEmpty()
+      await expect(page).toHaveScreenshot(`${name}-link-entry.png`)
+    })
+
+    test('otp entry, then pairing lands on the link run', async ({ page }) => {
+      await prepare(page)
+      const hash = new URLSearchParams(LINK).toString()
+      await page.goto(`/controller.html?fixture=default#${hash}`)
+      const otp = page.locator('input').first()
+      await expect(otp).toBeVisible()
+      await expect(page).toHaveScreenshot(`${name}-otp-entry.png`)
+      await otp.fill('123456')
+      await page.keyboard.press('Enter')
+      await expect(page.getByText('I found the problem').first()).toBeVisible()
+      expect(await sentActions(page)).toContain('list_runs')
+    })
+
+    test('inbox', async ({ page }) => {
+      await openInbox(page)
+      await expect(page).toHaveScreenshot(`${name}-inbox.png`)
+    })
+
+    test('sessions tab', async ({ page }) => {
+      await openInbox(page)
+      await page.getByRole('tab', { name: 'Sessions' }).click()
+      await expect(page.getByText('website').first()).toBeVisible()
+      await expect(page).toHaveScreenshot(`${name}-sessions.png`)
+      await page.getByRole('button', { name: /^website/ }).click()
+      await expect(page.getByText('Upgrade the build toolchain').first()).toBeVisible()
+      await expect(page).toHaveScreenshot(`${name}-sessions-project.png`)
+    })
+
+    test('open session', async ({ page }) => {
+      await openInbox(page)
+      await page.getByText('Fix the login redirect').first().click()
+      await expect(page.getByText('I found the problem').first()).toBeVisible()
+      await expect(page).toHaveScreenshot(`${name}-session.png`)
+    })
+
+    test('PR tab', async ({ page }) => {
+      await openInbox(page)
+      await page.getByRole('tab', { name: 'PRs' }).click()
+      await expect(page.getByText('Add dark mode toggle to settings').first()).toBeVisible()
+      await expect(page).toHaveScreenshot(`${name}-prs.png`)
+    })
+
+    test('more sheet', async ({ page }) => {
+      await openInbox(page)
+      await page.getByRole('tab', { name: 'More' }).click()
+      await expect(page.getByRole('dialog').first()).toBeVisible()
+      await expect(page).toHaveScreenshot(`${name}-more.png`)
+    })
+
+    test('todo tab', async ({ page }) => {
+      await openInbox(page)
+      await page.getByRole('tab', { name: 'More' }).click()
+      await page.getByRole('dialog').getByText('Todo').first().click()
+      await expect(page.getByText('Plan the next sprint').first()).toBeVisible()
+      await expect(page).toHaveScreenshot(`${name}-todo.png`)
+    })
+  })
+}
