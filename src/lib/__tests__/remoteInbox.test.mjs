@@ -4,6 +4,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  pendingPillTarget,
   aggregatePending,
   dequeuePending,
   dropRun,
@@ -138,4 +139,16 @@ test('createSyncGate: one sync at a time, stale acks ignored', () => {
   const c = gate.begin()
   assert.equal(gate.end(b), false, "an abandoned sync's ack cannot prune")
   assert.equal(gate.end(c), true)
+})
+
+test('pendingPillTarget: opens the conductor of a worker, brings the worker forward', () => {
+  const p = (run_id, request_id) => ({ run_id, request_id })
+  const queues = { 'run-c': [p('run-c', 'r2')], 'run-w': [p('run-w', 'r1')] }
+  const seenAt = { r1: 1, r2: 2 }
+  // The worker asked first: its conductor's session opens, its own card comes up.
+  assert.deepEqual(pendingPillTarget(queues, seenAt, { 'run-w': 'run-c' }), { open: 'run-c', ask: 'run-w' })
+  // A run of its own: both are the run.
+  assert.deepEqual(pendingPillTarget(queues, { r1: 3, r2: 2 }, { 'run-w': 'run-c' }), { open: 'run-c', ask: 'run-c' })
+  assert.deepEqual(pendingPillTarget({ 'run-a': [p('run-a', 'x')] }, {}, {}), { open: 'run-a', ask: 'run-a' })
+  assert.equal(pendingPillTarget({}, {}, {}), null)
 })

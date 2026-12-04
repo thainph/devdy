@@ -95,6 +95,21 @@ export function aggregatePending<T extends PendingLike>(
   return all.sort((a, b) => at(a) - at(b))
 }
 
+/**
+ * What the "waiting" pill brings up for the oldest prompt: the session to open
+ * (`open`: a worker's prompts are answered in its conductor's session) and the
+ * run whose card comes forward (`ask`: the run that asked, the worker itself).
+ */
+export function pendingPillTarget<T extends PendingLike>(
+  queues: Record<string, T[]>,
+  seenAt: Record<string, number>,
+  parentOf: Record<string, string>,
+): { open: string; ask: string } | null {
+  const first = aggregatePending(queues, seenAt)[0]
+  if (!first) return null
+  return { open: parentOf[first.run_id] ?? first.run_id, ask: first.run_id }
+}
+
 /** Total prompts waiting (the tab badge). */
 export function pendingCount(queues: Record<string, PendingLike[]>): number {
   let n = 0

@@ -149,11 +149,12 @@ function startSession(projectId: string): void {
 // ── Pending pill + the corner stack (T2) ─────────────────────────────────────
 const corner = ref<InstanceType<typeof PermissionCorner> | null>(null)
 function onPendingPill(): void {
-  const runId = source.firstPendingRunId.value
-  if (!runId) return
-  router.openSession(runId)
-  // Its card comes to the front (unless the session docks it, split).
-  corner.value?.bring(runId)
+  const target = source.firstPending.value
+  if (!target) return
+  router.openSession(target.open)
+  // The asking run's card comes to the front — a worker's own, not its
+  // conductor's (unless the session docks it, split).
+  corner.value?.bring(target.ask)
 }
 // While split, a session's prompt is docked in its own pane, not stacked.
 const dockedRunIds = computed(() =>

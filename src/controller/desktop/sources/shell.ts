@@ -8,7 +8,7 @@
  */
 import { computed, type ComputedRef } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { aggregatePending, pendingCount } from '@/lib/remoteInbox'
+import { pendingCount, pendingPillTarget } from '@/lib/remoteInbox'
 import { isRunning, prNeedsReview } from '@/lib/remoteDashboard'
 import { mentionsToReply } from '@/lib/remoteMentions'
 import { localYmd } from '@/lib/todoDue'
@@ -27,9 +27,10 @@ export interface ShellSource {
   projectStates: ComputedRef<Record<string, ProjectLiveState>>
   /** Prompts waiting across every run. */
   pendingTotal: ComputedRef<number>
-  /** The session the pending pill brings up: the oldest prompt's run (a
-   * worker's conductor, where the worker's prompts are answered). */
-  firstPendingRunId: ComputedRef<string | null>
+  /** What the pending pill brings up for the oldest prompt: the session to open
+   * (a worker's conductor, where the worker's prompts are answered) and the run
+   * whose card comes forward (the one that asked). */
+  firstPending: ComputedRef<{ open: string; ask: string } | null>
   /** Sidebar badges. */
   prCount: ComputedRef<number>
   mentionCount: ComputedRef<number>
@@ -68,11 +69,9 @@ export function createShellSource(session: ControllerSession): ShellSource {
 
   const pendingTotal = computed(() => pendingCount(runStore.state.pendingQueues))
 
-  const firstPendingRunId = computed(() => {
-    const first = aggregatePending(runStore.state.pendingQueues, runStore.state.pendingSeenAt)[0]
-    if (!first) return null
-    return session.conductorStore.state.parentOf[first.run_id] ?? first.run_id
-  })
+  const firstPending = computed(() =>
+    pendingPillTarget(runStore.state.pendingQueues, runStore.state.pendingSeenAt, session.conductorStore.state.parentOf),
+  )
 
   const prCount = computed(() => (prStore.state.items ?? []).filter(prNeedsReview).length)
   const mentionCount = computed(() => mentionsToReply(mentionsStore.state.items))
@@ -97,7 +96,7 @@ export function createShellSource(session: ControllerSession): ShellSource {
     projectName,
     projectStates,
     pendingTotal,
-    firstPendingRunId,
+    firstPending,
     prCount,
     mentionCount,
     overdueCount,
