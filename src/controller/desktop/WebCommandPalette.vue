@@ -7,7 +7,7 @@
  * (`list_project_files`, a capped list), the screens of the sidebar, the
  * actions the web can do, and the projects.
  */
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Columns2, FileText, FolderOpen, Info, MessageSquare, PanelRightClose, Plus, Settings, X } from 'lucide-vue-next'
 import CommandPaletteDialog from '@/components/shell/CommandPaletteDialog.vue'
@@ -94,11 +94,20 @@ function sessionItems(): PaletteItem[] {
   }))
 }
 
+/** The last file list the Host sent, with the run it lists (another screen may
+ * have asked for another run's). */
+const fileList = ref<{ runId: string; files: string[] } | null>(null)
+const offFiles = session.onFrame('project_file_list', (p) => {
+  fileList.value = { runId: p.run_id, files: p.files }
+})
+onBeforeUnmount(offFiles)
+
 function fileItems(): PaletteItem[] {
   const run = screenRun.value
   const project = run && runStore.state.projectList.find((p) => p.id === run.projectId)
-  if (!project) return []
-  return runStore.state.projectFiles.slice(0, MAX_FILES).map((path) => ({
+  // Only the session on screen's own list: never another project's files.
+  if (!project || fileList.value?.runId !== run.runId) return []
+  return fileList.value.files.slice(0, MAX_FILES).map((path) => ({
     key: `file:${path}`,
     group: 'files',
     label: path.split('/').pop() || path,

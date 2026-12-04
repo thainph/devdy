@@ -61,7 +61,8 @@ const counts = computed<Partial<Record<ToggleGroup, string>>>(() => {
   const tg = dataStore.state.toggles
   if (!tg || tg.project_id !== selectedId.value) return {}
   const lists = {
-    mcp: tg.mcp_servers,
+    // The built-in Devdy server is one of the MCP switches (ProjectTogglesView lists it).
+    mcp: [...tg.mcp_servers, tg.builtin_devdy],
     skill: tg.skills,
     rule: tg.rules,
     server: tg.servers,
