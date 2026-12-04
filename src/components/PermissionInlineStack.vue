@@ -3,147 +3,47 @@
 // is in front (mounted once in the main window, next to PermissionWindowManager —
 // which closes the standalone permission windows meanwhile).
 //
-// A stack of cards anchored bottom-right, above content and below modals: the
-// front card holds the full shared PermissionPrompt (allow / always / deny, plan
-// review, the AskUserQuestion form); up to two more show a one-line summary and
-// come to the front on click. Every answer goes through usePermissionDecisions, the
-// single writer. Hiding a card does NOT deny: the request stays pending and is
-// counted in the chip on top of the stack (and in the title-bar pill).
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
-import {
-  ChevronDown,
-  ChevronUp,
-  ClipboardList,
-  ExternalLink,
-  HelpCircle,
-  Maximize2,
-  Minimize2,
-  Minus,
-  ShieldAlert,
-} from 'lucide-vue-next'
-import { Button } from '@/components/ui'
-import PermissionPrompt from '@/components/PermissionPrompt.vue'
+// The desktop container of PermissionStackView: the stack is fed by
+// usePermissionDecisions — the single writer every answer goes through — which
+// also keeps what the user hid or brought forward. Requests docked in a split
+// RunView or popped out into a window aren't stacked (`stackEntries`).
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import PermissionStackView, { type PermissionStackEntry } from '@/components/PermissionStackView.vue'
 import { useLiveRunsStore } from '@/stores/liveRuns'
 import { useMarkdown } from '@/lib/markdown'
-import { stackLayout, summarizePermissionInput } from '@/lib/permissionSurface'
-import {
-  registerStackHost,
-  usePermissionDecisions,
-  type PendingPermission,
-} from '@/composables/usePermissionDecisions'
+import { registerStackHost, usePermissionDecisions } from '@/composables/usePermissionDecisions'
 
-const { t } = useI18n()
 const live = useLiveRunsStore()
 const perms = usePermissionDecisions()
 const { renderText, loadMarkdown } = useMarkdown()
 
-const MAX_VISIBLE = 3
-
-// Requests docked in a split RunView or popped out into a window aren't stacked.
-const layout = computed(() =>
-  stackLayout(perms.stackEntries.value, perms.collapsed.value, perms.promoted.value, MAX_VISIBLE),
+const entries = computed<PermissionStackEntry[]>(() =>
+  perms.stackEntries.value.map((e) => ({
+    runId: e.runId,
+    requestId: e.requestId,
+    request: e.request,
+    session: perms.sessionOf(e.runId),
+    allowedTools: live.get(e.runId)?.allowedTools ?? [],
+  })),
 )
-const front = computed(() => layout.value.visible[0] ?? null)
-// Shown top → bottom above the front card, so the next one sits right on top of it.
-const behind = computed(() => layout.value.visible.slice(1).reverse())
-const hidden = computed(() => [...layout.value.overflow, ...layout.value.collapsed])
-const show = computed(() => perms.surface.value === 'inline' && perms.stackEntries.value.length > 0)
 
-const hiddenOpen = ref(false)
-watch(
-  () => hidden.value.length,
-  (n) => {
-    if (!n) hiddenOpen.value = false
-  },
-)
 watch(perms.entries, () => perms.prune())
 
-function sessionLine(e: PendingPermission) {
-  return perms.sessionOf(e.runId)
-}
-
-function kindIcon(e: PendingPermission) {
-  if (e.request.tool_name === 'AskUserQuestion') return HelpCircle
-  if (e.request.tool_name === 'ExitPlanMode') return ClipboardList
-  return ShieldAlert
-}
-
-function kindTone(e: PendingPermission) {
-  const info = e.request.tool_name === 'AskUserQuestion' || e.request.tool_name === 'ExitPlanMode'
-  return info ? 'text-info' : 'text-warning'
-}
-
-function toolLabel(e: PendingPermission): string {
-  if (e.request.tool_name === 'AskUserQuestion') return t('permission.inline.question')
-  if (e.request.tool_name === 'ExitPlanMode') return t('permission.inline.plan')
-  return e.request.display_name || e.request.tool_name
-}
-
-function summary(e: PendingPermission): string {
-  return summarizePermissionInput(e.request.tool_name, e.request.tool_input)
-}
-
-function contextLine(e: PendingPermission): string {
-  const s = sessionLine(e)
-  return s.project && s.project !== s.name ? `${s.name} · ${s.project}` : s.name
-}
-
-// Questions and plans are reading material: a wider card, and an expand toggle
-// that moves the front card to a large centered sheet. The choice is remembered
-// so the next question opens the same way.
-function isReading(e: PendingPermission | null): boolean {
-  return e?.request.tool_name === 'AskUserQuestion' || e?.request.tool_name === 'ExitPlanMode'
-}
-const EXPAND_KEY = 'devdy.permission.expandReading'
-function readExpandPref(): boolean {
-  try {
-    return localStorage.getItem(EXPAND_KEY) === '1'
-  } catch {
-    return false
-  }
-}
-const expandPref = ref(readExpandPref())
-const expanded = computed(() => expandPref.value && isReading(front.value))
-function setExpanded(v: boolean) {
-  expandPref.value = v
-  try {
-    localStorage.setItem(EXPAND_KEY, v ? '1' : '0')
-  } catch {
-    // preference only; ignore storage failures
-  }
-  void nextTick(() => promptRef.value?.focus())
-}
-// Esc in the sheet shrinks it back to the corner; it must not reach the prompt,
-// where Esc means cancel / deny.
-function onSheetEsc(ev: KeyboardEvent) {
-  if (!expanded.value) return
-  ev.preventDefault()
-  ev.stopPropagation()
-  setExpanded(false)
-}
-
-function onDecide(e: PendingPermission, decision: 'allow' | 'deny', remember: boolean) {
+function onDecide(e: PermissionStackEntry, decision: 'allow' | 'deny', remember: boolean) {
   void perms.decide(e.runId, e.requestId, decision, remember)
 }
 
-function onAnswer(e: PendingPermission, answers: Record<string, string>) {
+function onAnswer(e: PermissionStackEntry, answers: Record<string, string>) {
   void perms.answerQuestion(e.runId, e.requestId, answers)
-}
-
-function bring(e: PendingPermission) {
-  perms.bringToFront(e.runId)
-  hiddenOpen.value = false
 }
 
 // Focus requests from the title-bar pill: bring the card forward (done by
 // focusRun) and move keyboard focus into its prompt.
-const promptRef = ref<InstanceType<typeof PermissionPrompt> | null>(null)
-watch(perms.focusRequest, async (req) => {
+const stackRef = ref<InstanceType<typeof PermissionStackView> | null>(null)
+watch(perms.focusRequest, (req) => {
   // A run docked in a RunView focuses its own prompt there.
   if (!req || perms.dockedRuns.value.has(req.runId)) return
-  await nextTick()
-  promptRef.value?.focus()
+  void stackRef.value?.focusFront()
 })
 
 let unregister: (() => void) | null = null
@@ -155,159 +55,17 @@ onBeforeUnmount(() => unregister?.())
 </script>
 
 <template>
-  <div
-    v-if="show"
-    class="pointer-events-none fixed bottom-4 right-4 z-40 flex max-w-[calc(100vw-2rem)] flex-col items-stretch gap-2"
-    :class="isReading(front) ? 'w-[600px]' : 'w-[420px]'"
-    role="region"
-    :aria-label="t('permission.inline.regionLabel')"
-  >
-    <!-- Requests not on screen: beyond the visible limit, or hidden by the user. -->
-    <div v-if="hidden.length" class="pointer-events-auto flex flex-col items-end gap-1">
-      <button
-        type="button"
-        class="inline-flex items-center gap-1 rounded-full border border-warning/30 bg-warning/15 px-2.5 py-1 text-2xs font-medium text-warning shadow-md hover:bg-warning/25 cursor-pointer"
-        :aria-expanded="hiddenOpen"
-        @click="hiddenOpen = !hiddenOpen"
-      >
-        <ShieldAlert class="h-3 w-3" :stroke-width="2" />
-        {{
-          front
-            ? t('permission.inline.more', { n: hidden.length })
-            : t('permission.inline.waiting', { n: hidden.length })
-        }}
-        <component :is="hiddenOpen ? ChevronDown : ChevronUp" class="h-3 w-3" :stroke-width="2" />
-      </button>
-      <ul
-        v-if="hiddenOpen"
-        class="ui-popover w-full max-h-60 overflow-auto rounded-lg border border-border bg-popover p-1 shadow-lg"
-      >
-        <li v-for="e in hidden" :key="e.requestId">
-          <button
-            type="button"
-            class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-accent/50 cursor-pointer"
-            @click="bring(e)"
-          >
-            <component :is="kindIcon(e)" class="h-3.5 w-3.5 shrink-0" :class="kindTone(e)" :stroke-width="1.75" />
-            <span class="min-w-0 flex-1">
-              <span class="block truncate text-xs text-foreground">{{ sessionLine(e).name }}</span>
-              <span class="block truncate text-meta text-muted-foreground">
-                <span class="font-mono">{{ toolLabel(e) }}</span>
-                <template v-if="summary(e)"> · {{ summary(e) }}</template>
-              </span>
-            </span>
-          </button>
-        </li>
-      </ul>
-    </div>
-
-    <!-- Cards behind the front one: a one-line summary, click to bring forward. -->
-    <div
-      v-for="e in behind"
-      :key="e.requestId"
-      class="ui-card pointer-events-auto flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 shadow-md hover:bg-accent/50 cursor-pointer"
-      role="button"
-      tabindex="0"
-      :title="t('permission.inline.bringToFront')"
-      @click="bring(e)"
-      @keydown.enter.self.prevent="bring(e)"
-      @keydown.space.self.prevent="bring(e)"
-    >
-      <component :is="kindIcon(e)" class="h-3.5 w-3.5 shrink-0" :class="kindTone(e)" :stroke-width="1.75" />
-      <span class="min-w-0 flex-1">
-        <span class="block truncate text-xs font-medium text-foreground">
-          {{ sessionLine(e).name }}
-          <span v-if="sessionLine(e).project && sessionLine(e).project !== sessionLine(e).name" class="font-normal text-muted-foreground">
-            · {{ sessionLine(e).project }}
-          </span>
-        </span>
-        <span class="block truncate text-meta text-muted-foreground">
-          <span class="font-mono">{{ toolLabel(e) }}</span>
-          <template v-if="summary(e)"> · {{ summary(e) }}</template>
-        </span>
-      </span>
-      <Button
-        variant="ghost"
-        size="icon-xs"
-        :title="t('permission.inline.hide')"
-        :aria-label="t('permission.inline.hide')"
-        @click.stop="perms.collapse(e.requestId)"
-      >
-        <Minus class="h-3 w-3" :stroke-width="2" />
-      </Button>
-    </div>
-
-    <!-- Expanded sheet: dim the app behind it; a click outside shrinks it back
-         (never answers the request). -->
-    <div
-      v-if="front && expanded"
-      class="pointer-events-auto fixed inset-0 bg-black/30"
-      aria-hidden="true"
-      @click="setExpanded(false)"
-    />
-
-    <!-- Front card: the full shared prompt, its header naming who is asking.
-         Its Enter / Esc hotkeys (allow / deny) are handled by the prompt and stop
-         here, so they never also reach app-wide shortcuts. -->
-    <div
-      v-if="front"
-      :key="`front-${front.runId}`"
-      @keydown.enter.stop
-      @keydown.esc.stop
-      @keydown.esc.capture="onSheetEsc"
-      class="ui-card pointer-events-auto flex flex-col overflow-hidden rounded-lg border border-border bg-card shadow-lg"
-      :class="
-        expanded
-          ? 'fixed left-1/2 top-1/2 h-[calc(100vh-6rem)] w-[min(780px,calc(100vw-3rem))] -translate-x-1/2 -translate-y-1/2'
-          : isReading(front)
-            ? 'max-h-[min(720px,calc(100vh-5rem))]'
-            : 'max-h-[min(560px,calc(100vh-7rem))]'
-      "
-    >
-      <PermissionPrompt
-        ref="promptRef"
-        :key="front.requestId"
-        class="min-h-0 flex-1"
-        :request="front.request"
-        :allowed-tools="live.get(front.runId)?.allowedTools ?? []"
-        :render-text="renderText"
-        :context="contextLine(front)"
-        :expanded="expanded"
-        no-autofocus
-        @decide="(d, r) => onDecide(front!, d, r)"
-        @answer="(a) => onAnswer(front!, a)"
-      >
-        <template #header-actions>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            :title="t('permission.inline.openSession')"
-            :aria-label="t('permission.inline.openSession')"
-            @click="perms.openSession(front.runId)"
-          >
-            <ExternalLink class="h-3.5 w-3.5" :stroke-width="2" />
-          </Button>
-          <Button
-            v-if="isReading(front)"
-            variant="ghost"
-            size="icon-sm"
-            :title="expanded ? t('permission.inline.shrink') : t('permission.inline.expand')"
-            :aria-label="expanded ? t('permission.inline.shrink') : t('permission.inline.expand')"
-            @click="setExpanded(!expanded)"
-          >
-            <component :is="expanded ? Minimize2 : Maximize2" class="h-3.5 w-3.5" :stroke-width="2" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            :title="t('permission.inline.hide')"
-            :aria-label="t('permission.inline.hide')"
-            @click="perms.collapse(front.requestId)"
-          >
-            <Minus class="h-3.5 w-3.5" :stroke-width="2" />
-          </Button>
-        </template>
-      </PermissionPrompt>
-    </div>
-  </div>
+  <PermissionStackView
+    ref="stackRef"
+    :entries="entries"
+    :collapsed="perms.collapsed.value"
+    :promoted="perms.promoted.value"
+    :render-text="renderText"
+    :show="perms.surface.value === 'inline'"
+    @decide="onDecide"
+    @answer="onAnswer"
+    @bring="perms.bringToFront"
+    @collapse="perms.collapse"
+    @open-session="perms.openSession"
+  />
 </template>
