@@ -29,6 +29,22 @@ const SHARED_IMPORT_BANS = [
     message: 'Shared code does not read desktop stores: take the data through props or a port (src/lib/ports).',
     allowTypeImports: true,
   },
+  {
+    // Composables reach stores / Tauri more often than not; the listed ones are
+    // checked Tauri- and desktop-store-free. Add one here only after the same check.
+    group: [
+      '@/composables/*',
+      '!@/composables/useConfirm',
+      '!@/composables/useFindShortcut',
+      '!@/composables/useListPane',
+      '!@/composables/usePrompt',
+      '!@/composables/useQuickCapture',
+      '!@/composables/useSessionText',
+      '!@/composables/useToast',
+    ],
+    message: 'This composable is not Tauri-free: take what it gives through props, a port or usePlatform().',
+    allowTypeImports: true,
+  },
 ]
 // Pre-existing imports in the shared dirs (warned, not errors) — each owning
 // track removes its files from this list as it refactors them.

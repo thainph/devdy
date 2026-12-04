@@ -3,25 +3,12 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ShieldAlert, Check, X, FileEdit, HelpCircle, ChevronLeft, ChevronRight, ClipboardList, AlertTriangle } from 'lucide-vue-next'
 import { Button } from '@/components/ui'
+import type { PermissionRequest } from '@/lib/viewTypes'
 
 const { t } = useI18n()
 
-export interface PermissionRequest {
-  run_id: string
-  request_id: string
-  tool_name: string
-  tool_input: unknown
-  session_id?: string | null
-  cwd?: string | null
-  /** Bridge-rendered prompt sentence (e.g. "Claude wants to edit foo.ts"). */
-  title?: string | null
-  /** Bridge-rendered subtitle describing the effect. */
-  description?: string | null
-  /** Short noun phrase for the action (e.g. "Edit file"). */
-  display_name?: string | null
-  /** A broker prompt (gh / ssh / aws …): answered once, never Always. */
-  once_only?: boolean
-}
+// The prompt's type lives in @/lib/viewTypes (shared with the web client).
+export type { PermissionRequest }
 
 const props = defineProps<{
   request: PermissionRequest

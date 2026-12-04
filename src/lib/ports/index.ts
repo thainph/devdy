@@ -13,13 +13,13 @@
 // `dashboard.ts`, `inbox.ts`, …) and fills in the placeholder it owns below.
 //
 // Rule (ESLint-enforced): no store, `@tauri-apps/*`, `@/lib/tauri`, router or
-// `*Window.ts` imports here — types only.
+// `*Window.ts`, composable or component imports here — types only, from
+// pure `src/lib` modules (shared view types: `@/lib/viewTypes`).
 import type { Ref } from 'vue'
-import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
 import type { StreamEntry } from '@/lib/streamEvents'
 import type { RtSession } from '@/lib/runtimeDashboard'
 import type { RuntimeToday } from '@/lib/runtimeSnapshot'
-import type { QuotaView, ResourcesView } from '@/composables/useRuntimeDashboard'
+import type { PermissionRequest, QuotaView, ResourcesView } from '@/lib/viewTypes'
 
 /** A reactive value a port exposes; containers never write it. */
 export type PortValue<T> = Readonly<Ref<T>>

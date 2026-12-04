@@ -19,11 +19,11 @@ import { useBackgroundProcessesStore } from '@/stores/backgroundProcesses'
 import { useAppSettingsStore } from '@/stores/appSettings'
 import { mergeContextModel, resolveContextLimit } from '@/lib/contextLimits'
 import type { StreamEntry } from '@/lib/streamEvents'
+import type { QuotaView, ResourcesView } from '@/lib/viewTypes'
 import { sumBuckets, weeklyWindow } from '@/lib/runtimeCharts'
 import {
   ACTIVITY_BUCKETS,
   CMD_RUNTIME_SNAPSHOT,
-  type RuntimeResources,
   type RuntimeRun,
   type RuntimeSnapshot,
   type RuntimeToday,
@@ -44,7 +44,6 @@ import {
   type ActiveRun,
   type ActivityTrack,
   type NowLine,
-  type QuotaForecast,
   type QuotaSample,
   type RtSession,
 } from '@/lib/runtimeDashboard'
@@ -97,33 +96,8 @@ interface ClaudeAccountLite {
   is_default: boolean
 }
 
-export interface QuotaView {
-  /** `codex`, `claude`, or `claude:<account id>` when several Claude accounts are set up. */
-  key: string
-  engine: 'claude' | 'codex'
-  /** The Claude account's name when several are set up, else null. */
-  label: string | null
-  /** That account is the default one. */
-  isDefault: boolean
-  /** 0-100, null = no data yet. */
-  pct: number | null
-  resetsAt: number | null
-  forecast: QuotaForecast
-  /** The binding weekly window: 0-100, null = no data. */
-  weekPct: number | null
-  weekResetsAt: number | null
-}
-
-export interface ResourcesView extends RuntimeResources {
-  /** CPU as a share of the whole machine (0-100). */
-  cpuShare: number
-  /** `cpuHistory` as shares of the whole machine (0-100), oldest first. */
-  cpuShareHistory: number[]
-  /** RAM samples (KB) kept by this window, oldest first. */
-  ramHistory: number[]
-  /** True when built from the background-processes snapshot. */
-  fallback: boolean
-}
+// The view types live in @/lib/viewTypes (shared with the web client).
+export type { QuotaView, ResourcesView } from '@/lib/viewTypes'
 
 /** The tool entry still running in the current turn (no result yet). */
 function runningToolEntry(entries: readonly StreamEntry[]): Extract<StreamEntry, { kind: 'tool' }> | null {
