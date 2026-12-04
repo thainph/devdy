@@ -1,0 +1,401 @@
+{
+  "hostFeatures": [
+    "data",
+    "inbox",
+    "remember",
+    "focus",
+    "pr",
+    "run_actions",
+    "seen",
+    "conductor_workers",
+    "attention",
+    "handoff",
+    "radar",
+    "mentions",
+    "slack_threads",
+    "processes",
+    "processes_v2",
+    "slack_actions",
+    "file_read"
+  ],
+  "otp": "123456",
+  "onAuth": [
+    {
+      "kind": "plan_usage",
+      "claude": null,
+      "codex": null,
+      "claude_account": "acct-1",
+      "claude_accounts": [
+        {
+          "id": "acct-1",
+          "label": "Personal",
+          "active": true,
+          "budget": null,
+          "windows": {
+            "five_hour": {
+              "percent": 42,
+              "is_warning": false,
+              "is_over": false,
+              "reset": "2026-06-01T12:00:00Z",
+              "captured_at": "2026-06-01T09:55:00Z"
+            },
+            "week": {
+              "percent": 63,
+              "is_warning": false,
+              "is_over": false,
+              "reset": "2026-06-04T00:00:00Z",
+              "captured_at": "2026-06-01T09:55:00Z"
+            },
+            "plan": "max"
+          }
+        }
+      ],
+      "claude_windows": {
+        "five_hour": {
+          "percent": 42,
+          "is_warning": false,
+          "is_over": false,
+          "reset": "2026-06-01T12:00:00Z",
+          "captured_at": "2026-06-01T09:55:00Z"
+        },
+        "week": {
+          "percent": 63,
+          "is_warning": false,
+          "is_over": false,
+          "reset": "2026-06-04T00:00:00Z",
+          "captured_at": "2026-06-01T09:55:00Z"
+        },
+        "plan": "max"
+      },
+      "codex_windows": null
+    }
+  ],
+  "replies": {
+    "list_runs": [
+      {
+        "kind": "run_list",
+        "runs": [
+          {
+            "id": "run-alpha",
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "title": "Fix the login redirect",
+            "type": "session",
+            "status": "running",
+            "engine": "claude",
+            "created_at": "2026-06-01T09:10:00Z",
+            "updated_at": "2026-06-01T09:58:00Z",
+            "worker_count": 3,
+            "workers_running": 1
+          },
+          {
+            "id": "run-beta",
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "title": "Add pagination to the orders API",
+            "type": "session",
+            "status": "done",
+            "engine": "codex",
+            "created_at": "2026-06-01T08:00:00Z",
+            "updated_at": "2026-06-01T09:30:00Z",
+            "finished_at": "2026-06-01T09:30:00Z",
+            "seen_at": null
+          },
+          {
+            "id": "run-gamma",
+            "project_id": "proj-site",
+            "project_name": "website",
+            "title": "Review PR #42",
+            "type": "pr",
+            "ref_number": 42,
+            "status": "done",
+            "engine": "claude",
+            "created_at": "2026-05-31T15:00:00Z",
+            "updated_at": "2026-05-31T16:00:00Z",
+            "finished_at": "2026-05-31T16:00:00Z",
+            "seen_at": "2026-05-31T17:00:00Z",
+            "pinned": true
+          },
+          {
+            "id": "run-delta",
+            "project_id": "proj-site",
+            "project_name": "website",
+            "title": "Upgrade the build toolchain",
+            "type": "session",
+            "status": "failed",
+            "engine": "claude",
+            "created_at": "2026-05-30T10:00:00Z",
+            "updated_at": "2026-05-30T11:00:00Z",
+            "finished_at": "2026-05-30T11:00:00Z",
+            "seen_at": "2026-05-30T12:00:00Z"
+          }
+        ]
+      }
+    ],
+    "list_projects": [
+      {
+        "kind": "project_list",
+        "projects": [
+          {
+            "id": "proj-demo",
+            "name": "demo-app",
+            "path": "/work/demo-app"
+          },
+          {
+            "id": "proj-site",
+            "name": "website",
+            "path": "/work/website"
+          }
+        ]
+      }
+    ],
+    "list_pending": [],
+    "list_plan_usage": [
+      {
+        "kind": "plan_usage",
+        "claude": null,
+        "codex": null,
+        "claude_account": "acct-1",
+        "claude_accounts": [
+          {
+            "id": "acct-1",
+            "label": "Personal",
+            "active": true,
+            "budget": null,
+            "windows": {
+              "five_hour": {
+                "percent": 42,
+                "is_warning": false,
+                "is_over": false,
+                "reset": "2026-06-01T12:00:00Z",
+                "captured_at": "2026-06-01T09:55:00Z"
+              },
+              "week": {
+                "percent": 63,
+                "is_warning": false,
+                "is_over": false,
+                "reset": "2026-06-04T00:00:00Z",
+                "captured_at": "2026-06-01T09:55:00Z"
+              },
+              "plan": "max"
+            }
+          }
+        ],
+        "claude_windows": {
+          "five_hour": {
+            "percent": 42,
+            "is_warning": false,
+            "is_over": false,
+            "reset": "2026-06-01T12:00:00Z",
+            "captured_at": "2026-06-01T09:55:00Z"
+          },
+          "week": {
+            "percent": 63,
+            "is_warning": false,
+            "is_over": false,
+            "reset": "2026-06-04T00:00:00Z",
+            "captured_at": "2026-06-01T09:55:00Z"
+          },
+          "plan": "max"
+        },
+        "codex_windows": null
+      }
+    ],
+    "pr_inbox_list": [
+      {
+        "kind": "pr_inbox",
+        "items": [
+          {
+            "key": "acme/website#42",
+            "owner": "acme",
+            "repo": "website",
+            "number": 42,
+            "title": "Add dark mode toggle to settings",
+            "html_url": "https://example.test/acme/website/pull/42",
+            "author_login": "octo-dev",
+            "author_is_bot": false,
+            "labels": [
+              "ui"
+            ],
+            "updated_at": "2026-06-01T08:00:00Z",
+            "mapped": true,
+            "project_id": "proj-site",
+            "project_name": "website",
+            "account_label": "work",
+            "existing_run_id": "run-gamma",
+            "existing_run_status": "done",
+            "updated_since_review": true
+          },
+          {
+            "key": "acme/demo-app#7",
+            "owner": "acme",
+            "repo": "demo-app",
+            "number": 7,
+            "title": "Bump dependencies",
+            "html_url": "https://example.test/acme/demo-app/pull/7",
+            "author_login": "deps-bot",
+            "author_is_bot": true,
+            "labels": [],
+            "updated_at": "2026-05-31T20:00:00Z",
+            "mapped": true,
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "account_label": "work"
+          }
+        ],
+        "fetched_at": "2026-06-01T09:50:00Z"
+      }
+    ],
+    "todo_list": [
+      {
+        "kind": "todo_list",
+        "todos": [
+          {
+            "id": "todo-1",
+            "text": "Write release notes\nCover the login fix",
+            "done": false,
+            "project_id": "proj-demo",
+            "due_date": "2026-05-30",
+            "created_at": "2026-05-29T10:00:00Z"
+          },
+          {
+            "id": "todo-2",
+            "text": "Plan the next sprint",
+            "done": false,
+            "project_id": null,
+            "due_date": "2026-06-01",
+            "created_at": "2026-05-31T10:00:00Z"
+          },
+          {
+            "id": "todo-3",
+            "text": "Rotate staging credentials",
+            "done": true,
+            "project_id": "proj-site",
+            "created_at": "2026-05-28T10:00:00Z",
+            "completed_at": "2026-05-29T10:00:00Z"
+          }
+        ]
+      }
+    ],
+    "note_list": [
+      {
+        "kind": "note_list",
+        "notes": [],
+        "project_id": null,
+        "query": null
+      }
+    ],
+    "mentions_list": [
+      {
+        "kind": "mentions",
+        "items": [],
+        "fetched_at": "2026-06-01T09:50:00Z"
+      }
+    ],
+    "slack_threads_list": [
+      {
+        "kind": "slack_thread_list",
+        "threads": []
+      }
+    ],
+    "radar_list": [
+      {
+        "kind": "radar",
+        "snapshots": []
+      }
+    ],
+    "list_processes": [
+      {
+        "kind": "process_list",
+        "entries": []
+      }
+    ],
+    "open_run:run-alpha": [
+      {
+        "kind": "run_meta",
+        "run_id": "run-alpha",
+        "engine": "claude",
+        "model": "sonnet",
+        "permission_mode": "default"
+      },
+      {
+        "kind": "history",
+        "run_id": "run-alpha",
+        "lines": [
+          "{\"type\": \"system\", \"subtype\": \"init\", \"session_id\": \"s-1\", \"model\": \"claude-sonnet\", \"cwd\": \"/work/demo-app\", \"tools\": []}",
+          "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"The login page redirects to a blank screen after sign-in. Please fix it.\"}}",
+          "{\"type\": \"assistant\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"text\", \"text\": \"I found the problem: the redirect target is read before the session cookie is set. I'll move the read after the cookie write and add a test.\"}]}}",
+          "{\"type\": \"assistant\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"tu-1\", \"name\": \"Read\", \"input\": {\"file_path\": \"/work/demo-app/src/auth/login.ts\"}}]}}",
+          "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"tu-1\", \"content\": \"export function login() {}\"}]}}",
+          "{\"type\": \"assistant\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"text\", \"text\": \"I'll split this across workers: one fixes the redirect, one writes the tests, one updates the docs.\"}]}}",
+          "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Also make sure the docs mention the new redirect rule.\"}}",
+          "{\"type\": \"assistant\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"text\", \"text\": \"Noted, the docs worker will cover it.\"}]}}"
+        ],
+        "done": true
+      }
+    ],
+    "conductor_workers_list:run-alpha": [
+      {
+        "kind": "conductor_workers",
+        "conductor_run_id": "run-alpha",
+        "max_workers": 4,
+        "workers": [
+          {
+            "id": "worker-fix",
+            "role_label": "fixer",
+            "title": "Move the redirect read after the cookie write",
+            "status": "running",
+            "run_status": "running",
+            "awaiting_permission": false,
+            "engine": "claude",
+            "model": "claude-sonnet-4-6",
+            "last_activity_at": "2026-06-01T09:59:00Z",
+            "project_id": "proj-demo"
+          },
+          {
+            "id": "worker-test",
+            "role_label": "tester",
+            "title": "Add a login redirect test",
+            "status": "running",
+            "run_status": "running",
+            "awaiting_permission": true,
+            "engine": "claude",
+            "model": "claude-opus-4-6",
+            "last_activity_at": "2026-06-01T09:57:00Z",
+            "project_id": "proj-demo"
+          },
+          {
+            "id": "worker-docs",
+            "role_label": "docs",
+            "title": "Document the redirect rule",
+            "status": "idle",
+            "run_status": "done",
+            "awaiting_permission": false,
+            "engine": "codex",
+            "model": null,
+            "last_activity_at": "2026-06-01T09:40:00Z",
+            "project_id": "proj-site"
+          }
+        ]
+      }
+    ],
+    "open_run:worker-fix": [
+      {
+        "kind": "run_meta",
+        "run_id": "worker-fix",
+        "engine": "claude",
+        "model": "sonnet",
+        "permission_mode": "default"
+      },
+      {
+        "kind": "history",
+        "run_id": "worker-fix",
+        "lines": [
+          "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Move the redirect read after the cookie write in src/auth/login.ts.\"}}",
+          "{\"type\": \"assistant\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"text\", \"text\": \"Moved the read; the redirect now waits for the session cookie.\"}]}}"
+        ],
+        "done": true
+      }
+    ]
+  }
+}
