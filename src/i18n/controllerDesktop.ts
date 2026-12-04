@@ -10,6 +10,12 @@ type LocaleModule = { default: Record<string, unknown> }
 
 // Vite needs literal glob patterns, so the list is spelled out twice.
 registerMessages({
-  en: import.meta.glob<LocaleModule>('./locales/en/remoteDesktop.json', { eager: true }),
-  vi: import.meta.glob<LocaleModule>('./locales/vi/remoteDesktop.json', { eager: true }),
+  en: import.meta.glob<LocaleModule>(
+    './locales/en/{about,githubMentions,listPane,nav,palette,prInbox,remoteDesktop,slackThread,surfaces}.json',
+    { eager: true },
+  ),
+  vi: import.meta.glob<LocaleModule>(
+    './locales/vi/{about,githubMentions,listPane,nav,palette,prInbox,remoteDesktop,slackThread,surfaces}.json',
+    { eager: true },
+  ),
 })

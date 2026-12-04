@@ -6,5 +6,31 @@
   "pane": {
     "left": "Main pane",
     "right": "Side pane"
+  },
+  "footer": {
+    "client": "web client",
+    "remote": "Remote",
+    "connected": "Connected to the Host",
+    "connecting": "Connecting to the Host…",
+    "offline": "Not connected to the Host"
+  },
+  "projects": {
+    "viewOnly": "View only · switches per project",
+    "open": "Open the project's tab",
+    "noToggles": "This Host does not serve project switches."
+  },
+  "settings": {
+    "thisBrowser": "This browser and the Host's Remote Control settings",
+    "device": "This device",
+    "relay": "Relay",
+    "host": "Host fingerprint"
+  },
+  "about": {
+    "client": "Devdy web client",
+    "desktop": "Desktop",
+    "web": "Web",
+    "same": "same",
+    "browserZoom": "browser zoom",
+    "remapHint": "Same keys as the desktop app. Where the browser keeps a key for itself, the web uses ⌥ instead of ⌘ (orange); — means the browser has no version."
   }
 }

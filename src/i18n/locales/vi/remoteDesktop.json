@@ -6,5 +6,31 @@
   "pane": {
     "left": "Ô chính",
     "right": "Ô phụ"
+  },
+  "footer": {
+    "client": "web client",
+    "remote": "Remote",
+    "connected": "Đã kết nối tới máy host",
+    "connecting": "Đang kết nối tới máy host…",
+    "offline": "Chưa kết nối tới máy host"
+  },
+  "projects": {
+    "viewOnly": "Chỉ xem · bật/tắt theo dự án",
+    "open": "Mở tab của dự án",
+    "noToggles": "Máy host này không hỗ trợ bật/tắt theo dự án."
+  },
+  "settings": {
+    "thisBrowser": "Cài đặt của trình duyệt này và Remote Control trên máy host",
+    "device": "Thiết bị này",
+    "relay": "Relay",
+    "host": "Vân tay máy host"
+  },
+  "about": {
+    "client": "Devdy web client",
+    "desktop": "Desktop",
+    "web": "Web",
+    "same": "giống",
+    "browserZoom": "zoom trình duyệt",
+    "remapHint": "Cùng phím với app desktop. Phím nào trình duyệt giữ cho nó thì web dùng ⌥ thay cho ⌘ (màu cam); — là trình duyệt không có bản tương ứng."
   }
 }
