@@ -42,6 +42,24 @@ test.describe('desktop layout @ 1440', () => {
     await expect(page.locator('[data-pane="left"] [data-pane-key="run"]')).toBeVisible()
   })
 
+  test('a code entered before the connection is ready still pairs', async ({ page }) => {
+    await prepare(page)
+    // Hold the fixture back (as a loaded dev server does) until the code is in:
+    // the connection must keep the code, like the real one before the Host's offer.
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    await page.route(/\/e2e\/controller\/fixtures\/default\.json/, async (route) => {
+      await held
+      await route.continue()
+    })
+    await page.goto(`/controller.html?fixture=default&layout=desktop#${linkHash()}`)
+    const otp = page.locator('input').first()
+    await otp.fill('123456')
+    await page.keyboard.press('Enter')
+    release()
+    await expect(page.locator('.ctl-desktop-shell')).toBeVisible()
+  })
+
   test("another Host's link wins over a stored token", async ({ page }) => {
     await prepare(page, { token: true })
     await page.goto(`/controller.html?fixture=default&layout=desktop#${linkHash({ host_fingerprint: 'ef'.repeat(32) })}`)

@@ -90,6 +90,9 @@ class FakeConnection {
   private readonly onStream: StreamHandler
   private fixture: FakeFixture | null = null
   private closed = false
+  /** A code typed before the fixture loaded: checked once it has, as the real
+   * connection keeps one typed before the Host's handshake offer arrives. */
+  private pendingOtp: string | null = null
 
   constructor(link: SessionLinkPayload, secret: SecretSource | null, onStream: StreamHandler) {
     this.link = link
@@ -136,10 +139,16 @@ class FakeConnection {
     this.state.hostFingerprint.value = this.link.host_fingerprint
     this.state.roomId.value = 'fake-room'
     if (this.secret?.mode === 'session') this.authenticate()
+    else if (this.pendingOtp !== null) this.submitOtp(this.pendingOtp)
   }
 
   submitOtp(otp: string): void {
-    if (!this.fixture || this.closed) return
+    if (this.closed) return
+    if (!this.fixture) {
+      this.pendingOtp = otp
+      return
+    }
+    this.pendingOtp = null
     if (otp === (this.fixture.otp ?? '000000')) {
       this.authenticate()
     } else {
