@@ -10,8 +10,9 @@ import {
   prCounts,
   prFilterOf,
   prNote,
+  isReviewActive,
   prReviewState,
-  reviewRunStatus,
+  reviewRun,
 } from '../remotePrInbox.ts'
 
 function pr(over = {}) {
@@ -36,26 +37,53 @@ function pr(over = {}) {
 
 test('the live run list wins over the inbox snapshot', () => {
   const linked = pr({ existing_run_id: 'r1', existing_run_status: 'running' })
-  assert.equal(reviewRunStatus(linked, [{ id: 'r1', status: 'done' }]), 'done')
-  assert.equal(reviewRunStatus(linked, [{ id: 'r2', status: 'done' }]), 'running')
-  assert.equal(reviewRunStatus(pr(), [{ id: 'r1', status: 'done' }]), null)
+  assert.deepEqual(reviewRun(linked, [{ id: 'r1', status: 'done', live: false }]), { status: 'done', live: false })
+  assert.deepEqual(reviewRun(linked, [{ id: 'r2', status: 'done' }]), { status: 'running' })
+  assert.equal(reviewRun(pr(), [{ id: 'r1', status: 'done' }]), null)
 })
 
-test('review state follows the desktop', () => {
+const st = (status, live) => (live === undefined ? { status } : { status, live })
+
+test('review state', () => {
   assert.equal(prReviewState(pr({ mapped: false }), null), 'unmapped')
   assert.equal(prReviewState(pr(), null), 'not_reviewed')
   const linked = pr({ existing_run_id: 'r1' })
-  assert.equal(prReviewState(linked, 'running'), 'running')
-  assert.equal(prReviewState(linked, 'fetched'), 'running')
-  assert.equal(prReviewState(linked, 'done'), 'reviewed')
-  assert.equal(prReviewState({ ...linked, updated_since_review: true }, 'done'), 'updated')
+  assert.equal(prReviewState(linked, st('running')), 'running')
+  assert.equal(prReviewState(linked, st('done')), 'reviewed')
+  assert.equal(prReviewState({ ...linked, updated_since_review: true }, st('done')), 'updated')
   // A run still going is "running" even with new commits.
-  assert.equal(prReviewState({ ...linked, updated_since_review: true }, 'running'), 'running')
+  assert.equal(prReviewState({ ...linked, updated_since_review: true }, st('running')), 'running')
+})
+
+test('a review run fetched but never started is not being reviewed', () => {
+  const linked = pr({ existing_run_id: 'r1' })
+  // Older Host (no live flag) and a Host that reports it.
+  assert.equal(prReviewState(linked, st('fetched')), 'not_reviewed')
+  assert.equal(prReviewState(linked, st('fetched', false)), 'not_reviewed')
+  // Even with new commits since: there was no review to redo.
+  assert.equal(prReviewState({ ...linked, updated_since_review: true }, st('fetched')), 'not_reviewed')
+  // Its session exists: open it (the composer starts it), never "Đang review".
+  const state = prReviewState(linked, st('fetched'))
+  assert.equal(prAction(state, false, true), 'view')
+  assert.equal(prFilterOf(state), 'need')
+  assert.equal(prNote(linked, state), null)
+})
+
+test("being reviewed follows the Host's run registry when it reports `live`", () => {
+  assert.equal(isReviewActive(null), false)
+  assert.equal(isReviewActive(st('running')), true)
+  assert.equal(isReviewActive(st('fetched')), false)
+  // A row left `running` with no live sidecar.
+  assert.equal(isReviewActive(st('running', false)), false)
+  assert.equal(isReviewActive(st('running', true)), true)
+  const linked = pr({ existing_run_id: 'r1' })
+  assert.equal(prReviewState(linked, st('running', false)), 'reviewed')
 })
 
 test('the AI button per state', () => {
   assert.equal(prAction('unmapped', false), 'none')
   assert.equal(prAction('not_reviewed', false), 'review')
+  assert.equal(prAction('not_reviewed', false, true), 'view')
   assert.equal(prAction('running', false), 'view')
   assert.equal(prAction('reviewed', false), 'view')
   assert.equal(prAction('updated', false), 'review_again')

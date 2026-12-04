@@ -25,6 +25,14 @@ export interface PrLike {
 export interface RunStatusLike {
   id: string
   status: string
+  /** Running by the Host's run registry (an older Host omits it). */
+  live?: boolean
+}
+
+/** The PR's review run as far as the phone knows it (null: no review run). */
+export interface ReviewRun {
+  status: string | null
+  live?: boolean
 }
 
 /** Where a PR's review stands (desktop `reviewStatusOf`). */
@@ -42,19 +50,26 @@ export type PrAction = 'review' | 'starting' | 'view' | 'review_again' | 'none'
  * The review run's status: the live run list wins (it follows every turn),
  * the inbox's snapshot is the fallback for a run the list does not hold.
  */
-export function reviewRunStatus(pr: PrLike, runs: readonly RunStatusLike[]): string | null {
+export function reviewRun(pr: PrLike, runs: readonly RunStatusLike[]): ReviewRun | null {
   if (!pr.existing_run_id) return null
-  return runs.find((r) => r.id === pr.existing_run_id)?.status ?? pr.existing_run_status
+  const listed = runs.find((r) => r.id === pr.existing_run_id)
+  return listed ? { status: listed.status, live: listed.live } : { status: pr.existing_run_status }
 }
 
-function isActive(status: string | null): boolean {
-  return status === 'running' || status === 'fetched'
+/** Being reviewed now — the phone's run rule (`isRunning` in remoteDashboard):
+ * the Host's `live` when it says, else `running` alone. A `fetched` run (the
+ * PR was fetched for review but the session never started) is not. */
+export function isReviewActive(run: ReviewRun | null): boolean {
+  if (!run) return false
+  return typeof run.live === 'boolean' ? run.live : run.status === 'running'
 }
 
-export function prReviewState(pr: PrLike, runStatus: string | null): PrReviewState {
+export function prReviewState(pr: PrLike, run: ReviewRun | null): PrReviewState {
   if (!pr.mapped) return 'unmapped'
   if (!pr.existing_run_id) return 'not_reviewed'
-  if (isActive(runStatus)) return 'running'
+  if (isReviewActive(run)) return 'running'
+  // Fetched for review, never started: nothing was reviewed yet.
+  if (run?.status === 'fetched') return 'not_reviewed'
   return pr.updated_since_review ? 'updated' : 'reviewed'
 }
 
@@ -62,15 +77,16 @@ export function prReviewState(pr: PrLike, runStatus: string | null): PrReviewSta
  * The AI button: AI review on a PR with no session, Review again once new
  * commits landed, otherwise open the session (running or done); none for a
  * repo Devdy does not know. `busy` = a start / re-review this phone sent is
- * in flight.
+ * in flight. `hasRun`: a review session exists already (fetched but never
+ * started) — open it, where the composer starts it, rather than create another.
  */
-export function prAction(state: PrReviewState, busy: boolean): PrAction {
+export function prAction(state: PrReviewState, busy: boolean, hasRun = false): PrAction {
   if (busy) return 'starting'
   switch (state) {
     case 'unmapped':
       return 'none'
     case 'not_reviewed':
-      return 'review'
+      return hasRun ? 'view' : 'review'
     case 'updated':
       return 'review_again'
     case 'running':

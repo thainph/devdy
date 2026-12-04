@@ -18,7 +18,7 @@ import { useI18n } from 'vue-i18n'
 import { ChevronRight, HelpCircle, ShieldAlert } from 'lucide-vue-next'
 import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
 import { agoParts, finishedAt, finishedKind, parseHostTime } from '@/lib/remoteInbox'
-import { homeSections, type RunningRow } from '@/lib/remoteDashboard'
+import { homeSections, listedRunTitle, type RunningRow } from '@/lib/remoteDashboard'
 import ControllerErrorBanner from './ControllerErrorBanner.vue'
 import FabButton from './FabButton.vue'
 import type { ConnStatus } from '../connection'
@@ -82,8 +82,7 @@ function projectName(run: RunInfo | null): string {
 }
 
 function runTitle(run: RunInfo | null, runId: string): string {
-  const title = run?.title?.trim()
-  return title || t('controller.browser.untitled', { id: runId.slice(0, 8) })
+  return (run && listedRunTitle(run)) || t('controller.browser.untitled', { id: runId.slice(0, 8) })
 }
 
 const sections = computed(() =>

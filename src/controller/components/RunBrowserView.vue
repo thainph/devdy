@@ -28,6 +28,7 @@ import type { ConnStatus } from '../connection'
 import type { ProjectInfo, RunInfo } from '../protocol'
 import { browserProjectRows, exceedsTapSlop } from '@/lib/controllerRunBrowser'
 import { filterRuns, filterCounts, isRunRunning, type RunFilter } from '@/lib/controllerRunFilter'
+import { listedRunTitle } from '@/lib/remoteDashboard'
 import { runStatusIcon } from '@/lib/runDisplay'
 import { relativeAge } from '@/lib/itemText'
 
@@ -75,8 +76,7 @@ function projectName(run: RunInfo): string {
 }
 
 function runTitle(run: RunInfo): string {
-  const title = run.title?.trim()
-  return title ? title : t('controller.browser.untitled', { id: run.id.slice(0, 8) })
+  return listedRunTitle(run) ?? t('controller.browser.untitled', { id: run.id.slice(0, 8) })
 }
 
 /** One row per project, in the desktop sidebar's order (projects with no

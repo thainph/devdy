@@ -139,7 +139,7 @@ import {
   type TodoInfo,
 } from './protocol'
 import { localYmd } from '@/lib/todoDue'
-import { isRunning as runIsRunning, prNeedsReview } from '@/lib/remoteDashboard'
+import { isRunning as runIsRunning, listedRunTitle, prNeedsReview } from '@/lib/remoteDashboard'
 import { mentionsToReply } from '@/lib/remoteMentions'
 import { procErrorKind } from '@/lib/remoteProcs'
 import { TODO_FILTERS, splitTodoText, type TodoFilter } from '@/lib/remoteTodos'
@@ -1508,7 +1508,7 @@ const title = computed(() => {
   const id = runId.value
   if (!id) return draftProjectId.value ? t('controller.browser.newSession') : 'Run'
   const info = store.state.runList.find((r) => r.id === id)
-  const runTitle = info?.title?.trim()
+  const runTitle = info && listedRunTitle(info)
   if (runTitle) return runTitle
   // A worker is not in the run list; its conductor's worker list names it.
   const worker = conductors.worker(id)

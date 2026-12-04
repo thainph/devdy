@@ -32,7 +32,7 @@ import {
   prFilterOf,
   prNote,
   prReviewState,
-  reviewRunStatus,
+  reviewRun,
   type PrAction,
   type PrFilterTab,
   type PrNote,
@@ -116,12 +116,12 @@ interface Row {
 }
 const allRows = computed<Row[]>(() =>
   shown.value.map((pr) => {
-    const state = prReviewState(pr, reviewRunStatus(pr, props.runs))
+    const state = prReviewState(pr, reviewRun(pr, props.runs))
     const tap = rowTap(pr)
     return {
       pr,
       state,
-      action: prAction(state, !!props.busy[pr.key]),
+      action: prAction(state, !!props.busy[pr.key], !!pr.existing_run_id),
       url: tap.kind === 'external' ? tap.url : null,
       note: prNote(pr, state),
     }

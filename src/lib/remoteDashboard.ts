@@ -3,6 +3,7 @@
 // "Unread". Tauri- and i18n-free so node:test can run it.
 
 import { finishedAt, isUnread, type RunLike as InboxRunLike } from './remoteInbox.ts'
+import { runTitle } from './runtimeDashboard.ts'
 
 export interface RunLike extends InboxRunLike {
   id: string
@@ -21,6 +22,13 @@ export interface RunLike extends InboxRunLike {
  */
 export function isRunning(run: { status: string; live?: boolean }): boolean {
   return typeof run.live === 'boolean' ? run.live : run.status === 'running'
+}
+
+/** A listed run's name, as the desktop Dashboard names it: its title, else
+ * "PR #n" / "Issue #n" for a PR / issue run, else null (the caller's
+ * "untitled" fallback). */
+export function listedRunTitle(run: { title?: string | null; type: string; ref_number?: number | null }): string | null {
+  return runTitle({ title: run.title ?? null, run_type: run.type, ref_number: run.ref_number ?? null })
 }
 
 /** The status a listed run's own view takes: a `running` row the Host does not

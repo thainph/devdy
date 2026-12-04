@@ -2,7 +2,7 @@
 // Run: node --test src/lib/__tests__/remoteDashboard.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ASK_DETAIL_MAX, askOf, homeSections, isRunning, listedRunStatus, prNeedsReview } from '../remoteDashboard.ts'
+import { ASK_DETAIL_MAX, askOf, homeSections, isRunning, listedRunStatus, listedRunTitle, prNeedsReview } from '../remoteDashboard.ts'
 
 const run = (id, extra = {}) => ({ id, status: 'running', created_at: '2026-12-03 10:00:00', ...extra })
 const done = (id, finished, extra = {}) =>
@@ -142,4 +142,13 @@ test('prNeedsReview: mapped, never reviewed or new commits since', () => {
   assert.equal(prNeedsReview(pr({ existing_run_id: 'r' })), false)
   assert.equal(prNeedsReview(pr({ existing_run_id: 'r', updated_since_review: true })), true)
   assert.equal(prNeedsReview(pr({ mapped: false })), false)
+})
+
+test('listedRunTitle: the title, else PR #n / Issue #n like the desktop Dashboard', () => {
+  assert.equal(listedRunTitle({ title: '  Fix login  ', type: 'review_pr', ref_number: 12 }), 'Fix login')
+  assert.equal(listedRunTitle({ title: null, type: 'review_pr', ref_number: 12 }), 'PR #12')
+  assert.equal(listedRunTitle({ title: '', type: 'analyze_issue', ref_number: 7 }), 'Issue #7')
+  // No number, or a plain session: the caller's "untitled" fallback.
+  assert.equal(listedRunTitle({ title: null, type: 'review_pr' }), null)
+  assert.equal(listedRunTitle({ title: null, type: 'session', ref_number: 3 }), null)
 })
