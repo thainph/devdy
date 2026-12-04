@@ -1,0 +1,38 @@
+{
+  "history": "History",
+  "newSession": "New session",
+  "newSessionTitle": "Start a new session in this project",
+  "waiting": "{n} waiting",
+  "search": "Search sessions…",
+  "searchLabel": "Search sessions",
+  "noProject": {
+    "title": "No project",
+    "body": "Open a session from the Dashboard or a project tab."
+  },
+  "noSession": {
+    "title": "No session open",
+    "body": "Pick one in History, or type below to start a new session."
+  },
+  "placeholder": {
+    "new": "Describe what to do — Enter starts a new session, Shift+Enter for a new line",
+    "running": "Send a follow-up — Enter to send, Shift+Enter for a new line",
+    "idle": "Message the session — Enter to send, Shift+Enter for a new line"
+  },
+  "files": {
+    "filter": "Filter files…",
+    "filterLabel": "Filter project files",
+    "empty": "No files listed for this session yet.",
+    "noRun": "Open a session to browse its project's files.",
+    "limited": "The Host lists at most {n} files."
+  },
+  "viewer": {
+    "loading": "Loading {path}…",
+    "failed": "Could not open {path} ({reason}).",
+    "binary": "This file is not text.",
+    "truncated": "Only the start of this file is shown."
+  },
+  "attach": {
+    "tooLarge": "{name} is larger than {size} MB.",
+    "label": "Attach files"
+  }
+}

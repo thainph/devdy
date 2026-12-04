@@ -1,0 +1,88 @@
+// The session screen's port (remote-desktop plan §1.2b, T2): what a container
+// over the shared run leaves (src/components/run/*) reads and does beyond the
+// RunDataSource basics.
+//
+// The web RunPane runs on it (src/controller/desktop/sources/run.ts, over the
+// controller run store). The desktop RunView keeps its own Pinia / Tauri wiring
+// in the view itself and feeds the same leaves through props — a full desktop
+// adapter would re-route the app's busiest screen for no user-visible gain.
+//
+// Types only (ESLint-enforced, see ./index.ts).
+import type { RateLimitWindows } from '@/stores/liveRuns'
+import type { PermissionRequest } from '@/lib/viewTypes'
+import type { PermissionDecision, PermissionAnswers, PortValue, RunDataSource, RunTurn } from './index'
+
+export type { PermissionDecision, PermissionAnswers, RunDataSource, RunTurn }
+
+/** A file or image attached to a turn (embedded; the Host gets the bytes). */
+export interface RunAttachment {
+  name: string
+  mime: string
+  data_base64: string
+}
+
+/** A turn with its attachments. */
+export interface RunTurnInput extends RunTurn {
+  attachments: RunAttachment[]
+}
+
+/** The run's engine / model / permission mode / Claude account ('' = the
+ * Host's default for each). */
+export interface RunSelection {
+  engine: string
+  model: string
+  permissionMode: string
+  claudeAccountId: string
+}
+
+/** A liveness notice of a running run (watchdog). */
+export interface RunAttentionView {
+  key: string
+  kind: string
+  message: string
+  params: { mins?: number; secs?: number; tool?: string }
+}
+
+/** A Claude account a run may be switched to. */
+export interface RunAccountChoice {
+  id: string
+  label: string
+  email?: string | null
+  isDefault: boolean
+}
+
+export interface RunSource extends RunDataSource {
+  /** The project the screen is in (a new session starts there). */
+  projectId: PortValue<string | null>
+  /** The session's title, null while unknown. */
+  title: PortValue<string | null>
+  running: PortValue<boolean>
+  /** A turn is on its way (its ack not back yet). */
+  sending: PortValue<boolean>
+  /** Older log lines exist above the loaded window. */
+  hasOlder: PortValue<boolean>
+  loadingOlder: PortValue<boolean>
+  loadOlder(): void
+  /** Context-window occupancy (tokens) and the model it is measured against. */
+  contextTokens: PortValue<number>
+  contextModel: PortValue<string | null>
+  rateLimit: PortValue<RateLimitWindows | null>
+  attention: PortValue<readonly RunAttentionView[]>
+  /** `/` palette entries. */
+  slashCommands: PortValue<readonly string[]>
+  /** Project file paths (`@` palette, file links). */
+  projectFiles: PortValue<readonly string[]>
+  /** Ask for the project files again (the `@` palette opened). */
+  requestFiles(): void
+  selection: PortValue<RunSelection>
+  /** Change the run's selection (pushed to the Host for an existing run). */
+  select(patch: Partial<RunSelection>): void
+  accountChoices: PortValue<readonly RunAccountChoice[]>
+  /** "Always" may be offered for this prompt. */
+  allowAlways(req: PermissionRequest): boolean
+  /** Send a turn with attachments (a new session when there is no run yet). */
+  sendTurn(turn: RunTurnInput): Promise<boolean>
+}
+
+// Re-exported for containers that answer prompts through the port.
+export type { PermissionRequest }

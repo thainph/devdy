@@ -1,0 +1,106 @@
+// The Remote Control web RunPane's composer and prompt logic: the `/` and `@`
+// palettes, the mentions a turn carries, and how a PermissionPrompt answer
+// becomes the wire decision. Pure (no Vue / DOM) so node:test runs it:
+// src/lib/__tests__/runComposer.test.mjs.
+
+/** Rows a palette shows at most. */
+export const PALETTE_LIMIT = 50
+
+/** The `/command` being typed (the whole input is `/<word>`), or null. */
+export function slashQuery(text: string): string | null {
+  const m = /^\/([a-zA-Z0-9_-]*)$/.exec(text)
+  return m ? m[1] : null
+}
+
+/** Slash command names starting with `query` (case-insensitive). */
+export function slashMatches(names: readonly string[], query: string, limit = PALETTE_LIMIT): string[] {
+  const q = query.toLowerCase()
+  return names.filter((n) => n.toLowerCase().startsWith(q)).slice(0, limit)
+}
+
+/** The `@mention` under the caret: where its `@` is and what follows it, or
+ * null (no `@` in the current word, or one glued to a previous word). */
+export function mentionAt(text: string, caret: number): { start: number; query: string } | null {
+  let i = caret - 1
+  while (i >= 0) {
+    const ch = text[i]
+    if (ch === '@') break
+    if (ch === ' ' || ch === '\n' || ch === '\t') return null
+    i--
+  }
+  if (i < 0) return null
+  const prev = i > 0 ? text[i - 1] : ''
+  if (prev && !/\s/.test(prev)) return null
+  return { start: i, query: text.slice(i + 1, caret) }
+}
+
+/**
+ * How well `path` matches `q` (lower-case); -1 = no match. Exact basename >
+ * basename prefix > basename substring > path substring > fuzzy subsequence —
+ * so the file being typed surfaces ahead of paths that merely contain it.
+ */
+export function mentionScore(path: string, q: string): number {
+  const lp = path.toLowerCase()
+  const slash = lp.lastIndexOf('/')
+  const base = slash >= 0 ? lp.slice(slash + 1) : lp
+  if (base === q) return 1000
+  if (base.startsWith(q)) return 900 - base.length
+  const bi = base.indexOf(q)
+  if (bi >= 0) return 700 - bi - base.length * 0.01
+  const pi = lp.indexOf(q)
+  if (pi >= 0) return 500 - pi - lp.length * 0.01
+  let qi = 0
+  for (let i = 0; i < lp.length && qi < q.length; i++) {
+    if (lp[i] === q[qi]) qi++
+  }
+  if (qi === q.length) return 200 - lp.length * 0.01
+  return -1
+}
+
+/** The project files the `@` palette lists for `query`, best first. */
+export function mentionMatches(files: readonly string[], query: string, limit = PALETTE_LIMIT): string[] {
+  const q = query.toLowerCase()
+  if (!q) return files.slice(0, limit)
+  const scored: { p: string; s: number }[] = []
+  for (const p of files) {
+    const s = mentionScore(p, q)
+    if (s >= 0) scored.push({ p, s })
+  }
+  scored.sort((a, b) => b.s - a.s)
+  return scored.slice(0, limit).map((x) => x.p)
+}
+
+/** Replace the `@query` at `start…caret` with `` `path` `` (and a space). */
+export function insertMention(text: string, start: number, caret: number, path: string): { text: string; caret: number } {
+  const before = text.slice(0, start)
+  const insert = `\`${path}\` `
+  return { text: before + insert + text.slice(caret), caret: before.length + insert.length }
+}
+
+/** The project files a turn mentions (backticked paths that exist), in order. */
+export function turnMentions(text: string, files: readonly string[]): string[] {
+  const known = new Set(files)
+  const out: string[] = []
+  const re = /`([^`]+)`/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text))) {
+    const p = m[1].trim().replace(/\/$/, '')
+    if (known.has(p) && !out.includes(p)) out.push(p)
+  }
+  return out
+}
+
+/** A PermissionPrompt answer as the Remote Control wire decision. */
+export function wireDecision(
+  decision: 'allow' | 'deny',
+  remember: boolean,
+): 'allow_once' | 'allow_always' | 'deny_once' | 'deny_always' {
+  if (decision === 'allow') return remember ? 'allow_always' : 'allow_once'
+  return remember ? 'deny_always' : 'deny_once'
+}
+
+/** "Always" may be offered for a prompt: the Host accepts remembered answers
+ * (feature `remember`) and it is not a broker prompt (gh / ssh / aws …). */
+export function webAllowAlways(req: { once_only?: boolean }, hostRemembers: boolean): boolean {
+  return hostRemembers && !req.once_only
+}

@@ -1,0 +1,38 @@
+{
+  "history": "Lịch sử",
+  "newSession": "Session mới",
+  "newSessionTitle": "Bắt đầu một session mới trong dự án này",
+  "waiting": "{n} đang chờ",
+  "search": "Tìm session…",
+  "searchLabel": "Tìm session",
+  "noProject": {
+    "title": "Chưa có dự án",
+    "body": "Mở một session từ Dashboard hoặc từ tab dự án."
+  },
+  "noSession": {
+    "title": "Chưa mở session nào",
+    "body": "Chọn một session trong Lịch sử, hoặc gõ bên dưới để bắt đầu session mới."
+  },
+  "placeholder": {
+    "new": "Mô tả việc cần làm — Enter để bắt đầu session mới, Shift+Enter để xuống dòng",
+    "running": "Gửi tin tiếp theo — Enter để gửi, Shift+Enter để xuống dòng",
+    "idle": "Nhắn cho session — Enter để gửi, Shift+Enter để xuống dòng"
+  },
+  "files": {
+    "filter": "Lọc file…",
+    "filterLabel": "Lọc file của dự án",
+    "empty": "Session này chưa có danh sách file.",
+    "noRun": "Mở một session để xem file của dự án.",
+    "limited": "Máy host chỉ liệt kê tối đa {n} file."
+  },
+  "viewer": {
+    "loading": "Đang mở {path}…",
+    "failed": "Không mở được {path} ({reason}).",
+    "binary": "File này không phải văn bản.",
+    "truncated": "Chỉ hiện phần đầu của file."
+  },
+  "attach": {
+    "tooLarge": "{name} lớn hơn {size} MB.",
+    "label": "Đính kèm file"
+  }
+}

@@ -27,11 +27,13 @@ import { useToast } from '@/composables/useToast'
 import { entryLabel } from '@/lib/tabMeta'
 import { activityRank, sortByActivity } from '@/lib/tabSort'
 import { tabEntryKey, type TabColor, type TabEntry } from '@/lib/workspaceState'
+import { runIdOf } from '@/lib/remoteDesktop/surfaceHash'
 import type { WebCommand } from '@/lib/shortcutsWeb'
 import { useUILayoutStore } from '@/stores/uiLayout'
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
 import { useControllerSession } from '../session'
 import { installKeymap, isEditableTarget, isMacPlatform } from './keymap'
+import PermissionCorner from './PermissionCorner.vue'
 import { useShellNav } from './shellNav'
 import { createShellSource, type ProjectLiveState } from './sources/shell'
 import { useSurfaceRouter } from './surfaceRouter'
@@ -140,11 +142,21 @@ function startSession(projectId: string): void {
   router.open({ kind: 'project', projectId, runId: null })
 }
 
-// ── Pending pill ─────────────────────────────────────────────────────────────
+// ── Pending pill + the corner stack (T2) ─────────────────────────────────────
+const corner = ref<InstanceType<typeof PermissionCorner> | null>(null)
 function onPendingPill(): void {
   const runId = source.firstPendingRunId.value
-  if (runId) router.openSession(runId)
+  if (!runId) return
+  router.openSession(runId)
+  // Its card comes to the front (unless the session docks it, split).
+  corner.value?.bring(runId)
 }
+// While split, a session's prompt is docked in its own pane, not stacked.
+const dockedRunIds = computed(() =>
+  router.isSplit.value
+    ? [runIdOf(router.left.value), runIdOf(router.right.value)].filter((id): id is string => !!id)
+    : [],
+)
 
 // ── Layout ───────────────────────────────────────────────────────────────────
 const sidebarVisible = computed(() => !ui.sidebarHidden && !ui.focusMode)
@@ -304,6 +316,8 @@ const CONNECTION_DOT = { ok: 'bg-success', wait: 'bg-warning', down: 'bg-destruc
       :screens="nav.screens.value"
       @new-session="startSession"
     />
+
+    <PermissionCorner ref="corner" :docked-run-ids="dockedRunIds" @open-session="router.openSession" />
 
     <ConfirmModal />
     <ToastHost />

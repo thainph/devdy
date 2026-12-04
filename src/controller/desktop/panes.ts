@@ -39,4 +39,6 @@ export const PANES: Partial<Record<PaneKey, () => Promise<Component | { default:
   projects: () => import('./views/ProjectsPane.vue'),
   settings: () => import('./views/SettingsPane.vue'),
   about: () => import('./views/AboutPane.vue'),
+  // T2 Run
+  run: () => import('./views/RunPane.vue'),
 }
