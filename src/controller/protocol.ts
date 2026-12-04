@@ -1248,6 +1248,43 @@ export interface LinkedRunsKind {
   runs: LinkedRunInfo[]
 }
 
+/** A note / todo linked to a session (host `RunLinkedItemWire`). */
+export interface RunLinkedItemInfo {
+  kind: 'note' | 'todo'
+  id: string
+  /** A note's own title ('' when none); '' for a todo. */
+  title: string
+  /** Note body / todo text, cut short by the Host. */
+  text: string
+  done: boolean
+  project_id: string | null
+  linked_at: string
+}
+
+/** What one session is linked to (host feature `run_links`); pushed on
+ * `run_links_list` and after a `linked_run_link`. */
+export interface RunLinksKind {
+  kind: 'run_links'
+  run_id: string
+  threads: SlackThreadSummaryInfo[]
+  items: RunLinkedItemInfo[]
+}
+
+function toRunLinkedItem(v: unknown): RunLinkedItemInfo | null {
+  if (!v || typeof v !== 'object') return null
+  const r = v as Record<string, unknown>
+  if ((r.kind !== 'note' && r.kind !== 'todo') || typeof r.id !== 'string') return null
+  return {
+    kind: r.kind,
+    id: r.id,
+    title: typeof r.title === 'string' ? r.title : '',
+    text: typeof r.text === 'string' ? r.text : '',
+    done: r.done === true,
+    project_id: typeof r.project_id === 'string' ? r.project_id : null,
+    linked_at: typeof r.linked_at === 'string' ? r.linked_at : '',
+  }
+}
+
 function toLinkedRun(v: unknown): LinkedRunInfo | null {
   if (!v || typeof v !== 'object') return null
   const r = v as Record<string, unknown>
@@ -1318,6 +1355,7 @@ export type StreamPayload =
   | SlackReplyTranslationKind
   | SlackFileDataKind
   | LinkedRunsKind
+  | RunLinksKind
   | ProcessListKind
   | RunHistoryPageKind
   | RunsMarkedSeenKind
@@ -1953,6 +1991,21 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             }),
           }
         : null
+    case 'run_links':
+      return typeof o.run_id === 'string' && Array.isArray(o.threads) && Array.isArray(o.items)
+        ? {
+            kind: 'run_links',
+            run_id: o.run_id,
+            threads: (o.threads as unknown[]).flatMap((t) => {
+              const th = toSlackThreadSummary(t)
+              return th ? [th] : []
+            }),
+            items: (o.items as unknown[]).flatMap((i) => {
+              const it = toRunLinkedItem(i)
+              return it ? [it] : []
+            }),
+          }
+        : null
     case 'process_list':
       return Array.isArray(o.entries)
         ? {
@@ -2503,7 +2556,7 @@ export type PrAction =
 export type ConductorAction = 'conductor_workers_list' | 'conductor_worker_cancel' | 'conductor_set_max_workers'
 
 /** Read-only file viewer (host feature `file_read`). */
-export type FileAction = 'read_project_file'
+export type FileAction = 'read_project_file' | 'run_upload_file'
 
 /** Run lifecycle (a Controller that advertised FEATURE_RUN_ACTIONS). */
 export type RunLifecycleAction = 'run_rename' | 'run_set_pinned' | 'run_delete' | 'run_rerun' | 'run_mark_unread'
@@ -2567,7 +2620,12 @@ export type SlackAction =
 export type RuntimeAction = 'list_processes' | 'kill_process' | 'kill_pid' | 'cleanup_leftovers'
 
 /** Linked sessions (host feature `linked_sessions`). */
-export type LinkAction = 'linked_runs_list' | 'linked_run_unlink' | 'item_start_session'
+export type LinkAction =
+  | 'linked_runs_list'
+  | 'linked_run_unlink'
+  | 'item_start_session'
+  | 'linked_run_link'
+  | 'run_links_list'
 
 /** Every action a Controller command may carry. */
 export type CmdAction =
@@ -2624,6 +2682,13 @@ export interface CmdPayload {
   mentions?: string[]
   /** Inline image/file attachments (base64). */
   attachments?: CmdAttachment[]
+  /** `start_run` / `send_chat_message`: the user chose to go on past the
+   * over-budget warning (host feature `budget_override`). */
+  override_budget?: boolean
+  /** `run_upload_file`: the attached file's name. */
+  file_name?: string
+  /** `run_upload_file`: the file's bytes (base64). */
+  data_base64?: string
   /** `set_run_meta`: switch the run's managed Claude account. `''` selects the
    * global `~/.claude`; omitted leaves it untouched. */
   claude_account_id?: string
@@ -2923,6 +2988,9 @@ export type HostFeature =
   | 'radar_actions'
   | 'process_force'
   | 'app_settings'
+  | 'budget_override'
+  | 'run_links'
+  | 'file_upload'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -3101,6 +3169,8 @@ export interface TurnInput {
   slashCommand?: string
   mentions?: string[]
   attachments?: CmdAttachment[]
+  /** Go on past the over-budget warning (host feature `budget_override`). */
+  overrideBudget?: boolean
 }
 
 /**
@@ -3133,6 +3203,7 @@ function withTurn(cmd: CmdPayload, input: TurnInput): CmdPayload {
   if (input.slashCommand) cmd.slash_command = input.slashCommand
   if (input.mentions && input.mentions.length) cmd.mentions = input.mentions
   if (input.attachments && input.attachments.length) cmd.attachments = input.attachments
+  if (input.overrideBudget) cmd.override_budget = true
   return cmd
 }
 
@@ -3548,6 +3619,33 @@ export function linkedRunUnlinkCmd(kind: LinkKindWire, id: string, runId: string
   return { kind: 'cmd', action: 'linked_run_unlink', link_kind: kind, item_id: id, run_id: runId }
 }
 
+/** `linked_run_link` — link a target picked into a session's composer to it
+ * (host feature `run_links`); the Host answers with both fresh lists. */
+export function linkedRunLinkCmd(kind: LinkKindWire, id: string, runId: string): CmdPayload {
+  return { kind: 'cmd', action: 'linked_run_link', link_kind: kind, item_id: id, run_id: runId }
+}
+
+/** `run_upload_file` — a file attached in the composer (host feature
+ * `file_upload`): the Host writes it under the project's `.devdy/uploads/`
+ * and acks with its absolute path (`item_id`), attached like a desktop file. */
+export function runUploadFileCmd(
+  target: { runId: string } | { projectId: string },
+  name: string,
+  dataBase64: string,
+  clientMsgId?: string,
+): CmdPayload {
+  const cmd: CmdPayload = { kind: 'cmd', action: 'run_upload_file', file_name: name, data_base64: dataBase64 }
+  if ('runId' in target) cmd.run_id = target.runId
+  else cmd.project_id = target.projectId
+  if (clientMsgId) cmd.client_msg_id = clientMsgId
+  return cmd
+}
+
+/** `run_links_list` — what a session is linked to; answered with a {@link RunLinksKind}. */
+export function runLinksListCmd(runId: string): CmdPayload {
+  return { kind: 'cmd', action: 'run_links_list', run_id: runId }
+}
+
 /** `item_start_session` — a new, unstarted session in `projectId` linked to a
  * note / todo; the ack names the run. */
 export function itemStartSessionCmd(
@@ -3692,8 +3790,17 @@ export function runsClearAllCmd(projectId: string): CmdPayload {
  * transcript (from its log) for the new run, starts it with `seed` (`{path}` is
  * the transcript file, `{engine}` the previous engine) and acks with its id.
  */
-export function handoffRunCmd(runId: string, engine: string, seed: string): CmdPayload {
-  return { kind: 'cmd', action: 'handoff_run', run_id: runId, engine, text: seed }
+export function handoffRunCmd(
+  runId: string,
+  engine: string,
+  seed: string,
+  opts: { model?: string; permissionMode?: string; overrideBudget?: boolean } = {},
+): CmdPayload {
+  const cmd: CmdPayload = { kind: 'cmd', action: 'handoff_run', run_id: runId, engine, text: seed }
+  if (opts.model) cmd.model = opts.model
+  if (opts.permissionMode) cmd.permission_mode = opts.permissionMode
+  if (opts.overrideBudget) cmd.override_budget = true
+  return cmd
 }
 
 // ══ region: radar commands (T6) ═════════════════════════════════════════════

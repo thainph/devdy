@@ -118,3 +118,43 @@ export const SENDABLE_IMAGE_TYPES: readonly string[] = ['image/png', 'image/jpeg
 export function isSendableImage(mime: string): boolean {
   return SENDABLE_IMAGE_TYPES.includes(mime.toLowerCase())
 }
+
+/** One account of the quota context, as {@link runOverBudget} reads it. */
+export interface BudgetAccount {
+  key: string
+  engine: 'claude' | 'codex'
+  active: boolean
+  tone: string
+}
+
+/**
+ * Whether the account the next turn runs on is over its plan limit — the web
+ * counterpart of the desktop's `get_run_budget` preflight, read from the quota
+ * the Host already pushed. Codex is the `codex` account; Claude is the picked
+ * managed account (`claudeAccountId`), else the one the Host marks in use,
+ * else the first (the default). No numbers: not over.
+ */
+export function runOverBudget(
+  accounts: readonly BudgetAccount[],
+  engine: string,
+  claudeAccountId: string,
+): boolean {
+  if (engine === 'codex') return accounts.find((a) => a.engine === 'codex')?.tone === 'over'
+  const claude = accounts.filter((a) => a.engine === 'claude')
+  const acct =
+    (claudeAccountId && claude.find((a) => a.key === `claude:${claudeAccountId}`)) ||
+    claude.find((a) => a.active) ||
+    claude[0]
+  return acct?.tone === 'over'
+}
+
+/**
+ * The prompt with attached files appended as backticked absolute paths, under
+ * `label` — the desktop's `composePrompt` (the agent Reads them).
+ */
+export function composeFilePrompt(text: string, paths: readonly string[], label: string): string {
+  if (!paths.length) return text
+  const list = paths.map((p) => `- \`${p}\``).join('\n')
+  const block = `${label}\n${list}`
+  return text ? `${text}\n\n${block}` : block
+}

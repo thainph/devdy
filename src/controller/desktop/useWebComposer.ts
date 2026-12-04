@@ -1,14 +1,17 @@
 /**
  * The web RunPane's composer state behind the shared RunComposer: the draft
  * (text and attached images, kept per session in the browser like the
- * desktop's), the `/` and `@` palettes, attachments read in the browser (no
- * host paths: the bytes go with the turn; images only — PNG / JPEG / GIF /
- * WebP, what the engines take), keys, auto-resize, and the run-settings menu.
+ * desktop's), the `/` and `@` palettes, attachments read in the browser
+ * (images go with the turn — PNG / JPEG / GIF / WebP, what the engines take;
+ * any other file is uploaded to the Host first, when it takes uploads, and
+ * attached by its path there, as the desktop attaches files), keys,
+ * auto-resize, and the run-settings menu.
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useChatDraftsStore } from '@/stores/chatDrafts'
 import {
+  composeFilePrompt,
   insertMention,
   isSendableImage,
   mentionAt,
@@ -27,9 +30,7 @@ interface PendingImage extends RunPendingImage {
   mime: string
   data: string
 }
-interface PendingFile extends RunPendingFile {
-  attachment: RunAttachment
-}
+type PendingFile = RunPendingFile
 
 export function useWebComposer(opts: {
   source: RunSource
@@ -37,6 +38,9 @@ export function useWebComposer(opts: {
   draftKey: Readonly<Ref<string>>
   textarea: () => HTMLTextAreaElement | null
   notice: (msg: string) => void
+  /** Upload a non-image file to the Host: its path there, or null (refused —
+   * the callback says why). Absent / returning undefined: images only. */
+  upload?: (name: string, dataBase64: string) => Promise<string | null> | undefined
 }) {
   const { t } = useI18n()
   const drafts = useChatDraftsStore()
@@ -58,10 +62,14 @@ export function useWebComposer(opts: {
       data: i.data,
       url: `data:${i.media_type};base64,${i.data}`,
     }))
-    files.value = []
+    files.value = d.files.map((f) => ({ id: `file-${seq++}`, name: f.name, path: f.path }))
   }
   function save(key: string): void {
-    drafts.set(key, { text: text.value, images: images.value.map((i) => ({ media_type: i.mime, data: i.data })), files: [] })
+    drafts.set(key, {
+      text: text.value,
+      images: images.value.map((i) => ({ media_type: i.mime, data: i.data })),
+      files: files.value.map(({ name, path }) => ({ name, path })),
+    })
   }
 
   restore(opts.draftKey.value)
@@ -73,7 +81,7 @@ export function useWebComposer(opts: {
     slashOpen.value = false
     mentionOpen.value = false
   })
-  watch([text, images], () => {
+  watch([text, images, files], () => {
     // Loading a draft is not an edit of it.
     if (restoring) {
       restoring = false
@@ -97,17 +105,36 @@ export function useWebComposer(opts: {
     })
   }
 
+  /** Files still on their way to the Host (sending waits for them). */
+  const uploading = ref(0)
+
   async function addFile(file: File): Promise<void> {
     if (file.size > MAX_ATTACHMENT_BYTES) {
       opts.notice(t('remoteRun.attach.tooLarge', { name: file.name, size: MAX_ATTACHMENT_BYTES / 1024 / 1024 }))
       return
     }
-    // Only images go with a turn (the engines take them as image blocks).
+    const key = opts.draftKey.value
+    // Images go with a turn (the engines take them as image blocks); any
+    // other file is uploaded and attached by its path on the Host.
     if (!isSendableImage(file.type)) {
-      opts.notice(t('remoteRun.attach.notImage', { name: file.name }))
+      const data = await read(file)
+      if (data === null || opts.draftKey.value !== key) return
+      uploading.value++
+      try {
+        const pending = opts.upload?.(file.name, data)
+        if (!pending) {
+          opts.notice(t('remoteRun.attach.notImage', { name: file.name }))
+          return
+        }
+        const path = await pending
+        if (path && opts.draftKey.value === key && !files.value.some((f) => f.path === path)) {
+          files.value.push({ id: `file-${seq++}`, name: file.name, path })
+        }
+      } finally {
+        uploading.value--
+      }
       return
     }
-    const key = opts.draftKey.value
     const data = await read(file)
     // Read while the composer moved to another session: the file was meant for that one.
     if (data === null || opts.draftKey.value !== key) return
@@ -200,10 +227,41 @@ export function useWebComposer(opts: {
     placeCaret(r.caret)
   }
 
-  /** Put text in (Edit & resend), replacing the draft. */
+  /** Insert a block (a saved prompt, a picked reference) at the caret, or at
+   * the end when the composer isn't focused, on its own line — the desktop's
+   * `insertSavedPrompt`. Never sends: the user reviews it first. */
+  function insertBlock(body: string): void {
+    const el = opts.textarea()
+    const cur = text.value
+    const focused = !!el && document.activeElement === el
+    const caret = focused ? (el.selectionStart ?? cur.length) : cur.length
+    const before = cur.slice(0, caret)
+    const after = cur.slice(caret)
+    const sep = before.length && !/\n$/.test(before) ? '\n' : ''
+    const insert = `${sep}${body}`
+    text.value = before + insert + after
+    placeCaret((before + insert).length)
+  }
+
+  /** Put text in, replacing the draft's text. */
   function setText(value: string): void {
     text.value = value
     placeCaret(value.length)
+  }
+
+  /** Whether there is an unsent draft (text or attachments). */
+  const hasDraft = computed(() => !!text.value.trim() || images.value.length > 0 || files.value.length > 0)
+
+  /** Edit & resend: the message's text and images replace the whole draft. */
+  function replaceDraft(value: string, imgs: readonly { media_type: string; data: string }[]): void {
+    files.value = []
+    images.value = imgs.map((i) => ({
+      id: `att-${seq++}`,
+      mime: i.media_type,
+      data: i.data,
+      url: `data:${i.media_type};base64,${i.data}`,
+    }))
+    setText(value)
   }
 
   function closePalettes(): void {
@@ -214,18 +272,19 @@ export function useWebComposer(opts: {
   // ── sending ─────────────────────────────────────────────────────────────────
   const hasContent = computed(() => !!text.value.trim() || images.value.length > 0 || files.value.length > 0)
 
-  async function submit(): Promise<void> {
-    const attachments: RunAttachment[] = [
-      ...images.value.map((i) => ({ name: i.id, mime: i.mime, data_base64: i.data })),
-      ...files.value.map((f) => f.attachment),
-    ]
+  /** Send the draft. `overrideBudget`: the user chose to go on past the
+   * over-budget warning. */
+  async function submit(extra: { overrideBudget?: boolean } = {}): Promise<void> {
+    const attachments: RunAttachment[] = images.value.map((i) => ({ name: i.id, mime: i.mime, data_base64: i.data }))
     const key = opts.draftKey.value
     const sentImages = images.value
     const sentFiles = files.value
     const ok = await source.sendTurn({
-      text: text.value.trim(),
+      // Attached files go in as their paths on the Host, as the desktop sends them.
+      text: composeFilePrompt(text.value.trim(), sentFiles.map((f) => f.path), t('run.attachFileLabel')),
       mentions: turnMentions(text.value, source.projectFiles.value),
       attachments,
+      overrideBudget: extra.overrideBudget,
     })
     if (!ok) return
     if (opts.draftKey.value === key) {
@@ -320,6 +379,7 @@ export function useWebComposer(opts: {
     text,
     images,
     files,
+    uploading,
     addFiles,
     removeImage,
     removeFile,
@@ -335,6 +395,9 @@ export function useWebComposer(opts: {
     selectMention,
     closePalettes,
     setText,
+    hasDraft,
+    replaceDraft,
+    insertBlock,
     hasContent,
     submit,
     onKeydown,

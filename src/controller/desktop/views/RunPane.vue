@@ -15,8 +15,8 @@
  */
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Cpu, FilePen, FileText, MessageSquare, MoreHorizontal, Network, Plus, Search, SquareTerminal, Terminal, Trash2 } from 'lucide-vue-next'
-import { Button, DropdownItem, DropdownMenu } from '@/components/ui'
+import { Cpu, FilePen, FileText, MessageSquare, MoreHorizontal, Network, Plus, RotateCcw, Search, SquareTerminal, Terminal, Trash2 } from 'lucide-vue-next'
+import { Button, DropdownItem, DropdownMenu, Modal } from '@/components/ui'
 import RunHeader from '@/components/run/RunHeader.vue'
 import RunHistoryRail from '@/components/run/RunHistoryRail.vue'
 import RunTitlebar from '@/components/run/RunTitlebar.vue'
@@ -26,6 +26,8 @@ import RunDock from '@/components/run/RunDock.vue'
 import RunComposer, { type RunSelectOption } from '@/components/run/RunComposer.vue'
 import RunContextMeter from '@/components/run/RunContextMeter.vue'
 import RunAttentionBanner from '@/components/RunAttentionBanner.vue'
+import SavedPromptPicker from '@/components/SavedPromptPicker.vue'
+import CapturePickerMenu from '@/components/CapturePickerMenu.vue'
 import SidePanelStrip from '@/components/sidePanels/SidePanelStrip.vue'
 import FilesSidePanel from '@/components/sidePanels/FilesSidePanel.vue'
 import BashSidePanel from '@/components/sidePanels/BashSidePanel.vue'
@@ -40,14 +42,19 @@ import { changedFiles } from '@/lib/toolFiles'
 import { bashHistory } from '@/lib/bashHistory'
 import { combinedModelOptions, effectiveModelOptions, engineForModel, PERMISSION_MODE_OPTIONS } from '@/lib/engineOptions'
 import { webProjectRuns, webRunLabel, webRunRow } from '@/lib/remoteDesktop/runRows'
-import { SENDABLE_IMAGE_TYPES, wireDecision } from '@/lib/remoteDesktop/runComposer'
+import { runOverBudget, SENDABLE_IMAGE_TYPES, wireDecision } from '@/lib/remoteDesktop/runComposer'
+import { formatTokensShort, resolveContextLimit } from '@/lib/contextLimits'
+import { contextPercent, contextTone } from '@/lib/controllerSessionStatus'
+import { useConfirm } from '@/composables/useConfirm'
+import QuotaIndicator from '../../components/QuotaIndicator.vue'
 import type { RunHistoryDensity } from '@/lib/runViewTypes'
 import type { PermissionRequest } from '@/lib/viewTypes'
 import type { StreamEntry } from '@/lib/streamEvents'
-import { hostHas } from '../../protocol'
+import { handoffRunCmd, hostHas, listSavedPromptsCmd, runUploadFileCmd } from '../../protocol'
 import { useControllerSession } from '../../session'
 import type { PaneEmits, PaneProps } from '../panes'
 import { registerRunPane, runPaneRunIds } from '../runPanes'
+import { createCaptureSource } from '../sources/capture'
 import { createRunSource } from '../sources/run'
 import { createWorkerSource } from '../sources/workers'
 import { useSurfaceRouter } from '../surfaceRouter'
@@ -304,7 +311,29 @@ const composer = useWebComposer({
   draftKey,
   textarea: () => composerRef.value?.textareaEl ?? null,
   notice: (msg) => (st.notice = msg),
+  upload: (name, data) => (has('file_upload') ? uploadFile(name, data) : undefined),
 })
+/** A non-image file goes to the Host first (host feature `file_upload`): its
+ * path there is attached as the desktop attaches a file. */
+function uploadFile(name: string, data: string): Promise<string | null> {
+  const target = runId.value ? { runId: runId.value } : projectId.value ? { projectId: projectId.value } : null
+  if (!target) return Promise.resolve(null)
+  const msgId =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+  return new Promise((resolve) => {
+    const sent = session.send(runUploadFileCmd(target, name, data, msgId), (ok, reason, _run, path) => {
+      if (ok && path) return resolve(path)
+      st.notice = t('remoteRun.attach.uploadFailed', { name, error: session.friendlyNotice(reason ?? 'rejected') })
+      resolve(null)
+    })
+    if (!sent) {
+      st.notice = t('controller.app.notConnected')
+      resolve(null)
+    }
+  })
+}
 composer.bindSettingsRoot(() => composerRef.value?.settingsRoot ?? null)
 
 const status = computed(() => source.status.value ?? (runId.value ? '' : 'fetched'))
@@ -323,14 +352,38 @@ const sendLabel = computed(() => {
   return t('run.sendLabelResume')
 })
 const primaryDisabled = computed(() => {
-  if (source.sending.value) return true
+  if (source.sending.value || composer.uploading.value > 0) return true
   // An issue / PR run not started yet runs on its default prompt.
   if (runId.value && status.value === 'fetched') return false
   return !composer.hasContent.value
 })
-function send(): void {
-  if (primaryDisabled.value) return
-  void composer.submit()
+const { confirm } = useConfirm()
+/** The desktop's `preflightBudget`, from the quota the Host pushed: the
+ * override flag to send (false = under budget), or null when the user declined.
+ * An older Host can't take an override: it refuses on its own. */
+async function preflightBudget(runEngine = engine.value): Promise<boolean | null> {
+  if (!has('budget_override')) return false
+  const over = runOverBudget(session.quotaCtx.accounts.value, runEngine, source.selection.value.claudeAccountId)
+  if (!over) return false
+  const proceed = await confirm({
+    title: t('run.budgetExceededTitle'),
+    message: t('run.budgetConfirmMessage'),
+    confirmLabel: t('run.continue'),
+    variant: 'primary',
+  })
+  return proceed ? true : null
+}
+let submitting = false
+async function send(): Promise<void> {
+  if (primaryDisabled.value || submitting) return
+  submitting = true
+  try {
+    const override = await preflightBudget()
+    if (override === null) return
+    await composer.submit({ overrideBudget: override })
+  } finally {
+    submitting = false
+  }
 }
 
 const modelOptions = computed<RunSelectOption[]>(() =>
@@ -367,8 +420,164 @@ const permissionMode = computed({
   get: () => source.selection.value.permissionMode,
   set: (v: string) => source.select({ permissionMode: v }),
 })
+// The pane the user works in drives the quota: its engine marks the account in
+// use, and the quota sheet shows its context window on top (as the phone's
+// status line does).
+let offQuotaEngine: (() => void) | null = null
+watch(
+  active,
+  (on) => {
+    offQuotaEngine?.()
+    offQuotaEngine = on ? session.setQuotaEngine(() => (runId.value ? engine.value : null)) : null
+  },
+  { immediate: true },
+)
+const contextInfo = computed(() => {
+  const tokens = source.contextTokens.value
+  if (!runId.value || tokens <= 0) return null
+  const limit = resolveContextLimit(source.contextModel.value, null)
+  const pct = contextPercent(tokens, limit)
+  return { used: formatTokensShort(tokens), limit: formatTokensShort(limit), pct, tone: contextTone(pct) }
+})
+watch(
+  [active, contextInfo] as const,
+  ([on, info]) => {
+    if (on) session.quotaCtx.sessionContext.value = info
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => {
+  offQuotaEngine?.()
+  if (active.value) session.quotaCtx.sessionContext.value = null
+})
+
+// Picking a model drives the engine. Switching engine mid-conversation asks
+// first (the desktop's handoff dialog): carry the context over to a new run on
+// the other engine (`handoff_run`), or start a fresh session on it.
+const runEngine = computed(() => st.runList.find((r) => r.id === runId.value)?.engine || source.selection.value.engine || '')
+const handoffTarget = ref<string | null>(null)
+const pendingEngineModel = ref<string | null>(null)
+const handingOff = ref(false)
 function onModelSelect(value: string): void {
-  source.select({ engine: engineForModel(value, modelOptions.value), model: value })
+  const next = engineForModel(value, modelOptions.value)
+  const hasConversation = !!runId.value && status.value !== 'fetched' && source.entries.value.length > 0
+  if (has('handoff') && hasConversation && next && runEngine.value && next !== runEngine.value) {
+    pendingEngineModel.value = value
+    composer.settingsOpen.value = false
+    handoffTarget.value = next
+    return
+  }
+  source.select({ engine: next, model: value })
+}
+function closeHandoffDialog(): void {
+  if (handingOff.value) return
+  handoffTarget.value = null
+  pendingEngineModel.value = null
+}
+/** Resolves once the run is no longer running (false after `ms`). */
+function stopped(ms: number): Promise<boolean> {
+  if (!running.value) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      off()
+      resolve(false)
+    }, ms)
+    const off = watch(running, (r) => {
+      if (r) return
+      clearTimeout(timer)
+      off()
+      resolve(true)
+    })
+  })
+}
+async function doHandoff(target: string): Promise<void> {
+  const id = runId.value
+  if (!id || handingOff.value) return
+  handingOff.value = true
+  try {
+    // A live session can't be handed over: stop it first, as the desktop does.
+    if (running.value) {
+      source.cancel()
+      if (!(await stopped(15_000))) {
+        st.notice = t('run.handoffFailed', { error: session.friendlyNotice('run_active') })
+        return
+      }
+    }
+    const override = await preflightBudget(target)
+    if (override === null) return
+    // The Host builds the transcript from the whole run log, then starts the
+    // new run with this seed ({engine} / {path} filled in there).
+    const seed = t('run.handoffSeed', { engine: '{engine}', path: '{path}' })
+    const cmd = handoffRunCmd(id, target, seed, {
+      model: pendingEngineModel.value || undefined,
+      permissionMode: source.selection.value.permissionMode || undefined,
+      overrideBudget: override,
+    })
+    const newRunId = await new Promise<string | null>((resolve) => {
+      const sent = session.send(cmd, (ok, reason, newId) => {
+        if (!ok || !newId) st.notice = t('run.handoffFailed', { error: session.friendlyNotice(reason ?? 'rejected') })
+        resolve(ok ? (newId ?? null) : null)
+      })
+      if (!sent) {
+        st.notice = t('controller.app.notConnected')
+        resolve(null)
+      }
+    })
+    if (!newRunId) return
+    session.refreshRuns()
+    show(newRunId)
+  } finally {
+    handingOff.value = false
+    handoffTarget.value = null
+    pendingEngineModel.value = null
+  }
+}
+function startNewEngineSession(target: string): void {
+  const model = pendingEngineModel.value ?? ''
+  // Focus first: the dialog then leaves it there instead of handing it back.
+  composerRef.value?.textareaEl?.focus()
+  handoffTarget.value = null
+  pendingEngineModel.value = null
+  show(null)
+  // The new-session composer takes the picked engine / model.
+  void nextTick(() => source.select({ engine: target, model }))
+}
+
+// The saved prompt library (Settings → Prompt Templates on the Host); asked
+// for again on every show so an edit on the desktop is picked up.
+onMounted(() => {
+  if (session.conn.value?.isActive) session.send(listSavedPromptsCmd())
+})
+
+// Slack threads / notes / todos: the picker inserts a reference and links the
+// item to this session (best effort: the reference is in already), as the
+// desktop's CapturePicker + linkPicked.
+const capture = createCaptureSource(session, { runId })
+function onCaptureOpen(open: boolean): void {
+  if (open) capture.refresh()
+}
+function linkPicked(target: { kind: 'slack' | 'note' | 'todo'; id: string }): void {
+  void capture.link(target.kind, target.id).then((code) => {
+    if (code) st.notice = t('sessionLink.pickerLinkFailed', { error: session.friendlyNotice(code) })
+  })
+}
+
+// "Edit & resend" on a past message: its text and images go back in the
+// composer to be sent as a new message. An unsent draft is only replaced after
+// asking, as on the desktop.
+async function editAndResend(text: string, images: { media_type: string; data: string }[]): Promise<void> {
+  if (
+    composer.hasDraft.value &&
+    !(await confirm({
+      title: t('run.replaceDraftTitle'),
+      message: t('run.replaceDraftMessage'),
+      confirmLabel: t('run.replaceDraftConfirm'),
+      variant: 'primary',
+    }))
+  ) {
+    return
+  }
+  composer.replaceDraft(text, images)
 }
 
 function onComposerKeydown(e: KeyboardEvent): void {
@@ -762,7 +971,7 @@ function newSession(): void {
             @older="loadOlder"
             @open-file="openFile"
             @open-url="platform.openExternal"
-            @edit-message="(text) => composer.setText(text)"
+            @edit-message="editAndResend"
           />
           <div v-else class="flex flex-1 items-center justify-center p-6">
             <div class="max-w-xs text-center">
@@ -846,6 +1055,25 @@ function newSession(): void {
               @stop="source.cancel"
             />
           </template>
+          <template #tools>
+            <SavedPromptPicker
+              v-if="st.savedPrompts.length"
+              :prompts="st.savedPrompts"
+              :disabled="source.sending.value"
+              @insert="(p) => composer.insertBlock(p.body)"
+            />
+            <CapturePickerMenu
+              v-if="capture.available.value"
+              :threads="capture.threads.value"
+              :notes="capture.notes.value"
+              :todos="capture.todos.value"
+              :project-id="projectId"
+              :disabled="source.sending.value"
+              @update:open="onCaptureOpen"
+              @insert="composer.insertBlock"
+              @picked="linkPicked"
+            />
+          </template>
           <template #usage>
             <RunContextMeter
               :tokens="source.contextTokens.value"
@@ -853,13 +1081,15 @@ function newSession(): void {
               :rate-limit="source.rateLimit.value"
               @compact="composer.setText('/compact')"
             />
+            <span v-if="source.contextTokens.value > 0 && session.quotaCtx.hasData.value" class="shrink-0 text-2xs text-subtle-foreground">·</span>
+            <QuotaIndicator variant="strip" />
           </template>
         </RunComposer>
         <input
           ref="fileInput"
           type="file"
           multiple
-          :accept="SENDABLE_IMAGE_TYPES.join(',')"
+          :accept="has('file_upload') ? undefined : SENDABLE_IMAGE_TYPES.join(',')"
           class="hidden"
           :aria-label="t('remoteRun.attach.label')"
           @change="onFileInput"
@@ -889,5 +1119,35 @@ function newSession(): void {
       @changed="workers.show.value && workers.anchorId.value && session.conductorStore.list(workers.anchorId.value)"
       @deleted="rail.onDeleted"
     />
+
+    <!-- Engine-switch dialog: new session vs. continue (carry context) -->
+    <Modal :open="!!handoffTarget" size="sm" :closable="!handingOff" @close="closeHandoffDialog">
+      <template #header>
+        <Cpu class="h-4 w-4 text-primary shrink-0" :stroke-width="2" />
+        <h3 class="text-sm font-semibold flex-1">
+          {{ t('run.switchTo') }} <span class="font-mono">{{ handoffTarget }}</span>
+        </h3>
+      </template>
+      <div class="px-4 py-3 text-xs text-foreground/80 space-y-1.5">
+        <p>
+          {{ t('run.handoffIntro') }}
+          <span class="font-mono">{{ runEngine || t('run.currentEngine') }}</span>.
+          {{ t('run.handoffQuestion') }}
+        </p>
+        <ul class="list-disc pl-4 text-subtle-foreground space-y-0.5">
+          <li>{{ t('run.handoffContinueBullet', { engine: handoffTarget }) }}</li>
+          <li>{{ t('run.handoffNewBullet') }}</li>
+        </ul>
+      </div>
+      <template #footer>
+        <Button variant="outline" :disabled="handingOff" @click="startNewEngineSession(handoffTarget!)">
+          {{ t('run.startNewSession') }}
+        </Button>
+        <Button :disabled="handingOff" @click="doHandoff(handoffTarget!)">
+          <RotateCcw v-if="handingOff" class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
+          {{ handingOff ? t('run.loadingContext') : t('run.continueCurrentSession') }}
+        </Button>
+      </template>
+    </Modal>
   </div>
 </template>

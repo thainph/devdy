@@ -241,6 +241,7 @@
     "runActive": "Stop the session (and its workers) before deleting it.",
     "actionFailed": "The host could not do that — check the desktop.",
     "malformed": "The host refused the request.",
+    "overBudget": "The plan budget for this cycle is used up — the host did not send it.",
     "inFlight": "Still sending — try again in a moment.",
     "unknownCode": "{code}"
   },

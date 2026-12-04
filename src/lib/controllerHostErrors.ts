@@ -29,6 +29,7 @@ const CODE_MAP: Record<string, string> = {
   malformed: 'controller.errors.malformed',
   // A re-send of a message the Host is still delivering.
   in_flight: 'controller.errors.inFlight',
+  over_budget: 'controller.errors.overBudget',
 }
 
 /**

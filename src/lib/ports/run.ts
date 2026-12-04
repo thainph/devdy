@@ -24,6 +24,8 @@ export interface RunAttachment {
 /** A turn with its attachments. */
 export interface RunTurnInput extends RunTurn {
   attachments: RunAttachment[]
+  /** The user chose to go on past the over-budget warning. */
+  overrideBudget?: boolean
 }
 
 /** The run's engine / model / permission mode / Claude account ('' = the

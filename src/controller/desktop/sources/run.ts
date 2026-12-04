@@ -162,6 +162,7 @@ export function createRunSource(
       permissionMode: s.permissionMode || undefined,
       mentions: turn.mentions,
       attachments: turn.attachments,
+      overrideBudget: turn.overrideBudget,
     }
     const images = turn.attachments
       .filter((a) => a.mime.startsWith('image/'))
