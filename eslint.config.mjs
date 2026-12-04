@@ -50,8 +50,6 @@ const SHARED_IMPORT_BANS = [
 // Pre-existing imports in the shared dirs (warned, not errors) — each owning
 // track removes its files from this list as it refactors them.
 const LEGACY_SHARED_FILES = [
-  // T2 Run
-  'src/components/sidePanels/BashSidePanel.vue',
   // T3 Dashboard
   'src/components/dashboard/HistoryList.vue',
   'src/components/dashboard/SessionMenu.vue',

@@ -10,7 +10,7 @@ const { t } = useI18n()
 // The prompt's type lives in @/lib/viewTypes (shared with the web client).
 export type { PermissionRequest }
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   request: PermissionRequest
   /** Names of tools the user already chose "allow always" for, this session. */
   allowedTools?: string[]
@@ -25,7 +25,16 @@ const props = defineProps<{
   context?: string
   /** The host gives the prompt a large sheet: a long question isn't height-capped. */
   expanded?: boolean
-}>()
+  /**
+   * "Always" may be offered at all. The Remote Control web client passes false
+   * for a broker prompt (gh / ssh / aws …, `once_only`) and when its Host
+   * refuses remembered answers. Omitted: allowed (the desktop's behaviour).
+   */
+  allowAlways?: boolean
+}>(), {
+  // A declared boolean prop left out would read false: keep the old default.
+  allowAlways: true,
+})
 
 const emit = defineEmits<{
   decide: [decision: 'allow' | 'deny', remember: boolean]
@@ -85,7 +94,9 @@ const isPlan = computed(() => props.request.tool_name === 'ExitPlanMode')
 // fallback an engine emits when it can't name the server/tool, so remembering
 // it would silently allow every MCP request from every server — keep it
 // once-only. Keyed prompts (`mcp__<server>[__<tool>]`) are rememberable.
-const canRemember = computed(() => !isPlan.value && props.request.tool_name !== 'MCP')
+const canRemember = computed(
+  () => props.allowAlways && !isPlan.value && props.request.tool_name !== 'MCP',
+)
 // Codex's elicitation carries no tool name, so its MCP prompts key on the SERVER
 // (`mcp__google`) — and the built-in `google` server is Drive + Gmail + Calendar
 // in one. "Always" there is therefore much broader than the single action shown:

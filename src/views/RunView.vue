@@ -30,20 +30,11 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { open as openFileDialog } from '@tauri-apps/plugin-dialog'
 import {
-  Play, Square, GitPullRequest, Bug,
-  Cpu, Terminal, FileText, RotateCcw,
-  Send, MessageSquare, Trash2, Settings, Code2, FolderClosed, FolderOpen, Sparkles,
-  ChevronDown, Maximize2, Minimize2,
-  X, Paperclip,
-  ShieldQuestion, MessageCircleQuestion,
-  Pin, Shield, Pencil, Check, Github, Gitlab, UserCircle,
-  HardDrive, Cloud, CloudCog, Languages, StickyNote, ListTodo, FolderTree, Loader2,
-  Network, GitBranch, FilePen, SquareTerminal,
-  Plus, ArrowUpDown,
-  SquareArrowOutUpRight, History
+  GitPullRequest, Bug, Cpu, Terminal, FileText, RotateCcw, MessageSquare,
+  Trash2, X, Github, Gitlab, Languages, StickyNote, ListTodo, Loader2, Network,
+  FilePen, SquareTerminal, Plus, ArrowUpDown, SquareArrowOutUpRight
 } from 'lucide-vue-next'
 import { onClickOutside } from '@vueuse/core'
-import AppSelect from '@/components/AppSelect.vue'
 import { type SavedPrompt, parseSavedPrompts } from '@/lib/savedPrompts'
 import CapturePicker from '@/components/CapturePicker.vue'
 import RunActionItems from '@/components/RunActionItems.vue'
@@ -51,9 +42,17 @@ import RunLinkedKindMenu from '@/components/sessions/RunLinkedKindMenu.vue'
 import { useRunLinkedItems } from '@/composables/useRunLinkedItems'
 import { linkTargetRun, type LinkTarget } from '@/lib/sessionLinks'
 import SavedPromptPicker from '@/components/SavedPromptPicker.vue'
-import StreamLog from '@/components/StreamLog.vue'
 import TranslatePopover from '@/components/TranslatePopover.vue'
 import ContextMeter from '@/components/ContextMeter.vue'
+import RunHeader from '@/components/run/RunHeader.vue'
+import RunAccountsMenu from '@/components/run/RunAccountsMenu.vue'
+import RunHistoryRail from '@/components/run/RunHistoryRail.vue'
+import RunTitlebar from '@/components/run/RunTitlebar.vue'
+import RunConversation from '@/components/run/RunConversation.vue'
+import RunLatestButton from '@/components/run/RunLatestButton.vue'
+import RunDock from '@/components/run/RunDock.vue'
+import RunComposer from '@/components/run/RunComposer.vue'
+import type { RunHistoryRowView } from '@/components/run/types'
 import BudgetBadge from '@/components/BudgetBadge.vue'
 import RunAttentionBanner from '@/components/RunAttentionBanner.vue'
 import { mergeContextModel } from '@/lib/contextLimits'
@@ -75,8 +74,7 @@ import { changedFiles } from '@/lib/toolFiles'
 import { bashHistory } from '@/lib/bashHistory'
 import WorkerBulkSettingsModal from '@/components/conductor/WorkerBulkSettingsModal.vue'
 import { useConductorStore } from '@/stores/conductor'
-import { Button, Input, Modal, ContextMenu, DropdownMenu, DropdownItem, DropdownSeparator } from '@/components/ui'
-import SessionKindTile from '@/components/dashboard/SessionKindTile.vue'
+import { Button, Input, Modal, ContextMenu, DropdownItem, DropdownSeparator } from '@/components/ui'
 import { menuPoint } from '@/components/dashboard/SessionMenu.vue'
 import { historyAgo, historyType } from '@/lib/runHistory'
 import AddTodoButton from '@/components/focus/AddTodoButton.vue'
@@ -109,7 +107,6 @@ import {
   type RunHistoryFlags,
   type RunHistoryStatus,
 } from '@/lib/runHistoryView'
-import PermissionPrompt from '@/components/PermissionPrompt.vue'
 import { setDockedRun, usePermissionDecisions } from '@/composables/usePermissionDecisions'
 import { openSurface } from '@/lib/surfaceOpen'
 import { openSessionWindow } from '@/lib/sessionWindow'
@@ -398,22 +395,6 @@ const azureChip = computed(() => {
 const accountCount = computed(() =>
   activeAccounts.value.length + serverChips.value.length + (awsChip.value ? 1 : 0) + (azureChip.value ? 1 : 0),
 )
-// Icon tint per badge tone, for the rows of that menu.
-const TONE_TEXT: Record<string, string> = {
-  info: 'text-info',
-  warning: 'text-warning',
-  success: 'text-success',
-  error: 'text-destructive',
-  neutral: 'text-muted-foreground',
-  primary: 'text-primary',
-}
-
-// Status dot of the VPS group in the header.
-const TONE_DOT: Record<ServerTone, string> = {
-  success: 'bg-success',
-  error: 'bg-destructive',
-  neutral: 'bg-muted-foreground/50',
-}
 
 const activeRunId = computed(() => route.params.runId as string | undefined)
 // Picking a session from the peeked History closes the peek.
@@ -501,7 +482,10 @@ function syncLoadedRunEngine(engine: string) {
 // Effective engine for the next start/handoff (selector value, else default).
 const effectiveEngine = computed(() => resolveEngineChoice(engineOverride.value))
 const runSettingsOpen = ref(false)
-const runSettingsRoot = ref<HTMLElement | null>(null)
+// The composer (components/run/RunComposer) holds the textarea and the run
+// settings menu; both are read through its ref.
+const composerRef = ref<InstanceType<typeof RunComposer> | null>(null)
+const runSettingsRoot = computed(() => composerRef.value?.settingsRoot ?? null)
 const engineBadgeLabel = computed(() => effectiveEngine.value === 'codex' ? 'Codex' : 'Claude')
 const engineBadgeIcon = computed(() => effectiveEngine.value === 'codex' ? Terminal : Cpu)
 const runSettingsTitle = computed(() => t('run.runSettingsTitle', { engine: engineBadgeLabel.value }))
@@ -581,9 +565,14 @@ const permissionMode = ref('')
 // (`set_run_meta` / the `run:meta:<id>` listener below), never project-wide, so
 // one run's override never leaks into another session.
 
-const outputEl = ref<HTMLDivElement | null>(null)
-const historyEl = ref<HTMLDivElement | null>(null)
-const sessionListEl = ref<HTMLDivElement | null>(null)
+// The transcript scrollers and the History list live in shared leaves
+// (components/run); their elements are read through the leaves' refs.
+const liveConvRef = ref<InstanceType<typeof RunConversation> | null>(null)
+const historyConvRef = ref<InstanceType<typeof RunConversation> | null>(null)
+const historyRailRef = ref<InstanceType<typeof RunHistoryRail> | null>(null)
+const outputEl = computed(() => liveConvRef.value?.el ?? null)
+const historyEl = computed(() => historyConvRef.value?.el ?? null)
+const sessionListEl = computed(() => historyRailRef.value?.listEl ?? null)
 const currentRunId = ref<string | null>(null)
 
 // Scroll the session-history list so the currently open session is visible.
@@ -1123,14 +1112,6 @@ function runDot(run: RunRecord): 'running' | 'done' | 'failed' | 'cancelled' | '
   if (run.status === 'done' || run.status === 'failed' || run.status === 'cancelled') return run.status
   return 'draft'
 }
-const RUN_DOT: Record<ReturnType<typeof runDot>, string> = {
-  running: 'bg-success',
-  // Idle (turn finished) stays neutral so only a live run reads as green.
-  done: 'bg-muted-foreground/45',
-  failed: 'bg-destructive',
-  cancelled: 'bg-warning',
-  draft: 'border-[1.5px] border-muted-foreground/60',
-}
 
 /** Account of the row's second line: the Claude account, else the engine for Codex. */
 function runAccountText(run: RunRecord): string {
@@ -1350,6 +1331,37 @@ function isProtectedByConductor(run: RunRecord): boolean {
 function pendingRequest(runId: string) {
   return live.get(runId)?.permissionQueue[0]
 }
+
+// What a History row shows (components/run/RunHistoryRow), from the helpers above.
+function historyRow(run: RunRecord): RunHistoryRowView {
+  const pending = pendingRequest(run.id)
+  return {
+    id: run.id,
+    label: runLabel(run),
+    kind: runKind(run),
+    unread: runIsUnread(run),
+    pinned: !!run.pinned,
+    protected: !!run.protected,
+    protectedByConductor: isProtectedByConductor(run),
+    worktreeBranch: run.worktree_branch ?? null,
+    refText: runRefText(run),
+    workerCount: runWorkerCount(run),
+    started: runStarted(run),
+    accountText: runAccountText(run),
+    modelShort: runModelShort(run),
+    accountModelLine: runAccountModelLine(run, false),
+    timestamp: runTimestamp(runActivityAt(run)),
+    relativeTime: runRelativeTime(runActivityAt(run)),
+    ago: runAgo(run),
+    statusTitle: runStatusTitle(run),
+    dot: runDot(run),
+    pending: pending ? (pending.tool_name === 'AskUserQuestion' ? 'question' : 'permission') : null,
+    denseTooltip: runDenseTooltip(run),
+  }
+}
+// One stable array per change of what the rows read (runs, pending prompts, the
+// 30 s clock…), so re-renders of the conversation don't re-render the rows.
+const historyRows = computed(() => displayRuns.value.map(({ run }) => historyRow(run)))
 
 // Build the GitHub URL for an issue/PR run, or null if we can't resolve the repo.
 function runGithubUrl(run: RunRecord): string | null {
@@ -1915,7 +1927,12 @@ const sidePanels = computed<SidePanelDef[]>(() => {
     count: bash.length,
     alert: bash.some((c) => c.status === 'failed'),
     component: BASH_PANEL,
-    props: { commands: bash, runId: currentRunId.value, persisted: isViewingHistory.value },
+    props: {
+      commands: bash,
+      runId: currentRunId.value,
+      persisted: isViewingHistory.value,
+      fetchToolResult: (runId: string, toolId: string) => runsStore.getRunToolResult(runId, toolId),
+    },
     on: { openFile: (path: string, line: number) => openFile(path, line), showInChat: (id: string) => void showToolInChat(id) },
   })
   return panels
@@ -3112,7 +3129,7 @@ async function editAndResend(text: string, images: ImageAttachment[]) {
 watch(followUpInput, () => autoResizeComposer(), { flush: 'post' })
 
 // ── @-mention file/folder autocomplete ───────────────────────────────────
-const composerEl = ref<HTMLTextAreaElement | null>(null)
+const composerEl = computed(() => composerRef.value?.textareaEl ?? null)
 // shallowRef: up to ~50k entries that are only ever replaced wholesale, never
 // mutated — deep-proxying them made every scan in the mention picker slow.
 const projectFiles = shallowRef<ProjectEntry[]>([])
@@ -3594,7 +3611,7 @@ watch(
 )
 onBeforeUnmount(() => setDockedRun(dockToken, null))
 
-const dockPromptRef = ref<InstanceType<typeof PermissionPrompt> | null>(null)
+const dockPromptRef = ref<InstanceType<typeof RunDock> | null>(null)
 // A docked prompt takes the keyboard only when the user wasn't typing: a request
 // arriving mid-sentence must not turn their next Enter into "allow".
 watch(
@@ -3780,6 +3797,11 @@ function openWorkerMenu(workerId: string, e: MouseEvent) {
 }
 function closeRunMenu() {
   runMenu.value = { ...runMenu.value, open: false }
+}
+// A History row's right-click (the rail emits its id).
+function onHistoryRowMenu(runId: string, e: MouseEvent) {
+  const run = runsStore.runs.find((r) => r.id === runId)
+  if (run) openRunMenu(run, e)
 }
 const actionsMenuRunId = computed(() => (runMenu.value.open ? runMenu.value.run?.id ?? null : null))
 /** The run's action handlers, each closing the menu before it acts. For a
@@ -4343,103 +4365,37 @@ function handleRefInput(val: string) {
   <!-- A size container: RunView fits whichever half of a split it is in (down
        to ~360px), so its layout follows its own width, never the window's. -->
   <div ref="rootEl" class="run-pane @container/run flex h-full min-w-0 flex-col overflow-hidden" @click.capture="onRootClickCapture">
-    <!-- Header. Its left group clips instead of running under the buttons: the
-         project name keeps its room (up to 45%), the account icons the rest.
-         Below ~520px the open-in buttons fold into one menu. -->
-    <div class="run-header @container/runhdr flex items-center justify-between gap-3 px-3 @[40rem]/run:px-6 h-13 border-b border-border/60 shrink-0">
-      <div class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+    <RunHeader
+      :project-name="project?.name ?? null"
+      :has-accounts="!!accountCount"
+      :show-actions="!isSessionWindow"
+      :open-in-disabled="!project"
+      :focus-mode="uiLayout.focusMode"
+      @open-vscode="handleOpenInVscode"
+      @open-folder="handleOpenInFolder"
+      @open-terminal="handleOpenInTerminal"
+      @toggle-focus="uiLayout.toggleFocus()"
+      @settings="router.push(`/projects/${projectId}/settings`)"
+    >
+      <template #leading>
         <ListPaneButtons v-if="!isSessionWindow && !bodyNarrow" mode="show" />
-        <h1
-          class="min-w-0 truncate text-sm font-semibold"
-          :class="accountCount ? 'max-w-[45%] shrink-0' : ''"
-          :title="project?.name"
-        >{{ project?.name ?? t('run.projectFallback') }}</h1>
-        <!-- Accounts / servers / cloud this session can use: one bare icon +
-             count per kind (details on hover), the grouped list on click. -->
-        <DropdownMenu v-if="accountCount" align="left" class="min-w-0 shrink-0">
-          <template #trigger="{ open }">
-            <button
-              type="button"
-              class="inline-flex h-6 cursor-pointer items-center gap-2.5 rounded-md px-1.5 text-meta font-medium tabular-nums text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
-              :class="open && 'bg-accent/60 text-foreground'"
-              :title="t('run.accountsSummaryTitle')"
-              :aria-label="t('run.accountsSummaryTitle')"
-              :aria-expanded="open"
-              aria-haspopup="true"
-            >
-              <span v-for="acc in activeAccounts" :key="acc.key" class="inline-flex items-center gap-1" :title="acc.title">
-                <component :is="acc.icon" class="h-3.5 w-3.5" :stroke-width="1.75" />
-                {{ acc.count }}
-              </span>
-              <span v-if="serverChips.length" class="inline-flex items-center gap-1" :title="serversTitle">
-                <HardDrive class="h-3.5 w-3.5" :stroke-width="1.75" />
-                {{ serverChips.length }}
-                <span class="h-1.5 w-1.5 rounded-full" :class="TONE_DOT[serversTone]" aria-hidden="true" />
-              </span>
-              <span v-if="awsChip" class="inline-flex items-center gap-1" :title="awsChip.title">
-                <Cloud class="h-3.5 w-3.5" :stroke-width="1.75" />
-                {{ awsChip.count }}
-              </span>
-              <span v-if="azureChip" class="inline-flex items-center gap-1" :title="azureChip.title">
-                <CloudCog class="h-3.5 w-3.5" :stroke-width="1.75" />
-                {{ azureChip.count }}
-              </span>
-            </button>
-          </template>
-          <div class="w-72 max-w-[calc(100vw-2rem)] text-xs">
-            <template v-if="activeAccounts.length">
-              <p class="px-2.5 pb-0.5 pt-1.5 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">{{ t('run.accountsGroupGit') }}</p>
-              <div
-                v-for="acc in activeAccounts"
-                :key="acc.key"
-                class="flex items-center gap-2 rounded px-2.5 py-1.5"
-                :title="acc.title"
-              >
-                <component :is="acc.icon" class="h-3.5 w-3.5 shrink-0" :class="TONE_TEXT[acc.tone]" :stroke-width="1.75" />
-                <span class="min-w-0 truncate font-mono text-popover-foreground">{{ acc.username }}</span>
-                <span v-if="acc.tag" class="ml-auto shrink-0 text-2xs uppercase tracking-wide text-muted-foreground">{{ acc.tag }}</span>
-              </div>
-            </template>
-            <template v-if="serverChips.length">
-              <p class="px-2.5 pb-0.5 pt-1.5 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">{{ t('run.accountsGroupVps') }}</p>
-              <div
-                v-for="chip in serverChips"
-                :key="chip.key"
-                class="flex items-center gap-2 rounded px-2.5 py-1.5"
-                :title="chip.title"
-              >
-                <HardDrive class="h-3.5 w-3.5 shrink-0" :class="TONE_TEXT[chip.tone]" :stroke-width="1.75" />
-                <span class="min-w-0 truncate text-popover-foreground">{{ chip.label }}</span>
-                <span class="ml-auto min-w-0 truncate font-mono text-meta text-muted-foreground">{{ chip.host }}</span>
-              </div>
-            </template>
-            <template v-if="awsChip || azureChip">
-              <p class="px-2.5 pb-0.5 pt-1.5 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">{{ t('run.accountsGroupCloud') }}</p>
-              <div v-if="awsChip" class="flex items-center gap-2 rounded px-2.5 py-1.5" :title="awsChip.title">
-                <Cloud class="h-3.5 w-3.5 shrink-0 text-primary" :stroke-width="1.75" />
-                <span class="min-w-0 truncate text-popover-foreground">AWS {{ awsChip.label }}</span>
-                <span class="ml-auto min-w-0 truncate font-mono text-meta text-muted-foreground">{{ awsChip.region }}</span>
-                <span v-if="awsChip.tag" class="shrink-0 text-2xs uppercase tracking-wide text-muted-foreground">{{ awsChip.tag }}</span>
-              </div>
-              <div v-if="azureChip" class="flex items-center gap-2 rounded px-2.5 py-1.5" :title="azureChip.title">
-                <CloudCog class="h-3.5 w-3.5 shrink-0 text-primary" :stroke-width="1.75" />
-                <span class="min-w-0 truncate text-popover-foreground">Azure {{ azureChip.label }}</span>
-                <span v-if="azureChip.subscription" class="ml-auto min-w-0 truncate text-meta text-muted-foreground">{{ azureChip.subscription }}</span>
-                <span v-if="azureChip.tag" class="shrink-0 text-2xs uppercase tracking-wide text-muted-foreground">{{ azureChip.tag }}</span>
-              </div>
-            </template>
-          </div>
-        </DropdownMenu>
-      </div>
-      <!-- Icon-only actions: the linked Slack / todo / note menus, then the
-           project's buttons. Labels live in the tooltips so the header stays
-           short no matter how narrow the pane gets.
-           Hidden entirely in a session pop-out for now — that window is a bare
-           conversation view. -->
-      <div v-if="!isSessionWindow" class="flex items-center gap-1 shrink-0">
-        <!-- What this session is linked to: Slack threads (only when there are
-             some), todos, notes. The todo / note menus end with "+ New …", the
-             capture filed under this run. -->
+      </template>
+      <template #accounts>
+        <RunAccountsMenu
+          v-if="accountCount"
+          :accounts="activeAccounts"
+          :servers="serverChips"
+          :servers-tone="serversTone"
+          :servers-title="serversTitle"
+          :aws="awsChip"
+          :azure="azureChip"
+        />
+      </template>
+      <!-- What this session is linked to: Slack threads (only when there are
+           some), todos, notes. The todo / note menus end with "+ New …", the
+           capture filed under this run. Hidden with the rest of the actions in
+           a session pop-out (a bare conversation view). -->
+      <template #linked>
         <RunLinkedKindMenu kind="slack" :threads="linked.threads.value" />
         <RunLinkedKindMenu kind="todo" :items="linked.todos.value" @create="openQuickCapture('todo')" />
         <RunLinkedKindMenu kind="note" :items="linked.notes.value" @create="openQuickCapture('note')" />
@@ -4455,66 +4411,8 @@ function handleRefInput(val: string) {
           }"
           variant="icon"
         />
-
-        <!-- Then the project, all in the same outline icon buttons, groups set
-             apart by hairlines: open it elsewhere · focus mode (a toggle) ·
-             project settings. The session's own actions are on its
-             History row's right-click menu (RunActionItems), not repeated here. -->
-        <span class="mx-1 h-[18px] w-px bg-border" aria-hidden="true" />
-        <div class="hidden items-center gap-1 @[32.5rem]/runhdr:flex">
-          <Button variant="outline" size="icon" :disabled="!project" :title="t('run.openInVscode')" :aria-label="t('run.openInVscode')" @click="handleOpenInVscode">
-            <Code2 class="h-3.5 w-3.5" :stroke-width="1.75" />
-          </Button>
-          <Button variant="outline" size="icon" :disabled="!project" :title="t('run.openInFolder')" :aria-label="t('run.openInFolder')" @click="handleOpenInFolder">
-            <FolderOpen class="h-3.5 w-3.5" :stroke-width="1.75" />
-          </Button>
-          <Button variant="outline" size="icon" :disabled="!project" :title="t('run.openInTerminal')" :aria-label="t('run.openInTerminal')" @click="handleOpenInTerminal">
-            <Terminal class="h-3.5 w-3.5" :stroke-width="1.75" />
-          </Button>
-        </div>
-        <!-- Narrow header: the three as one "Open in…" menu. -->
-        <DropdownMenu align="right" class="@[32.5rem]/runhdr:hidden">
-          <template #trigger>
-            <Button variant="outline" size="icon" :disabled="!project" :title="t('run.openIn')" :aria-label="t('run.openIn')" aria-haspopup="menu">
-              <SquareArrowOutUpRight class="h-3.5 w-3.5" :stroke-width="1.75" />
-            </Button>
-          </template>
-          <DropdownItem @click="handleOpenInVscode">
-            <Code2 class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
-            {{ t('run.openInVscode') }}
-          </DropdownItem>
-          <DropdownItem @click="handleOpenInFolder">
-            <FolderOpen class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
-            {{ t('run.openInFolder') }}
-          </DropdownItem>
-          <DropdownItem @click="handleOpenInTerminal">
-            <Terminal class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
-            {{ t('run.openInTerminal') }}
-          </DropdownItem>
-        </DropdownMenu>
-        <span class="mx-1 h-[18px] w-px bg-border" aria-hidden="true" />
-        <Button
-          variant="outline"
-          size="icon"
-          :class="uiLayout.focusMode && 'border-primary/40 bg-primary/15 text-primary hover:bg-primary/20'"
-          :aria-pressed="uiLayout.focusMode"
-          :title="uiLayout.focusMode ? t('run.exitFocusMode') : t('run.enterFocusMode')"
-          :aria-label="t('run.focusMode')"
-          @click="uiLayout.toggleFocus()"
-        >
-          <component :is="uiLayout.focusMode ? Minimize2 : Maximize2" class="h-3.5 w-3.5" :stroke-width="1.75" />
-        </Button>
-        <Button
-          variant="outline"
-          size="icon"
-          :title="t('run.projectSettingsTitle')"
-          :aria-label="t('run.projectSettings')"
-          @click="router.push(`/projects/${projectId}/settings`)"
-        >
-          <Settings class="h-3.5 w-3.5" :stroke-width="1.75" />
-        </Button>
-      </div>
-    </div>
+      </template>
+    </RunHeader>
 
     <div class="run-body relative flex flex-1 overflow-hidden">
       <!-- Left panel: controls + history (hidden in focus mode, and in a session
@@ -4528,35 +4426,31 @@ function handleRefInput(val: string) {
         :class="historyFloating ? 'is-floating absolute inset-y-0 left-0 z-30 bg-card shadow-2xl shadow-black/20' : 'bg-card/20'"
       >
 
-        <!-- Rail tab switcher: Session (controls + history) vs Files (tree). -->
-        <div class="run-history-tabs flex shrink-0 border-b border-border/60 text-xs font-medium">
-          <button
-            class="flex-1 flex items-center justify-center gap-1.5 py-2 transition-colors cursor-pointer"
-            :class="leftTab === 'session' ? 'is-active text-foreground border-b-2 border-primary' : 'text-muted-foreground hover:text-foreground'"
-            @click="leftTab = 'session'"
-          >
-            <MessageSquare class="h-3.5 w-3.5" :stroke-width="2" />
-            {{ t('run.session') }}
-          </button>
-          <button
-            class="flex-1 flex items-center justify-center gap-1.5 py-2 transition-colors cursor-pointer"
-            :class="leftTab === 'files' ? 'is-active text-foreground border-b-2 border-primary' : 'text-muted-foreground hover:text-foreground'"
-            @click="leftTab = 'files'"
-          >
-            <FolderTree class="h-3.5 w-3.5" :stroke-width="2" />
-            {{ t('run.files') }}
-          </button>
-        </div>
-
-        <!-- Session tab: the shared list-sidebar chrome (components/listDetail).
-               History 12 [2 waiting]               [+ New session] [⋯] [✕]
-               ( 🔍 Search sessions…  (⌘F)                          ⚙︎• )
-               Filtering: Waiting for you                 Clear filters
-             ⋯ holds Fetch issue / PR, Re-sort, Clear all and Hide the list;
-             the search box's menu holds the status filter and row density
-             (lib/runHistoryView). Pinned: only the rows below scroll. -->
-        <div v-show="leftTab === 'session'" class="flex-1 min-h-0 flex flex-col">
-          <div class="run-history-head relative shrink-0 border-b border-border/40">
+        <RunHistoryRail
+          ref="historyRailRef"
+          v-model:tab="leftTab"
+          v-model:rename-draft="renameDraft"
+          :rows="historyRows"
+          :density="historyDensity"
+          :loading="runsStore.loading"
+          :total="runsStore.runs.length"
+          :selected-id="currentRunId"
+          :menu-run-id="actionsMenuRunId"
+          :renaming-id="renamingRunId"
+          :rename-input-ref="setRenameInputRef"
+          @select="(id) => loadRunLog(id)"
+          @menu="onHistoryRowMenu"
+          @rename-commit="commitRename"
+          @rename-cancel="cancelRename()"
+        >
+          <!-- The list head: the shared list-sidebar chrome (components/listDetail).
+                 History 12 [2 waiting]               [+ New session] [⋯] [✕]
+                 ( 🔍 Search sessions…  (⌘F)                          ⚙︎• )
+                 Filtering: Waiting for you                 Clear filters
+               ⋯ holds Fetch issue / PR, Re-sort, Clear all and Hide the list;
+               the search box's menu holds the status filter and row density
+               (lib/runHistoryView). Pinned: only the rows below scroll. -->
+          <template #head>
             <ListSidebarHeader
               :title="t('run.history')"
               :count="displayRuns.length"
@@ -4733,175 +4627,22 @@ function handleRefInput(val: string) {
                 </Button>
               </div>
             </div>
-          </div>
-          <div ref="sessionListEl" class="run-history-list flex-1 min-h-0 overflow-auto">
-            <div v-if="runsStore.loading" class="px-4 py-3 text-xs text-muted-foreground">{{ t('common.loading') }}</div>
-            <div v-else-if="runsStore.runs.length === 0" class="px-4 py-6 text-center text-xs text-muted-foreground">
-              {{ t('run.noSessionsYet') }}
-            </div>
-            <div v-else-if="displayRuns.length === 0" class="px-4 py-6 text-center text-xs text-muted-foreground">
-              {{ t('run.noMatchingSessions') }}
-            </div>
-            <div
-              v-else
-              v-for="{ run } in displayRuns"
-              :key="run.id"
-              :data-run-id="run.id"
-              class="run-history-row group relative border-b border-border/30 transition-colors hover:bg-accent/40 focus-within:bg-accent/40"
-              :class="{ 'is-selected bg-accent/60': currentRunId === run.id, 'is-menu bg-accent/40': actionsMenuRunId === run.id && currentRunId !== run.id }"
-            >
-              <!-- Selected indicator bar -->
-              <span
-                v-if="currentRunId === run.id"
-                class="run-history-bar absolute left-0 inset-y-0 w-0.5 bg-primary"
-              />
-              <!-- Row layout follows uiLayout.listDensity, in the Dashboard
-                   History's language: a kind tile on the left, the status dot
-                   + relative time on the right, unread = a bar + bold name.
-                   comfortable = name · ref/workers · account · model · exact time,
-                   compact     = name · ref/workers · account (model in the tooltip),
-                   dense       = one line; the rest lives in the row tooltip.
-                   Actions: right-click (or Menu / Shift+F10) opens the run menu. -->
-              <button
-                class="relative flex w-full min-w-0 cursor-pointer items-center text-left rounded-sm focus:outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
-                :class="historyDensity === 'comfortable' ? 'gap-3 py-3.5 pl-3 pr-3' : historyDensity === 'compact' ? 'gap-2.5 py-2.5 pl-3 pr-3' : 'gap-2 py-1.5 pl-3 pr-3'"
-                :title="historyDensity === 'dense' ? runDenseTooltip(run) : [runLabel(run), runStatusTitle(run), runAccountModelLine(run, false)].filter(Boolean).join(' · ')"
-                @click="loadRunLog(run.id)"
-                @contextmenu.prevent="openRunMenu(run, $event)"
-              >
-                <span v-if="runIsUnread(run)" class="absolute inset-y-2 left-[3px] w-[3px] rounded-full bg-primary" aria-hidden="true" />
-                <SessionKindTile
-                  :kind="runKind(run)"
-                  :size="historyDensity === 'comfortable' ? 'lg' : historyDensity === 'compact' ? 'md' : 'xs'"
-                />
-                <span class="flex min-w-0 flex-1 flex-col gap-[3px]">
-                  <!-- Name · pin / protect / worktree markers -->
-                  <span class="flex min-w-0 items-center gap-1">
-                    <span
-                      class="min-w-0 truncate leading-tight text-foreground"
-                      :class="[historyDensity === 'dense' ? 'text-xs' : 'text-body', runIsUnread(run) ? 'font-semibold' : 'font-medium']"
-                    >{{ runLabel(run) }}</span>
-                    <Pin v-if="run.pinned" class="h-3 w-3 shrink-0 text-primary" :stroke-width="2" :aria-label="t('run.pinned')" />
-                    <Shield v-if="run.protected" class="h-3 w-3 shrink-0 text-success" :stroke-width="2" :aria-label="t('run.protected')" />
-                    <Shield
-                      v-else-if="isProtectedByConductor(run)"
-                      class="h-3 w-3 shrink-0 text-success/50"
-                      :stroke-width="2"
-                      :aria-label="t('run.protectedByConductor')"
-                      :title="t('run.protectedByConductor')"
-                    />
-                    <GitBranch
-                      v-if="run.worktree_branch"
-                      class="h-3 w-3 shrink-0 text-muted-foreground"
-                      :stroke-width="1.75"
-                      :aria-label="t('run.inWorktree', { branch: run.worktree_branch })"
-                    />
-                  </span>
-                  <!-- Second line (not dense): owner/repo #N or N workers · account (· model when comfortable) -->
-                  <span
-                    v-if="historyDensity !== 'dense'"
-                    class="flex min-w-0 items-center gap-[5px] text-meta leading-tight text-muted-foreground"
-                    :class="{ invisible: !runStarted(run) && !runRefText(run) }"
-                  >
-                    <span v-if="runRefText(run)" class="min-w-0 truncate font-mono text-caption">{{ runRefText(run) }}</span>
-                    <span v-else-if="runWorkerCount(run)" class="shrink-0">{{ t('dashboard.history.workers', { n: runWorkerCount(run) }, runWorkerCount(run)) }}</span>
-                    <template v-if="runStarted(run) && runAccountText(run)">
-                      <span v-if="runRefText(run) || runWorkerCount(run)" class="opacity-45" aria-hidden="true">·</span>
-                      <span class="min-w-0 truncate">{{ runAccountText(run) }}</span>
-                    </template>
-                    <template v-if="historyDensity === 'comfortable' && runStarted(run)">
-                      <span class="opacity-45" aria-hidden="true">·</span>
-                      <span class="min-w-0 truncate font-mono text-caption">{{ runModelShort(run) }}</span>
-                    </template>
-                    <template v-if="!runRefText(run) && !runWorkerCount(run) && !(runStarted(run) && runAccountText(run))">&nbsp;</template>
-                  </span>
-                  <span
-                    v-if="historyDensity === 'comfortable'"
-                    class="font-mono text-2xs text-muted-foreground"
-                    :title="t('run.lastActivity')"
-                  >{{ runTimestamp(runActivityAt(run)) }}</span>
-                </span>
-                <!-- Status: waiting-for-you marker, dot, relative time -->
-                <span
-                  class="flex shrink-0 items-center gap-1.5"
-                  :class="historyDensity === 'dense' ? '' : 'flex-col-reverse items-end self-start pt-0.5'"
-                >
-                  <span class="flex items-center gap-1.5">
-                    <!-- Waiting for a permission / question answer. -->
-                    <span
-                      v-if="pendingRequest(run.id)"
-                      class="relative flex h-4 w-4 shrink-0 items-center justify-center text-warning"
-                      :title="
-                        pendingRequest(run.id)?.tool_name === 'AskUserQuestion'
-                          ? t('run.waitingForAnswer')
-                          : t('run.waitingForPermission')
-                      "
-                    >
-                      <span class="absolute inset-0 animate-ping rounded-full bg-warning/30 motion-reduce:animate-none" />
-                      <component
-                        :is="pendingRequest(run.id)?.tool_name === 'AskUserQuestion' ? MessageCircleQuestion : ShieldQuestion"
-                        class="relative h-3.5 w-3.5"
-                        :stroke-width="2"
-                      />
-                    </span>
-                    <span class="relative flex h-2 w-2 shrink-0" :title="runStatusTitle(run)">
-                      <span
-                        v-if="runDot(run) === 'running'"
-                        class="absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-60 motion-reduce:animate-none"
-                      />
-                      <span class="relative inline-flex h-2 w-2 rounded-full" :class="RUN_DOT[runDot(run)]" />
-                    </span>
-                  </span>
-                  <span
-                    class="whitespace-nowrap tabular-nums"
-                    :class="[
-                      historyDensity === 'dense' ? 'font-mono text-2xs' : 'text-caption',
-                      runIsUnread(run) ? 'font-semibold text-primary' : 'text-muted-foreground',
-                    ]"
-                    :title="runTimestamp(runActivityAt(run))"
-                  >{{ historyDensity === 'dense' ? runRelativeTime(runActivityAt(run)) : runAgo(run) }}</span>
-                </span>
-              </button>
+          </template>
 
-              <!-- Inline rename: overlays the row title while editing. -->
-              <div
-                v-if="renamingRunId === run.id"
-                class="absolute inset-0 z-20 flex items-center gap-2 px-3 bg-card"
-                @click.stop
-              >
-                <Pencil class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-                <input
-                  :ref="setRenameInputRef"
-                  v-model="renameDraft"
-                  type="text"
-                  class="flex-1 min-w-0 bg-transparent text-body font-medium leading-tight outline-none border-b border-primary/60 pb-0.5"
-                  :placeholder="t('run.runNamePlaceholder')"
-                  @keyup.enter="commitRename(run.id)"
-                  @keyup.esc="cancelRename()"
-                  @blur="commitRename(run.id)"
-                />
-                <Button variant="ghost" size="icon-sm" :aria-label="t('run.saveName')" :title="t('common.save')" @mousedown.prevent @click.stop="commitRename(run.id)">
-                  <Check class="h-3.5 w-3.5" :stroke-width="2" />
-                </Button>
-                <Button variant="ghost" size="icon-sm" :aria-label="t('run.cancelRename')" :title="t('common.cancel')" @mousedown.prevent @click.stop="cancelRename()">
-                  <X class="h-3.5 w-3.5" :stroke-width="2" />
-                </Button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Files tab: VSCode-style lazy file tree for this project. -->
-        <FileTree
-          v-show="leftTab === 'files'"
-          v-if="project?.path"
-          :project-path="project.path"
-          :active="leftTab === 'files'"
-          :title="t('run.files')"
-          :closable="bodyNarrow"
-          @open-file="openFile"
-          @close="historyOverlay = false"
-        />
+          <!-- Files tab: VSCode-style lazy file tree for this project. -->
+          <template #files>
+            <FileTree
+              v-show="leftTab === 'files'"
+              v-if="project?.path"
+              :project-path="project.path"
+              :active="leftTab === 'files'"
+              :title="t('run.files')"
+              :closable="bodyNarrow"
+              @open-file="openFile"
+              @close="historyOverlay = false"
+            />
+          </template>
+        </RunHistoryRail>
 
       </div>
 
@@ -5003,159 +4744,65 @@ function handleRefInput(val: string) {
                  space the moment the question panel appears/disappears — no
                  intermediate frame where the column is stuck at a fixed width). -->
             <div class="relative flex-1 flex flex-col overflow-hidden min-w-0 min-h-0">
-            <div class="run-titlebar bg-card border-b border-border shrink-0">
-              <!-- Title row: shows the current run / session title. Fixed h-8
-                   (= rail tab bar height) so the header never grows when its
-                   controls appear. -->
-              <div class="flex items-center gap-2 px-3 h-8 min-w-0">
-                <!-- History out of sight (narrow pane, or hidden): open it over
-                     the chat from here; an orange dot while a session waits. -->
-                <Button
-                  v-if="historyUndocked"
-                  variant="ghost"
-                  size="icon-xs"
-                  class="relative -ml-1.5 shrink-0"
-                  data-list-peek
-                  :aria-pressed="historyToggleOpen"
-                  :aria-expanded="historyToggleOpen"
-                  :title="anyRunWaiting && !historyToggleOpen ? t('run.historyToggleWaiting') : t('run.historyToggle')"
-                  :aria-label="anyRunWaiting && !historyToggleOpen ? t('run.historyToggleWaiting') : t('run.historyToggle')"
-                  @click="toggleHistory"
-                >
-                  <History class="h-3.5 w-3.5" :stroke-width="1.75" />
-                  <span
-                    v-if="anyRunWaiting && !historyToggleOpen"
-                    class="absolute right-0.5 top-0.5 h-[7px] w-[7px] rounded-full bg-warning ring-2 ring-card"
-                    aria-hidden="true"
-                  />
-                </Button>
-                <MessageSquare v-else class="h-3.5 w-3.5 text-subtle-foreground shrink-0" :stroke-width="1.5" />
-                <span class="text-xs font-medium text-foreground/90 truncate">
-                  {{ currentRun ? runLabel(currentRun) : t('run.noRunSelected') }}
-                </span>
-                <!-- Which repo / PR / author this run is about. -->
-                <span
-                  v-if="currentRun && runRefText(currentRun)"
-                  class="hidden shrink-0 max-w-[45%] truncate font-mono text-meta text-muted-foreground @[30rem]/run:inline"
-                  :title="runRefText(currentRun) ?? undefined"
-                >
-                  {{ runRefText(currentRun) }}
-                </span>
-                <div class="ml-auto flex items-center gap-1.5 shrink-0">
-                  <!-- Issue / PR runs only: opens the fetched Content as a left
-                       split column. Sessions have no Content to show. -->
-                  <button
-                    v-if="canToggleContent"
-                    type="button"
-                    class="flex items-center gap-1 rounded h-6 px-1.5 text-meta font-medium transition-colors cursor-pointer"
-                    :class="contentVisible ? 'bg-primary/15 text-primary' : 'text-subtle-foreground hover:text-foreground/80 hover:bg-accent/60'"
-                    :title="t('run.toggleContentPanel')"
-                    :aria-label="t('run.toggleContentPanel')"
-                    :aria-pressed="contentVisible"
-                    @click="showContent = !showContent"
-                  >
-                    <FileText class="h-3.5 w-3.5" :stroke-width="1.75" />
-                    <span class="hidden @[30rem]/run:inline">{{ t('run.content') }}</span>
-                  </button>
-                </div>
-              </div>
-            </div>
+            <RunTitlebar
+              :title="currentRun ? runLabel(currentRun) : null"
+              :ref-text="currentRun ? runRefText(currentRun) : null"
+              :history-toggle="historyUndocked"
+              :history-open="historyToggleOpen"
+              :any-waiting="anyRunWaiting"
+              :can-toggle-content="canToggleContent"
+              :content-visible="contentVisible"
+              @toggle-history="toggleHistory"
+              @toggle-content="showContent = !showContent"
+            />
 
             <!-- Log viewer (selected history run) -->
-            <div
+            <RunConversation
               v-if="isViewingHistory"
-              ref="historyEl"
-              class="flex-1 min-h-0 overflow-auto p-4"
+              ref="historyConvRef"
+              :entries="historyEntries"
+              :running="false"
+              :render-text="renderText"
+              :file-matcher="fileMatcher"
+              :can-edit-messages="canEditMessages"
+              :loading="historyLoading"
+              :loading-text="t('run.loadingLog')"
+              :has-stream="historyHasStream"
+              :legacy-html="historyLegacyHtml"
+              :has-older="historyHasMore"
+              :has-newer="historyHasMoreBelow"
+              :loading-more="historyLoadingMore"
+              :older-label="t('run.showEarlier', { count: HISTORY_PAGE_STEP })"
+              :newer-label="t('run.showLater', { count: HISTORY_PAGE_STEP })"
               @scroll="onHistoryScroll"
-            >
-              <!-- Loading animation while the log is read + parsed from disk. -->
-              <div
-                v-if="historyLoading"
-                class="flex h-full flex-col items-center justify-center gap-3 text-muted-foreground"
-              >
-                <Loader2 class="h-6 w-6 animate-spin text-primary" :stroke-width="2" />
-                <span class="text-xs">{{ t('run.loadingLog') }}</span>
-              </div>
-              <template v-else-if="historyHasStream">
-                <!-- Fetch the next window of older records on demand. Opening a
-                     run only reads its tail, so the first paint stays fast no
-                     matter how long the conversation got. -->
-                <div v-if="historyHasMore" class="mb-3 flex justify-center">
-                  <button
-                    type="button"
-                    class="rounded-full border border-border bg-muted/60 px-3 py-1 text-meta text-foreground/70 hover:bg-accent/60 transition-colors cursor-pointer disabled:opacity-50"
-                    :disabled="historyLoadingMore"
-                    @click="showEarlierHistory"
-                  >
-                    {{ historyLoadingMore ? t('common.loading') : t('run.showEarlier', { count: HISTORY_PAGE_STEP }) }}
-                  </button>
-                </div>
-                <StreamLog
-                  :entries="historyEntries"
-                  :running="false"
-                  :render-text="renderText"
-                  :file-matcher="fileMatcher"
-                  :can-edit-messages="canEditMessages"
-                  @open-file="openFile"
-                  @edit-message="editAndResend"
-                  @open-url="onOpenUrl"
-                />
-                <!-- Newer records below the loaded window (only after a jump into
-                     the middle of the log). Scrolling down loads them too. -->
-                <div v-if="historyHasMoreBelow" class="mt-3 flex justify-center">
-                  <button
-                    type="button"
-                    class="rounded-full border border-border bg-muted/60 px-3 py-1 text-meta text-foreground/70 hover:bg-accent/60 transition-colors cursor-pointer disabled:opacity-50"
-                    :disabled="historyLoadingMore"
-                    @click="showLaterHistory"
-                  >
-                    {{ historyLoadingMore ? t('common.loading') : t('run.showLater', { count: HISTORY_PAGE_STEP }) }}
-                  </button>
-                </div>
-              </template>
-              <div
-                v-else
-                v-file-links="fileMatcher"
-                v-mermaid
-                v-copy-code
-                v-html="historyLegacyHtml"
-                class="markdown-output text-sm leading-relaxed text-foreground"
-                @click="onProseClick"
-              />
-            </div>
+              @older="showEarlierHistory"
+              @newer="showLaterHistory"
+              @open-file="openFile"
+              @edit-message="editAndResend"
+              @open-url="onOpenUrl"
+              @prose-click="onProseClick"
+            />
 
             <!-- Live output -->
-            <div
+            <RunConversation
               v-else-if="hasLiveOutput"
-              ref="outputEl"
-              class="flex-1 min-h-0 overflow-auto p-4"
+              ref="liveConvRef"
+              :entries="liveEntries"
+              :running="currentStatus === 'running'"
+              :awaiting-input="!!(currentRunId && pendingRequest(currentRunId))"
+              :render-text="renderText"
+              :file-matcher="fileMatcher"
+              :can-edit-messages="canEditMessages"
+              :has-stream="liveHasStream"
+              :legacy-html="liveLegacyHtml"
+              :legacy-cursor="currentStatus === 'running'"
               @scroll="onOutputScroll"
               @pointerdown="onOutputPointerDown"
-            >
-              <StreamLog
-                v-if="liveHasStream"
-                :entries="liveEntries"
-                :running="currentStatus === 'running'"
-                :awaiting-input="!!(currentRunId && pendingRequest(currentRunId))"
-                :render-text="renderText"
-                :file-matcher="fileMatcher"
-                :can-edit-messages="canEditMessages"
-                @open-file="openFile"
-                @edit-message="editAndResend"
-                @open-url="onOpenUrl"
-              />
-              <template v-else>
-                <div
-                  v-file-links="fileMatcher"
-                  v-mermaid
-                  v-copy-code
-                  v-html="liveLegacyHtml"
-                  class="markdown-output text-sm leading-relaxed text-foreground"
-                  @click="onProseClick"
-                />
-                <div v-if="currentStatus === 'running'" class="text-success animate-pulse mt-1 select-none font-mono text-xs">▌</div>
-              </template>
-            </div>
+              @open-file="openFile"
+              @edit-message="editAndResend"
+              @open-url="onOpenUrl"
+              @prose-click="onProseClick"
+            />
 
             <!-- Empty state -->
             <div v-else class="flex-1 flex items-center justify-center p-4">
@@ -5178,371 +4825,130 @@ function handleRefInput(val: string) {
             <!-- Jump-to-latest button: shown when the user has scrolled up
                  away from the bottom of the live output. The prompt navigator
                  now lives in the toolbar, so this always sits at the bottom. -->
-            <button
+            <RunLatestButton
               v-if="hasLiveOutput && !isViewingHistory && !stickToBottom"
-              class="absolute bottom-4 right-4 z-10 flex items-center gap-1 rounded-full border border-border bg-card px-3 py-1.5 text-meta font-mono text-foreground/80 shadow-md transition-colors hover:bg-card hover:text-foreground cursor-pointer"
-              :title="t('run.scrollToLatest')"
               @click="stickToBottom = true; scrollOutputToBottom()"
-            >
-              <ChevronDown class="h-3.5 w-3.5" :stroke-width="2" />
-              {{ t('run.latest') }}
-            </button>
-            <button
+            />
+            <RunLatestButton
               v-else-if="isViewingHistory && historyHasStream && !historyLoading && (historyAwayFromBottom || historyHasMoreBelow)"
-              class="absolute bottom-4 right-4 z-10 flex items-center gap-1 rounded-full border border-border bg-card px-3 py-1.5 text-meta font-mono text-foreground/80 shadow-md transition-colors hover:bg-card hover:text-foreground cursor-pointer"
-              :title="t('run.scrollToLatest')"
               @click="scrollHistoryToLatest"
-            >
-              <ChevronDown class="h-3.5 w-3.5" :stroke-width="2" />
-              {{ t('run.latest') }}
-            </button>
+            />
             </div>
 
           </div>
         </div>
 
         <!-- Split view: this run's permission / question prompt, docked in place
-             of the composer (at most ~60% of the column, so the chat above stays
-             readable). Not split, it is answered in the app-wide card stack or
-             its own window instead (PermissionWindowManager). Enter / Esc are
-             the prompt's hotkeys and stop here, short of app shortcuts. -->
-        <div
+             of the composer. Not split, it is answered in the app-wide card stack
+             or its own window instead (PermissionWindowManager). -->
+        <RunDock
           v-if="dockedRequest"
-          class="run-dock flex max-h-[60%] min-h-0 shrink-0 flex-col overflow-hidden border-t border-border shadow-[0_-6px_18px_rgba(0,0,0,0.08)]"
-          role="region"
-          :aria-label="t('run.dockedPromptLabel')"
-          @keydown.enter.stop
-          @keydown.esc.stop
+          ref="dockPromptRef"
+          :request="dockedRequest.request"
+          :allowed-tools="live.get(dockedRequest.runId)?.allowedTools ?? []"
+          :render-text="renderText"
+          @decide="onDockDecide"
+          @answer="onDockAnswer"
         >
-          <PermissionPrompt
-            ref="dockPromptRef"
-            :key="dockedRequest.request.request_id"
-            class="min-h-0 flex-1"
-            :request="dockedRequest.request"
-            :allowed-tools="live.get(dockedRequest.runId)?.allowedTools ?? []"
-            :render-text="renderText"
-            no-autofocus
-            @decide="onDockDecide"
-            @answer="onDockAnswer"
-          >
-            <template #header-actions>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                :title="t('run.popOutPrompt')"
-                :aria-label="t('run.popOutPrompt')"
-                @click="popOutDocked"
-              >
-                <SquareArrowOutUpRight class="h-3 w-3" :stroke-width="2" />
-              </Button>
-            </template>
-          </PermissionPrompt>
-        </div>
+          <template #actions>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              :title="t('run.popOutPrompt')"
+              :aria-label="t('run.popOutPrompt')"
+              @click="popOutDocked"
+            >
+              <SquareArrowOutUpRight class="h-3 w-3" :stroke-width="2" />
+            </Button>
+          </template>
+        </RunDock>
 
         <!-- Composer: prompt input on top, run controls in the footer below -->
-        <div
+        <RunComposer
           v-else-if="composerVisible"
-          class="run-composer border-t border-border bg-card/40 px-3 py-2 shrink-0"
+          ref="composerRef"
+          v-model="followUpInput"
+          v-model:slash-index="slashIndex"
+          v-model:mention-index="mentionIndex"
+          v-model:permission-mode="permissionMode"
+          :placeholder="chatPlaceholder"
+          :sending="sendingFollowUp"
+          :status="currentStatus"
+          :chat-eligible="chatEligible"
+          :send-label="chatSendLabel"
+          :send-is-run="chatSendLabel === t('run.sendLabelRun')"
+          :primary-disabled="primaryDisabled"
+          can-attach
+          :dragging="isDraggingFile"
+          :expanded="composerExpanded"
+          :slash-open="slashOpen"
+          :slash-items="slashItems"
+          :mention-open="mentionOpen"
+          :mention-items="mentionItems"
+          :images="pendingImages"
+          :files="pendingFiles"
+          :engine-icon="engineBadgeIcon"
+          :engine-label="engineBadgeLabel"
+          :model-label="composerModelLabel"
+          :settings-title="runSettingsTitle"
+          :settings-open="runSettingsOpen"
+          :model="modelOverride"
+          :model-options="modelOptions"
+          :show-account-select="showClaudeAccountSelect"
+          :account="selectedClaudeAccountId"
+          :account-options="claudeAccountOptions"
+          :account-disabled="claudeAccountSelectDisabled"
+          :account-title="claudeAccountSelectTitle"
+          :permission-options="PERMISSION_MODE_OPTIONS"
+          @keydown="onComposerKeydown"
+          @input="onComposerInput"
+          @paste="onComposerPaste"
+          @blur="mentionOpen = false; slashOpen = false"
+          @select-slash="selectSlash"
+          @select-mention="(item) => selectMention(item as ProjectEntry)"
+          @remove-image="removePendingImage"
+          @remove-file="removePendingFile"
+          @attach="onPickFiles"
+          @toggle-expand="toggleComposerExpand"
+          @toggle-settings="toggleRunSettingsMenu"
+          @close-settings="closeRunSettingsMenu"
+          @select-model="onModelSelect"
+          @select-account="handleClaudeAccountChange"
+          @cancel="handleCancel"
+          @primary="handlePrimaryAction"
         >
-          <RunAttentionBanner
-            v-if="currentStatus === 'running' && session?.attention.length"
-            :notices="session.attention"
-            @stop="handleCancel"
-          />
-          <div class="relative">
-            <!-- Slash-command palette (anchored above the textarea) -->
-            <div
-              v-if="slashOpen && slashItems.length"
-              class="absolute bottom-full left-0 mb-1 max-h-60 w-72 max-w-full overflow-y-auto rounded-md border border-border bg-popover shadow-lg z-20"
-            >
-              <ul class="py-1 text-xs">
-                <li
-                  v-for="(cmd, i) in slashItems"
-                  :key="cmd"
-                  class="flex items-center gap-2 px-3 py-1.5 cursor-pointer font-mono"
-                  :class="i === slashIndex ? 'bg-primary/15 text-foreground' : 'text-foreground/80 hover:bg-muted'"
-                  @mousedown.prevent="selectSlash(cmd)"
-                  @mouseenter="slashIndex = i"
-                >
-                  <span class="text-primary">/</span>
-                  <span class="truncate">{{ cmd }}</span>
-                </li>
-              </ul>
-            </div>
-
-            <!-- @-mention autocomplete popup (anchored above the textarea) -->
-            <div
-              v-if="mentionOpen && mentionItems.length"
-              class="absolute bottom-full left-0 mb-1 max-h-60 w-[28rem] max-w-full overflow-y-auto rounded-md border border-border bg-popover shadow-lg z-20"
-            >
-              <ul class="py-1 text-xs">
-                <li
-                  v-for="(item, i) in mentionItems"
-                  :key="item.path"
-                  class="flex items-center gap-2 px-3 py-1.5 cursor-pointer font-mono"
-                  :class="i === mentionIndex ? 'bg-primary/15 text-foreground' : 'text-foreground/80 hover:bg-muted'"
-                  @mousedown.prevent="selectMention(item)"
-                  @mouseenter="mentionIndex = i"
-                >
-                  <component :is="item.is_dir ? FolderClosed : FileText" class="h-3.5 w-3.5 shrink-0 opacity-60" :stroke-width="2" />
-                  <span class="truncate">{{ item.path }}{{ item.is_dir ? '/' : '' }}</span>
-                </li>
-              </ul>
-            </div>
-
-            <!-- Pasted/attached image thumbnails -->
-            <div v-if="pendingImages.length" class="flex flex-wrap gap-2 mb-2">
-              <div
-                v-for="img in pendingImages"
-                :key="img.id"
-                class="relative h-16 w-16 rounded-md border border-border group"
-              >
-                <img :src="img.url" class="h-full w-full rounded-md object-cover" :alt="t('run.attachedImage')" />
-                <button
-                  type="button"
-                  class="absolute top-0.5 right-0.5 h-4 w-4 rounded-full bg-background/80 border border-border flex items-center justify-center text-foreground/70 hover:text-foreground hover:bg-background cursor-pointer opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity before:absolute before:-inset-1"
-                  :title="t('run.removeImage')"
-                  :aria-label="t('run.removeImage')"
-                  @click="removePendingImage(img.id)"
-                >
-                  <X class="h-2.5 w-2.5" :stroke-width="2.5" />
-                </button>
-              </div>
-            </div>
-
-            <!-- Attached files referenced by path (drag-dropped non-images) -->
-            <div v-if="pendingFiles.length" class="flex flex-wrap gap-1.5 mb-2">
-              <div
-                v-for="file in pendingFiles"
-                :key="file.id"
-                class="group flex items-center gap-1.5 h-7 pl-2 pr-1 rounded-md border border-border bg-muted/40 text-xs max-w-64"
-                :title="file.path"
-              >
-                <FileText class="h-3.5 w-3.5 shrink-0 opacity-60" :stroke-width="2" />
-                <span class="truncate font-mono">{{ file.name }}</span>
-                <button
-                  type="button"
-                  class="relative h-4 w-4 rounded-full flex items-center justify-center text-subtle-foreground hover:text-foreground hover:bg-background cursor-pointer shrink-0 before:absolute before:-inset-1"
-                  :title="t('run.removeFile')"
-                  :aria-label="t('run.removeFile')"
-                  @click="removePendingFile(file.id)"
-                >
-                  <X class="h-2.5 w-2.5" :stroke-width="2.5" />
-                </button>
-              </div>
-            </div>
-
-            <!-- Usage row: this run's context window on the left, the account
-                 plan-usage chips filling the width that used to sit empty.
-                 Both parts self-hide, so the row collapses when there is
-                 nothing to report. -->
-            <div class="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 pb-1.5 min-w-0">
-              <ContextMeter
-                :tokens="contextTokens"
-                :model="contextModel"
-                :rate-limit="contextRateLimit"
-                @compact="sendSlashCommand('/compact')"
-              />
-              <span v-if="contextTokens > 0" class="shrink-0 text-2xs text-subtle-foreground">·</span>
-              <BudgetBadge />
-            </div>
-
-            <!-- Prompt input card: textarea on top, controls toolbar below -->
-            <div class="run-composer-input relative rounded-lg border border-border bg-background focus-within:ring-1 focus-within:ring-ring transition-colors">
-              <!-- Drag-and-drop hint: shown while an OS file is dragged over the window -->
-              <div
-                v-if="isDraggingFile"
-                class="absolute inset-0 z-10 flex items-center justify-center gap-2 rounded-lg border-2 border-dashed border-primary bg-primary/10 text-xs font-medium text-primary pointer-events-none"
-              >
-                <Paperclip class="h-4 w-4" :stroke-width="2" />
-                {{ t('run.dropFileToAttach') }}
-              </div>
-              <textarea
-                ref="composerEl"
-                v-model="followUpInput"
-                rows="2"
-                :placeholder="chatPlaceholder"
-                class="w-full resize-none px-3 pt-2.5 pb-1 bg-transparent text-xs focus:outline-none font-mono min-h-[2.75rem] leading-relaxed"
-                :disabled="sendingFollowUp"
-                @keydown="onComposerKeydown"
-                @input="onComposerInput"
-                @click="onComposerInput"
-                @compositionend="onComposerInput"
-                @paste="onComposerPaste"
-                @blur="mentionOpen = false; slashOpen = false"
-              />
-
-              <!-- Footer toolbar: attachments/actions plus compact run settings menu -->
-              <div class="flex flex-wrap items-center gap-1.5 px-1.5 pb-1.5">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  class="shrink-0"
-                  :disabled="sendingFollowUp"
-                  :title="t('run.attachFile')"
-                  :aria-label="t('run.attachFile')"
-                  @click="onPickFiles"
-                >
-                  <Paperclip class="h-3.5 w-3.5" :stroke-width="1.75" />
-                </Button>
-                <SavedPromptPicker
-                  v-if="savedPrompts.length"
-                  :prompts="savedPrompts"
-                  :disabled="sendingFollowUp"
-                  @insert="insertSavedPrompt"
-                />
-                <CapturePicker
-                  :project-id="projectId"
-                  :disabled="sendingFollowUp"
-                  @insert="insertCaptureRef"
-                  @picked="linkPicked"
-                />
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  class="shrink-0"
-                  :title="composerExpanded ? t('run.collapseComposer') : t('run.expandComposer')"
-                  :aria-label="composerExpanded ? t('run.collapseComposer') : t('run.expandComposer')"
-                  @click="toggleComposerExpand"
-                >
-                  <component :is="composerExpanded ? Minimize2 : Maximize2" class="h-3.5 w-3.5" :stroke-width="1.75" />
-                </Button>
-                <div
-                  ref="runSettingsRoot"
-                  class="relative inline-flex shrink-0"
-                  @keydown.esc.stop="closeRunSettingsMenu"
-                >
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    class="px-2.5 text-foreground/70"
-                    :title="runSettingsTitle"
-                    :aria-label="runSettingsTitle"
-                    aria-haspopup="dialog"
-                    :aria-expanded="runSettingsOpen"
-                    @click.stop="toggleRunSettingsMenu"
-                  >
-                    <component :is="engineBadgeIcon" class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
-                    <span class="text-xs font-medium shrink-0">{{ engineBadgeLabel }}</span>
-                    <span
-                      v-if="composerModelLabel"
-                      class="max-w-[9rem] truncate font-mono text-2xs text-muted-foreground"
-                      :title="composerModelLabel"
-                    >· {{ composerModelLabel }}</span>
-                    <ChevronDown
-                      class="h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-200"
-                      :class="{ 'rotate-180': runSettingsOpen }"
-                      :stroke-width="2"
-                    />
-                  </Button>
-                  <transition
-                    enter-active-class="transition duration-150 ease-out"
-                    enter-from-class="opacity-0 translate-y-1"
-                    leave-active-class="transition duration-100 ease-in"
-                    leave-to-class="opacity-0 translate-y-1"
-                  >
-                    <div
-                      v-if="runSettingsOpen"
-                      role="dialog"
-                      class="absolute bottom-full left-0 z-30 mb-2 w-72 max-w-[calc(100vw-2rem)] rounded-md border border-border bg-popover p-3 shadow-lg shadow-black/20 @[30rem]/run:left-1/2 @[30rem]/run:-translate-x-1/2"
-                      :aria-label="t('run.runSettingsMenu')"
-                    >
-                      <div class="space-y-3">
-                        <div class="space-y-1.5">
-                          <div class="flex items-center gap-1.5 text-2xs font-medium uppercase text-muted-foreground">
-                            <Sparkles class="h-3 w-3 shrink-0" :stroke-width="1.5" />
-                            <span>{{ t('run.modelSetting') }}</span>
-                          </div>
-                          <AppSelect
-                            :model-value="modelOverride"
-                            @update:model-value="onModelSelect"
-                            size="sm"
-                            :options="modelOptions"
-                            :disabled="currentStatus === 'running'"
-                            class="w-full"
-                            :title="t('run.modelTitle')"
-                          >
-                            <template #leading>
-                              <Sparkles class="h-3 w-3 text-muted-foreground shrink-0" :stroke-width="1.5" />
-                            </template>
-                          </AppSelect>
-                        </div>
-                        <div v-if="showClaudeAccountSelect" class="space-y-1.5">
-                          <div class="flex items-center gap-1.5 text-2xs font-medium uppercase text-muted-foreground">
-                            <UserCircle class="h-3 w-3 shrink-0" :stroke-width="1.5" />
-                            <span>{{ t('run.claudeAccountSetting') }}</span>
-                          </div>
-                          <AppSelect
-                            :model-value="selectedClaudeAccountId"
-                            @update:model-value="handleClaudeAccountChange"
-                            size="sm"
-                            :options="claudeAccountOptions"
-                            :disabled="claudeAccountSelectDisabled"
-                            class="w-full"
-                            :title="claudeAccountSelectTitle"
-                          >
-                            <template #leading>
-                              <UserCircle class="h-3 w-3 text-muted-foreground shrink-0" :stroke-width="1.5" />
-                            </template>
-                          </AppSelect>
-                        </div>
-                        <div class="space-y-1.5">
-                          <div class="flex items-center gap-1.5 text-2xs font-medium uppercase text-muted-foreground">
-                            <ShieldQuestion class="h-3 w-3 shrink-0" :stroke-width="1.5" />
-                            <span>{{ t('run.permissionSetting') }}</span>
-                          </div>
-                          <AppSelect
-                            v-model="permissionMode"
-                            size="sm"
-                            :options="PERMISSION_MODE_OPTIONS"
-                            :disabled="currentStatus === 'running'"
-                            class="w-full"
-                            :title="t('run.permissionModeTitle')"
-                          >
-                            <template #leading>
-                              <span class="text-2xs font-mono text-muted-foreground shrink-0">{{ t('run.perm') }}</span>
-                            </template>
-                          </AppSelect>
-                        </div>
-                      </div>
-                    </div>
-                  </transition>
-                </div>
-
-                <div class="ml-auto flex items-center gap-1.5 shrink-0">
-                  <Button
-                    v-if="currentStatus === 'running'"
-                    variant="destructive"
-                    class="shrink-0"
-                    :title="t('run.cancelRunningTurn')"
-                    @click="handleCancel"
-                  >
-                    <Square class="h-3.5 w-3.5" :stroke-width="2" fill="currentColor" />
-                    {{ t('run.cancel') }}
-                  </Button>
-                  <!-- While running, Cancel is the only action unless there is a
-                       follow-up typed — a disabled Send next to it is just noise. -->
-                  <Button
-                    v-if="currentStatus !== 'running' || !primaryDisabled"
-                    class="shrink-0"
-                    :disabled="primaryDisabled"
-                    @click="handlePrimaryAction"
-                    :title="currentStatus === 'running'
-                      ? t('run.sendMessageEnter')
-                      : currentStatus === 'fetched'
-                        ? t('run.startRunEnter')
-                        : chatEligible
-                          ? t('run.resumeAndSend')
-                          : t('run.rerunWithDefault')"
-                  >
-                    <component :is="chatSendLabel === t('run.sendLabelRun') ? Play : Send" class="h-3.5 w-3.5" :stroke-width="2" />
-                    {{ chatSendLabel }}
-                  </Button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+          <template #banner>
+            <RunAttentionBanner
+              v-if="currentStatus === 'running' && session?.attention.length"
+              :notices="session.attention"
+              @stop="handleCancel"
+            />
+          </template>
+          <template #usage>
+            <ContextMeter
+              :tokens="contextTokens"
+              :model="contextModel"
+              :rate-limit="contextRateLimit"
+              @compact="sendSlashCommand('/compact')"
+            />
+            <span v-if="contextTokens > 0" class="shrink-0 text-2xs text-subtle-foreground">·</span>
+            <BudgetBadge />
+          </template>
+          <template #tools>
+            <SavedPromptPicker
+              v-if="savedPrompts.length"
+              :prompts="savedPrompts"
+              :disabled="sendingFollowUp"
+              @insert="insertSavedPrompt"
+            />
+            <CapturePicker
+              :project-id="projectId"
+              :disabled="sendingFollowUp"
+              @insert="insertCaptureRef"
+              @picked="linkPicked"
+            />
+          </template>
+        </RunComposer>
       </div>
 
       <!-- Side panels: Worker (a live conductor, or a fresh session / issue /
