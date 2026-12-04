@@ -100,7 +100,8 @@ async fn handle_handoff_run(ctx: &HandlerCtx, cmd: &CmdPayload) {
         prompt_override: Some(seed),
         model_override: cmd.model.clone().filter(|s| !s.trim().is_empty()),
         images: Vec::new(),
-        override_budget: false,
+        // The Controller asked (the desktop's budget confirm on the target engine).
+        override_budget: cmd.override_budget == Some(true),
         append_system_prompt: None,
         conductor_token: None,
     };
@@ -109,7 +110,11 @@ async fn handle_handoff_run(ctx: &HandlerCtx, cmd: &CmdPayload) {
     {
         // The handed-off run stays (fetched), as on the desktop when its launch fails.
         tracing::debug!(event = "remote_handoff_start_failed", error = %e);
-        return refuse(ctx, cmd, Some(run_id), RejectReason::ActionFailed).await;
+        let reason = match crate::remote::handler::turn_failure_reason(&e) {
+            RejectReason::OverBudget => RejectReason::OverBudget,
+            _ => RejectReason::ActionFailed,
+        };
+        return refuse(ctx, cmd, Some(run_id), reason).await;
     }
     accept(ctx, action, Some(run_id), None).await;
     command_ack_for(ctx, cmd, true, None, Some(new_run_id)).await;

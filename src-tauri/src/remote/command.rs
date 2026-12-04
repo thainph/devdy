@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 111] = [
+pub const ALLOW_LIST: [&str; 115] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -92,6 +92,12 @@ pub const ALLOW_LIST: [&str; 111] = [
     "conductor_set_max_workers",
     // Read-only file viewer, confined to the run's working directory.
     "read_project_file",
+    // A file attached in the composer, written under the project's
+    // `.devdy/uploads/` (host feature `file_upload`; multi-run only).
+    "run_upload_file",
+    // The full output of one tool call, read back from the run log (host
+    // feature `tool_result`).
+    "run_tool_result",
     // Run lifecycle actions (rename, pin, delete, rerun, mark-unread); refused
     // unless the client advertised `run_actions` (see RUN_ACTIONS).
     "run_rename",
@@ -175,6 +181,11 @@ pub const ALLOW_LIST: [&str; 111] = [
     "saved_prompt_delete",
     "saved_prompts_reorder",
     "devices_list",
+    // Link a picked Slack thread / note / todo to a session (the composer's
+    // picker), and what a session is linked to (its header menus); host
+    // feature `run_links`.
+    "linked_run_link",
+    "run_links_list",
 ];
 
 /// The conductor-worker actions: list a conductor's workers, stop one, change
@@ -429,10 +440,19 @@ pub fn process_action_permitted(action: &str, processes_enabled: bool) -> bool {
 
 /// The linked-session actions (host feature
 /// [`crate::remote::protocol::FEATURE_LINKED_SESSIONS`]): list a target's
-/// linked sessions, unlink one, start a new session linked to a note / todo.
-/// What they may touch depends on the target (`link_kind`), so the gate is
-/// [`link_action_permitted`], checked once the payload is parsed.
-pub const LINK_ACTIONS: [&str; 3] = ["linked_runs_list", "linked_run_unlink", "item_start_session"];
+/// linked sessions, unlink one, start a new session linked to a note / todo;
+/// and (host feature [`crate::remote::protocol::FEATURE_RUN_LINKS`]) link a
+/// target to a session, list what a session is linked to. What they may touch
+/// depends on the target (`link_kind`), so the gate is
+/// [`link_action_permitted`], checked once the payload is parsed;
+/// `run_links_list` names no target and only needs `multi_run`.
+pub const LINK_ACTIONS: [&str; 5] = [
+    "linked_runs_list",
+    "linked_run_unlink",
+    "item_start_session",
+    "linked_run_link",
+    "run_links_list",
+];
 
 /// Whether `action` is one of the [`LINK_ACTIONS`].
 pub fn is_link_action(action: &str) -> bool {
@@ -478,7 +498,7 @@ pub fn is_allowed_action(action: &str) -> bool {
 /// Browsing costs the Controller several of these per screen (open a run: list
 /// + history + meta + usage + files). Charging them to the 30/min command
 /// budget would make normal navigation trip the abuse limiter.
-pub const READ_ONLY_ACTIONS: [&str; 39] = [
+pub const READ_ONLY_ACTIONS: [&str; 41] = [
     "request_history",
     "list_runs",
     "list_projects",
@@ -541,8 +561,8 @@ pub const READ_ONLY_ACTIONS: [&str; 39] = [
     "slack_file_get",
     // Listing processes is a pure read; kill stays on the command budget.
     "list_processes",
-    // A target's linked sessions. Unlinking and starting a session stay on the
-    // command budget.
+    // A target's linked sessions, and a session's linked items. Linking,
+    // unlinking and starting a session stay on the command budget.
     "linked_runs_list",
     // Dashboard History pages and a run's log. Protect, refetch, mark read /
     // unread and Clear all stay on the command budget.
@@ -552,6 +572,9 @@ pub const READ_ONLY_ACTIONS: [&str; 39] = [
     // command budget.
     "app_settings_get",
     "devices_list",
+    "run_links_list",
+    // A tool call's full output from the run log.
+    "run_tool_result",
 ];
 
 /// Whether `action` only reads state (and so uses the browse budget).
@@ -641,6 +664,10 @@ pub enum RejectReason {
     /// The same `client_msg_id` is still being delivered: not accepted (yet),
     /// the Controller keeps the message and retries.
     InFlight,
+    /// A turn refused by the run-budget guardrail (the engine's plan window
+    /// is over its limit); the Controller may ask the user and re-send with
+    /// `override_budget` (host feature `budget_override`).
+    OverBudget,
 }
 
 impl RejectReason {
@@ -660,6 +687,7 @@ impl RejectReason {
             RejectReason::RunActive => "run_active",
             RejectReason::ActionFailed => "action_failed",
             RejectReason::InFlight => "in_flight",
+            RejectReason::OverBudget => "over_budget",
         }
     }
 }

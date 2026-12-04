@@ -20,7 +20,7 @@ use crate::item_links::{self, ItemKind, ItemRunLink};
 use crate::remote::audit;
 use crate::remote::command::{engine_hint, link_action_permitted, MessageClaim, RejectReason};
 use crate::remote::handler::{accept, command_ack, command_ack_for, message_claim_as, reject, send_payload, ClaimResult, HandlerCtx};
-use crate::remote::protocol::{CmdPayload, LinkedRunWire, StreamPayload};
+use crate::remote::protocol::{CmdPayload, LinkedRunWire, RunLinkedItemWire, StreamPayload, RUN_LINK_TEXT_MAX};
 use crate::slack_threads::run_links::{self, SlackThreadRunLink};
 
 /// What a link action names: a Slack thread, a note or a todo.
@@ -165,6 +165,50 @@ pub async fn create_linked_draft(
     Ok(run_id)
 }
 
+/// A note / todo linked to a run, as the wire carries it (text cut short).
+pub fn wire_from_run_item(i: &item_links::RunLinkedItem) -> RunLinkedItemWire {
+    RunLinkedItemWire {
+        kind: i.kind.as_str().to_string(),
+        id: i.id.clone(),
+        title: i.title.clone(),
+        text: i.text.chars().take(RUN_LINK_TEXT_MAX).collect(),
+        done: i.done,
+        project_id: i.project_id.clone(),
+        linked_at: i.linked_at.clone(),
+    }
+}
+
+/// What `run_id` is linked to: its Slack threads when `slack`, its notes and
+/// todos when `data` (a kind the Controller did not negotiate stays empty).
+pub async fn run_links(
+    db: &Db,
+    run_id: &str,
+    slack: bool,
+    data: bool,
+) -> Result<(Vec<crate::remote::protocol::SlackThreadSummaryWire>, Vec<RunLinkedItemWire>), String> {
+    let threads = if slack {
+        run_links::threads_of_run(db, run_id)
+            .await
+            .map_err(|e| e.code)?
+            .iter()
+            .map(crate::remote::slack::to_wire_summary)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let items = if data {
+        item_links::items_of_run(db, run_id)
+            .await
+            .map_err(|e| e.code)?
+            .iter()
+            .map(wire_from_run_item)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok((threads, items))
+}
+
 // ---- Dispatch ------------------------------------------------------------------
 
 enum Failure {
@@ -202,6 +246,21 @@ pub async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
         }
         "linked_run_unlink" => {
             let result = unlink(ctx, cmd).await;
+            finish(ctx, cmd, result).await
+        }
+        "linked_run_link" => {
+            let result = link(ctx, cmd).await;
+            finish(ctx, cmd, result).await
+        }
+        "run_links_list" => {
+            let result = if !ctx.multi_run {
+                Err(RejectReason::NotAllowed.into())
+            } else {
+                match crate::remote::data::valid_id(cmd.run_id.as_deref()) {
+                    Ok(run_id) => push_run_links(ctx, &run_id).await.map(|_| None),
+                    Err(e) => Err(e.into()),
+                }
+            };
             finish(ctx, cmd, result).await
         }
         "item_start_session" => {
@@ -261,6 +320,53 @@ async fn push_list(ctx: &HandlerCtx, target: LinkTarget, id: &str) -> Result<(),
     )
     .await;
     Ok(())
+}
+
+/// Send what a session is linked to.
+async fn push_run_links(ctx: &HandlerCtx, run_id: &str) -> Result<(), Failure> {
+    let (threads, items) = run_links(&ctx.db, run_id, ctx.slack, ctx.data).await.map_err(Failure::Failed)?;
+    send_payload(ctx, StreamPayload::RunLinks { run_id: run_id.to_string(), threads, items }).await;
+    Ok(())
+}
+
+/// Link a target to a session as the composer's picker does (source
+/// `picker`; an existing link keeps its source), then send the session's and
+/// the target's fresh lists.
+async fn link(ctx: &HandlerCtx, cmd: &CmdPayload) -> Result<Option<String>, Failure> {
+    let (target, id) = parse_target(ctx, cmd)?;
+    let run_id = crate::remote::data::valid_id(cmd.run_id.as_deref())?;
+    let source = link_source(target, cmd.link_source.as_deref())?;
+    let linked = match target {
+        LinkTarget::Slack => run_links::link(&ctx.db, &id, &run_id, source).await,
+        LinkTarget::Item(kind) => item_links::link(&ctx.db, kind, &id, &run_id, source).await,
+    };
+    linked.map_err(|e| {
+        if e.code == "not_found" {
+            Failure::Rejected(RejectReason::NotFound)
+        } else {
+            Failure::Failed(e.code)
+        }
+    })?;
+    emit_changed(ctx, target, &id);
+    let _ = push_list(ctx, target, &id).await;
+    let _ = push_run_links(ctx, &run_id).await;
+    Ok(None)
+}
+
+/// The link source of an item picked into a session's composer.
+pub const PICKER_SOURCE: &str = "picker";
+/// The link source of a note / todo written from inside a session.
+pub const CAPTURED_SOURCE: &str = "captured";
+
+/// The source a `linked_run_link` records: the picker's by default, or
+/// `captured` for a note / todo the Controller just wrote from the session
+/// (its "+ Todo"). Anything else is malformed.
+pub fn link_source(target: LinkTarget, raw: Option<&str>) -> Result<&'static str, RejectReason> {
+    match (raw.map(str::trim).filter(|s| !s.is_empty()), target) {
+        (None | Some(PICKER_SOURCE), _) => Ok(PICKER_SOURCE),
+        (Some(CAPTURED_SOURCE), LinkTarget::Item(_)) => Ok(CAPTURED_SOURCE),
+        _ => Err(RejectReason::Malformed),
+    }
 }
 
 /// Unlink one session from a target, then send the target's fresh list.
@@ -516,6 +622,53 @@ mod tests {
         for bad in [None, Some(""), Some("a\nb"), Some("a\u{0}b")] {
             assert_eq!(valid_id(bad), Err(RejectReason::Malformed), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_picker_source_is_one_both_link_tables_take() {
+        assert!(run_links::SOURCES.contains(&PICKER_SOURCE));
+        assert!(item_links::SOURCES.contains(&PICKER_SOURCE));
+        assert!(is_read_only_action("run_links_list"));
+        assert!(!is_read_only_action("linked_run_link"));
+        assert!(link_action_permitted("linked_run_link", "slack", false, true, true));
+        assert!(!link_action_permitted("linked_run_link", "note", false, true, true));
+        assert!(!link_action_permitted("linked_run_link", "todo", true, true, false));
+    }
+
+    #[test]
+    fn a_link_records_the_picker_or_a_capture_only() {
+        let note = LinkTarget::Item(ItemKind::Note);
+        assert_eq!(link_source(note, None), Ok(PICKER_SOURCE));
+        assert_eq!(link_source(note, Some("")), Ok(PICKER_SOURCE));
+        assert_eq!(link_source(note, Some("captured")), Ok(CAPTURED_SOURCE));
+        assert!(item_links::SOURCES.contains(&CAPTURED_SOURCE));
+        // Threads are never "captured"; other sources are not the Controller's to set.
+        assert_eq!(link_source(LinkTarget::Slack, Some("captured")), Err(RejectReason::Malformed));
+        for bad in ["manual", "created_from_item", "Picker", "x"] {
+            assert_eq!(link_source(note, Some(bad)), Err(RejectReason::Malformed), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn run_links_carry_the_items_the_flags_allow_text_cut_short() {
+        let db = db_with_linked_note().await;
+        let long = "x".repeat(RUN_LINK_TEXT_MAX + 50);
+        sqlx::query("UPDATE notes SET content = ? WHERE id = 'n1'").bind(&long).execute(&db).await.unwrap();
+        item_links::link(&db, ItemKind::Note, "n1", "r1", PICKER_SOURCE).await.unwrap();
+        let (threads, items) = run_links(&db, "r1", true, true).await.unwrap();
+        assert!(threads.is_empty());
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, "note");
+        assert_eq!(items[0].id, "n1");
+        assert_eq!(items[0].text.chars().count(), RUN_LINK_TEXT_MAX);
+        // Without `data` the notes / todos stay off the wire.
+        let (_, items) = run_links(&db, "r1", true, false).await.unwrap();
+        assert!(items.is_empty());
+        let frame = StreamPayload::RunLinks { run_id: "r1".into(), threads: vec![], items: vec![] };
+        let v = serde_json::to_value(&frame).unwrap();
+        assert_eq!(v["kind"], "run_links");
+        let s = serde_json::to_string(&run_links(&db, "r1", true, true).await.unwrap().1).unwrap();
+        assert!(!s.contains("/Users/me"), "no path on the wire: {s}");
     }
 
     #[test]

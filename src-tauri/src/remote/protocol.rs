@@ -866,7 +866,50 @@ pub enum StreamPayload {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
     },
+    /// What one session is linked to — Slack threads, notes, todos (the
+    /// desktop RunView's header menus); pushed on `run_links_list` and after a
+    /// `linked_run_link` ([`FEATURE_RUN_LINKS`]). A kind the Controller did
+    /// not negotiate (`slack_threads` / `data`) stays empty.
+    RunLinks {
+        run_id: String,
+        threads: Vec<SlackThreadSummaryWire>,
+        items: Vec<RunLinkedItemWire>,
+    },
+    /// The full output of one tool call, read back from the run log
+    /// (`run_tool_result`, [`FEATURE_TOOL_RESULT`]). `error`: `not_found` |
+    /// `failed` (no detail).
+    ToolResult {
+        run_id: String,
+        tool_use_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        /// The Host cut it to its size cap.
+        #[serde(default)]
+        truncated: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
 }
+
+/// A note / todo linked to a session, as the Controller sees it (the desktop's
+/// `RunLinkedItem`). `text` is the note body / todo text, cut to
+/// [`RUN_LINK_TEXT_MAX`] characters: the menus show a line of it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RunLinkedItemWire {
+    /// `note` | `todo`.
+    pub kind: String,
+    pub id: String,
+    /// A note's own title ('' when none); '' for a todo.
+    pub title: String,
+    pub text: String,
+    pub done: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    pub linked_at: String,
+}
+
+/// How much of a linked note / todo's text a [`RunLinkedItemWire`] carries.
+pub const RUN_LINK_TEXT_MAX: usize = 400;
 
 /// One worker of a conductor as the Controller sees it. Run metadata only —
 /// never the conductor's bearer token, instructions or prompt.
@@ -1668,6 +1711,25 @@ pub const FEATURE_APP_SETTINGS: &str = "app_settings";
 /// takes `force` (SIGKILL at once, the desktop's Force kill).
 pub const FEATURE_PROCESS_FORCE: &str = "process_force";
 
+/// What this Host advertises when it answers `run_tool_result` (a tool call's
+/// full output from the run log, the Bash panel's "full output").
+pub const FEATURE_TOOL_RESULT: &str = "tool_result";
+
+/// What this Host advertises when it takes `run_upload_file`: a file attached
+/// in a Controller's composer, written under the project's `.devdy/uploads/`
+/// and acked with its absolute path (the desktop attaches files by path).
+pub const FEATURE_FILE_UPLOAD: &str = "file_upload";
+
+/// What this Host advertises when it takes `linked_run_link` (link a picked
+/// Slack thread / note / todo to a session) and `run_links_list` (a session's
+/// linked items, answered with [`StreamPayload::RunLinks`]).
+pub const FEATURE_RUN_LINKS: &str = "run_links";
+
+/// What this Host advertises when a refused over-budget turn acks
+/// `over_budget` and a turn may carry `override_budget` (the desktop's
+/// "continue anyway" budget confirm).
+pub const FEATURE_BUDGET_OVERRIDE: &str = "budget_override";
+
 /// What this Host advertises in `session_token.host_features`: the data
 /// screens, the Inbox's `list_pending`, Always (`allow_always` /
 /// `deny_always`) from a Controller, Web Push, the Focus settings and the PR
@@ -1679,8 +1741,10 @@ pub const FEATURE_PROCESS_FORCE: &str = "process_force";
 /// actions, the PR inbox's reviewed-elsewhere list, the inbox settings,
 /// the Slack window parity (with its images), the Notes / Todos extras,
 /// the todo AI, the session menu / Dashboard History, the Delivery Radar's
-/// refresh and settings, Force kill and the editable app settings.
-pub const HOST_FEATURES: [&str; 32] = [
+/// refresh and settings, Force kill, the editable app settings, the
+/// over-budget override, a session's linked items, file uploads and a tool
+/// call's full output.
+pub const HOST_FEATURES: [&str; 36] = [
     "data",
     "inbox",
     "remember",
@@ -1713,6 +1777,10 @@ pub const HOST_FEATURES: [&str; 32] = [
     FEATURE_RADAR_ACTIONS,
     FEATURE_PROCESS_FORCE,
     FEATURE_APP_SETTINGS,
+    FEATURE_BUDGET_OVERRIDE,
+    FEATURE_RUN_LINKS,
+    FEATURE_FILE_UPLOAD,
+    FEATURE_TOOL_RESULT,
 ];
 
 /// Host feature: `request_history` / `open_run` accept a [`HistoryCursor`] and
@@ -2079,6 +2147,17 @@ pub struct CmdPayload {
     /// directory, or absolute inside it).
     #[serde(default)]
     pub path: Option<String>,
+    /// `run_upload_file`: the attached file's name (reduced to a plain name).
+    #[serde(default)]
+    pub file_name: Option<String>,
+    /// `run_upload_file`: the file's bytes, base64 (bounded by the Host).
+    #[serde(default)]
+    pub data_base64: Option<String>,
+    /// `start_run` / `send_chat_message`: the user saw the over-budget warning
+    /// and chose to go on (the desktop's budget confirm). Only `true` lifts
+    /// the guardrail for this one turn ([`FEATURE_BUDGET_OVERRIDE`]).
+    #[serde(default)]
+    pub override_budget: Option<bool>,
     /// `start_run` / `send_chat_message`: a stable id for a message queued
     /// offline, so a re-send after a lost ack is not delivered twice.
     #[serde(default)]
@@ -2101,6 +2180,10 @@ pub struct CmdPayload {
     /// `item_id` names — `slack` | `note` | `todo`.
     #[serde(default)]
     pub link_kind: Option<String>,
+    /// `linked_run_link`: `picker` (default) or `captured` (a note / todo
+    /// written from inside the session).
+    #[serde(default)]
+    pub link_source: Option<String>,
     /// `slack_thread_start_session`: create the linked session without
     /// starting it (the desktop's "New session from this thread": the
     /// Controller prefills its composer).
@@ -2235,7 +2318,11 @@ mod tests {
                 "run_menu",
                 "radar_actions",
                 "process_force",
-                "app_settings"
+                "app_settings",
+                "budget_override",
+                "run_links",
+                "file_upload",
+                "tool_result"
             ])
         );
     }

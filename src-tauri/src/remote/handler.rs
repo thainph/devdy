@@ -593,6 +593,8 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         "list_pending" => handle_list_pending(ctx, &cmd).await,
         "run_seen" => handle_run_seen(ctx, &cmd).await,
         "read_project_file" => crate::remote::files::handle(ctx, &cmd).await,
+        "run_upload_file" => crate::remote::uploads::handle(ctx, &cmd).await,
+        "run_tool_result" => crate::remote::tool_result::handle(ctx, &cmd).await,
         // Unreachable: allow-list already gated. Defensive audit.
         _ => reject(ctx, action, run_id.as_deref(), RejectReason::NotAllowed).await,
     }
@@ -887,6 +889,22 @@ pub(super) async fn message_claim_as(
     claim
 }
 
+/// The user chose to go on past the budget guardrail for this turn.
+fn override_budget(cmd: &CmdPayload) -> bool {
+    cmd.override_budget == Some(true)
+}
+
+/// Why a turn the run commands refused is rejected: the budget guardrail gets
+/// its own code (the Controller can offer "continue anyway"); anything else
+/// stays `malformed`, its detail in the Host's log only.
+pub(crate) fn turn_failure_reason(error: &str) -> RejectReason {
+    if error.starts_with("BUDGET_EXCEEDED") {
+        RejectReason::OverBudget
+    } else {
+        RejectReason::Malformed
+    }
+}
+
 /// Returns whether the turn was delivered (accepted), for `client_msg_id` dedupe.
 async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
     use sqlx::Row;
@@ -1001,12 +1019,16 @@ async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
                 run_id.clone(),
                 permission_mode.clone(),
                 model.clone(),
-                Some(false),
+                Some(override_budget(cmd)),
             )
             .await
             {
                 tracing::debug!(event = "remote_resume_run_failed", error = %e);
-                reject(ctx, action, Some(&run_id), RejectReason::Malformed).await;
+                let reason = turn_failure_reason(&e);
+                reject(ctx, action, Some(&run_id), reason).await;
+                if reason == RejectReason::OverBudget {
+                    command_ack(ctx, cmd, false, Some(reason.as_str())).await;
+                }
                 return false;
             }
         }
@@ -1014,7 +1036,7 @@ async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
             run_id: run_id.clone(),
             content,
             images,
-            override_budget: false,
+            override_budget: override_budget(cmd),
         };
         return match crate::commands::runs::send_user_message_inner(&ctx.db, &ctx.registry, payload, true).await {
             Ok(()) => {
@@ -1025,8 +1047,9 @@ async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
             }
             Err(e) => {
                 tracing::debug!(event = "remote_start_run_send_failed", error = %e);
-                reject(ctx, action, Some(&run_id), RejectReason::Malformed).await;
-                command_ack(ctx, cmd, false, Some("malformed")).await;
+                let reason = turn_failure_reason(&e);
+                reject(ctx, action, Some(&run_id), reason).await;
+                command_ack(ctx, cmd, false, Some(reason.as_str())).await;
                 false
             }
         };
@@ -1040,7 +1063,7 @@ async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
         prompt_override: inline_mentions(cmd.text.as_deref(), &cmd.mentions),
         model_override: model,
         images: convert_attachments(&cmd.attachments),
-        override_budget: false,
+        override_budget: override_budget(cmd),
         append_system_prompt: None,
         conductor_token: None,
     };
@@ -1067,8 +1090,9 @@ async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
                     .execute(&ctx.db)
                     .await;
             }
-            reject(ctx, action, Some(&run_id), RejectReason::Malformed).await;
-            command_ack(ctx, cmd, false, Some("malformed")).await;
+            let reason = turn_failure_reason(&e);
+            reject(ctx, action, Some(&run_id), reason).await;
+            command_ack(ctx, cmd, false, Some(reason.as_str())).await;
             false
         }
     }
@@ -1182,7 +1206,7 @@ async fn handle_send_chat(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
         run_id: run_id.clone(),
         content,
         images,
-        override_budget: false,
+        override_budget: override_budget(cmd),
     };
     match crate::commands::runs::send_user_message_inner(&ctx.db, &ctx.registry, payload, true).await {
         Ok(()) => {
@@ -1193,8 +1217,9 @@ async fn handle_send_chat(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
         }
         Err(e) => {
             tracing::debug!(event = "remote_send_chat_failed", error = %e);
-            reject(ctx, action, Some(&run_id), RejectReason::Malformed).await;
-            command_ack(ctx, cmd, false, Some("malformed")).await;
+            let reason = turn_failure_reason(&e);
+            reject(ctx, action, Some(&run_id), reason).await;
+            command_ack(ctx, cmd, false, Some(reason.as_str())).await;
             false
         }
     }
@@ -1682,6 +1707,22 @@ mod tests {
             RejectReason::RunActive
         );
         assert_eq!(delete_reject_reason("disk I/O error at /Users/x/.devdy"), RejectReason::ActionFailed);
+    }
+
+    #[test]
+    fn budget_refusals_get_their_own_code() {
+        let over = "BUDGET_EXCEEDED: plan usage at 104% of the 5h limit";
+        assert_eq!(turn_failure_reason(over), RejectReason::OverBudget);
+        assert_eq!(RejectReason::OverBudget.as_str(), "over_budget");
+        assert_eq!(turn_failure_reason("empty message"), RejectReason::Malformed);
+    }
+
+    #[test]
+    fn only_an_explicit_true_overrides_the_budget() {
+        let parse = |v: serde_json::Value| serde_json::from_value::<CmdPayload>(v).unwrap();
+        assert!(override_budget(&parse(serde_json::json!({"action": "start_run", "override_budget": true}))));
+        assert!(!override_budget(&parse(serde_json::json!({"action": "start_run", "override_budget": false}))));
+        assert!(!override_budget(&parse(serde_json::json!({"action": "start_run"}))));
     }
 
     #[tokio::test]

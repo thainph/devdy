@@ -2624,7 +2624,7 @@ pub async fn get_run_tool_result(db: State<'_, Db>, run_id: String, tool_use_id:
     }).await.map_err(|e| e.to_string())?
 }
 
-fn scan_tool_result(path: &Path, tool_use_id: &str) -> Result<String, String> {
+pub(crate) fn scan_tool_result(path: &Path, tool_use_id: &str) -> Result<String, String> {
     use std::io::{BufRead, BufReader};
     let file = fs::File::open(path).map_err(|e| format!("open log: {}", e))?;
     for line in BufReader::new(file).lines() {

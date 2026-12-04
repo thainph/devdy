@@ -46,6 +46,8 @@ pub mod push;
 pub mod radar;
 pub mod run_menu;
 pub mod session;
+pub mod tool_result;
+pub mod uploads;
 
 pub use bus::{RemoteBus, RemoteRunEvent};
 pub use meta::{apply_run_meta, RunMetaStore};
