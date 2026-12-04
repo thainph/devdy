@@ -30,6 +30,7 @@ import ProjectAccountsList, { type AccountRow } from '@/components/ProjectAccoun
 import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
 import { parseRepoUrl, repoKey, repoWebUrl } from '@/lib/repoUrl'
+import { instructionWarningText as warningText } from '@/lib/instructionWarnings'
 import { openUrl } from '@tauri-apps/plugin-opener'
 
 const { t } = useI18n()
@@ -121,22 +122,7 @@ async function loadInstructionWarnings() {
   }
 }
 function instructionWarningText(w: InstructionWarning): string {
-  switch (w.code) {
-    case 'agents_md_too_large':
-      return t('projectDetail.warnAgentsMdTooLarge', { size: Math.ceil(w.size / 1024), limit: Math.floor(w.limit / 1024) })
-    case 'claude_reads_agents_md':
-      return t('projectDetail.warnClaudeReadsAgentsMd')
-    case 'claude_md_imports_agents_md':
-      return t('projectDetail.warnClaudeMdImportsAgentsMd', { path: w.path })
-    case 'codex_reads_claude_md':
-      return t('projectDetail.warnCodexReadsClaudeMd', { config: w.config })
-    case 'links_not_ignored':
-      return t('projectDetail.warnLinksNotIgnored', { dir: w.dir })
-    case 'legacy_copies_backed_up':
-      return t('projectDetail.warnLegacyCopiesBackedUp', { dir: w.dir, count: w.batches })
-    case 'tracked_by_git':
-      return t('projectDetail.warnTrackedByGit', { paths: w.paths.join(', ') })
-  }
+  return warningText(w, t)
 }
 const togglingRuleId = ref<string | null>(null)
 // Unified list of every rule with its per-project applied state, mirroring the

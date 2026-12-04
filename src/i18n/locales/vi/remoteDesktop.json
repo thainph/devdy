@@ -18,7 +18,21 @@
     "emptyHint": "Thêm dự án trong ứng dụng Devdy trên máy tính để thấy nó ở đây.",
     "noToggles": "Máy host này không hỗ trợ bật/tắt theo dự án.",
     "addOnDesktop": "Hãy thêm trong ứng dụng Devdy trên máy tính.",
-    "settingsOnDesktop": "Ở đây chỉ bật/tắt được theo từng dự án. Các cài đặt dự án khác chỉnh trong ứng dụng Devdy trên máy tính."
+    "settingsOnDesktop": "Ở đây chỉ bật/tắt được theo từng dự án. Các cài đặt dự án khác chỉnh trong ứng dụng Devdy trên máy tính.",
+    "pathPlaceholder": "~/Workspace/my-app",
+    "pathHint": "Thư mục dự án trên máy host, nằm trong thư mục home.",
+    "continue": "Tiếp tục",
+    "errors": {
+      "path_invalid": "Nhập đường dẫn thư mục đầy đủ (vd. ~/Workspace/my-app), không có phần . hay ..",
+      "path_not_found": "Thư mục này không tồn tại trên máy host.",
+      "path_not_dir": "Đường dẫn này là một tệp, không phải thư mục.",
+      "path_outside_home": "Chỉ thêm được thư mục nằm trong thư mục home của máy host.",
+      "already_project": "Thư mục này đã là một dự án.",
+      "repo_exists": "Repository này đã có trong dự án.",
+      "desktop_unavailable": "Cửa sổ Devdy trên máy tính không phản hồi. Hãy mở Devdy trên máy host rồi thử lại.",
+      "not_found": "Mục này không còn trên máy host.",
+      "failed": "Máy host không lưu được thay đổi này."
+    }
   },
   "settings": {
     "thisBrowser": "Cài đặt của trình duyệt này và Remote Control trên máy host",

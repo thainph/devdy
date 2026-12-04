@@ -112,7 +112,9 @@ export function useShellNav(
               ? { count: source.mentionCount.value, tone: 'primary', title: t('githubMentions.pendingTitle') }
               : r.path === '/pr-inbox'
                 ? { count: source.prCount.value, tone: 'primary', title: t('prInbox.pendingTitle') }
-                : null,
+                : r.path === '/projects'
+                  ? { count: source.conflictCount.value, tone: 'warning' }
+                  : null,
         },
       ]
     }),

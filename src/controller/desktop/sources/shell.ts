@@ -42,6 +42,9 @@ export interface ShellSource {
   prCount: ComputedRef<number>
   mentionCount: ComputedRef<number>
   overdueCount: ComputedRef<number>
+  /** Unresolved skill / rule sync conflicts across projects (host feature
+   * `project_admin`; 0 from an older Host). */
+  conflictCount: ComputedRef<number>
   /** The footer dot: the browser's connection to the Host. */
   connection: ComputedRef<{ tone: ConnectionTone; label: string }>
   /** The Host app's version (the footer); null from an older Host. */
@@ -87,6 +90,10 @@ export function createShellSource(session: ControllerSession): ShellSource {
 
   const firstPending = computed(() =>
     pendingPillTarget(runStore.state.pendingQueues, runStore.state.pendingSeenAt, session.conductorStore.state.parentOf),
+  )
+
+  const conflictCount = computed(() =>
+    runStore.state.projectList.reduce((n, p) => n + (p.conflicts ?? 0), 0),
   )
 
   // The desktop's PR Inbox badge rule (store `pendingCount`): the PRs the
@@ -150,6 +157,7 @@ export function createShellSource(session: ControllerSession): ShellSource {
     prCount,
     mentionCount,
     overdueCount,
+    conflictCount,
     connection,
     hostVersion: computed(() => session.conn.value?.state.hostVersion.value ?? null),
     leftoverCount,

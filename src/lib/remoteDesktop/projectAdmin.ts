@@ -8,6 +8,7 @@
 // (src/lib/__tests__/remoteProjectAdmin.test.mjs).
 import type { CmdPayload } from '../../controller/protocol.ts'
 import type { InstructionWarning } from '@/stores/projects'
+import type { GroupColor } from '@/stores/groups'
 
 export type RepoProvider = 'github' | 'gitlab'
 
@@ -54,7 +55,7 @@ export interface GroupWire {
   group_id: string
   name: string
   description: string
-  color: string | null
+  color: GroupColor | null
   member_count: number
   applied_count: number
   linked: boolean
@@ -125,7 +126,7 @@ function group(o: Obj): GroupWire | null {
     group_id: o.group_id,
     name: o.name,
     description: typeof o.description === 'string' ? o.description : '',
-    color: str(o.color),
+    color: str(o.color) as GroupColor | null,
     member_count: num(o.member_count),
     applied_count: num(o.applied_count),
     linked: o.linked === true,

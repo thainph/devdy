@@ -18,7 +18,21 @@
     "emptyHint": "Add a project in the Devdy desktop app to see it here.",
     "noToggles": "This Host does not serve project switches.",
     "addOnDesktop": "Add one in the Devdy desktop app.",
-    "settingsOnDesktop": "Only the per-project switches can be changed here. Everything else in project settings is edited in the Devdy desktop app."
+    "settingsOnDesktop": "Only the per-project switches can be changed here. Everything else in project settings is edited in the Devdy desktop app.",
+    "pathPlaceholder": "~/Workspace/my-app",
+    "pathHint": "The project folder on the Host machine, inside its home folder.",
+    "continue": "Continue",
+    "errors": {
+      "path_invalid": "Enter a full folder path (like ~/Workspace/my-app), without . or .. parts.",
+      "path_not_found": "That folder does not exist on the Host.",
+      "path_not_dir": "That path is a file, not a folder.",
+      "path_outside_home": "Only folders inside the Host user's home folder can be added.",
+      "already_project": "That folder is already a project.",
+      "repo_exists": "This repository is already in the project.",
+      "desktop_unavailable": "The Devdy desktop window did not answer. Open Devdy on the Host and try again.",
+      "not_found": "That item no longer exists on the Host.",
+      "failed": "The Host could not save this change."
+    }
   },
   "settings": {
     "thisBrowser": "This browser and the Host's Remote Control settings",
