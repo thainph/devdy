@@ -100,6 +100,7 @@ const source = createRunSource(session, {
 
 const offPane = registerRunPane({
   runId: () => runId.value,
+  markSeen: () => source.markSeen(),
   composer: () => ({
     engine: source.selection.value.engine,
     model: source.selection.value.model,
@@ -362,11 +363,37 @@ function onFileInput(e: Event): void {
   composer.addFiles(input.files)
   input.value = ''
 }
+// Drag & drop of files onto the pane. dragenter / dragleave fire for every
+// child crossed, so a depth counter (not `.self`) tells when the drag left.
+// While a prompt is docked the composer is hidden: nothing to drop into.
 const dragging = ref(false)
+let dragDepth = 0
+const canDrop = computed(() => !!projectId.value && !docked.value)
+function isFileDrag(e: DragEvent): boolean {
+  return !!e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files')
+}
+function onDragEnter(e: DragEvent): void {
+  if (!isFileDrag(e) || !canDrop.value) return
+  dragDepth++
+  dragging.value = true
+}
+function onDragLeave(e: DragEvent): void {
+  if (!isFileDrag(e) || !dragDepth) return
+  dragDepth--
+  if (!dragDepth) dragging.value = false
+}
 function onDrop(e: DragEvent): void {
+  dragDepth = 0
   dragging.value = false
+  if (!canDrop.value) return
   if (e.dataTransfer?.files.length) composer.addFiles(e.dataTransfer.files)
 }
+watch(canDrop, (ok) => {
+  if (!ok) {
+    dragDepth = 0
+    dragging.value = false
+  }
+})
 
 // ── side panels: changed files and Bash commands, from the transcript ────────
 const FILES_PANEL = markRaw(FilesSidePanel)
@@ -418,8 +445,9 @@ function newSession(): void {
     ref="rootEl"
     class="run-pane @container/run flex h-full min-w-0 flex-col overflow-hidden"
     data-pane-key="run"
-    @dragover.prevent="dragging = true"
-    @dragleave.self="dragging = false"
+    @dragenter="onDragEnter"
+    @dragover.prevent
+    @dragleave="onDragLeave"
     @drop.prevent="onDrop"
   >
     <RunHeader

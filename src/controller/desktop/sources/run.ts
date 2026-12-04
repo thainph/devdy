@@ -37,6 +37,7 @@ import {
   setRunMetaCmd,
 } from '../../protocol'
 import type { ControllerSession } from '../../session'
+import { pageVisible } from '../runPanes'
 
 export interface RunSourceOptions {
   /** The run the pane shows (null: a project with no session open). */
@@ -54,7 +55,10 @@ export interface RunSourceOptions {
 const NO_ENTRIES: StreamEntry[] = []
 const NO_PROMPTS: PermissionRequest[] = []
 
-export function createRunSource(session: ControllerSession, opts: RunSourceOptions): RunSource & { dispose: () => void } {
+export function createRunSource(
+  session: ControllerSession,
+  opts: RunSourceOptions,
+): RunSource & { markSeen: () => void; dispose: () => void } {
   const { t } = useI18n()
   const store = session.runStore
   const st = store.state
@@ -100,14 +104,14 @@ export function createRunSource(session: ControllerSession, opts: RunSourceOptio
     { immediate: true },
   )
 
-  // A finished run on screen is seen (the Host keeps it for every device).
-  watch(
-    () => [info.value, document.visibilityState] as const,
-    ([row]) => {
-      if (!row || !has('seen') || document.visibilityState !== 'visible') return
-      if (isUnread(row, true)) session.send(runSeenCmd(row.id))
-    },
-  )
+  // A finished run on screen is seen (the Host keeps it for every device) —
+  // also one that finished while the tab was hidden, once it is back.
+  function markSeen(): void {
+    const row = info.value
+    if (!row || !has('seen') || !pageVisible.value) return
+    if (isUnread(row, true)) session.send(runSeenCmd(row.id))
+  }
+  watch(() => [info.value, pageVisible.value] as const, markSeen)
 
   // ── selection (engine / model / permission / account) ──────────────────────
   // What the user picked here, over what the Host last reported for the run.
@@ -266,6 +270,7 @@ export function createRunSource(session: ControllerSession, opts: RunSourceOptio
         notice(t('controller.app.notConnected'))
       }
     },
+    markSeen,
     dispose() {
       offRetain()
       if (runId.value) opts.onLeft?.(runId.value)

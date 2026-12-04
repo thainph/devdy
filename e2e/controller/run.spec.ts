@@ -27,6 +27,16 @@ async function prepareRunningClock(page: Page): Promise<void> {
     localStorage.setItem('devdy.controller.session.v1', JSON.stringify(t))
   }, token)
 }
+async function drag(page: Page, type: 'dragenter' | 'dragleave' | 'drop', selector: string): Promise<void> {
+  await page.evaluate(
+    ([t, sel]) => {
+      const dt = new DataTransfer()
+      dt.items.add(new File(['hello'], 'notes.txt', { type: 'text/plain' }))
+      document.querySelector(sel)!.dispatchEvent(new DragEvent(t, { bubbles: true, cancelable: true, dataTransfer: dt }))
+    },
+    [type, selector] as const,
+  )
+}
 async function attach(page: Page, info: TestInfo, name: string): Promise<void> {
   await info.attach(name, { body: await page.screenshot(), contentType: 'image/png' })
 }
@@ -76,6 +86,46 @@ for (const [size, viewport] of Object.entries(SIZES)) {
       // Echoed once the Host acked it; the draft is cleared.
       await expect(run.getByText('Please also update the changelog')).toBeVisible()
       await expect(input).toHaveValue('')
+    })
+
+    test('a run that finished while the tab was hidden is seen once it is back', async ({ page }) => {
+      await prepare(page, { token: true })
+      await page.addInitScript(() => {
+        let state: DocumentVisibilityState = 'hidden'
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+        ;(window as unknown as { __setVisible: (v: boolean) => void }).__setVisible = (v) => {
+          state = v ? 'visible' : 'hidden'
+          document.dispatchEvent(new Event('visibilitychange'))
+        }
+      })
+      // run-beta finished and was never seen.
+      await page.goto('/controller.html?fixture=default&layout=desktop#/p/proj-demo/run/run-beta')
+      await expect(pane(page).locator('.run-titlebar')).toContainText('Add pagination to the orders API')
+      await page.waitForTimeout(300)
+      const seen = async () => (await sent(page)).filter((c) => c.action === 'run_seen' && c.run_id === 'run-beta').length
+      expect(await seen()).toBe(0)
+      await page.evaluate(() => (window as unknown as { __setVisible: (v: boolean) => void }).__setVisible(true))
+      await expect.poll(seen).toBeGreaterThan(0)
+    })
+
+    test('the drop overlay follows the drag across children and clears', async ({ page }) => {
+      await prepare(page, { token: true })
+      await page.goto(RUN)
+      const run = pane(page)
+      await expect(run.getByText('I found the problem').first()).toBeVisible()
+      const hint = run.getByText('Drop files to attach to the conversation')
+      const root = '[data-pane-key="run"]'
+      const field = `${root} .run-composer textarea`
+      await drag(page, 'dragenter', root)
+      await drag(page, 'dragenter', field)
+      await drag(page, 'dragleave', root)
+      await expect(hint).toBeVisible()
+      await drag(page, 'dragleave', field)
+      await expect(hint).toHaveCount(0)
+      await drag(page, 'dragenter', field)
+      await drag(page, 'drop', field)
+      await expect(hint).toHaveCount(0)
+      await expect(run.locator('.run-composer').getByText('notes.txt')).toBeVisible()
     })
 
     test('the corner answers with the right decision; a broker prompt has no Always', async ({ page }, info) => {
@@ -138,6 +188,10 @@ for (const [size, viewport] of Object.entries(SIZES)) {
       // Sessions sit on the left; the other half shows another screen.
       await expect(page.locator('[data-pane="right"] [data-pane-key="dashboard"]')).toBeVisible()
       await attach(page, info, `split-${size}.png`)
+      // The composer is hidden behind the dock: a dropped file goes nowhere.
+      await drag(page, 'dragenter', '[data-pane="left"] [data-pane-key="run"]')
+      await expect(left.getByText('Drop files to attach to the conversation')).toHaveCount(0)
+      await drag(page, 'drop', '[data-pane="left"] [data-pane-key="run"]')
       await dock.getByRole('button', { name: 'Deny', exact: true }).click()
       await expect
         .poll(async () => (await sent(page)).find((c) => c.action === 'respond_permission')?.decision)

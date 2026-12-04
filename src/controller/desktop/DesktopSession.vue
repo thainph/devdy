@@ -10,7 +10,7 @@ import { PLATFORM_KEY } from '@/lib/platform'
 import { runIdOf } from '@/lib/remoteDesktop/surfaceHash'
 import { useControllerSession } from '../session'
 import DesktopShell from './DesktopShell.vue'
-import { runPaneComposer, runPaneOutboxStarted } from './runPanes'
+import { runPaneComposer, runPaneOutboxStarted, runPanesVisible } from './runPanes'
 import { createWebPlatform } from './platform'
 import { createSurfaceRouter, SURFACE_ROUTER_KEY } from './surfaceRouter'
 
@@ -41,6 +41,7 @@ const offLayout = session.setLayout({
   // T2: the run panes on screen answer for their composers.
   composerFor: runPaneComposer,
   onOutboxStarted: runPaneOutboxStarted,
+  onVisible: runPanesVisible,
 })
 
 // Unpairing forgets this browser's tabs: they name the old Host's projects.
