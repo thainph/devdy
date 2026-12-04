@@ -170,6 +170,17 @@ export const useProjectsStore = defineStore('projects', () => {
     return inflight
   }
 
+  /** Re-read the list without the loading state (a change made elsewhere, e.g.
+   * from Remote Control), keeping what is shown on failure. */
+  async function refreshQuietly(): Promise<void> {
+    if (inflight) return
+    try {
+      projects.value = await invoke<Project[]>('list_projects')
+    } catch {
+      /* keep the current list */
+    }
+  }
+
   /** Move the project at `from` to `to` (drag-and-drop reorder), then persist. */
   async function reorder(from: number, to: number) {
     if (from === to) return
@@ -395,6 +406,7 @@ export const useProjectsStore = defineStore('projects', () => {
   }
 
   return {
+    refreshQuietly,
     projects, loading, error, conflicts, ruleConflicts,
     fetchProjects, reorder, detectProjectInfo, addProject, removeProject, updateProject,
     setProjectBoard, listRepos, addRepo, updateRepo, removeRepo,

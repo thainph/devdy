@@ -3,9 +3,8 @@
 // command new worktrees use, plus the active ones (to clean them up).
 import { onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { FolderGit2, Trash2 } from 'lucide-vue-next'
 import { invoke } from '@/lib/tauri'
-import { Button, Card, Input } from '@/components/ui'
+import ProjectWorktreeCard from '@/components/ProjectWorktreeCard.vue'
 import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
 
@@ -26,9 +25,7 @@ const { t } = useI18n()
 const { confirm } = useConfirm()
 const { toast } = useToast()
 
-const baseBranch = ref('')
-const setupCmd = ref('')
-let saved: WorktreeSettings = { baseBranch: null, setupCmd: null }
+const saved = ref<WorktreeSettings>({ baseBranch: null, setupCmd: null })
 const worktrees = ref<Worktree[]>([])
 
 async function load() {
@@ -36,29 +33,24 @@ async function load() {
     invoke<WorktreeSettings>('get_project_worktree_settings', { projectId: props.projectId }),
     invoke<Worktree[]>('worktrees_list', { projectId: props.projectId }),
   ])
-  saved = s
-  baseBranch.value = s.baseBranch ?? ''
-  setupCmd.value = s.setupCmd ?? ''
+  saved.value = s
   worktrees.value = list
 }
 
-/** Saves on blur, only when something changed. */
-async function save() {
-  const next: WorktreeSettings = {
-    baseBranch: baseBranch.value.trim() || null,
-    setupCmd: setupCmd.value.trim() || null,
-  }
-  if (next.baseBranch === saved.baseBranch && next.setupCmd === saved.setupCmd) return
+/** The card saves on blur, only when something changed. */
+async function save(next: WorktreeSettings) {
   try {
     await invoke('set_project_worktree_settings', { projectId: props.projectId, settings: next })
-    saved = next
+    saved.value = next
     toast.success(t('projectDetail.worktrees.saved'))
   } catch (e) {
     toast.error(String(e))
   }
 }
 
-async function remove(wt: Worktree) {
+async function remove(id: string) {
+  const wt = worktrees.value.find((w) => w.id === id)
+  if (!wt) return
   if (!(await confirm({
     title: t('projectDetail.worktrees.removeTitle'),
     message: t('projectDetail.worktrees.removeMessage', { branch: wt.branch }),
@@ -77,41 +69,11 @@ watch(() => props.projectId, () => void load().catch((e) => toast.error(String(e
 </script>
 
 <template>
-  <Card body-class="p-4 space-y-4">
-    <template #header>
-      <FolderGit2 class="h-3.5 w-3.5 text-muted-foreground" :stroke-width="1.5" />
-      <span class="text-xs font-semibold">{{ t('projectDetail.worktrees.title') }}</span>
-    </template>
-    <p class="text-meta text-muted-foreground">{{ t('projectDetail.worktrees.hint') }}</p>
-    <div class="space-y-1.5">
-      <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('projectDetail.worktrees.baseBranch') }}</label>
-      <Input v-model="baseBranch" size="sm" :placeholder="t('projectDetail.worktrees.baseBranchPlaceholder')" @blur="save" />
-    </div>
-    <div class="space-y-1.5">
-      <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('projectDetail.worktrees.setupCmd') }}</label>
-      <Input v-model="setupCmd" size="sm" class="font-mono" placeholder="pnpm install" @blur="save" />
-      <p class="text-meta text-muted-foreground">{{ t('projectDetail.worktrees.setupCmdHint') }}</p>
-    </div>
-    <div v-if="worktrees.length" class="border-t border-border/60 pt-3 space-y-1.5">
-      <div
-        v-for="wt in worktrees"
-        :key="wt.id"
-        class="flex items-center gap-2 border border-border rounded-md px-3 py-2"
-      >
-        <div class="min-w-0 flex-1">
-          <p class="text-xs font-medium font-mono truncate">{{ wt.branch }}</p>
-          <p class="text-meta text-muted-foreground truncate">{{ t('projectDetail.worktrees.from', { base: wt.baseRef }) }}</p>
-        </div>
-        <Button
-          variant="destructive-ghost"
-          size="icon-sm"
-          class="shrink-0"
-          :title="t('projectDetail.worktrees.removeTitle')"
-          @click="remove(wt)"
-        >
-          <Trash2 class="h-3.5 w-3.5" :stroke-width="1.75" />
-        </Button>
-      </div>
-    </div>
-  </Card>
+  <ProjectWorktreeCard
+    :base-branch="saved.baseBranch"
+    :setup-cmd="saved.setupCmd"
+    :worktrees="worktrees"
+    @save="save"
+    @remove="remove"
+  />
 </template>

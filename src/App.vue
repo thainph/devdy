@@ -93,6 +93,7 @@ import {
   type TrayOpenRun,
 } from '@/lib/tray'
 import { refreshForeground, usePermissionDecisions } from '@/composables/usePermissionDecisions'
+import { useRemoteToolPerms } from '@/composables/useRemoteToolPerms'
 import { stackLayout } from '@/lib/permissionSurface'
 import { useGoogleCalendarStore } from '@/stores/googleCalendar'
 import { focusSessionWindow } from '@/lib/sessionWindow'
@@ -304,6 +305,8 @@ async function openRunFromTray(runId: string, projectHint?: string) {
 // A tray session row: open the run and, when it waits on a permission / question,
 // bring that prompt up too (its in-app card once this window is in front).
 const permissionDecisions = usePermissionDecisions()
+// Remote Control reads / edits a project's tool permissions through this window.
+useRemoteToolPerms()
 async function openRunFromTrayRow(runId: string) {
   await openRunFromTray(runId)
   if (!live.sessions.get(runId)?.permissionQueue.length) return
@@ -568,6 +571,7 @@ function openSurfaceFocused(kind: SurfaceKind, params: Record<string, unknown> =
 
 // Global listener that mirrors backend-reported active runs into the liveRuns
 // store (see onMounted). Torn down on unmount to avoid a dangling subscription.
+let unlistenProjectsChanged: UnlistenFn | null = null
 let unlistenActivated: UnlistenFn | null = null
 
 // Listeners for a session row / a `tray:act:` row clicked in the menu-bar
@@ -808,6 +812,8 @@ function routeCaptureContext() {
 }
 
 onBeforeUnmount(() => {
+  unlistenProjectsChanged?.()
+  unlistenProjectsChanged = null
   unlistenActivated?.()
   unlistenActivated = null
   unlistenTrayRun?.()
@@ -1191,6 +1197,13 @@ onMounted(async () => {
   projectsStore.fetchProjects()
   projectsStore.fetchConflicts()
   projectsStore.fetchRuleConflicts()
+  // A project added, removed or renamed from Remote Control (the desktop's own
+  // changes refetch already; a quiet re-read costs nothing).
+  unlistenProjectsChanged = await listen('projects:list_changed', () => {
+    void projectsStore.refreshQuietly()
+    projectsStore.fetchConflicts().catch(() => {})
+    projectsStore.fetchRuleConflicts().catch(() => {})
+  })
   try {
     await appSettings.refresh()
     initAppearance(appSettings.settings)

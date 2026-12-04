@@ -17,6 +17,13 @@ import type { AiSuggestion, EstimateSource, FocusSettings, TodoPriority, TodoSta
 import { parseFocusSettings } from '../lib/remoteFocus.ts'
 import { parseProjectLinks, type ProjectLinksWire } from '../lib/remoteDesktop/projectLinks.ts'
 import type { HistoryRun } from '../lib/runHistory.ts'
+import {
+  parseProjectDetected,
+  parseProjectSettings,
+  type ProjectAdminPatchWire,
+  type ProjectDetectedKind,
+  type ProjectSettingsKind,
+} from '../lib/remoteDesktop/projectAdmin.ts'
 
 /** Re-exported so controller modules import wire types from one place. */
 export type { FetchedModel }
@@ -518,6 +525,9 @@ export interface ProjectInfo {
   /** The desktop's project-card footer (default accounts, mapped servers),
    * labels only. Sent only with the data screens; absent from an older Host. */
   links?: ProjectLinksWire
+  /** Unresolved skill + rule sync conflicts (the sidebar's Projects badge);
+   * host feature `project_admin`, absent when none. */
+  conflicts?: number
 }
 
 /** The projects the Controller can create a new run in (Phase 2). */
@@ -1372,6 +1382,8 @@ export type StreamPayload =
   | RunHistoryPageKind
   | RunsMarkedSeenKind
   | RunLogKind
+  | ProjectSettingsKind
+  | ProjectDetectedKind
 
 /**
  * Narrow a decoded stream payload. Returns `null` for anything with an
@@ -1598,6 +1610,10 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
       return Array.isArray(o.runs)
         ? { kind: 'run_list', runs: (o.runs as unknown[]).filter(isRunInfo) }
         : null
+    case 'project_settings':
+      return parseProjectSettings(o)
+    case 'project_detected':
+      return parseProjectDetected(o)
     case 'project_list':
       return Array.isArray(o.projects)
         ? { kind: 'project_list', projects: (o.projects as unknown[]).filter(isProjectInfo).map(projectRow) }
@@ -2447,7 +2463,9 @@ function isProjectInfo(v: unknown): v is ProjectInfo {
 /** A project row with only the known fields (`links` narrowed). */
 function projectRow(p: ProjectInfo): ProjectInfo {
   const links = parseProjectLinks(p.links)
-  return links ? { id: p.id, name: p.name, path: p.path, links } : { id: p.id, name: p.name, path: p.path }
+  const row: ProjectInfo = links ? { id: p.id, name: p.name, path: p.path, links } : { id: p.id, name: p.name, path: p.path }
+  if (typeof p.conflicts === 'number' && Number.isFinite(p.conflicts) && p.conflicts > 0) row.conflicts = Math.floor(p.conflicts)
+  return row
 }
 
 /** Narrow one run-list row; drops anything missing the required fields. */
@@ -2650,6 +2668,22 @@ export type LinkAction =
   | 'linked_run_link'
   | 'run_links_list'
 
+/** Project administration (host feature `project_admin`, needs FEATURE_DATA). */
+export type ProjectAdminAction =
+  | 'project_detect'
+  | 'project_add'
+  | 'project_remove'
+  | 'project_settings_get'
+  | 'project_rename'
+  | 'project_repo_add'
+  | 'project_repo_remove'
+  | 'project_worktree_set'
+  | 'project_worktree_remove'
+  | 'project_board_set'
+  | 'project_group_set'
+  | 'project_conflict_resolve'
+  | 'project_tool_perm_set'
+
 /** Every action a Controller command may carry. */
 export type CmdAction =
   | CoreAction
@@ -2667,6 +2701,7 @@ export type CmdAction =
   | LinkAction
   | RuntimeAction
   | AppSettingsAction
+  | ProjectAdminAction
 
 /** The desktop settings a browser may edit, the prompt library and the paired
  * devices (host feature {@link FEATURE_APP_SETTINGS}). */
@@ -2728,7 +2763,7 @@ export interface CmdPayload {
   item_id?: string
   /** `todo_update` / `note_update`: fields to change (missing = untouched,
    * `null` / `''` clears). */
-  patch?: TodoPatchWire | NotePatchWire
+  patch?: TodoPatchWire | NotePatchWire | ProjectAdminPatchWire
   /** `note_search`: text to look for in titles and contents. */
   query?: string
   /** `note_add`: title. */
@@ -3017,6 +3052,7 @@ export type HostFeature =
   | 'run_links'
   | 'file_upload'
   | 'tool_result'
+  | 'project_admin'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {

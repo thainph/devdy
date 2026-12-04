@@ -7,12 +7,17 @@ import { Badge, Card, ToggleSwitch } from '@/components/ui'
 import { Layers } from 'lucide-vue-next'
 import type { GroupKind, ProjectGroupState } from '@/stores/groups'
 
-defineProps<{
+withDefaults(defineProps<{
   kind: GroupKind
   groups: ProjectGroupState[]
   /** Group id currently being applied/removed, or null. */
   toggling: string | null
-}>()
+  /** The "Manage" / "Create one" links to the Skills / Rules pages (false
+   * where those pages do not exist, e.g. the Remote Control web layout). */
+  manageLinks?: boolean
+  /** Shown after the empty text when there are no links. */
+  emptyHint?: string
+}>(), { manageLinks: true, emptyHint: '' })
 
 const emit = defineEmits<{
   toggle: [group: ProjectGroupState]
@@ -28,6 +33,7 @@ const { t } = useI18n()
       <Layers class="h-3.5 w-3.5 text-muted-foreground" :stroke-width="1.5" />
       <span class="text-xs font-semibold">{{ t('groups.projectGroupsTitle') }}</span>
       <RouterLink
+        v-if="manageLinks"
         :to="kind === 'skill' ? '/skills' : '/rules'"
         class="ml-auto text-meta text-primary hover:underline"
       >{{ t('projectDetail.manage') }}</RouterLink>
@@ -36,9 +42,11 @@ const { t } = useI18n()
     <div v-if="groups.length === 0" class="px-4 py-5 text-center text-xs text-muted-foreground">
       {{ t('groups.projectGroupsEmpty') }}
       <RouterLink
+        v-if="manageLinks"
         :to="kind === 'skill' ? '/skills' : '/rules'"
         class="text-primary hover:underline"
       >{{ t('groups.projectGroupsEmptyLink') }}</RouterLink>
+      <template v-else-if="emptyHint">{{ emptyHint }}</template>
     </div>
 
     <div v-else class="divide-y divide-border/50">

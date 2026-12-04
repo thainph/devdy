@@ -79,6 +79,7 @@ pub struct WorktreeInfo {
     pub id: String,
     pub path: String,
     pub branch: String,
+    pub base_ref: String,
     pub created_at: String,
 }
 
@@ -404,6 +405,7 @@ pub async fn project_settings(db: &Db, project_id: &str) -> Result<ProjectSettin
             id: w.id,
             path: w.path,
             branch: w.branch,
+            base_ref: w.base_ref,
             created_at: w.created_at,
         })
         .collect();
