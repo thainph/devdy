@@ -15,8 +15,10 @@ use crate::commands::project_git_accounts::{self as git_accounts, Provider};
 use crate::commands::{claude_accounts, mcp, notes, projects, rules, settings, todos, vps_servers};
 use crate::db::Db;
 use crate::item_links::{self, ItemKind};
-use crate::remote::command::RejectReason;
-use crate::remote::handler::{accept, command_ack, command_ack_item, reject, send_payload, HandlerCtx};
+use crate::remote::command::{MessageClaim, RejectReason};
+use crate::remote::handler::{
+    accept, command_ack, command_ack_item, message_claim_as, reject, send_payload, ClaimResult, HandlerCtx,
+};
 use crate::remote::protocol::{
     BuiltinToggle, ClaudeAccountToggle, CmdPayload, NoteInfo, NoteSummary, StreamPayload, TodoInfo, ToggleItem,
     NOTE_PREVIEW_CHARS,
@@ -424,9 +426,27 @@ pub(super) async fn exists(db: &Db, table: &str, id: &str) -> bool {
 
 // ---- Dispatch ----------------------------------------------------------------
 
+/// The idempotency key of an add that carries a `client_msg_id` (host feature
+/// `linked_sessions`); other actions and id-less adds are not deduplicated.
+pub fn add_claim_key(cmd: &CmdPayload) -> Option<String> {
+    if !matches!(cmd.action.as_str(), "todo_add" | "note_add") {
+        return None;
+    }
+    let id = cmd.client_msg_id.as_deref().map(str::trim).filter(|id| !id.is_empty())?;
+    Some(format!("{}:{id}", cmd.action))
+}
+
 /// Run one data action (already allow-listed, rate-limited and flag-gated).
 pub async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
     let action = cmd.action.as_str();
+    // A re-sent add (lost ack) carries the same client_msg_id: created once,
+    // and the duplicate is acked with the id the first one made.
+    let add_key = add_claim_key(cmd);
+    if let Some(key) = &add_key {
+        if message_claim_as(ctx, cmd, key, ClaimResult::Item).await != MessageClaim::Fresh {
+            return;
+        }
+    }
     let result = match action {
         "todo_list" => todo_list(ctx).await,
         "todo_add" => todo_add(ctx, cmd).await,
@@ -442,6 +462,18 @@ pub async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
         "project_toggle_set" => toggle_set(ctx, cmd).await,
         _ => Err(Failure::Rejected(RejectReason::NotAllowed)),
     };
+    if let Some(key) = &add_key {
+        let created = match &result {
+            Ok(id) => Some(id.as_deref()),
+            Err(_) => None,
+        };
+        let mut idem = ctx.idem.lock().await;
+        match created {
+            Some(Some(id)) => idem.finish_message_with(key, Some(id)),
+            Some(None) => idem.finish_message(key, true),
+            None => idem.finish_message(key, false),
+        }
+    }
     match result {
         Ok(created) => {
             accept(ctx, action, None, None).await;
@@ -802,6 +834,19 @@ async fn project_claude_account(db: &Db, project_id: &str) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn adds_with_a_client_msg_id_are_deduplicated_per_action() {
+        let cmd = |action: &str, id: Option<&str>| -> CmdPayload {
+            serde_json::from_value(json!({ "kind": "cmd", "action": action, "client_msg_id": id })).unwrap()
+        };
+        assert_eq!(add_claim_key(&cmd("todo_add", Some("m1"))).as_deref(), Some("todo_add:m1"));
+        assert_eq!(add_claim_key(&cmd("note_add", Some("m1"))).as_deref(), Some("note_add:m1"));
+        // No id (an older Controller), a blank one, or another action: not deduplicated.
+        assert_eq!(add_claim_key(&cmd("todo_add", None)), None);
+        assert_eq!(add_claim_key(&cmd("note_add", Some("  "))), None);
+        assert_eq!(add_claim_key(&cmd("note_update", Some("m1"))), None);
+    }
 
     #[test]
     fn ids_are_required_bounded_and_printable() {

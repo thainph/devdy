@@ -29,6 +29,7 @@ pub mod forwarder;
 pub mod handoff;
 pub mod handler;
 pub mod keep_awake;
+pub mod links;
 pub mod conductor_workers;
 pub mod live_lists;
 pub mod login;

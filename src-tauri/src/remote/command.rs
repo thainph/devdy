@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 70] = [
+pub const ALLOW_LIST: [&str; 73] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -117,6 +117,11 @@ pub const ALLOW_LIST: [&str; 70] = [
     "kill_pid",
     // stop all leftover / orphan (non-infra) entries at once.
     "cleanup_leftovers",
+    // Sessions linked to a Slack thread / note / todo (host feature
+    // `linked_sessions`, see LINK_ACTIONS).
+    "linked_runs_list",
+    "linked_run_unlink",
+    "item_start_session",
 ];
 
 /// The conductor-worker actions: list a conductor's workers, stop one, change
@@ -315,6 +320,32 @@ pub fn process_action_permitted(action: &str, processes_enabled: bool) -> bool {
     processes_enabled || !is_process_action(action)
 }
 
+/// The linked-session actions (host feature
+/// [`crate::remote::protocol::FEATURE_LINKED_SESSIONS`]): list a target's
+/// linked sessions, unlink one, start a new session linked to a note / todo.
+/// What they may touch depends on the target (`link_kind`), so the gate is
+/// [`link_action_permitted`], checked once the payload is parsed.
+pub const LINK_ACTIONS: [&str; 3] = ["linked_runs_list", "linked_run_unlink", "item_start_session"];
+
+/// Whether `action` is one of the [`LINK_ACTIONS`].
+pub fn is_link_action(action: &str) -> bool {
+    LINK_ACTIONS.contains(&action)
+}
+
+/// Whether a session may run a link `action` on a `link_kind` target: Slack
+/// threads need the negotiated `slack_threads` flag, notes and todos `data`;
+/// starting a session is for notes / todos only (a thread's goes through
+/// `slack_thread_start_session`) and, like opening any other run, needs
+/// `multi_run`. An unknown kind is refused.
+pub fn link_action_permitted(action: &str, link_kind: &str, data: bool, slack: bool, multi_run: bool) -> bool {
+    let target_ok = match link_kind {
+        "slack" => slack && action != "item_start_session",
+        "note" | "todo" => data,
+        _ => false,
+    };
+    target_ok && multi_run
+}
+
 /// Whether `action` is in the frozen allow-list (AC-12).
 pub fn is_allowed_action(action: &str) -> bool {
     ALLOW_LIST.contains(&action)
@@ -326,7 +357,7 @@ pub fn is_allowed_action(action: &str) -> bool {
 /// Browsing costs the Controller several of these per screen (open a run: list
 /// + history + meta + usage + files). Charging them to the 30/min command
 /// budget would make normal navigation trip the abuse limiter.
-pub const READ_ONLY_ACTIONS: [&str; 28] = [
+pub const READ_ONLY_ACTIONS: [&str; 29] = [
     "request_history",
     "list_runs",
     "list_projects",
@@ -375,6 +406,9 @@ pub const READ_ONLY_ACTIONS: [&str; 28] = [
     "slack_thread_get",
     // Listing processes is a pure read; kill stays on the command budget.
     "list_processes",
+    // A target's linked sessions. Unlinking and starting a session stay on the
+    // command budget.
+    "linked_runs_list",
 ];
 
 /// Whether `action` only reads state (and so uses the browse budget).

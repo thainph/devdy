@@ -377,6 +377,10 @@ async fn add(ctx: &HandlerCtx, cmd: &CmdPayload) -> Result<String, Failure> {
 /// Desktop "New session from thread": a fresh session in the chosen project
 /// (the thread's when none is given), asked the phone's request with the
 /// thread reference appended, and linked to the thread. Answers with the run.
+///
+/// With `draft` (host feature `linked_sessions`) the session is created and
+/// linked but not started — the desktop's own flow: the Controller opens it
+/// with the thread reference in its composer, and the user sends it.
 async fn start_session(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
     // Only a multi-run Controller can open a run other than its linked one.
     if !ctx.multi_run {
@@ -399,6 +403,13 @@ async fn start_session(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
     store::check_project(&ctx.db, &project_id).await.map_err(failed_coded)?;
 
     let engine = cmd.engine.clone().filter(|s| !s.trim().is_empty());
+    if cmd.draft == Some(true) {
+        let target = crate::remote::links::LinkTarget::Slack;
+        let run_id = crate::remote::links::create_linked_draft(ctx, target, id, &project_id, engine)
+            .await
+            .map_err(Failure::Failed)?;
+        return Ok(Some(run_id));
+    }
     let run_id = crate::remote::handler::create_session_run_for_remote(&ctx.db, &project_id, engine.clone())
         .await
         .map_err(failed)?;

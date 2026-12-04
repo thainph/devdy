@@ -690,6 +690,15 @@ pub enum StreamPayload {
     SlackThreadDetail {
         thread: Option<SlackThreadDetailWire>,
     },
+    // ---- Linked sessions ([`FEATURE_LINKED_SESSIONS`]) ----
+    /// The sessions linked to one Slack thread / note / todo; pushed on
+    /// `linked_runs_list` and after every link change made from the Controller.
+    LinkedRuns {
+        /// `slack` | `note` | `todo`.
+        link_kind: String,
+        item_id: String,
+        runs: Vec<LinkedRunWire>,
+    },
 }
 
 /// One worker of a conductor as the Controller sees it. Run metadata only —
@@ -906,6 +915,30 @@ pub struct MentionWire {
     /// G14: URL of the trigger comment so the web can open the anchor directly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_url: Option<String>,
+}
+
+/// A session linked to a Slack thread / note / todo, as the Controller sees it:
+/// run metadata only (the desktop's `SessionLink`) — never a path, prompt,
+/// env or account.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LinkedRunWire {
+    pub run_id: String,
+    /// The run's current project.
+    pub project_id: String,
+    /// `manual` | `picker` | `created_from_thread` | `created_from_item` | `captured`.
+    pub source: String,
+    pub linked_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// `session` | `analyze_issue` | `review_pr`.
+    pub run_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_number: Option<i64>,
+    /// `fetched` | `running` | `done` | `failed` | `cancelled`.
+    pub status: String,
+    pub engine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_at: Option<String>,
 }
 
 /// One Slack thread as the Controller sees it (a subset of `SlackThreadSummary`).
@@ -1213,6 +1246,13 @@ pub const FEATURE_SLACK_ACTIONS: &str = "slack_actions";
 /// `item_ids`). The phone hides those actions without it.
 pub const FEATURE_PROCESSES_V2: &str = "processes_v2";
 
+/// What this Host advertises (no client flag needed) for the sessions linked
+/// to a Slack thread / note / todo: `linked_runs_list`, `linked_run_unlink`,
+/// `item_start_session`, `slack_thread_start_session` with `draft`, and a
+/// `client_msg_id` on `todo_add` / `note_add`. Slack targets still need the
+/// Controller's `slack_threads` flag, notes / todos its `data` flag.
+pub const FEATURE_LINKED_SESSIONS: &str = "linked_sessions";
+
 /// What this Host advertises in `session_token.host_features`: the data
 /// screens, the Inbox's `list_pending`, Always (`allow_always` /
 /// `deny_always`) from a Controller, Web Push, the Focus settings and the PR
@@ -1220,8 +1260,8 @@ pub const FEATURE_PROCESSES_V2: &str = "processes_v2";
 /// file viewer, history paging, run lifecycle actions, liveness notices,
 /// engine handoff, the Delivery Radar, GitHub mentions, Slack threads, the
 /// compact dashboard and background-process management (with the Slack thread
-/// actions and the richer process list).
-pub const HOST_FEATURES: [&str; 20] = [
+/// actions and the richer process list), and linked sessions.
+pub const HOST_FEATURES: [&str; 21] = [
     "data",
     "inbox",
     "remember",
@@ -1242,6 +1282,7 @@ pub const HOST_FEATURES: [&str; 20] = [
     FEATURE_PROCESSES,
     FEATURE_SLACK_ACTIONS,
     FEATURE_PROCESSES_V2,
+    FEATURE_LINKED_SESSIONS,
 ];
 
 /// Host feature: `request_history` / `open_run` accept a [`HistoryCursor`] and
@@ -1574,6 +1615,16 @@ pub struct CmdPayload {
     /// — only those are stopped.
     #[serde(default)]
     pub item_ids: Option<Vec<String>>,
+    // ---- Linked sessions ([`FEATURE_LINKED_SESSIONS`]) ----
+    /// `linked_runs_list` / `linked_run_unlink` / `item_start_session`: what
+    /// `item_id` names — `slack` | `note` | `todo`.
+    #[serde(default)]
+    pub link_kind: Option<String>,
+    /// `slack_thread_start_session`: create the linked session without
+    /// starting it (the desktop's "New session from this thread": the
+    /// Controller prefills its composer).
+    #[serde(default)]
+    pub draft: Option<bool>,
 }
 
 /// The E2E handshake exchange (spec §3). Ephemeral public keys are NOT secret,
@@ -1640,7 +1691,8 @@ mod tests {
                 "dashboard",
                 "processes",
                 "slack_actions",
-                "processes_v2"
+                "processes_v2",
+                "linked_sessions"
             ])
         );
     }
