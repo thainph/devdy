@@ -647,6 +647,16 @@ pub enum StreamPayload {
         /// switch ([`FEATURE_PR_REVIEWED_ELSEWHERE`]). Absent when empty.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         reviewed_elsewhere: Vec<PrInboxInfo>,
+        /// The configured GitHub accounts, oldest first (labels and whether
+        /// each can fetch — never an id or a token): the desktop's account
+        /// chip count and colours ([`FEATURE_INBOX_SETTINGS`]). Absent when
+        /// none is configured.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        accounts: Vec<GithubAccountWire>,
+        /// The background check interval in minutes, 0 = off
+        /// ([`FEATURE_INBOX_SETTINGS`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        poll_minutes: Option<u64>,
     },
     // ---- Conductor workers ([`FEATURE_CONDUCTOR_WORKERS`]) ----
     /// A conductor run's workers. Pushed on `conductor_workers_list` and
@@ -691,6 +701,27 @@ pub enum StreamPayload {
         /// The last fetch failed (a short code, never the error text).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+        /// Why each failed account failed, as a short code (never the error
+        /// text, which may quote a provider answer) ([`FEATURE_INBOX_SETTINGS`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        account_errors: Vec<AccountErrorWire>,
+        /// How many days back mentions are looked at ([`FEATURE_INBOX_SETTINGS`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lookback_days: Option<i64>,
+        /// The background AI sorting is on ([`FEATURE_INBOX_SETTINGS`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ai_triage: Option<bool>,
+    },
+    /// A configurable inbox prompt as its editor shows it: the linked saved
+    /// prompt (if any) and the custom text (the default when none is saved).
+    /// Pushed on `pr_prompt_get` / `mention_prompt_get` and after a save
+    /// ([`FEATURE_INBOX_SETTINGS`]).
+    InboxPrompt {
+        /// `review` | `rereview` (PR inbox) | `check` (mentions).
+        prompt_kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        saved_prompt_id: Option<String>,
+        prompt: String,
     },
     /// The muted mention threads / repos ("Not interested"), newest first.
     /// Pushed on `mention_mutes_list` and after `mention_mute` /
@@ -879,6 +910,23 @@ pub struct PrInboxInfo {
     pub reviewed_elsewhere_by: Option<String>,
 }
 
+/// A configured GitHub account as the Controller sees it: its label and
+/// whether it can fetch (a validated login and a stored token). Never the id,
+/// the login or the token itself.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GithubAccountWire {
+    pub label: String,
+    pub usable: bool,
+}
+
+/// Why one account's fetch failed, as a short code (`auth` | `forbidden` |
+/// `rate_limited` | `timeout` | `network` | `failed`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AccountErrorWire {
+    pub account_label: String,
+    pub code: String,
+}
+
 /// One muted mention thread / repo as the Controller sees it. `target` is
 /// the mention key (thread) or `owner/repo` (repo), both already on the wire.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -944,6 +992,16 @@ pub struct MentionWire {
     /// G14: URL of the trigger comment so the web can open the anchor directly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_url: Option<String>,
+    /// Avatar of the comment's author (a public GitHub URL).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_avatar_url: Option<String>,
+    /// When the trigger comment was written (the card's time, the stale flag
+    /// and the Needs reply / FYI order); absent without a trigger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mentioned_at: Option<String>,
+    /// When the user answered (the Done tab's order).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_at: Option<String>,
 }
 
 /// A session linked to a Slack thread / note / todo, as the Controller sees it:
@@ -1304,6 +1362,15 @@ pub const FEATURE_MENTION_ACTIONS: &str = "mention_actions";
 /// "hide reviewed elsewhere" switch.
 pub const FEATURE_PR_REVIEWED_ELSEWHERE: &str = "pr_reviewed_elsewhere";
 
+/// What this Host advertises (no client flag needed) for the inbox settings
+/// the desktop's Filter & display holds: `pr_inbox_set_poll`,
+/// `pr_prompt_get` / `pr_prompt_set` (under the client's `pr` flag),
+/// `mentions_set_lookback`, `mentions_set_ai_triage`, `mention_prompt_get` /
+/// `mention_prompt_set` (under `mentions`), plus the account list, interval,
+/// lookback, AI sorting and per-account error codes on the list frames and
+/// the mention cards' times. Without it the web client hides those settings.
+pub const FEATURE_INBOX_SETTINGS: &str = "inbox_settings";
+
 /// What this Host advertises in `session_token.host_features`: the data
 /// screens, the Inbox's `list_pending`, Always (`allow_always` /
 /// `deny_always`) from a Controller, Web Push, the Focus settings and the PR
@@ -1312,8 +1379,8 @@ pub const FEATURE_PR_REVIEWED_ELSEWHERE: &str = "pr_reviewed_elsewhere";
 /// engine handoff, the Delivery Radar, GitHub mentions, Slack threads, the
 /// compact dashboard and background-process management (with the Slack thread
 /// actions and the richer process list), linked sessions, the mention
-/// actions and the PR inbox's reviewed-elsewhere list.
-pub const HOST_FEATURES: [&str; 23] = [
+/// actions, the PR inbox's reviewed-elsewhere list and the inbox settings.
+pub const HOST_FEATURES: [&str; 24] = [
     "data",
     "inbox",
     "remember",
@@ -1337,6 +1404,7 @@ pub const HOST_FEATURES: [&str; 23] = [
     FEATURE_LINKED_SESSIONS,
     FEATURE_MENTION_ACTIONS,
     FEATURE_PR_REVIEWED_ELSEWHERE,
+    FEATURE_INBOX_SETTINGS,
 ];
 
 /// Host feature: `request_history` / `open_run` accept a [`HistoryCursor`] and
@@ -1734,6 +1802,20 @@ pub struct CmdPayload {
     /// `mention_mute` / `mention_unmute`: `thread` | `repo`.
     #[serde(default)]
     pub scope: Option<String>,
+    // ---- Inbox settings ([`FEATURE_INBOX_SETTINGS`]) ----
+    /// `pr_prompt_get` / `pr_prompt_set`: `review` | `rereview`.
+    #[serde(default)]
+    pub prompt_kind: Option<String>,
+    /// `pr_prompt_set` / `mention_prompt_set`: use this saved prompt
+    /// (Settings → Prompt Templates). Absent / blank: the custom `text`.
+    #[serde(default)]
+    pub saved_prompt_id: Option<String>,
+    /// `pr_inbox_set_poll`: the background check interval (0 = off).
+    #[serde(default)]
+    pub minutes: Option<u64>,
+    /// `mentions_set_lookback`: how many days back to look.
+    #[serde(default)]
+    pub days: Option<i64>,
 }
 
 /// The E2E handshake exchange (spec §3). Ephemeral public keys are NOT secret,
@@ -1805,7 +1887,8 @@ mod tests {
                 "processes_v2",
                 "linked_sessions",
                 "mention_actions",
-                "pr_reviewed_elsewhere"
+                "pr_reviewed_elsewhere",
+                "inbox_settings"
             ])
         );
     }

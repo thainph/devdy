@@ -21,7 +21,8 @@ use crate::remote::audit;
 use crate::remote::command::RejectReason;
 use crate::remote::focus::error_code;
 use crate::remote::handler::{accept, command_ack, command_ack_for, command_ack_item, reject, send_payload, HandlerCtx};
-use crate::remote::protocol::{CmdPayload, MentionMuteWire, MentionWire, StreamPayload};
+use crate::remote::pr::{parse_prompt_choice, prompt_payload, saved_prompt_exists, PromptChoice};
+use crate::remote::protocol::{AccountErrorWire, CmdPayload, MentionMuteWire, MentionWire, StreamPayload};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -103,7 +104,37 @@ pub fn to_wire(item: &MentionItem) -> MentionWire {
         category_reason: item.category_reason.clone(),
         newer_comments: Some(item.newer_comments),
         reason: Some(item.reason.clone()),
+        trigger_avatar_url: item.trigger.as_ref().map(|t| t.author_avatar_url.clone()).filter(|u| !u.is_empty()),
+        mentioned_at: item.trigger.as_ref().map(|t| t.created_at.clone()),
+        answered_at: item.answered_at.clone(),
     }
+}
+
+/// Why an account's fetch failed, as a short code: the error text itself may
+/// quote a provider answer, so it never leaves the Host.
+pub fn account_error_code(message: &str) -> &'static str {
+    let m = message.to_ascii_lowercase();
+    if m.contains("rate limit") || m.contains("429") {
+        "rate_limited"
+    } else if m.contains("401") || m.contains("bad credentials") || m.contains("no token") || m.contains("keychain") {
+        "auth"
+    } else if m.contains("403") {
+        "forbidden"
+    } else if m.contains("timed out") || m.contains("timeout") {
+        "timeout"
+    } else if m.contains("error sending request") || m.contains("connect") || m.contains("dns") {
+        "network"
+    } else {
+        "failed"
+    }
+}
+
+/// What the `mentions` frame carries besides the cache: the lookback window
+/// and whether AI sorting is on.
+#[derive(Default)]
+pub struct MentionExtras {
+    pub lookback_days: Option<i64>,
+    pub ai_triage: Option<bool>,
 }
 
 /// Build the `Mentions` stream payload from the cache (or a pre-first-fetch
@@ -112,23 +143,47 @@ pub fn mentions_payload(
     cached: Option<github_mentions::CachedMentions>,
     refreshing: bool,
     error: Option<String>,
+    extras: MentionExtras,
 ) -> StreamPayload {
-    let (items, failed_accounts, fetched_at) = match cached {
+    let (items, failed_accounts, account_errors, fetched_at) = match cached {
         Some(c) => (
             c.result.items.iter().map(to_wire).collect(),
             c.result.errors.iter().map(|e| e.account_label.clone()).collect(),
+            c.result
+                .errors
+                .iter()
+                .map(|e| AccountErrorWire {
+                    account_label: e.account_label.clone(),
+                    code: account_error_code(&e.message).to_string(),
+                })
+                .collect(),
             Some(c.fetched_at),
         ),
-        None => (Vec::new(), Vec::new(), None),
+        None => (Vec::new(), Vec::new(), Vec::new(), None),
     };
-    StreamPayload::Mentions { items, fetched_at, refreshing, failed_accounts, error }
+    StreamPayload::Mentions {
+        items,
+        fetched_at,
+        refreshing,
+        failed_accounts,
+        error,
+        account_errors,
+        lookback_days: extras.lookback_days,
+        ai_triage: extras.ai_triage,
+    }
 }
 
 async fn send_mentions(ctx: &HandlerCtx, refreshing: bool, error: Option<&str>) {
+    let db = || ctx.app.state::<crate::db::Db>();
+    let extras = MentionExtras {
+        lookback_days: github_mentions::get_github_mentions_lookback_days(db()).await.ok(),
+        ai_triage: github_mentions::get_github_mentions_ai_triage(db()).await.ok(),
+    };
     let payload = mentions_payload(
         github_mentions::get_cached_github_mentions(),
         refreshing,
         error.map(str::to_string),
+        extras,
     );
     send_payload(ctx, payload).await;
 }
@@ -247,6 +302,10 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) {
             send_mutes(ctx).await;
             finish(ctx, cmd, Ok(Done::Run(None))).await
         }
+        "mentions_set_lookback" => finish(ctx, cmd, set_lookback(ctx, cmd).await).await,
+        "mentions_set_ai_triage" => finish(ctx, cmd, set_ai_triage(ctx, cmd).await).await,
+        "mention_prompt_get" => finish(ctx, cmd, send_prompt(ctx).await).await,
+        "mention_prompt_set" => finish(ctx, cmd, prompt_set(ctx, cmd).await).await,
         _ => finish(ctx, cmd, Err(Failure::Rejected(RejectReason::NotAllowed))).await,
     }
 }
@@ -491,6 +550,61 @@ async fn unmute(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) -> MentionResult {
     Ok(Done::Item(target.to_string()))
 }
 
+// ---- Settings ([`FEATURE_INBOX_SETTINGS`](crate::remote::protocol::FEATURE_INBOX_SETTINGS)) ----
+
+/// `mentions_set_lookback`'s window: one the desktop offers.
+fn parse_lookback(cmd: &CmdPayload) -> Result<i64, RejectReason> {
+    cmd.days.filter(|d| github_mentions::LOOKBACK_CHOICES.contains(d)).ok_or(RejectReason::Malformed)
+}
+
+/// Desktop Filter & display → Look back. The Host forgets what it read with
+/// the old window, so a fetch follows (its result is pushed live).
+async fn set_lookback(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) -> MentionResult {
+    let days = parse_lookback(cmd)?;
+    github_mentions::set_github_mentions_lookback_days(ctx.app.state::<crate::db::Db>(), days)
+        .await
+        .map_err(failed)?;
+    list(ctx, true).await
+}
+
+/// Desktop Filter & display → AI sorting (on: sorts the current list now).
+async fn set_ai_triage(ctx: &HandlerCtx, cmd: &CmdPayload) -> MentionResult {
+    let enabled = cmd.enabled.ok_or(RejectReason::Malformed)?;
+    github_mentions::set_github_mentions_ai_triage(ctx.app.clone(), ctx.app.state::<crate::db::Db>(), enabled)
+        .await
+        .map_err(failed)?;
+    send_mentions(ctx, REFRESHING.load(Ordering::Acquire), None).await;
+    Ok(Done::Run(None))
+}
+
+/// The "Check with AI" prompt as the desktop's editor shows it.
+async fn send_prompt(ctx: &HandlerCtx) -> MentionResult {
+    let config = github_mentions::get_github_mentions_prompt_config(ctx.app.state::<crate::db::Db>())
+        .await
+        .map_err(failed)?;
+    send_payload(ctx, prompt_payload("check", config)).await;
+    Ok(Done::Run(None))
+}
+
+/// Save the "Check with AI" prompt like the desktop's editor (a saved prompt
+/// the library holds, or the custom text); the saved state is pushed back.
+async fn prompt_set(ctx: &HandlerCtx, cmd: &CmdPayload) -> MentionResult {
+    let db = || ctx.app.state::<crate::db::Db>();
+    match parse_prompt_choice(cmd)? {
+        PromptChoice::Saved(id) => {
+            if !saved_prompt_exists(&ctx.db, &id).await {
+                return Err(RejectReason::NotFound.into());
+            }
+            github_mentions::set_github_mentions_prompt_id(db(), Some(id)).await.map_err(failed)?;
+        }
+        PromptChoice::Text(text) => {
+            github_mentions::set_github_mentions_prompt_id(db(), None).await.map_err(failed)?;
+            github_mentions::set_github_mentions_prompt(db(), text).await.map_err(failed)?;
+        }
+    }
+    send_prompt(ctx).await
+}
+
 /// Whether `scope` / `target` is on the muted list.
 fn is_muted(mutes: &[github_mentions::MentionMute], scope: &str, target: &str) -> bool {
     mutes.iter().any(|m| m.scope == scope && m.target == target)
@@ -572,6 +686,44 @@ mod tests {
     }
 
     #[test]
+    fn lookback_is_a_window_the_desktop_offers() {
+        let l = |v| parse_lookback(&cmd(json!({ "action": "mentions_set_lookback", "days": v })));
+        for ok in [1, 3, 7, 14, 30] {
+            assert_eq!(l(json!(ok)).ok(), Some(ok));
+        }
+        for bad in [json!(0), json!(2), json!(-3), json!(365), json!(null)] {
+            assert!(l(bad.clone()).is_err(), "{bad} is malformed");
+        }
+    }
+
+    #[test]
+    fn account_errors_leave_as_codes_only() {
+        assert_eq!(account_error_code("GitHub API error: 401 Unauthorized: Bad credentials"), "auth");
+        assert_eq!(account_error_code("API rate limit exceeded for user"), "rate_limited");
+        assert_eq!(account_error_code("403 Forbidden: Resource not accessible"), "forbidden");
+        assert_eq!(account_error_code("operation timed out"), "timeout");
+        assert_eq!(account_error_code("error sending request for url (https://api.github.com/notifications)"), "network");
+        assert_eq!(account_error_code("something else"), "failed");
+        let cached = github_mentions::CachedMentions {
+            result: github_mentions::MentionsResult {
+                items: Vec::new(),
+                errors: vec![github_mentions::MentionAccountError {
+                    account_id: "acc-2".into(),
+                    account_label: "personal".into(),
+                    message: "401 Bad credentials ghp_secret".into(),
+                }],
+            },
+            fetched_at: "2026-12-01T00:00:00Z".into(),
+        };
+        let extras = MentionExtras { lookback_days: Some(7), ai_triage: Some(false) };
+        let v = serde_json::to_value(mentions_payload(Some(cached), false, None, extras)).unwrap();
+        assert_eq!(v["account_errors"], json!([{ "account_label": "personal", "code": "auth" }]));
+        assert_eq!(v["lookback_days"], 7);
+        assert_eq!(v["ai_triage"], false);
+        assert!(!v.to_string().contains("ghp_secret") && !v.to_string().contains("acc-2"));
+    }
+
+    #[test]
     fn one_refresh_at_a_time() {
         static FLAG: AtomicBool = AtomicBool::new(false);
         let first = begin_refresh(&FLAG).expect("first refresh runs");
@@ -593,7 +745,7 @@ mod tests {
 
     #[test]
     fn mention_wire_payload_shape() {
-        let p = mentions_payload(None, false, None);
+        let p = mentions_payload(None, false, None, MentionExtras::default());
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(v["kind"], "mentions");
         assert_eq!(v["refreshing"], false);
@@ -602,7 +754,7 @@ mod tests {
 
     #[test]
     fn mention_wire_payload_refreshing() {
-        let p = mentions_payload(None, true, None);
+        let p = mentions_payload(None, true, None, MentionExtras::default());
         let v = serde_json::to_value(&p).unwrap();
         assert_eq!(v["refreshing"], true);
         // No fetched_at before the first fetch.
@@ -639,6 +791,9 @@ mod tests {
             newer_comments: None,
             reason: None,
             trigger_url: None,
+            trigger_avatar_url: None,
+            mentioned_at: None,
+            answered_at: None,
         };
         let v = serde_json::to_value(&item).unwrap();
         // No account_id or repo_id on the wire (the phone names by key only).

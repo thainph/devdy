@@ -20,7 +20,7 @@ use crate::remote::audit;
 use crate::remote::command::RejectReason;
 use crate::remote::focus::error_code;
 use crate::remote::handler::{accept, command_ack, command_ack_for, reject, send_payload, HandlerCtx};
-use crate::remote::protocol::{CmdPayload, PrInboxInfo, StreamPayload};
+use crate::remote::protocol::{CmdPayload, GithubAccountWire, PrInboxInfo, StreamPayload};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -31,6 +31,10 @@ use tauri::{AppHandle, Listener, Manager};
 const STALE_AFTER: Duration = Duration::from_secs(60);
 /// How long the live inbox waits for a burst of updates to settle.
 const LIVE_DEBOUNCE: Duration = Duration::from_millis(300);
+/// The background check intervals the desktop offers (`PR_POLL_MINUTES_OPTIONS`).
+pub const POLL_MINUTES_CHOICES: [u64; 5] = [0, 2, 5, 15, 30];
+/// The longest custom prompt a Controller may save.
+pub const MAX_PROMPT_CHARS: usize = 20_000;
 
 // ---- Wire shape ----------------------------------------------------------------
 
@@ -82,8 +86,21 @@ pub fn to_wire(item: &PrInboxItem) -> PrInboxInfo {
     }
 }
 
+/// What the `pr_inbox` frame carries besides the cache: the configured
+/// accounts and the background check interval.
+#[derive(Default)]
+pub struct InboxExtras {
+    pub accounts: Vec<GithubAccountWire>,
+    pub poll_minutes: Option<u64>,
+}
+
 /// The `pr_inbox` frame for `cached` (None before the first fetch).
-pub fn inbox_payload(cached: Option<CachedPrInbox>, refreshing: bool, error: Option<String>) -> StreamPayload {
+pub fn inbox_payload(
+    cached: Option<CachedPrInbox>,
+    refreshing: bool,
+    error: Option<String>,
+    extras: InboxExtras,
+) -> StreamPayload {
     let (items, reviewed_elsewhere, failed_accounts, fetched_at) = match cached {
         Some(c) => {
             // Reviewed with another of the user's accounts: never in `items`
@@ -100,11 +117,41 @@ pub fn inbox_payload(cached: Option<CachedPrInbox>, refreshing: bool, error: Opt
         }
         None => (Vec::new(), Vec::new(), Vec::new(), None),
     };
-    StreamPayload::PrInbox { items, fetched_at, refreshing, failed_accounts, error, reviewed_elsewhere }
+    StreamPayload::PrInbox {
+        items,
+        fetched_at,
+        refreshing,
+        failed_accounts,
+        error,
+        reviewed_elsewhere,
+        accounts: extras.accounts,
+        poll_minutes: extras.poll_minutes,
+    }
+}
+
+/// The configured GitHub accounts, oldest first (the desktop's colour order):
+/// the label, and whether the account can fetch (a validated login and a
+/// stored token — only whether one exists is asked of the keychain).
+pub async fn github_accounts(db: &crate::db::Db) -> Vec<GithubAccountWire> {
+    let rows: Vec<(String, String, Option<String>)> =
+        sqlx::query_as("SELECT id, label, username FROM github_accounts ORDER BY created_at, id")
+            .fetch_all(db)
+            .await
+            .unwrap_or_default();
+    rows.into_iter()
+        .map(|(id, label, username)| GithubAccountWire {
+            usable: username.is_some_and(|u| !u.trim().is_empty()) && crate::secrets::has_account_pat(&id),
+            label,
+        })
+        .collect()
 }
 
 async fn send_inbox(ctx: &HandlerCtx, refreshing: bool, error: Option<&str>) {
-    let payload = inbox_payload(pr_inbox::get_cached_pr_inbox(), refreshing, error.map(str::to_string));
+    let extras = InboxExtras {
+        accounts: github_accounts(&ctx.db).await,
+        poll_minutes: Some(pr_inbox::poll_minutes(&ctx.db).await),
+    };
+    let payload = inbox_payload(pr_inbox::get_cached_pr_inbox(), refreshing, error.map(str::to_string), extras);
     send_payload(ctx, payload).await;
 }
 
@@ -188,6 +235,9 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) {
     match cmd.action.as_str() {
         "pr_inbox_list" => finish(ctx, cmd, list(ctx, false).await).await,
         "pr_inbox_refresh" => finish(ctx, cmd, list(ctx, true).await).await,
+        "pr_inbox_set_poll" => finish(ctx, cmd, set_poll(ctx, cmd).await).await,
+        "pr_prompt_get" => finish(ctx, cmd, prompt_get(ctx, cmd).await).await,
+        "pr_prompt_set" => finish(ctx, cmd, prompt_set(ctx, cmd).await).await,
         "pr_review_start" | "pr_review_again" => {
             let ctx = ctx.clone();
             let cmd = cmd.clone();
@@ -242,6 +292,107 @@ async fn list(ctx: &Arc<HandlerCtx>, force: bool) -> PrResult {
     }
     send_inbox(ctx, refresh || pr_inbox::is_refreshing(), None).await;
     Ok(None)
+}
+
+// ---- Settings ([`FEATURE_INBOX_SETTINGS`](crate::remote::protocol::FEATURE_INBOX_SETTINGS)) ----
+
+/// `pr_inbox_set_poll`'s interval: one the desktop offers.
+fn parse_poll(cmd: &CmdPayload) -> Result<u64, RejectReason> {
+    cmd.minutes.filter(|m| POLL_MINUTES_CHOICES.contains(m)).ok_or(RejectReason::Malformed)
+}
+
+/// Desktop Filter & display → Background check. The poller wakes on the new
+/// interval; the inbox frame carrying it follows.
+async fn set_poll(ctx: &HandlerCtx, cmd: &CmdPayload) -> PrResult {
+    let minutes = parse_poll(cmd)?;
+    pr_inbox::set_pr_inbox_poll_minutes(ctx.app.state::<crate::db::Db>(), minutes).await.map_err(failed)?;
+    send_inbox(ctx, pr_inbox::is_refreshing(), None).await;
+    Ok(None)
+}
+
+/// `pr_prompt_*`'s prompt: `review` | `rereview`.
+fn parse_prompt_kind(cmd: &CmdPayload) -> Result<(&'static str, pr_inbox::PromptKind), RejectReason> {
+    match cmd.prompt_kind.as_deref().map(str::trim) {
+        Some("review") => Ok(("review", pr_inbox::PromptKind::Review)),
+        Some("rereview") => Ok(("rereview", pr_inbox::PromptKind::Rereview)),
+        _ => Err(RejectReason::Malformed),
+    }
+}
+
+/// What a prompt editor saves: a saved prompt's id, or the custom text
+/// (blank = back to the default), as the desktop's PromptConfigModal does.
+#[derive(Debug, PartialEq)]
+pub enum PromptChoice {
+    Saved(String),
+    Text(String),
+}
+
+/// A `*_prompt_set`'s choice: a non-blank `saved_prompt_id`, else `text`
+/// (required, at most [`MAX_PROMPT_CHARS`]).
+pub fn parse_prompt_choice(cmd: &CmdPayload) -> Result<PromptChoice, RejectReason> {
+    if let Some(id) = cmd.saved_prompt_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+        if id.len() > crate::remote::data::MAX_ID_LEN {
+            return Err(RejectReason::Malformed);
+        }
+        return Ok(PromptChoice::Saved(id.to_string()));
+    }
+    match cmd.text.as_deref() {
+        Some(text) if text.chars().count() <= MAX_PROMPT_CHARS => Ok(PromptChoice::Text(text.to_string())),
+        _ => Err(RejectReason::Malformed),
+    }
+}
+
+/// Whether the prompt library (Settings → Prompt Templates) holds `id`.
+pub async fn saved_prompt_exists(db: &crate::db::Db, id: &str) -> bool {
+    let library: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'saved_prompts'")
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+    crate::remote::forwarder::parse_saved_prompts(&library.unwrap_or_default()).iter().any(|p| p.id == id)
+}
+
+/// The `inbox_prompt` frame for an editor.
+pub fn prompt_payload(prompt_kind: &str, config: pr_inbox::PrPromptConfig) -> StreamPayload {
+    StreamPayload::InboxPrompt {
+        prompt_kind: prompt_kind.to_string(),
+        saved_prompt_id: config.saved_prompt_id,
+        prompt: config.prompt,
+    }
+}
+
+async fn send_prompt(ctx: &HandlerCtx, name: &'static str, kind: pr_inbox::PromptKind) -> PrResult {
+    let config = pr_inbox::get_pr_inbox_prompt_config(ctx.app.state::<crate::db::Db>(), kind).await.map_err(failed)?;
+    send_payload(ctx, prompt_payload(name, config)).await;
+    Ok(None)
+}
+
+/// The review prompt as the desktop's editor shows it.
+async fn prompt_get(ctx: &HandlerCtx, cmd: &CmdPayload) -> PrResult {
+    let (name, kind) = parse_prompt_kind(cmd)?;
+    send_prompt(ctx, name, kind).await
+}
+
+/// Save a review prompt like the desktop's editor: link a saved prompt (only
+/// one the library holds), or unlink and store the custom text. The saved
+/// state is pushed back.
+async fn prompt_set(ctx: &HandlerCtx, cmd: &CmdPayload) -> PrResult {
+    let (name, kind) = parse_prompt_kind(cmd)?;
+    let choice = parse_prompt_choice(cmd)?;
+    let db = || ctx.app.state::<crate::db::Db>();
+    match choice {
+        PromptChoice::Saved(id) => {
+            if !saved_prompt_exists(&ctx.db, &id).await {
+                return Err(RejectReason::NotFound.into());
+            }
+            pr_inbox::set_pr_inbox_prompt_id(db(), kind, Some(id)).await.map_err(failed)?;
+        }
+        PromptChoice::Text(text) => {
+            pr_inbox::set_pr_inbox_prompt_id(db(), kind, None).await.map_err(failed)?;
+            pr_inbox::set_pr_inbox_prompt(db(), kind, text).await.map_err(failed)?;
+        }
+    }
+    send_prompt(ctx, name, kind).await
 }
 
 /// The PR a review action names, from the inbox cache.
@@ -449,7 +600,7 @@ mod tests {
 
     #[test]
     fn inbox_payload_shapes() {
-        let v = serde_json::to_value(inbox_payload(None, true, None)).unwrap();
+        let v = serde_json::to_value(inbox_payload(None, true, None, InboxExtras::default())).unwrap();
         assert_eq!(v, json!({ "kind": "pr_inbox", "items": [], "refreshing": true }));
 
         let cached = CachedPrInbox {
@@ -464,7 +615,13 @@ mod tests {
             },
             fetched_at: "2026-11-16T01:00:00Z".into(),
         };
-        let v = serde_json::to_value(inbox_payload(Some(cached), false, Some("refresh_failed".into()))).unwrap();
+        let extras = InboxExtras {
+            accounts: vec![GithubAccountWire { label: "work".into(), usable: true }],
+            poll_minutes: Some(5),
+        };
+        let v = serde_json::to_value(inbox_payload(Some(cached), false, Some("refresh_failed".into()), extras)).unwrap();
+        assert_eq!(v["accounts"], json!([{ "label": "work", "usable": true }]));
+        assert_eq!(v["poll_minutes"], 5);
         assert_eq!(v["items"][0]["number"], 42);
         assert!(v.get("reviewed_elsewhere").is_none(), "absent when empty");
         assert_eq!(v["fetched_at"], "2026-11-16T01:00:00Z");
@@ -483,7 +640,7 @@ mod tests {
             result: PrInboxResult { items: vec![item(), elsewhere], errors: Vec::new(), fetched_accounts: Vec::new() },
             fetched_at: "2026-11-16T01:00:00Z".into(),
         };
-        let v = serde_json::to_value(inbox_payload(Some(cached), false, None)).unwrap();
+        let v = serde_json::to_value(inbox_payload(Some(cached), false, None, InboxExtras::default())).unwrap();
         // The phone's list is unchanged: only the PR still waiting on this account.
         assert_eq!(v["items"].as_array().unwrap().len(), 1);
         assert_eq!(v["items"][0]["number"], 42);
@@ -510,6 +667,58 @@ mod tests {
         anon.author_login = String::new();
         anon.title = " ".into();
         assert_eq!(review_title(&anon), "PR #42");
+    }
+
+    fn cmd(v: serde_json::Value) -> CmdPayload {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn poll_interval_is_one_the_desktop_offers() {
+        let p = |v| parse_poll(&cmd(json!({ "action": "pr_inbox_set_poll", "minutes": v })));
+        for ok in [0, 2, 5, 15, 30] {
+            assert_eq!(p(json!(ok)).ok(), Some(ok));
+        }
+        for bad in [json!(1), json!(60), json!(null)] {
+            assert!(p(bad.clone()).is_err(), "{bad} is malformed");
+        }
+    }
+
+    #[test]
+    fn prompt_kind_is_review_or_rereview() {
+        let k = |v| parse_prompt_kind(&cmd(json!({ "action": "pr_prompt_get", "prompt_kind": v }))).map(|(n, _)| n);
+        assert_eq!(k(json!("review")).ok(), Some("review"));
+        assert_eq!(k(json!("rereview")).ok(), Some("rereview"));
+        for bad in [json!("check"), json!("Review"), json!(""), json!(null)] {
+            assert!(k(bad.clone()).is_err(), "{bad} is malformed");
+        }
+    }
+
+    #[test]
+    fn prompt_choice_is_a_saved_id_or_bounded_text() {
+        let c = |v| parse_prompt_choice(&cmd(v));
+        assert_eq!(c(json!({ "action": "pr_prompt_set", "saved_prompt_id": " p1 " })).ok(), Some(PromptChoice::Saved("p1".into())));
+        // A blank id means the custom text; blank text resets to the default.
+        assert_eq!(
+            c(json!({ "action": "pr_prompt_set", "saved_prompt_id": " ", "text": "Review it" })).ok(),
+            Some(PromptChoice::Text("Review it".into()))
+        );
+        assert_eq!(c(json!({ "action": "pr_prompt_set", "text": "" })).ok(), Some(PromptChoice::Text(String::new())));
+        assert!(c(json!({ "action": "pr_prompt_set" })).is_err(), "nothing to save");
+        let long = "x".repeat(MAX_PROMPT_CHARS + 1);
+        assert!(c(json!({ "action": "pr_prompt_set", "text": long })).is_err(), "too long");
+        let long_id = "x".repeat(crate::remote::data::MAX_ID_LEN + 1);
+        assert!(c(json!({ "action": "pr_prompt_set", "saved_prompt_id": long_id })).is_err());
+    }
+
+    #[test]
+    fn prompt_payload_shape() {
+        let v = serde_json::to_value(prompt_payload(
+            "rereview",
+            pr_inbox::PrPromptConfig { saved_prompt_id: None, prompt: "Again".into() },
+        ))
+        .unwrap();
+        assert_eq!(v, json!({ "kind": "inbox_prompt", "prompt_kind": "rereview", "prompt": "Again" }));
     }
 
     #[test]
