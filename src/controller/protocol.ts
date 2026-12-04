@@ -140,6 +140,12 @@ export function hsAnswerJson(controllerPubHex: string): string {
 }
 
 // ---- Decrypted business payloads (SRS §5.2, `#[serde(tag = "kind")]`) ----
+//
+// Grouped in `region:` banners, one per domain. The remote-desktop tracks add
+// wire types only inside their own region (owner in brackets) so parallel
+// branches touch different line ranges.
+
+// ══ region: core: runs, transcript, permissions, composer, quota ════════════
 
 /** A raw stream-json SDK event (`run:event`). */
 export interface StreamKind {
@@ -486,7 +492,8 @@ export interface ProjectListKind {
   projects: ProjectInfo[]
 }
 
-// ---- Data features ({@link FEATURE_DATA}) ----
+// ══ region: data: todos, notes, toggles, focus, appearance, push ════════════
+// Data features ({@link FEATURE_DATA}).
 
 /** One todo (mirror of Host `TodoInfo`). No Focus fields. */
 export interface TodoInfo {
@@ -623,6 +630,8 @@ export interface PushConfigKind {
   device_events: PushEventsWire | null
 }
 
+// ══ region: pr inbox (T4) ═══════════════════════════════════════════════════
+
 /** One PR waiting for the user's review (the desktop PR Inbox). `key`
  * (`owner/repo#number`) is what `pr_review_*` send back. */
 export interface PrInboxInfo {
@@ -649,6 +658,22 @@ export interface PrInboxInfo {
   /** New commits landed after the review fetched the PR. */
   updated_since_review: boolean
 }
+
+/** The PR inbox ({@link FEATURE_PR}): pushed on `pr_inbox_list` and after every fetch. */
+export interface PrInboxKind {
+  kind: 'pr_inbox'
+  items: PrInboxInfo[]
+  /** null before the Host's first fetch. */
+  fetched_at: string | null
+  /** A fetch is running; a fresh `pr_inbox` follows. */
+  refreshing: boolean
+  /** Accounts whose fetch failed (their PRs may be missing). */
+  failed_accounts: string[]
+  /** The last fetch failed (a short code). */
+  error: string | null
+}
+
+// ══ region: runtime / processes (T3) ════════════════════════════════════════
 
 /** One child process inside a [`RemoteProcEntry`] (redacted command line). */
 export interface RemoteChildProc {
@@ -694,19 +719,7 @@ export interface ProcessListKind {
   rss_history: number[]
 }
 
-/** The PR inbox ({@link FEATURE_PR}): pushed on `pr_inbox_list` and after every fetch. */
-export interface PrInboxKind {
-  kind: 'pr_inbox'
-  items: PrInboxInfo[]
-  /** null before the Host's first fetch. */
-  fetched_at: string | null
-  /** A fetch is running; a fresh `pr_inbox` follows. */
-  refreshing: boolean
-  /** Accounts whose fetch failed (their PRs may be missing). */
-  failed_accounts: string[]
-  /** The last fetch failed (a short code). */
-  error: string | null
-}
+// ══ region: conductor & run attention ═══════════════════════════════════════
 
 /** One worker of a conductor (mirror of Host `ConductorWorkerInfo`). */
 export interface ConductorWorkerInfo {
@@ -755,6 +768,8 @@ export interface RunAttentionKind {
   notice: RunAttentionNotice | null
 }
 
+// ══ region: radar (T6) ══════════════════════════════════════════════════════
+
 /** One saved board snapshot from the Delivery Radar. */
 export interface RadarSnapshotWire {
   projectId: string
@@ -771,7 +786,8 @@ export interface RadarKind {
   thresholds?: unknown
 }
 
-// ---- GitHub Mentions ({@link FEATURE_MENTIONS}) ----
+// ══ region: mentions (T4) ═══════════════════════════════════════════════════
+// GitHub Mentions ({@link FEATURE_MENTIONS}).
 
 /** One GitHub mention item (mirror of Host `MentionInfo`). */
 export interface MentionInfo {
@@ -809,7 +825,8 @@ export interface MentionListKind {
   error: string | null
 }
 
-// ---- Slack Threads ({@link FEATURE_SLACK}) ----
+// ══ region: slack (T5) ══════════════════════════════════════════════════════
+// Slack Threads ({@link FEATURE_SLACK}).
 
 /** One Slack thread summary row. */
 export interface SlackThreadSummaryInfo {
@@ -905,6 +922,8 @@ export interface SlackThreadDetailKind {
   kind: 'slack_thread_detail'
   thread: SlackThreadDetailInfo | null
 }
+
+// ══ region: stream payload union & parser (one line / case per kind) ════════
 
 /** Everything the Host can send the Controller inside a sealed `stream` frame. */
 export type StreamPayload =
@@ -1748,94 +1767,116 @@ export interface CmdAttachment {
   data_base64: string
 }
 
+// The actions a command may carry, one union per domain (remote-desktop plan
+// §3.1): a track adds its actions to its own union only. Every action must also
+// be on the Host's allow-list (src-tauri/src/remote/command.rs `ALLOW_LIST`).
+
+/** Runs, transcript, permissions and the composer. */
+export type CoreAction =
+  | 'respond_permission'
+  | 'start_run'
+  | 'cancel_run'
+  | 'send_chat_message'
+  | 'set_run_meta'
+  | 'request_history'
+  | 'list_runs'
+  | 'list_projects'
+  | 'list_slash_commands'
+  | 'list_engine_models'
+  | 'list_project_files'
+  | 'list_plan_usage'
+  | 'list_saved_prompts'
+  | 'open_run'
+  | 'close_run'
+  // Inbox: re-send every open permission prompt.
+  | 'list_pending'
+  // The user saw a run's result (host feature `seen`).
+  | 'run_seen'
+
+/** Data features (a Controller that advertised FEATURE_DATA). */
+export type DataAction =
+  | 'todo_list'
+  | 'todo_add'
+  | 'todo_update'
+  | 'todo_toggle'
+  | 'todo_delete'
+  | 'note_list'
+  | 'note_search'
+  | 'note_add'
+  | 'note_update'
+  | 'note_delete'
+  | 'project_toggles_get'
+  | 'project_toggle_set'
+  | 'note_get'
+  // Working hours & reminders (a Controller that advertised FEATURE_FOCUS; needs FEATURE_DATA too).
+  | 'focus_settings_get'
+  | 'focus_settings_set'
+
+/** Web Push (a Controller that advertised FEATURE_PUSH). */
+export type PushAction =
+  | 'push_config'
+  | 'push_visibility'
+  | 'push_subscribe'
+  | 'push_unsubscribe'
+  | 'push_test'
+  | 'push_events_set'
+
+/** PR inbox (a Controller that advertised FEATURE_PR). Owner: T4. */
+export type PrAction = 'pr_inbox_list' | 'pr_inbox_refresh' | 'pr_review_start' | 'pr_review_again'
+
+/** A conductor's workers (host feature `conductor_workers`). */
+export type ConductorAction = 'conductor_workers_list' | 'conductor_worker_cancel' | 'conductor_set_max_workers'
+
+/** Read-only file viewer (host feature `file_read`). */
+export type FileAction = 'read_project_file'
+
+/** Run lifecycle (a Controller that advertised FEATURE_RUN_ACTIONS). */
+export type RunLifecycleAction = 'run_rename' | 'run_set_pinned' | 'run_delete' | 'run_rerun' | 'run_mark_unread'
+
+/** Cross-engine handoff (a Controller that advertised FEATURE_HANDOFF). */
+export type HandoffAction = 'handoff_run'
+
+/** Delivery Radar (a Controller that advertised FEATURE_RADAR). Owner: T6. */
+export type RadarAction = 'radar_list'
+
+/** GitHub Mentions (a Controller that advertised FEATURE_MENTIONS). Owner: T4. */
+export type MentionsAction = 'mentions_list' | 'mentions_refresh' | 'mention_check_start' | 'mention_dismiss'
+
+/** Slack Threads (a Controller that advertised FEATURE_SLACK). Owner: T5. */
+export type SlackAction =
+  | 'slack_threads_list'
+  | 'slack_thread_get'
+  | 'slack_thread_reply'
+  | 'slack_thread_refresh'
+  | 'slack_thread_start_session'
+  | 'slack_thread_rename'
+  | 'slack_thread_set_project'
+  | 'slack_thread_retranslate'
+  | 'slack_thread_add'
+
+/** Background processes (a Controller that advertised FEATURE_PROCESSES) and,
+ * later, the runtime snapshot. Owner: T3. */
+export type RuntimeAction = 'list_processes' | 'kill_process' | 'kill_pid' | 'cleanup_leftovers'
+
+/** Every action a Controller command may carry. */
+export type CmdAction =
+  | CoreAction
+  | DataAction
+  | PushAction
+  | PrAction
+  | ConductorAction
+  | FileAction
+  | RunLifecycleAction
+  | HandoffAction
+  | RadarAction
+  | MentionsAction
+  | SlackAction
+  | RuntimeAction
+
 /** A command payload (`kind: "cmd"`) sealed and sent to the Host. */
 export interface CmdPayload {
   kind: 'cmd'
-  action:
-    | 'respond_permission'
-    | 'start_run'
-    | 'cancel_run'
-    | 'send_chat_message'
-    | 'set_run_meta'
-    | 'request_history'
-    | 'list_runs'
-    | 'list_projects'
-    | 'list_slash_commands'
-    | 'list_engine_models'
-    | 'list_project_files'
-    | 'list_plan_usage'
-    | 'list_saved_prompts'
-    | 'open_run'
-    | 'close_run'
-    // Inbox: re-send every open permission prompt.
-    | 'list_pending'
-    // The user saw a run's result (host feature `seen`).
-    | 'run_seen'
-    // Data features (a Controller that advertised FEATURE_DATA).
-    | 'todo_list'
-    | 'todo_add'
-    | 'todo_update'
-    | 'todo_toggle'
-    | 'todo_delete'
-    | 'note_list'
-    | 'note_search'
-    | 'note_add'
-    | 'note_update'
-    | 'note_delete'
-    | 'project_toggles_get'
-    | 'project_toggle_set'
-    | 'note_get'
-    // Working hours & reminders (a Controller that advertised FEATURE_FOCUS; needs FEATURE_DATA too).
-    | 'focus_settings_get'
-    | 'focus_settings_set'
-    // Web Push (a Controller that advertised FEATURE_PUSH).
-    | 'push_config'
-    | 'push_visibility'
-    | 'push_subscribe'
-    | 'push_unsubscribe'
-    | 'push_test'
-    | 'push_events_set'
-    // PR inbox (a Controller that advertised FEATURE_PR).
-    | 'pr_inbox_list'
-    | 'pr_inbox_refresh'
-    | 'pr_review_start'
-    | 'pr_review_again'
-    // A conductor's workers (host feature `conductor_workers`).
-    | 'conductor_workers_list'
-    | 'conductor_worker_cancel'
-    | 'conductor_set_max_workers'
-    // Read-only file viewer (host feature `file_read`).
-    | 'read_project_file'
-    // Run lifecycle (a Controller that advertised FEATURE_RUN_ACTIONS).
-    | 'run_rename'
-    | 'run_set_pinned'
-    | 'run_delete'
-    | 'run_rerun'
-    | 'run_mark_unread'
-    // Cross-engine handoff (a Controller that advertised FEATURE_HANDOFF).
-    | 'handoff_run'
-    // Delivery Radar (a Controller that advertised FEATURE_RADAR).
-    | 'radar_list'
-    // GitHub Mentions (a Controller that advertised FEATURE_MENTIONS).
-    | 'mentions_list'
-    | 'mentions_refresh'
-    | 'mention_check_start'
-    | 'mention_dismiss'
-    // Slack Threads (a Controller that advertised FEATURE_SLACK).
-    | 'slack_threads_list'
-    | 'slack_thread_get'
-    | 'slack_thread_reply'
-    | 'slack_thread_refresh'
-    | 'slack_thread_start_session'
-    | 'slack_thread_rename'
-    | 'slack_thread_set_project'
-    | 'slack_thread_retranslate'
-    | 'slack_thread_add'
-    // Background processes (a Controller that advertised FEATURE_PROCESSES).
-    | 'list_processes'
-    | 'kill_process'
-    | 'kill_pid'
-    | 'cleanup_leftovers'
+  action: CmdAction
   /** Per-send correlation id used for Host delivery acknowledgement. */
   command_id?: string
   /** `start_run` / `send_chat_message` from the offline outbox, and
@@ -2260,7 +2301,8 @@ function withTurn(cmd: CmdPayload, input: TurnInput): CmdPayload {
   return cmd
 }
 
-// ---- Data commands ({@link FEATURE_DATA}) ----
+// ══ region: data commands ═══════════════════════════════════════════════════
+// Data commands ({@link FEATURE_DATA}).
 
 /** `todo_list` — every todo, answered with a {@link TodoListKind}. */
 export function todoListCmd(): CmdPayload {
@@ -2374,7 +2416,8 @@ export function runSeenCmd(runId: string): CmdPayload {
   return { kind: 'cmd', action: 'run_seen', run_id: runId }
 }
 
-// ---- PR inbox commands ({@link FEATURE_PR}) ----
+// ══ region: pr inbox commands (T4) ══════════════════════════════════════════
+// PR inbox commands ({@link FEATURE_PR}).
 
 /** `pr_inbox_list` — the Host's cached inbox ({@link PrInboxKind}), re-fetched
  * behind it when stale. */
@@ -2399,7 +2442,8 @@ export function prReviewAgainCmd(key: string): CmdPayload {
   return { kind: 'cmd', action: 'pr_review_again', item_id: key }
 }
 
-// ---- GitHub Mentions commands ({@link FEATURE_MENTIONS}) ----
+// ══ region: mentions commands (T4) ══════════════════════════════════════════
+// GitHub Mentions commands ({@link FEATURE_MENTIONS}).
 
 /** `mentions_list` — the Host's cached mention list; re-fetched behind when stale. */
 export function mentionsListCmd(): CmdPayload {
@@ -2421,7 +2465,8 @@ export function mentionDismissCmd(key: string): CmdPayload {
   return { kind: 'cmd', action: 'mention_dismiss', item_id: key }
 }
 
-// ---- Slack Threads commands ({@link FEATURE_SLACK}) ----
+// ══ region: slack commands (T5) ═════════════════════════════════════════════
+// Slack Threads commands ({@link FEATURE_SLACK}).
 
 /** `slack_threads_list` — list all tracked threads. */
 export function slackThreadsListCmd(): CmdPayload {
@@ -2484,7 +2529,8 @@ export function slackThreadStartSessionCmd(
   return cmd
 }
 
-// ---- Web Push commands ({@link FEATURE_PUSH}) ----
+// ══ region: push commands ═══════════════════════════════════════════════════
+// Web Push commands ({@link FEATURE_PUSH}).
 
 /** `push_config` — answered with a {@link PushConfigKind}. */
 export function pushConfigCmd(endpoint: string | null): CmdPayload {
@@ -2524,7 +2570,8 @@ export function pushEventsSetCmd(endpoint: string, events: PushEventsWire): CmdP
   return { kind: 'cmd', action: 'push_events_set', endpoint, events }
 }
 
-// ---- Run lifecycle (FEATURE_RUN_ACTIONS) ----
+// ══ region: run lifecycle commands ══════════════════════════════════════════
+// Run lifecycle (FEATURE_RUN_ACTIONS).
 
 /** Rename (or clear) a run's title. An empty/whitespace title clears it. */
 export function runRenameCmd(runId: string, title: string): CmdPayload {
@@ -2551,7 +2598,8 @@ export function runMarkUnreadCmd(runId: string): CmdPayload {
   return { kind: 'cmd', action: 'run_mark_unread', run_id: runId }
 }
 
-// ---- Handoff commands ({@link FEATURE_HANDOFF}) ----
+// ══ region: handoff commands ════════════════════════════════════════════════
+// Handoff commands ({@link FEATURE_HANDOFF}).
 
 /**
  * `handoff_run` — hand the run over to `engine`. The Host writes the run's
@@ -2562,7 +2610,8 @@ export function handoffRunCmd(runId: string, engine: string, seed: string): CmdP
   return { kind: 'cmd', action: 'handoff_run', run_id: runId, engine, text: seed }
 }
 
-// ---- Radar commands ({@link FEATURE_RADAR}) ----
+// ══ region: radar commands (T6) ═════════════════════════════════════════════
+// Radar commands ({@link FEATURE_RADAR}).
 
 /**
  * `radar_list` — fetch saved board snapshots. The ack carries a {@link RadarKind}
@@ -2574,7 +2623,8 @@ export function radarListCmd(projectIds: string[] = []): CmdPayload {
   return cmd
 }
 
-// ---- Process commands ({@link FEATURE_PROCESSES}) ----
+// ══ region: runtime / processes commands (T3) ═══════════════════════════════
+// Process commands ({@link FEATURE_PROCESSES}).
 
 /** `list_processes` — fetch the current background-process snapshot. */
 export function listProcessesCmd(): CmdPayload {
