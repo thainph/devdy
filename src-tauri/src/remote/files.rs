@@ -19,6 +19,9 @@
 //!   when it would lie inside them: existence outside is never revealed;
 //! - a regular file with more than one hard link is refused (another name may
 //!   sit outside the project);
+//! - a project-scoped read (a note / todo link, no run) is served only from a
+//!   project folder a Controller could add itself: a git repository inside
+//!   home, not hidden, not under `~/Library` or a tool's config folder;
 //! - read-only and bounded: text up to [`TEXT_MAX`] (longer is truncated),
 //!   images up to [`IMAGE_MAX`] as base64, other binaries are named, not sent.
 //!
@@ -127,6 +130,9 @@ const BLOCKED_EXTS: [&str; 11] = [
     "asc",
 ];
 
+/// Config formats a `credentials.<ext>` file is refused in.
+const CREDENTIAL_EXTS: [&str; 9] = ["json", "yml", "yaml", "toml", "ini", "xml", "txt", "cfg", "conf"];
+
 /// Private SSH key names (`id_rsa`, `id_ed25519.pub` is harmless but the
 /// pattern is kept simple and strict).
 const KEY_PREFIXES: [&str; 4] = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
@@ -139,6 +145,17 @@ pub fn is_blocked_name(name: &str) -> bool {
     }
     if n.starts_with(".env") || KEY_PREFIXES.iter().any(|p| n.starts_with(p)) {
         return true;
+    }
+    // Any other `id_*` key file (`id_xmss`, `id_work`): no extension, or `.pub`.
+    if n.starts_with("id_") && (!n.contains('.') || n.ends_with(".pub")) {
+        return true;
+    }
+    // A credentials file in a config format (`credentials.yml`, AWS-style
+    // `credentials.ini`); source files named so stay readable.
+    if let Some(ext) = n.strip_prefix("credentials.") {
+        if CREDENTIAL_EXTS.contains(&ext) {
+            return true;
+        }
     }
     if BLOCKED_PREFIXES.iter().any(|p| n.starts_with(p)) || BLOCKED_SUFFIXES.iter().any(|s| n.ends_with(s)) {
         return true;
@@ -538,10 +555,17 @@ async fn project_scope_roots(ctx: &HandlerCtx, project_id: &str) -> Result<Vec<P
         .await
         .ok()
         .flatten();
-    match path.filter(|p| !p.trim().is_empty()) {
-        Some(p) => Ok(vec![PathBuf::from(p)]),
-        None => Err(RejectReason::NotFound),
-    }
+    let path = path.filter(|p| !p.trim().is_empty()).ok_or(RejectReason::NotFound)?;
+    let home = crate::remote::projects_admin::home_dir().map_err(|_| RejectReason::NotAllowed)?;
+    project_scope_root(Path::new(&path), &home).map(|root| vec![root])
+}
+
+/// A project folder (as stored, possibly added on the desktop from anywhere)
+/// as a root for project-scoped reads: only one a Controller could add itself
+/// — a git repository inside home, not hidden, not under `~/Library` or a
+/// tool's config folder ([`crate::remote::projects_admin::check_project_folder`]).
+pub fn project_scope_root(path: &Path, home: &Path) -> Result<PathBuf, RejectReason> {
+    crate::remote::projects_admin::check_project_folder(path, home).map_err(|_| RejectReason::NotAllowed)
 }
 
 /// Open and confine `requested`, refuse it if git-ignored, then read the same
@@ -907,6 +931,10 @@ mod tests {
             "x.kdbx",
             ".netrc",
             "credentials",
+            "id_work",
+            "id_xmss.pub",
+            "credentials.yml",
+            "Credentials.INI",
         ] {
             assert!(is_blocked_name(n), "{n}");
         }
@@ -919,6 +947,8 @@ mod tests {
             "main.rs",
             "README.md",
             "monkey.rs",
+            "id_utils.ts",
+            "credentials.ts",
         ] {
             assert!(!is_blocked_name(n), "{n}");
         }
@@ -1108,6 +1138,38 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("opening a FIFO must not block");
         assert_eq!(got, Err(ReadError::NotAFile));
+    }
+
+    #[tokio::test]
+    async fn secret_files_are_refused_even_when_git_does_not_ignore_them() {
+        let t = Tree::new("tracked-secrets");
+        let root = t.root().canonicalize().unwrap();
+        if !git(&root, &["init", "-q"]) {
+            eprintln!("git unavailable; skipping");
+            return;
+        }
+        fs::create_dir_all(root.join("certs")).unwrap();
+        for f in [".env", ".env.local", "certs/tls.pem", "certs/tls.key", "id_work", "credentials", "credentials.yml"] {
+            fs::write(root.join(f), "SECRET").unwrap();
+            assert!(git(&root, &["add", "-f", f]), "{f}");
+            assert_eq!(check_not_ignored(&root, f).await, Ok(()), "{f} is tracked, git says fine");
+            assert_eq!(read_confined(vec![root.clone()], f.into()).await, Err(ReadError::Blocked), "{f}");
+        }
+    }
+
+    #[test]
+    fn project_scoped_reads_only_use_folders_a_controller_could_add() {
+        let home = std::env::temp_dir().join(format!("devdy-files-home-{}", uuid::Uuid::new_v4()));
+        for d in ["work/app/.git", "work/plain", "Library/Stuff/.git", ".config/x/.git", "work/.secret/.git"] {
+            fs::create_dir_all(home.join(d)).unwrap();
+        }
+        let app = home.join("work/app").canonicalize().unwrap();
+        assert_eq!(project_scope_root(&home.join("work/app"), &home), Ok(app));
+        for bad in ["work/plain", "Library/Stuff", ".config/x", "work/.secret", "", "missing"] {
+            assert_eq!(project_scope_root(&home.join(bad), &home), Err(RejectReason::NotAllowed), "{bad:?}");
+        }
+        assert_eq!(project_scope_root(Path::new("/"), &home), Err(RejectReason::NotAllowed));
+        let _ = fs::remove_dir_all(home);
     }
 
     fn git(dir: &Path, args: &[&str]) -> bool {

@@ -3,17 +3,20 @@
 //! Overview (rename, repositories, worktrees), GitHub board, skill / rule
 //! groups, sync conflicts, instruction warnings and tool permissions.
 //!
-//! Only reached for a Controller that advertised
+//! Only reached for a multi-run Controller that advertised
 //! [`FEATURE_DATA`](crate::remote::protocol::FEATURE_DATA); the Host advertises
 //! [`FEATURE_PROJECT_ADMIN`](crate::remote::protocol::FEATURE_PROJECT_ADMIN).
 //! Every write goes through the `*_inner` function the desktop command uses.
 //!
 //! A project folder cannot be picked remotely, so `project_detect` /
-//! `project_add` take a typed path, which must be an existing directory inside
-//! the Host user's home, with no `.` / `..` segments ([`resolve_project_path`]).
+//! `project_add` take a typed path, which must be an existing git repository
+//! inside the Host user's home, with no `.` / `..` segments, no hidden folder
+//! and nothing under `~/Library` or a tool's config folder
+//! ([`resolve_project_path`]); every on-disk refusal is the same code.
 //! The settings frame carries names, coordinates and on/off only: board field
 //! mappings, account logins beyond the public username, and tokens never leave
-//! the Host.
+//! the Host. Changes that would widen what runs on the Host — editing the
+//! worktree setup command, allowing a tool for good — are desktop-only.
 
 use std::path::{Path, PathBuf};
 
@@ -24,6 +27,7 @@ use sqlx::Row;
 use crate::commands::groups::{self, GroupKind};
 use crate::commands::{github_boards, instruction_checks, projects, rules, worktrees as wt_commands};
 use crate::db::Db;
+use crate::remote::audit;
 use crate::remote::command::{MessageClaim, RejectReason};
 use crate::remote::data::{exists, valid_id};
 use crate::remote::handler::{
@@ -188,16 +192,27 @@ impl Refusal {
 
 const MALFORMED: Refusal = Refusal::new(RejectReason::Malformed, "malformed");
 const NOT_FOUND: Refusal = Refusal::new(RejectReason::NotFound, "not_found");
+/// The typed path itself is unusable (checked before the disk is touched).
 pub const PATH_INVALID: Refusal = Refusal::new(RejectReason::Malformed, "path_invalid");
-pub const PATH_NOT_FOUND: Refusal = Refusal::new(RejectReason::Malformed, "path_not_found");
-pub const PATH_NOT_DIR: Refusal = Refusal::new(RejectReason::Malformed, "path_not_dir");
-pub const PATH_OUTSIDE_HOME: Refusal = Refusal::new(RejectReason::NotAllowed, "path_outside_home");
+/// Every refusal that depends on what is on disk: missing, a file, outside
+/// home, hidden, denied, not a repository. One code, so a Controller can't use
+/// `project_detect` to learn what exists on the Host.
+pub const PATH_REFUSED: Refusal = Refusal::new(RejectReason::NotAllowed, "path_refused");
 const ALREADY_PROJECT: Refusal = Refusal::new(RejectReason::Malformed, "already_project");
 const DESKTOP_UNAVAILABLE: Refusal = Refusal::new(RejectReason::Malformed, "desktop_unavailable");
+/// Allowed on the desktop only (`allow` a tool, edit a worktree setup command).
+pub const DESKTOP_ONLY: Refusal = Refusal::new(RejectReason::NotAllowed, "desktop_only");
+
+/// Folders directly under home that never become (or hold) a remote project:
+/// the OS and tool config, keys and credentials, Devdy's and the CLIs' own
+/// state. Hidden folders are refused anyway; `Library` is not hidden.
+const DENIED_HOME_DIRS: [&str; 10] = [
+    "Library", ".ssh", ".aws", ".config", ".devdy", ".gnupg", ".kube", ".docker", ".claude", ".codex",
+];
 
 /// A typed project folder → its canonical path. `~` / `~/…` expand to `home`;
-/// otherwise it must be absolute. No `.` / `..` segments; it must exist, be a
-/// directory, and lie strictly inside `home` once symlinks are resolved.
+/// otherwise it must be absolute. No `.` / `..` segments; then it must pass
+/// [`check_project_folder`].
 pub fn resolve_project_path(raw: &str, home: &Path) -> Result<PathBuf, Refusal> {
     let raw = raw.trim();
     if raw.is_empty() || raw.len() > MAX_PATH_LEN || raw.chars().any(char::is_control) {
@@ -213,13 +228,30 @@ pub fn resolve_project_path(raw: &str, home: &Path) -> Result<PathBuf, Refusal> 
     if !expanded.is_absolute() || has_dot_segment(raw) {
         return Err(PATH_INVALID);
     }
-    let canonical = std::fs::canonicalize(&expanded).map_err(|_| PATH_NOT_FOUND)?;
-    if !canonical.is_dir() {
-        return Err(PATH_NOT_DIR);
+    check_project_folder(&expanded, home)
+}
+
+/// A project folder a Controller may work with → its canonical path: an
+/// existing directory strictly inside `home` once symlinks are resolved (both
+/// sides canonical), with no hidden segment below home, not under a
+/// [`DENIED_HOME_DIRS`] folder, and a git repository (`.git` dir or file).
+/// Every failure is [`PATH_REFUSED`].
+pub fn check_project_folder(path: &Path, home: &Path) -> Result<PathBuf, Refusal> {
+    let canonical = std::fs::canonicalize(path).map_err(|_| PATH_REFUSED)?;
+    let home = std::fs::canonicalize(home).map_err(|_| PATH_REFUSED)?;
+    let rel = canonical.strip_prefix(&home).map_err(|_| PATH_REFUSED)?;
+    let mut segments = rel.components().map(|c| c.as_os_str().to_string_lossy());
+    let Some(first) = segments.next() else {
+        return Err(PATH_REFUSED); // home itself
+    };
+    if DENIED_HOME_DIRS.iter().any(|d| first.eq_ignore_ascii_case(d)) {
+        return Err(PATH_REFUSED);
     }
-    let home = std::fs::canonicalize(home).map_err(|_| PATH_OUTSIDE_HOME)?;
-    if canonical == home || !canonical.starts_with(&home) {
-        return Err(PATH_OUTSIDE_HOME);
+    if std::iter::once(first).chain(segments).any(|s| s.starts_with('.')) {
+        return Err(PATH_REFUSED);
+    }
+    if !canonical.is_dir() || !canonical.join(".git").exists() {
+        return Err(PATH_REFUSED);
     }
     Ok(canonical)
 }
@@ -229,11 +261,11 @@ fn has_dot_segment(raw: &str) -> bool {
     raw.split(['/', '\\']).any(|seg| seg == "." || seg == "..")
 }
 
-fn home_dir() -> Result<PathBuf, Refusal> {
+pub(crate) fn home_dir() -> Result<PathBuf, Refusal> {
     std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|h| h.is_absolute())
-        .ok_or(PATH_OUTSIDE_HOME)
+        .ok_or(PATH_REFUSED)
 }
 
 fn bounded(s: Option<&str>, max: usize) -> Result<Option<String>, Refusal> {
@@ -268,9 +300,11 @@ pub fn repo_payload(input: &RepoInput, project_path: &Path) -> Result<projects::
             if has_dot_segment(&p) {
                 return Err(PATH_INVALID);
             }
-            let p = PathBuf::from(p);
-            let canonical = std::fs::canonicalize(&p).map_err(|_| PATH_NOT_FOUND)?;
-            if !canonical.starts_with(project_path) {
+            // Both sides canonical: a project stored through a symlink (or
+            // `/tmp` vs `/private/tmp`) still contains its own subfolders.
+            let canonical = std::fs::canonicalize(PathBuf::from(p)).map_err(|_| PATH_REFUSED)?;
+            let project = std::fs::canonicalize(project_path).map_err(|_| PATH_REFUSED)?;
+            if !canonical.starts_with(&project) {
                 return Err(PATH_INVALID);
             }
             canonical
@@ -460,6 +494,13 @@ fn failed(e: String) -> Refusal {
 /// Run one project admin action (allow-listed, rate-limited and flag-gated).
 pub(crate) async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
     let action = cmd.action.as_str();
+    // Project administration reaches every project: never for a legacy link
+    // pinned to one run.
+    if !ctx.multi_run {
+        reject(ctx, action, None, RejectReason::NotAllowed).await;
+        command_ack(ctx, cmd, false, Some(RejectReason::NotAllowed.as_str())).await;
+        return;
+    }
     // A re-sent add (lost ack) carries the same client_msg_id: created once,
     // the duplicate acked with the first one's project id.
     let claim = (action == "project_add")
@@ -495,16 +536,42 @@ pub(crate) async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
             Err(_) => idem.finish_message(key, false),
         }
     }
+    // A tool permission change names its tool in the audit row.
+    let detail = (action == "project_tool_perm_set").then(|| tool_perm_detail(cmd));
     match result {
         Ok(created) => {
-            accept(ctx, action, None, None).await;
+            accept(ctx, action, None, detail.as_deref()).await;
             command_ack_item(ctx, cmd, created).await;
         }
         Err(refusal) => {
-            reject(ctx, action, None, refusal.audit).await;
+            match &detail {
+                Some(d) => {
+                    let reason = format!("{} {d}", refusal.audit.as_str());
+                    audit::audit(&ctx.db, None, Some(&ctx.room_id), None, action, audit::RESULT_REJECTED, Some(&reason))
+                        .await;
+                }
+                None => reject(ctx, action, None, refusal.audit).await,
+            }
             command_ack(ctx, cmd, false, Some(refusal.code)).await;
         }
     }
+}
+
+/// `op:tool` for the audit row: the op as sent if known, the tool name
+/// bounded and printable (it is the Controller's text).
+pub(crate) fn tool_perm_detail(cmd: &CmdPayload) -> String {
+    let op = match patch_str(cmd, "op") {
+        Some(op @ ("allow" | "deny" | "reset" | "reset_all")) => op,
+        _ => "?",
+    };
+    let tool: String = patch_str(cmd, "tool")
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(120)
+        .collect();
+    format!("{op}:{tool}")
 }
 
 async fn require_project(ctx: &HandlerCtx, cmd: &CmdPayload) -> Result<String, Refusal> {
@@ -526,12 +593,17 @@ async fn send_settings(ctx: &HandlerCtx, project_id: &str) -> AdminResult {
 
 async fn detect(ctx: &HandlerCtx, cmd: &CmdPayload) -> AdminResult {
     let path = resolve_project_path(cmd.path.as_deref().unwrap_or(""), &home_dir()?)?;
+    // Whatever the scan trips on is the same refusal as a missing folder.
     let info = tokio::task::spawn_blocking(move || {
         projects::detect_project_info_blocking(path.to_string_lossy().to_string())
     })
     .await
-    .map_err(|e| failed(e.to_string()))?
-    .map_err(failed)?;
+    .map_err(|e| e.to_string())
+    .and_then(|r| r)
+    .map_err(|e| {
+        tracing::debug!(event = "remote_project_detect_failed", error = %e);
+        PATH_REFUSED
+    })?;
     let repos = info
         .repos
         .into_iter()
@@ -663,15 +735,24 @@ async fn repo_remove(ctx: &HandlerCtx, cmd: &CmdPayload) -> AdminResult {
     send_settings(ctx, &pid).await
 }
 
+/// The worktree setup command runs in a shell on every new worktree: it is
+/// read-only on the wire (like the engine paths in `app_settings`). A patch
+/// may echo the stored value (or leave it out); any change is desktop-only.
+pub fn kept_setup_cmd(sent: Option<&Value>, stored: Option<String>) -> Result<Option<String>, Refusal> {
+    let norm = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    match sent {
+        None => Ok(stored),
+        Some(Value::Null) if norm(stored.as_deref()).is_none() => Ok(stored),
+        Some(Value::String(s)) if norm(Some(s)) == norm(stored.as_deref()) => Ok(stored),
+        Some(_) => Err(DESKTOP_ONLY),
+    }
+}
+
 async fn worktree_set(ctx: &HandlerCtx, cmd: &CmdPayload) -> AdminResult {
     let pid = require_project(ctx, cmd).await?;
     let base_branch = bounded(patch_str(cmd, "base_branch"), MAX_WORKTREE_FIELD)?;
-    // A multi-line setup command is fine; only its size is bounded.
-    let setup_cmd = patch_str(cmd, "setup_cmd")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| if s.len() <= MAX_WORKTREE_FIELD { Ok(s.to_string()) } else { Err(MALFORMED) })
-        .transpose()?;
+    let current = wt_commands::get_project_worktree_settings_inner(&ctx.db, &pid).await.map_err(failed)?;
+    let setup_cmd = kept_setup_cmd(patch_field(cmd, "setup_cmd"), current.setup_cmd)?;
     wt_commands::set_project_worktree_settings_inner(
         &ctx.db,
         &pid,
@@ -767,9 +848,19 @@ async fn conflict_resolve(ctx: &HandlerCtx, cmd: &CmdPayload) -> AdminResult {
     send_settings(ctx, &pid).await
 }
 
+/// A tool permission change a Controller may make: it can only take power
+/// away (deny, reset). Allowing a tool for good is the desktop's call.
+pub fn remote_tool_perm_op(cmd: &CmdPayload) -> Result<ToolPermOp, Refusal> {
+    match ToolPermOp::parse(patch_str(cmd, "op"), patch_str(cmd, "tool")).ok_or(MALFORMED)? {
+        ToolPermOp::Allow { .. } => Err(DESKTOP_ONLY),
+        ToolPermOp::Get => Err(MALFORMED),
+        op => Ok(op),
+    }
+}
+
 async fn tool_perm_set(ctx: &HandlerCtx, cmd: &CmdPayload) -> AdminResult {
     let pid = require_project(ctx, cmd).await?;
-    let op = ToolPermOp::parse(patch_str(cmd, "op"), patch_str(cmd, "tool")).ok_or(MALFORMED)?;
+    let op = remote_tool_perm_op(cmd)?;
     tool_perms::request(&ctx.app, &pid, op).await.map_err(|e| {
         tracing::debug!(event = "remote_tool_perms_unavailable", error = %e);
         DESKTOP_UNAVAILABLE
@@ -790,13 +881,16 @@ mod tests {
     }
 
     #[test]
-    fn project_paths_must_be_existing_folders_inside_home() {
+    fn project_paths_must_be_existing_repos_inside_home() {
         let home = fake_home();
         let app = std::fs::canonicalize(home.join("work/app")).unwrap();
         assert_eq!(resolve_project_path(&home.join("work/app").to_string_lossy(), &home), Ok(app.clone()));
         assert_eq!(resolve_project_path("~/work/app", &home), Ok(app));
-        assert_eq!(resolve_project_path("~/work/missing", &home), Err(PATH_NOT_FOUND));
-        assert_eq!(resolve_project_path("~/work/file.txt", &home), Err(PATH_NOT_DIR));
+        // Missing, a file, a folder that is no repository: one code for all,
+        // so the answer never tells what exists on the Host.
+        assert_eq!(resolve_project_path("~/work/missing", &home), Err(PATH_REFUSED));
+        assert_eq!(resolve_project_path("~/work/file.txt", &home), Err(PATH_REFUSED));
+        assert_eq!(resolve_project_path("~/work", &home), Err(PATH_REFUSED), "not a git repo");
         // Traversal is refused before touching the disk, even when it lands inside home.
         assert_eq!(resolve_project_path("~/work/app/../app", &home), Err(PATH_INVALID));
         assert_eq!(resolve_project_path("~/./work", &home), Err(PATH_INVALID));
@@ -804,21 +898,103 @@ mod tests {
         assert_eq!(resolve_project_path("", &home), Err(PATH_INVALID));
         assert_eq!(resolve_project_path("~/work\napp", &home), Err(PATH_INVALID));
         // Home itself and anything outside it.
-        assert_eq!(resolve_project_path("~", &home), Err(PATH_OUTSIDE_HOME));
-        assert_eq!(resolve_project_path("/", &home), Err(PATH_OUTSIDE_HOME));
+        assert_eq!(resolve_project_path("~", &home), Err(PATH_REFUSED));
+        assert_eq!(resolve_project_path("/", &home), Err(PATH_REFUSED));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn hidden_and_denied_home_folders_are_refused_even_as_repos() {
+        let home = fake_home();
+        for dir in [
+            "Library/Keychains",
+            "library/app",
+            ".ssh",
+            ".aws",
+            ".config/gh",
+            ".devdy",
+            ".gnupg",
+            ".kube",
+            ".docker",
+            ".claude",
+            ".codex",
+            "work/.hidden/app",
+            ".dotfiles",
+        ] {
+            std::fs::create_dir_all(home.join(dir).join(".git")).unwrap();
+            assert_eq!(resolve_project_path(&format!("~/{dir}"), &home), Err(PATH_REFUSED), "{dir}");
+            assert_eq!(check_project_folder(&home.join(dir), &home), Err(PATH_REFUSED), "{dir}");
+        }
+        // A worktree-style `.git` file counts as a repository.
+        std::fs::create_dir_all(home.join("work/wt")).unwrap();
+        std::fs::write(home.join("work/wt/.git"), "gitdir: /x").unwrap();
+        assert!(resolve_project_path("~/work/wt", &home).is_ok());
         std::fs::remove_dir_all(home).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_symlink_out_of_home_is_outside_home() {
+    fn a_symlink_out_of_home_or_into_a_denied_folder_is_refused() {
         let home = fake_home();
         let outside = std::env::temp_dir().join(format!("devdy-outside-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(outside.join(".git")).unwrap();
         std::os::unix::fs::symlink(&outside, home.join("escape")).unwrap();
-        assert_eq!(resolve_project_path("~/escape", &home), Err(PATH_OUTSIDE_HOME));
+        assert_eq!(resolve_project_path("~/escape", &home), Err(PATH_REFUSED));
+        // An innocent name pointing at a hidden folder: judged by where it lands.
+        std::fs::create_dir_all(home.join(".ssh/.git")).unwrap();
+        std::os::unix::fs::symlink(home.join(".ssh"), home.join("keys")).unwrap();
+        assert_eq!(resolve_project_path("~/keys", &home), Err(PATH_REFUSED));
+        // A symlinked home still contains its repos (both sides canonical).
+        let link_home = std::env::temp_dir().join(format!("devdy-linkhome-{}", uuid::Uuid::new_v4()));
+        std::os::unix::fs::symlink(&home, &link_home).unwrap();
+        assert!(check_project_folder(&link_home.join("work/app"), &link_home).is_ok());
+        // A repo folder checked against a project path stored through a link.
+        let sub = repo_payload(
+            &RepoInput { path: Some(home.join("work/app").to_string_lossy().to_string()), ..repo("app") },
+            &link_home.join("work"),
+        );
+        assert!(sub.is_ok(), "{sub:?}");
+        std::fs::remove_file(link_home).unwrap();
         std::fs::remove_dir_all(home).unwrap();
         std::fs::remove_dir_all(outside).unwrap();
+    }
+
+    fn cmd(v: serde_json::Value) -> CmdPayload {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_controller_may_only_deny_or_reset_tools() {
+        let op = |op: &str| {
+            remote_tool_perm_op(&cmd(serde_json::json!({
+                "kind": "cmd", "action": "project_tool_perm_set", "patch": { "op": op, "tool": "Bash" }
+            })))
+        };
+        assert_eq!(op("allow"), Err(DESKTOP_ONLY));
+        assert_eq!(op("deny"), Ok(ToolPermOp::Deny { tool: "Bash".into() }));
+        assert_eq!(op("reset"), Ok(ToolPermOp::Reset { tool: "Bash".into() }));
+        assert_eq!(op("reset_all"), Ok(ToolPermOp::ResetAll));
+        assert_eq!(op("get"), Err(MALFORMED));
+        let c = cmd(serde_json::json!({
+            "kind": "cmd", "action": "project_tool_perm_set", "patch": { "op": "allow", "tool": "Bash\n(rm)" }
+        }));
+        assert_eq!(tool_perm_detail(&c), "allow:Bash(rm)", "the audit row names the tool");
+        let c = cmd(serde_json::json!({ "kind": "cmd", "action": "project_tool_perm_set", "patch": { "op": "x" } }));
+        assert_eq!(tool_perm_detail(&c), "?:");
+    }
+
+    #[test]
+    fn the_worktree_setup_command_is_read_only() {
+        let stored = Some("pnpm install".to_string());
+        assert_eq!(kept_setup_cmd(None, stored.clone()), Ok(stored.clone()), "left out: kept");
+        assert_eq!(kept_setup_cmd(Some(&Value::from(" pnpm install ")), stored.clone()), Ok(stored.clone()), "echoed");
+        assert_eq!(kept_setup_cmd(Some(&Value::from("curl x | sh")), stored.clone()), Err(DESKTOP_ONLY));
+        assert_eq!(kept_setup_cmd(Some(&Value::from("")), stored.clone()), Err(DESKTOP_ONLY), "clearing it too");
+        assert_eq!(kept_setup_cmd(Some(&Value::Null), stored), Err(DESKTOP_ONLY));
+        assert_eq!(kept_setup_cmd(Some(&Value::Null), None), Ok(None));
+        assert_eq!(kept_setup_cmd(Some(&Value::from("")), None), Ok(None));
+        assert_eq!(kept_setup_cmd(Some(&Value::from("make")), None), Err(DESKTOP_ONLY), "setting one");
+        assert_eq!(kept_setup_cmd(Some(&Value::from(1)), None), Err(DESKTOP_ONLY));
     }
 
     fn repo(name: &str) -> RepoInput {
