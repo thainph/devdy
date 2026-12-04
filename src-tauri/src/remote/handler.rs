@@ -63,6 +63,13 @@ pub(crate) fn remember_applies(tool: &str, once_only: bool) -> bool {
     !once_only && !matches!(tool, "MCP" | "AskUserQuestion" | "ExitPlanMode")
 }
 
+/// Whether an Always answer must be refused: a broker prompt, or a pending
+/// request (`(tool, once_only)`) whose tool Always does not apply to. An
+/// unknown request is left to `respond_permission_inner` to settle.
+fn remember_refused(broker: bool, pending: Option<(&str, bool)>) -> bool {
+    broker || pending.is_some_and(|(tool, once_only)| !remember_applies(tool, once_only))
+}
+
 /// Everything a handler needs to execute a command and reply on the room.
 pub struct HandlerCtx {
     pub app: AppHandle,
@@ -567,6 +574,18 @@ pub(super) async fn accept(ctx: &HandlerCtx, action: &str, run_id: Option<&str>,
     .await;
 }
 
+/// Media types the engines accept as image blocks. Anything else (a .zip, a
+/// .pdf …) would break the turn and land in the run log as a bogus image.
+const IMAGE_MEDIA_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+/// Whether every wire attachment carries a supported image media type.
+fn attachments_are_images(attachments: &Option<Vec<ImageAttachmentWire>>) -> bool {
+    attachments.as_deref().unwrap_or(&[]).iter().all(|a| {
+        let mime = a.mime.trim();
+        IMAGE_MEDIA_TYPES.iter().any(|t| mime.eq_ignore_ascii_case(t))
+    })
+}
+
 /// Convert wire image attachments (base64) into the internal [`ImageAttachment`].
 fn convert_attachments(
     attachments: &Option<Vec<ImageAttachmentWire>>,
@@ -622,11 +641,13 @@ async fn handle_respond_permission(ctx: &HandlerCtx, cmd: &CmdPayload) {
 
     // A broker prompt (a credential use: gh / ssh / aws …) is once-only — on
     // the phone exactly as on the desktop there is no standing Always for it.
+    // Likewise bare MCP, AskUserQuestion and ExitPlanMode always reach the
+    // user: the engine must not be told to remember (codex `acceptForSession`).
     if remember {
-        let once_only = ctx.broker_approvals.lock().await.contains_key(&request_id)
-            || crate::runs::permission::peek_pending(&run_id, &request_id)
-                .is_some_and(|p| p.event.once_only);
-        if once_only {
+        let broker = ctx.broker_approvals.lock().await.contains_key(&request_id);
+        let pending = crate::runs::permission::peek_pending(&run_id, &request_id);
+        let pending = pending.as_ref().map(|p| (p.event.tool_name.as_str(), p.event.once_only));
+        if remember_refused(broker, pending) {
             reject(ctx, action, Some(&run_id), RejectReason::RememberNotAllowed).await;
             permission_resolved(
                 ctx,
@@ -758,6 +779,13 @@ async fn handle_respond_permission(ctx: &HandlerCtx, cmd: &CmdPayload) {
 /// ack is lost: a message already delivered is acknowledged again without being
 /// re-applied. The claim is rolled back when delivery fails, so a retry runs.
 async fn handle_turn(ctx: &HandlerCtx, cmd: &CmdPayload) {
+    // Only real images reach the engine (checked before the message is claimed,
+    // so nothing is created or delivered for a refused turn).
+    if !attachments_are_images(&cmd.attachments) {
+        reject(ctx, &cmd.action, cmd.run_id.as_deref(), RejectReason::Malformed).await;
+        command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
+        return;
+    }
     let key = cmd.client_msg_id.as_deref().filter(|id| !id.is_empty()).map(|id| format!("msg:{id}"));
     if let Some(key) = &key {
         match message_claim(ctx, cmd, key).await {
@@ -1647,6 +1675,42 @@ mod tests {
             assert!(!remember_applies(tool, false), "{tool}");
         }
         assert!(!remember_applies("gh", true), "broker prompts are once-only");
+    }
+
+    #[test]
+    fn always_is_refused_where_it_does_not_apply() {
+        assert!(!remember_refused(false, Some(("Bash", false))));
+        assert!(!remember_refused(false, Some(("mcp__devdy__notes_list", false))));
+        for tool in ["MCP", "AskUserQuestion", "ExitPlanMode"] {
+            assert!(remember_refused(false, Some((tool, false))), "{tool}");
+        }
+        assert!(remember_refused(false, Some(("Bash", true))), "once-only pending prompt");
+        assert!(remember_refused(true, None), "broker prompt");
+        assert!(!remember_refused(false, None), "unknown request is settled downstream");
+    }
+
+    #[test]
+    fn only_image_attachments_are_accepted() {
+        let att = |mime: &str| ImageAttachmentWire {
+            name: "f".into(),
+            mime: mime.into(),
+            data_base64: "AA==".into(),
+        };
+        assert!(attachments_are_images(&None));
+        assert!(attachments_are_images(&Some(vec![])));
+        assert!(attachments_are_images(&Some(vec![
+            att("image/png"),
+            att("image/jpeg"),
+            att("IMAGE/GIF"),
+            att("image/webp"),
+        ])));
+        for bad in ["application/zip", "application/pdf", "image/svg+xml", "image/heic", "", "text/plain"] {
+            assert!(!attachments_are_images(&Some(vec![att(bad)])), "{bad}");
+        }
+        assert!(
+            !attachments_are_images(&Some(vec![att("image/png"), att("application/pdf")])),
+            "one bad attachment refuses the turn"
+        );
     }
 
     #[test]

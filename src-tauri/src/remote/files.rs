@@ -14,6 +14,11 @@
 //! - the file is opened once (final component not followed, never blocking)
 //!   and every check runs on that handle's real path, then the same handle is
 //!   read: a link swapped in between checks and read changes nothing;
+//! - an absolute path outside the project folders is refused as `outside`
+//!   before the filesystem is touched, and a missing path is `not_found` only
+//!   when it would lie inside them: existence outside is never revealed;
+//! - a regular file with more than one hard link is refused (another name may
+//!   sit outside the project);
 //! - read-only and bounded: text up to [`TEXT_MAX`] (longer is truncated),
 //!   images up to [`IMAGE_MAX`] as base64, other binaries are named, not sent.
 //!
@@ -70,12 +75,15 @@ impl ReadError {
 }
 
 /// Directories never read from, wherever they sit under the root.
-const BLOCKED_DIRS: [&str; 6] = [".git", ".ssh", ".gnupg", ".aws", ".azure", ".kube"];
+/// `.devdy` holds run logs (full transcripts) and per-run state; `.codex` the
+/// Codex CLI's config and auth.
+const BLOCKED_DIRS: [&str; 8] = [".git", ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".devdy", ".codex"];
 
 /// Whole file names that hold credentials.
-const BLOCKED_NAMES: [&str; 11] = [
+const BLOCKED_NAMES: [&str; 12] = [
     ".netrc",
     ".npmrc",
+    ".yarnrc.yml",
     ".pypirc",
     ".pgpass",
     ".htpasswd",
@@ -94,8 +102,15 @@ const BLOCKED_PREFIXES: [&str; 3] = ["terraform.tfstate", "kubeconfig", "secrets
 /// Name suffixes of credential files.
 const BLOCKED_SUFFIXES: [&str; 4] = [".tfstate", ".tfstate.backup", ".tfvars", ".tfvars.json"];
 
-/// A file name only secret inside a given directory: `(dir, name)`.
-const BLOCKED_IN_DIR: [(&str, &str); 2] = [(".claude", "settings.local.json"), (".docker", "config.json")];
+/// A file name only secret inside a given directory: `(dir, name)`. MCP
+/// configs and agent settings carry server env / headers (tokens).
+const BLOCKED_IN_DIR: [(&str, &str); 5] = [
+    (".claude", "settings.json"),
+    (".claude", "settings.local.json"),
+    (".docker", "config.json"),
+    (".vscode", "mcp.json"),
+    (".cursor", "mcp.json"),
+];
 
 /// Extensions of key / certificate / keychain files.
 const BLOCKED_EXTS: [&str; 11] = [
@@ -261,6 +276,39 @@ fn open_real(path: &Path) -> Result<(std::fs::File, PathBuf), ReadError> {
     Ok((file, real))
 }
 
+/// A path that could not be opened: `NotFound` only when what does exist of
+/// it (its deepest existing ancestor, links followed) lies inside a root and
+/// its last component is not a (dangling) link. Otherwise `Outside`, so a
+/// link inside the project can't be used to probe what exists beyond it.
+fn missing_or_outside(path: &Path, roots: &[PathBuf]) -> ReadError {
+    if path.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+        return ReadError::Outside;
+    }
+    let inside = path
+        .ancestors()
+        .skip(1)
+        .find_map(|a| a.canonicalize().ok())
+        .is_some_and(|real| roots.iter().any(|r| real.starts_with(r)));
+    if inside {
+        ReadError::NotFound
+    } else {
+        ReadError::Outside
+    }
+}
+
+/// A regular file with more than one name: another name (a hard link) may sit
+/// outside the project, so its content is not the project's to show.
+#[cfg(unix)]
+fn is_hard_linked(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.nlink() > 1
+}
+
+#[cfg(not(unix))]
+fn is_hard_linked(_meta: &std::fs::Metadata) -> bool {
+    false
+}
+
 /// Resolve `requested` against `roots` (the first is the base for relative
 /// paths), open it and confine what was opened. `roots` need not be canonical.
 pub fn resolve_confined(roots: &[PathBuf], requested: &str) -> Result<Resolved, ReadError> {
@@ -274,24 +322,27 @@ pub fn resolve_confined(roots: &[PathBuf], requested: &str) -> Result<Resolved, 
     if req.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(ReadError::Outside);
     }
-    let roots: Vec<PathBuf> = roots.iter().filter_map(|r| r.canonicalize().ok()).collect();
+    // Each usable root as given and canonical: an absolute path may name the
+    // project either way (`/tmp/x` vs `/private/tmp/x` on macOS).
+    let pairs: Vec<(&PathBuf, PathBuf)> = roots
+        .iter()
+        .filter_map(|r| r.canonicalize().ok().map(|c| (r, c)))
+        .collect();
+    let lexical: Vec<&Path> = pairs.iter().flat_map(|(r, c)| [r.as_path(), c.as_path()]).collect();
+    let roots: Vec<PathBuf> = pairs.iter().map(|(_, c)| c.clone()).collect();
     let base = roots.first().ok_or(ReadError::NotFound)?;
 
     // The name as asked: a `.env` symlink pointing at something innocent is
-    // still refused, as is a relative path through `.git/`.
+    // still refused, as is a relative path through `.git/`. An absolute path
+    // that does not name a project folder is refused before anything is
+    // touched, so whether it exists is never revealed.
     if req.is_absolute() {
-        let tail = roots.iter().find_map(|r| req.strip_prefix(r).ok());
-        match tail {
-            Some(t) if any_blocked(t) => return Err(ReadError::Blocked),
-            Some(_) => {}
-            None => {
-                if req
-                    .file_name()
-                    .is_some_and(|n| is_blocked_name(&n.to_string_lossy()))
-                {
-                    return Err(ReadError::Blocked);
-                }
-            }
+        let tail = lexical
+            .iter()
+            .find_map(|r| req.strip_prefix(r).ok())
+            .ok_or(ReadError::Outside)?;
+        if any_blocked(tail) {
+            return Err(ReadError::Blocked);
         }
     } else if any_blocked(req) {
         return Err(ReadError::Blocked);
@@ -304,7 +355,10 @@ pub fn resolve_confined(roots: &[PathBuf], requested: &str) -> Result<Resolved, 
     };
     // Everything below is about the open handle, not the path: intermediate
     // links are covered by the handle's real path.
-    let (file, abs) = open_real(&joined)?;
+    let (file, abs) = open_real(&joined).map_err(|e| match e {
+        ReadError::NotFound => missing_or_outside(&joined, &roots),
+        e => e,
+    })?;
     // The most specific root first (the worktree sits inside the project).
     let root = roots
         .iter()
@@ -317,8 +371,12 @@ pub fn resolve_confined(roots: &[PathBuf], requested: &str) -> Result<Resolved, 
         return Err(ReadError::Blocked);
     }
     // A FIFO, socket or device opened without blocking is refused here.
-    if !file.metadata().map_err(|_| ReadError::Failed)?.is_file() {
+    let meta = file.metadata().map_err(|_| ReadError::Failed)?;
+    if !meta.is_file() {
         return Err(ReadError::NotAFile);
+    }
+    if is_hard_linked(&meta) {
+        return Err(ReadError::Blocked);
     }
     Ok(Resolved {
         rel: rel.to_string_lossy().replace('\\', "/"),
@@ -861,13 +919,32 @@ mod tests {
             "secrets",
             "config/secrets.yaml",
             "config/Secrets.toml",
+            ".devdy/runs/abc.log",
+            "pkg/.Devdy/config.json",
+            ".yarnrc.yml",
+            "web/.YarnRC.yml",
+            ".codex/config.toml",
+            ".codex/auth.json",
+            ".vscode/mcp.json",
+            "app/.Cursor/MCP.json",
+            ".cursor/mcp.json",
+            ".claude/settings.json",
+            ".claude/settings.local.json",
         ] {
             assert!(any_blocked(Path::new(p)), "{p}");
         }
         for p in [
             "src/main.rs",
-            ".claude/settings.json",
             "settings.local.json",
+            "settings.json",
+            "mcp.json",
+            "docs/mcp.json",
+            ".vscode/settings.json",
+            ".cursor/rules/a.md",
+            ".claude/agents/x.md",
+            "devdy/runs/a.log",
+            ".yarnrc",
+            "codex/config.toml",
             "config.json",
             "docker/config.json",
             "infra/main.tf",
@@ -884,6 +961,60 @@ mod tests {
         ] {
             assert!(!any_blocked(Path::new(p)), "{p}");
         }
+    }
+
+    #[test]
+    fn outside_paths_never_reveal_whether_they_exist() {
+        let t = Tree::new("probe");
+        let existing = t.base.join("outside/secret.txt");
+        let missing = t.base.join("outside/nothing-here.txt");
+        for p in [&existing, &missing] {
+            assert_eq!(
+                resolve_confined(&t.roots(), p.to_str().unwrap()),
+                Err(ReadError::Outside),
+                "{}",
+                p.display()
+            );
+        }
+        assert_eq!(resolve_confined(&t.roots(), "/no/such/dir/file"), Err(ReadError::Outside));
+        // A secret-looking name outside is just as outside.
+        assert_eq!(resolve_confined(&t.roots(), "/no/such/.ssh/id_rsa"), Err(ReadError::Outside));
+        // Missing inside the project, by relative or absolute path (as given
+        // or canonical): still `not_found`.
+        assert_eq!(resolve_confined(&t.roots(), "src/missing.rs"), Err(ReadError::NotFound));
+        assert_eq!(resolve_confined(&t.roots(), "nodir/missing.rs"), Err(ReadError::NotFound));
+        for root in [t.root(), t.root().canonicalize().unwrap()] {
+            let abs = root.join("src/missing.rs");
+            assert_eq!(
+                resolve_confined(&t.roots(), abs.to_str().unwrap()),
+                Err(ReadError::NotFound),
+                "{}",
+                abs.display()
+            );
+            let ok = root.join("src/main.rs");
+            assert!(resolve_confined(&t.roots(), ok.to_str().unwrap()).is_ok());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_inside_cannot_probe_outside() {
+        use std::os::unix::fs::symlink;
+        let t = Tree::new("probe-link");
+        symlink(t.base.join("outside"), t.root().join("outdir")).unwrap();
+        symlink(t.base.join("outside/gone.txt"), t.root().join("dangling.txt")).unwrap();
+        for p in ["outdir/secret.txt", "outdir/nothing.txt", "outdir/a/b.txt", "dangling.txt"] {
+            assert_eq!(resolve_confined(&t.roots(), p), Err(ReadError::Outside), "{p}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hard_linked_files_are_refused() {
+        let t = Tree::new("hardlink");
+        fs::hard_link(t.base.join("outside/secret.txt"), t.root().join("innocent.txt")).unwrap();
+        assert_eq!(resolve_confined(&t.roots(), "innocent.txt"), Err(ReadError::Blocked));
+        assert!(resolve_confined(&t.roots(), "src/main.rs").is_ok());
     }
 
     #[cfg(unix)]
