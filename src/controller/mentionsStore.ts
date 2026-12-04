@@ -14,11 +14,18 @@ import {
   mentionMutesListCmd,
   mentionSetCategoryCmd,
   mentionUnmuteCmd,
+  mentionPromptGetCmd,
+  mentionPromptSetCmd,
+  mentionsSetAiTriageCmd,
+  mentionsSetLookbackCmd,
+  type AccountErrorInfo,
   type CmdPayload,
+  type InboxPromptChoice,
   type MentionInfo,
   type MentionMuteInfo,
   type StreamPayload,
 } from './protocol.ts'
+import { ackPromise, type PromptConfigInfo } from './prStore.ts'
 
 /** `ControllerConnection.sendCommand`; false when the room is not live. */
 export type SendCommand = (cmd: CmdPayload, onAck?: CommandAckHandler) => boolean
@@ -43,6 +50,14 @@ export interface MentionState {
   /** Muted threads / repos, newest first; null until `mention_mutes_list`
    * answers (host feature `mention_actions`). */
   mutes: MentionMuteInfo[] | null
+  /** Why each failed account failed, as codes (host feature `inbox_settings`). */
+  accountErrors: AccountErrorInfo[]
+  /** How many days back mentions are looked at; null from older Hosts. */
+  lookbackDays: number | null
+  /** Background AI sorting; null from older Hosts. */
+  aiTriage: boolean | null
+  /** The "Check with AI" prompt as its editor shows it, once asked for. */
+  prompt: PromptConfigInfo | null
 }
 
 export function createMentionsStore(send: SendCommand, describeError: (reason: string | null) => string) {
@@ -56,9 +71,17 @@ export function createMentionsStore(send: SendCommand, describeError: (reason: s
     busy: {},
     error: null,
     mutes: null,
+    accountErrors: [],
+    lookbackDays: null,
+    aiTriage: null,
+    prompt: null,
   })
 
   function apply(p: StreamPayload): void {
+    if (p.kind === 'inbox_prompt') {
+      if (p.prompt_kind === 'check') state.prompt = { saved_prompt_id: p.saved_prompt_id, prompt: p.prompt }
+      return
+    }
     if (p.kind === 'mention_mutes') {
       state.mutes = p.mutes
       return
@@ -70,6 +93,9 @@ export function createMentionsStore(send: SendCommand, describeError: (reason: s
     state.failedAccounts = p.failed_accounts
     state.fetchError = p.error
     state.loadFailed = false
+    state.accountErrors = p.account_errors
+    state.lookbackDays = p.lookback_days
+    state.aiTriage = p.ai_triage
   }
 
   function read(cmd: CmdPayload): void {
@@ -171,6 +197,43 @@ export function createMentionsStore(send: SendCommand, describeError: (reason: s
     send(mentionMutesListCmd())
   }
 
+  /** Change how many days back to look (the Host re-fetches); rejects with
+   * the refusal in words. */
+  async function setLookbackDays(days: number): Promise<void> {
+    const prev = state.lookbackDays
+    state.lookbackDays = days
+    try {
+      await ackPromise(send, mentionsSetLookbackCmd(days), describeError)
+    } catch (e) {
+      state.lookbackDays = prev
+      throw e
+    }
+  }
+
+  /** Turn the background AI sorting on / off. */
+  async function setAiTriage(enabled: boolean): Promise<void> {
+    const prev = state.aiTriage
+    state.aiTriage = enabled
+    try {
+      await ackPromise(send, mentionsSetAiTriageCmd(enabled), describeError)
+    } catch (e) {
+      state.aiTriage = prev
+      throw e
+    }
+  }
+
+  /** The check prompt as its editor shows it. */
+  async function loadPrompt(): Promise<PromptConfigInfo> {
+    await ackPromise(send, mentionPromptGetCmd(), describeError)
+    if (!state.prompt) throw new Error(describeError(null))
+    return state.prompt
+  }
+
+  /** Save the check prompt: a saved prompt's id, or custom text (blank = the default). */
+  function savePrompt(choice: InboxPromptChoice): Promise<void> {
+    return ackPromise(send, mentionPromptSetCmd(choice), describeError)
+  }
+
   /** After a reconnect: re-fetch if the tab has been opened. */
   function reload(): void {
     if (state.items !== null || state.loadFailed) load()
@@ -190,11 +253,15 @@ export function createMentionsStore(send: SendCommand, describeError: (reason: s
     state.busy = {}
     state.error = null
     state.mutes = null
+    state.accountErrors = []
+    state.lookbackDays = null
+    state.aiTriage = null
+    state.prompt = null
   }
 
   return {
     state, apply, load, refresh, checkStart, dismiss, markRead, setCategory, mute, unmute, loadMutes,
-    reload, clearError, reset,
+    reload, clearError, reset, setLookbackDays, setAiTriage, loadPrompt, savePrompt,
   }
 }
 

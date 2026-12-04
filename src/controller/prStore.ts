@@ -13,9 +13,14 @@ import type { CommandAckHandler } from './connection'
 import {
   prInboxListCmd,
   prInboxRefreshCmd,
+  prInboxSetPollCmd,
+  prPromptGetCmd,
+  prPromptSetCmd,
   prReviewAgainCmd,
   prReviewStartCmd,
   type CmdPayload,
+  type GithubAccountInfo,
+  type InboxPromptChoice,
   type PrInboxInfo,
   type StreamPayload,
 } from './protocol.ts'
@@ -47,6 +52,40 @@ export interface PrState {
   /** The last refused review action's raw code (`connection_lost` …); null
    * once one is accepted. Lets a batch tell a dropped link from a refusal. */
   lastCode: string | null
+  /** The configured GitHub accounts, oldest first (host feature
+   * `inbox_settings`; empty from older Hosts). */
+  accounts: GithubAccountInfo[]
+  /** The background check interval (minutes, 0 = off); null until known. */
+  pollMinutes: number | null
+  /** The review prompts as their editor shows them, once asked for. */
+  prompts: Partial<Record<PrPromptName, PromptConfigInfo>>
+}
+
+export type PrPromptName = 'review' | 'rereview'
+
+/** A configurable prompt as its editor shows it. */
+export interface PromptConfigInfo {
+  saved_prompt_id: string | null
+  prompt: string
+}
+
+/**
+ * Send `cmd` and settle with its ack: resolves once accepted, rejects with
+ * the refusal in words (frames the Host sends before its ack have already
+ * been applied by then).
+ */
+export function ackPromise(
+  send: SendCommand,
+  cmd: CmdPayload,
+  describeError: (reason: string | null) => string,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const sent = send(cmd, (accepted, reason) => {
+      if (accepted) resolve()
+      else reject(new Error(describeError(reason ?? null)))
+    })
+    if (!sent) reject(new Error(describeError('not_connected')))
+  })
 }
 
 export function createPrStore(send: SendCommand, describeError: (reason: string | null) => string) {
@@ -61,9 +100,18 @@ export function createPrStore(send: SendCommand, describeError: (reason: string 
     busy: {},
     error: null,
     lastCode: null,
+    accounts: [],
+    pollMinutes: null,
+    prompts: {},
   })
 
   function apply(p: StreamPayload): void {
+    if (p.kind === 'inbox_prompt') {
+      if (p.prompt_kind !== 'check') {
+        state.prompts[p.prompt_kind] = { saved_prompt_id: p.saved_prompt_id, prompt: p.prompt }
+      }
+      return
+    }
     if (p.kind !== 'pr_inbox') return
     state.items = p.items
     state.reviewedElsewhere = p.reviewed_elsewhere
@@ -72,6 +120,8 @@ export function createPrStore(send: SendCommand, describeError: (reason: string 
     state.failedAccounts = p.failed_accounts
     state.fetchError = p.error
     state.loadFailed = false
+    state.accounts = p.accounts
+    state.pollMinutes = p.poll_minutes
   }
 
   function read(cmd: CmdPayload): void {
@@ -130,6 +180,32 @@ export function createPrStore(send: SendCommand, describeError: (reason: string 
     return act(key, prReviewAgainCmd(key))
   }
 
+  /** Change the background check interval; rejects with the refusal in words. */
+  async function setPollMinutes(minutes: number): Promise<void> {
+    const prev = state.pollMinutes
+    state.pollMinutes = minutes
+    try {
+      await ackPromise(send, prInboxSetPollCmd(minutes), describeError)
+    } catch (e) {
+      state.pollMinutes = prev
+      throw e
+    }
+  }
+
+  /** A review prompt as its editor shows it (asked of the Host each time:
+   * the desktop or another device may have changed it). */
+  async function loadPrompt(kind: PrPromptName): Promise<PromptConfigInfo> {
+    await ackPromise(send, prPromptGetCmd(kind), describeError)
+    const config = state.prompts[kind]
+    if (!config) throw new Error(describeError(null))
+    return config
+  }
+
+  /** Save a review prompt: a saved prompt's id, or custom text (blank = the default). */
+  function savePrompt(kind: PrPromptName, choice: InboxPromptChoice): Promise<void> {
+    return ackPromise(send, prPromptSetCmd(kind, choice), describeError)
+  }
+
   /** After a reconnect: re-fetch if the tab has been opened. */
   function reload(): void {
     if (state.items !== null || state.loadFailed) load()
@@ -150,9 +226,14 @@ export function createPrStore(send: SendCommand, describeError: (reason: string 
     state.busy = {}
     state.error = null
     state.lastCode = null
+    state.accounts = []
+    state.pollMinutes = null
+    state.prompts = {}
   }
 
-  return { state, apply, load, refresh, review, reviewAgain, reload, clearError, reset }
+  return {
+    state, apply, load, refresh, review, reviewAgain, reload, clearError, reset, setPollMinutes, loadPrompt, savePrompt,
+  }
 }
 
 export type PrStore = ReturnType<typeof createPrStore>

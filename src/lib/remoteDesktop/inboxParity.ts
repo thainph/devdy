@@ -5,7 +5,15 @@
 // node:test runs it.
 import type { PrInboxItem } from '@/stores/prInbox'
 import { PR_GROUP_BY_OPTIONS, type PrGroupBy } from '../prInboxGrouping.ts'
-import { canReReview, normalizeLogin, sanitizeBotLogins, sanitizeFilters, type PrFilters } from '../prInboxFilters.ts'
+import {
+  canReReview,
+  makeAccountTone,
+  makeBotPredicate,
+  normalizeLogin,
+  sanitizeBotLogins,
+  sanitizeFilters,
+  type PrFilters,
+} from '../prInboxFilters.ts'
 import {
   categoryOf,
   MENTION_CATEGORIES,
@@ -156,4 +164,67 @@ export function readMentionPrefs(raw: unknown): MentionViewPrefs {
     tab: (MENTION_CATEGORIES as unknown[]).includes(o.tab) ? (o.tab as MentionCategory) : 'reply',
     filters: sanitizeMentionFilters(o.filters),
   }
+}
+
+// ── Accounts, badge, fetch errors ─────────────────────────────────────────────
+
+/** A configured GitHub account as the Host sends it (label + can fetch). */
+export interface WireGithubAccount {
+  label: string
+  usable: boolean
+}
+
+/** The configured accounts in the shape the desktop's account helpers
+ * (`effectiveAccountCount`, `makeAccountTone`) read: the label stands in for
+ * the id, the Host's order (oldest first) for `created_at`. */
+export function configuredAccounts(accounts: readonly WireGithubAccount[]): {
+  id: string
+  created_at: string
+  username: string | null
+  has_pat: boolean
+}[] {
+  return accounts.map((a, i) => ({
+    id: a.label,
+    created_at: String(i).padStart(6, '0'),
+    username: a.usable ? a.label : null,
+    has_pat: a.usable,
+  }))
+}
+
+/** The account dot colour of a mention card, as on the desktop (by the
+ * account's place in the configured list). Cards name their account by id;
+ * the label the card carries finds its place. */
+export function mentionAccountTone(
+  accounts: readonly WireGithubAccount[],
+  items: readonly Pick<MentionItem, 'account_id' | 'account_label'>[],
+): (accountId: string) => string {
+  const tone = makeAccountTone(configuredAccounts(accounts))
+  const labels = new Map(items.map(i => [i.account_id, i.account_label]))
+  return accountId => tone(labels.get(accountId) ?? accountId)
+}
+
+/** The sidebar's PR Inbox badge, by the desktop store's `pendingCount` rule:
+ * the PRs the inbox shows — those reviewed with another account only while
+ * not hidden, bot PRs not while hidden. */
+export function prBadgeCount(
+  items: readonly PrInboxItem[],
+  reviewedElsewhere: readonly PrInboxItem[],
+  prefs: Pick<PrViewPrefs, 'hideBots' | 'hideReviewedElsewhere' | 'botLogins'>,
+): number {
+  const shown = prefs.hideReviewedElsewhere ? items : [...items, ...reviewedElsewhere]
+  if (!prefs.hideBots) return shown.length
+  const isBot = makeBotPredicate(prefs.botLogins)
+  return shown.filter(i => !isBot(i)).length
+}
+
+/** The i18n key of a failed fetch's code (the Host never sends the error text). */
+export function fetchErrorKey(scope: 'prs' | 'mentions', code: string | null): string | null {
+  if (!code) return null
+  return `controller.${scope}.fetchFailed`
+}
+
+/** The i18n key for why one account's fetch failed. */
+export function accountErrorKey(code: string): string {
+  const known = ['auth', 'forbidden', 'rate_limited', 'timeout', 'network']
+  return `githubMentions.accountError.${known.includes(code) ? code : 'failed'}`
 }

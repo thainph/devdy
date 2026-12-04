@@ -697,6 +697,39 @@ export interface PrInboxKind {
   /** PRs already reviewed with another of the user's accounts, never in
    * `items` (host feature `pr_reviewed_elsewhere`; empty from older Hosts). */
   reviewed_elsewhere: PrInboxInfo[]
+  /** The configured GitHub accounts, oldest first — label and whether it can
+   * fetch, never an id or token (host feature `inbox_settings`; empty from
+   * older Hosts). */
+  accounts: GithubAccountInfo[]
+  /** Background check interval in minutes, 0 = off; null from older Hosts. */
+  poll_minutes: number | null
+}
+
+/** A configured GitHub account as the Controller sees it. */
+export interface GithubAccountInfo {
+  label: string
+  /** A validated login and a stored token: it can fetch. */
+  usable: boolean
+}
+
+/** Why one account's fetch failed (`auth` | `forbidden` | `rate_limited` |
+ * `timeout` | `network` | `failed`). */
+export interface AccountErrorInfo {
+  account_label: string
+  code: string
+}
+
+/** `review` / `rereview` (PR inbox) or `check` (mentions). */
+export type InboxPromptName = 'review' | 'rereview' | 'check'
+
+/** A configurable inbox prompt as its editor shows it (host feature
+ * `inbox_settings`): pushed on `pr_prompt_get` / `mention_prompt_get` and
+ * after a save. */
+export interface InboxPromptKind {
+  kind: 'inbox_prompt'
+  prompt_kind: InboxPromptName
+  saved_prompt_id: string | null
+  prompt: string
 }
 
 // ══ region: runtime / processes (T3) ════════════════════════════════════════
@@ -856,6 +889,13 @@ export interface MentionInfo {
   reason?: string
   /** G14: URL of the trigger comment; use over `html_url` to open the anchor. */
   trigger_url?: string
+  // ---- host feature `inbox_settings` (absent from older Hosts) ----
+  /** Avatar of the comment's author. */
+  trigger_avatar_url?: string
+  /** When the trigger comment was written. */
+  mentioned_at?: string
+  /** When the user answered. */
+  answered_at?: string
 }
 
 /** The GitHub mentions list ({@link FEATURE_MENTIONS}). */
@@ -866,6 +906,12 @@ export interface MentionListKind {
   refreshing: boolean
   failed_accounts: string[]
   error: string | null
+  /** Why each failed account failed (host feature `inbox_settings`). */
+  account_errors: AccountErrorInfo[]
+  /** How many days back mentions are looked at; null from older Hosts. */
+  lookback_days: number | null
+  /** Background AI sorting is on; null from older Hosts. */
+  ai_triage: boolean | null
 }
 
 /** One muted mention thread / repo ("Not interested"). */
@@ -1072,6 +1118,7 @@ export type StreamPayload =
   | RadarKind
   | MentionListKind
   | MentionMutesKind
+  | InboxPromptKind
   | SlackThreadListKind
   | SlackThreadDetailKind
   | LinkedRunsKind
@@ -1433,6 +1480,12 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
               const pr = toPrInboxInfo(i)
               return pr ? [pr] : []
             }),
+            accounts: (Array.isArray(o.accounts) ? (o.accounts as unknown[]) : []).flatMap((a) => {
+              if (!a || typeof a !== 'object') return []
+              const r = a as Record<string, unknown>
+              return typeof r.label === 'string' ? [{ label: r.label, usable: r.usable === true }] : []
+            }),
+            poll_minutes: typeof o.poll_minutes === 'number' ? o.poll_minutes : null,
           }
         : null
     case 'conductor_workers':
@@ -1512,6 +1565,24 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
               ? o.failed_accounts.filter((a): a is string => typeof a === 'string')
               : [],
             error: typeof o.error === 'string' ? o.error : null,
+            account_errors: (Array.isArray(o.account_errors) ? (o.account_errors as unknown[]) : []).flatMap((e) => {
+              if (!e || typeof e !== 'object') return []
+              const r = e as Record<string, unknown>
+              return typeof r.account_label === 'string' && typeof r.code === 'string'
+                ? [{ account_label: r.account_label, code: r.code }]
+                : []
+            }),
+            lookback_days: typeof o.lookback_days === 'number' ? o.lookback_days : null,
+            ai_triage: typeof o.ai_triage === 'boolean' ? o.ai_triage : null,
+          }
+        : null
+    case 'inbox_prompt':
+      return (o.prompt_kind === 'review' || o.prompt_kind === 'rereview' || o.prompt_kind === 'check') && typeof o.prompt === 'string'
+        ? {
+            kind: 'inbox_prompt',
+            prompt_kind: o.prompt_kind,
+            saved_prompt_id: optStr(o.saved_prompt_id),
+            prompt: o.prompt,
           }
         : null
     case 'mention_mutes':
@@ -1675,6 +1746,9 @@ function toMentionInfo(v: unknown): MentionInfo | null {
     newer_comments: typeof o.newer_comments === 'number' ? o.newer_comments : undefined,
     reason: typeof o.reason === 'string' ? o.reason : undefined,
     trigger_url: typeof o.trigger_url === 'string' ? o.trigger_url : undefined,
+    trigger_avatar_url: typeof o.trigger_avatar_url === 'string' ? o.trigger_avatar_url : undefined,
+    mentioned_at: typeof o.mentioned_at === 'string' ? o.mentioned_at : undefined,
+    answered_at: typeof o.answered_at === 'string' ? o.answered_at : undefined,
   }
 }
 
@@ -2016,7 +2090,15 @@ export type PushAction =
   | 'push_events_set'
 
 /** PR inbox (a Controller that advertised FEATURE_PR). Owner: T4. */
-export type PrAction = 'pr_inbox_list' | 'pr_inbox_refresh' | 'pr_review_start' | 'pr_review_again'
+export type PrAction =
+  | 'pr_inbox_list'
+  | 'pr_inbox_refresh'
+  | 'pr_review_start'
+  | 'pr_review_again'
+  // Settings (host feature `inbox_settings`).
+  | 'pr_inbox_set_poll'
+  | 'pr_prompt_get'
+  | 'pr_prompt_set'
 
 /** A conductor's workers (host feature `conductor_workers`). */
 export type ConductorAction = 'conductor_workers_list' | 'conductor_worker_cancel' | 'conductor_set_max_workers'
@@ -2045,6 +2127,11 @@ export type MentionsAction =
   | 'mention_mute'
   | 'mention_unmute'
   | 'mention_mutes_list'
+  // Settings (host feature `inbox_settings`).
+  | 'mentions_set_lookback'
+  | 'mentions_set_ai_triage'
+  | 'mention_prompt_get'
+  | 'mention_prompt_set'
 
 /** Slack Threads (a Controller that advertised FEATURE_SLACK). Owner: T5. */
 export type SlackAction =
@@ -2182,6 +2269,15 @@ export interface CmdPayload {
   category?: 'reply' | 'fyi' | 'done' | 'auto'
   /** `mention_mute` / `mention_unmute`. */
   scope?: 'thread' | 'repo'
+  // ---- Inbox settings (host feature `inbox_settings`) ----
+  /** `pr_prompt_get` / `pr_prompt_set`. */
+  prompt_kind?: 'review' | 'rereview'
+  /** `pr_prompt_set` / `mention_prompt_set`: link this saved prompt (else `text`). */
+  saved_prompt_id?: string
+  /** `pr_inbox_set_poll`: minutes, 0 = off. */
+  minutes?: number
+  /** `mentions_set_lookback`. */
+  days?: number
   /** `conductor_set_max_workers`: the new worker cap (the Host clamps it). */
   max_workers?: number
   /** `read_project_file`: the file to open (relative to the run's working
@@ -2305,6 +2401,11 @@ export const FEATURE_MENTION_ACTIONS = 'mention_actions'
  * another account), for the "hide reviewed elsewhere" switch. */
 export const FEATURE_PR_REVIEWED_ELSEWHERE = 'pr_reviewed_elsewhere'
 
+/** Host only: the inbox settings of Filter & display (PR background check,
+ * review prompts, mentions lookback / AI sorting / check prompt), the account
+ * list and the mention cards' times. */
+export const FEATURE_INBOX_SETTINGS = 'inbox_settings'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
@@ -2331,6 +2432,7 @@ export type HostFeature =
   | 'linked_sessions'
   | 'mention_actions'
   | 'pr_reviewed_elsewhere'
+  | 'inbox_settings'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -2689,6 +2791,30 @@ export function prReviewAgainCmd(key: string): CmdPayload {
   return { kind: 'cmd', action: 'pr_review_again', item_id: key }
 }
 
+/** `pr_inbox_set_poll` — the background check interval (0 = off); a fresh
+ * `pr_inbox` carrying it follows. */
+export function prInboxSetPollCmd(minutes: number): CmdPayload {
+  return { kind: 'cmd', action: 'pr_inbox_set_poll', minutes }
+}
+
+/** `pr_prompt_get` — answered with an {@link InboxPromptKind}. */
+export function prPromptGetCmd(kind: 'review' | 'rereview'): CmdPayload {
+  return { kind: 'cmd', action: 'pr_prompt_get', prompt_kind: kind }
+}
+
+/** `pr_prompt_set` — link a saved prompt, or store the custom text (blank =
+ * the default); the saved state is pushed back. */
+export function prPromptSetCmd(kind: 'review' | 'rereview', choice: InboxPromptChoice): CmdPayload {
+  return { kind: 'cmd', action: 'pr_prompt_set', prompt_kind: kind, ...promptChoiceFields(choice) }
+}
+
+/** What a prompt editor saves: a saved prompt's id, or custom text. */
+export type InboxPromptChoice = { savedPromptId: string } | { text: string }
+
+function promptChoiceFields(choice: InboxPromptChoice): Pick<CmdPayload, 'saved_prompt_id' | 'text'> {
+  return 'savedPromptId' in choice ? { saved_prompt_id: choice.savedPromptId } : { text: choice.text }
+}
+
 // ══ region: mentions commands (T4) ══════════════════════════════════════════
 // GitHub Mentions commands ({@link FEATURE_MENTIONS}).
 
@@ -2735,6 +2861,26 @@ export function mentionUnmuteCmd(scope: 'thread' | 'repo', target: string): CmdP
 /** `mention_mutes_list` — answered with a {@link MentionMutesKind}. */
 export function mentionMutesListCmd(): CmdPayload {
   return { kind: 'cmd', action: 'mention_mutes_list' }
+}
+
+/** `mentions_set_lookback` — how many days back to look; the Host re-fetches. */
+export function mentionsSetLookbackCmd(days: number): CmdPayload {
+  return { kind: 'cmd', action: 'mentions_set_lookback', days }
+}
+
+/** `mentions_set_ai_triage` — background AI sorting on / off. */
+export function mentionsSetAiTriageCmd(enabled: boolean): CmdPayload {
+  return { kind: 'cmd', action: 'mentions_set_ai_triage', enabled }
+}
+
+/** `mention_prompt_get` — answered with an {@link InboxPromptKind}. */
+export function mentionPromptGetCmd(): CmdPayload {
+  return { kind: 'cmd', action: 'mention_prompt_get' }
+}
+
+/** `mention_prompt_set` — like {@link prPromptSetCmd}, for the check prompt. */
+export function mentionPromptSetCmd(choice: InboxPromptChoice): CmdPayload {
+  return { kind: 'cmd', action: 'mention_prompt_set', ...promptChoiceFields(choice) }
 }
 
 // ══ region: slack commands (T5) ═════════════════════════════════════════════
