@@ -206,7 +206,7 @@ async fn resolve_base_branch(project: &Path, configured: Option<String>) -> Resu
 
 /// Keep `.devdy/` out of the project's `git status` (worktrees would otherwise show
 /// up as untracked nested repos). Uses the repo-local exclude file, never .gitignore.
-async fn ensure_devdy_excluded(project: &Path) {
+pub(crate) async fn ensure_devdy_excluded(project: &Path) {
     if git(project, &["check-ignore", "-q", WORKTREES_DIR], local_git()).await.is_ok() {
         return;
     }

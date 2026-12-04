@@ -259,7 +259,7 @@ async fn connect_once(
 ) -> ConnectOutcome {
     let dial = tokio::time::timeout(
         CONNECT_TIMEOUT,
-        tokio_tungstenite::connect_async(&config.relay_url),
+        tokio_tungstenite::connect_async_with_config(&config.relay_url, Some(crate::remote::ws_config()), false),
     );
     let ws = tokio::select! {
         _ = stop.changed() => return ConnectOutcome::Stopped,

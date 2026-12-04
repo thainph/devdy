@@ -63,6 +63,21 @@ use std::sync::Arc;
 use tauri::AppHandle;
 use tokio::sync::Mutex as TokioMutex;
 
+/// Largest WebSocket message (and frame) the Host accepts from the relay: the
+/// relay's own default (`RELAY_MAX_MESSAGE_BYTES`, relay/src/config.rs).
+/// tungstenite's client default frame is 16 MiB, under what the relay passes
+/// on (a 10 MiB image turn is ~18 MiB sealed), so it is set explicitly.
+pub const MAX_WS_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
+
+/// The Host's WebSocket limits, matching the relay's.
+pub fn ws_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+    tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+        max_message_size: Some(MAX_WS_MESSAGE_BYTES),
+        max_frame_size: Some(MAX_WS_MESSAGE_BYTES),
+        ..Default::default()
+    }
+}
+
 /// Runs whose live transcript the Controller is currently streaming.
 ///
 /// Shared between the command handler (which mutates it on `open_run` /
