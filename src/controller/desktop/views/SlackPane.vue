@@ -83,7 +83,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 w-full overflow-hidden">
+  <div class="flex h-full min-h-0 w-full overflow-hidden" data-pane-key="slack">
     <SlackSidebar
       v-model:search="search"
       v-model:view="listView"
