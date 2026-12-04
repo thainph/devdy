@@ -13,7 +13,10 @@
 
 use crate::commands::project_git_accounts::{self as git_accounts, Provider};
 use crate::commands::{claude_accounts, mcp, notes, projects, rules, settings, todos, vps_servers};
+use crate::commands::focus::to_rfc;
 use crate::db::Db;
+use crate::focus::score::{effective_due, WorkHours};
+use crate::focus::settings as focus_settings;
 use crate::item_links::{self, ItemKind};
 use crate::remote::command::{MessageClaim, RejectReason};
 use crate::remote::handler::{
@@ -268,7 +271,13 @@ impl ToggleKind {
 
 // ---- Wire mapping ------------------------------------------------------------
 
-fn todo_info(t: todos::Todo) -> TodoInfo {
+/// One todo for the wire; `effective_due` from the Host's working hours, in
+/// `tz` (the Host's local zone).
+fn todo_info<Tz: chrono::TimeZone>(t: todos::Todo, wh: &WorkHours, tz: &Tz) -> TodoInfo
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let effective_due = effective_due(t.due_date.as_deref(), t.due_time.as_deref(), wh).map(|d| to_rfc(d, tz));
     TodoInfo {
         id: t.id,
         text: t.text,
@@ -278,6 +287,12 @@ fn todo_info(t: todos::Todo) -> TodoInfo {
         due_time: t.due_time,
         created_at: t.created_at,
         completed_at: t.completed_at,
+        status: Some(t.status),
+        priority: Some(t.priority),
+        estimate_min: t.estimate_min,
+        snoozed_until: t.snoozed_until,
+        effective_due,
+        linked_run_count: t.linked_run_count,
     }
 }
 
@@ -289,6 +304,8 @@ pub fn note_summary(n: notes::Note) -> NoteSummary {
         title: n.title,
         project_id: n.project_id,
         updated_at: n.updated_at,
+        created_at: Some(n.created_at),
+        linked_run_count: n.linked_run_count,
     }
 }
 
@@ -299,6 +316,8 @@ fn note_info(n: notes::Note) -> NoteInfo {
         content: n.content,
         project_id: n.project_id,
         updated_at: n.updated_at,
+        created_at: Some(n.created_at),
+        linked_run_count: n.linked_run_count,
     }
 }
 
@@ -536,10 +555,16 @@ async fn require_project(ctx: &HandlerCtx, project_id: Option<&str>) -> DataResu
 
 async fn send_todo_list(ctx: &HandlerCtx) -> DataResult {
     let list = todos::load_todos(&ctx.db).await.map_err(Failure::Failed)?;
+    // Unreadable settings fall back to the default working day.
+    let wh = focus_settings::load(&ctx.db)
+        .await
+        .map(|s| s.work_hours())
+        .unwrap_or_default();
+    let tz = chrono::Local;
     send_payload(
         ctx,
         StreamPayload::TodoList {
-            todos: list.into_iter().map(todo_info).collect(),
+            todos: list.into_iter().map(|t| todo_info(t, &wh, &tz)).collect(),
         },
     )
     .await;
@@ -569,9 +594,11 @@ async fn todo_add(ctx: &HandlerCtx, cmd: &CmdPayload) -> DataResult {
     let (due_time, priority, estimate_min) = new_todo_focus(cmd, due_date.is_some())?;
     let source_url = source_url(cmd.source_url.as_deref())?;
     require_project(ctx, project_id.as_deref()).await?;
+    let run_id = capture_run(ctx, cmd, project_id.as_deref()).await?;
     let input = todos::NewTodo {
         text: text.to_string(),
         project_id,
+        run_id,
         due_date,
         due_time,
         priority,
@@ -604,6 +631,33 @@ pub fn new_todo_focus(
     Ok((due_time, priority, estimate_min))
 }
 
+/// The session an add was captured from (host feature `items_v2`): the item
+/// gets a `captured` link to it. Only a run of the item's own project — the
+/// web drops it once the capture moves to another project; a run elsewhere
+/// (or none) is refused rather than linked across projects.
+async fn capture_run(ctx: &HandlerCtx, cmd: &CmdPayload, project_id: Option<&str>) -> Result<Option<String>, Failure> {
+    capture_run_in(&ctx.db, cmd.run_id.as_deref(), project_id).await
+}
+
+async fn capture_run_in(db: &Db, run_id: Option<&str>, project_id: Option<&str>) -> Result<Option<String>, Failure> {
+    let Some(run_id) = optional_id(run_id)? else {
+        return Ok(None);
+    };
+    let Some(project_id) = project_id else {
+        return Err(RejectReason::Malformed.into());
+    };
+    let run_project: Option<String> = sqlx::query_scalar("SELECT project_id FROM runs WHERE id = ?")
+        .bind(&run_id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| Failure::Failed(e.to_string()))?;
+    match run_project {
+        Some(p) if p == project_id => Ok(Some(run_id)),
+        Some(_) => Err(RejectReason::WrongRun.into()),
+        None => Err(RejectReason::NotFound.into()),
+    }
+}
+
 async fn require_todo(ctx: &HandlerCtx, cmd: &CmdPayload) -> Result<String, Failure> {
     let id = valid_id(cmd.item_id.as_deref())?;
     if !exists(&ctx.db, "todos", &id).await {
@@ -618,8 +672,18 @@ async fn todo_update(ctx: &HandlerCtx, cmd: &CmdPayload) -> DataResult {
     require_project(ctx, patch.get("project_id").and_then(Value::as_str)).await?;
     todos::update_todo_fields_inner(&ctx.app, &ctx.db, &id, &patch)
         .await
-        .map_err(Failure::Failed)?;
+        .map_err(update_failure)?;
     send_todo_list(ctx).await
+}
+
+/// A todo being worked on (a session / batch) cannot change project: that
+/// refusal is `run_active`, so the web can say why (desktop "item.moveBusy").
+fn update_failure(e: String) -> Failure {
+    if e.starts_with("todo_busy") {
+        Failure::Rejected(RejectReason::RunActive)
+    } else {
+        Failure::Failed(e)
+    }
 }
 
 async fn todo_toggle(ctx: &HandlerCtx, cmd: &CmdPayload) -> DataResult {
@@ -688,7 +752,8 @@ async fn note_add(ctx: &HandlerCtx, cmd: &CmdPayload) -> DataResult {
     }
     let project_id = optional_id(cmd.project_id.as_deref())?;
     require_project(ctx, project_id.as_deref()).await?;
-    let note = notes::add_note_inner(&ctx.db, title, content, project_id, None)
+    let run_id = capture_run(ctx, cmd, project_id.as_deref()).await?;
+    let note = notes::add_note_inner(&ctx.db, title, content, project_id, run_id)
         .await
         .map_err(Failure::Failed)?;
     notes_changed(ctx);
@@ -1099,6 +1164,110 @@ mod tests {
             Value::Array(a) => a.iter().for_each(|v| keys(v, out)),
             _ => {}
         }
+    }
+
+    #[test]
+    fn todo_rows_carry_lateness_fields_and_linked_count() {
+        let wh = WorkHours::default();
+        let tz = chrono::FixedOffset::east_opt(7 * 3600).unwrap();
+        let todo = |due_time: Option<&str>| todos::Todo {
+            id: "t1".into(),
+            text: "Ship".into(),
+            done: false,
+            position: 0,
+            created_at: "c".into(),
+            project_id: Some("p1".into()),
+            due_date: Some("2026-10-28".into()),
+            due_time: due_time.map(str::to_string),
+            priority: 1,
+            estimate_min: Some(30),
+            estimate_source: None,
+            status: "waiting".into(),
+            snoozed_until: Some("2026-10-29T09:00:00+07:00".into()),
+            remind_at: None,
+            source_type: None,
+            source_ref: None,
+            source_url: Some("https://example.com/secret-ish".into()),
+            started_at: None,
+            completed_at: None,
+            actual_min: None,
+            ai_plan: Some("plan".into()),
+            ai_analyzed_at: None,
+            updated_at: None,
+            linked_run_count: 2,
+        };
+        let v = serde_json::to_value(todo_info(todo(Some("15:00")), &wh, &tz)).unwrap();
+        assert_eq!(v["status"], "waiting");
+        assert_eq!(v["priority"], 1);
+        assert_eq!(v["estimate_min"], 30);
+        assert_eq!(v["linked_run_count"], 2);
+        assert_eq!(v["effective_due"], "2026-10-28T15:00:00+07:00");
+        assert_eq!(v["snoozed_until"], "2026-10-29T09:00:00+07:00");
+        // Without a time: the end of the working day.
+        let v = serde_json::to_value(todo_info(todo(None), &wh, &tz)).unwrap();
+        assert_eq!(v["effective_due"], "2026-10-28T18:00:00+07:00");
+        // Never the AI plan or the source.
+        assert!(v.get("ai_plan").is_none() && v.get("source_url").is_none());
+    }
+
+    #[test]
+    fn note_rows_carry_created_at_and_linked_count() {
+        let n = notes::Note {
+            id: "n1".into(),
+            title: "T".into(),
+            content: "body".into(),
+            project_id: None,
+            position: 0,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-02-01T00:00:00Z".into(),
+            linked_run_count: 3,
+        };
+        let v = serde_json::to_value(note_summary(n.clone())).unwrap();
+        assert_eq!(v["created_at"], "2026-01-01T00:00:00Z");
+        assert_eq!(v["linked_run_count"], 3);
+        let v = serde_json::to_value(note_info(n)).unwrap();
+        assert_eq!(v["created_at"], "2026-01-01T00:00:00Z");
+        assert_eq!(v["linked_run_count"], 3);
+    }
+
+    #[tokio::test]
+    async fn a_capture_run_must_be_a_run_of_the_items_project() {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        for sql in [
+            "INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'a', '/tmp/a', 'c')",
+            "INSERT INTO projects (id, name, path, created_at) VALUES ('p2', 'b', '/tmp/b', 'c')",
+            "INSERT INTO runs (id, project_id, type, created_at) VALUES ('r1', 'p1', 'free', 'c')",
+        ] {
+            sqlx::query(sql).execute(&db).await.unwrap();
+        }
+        let ok = |r: Result<Option<String>, Failure>| match r {
+            Ok(v) => v,
+            Err(_) => panic!("refused"),
+        };
+        let reason = |r: Result<Option<String>, Failure>| match r {
+            Err(Failure::Rejected(reason)) => reason,
+            _ => panic!("expected a refusal"),
+        };
+        assert_eq!(ok(capture_run_in(&db, None, Some("p1")).await), None);
+        assert_eq!(ok(capture_run_in(&db, Some(" "), None).await), None);
+        assert_eq!(ok(capture_run_in(&db, Some("r1"), Some("p1")).await), Some("r1".into()));
+        assert_eq!(reason(capture_run_in(&db, Some("r1"), Some("p2")).await), RejectReason::WrongRun);
+        assert_eq!(reason(capture_run_in(&db, Some("r1"), None).await), RejectReason::Malformed);
+        assert_eq!(reason(capture_run_in(&db, Some("nope"), Some("p1")).await), RejectReason::NotFound);
+    }
+
+    #[test]
+    fn a_busy_todo_move_is_refused_as_run_active() {
+        assert!(matches!(
+            update_failure("todo_busy: this todo is being worked on".into()),
+            Failure::Rejected(RejectReason::RunActive)
+        ));
+        assert!(matches!(update_failure("db locked".into()), Failure::Failed(_)));
     }
 
     #[tokio::test]

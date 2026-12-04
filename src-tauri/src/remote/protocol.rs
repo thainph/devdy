@@ -428,7 +428,11 @@ pub enum StreamPayload {
     /// `data_base64` (image) or `error` (a short code) is set; a `binary` file
     /// carries neither.
     ProjectFile {
+        /// Empty for a project-scoped read (`project_id` set instead).
         run_id: String,
+        /// A project-scoped read (a note / todo link, host feature `items_v2`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_id: Option<String>,
         request_id: String,
         /// The path as asked.
         path: String,
@@ -1275,8 +1279,9 @@ pub struct SlackThreadDetailWire {
     pub legacy_content: Option<String>,
 }
 
-/// One todo as the Controller sees it — no Focus fields (priority, estimate,
-/// AI plan…): the phone has no Focus board.
+/// One todo as the Controller sees it. Of the Focus fields only what the web
+/// Todos list needs for its lateness (status, priority, estimate, snooze, the
+/// effective due moment) — no AI plan, no source.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TodoInfo {
     pub id: String,
@@ -1293,6 +1298,24 @@ pub struct TodoInfo {
     pub created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<String>,
+    /// `todo` / `doing` / `waiting`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// 1 (high) … 3 (low).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_min: Option<i64>,
+    /// RFC3339.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snoozed_until: Option<String>,
+    /// RFC3339 with the Host's offset: `due_date + due_time`, or the end of
+    /// the working day without a time (Focus BR-03).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_due: Option<String>,
+    /// Linked sessions whose run still exists.
+    #[serde(default)]
+    pub linked_run_count: i64,
 }
 
 /// One note (Markdown) as the Controller sees it.
@@ -1304,6 +1327,10 @@ pub struct NoteInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
     pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub linked_run_count: i64,
 }
 
 /// One row of the note list: no full body.
@@ -1316,6 +1343,10 @@ pub struct NoteSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
     pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub linked_run_count: i64,
 }
 
 /// How much of a note body the list carries.
@@ -1507,6 +1538,12 @@ pub const FEATURE_SLACK_FILES: &str = "slack_files";
 /// `slack-threads://changed` / `progress` events). Needs [`FEATURE_SLACK`].
 pub const FEATURE_SLACK_LIVE: &str = "slack_live";
 
+/// What this Host advertises (no client flag needed) for the web Notes /
+/// Todos parity: `run_id` on `todo_add` / `note_add` (a `captured` link to the
+/// session it came from) and a project-scoped `read_project_file`
+/// (`project_id` without `run_id`, for a note / todo's relative links).
+pub const FEATURE_ITEMS_V2: &str = "items_v2";
+
 /// What this Host advertises in `session_token.host_features`: the data
 /// screens, the Inbox's `list_pending`, Always (`allow_always` /
 /// `deny_always`) from a Controller, Web Push, the Focus settings and the PR
@@ -1516,8 +1553,8 @@ pub const FEATURE_SLACK_LIVE: &str = "slack_live";
 /// compact dashboard and background-process management (with the Slack thread
 /// actions and the richer process list), linked sessions, the mention
 /// actions, the PR inbox's reviewed-elsewhere list, the inbox settings and
-/// the Slack window parity (with its images).
-pub const HOST_FEATURES: [&str; 26] = [
+/// the Slack window parity (with its images) and the Notes / Todos extras.
+pub const HOST_FEATURES: [&str; 27] = [
     "data",
     "inbox",
     "remember",
@@ -1544,6 +1581,7 @@ pub const HOST_FEATURES: [&str; 26] = [
     FEATURE_INBOX_SETTINGS,
     FEATURE_SLACK_PARITY,
     FEATURE_SLACK_FILES,
+    FEATURE_ITEMS_V2,
 ];
 
 /// Host feature: `request_history` / `open_run` accept a [`HistoryCursor`] and
@@ -2034,7 +2072,8 @@ mod tests {
                 "pr_reviewed_elsewhere",
                 "inbox_settings",
                 "slack_parity",
-                "slack_files"
+                "slack_files",
+                "items_v2"
             ])
         );
     }

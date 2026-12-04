@@ -523,6 +523,27 @@ async fn run_roots(ctx: &HandlerCtx, run_id: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The project root a project-scoped read is confined to. Only for a
+/// Controller that browses everything (`multi_run`) and has the data screens
+/// (notes / todos are where such links live): a session pinned to one run must
+/// not read another project's files.
+async fn project_scope_roots(ctx: &HandlerCtx, project_id: &str) -> Result<Vec<PathBuf>, RejectReason> {
+    if !ctx.multi_run || !ctx.data {
+        return Err(RejectReason::NotAllowed);
+    }
+    let id = crate::remote::data::valid_id(Some(project_id))?;
+    let path: Option<String> = sqlx::query_scalar("SELECT path FROM projects WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(&ctx.db)
+        .await
+        .ok()
+        .flatten();
+    match path.filter(|p| !p.trim().is_empty()) {
+        Some(p) => Ok(vec![PathBuf::from(p)]),
+        None => Err(RejectReason::NotFound),
+    }
+}
+
 /// Open and confine `requested`, refuse it if git-ignored, then read the same
 /// handle. Returns the relative path, the body and the file size.
 async fn read_confined(roots: Vec<PathBuf>, requested: String) -> Result<(String, Body, u64), ReadError> {
@@ -549,13 +570,29 @@ pub async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
         command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
         return;
     };
-    let run_id = ctx.target_run(cmd).await;
-    if !ctx.may_touch(&run_id).await {
-        reject(ctx, action, Some(&run_id), RejectReason::NotFound).await;
-        command_ack(ctx, cmd, false, Some(RejectReason::NotFound.as_str())).await;
-        return;
-    }
-    let roots = run_roots(ctx, &run_id).await;
+    // A note / todo's relative link (host feature `items_v2`): no run, the
+    // item's project root.
+    let project_scope = cmd.run_id.as_deref().is_none_or(|r| r.trim().is_empty())
+        && cmd.project_id.as_deref().is_some_and(|p| !p.trim().is_empty());
+    let (run_id, roots) = if project_scope {
+        match project_scope_roots(ctx, cmd.project_id.as_deref().unwrap_or("")).await {
+            Ok(roots) => (String::new(), roots),
+            Err(reason) => {
+                reject(ctx, action, None, reason).await;
+                command_ack(ctx, cmd, false, Some(reason.as_str())).await;
+                return;
+            }
+        }
+    } else {
+        let run_id = ctx.target_run(cmd).await;
+        if !ctx.may_touch(&run_id).await {
+            reject(ctx, action, Some(&run_id), RejectReason::NotFound).await;
+            command_ack(ctx, cmd, false, Some(RejectReason::NotFound.as_str())).await;
+            return;
+        }
+        let roots = run_roots(ctx, &run_id).await;
+        (run_id, roots)
+    };
     let result = read_confined(roots, path.to_string()).await;
 
     let mut file = ProjectFileWire {
@@ -585,6 +622,7 @@ pub async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
     let failed = file.error;
     let payload = StreamPayload::ProjectFile {
         run_id: run_id.clone(),
+        project_id: project_scope.then(|| cmd.project_id.clone()).flatten(),
         request_id: request_id.to_string(),
         path: path.to_string(),
         rel_path: file.rel_path,
@@ -598,13 +636,13 @@ pub async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
     };
     send_payload(ctx, payload).await;
     match failed {
-        None => accept(ctx, action, Some(&run_id), None).await,
+        None => accept(ctx, action, Some(run_id.as_str()).filter(|r| !r.is_empty()), None).await,
         Some(code) => {
             audit::audit(
                 &ctx.db,
                 None,
                 Some(&ctx.room_id),
-                Some(&run_id),
+                Some(run_id.as_str()).filter(|r| !r.is_empty()),
                 action,
                 audit::RESULT_REJECTED,
                 Some(code),

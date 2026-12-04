@@ -57,7 +57,7 @@ pub(crate) fn to_local<Tz: TimeZone>(s: Option<&str>, tz: &Tz) -> Option<NaiveDa
         .map(|d| d.with_timezone(tz).naive_local())
 }
 
-fn to_rfc<Tz: TimeZone>(n: NaiveDateTime, tz: &Tz) -> String
+pub(crate) fn to_rfc<Tz: TimeZone>(n: NaiveDateTime, tz: &Tz) -> String
 where
     Tz::Offset: std::fmt::Display,
 {
