@@ -13,7 +13,9 @@
  *     or `replies["<action>"]` frames, then acked.
  * Frames go through `parseStreamPayload`, so fixtures must stay wire-valid.
  *
- * Tests drive it through `window.__controllerFake` (sent commands, extra frames).
+ * Tests drive it through `window.__controllerFake` (sent commands, extra frames,
+ * refusals set at runtime). `?dropFeatures=a,b` plays an older Host that lacks
+ * those features.
  */
 import { ref } from 'vue'
 import type { AuthState, CommandAckHandler, ConnStatus, SecretSource, StreamHandler } from '../connection'
@@ -50,6 +52,8 @@ export interface FakeControl {
   emit: (frame: unknown) => void
   /** Drop and re-accept the session, as a relay re-dial would (a new gate). */
   reconnect: () => void
+  /** Acks that refuse from now on, by `action` (value: the reason); on top of the fixture's. */
+  refuse: Record<string, string>
 }
 
 declare global {
@@ -69,7 +73,7 @@ async function loadFixture(): Promise<FakeFixture> {
 
 function control(): FakeControl {
   if (!window.__controllerFake) {
-    window.__controllerFake = { sent: [], connections: 0, emit: () => {}, reconnect: () => {} }
+    window.__controllerFake = { sent: [], connections: 0, emit: () => {}, reconnect: () => {}, refuse: {} }
   }
   return window.__controllerFake
 }
@@ -162,7 +166,7 @@ class FakeConnection {
     setTimeout(() => {
       if (this.closed) return
       for (const f of frames) this.deliver(f)
-      const refused = fx.refuse?.[cmd.action]
+      const refused = control().refuse[cmd.action] ?? fx.refuse?.[cmd.action]
       onAck?.(!refused, refused ?? null, fx.ackRunId?.[cmd.action] ?? null)
     }, 0)
     return true
@@ -173,7 +177,8 @@ class FakeConnection {
     this.state.status.value = 'connected'
     this.state.auth.value = 'authenticated'
     this.state.lastError.value = null
-    this.state.hostFeatures.value = fx.hostFeatures ?? []
+    const dropped = (new URLSearchParams(window.location.search).get('dropFeatures') ?? '').split(',')
+    this.state.hostFeatures.value = (fx.hostFeatures ?? []).filter((f) => !dropped.includes(f))
     this.state.connectedSince.value = Date.now()
     this.state.authEpoch.value += 1
     for (const f of fx.onAuth ?? []) this.deliver(f)
