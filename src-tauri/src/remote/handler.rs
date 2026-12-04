@@ -1362,7 +1362,7 @@ async fn send_run_meta_for(ctx: &HandlerCtx, run_id: &str) {
 /// Send the Controller the list of projects (kept for parity).
 async fn handle_list_projects(ctx: &HandlerCtx) {
     let action = "list_projects";
-    send_project_list(&ctx.db, &ctx.session, &ctx.room_id, &ctx.out, &ctx.seq).await;
+    send_project_list(&ctx.db, &ctx.session, &ctx.room_id, &ctx.out, &ctx.seq, ctx.data).await;
     accept(ctx, action, None, None).await;
 }
 

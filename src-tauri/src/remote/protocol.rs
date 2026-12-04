@@ -524,13 +524,13 @@ pub enum StreamPayload {
         #[serde(default)]
         servers: Vec<ToggleItem>,
         #[serde(default)]
-        github_accounts: Vec<ToggleItem>,
+        github_accounts: Vec<AccountToggle>,
         #[serde(default)]
-        gitlab_accounts: Vec<ToggleItem>,
+        gitlab_accounts: Vec<AccountToggle>,
         #[serde(default)]
-        aws_accounts: Vec<ToggleItem>,
+        aws_accounts: Vec<AccountToggle>,
         #[serde(default)]
-        azure_accounts: Vec<ToggleItem>,
+        azure_accounts: Vec<AccountToggle>,
         /// Managed Claude accounts; at most one is `enabled` (the project's
         /// link). None enabled means the project follows the default account.
         #[serde(default)]
@@ -1121,6 +1121,17 @@ pub struct ToggleItem {
     pub enabled: bool,
 }
 
+/// One git / cloud account as a project switch: `enabled` when the project
+/// may use it, `is_default` for the project's default account of that kind.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AccountToggle {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
 /// One managed Claude account as a project switch: `enabled` when the project
 /// is linked to it, `is_default` for the app-wide default it otherwise follows.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1390,6 +1401,53 @@ pub struct ProjectInfo {
     pub id: String,
     pub name: String,
     pub path: String,
+    /// What the desktop's project card shows in its footer (default accounts,
+    /// mapped servers). Only for a Controller that negotiated
+    /// [`FEATURE_DATA`] (it already sees these names as project switches);
+    /// absent otherwise and from an older Host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<ProjectLinks>,
+}
+
+/// A project's linked accounts and servers, as labels only — never a login,
+/// host, port, region, subscription, profile, key path or token.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProjectLinks {
+    /// The default GitHub account and how many the project enables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<AccountLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gitlab: Option<AccountLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aws: Option<AccountLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub azure: Option<AccountLink>,
+    /// Mapped VPS servers, by role then label.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<ServerLink>,
+}
+
+/// A project's default account of one kind. Label only: account ids are
+/// internal to the Host and must not leave it on this auto-pushed list (the
+/// default is marked on the `project_toggles` rows instead).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountLink {
+    /// The account's label; `None` when the default points at a deleted account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Accounts of this kind the project enables (the default among them).
+    pub count: u32,
+}
+
+/// One VPS server mapped to a project under a role.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ServerLink {
+    pub id: String,
+    pub label: String,
+    pub role: String,
+    /// The last connection check: `online` / `offline` / `unknown`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 
 /// One row in a [`StreamPayload::RunList`] — non-secret run metadata mirroring

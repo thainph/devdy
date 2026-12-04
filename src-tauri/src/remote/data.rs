@@ -20,7 +20,7 @@ use crate::remote::handler::{
     accept, command_ack, command_ack_item, message_claim_as, reject, send_payload, ClaimResult, HandlerCtx,
 };
 use crate::remote::protocol::{
-    BuiltinToggle, ClaudeAccountToggle, CmdPayload, NoteInfo, NoteSummary, StreamPayload, TodoInfo, ToggleItem,
+    AccountToggle, BuiltinToggle, ClaudeAccountToggle, CmdPayload, NoteInfo, NoteSummary, StreamPayload, TodoInfo, ToggleItem,
     NOTE_PREVIEW_CHARS,
 };
 use serde_json::{Map, Value};
@@ -321,19 +321,35 @@ async fn toggle_rows(db: &Db, sql: &str, project_id: &str) -> Result<Vec<ToggleI
 }
 
 /// `account_table` rows (id + label) with whether `link_table` enables them for
-/// the project. Both names are our literals, never wire input.
+/// the project and whether `default_col` (a `projects` column) makes one its
+/// default. All three names are our literals, never wire input.
 async fn account_rows(
     db: &Db,
     account_table: &str,
     link_table: &str,
+    default_col: &str,
     project_id: &str,
-) -> Result<Vec<ToggleItem>, String> {
+) -> Result<Vec<AccountToggle>, String> {
     let sql = format!(
         "SELECT a.id, a.label AS name, EXISTS(SELECT 1 FROM {link_table} p \
-         WHERE p.project_id = ? AND p.account_id = a.id) AS enabled \
+         WHERE p.project_id = ?1 AND p.account_id = a.id) AS enabled, \
+         EXISTS(SELECT 1 FROM projects p WHERE p.id = ?1 AND p.{default_col} = a.id) AS is_default \
          FROM {account_table} a ORDER BY a.label COLLATE NOCASE"
     );
-    toggle_rows(db, &sql, project_id).await
+    let rows = sqlx::query(&sql)
+        .bind(project_id)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rows
+        .iter()
+        .map(|r| AccountToggle {
+            id: r.get("id"),
+            name: r.get("name"),
+            enabled: r.get::<i64, _>("enabled") != 0,
+            is_default: r.get::<i64, _>("is_default") != 0,
+        })
+        .collect())
 }
 
 /// Every managed Claude account, marking the one `project_id` is linked to.
@@ -405,10 +421,10 @@ pub async fn project_toggles(db: &Db, project_id: &str) -> Result<StreamPayload,
             global: true,
         },
         servers,
-        github_accounts: account_rows(db, "github_accounts", "project_github_accounts", project_id).await?,
-        gitlab_accounts: account_rows(db, "gitlab_accounts", "project_gitlab_accounts", project_id).await?,
-        aws_accounts: account_rows(db, "aws_accounts", "project_aws_accounts", project_id).await?,
-        azure_accounts: account_rows(db, "azure_accounts", "project_azure_accounts", project_id).await?,
+        github_accounts: account_rows(db, "github_accounts", "project_github_accounts", "github_account_id", project_id).await?,
+        gitlab_accounts: account_rows(db, "gitlab_accounts", "project_gitlab_accounts", "gitlab_account_id", project_id).await?,
+        aws_accounts: account_rows(db, "aws_accounts", "project_aws_accounts", "aws_account_id", project_id).await?,
+        azure_accounts: account_rows(db, "azure_accounts", "project_azure_accounts", "azure_account_id", project_id).await?,
         claude_accounts: claude_account_rows(db, project_id).await?,
     })
 }
@@ -1111,6 +1127,7 @@ mod tests {
             "INSERT INTO project_servers (project_id, server_id, role, created_at) VALUES ('p1', 'v1', 'staging', 'c')",
             "INSERT INTO github_accounts (id, label, username, created_at) VALUES ('g1', 'work', 'login-SECRET', 'c')",
             "INSERT INTO project_github_accounts (project_id, account_id, created_at) VALUES ('p1', 'g1', 'c')",
+            "UPDATE projects SET github_account_id = 'g1' WHERE id = 'p1'",
             "INSERT INTO aws_accounts (id, label, auth_method, profile_name, region, created_at) \
              VALUES ('aw1', 'aws-dev', 'profile', 'profile-SECRET', 'region-SECRET', 'c')",
             "INSERT INTO claude_accounts (id, label, config_dir, email, is_default, created_at) \
@@ -1132,9 +1149,10 @@ mod tests {
         assert_eq!(v["rules"], json!([{ "id": "r1", "name": "git-rule", "enabled": false }]));
         assert_eq!(v["builtin_devdy"], json!({ "enabled": false, "global": true }));
         assert_eq!(v["servers"], json!([{ "id": "v1", "name": "prod", "enabled": true }]));
-        assert_eq!(v["github_accounts"], json!([{ "id": "g1", "name": "work", "enabled": true }]));
+        // The project's default account of a kind is marked on its row.
+        assert_eq!(v["github_accounts"], json!([{ "id": "g1", "name": "work", "enabled": true, "is_default": true }]));
         assert_eq!(v["gitlab_accounts"], json!([]));
-        assert_eq!(v["aws_accounts"], json!([{ "id": "aw1", "name": "aws-dev", "enabled": false }]));
+        assert_eq!(v["aws_accounts"], json!([{ "id": "aw1", "name": "aws-dev", "enabled": false, "is_default": false }]));
         assert_eq!(v["azure_accounts"], json!([]));
         // By label, not default-first: the default is only flagged.
         assert_eq!(v["claude_accounts"], json!([

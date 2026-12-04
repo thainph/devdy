@@ -100,7 +100,7 @@ pub fn start_live_lists(ctx: &Arc<HandlerCtx>) {
                 send_appearance(&ctx.db, &ctx.session, &ctx.room_id, &ctx.out, &ctx.seq).await;
             }
             if due.projects {
-                send_project_list(&ctx.db, &ctx.session, &ctx.room_id, &ctx.out, &ctx.seq).await;
+                send_project_list(&ctx.db, &ctx.session, &ctx.room_id, &ctx.out, &ctx.seq, ctx.data).await;
             }
             if due.runs {
                 send_run_list(

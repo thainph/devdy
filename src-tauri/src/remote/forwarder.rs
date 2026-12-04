@@ -15,8 +15,8 @@ use crate::remote::outbound::OutboundTx;
 use crate::remote::protocol::{
     ClaudeAccountChoice, ClaudeAccountUsage, DiscoveredModel, EngineOption, Envelope, FrameType,
     ModelOption,
-    OutputLine, ProjectInfo,
-    RunInfo,
+    AccountLink, OutputLine, ProjectInfo, ProjectLinks,
+    RunInfo, ServerLink,
     SavedPromptInfo,
     SlashCommandInfo,
     StreamPayload,
@@ -1024,10 +1024,26 @@ fn list_project_files(root: &str) -> Vec<String> {
 }
 
 /// Build the project list the Controller can create a new run in (Phase 2).
-pub async fn build_project_list(db: &Db) -> Vec<ProjectInfo> {
+/// `with_links`: also the card footer the desktop's Projects page shows
+/// ([`ProjectLinks`]) — for a Controller that negotiated the data screens.
+pub async fn build_project_list(db: &Db, with_links: bool) -> Vec<ProjectInfo> {
     // The desktop sidebar's order, so the phone lists projects the same way.
+    // Account columns: the default's label (NULL when it was deleted) and how
+    // many of that kind the project enables — labels and counts only.
     let rows = sqlx::query(&format!(
-        "SELECT p.id AS id, p.name AS name, p.path AS path
+        "SELECT p.id AS id, p.name AS name, p.path AS path,
+                p.github_account_id AS gh_id,
+                (SELECT label FROM github_accounts WHERE id = p.github_account_id) AS gh_label,
+                (SELECT COUNT(*) FROM project_github_accounts WHERE project_id = p.id) AS gh_count,
+                p.gitlab_account_id AS gl_id,
+                (SELECT label FROM gitlab_accounts WHERE id = p.gitlab_account_id) AS gl_label,
+                (SELECT COUNT(*) FROM project_gitlab_accounts WHERE project_id = p.id) AS gl_count,
+                p.aws_account_id AS aws_id,
+                (SELECT label FROM aws_accounts WHERE id = p.aws_account_id) AS aws_label,
+                (SELECT COUNT(*) FROM project_aws_accounts WHERE project_id = p.id) AS aws_count,
+                p.azure_account_id AS az_id,
+                (SELECT label FROM azure_accounts WHERE id = p.azure_account_id) AS az_label,
+                (SELECT COUNT(*) FROM project_azure_accounts WHERE project_id = p.id) AS az_count
          FROM projects p LEFT JOIN runs r ON r.project_id = p.id
          GROUP BY p.id {}",
         crate::commands::projects::PROJECT_ORDER_BY
@@ -1035,24 +1051,81 @@ pub async fn build_project_list(db: &Db) -> Vec<ProjectInfo> {
     .fetch_all(db)
     .await
     .unwrap_or_default();
+    let mut servers = if with_links { project_server_links(db).await } else { HashMap::new() };
     rows.into_iter()
-        .map(|r| ProjectInfo {
-            id: r.get("id"),
-            name: r.get("name"),
-            path: r.get("path"),
+        .map(|r| {
+            let id: String = r.get("id");
+            let links = with_links.then(|| {
+                let count = |col: &str| r.get::<i64, _>(col).max(0) as u32;
+                // A default git account shows even when deleted ("unknown");
+                // a cloud one only while it exists, as on the desktop.
+                let git = |id_col: &str, label_col: &str, count_col: &str| {
+                    r.get::<Option<String>, _>(id_col).map(|_| AccountLink {
+                        label: r.get(label_col),
+                        count: count(count_col),
+                    })
+                };
+                let cloud = |id_col: &str, label_col: &str, count_col: &str| {
+                    let id: Option<String> = r.get(id_col);
+                    let label: Option<String> = r.get(label_col);
+                    id.zip(label).map(|(_, label)| AccountLink {
+                        label: Some(label),
+                        count: count(count_col),
+                    })
+                };
+                ProjectLinks {
+                    github: git("gh_id", "gh_label", "gh_count"),
+                    gitlab: git("gl_id", "gl_label", "gl_count"),
+                    aws: cloud("aws_id", "aws_label", "aws_count"),
+                    azure: cloud("az_id", "az_label", "az_count"),
+                    servers: servers.remove(&id).unwrap_or_default(),
+                }
+            });
+            ProjectInfo {
+                id,
+                name: r.get("name"),
+                path: r.get("path"),
+                links,
+            }
         })
         .collect()
 }
 
-/// Seal + send the project list to the Controller.
+/// Every project's mapped servers (label, role, last status — never the host,
+/// port, login or key), by role then label like the desktop's
+/// `list_project_servers`.
+async fn project_server_links(db: &Db) -> HashMap<String, Vec<ServerLink>> {
+    let rows = sqlx::query(
+        "SELECT ps.project_id AS project_id, s.id AS id, s.label AS label, ps.role AS role, \
+         s.status AS status FROM project_servers ps JOIN servers s ON s.id = ps.server_id \
+         ORDER BY ps.role, s.label",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    let mut out: HashMap<String, Vec<ServerLink>> = HashMap::new();
+    for r in rows {
+        out.entry(r.get("project_id")).or_default().push(ServerLink {
+            id: r.get("id"),
+            label: r.get("label"),
+            role: r.get("role"),
+            status: r.get("status"),
+        });
+    }
+    out
+}
+
+/// Seal + send the project list to the Controller (`with_links`: see
+/// [`build_project_list`]).
 pub async fn send_project_list(
     db: &Db,
     session: &Session,
     room_id: &str,
     out: &OutboundTx,
     seq: &SeqCounter,
+    with_links: bool,
 ) {
-    let projects = build_project_list(db).await;
+    let projects = build_project_list(db, with_links).await;
     let payload = StreamPayload::ProjectList { projects };
     if let Some(env) = seal_stream(session, room_id, &payload, seq.next()) {
         let _ = out.send(env);
@@ -1902,9 +1975,69 @@ mod tests {
         add_project(&db, "c", "Gamma", 3).await;
         add_run(&db, "r1", "y", "2026-01-01", false, None).await;
 
-        let projects = build_project_list(&db).await;
+        let projects = build_project_list(&db, false).await;
         let ids: Vec<&str> = projects.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, ["z", "m", "a", "y", "b", "c"]);
+    }
+
+    #[tokio::test]
+    async fn project_list_links_carry_labels_only_and_only_with_data() {
+        let db = list_db().await;
+        add_project(&db, "p1", "devdy", 0).await;
+        add_project(&db, "p2", "bare", 1).await;
+        for sql in [
+            "INSERT INTO github_accounts (id, label, username, scopes, created_at) \
+             VALUES ('g1', 'work', 'login-SECRET', 'repo-SECRET', 'c'), ('g2', 'oss', 'login2-SECRET', NULL, 'c')",
+            "INSERT INTO project_github_accounts (project_id, account_id, created_at) VALUES ('p1', 'g1', 'c'), ('p1', 'g2', 'c')",
+            "UPDATE projects SET github_account_id = 'g1' WHERE id = 'p1'",
+            // A default GitLab account the project does not enable (pre-0071 data).
+            "INSERT INTO gitlab_accounts (id, label, username, host, email, created_at) \
+             VALUES ('l1', 'lab', 'login-SECRET', 'host-SECRET', 'mail-SECRET', 'c')",
+            "UPDATE projects SET gitlab_account_id = 'l1' WHERE id = 'p1'",
+            "INSERT INTO aws_accounts (id, label, auth_method, account_id, arn, region, access_key_id, profile_name, created_at) \
+             VALUES ('a1', 'aws-dev', 'keys', 'acct-SECRET', 'arn-SECRET', 'region-SECRET', 'AKIA-SECRET', 'profile-SECRET', 'c')",
+            "INSERT INTO project_aws_accounts (project_id, account_id, created_at) VALUES ('p1', 'a1', 'c')",
+            "UPDATE projects SET aws_account_id = 'a1' WHERE id = 'p1'",
+            "INSERT INTO azure_accounts (id, label, tenant, tenant_id, subscription_id, subscription_name, user_name, created_at) \
+             VALUES ('z1', 'az', 'tenant-SECRET', 'tid-SECRET', 'sub-SECRET', 'subname-SECRET', 'user-SECRET', 'c')",
+            "INSERT INTO servers (id, label, host, port, username, auth_method, private_key_path, status, created_at) \
+             VALUES ('v1', 'prod', 'host-SECRET', 2222, 'user-SECRET', 'key', '/key-SECRET', 'online', 'c'), \
+                    ('v2', 'box', 'host2-SECRET', 22, 'user2-SECRET', 'key', '/key2-SECRET', NULL, 'c')",
+            "INSERT INTO project_servers (project_id, server_id, role, created_at) \
+             VALUES ('p1', 'v1', 'staging', 'c'), ('p1', 'v2', 'production', 'c')",
+        ] {
+            sqlx::query(sql).execute(&db).await.unwrap();
+        }
+
+        let plain = build_project_list(&db, false).await;
+        assert!(plain.iter().all(|p| p.links.is_none()));
+        let v = serde_json::to_value(&plain).unwrap();
+        assert!(v[0].get("links").is_none(), "no links without the data screens");
+
+        let projects = build_project_list(&db, true).await;
+        let v = serde_json::to_value(&projects).unwrap();
+        assert_eq!(
+            v[0]["links"],
+            serde_json::json!({
+                "github": { "label": "work", "count": 2 },
+                "gitlab": { "label": "lab", "count": 0 },
+                "aws": { "label": "aws-dev", "count": 1 },
+                // Azure: no default for p1, so no chip.
+                "servers": [
+                    { "id": "v2", "label": "box", "role": "production" },
+                    { "id": "v1", "label": "prod", "role": "staging", "status": "online" },
+                ],
+            })
+        );
+        // A project with nothing linked carries an empty block.
+        assert_eq!(v[1]["links"], serde_json::json!({}));
+        let text = v.to_string();
+        assert!(!text.contains("SECRET"), "account / server config leaked: {text}");
+        // Account ids are internal to the Host: never on this auto-pushed list.
+        for id in ["\"g1\"", "\"g2\"", "\"l1\"", "\"a1\"", "\"z1\""] {
+            assert!(!text.contains(id), "account id {id} leaked: {text}");
+        }
+        assert!(!text.contains("2222"), "server port leaked: {text}");
     }
 
     #[test]
