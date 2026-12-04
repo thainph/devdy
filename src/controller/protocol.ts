@@ -657,6 +657,14 @@ export interface PrInboxInfo {
   existing_run_status: string | null
   /** New commits landed after the review fetched the PR. */
   updated_since_review: boolean
+  // ---- G12 fields (absent from older Hosts; all optional) ----
+  review_decision?: string | null
+  ci_state?: string | null
+  additions?: number | null
+  deletions?: number | null
+  requested_reviewers?: Array<{ login_or_slug: string; kind: 'user' | 'team'; avatar_url: string | null }>
+  reviewer_accounts?: Array<{ account_id: string; account_label: string }>
+  reviewed_elsewhere_by?: string | null
 }
 
 /** The PR inbox ({@link FEATURE_PR}): pushed on `pr_inbox_list` and after every fetch. */
@@ -813,6 +821,14 @@ export interface MentionInfo {
   author_login: string | null
   /** open | closed | merged */
   state: string
+  // ---- G14 fields (absent from older Hosts; all optional) ----
+  unread?: boolean
+  triage_pending?: boolean
+  summary?: string | null
+  category_source?: string
+  category_reason?: string | null
+  newer_comments?: number
+  reason?: string
 }
 
 /** The GitHub mentions list ({@link FEATURE_MENTIONS}). */
@@ -1508,6 +1524,13 @@ function toMentionInfo(v: unknown): MentionInfo | null {
     snippet: opt(o.snippet),
     author_login: opt(o.author_login),
     state: str(o.state),
+    unread: typeof o.unread === 'boolean' ? o.unread : undefined,
+    triage_pending: typeof o.triage_pending === 'boolean' ? o.triage_pending : undefined,
+    summary: opt(o.summary),
+    category_source: typeof o.category_source === 'string' ? o.category_source : undefined,
+    category_reason: opt(o.category_reason),
+    newer_comments: typeof o.newer_comments === 'number' ? o.newer_comments : undefined,
+    reason: typeof o.reason === 'string' ? o.reason : undefined,
   }
 }
 
@@ -1649,6 +1672,28 @@ function toPrInboxInfo(v: unknown): PrInboxInfo | null {
     existing_run_id: opt(o.existing_run_id),
     existing_run_status: opt(o.existing_run_status),
     updated_since_review: o.updated_since_review === true,
+    review_decision: opt(o.review_decision),
+    ci_state: opt(o.ci_state),
+    additions: typeof o.additions === 'number' ? o.additions : null,
+    deletions: typeof o.deletions === 'number' ? o.deletions : null,
+    requested_reviewers: Array.isArray(o.requested_reviewers)
+      ? (o.requested_reviewers as unknown[])
+        .filter((r): r is Record<string, unknown> => !!r && typeof r === 'object' && typeof (r as Record<string, unknown>).login_or_slug === 'string')
+        .map(r => ({
+          login_or_slug: r.login_or_slug as string,
+          kind: r.kind === 'team' ? 'team' as const : 'user' as const,
+          avatar_url: typeof r.avatar_url === 'string' ? r.avatar_url : null,
+        }))
+      : undefined,
+    reviewer_accounts: Array.isArray(o.reviewer_accounts)
+      ? (o.reviewer_accounts as unknown[])
+        .filter((a): a is Record<string, unknown> => !!a && typeof a === 'object' && typeof (a as Record<string, unknown>).account_id === 'string')
+        .map(a => ({
+          account_id: a.account_id as string,
+          account_label: typeof a.account_label === 'string' ? a.account_label as string : '',
+        }))
+      : undefined,
+    reviewed_elsewhere_by: opt(o.reviewed_elsewhere_by),
   }
 }
 
@@ -1840,7 +1885,7 @@ export type HandoffAction = 'handoff_run'
 export type RadarAction = 'radar_list'
 
 /** GitHub Mentions (a Controller that advertised FEATURE_MENTIONS). Owner: T4. */
-export type MentionsAction = 'mentions_list' | 'mentions_refresh' | 'mention_check_start' | 'mention_dismiss'
+export type MentionsAction = 'mentions_list' | 'mentions_refresh' | 'mention_check_start' | 'mention_dismiss' | 'mention_mark_read'
 
 /** Slack Threads (a Controller that advertised FEATURE_SLACK). Owner: T5. */
 export type SlackAction =

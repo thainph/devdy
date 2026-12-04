@@ -56,6 +56,30 @@ pub fn to_wire(item: &PrInboxItem) -> PrInboxInfo {
         existing_run_id: item.existing_run_id.clone(),
         existing_run_status: item.existing_run_status.clone(),
         updated_since_review: item.updated_since_review,
+        review_decision: item.stats.review_decision.clone(),
+        ci_state: item.stats.ci_state.clone(),
+        additions: item.stats.additions.map(|v| v as i64),
+        deletions: item.stats.deletions.map(|v| v as i64),
+        requested_reviewers: Some(
+            item.requested_reviewers
+                .iter()
+                .map(|r| crate::remote::protocol::RequestedReviewerWire {
+                    login_or_slug: r.login_or_slug.clone(),
+                    kind: r.kind.clone(),
+                    avatar_url: r.avatar_url.clone(),
+                })
+                .collect(),
+        ),
+        reviewer_accounts: Some(
+            item.reviewer_accounts
+                .iter()
+                .map(|a| crate::remote::protocol::ReviewerAccountWire {
+                    account_id: a.account_id.clone(),
+                    account_label: a.account_label.clone(),
+                })
+                .collect(),
+        ),
+        reviewed_elsewhere_by: item.stats.reviewed_elsewhere_by.clone(),
     }
 }
 
@@ -408,9 +432,13 @@ mod tests {
         assert_eq!(v["owner"], "Acme");
         assert_eq!(v["account_label"], "work");
         assert_eq!(v["project_id"], "p1");
-        for hidden in ["account_id", "repo_id", "reviewer_accounts", "requested_reviewers"] {
+        // account_id and repo_id are internal; reviewer_accounts/requested_reviewers
+        // are now sent as G12 wire fields (always present, possibly empty arrays).
+        for hidden in ["account_id", "repo_id"] {
             assert!(v.get(hidden).is_none(), "{hidden} must stay on the Host");
         }
+        assert!(v["reviewer_accounts"].is_array(), "reviewer_accounts sent as G12 field");
+        assert!(v["requested_reviewers"].is_array(), "requested_reviewers sent as G12 field");
         assert!(v.get("existing_run_id").is_none(), "None is left out");
     }
 

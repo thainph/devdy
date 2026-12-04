@@ -234,7 +234,18 @@
             "account_label": "work",
             "existing_run_id": "run-gamma",
             "existing_run_status": "done",
-            "updated_since_review": true
+            "updated_since_review": true,
+            "review_decision": "CHANGES_REQUESTED",
+            "ci_state": "SUCCESS",
+            "additions": 120,
+            "deletions": 45,
+            "requested_reviewers": [
+              { "login_or_slug": "alice", "kind": "user", "avatar_url": null }
+            ],
+            "reviewer_accounts": [
+              { "account_id": "acct-1", "account_label": "work" }
+            ],
+            "reviewed_elsewhere_by": null
           },
           {
             "key": "acme/demo-app#7",
@@ -250,7 +261,15 @@
             "mapped": true,
             "project_id": "proj-demo",
             "project_name": "demo-app",
-            "account_label": "work"
+            "account_label": "work",
+            "review_decision": null,
+            "ci_state": "PENDING",
+            "additions": 3,
+            "deletions": 2,
+            "requested_reviewers": [],
+            "reviewer_accounts": [
+              { "account_id": "acct-1", "account_label": "work" }
+            ]
           }
         ],
         "fetched_at": "2026-06-01T09:50:00Z"
@@ -298,7 +317,36 @@
     "mentions_list": [
       {
         "kind": "mentions",
-        "items": [],
+        "items": [
+          {
+            "key": "acct-1:thread-99",
+            "account_label": "work",
+            "account_login": "alice",
+            "kind": "PullRequest",
+            "owner": "acme",
+            "repo": "website",
+            "number": 55,
+            "title": "Refactor auth module",
+            "html_url": "https://example.test/acme/website/pull/55",
+            "updated_at": "2026-06-01T09:00:00Z",
+            "category": "reply",
+            "answered": false,
+            "project_id": "proj-site",
+            "project_name": "website",
+            "existing_run_id": null,
+            "existing_run_status": null,
+            "snippet": "Can you review this change?",
+            "author_login": "bob",
+            "state": "open",
+            "unread": true,
+            "triage_pending": false,
+            "summary": "Reviewer asked about auth refactor approach",
+            "category_source": "ai",
+            "category_reason": null,
+            "newer_comments": 2,
+            "reason": "mention"
+          }
+        ],
         "fetched_at": "2026-06-01T09:50:00Z"
       }
     ],

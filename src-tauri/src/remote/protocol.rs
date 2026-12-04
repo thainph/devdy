@@ -779,6 +779,23 @@ pub struct RemoteProcEntry {
     pub processes: Vec<RemoteChildProc>,
 }
 
+/// A pending reviewer (user or team) on a PR — G12 wire type.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RequestedReviewerWire {
+    pub login_or_slug: String,
+    /// `"user"` | `"team"`
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
+}
+
+/// One of the user's accounts asked to review the PR — G12 wire type.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ReviewerAccountWire {
+    pub account_id: String,
+    pub account_label: String,
+}
+
 /// One PR of the inbox as the Controller sees it. No account ids or repo ids:
 /// the phone names a PR by `key` and the Host resolves the rest from its own
 /// cache, so it can only review what the inbox actually lists.
@@ -813,6 +830,21 @@ pub struct PrInboxInfo {
     pub existing_run_status: Option<String>,
     /// New commits landed after that review fetched the PR.
     pub updated_since_review: bool,
+    // ---- G12 fields (absent from older serialisations) ----
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_decision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub additions: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deletions: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_reviewers: Option<Vec<RequestedReviewerWire>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer_accounts: Option<Vec<ReviewerAccountWire>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_elsewhere_by: Option<String>,
 }
 
 /// One GitHub mention as the Controller sees it (no account / repo ids).
@@ -850,6 +882,21 @@ pub struct MentionWire {
     pub author_login: Option<String>,
     /// `open` | `closed` | `merged`
     pub state: String,
+    // ---- G14 fields (absent from older serialisations) ----
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triage_pending: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newer_comments: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// One Slack thread as the Controller sees it (a subset of `SlackThreadSummary`).
