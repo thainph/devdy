@@ -41,4 +41,7 @@ export const PANES: Partial<Record<PaneKey, () => Promise<Component | { default:
   about: () => import('./views/AboutPane.vue'),
   // T2 Run
   run: () => import('./views/RunPane.vue'),
+  // T4 Inbox
+  prInbox: () => import('./views/PrInboxPane.vue'),
+  mentions: () => import('./views/MentionsPane.vue'),
 }
