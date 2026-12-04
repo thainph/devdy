@@ -29,7 +29,7 @@ import { useQuickCapture } from '@/composables/useQuickCapture'
 import { useSessionText } from '@/composables/useSessionText'
 import { draftToInput } from '@/lib/focus'
 import { invoke } from '@/lib/tauri'
-import { IS_MAC } from '@/lib/appMenu'
+import { IS_MAC } from '@/lib/platformFlag'
 
 const props = defineProps<{ kind: 'note' | 'todo' }>()
 
