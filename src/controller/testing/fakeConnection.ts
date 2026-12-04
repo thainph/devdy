@@ -16,11 +16,12 @@
  *
  * Tests drive it through `window.__controllerFake` (sent commands, extra frames,
  * refusals set at runtime). `?dropFeatures=a,b` plays an older Host that lacks
- * those features.
+ * those features; `?hostLocale=vi` a desktop set to that language.
  */
 import { ref } from 'vue'
 import type { AuthState, CommandAckHandler, ConnStatus, SecretSource, StreamHandler } from '../connection'
 import type { ControllerConnectionLike } from '../connectionFactory'
+import { setHostLocale } from '../language'
 import {
   closeRunCmd,
   openRunCmd,
@@ -32,6 +33,8 @@ import {
 
 export interface FakeFixture {
   hostFeatures?: string[]
+  /** `session_token.host_locale` (none = an older Host). */
+  hostLocale?: string
   /** The OTP a fresh link accepts. */
   otp?: string
   /** Frames sent after every accepted gate. */
@@ -193,8 +196,10 @@ class FakeConnection {
     this.state.status.value = 'connected'
     this.state.auth.value = 'authenticated'
     this.state.lastError.value = null
-    const dropped = (new URLSearchParams(window.location.search).get('dropFeatures') ?? '').split(',')
+    const params = new URLSearchParams(window.location.search)
+    const dropped = (params.get('dropFeatures') ?? '').split(',')
     this.state.hostFeatures.value = (fx.hostFeatures ?? []).filter((f) => !dropped.includes(f))
+    setHostLocale(params.get('hostLocale') ?? fx.hostLocale)
     this.state.connectedSince.value = Date.now()
     this.state.authEpoch.value += 1
     for (const f of fx.onAuth ?? []) this.deliver(f)

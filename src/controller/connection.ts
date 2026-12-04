@@ -49,6 +49,7 @@ import {
 } from './protocol'
 import { verifyOffer, deriveSessionKey, sessionSecretBytes, HandshakeError } from './handshake'
 import * as tokenStore from './sessionTokenStore'
+import { setHostLocale } from './language'
 
 /** RECONNECT_WINDOW — auto-reconnect budget after a drop for a fresh (OTP) link. */
 export const RECONNECT_WINDOW_MS = 60_000
@@ -844,6 +845,7 @@ export class ControllerConnection {
     // Transport-level auth signals: handle here, don't forward to the run store.
     if (payload.kind === 'session_token') {
       this.state.hostFeatures.value = payload.host_features
+      setHostLocale(payload.host_locale)
       this.onSessionToken(payload.token)
       return
     }

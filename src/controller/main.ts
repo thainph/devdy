@@ -8,10 +8,13 @@ import './skin.css'
 import { i18n } from '@/i18n/controller'
 import Root from './Root.vue'
 import { restoreAppearance } from './appearance'
+import { applyLanguage } from './language'
 import { registerControllerServiceWorker } from './pushStore'
 
 // Start in the desktop's last-seen colors (the Host re-sends them on pairing).
 restoreAppearance()
+// Start in this device's language (or the desktop's last-seen one).
+applyLanguage()
 
 // Framework-independent error surface (requirement: never fail silently). If
 // anything throws — including a failed dynamic import / chunk 404, or a bug that

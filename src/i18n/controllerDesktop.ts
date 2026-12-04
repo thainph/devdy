@@ -1,10 +1,12 @@
 import { registerMessages } from './core'
+import { addLazyVietnamese } from './controller'
 
 /**
  * Extra namespaces for the Controller's desktop-browser layout (≥1024px). Only
  * the lazily loaded desktop chunk imports this, so the phone never downloads
  * them. A desktop pane reading another namespace adds it to both globs (as a
- * `{a,b}` brace list once there are several).
+ * `{a,b}` brace list once there are several). Vietnamese is fetched only when
+ * it shows (see `./controller`).
  */
 type LocaleModule = { default: Record<string, unknown> }
 
@@ -14,8 +16,9 @@ registerMessages({
     './locales/en/{about,common,conductor,dashboard,githubMentions,item,listPane,nav,palette,prInbox,processes,projectDetail,projects,radar,remoteDesktop,remoteRun,run,sessionLink,sidePanels,slackThread,surfaces}.json',
     { eager: true },
   ),
-  vi: import.meta.glob<LocaleModule>(
-    './locales/vi/{about,common,conductor,dashboard,githubMentions,item,listPane,nav,palette,prInbox,processes,projectDetail,projects,radar,remoteDesktop,remoteRun,run,sessionLink,sidePanels,slackThread,surfaces}.json',
-    { eager: true },
-  ),
 })
+addLazyVietnamese(
+  import.meta.glob<LocaleModule>(
+    './locales/vi/{about,common,conductor,dashboard,githubMentions,item,listPane,nav,palette,prInbox,processes,projectDetail,projects,radar,remoteDesktop,remoteRun,run,sessionLink,sidePanels,slackThread,surfaces}.json',
+  ),
+)

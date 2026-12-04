@@ -18,6 +18,15 @@ test('session_token carries host_features; an older Host sends none', () => {
   assert.equal(hostHas(null, 'data'), false)
 })
 
+test('session_token carries the desktop language; an older Host sends none', () => {
+  const p = parseStreamPayload({
+    kind: 'session_token', token: 't', run_id: 'r', rendezvous_code: 'c', host_locale: 'vi',
+  })
+  assert.equal(p.host_locale, 'vi')
+  const old = parseStreamPayload({ kind: 'session_token', token: 't', run_id: 'r', rendezvous_code: 'c' })
+  assert.equal(old.host_locale, null)
+})
+
 test('broker prompts parse as once-only; resolved carries remembered', () => {
   const req = parseStreamPayload({ kind: 'permission_request', run_id: 'r', request_id: 'q', tool: 'gh', input: {}, once_only: true })
   assert.equal(req.once_only, true)
