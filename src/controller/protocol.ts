@@ -728,6 +728,8 @@ export interface ProcessListKind {
   rss_history: number[]
   /** Machine total RAM (KiB). 0 or absent from older Hosts (G8, additive). */
   sys_mem_total?: number
+  /** Logical CPU core count. Absent from older Hosts (additive). */
+  sys_cpu_count?: number
 }
 
 // ══ region: conductor & run attention ═══════════════════════════════════════
@@ -1474,6 +1476,7 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
               ? (o.rss_history as unknown[]).filter((v): v is number => typeof v === 'number')
               : [],
             sys_mem_total: typeof o.sys_mem_total === 'number' ? o.sys_mem_total : undefined,
+            sys_cpu_count: typeof o.sys_cpu_count === 'number' ? o.sys_cpu_count : undefined,
           }
         : null
     default:

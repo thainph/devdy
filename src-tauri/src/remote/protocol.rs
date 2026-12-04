@@ -614,6 +614,9 @@ pub enum StreamPayload {
         /// Machine total RAM (KiB). Absent from older hosts (G8, additive).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sys_mem_total: Option<u64>,
+        /// Logical CPU core count. Absent from older hosts (additive).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sys_cpu_count: Option<u32>,
     },
 
     // ---- PR inbox ([`FEATURE_PR`]) ----

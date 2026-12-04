@@ -57,8 +57,14 @@ const props = withDefaults(
     cleaning?: boolean
     /** True while a confirm dialog is open (suppress keyboard shortcuts). */
     confirmOpen?: boolean
+    /** Web controller mode: suppress desktop-only snapshot hints and '/' shortcut. */
+    webMode?: boolean
+    /** Override the quota tile's accessible open-label (web uses sheet wording). */
+    openStatsLabel?: string
+    /** This pane has keyboard focus in a split view (default true = always active). */
+    focused?: boolean
   }>(),
-  { loaded: false, loadError: null, hasSnapshot: false, snapshotStale: false, cleaning: false, confirmOpen: false },
+  { loaded: false, loadError: null, hasSnapshot: false, snapshotStale: false, cleaning: false, confirmOpen: false, webMode: false, focused: true },
 )
 
 const emit = defineEmits<{
@@ -137,6 +143,7 @@ function typingIn(el: EventTarget | null): boolean {
 }
 
 function onKey(e: KeyboardEvent) {
+  if (!props.focused) return
   if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return
   if (e.repeat || props.confirmOpen || typingIn(e.target)) return
   switch (e.key) {
@@ -167,12 +174,13 @@ const todayLabel = computed(() =>
   new Date(props.now).toLocaleDateString(locale.value, { weekday: 'long', day: '2-digit', month: '2-digit' }),
 )
 
-const SHORTCUTS = [
-  { keys: ['/'], label: 'search' },
-  { keys: ['j', 'k'], label: 'pick' },
-  { keys: ['n'], label: 'next' },
-  { keys: ['Enter'], label: 'open' },
+const ALL_SHORTCUTS = [
+  { keys: ['/'], label: 'search', webHide: true },
+  { keys: ['j', 'k'], label: 'pick', webHide: false },
+  { keys: ['n'], label: 'next', webHide: false },
+  { keys: ['Enter'], label: 'open', webHide: false },
 ] as const
+const SHORTCUTS = computed(() => ALL_SHORTCUTS.filter((s) => !props.webMode || !s.webHide))
 </script>
 
 <template>
@@ -185,7 +193,7 @@ const SHORTCUTS = [
         <span class="hidden min-w-0 truncate text-meta text-muted-foreground @[40rem]/page-header:inline">{{ t('dashboard.subtitle', { date: todayLabel }) }}</span>
       </template>
       <template #actions>
-        <span class="hidden flex-wrap items-center gap-1.5 text-2xs text-muted-foreground @[56rem]/page-header:flex" :aria-label="t('dashboard.shortcuts.label')">
+        <span v-if="SHORTCUTS.length" class="hidden flex-wrap items-center gap-1.5 text-2xs text-muted-foreground @[56rem]/page-header:flex" :aria-label="t('dashboard.shortcuts.label')">
           <template v-for="(k, i) in SHORTCUTS" :key="k.label">
             <span v-if="i" aria-hidden="true">·</span>
             <kbd v-for="key in k.keys" :key="key" class="rt-kbd rounded border border-b-2 border-border bg-card px-1 font-mono text-2xs text-foreground">{{ key }}</kbd>
@@ -198,13 +206,13 @@ const SHORTCUTS = [
     <div class="min-h-0 flex-1 overflow-y-auto px-3 py-3 @[40rem]/screen:px-6 @[40rem]/screen:py-4">
       <div class="@container flex flex-col gap-3.5">
         <Banner v-if="loadError" tone="destructive">{{ t('dashboard.loadError', { error: loadError }) }}</Banner>
-        <p v-else-if="loaded && !hasSnapshot" class="text-meta text-muted-foreground">{{ t('dashboard.fallbackHint') }}</p>
-        <p v-else-if="snapshotStale" class="text-meta text-warning">{{ t('dashboard.staleHint') }}</p>
+        <p v-else-if="!webMode && loaded && !hasSnapshot" class="text-meta text-muted-foreground">{{ t('dashboard.fallbackHint') }}</p>
+        <p v-else-if="!webMode && snapshotStale" class="text-meta text-warning">{{ t('dashboard.staleHint') }}</p>
 
         <div class="grid grid-cols-1 gap-2.5 @min-[540px]:grid-cols-2 @min-[1180px]:grid-cols-[1.5fr_0.9fr_1fr_1.4fr]">
           <StatSessions :total="total" :counts="counts" :filter="filter" :activity="(activity as number[])" @filter="toggleFilter" />
-          <StatQuota :quotas="(quotas as QuotaView[])" :now="now" @open="emit('open-stats')" />
-          <StatResources :resources="resources" :busy="cleaning" @clean="emit('clean-up')" @open="emit('open-processes')" />
+          <StatQuota :quotas="(quotas as QuotaView[])" :now="now" :open-title="openStatsLabel" @open="emit('open-stats')" />
+          <StatResources :resources="resources" :busy="cleaning" @clean="emit('clean-up')" @open="(f) => emit('open-processes', f)" />
           <StatToday :today="today" :now="now" />
         </div>
 
@@ -233,7 +241,7 @@ const SHORTCUTS = [
                 :now="now"
                 @toggle="toggleWorkers"
                 @select="openById"
-                @menu="(id, e) => emit('menu', id, e)"
+                @menu="(id, e) => { select(id); emit('menu', id, e) }"
               />
             </div>
           </section>

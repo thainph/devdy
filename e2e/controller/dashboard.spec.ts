@@ -25,7 +25,7 @@ for (const [label, vp] of [['1440', DESKTOP_1440], ['1920', DESKTOP_1920]] as co
       await expect(page.getByRole('region', { name: 'Sessions', exact: true })).toBeVisible()
       await expect(page.getByRole('region', { name: 'Today', exact: true })).toBeVisible()
       // Quota / Resources: StatQuota/StatResources override role="link" with openTitle.
-      await expect(page.getByRole('link', { name: 'Open Usage Stats', exact: true })).toBeVisible()
+      await expect(page.getByRole('link', { name: 'Open quota', exact: true })).toBeVisible()
       await expect(page.getByRole('link', { name: 'Open Processes', exact: true })).toBeVisible()
     })
 

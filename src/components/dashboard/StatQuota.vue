@@ -13,7 +13,7 @@ import type { QuotaView } from '@/composables/useRuntimeDashboard'
 import { QUOTA_COLUMNS_MAX, formatCountdown, quotaLevel, quotaListOrder, type QuotaLevel } from '@/lib/runtimeCharts'
 import BentoCard from './BentoCard.vue'
 
-const props = defineProps<{ quotas: QuotaView[]; now: number }>()
+const props = defineProps<{ quotas: QuotaView[]; now: number; openTitle?: string }>()
 const emit = defineEmits<{ open: [] }>()
 const { t } = useI18n()
 
@@ -66,7 +66,7 @@ function pctText(pct: number | null): string {
     class="rt-card-link group/quota"
     role="link"
     tabindex="0"
-    :aria-label="t('dashboard.stat.quota.openTitle')"
+    :aria-label="props.openTitle ?? t('dashboard.stat.quota.openTitle')"
     @click="emit('open')"
     @keydown.enter.self="emit('open')"
   >

@@ -4,18 +4,19 @@
  * DashboardLayout, supplies controller-store data via createDashboardSource,
  * and fills the history slot with a simple list of recent non-live runs.
  */
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import '@/components/dashboard/runtime.css'
 import DashboardLayout from '@/components/dashboard/DashboardLayout.vue'
 import type { PaneProps, PaneEmits } from '@/controller/desktop/panes'
 import { useControllerSession } from '@/controller/session'
-import { useSurfaceRouter } from '@/controller/desktop/surfaceRouter'
 import { paneKeyOf } from '@/lib/remoteDesktop/surfaceHash'
 import { createDashboardSource } from '@/controller/desktop/sources/dashboard'
 import { isRunning, listedRunTitle, listedRunStatus } from '@/lib/remoteDashboard'
 import { parseTime } from '@/lib/runtimeDashboard'
+import { cleanupLeftoversCmd } from '@/controller/protocol'
 import type { RunInfo } from '@/controller/protocol'
+import { useConfirm } from '@/composables/useConfirm'
 
 defineOptions({ name: 'DashboardPane' })
 
@@ -24,15 +25,36 @@ const emit = defineEmits<PaneEmits>()
 
 const { t } = useI18n()
 const session = useControllerSession()
-const router = useSurfaceRouter()
+const { confirm } = useConfirm()
 
+// Fix 8d: only emit — DesktopShell's @open-session="router.openSession" handles navigation.
 function openSession(runId: string, projectId?: string) {
-  router.openSession(runId, projectId)
   emit('open-session', runId, projectId)
 }
 
 function openStats() {
   session.quotaCtx.sheetOpen.value = true
+}
+
+// Fix 8b: tick now on a 30s timer so relative timestamps stay fresh.
+const now = ref(Date.now())
+let nowTimer: ReturnType<typeof setInterval>
+onMounted(() => { nowTimer = setInterval(() => { now.value = Date.now() }, 30_000) })
+onBeforeUnmount(() => clearInterval(nowTimer))
+
+// Fix 4: clean button with confirm then cleanupLeftoversCmd.
+async function onCleanUp() {
+  const ids = session.runStore.state.processList
+    .filter((e) => e.state !== 'active')
+    .map((e) => e.id)
+  if (!ids.length) return
+  const ok = await confirm({
+    title: t('processes.confirm.stopLeftoversTitle'),
+    message: t('processes.confirm.stopLeftoversMessage', { n: ids.length }, ids.length),
+    confirmLabel: t('processes.stopAllLeftovers'),
+  })
+  if (!ok) return
+  session.send(cleanupLeftoversCmd(ids))
 }
 
 const src = createDashboardSource(session, openSession)
@@ -50,8 +72,11 @@ function runDisplayTitle(run: RunInfo): string {
   return listedRunTitle(run) ?? run.title ?? t('dashboard.untitled')
 }
 
-function runDisplayStatus(run: RunInfo): string {
-  return listedRunStatus(run)
+function historyStatusKey(run: RunInfo): 'done' | 'failed' | 'cancelled' {
+  const s = listedRunStatus(run)
+  if (s === 'cancelled') return 'cancelled'
+  if (s === 'failed' || s === 'error') return 'failed'
+  return 'done'
 }
 
 function ago(run: RunInfo): string {
@@ -73,16 +98,19 @@ function ago(run: RunInfo): string {
   <DashboardLayout
     :data-pane-key="paneKeyOf(props.surface)"
     :sessions="src.sessions.value"
-    :now="Date.now()"
+    :now="now"
     :quotas="src.quotas.value"
     :resources="src.resources.value"
     :today="src.today.value"
     :activity="[]"
     :loaded="true"
+    :focused="props.focused"
+    :web-mode="true"
+    :open-stats-label="t('controller.quota.open')"
     @open-session="openSession"
     @menu="() => {}"
-    @open-processes="emit('open-surface', 'processes')"
-    @clean-up="() => {}"
+    @open-processes="(_f) => emit('open-surface', 'processes')"
+    @clean-up="onCleanUp"
     @open-stats="openStats"
     @focus-search="() => {}"
   >
@@ -109,8 +137,8 @@ function ago(run: RunInfo): string {
               <div class="text-meta text-muted-foreground">{{ run.project_name }}</div>
             </div>
             <div class="shrink-0 text-right">
-              <div class="text-meta" :class="runDisplayStatus(run) === 'error' || runDisplayStatus(run) === 'failed' ? 'text-destructive' : 'text-muted-foreground'">
-                {{ t(`dashboard.history.status.${runDisplayStatus(run) === 'error' ? 'failed' : runDisplayStatus(run) === 'done' ? 'done' : runDisplayStatus(run) === 'cancelled' ? 'cancelled' : 'done'}`) }}
+              <div class="text-meta" :class="historyStatusKey(run) === 'failed' ? 'text-destructive' : 'text-muted-foreground'">
+                {{ t(`dashboard.history.status.${historyStatusKey(run)}`) }}
               </div>
               <div class="text-2xs text-muted-foreground">{{ ago(run) }}</div>
             </div>

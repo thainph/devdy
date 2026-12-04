@@ -8,9 +8,10 @@
  * Resources: processList + sys_mem_total (captured from process_list frames).
  * Today: finished runs whose finished_at falls in today's local day.
  */
-import { computed, onScopeDispose, ref, type ComputedRef } from 'vue'
+import { computed, onScopeDispose, ref, watch, type ComputedRef } from 'vue'
 import { isRunning, listedRunTitle } from '@/lib/remoteDashboard'
 import { parseTime } from '@/lib/runtimeDashboard'
+import { hostHas, FEATURE_PROCESSES, listProcessesCmd } from '@/controller/protocol'
 import type { QuotaView, ResourcesView } from '@/lib/viewTypes'
 import type { DashboardSource } from '@/lib/ports/index'
 import type { RecentRun, RuntimeToday } from '@/lib/runtimeSnapshot'
@@ -23,11 +24,6 @@ function startOfTodayMs(): number {
   d.setHours(0, 0, 0, 0)
   return d.getTime()
 }
-
-/** Cores read once at load time (approximation; web workers may not expose it). */
-const CORES = typeof navigator !== 'undefined' && navigator.hardwareConcurrency > 0
-  ? navigator.hardwareConcurrency
-  : 1
 
 /**
  * Build a DashboardSource backed by the given controller session. Must be
@@ -42,12 +38,30 @@ export function createDashboardSource(
 ): DashboardSource {
   const { runStore, quotaCtx } = session
 
-  // sys_mem_total from process_list frames (additive G8: may be absent).
+  // sys_mem_total / sys_cpu_count from process_list frames (additive, may be absent).
   const sysMemTotal = ref<number>(0)
+  const sysCpuCount = ref<number>(0)
   const off = session.onFrame('process_list', (f) => {
     if (f.sys_mem_total) sysMemTotal.value = f.sys_mem_total
+    if (f.sys_cpu_count) sysCpuCount.value = f.sys_cpu_count
   })
   onScopeDispose(off)
+
+  // Poll process list when host supports it; pause when the tab is hidden.
+  function sendList() {
+    if (!document.hidden && hostHas(session.hostFeatures.value, FEATURE_PROCESSES)) {
+      session.send(listProcessesCmd())
+    }
+  }
+  watch(session.hostFeatures, (features) => {
+    if (hostHas(features, FEATURE_PROCESSES)) session.send(listProcessesCmd())
+  }, { immediate: true })
+  const procTimer = setInterval(sendList, 10_000)
+  document.addEventListener('visibilitychange', sendList)
+  onScopeDispose(() => {
+    clearInterval(procTimer)
+    document.removeEventListener('visibilitychange', sendList)
+  })
 
   // ── Sessions ────────────────────────────────────────────────────────────────
   const sessions = computed(() => {
@@ -120,7 +134,13 @@ export function createDashboardSource(
     const totalRss = processList.reduce((n, e) => n + e.rss_kb, 0)
     const totalMem = sysMemTotal.value
     const orphans = processList.filter((e) => e.state !== 'active').length
-    const share = (v: number) => Math.min(100, v / CORES)
+    // Prefer core count from the Host frame; fall back to browser's own count.
+    const cores = sysCpuCount.value > 0
+      ? sysCpuCount.value
+      : (typeof navigator !== 'undefined' && navigator.hardwareConcurrency > 0
+          ? navigator.hardwareConcurrency
+          : 1)
+    const share = (v: number) => Math.min(100, v / cores)
     return {
       cpuPercent: totalCpu,
       rssKb: totalRss,

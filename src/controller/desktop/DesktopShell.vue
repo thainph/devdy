@@ -10,7 +10,7 @@
  * Tabs, the split, its ratio and the sidebar / Focus state are per browser
  * (stores/workspaceTabs, stores/uiLayout: localStorage).
  */
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, provide, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Columns2 } from 'lucide-vue-next'
 import AppSidebar from '@/components/shell/AppSidebar.vue'
@@ -22,6 +22,8 @@ import { buildTabMenu, type TabMenuAction, type TabMenuEntry } from '@/component
 import type { PaletteMode } from '@/components/shell/palette'
 import PendingApprovalsPill from '@/components/PendingApprovalsPill.vue'
 import { ConfirmModal, ToastHost } from '@/components/ui'
+import QuotaSheet from '@/controller/components/QuotaSheet.vue'
+import { QUOTA_KEY } from '@/controller/quotaContext'
 import { toggleActiveListPane } from '@/composables/useListPane'
 import { useToast } from '@/composables/useToast'
 import { entryLabel } from '@/lib/tabMeta'
@@ -41,6 +43,7 @@ import WebCommandPalette from './WebCommandPalette.vue'
 
 const router = useSurfaceRouter()
 const session = useControllerSession()
+provide(QUOTA_KEY, session.quotaCtx)
 const tabs = useWorkspaceTabsStore()
 const ui = useUILayoutStore()
 const { t } = useI18n()
@@ -319,6 +322,7 @@ const CONNECTION_DOT = { ok: 'bg-success', wait: 'bg-warning', down: 'bg-destruc
 
     <PermissionCorner ref="corner" :docked-run-ids="dockedRunIds" @open-session="router.openSession" />
 
+    <QuotaSheet />
     <ConfirmModal />
     <ToastHost />
   </div>

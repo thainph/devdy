@@ -73,6 +73,11 @@ async fn send_snapshot(ctx: &HandlerCtx) {
                 cpu_history: vec![],
                 rss_history: vec![],
                 sys_mem_total: Some(crate::runs::runtime_snapshot::total_mem_kb()),
+                sys_cpu_count: Some(
+                    std::thread::available_parallelism()
+                        .map(|n| n.get() as u32)
+                        .unwrap_or(1),
+                ),
             },
         )
         .await;
@@ -145,6 +150,11 @@ async fn send_snapshot(ctx: &HandlerCtx) {
             cpu_history,
             rss_history,
             sys_mem_total: Some(crate::runs::runtime_snapshot::total_mem_kb()),
+            sys_cpu_count: Some(
+                std::thread::available_parallelism()
+                    .map(|n| n.get() as u32)
+                    .unwrap_or(1),
+            ),
         },
     )
     .await;
@@ -452,6 +462,7 @@ mod tests {
             cpu_history: vec![],
             rss_history: vec![],
             sys_mem_total: Some(16_777_216), // 16 GiB in KiB
+            sys_cpu_count: None,
         };
         let j = serde_json::to_value(&payload).unwrap();
         assert_eq!(j["kind"], "process_list");
@@ -466,10 +477,41 @@ mod tests {
             cpu_history: vec![],
             rss_history: vec![],
             sys_mem_total: None,
+            sys_cpu_count: None,
         };
         let j = serde_json::to_value(&payload).unwrap();
         assert_eq!(j["kind"], "process_list");
         // skip_serializing_if = "Option::is_none" means the key must not appear.
         assert!(j.get("sys_mem_total").is_none(), "sys_mem_total must be absent when None");
+    }
+
+    #[test]
+    fn process_list_frame_includes_sys_cpu_count() {
+        use crate::remote::protocol::StreamPayload;
+        let payload = StreamPayload::ProcessList {
+            entries: vec![],
+            cpu_history: vec![],
+            rss_history: vec![],
+            sys_mem_total: None,
+            sys_cpu_count: Some(8),
+        };
+        let j = serde_json::to_value(&payload).unwrap();
+        assert_eq!(j["kind"], "process_list");
+        assert_eq!(j["sys_cpu_count"], 8_u32);
+    }
+
+    #[test]
+    fn process_list_frame_omits_sys_cpu_count_when_none() {
+        use crate::remote::protocol::StreamPayload;
+        let payload = StreamPayload::ProcessList {
+            entries: vec![],
+            cpu_history: vec![],
+            rss_history: vec![],
+            sys_mem_total: None,
+            sys_cpu_count: None,
+        };
+        let j = serde_json::to_value(&payload).unwrap();
+        assert_eq!(j["kind"], "process_list");
+        assert!(j.get("sys_cpu_count").is_none(), "sys_cpu_count must be absent when None");
     }
 }
