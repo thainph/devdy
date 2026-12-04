@@ -542,14 +542,21 @@ async fn translate_reply(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) -> SlackResult
     let text = text.to_string();
     let weak = Arc::downgrade(ctx);
     let app = ctx.app.clone();
+    // Gives the slot back however the task ends (a panic or a cancel included).
+    let slot_ctx = weak.clone();
+    let slot = OnDrop(Some(move || {
+        if let Some(ctx) = slot_ctx.upgrade() {
+            if let Ok(mut view) = ctx.slack_view.lock() {
+                view.translating = view.translating.saturating_sub(1);
+            }
+        }
+    }));
     tokio::spawn(async move {
         let db = app.state::<crate::db::Db>();
         let state = app.state::<crate::commands::translate::TranslateState>();
         let result = crate::commands::slack_threads::translate_reply(&app, &db, &state, &text).await;
+        drop(slot);
         let Some(ctx) = weak.upgrade() else { return };
-        if let Ok(mut view) = ctx.slack_view.lock() {
-            view.translating = view.translating.saturating_sub(1);
-        }
         let (text, error_code) = match result {
             Ok(t) => (Some(t), None),
             Err(e) => {
@@ -560,6 +567,19 @@ async fn translate_reply(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) -> SlackResult
         send_payload(&ctx, StreamPayload::SlackReplyTranslation { client_msg_id: key, text, error_code }).await;
     });
     Ok(None)
+}
+
+/// Runs its closure once when dropped: how a reply translation gives back
+/// its [`SlackView::translating`] slot whether its task ends, panics or is
+/// cancelled.
+struct OnDrop<F: FnOnce()>(Option<F>);
+
+impl<F: FnOnce()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            f();
+        }
+    }
 }
 
 /// Push the customer keys (team + user ids).
@@ -873,6 +893,29 @@ mod tests {
     use crate::remote::command::{is_allowed_action, is_read_only_action, slack_action_permitted};
     use crate::slack_threads::store::{SlackFile, SlackMessage, SlackUser, ThreadParticipant};
     use std::collections::BTreeMap;
+
+    #[tokio::test]
+    async fn a_translation_slot_comes_back_even_when_its_task_panics() {
+        let view = Arc::new(std::sync::Mutex::new(SlackView { translating: 2, ..Default::default() }));
+        let release = |view: Arc<std::sync::Mutex<SlackView>>| {
+            OnDrop(Some(move || {
+                let mut v = view.lock().unwrap();
+                v.translating = v.translating.saturating_sub(1);
+            }))
+        };
+        let slot = release(view.clone());
+        let panicked = tokio::spawn(async move {
+            let _slot = slot;
+            panic!("translate sidecar crashed");
+        })
+        .await;
+        assert!(panicked.is_err());
+        assert_eq!(view.lock().unwrap().translating, 1);
+        // A task that finishes normally gives it back once, not twice.
+        let slot = release(view.clone());
+        tokio::spawn(async move { drop(slot) }).await.unwrap();
+        assert_eq!(view.lock().unwrap().translating, 0);
+    }
 
     fn message(text_raw: &str, text_vi: Option<&str>) -> SlackMessage {
         SlackMessage {
