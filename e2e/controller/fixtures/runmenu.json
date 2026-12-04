@@ -1,0 +1,494 @@
+{
+  "hostFeatures": [
+    "data",
+    "inbox",
+    "remember",
+    "focus",
+    "pr",
+    "run_actions",
+    "seen",
+    "conductor_workers",
+    "attention",
+    "handoff",
+    "radar",
+    "mentions",
+    "slack_threads",
+    "processes",
+    "processes_v2",
+    "slack_actions",
+    "file_read",
+    "dashboard",
+    "run_menu"
+  ],
+  "otp": "123456",
+  "onAuth": [
+    {
+      "kind": "plan_usage",
+      "claude": null,
+      "codex": null,
+      "claude_account": "acct-1",
+      "claude_accounts": [
+        {
+          "id": "acct-1",
+          "label": "Personal",
+          "active": true,
+          "budget": null,
+          "windows": {
+            "five_hour": {
+              "percent": 42,
+              "is_warning": false,
+              "is_over": false,
+              "reset": "2026-06-01T12:00:00Z",
+              "captured_at": "2026-06-01T09:55:00Z"
+            },
+            "week": {
+              "percent": 63,
+              "is_warning": false,
+              "is_over": false,
+              "reset": "2026-06-04T00:00:00Z",
+              "captured_at": "2026-06-01T09:55:00Z"
+            },
+            "plan": "max"
+          }
+        }
+      ],
+      "claude_windows": {
+        "five_hour": {
+          "percent": 42,
+          "is_warning": false,
+          "is_over": false,
+          "reset": "2026-06-01T12:00:00Z",
+          "captured_at": "2026-06-01T09:55:00Z"
+        },
+        "week": {
+          "percent": 63,
+          "is_warning": false,
+          "is_over": false,
+          "reset": "2026-06-04T00:00:00Z",
+          "captured_at": "2026-06-01T09:55:00Z"
+        },
+        "plan": "max"
+      },
+      "codex_windows": null
+    }
+  ],
+  "replies": {
+    "list_runs": [
+      {
+        "kind": "run_list",
+        "runs": [
+          {
+            "id": "run-alpha",
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "title": "Fix the login redirect",
+            "type": "session",
+            "status": "running",
+            "engine": "claude",
+            "created_at": "2026-06-01T09:10:00Z",
+            "updated_at": "2026-06-01T09:58:00Z"
+          },
+          {
+            "id": "run-beta",
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "title": "Add pagination to the orders API",
+            "type": "session",
+            "status": "done",
+            "engine": "codex",
+            "created_at": "2026-06-01T08:00:00Z",
+            "updated_at": "2026-06-01T09:30:00Z",
+            "finished_at": "2026-06-01T09:30:00Z",
+            "seen_at": null
+          },
+          {
+            "id": "run-gamma",
+            "project_id": "proj-site",
+            "project_name": "website",
+            "title": "Review PR #42",
+            "type": "review_pr",
+            "ref_number": 42,
+            "status": "done",
+            "engine": "claude",
+            "created_at": "2026-05-31T15:00:00Z",
+            "updated_at": "2026-05-31T16:00:00Z",
+            "finished_at": "2026-05-31T16:00:00Z",
+            "seen_at": "2026-05-31T17:00:00Z",
+            "pinned": true,
+            "web_url": "https://github.com/acme/website/pull/42"
+          },
+          {
+            "id": "run-delta",
+            "project_id": "proj-site",
+            "project_name": "website",
+            "title": "Upgrade the build toolchain",
+            "type": "session",
+            "status": "failed",
+            "engine": "claude",
+            "created_at": "2026-05-30T10:00:00Z",
+            "updated_at": "2026-05-30T11:00:00Z",
+            "finished_at": "2026-05-30T11:00:00Z",
+            "seen_at": "2026-05-30T12:00:00Z",
+            "protected": true
+          }
+        ]
+      }
+    ],
+    "list_projects": [
+      {
+        "kind": "project_list",
+        "projects": [
+          {
+            "id": "proj-demo",
+            "name": "demo-app",
+            "path": "/work/demo-app"
+          },
+          {
+            "id": "proj-site",
+            "name": "website",
+            "path": "/work/website"
+          }
+        ]
+      }
+    ],
+    "list_pending": [
+      {
+        "kind": "permission_request",
+        "run_id": "run-alpha",
+        "request_id": "req-1",
+        "tool": "Bash",
+        "input": {
+          "command": "npm test -- --watch=false",
+          "description": "Run the test suite"
+        },
+        "cwd": "/work/demo-app"
+      }
+    ],
+    "list_plan_usage": [
+      {
+        "kind": "plan_usage",
+        "claude": null,
+        "codex": null,
+        "claude_account": "acct-1",
+        "claude_accounts": [
+          {
+            "id": "acct-1",
+            "label": "Personal",
+            "active": true,
+            "budget": null,
+            "windows": {
+              "five_hour": {
+                "percent": 42,
+                "is_warning": false,
+                "is_over": false,
+                "reset": "2026-06-01T12:00:00Z",
+                "captured_at": "2026-06-01T09:55:00Z"
+              },
+              "week": {
+                "percent": 63,
+                "is_warning": false,
+                "is_over": false,
+                "reset": "2026-06-04T00:00:00Z",
+                "captured_at": "2026-06-01T09:55:00Z"
+              },
+              "plan": "max"
+            }
+          }
+        ],
+        "claude_windows": {
+          "five_hour": {
+            "percent": 42,
+            "is_warning": false,
+            "is_over": false,
+            "reset": "2026-06-01T12:00:00Z",
+            "captured_at": "2026-06-01T09:55:00Z"
+          },
+          "week": {
+            "percent": 63,
+            "is_warning": false,
+            "is_over": false,
+            "reset": "2026-06-04T00:00:00Z",
+            "captured_at": "2026-06-01T09:55:00Z"
+          },
+          "plan": "max"
+        },
+        "codex_windows": null
+      }
+    ],
+    "pr_inbox_list": [
+      {
+        "kind": "pr_inbox",
+        "items": [
+          {
+            "key": "acme/website#42",
+            "owner": "acme",
+            "repo": "website",
+            "number": 42,
+            "title": "Add dark mode toggle to settings",
+            "html_url": "https://example.test/acme/website/pull/42",
+            "author_login": "octo-dev",
+            "author_is_bot": false,
+            "labels": [
+              "ui"
+            ],
+            "updated_at": "2026-06-01T08:00:00Z",
+            "mapped": true,
+            "project_id": "proj-site",
+            "project_name": "website",
+            "account_label": "work",
+            "existing_run_id": "run-gamma",
+            "existing_run_status": "done",
+            "updated_since_review": true
+          },
+          {
+            "key": "acme/demo-app#7",
+            "owner": "acme",
+            "repo": "demo-app",
+            "number": 7,
+            "title": "Bump dependencies",
+            "html_url": "https://example.test/acme/demo-app/pull/7",
+            "author_login": "deps-bot",
+            "author_is_bot": true,
+            "labels": [],
+            "updated_at": "2026-05-31T20:00:00Z",
+            "mapped": true,
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "account_label": "work"
+          }
+        ],
+        "fetched_at": "2026-06-01T09:50:00Z"
+      }
+    ],
+    "todo_list": [
+      {
+        "kind": "todo_list",
+        "todos": [
+          {
+            "id": "todo-1",
+            "text": "Write release notes\nCover the login fix",
+            "done": false,
+            "project_id": "proj-demo",
+            "due_date": "2026-05-30",
+            "created_at": "2026-05-29T10:00:00Z"
+          },
+          {
+            "id": "todo-2",
+            "text": "Plan the next sprint",
+            "done": false,
+            "project_id": null,
+            "due_date": "2026-06-01",
+            "created_at": "2026-05-31T10:00:00Z"
+          },
+          {
+            "id": "todo-3",
+            "text": "Rotate staging credentials",
+            "done": true,
+            "project_id": "proj-site",
+            "created_at": "2026-05-28T10:00:00Z",
+            "completed_at": "2026-05-29T10:00:00Z"
+          }
+        ]
+      }
+    ],
+    "note_list": [
+      {
+        "kind": "note_list",
+        "notes": [],
+        "project_id": null,
+        "query": null
+      }
+    ],
+    "mentions_list": [
+      {
+        "kind": "mentions",
+        "items": [],
+        "fetched_at": "2026-06-01T09:50:00Z"
+      }
+    ],
+    "slack_threads_list": [
+      {
+        "kind": "slack_thread_list",
+        "threads": []
+      }
+    ],
+    "radar_list": [
+      {
+        "kind": "radar",
+        "snapshots": []
+      }
+    ],
+    "list_processes": [
+      {
+        "kind": "process_list",
+        "entries": [
+          {
+            "id": "proc-leftover",
+            "label": "vite dev server",
+            "run_id": "run-delta",
+            "project_name": "website",
+            "project_id": "proj-site",
+            "pid": 4242,
+            "uptime_secs": 3600,
+            "state": "leftover",
+            "kind": "run",
+            "cpu": 1.5,
+            "rss_kb": 204800,
+            "created_at": "2026-06-01T09:00:00Z",
+            "processes": [
+              {
+                "pid": 4242,
+                "ppid": 1,
+                "command": "node vite",
+                "cpu": 1.5,
+                "rss_kb": 204800,
+                "is_root": true
+              }
+            ]
+          }
+        ],
+        "cpu_history": [
+          1,
+          2,
+          1.5
+        ],
+        "rss_history": [
+          204800,
+          204800,
+          204800
+        ],
+        "sys_mem_total": 16777216,
+        "sys_cpu_count": 8,
+        "activity": [
+          0,
+          3,
+          7,
+          4,
+          9,
+          2
+        ]
+      }
+    ],
+    "open_run:run-alpha": [
+      {
+        "kind": "run_meta",
+        "run_id": "run-alpha",
+        "engine": "claude",
+        "model": "sonnet",
+        "permission_mode": "default"
+      },
+      {
+        "kind": "history",
+        "run_id": "run-alpha",
+        "lines": [
+          "{\"type\": \"system\", \"subtype\": \"init\", \"session_id\": \"s-1\", \"model\": \"claude-sonnet\", \"cwd\": \"/work/demo-app\", \"tools\": []}",
+          "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"The login page redirects to a blank screen after sign-in. Please fix it.\"}}",
+          "{\"type\": \"assistant\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"text\", \"text\": \"I found the problem: the redirect target is read before the session cookie is set. I'll move the read after the cookie write and add a test.\"}]}}",
+          "{\"type\": \"assistant\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"tu-1\", \"name\": \"Read\", \"input\": {\"file_path\": \"/work/demo-app/src/auth/login.ts\"}}]}}",
+          "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"tu-1\", \"content\": \"export function login() {}\"}]}}"
+        ],
+        "done": true
+      },
+      {
+        "kind": "permission_request",
+        "run_id": "run-alpha",
+        "request_id": "req-1",
+        "tool": "Bash",
+        "input": {
+          "command": "npm test -- --watch=false",
+          "description": "Run the test suite"
+        },
+        "cwd": "/work/demo-app"
+      }
+    ],
+    "run_history_list": [
+      {
+        "kind": "run_history_page",
+        "rows": [
+          {
+            "runId": "run-beta",
+            "projectId": "proj-demo",
+            "projectName": "demo-app",
+            "runType": "session",
+            "refNumber": null,
+            "title": "Add pagination to the orders API",
+            "refTitle": null,
+            "status": "done",
+            "engine": "codex",
+            "role": null,
+            "workerCount": 0,
+            "pinned": false,
+            "protected": false,
+            "unread": true,
+            "accountName": null,
+            "repoProvider": null,
+            "repoPath": null,
+            "lastActivityAt": "2026-06-01T09:30:00Z"
+          },
+          {
+            "runId": "run-gamma",
+            "projectId": "proj-site",
+            "projectName": "website",
+            "runType": "review_pr",
+            "refNumber": 42,
+            "title": null,
+            "refTitle": "Speed up the build",
+            "status": "done",
+            "engine": "claude",
+            "role": null,
+            "workerCount": 0,
+            "pinned": true,
+            "protected": false,
+            "unread": false,
+            "accountName": "Work",
+            "repoProvider": "github",
+            "repoPath": "acme/website",
+            "lastActivityAt": "2026-05-31T16:00:00Z"
+          },
+          {
+            "runId": "run-delta",
+            "projectId": "proj-site",
+            "projectName": "website",
+            "runType": "session",
+            "refNumber": null,
+            "title": "Upgrade the build toolchain",
+            "refTitle": null,
+            "status": "failed",
+            "engine": "claude",
+            "role": null,
+            "workerCount": 2,
+            "pinned": false,
+            "protected": true,
+            "unread": false,
+            "accountName": "Work",
+            "repoProvider": null,
+            "repoPath": null,
+            "lastActivityAt": "2026-05-30T11:00:00Z"
+          }
+        ]
+      }
+    ],
+    "runs_mark_all_seen": [
+      {
+        "kind": "runs_marked_seen",
+        "run_ids": [
+          "run-beta"
+        ]
+      }
+    ],
+    "run_log_read": [
+      {
+        "kind": "run_log",
+        "run_id": "run-beta",
+        "path": "~/work/demo-app/.devdy/runs/run-beta.log",
+        "text": "{\"type\":\"system\",\"subtype\":\"init\"}\n{\"type\":\"result\"}\n",
+        "size": 52,
+        "truncated": false
+      }
+    ]
+  },
+  "ackCount": {
+    "cleanup_leftovers": 1,
+    "runs_clear_all": 2
+  }
+}
