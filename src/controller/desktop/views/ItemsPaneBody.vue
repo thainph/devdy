@@ -1,10 +1,13 @@
 <script setup lang="ts">
 // Body of the web Todos / Notes pane: the shared ItemSidebar / ItemHeader /
 // ItemBody over the controller's dataStore. Project, due date, note title and
-// text save through saveTodo / saveNote; what the web cannot do (new items,
-// delete, linked sessions, start with AI, secret notes, reorder) is not shown.
-// A note edits only once its full text has loaded — the list carries previews.
-import { computed, onMounted, ref, watch } from 'vue'
+// text save through saveTodo / saveNote; "+ New" shows the shared create form
+// (ItemCreatePaneView, saved through addTodo / addNote); the header's Sessions
+// menu lists, opens and unlinks the linked sessions and starts a new one
+// (useWebLinks). What the web cannot do (delete, start with AI, secret notes,
+// reorder) is not shown. A note edits only once its full text has loaded — the
+// list carries previews.
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ListTodo, StickyNote } from 'lucide-vue-next'
 import DetailEmpty from '@/components/listDetail/DetailEmpty.vue'
@@ -22,8 +25,14 @@ import { noteRow, todoRow, type ItemRow } from '@/components/items/itemRow'
 import ItemSidebar from '@/components/items/ItemSidebar.vue'
 import ItemHeader from '@/components/items/ItemHeader.vue'
 import ItemBody from '@/components/items/ItemBody.vue'
+import ItemCreatePaneView, { type ItemCreateInput } from '@/components/items/ItemCreatePaneView.vue'
+import { useQuickCapture } from '@/composables/useQuickCapture'
+import { linkReference } from '@/lib/linkReference'
+import { firstLine } from '@/lib/itemText'
+import { formatDate, ymdToDate } from '@/lib/dateValue'
 import { loadedNote, mapNote, mapNoteSummary, mapTodo, noteSave, todoSave } from '../sources/items'
 import { useControllerSession } from '../../session'
+import { useWebLinks } from '../useWebLinks'
 import type { Note } from '@/stores/notes'
 import type { Todo } from '@/stores/todos'
 
@@ -37,7 +46,7 @@ const emit = defineEmits<{ select: [id: string] }>()
 
 provideListPane(props.kind === 'note' ? 'notes' : 'todos', { autoHide: true })
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const { toast } = useToast()
 const session = useControllerSession()
 const { dataStore, runStore } = session
@@ -99,7 +108,10 @@ const displayItem = computed<Note | Todo | null>(() => {
 const editable = computed(() => !isNote || !!fullNote.value)
 
 function select(id: string) {
-  if (selectedId.value === id) return
+  // Picking a row leaves the new-item form; its draft stays for next time.
+  const leavingCreate = creating.value
+  creating.value = false
+  if (selectedId.value === id && !leavingCreate) return
   selectedId.value = id
   editing.value = false
   renaming.value = false
@@ -170,6 +182,94 @@ async function copyId() {
   }
 }
 
+// ── Linked sessions ─────────────────────────────────────────────────────────
+
+const links = useWebLinks(props.kind)
+const itemLinks = computed(() => links.linksOf(selectedId.value))
+watch(
+  () => [selectedId.value, links.enabled.value] as const,
+  ([id]) => links.load(id),
+  { immediate: true },
+)
+
+/** "New session from this note / todo": the item's reference in the composer. */
+function newSession() {
+  const it = displayItem.value
+  if (!it) return
+  const n = isNote ? (it as Note) : null
+  const title = n ? n.title.trim() || firstLine(n.content) || t('item.untitled') : undefined
+  void links.newSession(it.id, it.project_id, linkReference(props.kind, it.id, title), t('item.needProject'))
+}
+
+// ── New item ────────────────────────────────────────────────────────────────
+// "+ New" shows the capture form in the detail pane (the desktop's create
+// pane, with a draft row on top of the list); once saved, the new item opens.
+
+const capture = useQuickCapture()
+const creating = ref(false)
+const createFormRef = ref<InstanceType<typeof ItemCreatePaneView> | null>(null)
+
+function newMsgId(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+/** One id per item being written: a re-send after a lost ack adds it once
+ * (an older Host, without `linked_sessions`, ignores it). */
+let createMsgId = newMsgId()
+
+async function openCreate() {
+  editing.value = false
+  renaming.value = false
+  const scoped = listView.value.project && listView.value.project !== ITEM_NO_PROJECT ? listView.value.project : null
+  // The capture draft is shared by the Todos and Notes panes: point it at this kind.
+  capture.openCapture({ tab: props.kind, context: { projectId: scoped, runId: null } })
+  capture.tab.value = props.kind
+  creating.value = true
+  await nextTick()
+  createFormRef.value?.focus()
+}
+
+async function createItem(input: ItemCreateInput): Promise<string | null> {
+  const clientMsgId = createMsgId
+  const outcome =
+    input.kind === 'todo'
+      ? await dataStore.addTodo({
+          text: input.text,
+          projectId: input.projectId,
+          dueDate: input.dueDate,
+          dueTime: input.dueTime,
+          priority: input.priority,
+          estimateMin: input.estimateMin,
+          sourceUrl: input.sourceUrl,
+          clientMsgId,
+        })
+      : await dataStore.addNote({ title: input.title, content: input.content, projectId: input.projectId, clientMsgId })
+  if (!outcome.ok) throw new Error(failed())
+  createMsgId = newMsgId()
+  return outcome.itemId
+}
+
+/** Saved: the new item opens — or, with "Keep adding" on, the form stays for the next one. */
+function onCreated(id: string | null, keepGoing: boolean) {
+  if (keepGoing) return
+  creating.value = false
+  if (id) select(id)
+}
+
+/** The draft's row on top of the list: what is typed, its project and deadline. */
+const draftRow = computed(() => {
+  if (!creating.value) return null
+  const title = isNote
+    ? capture.noteTitle.value.trim() || firstLine(capture.noteContent.value)
+    : firstLine(capture.todoText.value)
+  const pid = capture.projectId.value
+  const parts = [pid ? projectNames.value[pid] ?? pid : t('item.noProject')]
+  const due = isNote ? null : ymdToDate(capture.todoMeta.value.dueDate)
+  if (due) parts.push(formatDate(due, locale.value, { day: 'numeric', month: 'short' }))
+  return { title, sub: parts.join(' · ') }
+})
+
 function reload() {
   if (isNote) dataStore.loadNotes()
   else dataStore.loadTodos()
@@ -201,7 +301,7 @@ watch(
       :kind="kind"
       :rows="visibleRows"
       :empty-store="emptyStore"
-      :selected-id="selectedId"
+      :selected-id="creating ? null : selectedId"
       :project-options="filterOptions"
       :project-names="projectNames"
       :error="errorLine"
@@ -209,18 +309,33 @@ watch(
       :reloading="false"
       :embedded="true"
       :counts="statusCounts"
-      :can-add="false"
+      :can-add="true"
+      :draft="draftRow"
       @select="select"
+      @add="openCreate"
+      @open-draft="createFormRef?.focus()"
       @toggle-done="(id) => dataStore.toggleTodo(id)"
       @reload="reload"
       @retry="reload"
     />
 
-    <section v-if="displayItem" class="flex min-w-0 flex-1 flex-col">
+    <!-- New item: laid out like an item's detail; saved, the item opens here. -->
+    <ItemCreatePaneView
+      v-if="creating"
+      ref="createFormRef"
+      :kind="kind"
+      :project-options="pickerOptions"
+      :run-name="null"
+      :save="createItem"
+      @saved="onCreated"
+      @dismiss="creating = false"
+    />
+
+    <section v-else-if="displayItem" class="flex min-w-0 flex-1 flex-col">
       <ItemHeader
         :kind="kind"
         :item="displayItem"
-        :links="[]"
+        :links="itemLinks"
         :renaming="renaming"
         :editing="editing"
         :can-save="!!bodyRef?.canSave"
@@ -229,7 +344,7 @@ watch(
         :project-options="editable ? pickerOptions : undefined"
         :can-rename="editable"
         :can-delete="false"
-        :show-sessions="false"
+        :show-sessions="links.enabled.value"
         @start-rename="startRename"
         @commit-rename="commitRename"
         @cancel-rename="renaming = false"
@@ -240,6 +355,9 @@ watch(
         @copy-id="copyId"
         @set-project="setProject"
         @set-due-date="setDueDate"
+        @open-run="links.open"
+        @unlink-run="(link) => links.unlink(selectedId, link)"
+        @new-session="newSession"
       />
       <ItemBody
         ref="bodyRef"

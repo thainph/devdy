@@ -949,6 +949,57 @@ export interface SlackThreadDetailKind {
   thread: SlackThreadDetailInfo | null
 }
 
+// Linked sessions (host feature {@link FEATURE_LINKED_SESSIONS}).
+
+/** What a session can be linked to. */
+export type LinkKindWire = 'slack' | 'note' | 'todo'
+
+/** A session linked to a Slack thread / note / todo: run metadata only. */
+export interface LinkedRunInfo {
+  run_id: string
+  /** The run's current project. */
+  project_id: string
+  /** `manual` | `picker` | `created_from_thread` | `created_from_item` | `captured`. */
+  source: string
+  linked_at: string
+  title: string | null
+  /** `session` | `analyze_issue` | `review_pr`. */
+  run_type: string
+  ref_number: number | null
+  /** `fetched` | `running` | `done` | `failed` | `cancelled`. */
+  status: string
+  engine: string
+  last_activity_at: string | null
+}
+
+/** The sessions linked to one target; pushed on `linked_runs_list` and after a
+ * link change made from this Controller. */
+export interface LinkedRunsKind {
+  kind: 'linked_runs'
+  link_kind: LinkKindWire
+  item_id: string
+  runs: LinkedRunInfo[]
+}
+
+function toLinkedRun(v: unknown): LinkedRunInfo | null {
+  if (!v || typeof v !== 'object') return null
+  const r = v as Record<string, unknown>
+  if (typeof r.run_id !== 'string' || typeof r.project_id !== 'string') return null
+  const str = (x: unknown, fallback = '') => (typeof x === 'string' ? x : fallback)
+  return {
+    run_id: r.run_id,
+    project_id: r.project_id,
+    source: str(r.source, 'manual'),
+    linked_at: str(r.linked_at),
+    title: typeof r.title === 'string' ? r.title : null,
+    run_type: str(r.run_type, 'session'),
+    ref_number: typeof r.ref_number === 'number' ? r.ref_number : null,
+    status: str(r.status, 'fetched'),
+    engine: str(r.engine),
+    last_activity_at: typeof r.last_activity_at === 'string' ? r.last_activity_at : null,
+  }
+}
+
 // ══ region: stream payload union & parser (one line / case per kind) ════════
 
 /** Everything the Host can send the Controller inside a sealed `stream` frame. */
@@ -988,6 +1039,7 @@ export type StreamPayload =
   | MentionListKind
   | SlackThreadListKind
   | SlackThreadDetailKind
+  | LinkedRunsKind
   | ProcessListKind
 
 /**
@@ -1428,6 +1480,20 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
       const thread = o.thread ? toSlackThreadDetail(o.thread) : null
       return { kind: 'slack_thread_detail', thread }
     }
+    case 'linked_runs':
+      return (o.link_kind === 'slack' || o.link_kind === 'note' || o.link_kind === 'todo') &&
+        typeof o.item_id === 'string' &&
+        Array.isArray(o.runs)
+        ? {
+            kind: 'linked_runs',
+            link_kind: o.link_kind,
+            item_id: o.item_id,
+            runs: (o.runs as unknown[]).flatMap((r) => {
+              const run = toLinkedRun(r)
+              return run ? [run] : []
+            }),
+          }
+        : null
     case 'process_list':
       return Array.isArray(o.entries)
         ? {
@@ -1915,6 +1981,9 @@ export type SlackAction =
  * later, the runtime snapshot. Owner: T3. */
 export type RuntimeAction = 'list_processes' | 'kill_process' | 'kill_pid' | 'cleanup_leftovers'
 
+/** Linked sessions (host feature `linked_sessions`). */
+export type LinkAction = 'linked_runs_list' | 'linked_run_unlink' | 'item_start_session'
+
 /** Every action a Controller command may carry. */
 export type CmdAction =
   | CoreAction
@@ -1928,6 +1997,7 @@ export type CmdAction =
   | RadarAction
   | MentionsAction
   | SlackAction
+  | LinkAction
   | RuntimeAction
 
 /** A command payload (`kind: "cmd"`) sealed and sent to the Host. */
@@ -2019,6 +2089,13 @@ export interface CmdPayload {
   project_ids?: string[]
   /** `cleanup_leftovers`: the entry ids to stop. */
   item_ids?: string[]
+  // ---- Linked sessions (host feature `linked_sessions`) ----
+  /** `linked_runs_list` / `linked_run_unlink` / `item_start_session`: what
+   * `item_id` names. */
+  link_kind?: LinkKindWire
+  /** `slack_thread_start_session`: create the linked session unstarted (the
+   * composer is prefilled here instead). */
+  draft?: boolean
   /** `conductor_set_max_workers`: the new worker cap (the Host clamps it). */
   max_workers?: number
   /** `read_project_file`: the file to open (relative to the run's working
@@ -2129,6 +2206,11 @@ export const FEATURE_SLACK_ACTIONS = 'slack_actions'
 /** Host only: the richer process list with `kill_pid` and `cleanup_leftovers`. */
 export const FEATURE_PROCESSES_V2 = 'processes_v2'
 
+/** Host only: the sessions linked to a Slack thread / note / todo
+ * (`linked_runs_list`, `linked_run_unlink`, `item_start_session`, a draft
+ * `slack_thread_start_session`) and `client_msg_id` on `todo_add` / `note_add`. */
+export const FEATURE_LINKED_SESSIONS = 'linked_sessions'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
@@ -2152,6 +2234,7 @@ export type HostFeature =
   | 'processes'
   | 'slack_actions'
   | 'processes_v2'
+  | 'linked_sessions'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -2376,8 +2459,12 @@ export function todoAddCmd(input: {
   priority?: TodoPriority | null
   estimateMin?: number | null
   sourceUrl?: string | null
+  /** A stable id so a re-send after a lost ack adds it once (host feature
+   * `linked_sessions`; an older Host ignores it). */
+  clientMsgId?: string
 }): CmdPayload {
   const cmd: CmdPayload = { kind: 'cmd', action: 'todo_add', text: input.text }
+  if (input.clientMsgId) cmd.client_msg_id = input.clientMsgId
   if (input.projectId) cmd.project_id = input.projectId
   if (input.dueDate) cmd.due_date = input.dueDate
   if (input.dueDate && input.dueTime) cmd.due_time = input.dueTime
@@ -2427,8 +2514,15 @@ export function noteGetCmd(id: string): CmdPayload {
 }
 
 /** `note_add` — the Host does not push; re-list after the ack. */
-export function noteAddCmd(input: { title: string; content: string; projectId?: string | null }): CmdPayload {
+export function noteAddCmd(input: {
+  title: string
+  content: string
+  projectId?: string | null
+  /** See {@link todoAddCmd}. */
+  clientMsgId?: string
+}): CmdPayload {
   const cmd: CmdPayload = { kind: 'cmd', action: 'note_add', title: input.title, content: input.content }
+  if (input.clientMsgId) cmd.client_msg_id = input.clientMsgId
   if (input.projectId) cmd.project_id = input.projectId
   return cmd
 }
@@ -2582,6 +2676,47 @@ export function slackThreadStartSessionCmd(
   clientMsgId?: string,
 ): CmdPayload {
   const cmd: CmdPayload = { kind: 'cmd', action: 'slack_thread_start_session', item_id: id, project_id: projectId, text: prompt }
+  if (clientMsgId) cmd.client_msg_id = clientMsgId
+  return cmd
+}
+
+/** `slack_thread_start_session` with `draft`: a new, unstarted session in
+ * `projectId` linked to the thread; the ack names the run (host feature
+ * `linked_sessions`). */
+export function slackThreadDraftSessionCmd(id: string, projectId: string, clientMsgId?: string): CmdPayload {
+  const cmd: CmdPayload = {
+    kind: 'cmd',
+    action: 'slack_thread_start_session',
+    item_id: id,
+    project_id: projectId,
+    draft: true,
+  }
+  if (clientMsgId) cmd.client_msg_id = clientMsgId
+  return cmd
+}
+
+// ══ region: linked-session commands ═════════════════════════════════════════
+// Linked sessions (host feature {@link FEATURE_LINKED_SESSIONS}).
+
+/** `linked_runs_list` — answered with a {@link LinkedRunsKind}. */
+export function linkedRunsListCmd(kind: LinkKindWire, id: string): CmdPayload {
+  return { kind: 'cmd', action: 'linked_runs_list', link_kind: kind, item_id: id }
+}
+
+/** `linked_run_unlink` — the Host answers with the target's fresh list. */
+export function linkedRunUnlinkCmd(kind: LinkKindWire, id: string, runId: string): CmdPayload {
+  return { kind: 'cmd', action: 'linked_run_unlink', link_kind: kind, item_id: id, run_id: runId }
+}
+
+/** `item_start_session` — a new, unstarted session in `projectId` linked to a
+ * note / todo; the ack names the run. */
+export function itemStartSessionCmd(
+  kind: 'note' | 'todo',
+  id: string,
+  projectId: string,
+  clientMsgId?: string,
+): CmdPayload {
+  const cmd: CmdPayload = { kind: 'cmd', action: 'item_start_session', link_kind: kind, item_id: id, project_id: projectId }
   if (clientMsgId) cmd.client_msg_id = clientMsgId
   return cmd
 }

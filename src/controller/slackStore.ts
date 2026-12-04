@@ -76,20 +76,20 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
   function act(
     cmd: CmdPayload,
     key: string,
-  ): Promise<{ accepted: boolean; runId: string | null; itemId: string | null }> {
-    if (state.busy[key]) return Promise.resolve({ accepted: false, runId: null, itemId: null })
+  ): Promise<{ accepted: boolean; runId: string | null; itemId: string | null; reason: string | null }> {
+    if (state.busy[key]) return Promise.resolve({ accepted: false, runId: null, itemId: null, reason: 'busy' })
     state.error = null
     return new Promise((resolve) => {
       const sent = send(cmd, (accepted, reason, runId, itemId) => {
         delete state.busy[key]
         if (!accepted) state.error = describeError(reason ?? null)
-        resolve({ accepted, runId: runId ?? null, itemId: itemId ?? null })
+        resolve({ accepted, runId: runId ?? null, itemId: itemId ?? null, reason: reason ?? null })
       })
       if (sent) {
         state.busy[key] = true
       } else {
         state.error = describeError('not_connected')
-        resolve({ accepted: false, runId: null, itemId: null })
+        resolve({ accepted: false, runId: null, itemId: null, reason: 'not_connected' })
       }
     })
   }
@@ -185,8 +185,17 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
 
   /** Add a thread by its Slack link; resolves with its id (null when refused). */
   async function add(link: string, projectId: string | null, clientMsgId?: string): Promise<string | null> {
-    const { accepted, itemId } = await act(slackThreadAddCmd(link, projectId, clientMsgId), 'add')
-    return accepted ? itemId : null
+    return (await addThread(link, projectId, clientMsgId)).id
+  }
+
+  /** {@link add}, with the Host's refusal code (null when accepted). */
+  async function addThread(
+    link: string,
+    projectId: string | null,
+    clientMsgId?: string,
+  ): Promise<{ id: string | null; reason: string | null }> {
+    const { accepted, itemId, reason } = await act(slackThreadAddCmd(link, projectId, clientMsgId), 'add')
+    return accepted ? { id: itemId, reason: null } : { id: null, reason: reason ?? 'failed' }
   }
 
   /** Start a session from a thread; resolves with the new run (null when refused). */
@@ -242,6 +251,7 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
     rename,
     setProject,
     add,
+    addThread,
     startSession,
     back,
     reload,

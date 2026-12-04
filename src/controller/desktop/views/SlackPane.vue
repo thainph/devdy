@@ -1,8 +1,10 @@
 <script setup lang="ts">
 // Slack Threads pane of the web layout: the shared SlackSidebar /
 // SlackThreadPane over the controller's slackStore. Rename, project,
-// re-translate, refresh and replies go to the Host; what the web cannot do
-// (add, delete, linked sessions, customers, reply translation) is not shown.
+// re-translate, refresh, replies, "+ New" (add by link) and the linked
+// sessions (open, unlink, "New session from this thread": useWebLinks) go to
+// the Host; what the web cannot do (delete, customers, reply translation) is
+// not shown.
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RotateCw, Slack } from 'lucide-vue-next'
@@ -21,9 +23,14 @@ import {
 import { projectOptions as allProjectOptions, projectOptionsForIds } from '@/lib/projectOptions'
 import SlackSidebar from '@/components/slack/SlackSidebar.vue'
 import SlackThreadPane from '@/components/slack/SlackThreadPane.vue'
+import SlackAddDialogView from '@/components/slack/SlackAddDialogView.vue'
+import { linkReference } from '@/lib/linkReference'
+import { clearSlackFilters } from '@/lib/slackListView'
+import type { AddSlackThreadResult, SlackThreadRunLink } from '@/stores/slackThreads'
 import { FEATURE_SLACK_ACTIONS, hostHas } from '../../protocol'
 import { useControllerSession } from '../../session'
 import { createSlackSource } from '../sources/slack'
+import { useWebLinks } from '../useWebLinks'
 import type { PaneProps, PaneEmits } from '../panes'
 
 const props = defineProps<PaneProps>()
@@ -31,7 +38,7 @@ const emit = defineEmits<PaneEmits>()
 
 provideListPane('slack', { autoHide: true })
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const { toast } = useToast()
 const platform = usePlatform()
 const session = useControllerSession()
@@ -94,6 +101,67 @@ const emptyText = computed(() => {
   if (slackStore.state.detailId) return t('common.loading')
   return t('slackThread.noSelection')
 })
+
+// ── Linked sessions ─────────────────────────────────────────────────────────
+
+const links = useWebLinks('slack')
+/** The open thread's linked sessions, as the header's Sessions menu wants them. */
+const threadLinks = computed<SlackThreadRunLink[]>(() => {
+  const id = detail.value?.id
+  return id ? links.linksOf(id).map((l) => ({ ...l, threadId: id })) : []
+})
+watch(
+  () => [detail.value?.id ?? null, links.enabled.value] as const,
+  ([id]) => links.load(id),
+  { immediate: true },
+)
+
+function newSession() {
+  const v = detail.value
+  if (!v) return
+  const text = linkReference('slack', v.id, v.title.trim() || t('slackThread.untitled'))
+  void links.newSession(v.id, v.projectId, text, t('slackThread.links.needProject'))
+}
+
+// ── Add dialog ──────────────────────────────────────────────────────────────
+
+const addOpen = ref(false)
+const addProjectId = computed(() =>
+  listView.value.project && listView.value.project !== SLACK_NO_PROJECT ? listView.value.project : null,
+)
+
+function newMsgId(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
+/** One id per opening of the dialog: a re-send after a lost ack adds it once. */
+let addMsgId = newMsgId()
+watch(addOpen, (open) => {
+  if (open) addMsgId = newMsgId()
+})
+
+/** The Host's add. A refusal rejects with its code where the Slack wording
+ * knows it (the dialog words it like the desktop), else with the sentence. */
+async function addThread(url: string, projectId: string | null): Promise<AddSlackThreadResult> {
+  const existed = new Set(threads.value.map((th) => th.id))
+  const { id, reason } = await slackStore.addThread(url, projectId, addMsgId)
+  if (!id) {
+    const code = reason ?? 'failed'
+    throw new Error(te(`slackThread.errors.${code}`) ? `${code}: ` : (slackStore.state.error ?? code))
+  }
+  return { id, status: existed.has(id) ? 'existing' : 'created', fetchStatus: 'pending' }
+}
+
+function onAdded(res: AddSlackThreadResult) {
+  addOpen.value = false
+  if (res.status === 'existing') toast.info(t('slackThread.add.existing'))
+  else toast.success(t('slackThread.add.added'))
+  // Make sure the new row is visible under the current filters.
+  listView.value = clearSlackFilters(listView.value)
+  select(res.id)
+}
 
 /** A refused action: the store has already put it into words. */
 function refused() {
@@ -184,8 +252,9 @@ watch(
       :pinned="false"
       :embedded="true"
       :reloading="false"
-      :can-add="false"
+      :can-add="canAct"
       @select="select"
+      @add="addOpen = true"
       @retry="slackStore.load()"
       @reload="slackStore.load()"
     />
@@ -193,7 +262,7 @@ watch(
     <SlackThreadPane
       v-if="detail"
       :view="detail"
-      :links="[]"
+      :links="threadLinks"
       :progress="null"
       :show-original="showOriginal"
       :new-count="openedNewCount"
@@ -206,7 +275,7 @@ watch(
       :can-rename="canAct"
       :can-delete="false"
       :can-retranslate="canAct"
-      :show-sessions="false"
+      :show-sessions="links.enabled.value"
       @start-rename="renaming = true"
       @commit-rename="commitRename"
       @cancel-rename="renaming = false"
@@ -216,6 +285,9 @@ watch(
       @open-in-slack="detail?.threadUrl && platform.openExternal(detail.threadUrl)"
       @copy-id="copyId"
       @set-project="setProject"
+      @open-run="links.open"
+      @unlink-run="(link) => links.unlink(detail?.id, link)"
+      @new-session="newSession"
     />
 
     <DetailEmpty v-else :icon="Slack" :text="emptyText">
@@ -230,5 +302,16 @@ watch(
         {{ t('slackThread.banner.retry') }}
       </Button>
     </DetailEmpty>
+
+    <SlackAddDialogView
+      :open="addOpen"
+      :default-project-id="addProjectId"
+      :project-options="pickerOptions"
+      :no-token="false"
+      :can-open-mcp="false"
+      :add="addThread"
+      @close="addOpen = false"
+      @added="onAdded"
+    />
   </div>
 </template>

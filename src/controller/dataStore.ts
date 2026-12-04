@@ -231,6 +231,13 @@ export function createDataStore(send: SendCommand, describeError: (reason: strin
     return write(todoUpdateCmd(input.id, patch))
   }
 
+  /** A new todo with its Focus fields (the web Todos pane's create form);
+   * `clientMsgId` makes a re-send add it once (host feature `linked_sessions`).
+   * The Host pushes the fresh list; the outcome names the todo. */
+  function addTodo(input: Parameters<typeof todoAddCmd>[0]): Promise<WriteOutcome> {
+    return writeAck(todoAddCmd(input))
+  }
+
   /** Flip done optimistically; the Host's pushed list is the truth either way. */
   /** Dones that could not reach the Host (offline), sent with the next list. */
   const heldDone = new Set<string>()
@@ -301,6 +308,14 @@ export function createDataStore(send: SendCommand, describeError: (reason: strin
     state.noteId = null
     state.note = null
     state.failed.note = false
+  }
+
+  /** A new note (the web Notes pane's create form; see {@link addTodo}); the
+   * list is re-read once the Host took it. */
+  async function addNote(input: Parameters<typeof noteAddCmd>[0]): Promise<WriteOutcome> {
+    const outcome = await writeAck(noteAddCmd(input))
+    if (outcome.ok) loadNotes()
+    return outcome
   }
 
   /** Save a note; resolves to the note as stored (null when refused), so the
@@ -422,6 +437,7 @@ export function createDataStore(send: SendCommand, describeError: (reason: strin
     apply,
     loadTodos,
     saveTodo,
+    addTodo,
     toggleTodo,
     completeTodo,
     deleteTodo,
@@ -431,6 +447,7 @@ export function createDataStore(send: SendCommand, describeError: (reason: strin
     loadNote,
     closeNote,
     saveNote,
+    addNote,
     deleteNote,
     loadToggles,
     setToggle,
