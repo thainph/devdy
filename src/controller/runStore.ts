@@ -281,6 +281,12 @@ export interface RunStoreState {
   projectFiles: string[]
   /** The bound run's live selection, mirrored from the Host (engine/model/mode). */
   runMeta: { engine: string; model: string; permissionMode: string; claudeAccountId: string }
+  /** The same selection per run (`run_meta` names its run), for layouts that
+   * show several runs at once (the desktop-browser split). Fields the Host did
+   * not report stay absent. */
+  metaByRun: Record<string, Partial<RunStoreState['runMeta']>>
+  /** Project files per run (`project_file_list` names its run), same reason. */
+  filesByRun: Record<string, string[]>
   /** Managed Claude accounts the run may be switched to (run-settings menu). */
   claudeAccountChoices: ClaudeAccountChoice[]
   /** Subscription plan-usage badges, mirrored from the desktop `BudgetBadge`. */
@@ -344,6 +350,8 @@ export function createRunStore(
     discoveredModels: { codex: [] },
     projectFiles: [],
     runMeta: { engine: '', model: '', permissionMode: '', claudeAccountId: '' },
+    metaByRun: {},
+    filesByRun: {},
     claudeAccountChoices: [],
     claudeBudget: null,
     codexBudget: null,
@@ -550,6 +558,7 @@ export function createRunStore(
         break
       case 'project_file_list':
         state.projectFiles = payload.files
+        state.filesByRun[payload.run_id] = payload.files
         break
       case 'run_meta':
         // Mirror the Host's live selection. Only overwrite a field the Host
@@ -562,6 +571,14 @@ export function createRunStore(
         // reported" — leaves the current selection alone.
         if (payload.claude_account_id != null)
           state.runMeta.claudeAccountId = payload.claude_account_id
+        {
+          const m = { ...state.metaByRun[payload.run_id] }
+          if (payload.engine != null) m.engine = payload.engine
+          if (payload.model != null) m.model = payload.model
+          if (payload.permission_mode != null) m.permissionMode = payload.permission_mode
+          if (payload.claude_account_id != null) m.claudeAccountId = payload.claude_account_id
+          state.metaByRun[payload.run_id] = m
+        }
         break
       case 'plan_usage':
         // Mirror the desktop BudgetBadge (Claude + Codex). A provider may be null
@@ -884,13 +901,28 @@ export function createRunStore(
   // The run left most recently keeps its transcript, so Back → reopen shows it
   // at once while the fresh history replay comes in.
   let lastLeftRunId: string | null = null
+  // Runs a layout keeps on screen besides the active one (the desktop-browser
+  // split shows two sessions): never released. The phone registers none.
+  const retainers = new Set<() => readonly string[]>()
+  function retained(): Set<string> {
+    const out = new Set<string>()
+    for (const fn of retainers) for (const id of fn()) out.add(id)
+    return out
+  }
+  /** Keep the transcripts of the runs `ids()` names when another run becomes
+   * active. Returns the disposer. */
+  function retainRuns(ids: () => readonly string[]): () => void {
+    retainers.add(ids)
+    return () => retainers.delete(ids)
+  }
 
   /** Drop the transcripts of every run but the active one and the one just
    * left. Opening a run always replays its history, so a closed run's entries
    * are only memory — and on a phone a few long runs can get the tab killed. */
   function releaseInactiveRuns(): void {
+    const keep = retained()
     for (const id of state.runIds) {
-      if (id === state.activeRunId || id === lastLeftRunId) continue
+      if (id === state.activeRunId || id === lastLeftRunId || keep.has(id)) continue
       const run = state.runs[id]
       if (!run || (!run.entries.length && !run.historyBuffer.length && !run.window)) continue
       run.entries = shallowEntries()
@@ -1003,6 +1035,8 @@ export function createRunStore(
     state.discoveredModels = { codex: [] }
     state.projectFiles = []
     state.runMeta = { engine: '', model: '', permissionMode: '', claudeAccountId: '' }
+    state.metaByRun = {}
+    state.filesByRun = {}
     state.claudeAccountChoices = []
     state.claudeAccounts = []
     state.claudeWindows = null
@@ -1032,6 +1066,7 @@ export function createRunStore(
     clearCache,
     clearAttention,
     bindCacheHost,
+    retainRuns,
   }
 }
 
