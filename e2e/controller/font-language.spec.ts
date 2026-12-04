@@ -8,14 +8,15 @@ const RUN = `${DESKTOP}#/p/proj-demo/run/run-alpha`
 const SAMPLE = 'Tiếng Việt: ặ ữ ỡ ẳ ỗ ự ợ'
 
 const settingsPane = (page: Page) => page.locator('[data-pane="left"] [data-pane-key="settings"]')
-const lang = (page: Page) => page.evaluate(() => document.documentElement.lang)
+/** `<html lang>` (set once the language's messages are in); retried. */
+const expectLang = (page: Page, lang: string) => expect(page.locator('html')).toHaveAttribute('lang', lang)
 
 test.describe('language', () => {
   test('defaults to English with an older Host and an English browser', async ({ page }) => {
     await prepare(page, { token: true })
     await page.goto(`${DESKTOP}#/settings`)
     await expect(settingsPane(page)).toBeVisible()
-    expect(await lang(page)).toBe('en')
+    await expectLang(page, 'en')
     await settingsPane(page).locator('[data-settings-section="language"]').click()
     await expect(page.locator('[data-language-option="host"]')).toHaveAttribute('aria-checked', 'true')
     await expect(page.locator('[data-language-option="host"]')).toHaveText('Same as desktop')
@@ -25,7 +26,7 @@ test.describe('language', () => {
     await prepare(page, { token: true })
     await page.goto(`${DESKTOP}&hostLocale=vi#/settings`)
     await expect(settingsPane(page).getByRole('heading', { name: 'Cài đặt' })).toBeVisible()
-    expect(await lang(page)).toBe('vi')
+    await expectLang(page, 'vi')
     await settingsPane(page).locator('[data-settings-section="language"]').click()
     await expect(page.locator('[data-language-option="host"]')).toHaveText('Giống máy tính (Tiếng Việt)')
   })
@@ -37,7 +38,7 @@ test.describe('language', () => {
     await settingsPane(page).locator('[data-settings-section="language"]').click()
     await page.locator('[data-language-option="en"]').click()
     await expect(settingsPane(page).getByRole('heading', { name: 'Settings' })).toBeVisible()
-    expect(await lang(page)).toBe('en')
+    await expectLang(page, 'en')
 
     await page.reload()
     await expect(settingsPane(page).getByRole('heading', { name: 'Settings' })).toBeVisible()
@@ -52,7 +53,19 @@ test.describe('language', () => {
     test.use({ locale: 'vi-VN' })
     test('is followed when the Host sends no language', async ({ page }) => {
       await prepare(page, { token: true })
+      // The desktop layout's own strings (nav.*) arrive in a later batch. Hold
+      // that batch back until Vietnamese already shows, so it always lands
+      // late: what is on screen must still switch.
+      let release!: () => void
+      const held = new Promise<void>((resolve) => (release = resolve))
+      await page.route('**/locales/vi/nav.json*', async (route) => {
+        await held
+        await route.continue()
+      })
       await page.goto(`${DESKTOP}#/settings`)
+      await expectLang(page, 'vi')
+      await expect(settingsPane(page).getByRole('heading', { name: 'Settings' })).toBeVisible()
+      release()
       await expect(settingsPane(page).getByRole('heading', { name: 'Cài đặt' })).toBeVisible()
     })
   })
@@ -68,7 +81,7 @@ test.describe('language', () => {
       await page.locator('[data-settings-row="language"]').click()
       await page.locator('[data-language-option="vi"]').click()
       await expect(page.getByRole('tab', { name: 'Cần xử lý' })).toBeVisible()
-      expect(await lang(page)).toBe('vi')
+      await expectLang(page, 'vi')
     })
   })
 })
@@ -85,26 +98,41 @@ async function paintedFonts(page: Page, selector: string): Promise<string[]> {
   return fonts.map((f) => f.familyName)
 }
 
+/** A fresh line of SAMPLE right after the run's reply, in `fontFamily` (the
+ * inherited stack when null), laid out before it is returned. A new element
+ * per stack: restyling one in place can leave CDP reporting the old shaping. */
+async function addSample(page: Page, id: string, fontFamily: string | null): Promise<string> {
+  const reply = page.locator('[data-pane="left"] [data-pane-key="run"]').getByText('I found the problem').first()
+  await reply.evaluate(
+    (el, [sampleId, text, family]) => {
+      const p = document.createElement('p')
+      p.id = sampleId!
+      p.textContent = text!
+      if (family) p.style.fontFamily = family
+      el.after(p)
+      void p.getBoundingClientRect() // force layout
+    },
+    [id, SAMPLE, fontFamily] as const,
+  )
+  return `#${id}`
+}
+
 test.describe('Vietnamese text in the run view', () => {
   test.beforeEach(async ({ page }) => {
     await prepare(page, { token: true })
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.goto(RUN)
-    const reply = page.locator('[data-pane="left"] [data-pane-key="run"]').getByText('I found the problem').first()
-    await expect(reply).toBeVisible()
-    await reply.evaluate((el, text) => {
-      const p = document.createElement('p')
-      p.id = 'vi-sample'
-      p.textContent = text
-      el.after(p)
-    }, SAMPLE)
+    await expect(
+      page.locator('[data-pane="left"] [data-pane-key="run"]').getByText('I found the problem').first(),
+    ).toBeVisible()
   })
 
   test('macOS keeps the system font', async ({ page }) => {
-    const family = await page.locator('#vi-sample').evaluate((el) => getComputedStyle(el).fontFamily)
+    const sample = await addSample(page, 'vi-sample', null)
+    const family = await page.locator(sample).evaluate((el) => getComputedStyle(el).fontFamily)
     // BlinkMacSystemFont computes as "system-ui".
     expect(family.startsWith('-apple-system, "system-ui", "SF Pro Text"')).toBe(true)
-    expect(await paintedFonts(page, '#vi-sample')).toHaveLength(1)
+    await expect.poll(() => paintedFonts(page, sample)).toHaveLength(1)
   })
 
   // Windows has none of the Apple families, so the stack resolves to its first
@@ -119,15 +147,19 @@ test.describe('Vietnamese text in the run view', () => {
         .filter((f) => !['-apple-system', 'BlinkMacSystemFont', '"system-ui"', '"SF Pro Text"'].includes(f))
         .join(', ')
     await page.addStyleTag({ content: '@font-face { font-family: "Segoe UI"; src: local("Arial"); }' })
-    const live = await page.locator('#vi-sample').evaluate((el) => getComputedStyle(el).fontFamily)
-    await page.locator('#vi-sample').evaluate((el, f) => (el.style.fontFamily = f), windowsStack(live))
-    await page.evaluate(() => document.fonts.ready)
-    expect(await paintedFonts(page, '#vi-sample')).toEqual(['Arial'])
+    // Wait for the stand-in face itself (a local() face loads asynchronously).
+    await page.evaluate(async (text) => {
+      const faces = await document.fonts.load('16px "Segoe UI"', text)
+      if (!faces.length) throw new Error('the "Segoe UI" stand-in did not load')
+    }, SAMPLE)
+    const live = await page.locator('body').evaluate((el) => getComputedStyle(el).fontFamily)
+    const fixed = await addSample(page, 'vi-sample-fixed', windowsStack(live))
+    await expect.poll(() => paintedFonts(page, fixed)).toEqual(['Arial'])
 
     // The stack before the fix: the CJK font becomes the text font and each
     // Vietnamese letter falls back to another one — the mixed-font line.
     const before = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic", sans-serif'
-    await page.locator('#vi-sample').evaluate((el, f) => (el.style.fontFamily = f), windowsStack(before))
-    expect((await paintedFonts(page, '#vi-sample')).length).toBeGreaterThan(1)
+    const broken = await addSample(page, 'vi-sample-before', windowsStack(before))
+    await expect.poll(async () => (await paintedFonts(page, broken)).length).toBeGreaterThan(1)
   })
 })

@@ -1,4 +1,4 @@
-import { registerMessages, setLocale as applyLocale, type Locale } from './core'
+import { i18n, registerMessages, setLocale as applyLocale, type Locale } from './core'
 
 /**
  * The phone Controller's messages: only the namespaces its own screens and the
@@ -32,6 +32,20 @@ const pendingVi: LazyLocaleFiles[] = [
 let viChain: Promise<void> = Promise.resolve()
 let requested: Locale = 'en'
 
+/**
+ * Messages merged into the locale already showing do not re-render what is on
+ * screen (vue-i18n tracks the locale, not the message tree), so a batch that
+ * lands after the switch (the desktop layout's chunk) would stay in English.
+ * Flipping the locale ref re-renders every translated text; both writes land
+ * before Vue flushes, so nothing paints in English meanwhile.
+ */
+function rerenderVietnamese(): void {
+  const locale = i18n.global.locale as unknown as { value: Locale }
+  if (locale.value !== 'vi') return
+  locale.value = 'en'
+  locale.value = 'vi'
+}
+
 /** Fetch every pending Vietnamese namespace (resolves once they are merged). */
 function loadVietnamese(): Promise<void> {
   const batch = pendingVi.splice(0)
@@ -42,6 +56,7 @@ function loadVietnamese(): Promise<void> {
         batch.flatMap((files) => Object.entries(files)).map(async ([path, load]) => [path, await load()] as const),
       )
       registerMessages({ vi: Object.fromEntries(entries) })
+      rerenderVietnamese()
     } catch (e) {
       // A failed fetch may succeed next time: put it back.
       pendingVi.push(...batch)
