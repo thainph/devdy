@@ -3,7 +3,7 @@
 // TodoCaptureModal (same title, fields and footer) over the controller's
 // dataStore (`todo_add`) instead of the Focus store. The form is prefilled
 // from the PR / mention; nothing is saved until "Add todo" (⌘/Ctrl+Enter).
-// The desktop's "✨ Suggest" (an AI call on the desktop) is not offered.
+// "✨ Suggest" asks the Host's AI (WebAiSuggestButton, host feature `focus_ai`).
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { FolderOpen } from 'lucide-vue-next'
@@ -14,6 +14,7 @@ import { draftToInput, emptyTodoDraft, type TodoDraft, type TodoPrefill } from '
 import { projectOptions } from '@/lib/projectOptions'
 import { createRetryMsgId } from '@/lib/remoteDesktop/retryMsgId'
 import { useControllerSession } from '../session'
+import WebAiSuggestButton from './WebAiSuggestButton.vue'
 
 const props = defineProps<{ open: boolean; prefill?: TodoPrefill | null }>()
 const emit = defineEmits<{ close: [] }>()
@@ -110,7 +111,11 @@ function onKeydown(e: KeyboardEvent) {
           </template>
         </AppSelect>
       </div>
-      <TodoMetaFields v-model="draft" />
+      <TodoMetaFields v-model="draft">
+        <template #suggest>
+          <WebAiSuggestButton v-model="draft" />
+        </template>
+      </TodoMetaFields>
     </div>
     <template #footer>
       <span class="mr-auto text-meta text-subtle-foreground">⌘/Ctrl + Enter</span>

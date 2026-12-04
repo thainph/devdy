@@ -13,7 +13,8 @@
 //
 // Todos: lateness (lib/remoteTodoLateness, the desktop's lib/focusRadar over
 // the Host's todo rows) drives the "N late" badge, the status filter, the
-// urgency sort and the due chips. Notes: the search also matches the full
+// urgency sort and the due chips; 🚀 Start with AI opens a session on the todo
+// (host feature `focus_ai`). Notes: the search also matches the full
 // body (`note_search`; the list carries previews). A relative link in a body
 // opens the file viewer on the item's project (host feature `items_v2`).
 //
@@ -57,6 +58,7 @@ import { hostHas } from '../../protocol'
 import { useControllerSession } from '../../session'
 import { useWebLinks } from '../useWebLinks'
 import { itemCreateRequest, takeItemCreate } from '../itemCreate'
+import { useWebFocusAi } from '../useWebFocusAi'
 import type { Note } from '@/stores/notes'
 import type { Todo } from '@/stores/todos'
 
@@ -70,6 +72,8 @@ const emit = defineEmits<{
   select: [id: string]
   /** A relative link in the body: a file of the item's project. */
   'open-file': [projectId: string, path: string]
+  /** 🚀 Start with AI made this session. */
+  'open-session': [runId: string, projectId: string]
 }>()
 
 provideListPane(props.kind === 'note' ? 'notes' : 'todos', { autoHide: true })
@@ -393,6 +397,23 @@ function newSession() {
   void links.newSession(it.id, it.project_id, linkReference(props.kind, it.id, title), t('item.needProject'))
 }
 
+// ── 🚀 Start with AI ────────────────────────────────────────────────────────
+// A session working on the todo (host feature `focus_ai`), then opened. A
+// todo without a project asks for one first: the header's picker is right there.
+
+const ai = useWebFocusAi()
+async function startWithAi() {
+  const it = listedTodo.value
+  if (!it) return
+  const projectId = it.project_id
+  if (!projectId) {
+    toast.info(t('focus.ai.errors.project_required'))
+    return
+  }
+  const runId = await ai.startWithAi(it.id)
+  if (runId) emit('open-session', runId, projectId)
+}
+
 // ── Body links ──────────────────────────────────────────────────────────────
 
 /** A URL opens in a new tab; a relative path opens the file viewer on the item's project. */
@@ -624,6 +645,7 @@ watch(
         :copied-id="copiedId"
         :project-options="editable ? pickerOptions : undefined"
         :can-rename="editable"
+        :can-start-with-ai="!isNote && ai.enabled.value"
         :show-sessions="links.enabled.value"
         @start-rename="startRename"
         @commit-rename="commitRename"
@@ -639,6 +661,7 @@ watch(
         @open-run="links.open"
         @unlink-run="(link) => links.unlink(selectedId, link)"
         @new-session="newSession"
+        @start-with-ai="startWithAi"
       />
       <ItemBody
         ref="bodyRef"

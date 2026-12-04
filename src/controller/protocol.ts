@@ -13,7 +13,7 @@
  */
 
 import type { FetchedModel } from '@/lib/engineOptions'
-import type { EstimateSource, FocusSettings, TodoPriority, TodoStatus } from '@/lib/focus'
+import type { AiSuggestion, EstimateSource, FocusSettings, TodoPriority, TodoStatus } from '@/lib/focus'
 import { parseFocusSettings } from '../lib/remoteFocus.ts'
 import { parseProjectLinks, type ProjectLinksWire } from '../lib/remoteDesktop/projectLinks.ts'
 
@@ -537,6 +537,17 @@ export interface TodoListKind {
 export interface FocusSettingsKind {
   kind: 'focus_settings'
   settings: FocusSettings
+}
+
+/** The answer to a `focus_ai_suggest` (host feature `focus_ai`), matched by
+ * `request_id`: the suggestion when `ok`, else a short `error` code. */
+export interface FocusAiResultKind {
+  kind: 'focus_ai_result'
+  request_id: string
+  ai_kind: string
+  ok: boolean
+  result: AiSuggestion | null
+  error: string | null
 }
 
 /** One note (Markdown) — mirror of Host `NoteInfo`. */
@@ -1213,6 +1224,7 @@ export type StreamPayload =
   | ProjectListKind
   | TodoListKind
   | FocusSettingsKind
+  | FocusAiResultKind
   | NoteListKind
   | ProjectTogglesKind
   | NoteKind
@@ -1493,6 +1505,30 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
       return Array.isArray(o.todos)
         ? { kind: 'todo_list', todos: (o.todos as unknown[]).filter(isTodoInfo) }
         : null
+    case 'focus_ai_result': {
+      if (typeof o.request_id !== 'string' || typeof o.ok !== 'boolean') return null
+      const r = o.result as Record<string, unknown> | null | undefined
+      const result =
+        o.ok && r && typeof r === 'object' && typeof r.title === 'string'
+          ? {
+              title: r.title,
+              due_date: typeof r.due_date === 'string' ? r.due_date : null,
+              due_time: typeof r.due_time === 'string' ? r.due_time : null,
+              due_evidence: typeof r.due_evidence === 'string' ? r.due_evidence : null,
+              priority: (r.priority === 1 || r.priority === 3 ? r.priority : 2) as TodoPriority,
+              estimate_min: typeof r.estimate_min === 'number' ? r.estimate_min : 0,
+              reason: typeof r.reason === 'string' ? r.reason : '',
+            }
+          : null
+      return {
+        kind: 'focus_ai_result',
+        request_id: o.request_id,
+        ai_kind: typeof o.ai_kind === 'string' ? o.ai_kind : '',
+        ok: o.ok && !!result,
+        result,
+        error: typeof o.error === 'string' ? o.error : o.ok ? 'malformed' : 'failed',
+      }
+    }
     case 'focus_settings': {
       const settings = parseFocusSettings(o.settings)
       return settings ? { kind: 'focus_settings', settings } : null
@@ -2269,6 +2305,10 @@ export type DataAction =
   // Working hours & reminders (a Controller that advertised FEATURE_FOCUS; needs FEATURE_DATA too).
   | 'focus_settings_get'
   | 'focus_settings_set'
+  // The web Todos pane's AI (host feature `focus_ai`; needs FEATURE_DATA + FEATURE_FOCUS).
+  | 'todo_start_ai'
+  | 'focus_ai_suggest'
+  | 'focus_ai_cancel'
 
 /** Web Push (a Controller that advertised FEATURE_PUSH). */
 export type PushAction =
@@ -2621,6 +2661,11 @@ export const FEATURE_SLACK_LIVE = 'slack_live'
  * (`project_id` without `run_id`) for a note / todo's relative links. */
 export const FEATURE_ITEMS_V2 = 'items_v2'
 
+/** Host only: the web Todos AI — `todo_start_ai` (🚀 Start with AI) and
+ * `focus_ai_suggest` / `focus_ai_cancel` (✨ Suggest, answered by a
+ * {@link FocusAiResultKind}). Focus actions: needs FEATURE_DATA + FEATURE_FOCUS. */
+export const FEATURE_FOCUS_AI = 'focus_ai'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
@@ -2651,6 +2696,7 @@ export type HostFeature =
   | 'slack_parity'
   | 'slack_files'
   | 'items_v2'
+  | 'focus_ai'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -2899,6 +2945,35 @@ export function todoAddCmd(input: {
   if (input.estimateMin) cmd.estimate_min = input.estimateMin
   if (input.sourceUrl?.trim()) cmd.source_url = input.sourceUrl.trim()
   return cmd
+}
+
+/** `todo_start_ai` — a session working on the todo; the ack names the run.
+ * `clientMsgId` makes a re-send after a lost ack start it once. */
+export function todoStartAiCmd(todoId: string, clientMsgId: string): CmdPayload {
+  return { kind: 'cmd', action: 'todo_start_ai', item_id: todoId, client_msg_id: clientMsgId }
+}
+
+/** `focus_ai_suggest` — answered later by a {@link FocusAiResultKind}. */
+export function focusAiSuggestCmd(input: {
+  requestId: string
+  sourceUrl: string
+  projectId?: string | null
+  title?: string | null
+}): CmdPayload {
+  const cmd: CmdPayload = {
+    kind: 'cmd',
+    action: 'focus_ai_suggest',
+    request_id: input.requestId,
+    source_url: input.sourceUrl.trim(),
+  }
+  if (input.projectId) cmd.project_id = input.projectId
+  if (input.title?.trim()) cmd.title = input.title.trim()
+  return cmd
+}
+
+/** `focus_ai_cancel` — stop this Controller's own request. */
+export function focusAiCancelCmd(requestId: string): CmdPayload {
+  return { kind: 'cmd', action: 'focus_ai_cancel', request_id: requestId }
 }
 
 /** `focus_settings_get` — answered with a {@link FocusSettingsKind}. */

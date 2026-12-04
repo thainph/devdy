@@ -29,5 +29,12 @@ const selectId = computed(() => {
 </script>
 
 <template>
-  <ItemsPaneBody :key="kind" :kind="kind" :select-id="selectId" @select="onSelect" @open-file="onOpenFile" />
+  <ItemsPaneBody
+    :key="kind"
+    :kind="kind"
+    :select-id="selectId"
+    @select="onSelect"
+    @open-file="onOpenFile"
+    @open-session="(runId, projectId) => emit('open-session', runId, projectId)"
+  />
 </template>
