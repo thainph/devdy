@@ -228,9 +228,11 @@ pub fn is_project_admin_action(action: &str) -> bool {
     PROJECT_ADMIN_ACTIONS.contains(&action)
 }
 
-/// Whether a session may run `action` given its negotiated `data` flag.
-pub fn project_admin_action_permitted(action: &str, data_enabled: bool) -> bool {
-    data_enabled || !is_project_admin_action(action)
+/// Whether a session may run `action` given its negotiated `data` flag and
+/// whether it browses every run (`multi_run`): project administration reaches
+/// every project, never for a link pinned to one run.
+pub fn project_admin_action_permitted(action: &str, data_enabled: bool, multi_run: bool) -> bool {
+    (data_enabled && multi_run) || !is_project_admin_action(action)
 }
 
 /// The conductor-worker actions: list a conductor's workers, stop one, change
@@ -543,7 +545,7 @@ pub fn is_allowed_action(action: &str) -> bool {
 /// Browsing costs the Controller several of these per screen (open a run: list
 /// + history + meta + usage + files). Charging them to the 30/min command
 /// budget would make normal navigation trip the abuse limiter.
-pub const READ_ONLY_ACTIONS: [&str; 42] = [
+pub const READ_ONLY_ACTIONS: [&str; 41] = [
     "request_history",
     "list_runs",
     "list_projects",
@@ -618,8 +620,8 @@ pub const READ_ONLY_ACTIONS: [&str; 42] = [
     "app_settings_get",
     "devices_list",
     "run_links_list",
-    // A tool call's full output from the run log.
-    "run_tool_result",
+    // `run_tool_result` scans a whole run log (up to its size) per call: it
+    // stays on the command budget.
     // A project's settings. Every project admin write (and `project_detect`,
     // which walks the disk) stays on the command budget.
     "project_settings_get",
@@ -1201,12 +1203,15 @@ mod tests {
     fn project_admin_actions_need_data_and_only_the_settings_read_is_cheap() {
         for a in PROJECT_ADMIN_ACTIONS {
             assert!(is_allowed_action(a), "{a} is allow-listed");
-            assert!(!project_admin_action_permitted(a, false), "{a} needs the data flag");
-            assert!(project_admin_action_permitted(a, true));
+            assert!(!project_admin_action_permitted(a, false, true), "{a} needs the data flag");
+            assert!(!project_admin_action_permitted(a, true, false), "{a} needs multi_run");
+            assert!(project_admin_action_permitted(a, true, true));
             assert!(!is_data_action(a), "{a} has its own dispatcher");
             assert_eq!(is_read_only_action(a), a == "project_settings_get", "{a} budget");
         }
-        assert!(project_admin_action_permitted("list_projects", false));
+        assert!(project_admin_action_permitted("list_projects", false, false));
+        // A tool call's full output scans a whole run log: command budget.
+        assert!(!is_read_only_action("run_tool_result"));
     }
 
     #[test]

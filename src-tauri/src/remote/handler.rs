@@ -440,8 +440,11 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         return;
     }
 
-    // Gate 3: project administration needs the data screens too.
-    if !crate::remote::command::project_admin_action_permitted(action, ctx.data) {
+    // Gate 3: project administration and the app settings need the data
+    // screens and a Controller that browses every run.
+    if !crate::remote::command::project_admin_action_permitted(action, ctx.data, ctx.multi_run)
+        || !crate::remote::app_settings::permitted(action, ctx.data, ctx.multi_run)
+    {
         reject(ctx, action, None, RejectReason::NotAllowed).await;
         command_ack(ctx, &cmd, false, Some(RejectReason::NotAllowed.as_str())).await;
         return;

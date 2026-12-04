@@ -9,6 +9,14 @@
 //! and extra CLI arguments are left out on purpose: they choose what the Host
 //! executes. Accounts, tokens, relay and MCP settings never cross. The devices
 //! list carries labels and times only — never a push endpoint or its keys.
+//!
+//! These settings are global, so every action needs a Controller that browses
+//! every run and has the data screens ([`permitted`]). A browser may tighten
+//! the run defaults but not loosen them: switching the default permission
+//! mode to `bypassPermissions`, or turning strict MCP config off, is
+//! desktop-only ([`remote_write_refused`]). A `set` is written in one
+//! transaction; saved prompt edits are compare-and-set against the stored
+//! library, so concurrent edits (another tab, the desktop) are never lost.
 
 use std::collections::BTreeMap;
 
@@ -30,6 +38,15 @@ pub const ACTIONS: [&str; 7] = [
 pub fn is_action(action: &str) -> bool {
     ACTIONS.contains(&action)
 }
+
+/// Whether a session may run `action`: the app settings (and the paired
+/// devices) are Host-wide, so only for a `multi_run` Controller with `data`.
+pub fn permitted(action: &str, data: bool, multi_run: bool) -> bool {
+    !is_action(action) || (data && multi_run)
+}
+
+/// Code of a write only the desktop may make.
+pub const DESKTOP_ONLY: &str = "desktop_only";
 
 const ENGINES: [&str; 2] = ["claude", "codex"];
 const PERMISSION_MODES: [&str; 5] = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"];
@@ -113,6 +130,35 @@ pub(crate) fn parse_writes(raw: Option<&serde_json::Value>) -> Result<Vec<(Strin
     Ok(out)
 }
 
+/// Whether a write loosens a safety default, which only the desktop may do:
+/// `bypassPermissions` as the default permission mode, or strict MCP config
+/// turned off. Re-sending the value already stored changes nothing and passes.
+pub(crate) fn remote_write_refused(writes: &[(String, String)], current: &BTreeMap<String, String>) -> bool {
+    writes.iter().any(|(key, value)| {
+        let unchanged = current.get(key).is_some_and(|c| c == value);
+        !unchanged
+            && match key.as_str() {
+                "default_permission_mode" => value == "bypassPermissions",
+                "mcp_strict_config" => value == "false",
+                _ => false,
+            }
+    })
+}
+
+/// Save every write or none.
+async fn write_settings(db: &crate::db::Db, writes: &[(String, String)]) -> Result<(), String> {
+    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+    for (key, value) in writes {
+        sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
+            .bind(key)
+            .bind(value)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    tx.commit().await.map_err(|e| e.to_string())
+}
+
 async fn current_settings(db: &crate::db::Db) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for key in KEYS {
@@ -141,6 +187,56 @@ fn valid_prompt_id(id: &str) -> bool {
 async fn load_prompts(db: &crate::db::Db) -> Vec<SavedPromptInfo> {
     let raw = crate::remote::get_setting(db, "saved_prompts").await.unwrap_or_default();
     crate::remote::forwarder::parse_saved_prompts(&raw)
+}
+
+/// The stored library's raw value (`None` = never saved).
+async fn raw_prompts(db: &crate::db::Db) -> Result<Option<String>, String> {
+    sqlx::query_scalar("SELECT value FROM settings WHERE key = 'saved_prompts'")
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Replace the library with `next` only if it is still `expected` (what the
+/// edit was computed from). `Ok(false)` = someone saved it in between.
+async fn swap_prompts(db: &crate::db::Db, expected: Option<&str>, next: &str) -> Result<bool, String> {
+    let done = match expected {
+        Some(old) => sqlx::query("UPDATE settings SET value = ? WHERE key = 'saved_prompts' AND value = ?")
+            .bind(next)
+            .bind(old)
+            .execute(db)
+            .await,
+        None => sqlx::query("INSERT INTO settings (key, value) VALUES ('saved_prompts', ?) ON CONFLICT(key) DO NOTHING")
+            .bind(next)
+            .execute(db)
+            .await,
+    };
+    Ok(done.map_err(|e| e.to_string())?.rows_affected() == 1)
+}
+
+/// Attempts at a saved prompt edit racing other writers.
+const PROMPT_CAS_ATTEMPTS: usize = 5;
+
+/// Apply `cmd` to the stored library with compare-and-set, re-reading and
+/// re-applying when another writer got there first. `Ok(true)` = saved.
+pub(crate) async fn edit_prompts(db: &crate::db::Db, cmd: &CmdPayload) -> Result<bool, PromptEditError> {
+    for _ in 0..PROMPT_CAS_ATTEMPTS {
+        let raw = raw_prompts(db).await.map_err(PromptEditError::Db)?;
+        let mut prompts = crate::remote::forwarder::parse_saved_prompts(raw.as_deref().unwrap_or(""));
+        if !apply_prompt_write(&mut prompts, cmd).map_err(PromptEditError::Refused)? {
+            return Ok(false);
+        }
+        if swap_prompts(db, raw.as_deref(), &serialize_prompts(&prompts)).await.map_err(PromptEditError::Db)? {
+            return Ok(true);
+        }
+    }
+    Err(PromptEditError::Db("saved_prompts kept changing".into()))
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum PromptEditError {
+    Refused(RejectReason),
+    Db(String),
 }
 
 fn serialize_prompts(prompts: &[SavedPromptInfo]) -> String {
@@ -229,6 +325,9 @@ async fn send_prompts(ctx: &HandlerCtx) {
 
 pub(crate) async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
     let action = cmd.action.as_str();
+    if !permitted(action, ctx.data, ctx.multi_run) {
+        return refuse(ctx, cmd, RejectReason::NotAllowed).await;
+    }
     match action {
         "app_settings_get" => {
             send_settings(ctx).await;
@@ -237,12 +336,13 @@ pub(crate) async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
         }
         "app_settings_set" => match parse_writes(cmd.settings.as_ref()) {
             Ok(writes) => {
-                for (key, value) in &writes {
-                    if let Err(e) = crate::commands::settings::set_setting(&ctx.db, key, value).await {
-                        tracing::warn!(event = "remote_app_setting_failed", key = %key, error = %e);
-                        command_ack(ctx, cmd, false, Some("db_error")).await;
-                        return;
-                    }
+                if remote_write_refused(&writes, &current_settings(&ctx.db).await) {
+                    return refuse_code(ctx, cmd, RejectReason::NotAllowed, DESKTOP_ONLY).await;
+                }
+                if let Err(e) = write_settings(&ctx.db, &writes).await {
+                    return failed(ctx, cmd, "remote_app_setting_failed", &e).await;
+                }
+                for (key, _) in &writes {
                     crate::remote::live_lists::emit_setting_changed(&ctx.app, key);
                 }
                 send_settings(ctx).await;
@@ -251,23 +351,17 @@ pub(crate) async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
             Err(reason) => refuse(ctx, cmd, reason).await,
         },
         "saved_prompt_add" | "saved_prompt_update" | "saved_prompt_delete" | "saved_prompts_reorder" => {
-            let mut prompts = load_prompts(&ctx.db).await;
-            match apply_prompt_write(&mut prompts, cmd) {
+            match edit_prompts(&ctx.db, cmd).await {
                 Ok(changed) => {
                     if changed {
-                        let json = serialize_prompts(&prompts);
-                        if let Err(e) = crate::commands::settings::set_setting(&ctx.db, "saved_prompts", &json).await {
-                            tracing::warn!(event = "remote_saved_prompts_failed", error = %e);
-                            command_ack(ctx, cmd, false, Some("db_error")).await;
-                            return;
-                        }
                         crate::remote::live_lists::emit_setting_changed(&ctx.app, "saved_prompts");
                     }
                     send_prompts(ctx).await;
                     accept(ctx, action, None, None).await;
                     command_ack_for(ctx, cmd, true, None, None).await;
                 }
-                Err(reason) => refuse(ctx, cmd, reason).await,
+                Err(PromptEditError::Refused(reason)) => refuse(ctx, cmd, reason).await,
+                Err(PromptEditError::Db(e)) => failed(ctx, cmd, "remote_saved_prompts_failed", &e).await,
             }
         }
         "devices_list" => match crate::remote::push::store::list(&ctx.db).await {
@@ -284,10 +378,7 @@ pub(crate) async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
                 send_payload(ctx, StreamPayload::Devices { devices }).await;
                 done(ctx, cmd).await;
             }
-            Err(e) => {
-                tracing::warn!(event = "remote_devices_list_failed", error = %e);
-                command_ack(ctx, cmd, false, Some("db_error")).await;
-            }
+            Err(e) => failed(ctx, cmd, "remote_devices_list_failed", &e.to_string()).await,
         },
         _ => refuse(ctx, cmd, RejectReason::NotAllowed).await,
     }
@@ -299,8 +390,20 @@ async fn done(ctx: &HandlerCtx, cmd: &CmdPayload) {
 }
 
 async fn refuse(ctx: &HandlerCtx, cmd: &CmdPayload, reason: RejectReason) {
+    refuse_code(ctx, cmd, reason, reason.as_str()).await;
+}
+
+/// Audited as `reason`, acked with `code`.
+async fn refuse_code(ctx: &HandlerCtx, cmd: &CmdPayload, reason: RejectReason, code: &str) {
     reject(ctx, &cmd.action, None, reason).await;
-    command_ack(ctx, cmd, false, Some(reason.as_str())).await;
+    command_ack(ctx, cmd, false, Some(code)).await;
+}
+
+/// A store failure: logged on the Host, audited, `db_error` on the wire.
+async fn failed(ctx: &HandlerCtx, cmd: &CmdPayload, event: &str, error: &str) {
+    tracing::warn!(event = %event, error = %error);
+    reject(ctx, &cmd.action, None, RejectReason::ActionFailed).await;
+    command_ack(ctx, cmd, false, Some("db_error")).await;
 }
 
 #[cfg(test)]
@@ -339,6 +442,99 @@ mod tests {
         assert_eq!(parse_writes(Some(&json!({ "default_engine": 1 }))), Err(RejectReason::Malformed));
         assert_eq!(parse_writes(Some(&json!({}))), Err(RejectReason::Malformed));
         assert_eq!(parse_writes(None), Err(RejectReason::Malformed));
+    }
+
+    #[test]
+    fn app_settings_need_multi_run_and_data() {
+        for a in ACTIONS {
+            assert!(!permitted(a, true, false), "{a} on a link pinned to one run");
+            assert!(!permitted(a, false, true), "{a} without the data screens");
+            assert!(permitted(a, true, true), "{a}");
+        }
+        assert!(permitted("list_runs", false, false), "other actions are not this gate's");
+    }
+
+    fn current(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    fn writes(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn a_browser_cannot_loosen_the_safety_defaults() {
+        let safe = current(&[("default_permission_mode", "default"), ("mcp_strict_config", "true")]);
+        assert!(remote_write_refused(&writes(&[("default_permission_mode", "bypassPermissions")]), &safe));
+        assert!(remote_write_refused(&writes(&[("mcp_strict_config", "false")]), &safe));
+        // Mixed with an allowed change: the whole set is refused.
+        assert!(remote_write_refused(
+            &writes(&[("budget_5h_percent", "50"), ("default_permission_mode", "bypassPermissions")]),
+            &safe
+        ));
+        // Tightening, budgets and other modes are fine.
+        for ok in [
+            writes(&[("mcp_strict_config", "true")]),
+            writes(&[("default_permission_mode", "plan")]),
+            writes(&[("budget_5h_percent", "50"), ("budget_week_percent", "")]),
+        ] {
+            assert!(!remote_write_refused(&ok, &safe), "{ok:?}");
+        }
+        // Echoing what the desktop already set changes nothing.
+        let loose = current(&[("default_permission_mode", "bypassPermissions"), ("mcp_strict_config", "false")]);
+        assert!(!remote_write_refused(
+            &writes(&[("default_permission_mode", "bypassPermissions"), ("mcp_strict_config", "false")]),
+            &loose
+        ));
+    }
+
+    async fn db() -> crate::db::Db {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        db
+    }
+
+    #[tokio::test]
+    async fn a_settings_write_is_one_transaction() {
+        let db = db().await;
+        write_settings(&db, &writes(&[("budget_5h_percent", "40"), ("context_warn_percent", "70")])).await.unwrap();
+        assert_eq!(crate::remote::get_setting(&db, "budget_5h_percent").await.as_deref(), Some("40"));
+        // A statement failing mid-way (a trigger aborts it) leaves nothing half-written.
+        sqlx::query("CREATE TRIGGER no_week BEFORE INSERT ON settings WHEN NEW.key = 'budget_week_percent' \
+                     BEGIN SELECT RAISE(ABORT, 'nope'); END")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(write_settings(&db, &writes(&[("budget_5h_percent", "90"), ("budget_week_percent", "10")]))
+            .await
+            .is_err());
+        assert_eq!(crate::remote::get_setting(&db, "budget_5h_percent").await.as_deref(), Some("40"), "rolled back");
+    }
+
+    #[tokio::test]
+    async fn prompt_edits_are_compare_and_set() {
+        let db = db().await;
+        let add = |id: &str| {
+            cmd(json!({ "kind": "cmd", "action": "saved_prompt_add", "item_id": id, "title": id, "content": "b" }))
+        };
+        assert_eq!(edit_prompts(&db, &add("a")).await, Ok(true));
+        // A stale base never overwrites.
+        assert!(!swap_prompts(&db, Some("[]"), "[]").await.unwrap());
+        assert!(!swap_prompts(&db, None, "[]").await.unwrap(), "a library exists already");
+        // Edits racing each other all land.
+        let (cb, cc, cd) = (add("b"), add("c"), add("d"));
+        let (b, c, d) = tokio::join!(edit_prompts(&db, &cb), edit_prompts(&db, &cc), edit_prompts(&db, &cd));
+        assert_eq!((b, c, d), (Ok(true), Ok(true), Ok(true)));
+        let mut ids: Vec<String> = load_prompts(&db).await.into_iter().map(|p| p.id).collect();
+        ids.sort();
+        assert_eq!(ids, ["a", "b", "c", "d"]);
+        assert_eq!(edit_prompts(&db, &add("a")).await, Ok(false), "a re-sent add");
+        let gone = cmd(json!({ "kind": "cmd", "action": "saved_prompt_delete", "item_id": "zz" }));
+        assert_eq!(edit_prompts(&db, &gone).await, Err(PromptEditError::Refused(RejectReason::NotFound)));
     }
 
     #[test]
