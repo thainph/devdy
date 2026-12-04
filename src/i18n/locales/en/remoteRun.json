@@ -3,6 +3,9 @@
   "newSession": "New session",
   "newSessionTitle": "Start a new session in this project",
   "waiting": "{n} waiting",
+  "menu": {
+    "open": "Open session"
+  },
   "search": "Search sessions…",
   "searchLabel": "Search sessions",
   "noProject": {

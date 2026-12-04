@@ -3,8 +3,10 @@
  * The web session pane's Worker side panel: the desktop's frame (n/limit, ⋯
  * worker limit) over the shared worker rows, fed from the wire. No bulk
  * engine / model / account item: the remote protocol has no action for it.
- * A running worker's right-click offers Stop (`conductor_worker_cancel`) — the
- * one run action of the desktop's worker menu the Host takes for a worker.
+ * A worker's right-click opens the shared session menu (`menu`, the desktop's
+ * worker menu: the same items as its History row) when the Host takes run
+ * actions (`sharedMenu`); an older Host's only one is Stop on a running worker
+ * (`conductor_worker_cancel`).
  */
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -23,6 +25,8 @@ const props = defineProps<{
   savingCap?: boolean
   /** Worker ids with a Stop in flight. */
   stopping?: Readonly<Record<string, true>>
+  /** Right-click opens the parent's session menu (`menu`) instead of Stop. */
+  sharedMenu?: boolean
 }>()
 const emit = defineEmits<{
   close: []
@@ -30,11 +34,16 @@ const emit = defineEmits<{
   backToConductor: []
   stepCap: [delta: number]
   stop: [runId: string]
+  menu: [runId: string, e: MouseEvent]
 }>()
 const { t } = useI18n()
 
 const menu = ref<{ x: number; y: number; id: string } | null>(null)
 function onMenu(id: string, e: MouseEvent): void {
+  if (props.sharedMenu) {
+    emit('menu', id, e)
+    return
+  }
   const w = props.items.find((x) => x.id === id)
   menu.value = w?.status === 'running' ? { x: e.clientX, y: e.clientY, id } : null
 }

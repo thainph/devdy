@@ -16,6 +16,7 @@ import type { FetchedModel } from '@/lib/engineOptions'
 import type { AiSuggestion, EstimateSource, FocusSettings, TodoPriority, TodoStatus } from '@/lib/focus'
 import { parseFocusSettings } from '../lib/remoteFocus.ts'
 import { parseProjectLinks, type ProjectLinksWire } from '../lib/remoteDesktop/projectLinks.ts'
+import type { HistoryRun } from '../lib/runHistory.ts'
 
 /** Re-exported so controller modules import wire types from one place. */
 export type { FetchedModel }
@@ -245,6 +246,9 @@ export interface CommandAckKind {
   run_id?: string | null
   /** `todo_add` / `note_add`: the new item's id. */
   item_id?: string | null
+  /** How many things it changed: `cleanup_leftovers` (entries stopped),
+   * `runs_clear_all` (runs deleted) — host feature `run_menu`. */
+  count?: number | null
 }
 /** Correlated permission resolution. A stale acknowledgement must never clear a
  * newer permission request. */
@@ -476,6 +480,8 @@ export interface RunInfo {
    * `running` or a never-started `fetched`. An older Host omits it; see
    * `isRunning` in `@/lib/remoteDashboard`. */
   live?: boolean
+  /** The issue / PR page on GitHub / GitLab (host feature `run_menu`). */
+  web_url?: string | null
 }
 
 /** A snapshot of every run the Controller may browse/control (FR-004+). */
@@ -807,6 +813,38 @@ export interface ProcessListKind {
   sys_mem_total?: number
   /** Logical CPU core count. Absent from older Hosts (additive). */
   sys_cpu_count?: number
+  /** Events per minute over the live runs, oldest first — the Dashboard's
+   * activity chart (host feature `run_menu`; absent from an older Host). */
+  activity?: number[]
+}
+
+// ══ region: session menu / Dashboard History (host feature `run_menu`) ══════
+
+/** One page of the Dashboard's History (`run_history_list`): the desktop's
+ * `list_run_history` rows as they are. Sent just before the command's ack. */
+export interface RunHistoryPageKind {
+  kind: 'run_history_page'
+  command_id: string | null
+  rows: HistoryRun[]
+}
+
+/** The runs `runs_mark_all_seen` marked read (what its Undo restores). */
+export interface RunsMarkedSeenKind {
+  kind: 'runs_marked_seen'
+  command_id: string | null
+  run_ids: string[]
+}
+
+/** A run's own log (`run_log_read`): its path (home as `~`; null = no log
+ * yet) and at most the end of the file. */
+export interface RunLogKind {
+  kind: 'run_log'
+  command_id: string | null
+  run_id: string
+  path: string | null
+  text: string
+  size: number
+  truncated: boolean
 }
 
 // ══ region: conductor & run attention ═══════════════════════════════════════
@@ -1248,6 +1286,9 @@ export type StreamPayload =
   | SlackFileDataKind
   | LinkedRunsKind
   | ProcessListKind
+  | RunHistoryPageKind
+  | RunsMarkedSeenKind
+  | RunLogKind
 
 /**
  * Narrow a decoded stream payload. Returns `null` for anything with an
@@ -1339,6 +1380,7 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             reason: typeof o.reason === 'string' ? o.reason : null,
             run_id: typeof o.run_id === 'string' ? o.run_id : null,
             item_id: typeof o.item_id === 'string' ? o.item_id : null,
+            count: typeof o.count === 'number' ? o.count : null,
           }
         : null
     case 'permission_resolved':
@@ -1881,6 +1923,37 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
               : [],
             sys_mem_total: typeof o.sys_mem_total === 'number' ? o.sys_mem_total : undefined,
             sys_cpu_count: typeof o.sys_cpu_count === 'number' ? o.sys_cpu_count : undefined,
+            activity: Array.isArray(o.activity)
+              ? (o.activity as unknown[]).filter((v): v is number => typeof v === 'number')
+              : undefined,
+          }
+        : null
+    case 'run_history_page':
+      return Array.isArray(o.rows)
+        ? {
+            kind: 'run_history_page',
+            command_id: typeof o.command_id === 'string' ? o.command_id : null,
+            rows: (o.rows as unknown[]).filter(isHistoryRun),
+          }
+        : null
+    case 'runs_marked_seen':
+      return Array.isArray(o.run_ids)
+        ? {
+            kind: 'runs_marked_seen',
+            command_id: typeof o.command_id === 'string' ? o.command_id : null,
+            run_ids: (o.run_ids as unknown[]).filter((v): v is string => typeof v === 'string'),
+          }
+        : null
+    case 'run_log':
+      return typeof o.run_id === 'string'
+        ? {
+            kind: 'run_log',
+            command_id: typeof o.command_id === 'string' ? o.command_id : null,
+            run_id: o.run_id,
+            path: typeof o.path === 'string' ? o.path : null,
+            text: typeof o.text === 'string' ? o.text : '',
+            size: typeof o.size === 'number' ? o.size : 0,
+            truncated: o.truncated === true,
           }
         : null
     default:
@@ -2234,6 +2307,20 @@ function isRunInfo(v: unknown): v is RunInfo {
   )
 }
 
+/** A History row as the Host sends it (camelCase, like the desktop's). */
+function isHistoryRun(v: unknown): v is HistoryRun {
+  if (!v || typeof v !== 'object') return false
+  const o = v as Record<string, unknown>
+  return (
+    typeof o.runId === 'string' &&
+    typeof o.projectId === 'string' &&
+    typeof o.projectName === 'string' &&
+    typeof o.runType === 'string' &&
+    typeof o.status === 'string' &&
+    typeof o.lastActivityAt === 'string'
+  )
+}
+
 // ---- Commands the Controller may send (SRS §5.2 / FR-009 allow-list) ----
 
 /**
@@ -2339,6 +2426,17 @@ export type FileAction = 'read_project_file'
 /** Run lifecycle (a Controller that advertised FEATURE_RUN_ACTIONS). */
 export type RunLifecycleAction = 'run_rename' | 'run_set_pinned' | 'run_delete' | 'run_rerun' | 'run_mark_unread'
 
+/** The session menu and Dashboard History (host feature `run_menu`; still
+ * under FEATURE_RUN_ACTIONS). */
+export type RunMenuAction =
+  | 'run_set_protected'
+  | 'run_refetch'
+  | 'run_log_read'
+  | 'run_history_list'
+  | 'runs_mark_all_seen'
+  | 'runs_mark_unread'
+  | 'runs_clear_all'
+
 /** Cross-engine handoff (a Controller that advertised FEATURE_HANDOFF). */
 export type HandoffAction = 'handoff_run'
 
@@ -2398,6 +2496,7 @@ export type CmdAction =
   | ConductorAction
   | FileAction
   | RunLifecycleAction
+  | RunMenuAction
   | HandoffAction
   | RadarAction
   | MentionsAction
@@ -2525,6 +2624,16 @@ export interface CmdPayload {
   // ---- History paging (host feature `history_paging`) ----
   /** `request_history` / `open_run`: page the log instead of the full tail. */
   history?: HistoryCursor
+  // ---- Session menu / History (host feature `run_menu`) ----
+  /** `run_history_list`: only runs unread since the user last saw them. */
+  unread_only?: boolean
+  /** `run_history_list`: the previous page's last row. */
+  before_at?: string
+  before_id?: string
+  /** `run_history_list`: rows wanted (the Host caps it). */
+  limit?: number
+  /** `runs_mark_unread`: the runs to mark unread again. */
+  run_ids?: string[]
 }
 
 /** Which window of a run log to replay: `before` pages older, `after` catches
@@ -2666,6 +2775,12 @@ export const FEATURE_ITEMS_V2 = 'items_v2'
  * {@link FocusAiResultKind}). Focus actions: needs FEATURE_DATA + FEATURE_FOCUS. */
 export const FEATURE_FOCUS_AI = 'focus_ai'
 
+/** Host only: the desktop's session menu and Dashboard History — protect,
+ * refetch the issue / PR, the run's log, the paged History with mark all read
+ * (+ Undo), Clear all, `RunInfo.web_url`, a `count` on the cleanup ack and the
+ * activity chart (`process_list.activity`). The actions need `run_actions`. */
+export const FEATURE_RUN_MENU = 'run_menu'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
@@ -2697,6 +2812,7 @@ export type HostFeature =
   | 'slack_files'
   | 'items_v2'
   | 'focus_ai'
+  | 'run_menu'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -3402,6 +3518,60 @@ export function runRerunCmd(runId: string): CmdPayload {
 /** Mark a finished run unread again (shows the unread dot). */
 export function runMarkUnreadCmd(runId: string): CmdPayload {
   return { kind: 'cmd', action: 'run_mark_unread', run_id: runId }
+}
+
+// Session menu / History (host feature {@link FEATURE_RUN_MENU}).
+
+/** Protect a run (kept by Clear all, refused by delete) or lift it. */
+export function runSetProtectedCmd(runId: string, on: boolean): CmdPayload {
+  return { kind: 'cmd', action: 'run_set_protected', run_id: runId, enabled: on }
+}
+
+/** Fetch an issue / PR run's content again (its result is kept). */
+export function runRefetchCmd(runId: string): CmdPayload {
+  return { kind: 'cmd', action: 'run_refetch', run_id: runId }
+}
+
+/** A run's log: path and the end of the file ({@link RunLogKind}). */
+export function runLogReadCmd(runId: string): CmdPayload {
+  return { kind: 'cmd', action: 'run_log_read', run_id: runId }
+}
+
+/** One page of the Dashboard History ({@link RunHistoryPageKind}). */
+export function runHistoryListCmd(opts: {
+  query?: string | null
+  unreadOnly?: boolean
+  before?: { at: string; id: string } | null
+  limit?: number
+}): CmdPayload {
+  const cmd: CmdPayload = { kind: 'cmd', action: 'run_history_list', unread_only: !!opts.unreadOnly }
+  const q = opts.query?.trim()
+  if (q) cmd.query = q
+  if (opts.before) {
+    cmd.before_at = opts.before.at
+    cmd.before_id = opts.before.id
+  }
+  if (opts.limit) cmd.limit = opts.limit
+  return cmd
+}
+
+/** Mark every unread History run read (only the search's matches when there
+ * is one); the marked ids come back in {@link RunsMarkedSeenKind}. */
+export function runsMarkAllSeenCmd(query?: string | null): CmdPayload {
+  const cmd: CmdPayload = { kind: 'cmd', action: 'runs_mark_all_seen' }
+  const q = query?.trim()
+  if (q) cmd.query = q
+  return cmd
+}
+
+/** Undo of mark-all-read. */
+export function runsMarkUnreadCmd(runIds: string[]): CmdPayload {
+  return { kind: 'cmd', action: 'runs_mark_unread', run_ids: runIds }
+}
+
+/** Delete every stopped, unprotected run of a project (the ack's `count`). */
+export function runsClearAllCmd(projectId: string): CmdPayload {
+  return { kind: 'cmd', action: 'runs_clear_all', project_id: projectId }
 }
 
 // ══ region: handoff commands ════════════════════════════════════════════════

@@ -3,6 +3,9 @@
   "newSession": "Session mới",
   "newSessionTitle": "Bắt đầu một session mới trong dự án này",
   "waiting": "{n} đang chờ",
+  "menu": {
+    "open": "Mở session"
+  },
   "search": "Tìm session…",
   "searchLabel": "Tìm session",
   "noProject": {

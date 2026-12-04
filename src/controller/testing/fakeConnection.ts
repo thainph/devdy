@@ -11,7 +11,7 @@
  *     (`replies["open_run:<link run>"]`), as the Host does;
  *   - each command is recorded and answered with `replies["<action>:<run_id>"]`,
  *     `replies["<action>:<item_id>"]` or `replies["<action>"]` frames, then
- *     acked (with `ackRunId` / `ackItemId` by action).
+ *     acked (with `ackRunId` / `ackItemId` / `ackCount` by action).
  * Frames go through `parseStreamPayload`, so fixtures must stay wire-valid.
  *
  * Tests drive it through `window.__controllerFake` (sent commands, extra frames,
@@ -47,6 +47,8 @@ export interface FakeFixture {
   ackRunId?: Record<string, string>
   /** `item_id` handed back with an accepted ack, by `action`. */
   ackItemId?: Record<string, string>
+  /** `count` handed back with an accepted ack, by `action`. */
+  ackCount?: Record<string, number>
 }
 
 export interface FakeControl {
@@ -186,7 +188,13 @@ class FakeConnection {
       if (this.closed) return
       for (const f of frames) this.deliver(f)
       const refused = control().refuse[cmd.action] ?? fx.refuse?.[cmd.action]
-      onAck?.(!refused, refused ?? null, fx.ackRunId?.[cmd.action] ?? null, fx.ackItemId?.[cmd.action] ?? null)
+      onAck?.(
+        !refused,
+        refused ?? null,
+        fx.ackRunId?.[cmd.action] ?? null,
+        fx.ackItemId?.[cmd.action] ?? null,
+        fx.ackCount?.[cmd.action] ?? null,
+      )
     }, 0)
     return true
   }

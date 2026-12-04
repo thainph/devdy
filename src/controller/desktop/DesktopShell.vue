@@ -21,7 +21,7 @@ import WorkspaceTabsBar from '@/components/shell/WorkspaceTabsBar.vue'
 import { buildTabMenu, type TabMenuAction, type TabMenuEntry } from '@/components/shell/tabMenu'
 import type { PaletteMode } from '@/components/shell/palette'
 import PendingApprovalsPill from '@/components/PendingApprovalsPill.vue'
-import { ConfirmModal, ToastHost } from '@/components/ui'
+import { ConfirmModal, PromptModal, ToastHost } from '@/components/ui'
 import QuotaSheet from '@/controller/components/QuotaSheet.vue'
 import { QUOTA_KEY } from '@/controller/quotaContext'
 import { toggleActiveListPane } from '@/composables/useListPane'
@@ -341,6 +341,7 @@ const CONNECTION_DOT = { ok: 'bg-success', wait: 'bg-warning', down: 'bg-destruc
 
     <QuotaSheet />
     <ConfirmModal />
+    <PromptModal />
     <ToastHost />
   </div>
 </template>

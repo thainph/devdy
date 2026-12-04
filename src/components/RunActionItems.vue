@@ -8,7 +8,9 @@
 //                      Copy log path · View log file
 //   section 'delete'   | Stop (running, when `stoppable`) or Delete (not running)
 //
-// Read state and Stop only show when the caller passes them.
+// Read state and Stop only show when the caller passes them. The Remote Control
+// web layout reuses it (WebSessionMenu): no pop-out there, and an older Host
+// without the extra run actions hides Protect / Refetch / the log items.
 import { useI18n } from 'vue-i18n'
 import {
   AppWindow,
@@ -32,7 +34,7 @@ import { DropdownItem, DropdownSeparator } from '@/components/ui'
 import type { RunRecord } from '@/stores/runs'
 
 withDefaults(defineProps<{
-  run: RunRecord
+  run: Pick<RunRecord, 'run_type' | 'status' | 'pinned' | 'protected'>
   section: 'actions' | 'delete'
   /** A session pop-out can't pop itself out again. */
   isSessionWindow: boolean
@@ -44,7 +46,9 @@ withDefaults(defineProps<{
   unread?: boolean | null
   /** Offer "Stop" while the run is running. */
   stoppable?: boolean
-}>(), { unread: null, stoppable: false })
+  /** Offer Protect, Refetch and the log items (false: a Host without them). */
+  extras?: boolean
+}>(), { unread: null, stoppable: false, extras: true })
 
 const emit = defineEmits<{
   popout: []
@@ -78,7 +82,7 @@ const { t } = useI18n()
       {{ run.run_type === 'analyze_issue' ? t('run.openIssueOnGithub') : t('run.openPrOnGithub') }}
     </DropdownItem>
     <DropdownItem
-      v-if="run.run_type !== 'session' && run.status !== 'running'"
+      v-if="extras && run.run_type !== 'session' && run.status !== 'running'"
       :disabled="busy.refetching"
       @click="emit('refetch')"
     >
@@ -105,7 +109,7 @@ const { t } = useI18n()
       <component :is="run.pinned ? PinOff : Pin" class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
       {{ run.pinned ? t('run.unpinFromTop') : t('run.pinToTop') }}
     </DropdownItem>
-    <DropdownItem :disabled="busy.protecting" @click="emit('toggleProtect')">
+    <DropdownItem v-if="extras" :disabled="busy.protecting" @click="emit('toggleProtect')">
       <component :is="run.protected ? ShieldOff : Shield" class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
       {{ run.protected ? t('run.unprotect') : t('run.protect') }}
     </DropdownItem>
@@ -118,11 +122,11 @@ const { t } = useI18n()
       <Hash class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
       {{ t('run.copySessionId') }}
     </DropdownItem>
-    <DropdownItem @click="emit('copyLogPath')">
+    <DropdownItem v-if="extras" @click="emit('copyLogPath')">
       <ClipboardCopy class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
       {{ t('run.copyLogPath') }}
     </DropdownItem>
-    <DropdownItem @click="emit('viewLog')">
+    <DropdownItem v-if="extras" @click="emit('viewLog')">
       <ScrollText class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
       {{ t('run.viewLogFile') }}
     </DropdownItem>

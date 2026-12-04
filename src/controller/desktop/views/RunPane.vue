@@ -15,8 +15,8 @@
  */
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Cpu, FilePen, FileText, MessageSquare, Network, Plus, Search, SquareTerminal, Terminal } from 'lucide-vue-next'
-import { Button } from '@/components/ui'
+import { Cpu, FilePen, FileText, MessageSquare, MoreHorizontal, Network, Plus, Search, SquareTerminal, Terminal, Trash2 } from 'lucide-vue-next'
+import { Button, DropdownItem, DropdownMenu } from '@/components/ui'
 import RunHeader from '@/components/run/RunHeader.vue'
 import RunHistoryRail from '@/components/run/RunHistoryRail.vue'
 import RunTitlebar from '@/components/run/RunTitlebar.vue'
@@ -54,6 +54,8 @@ import { useSurfaceRouter } from '../surfaceRouter'
 import { useWebComposer } from '../useWebComposer'
 import WebFileViewer from '../WebFileViewer.vue'
 import WebWorkerSidePanel from './WebWorkerSidePanel.vue'
+import WebSessionMenu from '../WebSessionMenu.vue'
+import { useRailMenu } from '../railMenu'
 
 const props = defineProps<PaneProps>()
 const emit = defineEmits<PaneEmits>()
@@ -166,6 +168,16 @@ const rows = computed(() => {
   return webProjectRuns(st.runList, pid, search.value, t).map((r) => webRunRow(r, ctx))
 })
 const waitingCount = computed(() => projectRuns.value.filter((r) => st.pendingByRun[r.id]).length)
+
+// The rail rows' (and worker rows') session menu, inline rename, ⋯ Clear all.
+const rail = useRailMenu(session, {
+  projectId,
+  rows,
+  open: (id, pid) => show(id, pid),
+  onDeleted: (id) => {
+    if (id === runId.value) show(null)
+  },
+})
 const anyWaiting = computed(() => waitingCount.value > 0)
 
 // Files tab: the project's files as the Host lists them.
@@ -492,12 +504,17 @@ const sidePanels = computed<SidePanelDef[]>(() => {
         cap: workers.cap.value,
         savingCap: workers.savingCap.value,
         stopping: session.conductorStore.state.busy,
+        sharedMenu: rail.api.hasMenu.value,
       },
       on: {
         openSession: openWorker,
         backToConductor: () => openWorker(workers.anchorId.value ?? ''),
         stepCap: workers.stepCap,
         stop: stopWorker,
+        menu: (id: string, e: MouseEvent) => {
+          const w = items.find((x) => x.id === id)
+          if (w) rail.onWorkerMenu(w, e)
+        },
       },
     })
   }
@@ -628,9 +645,16 @@ function newSession(): void {
           v-model:tab="leftTab"
           :rows="rows"
           :density="density"
+          v-model:rename-draft="rail.renameDraft.value"
           :total="projectRuns.length"
           :selected-id="runId"
+          :menu-run-id="rail.menuRunId.value"
+          :renaming-id="rail.renamingId.value"
+          :rename-input-ref="rail.renameInputRef"
           @select="show"
+          @menu="rail.onRowMenu"
+          @rename-commit="rail.commitRename"
+          @rename-cancel="rail.cancelRename"
         >
           <template #head>
             <div class="flex items-center gap-2 px-3 pt-2.5 pb-1.5">
@@ -640,8 +664,24 @@ function newSession(): void {
                 v-if="waitingCount"
                 class="h-5 shrink-0 rounded-full bg-warning/15 px-2 text-meta font-semibold leading-5 tabular-nums text-warning"
               >{{ t('remoteRun.waiting', { n: waitingCount }) }}</span>
+              <DropdownMenu v-if="rail.api.hasMenu.value" class="ml-auto">
+                <template #trigger>
+                  <Button variant="ghost" size="icon-sm" :title="t('listPane.more')" :aria-label="t('listPane.more')">
+                    <MoreHorizontal class="h-3.5 w-3.5" :stroke-width="1.75" />
+                  </Button>
+                </template>
+                <DropdownItem
+                  variant="destructive"
+                  :disabled="rail.clearingAll.value || projectRuns.length === 0"
+                  :title="t('run.clearAllRunsTitle')"
+                  @click="rail.clearAll"
+                >
+                  <Trash2 class="h-3.5 w-3.5" :stroke-width="1.75" />
+                  {{ rail.clearingAll.value ? t('run.clearing') : t('run.clearAll') }}
+                </DropdownItem>
+              </DropdownMenu>
               <Button
-                class="ml-auto"
+                :class="!rail.api.hasMenu.value && 'ml-auto'"
                 size="sm"
                 :title="t('remoteRun.newSessionTitle')"
                 @click="newSession"
@@ -836,5 +876,18 @@ function newSession(): void {
     </div>
 
     <WebFileViewer :target="viewer" :read="session.fileStore.read" @close="viewer = null" />
+    <WebSessionMenu
+      :open="rail.menu.value.open"
+      :x="rail.menu.value.x"
+      :y="rail.menu.value.y"
+      :target="rail.menu.value.target"
+      :api="rail.api"
+      :rename-inline="!rail.menu.value.worker"
+      @close="rail.close"
+      @open="rail.onOpen"
+      @rename="rail.startRename"
+      @changed="workers.show.value && workers.anchorId.value && session.conductorStore.list(workers.anchorId.value)"
+      @deleted="rail.onDeleted"
+    />
   </div>
 </template>

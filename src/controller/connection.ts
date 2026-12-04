@@ -133,6 +133,8 @@ export type CommandAckHandler = (
   runId?: string | null,
   /** `todo_add` / `note_add`: the created item's id. */
   itemId?: string | null,
+  /** How many things it changed (`cleanup_leftovers`, `runs_clear_all`). */
+  count?: number | null,
 ) => void
 
 /** The reactive state the UI binds to. */
@@ -396,10 +398,12 @@ export class ControllerConnection {
     let outbound = cmd
     let commandId: string | null = null
     if (onAck) {
+      // A caller that matches reply frames to its command picks the id itself.
       commandId =
-        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        cmd.command_id ||
+        (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
           ? crypto.randomUUID()
-          : `cmd-${Date.now()}-${this.seq + 1}`
+          : `cmd-${Date.now()}-${this.seq + 1}`)
       outbound = { ...cmd, command_id: commandId }
       const timer = setTimeout(() => {
         const pending = this.pendingCommandAcks.get(commandId!)
@@ -859,7 +863,7 @@ export class ControllerConnection {
       if (ack) {
         this.pendingCommandAcks.delete(payload.command_id)
         clearTimeout(ack.timer)
-        ack.handler(payload.accepted, payload.reason, payload.run_id, payload.item_id)
+        ack.handler(payload.accepted, payload.reason, payload.run_id, payload.item_id, payload.count)
       }
       return
     }
