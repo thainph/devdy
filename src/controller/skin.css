@@ -4,14 +4,18 @@
  * covers pieces the desktop doesn't have — tab bar, bottom sheets, the
  * floating add button — in the same glass style, iOS 26 style: they float
  * inset from the screen edges. Unlayered, like the skin, so it beats Tailwind
- * utilities. */
+ * utilities.
+ *
+ * Rules on shared desktop classes (`.ui-*`, `.log-card`) apply to the phone
+ * layout only: `:where(.ctl-phone)` (Root.vue's class on <html>, zero
+ * specificity) keeps them out of the desktop-browser layout. */
 
 /* Only fixed chrome (tab bar, bottom sheets) samples the wallpaper. Every
  * backdrop-filter is its own GPU layer, and a long transcript or list holds
  * dozens of cards / outline buttons: iOS WebKit runs out of memory and reloads
  * the page over and over, dropping what was being typed. Over a smooth
  * gradient wallpaper the translucent fill alone looks the same. */
-[data-theme='tahoe'] :is(.ui-card, .ui-btn-outline, .ui-btn-subtle, .ui-segmented .is-active, .ui-backdrop) {
+[data-theme='tahoe']:where(.ctl-phone) :is(.ui-card, .ui-btn-outline, .ui-btn-subtle, .ui-segmented .is-active, .ui-backdrop) {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
@@ -129,12 +133,12 @@
 }
 /* The composer card is a `.ui-field` box, not a one-line field: keep it a
  * rounded rectangle instead of the skin's capsule. */
-[data-theme='tahoe'] div.ui-field {
+[data-theme='tahoe']:where(.ctl-phone) div.ui-field {
   border-radius: 18px;
 }
 
 /* Segmented controls drop their own frame — the skin draws the glass track. */
-[data-theme='tahoe'] .ui-segmented {
+[data-theme='tahoe']:where(.ctl-phone) .ui-segmented {
   border-color: transparent;
 }
 
@@ -151,7 +155,7 @@ html[data-reduce-transparency='true'] .ctl-tabbar {
 html[data-reduce-transparency='true'] :is(.ctl-sheet, .ctl-popover, .ctl-toast) {
   background-color: hsl(var(--popover));
 }
-html[data-reduce-transparency='true'] :is(.ctl-glass-fill, .log-card):not(:hover) {
+html[data-reduce-transparency='true']:where(.ctl-phone) :is(.ctl-glass-fill, .log-card):not(:hover) {
   background-color: hsl(var(--card));
 }
 html[data-reduce-transparency='true'] .ctl-glass-fill-bg:not(:hover) {

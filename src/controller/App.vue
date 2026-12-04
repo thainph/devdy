@@ -12,7 +12,7 @@
  * Mentions · More (Todo, Notes, Slack, Radar, Processes, Setting). A fresh link pairing lands on the link's run; re-opening the
  * app lands on the Inbox.
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useMarkdown } from '@/lib/markdown'
 import { mergeContextModel } from '@/lib/contextLimits'
@@ -40,7 +40,7 @@ import QuotaIndicator from './components/QuotaIndicator.vue'
 import QuotaCompactCard from './components/QuotaCompactCard.vue'
 import QuotaSheet from './components/QuotaSheet.vue'
 import { SHEET_NAV_KEY } from './sheetNav'
-import { QUOTA_KEY, createQuotaContext } from './quotaContext'
+import { QUOTA_KEY } from './quotaContext'
 import HeaderButton from './components/HeaderButton.vue'
 import ConnectionBadge from './components/ConnectionBadge.vue'
 import SettingsMenuView from './components/SettingsMenuView.vue'
@@ -50,13 +50,8 @@ import { Activity, BarChart2, ChevronLeft, MessageSquareDashed, Plus, RefreshCw 
 import { isToggleGroup, type SettingsPage } from './settingsMenu'
 import ProjectPickerSheet from './components/ProjectPickerSheet.vue'
 import { concreteProject, rememberProject, validScope } from '@/lib/controllerProjectScope'
-import { createDataStore } from './dataStore'
-import { useControllerErrors } from './focusErrors'
-import { setAppearance } from './appearance'
-import { createPushStore } from './pushStore'
-import { createPrStore } from './prStore'
-import { CONDUCTOR_STRIP_KEY, createConductorStore } from './conductorStore'
-import { createFileStore, FILE_STORE_KEY } from './fileStore'
+import { CONDUCTOR_STRIP_KEY } from './conductorStore'
+import { FILE_STORE_KEY } from './fileStore'
 import {
   focusOpenFromMessage,
   focusOpenFromSearch,
@@ -66,8 +61,6 @@ import {
   runOpenFromSearch,
   withoutRunOpen,
 } from '@/lib/remotePush'
-import { createMentionsStore } from './mentionsStore'
-import { createSlackStore } from './slackStore'
 import BottomTabBar, { type ControllerTab } from './components/BottomTabBar.vue'
 import GlobalToast from './components/GlobalToast.vue'
 import MoreSheet, { type MoreEntry } from './components/MoreSheet.vue'
@@ -94,13 +87,10 @@ import { aggregatePending, isUnread, pendingCount } from '@/lib/remoteInbox'
 import { parentConductor, workerLabel } from '@/lib/remoteConductor'
 import { gapBackfillRun, planReauth } from '@/lib/controllerResync'
 import type { ComposerTurn } from './components/SessionComposer.vue'
-import type { AuthState, ConnStatus, SecretSource } from './connection'
-import { createConnection, type ControllerConnectionLike } from './connectionFactory'
-import { createRunStore } from './runStore'
+import type { AuthState, ConnStatus } from './connection'
 import { createOutbox, type OutboxEntry } from './outbox'
-import * as tokenStore from './sessionTokenStore'
 import { CONNECTION_KEY } from './connectionContext'
-import type { LoginGrant } from './login'
+import { useControllerSession } from './session'
 import {
   cancelRunCmd,
   cleanupLeftoversCmd,
@@ -123,7 +113,6 @@ import {
   runRerunCmd,
   runSetPinnedCmd,
   newSessionCmd,
-  parseSessionLink,
   respondPermissionCmd,
   runSeenCmd,
   sendTurnCmd,
@@ -136,7 +125,6 @@ import {
   type RadarSnapshotWire,
   type RemoteDecision,
   type RemoteProcEntry,
-  type SessionLinkPayload,
   type TodoInfo,
 } from './protocol'
 import { localYmd } from '@/lib/todoDue'
@@ -150,60 +138,37 @@ import { useStoredChoice } from './composables/useStoredChoice'
 const { t, te } = useI18n()
 const { renderText, loadMarkdown } = useMarkdown()
 
-// A catch-up whose cached window could not be read asks for a fresh tail.
-const store = createRunStore({
-  refetch: (id, cursor) => !!conn.value?.sendCommand(requestHistoryCmd(id, cursor)),
-})
-const conn = shallowRef<ControllerConnectionLike | null>(null)
+// The connection, its stores and the pairing flow live in the session
+// (`./session`), shared with the desktop-browser layout; this screen keeps only
+// what the phone shows.
+const session = useControllerSession()
+const store = session.runStore
+const conn = session.conn
 
 // B6: Offline message queue — messages typed while disconnected.
 const outboxModule = createOutbox()
 const outboxEntries = ref<OutboxEntry[]>([])
 
 // Todo / Note / project-switch screens (FEATURE_DATA).
-const errors = useControllerErrors()
-/** A PR action's refusal: the PR tab's own codes, else the shared wording. */
-function describePrError(reason: string | null): string {
-  if (reason && te(`controller.prs.errors.${reason}`)) return t(`controller.prs.errors.${reason}`)
-  return errors.describe(reason)
-}
-const data = createDataStore((cmd, onAck) => conn.value?.sendCommand(cmd, onAck) ?? false, errors.describe)
+const data = session.dataStore
 // Web Push (host feature `push`): this phone's notification switch.
-const push = createPushStore((cmd, onAck) => conn.value?.sendCommand(cmd, onAck) ?? false)
+const push = session.pushStore
 // PR tab (host feature `pr`): the desktop PR Inbox and its review actions.
-const prs = createPrStore((cmd, onAck) => conn.value?.sendCommand(cmd, onAck) ?? false, describePrError)
+const prs = session.prStore
 // A conductor's workers (host feature `conductor_workers`).
-const conductors = createConductorStore((cmd, onAck) => conn.value?.sendCommand(cmd, onAck) ?? false)
+const conductors = session.conductorStore
 // B3: the session's file viewer / changed files (read by SessionView via inject).
-const files = createFileStore(
-  (cmd, onAck) => conn.value?.sendCommand(cmd, onAck) ?? false,
-  () => store.state.activeRunId,
-  () => hostHas(conn.value?.state.hostFeatures.value ?? null, 'file_read'),
-)
+const files = session.fileStore
 provide(FILE_STORE_KEY, files)
 // P17: quota for the pills, the first tab's card and the one quota sheet.
-const quota = createQuotaContext(
-  store.state,
-  () => (store.state.activeRunId ? engine.value || null : null),
-  (cmd, onAck) => conn.value?.sendCommand(cmd, onAck) ?? false,
-)
+const quota = session.quotaCtx
+const defaultQuotaEngine = session.quotaEngine.value
+session.quotaEngine.value = () => (store.state.activeRunId ? engine.value || null : null)
 provide(QUOTA_KEY, quota)
-/** A mentions action's refusal. */
-function describeMentionsError(reason: string | null): string {
-  if (reason && te(`controller.mentions.errors.${reason}`)) return t(`controller.mentions.errors.${reason}`)
-  return errors.describe(reason)
-}
-/** A slack action's refusal. */
-function describeSlackError(reason: string | null): string {
-  if (reason && te(`controller.slack.errors.${reason}`)) return t(`controller.slack.errors.${reason}`)
-  const key = hostErrorKey(reason)
-  if (key) return t(key)
-  return errors.describe(reason)
-}
 // GitHub Mentions tab (host feature `mentions`).
-const mentions = createMentionsStore((cmd, onAck) => conn.value?.sendCommand(cmd, onAck) ?? false, describeMentionsError)
+const mentions = session.mentionsStore
 // Slack Threads tab (host feature `slack_threads`).
-const slack = createSlackStore((cmd, onAck) => conn.value?.sendCommand(cmd, onAck) ?? false, describeSlackError)
+const slack = session.slackStore
 const noteEditorOpen = ref(false)
 // A note's read-only detail (P22), under its editor.
 const noteDetailOpen = ref(false)
@@ -433,17 +398,15 @@ function selectToggleProject(projectId: string): void {
 
 /** The app phase drives which screen shows. `session` covers both the run
  * browser and an open run — `store.state.activeRunId` decides between them. */
-type Phase = 'link' | 'otp' | 'session'
-const phase = ref<Phase>('link')
+const phase = session.state.phase
 
-const link = ref<SessionLinkPayload | null>(null)
+const link = session.state.link
 
 // Bottom tab while no session is open. The Inbox is the home screen.
 const tab = ref<ControllerTab>('inbox')
-// Whether the first authentication opens the link's run. True for a link just
-// scanned (that run is what the QR was for); false when re-opening the app on a
-// stored token, which should land on the Inbox instead of an old run.
-let landOnLinkRun = true
+// Whether the first authentication opens the link's run (`session.landOnLinkRun`):
+// true for a link just scanned (that run is what the QR was for); false when
+// re-opening the app on a stored token, which should land on the Inbox instead.
 
 // ── More sheet (C1) ──────────────────────────────────────────────────────────
 const moreOpen = ref(false)
@@ -692,13 +655,8 @@ watch(
 )
 watch(
   () => conn.value?.state.auth.value ?? null,
-  (v) => {
-    auth.value = v
-    if (v === 'authenticated') phase.value = 'session'
-    // On failure stay on the OTP screen so the user can retry (unless we are
-    // reconnecting with a token — then fall back to OTP entry).
-    else if (v === 'failed') phase.value = 'otp'
-  },
+  // The verdict's screen change (session / back to OTP) is the session's.
+  (v) => (auth.value = v),
   { immediate: true },
 )
 
@@ -764,174 +722,42 @@ const sending = ref(false)
 onMounted(() => {
   loadMarkdown()
   window.addEventListener('popstate', onPopState)
-  const token = tokenStore.load()
-  const hashLink = parseHashLink()
-  // A URL link for a DIFFERENT HOST is an explicit intent to connect THERE — it
-  // must override a stale stored token, or we would auto-reattach to the old
-  // host and fail with a confusing "fingerprint mismatch / MITM" error.
-  //
-  // A link for the same host but a different RUN is NOT a different session any
-  // more: one paired device drives every run, so we keep the token and simply
-  // open the run the link names.
-  if (hashLink && token && hashLink.host_fingerprint !== token.host_fingerprint) {
-    tokenStore.clear()
-    void store.clearCache()
-    onLink(hashLink)
-    return
-  }
-  // Token reconnect: a still-fresh token (for the same host) skips the OTP. A
-  // link for that same host still decides WHICH run we land on.
-  if (token) {
-    link.value = {
-      relay_url: token.relay_url,
-      host_fingerprint: token.host_fingerprint,
-      rendezvous_code: token.rendezvous_code,
-      run_id: hashLink?.run_id ?? token.run_id,
-      link_secret: token.link_secret,
-    }
-    tokenStore.touch()
-    landOnLinkRun = !!hashLink
-    startConnection({ mode: 'session', token: token.token })
-    phase.value = 'session'
-  }
-  // No token → stay on LinkEntryView (phase 'link'), which parses the hash itself.
+  // Re-attach with a stored token (once per page: not again after a layout switch).
+  session.boot()
 })
 
-/** Parse a session link from the URL hash (mirrors LinkEntryView), or null. */
-function parseHashLink(): SessionLinkPayload | null {
-  const hash = window.location.hash.replace(/^#/, '')
-  if (!hash) return null
-  try {
-    return parseSessionLink(
-      hash.includes('=') || hash.startsWith('{') ? hash : decodeURIComponent(hash),
-    )
-  } catch {
-    return null
-  }
-}
-
 onBeforeUnmount(() => {
-  conn.value?.close()
+  // The connection outlives this screen (the desktop layout takes it over past
+  // the breakpoint); Root closes it.
   document.removeEventListener('visibilitychange', onVisibility)
   navigator.serviceWorker?.removeEventListener('message', onWorkerMessage)
   window.removeEventListener('popstate', onPopState)
+  offReset()
+  session.quotaEngine.value = defaultQuotaEngine
 })
 
-/** Parsed a link (from hash or paste) — connect IMMEDIATELY (join + pubkey
- * handshake) so the desktop shows its OTP, then show the OTP entry screen. The
- * session key is derived later, once the user submits the OTP. */
-function onLink(payload: SessionLinkPayload): void {
-  link.value = payload
-  landOnLinkRun = true
-  phase.value = 'otp'
-  startConnection(null)
-}
+const onLink = session.onLink
+const onGranted = session.onGranted
+const onOtp = session.submitOtp
+const useOtherLink = session.useOtherLink
+const disconnect = session.disconnect
 
-/** Password login succeeded: keep the granted link + token exactly like a
- * token from a link session, then continue on the normal session path. */
-function onGranted(grant: LoginGrant): void {
-  tokenStore.save({ ...grant.link, token: grant.token })
-  link.value = grant.link
-  // A password login is "find my host", not "open this run".
-  landOnLinkRun = false
-  phase.value = 'session'
-  startConnection({ mode: 'session', token: grant.token })
-}
-
-/** The user submitted an OTP — derive the key + fire the gate on the live
- * connection (safe to call again to retry a wrong code). */
-function onOtp(otp: string): void {
-  if (!link.value) return
-  // A connection that stopped (e.g. the host signed out our stored token) is
-  // closed for good; the code goes to a fresh one.
-  if (!conn.value || conn.value.state.status.value === 'error') startConnection(null)
-  conn.value?.submitOtp(otp)
-}
-
-/** Build a connection for the current link + secret source and wire its refs.
- * `secret` is null for a fresh OTP link (the OTP arrives later via submitOtp). */
-function startConnection(secret: SecretSource | null): void {
-  if (!link.value) return
-  conn.value?.close()
-  store.reset()
-  data.reset()
-  prs.reset()
-  conductors.reset()
-  files.reset()
-  mentions.reset()
-  slack.reset()
+// A new connection (or a Disconnect) drops what this screen showed of the old one.
+const offReset = session.onReset((reason) => {
   running.value = false
   sending.value = false
-  const c = createConnection(link.value, secret, (p) => {
-    store.apply(p)
-    data.apply(p)
-    push.apply(p)
-    prs.apply(p)
-    conductors.apply(p)
-    // Workers are not in the run list: their status comes with their conductor's.
-    if (p.kind === 'conductor_workers') {
-      for (const w of p.workers) {
-        const view = store.state.runs[w.id]
-        if (view && view.status !== w.run_status) view.status = w.run_status
-      }
-    }
-    files.apply(p)
-    mentions.apply(p)
-    slack.apply(p)
-    if (p.kind === 'appearance') setAppearance(p)
-  })
-  c.historyCursorFor = (id) => store.historyQuery(id)
-  conn.value = c
-  // Never show a transcript cached from another Host: check the cache's Host
-  // before the first history request goes out.
-  const fp = link.value.host_fingerprint
-  void store
-    .bindCacheHost(fp)
-    .catch(() => {})
-    .then(() => {
-      if (conn.value === c) void c.connect()
-    })
-}
-
-function disconnect(): void {
-  tokenStore.clear()
-  void store.clearCache()
-  conn.value?.close()
-  conn.value = null
-  store.reset()
-  data.reset()
-  prs.reset()
-  conductors.reset()
-  files.reset()
-  mentions.reset()
-  slack.reset()
+  if (reason !== 'disconnect') return
   noteEditorOpen.value = false
   noteDetailOpen.value = false
   todoEditor.value = null
   todoDetailId.value = null
-  link.value = null
-  phase.value = 'link'
   status.value = 'idle'
   hostFp.value = null
   lastError.value = null
   live.value = false
   decodeErrors.value = 0
   auth.value = null
-  running.value = false
-}
-
-/** The OTP screen's "Use another link": drop the pending link — and the URL
- * hash it came from, or the link screen would pick it up again — and go back
- * to link entry. */
-function useOtherLink(): void {
-  conn.value?.close()
-  conn.value = null
-  link.value = null
-  if (window.location.hash) {
-    history.replaceState(history.state, '', window.location.pathname + window.location.search)
-  }
-  phase.value = 'link'
-}
+})
 
 // ── open run ────────────────────────────────────────────────────────────────
 // The run in view. Starts at the link's run (what the QR was minted for) and
@@ -1379,9 +1205,9 @@ watch(
     const plan = planReauth({
       activeRunId: store.state.activeRunId,
       linkRunId: link.value.run_id,
-      landOnLinkRun,
+      landOnLinkRun: session.landOnLinkRun,
     })
-    landOnLinkRun = false
+    session.landOnLinkRun = false
     // A notification tap opened a new window with ?run=<id>: land there once,
     // as a tap in the list would (a Back layer, paged history).
     const brid = bootRunId

@@ -2,10 +2,11 @@
 // deployed statically on the VPS next to the relay and runs in a plain browser
 // (phone / other PC) — it MUST NOT import any `@tauri-apps/*` API.
 import { createApp } from 'vue'
+import { createPinia } from 'pinia'
 import './controller.css'
 import './skin.css'
 import { i18n } from '@/i18n/controller'
-import App from './App.vue'
+import Root from './Root.vue'
 import { restoreAppearance } from './appearance'
 import { registerControllerServiceWorker } from './pushStore'
 
@@ -37,7 +38,10 @@ window.addEventListener('unhandledrejection', (e) => {
   showFatal(`Lỗi tải tài nguyên: ${msg} — thử tải lại trang.`)
 })
 
-const app = createApp(App)
+const app = createApp(Root)
+// The desktop layout reuses the desktop's Tauri-free Pinia stores (workspace
+// tabs, split layout, chat drafts); the phone layout does not use Pinia.
+app.use(createPinia())
 app.use(i18n)
 app.config.errorHandler = (err) => {
   const msg = err instanceof Error ? err.message : String(err)
