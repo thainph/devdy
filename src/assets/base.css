@@ -424,7 +424,7 @@
 .markdown-output input[type='checkbox'] { margin-right: 0.45rem; vertical-align: -0.05em; accent-color: hsl(var(--primary)); }
 
 .markdown-output code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, "Cascadia Mono", Consolas, monospace;
   font-size: 0.8em;
   background: hsl(var(--muted));
   border: 1px solid hsl(var(--border) / 0.7);
@@ -549,7 +549,7 @@
 .slack-body .slack-link:hover { text-decoration-color: currentColor; }
 
 .slack-body .slack-code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, "Cascadia Mono", Consolas, monospace;
   font-size: 0.8em;
   padding: 0.08rem 0.35rem;
   border-radius: 0.3rem;
@@ -563,7 +563,7 @@
   border-radius: 0.5rem;
   background: hsl(var(--muted) / 0.6);
   border: 1px solid hsl(var(--border));
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, "Cascadia Mono", Consolas, monospace;
   font-size: 0.9143em;
   line-height: 1.55;
   color: hsl(var(--foreground));
@@ -659,7 +659,7 @@
   background: transparent;
   border: 0;
   padding: 0;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, "Cascadia Mono", Consolas, monospace;
   font-size: 0.8rem;
   line-height: 1.6;
   color: hsl(var(--muted-foreground));

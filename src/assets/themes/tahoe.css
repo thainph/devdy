@@ -65,7 +65,12 @@
     --ring: var(--tahoe-ring);
     --primary-foreground: var(--tahoe-primary-foreground);
     --radius: 0.625rem;
-    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font-cjk), sans-serif;
+    /* Off macOS the Apple families are missing: name a Latin system font with
+     * full Vietnamese before the CJK fallback, or Yu Gothic (Windows) becomes
+     * the text font and each Vietnamese letter it lacks falls back to another
+     * font, so words render in mixed fonts. */
+    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", Roboto,
+      "Noto Sans", var(--font-cjk), sans-serif;
   }
   [data-theme='tahoe'].dark {
     --background: 230 8% 12%;
@@ -119,7 +124,8 @@
     --ring: var(--tahoe-ring);
     --primary-foreground: var(--tahoe-primary-foreground);
     --radius: 0.625rem;
-    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--font-cjk), sans-serif;
+    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", Roboto,
+      "Noto Sans", var(--font-cjk), sans-serif;
   }
 }
 
