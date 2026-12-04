@@ -1,0 +1,173 @@
+/**
+ * Maps controller stores to a {@link DashboardSource} for the web
+ * DashboardPane. Owned by T3.
+ *
+ * Sessions: live-only RunInfo entries mapped to RtSession approximations.
+ * Workers are absent from run_list; conductors show via worker_count.
+ * Quotas: quotaCtx.accounts → QuotaView[].
+ * Resources: processList + sys_mem_total (captured from process_list frames).
+ * Today: finished runs whose finished_at falls in today's local day.
+ */
+import { computed, onScopeDispose, ref, type ComputedRef } from 'vue'
+import { isRunning, listedRunTitle } from '@/lib/remoteDashboard'
+import { parseTime } from '@/lib/runtimeDashboard'
+import type { QuotaView, ResourcesView } from '@/lib/viewTypes'
+import type { DashboardSource } from '@/lib/ports/index'
+import type { RecentRun, RuntimeToday } from '@/lib/runtimeSnapshot'
+import type { NowLine } from '@/lib/runtimeDashboard'
+import type { ControllerSession } from '@/controller/session'
+
+// Local day boundary helpers (no dependency on Date.now — passed in as now).
+function startOfTodayMs(): number {
+  const d = new Date()
+  d.setHours(0, 0, 0, 0)
+  return d.getTime()
+}
+
+/** Cores read once at load time (approximation; web workers may not expose it). */
+const CORES = typeof navigator !== 'undefined' && navigator.hardwareConcurrency > 0
+  ? navigator.hardwareConcurrency
+  : 1
+
+/**
+ * Build a DashboardSource backed by the given controller session. Must be
+ * called inside a Vue setup (or an effect scope) — it registers an onFrame
+ * subscriber that is cleaned up when the scope is disposed.
+ *
+ * `openSession` should come from `useSurfaceRouter().openSession`.
+ */
+export function createDashboardSource(
+  session: ControllerSession,
+  openSession: (runId: string, projectId?: string) => void,
+): DashboardSource {
+  const { runStore, quotaCtx } = session
+
+  // sys_mem_total from process_list frames (additive G8: may be absent).
+  const sysMemTotal = ref<number>(0)
+  const off = session.onFrame('process_list', (f) => {
+    if (f.sys_mem_total) sysMemTotal.value = f.sys_mem_total
+  })
+  onScopeDispose(off)
+
+  // ── Sessions ────────────────────────────────────────────────────────────────
+  const sessions = computed(() => {
+    const state = runStore.state
+    return state.runList
+      .filter((run) => isRunning(run))
+      .map((run) => {
+        const pending = state.pendingByRun[run.id] ?? null
+        const conductor = (run.worker_count ?? 0) > 0
+        const idle = conductor && (run.workers_running ?? 1) === 0
+        const state_: import('@/lib/runtimeDashboard').SessionState = pending
+          ? 'waiting'
+          : idle
+            ? 'idle'
+            : 'running'
+        const nowLine: NowLine = pending
+          ? { kind: 'permission', tool: pending.tool_name, detail: '', since: null }
+          : idle
+            ? { kind: 'wait', tool: null, detail: '', since: null }
+            : { kind: 'none', tool: null, detail: '', since: null }
+        return {
+          id: run.id,
+          runId: run.id,
+          projectId: run.project_id,
+          projectName: run.project_name,
+          title: listedRunTitle(run) ?? run.title ?? 'Untitled session',
+          engine: (run.engine === 'codex' ? 'codex' : 'claude') as import('@/lib/runtimeDashboard').Engine,
+          role: (conductor ? 'conductor' : 'session') as import('@/lib/runtimeDashboard').SessionRole,
+          runType: run.type,
+          refNumber: run.ref_number ?? null,
+          accountName: null,
+          repoProvider: null,
+          repoPath: null,
+          pinned: run.pinned ?? false,
+          protected: run.protected ?? false,
+          conductorId: null,
+          live: true,
+          state: state_,
+          waitingSince: null,
+          startedAt: parseTime(run.created_at),
+          now: nowLine,
+          ctxPercent: null,
+          spark: [] as number[],
+          cpuPercent: null,
+          rssKb: null,
+        } satisfies import('@/lib/runtimeDashboard').RtSession
+      })
+  })
+
+  // ── Quotas ──────────────────────────────────────────────────────────────────
+  const quotas: ComputedRef<readonly QuotaView[]> = computed(() =>
+    quotaCtx.accounts.value.map((a) => ({
+      key: a.key,
+      engine: a.engine,
+      label: a.label !== 'Claude' && a.label !== 'Codex' ? a.label : null,
+      isDefault: a.active,
+      pct: a.five?.percent ?? null,
+      resetsAt: a.five?.resetAt ?? null,
+      forecast: a.forecast,
+      weekPct: a.week?.percent ?? null,
+      weekResetsAt: a.week?.resetAt ?? null,
+    } satisfies QuotaView)),
+  )
+
+  // ── Resources ───────────────────────────────────────────────────────────────
+  const resources = computed<ResourcesView | null>(() => {
+    const { processList, procCpuHistory, procRssHistory } = runStore.state
+    if (!processList.length && !procCpuHistory.length) return null
+    const totalCpu = processList.reduce((n, e) => n + e.cpu, 0)
+    const totalRss = processList.reduce((n, e) => n + e.rss_kb, 0)
+    const totalMem = sysMemTotal.value
+    const orphans = processList.filter((e) => e.state !== 'active').length
+    const share = (v: number) => Math.min(100, v / CORES)
+    return {
+      cpuPercent: totalCpu,
+      rssKb: totalRss,
+      totalMemKb: totalMem,
+      processCount: processList.length,
+      orphanCount: orphans,
+      staleWorktreeCount: null,
+      cpuHistory: procCpuHistory,
+      cpuShare: share(totalCpu),
+      cpuShareHistory: procCpuHistory.map(share),
+      ramHistory: procRssHistory as unknown as number[],
+      fallback: false,
+    } satisfies ResourcesView
+  })
+
+  // ── Today ───────────────────────────────────────────────────────────────────
+  const today = computed((): RuntimeToday | null => {
+    const start = startOfTodayMs()
+    const finishedRuns = runStore.state.runList.filter((r) => {
+      if (!r.finished_at) return false
+      const t = parseTime(r.finished_at)
+      return t !== null && t >= start
+    })
+    if (!finishedRuns.length) return null
+    const failed = finishedRuns.filter((r) => r.status === 'error' || r.status === 'failed').length
+    const toRecentStatus = (s: string): 'done' | 'failed' | 'cancelled' =>
+      s === 'error' || s === 'failed' ? 'failed' : s === 'cancelled' ? 'cancelled' : 'done'
+    const recent: RecentRun[] = finishedRuns
+      .map((r) => ({
+        runId: r.id,
+        projectId: r.project_id,
+        projectName: r.project_name,
+        title: listedRunTitle(r) ?? r.title ?? null,
+        status: toRecentStatus(r.status),
+        error: null,
+        finishedAt: r.finished_at!,
+      }))
+      .sort((a, b) => (parseTime(b.finishedAt) ?? 0) - (parseTime(a.finishedAt) ?? 0))
+      .slice(0, 20)
+    return { finished: finishedRuns.length, failed, recent }
+  })
+
+  return {
+    sessions,
+    quotas,
+    resources,
+    today,
+    openSession,
+  }
+}
