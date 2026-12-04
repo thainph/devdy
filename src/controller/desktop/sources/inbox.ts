@@ -6,10 +6,10 @@
  */
 import type { PrInboxItem, PrInboxReviewerAccount, PrRequestedReviewer } from '@/stores/prInbox'
 import type { MentionItem } from '@/lib/githubMentions'
-import type { PrInboxInfo, MentionInfo } from '../../protocol'
+import type { PrInboxInfo, MentionInfo, MentionMuteInfo } from '../../protocol'
 import type { PrStore } from '../../prStore'
 import type { MentionsStore } from '../../mentionsStore'
-import { computed } from 'vue'
+import { computed, reactive, watch } from 'vue'
 
 /** Map a wire PrInboxInfo to a desktop PrInboxItem (best-effort on missing fields). */
 export function wirePrToItem(pr: PrInboxInfo): PrInboxItem {
@@ -45,7 +45,10 @@ export function wirePrToItem(pr: PrInboxInfo): PrInboxItem {
     updated_at: pr.updated_at,
     mapped: pr.mapped,
     project_id: pr.project_id ?? null,
-    repo_id: null,
+    // The repo id stays on the Host (it resolves the PR by key). A mapped PR
+    // gets its project id as a stand-in so the shared eligibility checks
+    // (canStartReview / canReReview need project + repo) read it as mapped.
+    repo_id: pr.mapped ? (pr.project_id ?? null) : null,
     project_name: pr.project_name ?? null,
     existing_run_id: pr.existing_run_id ?? null,
     existing_run_status: pr.existing_run_status ?? null,
@@ -61,8 +64,10 @@ export function wirePrToItem(pr: PrInboxInfo): PrInboxItem {
   }
 }
 
-/** Map a wire MentionInfo to a desktop MentionItem (best-effort on missing fields). */
-export function wireMentionToItem(m: MentionInfo): MentionItem {
+/** Map a wire MentionInfo to a desktop MentionItem (best-effort on missing fields).
+ * `markRead`: the Host can clear the unread dot (`mention_actions`); without
+ * it the dot is never shown, since nothing could clear it. */
+export function wireMentionToItem(m: MentionInfo, opts: { markRead?: boolean } = {}): MentionItem {
   const keyParts = m.key.split(':')
   const accountId = keyParts[0] ?? ''
   const threadId = keyParts.slice(1).join(':') || m.key
@@ -75,9 +80,7 @@ export function wireMentionToItem(m: MentionInfo): MentionItem {
     account_label: m.account_label,
     account_login: m.account_login,
     reason: (m.reason ?? 'mention') as 'mention' | 'team_mention' | 'comment' | 'author',
-    // G15 (mark-read) is not yet implemented on the Host; always false so the
-    // dot never appears without a way to clear it.
-    unread: false,
+    unread: opts.markRead ? (m.unread ?? false) : false,
     kind: m.kind as 'PullRequest' | 'Issue' | 'Discussion',
     owner: m.owner,
     repo: m.repo,
@@ -129,31 +132,74 @@ export function createPrInboxSource(prStore: PrStore) {
     items: computed(() =>
       prStore.state.items ? prStore.state.items.map(wirePrToItem) : null
     ),
+    /** PRs already reviewed with another account (shown when not hidden). */
+    reviewedElsewhere: computed(() => prStore.state.reviewedElsewhere.map(wirePrToItem)),
     refresh() { prStore.refresh() },
     loading: computed(() => prStore.state.refreshing),
     error: computed(() => prStore.state.fetchError),
+    /** The last refused action, already human-readable. */
+    actionError: computed(() => prStore.state.error),
     failedAccounts: computed(() => prStore.state.failedAccounts),
     review(key: string) { return prStore.review(key) },
+    reviewAgain(key: string) { return prStore.reviewAgain(key) },
     busyKeys: computed(() => prStore.state.busy),
   }
 }
 
 export type PrInboxWebSource = ReturnType<typeof createPrInboxSource>
 
-/** InboxSource for the web Mentions pane. */
-export function createMentionsSource(mentionsStore: MentionsStore) {
+/** InboxSource for the web Mentions pane. `markRead`: the Host has the card
+ * menu's actions (`mention_actions`), so unread dots can be cleared. */
+export function createMentionsSource(mentionsStore: MentionsStore, markRead: () => boolean = () => false) {
   return {
-    items: computed(() =>
-      mentionsStore.state.items ? mentionsStore.state.items.map(wireMentionToItem) : null
-    ),
+    items: computed(() => {
+      const opts = { markRead: markRead() }
+      return mentionsStore.state.items ? mentionsStore.state.items.map((m) => wireMentionToItem(m, opts)) : null
+    }),
     refresh() { mentionsStore.refresh() },
     loading: computed(() => mentionsStore.state.refreshing),
     error: computed(() => mentionsStore.state.fetchError),
+    /** The last refused action, already human-readable. */
+    actionError: computed(() => mentionsStore.state.error),
     failedAccounts: computed(() => mentionsStore.state.failedAccounts),
     checkStart(key: string) { return mentionsStore.checkStart(key) },
-    dismiss(key: string) { mentionsStore.dismiss(key) },
+    dismiss(key: string) { return mentionsStore.dismiss(key) },
+    markRead(key: string) { return mentionsStore.markRead(key) },
+    setCategory(key: string, category: 'reply' | 'fyi' | 'done' | null) { return mentionsStore.setCategory(key, category) },
+    mute(key: string, scope: 'thread' | 'repo') { return mentionsStore.mute(key, scope) },
+    unmute(m: MentionMuteInfo) { return mentionsStore.unmute(m) },
+    loadMutes() { mentionsStore.loadMutes() },
+    mutes: computed(() => mentionsStore.state.mutes),
     busyKeys: computed(() => mentionsStore.state.busy),
   }
 }
 
 export type MentionsWebSource = ReturnType<typeof createMentionsSource>
+
+/**
+ * View preferences the browser keeps for a web inbox pane (group-by, filters,
+ * bots …), like the desktop's localStorage choices: read once through
+ * `parse` (which checks every value), saved on every change. Storage may be
+ * missing (private window): the choices then last for this page only.
+ */
+export function usePersistedPrefs<T extends object>(key: string, parse: (raw: unknown) => T): T {
+  let raw: unknown = undefined
+  try {
+    const stored = localStorage.getItem(key)
+    if (stored != null) raw = JSON.parse(stored)
+  } catch {
+    /* corrupt or unavailable — the defaults */
+  }
+  const prefs = reactive(parse(raw)) as T
+  watch(
+    () => JSON.stringify(prefs),
+    (json) => {
+      try {
+        localStorage.setItem(key, json)
+      } catch {
+        /* storage unavailable — keep the in-memory choice */
+      }
+    },
+  )
+  return prefs
+}

@@ -1,104 +1,433 @@
 <script setup lang="ts">
 /**
- * PR Inbox pane for the Remote Control desktop layout (T4).
- * A web-adapted version of PrInboxView: same shared components, no Tauri.
+ * PR Inbox pane for the Remote Control desktop layout (T4): PrInboxView over
+ * the Host's inbox instead of Tauri. Same header (count, search, refresh, the
+ * "Filter & display" modal), grouping, bulk "AI review all", keyboard and
+ * right-click menu. View preferences (group-by, density, filters, bots) are
+ * kept by this browser, as the desktop keeps them in its own storage. What
+ * only the desktop sets — the background check interval and the review
+ * prompts — is left out of the modal.
  */
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { PaneEmits, PaneProps } from '../panes'
 import { paneKeyOf } from '@/lib/remoteDesktop/surfaceHash'
+import { hostHas } from '@/controller/protocol'
 import { useControllerSession } from '@/controller/session'
-import { createPrInboxSource } from '../sources/inbox'
+import { createPrInboxSource, usePersistedPrefs } from '../sources/inbox'
 import type { PrInboxItem } from '@/stores/prInbox'
-import { groupPrInbox } from '@/lib/prInboxGroups'
-import { ambiguousRepoNames, makeBotPredicate } from '@/lib/prInboxFilters'
-
-/** Use the wire key when available (lowercase); fall back to reconstructed. */
-function itemKey(item: PrInboxItem): string {
-  return item.key ?? `${item.owner.toLowerCase()}/${item.repo.toLowerCase()}#${item.number}`
-}
+import { groupPrInbox, isGroupCollapsedByDefault, type PrGroup } from '@/lib/prInboxGrouping'
+import {
+  ambiguousRepoNames,
+  applyFilters,
+  buildFilterOptions,
+  bulkReviewCandidates,
+  canStartReview,
+  effectiveAccountCount,
+  effectiveFilters,
+  emptyFilters,
+  hasActiveFilters,
+  makeAccountTone,
+  makeBotPredicate,
+  normalizeLogin,
+  reviewStatusOf,
+  sanitizeBotLogins,
+  sanitizeFilters,
+  BULK_REVIEW_CAP,
+  UNMAPPED_PROJECT_VALUE,
+  type PrFilterOption,
+} from '@/lib/prInboxFilters'
+import { prHeaderCount, prMenuModel, readPrPrefs } from '@/lib/remoteDesktop/inboxParity'
+import type { TodoPrefill } from '@/lib/focus'
+import { usePlatform } from '@/lib/platform'
+import { useInboxKeyboard } from '@/composables/useInboxKeyboard'
+import { useToast } from '@/composables/useToast'
+import { useConfirm } from '@/composables/useConfirm'
 import PrInboxCard from '@/components/prInbox/PrInboxCard.vue'
 import InboxGroupHeader from '@/components/inbox/InboxGroupHeader.vue'
 import InboxList from '@/components/inbox/InboxList.vue'
-import { Button, Skeleton, Banner, PageHeader } from '@/components/ui'
+import InboxOptionsButton from '@/components/inbox/InboxOptionsButton.vue'
+import PrInboxFiltersPanel, { type PrFilterDimension } from '@/components/prInbox/PrInboxFiltersPanel.vue'
+import PrInboxDisplaySections from '@/components/prInbox/PrInboxDisplaySections.vue'
+import BotLoginsModal from '@/components/prInbox/BotLoginsModal.vue'
+import ListFilterSummary from '@/components/listDetail/ListFilterSummary.vue'
+import WebTodoCaptureModal from '../WebTodoCaptureModal.vue'
 import {
-  RefreshCw, Sparkles, GitPullRequest, Folder, BookMarked, CircleDashed,
+  Button, Skeleton, Banner, PageHeader, PageHeaderSearch, ContextMenu, DropdownItem, DropdownSeparator,
+} from '@/components/ui'
+import {
+  RefreshCw, Sparkles, GitPullRequest, Folder, BookMarked, CircleDashed, User, Bot, KeyRound,
+  EyeOff, ExternalLink, SearchX, RotateCcw, Link, ListPlus, FolderPlus,
 } from 'lucide-vue-next'
 
 const props = defineProps<PaneProps>()
 const emit = defineEmits<PaneEmits>()
 
 const { t } = useI18n()
+const { toast } = useToast()
+const { confirm } = useConfirm()
+const platform = usePlatform()
 const session = useControllerSession()
 const source = createPrInboxSource(session.prStore)
+const prefs = usePersistedPrefs('devdy.remoteDesktop.prInbox', readPrPrefs)
 
 const paneKey = computed(() => paneKeyOf(props.surface))
 const now = Date.now()
 
-const items = computed(() => source.items.value ?? [])
+const hasElsewhere = computed(() => hostHas(session.hostFeatures.value, 'pr_reviewed_elsewhere'))
+const canTodo = computed(() => hostHas(session.hostFeatures.value, 'data'))
 
-const grouped = computed(() => groupPrInbox(items.value, {
-  groupBy: 'project',
-  hideBots: false,
-  isBot: makeBotPredicate([]),
-}))
-
-const ambiguousRepos = computed(() => ambiguousRepoNames(items.value))
-const collapsed = ref<Set<string>>(new Set())
-
-function toggleGroup(key: string) {
-  const next = new Set(collapsed.value)
-  if (next.has(key)) next.delete(key)
-  else next.add(key)
-  collapsed.value = next
+/** Use the wire key when available (lowercase); fall back to reconstructed. */
+function itemKey(item: PrInboxItem): string {
+  return item.key ?? `${item.owner.toLowerCase()}/${item.repo.toLowerCase()}#${item.number}`
 }
 
+// The whole inbox (the desktop's store.items): the Host keeps PRs reviewed
+// with another account in their own list.
+const items = computed(() => [...(source.items.value ?? []), ...(hasElsewhere.value ? source.reviewedElsewhere.value : [])])
+const shownItems = computed(() => prefs.hideReviewedElsewhere ? (source.items.value ?? []) : items.value)
+const hiddenElsewhereCount = computed(() => items.value.length - shownItems.value.length)
+
+// A session's live status (the Host's run list) wins over the inbox snapshot.
 function runStatus(item: PrInboxItem): string | null {
-  return item.existing_run_status ?? null
+  if (!item.existing_run_id) return null
+  const live = session.runStore.state.runList.find(r => r.id === item.existing_run_id)?.status
+  return live ?? item.existing_run_status
 }
 
 function isBusy(item: PrInboxItem): boolean {
   return !!source.busyKeys.value[itemKey(item)]
 }
 
-async function reviewPr(item: PrInboxItem) {
-  const key = itemKey(item)
-  const runId = await source.review(key)
-  if (runId && item.project_id) emit('open-session', runId, item.project_id)
-  else if (runId) emit('open-session', runId)
+// --- Filtering + grouping (lib/prInboxFilters + lib/prInboxGrouping) ---------
+
+const isBot = computed(() => makeBotPredicate(prefs.botLogins))
+const statusOf = (item: PrInboxItem) => reviewStatusOf(item, runStatus(item))
+// Not persisted: a search is a one-off lookup, not a reading preference.
+const search = ref('')
+
+const filterOptions = computed(() => buildFilterOptions(
+  prefs.hideBots ? shownItems.value.filter(i => !isBot.value(i)) : shownItems.value,
+  statusOf,
+))
+const activeFilters = computed(() => effectiveFilters(prefs.filters, filterOptions.value))
+const filtering = computed(() => hasActiveFilters(activeFilters.value) || search.value.trim() !== '')
+const filtered = computed(() => applyFilters(shownItems.value, activeFilters.value, search.value, statusOf))
+const grouped = computed(() => groupPrInbox(filtered.value, {
+  groupBy: prefs.groupBy,
+  hideBots: prefs.hideBots,
+  isBot: isBot.value,
+}))
+const headerCount = computed(() => prHeaderCount(grouped.value.visibleCount, items.value.length))
+
+const ambiguousRepos = computed(() => ambiguousRepoNames(items.value))
+// Account ids stay on the Host: the labels stand in (colour by hash).
+const showAccountChip = computed(() => effectiveAccountCount(null, items.value) > 1)
+const accountTone = makeAccountTone([])
+
+function setFilter(dimension: PrFilterDimension, values: string[]) {
+  prefs.filters = sanitizeFilters({ ...prefs.filters, [dimension]: values })
 }
 
-async function openRun(item: PrInboxItem) {
-  if (item.existing_run_id) {
-    emit('open-session', item.existing_run_id, item.project_id ?? undefined)
+function clearFilters() {
+  prefs.filters = emptyFilters()
+}
+
+function clearAllFilters() {
+  clearFilters()
+  search.value = ''
+}
+
+function filterOptionLabel(dimension: PrFilterDimension, o: PrFilterOption): string {
+  if (dimension === 'statuses') return t(`prInbox.status.${o.value}`)
+  if (dimension === 'projects' && o.value === UNMAPPED_PROJECT_VALUE) return t('prInbox.notInDevdyGroup')
+  return o.label
+}
+
+const FILTER_TITLE_KEYS: Record<PrFilterDimension, string> = {
+  projects: 'prInbox.filters.project',
+  authors: 'prInbox.filters.author',
+  accounts: 'prInbox.filters.account',
+  statuses: 'prInbox.filters.status',
+}
+
+const activeFilterChips = computed(() => (Object.keys(FILTER_TITLE_KEYS) as PrFilterDimension[]).flatMap(dimension =>
+  (activeFilters.value[dimension] as string[]).map(value => {
+    const option = filterOptions.value[dimension].find(o => o.value === value)
+    return {
+      key: `${dimension}:${value}`,
+      title: t(FILTER_TITLE_KEYS[dimension]),
+      label: option ? filterOptionLabel(dimension, option) : value,
+    }
+  }),
+))
+
+function isCollapsed(group: PrGroup): boolean {
+  return prefs.collapsed[group.key] ?? isGroupCollapsedByDefault(group)
+}
+
+function toggleGroup(group: PrGroup) {
+  prefs.collapsed = { ...prefs.collapsed, [group.key]: !isCollapsed(group) }
+}
+
+function groupLabel(group: PrGroup): string {
+  if (group.kind === 'unmapped') return t('prInbox.notInDevdyGroup')
+  if (group.kind === 'bots') return t('prInbox.botsGroup')
+  return group.label || t('prInbox.unknownGroup')
+}
+
+// --- Bots ----------------------------------------------------------------------
+
+const botAccountsOpen = ref(false)
+
+function addBotLogin(login: string) {
+  prefs.botLogins = sanitizeBotLogins([...prefs.botLogins, login])
+}
+
+function removeBotLogin(login: string) {
+  const n = normalizeLogin(login)
+  prefs.botLogins = prefs.botLogins.filter(l => l !== n)
+}
+
+function manageBots(close: () => void) {
+  close()
+  botAccountsOpen.value = true
+}
+
+// --- Card menu (right-click) ----------------------------------------------------
+
+const menu = ref<{ open: boolean; x: number; y: number; item: PrInboxItem | null }>({
+  open: false, x: 0, y: 0, item: null,
+})
+
+const menuModel = computed(() => menu.value.item
+  ? prMenuModel(menu.value.item, {
+      runStatus: runStatus(menu.value.item),
+      reviewing: isBusy(menu.value.item),
+      botLogins: prefs.botLogins,
+    })
+  : null)
+
+function openMenu(item: PrInboxItem, x: number, y: number) {
+  menu.value = { open: true, x, y, item }
+}
+
+function closeMenu() {
+  menu.value = { ...menu.value, open: false }
+}
+
+function openPr(item: PrInboxItem) {
+  platform.openExternal(item.html_url)
+}
+
+async function copyPrLink(item: PrInboxItem) {
+  try {
+    await navigator.clipboard.writeText(item.html_url)
+    toast.success(t('prInbox.linkCopied'))
+  } catch (e) {
+    toast.error(String(e))
   }
 }
 
-function groupLabel(group: { kind: string; label: string }): string {
-  if (group.kind === 'unmapped') return t('prInbox.notInDevdyGroup')
-  if (group.kind === 'bots') return t('prInbox.botsGroup')
-  return group.label
+const todoOpen = ref(false)
+const todoPrefill = ref<TodoPrefill>({})
+function addTodo(item: PrInboxItem) {
+  todoPrefill.value = {
+    text: t('focus.capture.reviewPr', { title: item.title, number: item.number }),
+    projectId: item.project_id,
+    sourceUrl: item.html_url,
+  }
+  todoOpen.value = true
+}
+
+// "Add to devdy": the Projects screen, as on the desktop.
+function openProjects() {
+  emit('open-surface', 'projects')
+}
+
+// --- Review actions ---------------------------------------------------------------
+
+function openRun(item: PrInboxItem) {
+  if (item.existing_run_id) emit('open-session', item.existing_run_id, item.project_id ?? undefined)
+}
+
+function failure(): string {
+  return source.actionError.value ?? t('controller.data.errors.failed')
+}
+
+// Start a review, or open the linked one. Like the desktop, a started review
+// stays here: the button turns into "Reviewing" / "View review".
+async function handleReview(item: PrInboxItem) {
+  if (item.existing_run_id) { openRun(item); return }
+  if (!canStartReview(item, isBusy(item))) return
+  const runId = await source.review(itemKey(item))
+  if (runId) toast.success(t('prInbox.reviewing', { repo: item.repo, number: item.number }))
+  else toast.error(failure())
+}
+
+// Review again IN the linked session (re-fetched diff + the re-review prompt).
+async function handleReReview(item: PrInboxItem) {
+  if (menuModel.value?.reReview !== 'enabled') return
+  const runId = await source.reviewAgain(itemKey(item))
+  if (runId) toast.success(t('prInbox.reviewing', { repo: item.repo, number: item.number }))
+  else toast.error(t('prInbox.reReviewFailed', { error: failure() }))
+}
+
+function menuAction(fn: (item: PrInboxItem) => unknown) {
+  const item = menu.value.item
+  closeMenu()
+  if (item) void fn(item)
+}
+
+// Keyboard: j / k select a row, Enter = its primary action, o = open on
+// GitHub, c = copy link. Rows are keyed per group; collapsed groups skipped.
+const scrollEl = ref<HTMLElement | null>(null)
+function rowKey(group: PrGroup, item: PrInboxItem): string {
+  return `${group.key}:${itemKey(item)}`
+}
+const visibleRows = computed(() => {
+  const rows = new Map<string, PrInboxItem>()
+  for (const group of grouped.value.groups) {
+    if (group.kind !== 'all' && isCollapsed(group)) continue
+    for (const item of group.items) rows.set(rowKey(group, item), item)
+  }
+  return rows
+})
+function rowAction(fn: (item: PrInboxItem) => void) {
+  return (key: string) => {
+    const item = visibleRows.value.get(key)
+    if (item) fn(item)
+  }
+}
+const keyboard = useInboxKeyboard({
+  keys: () => [...visibleRows.value.keys()],
+  root: () => scrollEl.value,
+  onPrimary: rowAction(item => {
+    if (!item.mapped) return
+    void handleReview(item)
+  }),
+  onOpen: rowAction(openPr),
+  onCopy: rowAction(item => void copyPrLink(item)),
+})
+
+// "AI review all" on a group header: confirm, then start the group's eligible
+// PRs one at a time, capped per click, as on the desktop. Each PR is
+// re-resolved from the current inbox right before it starts (a push may have
+// linked a run meanwhile); one refusal is reported and skipped.
+const bulk = ref<{ groupKey: string; done: number; total: number } | null>(null)
+
+function bulkCandidates(group: PrGroup) {
+  return bulkReviewCandidates(group.items, isBusy)
+}
+
+async function reviewAll(group: PrGroup) {
+  if (bulk.value) return
+  const { items: picked, total } = bulkCandidates(group)
+  if (picked.length === 0) return
+  const keys = picked.map(itemKey)
+  let message = t('prInbox.bulk.confirmBody', { count: picked.length, group: groupLabel(group) }, picked.length)
+  if (total > picked.length) message += `\n${t('prInbox.bulk.capped', { cap: BULK_REVIEW_CAP, total })}`
+  const ok = await confirm({
+    title: t('prInbox.bulk.confirmTitle'),
+    message,
+    confirmLabel: t('prInbox.bulk.confirmAction', picked.length),
+    cancelLabel: t('common.cancel'),
+    variant: 'primary',
+  })
+  if (!ok) return
+  const progress = { groupKey: group.key, done: 0, total: keys.length }
+  bulk.value = { ...progress }
+  let started = 0
+  let failed = 0
+  try {
+    for (const key of keys) {
+      const item = (source.items.value ?? []).find(i => itemKey(i) === key)
+      if (canStartReview(item, !!item && isBusy(item))) {
+        if (await source.review(key)) {
+          started += 1
+        } else {
+          failed += 1
+          toast.error(t('prInbox.bulk.itemFailed', { repo: item.repo, number: item.number, error: failure() }))
+        }
+      }
+      progress.done += 1
+      bulk.value = { ...progress }
+    }
+  } finally {
+    bulk.value = null
+  }
+  if (started > 0) toast.success(t('prInbox.bulk.started', { count: started }, started))
+  if (failed > 0 && started === 0) toast.error(t('prInbox.bulk.allFailed', { count: failed }, failed))
 }
 </script>
 
 <template>
-  <section class="flex h-full min-h-0 flex-col" :data-pane-key="paneKey">
-    <PageHeader :title="t('prInbox.title')">
+  <section class="@container/screen flex h-full min-h-0 flex-col" :data-pane-key="paneKey">
+    <PageHeader
+      :title="t('prInbox.title')"
+      :count="headerCount.count"
+      :count-title="headerCount.partial ? t('prInbox.visibleOfTotal', { visible: grouped.visibleCount, total: items.length }) : undefined"
+    >
       <template #actions>
+        <PageHeaderSearch
+          v-if="items.length > 0"
+          v-model="search"
+          :placeholder="t('prInbox.searchPlaceholder')"
+          :clear-label="t('prInbox.clearSearch')"
+        />
         <Button
           variant="outline"
           size="icon"
-          :disabled="source.loading.value"
+          :disabled="source.loading.value || bulk !== null"
           :title="t('common.refresh')"
           :aria-label="t('common.refresh')"
           @click="source.refresh()"
         >
           <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': source.loading.value }" :stroke-width="1.75" />
         </Button>
+        <InboxOptionsButton v-slot="{ close }" :active-count="activeFilterChips.length" @clear="clearFilters">
+          <PrInboxFiltersPanel
+            :options="filterOptions"
+            :model-value="prefs.filters"
+            :option-label="filterOptionLabel"
+            @update="setFilter"
+          />
+          <PrInboxDisplaySections
+            :group-by="prefs.groupBy"
+            :density="prefs.density"
+            :hide-reviewed-elsewhere="hasElsewhere ? prefs.hideReviewedElsewhere : null"
+            :hide-bots="prefs.hideBots"
+            :bot-login-count="prefs.botLogins.length"
+            :show-prompts="false"
+            @set-group-by="(v) => (prefs.groupBy = v)"
+            @set-density="(v) => (prefs.density = v)"
+            @set-hide-reviewed-elsewhere="(v) => (prefs.hideReviewedElsewhere = v)"
+            @set-hide-bots="(v) => (prefs.hideBots = v)"
+            @manage-bots="manageBots(close)"
+          />
+        </InboxOptionsButton>
       </template>
     </PageHeader>
 
-    <div class="flex-1 overflow-auto p-3 @[40rem]/screen:p-6 @container/screen">
+    <ListFilterSummary
+      :parts="activeFilterChips.map(c => `${c.title}: ${c.label}`)"
+      class="!px-0 mx-3 pt-2 @[40rem]/screen:mx-6"
+      @clear="clearFilters"
+    />
+
+    <!-- Focusable so the list takes j / k / Enter / o / c (useInboxKeyboard) -->
+    <div
+      ref="scrollEl"
+      class="flex-1 overflow-auto p-3 outline-none @[40rem]/screen:p-6"
+      tabindex="0"
+      @keydown="keyboard.onKeydown"
+    >
+      <Banner v-if="source.failedAccounts.value.length > 0" tone="warning" class="mb-4">
+        <p class="font-medium text-warning">{{ t('prInbox.partialFailTitle', source.failedAccounts.value.length) }}</p>
+        <p class="mt-0.5 text-muted-foreground">
+          {{ source.failedAccounts.value.join(', ') }} — {{ t('prInbox.partialFailBody') }}
+        </p>
+      </Banner>
       <Banner v-if="source.error.value" tone="destructive" class="mb-4">{{ source.error.value }}</Banner>
 
       <div v-if="source.loading.value && items.length === 0" class="flex flex-col gap-2">
@@ -116,39 +445,188 @@ function groupLabel(group: { kind: string; label: string }): string {
       </div>
 
       <div v-else class="@container/list flex flex-col gap-5">
-        <section v-for="group in grouped.groups" :key="group.key" class="flex flex-col gap-2">
+        <div
+          v-if="grouped.groups.length === 0 && filtering"
+          class="flex items-center gap-2 rounded-lg border border-dashed border-border/60 px-3 py-3 text-xs text-muted-foreground"
+        >
+          <SearchX class="h-4 w-4 shrink-0" :stroke-width="1.75" />
+          <span>{{ t('prInbox.filters.noMatch') }}</span>
+          <span class="text-subtle-foreground">·</span>
+          <button type="button" class="font-medium text-primary hover:underline cursor-pointer" @click="clearAllFilters">
+            {{ t('prInbox.filters.clearSearchAndFilters') }}
+          </button>
+        </div>
+
+        <section v-for="group in grouped.groups" :key="group.key" class="flex flex-col gap-2" :data-group-key="group.key">
           <InboxGroupHeader
-            v-if="grouped.groups.length > 1 || group.kind !== 'all'"
+            v-if="group.kind !== 'all'"
             :label="groupLabel(group)"
             :count="group.items.length"
-            :collapsed="collapsed.has(group.key)"
-            @toggle="toggleGroup(group.key)"
+            :collapsed="isCollapsed(group)"
+            :mono="prefs.groupBy === 'repo' && group.kind === 'normal'"
+            @toggle="toggleGroup(group)"
           >
             <template #icon>
-              <CircleDashed v-if="group.kind === 'unmapped'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-              <Sparkles v-else-if="group.kind === 'bots'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-              <BookMarked v-else-if="group.kind === 'normal'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-              <Folder v-else class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+              <img
+                v-if="group.avatarUrl"
+                :src="group.avatarUrl"
+                alt=""
+                class="h-4 w-4 shrink-0 rounded-full bg-muted"
+              />
+              <Bot v-else-if="group.kind === 'bots'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+              <CircleDashed v-else-if="group.kind === 'unmapped'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+              <Folder v-else-if="prefs.groupBy === 'project'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+              <BookMarked v-else-if="prefs.groupBy === 'repo'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+              <KeyRound v-else-if="prefs.groupBy === 'reviewer_account'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+              <User v-else class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+            </template>
+            <template #extra>
+              <span v-if="group.unreviewedCount > 0" class="hidden @[36rem]/list:inline shrink-0 text-2xs text-warning">
+                {{ t('prInbox.unreviewed', group.unreviewedCount) }}
+              </span>
+            </template>
+            <template #actions>
+              <Button
+                v-if="prefs.groupBy === 'author' && group.kind === 'normal' && group.label"
+                variant="ghost"
+                size="icon-sm"
+                class="invisible group-hover/header:visible group-focus-within/header:visible"
+                :title="t('prInbox.markAsBot')"
+                :aria-label="t('prInbox.markAsBot')"
+                @click="addBotLogin(group.label)"
+              >
+                <Bot class="h-3.5 w-3.5" :stroke-width="1.75" />
+              </Button>
+              <Button
+                v-if="bulk?.groupKey === group.key"
+                variant="outline"
+                size="xs"
+                disabled
+                :title="t('prInbox.bulk.progress', { done: bulk.done, total: bulk.total })"
+              >
+                <RefreshCw class="h-3 w-3 animate-spin" :stroke-width="2" />
+                <span class="hidden @[44rem]/list:inline">{{ t('prInbox.bulk.progress', { done: bulk.done, total: bulk.total }) }}</span>
+                <span class="tabular-nums @[44rem]/list:hidden">{{ bulk.done }}/{{ bulk.total }}</span>
+              </Button>
+              <Button
+                v-else-if="bulkCandidates(group).total > 0"
+                variant="outline"
+                size="xs"
+                :disabled="bulk !== null"
+                :title="t('prInbox.bulk.action', { count: Math.min(bulkCandidates(group).total, BULK_REVIEW_CAP) })"
+                :aria-label="t('prInbox.bulk.action', { count: Math.min(bulkCandidates(group).total, BULK_REVIEW_CAP) })"
+                @click="reviewAll(group)"
+              >
+                <Sparkles class="h-3 w-3" :stroke-width="2" />
+                <span class="hidden @[44rem]/list:inline">
+                  {{ t('prInbox.bulk.action', { count: Math.min(bulkCandidates(group).total, BULK_REVIEW_CAP) }) }}
+                </span>
+              </Button>
             </template>
           </InboxGroupHeader>
-          <InboxList v-if="!collapsed.has(group.key)">
+
+          <InboxList v-if="group.kind === 'all' || !isCollapsed(group)">
             <PrInboxCard
-              v-for="item in group.items"
-              :key="itemKey(item)"
-              :data-inbox-key="itemKey(item)"
+              v-for="(item, i) in group.items"
+              :key="rowKey(group, item)"
+              :data-inbox-key="rowKey(group, item)"
               :item="item"
-              density="comfortable"
+              :density="prefs.density"
+              :group-by="group.kind === 'normal' ? prefs.groupBy : 'none'"
               :show-owner="ambiguousRepos.has(item.repo.toLowerCase())"
-              :is-bot="item.author_is_bot"
+              :show-account="showAccountChip"
+              :account-tone="accountTone"
+              :selected="keyboard.selected.value === rowKey(group, item)"
+              :is-bot="isBot(item)"
               :run-status="runStatus(item)"
               :reviewing="isBusy(item)"
               :now="now"
-              @review="reviewPr"
+              :index="i"
+              @select="keyboard.select(rowKey(group, item))"
+              @review="handleReview"
               @open-run="openRun"
+              @menu="openMenu"
             />
           </InboxList>
         </section>
+
+        <div
+          v-if="grouped.hiddenBotCount > 0"
+          class="flex items-center gap-2 rounded-lg border border-dashed border-border/60 px-3 py-2 text-meta text-muted-foreground"
+        >
+          <EyeOff class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+          <span>{{ t('prInbox.botsHidden', grouped.hiddenBotCount) }}</span>
+          <span class="text-subtle-foreground">·</span>
+          <button type="button" class="font-medium text-primary hover:underline cursor-pointer" @click="prefs.hideBots = false">
+            {{ t('prInbox.showBots') }}
+          </button>
+        </div>
+
+        <div
+          v-if="hiddenElsewhereCount > 0"
+          class="flex items-center gap-2 rounded-lg border border-dashed border-border/60 px-3 py-2 text-meta text-muted-foreground"
+        >
+          <EyeOff class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+          <span>{{ t('prInbox.reviewedElsewhereHidden', hiddenElsewhereCount) }}</span>
+          <span class="text-subtle-foreground">·</span>
+          <button type="button" class="font-medium text-primary hover:underline cursor-pointer" @click="prefs.hideReviewedElsewhere = false">
+            {{ t('prInbox.showReviewedElsewhere') }}
+          </button>
+        </div>
       </div>
     </div>
+
+    <!-- Card menu (right-click): every action but the primary review button -->
+    <ContextMenu :open="menu.open" :x="menu.x" :y="menu.y" @close="closeMenu">
+      <template v-if="menu.item && menuModel">
+        <DropdownItem @click="menuAction(openPr)">
+          <ExternalLink class="h-3.5 w-3.5" :stroke-width="1.75" />
+          {{ t('prInbox.openOnGitHub') }}
+        </DropdownItem>
+        <DropdownItem @click="menuAction(copyPrLink)">
+          <Link class="h-3.5 w-3.5" :stroke-width="1.75" />
+          {{ t('prInbox.copyLink') }}
+        </DropdownItem>
+        <DropdownSeparator />
+        <DropdownItem
+          v-if="menuModel.reReview !== 'hidden'"
+          :disabled="menuModel.reReview === 'disabled'"
+          @click="handleReReview(menu.item); closeMenu()"
+        >
+          <RotateCcw class="h-3.5 w-3.5" :stroke-width="1.75" />
+          {{ t('prInbox.reReview') }}
+        </DropdownItem>
+        <DropdownItem v-if="canTodo" @click="menuAction(addTodo)">
+          <ListPlus class="h-3.5 w-3.5" :stroke-width="1.75" />
+          {{ t('focus.addTodoHint') }}
+        </DropdownItem>
+        <DropdownItem v-if="menuModel.addToDevdy" @click="menuAction(openProjects)">
+          <FolderPlus class="h-3.5 w-3.5" :stroke-width="1.75" />
+          {{ t('prInbox.addToDevdy') }}
+        </DropdownItem>
+        <DropdownSeparator />
+        <DropdownItem v-if="menuModel.bot === 'unmark'" @click="menuAction(i => removeBotLogin(i.author_login))">
+          <User class="h-3.5 w-3.5" :stroke-width="1.75" />
+          {{ t('prInbox.unmarkBot', { login: menu.item.author_login }) }}
+        </DropdownItem>
+        <DropdownItem v-else-if="menuModel.bot === 'mark'" @click="menuAction(i => addBotLogin(i.author_login))">
+          <Bot class="h-3.5 w-3.5" :stroke-width="1.75" />
+          {{ t('prInbox.markLoginAsBot', { login: menu.item.author_login }) }}
+        </DropdownItem>
+        <DropdownItem v-else disabled>
+          <Bot class="h-3.5 w-3.5" :stroke-width="1.75" />
+          {{ t('prInbox.detectedBot') }}
+        </DropdownItem>
+      </template>
+    </ContextMenu>
+
+    <BotLoginsModal
+      :open="botAccountsOpen"
+      :logins="prefs.botLogins"
+      @close="botAccountsOpen = false"
+      @add="addBotLogin"
+      @remove="removeBotLogin"
+    />
+    <WebTodoCaptureModal :open="todoOpen" :prefill="todoPrefill" @close="todoOpen = false" />
   </section>
 </template>
