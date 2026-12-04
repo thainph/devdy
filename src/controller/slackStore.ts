@@ -14,11 +14,29 @@ import {
   slackThreadSetProjectCmd,
   slackThreadAddCmd,
   slackThreadStartSessionCmd,
+  slackThreadDeleteCmd,
+  slackReplyTranslateCmd,
+  slackCustomersListCmd,
+  slackCustomerCmd,
+  slackTokenStatusCmd,
+  slackFileGetCmd,
   type CmdPayload,
+  type SlackProgressInfo,
   type SlackThreadSummaryInfo,
   type SlackThreadDetailInfo,
   type StreamPayload,
 } from './protocol.ts'
+
+/** A thread action's answer: accepted, or the Host's refusal code. */
+export interface SlackOutcome {
+  ok: boolean
+  reason: string | null
+}
+
+/** How long the web waits for a reply translation (the Host's own limit is 90 s). */
+const TRANSLATE_TIMEOUT_MS = 120_000
+/** Images of a thread fetched at once (each is its own request). */
+const FILE_FETCH_PARALLEL = 2
 
 /** `ControllerConnection.sendCommand`; false when the room is not live. */
 export type SendCommand = (cmd: CmdPayload, onAck?: CommandAckHandler) => boolean
@@ -40,6 +58,23 @@ export interface SlackState {
   detailFailed: boolean
   /** A refresh of the open thread is in flight. */
   detailRefreshing: boolean
+  // ---- Web desktop layout (host features `slack_parity` / `slack_files`) ----
+  /** The search the list was last asked for ('' = all). */
+  query: string
+  /** The search the shown list answers (null = all, or an older Host). */
+  listQuery: string | null
+  /** A list request is in flight (the ⋯ menu's Reload spinner). */
+  listLoading: boolean
+  /** Re-reading the open thread was refused: why, worded (its last good copy stays). */
+  detailError: string | null
+  /** The open thread's refusal code behind {@link detailError}. */
+  detailErrorCode: string | null
+  /** Job progress per thread (client feature `slack_live`). */
+  progress: Record<string, SlackProgressInfo>
+  /** `team/user` keys of the marked customers; null until listed. */
+  customers: string[] | null
+  /** Fetched images: file id → `blob:` URL (`'failed'` when refused). */
+  files: Record<string, string>
 }
 
 export function createSlackStore(send: SendCommand, describeError: (reason: string | null) => string) {
@@ -52,18 +87,74 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
     detailId: null,
     detailFailed: false,
     detailRefreshing: false,
+    query: '',
+    listQuery: null,
+    listLoading: false,
+    detailError: null,
+    detailErrorCode: null,
+    progress: {},
+    customers: null,
+    files: {},
   })
+
+  /** Pending `slack_reply_translate`s by `client_msg_id`. */
+  const translations = new Map<string, { resolve: (text: string) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>()
+  /** Pending `slack_token_status` answers. */
+  let tokenWaiters: ((state: 'ok' | 'none' | 'multiple' | null) => void)[] = []
+  /** Image fetches: queued ids and how many are in flight. */
+  const fileQueue: string[] = []
+  const fileInFlight = new Set<string>()
 
   function apply(p: StreamPayload): void {
     if (p.kind === 'slack_thread_list') {
+      // An answer for a search the user has since changed is dropped (a Host
+      // without `slack_parity` echoes none: its list is always all threads).
+      if (p.query && p.query !== state.query.trim()) return
       state.threads = p.threads
+      state.listQuery = p.query ?? null
       state.loadFailed = false
+    } else if (p.kind === 'slack_thread_progress') {
+      const pr = p.progress
+      state.progress = { ...state.progress, [pr.id]: pr }
+      const row = state.threads?.find((t) => t.id === pr.id)
+      if (row && row.fetch_status !== pr.status) row.fetch_status = pr.status
+      if (state.detail?.id === pr.id && state.detail.fetch_status !== pr.status) state.detail.fetch_status = pr.status
+    } else if (p.kind === 'slack_thread_removed') {
+      if (state.threads) state.threads = state.threads.filter((t) => t.id !== p.id)
+      const next = { ...state.progress }
+      delete next[p.id]
+      state.progress = next
+      if (state.detailId === p.id) back()
+    } else if (p.kind === 'slack_customers') {
+      state.customers = p.customers.map((c) => `${c.team_id}/${c.user_id}`)
+    } else if (p.kind === 'slack_token_status') {
+      const waiters = tokenWaiters
+      tokenWaiters = []
+      waiters.forEach((w) => w(p.state))
+    } else if (p.kind === 'slack_reply_translation') {
+      const pending = translations.get(p.client_msg_id)
+      if (!pending) return
+      translations.delete(p.client_msg_id)
+      clearTimeout(pending.timer)
+      if (p.text !== null) pending.resolve(p.text)
+      else pending.reject(new Error(`${p.error_code ?? 'reply_translate_failed'}: `))
+    } else if (p.kind === 'slack_file_data') {
+      fileInFlight.delete(p.file_id)
+      if (!state.files[p.file_id] || state.files[p.file_id] === 'failed') {
+        const url = toBlobUrl(p.data, p.mime)
+        state.files = { ...state.files, [p.file_id]: url ?? 'failed' }
+      }
+      pumpFiles()
     } else if (p.kind === 'slack_thread_detail') {
       // A late answer for a thread the user has since left is dropped.
       if (p.thread !== null && p.thread.id !== state.detailId) return
       if (p.thread === null && state.detailId === null) return
       state.detail = p.thread
       state.detailFailed = p.thread === null
+      if (p.thread) {
+        state.detailError = null
+        state.detailErrorCode = null
+      }
       // Opening a thread marks it seen on the Host: clear its list badge now
       // (the detail keeps its count for the "New" divider).
       const row = p.thread && state.threads?.find((t) => t.id === p.thread!.id)
@@ -94,14 +185,20 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
     })
   }
 
-  function load(): void {
+  /** List the threads; `query` (a Host with `slack_parity`) searches them and
+   * is remembered for the next loads (a reconnect, Reload). */
+  function load(query?: string): void {
+    if (query !== undefined) state.query = query
     state.loadFailed = false
-    const sent = send(slackThreadsListCmd(), (accepted, reason) => {
+    state.listLoading = true
+    const sent = send(slackThreadsListCmd(state.query), (accepted, reason) => {
+      state.listLoading = false
       if (accepted) return
       if (state.threads === null) state.loadFailed = true
       state.error = describeError(reason === 'host_ack_timeout' ? 'load_timeout' : (reason ?? null))
     })
     if (!sent) {
+      state.listLoading = false
       if (state.threads === null) state.loadFailed = true
       state.error = describeError('not_connected')
     }
@@ -114,28 +211,45 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
     state.detailId = id
     if (!reload) state.detail = null
     state.detailFailed = false
-    const sent = send(slackThreadGetCmd(id), (accepted) => {
-      if (!accepted && state.detailId === id && !reload) state.detailFailed = true
+    const sent = send(slackThreadGetCmd(id), (accepted, reason) => {
+      if (accepted || state.detailId !== id) return
+      if (!reload) state.detailFailed = true
+      else {
+        // The last good copy stays on screen, with why it could not be re-read.
+        state.detailErrorCode = reason ?? null
+        state.detailError = describeError(reason ?? null)
+      }
     })
-    if (!sent && !reload) state.detailFailed = true
+    if (!sent) {
+      if (!reload) state.detailFailed = true
+      else {
+        state.detailErrorCode = 'not_connected'
+        state.detailError = describeError('not_connected')
+      }
+    }
   }
 
   /** Post a reply to a thread; resolves true once the Host accepted it (also
    * when it had already posted this `clientMsgId`). */
   function reply(id: string, text: string, clientMsgId?: string): Promise<boolean> {
-    if (state.busy[id]) return Promise.resolve(false)
+    return postReply(id, text, clientMsgId).then((r) => r.ok)
+  }
+
+  /** {@link reply} with the Host's refusal code. */
+  function postReply(id: string, text: string, clientMsgId?: string): Promise<SlackOutcome> {
+    if (state.busy[id]) return Promise.resolve({ ok: false, reason: 'busy' })
     state.error = null
     return new Promise((resolve) => {
       const sent = send(slackThreadReplyCmd(id, text, clientMsgId), (accepted, reason) => {
         delete state.busy[id]
         if (!accepted) state.error = describeError(reason ?? null)
-        resolve(accepted)
+        resolve({ ok: accepted, reason: accepted ? null : (reason ?? null) })
       })
       if (sent) {
         state.busy[id] = true
       } else {
         state.error = describeError('not_connected')
-        resolve(false)
+        resolve({ ok: false, reason: 'not_connected' })
       }
     })
   }
@@ -171,16 +285,135 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
 
   /** Rename a thread in Devdy (the Host pushes the new list). */
   async function rename(id: string, title: string): Promise<boolean> {
-    const { accepted } = await act(slackThreadRenameCmd(id, title), id)
+    return (await renameThread(id, title)).ok
+  }
+
+  /** {@link rename} with the Host's refusal code. */
+  async function renameThread(id: string, title: string): Promise<SlackOutcome> {
+    const { accepted, reason } = await act(slackThreadRenameCmd(id, title), id)
     if (accepted) reloadIfOpen(id)
-    return accepted
+    return { ok: accepted, reason }
   }
 
   /** Assign a project (null clears it). */
   async function setProject(id: string, projectId: string | null): Promise<boolean> {
-    const { accepted } = await act(slackThreadSetProjectCmd(id, projectId), id)
+    return (await setThreadProject(id, projectId)).ok
+  }
+
+  /** {@link setProject} with the Host's refusal code. */
+  async function setThreadProject(id: string, projectId: string | null): Promise<SlackOutcome> {
+    const { accepted, reason } = await act(slackThreadSetProjectCmd(id, projectId), id)
     if (accepted) reloadIfOpen(id)
-    return accepted
+    return { ok: accepted, reason }
+  }
+
+  /** Delete a thread (host feature `slack_parity`); the Host pushes the list. */
+  async function remove(id: string): Promise<SlackOutcome> {
+    const { accepted, reason } = await act(slackThreadDeleteCmd(id), id)
+    if (accepted) {
+      if (state.threads) state.threads = state.threads.filter((t) => t.id !== id)
+      if (state.detailId === id) back()
+    }
+    return { ok: accepted, reason }
+  }
+
+  /** A reply draft into English (host feature `slack_parity`); rejects with
+   * `"<code>: "` like the desktop's `translate_slack_reply`. */
+  function translateReply(text: string, clientMsgId: string): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        translations.delete(clientMsgId)
+        reject(new Error('reply_translate_failed: timeout'))
+      }, TRANSLATE_TIMEOUT_MS)
+      translations.set(clientMsgId, { resolve, reject, timer })
+      const sent = send(slackReplyTranslateCmd(text, clientMsgId), (accepted, reason) => {
+        if (accepted) return
+        const pending = translations.get(clientMsgId)
+        if (!pending) return
+        translations.delete(clientMsgId)
+        clearTimeout(pending.timer)
+        pending.reject(new Error(`${reason ?? 'reply_translate_failed'}: `))
+      })
+      if (!sent) {
+        translations.delete(clientMsgId)
+        clearTimeout(timer)
+        reject(new Error('not_connected: '))
+      }
+    })
+  }
+
+  /** Ask for the customer keys (host feature `slack_parity`). */
+  function loadCustomers(): void {
+    send(slackCustomersListCmd())
+  }
+
+  /** Mark / unmark a thread's sender as a customer; the Host pushes the list. */
+  async function setCustomer(threadId: string, userId: string, mark: boolean): Promise<SlackOutcome> {
+    const { accepted, reason } = await act(slackCustomerCmd(mark, threadId, userId), `customer:${userId}`)
+    return { ok: accepted, reason }
+  }
+
+  function isCustomer(teamId: string, userId: string): boolean {
+    return !!state.customers?.includes(`${teamId}/${userId}`)
+  }
+
+  /** Whether a Slack token is set up; null when the Host did not say. */
+  function tokenStatus(): Promise<'ok' | 'none' | 'multiple' | null> {
+    return new Promise((resolve) => {
+      let done = false
+      const finish = (v: 'ok' | 'none' | 'multiple' | null) => {
+        if (done) return
+        done = true
+        resolve(v)
+      }
+      tokenWaiters.push(finish)
+      const sent = send(slackTokenStatusCmd(), (accepted) => {
+        if (!accepted) finish(null)
+      })
+      if (!sent) finish(null)
+    })
+  }
+
+  /** Fetch images of the open thread (host feature `slack_files`), a few at a time. */
+  function fetchFiles(ids: string[]): void {
+    for (const id of ids) {
+      if (state.files[id] || fileInFlight.has(id) || fileQueue.includes(id)) continue
+      fileQueue.push(id)
+    }
+    pumpFiles()
+  }
+
+  function pumpFiles(): void {
+    while (fileInFlight.size < FILE_FETCH_PARALLEL && fileQueue.length) {
+      const id = fileQueue.shift()!
+      fileInFlight.add(id)
+      const sent = send(slackFileGetCmd(id), (accepted) => {
+        if (accepted) return
+        fileInFlight.delete(id)
+        state.files = { ...state.files, [id]: 'failed' }
+        pumpFiles()
+      })
+      if (!sent) {
+        fileInFlight.delete(id)
+        fileQueue.length = 0
+        return
+      }
+    }
+  }
+
+  function revokeFiles(): void {
+    for (const url of Object.values(state.files)) {
+      if (url.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(url)
+        } catch {
+          /* not in a browser */
+        }
+      }
+    }
+    state.files = {}
+    fileQueue.length = 0
+    fileInFlight.clear()
   }
 
   /** Add a thread by its Slack link; resolves with its id (null when refused). */
@@ -215,6 +448,8 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
     state.detail = null
     state.detailFailed = false
     state.detailRefreshing = false
+    state.detailError = null
+    state.detailErrorCode = null
   }
 
   /** After a reconnect: re-fetch if the tab has been opened, and the open thread
@@ -237,6 +472,22 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
     state.detailId = null
     state.detailFailed = false
     state.detailRefreshing = false
+    state.query = ''
+    state.listQuery = null
+    state.listLoading = false
+    state.detailError = null
+    state.detailErrorCode = null
+    state.progress = {}
+    state.customers = null
+    for (const p of translations.values()) {
+      clearTimeout(p.timer)
+      p.reject(new Error('not_connected: '))
+    }
+    translations.clear()
+    const waiters = tokenWaiters
+    tokenWaiters = []
+    waiters.forEach((w) => w(null))
+    revokeFiles()
   }
 
   return {
@@ -246,10 +497,20 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
     get,
     reloadIfOpen,
     reply,
+    postReply,
     refresh,
     retranslate,
     rename,
+    renameThread,
     setProject,
+    setThreadProject,
+    remove,
+    translateReply,
+    loadCustomers,
+    setCustomer,
+    isCustomer,
+    tokenStatus,
+    fetchFiles,
     add,
     addThread,
     startSession,
@@ -261,3 +522,15 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
 }
 
 export type SlackStore = ReturnType<typeof createSlackStore>
+
+/** base64 image bytes as a `blob:` URL (null when not decodable). */
+function toBlobUrl(data: string, mime: string): string | null {
+  try {
+    const bin = atob(data)
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    return URL.createObjectURL(new Blob([bytes], { type: mime }))
+  } catch {
+    return null
+  }
+}

@@ -961,6 +961,20 @@ export interface SlackThreadSummaryInfo {
   last_text: string | null
   /** The newest message is the user's own; null = unknown. */
   last_by_me: boolean | null
+  // ---- host feature `slack_parity` (absent from an older Host: defaults) ----
+  /** `acme.slack.com`, for `<#C…>` channel links. */
+  workspace_domain: string | null
+  /** The Slack workspace id (customers are per workspace). */
+  team_id: string | null
+  fetch_error_code: string | null
+  /** The English detail of the last job's failure. */
+  fetch_error: string | null
+  /** Warning codes the last job left. */
+  warnings: string[]
+  /** An old snapshot not re-fetched from Slack yet. */
+  legacy: boolean
+  /** Linked sessions whose run still exists. */
+  linked_run_count: number
 }
 
 /** One sender on a thread row. */
@@ -978,6 +992,23 @@ export interface SlackFileInfo {
   size: number
   mimetype: string | null
   permalink: string | null
+  // ---- host feature `slack_parity` (absent from an older Host: defaults) ----
+  /** Devdy's id of the file (what `slack_file_get` asks for). */
+  id: string | null
+  title: string | null
+  filetype: string | null
+  /** `done` | `pending` | `error` | `too_large` | `unavailable`; null = unknown. */
+  download_status: string | null
+  /** A downloaded image the Host hands over with `slack_file_get`. */
+  is_image: boolean
+  width: number | null
+  height: number | null
+}
+
+/** One reaction chip of a Slack message. */
+export interface SlackReactionInfo {
+  name: string
+  count: number
 }
 
 /** A user a thread names (sender or `<@U…>` mention). */
@@ -1004,6 +1035,11 @@ export interface SlackMessageInfo {
   subtype: string | null
   edited: boolean
   files: SlackFileInfo[]
+  // ---- host feature `slack_parity` (absent from an older Host: null / []) ----
+  /** `pending` | `done` | `skipped` | `error`. */
+  translate_status: string | null
+  translate_error: string | null
+  reactions: SlackReactionInfo[]
 }
 
 /** Full thread detail including messages. */
@@ -1015,12 +1051,67 @@ export interface SlackThreadDetailInfo extends SlackThreadSummaryInfo {
   channels: Record<string, string>
   /** The Slack user behind the desktop's token ("you"). */
   self_user_id: string | null
+  /** A legacy snapshot's old markdown (host feature `slack_parity`). */
+  legacy_content: string | null
 }
 
 /** The Slack thread list ({@link FEATURE_SLACK}). */
 export interface SlackThreadListKind {
   kind: 'slack_thread_list'
   threads: SlackThreadSummaryInfo[]
+  /** The search this list answers (host feature `slack_parity`); null = all. */
+  query: string | null
+}
+
+/** A Slack job's progress (client feature {@link FEATURE_SLACK_LIVE}). */
+export interface SlackProgressInfo {
+  id: string
+  status: string
+  /** `queued` | `auth` | `messages` | `users` | `files` | `translate` | `done`. */
+  phase: string
+  done: number
+  total: number | null
+  error_code: string | null
+}
+
+/** A job moved on (client feature {@link FEATURE_SLACK_LIVE}). */
+export interface SlackThreadProgressKind {
+  kind: 'slack_thread_progress'
+  progress: SlackProgressInfo
+}
+
+/** A thread was deleted on the Host. */
+export interface SlackThreadRemovedKind {
+  kind: 'slack_thread_removed'
+  id: string
+}
+
+/** The Slack users marked as customers (host feature `slack_parity`). */
+export interface SlackCustomersKind {
+  kind: 'slack_customers'
+  customers: { team_id: string; user_id: string }[]
+}
+
+/** Whether a Slack token is set up (host feature `slack_parity`). */
+export interface SlackTokenStatusKind {
+  kind: 'slack_token_status'
+  state: 'ok' | 'none' | 'multiple'
+}
+
+/** A reply draft in English, answering `slack_reply_translate`. */
+export interface SlackReplyTranslationKind {
+  kind: 'slack_reply_translation'
+  client_msg_id: string
+  text: string | null
+  error_code: string | null
+}
+
+/** A downloaded Slack image, base64 (host feature `slack_files`). */
+export interface SlackFileDataKind {
+  kind: 'slack_file_data'
+  file_id: string
+  mime: string
+  data: string
 }
 
 /** A single Slack thread detail ({@link FEATURE_SLACK}). */
@@ -1121,6 +1212,12 @@ export type StreamPayload =
   | InboxPromptKind
   | SlackThreadListKind
   | SlackThreadDetailKind
+  | SlackThreadProgressKind
+  | SlackThreadRemovedKind
+  | SlackCustomersKind
+  | SlackTokenStatusKind
+  | SlackReplyTranslationKind
+  | SlackFileDataKind
   | LinkedRunsKind
   | ProcessListKind
 
@@ -1610,12 +1707,61 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
               const s = toSlackThreadSummary(t)
               return s ? [s] : []
             }),
+            query: optStr(o.query),
           }
         : null
     case 'slack_thread_detail': {
       const thread = o.thread ? toSlackThreadDetail(o.thread) : null
       return { kind: 'slack_thread_detail', thread }
     }
+    case 'slack_thread_progress': {
+      const p = o.progress as Record<string, unknown> | null
+      if (!p || typeof p !== 'object' || typeof p.id !== 'string' || typeof p.status !== 'string' || typeof p.phase !== 'string') {
+        return null
+      }
+      return {
+        kind: 'slack_thread_progress',
+        progress: {
+          id: p.id,
+          status: p.status,
+          phase: p.phase,
+          done: typeof p.done === 'number' ? p.done : 0,
+          total: typeof p.total === 'number' ? p.total : null,
+          error_code: optStr(p.error_code),
+        },
+      }
+    }
+    case 'slack_thread_removed':
+      return typeof o.id === 'string' ? { kind: 'slack_thread_removed', id: o.id } : null
+    case 'slack_customers':
+      return Array.isArray(o.customers)
+        ? {
+            kind: 'slack_customers',
+            customers: (o.customers as unknown[]).flatMap((c) => {
+              const r = c as Record<string, unknown> | null
+              return r && typeof r.team_id === 'string' && typeof r.user_id === 'string'
+                ? [{ team_id: r.team_id, user_id: r.user_id }]
+                : []
+            }),
+          }
+        : null
+    case 'slack_token_status':
+      return o.state === 'ok' || o.state === 'none' || o.state === 'multiple'
+        ? { kind: 'slack_token_status', state: o.state }
+        : null
+    case 'slack_reply_translation':
+      return typeof o.client_msg_id === 'string'
+        ? {
+            kind: 'slack_reply_translation',
+            client_msg_id: o.client_msg_id,
+            text: typeof o.text === 'string' ? o.text : null,
+            error_code: optStr(o.error_code),
+          }
+        : null
+    case 'slack_file_data':
+      return typeof o.file_id === 'string' && typeof o.mime === 'string' && typeof o.data === 'string'
+        ? { kind: 'slack_file_data', file_id: o.file_id, mime: o.mime, data: o.data }
+        : null
     case 'linked_runs':
       return (o.link_kind === 'slack' || o.link_kind === 'note' || o.link_kind === 'todo') &&
         typeof o.item_id === 'string' &&
@@ -1800,6 +1946,13 @@ function toSlackThreadSummary(v: unknown): SlackThreadSummaryInfo | null {
     last_author: optStr(o.last_author),
     last_text: optStr(o.last_text),
     last_by_me: typeof o.last_by_me === 'boolean' ? o.last_by_me : null,
+    workspace_domain: optStr(o.workspace_domain),
+    team_id: optStr(o.team_id),
+    fetch_error_code: optStr(o.fetch_error_code),
+    fetch_error: optStr(o.fetch_error),
+    warnings: (Array.isArray(o.warnings) ? o.warnings : []).filter((w): w is string => typeof w === 'string'),
+    legacy: o.legacy === true,
+    linked_run_count: num(o.linked_run_count),
   }
 }
 
@@ -1812,6 +1965,13 @@ function toSlackFile(v: unknown): SlackFileInfo | null {
     size: typeof o.size === 'number' ? o.size : 0,
     mimetype: optStr(o.mimetype),
     permalink: optStr(o.permalink),
+    id: optStr(o.id),
+    title: optStr(o.title),
+    filetype: optStr(o.filetype),
+    download_status: optStr(o.download_status),
+    is_image: o.is_image === true,
+    width: typeof o.width === 'number' ? o.width : null,
+    height: typeof o.height === 'number' ? o.height : null,
   }
 }
 
@@ -1836,6 +1996,12 @@ export function toSlackThreadDetail(v: unknown): SlackThreadDetailInfo | null {
       subtype: optStr(m.subtype),
       edited: m.edited === true,
       files: (Array.isArray(m.files) ? m.files : []).map(toSlackFile).filter((f): f is SlackFileInfo => f !== null),
+      translate_status: optStr(m.translate_status),
+      translate_error: optStr(m.translate_error),
+      reactions: (Array.isArray(m.reactions) ? m.reactions : []).flatMap((r) => {
+        const x = r as Record<string, unknown> | null
+        return x && typeof x.name === 'string' && typeof x.count === 'number' ? [{ name: x.name, count: x.count }] : []
+      }),
     }))
   const users: Record<string, SlackUserInfo> = {}
   if (o.users && typeof o.users === 'object') {
@@ -1852,7 +2018,14 @@ export function toSlackThreadDetail(v: unknown): SlackThreadDetailInfo | null {
       if (typeof name === 'string') channels[id] = name
     }
   }
-  return { ...summary, messages, users, channels, self_user_id: optStr(o.self_user_id) }
+  return {
+    ...summary,
+    messages,
+    users,
+    channels,
+    self_user_id: optStr(o.self_user_id),
+    legacy_content: typeof o.legacy_content === 'string' ? o.legacy_content : null,
+  }
 }
 
 /** One PR row with every optional field defaulted, or null when malformed. */
@@ -2144,6 +2317,13 @@ export type SlackAction =
   | 'slack_thread_set_project'
   | 'slack_thread_retranslate'
   | 'slack_thread_add'
+  | 'slack_thread_delete'
+  | 'slack_reply_translate'
+  | 'slack_customers_list'
+  | 'slack_customer_mark'
+  | 'slack_customer_unmark'
+  | 'slack_token_status'
+  | 'slack_file_get'
 
 /** Background processes (a Controller that advertised FEATURE_PROCESSES) and,
  * later, the runtime snapshot. Owner: T3. */
@@ -2278,6 +2458,8 @@ export interface CmdPayload {
   minutes?: number
   /** `mentions_set_lookback`. */
   days?: number
+  /** `slack_customer_mark` / `_unmark`: the Slack user (`item_id` = the thread). */
+  user_id?: string
   /** `conductor_set_max_workers`: the new worker cap (the Host clamps it). */
   max_workers?: number
   /** `read_project_file`: the file to open (relative to the run's working
@@ -2406,6 +2588,17 @@ export const FEATURE_PR_REVIEWED_ELSEWHERE = 'pr_reviewed_elsewhere'
  * list and the mention cards' times. */
 export const FEATURE_INBOX_SETTINGS = 'inbox_settings'
 
+/** Host only: the Slack window's remaining parity — `slack_threads_list` with
+ * a `query`, `slack_thread_delete`, `slack_reply_translate`, the customer
+ * actions, `slack_token_status`, and the richer thread fields. */
+export const FEATURE_SLACK_PARITY = 'slack_parity'
+
+/** Host only: `slack_file_get` (a downloaded Slack image, size-limited). */
+export const FEATURE_SLACK_FILES = 'slack_files'
+
+/** Client flag: push the Slack list / open thread / job progress live. */
+export const FEATURE_SLACK_LIVE = 'slack_live'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
@@ -2433,6 +2626,8 @@ export type HostFeature =
   | 'mention_actions'
   | 'pr_reviewed_elsewhere'
   | 'inbox_settings'
+  | 'slack_parity'
+  | 'slack_files'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -2454,6 +2649,7 @@ export const CLIENT_FEATURES: string[] = [
   FEATURE_SLACK,
   FEATURE_DASHBOARD,
   FEATURE_PROCESSES,
+  FEATURE_SLACK_LIVE,
 ]
 
 /**
@@ -2886,9 +3082,49 @@ export function mentionPromptSetCmd(choice: InboxPromptChoice): CmdPayload {
 // ══ region: slack commands (T5) ═════════════════════════════════════════════
 // Slack Threads commands ({@link FEATURE_SLACK}).
 
-/** `slack_threads_list` — list all tracked threads. */
-export function slackThreadsListCmd(): CmdPayload {
-  return { kind: 'cmd', action: 'slack_threads_list' }
+/** `slack_threads_list` — list the tracked threads; `query` searches them
+ * on the Host (host feature `slack_parity`; an older Host lists all). */
+export function slackThreadsListCmd(query?: string | null): CmdPayload {
+  const cmd: CmdPayload = { kind: 'cmd', action: 'slack_threads_list' }
+  const q = query?.trim()
+  if (q) cmd.query = q
+  return cmd
+}
+
+/** `slack_thread_delete` — delete a thread (host feature `slack_parity`). */
+export function slackThreadDeleteCmd(id: string): CmdPayload {
+  return { kind: 'cmd', action: 'slack_thread_delete', item_id: id }
+}
+
+/** `slack_reply_translate` — a reply draft into English; answered with a
+ * {@link SlackReplyTranslationKind} for `clientMsgId`. */
+export function slackReplyTranslateCmd(text: string, clientMsgId: string): CmdPayload {
+  return { kind: 'cmd', action: 'slack_reply_translate', text, client_msg_id: clientMsgId }
+}
+
+/** `slack_customers_list` — answered with a {@link SlackCustomersKind}. */
+export function slackCustomersListCmd(): CmdPayload {
+  return { kind: 'cmd', action: 'slack_customers_list' }
+}
+
+/** `slack_customer_mark` / `_unmark` — a thread's sender as a customer. */
+export function slackCustomerCmd(mark: boolean, threadId: string, userId: string): CmdPayload {
+  return {
+    kind: 'cmd',
+    action: mark ? 'slack_customer_mark' : 'slack_customer_unmark',
+    item_id: threadId,
+    user_id: userId,
+  }
+}
+
+/** `slack_token_status` — answered with a {@link SlackTokenStatusKind}. */
+export function slackTokenStatusCmd(): CmdPayload {
+  return { kind: 'cmd', action: 'slack_token_status' }
+}
+
+/** `slack_file_get` — answered with a {@link SlackFileDataKind}. */
+export function slackFileGetCmd(fileId: string): CmdPayload {
+  return { kind: 'cmd', action: 'slack_file_get', item_id: fileId }
 }
 
 /** `slack_thread_get` — get a thread's full detail with messages. */
