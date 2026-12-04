@@ -7,16 +7,18 @@
  * of the composer (the corner stack skips it, PermissionCorner).
  *
  * Left out on purpose (the remote protocol has no action for them): open in VS
- * Code / Finder / terminal, project settings, linked todos / notes, the account
- * summary, the full output of a truncated Bash result, the Worker panel's bulk
- * engine / model / account and its pre-launch launch limit (a new session's
- * first turn carries no worker cap). The Messages panel lists the prompts of
- * the loaded transcript (the Host sends no whole-session prompt index).
+ * Code / Finder / terminal, project settings, the account summary, the Worker
+ * panel's bulk engine / model / account and its pre-launch launch limit (a new
+ * session's first turn carries no worker cap), translating a selection, a note
+ * from a selection or the linked-notes menu (the web Notes pane takes no
+ * run-filed create request yet). The Messages panel lists the prompts of the
+ * loaded transcript (the Host sends no whole-session prompt index, so there is
+ * no jump into the middle of the log either).
  */
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Cpu, FilePen, FileText, MessageSquare, MoreHorizontal, Network, Plus, RotateCcw, Search, SquareTerminal, Terminal, Trash2 } from 'lucide-vue-next'
-import { Button, DropdownItem, DropdownMenu, Modal } from '@/components/ui'
+import { Button, DropdownItem, DropdownMenu, DropdownSeparator, Modal } from '@/components/ui'
 import RunHeader from '@/components/run/RunHeader.vue'
 import RunHistoryRail from '@/components/run/RunHistoryRail.vue'
 import RunTitlebar from '@/components/run/RunTitlebar.vue'
@@ -33,8 +35,33 @@ import FilesSidePanel from '@/components/sidePanels/FilesSidePanel.vue'
 import BashSidePanel from '@/components/sidePanels/BashSidePanel.vue'
 import MessagesSidePanel from '@/components/sidePanels/MessagesSidePanel.vue'
 import type { SidePanelDef } from '@/components/sidePanels/types'
+import ListPaneButtons from '@/components/listDetail/ListPaneButtons.vue'
+import ListSearchBox from '@/components/listDetail/ListSearchBox.vue'
+import ListMenuLabel from '@/components/listDetail/ListMenuLabel.vue'
+import ListMenuCheck from '@/components/listDetail/ListMenuCheck.vue'
+import ListFilterSummary from '@/components/listDetail/ListFilterSummary.vue'
+import {
+  defaultRunHistoryView,
+  matchesRunHistoryStatus,
+  RUN_HISTORY_DENSITIES,
+  RUN_HISTORY_STATUSES,
+  runHistoryFilterSummary,
+  runHistoryStatusCounts,
+  runHistoryViewChanged,
+  type RunHistoryFlags,
+  type RunHistoryStatus,
+} from '@/lib/runHistoryView'
+import { isRunning } from '@/lib/remoteDashboard'
+import { isUnread } from '@/lib/remoteInbox'
+import RunLinkedKindMenu from '@/components/sessions/RunLinkedKindMenu.vue'
+import { provideListPane, useListPaneSidebar } from '@/composables/useListPane'
+import { isMacPlatform } from '../keymap'
+import { runRefLine } from '@/lib/runRef'
+import type { TodoPrefill } from '@/lib/focus'
+import { ListPlus, ListTodo } from 'lucide-vue-next'
 import { useUILayoutStore } from '@/stores/uiLayout'
 import { useTurnNavigator } from '@/composables/useTurnNavigator'
+import { useScrollMemory } from '@/composables/useScrollMemory'
 import { usePlatform } from '@/lib/platform'
 import { useMarkdown } from '@/lib/markdown'
 import { matchProjectFile } from '@/lib/fileLinks'
@@ -50,7 +77,7 @@ import QuotaIndicator from '../../components/QuotaIndicator.vue'
 import type { RunHistoryDensity } from '@/lib/runViewTypes'
 import type { PermissionRequest } from '@/lib/viewTypes'
 import type { StreamEntry } from '@/lib/streamEvents'
-import { handoffRunCmd, hostHas, listSavedPromptsCmd, runUploadFileCmd } from '../../protocol'
+import { handoffRunCmd, hostHas, listSavedPromptsCmd, runToolResultCmd, runUploadFileCmd } from '../../protocol'
 import { useControllerSession } from '../../session'
 import type { PaneEmits, PaneProps } from '../panes'
 import { registerRunPane, runPaneRunIds } from '../runPanes'
@@ -60,6 +87,7 @@ import { createWorkerSource } from '../sources/workers'
 import { useSurfaceRouter } from '../surfaceRouter'
 import { useWebComposer } from '../useWebComposer'
 import WebFileViewer from '../WebFileViewer.vue'
+import WebTodoCaptureModal from '../WebTodoCaptureModal.vue'
 import WebWorkerSidePanel from './WebWorkerSidePanel.vue'
 import WebSessionMenu from '../WebSessionMenu.vue'
 import { useRailMenu } from '../railMenu'
@@ -143,16 +171,36 @@ onMounted(() => {
 })
 onBeforeUnmount(() => rootRO?.disconnect())
 const bodyNarrow = computed(() => rootWidth.value > 0 && rootWidth.value < NARROW_BODY_PX)
-// Narrow, or in Focus mode: History floats over the chat, opened from the title bar.
+// History while narrow: an overlay opened by the toggle in the title bar,
+// independent of the user's remembered hide (⌘B) choice.
 const historyOverlay = ref(false)
-watch(bodyNarrow, () => (historyOverlay.value = false))
-const historyUndocked = computed(() => bodyNarrow.value || uiLayout.focusMode)
-const historyVisible = computed(() => (historyUndocked.value ? historyOverlay.value : true))
-const historyFloating = historyUndocked
+// The History column hides per screen (⌘B, the header's list buttons) and with
+// Focus mode, as on the desktop; while the body is narrow ⌘B peeks instead.
+const runListPane = provideListPane('run', {
+  narrow: bodyNarrow,
+  peekNarrow: () => {
+    historyOverlay.value = !historyOverlay.value
+  },
+})
+const historyEl = ref<HTMLElement | null>(null)
+const historyPanel = useListPaneSidebar(historyEl, runListPane)
+watch(bodyNarrow, () => {
+  historyOverlay.value = false
+  runListPane.closePeek()
+})
+const historyVisible = computed(() => (bodyNarrow.value ? historyOverlay.value : historyPanel.shown.value))
+const historyFloating = computed(() => bodyNarrow.value || historyPanel.floating.value)
+/** The History column isn't docked beside the chat (narrow, or hidden). */
+const historyUndocked = computed(() => bodyNarrow.value || runListPane.hidden.value)
+const historyToggleOpen = computed(() => (bodyNarrow.value ? historyOverlay.value : runListPane.peeking.value))
 function toggleHistory(): void {
-  historyOverlay.value = !historyOverlay.value
+  if (bodyNarrow.value) historyOverlay.value = !historyOverlay.value
+  else runListPane.togglePeek()
 }
-watch(runId, () => (historyOverlay.value = false))
+watch(runId, () => {
+  historyOverlay.value = false
+  runListPane.closePeek()
+})
 
 // ── History rail ────────────────────────────────────────────────────────────
 const leftTab = ref<'session' | 'files'>('session')
@@ -162,6 +210,40 @@ const clock = setInterval(() => (nowTick.value = Date.now()), 30_000)
 onBeforeUnmount(() => clearInterval(clock))
 const density = computed<RunHistoryDensity>(() => uiLayout.listDensity as RunHistoryDensity)
 const projectRuns = computed(() => (projectId.value ? webProjectRuns(st.runList, projectId.value, '', t) : []))
+// The status filter and density behind the search box's sliders button, and
+// the "N waiting" quick filter in the header (lib/runHistoryView), as on the
+// desktop. Client-only: the Host lists every session.
+const historyStatus = ref<RunHistoryStatus>('')
+function historyFlags(r: (typeof st.runList)[number]): RunHistoryFlags {
+  const running = isRunning(r)
+  return {
+    waiting: !!st.pendingByRun[r.id],
+    unread: has('seen') && r.id !== runId.value && !running && isUnread(r, true),
+    running,
+  }
+}
+const historyCounts = computed(() => runHistoryStatusCounts(projectRuns.value.map(historyFlags)))
+/** Statuses of the menu: All and the ones with sessions, plus the picked one. */
+const historyStatuses = computed(() =>
+  RUN_HISTORY_STATUSES.filter((s) => !s || historyCounts.value[s] > 0 || historyStatus.value === s),
+)
+const HISTORY_STATUS_DOT: Partial<Record<RunHistoryStatus, string>> = {
+  waiting: 'bg-warning',
+  unread: 'bg-primary',
+  running: 'bg-success',
+}
+function historyStatusLabel(s: RunHistoryStatus): string {
+  return t(`run.historyStatus.${s || 'all'}`)
+}
+const historyView = computed(() => ({ status: historyStatus.value, density: density.value }))
+const historyViewChanged = computed(() => runHistoryViewChanged(historyView.value))
+const historyFilterParts = computed(() => runHistoryFilterSummary(historyView.value, historyStatusLabel))
+function resetHistoryView(): void {
+  const d = defaultRunHistoryView()
+  historyStatus.value = d.status
+  uiLayout.setListDensity(d.density)
+}
+
 const rows = computed(() => {
   const pid = projectId.value
   if (!pid) return []
@@ -172,7 +254,9 @@ const rows = computed(() => {
     hasSeenState: has('seen'),
     pendingTool: (id: string) => st.pendingByRun[id]?.tool_name ?? null,
   }
-  return webProjectRuns(st.runList, pid, search.value, t).map((r) => webRunRow(r, ctx))
+  return webProjectRuns(st.runList, pid, search.value, t)
+    .filter((r) => matchesRunHistoryStatus(historyStatus.value, historyFlags(r)))
+    .map((r) => webRunRow(r, ctx))
 })
 const waitingCount = computed(() => projectRuns.value.filter((r) => st.pendingByRun[r.id]).length)
 
@@ -205,6 +289,52 @@ const title = computed(() => {
   const row = st.runList.find((r) => r.id === id)
   return row ? webRunLabel(row, t) : source.title.value
 })
+const runRow = computed(() => (runId.value ? (st.runList.find((r) => r.id === runId.value) ?? null) : null))
+/** "#42" for an issue / PR run, in the title bar as on the desktop. */
+const refText = computed(() => {
+  const row = runRow.value
+  return row ? runRefLine({ run_type: row.type, ref_number: row.ref_number ?? null }, null, title.value ?? '') : null
+})
+
+// "+ Todo" of an issue run (Focus §3.1): the todo is filed under this run's
+// project, carries the issue's link (`RunInfo.web_url`, from a Host with
+// `run_menu`), and comes back as a `captured` link of this run.
+const todoOpen = ref(false)
+/** What the todo dialog opens with: the issue's "+ Todo", or a new todo of
+ * the linked-todos menu / a selection (filed under this run). */
+const todoDraft = ref<TodoPrefill | null>(null)
+const issueTodo = computed<TodoPrefill | null>(() => {
+  const row = runRow.value
+  if (!row || row.type !== 'analyze_issue' || !has('data')) return null
+  return {
+    text: row.title ?? `#${row.ref_number ?? ''}`,
+    projectId: row.project_id,
+    runId: row.id,
+    sourceUrl: row.web_url ?? null,
+  }
+})
+function openTodo(prefill: TodoPrefill | null): void {
+  todoDraft.value = prefill
+  todoOpen.value = true
+}
+/** "+ New todo" of the linked-todos menu: a todo of this run's project. */
+function newLinkedTodo(): void {
+  openTodo({ projectId: projectId.value, runId: runId.value })
+}
+function onTodoAdded(id: string | null): void {
+  if (id && runId.value) void capture.link('todo', id, 'captured')
+}
+/** "+ New note" of the linked-notes menu: the Notes screen of this project.
+ * (The desktop opens its create form filed under the run; the web Notes pane
+ * takes no such request yet.) */
+function newLinkedNote(): void {
+  router.openSurface('notes', projectId.value ? { projectId: projectId.value } : {})
+}
+/** A linked Slack thread / todo / note opens in its own screen. */
+function openLinked(kind: 'slack' | 'todos' | 'notes', id: string): void {
+  router.openSurface(kind, { id })
+}
+
 // The store's own (shallow-reactive) array: StreamLog follows it as it grows.
 const logEntries = computed(() => source.entries.value as StreamEntry[])
 const projectFileSet = computed(() => new Set(source.projectFiles.value))
@@ -233,6 +363,8 @@ function onScroll(): void {
   const el = scroller.value
   if (!el) return
   stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+  scrollMemory.schedule()
+  selectionTrigger.value = null
 }
 function loadOlder(): void {
   const el = scroller.value
@@ -260,11 +392,32 @@ watch(
     if (stickToBottom.value) void nextTick(scrollToBottom)
   },
 )
-watch(runId, pinToBottom)
+// Per-run reading position (the desktop's scroll memory): the run the memory
+// works on switches only once the old run's position is captured, while its
+// transcript is still on screen.
+const memRunId = ref<string | null>(runId.value)
+watch(
+  runId,
+  (id) => {
+    scrollMemory.flush()
+    memRunId.value = id
+  },
+  { flush: 'sync' },
+)
+/** Show a run where the reader left it, else its latest output. */
+async function land(): Promise<void> {
+  const id = memRunId.value
+  if (id && source.entries.value.length && (await scrollMemory.restore(id))) {
+    stickToBottom.value = false
+    return
+  }
+  pinToBottom()
+}
+watch(memRunId, () => void land())
 watch(
   () => source.entries.value,
   (next, prev) => {
-    if (!prev?.length && next.length) pinToBottom()
+    if (!prev?.length && next.length) void land()
   },
 )
 let contentRO: ResizeObserver | null = null
@@ -279,6 +432,43 @@ watch(scroller, (el) => {
   contentRO.observe(el)
 })
 onBeforeUnmount(() => contentRO?.disconnect())
+
+// ── a text selection in the transcript ──────────────────────────────────────
+// Drag-selecting text in the conversation floats the desktop's selection bar:
+// keep it as a todo filed under this run. (The desktop also translates it and
+// keeps it as a note: the web has no translation turn on the Host, and its
+// Notes pane takes no run-filed create request yet.)
+const selectionTrigger = ref<{ text: string; x: number; y: number } | null>(null)
+function onSelectionMouseUp(): void {
+  const sel = window.getSelection()
+  const el = scroller.value
+  const inside = (n: Node | null) => !!n && !!el?.contains(n)
+  const text = sel && !sel.isCollapsed ? sel.toString().trim() : ''
+  if (!sel || text.length < 2 || !has('data') || (!inside(sel.anchorNode) && !inside(sel.focusNode))) {
+    selectionTrigger.value = null
+    return
+  }
+  let rect: DOMRect | null = null
+  try {
+    rect = sel.getRangeAt(0).getBoundingClientRect()
+  } catch {
+    rect = null
+  }
+  if (!rect || (rect.width === 0 && rect.height === 0)) {
+    selectionTrigger.value = null
+    return
+  }
+  selectionTrigger.value = { text, x: rect.left, y: rect.bottom + 6 }
+}
+function captureSelectionAsTodo(): void {
+  const trigger = selectionTrigger.value
+  if (!trigger) return
+  openTodo({ text: trigger.text, projectId: projectId.value, runId: runId.value })
+  selectionTrigger.value = null
+}
+onMounted(() => window.addEventListener('mouseup', onSelectionMouseUp))
+onBeforeUnmount(() => window.removeEventListener('mouseup', onSelectionMouseUp))
+watch(runId, () => (selectionTrigger.value = null))
 
 // ── prompts: docked here while split, else in the corner stack ───────────────
 const pending = computed<PermissionRequest | null>(() => source.permissionQueue.value[0] ?? null)
@@ -643,6 +833,21 @@ function stopWorker(id: string): void {
 
 // Messages: the prompts of the loaded transcript, as landmarks to jump to.
 const { turns: promptTurns, scrollToTurn, activeEntryIndex } = useTurnNavigator(scroller, logEntries)
+const scrollMemory = useScrollMemory({
+  runId: memRunId,
+  projectId: computed(() => projectId.value ?? ''),
+  scrollEl: scroller,
+  turns: promptTurns,
+  // The web loads the log's tail and pages older entries in above: prompts
+  // are found again by label.
+  loadedTurnOffset: ref(0),
+  navTurns: computed(() => promptTurns.value.map((turn) => ({ label: turn.label }))),
+  activeEntryIndex,
+  isNearBottom: (el) => el.scrollHeight - el.scrollTop - el.clientHeight < 80,
+  isReady: () => source.entries.value.length > 0,
+  jumpTo: async () => {},
+})
+onBeforeUnmount(() => scrollMemory.dispose())
 const navTurns = computed(() =>
   promptTurns.value.map((turn) => {
     const e = logEntries.value[turn.entryIndex]
@@ -683,6 +888,64 @@ function onTurnNavKey(e: KeyboardEvent): void {
   e.preventDefault()
   if (e.key === 'ArrowUp') prevTurn()
   else nextTurn()
+}
+
+// ⌘⇧. stops the running turn of the session in view (the desktop's
+// Session → Stop; ⌘. alone is Focus mode).
+const mac = isMacPlatform()
+function onStopKey(e: KeyboardEvent): void {
+  if (e.defaultPrevented || !active.value || !running.value) return
+  if (!(mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) || !e.shiftKey || e.altKey) return
+  if (e.code !== 'Period' && e.key !== '.' && e.key !== '>') return
+  e.preventDefault()
+  source.cancel()
+}
+onMounted(() => window.addEventListener('keydown', onStopKey))
+onBeforeUnmount(() => window.removeEventListener('keydown', onStopKey))
+
+// Bash panel: "Show in chat" scrolls the transcript to the call; "full output"
+// of a result cut short reads it back from the run log on the Host
+// (`run_tool_result`, host feature `tool_result`).
+const TOOL_FLASH = ['ring-2', 'ring-primary/40', 'rounded-md']
+function showToolInChat(toolId: string): void {
+  const el = scroller.value?.querySelector<HTMLElement>(`[data-tool-id="${CSS.escape(toolId)}"]`) ?? null
+  if (!el) {
+    st.notice = t('sidePanels.bash.notInChat')
+    return
+  }
+  const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  el.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' })
+  const sc = scroller.value
+  if (sc) stickToBottom.value = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 80
+  el.classList.add(...TOOL_FLASH)
+  setTimeout(() => el.classList.remove(...TOOL_FLASH), 1200)
+}
+function fetchToolResult(run: string, toolId: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const off = session.onFrame('tool_result', (p) => {
+      if (p.run_id !== run || p.tool_use_id !== toolId) return
+      done()
+      if (p.text !== null) resolve(p.text)
+      else reject(new Error(p.error ?? 'failed'))
+    })
+    const timer = setTimeout(() => {
+      done()
+      reject(new Error('host_ack_timeout'))
+    }, 20_000)
+    function done(): void {
+      off()
+      clearTimeout(timer)
+    }
+    const sent = session.send(runToolResultCmd(run, toolId), (ok, reason) => {
+      if (ok) return
+      done()
+      reject(new Error(reason ?? 'rejected'))
+    })
+    if (!sent) {
+      done()
+      reject(new Error('not_connected'))
+    }
+  })
 }
 
 const WORKER_PANEL = markRaw(WebWorkerSidePanel)
@@ -764,8 +1027,8 @@ const sidePanels = computed<SidePanelDef[]>(() => {
       count: bash.length,
       alert: bash.some((c) => c.status === 'failed'),
       component: BASH_PANEL,
-      props: { commands: bash, runId: runId.value, persisted: false },
-      on: { openFile: (path: string, line: number) => openFile(path, line) },
+      props: { commands: bash, runId: runId.value, persisted: has('tool_result'), fetchToolResult },
+      on: { openFile: (path: string, line: number) => openFile(path, line), showInChat: showToolInChat },
     },
   )
   return panels
@@ -841,14 +1104,50 @@ function newSession(): void {
       :show-settings="false"
       :focus-mode="uiLayout.focusMode"
       @toggle-focus="uiLayout.toggleFocus()"
-    />
+    >
+      <template #leading>
+        <ListPaneButtons v-if="!bodyNarrow && projectId" mode="show" />
+      </template>
+      <template v-if="runId && (capture.canLink.value || issueTodo)" #linked>
+        <!-- What this session is linked to (Slack threads only when there are
+             some); the todo menu ends with "+ New todo", filed under this run. -->
+        <template v-if="capture.canLink.value">
+          <RunLinkedKindMenu kind="slack" :threads="capture.linkedThreads.value" @open="(id) => openLinked('slack', id)" />
+          <RunLinkedKindMenu
+            kind="todo"
+            :items="capture.linkedTodos.value"
+            @create="newLinkedTodo"
+            @open="(id) => openLinked('todos', id)"
+          />
+          <RunLinkedKindMenu
+            kind="note"
+            :items="capture.linkedNotes.value"
+            @create="newLinkedNote"
+            @open="(id) => openLinked('notes', id)"
+          />
+        </template>
+        <!-- A run made from an issue: "+ Todo" for that issue, linked to this run. -->
+        <Button
+          v-if="issueTodo"
+          variant="outline"
+          size="icon"
+          class="shrink-0"
+          :title="t('focus.addTodoHint')"
+          :aria-label="t('focus.addTodoHint')"
+          @click.stop="openTodo(issueTodo)"
+        >
+          <ListPlus class="h-3.5 w-3.5" :stroke-width="1.75" />
+        </Button>
+      </template>
+    </RunHeader>
 
     <div class="run-body relative flex flex-1 overflow-hidden">
       <div
         v-if="historyVisible && projectId"
+        ref="historyEl"
         class="run-history w-72 max-w-[85%] shrink-0 border-r border-border/60 flex flex-col overflow-hidden"
         :class="historyFloating ? 'is-floating absolute inset-y-0 left-0 z-30 bg-card shadow-2xl shadow-black/20' : 'bg-card/20'"
-        @keydown.esc="historyOverlay = false"
+        @keydown.esc="historyOverlay = false; runListPane.closePeek()"
       >
         <RunHistoryRail
           v-model:tab="leftTab"
@@ -869,10 +1168,15 @@ function newSession(): void {
             <div class="flex items-center gap-2 px-3 pt-2.5 pb-1.5">
               <span class="text-sm font-semibold">{{ t('remoteRun.history') }}</span>
               <span class="text-meta tabular-nums text-muted-foreground">{{ rows.length }}</span>
-              <span
-                v-if="waitingCount"
-                class="h-5 shrink-0 rounded-full bg-warning/15 px-2 text-meta font-semibold leading-5 tabular-nums text-warning"
-              >{{ t('remoteRun.waiting', { n: waitingCount }) }}</span>
+              <button
+                v-if="waitingCount || historyStatus === 'waiting'"
+                type="button"
+                class="h-5 shrink-0 cursor-pointer rounded-full px-2 text-meta font-semibold tabular-nums transition-colors"
+                :class="historyStatus === 'waiting' ? 'bg-warning text-warning-foreground' : 'bg-warning/15 text-warning hover:bg-warning/25'"
+                :aria-pressed="historyStatus === 'waiting'"
+                :title="t('run.waitingBadgeTitle')"
+                @click="historyStatus = historyStatus === 'waiting' ? '' : 'waiting'"
+              >{{ t('remoteRun.waiting', { n: waitingCount }) }}</button>
               <DropdownMenu v-if="rail.api.hasMenu.value" class="ml-auto">
                 <template #trigger>
                   <Button variant="ghost" size="icon-sm" :title="t('listPane.more')" :aria-label="t('listPane.more')">
@@ -898,17 +1202,49 @@ function newSession(): void {
                 <Plus class="h-3.5 w-3.5" :stroke-width="2" />
                 {{ t('remoteRun.newSession') }}
               </Button>
+              <ListPaneButtons v-if="!bodyNarrow" mode="hide" />
             </div>
-            <label class="mx-2.5 mb-2 flex h-8 items-center gap-2 rounded-md border border-border bg-background px-2.5 text-xs focus-within:ring-1 focus-within:ring-ring">
-              <Search class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-              <input
+            <div class="px-2.5 pb-1.5 pt-0.5">
+              <!-- ⌘F focuses it while History is on screen (in the focused half). -->
+              <ListSearchBox
                 v-model="search"
-                type="search"
-                class="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
-                :placeholder="t('remoteRun.search')"
-                :aria-label="t('remoteRun.searchLabel')"
-              />
-            </label>
+                :autofocus="false"
+                :placeholder="t('run.searchSessionsPlaceholder')"
+                :filter-active="historyViewChanged"
+              >
+                <template #filters>
+                  <ListMenuLabel>{{ t('run.historyStatusTitle') }}</ListMenuLabel>
+                  <ListMenuCheck
+                    v-for="hs in historyStatuses"
+                    :key="hs || 'all'"
+                    radio
+                    :checked="historyStatus === hs"
+                    :dot="HISTORY_STATUS_DOT[hs]"
+                    :count="historyCounts[hs]"
+                    @click="historyStatus = hs"
+                  >
+                    {{ historyStatusLabel(hs) }}
+                  </ListMenuCheck>
+                  <DropdownSeparator />
+                  <ListMenuLabel>{{ t('run.density.title') }}</ListMenuLabel>
+                  <ListMenuCheck
+                    v-for="d in RUN_HISTORY_DENSITIES"
+                    :key="d"
+                    radio
+                    :checked="density === d"
+                    @click="uiLayout.setListDensity(d)"
+                  >
+                    {{ t(`run.density.${d}`) }}
+                  </ListMenuCheck>
+                  <DropdownSeparator />
+                  <DropdownItem :disabled="!historyViewChanged" @click="resetHistoryView">
+                    <span class="w-3.5 shrink-0" aria-hidden="true" />
+                    {{ t('listPane.resetView') }}
+                  </DropdownItem>
+                </template>
+              </ListSearchBox>
+            </div>
+            <ListFilterSummary :parts="historyFilterParts" @clear="historyStatus = ''" />
           </template>
           <template #files>
             <div v-show="leftTab === 'files'" class="flex min-h-0 flex-1 flex-col">
@@ -947,8 +1283,9 @@ function newSession(): void {
         <div class="run-column relative flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden bg-background">
           <RunTitlebar
             :title="title"
+            :ref-text="refText"
             :history-toggle="historyUndocked && !!projectId"
-            :history-open="historyOverlay"
+            :history-open="historyToggleOpen"
             :any-waiting="anyWaiting"
             @toggle-history="toggleHistory"
           />
@@ -1119,6 +1456,29 @@ function newSession(): void {
       @changed="workers.show.value && workers.anchorId.value && session.conductorStore.list(workers.anchorId.value)"
       @deleted="rail.onDeleted"
     />
+    <!-- Floating action for a text selection in the conversation.
+         `mousedown.prevent` keeps the selection alive through the click. -->
+    <Teleport to="body">
+      <div
+        v-if="selectionTrigger"
+        class="fixed z-[65] flex items-center gap-px overflow-hidden rounded-md border border-border bg-card shadow-lg shadow-black/30"
+        :style="{ left: selectionTrigger.x + 'px', top: selectionTrigger.y + 'px' }"
+      >
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 px-2 py-1 text-meta font-medium text-foreground/80 hover:bg-accent/60 transition-colors cursor-pointer"
+          :title="t('run.saveSelectionAsTodoTitle')"
+          @mousedown.prevent
+          @click="captureSelectionAsTodo"
+        >
+          <ListTodo class="h-3 w-3" :stroke-width="1.75" />
+          {{ t('run.saveSelectionAsTodo') }}
+        </button>
+      </div>
+    </Teleport>
+    <Teleport to="body">
+      <WebTodoCaptureModal :open="todoOpen" :prefill="todoDraft" @added="onTodoAdded" @close="todoOpen = false" />
+    </Teleport>
 
     <!-- Engine-switch dialog: new session vs. continue (carry context) -->
     <Modal :open="!!handoffTarget" size="sm" :closable="!handingOff" @close="closeHandoffDialog">

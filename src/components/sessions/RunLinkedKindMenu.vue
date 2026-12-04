@@ -1,8 +1,9 @@
 <script setup lang="ts">
 // One of RunView's three "linked to this session" header menus — Slack threads,
 // todos or notes (the mirror of the windows' LinkedSessionsMenu): an outline
-// icon button with the count badge opening the linked items; a row opens its
-// window (Slack threads / Todos / Notes) on that item.
+// icon button with the count badge opening the linked items; a row asks the
+// host (`open`) to show that item (the desktop: its Slack threads / Todos /
+// Notes window).
 //
 // slack  shown only when the session has linked threads (as before).
 // todo / note  always shown (badge hidden at 0, an empty-state line instead),
@@ -15,7 +16,6 @@ import { computed, type Component } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Check, Hash, ListTodo, Plus, Slack, StickyNote } from 'lucide-vue-next'
 import { Button, DropdownItem, DropdownMenu, DropdownSeparator } from '@/components/ui'
-import { openSurface } from '@/lib/surfaceOpen'
 import { firstLine } from '@/lib/itemText'
 import type { RunLinkedItem } from '@/lib/sessionLinks'
 import type { SlackThreadSummary } from '@/stores/slackThreads'
@@ -31,7 +31,7 @@ const props = withDefaults(
   { threads: () => [], items: () => [] },
 )
 
-const emit = defineEmits<{ create: [] }>()
+const emit = defineEmits<{ create: []; open: [id: string] }>()
 
 const { t } = useI18n()
 
@@ -75,7 +75,7 @@ function notePreview(it: RunLinkedItem): string {
 }
 
 function open(id: string) {
-  void openSurface(props.kind === 'slack' ? 'slack' : props.kind === 'todo' ? 'todos' : 'notes', { id })
+  emit('open', id)
 }
 </script>
 

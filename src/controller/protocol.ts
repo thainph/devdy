@@ -1270,6 +1270,17 @@ export interface RunLinksKind {
   items: RunLinkedItemInfo[]
 }
 
+/** A tool call's full output read back from the run log (host feature
+ * `tool_result`); `error` is `not_found` / `failed`. */
+export interface ToolResultKind {
+  kind: 'tool_result'
+  run_id: string
+  tool_use_id: string
+  text: string | null
+  truncated: boolean
+  error: string | null
+}
+
 function toRunLinkedItem(v: unknown): RunLinkedItemInfo | null {
   if (!v || typeof v !== 'object') return null
   const r = v as Record<string, unknown>
@@ -1356,6 +1367,7 @@ export type StreamPayload =
   | SlackFileDataKind
   | LinkedRunsKind
   | RunLinksKind
+  | ToolResultKind
   | ProcessListKind
   | RunHistoryPageKind
   | RunsMarkedSeenKind
@@ -1991,6 +2003,17 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             }),
           }
         : null
+    case 'tool_result':
+      return typeof o.run_id === 'string' && typeof o.tool_use_id === 'string'
+        ? {
+            kind: 'tool_result',
+            run_id: o.run_id,
+            tool_use_id: o.tool_use_id,
+            text: typeof o.text === 'string' ? o.text : null,
+            truncated: o.truncated === true,
+            error: typeof o.error === 'string' ? o.error : null,
+          }
+        : null
     case 'run_links':
       return typeof o.run_id === 'string' && Array.isArray(o.threads) && Array.isArray(o.items)
         ? {
@@ -2556,7 +2579,7 @@ export type PrAction =
 export type ConductorAction = 'conductor_workers_list' | 'conductor_worker_cancel' | 'conductor_set_max_workers'
 
 /** Read-only file viewer (host feature `file_read`). */
-export type FileAction = 'read_project_file' | 'run_upload_file'
+export type FileAction = 'read_project_file' | 'run_upload_file' | 'run_tool_result'
 
 /** Run lifecycle (a Controller that advertised FEATURE_RUN_ACTIONS). */
 export type RunLifecycleAction = 'run_rename' | 'run_set_pinned' | 'run_delete' | 'run_rerun' | 'run_mark_unread'
@@ -2757,6 +2780,8 @@ export interface CmdPayload {
   /** `linked_runs_list` / `linked_run_unlink` / `item_start_session`: what
    * `item_id` names. */
   link_kind?: LinkKindWire
+  /** `linked_run_link`: `captured` for a note / todo written from the session. */
+  link_source?: 'picker' | 'captured'
   /** `slack_thread_start_session`: create the linked session unstarted (the
    * composer is prefilled here instead). */
   draft?: boolean
@@ -2991,6 +3016,7 @@ export type HostFeature =
   | 'budget_override'
   | 'run_links'
   | 'file_upload'
+  | 'tool_result'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -3621,8 +3647,15 @@ export function linkedRunUnlinkCmd(kind: LinkKindWire, id: string, runId: string
 
 /** `linked_run_link` — link a target picked into a session's composer to it
  * (host feature `run_links`); the Host answers with both fresh lists. */
-export function linkedRunLinkCmd(kind: LinkKindWire, id: string, runId: string): CmdPayload {
-  return { kind: 'cmd', action: 'linked_run_link', link_kind: kind, item_id: id, run_id: runId }
+export function linkedRunLinkCmd(
+  kind: LinkKindWire,
+  id: string,
+  runId: string,
+  source: 'picker' | 'captured' = 'picker',
+): CmdPayload {
+  const cmd: CmdPayload = { kind: 'cmd', action: 'linked_run_link', link_kind: kind, item_id: id, run_id: runId }
+  if (source !== 'picker') cmd.link_source = source
+  return cmd
 }
 
 /** `run_upload_file` — a file attached in the composer (host feature
@@ -3639,6 +3672,12 @@ export function runUploadFileCmd(
   else cmd.project_id = target.projectId
   if (clientMsgId) cmd.client_msg_id = clientMsgId
   return cmd
+}
+
+/** `run_tool_result` — a tool call's full output from the run log; answered
+ * with a {@link ToolResultKind}. */
+export function runToolResultCmd(runId: string, toolUseId: string): CmdPayload {
+  return { kind: 'cmd', action: 'run_tool_result', run_id: runId, item_id: toolUseId }
 }
 
 /** `run_links_list` — what a session is linked to; answered with a {@link RunLinksKind}. */

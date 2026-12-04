@@ -17,7 +17,7 @@ import { useControllerSession } from '../session'
 import WebAiSuggestButton from './WebAiSuggestButton.vue'
 
 const props = defineProps<{ open: boolean; prefill?: TodoPrefill | null }>()
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; added: [id: string | null] }>()
 
 const { t } = useI18n()
 const { toast } = useToast()
@@ -66,10 +66,11 @@ async function submit() {
   if (!args || saving.value) return
   saving.value = true
   try {
-    const { ok } = await session.dataStore.addTodo({ ...args, clientMsgId: msgId.idFor(args) })
+    const { ok, itemId } = await session.dataStore.addTodo({ ...args, clientMsgId: msgId.idFor(args) })
     if (ok) {
       msgId.done()
       toast.success(t('focus.toast.added'))
+      emit('added', itemId)
       emit('close')
     } else {
       toast.error(session.dataStore.state.error ?? t('controller.data.errors.failed'))

@@ -59,13 +59,14 @@ export function createCaptureSource(session: ControllerSession, opts: { runId: R
   const linkedThreads = computed(() => (linked.value?.threads ?? []).map(toDesktopThread))
   const linkedItems = computed(() => (linked.value?.items ?? []).map(toRunLinkedItem))
 
-  /** Link a picked item to the run (best effort, as the desktop's
-   * `linkPicked`): resolves with the refusal code, or null. */
-  function link(kind: LinkKindWire, id: string): Promise<string | null> {
+  /** Link an item to the run (best effort, as the desktop's `linkPicked`;
+   * `captured` for one written from the session): resolves with the refusal
+   * code, or null. */
+  function link(kind: LinkKindWire, id: string, source: 'picker' | 'captured' = 'picker'): Promise<string | null> {
     const runId = opts.runId.value
     if (!runId || !canLink.value) return Promise.resolve(null)
     return new Promise((resolve) => {
-      const sent = session.send(linkedRunLinkCmd(kind, id, runId), (ok, reason) => resolve(ok ? null : (reason ?? 'rejected')))
+      const sent = session.send(linkedRunLinkCmd(kind, id, runId, source), (ok, reason) => resolve(ok ? null : (reason ?? 'rejected')))
       if (!sent) resolve('not_connected')
     })
   }

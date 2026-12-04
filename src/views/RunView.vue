@@ -4396,9 +4396,19 @@ function handleRefInput(val: string) {
            capture filed under this run. Hidden with the rest of the actions in
            a session pop-out (a bare conversation view). -->
       <template #linked>
-        <RunLinkedKindMenu kind="slack" :threads="linked.threads.value" />
-        <RunLinkedKindMenu kind="todo" :items="linked.todos.value" @create="openQuickCapture('todo')" />
-        <RunLinkedKindMenu kind="note" :items="linked.notes.value" @create="openQuickCapture('note')" />
+        <RunLinkedKindMenu kind="slack" :threads="linked.threads.value" @open="(id) => openSurface('slack', { id })" />
+        <RunLinkedKindMenu
+          kind="todo"
+          :items="linked.todos.value"
+          @create="openQuickCapture('todo')"
+          @open="(id) => openSurface('todos', { id })"
+        />
+        <RunLinkedKindMenu
+          kind="note"
+          :items="linked.notes.value"
+          @create="openQuickCapture('note')"
+          @open="(id) => openSurface('notes', { id })"
+        />
 
         <!-- A run made from an issue: "+ Todo" for that issue, linked to this run (Focus §3.1). -->
         <AddTodoButton
