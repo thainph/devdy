@@ -42,7 +42,7 @@ import {
 } from '@/lib/remoteDesktop/inboxParity'
 import { visibleInterval } from '@/lib/visibleInterval'
 import type { PrPromptKind } from '@/stores/prInbox'
-import PromptConfigModal from '@/components/PromptConfigModal.vue'
+import PromptConfigEditor from '@/components/PromptConfigEditor.vue'
 import type { TodoPrefill } from '@/lib/focus'
 import { usePlatform } from '@/lib/platform'
 import { useInboxKeyboard } from '@/composables/useInboxKeyboard'
@@ -741,7 +741,7 @@ async function reviewAll(group: PrGroup) {
       @remove="removeBotLogin"
     />
     <WebTodoCaptureModal :open="todoOpen" :prefill="todoPrefill" @close="todoOpen = false" />
-    <PromptConfigModal
+    <PromptConfigEditor
       v-if="hasSettings"
       :open="promptEditorOpen"
       :title="t(`prInbox.prompt.${promptEditorKind}.title`)"

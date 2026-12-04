@@ -37,7 +37,7 @@ import { ambiguousRepoNames } from '@/lib/prInboxFilters'
 import {
   accountErrorKey, fetchErrorKey, mentionAccountTone, mentionMenuModel, mentionRef, readMentionPrefs,
 } from '@/lib/remoteDesktop/inboxParity'
-import PromptConfigModal from '@/components/PromptConfigModal.vue'
+import PromptConfigEditor from '@/components/PromptConfigEditor.vue'
 import type { TodoPrefill } from '@/lib/focus'
 import { usePlatform } from '@/lib/platform'
 import { useInboxKeyboard } from '@/composables/useInboxKeyboard'
@@ -539,7 +539,7 @@ async function unmute(m: MentionMuteInfo) {
       </template>
     </ContextMenu>
     <WebTodoCaptureModal :open="todoOpen" :prefill="todoPrefill" @close="todoOpen = false" />
-    <PromptConfigModal
+    <PromptConfigEditor
       v-if="hasSettings"
       :open="promptEditorOpen"
       :title="t('githubMentions.prompt.title')"
