@@ -14,10 +14,15 @@ import { isBusy } from '@/lib/slackTypes'
 import type { SlackThreadProgress, SlackThreadSummary } from '@/stores/slackThreads'
 import { useSlackText } from './useSlackText'
 
-const props = defineProps<{
-  thread: SlackThreadSummary
-  progress: SlackThreadProgress | null
-}>()
+const props = withDefaults(
+  defineProps<{
+    thread: SlackThreadSummary
+    progress: SlackThreadProgress | null
+    /** A token error offers "Open MCP settings" (not on the web: no MCP settings there). */
+    canOpenMcp?: boolean
+  }>(),
+  { canOpenMcp: true },
+)
 
 const emit = defineEmits<{ retry: []; openMcp: [] }>()
 
@@ -73,7 +78,7 @@ const errorDetail = computed(() => {
       </p>
       <template #actions>
         <Button
-          v-if="errorCodeShown && TOKEN_CODES.has(errorCodeShown)"
+          v-if="canOpenMcp && errorCodeShown && TOKEN_CODES.has(errorCodeShown)"
           variant="outline"
           size="xs"
           @click="emit('openMcp')"

@@ -18,6 +18,7 @@ test('cleanParams keeps only known non-empty keys', () => {
     line: '12',
   })
   assert.deepEqual(cleanParams('calendar', { id: 'a' }), {})
+  assert.deepEqual(cleanParams('slack', { id: 't', add: '1', junk: 'x' }), { id: 't', add: '1' })
   assert.deepEqual(cleanParams('slack', null), {})
 })
 

@@ -47,7 +47,8 @@ const PARAM_KEYS: Record<SurfaceKind, readonly string[]> = {
   mentions: [],
   calendar: [],
   radar: ['project'],
-  slack: ['id', 'projectId'],
+  // `add`: the web layout's Slack pane opens its add dialog (`add=1`, then drops it).
+  slack: ['id', 'projectId', 'add'],
   todos: ['id', 'projectId'],
   notes: ['id', 'projectId'],
   // `runId`: the web layout's file tab reads through the run it was opened for

@@ -63,7 +63,9 @@ const props = withDefaults(defineProps<{
   canDelete?: boolean
   showSessions?: boolean
   canRetranslate?: boolean
-}>(), { canRename: true, canDelete: true, showSessions: true, canRetranslate: true })
+  /** The error banner offers "Open MCP settings". */
+  canOpenMcp?: boolean
+}>(), { canRename: true, canDelete: true, showSessions: true, canRetranslate: true, canOpenMcp: true })
 
 const emit = defineEmits<{
   startRename: []
@@ -360,6 +362,7 @@ watch(
     <SlackThreadBanner
       :thread="view"
       :progress="progress"
+      :can-open-mcp="canOpenMcp"
       @retry="emit('refresh')"
       @open-mcp="emit('openMcp')"
     />
