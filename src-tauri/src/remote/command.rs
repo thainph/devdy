@@ -346,6 +346,20 @@ pub fn link_action_permitted(action: &str, link_kind: &str, data: bool, slack: b
     target_ok && multi_run
 }
 
+/// The engines a remote session may be created with.
+pub const ENGINES: [&str; 2] = ["claude", "codex"];
+
+/// An optional engine from the wire: blank means "the project's default";
+/// anything but a known engine is malformed (it would make a run no engine
+/// can drive).
+pub fn engine_hint(raw: Option<&str>) -> Result<Option<String>, RejectReason> {
+    match raw.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(e) if ENGINES.contains(&e) => Ok(Some(e.to_string())),
+        Some(_) => Err(RejectReason::Malformed),
+    }
+}
+
 /// Whether `action` is in the frozen allow-list (AC-12).
 pub fn is_allowed_action(action: &str) -> bool {
     ALLOW_LIST.contains(&action)

@@ -18,7 +18,7 @@
 use crate::db::Db;
 use crate::item_links::{self, ItemKind, ItemRunLink};
 use crate::remote::audit;
-use crate::remote::command::{link_action_permitted, MessageClaim, RejectReason};
+use crate::remote::command::{engine_hint, link_action_permitted, MessageClaim, RejectReason};
 use crate::remote::handler::{accept, command_ack, command_ack_for, message_claim_as, reject, send_payload, ClaimResult, HandlerCtx};
 use crate::remote::protocol::{CmdPayload, LinkedRunWire, StreamPayload};
 use crate::slack_threads::run_links::{self, SlackThreadRunLink};
@@ -186,13 +186,8 @@ fn parse_target(ctx: &HandlerCtx, cmd: &CmdPayload) -> Result<(LinkTarget, Strin
     if !link_action_permitted(&cmd.action, kind, ctx.data, ctx.slack, ctx.multi_run) {
         return Err(RejectReason::NotAllowed.into());
     }
-    let id = cmd
-        .item_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= crate::remote::data::MAX_ID_LEN)
-        .ok_or(RejectReason::Malformed)?;
-    Ok((target, id.to_string()))
+    let id = crate::remote::data::valid_id(cmd.item_id.as_deref())?;
+    Ok((target, id))
 }
 
 /// Run one link action (already allow-listed and rate-limited).
@@ -271,7 +266,8 @@ async fn push_list(ctx: &HandlerCtx, target: LinkTarget, id: &str) -> Result<(),
 /// Unlink one session from a target, then send the target's fresh list.
 async fn unlink(ctx: &HandlerCtx, cmd: &CmdPayload) -> Result<Option<String>, Failure> {
     let (target, id) = parse_target(ctx, cmd)?;
-    let run_id = cmd.run_id.as_deref().filter(|s| !s.is_empty()).ok_or(RejectReason::Malformed)?;
+    let run_id = crate::remote::data::valid_id(cmd.run_id.as_deref())?;
+    let run_id = run_id.as_str();
     let removed = match target {
         LinkTarget::Slack => run_links::unlink(&ctx.db, &id, run_id).await,
         LinkTarget::Item(kind) => item_links::unlink(&ctx.db, kind, &id, run_id).await,
@@ -310,7 +306,7 @@ async fn start_session(ctx: &HandlerCtx, cmd: &CmdPayload) -> Result<Option<Stri
     crate::slack_threads::store::check_project(&ctx.db, &project_id)
         .await
         .map_err(|e| Failure::Failed(e.code))?;
-    let engine = cmd.engine.clone().filter(|s| !s.trim().is_empty());
+    let engine = engine_hint(cmd.engine.as_deref())?;
     let run_id = create_linked_draft(ctx, target, &id, &project_id, engine).await.map_err(Failure::Failed)?;
     let _ = push_list(ctx, target, &id).await;
     Ok(Some(run_id))
@@ -499,6 +495,27 @@ mod tests {
         let db = db_with_linked_note().await;
         assert_eq!(item_project(&db, ItemKind::Note, "n1").await, Ok(None));
         assert_eq!(item_project(&db, ItemKind::Todo, "nope").await, Err("not_found".to_string()));
+    }
+
+    #[test]
+    fn new_sessions_take_a_known_engine_or_the_default() {
+        use crate::remote::command::engine_hint;
+        assert_eq!(engine_hint(None), Ok(None));
+        assert_eq!(engine_hint(Some("  ")), Ok(None));
+        assert_eq!(engine_hint(Some("claude")), Ok(Some("claude".into())));
+        assert_eq!(engine_hint(Some(" codex ")), Ok(Some("codex".into())));
+        for bad in ["gpt", "Claude", "claude; rm -rf", "../codex"] {
+            assert_eq!(engine_hint(Some(bad)), Err(RejectReason::Malformed), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn link_ids_are_validated_like_data_ids() {
+        use crate::remote::data::valid_id;
+        assert_eq!(valid_id(Some(" n1 ")), Ok("n1".into()));
+        for bad in [None, Some(""), Some("a\nb"), Some("a\u{0}b")] {
+            assert_eq!(valid_id(bad), Err(RejectReason::Malformed), "{bad:?}");
+        }
     }
 
     #[test]

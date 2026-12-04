@@ -1431,6 +1431,8 @@ pub(super) async fn create_session_run_for_remote(
     engine_hint: Option<String>,
 ) -> Result<String, String> {
     let engine = match engine_hint.filter(|s| !s.trim().is_empty()) {
+        // Defensive: callers validate with `command::engine_hint` first.
+        Some(e) if !crate::remote::command::ENGINES.contains(&e.as_str()) => return Err("unknown_engine".into()),
         Some(e) => e,
         None => crate::commands::settings::resolve_default_engine(db).await,
     };

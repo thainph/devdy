@@ -38,6 +38,9 @@ export interface LinksSource {
   load: (kind: LinkKindWire, id: string) => void
   /** A `linked_runs` frame from the Host. */
   apply: (p: LinkedRunsKind) => void
+  /** The run list changed (a session started, finished, was renamed, linked
+   * or deleted): re-read the targets on screen — the last one loaded per kind. */
+  refreshShown: () => void
   /** Unlink a session (optimistic; restored on a refusal). Resolves with the
    * refusal code, or null when the Host took it. */
   unlink: (kind: LinkKindWire, id: string, runId: string) => Promise<string | null>
@@ -57,13 +60,20 @@ export function createLinksSource(send: SendCommand): LinksSource {
   const state = reactive<{ byKey: Record<string, SessionLink[]> }>({ byKey: {} })
   const starting = new Set<string>()
   const NONE: SessionLink[] = []
+  /** The target each kind's pane shows (the last one loaded). */
+  const shown = new Map<LinkKindWire, string>()
 
   function apply(p: LinkedRunsKind): void {
     state.byKey[linkKey(p.link_kind, p.item_id)] = toSessionLinks(p.runs)
   }
 
   function load(kind: LinkKindWire, id: string): void {
+    shown.set(kind, id)
     send(linkedRunsListCmd(kind, id))
+  }
+
+  function refreshShown(): void {
+    for (const [kind, id] of shown) send(linkedRunsListCmd(kind, id))
   }
 
   function unlink(kind: LinkKindWire, id: string, runId: string): Promise<string | null> {
@@ -107,18 +117,23 @@ export function createLinksSource(send: SendCommand): LinksSource {
     linksOf: (kind, id) => state.byKey[linkKey(kind, id)] ?? NONE,
     load,
     apply,
+    refreshShown,
     unlink,
     startSession,
     reset() {
       state.byKey = {}
       starting.clear()
+      shown.clear()
     },
   }
 }
 
 /** The session's links source, made on first use; it follows the Host's
- * `linked_runs` frames and empties on every session reset. */
+ * `linked_runs` frames, re-reads the targets on screen when the run list
+ * changes (debounced: a burst of run updates is one re-read), and empties on
+ * every session reset. */
 const perSession = new WeakMap<object, LinksSource>()
+const RUN_LIST_DEBOUNCE_MS = 300
 export function linksSourceFor(session: Pick<ControllerSession, 'send' | 'onFrame' | 'onReset'>): LinksSource {
   let source = perSession.get(session)
   if (!source) {
@@ -126,7 +141,19 @@ export function linksSourceFor(session: Pick<ControllerSession, 'send' | 'onFram
     perSession.set(session, source)
     const s = source
     session.onFrame('linked_runs', (p) => s.apply(p))
-    session.onReset(() => s.reset())
+    let timer: ReturnType<typeof setTimeout> | null = null
+    session.onFrame('run_list', () => {
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = null
+        s.refreshShown()
+      }, RUN_LIST_DEBOUNCE_MS)
+    })
+    session.onReset(() => {
+      if (timer) clearTimeout(timer)
+      timer = null
+      s.reset()
+    })
   }
   return source
 }

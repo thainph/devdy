@@ -21,6 +21,7 @@ import {
 import { linkKey, runDraftKey, toSessionLink, toSessionLinks } from '../remoteDesktop/linkedRuns.ts'
 import { createLinksSource } from '../../controller/desktop/sources/links.ts'
 import { linkReference } from '../linkReference.ts'
+import { createRetryMsgId } from '../remoteDesktop/retryMsgId.ts'
 import { createDataStore } from '../../controller/dataStore.ts'
 import { createSlackStore } from '../../controller/slackStore.ts'
 
@@ -218,4 +219,40 @@ test('slackStore.addThread answers with the id or the refusal code', async () =>
   const plain = slack.add('https://y', null)
   f.last().onAck(true, null, null, 't-2')
   assert.equal(await plain, 't-2')
+})
+
+test('createRetryMsgId: same id for an unchanged retry, a new one once the draft changes or saved', () => {
+  let n = 0
+  const ids = createRetryMsgId(() => `id-${++n}`)
+  const draft = { kind: 'todo', text: 'Ship', projectId: 'p1' }
+  const first = ids.idFor(draft)
+  // A failed save retried as is: the same id (the Host may have applied it).
+  assert.equal(ids.idFor({ ...draft }), first)
+  // The draft was edited after the failure: a new id.
+  const edited = ids.idFor({ ...draft, text: 'Ship it' })
+  assert.notEqual(edited, first)
+  assert.equal(ids.idFor({ ...draft, text: 'Ship it' }), edited)
+  // Saved: the next item gets a new id even with the same content.
+  ids.done()
+  assert.notEqual(ids.idFor({ ...draft, text: 'Ship it' }), edited)
+})
+
+test('links source: refreshShown re-reads the last target loaded per kind', () => {
+  const f = fakeSend()
+  const links = createLinksSource(f.send)
+  links.refreshShown()
+  assert.equal(f.sent.length, 0)
+  links.load('note', 'n1')
+  links.load('note', 'n2')
+  links.load('slack', 't1')
+  f.sent.length = 0
+  links.refreshShown()
+  assert.deepEqual(
+    f.sent.map((x) => x.cmd),
+    [linkedRunsListCmd('note', 'n2'), linkedRunsListCmd('slack', 't1')],
+  )
+  links.reset()
+  f.sent.length = 0
+  links.refreshShown()
+  assert.equal(f.sent.length, 0)
 })

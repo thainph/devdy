@@ -402,7 +402,7 @@ async fn start_session(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
         .ok_or_else(|| Failure::Failed("need_project".into()))?;
     store::check_project(&ctx.db, &project_id).await.map_err(failed_coded)?;
 
-    let engine = cmd.engine.clone().filter(|s| !s.trim().is_empty());
+    let engine = crate::remote::command::engine_hint(cmd.engine.as_deref())?;
     if cmd.draft == Some(true) {
         let target = crate::remote::links::LinkTarget::Slack;
         let run_id = crate::remote::links::create_linked_draft(ctx, target, id, &project_id, engine)

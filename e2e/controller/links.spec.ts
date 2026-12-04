@@ -191,3 +191,43 @@ test('Without linked_sessions the Sessions menu is hidden', async ({ page }) => 
   await expect(sessionsButton(slack)).toHaveCount(0)
   expect(await sentOf(page, 'linked_runs_list')).toEqual([])
 })
+
+// ── Follow-ups ────────────────────────────────────────────────────────────────
+
+test('A run list change re-reads the open target’s linked sessions', async ({ page }) => {
+  await open(page, '#/todos')
+  const pane = todosPane(page)
+  await pane.getByText('Review the API design doc').click()
+  await expect(sessionsButton(pane)).toContainText('1')
+  const before = (await sentOf(page, 'linked_runs_list')).length
+  await page.evaluate(() => {
+    window.__controllerFake!.emit({ kind: 'run_list', runs: [] })
+  })
+  await expect
+    .poll(async () => (await sentOf(page, 'linked_runs_list')).slice(before))
+    .toEqual([expect.objectContaining({ link_kind: 'todo', item_id: 'todo-1' })])
+})
+
+test('Todos: a failed add retried as is keeps its id; an edited draft gets a new one', async ({ page }) => {
+  await open(page, '#/todos')
+  await page.evaluate(() => {
+    window.__controllerFake!.refuse.todo_add = 'rate_limited'
+  })
+  const pane = todosPane(page)
+  await pane.getByRole('button', { name: 'New', exact: true }).click()
+  const title = pane.getByRole('textbox', { name: 'What needs doing?' })
+  await title.fill('Write the release notes')
+  const add = pane.getByRole('button', { name: 'Add todo' })
+  await add.click()
+  await expect.poll(async () => (await sentOf(page, 'todo_add')).length).toBe(1)
+  await expect(add).toBeEnabled()
+  await add.click()
+  await expect.poll(async () => (await sentOf(page, 'todo_add')).length).toBe(2)
+  await expect(add).toBeEnabled()
+  await title.fill('Write the release notes for 2.0')
+  await add.click()
+  await expect.poll(async () => (await sentOf(page, 'todo_add')).length).toBe(3)
+  const [a, b, c] = await sentOf(page, 'todo_add')
+  expect(b.client_msg_id).toBe(a.client_msg_id)
+  expect(c.client_msg_id).not.toBe(a.client_msg_id)
+})

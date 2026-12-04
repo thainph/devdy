@@ -30,6 +30,7 @@ import { useQuickCapture } from '@/composables/useQuickCapture'
 import { linkReference } from '@/lib/linkReference'
 import { firstLine } from '@/lib/itemText'
 import { formatDate, ymdToDate } from '@/lib/dateValue'
+import { createRetryMsgId } from '@/lib/remoteDesktop/retryMsgId'
 import { loadedNote, mapNote, mapNoteSummary, mapTodo, noteSave, todoSave } from '../sources/items'
 import { useControllerSession } from '../../session'
 import { useWebLinks } from '../useWebLinks'
@@ -214,9 +215,10 @@ function newMsgId(): string {
     ? crypto.randomUUID()
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
-/** One id per item being written: a re-send after a lost ack adds it once
- * (an older Host, without `linked_sessions`, ignores it). */
-let createMsgId = newMsgId()
+/** One id per item being written: a retry of the same content after a lost
+ * ack adds it once, an edited draft gets a new id (an older Host, without
+ * `linked_sessions`, ignores it). */
+const createMsgId = createRetryMsgId(newMsgId)
 
 async function openCreate() {
   editing.value = false
@@ -231,7 +233,7 @@ async function openCreate() {
 }
 
 async function createItem(input: ItemCreateInput): Promise<string | null> {
-  const clientMsgId = createMsgId
+  const clientMsgId = createMsgId.idFor(input)
   const outcome =
     input.kind === 'todo'
       ? await dataStore.addTodo({
@@ -246,7 +248,7 @@ async function createItem(input: ItemCreateInput): Promise<string | null> {
         })
       : await dataStore.addNote({ title: input.title, content: input.content, projectId: input.projectId, clientMsgId })
   if (!outcome.ok) throw new Error(failed())
-  createMsgId = newMsgId()
+  createMsgId.done()
   return outcome.itemId
 }
 
