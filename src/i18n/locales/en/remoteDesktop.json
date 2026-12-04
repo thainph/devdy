@@ -31,7 +31,13 @@
     "layoutPhone": "Phone",
     "layoutPhoneDesc": "Always use the phone layout",
     "layoutDesktop": "Desktop",
-    "layoutDesktopDesc": "Always use the desktop layout"
+    "layoutDesktopDesc": "Always use the desktop layout",
+    "devicesList": "Phones receiving notifications",
+    "devicesNone": "No device yet. On the phone, open the Inbox and tap the bell.",
+    "devicesUnnamed": "Unnamed device",
+    "devicesAdded": "Added {at}",
+    "devicesLastOk": "last delivered {at}",
+    "devicesNever": "never"
   },
   "file": {
     "noRun": "Open a session first to view project files."

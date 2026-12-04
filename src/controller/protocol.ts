@@ -315,6 +315,24 @@ export interface SavedPromptListKind {
   kind: 'saved_prompt_list'
   prompts: SavedPromptInfo[]
 }
+/** The desktop settings this browser may edit ({@link FEATURE_APP_SETTINGS}),
+ * key → stored value (run defaults, AI & translation, usage & budget). */
+export interface AppSettingsKind {
+  kind: 'app_settings'
+  settings: Record<string, string>
+}
+/** A device that gets this Host's notifications (labels and times only). */
+export interface PushDeviceWire {
+  id: string
+  label: string
+  created_at: string
+  last_ok_at?: string | null
+}
+/** The paired devices ({@link FEATURE_APP_SETTINGS}). */
+export interface DevicesKind {
+  kind: 'devices'
+  devices: PushDeviceWire[]
+}
 /** One engine + its selectable models (composer footer selectors). */
 export interface EngineModelOption {
   id: string
@@ -1267,6 +1285,8 @@ export type StreamPayload =
   | AuthResultKind
   | SlashCommandListKind
   | SavedPromptListKind
+  | AppSettingsKind
+  | DevicesKind
   | EngineModelOptionsKind
   | ProjectFileListKind
   | RunMetaKind
@@ -1442,6 +1462,35 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
     case 'saved_prompt_list':
       return Array.isArray(o.prompts)
         ? { kind: 'saved_prompt_list', prompts: (o.prompts as unknown[]).filter(isSavedPrompt) }
+        : null
+    case 'app_settings':
+      return o.settings && typeof o.settings === 'object' && !Array.isArray(o.settings)
+        ? {
+            kind: 'app_settings',
+            settings: Object.fromEntries(
+              Object.entries(o.settings as Record<string, unknown>).filter(
+                (e): e is [string, string] => typeof e[1] === 'string',
+              ),
+            ),
+          }
+        : null
+    case 'devices':
+      return Array.isArray(o.devices)
+        ? {
+            kind: 'devices',
+            devices: (o.devices as unknown[]).flatMap((d) => {
+              const r = d as Record<string, unknown> | null
+              if (!r || typeof r.id !== 'string' || typeof r.created_at !== 'string') return []
+              return [
+                {
+                  id: r.id,
+                  label: typeof r.label === 'string' ? r.label : '',
+                  created_at: r.created_at,
+                  last_ok_at: typeof r.last_ok_at === 'string' ? r.last_ok_at : null,
+                },
+              ]
+            }),
+          }
         : null
     case 'engine_model_options': {
       if (!Array.isArray(o.engines)) return null
@@ -2536,6 +2585,18 @@ export type CmdAction =
   | SlackAction
   | LinkAction
   | RuntimeAction
+  | AppSettingsAction
+
+/** The desktop settings a browser may edit, the prompt library and the paired
+ * devices (host feature {@link FEATURE_APP_SETTINGS}). */
+export type AppSettingsAction =
+  | 'app_settings_get'
+  | 'app_settings_set'
+  | 'saved_prompt_add'
+  | 'saved_prompt_update'
+  | 'saved_prompt_delete'
+  | 'saved_prompts_reorder'
+  | 'devices_list'
 
 /** A command payload (`kind: "cmd"`) sealed and sent to the Host. */
 export interface CmdPayload {
@@ -2823,6 +2884,10 @@ export const FEATURE_PROCESS_FORCE = 'process_force'
  * activity chart (`process_list.activity`). The actions need `run_actions`. */
 export const FEATURE_RUN_MENU = 'run_menu'
 
+/** Host only: the desktop settings a browser may edit (`app_settings_*`), the
+ * saved prompt library (`saved_prompt_*`) and the paired devices (`devices_list`). */
+export const FEATURE_APP_SETTINGS = 'app_settings'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
@@ -2857,6 +2922,7 @@ export type HostFeature =
   | 'run_menu'
   | 'radar_actions'
   | 'process_force'
+  | 'app_settings'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -3859,4 +3925,40 @@ export function base64ToUtf8(b64: string): string {
   const bytes = new Uint8Array(bin.length)
   for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
   return new TextDecoder().decode(bytes)
+}
+
+// ══ region: app settings commands ═══════════════════════════════════════════
+// Host feature {@link FEATURE_APP_SETTINGS}.
+
+/** `app_settings_get` — an {@link AppSettingsKind} frame, then the prompt library. */
+export function appSettingsGetCmd(): CmdPayload {
+  return { kind: 'cmd', action: 'app_settings_get' }
+}
+
+/** `app_settings_set` — write some of the editable settings (key → value). */
+export function appSettingsSetCmd(settings: Record<string, string>): CmdPayload {
+  return { kind: 'cmd', action: 'app_settings_set', settings }
+}
+
+/** `saved_prompt_add` — keyed by this browser's id, so a re-send adds nothing. */
+export function savedPromptAddCmd(id: string, title: string, body: string): CmdPayload {
+  return { kind: 'cmd', action: 'saved_prompt_add', item_id: id, client_msg_id: id, title, content: body }
+}
+
+export function savedPromptUpdateCmd(id: string, title: string, body: string): CmdPayload {
+  return { kind: 'cmd', action: 'saved_prompt_update', item_id: id, title, content: body }
+}
+
+export function savedPromptDeleteCmd(id: string): CmdPayload {
+  return { kind: 'cmd', action: 'saved_prompt_delete', item_id: id }
+}
+
+/** `saved_prompts_reorder` — the library in this order (unknown ids last). */
+export function savedPromptsReorderCmd(ids: string[]): CmdPayload {
+  return { kind: 'cmd', action: 'saved_prompts_reorder', item_ids: ids }
+}
+
+/** `devices_list` — a {@link DevicesKind} frame. */
+export function devicesListCmd(): CmdPayload {
+  return { kind: 'cmd', action: 'devices_list' }
 }

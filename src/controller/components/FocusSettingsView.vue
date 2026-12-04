@@ -213,7 +213,15 @@ const row = 'flex items-center gap-2.5 px-3 py-2.5 border-b border-border/60 las
           </div>
           <label :class="row">
             <span class="min-w-0 flex-1">{{ t('focus.settings.reminders.morningTime') }}</span>
-            <Input v-model="form.morning_time" type="time" size="md" class="w-32" />
+            <!-- As on the desktop: no time to pick while the morning summary is off. -->
+            <Input
+              v-model="form.morning_time"
+              type="time"
+              size="md"
+              class="w-32"
+              :disabled="form.notify_kinds.morning === false"
+              data-morning-time
+            />
           </label>
           <div v-for="k in NOTIFY_KINDS" :key="k" :class="row">
             <div class="min-w-0 flex-1" :class="form.notify_enabled ? '' : 'opacity-50'">

@@ -85,7 +85,7 @@ pub(crate) fn valid_value(key: &str, value: &str) -> bool {
         "mcp_strict_config" => value == "true" || value == "false",
         "translate_target_lang" => TRANSLATE_TARGETS.contains(&value),
         "translate_style" => TRANSLATE_STYLES.contains(&value),
-        "context_warn_percent" => is_optional_int(value, 1, 100) && !value.is_empty(),
+        "context_warn_percent" => is_optional_int(value, 1, 100),
         "context_limit_override" => is_optional_int(value, 0, 10_000_000),
         "budget_5h_percent" | "budget_week_percent" => is_optional_int(value, 1, 100),
         _ => false,
@@ -329,7 +329,6 @@ mod tests {
             ("default_engine", "gpt"),
             ("default_permission_mode", "yolo"),
             ("mcp_strict_config", "yes"),
-            ("context_warn_percent", ""),
             ("context_warn_percent", "101"),
             ("budget_week_percent", "0"),
             ("claude_model", "opus; rm -rf /"),
@@ -346,7 +345,7 @@ mod tests {
     fn every_key_has_a_valid_default() {
         for key in KEYS {
             let d = default_of(key);
-            assert!(d.is_empty() && key != "context_warn_percent" || valid_value(key, d), "{key}");
+            assert!(valid_value(key, d), "{key}");
         }
     }
 

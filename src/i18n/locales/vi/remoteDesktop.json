@@ -31,7 +31,13 @@
     "layoutPhone": "Điện thoại",
     "layoutPhoneDesc": "Luôn dùng giao diện điện thoại",
     "layoutDesktop": "Máy tính",
-    "layoutDesktopDesc": "Luôn dùng giao diện máy tính"
+    "layoutDesktopDesc": "Luôn dùng giao diện máy tính",
+    "devicesList": "Thiết bị nhận thông báo",
+    "devicesNone": "Chưa có thiết bị. Trên điện thoại, mở tab Cần xử lý và bấm nút chuông.",
+    "devicesUnnamed": "Thiết bị không tên",
+    "devicesAdded": "Thêm lúc {at}",
+    "devicesLastOk": "gửi được lần cuối {at}",
+    "devicesNever": "chưa có"
   },
   "file": {
     "noRun": "Mở một session trước để xem file dự án."

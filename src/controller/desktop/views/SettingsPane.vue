@@ -1,14 +1,16 @@
 <script setup lang="ts">
 /**
- * Settings (web): only what belongs to this browser or the Remote Control
- * protocol serves — the look (Appearance), the language, push notifications, the Host's
- * working hours & reminders (a Focus Host), and this device's connection
- * (Disconnect). The phone's Setting screens, in a desktop-styled settings
- * surface. App settings, accounts and secrets stay on the desktop.
+ * Settings (web): what belongs to this browser or the Remote Control protocol
+ * serves — the look (Appearance), the language, push notifications, the Host's
+ * working hours & reminders (a Focus Host), the desktop's AI & Models, Usage &
+ * Budget and Prompt Templates sections (an `app_settings` Host), and this
+ * device's connection (Disconnect) with the devices that get notifications.
+ * The phone's Setting screens, in a desktop-styled settings surface. Engine
+ * paths, accounts and secrets stay on the desktop.
  */
-import { computed, inject, ref } from 'vue'
+import { computed, inject, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Bell, Languages, Layout, LogOut, Palette, Plug, Settings, Target, type LucideIcon } from 'lucide-vue-next'
+import { Bell, FileText, Gauge, Languages, Layout, LogOut, Palette, Plug, Settings, Sparkles, Target, type LucideIcon } from 'lucide-vue-next'
 import { Button } from '@/components/ui'
 import { useConfirm } from '@/composables/useConfirm'
 import { relayHost, shortFingerprint } from '@/lib/controllerConnectionInfo'
@@ -20,6 +22,11 @@ import { LAYOUT_CHOICE_KEY, type LayoutChoice } from '../../layoutPreference'
 import { hostHas } from '../../protocol'
 import { useControllerSession } from '../../session'
 import type { PaneEmits, PaneProps } from '../panes'
+import { createAppSettingsSource } from '../sources/appSettings'
+import WebAiSettings from './settings/WebAiSettings.vue'
+import WebDevicesList from './settings/WebDevicesList.vue'
+import WebPromptSettings from './settings/WebPromptSettings.vue'
+import WebUsageSettings from './settings/WebUsageSettings.vue'
 
 defineProps<PaneProps>()
 defineEmits<PaneEmits>()
@@ -34,7 +41,15 @@ function setLayout(c: LayoutChoice): void {
   if (layoutChoice) layoutChoice.value = c
 }
 
-type Section = 'appearance' | 'language' | 'push' | 'focus' | 'layout' | 'device'
+type Section = 'appearance' | 'language' | 'push' | 'focus' | 'ai' | 'usage' | 'prompts' | 'layout' | 'device'
+
+const app = createAppSettingsSource()
+onMounted(() => app.load())
+// A deep link may land before the session token (and its features) arrived.
+watch(app.available, (on) => {
+  if (on && !app.settings.value) app.load()
+})
+const hasApp = computed(() => app.available.value && !!app.settings.value)
 
 const hasPush = computed(() => hostHas(session.hostFeatures.value, 'push'))
 const hasFocus = computed(
@@ -48,8 +63,13 @@ const sections = computed(() => {
   ]
   if (hasPush.value) out.push({ id: 'push', label: t('controller.push.title'), icon: Bell })
   if (hasFocus.value) out.push({ id: 'focus', label: t('controller.focus.settings.title'), icon: Target })
+  if (hasApp.value) {
+    out.push({ id: 'ai', label: t('settings.sections.ai'), icon: Sparkles })
+    out.push({ id: 'usage', label: t('settings.sections.usage'), icon: Gauge })
+  }
   out.push({ id: 'layout', label: t('remoteDesktop.settings.layout'), icon: Layout })
   out.push({ id: 'device', label: t('remoteDesktop.settings.device'), icon: Plug })
+  if (hasApp.value) out.push({ id: 'prompts', label: t('settings.sections.prompts'), icon: FileText })
   return out
 })
 
@@ -122,6 +142,9 @@ async function disconnect(): Promise<void> {
             @back="picked = 'appearance'"
             @clear-error="dataStore.clearError()"
           />
+          <div v-else-if="section === 'ai'" class="px-3 py-3"><WebAiSettings :source="app" /></div>
+          <div v-else-if="section === 'usage'" class="px-3 py-3"><WebUsageSettings :source="app" /></div>
+          <div v-else-if="section === 'prompts'" class="px-3 py-3"><WebPromptSettings :source="app" /></div>
           <div v-else-if="section === 'layout'" class="flex flex-col gap-3 px-3 py-3">
             <fieldset class="divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-card text-sm">
               <label
@@ -160,6 +183,7 @@ async function disconnect(): Promise<void> {
               <LogOut class="h-4 w-4" :stroke-width="1.75" />
               {{ t('controller.session.disconnect') }}
             </Button>
+            <WebDevicesList v-if="app.available.value" class="!px-0" :source="app" />
           </div>
         </div>
       </div>
