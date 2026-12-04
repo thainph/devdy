@@ -71,3 +71,10 @@ export function pageRouteFor(path: string): NavRoute | null {
 export function startsNavGroup(index: number): boolean {
   return index > 0 && NAV_ROUTES[index].group !== NAV_ROUTES[index - 1].group
 }
+
+/**
+ * Rows the Remote Control web client leaves out of its sidebar (no remote
+ * protocol for them, or deliberately local). Defined with the row layout in
+ * lib/sidebarLayout (pure, unit-tested).
+ */
+export { REMOTE_HIDDEN_ROUTES } from '@/lib/sidebarLayout'

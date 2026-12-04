@@ -14,13 +14,18 @@ import { tabEntryKey, useWorkspaceTabsStore } from '@/stores/workspaceTabs'
 import { useUILayoutStore } from '@/stores/uiLayout'
 import { useI18n } from 'vue-i18n'
 import { setLocale } from '@/i18n'
-import { Columns2, ListTodo, LockKeyhole, Minimize2, Slack, StickyNote } from 'lucide-vue-next'
+import { Columns2, ListTodo, LockKeyhole, Slack, StickyNote } from 'lucide-vue-next'
 import { activeListPaneHidden, toggleActiveListPane } from '@/composables/useListPane'
 import WorkspaceTabs from '@/components/WorkspaceTabs.vue'
 import PendingApprovalsPill from '@/components/PendingApprovalsPill.vue'
-import type { PaletteMode } from '@/components/CommandPalette.vue'
+import AppTitlebar from '@/components/shell/AppTitlebar.vue'
+import AppSidebar from '@/components/shell/AppSidebar.vue'
+import SplitHost from '@/components/shell/SplitHost.vue'
+import FocusModePill from '@/components/shell/FocusModePill.vue'
+import type { SidebarBadge, SidebarRow } from '@/components/shell/sidebar'
+import type { PaletteMode } from '@/components/shell/palette'
 import RemoteIndicator from '@/components/RemoteIndicator.vue'
-import { Button, ConfirmModal, PromptModal, ToastHost } from '@/components/ui'
+import { ConfirmModal, PromptModal, ToastHost } from '@/components/ui'
 import { PR_INBOX_OPEN_WINDOW, PR_INBOX_WINDOW_OPEN_ROUTE, type PrInboxWindowOpenRoute } from '@/lib/prInboxWindow'
 import { CALENDAR_WINDOW_OPEN_ROUTE, type CalendarWindowOpenRoute } from '@/lib/calendarWindow'
 import { DELIVERY_RADAR_OPEN_ROUTE, type DeliveryRadarOpenRoute } from '@/lib/deliveryRadarWindow'
@@ -62,11 +67,11 @@ import {
 } from '@/lib/tabActions'
 import { openPath, openUrl } from '@tauri-apps/plugin-opener'
 import { appDataDir, join } from '@tauri-apps/api/path'
-import { NAV_ROUTES, pageRouteFor, startsNavGroup } from '@/lib/navigation'
+import { NAV_ROUTES, pageRouteFor } from '@/lib/navigation'
+import { navPathActive, sidebarSlots, type ListNavId } from '@/lib/sidebarLayout'
 import { dockAllSurfaceWindows, entryLocation, listenSurfaceRequests, openSurface, rightPaneLocation } from '@/lib/surfaceOpen'
 import { monitorCount } from '@/lib/surfacePlacement'
 import { cleanParams, shouldDockOnMonitorChange, SURFACE_PATHS, surfaceForPath, surfaceTabId, type SurfaceKind } from '@/lib/surfaces'
-import { clampRatio, DEFAULT_SPLIT_RATIO, SPLIT_MIN_LEFT, SPLIT_MIN_RIGHT } from '@/lib/workspaceState'
 import SurfaceHost from '@/components/surfaces/SurfaceHost.vue'
 import ErrorBoundary from '@/components/ErrorBoundary.vue'
 import { IS_SESSION_WINDOW, SESSION_WINDOW_PROJECT_ID, SESSION_WINDOW_RUN_ID } from '@/lib/windowMode'
@@ -88,6 +93,7 @@ import {
   type TrayOpenRun,
 } from '@/lib/tray'
 import { refreshForeground, usePermissionDecisions } from '@/composables/usePermissionDecisions'
+import { stackLayout } from '@/lib/permissionSurface'
 import { useGoogleCalendarStore } from '@/stores/googleCalendar'
 import { focusSessionWindow } from '@/lib/sessionWindow'
 import { useBackgroundProcessesStore } from '@/stores/backgroundProcesses'
@@ -550,52 +556,6 @@ const rightPath = computed(() => {
   return rightLocation.value ? router.resolve(rightLocation.value).path : null
 })
 
-// Divider (drag, arrows, double-click = 50/50). The ratio is the left pane's
-// share, persisted with the tabs; both panes keep a minimum width.
-const splitRef = ref<HTMLElement | null>(null)
-const dragRatio = ref<number | null>(null)
-const splitRatio = computed(() => dragRatio.value ?? tabsStore.ratio)
-function splitWidth(): number {
-  return splitRef.value?.getBoundingClientRect().width ?? 0
-}
-function startDividerDrag(e: PointerEvent) {
-  if (e.button !== 0) return
-  const el = e.currentTarget as HTMLElement
-  const rect = splitRef.value?.getBoundingClientRect()
-  if (!rect || rect.width <= 0) return
-  e.preventDefault()
-  el.setPointerCapture(e.pointerId)
-  const move = (ev: PointerEvent) => {
-    dragRatio.value = clampRatio((ev.clientX - rect.left) / rect.width, rect.width)
-  }
-  const up = () => {
-    el.removeEventListener('pointermove', move)
-    el.removeEventListener('pointerup', up)
-    el.removeEventListener('pointercancel', up)
-    if (dragRatio.value != null) tabsStore.setRatio(dragRatio.value, rect.width)
-    dragRatio.value = null
-  }
-  el.addEventListener('pointermove', move)
-  el.addEventListener('pointerup', up)
-  el.addEventListener('pointercancel', up)
-}
-function onDividerKey(e: KeyboardEvent) {
-  const total = splitWidth()
-  const step = e.shiftKey ? 0.1 : 0.02
-  let next: number | null = null
-  if (e.key === 'ArrowLeft') next = splitRatio.value - step
-  else if (e.key === 'ArrowRight') next = splitRatio.value + step
-  else if (e.key === 'Home') next = 0
-  else if (e.key === 'End') next = 1
-  else if (e.key === 'Enter') next = DEFAULT_SPLIT_RATIO
-  if (next == null) return
-  e.preventDefault()
-  tabsStore.setRatio(clampRatio(next, total), total)
-}
-function resetSplitRatio() {
-  tabsStore.setRatio(DEFAULT_SPLIT_RATIO, splitWidth())
-}
-
 // While split, the sidebar shrinks to its icons (Settings → Windows & tabs).
 const compactSidebar = computed(
   () => tabsStore.isSplit && appSettings.settings?.split_compact_sidebar !== 'false',
@@ -904,27 +864,90 @@ onMounted(async () => {
 
 /** Sidebar row: on screen in either half. */
 function navActive(path: string, prefix = false): boolean {
-  const on = (p: string | null) => !!p && (prefix ? p.startsWith(path) : p === path)
-  return on(route.path) || on(rightPath.value)
+  return navPathActive(path, route.path, prefix) || navPathActive(path, rightPath.value, prefix)
 }
 
-/** Sidebar row look: highlighted while either half shows `path`. */
-function navClass(path: string, prefix = false): string {
-  return navActive(path, prefix)
-    ? 'is-active bg-accent text-foreground font-medium'
-    : 'text-muted-foreground hover:text-foreground hover:bg-accent/50'
+// Same source of truth as the native "Go" menu (see lib/navigation.ts); the row
+// order (and the list screens closing out the daily-work group) is
+// lib/sidebarLayout's, shared with the Remote Control web client.
+const LIST_ROWS: Record<ListNavId, { icon: typeof ListTodo; labelKey: string }> = {
+  todos: { icon: ListTodo, labelKey: 'item.navTodos' },
+  notes: { icon: StickyNote, labelKey: 'item.navNotes' },
+  secretNotes: { icon: LockKeyhole, labelKey: 'secretNotes.nav' },
+  slack: { icon: Slack, labelKey: 'slackThread.nav' },
 }
 
-// Same source of truth as the native "Go" menu (see lib/navigation.ts).
-const navItems = computed(() =>
-  NAV_ROUTES.map((r) => ({
-    path: r.path,
-    label: t(r.labelKey),
-    icon: r.icon,
-    group: r.group,
-    surface: r.surface,
-  })),
+const sidebarRows = computed<SidebarRow[]>(() =>
+  sidebarSlots(NAV_ROUTES).map((slot, i): SidebarRow => {
+    if (slot.kind === 'divider') return { kind: 'divider', key: `divider-${i}` }
+    if (slot.kind === 'list') {
+      const row = LIST_ROWS[slot.id]
+      return {
+        kind: 'item',
+        key: `list:${slot.id}`,
+        label: t(row.labelKey),
+        icon: row.icon,
+        // Secret notes are their own window: never "on screen" here.
+        active: slot.id !== 'secretNotes' && navActive(slot.path),
+        badge:
+          slot.id === 'todos'
+            ? { count: focusStore.overdueCount, tone: 'destructive', title: t('item.lateness.overdue') }
+            : null,
+      }
+    }
+    const r = slot.route
+    let badge: SidebarBadge | null = null
+    if (r.path === '/github-mentions') {
+      badge = { count: mentionsStore.pendingCount, tone: 'primary', title: t('githubMentions.pendingTitle') }
+    } else if (r.path === '/pr-inbox') {
+      badge = { count: prInboxStore.pendingCount, tone: 'primary', title: t('prInbox.pendingTitle') }
+    } else if (r.path === '/projects') {
+      badge = { count: projectsStore.conflicts.length + projectsStore.ruleConflicts.length, tone: 'warning' }
+    }
+    return {
+      kind: 'item',
+      key: r.path,
+      label: t(r.labelKey),
+      icon: r.icon,
+      indicator: true,
+      // Surfaces (PR Inbox, Calendar…) are buttons; pages are links whose
+      // sub-paths keep them lit.
+      active: r.surface ? navActive(r.path) : navActive(r.path, true),
+      href: r.surface ? undefined : r.path,
+      badge,
+    }
+  }),
 )
+
+function onSidebarSelect(key: string) {
+  const projectId = routeCaptureContext().projectId
+  if (key === 'list:todos') return openSurfaceFocused('todos', { projectId })
+  if (key === 'list:notes') return openSurfaceFocused('notes', { projectId })
+  if (key === 'list:secretNotes') return void openSecretNotesWindow({ projectId })
+  if (key === 'list:slack') return openSurfaceFocused('slack', { projectId })
+  const r = NAV_ROUTES.find((x) => x.path === key)
+  if (!r) return
+  // Surfaces open as a tab or their own window (lib/surfaceOpen); pages
+  // navigate the focused half of a split (lib/tabActions).
+  if (r.surface) openSurfaceFocused(r.surface)
+  else navigateFocused(r.path)
+}
+
+// Title-bar "waiting for you" pill: runs blocked on a permission / question.
+// Only the main window owns the permission flow (a pop-out sees a single run).
+const pendingPillCount = computed(() => (IS_SESSION_WINDOW ? 0 : permissionDecisions.entries.value.length))
+// Click → bring the first asking run's card to the front of the in-app stack
+// ("first" = what the stack shows first: its front card, else the first
+// hidden one); with no in-app stack, that run's session instead.
+function onPendingPill() {
+  const l = stackLayout(
+    permissionDecisions.entries.value,
+    permissionDecisions.collapsed.value,
+    permissionDecisions.promoted.value,
+  )
+  const runId = (l.visible[0] ?? l.overflow[0] ?? l.collapsed[0])?.runId
+  if (runId) permissionDecisions.focusRun(runId)
+}
 
 async function stepUiScale(direction: -1 | 0 | 1) {
   try {
@@ -1254,172 +1277,34 @@ onMounted(async () => {
          its own any more, so nothing competes with a view's header for the top
          line, and the run screen gains back ~52px of height for the conversation.
          Hidden in focus mode, where the point is no chrome at all. -->
-    <header
-      v-if="!uiLayout.focusMode"
-      class="app-titlebar flex items-center gap-2 h-11 px-3 shrink-0 bg-sidebar border-b border-border/50"
-    >
-      <img src="/logo.png" alt="Devdy" class="h-[18px] w-[18px] rounded shrink-0" />
-      <p class="text-body font-semibold leading-none tracking-tight shrink-0">Devdy</p>
-      <div v-if="tabsStore.entries.length > 0" class="h-4 w-px bg-border shrink-0 mx-1" aria-hidden="true" />
-
+    <AppTitlebar v-if="!uiLayout.focusMode" :divider="tabsStore.entries.length > 0">
       <WorkspaceTabs />
-
-      <div class="ml-auto flex shrink-0 items-center gap-2">
-        <!-- Runs waiting for an approval; click = that run's card / session.
-             Search (⌘K) and the sidebar (⌃⌘S) are keyboard / menu only. -->
-        <PendingApprovalsPill />
-      </div>
-    </header>
+      <!-- Runs waiting for an approval; click = that run's card / session.
+           Search (⌘K) and the sidebar (⌃⌘S) are keyboard / menu only. -->
+      <template #actions>
+        <PendingApprovalsPill :count="pendingPillCount" @click="onPendingPill" />
+      </template>
+    </AppTitlebar>
 
     <div class="flex flex-1 min-h-0">
     <!-- Sidebar. Hidden either by the title-bar toggle (all routes, persisted) or
          by focus mode — the latter only while in the run workspace, so other
          routes like project settings keep their navigation. Once hidden it is
-         gone entirely; View → Show Sidebar brings it back.
+         gone entirely; View → Show Sidebar brings it back. Split view shrinks
+         it to its icons. -->
+    <AppSidebar :rows="sidebarRows" :visible="sidebarVisible" :compact="compactSidebar" @select="onSidebarSelect">
+      <template #footer>
+        <!-- Warning row while processes outlive their session -->
+        <BackgroundProcessesDock />
 
-         It collapses by animating its own width to zero while the inner column
-         keeps a fixed 220px, so the nav slides out of view instead of the labels
-         reflowing into a squashed mess on the way. -->
-    <Transition name="sidebar">
-      <aside
-        v-if="sidebarVisible"
-        class="app-sidebar shrink-0 overflow-hidden bg-sidebar border-r border-border/50"
-        :class="{ 'is-compact': compactSidebar }"
-      >
-        <!-- Split view shrinks it to its icons (labels move to tooltips). -->
-        <div class="app-sidebar-inner h-full flex flex-col">
-          <!-- No brand header: the logo moved to the title bar, so the nav starts
-               at the very top and a view's header owns the first line alone. -->
-          <nav class="flex-1 min-h-0 overflow-y-auto px-2 py-2.5 space-y-0.5">
-            <template v-for="(item, index) in navItems" :key="item.path">
-              <!-- Todos, Notes and Slack threads are surfaces (lib/surfaces): a
-                   tab of this window or their own window, per the "Windows &
-                   tabs" setting. They close out the daily-work group, right
-                   before the config screens. -->
-              <template v-if="startsNavGroup(index) && item.group === 'config'">
-                <button
-                  type="button"
-                  class="relative flex w-full items-center gap-2.5 rounded-md px-3 py-[7px] text-sm transition-colors cursor-pointer select-none"
-                  :class="navClass('/todos')"
-                  :title="t('item.navTodos')"
-                  @click="openSurfaceFocused('todos', { projectId: routeCaptureContext().projectId })"
-                >
-                  <ListTodo class="h-4 w-4 shrink-0" :stroke-width="1.75" />
-                  <span class="nav-label flex-1 truncate text-left">{{ t('item.navTodos') }}</span>
-                  <span
-                    v-if="focusStore.overdueCount > 0"
-                    class="nav-badge flex h-4 min-w-[16px] items-center justify-center rounded-full bg-destructive px-1 text-2xs font-medium text-destructive-foreground leading-none"
-                    :title="t('item.lateness.overdue')"
-                  >
-                    {{ focusStore.overdueCount }}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  class="relative flex w-full items-center gap-2.5 rounded-md px-3 py-[7px] text-sm transition-colors cursor-pointer select-none"
-                  :class="navClass('/notes')"
-                  :title="t('item.navNotes')"
-                  @click="openSurfaceFocused('notes', { projectId: routeCaptureContext().projectId })"
-                >
-                  <StickyNote class="h-4 w-4 shrink-0" :stroke-width="1.75" />
-                  <span class="nav-label flex-1 truncate text-left">{{ t('item.navNotes') }}</span>
-                </button>
-
-                <!-- Secret notes: their own window. -->
-                <button
-                  type="button"
-                  class="relative flex w-full items-center gap-2.5 rounded-md px-3 py-[7px] text-sm transition-colors cursor-pointer select-none text-muted-foreground hover:text-foreground hover:bg-accent/50"
-                  :title="t('secretNotes.nav')"
-                  @click="openSecretNotesWindow({ projectId: routeCaptureContext().projectId })"
-                >
-                  <LockKeyhole class="h-4 w-4 shrink-0" :stroke-width="1.75" />
-                  <span class="nav-label flex-1 truncate text-left">{{ t('secretNotes.nav') }}</span>
-                </button>
-
-                <button
-                  type="button"
-                  class="relative flex w-full items-center gap-2.5 rounded-md px-3 py-[7px] text-sm transition-colors cursor-pointer select-none"
-                  :class="navClass('/slack')"
-                  :title="t('slackThread.nav')"
-                  @click="openSurfaceFocused('slack', { projectId: routeCaptureContext().projectId })"
-                >
-                  <Slack class="h-4 w-4 shrink-0" :stroke-width="1.75" />
-                  <span class="nav-label flex-1 truncate text-left">{{ t('slackThread.nav') }}</span>
-                </button>
-              </template>
-
-              <!-- Divider between nav groups (daily work / agent config / app). -->
-              <div v-if="startsNavGroup(index)" class="mx-3 !my-2 border-t border-border/50" />
-
-              <!-- Surfaces (PR Inbox, Calendar…) open as a tab or their own
-                   window (lib/surfaceOpen), like the Slack button above. -->
-              <button
-                v-if="item.surface"
-                type="button"
-                class="relative flex w-full items-center gap-2.5 rounded-md px-3 py-[7px] text-sm transition-colors cursor-pointer select-none"
-                :class="navClass(item.path)"
-                :title="item.label"
-                @click="openSurfaceFocused(item.surface)"
-              >
-                <span
-                  v-if="navActive(item.path)"
-                  class="app-nav-indicator absolute left-0 inset-y-[6px] w-[2px] rounded-r-full bg-primary"
-                />
-                <component :is="item.icon" class="h-4 w-4 shrink-0" :stroke-width="1.75" />
-                <span class="nav-label flex-1 truncate text-left">{{ item.label }}</span>
-                <span
-                  v-if="item.path === '/github-mentions' && mentionsStore.pendingCount > 0"
-                  class="nav-badge flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-2xs font-medium text-primary-foreground leading-none"
-                  :title="t('githubMentions.pendingTitle')"
-                >
-                  {{ mentionsStore.pendingCount }}
-                </span>
-                <span
-                  v-else-if="item.path === '/pr-inbox' && prInboxStore.pendingCount > 0"
-                  class="nav-badge flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-2xs font-medium text-primary-foreground leading-none"
-                  :title="t('prInbox.pendingTitle')"
-                >
-                  {{ prInboxStore.pendingCount }}
-                </span>
-              </button>
-              <!-- Pages navigate the focused half of a split (lib/tabActions). -->
-              <a
-                v-else
-                :href="item.path"
-                class="relative flex items-center gap-2.5 px-3 py-[7px] rounded-md text-sm transition-colors cursor-pointer select-none"
-                :class="navClass(item.path, true)"
-                :title="item.label"
-                @click.prevent="navigateFocused(item.path)"
-              >
-                <span
-                  v-if="navActive(item.path, true)"
-                  class="app-nav-indicator absolute left-0 inset-y-[6px] w-[2px] rounded-r-full bg-primary"
-                />
-                <component :is="item.icon" class="h-4 w-4 shrink-0" :stroke-width="1.75" />
-                <span class="nav-label flex-1 truncate">{{ item.label }}</span>
-                <span
-                  v-if="item.path === '/projects' && (projectsStore.conflicts.length + projectsStore.ruleConflicts.length) > 0"
-                  class="nav-badge flex h-4 min-w-[16px] items-center justify-center rounded-full bg-warning px-1 text-2xs font-medium text-warning-foreground leading-none"
-                >
-                  {{ projectsStore.conflicts.length + projectsStore.ruleConflicts.length }}
-                </span>
-              </a>
-            </template>
-          </nav>
-
-          <!-- Warning row while processes outlive their session -->
-          <BackgroundProcessesDock />
-
-          <!-- Version footer -->
-          <div class="flex items-center justify-between gap-2 px-4 py-3 border-t border-border/50">
-            <p v-if="appVersion && !compactSidebar" class="text-2xs text-subtle-foreground font-mono">v{{ appVersion }}</p>
-            <!-- This machine's Remote Control dot (+ device sync); hidden until a relay is set up. -->
-            <RemoteIndicator />
-          </div>
+        <!-- Version footer -->
+        <div class="flex items-center justify-between gap-2 px-4 py-3 border-t border-border/50">
+          <p v-if="appVersion && !compactSidebar" class="text-2xs text-subtle-foreground font-mono">v{{ appVersion }}</p>
+          <!-- This machine's Remote Control dot (+ device sync); hidden until a relay is set up. -->
+          <RemoteIndicator />
         </div>
-      </aside>
-    </Transition>
+      </template>
+    </AppSidebar>
 
     <!-- Main content -->
     <main class="flex-1 min-w-0 flex flex-col overflow-hidden">
@@ -1433,17 +1318,15 @@ onMounted(async () => {
         <!-- Split: the session (the routed screen) on the left, any other
              screen on the right. A click in a half focuses it, so keyboard
              shortcuts act there. -->
-        <div ref="splitRef" class="split-host flex h-full min-h-0" :class="{ 'is-split': tabsStore.isSplit }">
-          <div
-            data-pane="left"
-            class="h-full min-w-0 flex-1 overflow-auto"
-            :class="tabsStore.isSplit && [
-              'split-pane',
-              tabsStore.focusedPane === 'left' && 'is-focused shadow-[inset_0_2px_0_hsl(var(--primary))]',
-            ]"
-            :style="tabsStore.isSplit ? { flex: `${splitRatio} 1 0`, minWidth: `min(${SPLIT_MIN_LEFT}px, 50%)` } : undefined"
-            @pointerdown.capture="tabsStore.focusedPane = 'left'"
-          >
+        <SplitHost
+          :is-split="tabsStore.isSplit"
+          :focused="tabsStore.focusedPane"
+          :ratio="tabsStore.ratio"
+          :resize-label="t('surfaces.tabs.resizeSplit')"
+          @focus="tabsStore.focusedPane = $event"
+          @set-ratio="(r, total) => tabsStore.setRatio(r, total)"
+        >
+          <template #left>
             <ErrorBoundary :reset-key="route.fullPath">
               <RouterView v-slot="{ Component }">
                 <KeepAlive :include="CACHED_VIEWS" :max="8">
@@ -1463,37 +1346,10 @@ onMounted(async () => {
                 </KeepAlive>
               </Teleport>
             </template>
-          </div>
-          <!-- Drag to resize, ←/→ (⇧ for big steps), double-click or Enter = 50/50. -->
-          <div
-            v-if="tabsStore.isSplit"
-            class="split-divider"
-            :class="{ 'is-dragging': dragRatio != null }"
-            role="separator"
-            aria-orientation="vertical"
-            tabindex="0"
-            :aria-valuenow="Math.round(splitRatio * 100)"
-            aria-valuemin="0"
-            aria-valuemax="100"
-            :aria-label="t('surfaces.tabs.resizeSplit')"
-            :title="t('surfaces.tabs.resizeSplit')"
-            @pointerdown="startDividerDrag"
-            @dblclick="resetSplitRatio"
-            @keydown="onDividerKey"
-          />
+          </template>
           <!-- Always in the DOM (hidden when not split): the teleport target of
                the split tab's host. -->
-          <section
-            v-show="tabsStore.isSplit"
-            data-pane="right"
-            class="flex h-full min-w-0 flex-1 flex-col"
-            :class="tabsStore.isSplit && [
-              'split-pane',
-              tabsStore.focusedPane === 'right' && 'is-focused shadow-[inset_0_2px_0_hsl(var(--primary))]',
-            ]"
-            :style="tabsStore.isSplit ? { flex: `${1 - splitRatio} 1 0`, minWidth: `min(${SPLIT_MIN_RIGHT}px, 50%)` } : undefined"
-            @pointerdown.capture="tabsStore.focusedPane = 'right'"
-          >
+          <template #right>
             <div v-show="rightEntry?.type === 'surface'" id="devdy-split-body" class="min-h-0 flex-1 overflow-auto" />
             <div v-if="rightLocation" class="min-h-0 flex-1 overflow-auto">
               <ErrorBoundary :reset-key="rightLocation">
@@ -1507,25 +1363,15 @@ onMounted(async () => {
               <Columns2 class="h-6 w-6 text-subtle-foreground" :stroke-width="1.5" />
               <p class="max-w-xs text-sm text-muted-foreground">{{ t('surfaces.tabs.rightEmpty') }}</p>
             </div>
-          </section>
-        </div>
+          </template>
+        </SplitHost>
       </div>
     </main>
     </div>
 
     <!-- Focus mode (⌘.): the chrome is gone, so a faint pill at the top is the
          way back (also ⌘. and Esc). -->
-    <div
-      v-if="uiLayout.focusMode"
-      class="focus-pill fixed left-1/2 top-2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full border border-border/70 bg-card py-1 pl-3 pr-1 text-meta text-muted-foreground shadow-lg"
-    >
-      <span>{{ t('listPane.focus') }}</span>
-      <Button variant="outline" size="xs" @click="uiLayout.focusMode = false">
-        <Minimize2 class="h-3 w-3" :stroke-width="2" />
-        {{ t('listPane.exitFocus') }}
-        <kbd class="ml-0.5 font-mono text-2xs opacity-70">{{ IS_MAC ? '⌘.' : 'Ctrl+.' }}</kbd>
-      </Button>
-    </div>
+    <FocusModePill v-if="uiLayout.focusMode" :shortcut="IS_MAC ? '⌘.' : 'Ctrl+.'" @exit="uiLayout.focusMode = false" />
 
     <!-- Headless: fires native OS notifications for runs awaiting input while the
          app is backgrounded; the in-app signal is the History attention icon. -->
@@ -1565,119 +1411,3 @@ onMounted(async () => {
     <ImageCompareHost />
   </div>
 </template>
-
-<style scoped>
-/* Sidebar collapse/expand. Width is set here rather than as a Tailwind class so
-   the transition classes below can override it without a specificity fight. */
-.app-sidebar {
-  width: 220px;
-}
-
-.app-sidebar-inner {
-  width: 220px;
-  transition: width 180ms ease;
-}
-
-/* Split view: icons only, labels in the rows' tooltips, counts as corner pips. */
-.app-sidebar.is-compact,
-.app-sidebar.is-compact .app-sidebar-inner {
-  width: 52px;
-}
-.app-sidebar {
-  transition: width 180ms ease;
-}
-.app-sidebar.is-compact nav :is(a, button) {
-  justify-content: center;
-  padding-left: 0;
-  padding-right: 0;
-}
-.app-sidebar.is-compact .nav-label {
-  display: none;
-}
-.app-sidebar.is-compact .nav-badge {
-  position: absolute;
-  top: 1px;
-  right: 3px;
-  height: 15px;
-  min-width: 15px;
-  font-size: 10px;
-}
-
-.sidebar-enter-active,
-.sidebar-leave-active {
-  transition: width 180ms ease, opacity 180ms ease;
-}
-
-/* Split divider: a wide grab area around a 1px line, with a grip in the middle. */
-.split-divider {
-  position: relative;
-  flex-shrink: 0;
-  width: 7px;
-  margin: 0 -3px;
-  z-index: 5;
-  cursor: col-resize;
-  touch-action: none;
-  outline: none;
-}
-.split-divider::before {
-  content: '';
-  position: absolute;
-  inset: 0 3px;
-  background: hsl(var(--border) / 0.6);
-  transition: background-color 120ms ease;
-}
-.split-divider::after {
-  content: '';
-  position: absolute;
-  top: 50%;
-  left: 1px;
-  width: 5px;
-  height: 28px;
-  margin-top: -14px;
-  border-radius: 9999px;
-  background: hsl(var(--muted-foreground) / 0.35);
-  opacity: 0;
-  transition: opacity 120ms ease;
-}
-.split-divider:hover::before,
-.split-divider:focus-visible::before,
-.split-divider.is-dragging::before {
-  inset: 0 2px;
-  background: hsl(var(--primary));
-}
-.split-divider:hover::after,
-.split-divider:focus-visible::after,
-.split-divider.is-dragging::after {
-  opacity: 1;
-}
-
-.sidebar-enter-from,
-.sidebar-leave-to {
-  width: 0;
-  /* The border would otherwise linger as a 1px line at the very end. */
-  border-right-width: 0;
-  opacity: 0;
-}
-
-/* Faint until reached for, so it doesn't sit on the content. */
-.focus-pill {
-  opacity: 0.4;
-  transition: opacity 150ms ease;
-}
-.focus-pill:hover,
-.focus-pill:focus-within {
-  opacity: 1;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .focus-pill {
-    transition: none;
-  }
-  .sidebar-enter-active,
-  .sidebar-leave-active,
-  .app-sidebar,
-  .app-sidebar-inner {
-    transition: none;
-  }
-}
-</style>

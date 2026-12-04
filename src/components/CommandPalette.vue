@@ -5,9 +5,10 @@
 //  - 'project': pick a project to start a new session in (File → New Session
 //    away from a project screen); emits `new-session` with the project id.
 // Opened from the title-bar search button and the View / Go menu items (whose
-// accelerators are the shortcuts — see lib/appMenu). Matching and ranking live
-// in lib/paletteSearch (accent-insensitive, so "lich" finds "Lịch").
-import { computed, nextTick, ref, watch, type Component } from 'vue'
+// accelerators are the shortcuts — see lib/appMenu). This container builds the
+// items from the stores; the dialog, matching and keyboard are
+// shell/CommandPaletteDialog (shared with the Remote Control web client).
+import { computed, ref, watch } from 'vue'
 import { entryIcon, entryLabel as tabEntryLabel } from '@/lib/tabMeta'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
@@ -19,12 +20,12 @@ import {
   MessageSquare,
   PanelRightClose,
   Plus,
-  Search,
   Settings,
   StickyNote,
   X,
 } from 'lucide-vue-next'
-import { Modal } from '@/components/ui'
+import CommandPaletteDialog from '@/components/shell/CommandPaletteDialog.vue'
+import type { PaletteGroupId, PaletteItem, PaletteMode, PaletteSessionState } from '@/components/shell/palette'
 import { useWorkspaceTabsStore, tabEntryKey, type TabEntry } from '@/stores/workspaceTabs'
 import { useProjectsStore } from '@/stores/projects'
 import { runActivityAt, useRunsStore, type RunRecord } from '@/stores/runs'
@@ -32,7 +33,6 @@ import { useLiveRunsStore } from '@/stores/liveRuns'
 import { NAV_ROUTES } from '@/lib/navigation'
 import { SURFACE_META } from '@/lib/surfaceMeta'
 import { IS_MAC, triggerMenuAction } from '@/lib/appMenu'
-import { rankItems } from '@/lib/paletteSearch'
 import { focusSessionWindow } from '@/lib/sessionWindow'
 import {
   closeEntry,
@@ -43,7 +43,7 @@ import {
   toggleSplit,
 } from '@/lib/tabActions'
 
-export type PaletteMode = 'all' | 'quick' | 'project'
+export type { PaletteMode }
 
 const props = defineProps<{ mode: PaletteMode | null }>()
 const emit = defineEmits<{ 'update:mode': [value: PaletteMode | null]; 'new-session': [projectId: string] }>()
@@ -55,23 +55,8 @@ const projectsStore = useProjectsStore()
 const runsStore = useRunsStore()
 const live = useLiveRunsStore()
 
-type GroupId = 'tabs' | 'sessions' | 'files' | 'screens' | 'actions' | 'projects'
-type SessionState = 'running' | 'pending' | 'idle'
-
-interface PaletteItem {
-  key: string
-  group: GroupId
-  label: string
-  /** Secondary text after the label (project, folder…); also searched. */
-  detail?: string
-  keywords?: string[]
-  icon?: Component
-  /** Live status dot, for sessions. */
-  state?: SessionState
-  /** Shortcut hint on the right (⌘1…). */
-  shortcut?: string
-  run: () => unknown
-}
+type GroupId = PaletteGroupId
+type SessionState = PaletteSessionState
 
 const GROUP_ORDER: Record<PaletteMode, GroupId[]> = {
   all: ['tabs', 'sessions', 'screens', 'actions'],
@@ -85,13 +70,6 @@ const IDLE_SESSIONS = 8
 const MOD = IS_MAC ? '⌘' : 'Ctrl+'
 
 const query = ref('')
-const active = ref(0)
-const inputRef = ref<HTMLInputElement | null>(null)
-const listRef = ref<HTMLElement | null>(null)
-
-function close() {
-  emit('update:mode', null)
-}
 
 // --- Items -------------------------------------------------------------------
 
@@ -288,25 +266,6 @@ const items = computed<PaletteItem[]>(() => {
     : [...tabs, ...sessions, ...screenItems(), ...actionItems()]
 })
 
-const results = computed(() =>
-  props.mode
-    ? rankItems(
-        items.value.map((i) => ({ ...i, keywords: [...(i.keywords ?? []), ...(i.detail ? [i.detail] : [])] })),
-        query.value,
-        GROUP_ORDER[props.mode],
-      )
-    : [],
-)
-
-/** Index of the first result of each group, for the group headings. */
-const groupStarts = computed(() => {
-  const starts = new Set<number>()
-  results.value.forEach((r, i) => {
-    if (i === 0 || results.value[i - 1].group !== r.group) starts.add(i)
-  })
-  return starts
-})
-
 // --- Loading sessions ----------------------------------------------------------
 // `runMeta` only holds the projects this window has opened; fill it for every
 // project (one local `list_runs` each) when the palette opens, at most every 30s.
@@ -325,161 +284,28 @@ async function loadSessions() {
   }
 }
 
-// --- Open / keyboard -------------------------------------------------------------
+// --- Open ------------------------------------------------------------------------
 
 watch(
   () => props.mode,
-  async (mode, prev) => {
+  (mode) => {
     if (!mode) return
-    if (mode !== prev) {
-      query.value = ''
-      active.value = 0
-    }
     if (mode === 'project') {
       if (projectsStore.projects.length === 0) void projectsStore.fetchProjects().catch(() => {})
     } else {
       void loadSessions()
     }
-    await nextTick()
-    inputRef.value?.focus()
-    inputRef.value?.select()
   },
 )
-
-watch(query, () => {
-  active.value = 0
-})
-
-watch(results, (list) => {
-  if (active.value >= list.length) active.value = Math.max(0, list.length - 1)
-})
-
-watch(active, async (i) => {
-  await nextTick()
-  listRef.value?.querySelector<HTMLElement>(`[data-index="${i}"]`)?.scrollIntoView({ block: 'nearest' })
-})
-
-function pick(item: PaletteItem | undefined) {
-  if (!item) return
-  close()
-  void Promise.resolve(item.run()).catch(() => {})
-}
-
-function onKeydown(e: KeyboardEvent) {
-  if (e.isComposing) return
-  const n = results.value.length
-  if (e.key === 'ArrowDown') {
-    e.preventDefault()
-    if (n) active.value = (active.value + 1) % n
-  } else if (e.key === 'ArrowUp') {
-    e.preventDefault()
-    if (n) active.value = (active.value - 1 + n) % n
-  } else if (e.key === 'Enter') {
-    e.preventDefault()
-    pick(results.value[active.value])
-  } else if (e.key === 'Escape') {
-    // Handled here rather than by Modal's window listener so the key doesn't
-    // also reach the screen underneath.
-    e.preventDefault()
-    e.stopPropagation()
-    close()
-  }
-}
-
-const STATE_DOT: Record<SessionState, string> = {
-  pending: 'bg-warning',
-  running: 'bg-primary',
-  idle: 'bg-muted-foreground/40',
-}
 </script>
 
 <template>
-  <Modal :open="mode !== null" size="lg" hide-header @close="close">
-    <div class="flex flex-col">
-      <div class="flex items-center gap-2 border-b border-border px-3 h-11">
-        <Search class="h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-        <input
-          ref="inputRef"
-          v-model="query"
-          type="text"
-          class="flex-1 min-w-0 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
-          :placeholder="
-            mode === 'quick'
-              ? t('palette.quickPlaceholder')
-              : mode === 'project'
-                ? t('palette.projectPlaceholder')
-                : t('palette.placeholder')
-          "
-          :aria-label="t('palette.open')"
-          role="combobox"
-          aria-autocomplete="list"
-          aria-controls="command-palette-list"
-          :aria-expanded="true"
-          :aria-activedescendant="results.length ? `command-palette-item-${active}` : undefined"
-          spellcheck="false"
-          autocomplete="off"
-          @keydown="onKeydown"
-        />
-        <span v-if="loadingSessions" class="text-meta text-muted-foreground shrink-0">
-          {{ t('palette.loadingSessions') }}
-        </span>
-      </div>
-
-      <div
-        id="command-palette-list"
-        ref="listRef"
-        role="listbox"
-        class="h-[min(60vh,420px)] overflow-y-auto py-1"
-      >
-        <p v-if="results.length === 0" class="px-3 py-6 text-center text-xs text-muted-foreground">
-          {{ t('palette.empty') }}
-        </p>
-        <template v-for="(item, index) in results" :key="item.key">
-          <div
-            v-if="groupStarts.has(index)"
-            class="px-3 pt-2.5 pb-1 text-2xs font-medium uppercase tracking-wide text-muted-foreground"
-          >
-            {{ t(`palette.groups.${item.group}`) }}
-          </div>
-          <button
-            :id="`command-palette-item-${index}`"
-            type="button"
-            role="option"
-            :aria-selected="index === active"
-            :data-index="index"
-            class="flex w-full items-center gap-2.5 h-8 px-3 text-left cursor-pointer"
-            :class="index === active ? 'bg-primary/15 text-foreground' : 'text-foreground/90'"
-            @mousedown.prevent
-            @mousemove="active = index"
-            @click="pick(item)"
-          >
-            <span v-if="item.state" class="relative flex h-2 w-2 shrink-0">
-              <span
-                v-if="item.state === 'running'"
-                class="absolute inline-flex h-full w-full rounded-full bg-primary opacity-60 animate-ping"
-              />
-              <span class="relative inline-flex h-2 w-2 rounded-full" :class="STATE_DOT[item.state]" />
-            </span>
-            <component
-              :is="item.icon"
-              v-if="item.icon"
-              class="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-              :stroke-width="1.75"
-            />
-            <span class="truncate text-body">{{ item.label }}</span>
-            <span v-if="item.detail" class="truncate text-meta text-muted-foreground min-w-0">{{ item.detail }}</span>
-            <span v-if="item.shortcut" class="ml-auto shrink-0 pl-2 text-2xs text-muted-foreground">
-              {{ item.shortcut }}
-            </span>
-          </button>
-        </template>
-      </div>
-
-      <div class="flex items-center gap-3 border-t border-border px-3 py-1.5 text-2xs text-muted-foreground">
-        <span>↑↓ {{ t('palette.hint.navigate') }}</span>
-        <span>↵ {{ t('palette.hint.open') }}</span>
-        <span>Esc {{ t('palette.hint.close') }}</span>
-      </div>
-    </div>
-  </Modal>
+  <CommandPaletteDialog
+    v-model:query="query"
+    :mode="mode"
+    :items="items"
+    :group-order="GROUP_ORDER"
+    :loading="loadingSessions"
+    @update:mode="emit('update:mode', $event)"
+  />
 </template>
