@@ -170,6 +170,7 @@ defineExpose({
     :class="isReading(front) ? 'w-[600px]' : 'w-[420px]'"
     role="region"
     :aria-label="t('permission.inline.regionLabel')"
+    data-permission-stack
   >
     <!-- Requests not on screen: beyond the visible limit, or hidden by the user. -->
     <div v-if="hidden.length" class="pointer-events-auto flex flex-col items-end gap-1">

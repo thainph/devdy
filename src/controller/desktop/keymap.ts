@@ -16,6 +16,14 @@ export function isMacPlatform(): boolean {
 
 export type WebCommandHandler = (command: WebCommand) => void
 
+/** A dialog or menu that owns the keyboard is open. The pending-request cards
+ * in the corner (`data-permission-stack`) are not modal: they wait while the
+ * user keeps working, so they never count. */
+export function modalOpen(menus = false): boolean {
+  const sel = menus ? '[role="dialog"], [role="menu"]' : '[role="dialog"]'
+  return [...document.querySelectorAll(sel)].some((el) => !el.closest('[data-permission-stack]'))
+}
+
 /** Listen for the shell's shortcuts on `window`. Returns the unbind function. */
 export function installKeymap(handle: WebCommandHandler, mac = isMacPlatform()): () => void {
   const onKeydown = (e: KeyboardEvent) => {
@@ -36,7 +44,7 @@ export function installKeymap(handle: WebCommandHandler, mac = isMacPlatform()):
     )
     if (!command) return
     // ⌥ alone types characters: leave it to a field, and to an open dialog.
-    const ctx = { typing: isEditableTarget(e.target), dialogOpen: !!document.querySelector('[role="dialog"]') }
+    const ctx = { typing: isEditableTarget(e.target), dialogOpen: modalOpen() }
     if (!webShortcutApplies(command, ctx)) return
     e.preventDefault()
     handle(command)

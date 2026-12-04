@@ -32,7 +32,7 @@ import type { WebCommand } from '@/lib/shortcutsWeb'
 import { useUILayoutStore } from '@/stores/uiLayout'
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
 import { useControllerSession } from '../session'
-import { installKeymap, isEditableTarget, isMacPlatform } from './keymap'
+import { installKeymap, isEditableTarget, isMacPlatform, modalOpen } from './keymap'
 import PermissionCorner from './PermissionCorner.vue'
 import { useShellNav } from './shellNav'
 import { createShellSource, type ProjectLiveState } from './sources/shell'
@@ -207,7 +207,7 @@ const offKeymap = installKeymap(onCommand, mac)
 function onFocusEscape(e: KeyboardEvent): void {
   if (e.key !== 'Escape' || !ui.focusMode || e.defaultPrevented) return
   if (isEditableTarget(e.target)) return
-  if (document.querySelector('[role="dialog"], [role="menu"]')) return
+  if (modalOpen(true)) return
   ui.focusMode = false
 }
 window.addEventListener('keydown', onFocusEscape)
