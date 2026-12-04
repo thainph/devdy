@@ -242,6 +242,47 @@ test('Todos: 🚀 Start with AI starts a session on the todo and opens it', asyn
   await expect(page.locator('[data-pane="left"] [data-pane-key="run"]')).toBeVisible()
 })
 
+test('Todos: Start with AI on a todo without a project asks for one, files it there, then starts', async ({ page }) => {
+  await open(page, '#/todos')
+  const pane = todosPane(page)
+  await row(pane, 'Answer the vendor email').click()
+  await pane.getByRole('button', { name: 'Start with AI' }).click()
+  const dlg = page.getByRole('dialog', { name: 'Pick a project' })
+  await expect(dlg).toBeVisible()
+  const start = dlg.getByRole('button', { name: 'Start with AI' })
+  await expect(start).toBeDisabled()
+  expect(await sentOf(page, 'todo_start_ai')).toHaveLength(0)
+
+  // Cancel starts nothing.
+  await dlg.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dlg).toHaveCount(0)
+  await pane.getByRole('button', { name: 'Start with AI' }).click()
+
+  await dlg.getByRole('button', { name: 'No project' }).click()
+  await page.getByRole('option', { name: 'demo-app' }).click()
+  await start.click()
+  await expect(dlg).toHaveCount(0)
+  await expect.poll(async () => (await sentOf(page, 'todo_start_ai'))[0]?.item_id).toBe('todo-late2')
+  const actions = (await sent(page)).map((c) => c.action).filter((a) => a === 'todo_update' || a === 'todo_start_ai')
+  expect(actions, 'filed under the project first').toEqual(['todo_update', 'todo_start_ai'])
+  const [move] = await sentOf(page, 'todo_update')
+  expect(move).toMatchObject({ item_id: 'todo-late2', patch: { project_id: 'proj-demo' } })
+  await expect(page.locator('[data-pane="left"] [data-pane-key="run"]')).toBeVisible()
+})
+
+test('Todos: a Host "project_required" answer opens the project picker too', async ({ page }) => {
+  await open(page, '#/todos')
+  await page.evaluate(() => {
+    ;(window as unknown as { __controllerFake: { refuse: Record<string, string> } }).__controllerFake.refuse.todo_start_ai =
+      'project_required'
+  })
+  const pane = todosPane(page)
+  await row(pane, 'Tidy the README').click()
+  await pane.getByRole('button', { name: 'Start with AI' }).click()
+  await expect(page.getByRole('dialog', { name: 'Pick a project' })).toBeVisible()
+  await expect(page.getByText('Pick a project for this todo first.')).toHaveCount(0)
+})
+
 test('Todos: Start with AI is hidden on an older Host', async ({ page }) => {
   await open(page, '#/todos', '&dropFeatures=focus_ai')
   const pane = todosPane(page)

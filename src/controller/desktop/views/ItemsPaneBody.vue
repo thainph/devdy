@@ -45,6 +45,7 @@ import ItemSidebar from '@/components/items/ItemSidebar.vue'
 import ItemHeader from '@/components/items/ItemHeader.vue'
 import ItemBody from '@/components/items/ItemBody.vue'
 import ItemCreatePaneView, { type ItemCreateInput } from '@/components/items/ItemCreatePaneView.vue'
+import FocusAiPickProjectDialog from '@/components/focus/FocusAiPickProjectDialog.vue'
 import { useQuickCapture } from '@/composables/useQuickCapture'
 import { linkReference } from '@/lib/linkReference'
 import { firstLine } from '@/lib/itemText'
@@ -399,19 +400,40 @@ function newSession() {
 
 // ── 🚀 Start with AI ────────────────────────────────────────────────────────
 // A session working on the todo (host feature `focus_ai`), then opened. A
-// todo without a project asks for one first: the header's picker is right there.
+// todo without a project asks for one first, as on the desktop
+// (FocusAiPickProjectDialog): it is filed under the picked one, then started.
 
 const ai = useWebFocusAi()
+/** The todo waiting for a project before its session starts. */
+const pickProjectFor = ref<string | null>(null)
+
 async function startWithAi() {
   const it = listedTodo.value
   if (!it) return
-  const projectId = it.project_id
-  if (!projectId) {
-    toast.info(t('focus.ai.errors.project_required'))
+  if (!it.project_id) {
+    pickProjectFor.value = it.id
     return
   }
-  const runId = await ai.startWithAi(it.id)
+  await startIn(it.id, it.project_id)
+}
+
+async function startIn(todoId: string, projectId: string) {
+  const runId = await ai.startWithAi(todoId, { onProjectRequired: () => (pickProjectFor.value = todoId) })
   if (runId) emit('open-session', runId, projectId)
+}
+
+/** The picker's answer: file the todo under `projectId`, then start. */
+async function startInProject(projectId: string) {
+  const todoId = pickProjectFor.value
+  pickProjectFor.value = null
+  const base = todoId ? dataStore.state.todos?.find((x) => x.id === todoId) : null
+  if (!todoId || !base) return
+  const outcome = await dataStore.saveTodoAck(todoSave(base, { projectId }))
+  if (!outcome.ok) {
+    toast.error(outcome.code === 'run_active' ? t('item.moveBusy') : failed())
+    return
+  }
+  await startIn(todoId, projectId)
 }
 
 // ── Body links ──────────────────────────────────────────────────────────────
@@ -679,6 +701,14 @@ watch(
       v-else
       :icon="isNote ? StickyNote : ListTodo"
       :text="isNote ? t('item.noSelectionNote') : t('item.noSelectionTodo')"
+    />
+
+    <FocusAiPickProjectDialog
+      v-if="!isNote"
+      :open="!!pickProjectFor"
+      :options="pickerOptions"
+      @close="pickProjectFor = null"
+      @confirm="startInProject"
     />
   </div>
 </template>

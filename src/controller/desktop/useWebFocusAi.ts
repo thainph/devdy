@@ -53,8 +53,10 @@ export function useWebFocusAi() {
   /** One id per todo being started: a re-send after a lost ack starts it once. */
   const startIds = new Map<string, string>()
 
-  /** Start a session on the todo; resolves to its run id (toasts on failure). */
-  function startWithAi(todoId: string): Promise<string | null> {
+  /** Start a session on the todo; resolves to its run id (toasts on failure).
+   * `onProjectRequired`: the Host found it without a project (filed elsewhere
+   * meanwhile) — the caller asks for one instead of the error toast. */
+  function startWithAi(todoId: string, opts: { onProjectRequired?: () => void } = {}): Promise<string | null> {
     let id = startIds.get(todoId)
     if (!id) startIds.set(todoId, (id = newId()))
     return new Promise((resolve) => {
@@ -67,7 +69,8 @@ export function useWebFocusAi() {
         }
         // Refused (not lost): the next press is a new request.
         if (reason !== 'host_ack_timeout') startIds.delete(todoId)
-        fail(new WebAiError(reason ?? 'failed'))
+        if (reason === 'project_required' && opts.onProjectRequired) opts.onProjectRequired()
+        else fail(new WebAiError(reason ?? 'failed'))
         resolve(null)
       })
       if (!sent) {
