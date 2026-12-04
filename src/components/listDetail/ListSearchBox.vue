@@ -23,7 +23,7 @@ import { Button, DropdownMenu } from '@/components/ui'
 import { cn } from '@/lib/utils'
 import { controlHeight, fieldBase } from '@/components/ui/controlStyles'
 import { useFindShortcut } from '@/composables/useFindShortcut'
-import { IS_MAC } from '@/lib/appMenu'
+import { IS_MAC } from '@/lib/platformFlag'
 
 const props = withDefaults(
   defineProps<{

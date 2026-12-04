@@ -22,7 +22,7 @@ import { Check, Copy, LockKeyhole, Pencil, Rocket, X } from 'lucide-vue-next'
 import { Button, DatePicker, DropdownItem } from '@/components/ui'
 import InlineRenameInput from '@/components/InlineRenameInput.vue'
 import LinkedSessionsMenu from '@/components/sessions/LinkedSessionsMenu.vue'
-import ProjectSelect from '@/components/ProjectSelect.vue'
+import ProjectSelectPure from '@/components/ProjectSelectPure.vue'
 import DetailActionsMenu from '@/components/sessions/DetailActionsMenu.vue'
 import { useSessionText } from '@/composables/useSessionText'
 import { firstLine, relativeAge } from '@/lib/itemText'
@@ -31,6 +31,7 @@ import { daysUntil, dueStatus, localYmd } from '@/lib/todoDue'
 import type { SessionLink } from '@/lib/sessionLinks'
 import type { Note } from '@/stores/notes'
 import type { Todo } from '@/stores/todos'
+import type { ProjectOption } from '@/lib/projectOptions'
 
 const props = defineProps<{
   kind: 'note' | 'todo'
@@ -47,6 +48,8 @@ const props = defineProps<{
   canMakeSecret?: boolean
   /** An open todo can start an AI session working on it ("Start with AI"). */
   canStartWithAi?: boolean
+  /** Pre-computed project options for the header picker; absent = no picker. */
+  projectOptions?: ProjectOption[]
 }>()
 
 const emit = defineEmits<{
@@ -165,9 +168,10 @@ const newSessionLabel = computed(() =>
       </p>
       <div class="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
         <!-- The project, like a Slack thread's; it decides what can be linked. -->
-        <div class="w-[11rem] min-w-[5.5rem] shrink">
-          <ProjectSelect
+        <div v-if="projectOptions !== undefined" class="w-[11rem] min-w-[5.5rem] shrink">
+          <ProjectSelectPure
             :model-value="item.project_id"
+            :options="projectOptions"
             variant="outline"
             size="sm"
             @update:model-value="emit('setProject', $event)"

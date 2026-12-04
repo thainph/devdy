@@ -23,7 +23,7 @@ import { useI18n } from 'vue-i18n'
 import { MoreHorizontal, PanelLeftClose, Plus, X } from 'lucide-vue-next'
 import { Button, DropdownItem, DropdownMenu, DropdownSeparator, SplitButton } from '@/components/ui'
 import { useListPane } from '@/composables/useListPane'
-import { IS_MAC } from '@/lib/appMenu'
+import { IS_MAC } from '@/lib/platformFlag'
 import ListMenuLabel from './ListMenuLabel.vue'
 
 const props = defineProps<{

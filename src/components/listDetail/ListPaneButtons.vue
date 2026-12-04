@@ -10,7 +10,7 @@ import { useI18n } from 'vue-i18n'
 import { List, PanelLeftClose, PanelLeftOpen, X } from 'lucide-vue-next'
 import { Button } from '@/components/ui'
 import { useListPane } from '@/composables/useListPane'
-import { IS_MAC } from '@/lib/appMenu'
+import { IS_MAC } from '@/lib/platformFlag'
 
 defineProps<{ mode: 'hide' | 'show' }>()
 

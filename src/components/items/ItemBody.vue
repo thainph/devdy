@@ -13,15 +13,19 @@ import { useI18n } from 'vue-i18n'
 import { Input, Textarea } from '@/components/ui'
 import { useMarkdown } from '@/lib/markdown'
 import { useToast } from '@/composables/useToast'
-import { useMarkdownLinks } from '@/composables/useMarkdownLinks'
-import { useNotesStore, type Note } from '@/stores/notes'
-import { useTodosStore, type Todo } from '@/stores/todos'
+import { usePlatform } from '@/lib/platform'
+import type { Note } from '@/stores/notes'
+import type { Todo } from '@/stores/todos'
 
 const props = defineProps<{
   kind: 'note' | 'todo'
   item: Note | Todo
   /** false renders the item as it reads; true renders the fields. */
   editing: boolean
+  /** Save callback: returns null on success, or an error string. */
+  saveFn: (title: string, content: string) => Promise<string | null>
+  /** Override link-click handling; absent = default platform behaviour. */
+  onBodyLinkClick?: (e: MouseEvent) => void
 }>()
 
 const emit = defineEmits<{
@@ -33,10 +37,8 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const { toast } = useToast()
-const notes = useNotesStore()
-const todos = useTodosStore()
+const platform = usePlatform()
 const { renderText, loadMarkdown } = useMarkdown()
-const { onLinkClick } = useMarkdownLinks(() => props.item.project_id)
 
 const isNote = computed(() => props.kind === 'note')
 
@@ -86,15 +88,10 @@ async function save() {
     return
   }
   saving.value = true
-  // The stores swallow write errors (rolled back + `error` set): clear it first
-  // so a failed save keeps the fields open instead of dropping the draft.
-  const store = isNote.value ? notes : todos
-  store.error = null
   try {
-    if (isNote.value) await notes.update(props.item.id, title.value, content.value)
-    else await todos.update(props.item.id, content.value)
-    if (store.error) {
-      toast.error(t('item.saveFailed', { error: store.error }))
+    const err = await props.saveFn(title.value, content.value)
+    if (err) {
+      toast.error(t('item.saveFailed', { error: err }))
       return
     }
     emit('saved')
@@ -112,6 +109,18 @@ function onKeydown(e: KeyboardEvent) {
     e.preventDefault()
     emit('cancel')
   }
+}
+
+function handleLinkClick(e: MouseEvent) {
+  if (props.onBodyLinkClick) {
+    props.onBodyLinkClick(e)
+    return
+  }
+  const anchor = (e.target as HTMLElement).closest('a') as HTMLAnchorElement | null
+  if (!anchor) return
+  e.preventDefault()
+  const href = anchor.getAttribute('href') ?? ''
+  if (/^(https?:|mailto:)/i.test(href)) platform.openExternal(href)
 }
 
 // Another item starts clean; entering the fields starts from what is stored.
@@ -169,7 +178,7 @@ defineExpose({ canSave, dirty, saving, save, reset, focus, draftText })
       v-if="storedContent.trim()"
       class="markdown-output text-sm"
       :class="done ? 'opacity-60 line-through decoration-muted-foreground/60' : ''"
-      @click="onLinkClick"
+      @click="handleLinkClick"
       v-html="renderText(storedContent)"
     />
     <p v-else class="text-sm italic text-muted-foreground">{{ t('item.empty') }}</p>

@@ -54,7 +54,7 @@ import {
   type ItemStatusFilter,
 } from '@/lib/itemListView'
 import { formatFullDate } from '@/lib/slackThreadUtils'
-import { IS_MAC } from '@/lib/appMenu'
+import { IS_MAC } from '@/lib/platformFlag'
 import type { ItemRow } from './itemRow'
 import { rowClass, rowListClass, rowSubClass, rowTitleClass } from '@/components/listDetail/rowStyles'
 
