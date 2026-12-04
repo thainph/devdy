@@ -75,7 +75,7 @@ test('Add Project: a typed folder, the desktop dialog, then the new project', as
   await path.fill('/etc')
   await dialog(page).getByRole('button', { name: 'Continue' }).click()
   await expect(dialog(page).getByRole('alert')).toHaveText(
-    "That folder can't be added from here. It must be an existing git repository inside the Host user's home folder, not a hidden folder or ~/Library. Add other folders in the Devdy desktop app.",
+    "That folder can't be added from here. It must be inside the Host user's home folder, not a hidden folder or ~/Library, and be a git repository or hold one in a direct subfolder. Add other folders in the Devdy desktop app.",
   )
   await page.evaluate(() => {
     delete (window as unknown as { __controllerFake: Fake }).__controllerFake.refuse.project_detect

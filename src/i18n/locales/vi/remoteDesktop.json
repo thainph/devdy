@@ -20,7 +20,7 @@
     "addOnDesktop": "Hãy thêm trong ứng dụng Devdy trên máy tính.",
     "settingsOnDesktop": "Ở đây chỉ bật/tắt được theo từng dự án. Các cài đặt dự án khác chỉnh trong ứng dụng Devdy trên máy tính.",
     "pathPlaceholder": "~/Workspace/my-app",
-    "pathHint": "Một git repository trên máy host, nằm trong thư mục home (không phải thư mục ẩn hay thư mục hệ thống). Thư mục khác hãy thêm trong ứng dụng Devdy trên máy tính.",
+    "pathHint": "Một git repository trên máy host (hoặc thư mục có thư mục con trực tiếp là repository), nằm trong thư mục home, không phải thư mục ẩn hay thư mục hệ thống. Thư mục khác hãy thêm trong ứng dụng Devdy trên máy tính.",
     "continue": "Tiếp tục",
     "errors": {
       "path_invalid": "Nhập đường dẫn thư mục đầy đủ (vd. ~/Workspace/my-app), không có phần . hay ..",
@@ -32,7 +32,7 @@
       "desktop_unavailable": "Cửa sổ Devdy trên máy tính không phản hồi. Hãy mở Devdy trên máy host rồi thử lại.",
       "not_found": "Mục này không còn trên máy host.",
       "failed": "Máy host không lưu được thay đổi này.",
-      "path_refused": "Không thêm được thư mục này từ đây. Thư mục phải là một git repository có sẵn, nằm trong thư mục home của máy host, không phải thư mục ẩn hay ~/Library. Thư mục khác hãy thêm trong ứng dụng Devdy trên máy tính.",
+      "path_refused": "Không thêm được thư mục này từ đây. Thư mục phải nằm trong thư mục home của máy host, không phải thư mục ẩn hay ~/Library, và là một git repository hoặc có repository ở thư mục con trực tiếp. Thư mục khác hãy thêm trong ứng dụng Devdy trên máy tính.",
       "desktop_only": "Chỉ làm được trong ứng dụng Devdy trên máy tính."
     },
     "setupCmdOnDesktop": "Lệnh setup chạy trên máy host mỗi khi tạo worktree mới, nên chỉ đổi được trong ứng dụng Devdy trên máy tính.",

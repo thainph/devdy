@@ -20,7 +20,7 @@
     "addOnDesktop": "Add one in the Devdy desktop app.",
     "settingsOnDesktop": "Only the per-project switches can be changed here. Everything else in project settings is edited in the Devdy desktop app.",
     "pathPlaceholder": "~/Workspace/my-app",
-    "pathHint": "A git repository on the Host machine, inside its home folder (not a hidden or system folder). Other folders are added in the Devdy desktop app.",
+    "pathHint": "A git repository on the Host machine (or a folder whose direct subfolders are repositories), inside its home folder and not a hidden or system folder. Other folders are added in the Devdy desktop app.",
     "continue": "Continue",
     "errors": {
       "path_invalid": "Enter a full folder path (like ~/Workspace/my-app), without . or .. parts.",
@@ -32,7 +32,7 @@
       "desktop_unavailable": "The Devdy desktop window did not answer. Open Devdy on the Host and try again.",
       "not_found": "That item no longer exists on the Host.",
       "failed": "The Host could not save this change.",
-      "path_refused": "That folder can't be added from here. It must be an existing git repository inside the Host user's home folder, not a hidden folder or ~/Library. Add other folders in the Devdy desktop app.",
+      "path_refused": "That folder can't be added from here. It must be inside the Host user's home folder, not a hidden folder or ~/Library, and be a git repository or hold one in a direct subfolder. Add other folders in the Devdy desktop app.",
       "desktop_only": "Only in the Devdy desktop app."
     },
     "setupCmdOnDesktop": "The setup command runs on the Host for every new worktree, so it can only be changed in the Devdy desktop app.",

@@ -9,7 +9,8 @@
 //! Every write goes through the `*_inner` function the desktop command uses.
 //!
 //! A project folder cannot be picked remotely, so `project_detect` /
-//! `project_add` take a typed path, which must be an existing git repository
+//! `project_add` take a typed path, which must be an existing folder holding a
+//! git repository (itself or a direct subfolder),
 //! inside the Host user's home, with no `.` / `..` segments, no hidden folder
 //! and nothing under `~/Library` or a tool's config folder
 //! ([`resolve_project_path`]); every on-disk refusal is the same code.
@@ -234,8 +235,9 @@ pub fn resolve_project_path(raw: &str, home: &Path) -> Result<PathBuf, Refusal> 
 /// A project folder a Controller may work with → its canonical path: an
 /// existing directory strictly inside `home` once symlinks are resolved (both
 /// sides canonical), with no hidden segment below home, not under a
-/// [`DENIED_HOME_DIRS`] folder, and a git repository (`.git` dir or file).
-/// Every failure is [`PATH_REFUSED`].
+/// [`DENIED_HOME_DIRS`] folder, and holding a git repository: itself or one
+/// of its direct subfolders ([`holds_git_repo`], what the desktop's Add
+/// Project detects). Every failure is [`PATH_REFUSED`].
 pub fn check_project_folder(path: &Path, home: &Path) -> Result<PathBuf, Refusal> {
     let canonical = std::fs::canonicalize(path).map_err(|_| PATH_REFUSED)?;
     let home = std::fs::canonicalize(home).map_err(|_| PATH_REFUSED)?;
@@ -250,10 +252,29 @@ pub fn check_project_folder(path: &Path, home: &Path) -> Result<PathBuf, Refusal
     if std::iter::once(first).chain(segments).any(|s| s.starts_with('.')) {
         return Err(PATH_REFUSED);
     }
-    if !canonical.is_dir() || !canonical.join(".git").exists() {
+    if !canonical.is_dir() || !holds_git_repo(&canonical) {
         return Err(PATH_REFUSED);
     }
     Ok(canonical)
+}
+
+/// Most direct subfolders looked at for a repository (a huge folder is not
+/// a project folder anyway).
+const MAX_SUBFOLDERS_SCANNED: usize = 500;
+
+/// `dir` is a git repository (`.git` dir or file), or one of its direct
+/// subfolders is. Only real, non-hidden subfolders count: a symlink to a
+/// repository elsewhere does not make a folder a project.
+fn holds_git_repo(dir: &Path) -> bool {
+    if dir.join(".git").exists() {
+        return true;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    entries.flatten().take(MAX_SUBFOLDERS_SCANNED).any(|e| {
+        !e.file_name().to_string_lossy().starts_with('.')
+            && e.file_type().is_ok_and(|t| t.is_dir())
+            && e.path().join(".git").exists()
+    })
 }
 
 /// A `.` or `..` segment anywhere (`Path::components` would drop an inner `.`).
@@ -875,8 +896,35 @@ mod tests {
     fn fake_home() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("devdy-home-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("work/app/.git")).unwrap();
+        std::fs::create_dir_all(dir.join("work/plain/src")).unwrap();
         std::fs::write(dir.join("work/file.txt"), "x").unwrap();
         dir
+    }
+
+    #[test]
+    fn a_folder_holding_repos_in_its_direct_subfolders_is_a_project_folder() {
+        let home = fake_home();
+        // `work` holds `work/app` (a repo): accepted, as the desktop's detect does.
+        let work = std::fs::canonicalize(home.join("work")).unwrap();
+        assert_eq!(resolve_project_path("~/work", &home), Ok(work));
+        // Only direct subfolders count, and only real, non-hidden ones.
+        std::fs::create_dir_all(home.join("deep/a/b/.git")).unwrap();
+        assert_eq!(resolve_project_path("~/deep", &home), Err(PATH_REFUSED), "two levels down");
+        std::fs::create_dir_all(home.join("dots/.repo/.git")).unwrap();
+        assert_eq!(resolve_project_path("~/dots", &home), Err(PATH_REFUSED), "a hidden subfolder");
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(home.join("links")).unwrap();
+            std::os::unix::fs::symlink(home.join("work/app"), home.join("links/app")).unwrap();
+            assert_eq!(resolve_project_path("~/links", &home), Err(PATH_REFUSED), "a linked repo elsewhere");
+        }
+        // The denylist and hidden rules still win over a repo inside.
+        for dir in ["Library/Code/app", ".config/tools/app", "work/.stash/app"] {
+            std::fs::create_dir_all(home.join(dir).join(".git")).unwrap();
+            let parent = Path::new(dir).parent().unwrap().to_string_lossy().to_string();
+            assert_eq!(resolve_project_path(&format!("~/{parent}"), &home), Err(PATH_REFUSED), "{parent}");
+        }
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
@@ -889,7 +937,7 @@ mod tests {
         // so the answer never tells what exists on the Host.
         assert_eq!(resolve_project_path("~/work/missing", &home), Err(PATH_REFUSED));
         assert_eq!(resolve_project_path("~/work/file.txt", &home), Err(PATH_REFUSED));
-        assert_eq!(resolve_project_path("~/work", &home), Err(PATH_REFUSED), "not a git repo");
+        assert_eq!(resolve_project_path("~/work/plain", &home), Err(PATH_REFUSED), "no repo in or under it");
         // Traversal is refused before touching the disk, even when it lands inside home.
         assert_eq!(resolve_project_path("~/work/app/../app", &home), Err(PATH_INVALID));
         assert_eq!(resolve_project_path("~/./work", &home), Err(PATH_INVALID));

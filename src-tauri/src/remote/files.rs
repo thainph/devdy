@@ -20,8 +20,9 @@
 //! - a regular file with more than one hard link is refused (another name may
 //!   sit outside the project);
 //! - a project-scoped read (a note / todo link, no run) is served only from a
-//!   project folder a Controller could add itself: a git repository inside
-//!   home, not hidden, not under `~/Library` or a tool's config folder;
+//!   project folder a Controller could add itself: inside home, holding a git
+//!   repository (itself or a direct subfolder), not hidden, not under
+//!   `~/Library` or a tool's config folder;
 //! - read-only and bounded: text up to [`TEXT_MAX`] (longer is truncated),
 //!   images up to [`IMAGE_MAX`] as base64, other binaries are named, not sent.
 //!
@@ -562,7 +563,7 @@ async fn project_scope_roots(ctx: &HandlerCtx, project_id: &str) -> Result<Vec<P
 
 /// A project folder (as stored, possibly added on the desktop from anywhere)
 /// as a root for project-scoped reads: only one a Controller could add itself
-/// — a git repository inside home, not hidden, not under `~/Library` or a
+/// — inside home, holding a git repository (itself or a direct subfolder), not hidden, not under `~/Library` or a
 /// tool's config folder ([`crate::remote::projects_admin::check_project_folder`]).
 pub fn project_scope_root(path: &Path, home: &Path) -> Result<PathBuf, RejectReason> {
     crate::remote::projects_admin::check_project_folder(path, home).map_err(|_| RejectReason::NotAllowed)
