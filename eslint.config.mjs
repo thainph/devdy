@@ -43,6 +43,7 @@ const SHARED_IMPORT_BANS = [
       '!@/composables/useQuickCapture',
       '!@/composables/useSessionText',
       '!@/composables/useToast',
+      '!@/composables/useTurnNavigator',
     ],
     message: 'This composable is not Tauri-free: take what it gives through props, a port or usePlatform().',
     allowTypeImports: true,

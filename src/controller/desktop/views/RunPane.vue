@@ -8,11 +8,14 @@
  *
  * Left out on purpose (the remote protocol has no action for them): open in VS
  * Code / Finder / terminal, project settings, linked todos / notes, the account
- * summary, the full output of a truncated Bash result.
+ * summary, the full output of a truncated Bash result, the Worker panel's bulk
+ * engine / model / account and its pre-launch launch limit (a new session's
+ * first turn carries no worker cap). The Messages panel lists the prompts of
+ * the loaded transcript (the Host sends no whole-session prompt index).
  */
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Cpu, FilePen, FileText, MessageSquare, Plus, Search, SquareTerminal, Terminal } from 'lucide-vue-next'
+import { Cpu, FilePen, FileText, MessageSquare, Network, Plus, Search, SquareTerminal, Terminal } from 'lucide-vue-next'
 import { Button } from '@/components/ui'
 import RunHeader from '@/components/run/RunHeader.vue'
 import RunHistoryRail from '@/components/run/RunHistoryRail.vue'
@@ -26,8 +29,10 @@ import RunAttentionBanner from '@/components/RunAttentionBanner.vue'
 import SidePanelStrip from '@/components/sidePanels/SidePanelStrip.vue'
 import FilesSidePanel from '@/components/sidePanels/FilesSidePanel.vue'
 import BashSidePanel from '@/components/sidePanels/BashSidePanel.vue'
+import MessagesSidePanel from '@/components/sidePanels/MessagesSidePanel.vue'
 import type { SidePanelDef } from '@/components/sidePanels/types'
 import { useUILayoutStore } from '@/stores/uiLayout'
+import { useTurnNavigator } from '@/composables/useTurnNavigator'
 import { usePlatform } from '@/lib/platform'
 import { useMarkdown } from '@/lib/markdown'
 import { matchProjectFile } from '@/lib/fileLinks'
@@ -44,9 +49,11 @@ import { useControllerSession } from '../../session'
 import type { PaneEmits, PaneProps } from '../panes'
 import { registerRunPane, runPaneRunIds } from '../runPanes'
 import { createRunSource } from '../sources/run'
+import { createWorkerSource } from '../sources/workers'
 import { useSurfaceRouter } from '../surfaceRouter'
 import { useWebComposer } from '../useWebComposer'
 import WebFileViewer from '../WebFileViewer.vue'
+import WebWorkerSidePanel from './WebWorkerSidePanel.vue'
 
 const props = defineProps<PaneProps>()
 const emit = defineEmits<PaneEmits>()
@@ -77,12 +84,12 @@ const projectName = computed(
 )
 const active = computed(() => props.focused || !router.isSplit.value)
 
-function show(id: string | null): void {
+function show(id: string | null, inProject?: string | null): void {
   if (props.surface.kind === 'run' && id) {
     router.open({ kind: 'run', runId: id }, props.pane)
     return
   }
-  const pid = projectId.value
+  const pid = inProject || projectId.value
   if (pid) router.open({ kind: 'project', projectId: pid, runId: id }, props.pane)
   else if (id) emit('open-session', id)
 }
@@ -395,15 +402,126 @@ watch(canDrop, (ok) => {
   }
 })
 
-// ── side panels: changed files and Bash commands, from the transcript ────────
+// ── side panels: workers (the wire's conductor list), then messages, changed
+// files and Bash commands from the transcript ────────────────────────────────
+const workers = createWorkerSource(session, { runId })
+/** Open a worker (or back to its conductor) in this pane: a worker of another
+ * project opens under that project, as the desktop routes it. */
+function openWorker(id: string): void {
+  if (!id) return
+  const own = session.conductorStore.worker(id)?.project_id ?? st.runList.find((r) => r.id === id)?.project_id
+  show(id, own ?? null)
+}
+function stopWorker(id: string): void {
+  const conductor = workers.anchorId.value
+  if (!conductor) return
+  void session.conductorStore.cancel(conductor, id).then((ok) => {
+    if (!ok) st.notice = session.friendlyNotice(session.conductorStore.state.error ?? 'rejected')
+  })
+}
+
+// Messages: the prompts of the loaded transcript, as landmarks to jump to.
+const { turns: promptTurns, scrollToTurn, activeEntryIndex } = useTurnNavigator(scroller, logEntries)
+const navTurns = computed(() =>
+  promptTurns.value.map((turn) => {
+    const e = logEntries.value[turn.entryIndex]
+    return { label: turn.label, ts: e?.kind === 'user' ? e.ts : undefined }
+  }),
+)
+const activeTurnSeq = ref(-1)
+function activeSeq(): number {
+  const at = activeEntryIndex()
+  return promptTurns.value.findIndex((turn) => turn.entryIndex === at)
+}
+function refreshActiveTurn(): void {
+  activeTurnSeq.value = activeSeq()
+}
+function jumpToTurn(seq: number, smooth = false): void {
+  const turn = promptTurns.value[seq]
+  if (!turn) return
+  scrollToTurn(turn.entryIndex, smooth)
+  // Off the bottom now: the next streamed chunk must not pull the reader back.
+  const el = scroller.value
+  if (el) stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+  activeTurnSeq.value = seq
+}
+const showTurnNav = computed(() => navTurns.value.length > 1 && !!scroller.value)
+function prevTurn(): void {
+  const cur = activeSeq()
+  if (cur > 0) jumpToTurn(cur - 1)
+}
+function nextTurn(): void {
+  const cur = activeSeq()
+  if (cur + 1 < navTurns.value.length) jumpToTurn(cur + 1)
+}
+// ⌘/Ctrl+⌥+↑/↓ steps between prompts, as on the desktop.
+function onTurnNavKey(e: KeyboardEvent): void {
+  if (!(e.metaKey || e.ctrlKey) || !e.altKey) return
+  if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
+  if (!showTurnNav.value) return
+  e.preventDefault()
+  if (e.key === 'ArrowUp') prevTurn()
+  else nextTurn()
+}
+
+const WORKER_PANEL = markRaw(WebWorkerSidePanel)
+const MESSAGES_PANEL = markRaw(MessagesSidePanel)
 const FILES_PANEL = markRaw(FilesSidePanel)
 const BASH_PANEL = markRaw(BashSidePanel)
 const sideOverlay = ref<string | null>(null)
+watch(bodyNarrow, () => (sideOverlay.value = null))
 const sidePanels = computed<SidePanelDef[]>(() => {
   const entries = source.entries.value
   const files = changedFiles(entries)
   const bash = bashHistory(entries)
-  return [
+  const panels: SidePanelDef[] = []
+  if (workers.show.value) {
+    const items = workers.items.value
+    panels.push({
+      id: 'workers',
+      labelKey: 'sidePanels.workers.name',
+      icon: Network,
+      count: items.length,
+      alert: workers.failed.value,
+      component: WORKER_PANEL,
+      props: {
+        items,
+        activeWorkerId: runId.value,
+        conductorRunId: workers.anchorId.value,
+        density: uiLayout.listDensity,
+        cap: workers.cap.value,
+        savingCap: workers.savingCap.value,
+        stopping: session.conductorStore.state.busy,
+      },
+      on: {
+        openSession: openWorker,
+        backToConductor: () => openWorker(workers.anchorId.value ?? ''),
+        stepCap: workers.stepCap,
+        stop: stopWorker,
+      },
+    })
+  }
+  const turns = navTurns.value
+  panels.push({
+    id: 'messages',
+    labelKey: 'sidePanels.messages.name',
+    icon: MessageSquare,
+    count: turns.length,
+    component: MESSAGES_PANEL,
+    props: {
+      turns,
+      activeSeq: activeTurnSeq.value,
+      canPrev: showTurnNav.value && activeTurnSeq.value > 0,
+      canNext: showTurnNav.value && activeTurnSeq.value + 1 < turns.length,
+      session: title.value,
+    },
+    on: {
+      jump: (seq: number) => jumpToTurn(seq, true),
+      prev: prevTurn,
+      next: nextTurn,
+    },
+  })
+  panels.push(
     {
       id: 'files',
       labelKey: 'sidePanels.files.name',
@@ -423,11 +541,51 @@ const sidePanels = computed<SidePanelDef[]>(() => {
       props: { commands: bash, runId: runId.value, persisted: false },
       on: { openFile: (path: string, line: number) => openFile(path, line) },
     },
-  ]
+  )
+  return panels
 })
+// Before the user ever picks a panel, Worker opens for a session with workers.
 const sidePanelOpenId = computed<string | null>(() => {
-  const id = bodyNarrow.value ? sideOverlay.value : uiLayout.sidePanel === 'none' ? null : (uiLayout.sidePanel ?? null)
+  let id: string | null
+  if (bodyNarrow.value) id = sideOverlay.value
+  else {
+    const chosen = uiLayout.sidePanel
+    if (chosen === undefined) id = workers.show.value && workers.items.value.length > 0 ? 'workers' : null
+    else id = chosen === 'none' ? null : chosen
+  }
   return id && sidePanels.value.some((p) => p.id === id) ? id : null
+})
+
+// Keep the Messages highlight on the prompt in view: on open, when the prompt
+// list changes, and once scrolling settles.
+watch(
+  () => [sidePanelOpenId.value === 'messages', navTurns.value.length, scroller.value] as const,
+  async ([open]) => {
+    if (!open) return
+    await nextTick()
+    refreshActiveTurn()
+  },
+)
+let turnScrollTimer: ReturnType<typeof setTimeout> | null = null
+function onTurnScrollSettle(): void {
+  if (sidePanelOpenId.value !== 'messages') return
+  if (turnScrollTimer) clearTimeout(turnScrollTimer)
+  turnScrollTimer = setTimeout(() => {
+    turnScrollTimer = null
+    refreshActiveTurn()
+  }, 150)
+}
+watch(
+  scroller,
+  (el, prev) => {
+    prev?.removeEventListener('scroll', onTurnScrollSettle)
+    el?.addEventListener('scroll', onTurnScrollSettle, { passive: true })
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => {
+  scroller.value?.removeEventListener('scroll', onTurnScrollSettle)
+  if (turnScrollTimer) clearTimeout(turnScrollTimer)
 })
 function setSidePanel(id: string | null): void {
   if (bodyNarrow.value) sideOverlay.value = id
@@ -449,6 +607,7 @@ function newSession(): void {
     @dragover.prevent
     @dragleave="onDragLeave"
     @drop.prevent="onDrop"
+    @keydown="onTurnNavKey"
   >
     <RunHeader
       :project-name="projectName"

@@ -55,14 +55,22 @@ function keysIn(src) {
   return out
 }
 
-for (const [label, dir, namespaces] of [
-  ['desktop layout', join(ROOT, 'src/controller/desktop'), DESKTOP],
-  ['phone layout', join(ROOT, 'src/controller/components'), PHONE],
+// Shared components the desktop layout mounts outside src/controller/desktop.
+const DESKTOP_SHARED = [
+  'src/components/sidePanels/WorkerSidePanelFrame.vue',
+  'src/components/sidePanels/MessagesSidePanel.vue',
+  'src/components/conductor/ConductorWorkerList.vue',
+].map((f) => join(ROOT, f))
+
+for (const [label, list, namespaces] of [
+  ['desktop layout', files(join(ROOT, 'src/controller/desktop')), DESKTOP],
+  ['desktop layout (shared side panels)', DESKTOP_SHARED, DESKTOP],
+  ['phone layout', files(join(ROOT, 'src/controller/components')), PHONE],
 ]) {
   test(`${label}: every literal i18n key exists in en and vi`, () => {
     const trees = { en: messages('en', namespaces), vi: messages('vi', namespaces) }
     const missing = []
-    for (const file of files(dir)) {
+    for (const file of list) {
       for (const key of keysIn(readFileSync(file, 'utf8'))) {
         for (const locale of ['en', 'vi']) {
           if (!has(trees[locale], key)) missing.push(`${locale} ${key} (${relative(ROOT, file)})`)
