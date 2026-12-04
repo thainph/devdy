@@ -22,8 +22,8 @@ test('crossing 1024px swaps the layout and keeps the one connection', async ({ p
   await expect(shell(page)).toBeVisible()
   await expect(page.locator('html')).toHaveClass(/ctl-desktop/)
   await expect(page.locator('[data-pane="left"] [data-pane-key="dashboard"]')).toBeVisible()
-  // The desktop chunk brings its own messages.
-  await expect(page.getByText('Not available yet')).toBeVisible()
+  // The dashboard pane renders stat tiles.
+  await expect(page.getByRole('heading', { name: 'Running' }).first()).toBeVisible()
   expect(new URL(page.url()).hash).toBe('#/dashboard')
 
   await page.setViewportSize(PHONE)

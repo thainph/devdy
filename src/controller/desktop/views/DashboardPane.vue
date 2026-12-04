@@ -11,6 +11,7 @@ import DashboardLayout from '@/components/dashboard/DashboardLayout.vue'
 import type { PaneProps, PaneEmits } from '@/controller/desktop/panes'
 import { useControllerSession } from '@/controller/session'
 import { useSurfaceRouter } from '@/controller/desktop/surfaceRouter'
+import { paneKeyOf } from '@/lib/remoteDesktop/surfaceHash'
 import { createDashboardSource } from '@/controller/desktop/sources/dashboard'
 import { isRunning, listedRunTitle, listedRunStatus } from '@/lib/remoteDashboard'
 import { parseTime } from '@/lib/runtimeDashboard'
@@ -18,7 +19,7 @@ import type { RunInfo } from '@/controller/protocol'
 
 defineOptions({ name: 'DashboardPane' })
 
-defineProps<PaneProps>()
+const props = defineProps<PaneProps>()
 const emit = defineEmits<PaneEmits>()
 
 const { t } = useI18n()
@@ -70,6 +71,7 @@ function ago(run: RunInfo): string {
 
 <template>
   <DashboardLayout
+    :data-pane-key="paneKeyOf(props.surface)"
     :sessions="src.sessions.value"
     :now="Date.now()"
     :quotas="src.quotas.value"
