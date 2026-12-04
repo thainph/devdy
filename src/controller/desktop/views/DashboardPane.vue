@@ -19,7 +19,6 @@ import type { PaneProps, PaneEmits } from '@/controller/desktop/panes'
 import { useControllerSession } from '@/controller/session'
 import { paneKeyOf } from '@/lib/remoteDesktop/surfaceHash'
 import { createDashboardSource, createWebHistorySource } from '@/controller/desktop/sources/dashboard'
-import { requestedProcessesFilter } from '@/controller/desktop/sources/processes'
 import { isRunning, listedRunTitle, listedRunStatus } from '@/lib/remoteDashboard'
 import { parseTime } from '@/lib/runtimeDashboard'
 import { historyTitle, type HistoryRun } from '@/lib/runHistory'
@@ -61,7 +60,6 @@ onBeforeUnmount(() => clearInterval(nowTimer))
 
 // ── Resources tile → the Processes page (on its leftovers when asked) ────────
 function openProcesses(filter?: 'leftovers') {
-  requestedProcessesFilter.value = filter ?? null
   emit('open-surface', 'processes', filter ? { from: 'dashboard', filter } : { from: 'dashboard' })
 }
 

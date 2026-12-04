@@ -7,6 +7,7 @@ import { computed, onBeforeUnmount, ref, type ComputedRef } from 'vue'
 import type { ProcessesSource } from '@/lib/ports/index'
 import type { RemoteProcEntry } from '@/lib/remoteProcs'
 import {
+  FEATURE_PROCESS_FORCE,
   FEATURE_PROCESSES,
   FEATURE_PROCESSES_V2,
   hostHas,
@@ -57,10 +58,12 @@ export function createProcessesSource(): ProcessesSource & { canManage: Computed
     }
   }
 
-  async function killEntry(id: string, _force: boolean): Promise<void> {
+  async function killEntry(id: string, force: boolean): Promise<void> {
     if (!available()) return
+    // `force` only to a Host that takes it (an older one would stop gracefully).
+    const withForce = force && hostHas(hostFeatures.value, FEATURE_PROCESS_FORCE)
     const [ok, reason] = await new Promise<[boolean, string | null | undefined]>((resolve) => {
-      const sent = send(killProcessCmd(id), (accepted, r) => resolve([accepted, r]))
+      const sent = send(killProcessCmd(id, withForce), (accepted, r) => resolve([accepted, r]))
       if (!sent) resolve([false, 'connection_lost'])
     })
     if (!ok) throw new Error(reason ?? 'failed')
@@ -99,8 +102,3 @@ export function createProcessesSource(): ProcessesSource & { canManage: Computed
     canManage,
   }
 }
-
-/** The filter the next Processes view opens on: the Dashboard's Resources tile
- * asks for `leftovers` (the desktop passes it in the route), and an open pane
- * follows. Taken (cleared) by the pane that applies it. */
-export const requestedProcessesFilter = ref<'leftovers' | null>(null)

@@ -2,21 +2,25 @@
 /**
  * The web desktop layout's Background Processes pane.
  * Auto-refreshes every 3 s while visible. Kill/cleanup use the existing
- * confirms. No focusSessionWindow (opens the session in its project tab instead).
+ * confirms; Force kill needs a Host with `process_force`. The filter lives in
+ * the URL (`?filter=`, `&from=dashboard` adds the way back), as on the
+ * desktop. No focusSessionWindow (opens the session in its project tab instead).
  * System CPU/RAM totals consumed if present in the frame (G8 — added by T3).
  */
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { CircleStop, Cpu, RefreshCw, Search, Trash2 } from 'lucide-vue-next'
+import { ChevronRight, CircleStop, Cpu, RefreshCw, Search, Trash2 } from 'lucide-vue-next'
 import { Banner, Button, Input, PageHeader, PageHeaderButton, SegmentedControl, type SegmentedOption } from '@/components/ui'
 import ProcessEntryRow from '@/components/processes/ProcessEntryRow.vue'
 import ProcessSummary from '@/components/processes/ProcessSummary.vue'
 import { PROC_GRID } from '@/components/processes/grid'
 import '@/components/dashboard/runtime.css'
 import { useConfirm } from '@/composables/useConfirm'
+import { useSearchBox } from '@/composables/useFindShortcut'
 import { useToast } from '@/composables/useToast'
 import {
   groupProcessCounts,
+  parseProcFilter,
   procSections,
   strayIds,
   type ProcFilter,
@@ -24,7 +28,9 @@ import {
 } from '@/lib/backgroundProcesses'
 import { paneKeyOf } from '@/lib/remoteDesktop/surfaceHash'
 import { remoteEntryToBg, procErrorKind } from '@/lib/remoteProcs'
-import { createProcessesSource, requestedProcessesFilter } from '../sources/processes'
+import { FEATURE_PROCESS_FORCE, hostHas } from '../../protocol'
+import { useControllerSession } from '../../session'
+import { createProcessesSource } from '../sources/processes'
 import type { PaneEmits, PaneProps } from '../panes'
 
 const props = defineProps<PaneProps>()
@@ -35,8 +41,14 @@ const { confirm } = useConfirm()
 const { toast } = useToast()
 
 const source = createProcessesSource()
+const session = useControllerSession()
 /** The Host stops single pids and cleans up leftovers (`processes_v2`), as on the phone. */
 const canManage = source.canManage
+/** The Host force-kills an entry (`process_force`), as the desktop's Force kill. */
+const canForce = computed(() => hostHas(session.hostFeatures.value, FEATURE_PROCESS_FORCE))
+
+const searchBox = ref<HTMLElement | null>(null)
+useSearchBox(searchBox)
 
 // Map wire entries to BgEntry for existing UI components.
 const bgEntries = computed(() => source.entries.value.map(remoteEntryToBg))
@@ -49,17 +61,18 @@ const cpuMax = computed(() => Math.max(0, ...bgEntries.value.map((e) => e.cpu)))
 const rssMax = computed(() => Math.max(0, ...bgEntries.value.map((e) => e.rss_kb)))
 
 
-const filter = ref<ProcFilter>('all')
-// Opened from the Dashboard's Resources tile on its leftovers: show those.
-watch(
-  requestedProcessesFilter,
-  (f) => {
-    if (!f) return
-    filter.value = f
-    requestedProcessesFilter.value = null
+// ── Filter (kept in the URL so the Dashboard can deep-link), search, sort ──
+const pageParams = computed(() => (props.surface.kind === 'page' ? (props.surface.params ?? {}) : {}))
+const filter = computed<ProcFilter>({
+  get: () => parseProcFilter(pageParams.value.filter),
+  set: (v) => {
+    const next = { ...pageParams.value }
+    if (v === 'all') delete next.filter
+    else next.filter = v
+    emit('set-params', next)
   },
-  { immediate: true },
-)
+})
+const fromDashboard = computed(() => pageParams.value.from === 'dashboard')
 const filterOptions = computed<SegmentedOption<ProcFilter>[]>(() =>
   (['all', 'leftovers', 'sessions', 'services'] as const).map((f) => ({
     value: f,
@@ -157,6 +170,15 @@ async function stopEntry(e: ReturnType<typeof remoteEntryToBg>) {
   await runKill([e.id], false)
 }
 
+async function forceEntry(e: ReturnType<typeof remoteEntryToBg>) {
+  const ok = await confirm({
+    title: t('processes.confirm.forceTitle'),
+    message: t('processes.confirm.forceMessage', { label: e.label }),
+    confirmLabel: t('processes.actions.forceKill'),
+  })
+  if (ok) await runKill([e.id], true)
+}
+
 
 async function killPid(e: ReturnType<typeof remoteEntryToBg>, pid: number) {
   busy.add(e.id)
@@ -216,6 +238,16 @@ function openSession(e: ReturnType<typeof remoteEntryToBg>) {
     :data-pane-key="paneKeyOf(props.surface)"
   >
     <PageHeader :title="t('processes.title')" :count="counts.all > 0 ? counts.all : null">
+      <template v-if="fromDashboard" #leading>
+        <button
+          type="button"
+          class="flex cursor-pointer items-center gap-1 rounded px-1 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          @click="emit('open-surface', 'dashboard')"
+        >
+          {{ t('processes.backToDashboard') }}
+        </button>
+        <ChevronRight class="h-3.5 w-3.5 text-muted-foreground" :stroke-width="2" aria-hidden="true" />
+      </template>
       <template #actions>
         <Button variant="outline" size="icon" :title="t('processes.refresh')" :aria-label="t('processes.refresh')" @click="source.refresh()">
           <RefreshCw class="h-3.5 w-3.5" :stroke-width="1.75" />
@@ -274,7 +306,7 @@ function openSession(e: ReturnType<typeof remoteEntryToBg>) {
 
         <div class="flex flex-wrap items-center gap-2">
           <SegmentedControl v-model="filter" :options="filterOptions" :stretch="false" />
-          <div class="relative w-64 min-w-0 max-w-full">
+          <div ref="searchBox" data-find-shortcut class="relative w-64 min-w-0 max-w-full">
             <Search class="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" :stroke-width="1.75" />
             <Input v-model="query" type="search" size="sm" class="pl-7" :placeholder="t('processes.search')" :aria-label="t('processes.search')" />
           </div>
@@ -316,9 +348,10 @@ function openSession(e: ReturnType<typeof remoteEntryToBg>) {
                   :cpu-max="cpuMax"
                   :rss-max="rssMax"
                   :busy="busy.has(e.id) || bulkBusy"
-                  :can-force="false"
+                  :can-force="canForce"
                   :can-kill-pid="canManage"
                   @stop="stopEntry(e)"
+                  @force="forceEntry(e)"
                   @open="openSession(e)"
                   @kill-pid="(pid) => killPid(e, pid)"
                 />
@@ -329,7 +362,7 @@ function openSession(e: ReturnType<typeof remoteEntryToBg>) {
               {{ query.trim() ? t('processes.noMatch', { q: query.trim() }) : t('processes.noneInFilter') }}
             </p>
           </div>
-          <p class="border-t border-border/60 px-3 py-2 text-meta text-muted-foreground">{{ t('processes.signalsHintWeb') }}</p>
+          <p class="border-t border-border/60 px-3 py-2 text-meta text-muted-foreground">{{ canForce ? t('processes.signalsHint') : t('processes.signalsHintWeb') }}</p>
         </div>
       </div>
     </div>
