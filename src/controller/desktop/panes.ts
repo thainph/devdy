@@ -35,4 +35,8 @@ export type PaneEmits = {
 
 export const PANES: Partial<Record<PaneKey, () => Promise<Component | { default: Component }>>> = {
   // Tracks: one line per pane, in this order.
+  // T1 Shell
+  projects: () => import('./views/ProjectsPane.vue'),
+  settings: () => import('./views/SettingsPane.vue'),
+  about: () => import('./views/AboutPane.vue'),
 }
