@@ -367,6 +367,11 @@ pub enum StreamPayload {
         /// screens and buttons it would only get refused for.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         host_features: Vec<String>,
+        /// The desktop's UI language (`en` / `vi`), for the Controller's
+        /// "Follow Host" language. An older Host omits it; the Controller then
+        /// follows the browser language.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_locale: Option<String>,
     },
     /// Password login succeeded (Host → Controller, on the login room): a full
     /// session link + token so the Controller continues on the session path.
@@ -1771,8 +1776,10 @@ mod tests {
             rendezvous_code: "c".into(),
             idle_expires_at: 1,
             host_features: HOST_FEATURES.iter().map(|f| f.to_string()).collect(),
+            host_locale: Some("vi".into()),
         })
         .unwrap();
+        assert_eq!(v["host_locale"], "vi");
         assert_eq!(
             v["host_features"],
             serde_json::json!([

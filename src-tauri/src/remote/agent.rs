@@ -1124,6 +1124,21 @@ async fn complete_handshake(
 /// `otp`. On success: authenticate, mint + persist a session token, send it,
 /// start the scoped forward loop, and dispatch the frame.
 #[allow(clippy::too_many_arguments)]
+/// The desktop's UI language for `session_token.host_locale`: `vi` or `en`
+/// (the desktop's default when the setting was never saved).
+async fn host_locale(db: &Db) -> String {
+    let lang = sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'language'")
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+    normalize_locale(lang.as_deref()).to_string()
+}
+
+fn normalize_locale(lang: Option<&str>) -> &'static str {
+    if lang.map(str::trim) == Some("vi") { "vi" } else { "en" }
+}
+
 async fn try_authenticate_first_frame(
     room_id: String,
     cipher: &str,
@@ -1259,6 +1274,7 @@ async fn try_authenticate_first_frame(
         rendezvous_code,
         idle_expires_at: idle_expires,
         host_features: crate::remote::protocol::HOST_FEATURES.iter().map(|f| f.to_string()).collect(),
+        host_locale: Some(host_locale(&deps.db).await),
     };
     if let Ok(json) = serde_json::to_vec(&token_payload) {
         let c = session.seal(&json);
@@ -1475,7 +1491,8 @@ struct Disconnected {
 #[cfg(test)]
 mod tests {
     use super::{
-        device_conflict_wait, login_listen_frame, should_ignore_handshake, DEVICE_CONFLICT_RETRY,
+        device_conflict_wait, login_listen_frame, normalize_locale, should_ignore_handshake,
+        DEVICE_CONFLICT_RETRY,
     };
     use std::time::Duration;
     use crate::remote::protocol::FrameType;
@@ -1487,6 +1504,14 @@ mod tests {
         assert!(wait > Duration::from_secs(45) && !report);
         assert_eq!(device_conflict_wait(2), (DEVICE_CONFLICT_RETRY, true));
         assert_eq!(device_conflict_wait(7), (DEVICE_CONFLICT_RETRY, true));
+    }
+
+    #[test]
+    fn host_locale_is_en_unless_the_desktop_is_vietnamese() {
+        assert_eq!(normalize_locale(Some("vi")), "vi");
+        assert_eq!(normalize_locale(Some("en")), "en");
+        assert_eq!(normalize_locale(None), "en");
+        assert_eq!(normalize_locale(Some("fr")), "en");
     }
 
     #[test]
