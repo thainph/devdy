@@ -692,6 +692,9 @@ export interface PrInboxKind {
   failed_accounts: string[]
   /** The last fetch failed (a short code). */
   error: string | null
+  /** PRs already reviewed with another of the user's accounts, never in
+   * `items` (host feature `pr_reviewed_elsewhere`; empty from older Hosts). */
+  reviewed_elsewhere: PrInboxInfo[]
 }
 
 // ══ region: runtime / processes (T3) ════════════════════════════════════════
@@ -861,6 +864,23 @@ export interface MentionListKind {
   refreshing: boolean
   failed_accounts: string[]
   error: string | null
+}
+
+/** One muted mention thread / repo ("Not interested"). */
+export interface MentionMuteInfo {
+  scope: 'thread' | 'repo'
+  /** The mention key (thread) or `owner/repo` (repo). */
+  target: string
+  label: string
+  muted_at: string
+}
+
+/** The muted list (host feature `mention_actions`): pushed on
+ * `mention_mutes_list` and after `mention_mute` / `mention_unmute`. */
+export interface MentionMutesKind {
+  kind: 'mention_mutes'
+  /** Newest first. */
+  mutes: MentionMuteInfo[]
 }
 
 // ══ region: slack (T5) ══════════════════════════════════════════════════════
@@ -1049,6 +1069,7 @@ export type StreamPayload =
   | RunAttentionKind
   | RadarKind
   | MentionListKind
+  | MentionMutesKind
   | SlackThreadListKind
   | SlackThreadDetailKind
   | LinkedRunsKind
@@ -1405,6 +1426,10 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
               ? o.failed_accounts.filter((a): a is string => typeof a === 'string')
               : [],
             error: typeof o.error === 'string' ? o.error : null,
+            reviewed_elsewhere: (Array.isArray(o.reviewed_elsewhere) ? (o.reviewed_elsewhere as unknown[]) : []).flatMap((i) => {
+              const pr = toPrInboxInfo(i)
+              return pr ? [pr] : []
+            }),
           }
         : null
     case 'conductor_workers':
@@ -1484,6 +1509,23 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
               ? o.failed_accounts.filter((a): a is string => typeof a === 'string')
               : [],
             error: typeof o.error === 'string' ? o.error : null,
+          }
+        : null
+    case 'mention_mutes':
+      return Array.isArray(o.mutes)
+        ? {
+            kind: 'mention_mutes',
+            mutes: (o.mutes as unknown[]).flatMap((m) => {
+              if (!m || typeof m !== 'object') return []
+              const r = m as Record<string, unknown>
+              if ((r.scope !== 'thread' && r.scope !== 'repo') || typeof r.target !== 'string' || typeof r.label !== 'string') return []
+              return [{
+                scope: r.scope,
+                target: r.target,
+                label: r.label,
+                muted_at: typeof r.muted_at === 'string' ? r.muted_at : '',
+              }]
+            }),
           }
         : null
     case 'slack_thread_list':
@@ -1989,7 +2031,17 @@ export type HandoffAction = 'handoff_run'
 export type RadarAction = 'radar_list'
 
 /** GitHub Mentions (a Controller that advertised FEATURE_MENTIONS). Owner: T4. */
-export type MentionsAction = 'mentions_list' | 'mentions_refresh' | 'mention_check_start' | 'mention_dismiss'
+export type MentionsAction =
+  | 'mentions_list'
+  | 'mentions_refresh'
+  | 'mention_check_start'
+  | 'mention_dismiss'
+  // The card menu's other actions (host feature `mention_actions`).
+  | 'mention_mark_read'
+  | 'mention_set_category'
+  | 'mention_mute'
+  | 'mention_unmute'
+  | 'mention_mutes_list'
 
 /** Slack Threads (a Controller that advertised FEATURE_SLACK). Owner: T5. */
 export type SlackAction =
@@ -2122,6 +2174,11 @@ export interface CmdPayload {
   /** `slack_thread_start_session`: create the linked session unstarted (the
    * composer is prefilled here instead). */
   draft?: boolean
+  // ---- GitHub Mentions (host feature `mention_actions`) ----
+  /** `mention_set_category`: a tab, or `auto` to let Devdy sort it again. */
+  category?: 'reply' | 'fyi' | 'done' | 'auto'
+  /** `mention_mute` / `mention_unmute`. */
+  scope?: 'thread' | 'repo'
   /** `conductor_set_max_workers`: the new worker cap (the Host clamps it). */
   max_workers?: number
   /** `read_project_file`: the file to open (relative to the run's working
@@ -2237,6 +2294,14 @@ export const FEATURE_PROCESSES_V2 = 'processes_v2'
  * `slack_thread_start_session`) and `client_msg_id` on `todo_add` / `note_add`. */
 export const FEATURE_LINKED_SESSIONS = 'linked_sessions'
 
+/** Host only: the mention card menu's other actions — mark read, move to a
+ * tab, mute thread / repo — and the muted list with unmute. */
+export const FEATURE_MENTION_ACTIONS = 'mention_actions'
+
+/** Host only: `pr_inbox.reviewed_elsewhere` (PRs already reviewed with
+ * another account), for the "hide reviewed elsewhere" switch. */
+export const FEATURE_PR_REVIEWED_ELSEWHERE = 'pr_reviewed_elsewhere'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
@@ -2261,6 +2326,8 @@ export type HostFeature =
   | 'slack_actions'
   | 'processes_v2'
   | 'linked_sessions'
+  | 'mention_actions'
+  | 'pr_reviewed_elsewhere'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -2640,6 +2707,31 @@ export function mentionCheckStartCmd(key: string): CmdPayload {
 /** `mention_dismiss` — dismiss a mention. */
 export function mentionDismissCmd(key: string): CmdPayload {
   return { kind: 'cmd', action: 'mention_dismiss', item_id: key }
+}
+
+/** `mention_mark_read` — clear the unread dot (on GitHub too). */
+export function mentionMarkReadCmd(key: string): CmdPayload {
+  return { kind: 'cmd', action: 'mention_mark_read', item_id: key }
+}
+
+/** `mention_set_category` — move to a tab by hand; null lets Devdy sort it again. */
+export function mentionSetCategoryCmd(key: string, category: 'reply' | 'fyi' | 'done' | null): CmdPayload {
+  return { kind: 'cmd', action: 'mention_set_category', item_id: key, category: category ?? 'auto' }
+}
+
+/** `mention_mute` — never list this thread / its repo again. */
+export function mentionMuteCmd(key: string, scope: 'thread' | 'repo'): CmdPayload {
+  return { kind: 'cmd', action: 'mention_mute', item_id: key, scope }
+}
+
+/** `mention_unmute` — take an entry off the muted list (the Host re-fetches). */
+export function mentionUnmuteCmd(scope: 'thread' | 'repo', target: string): CmdPayload {
+  return { kind: 'cmd', action: 'mention_unmute', item_id: target, scope }
+}
+
+/** `mention_mutes_list` — answered with a {@link MentionMutesKind}. */
+export function mentionMutesListCmd(): CmdPayload {
+  return { kind: 'cmd', action: 'mention_mutes_list' }
 }
 
 // ══ region: slack commands (T5) ═════════════════════════════════════════════

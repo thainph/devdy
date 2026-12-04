@@ -26,6 +26,10 @@ export type SendCommand = (cmd: CmdPayload, onAck?: CommandAckHandler) => boolea
 export interface PrState {
   /** null until the first `pr_inbox` arrives. */
   items: PrInboxInfo[] | null
+  /** PRs already reviewed with another account — kept out of `items`, shown
+   * only by the web desktop layout on request (host feature
+   * `pr_reviewed_elsewhere`). */
+  reviewedElsewhere: PrInboxInfo[]
   /** When the Host last fetched from GitHub; null before its first fetch. */
   fetchedAt: string | null
   /** A fetch is running on the Host. */
@@ -45,6 +49,7 @@ export interface PrState {
 export function createPrStore(send: SendCommand, describeError: (reason: string | null) => string) {
   const state = reactive<PrState>({
     items: null,
+    reviewedElsewhere: [],
     fetchedAt: null,
     refreshing: false,
     failedAccounts: [],
@@ -57,6 +62,7 @@ export function createPrStore(send: SendCommand, describeError: (reason: string 
   function apply(p: StreamPayload): void {
     if (p.kind !== 'pr_inbox') return
     state.items = p.items
+    state.reviewedElsewhere = p.reviewed_elsewhere
     state.fetchedAt = p.fetched_at
     state.refreshing = p.refreshing
     state.failedAccounts = p.failed_accounts
@@ -129,6 +135,7 @@ export function createPrStore(send: SendCommand, describeError: (reason: string 
 
   function reset(): void {
     state.items = null
+    state.reviewedElsewhere = []
     state.fetchedAt = null
     state.refreshing = false
     state.failedAccounts = []

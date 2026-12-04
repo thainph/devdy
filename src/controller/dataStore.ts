@@ -233,7 +233,8 @@ export function createDataStore(send: SendCommand, describeError: (reason: strin
 
   /** A new todo with its Focus fields (the web Todos pane's create form);
    * `clientMsgId` makes a re-send add it once (host feature `linked_sessions`).
-   * The Host pushes the fresh list; the outcome names the todo. */
+   * The Host pushes the fresh list; the outcome names the todo. Also the
+   * web inbox panes' "+ Todo" (source link, deadline, priority, estimate). */
   function addTodo(input: Parameters<typeof todoAddCmd>[0]): Promise<WriteOutcome> {
     return writeAck(todoAddCmd(input))
   }

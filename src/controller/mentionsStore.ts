@@ -9,8 +9,14 @@ import {
   mentionsRefreshCmd,
   mentionCheckStartCmd,
   mentionDismissCmd,
+  mentionMarkReadCmd,
+  mentionMuteCmd,
+  mentionMutesListCmd,
+  mentionSetCategoryCmd,
+  mentionUnmuteCmd,
   type CmdPayload,
   type MentionInfo,
+  type MentionMuteInfo,
   type StreamPayload,
 } from './protocol.ts'
 
@@ -34,6 +40,9 @@ export interface MentionState {
   busy: Record<string, true>
   /** The last refused action, already human-readable. */
   error: string | null
+  /** Muted threads / repos, newest first; null until `mention_mutes_list`
+   * answers (host feature `mention_actions`). */
+  mutes: MentionMuteInfo[] | null
 }
 
 export function createMentionsStore(send: SendCommand, describeError: (reason: string | null) => string) {
@@ -46,9 +55,14 @@ export function createMentionsStore(send: SendCommand, describeError: (reason: s
     loadFailed: false,
     busy: {},
     error: null,
+    mutes: null,
   })
 
   function apply(p: StreamPayload): void {
+    if (p.kind === 'mention_mutes') {
+      state.mutes = p.mutes
+      return
+    }
     if (p.kind !== 'mentions') return
     state.items = p.items
     state.fetchedAt = p.fetched_at
@@ -102,9 +116,54 @@ export function createMentionsStore(send: SendCommand, describeError: (reason: s
     })
   }
 
-  /** Dismiss a mention. */
-  function dismiss(key: string): void {
-    send(mentionDismissCmd(key))
+  /** Dismiss a mention. Resolves true once the Host accepted it. */
+  function dismiss(key: string): Promise<boolean> {
+    return write(key, mentionDismissCmd(key))
+  }
+
+  /** Send a card-menu write for one mention (busy while it is in flight);
+   * resolves true once the Host accepted it. */
+  function write(key: string, cmd: CmdPayload): Promise<boolean> {
+    if (state.busy[key]) return Promise.resolve(false)
+    state.error = null
+    return new Promise((resolve) => {
+      const sent = send(cmd, (accepted, reason) => {
+        delete state.busy[key]
+        if (!accepted) state.error = describeError(reason ?? null)
+        resolve(accepted)
+      })
+      if (sent) {
+        state.busy[key] = true
+      } else {
+        state.error = describeError('not_connected')
+        resolve(false)
+      }
+    })
+  }
+
+  /** Clear a mention's unread dot (on GitHub too). */
+  function markRead(key: string): Promise<boolean> {
+    return write(key, mentionMarkReadCmd(key))
+  }
+
+  /** Move a mention to a tab by hand; null lets Devdy sort it again. */
+  function setCategory(key: string, category: 'reply' | 'fyi' | 'done' | null): Promise<boolean> {
+    return write(key, mentionSetCategoryCmd(key, category))
+  }
+
+  /** Never list this thread / its repo again (the new muted list is pushed). */
+  function mute(key: string, scope: 'thread' | 'repo'): Promise<boolean> {
+    return write(key, mentionMuteCmd(key, scope))
+  }
+
+  /** Unmute; the Host fetches again so the thread / repo comes back. */
+  function unmute(m: MentionMuteInfo): Promise<boolean> {
+    return write(`mute:${m.scope}:${m.target}`, mentionUnmuteCmd(m.scope, m.target))
+  }
+
+  /** Ask for the muted list (a `mention_mutes` frame answers). */
+  function loadMutes(): void {
+    send(mentionMutesListCmd())
   }
 
   /** After a reconnect: re-fetch if the tab has been opened. */
@@ -125,9 +184,13 @@ export function createMentionsStore(send: SendCommand, describeError: (reason: s
     state.loadFailed = false
     state.busy = {}
     state.error = null
+    state.mutes = null
   }
 
-  return { state, apply, load, refresh, checkStart, dismiss, reload, clearError, reset }
+  return {
+    state, apply, load, refresh, checkStart, dismiss, markRead, setCategory, mute, unmute, loadMutes,
+    reload, clearError, reset,
+  }
 }
 
 export type MentionsStore = ReturnType<typeof createMentionsStore>
