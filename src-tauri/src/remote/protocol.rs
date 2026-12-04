@@ -790,9 +790,9 @@ pub struct RequestedReviewerWire {
 }
 
 /// One of the user's accounts asked to review the PR — G12 wire type.
+/// Label only: account ids are internal to the Host and must not leave it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ReviewerAccountWire {
-    pub account_id: String,
     pub account_label: String,
 }
 
@@ -897,6 +897,9 @@ pub struct MentionWire {
     pub newer_comments: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// G14: URL of the trigger comment so the web can open the anchor directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_url: Option<String>,
 }
 
 /// One Slack thread as the Controller sees it (a subset of `SlackThreadSummary`).

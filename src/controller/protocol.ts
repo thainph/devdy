@@ -663,7 +663,8 @@ export interface PrInboxInfo {
   additions?: number | null
   deletions?: number | null
   requested_reviewers?: Array<{ login_or_slug: string; kind: 'user' | 'team'; avatar_url: string | null }>
-  reviewer_accounts?: Array<{ account_id: string; account_label: string }>
+  /** Label only — account ids stay on the Host. */
+  reviewer_accounts?: Array<{ account_label: string }>
   reviewed_elsewhere_by?: string | null
 }
 
@@ -829,6 +830,8 @@ export interface MentionInfo {
   category_reason?: string | null
   newer_comments?: number
   reason?: string
+  /** G14: URL of the trigger comment; use over `html_url` to open the anchor. */
+  trigger_url?: string
 }
 
 /** The GitHub mentions list ({@link FEATURE_MENTIONS}). */
@@ -1531,6 +1534,7 @@ function toMentionInfo(v: unknown): MentionInfo | null {
     category_reason: opt(o.category_reason),
     newer_comments: typeof o.newer_comments === 'number' ? o.newer_comments : undefined,
     reason: typeof o.reason === 'string' ? o.reason : undefined,
+    trigger_url: typeof o.trigger_url === 'string' ? o.trigger_url : undefined,
   }
 }
 
@@ -1687,10 +1691,9 @@ function toPrInboxInfo(v: unknown): PrInboxInfo | null {
       : undefined,
     reviewer_accounts: Array.isArray(o.reviewer_accounts)
       ? (o.reviewer_accounts as unknown[])
-        .filter((a): a is Record<string, unknown> => !!a && typeof a === 'object' && typeof (a as Record<string, unknown>).account_id === 'string')
+        .filter((a): a is Record<string, unknown> => !!a && typeof a === 'object' && typeof (a as Record<string, unknown>).account_label === 'string')
         .map(a => ({
-          account_id: a.account_id as string,
-          account_label: typeof a.account_label === 'string' ? a.account_label as string : '',
+          account_label: a.account_label as string,
         }))
       : undefined,
     reviewed_elsewhere_by: opt(o.reviewed_elsewhere_by),

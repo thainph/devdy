@@ -7,6 +7,10 @@ import { makeBotPredicate, normalizeLogin, sanitizeBotLogins, sanitizeFilters, e
 
 /** A PR awaiting the user's review — mirrors the Rust `PrInboxItem`. */
 export interface PrInboxItem {
+  /** Wire key `owner/repo#number` (lowercased). Set by the web source adapter;
+   * absent on items from the desktop Pinia store. Use in preference to
+   * rebuilding the key from owner/repo/number for backend round-trips. */
+  key?: string
   account_id: string
   account_label: string
   owner: string

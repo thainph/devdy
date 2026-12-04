@@ -248,7 +248,6 @@
             ],
             "reviewer_accounts": [
               {
-                "account_id": "acct-1",
                 "account_label": "work"
               }
             ],
@@ -276,7 +275,6 @@
             "requested_reviewers": [],
             "reviewer_accounts": [
               {
-                "account_id": "acct-1",
                 "account_label": "work"
               }
             ]
@@ -354,7 +352,8 @@
             "category_source": "ai",
             "category_reason": null,
             "newer_comments": 0,
-            "reason": "mention"
+            "reason": "mention",
+            "trigger_url": "https://example.test/acme/website/pull/55#issuecomment-99"
           }
         ],
         "fetched_at": "2026-06-01T09:50:00Z"
@@ -410,5 +409,9 @@
         "cwd": "/work/demo-app"
       }
     ]
+  },
+  "ackRunId": {
+    "pr_review_start": "run-inbox-review",
+    "mention_check_start": "run-inbox-check"
   }
 }

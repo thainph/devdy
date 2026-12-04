@@ -13,12 +13,14 @@ import { computed } from 'vue'
 
 /** Map a wire PrInboxInfo to a desktop PrInboxItem (best-effort on missing fields). */
 export function wirePrToItem(pr: PrInboxInfo): PrInboxItem {
-  const reviewerAccounts: PrInboxReviewerAccount[] = (pr.reviewer_accounts ?? []).map((a: { account_id: string; account_label: string }) => ({
-    account_id: a.account_id,
+  // reviewer_accounts carry label only on the wire (account_id stays on Host).
+  // Use the label as a stable synthetic id for colour bucketing in the web pane.
+  const reviewerAccounts: PrInboxReviewerAccount[] = (pr.reviewer_accounts ?? []).map((a: { account_label: string }) => ({
+    account_id: a.account_label,
     account_label: a.account_label,
   }))
   if (reviewerAccounts.length === 0 && pr.account_label) {
-    reviewerAccounts.push({ account_id: '', account_label: pr.account_label })
+    reviewerAccounts.push({ account_id: pr.account_label, account_label: pr.account_label })
   }
   const requestedReviewers: PrRequestedReviewer[] = (pr.requested_reviewers ?? []).map((r: { login_or_slug: string; kind: 'user' | 'team'; avatar_url: string | null }) => ({
     login_or_slug: r.login_or_slug,
@@ -26,6 +28,8 @@ export function wirePrToItem(pr: PrInboxInfo): PrInboxItem {
     avatar_url: r.avatar_url ?? null,
   }))
   return {
+    // Carry the wire key verbatim (lowercase) so round-trips don't re-case it.
+    key: pr.key,
     account_id: reviewerAccounts[0]?.account_id ?? '',
     account_label: pr.account_label,
     owner: pr.owner,
@@ -62,6 +66,8 @@ export function wireMentionToItem(m: MentionInfo): MentionItem {
   const keyParts = m.key.split(':')
   const accountId = keyParts[0] ?? ''
   const threadId = keyParts.slice(1).join(':') || m.key
+  // Use trigger_url (the comment anchor) when present; fall back to html_url.
+  const triggerUrl = m.trigger_url ?? m.html_url
   return {
     key: m.key,
     thread_id: threadId,
@@ -69,7 +75,9 @@ export function wireMentionToItem(m: MentionInfo): MentionItem {
     account_label: m.account_label,
     account_login: m.account_login,
     reason: (m.reason ?? 'mention') as 'mention' | 'team_mention' | 'comment' | 'author',
-    unread: m.unread ?? false,
+    // G15 (mark-read) is not yet implemented on the Host; always false so the
+    // dot never appears without a way to clear it.
+    unread: false,
     kind: m.kind as 'PullRequest' | 'Issue' | 'Discussion',
     owner: m.owner,
     repo: m.repo,
@@ -83,7 +91,7 @@ export function wireMentionToItem(m: MentionInfo): MentionItem {
           author_login: m.author_login ?? '',
           author_avatar_url: '',
           body: m.snippet ?? '',
-          html_url: m.html_url,
+          html_url: triggerUrl,
           created_at: m.updated_at,
           review_comment: false,
           path: null,
@@ -93,7 +101,10 @@ export function wireMentionToItem(m: MentionInfo): MentionItem {
     answered: m.answered,
     answered_at: null,
     project_id: m.project_id ?? null,
-    repo_id: null,
+    // Use project_id as a synthetic repo_id: checkStatusOf checks both are
+    // non-null before deciding a mention is mapped; without this the AI button
+    // always reads 'unmapped' on the web pane.
+    repo_id: m.project_id ?? null,
     project_name: m.project_name ?? null,
     existing_run_id: m.existing_run_id ?? null,
     existing_run_status: m.existing_run_status ?? null,
@@ -123,7 +134,6 @@ export function createPrInboxSource(prStore: PrStore) {
     error: computed(() => prStore.state.fetchError),
     failedAccounts: computed(() => prStore.state.failedAccounts),
     review(key: string) { return prStore.review(key) },
-    reviewAgain(key: string) { return prStore.reviewAgain(key) },
     busyKeys: computed(() => prStore.state.busy),
   }
 }

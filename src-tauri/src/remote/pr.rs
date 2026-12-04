@@ -74,7 +74,6 @@ pub fn to_wire(item: &PrInboxItem) -> PrInboxInfo {
             item.reviewer_accounts
                 .iter()
                 .map(|a| crate::remote::protocol::ReviewerAccountWire {
-                    account_id: a.account_id.clone(),
                     account_label: a.account_label.clone(),
                 })
                 .collect(),

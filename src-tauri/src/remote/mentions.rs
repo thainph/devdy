@@ -90,6 +90,7 @@ pub fn to_wire(item: &MentionItem) -> MentionWire {
         snippet: item.trigger.as_ref().map(|t| t.body.clone()),
         author_login: item.trigger.as_ref().map(|t| t.author_login.clone()),
         state: item.state.clone(),
+        trigger_url: item.trigger.as_ref().map(|t| t.html_url.clone()),
         unread: Some(item.unread),
         triage_pending: Some(item.triage_pending),
         summary: item.summary.clone(),
@@ -432,6 +433,7 @@ mod tests {
             category_reason: None,
             newer_comments: None,
             reason: None,
+            trigger_url: None,
         };
         let v = serde_json::to_value(&item).unwrap();
         // No account_id or repo_id on the wire (the phone names by key only).

@@ -13,8 +13,9 @@ import type { PrInboxItem } from '@/stores/prInbox'
 import { groupPrInbox } from '@/lib/prInboxGroups'
 import { ambiguousRepoNames, makeBotPredicate } from '@/lib/prInboxFilters'
 
-function prKey(item: Pick<PrInboxItem, 'owner' | 'repo' | 'number'>): string {
-  return `${item.owner}/${item.repo}#${item.number}`
+/** Use the wire key when available (lowercase); fall back to reconstructed. */
+function itemKey(item: PrInboxItem): string {
+  return item.key ?? `${item.owner.toLowerCase()}/${item.repo.toLowerCase()}#${item.number}`
 }
 import PrInboxCard from '@/components/prInbox/PrInboxCard.vue'
 import InboxGroupHeader from '@/components/inbox/InboxGroupHeader.vue'
@@ -37,7 +38,7 @@ const now = Date.now()
 const items = computed(() => source.items.value ?? [])
 
 const grouped = computed(() => groupPrInbox(items.value, {
-  groupBy: 'none',
+  groupBy: 'project',
   hideBots: false,
   isBot: makeBotPredicate([]),
 }))
@@ -57,11 +58,11 @@ function runStatus(item: PrInboxItem): string | null {
 }
 
 function isBusy(item: PrInboxItem): boolean {
-  return !!source.busyKeys.value[prKey(item)]
+  return !!source.busyKeys.value[itemKey(item)]
 }
 
 async function reviewPr(item: PrInboxItem) {
-  const key = prKey(item)
+  const key = itemKey(item)
   const runId = await source.review(key)
   if (runId && item.project_id) emit('open-session', runId, item.project_id)
   else if (runId) emit('open-session', runId)
@@ -133,8 +134,8 @@ function groupLabel(group: { kind: string; label: string }): string {
           <InboxList v-if="!collapsed.has(group.key)">
             <PrInboxCard
               v-for="item in group.items"
-              :key="prKey(item)"
-              :data-inbox-key="prKey(item)"
+              :key="itemKey(item)"
+              :data-inbox-key="itemKey(item)"
               :item="item"
               density="comfortable"
               :show-owner="ambiguousRepos.has(item.repo.toLowerCase())"

@@ -43,7 +43,7 @@ const tab = ref<MentionCategory>('reply')
 const collapsed = ref<Set<string>>(new Set())
 
 const split = computed(() => splitByCategory(items.value))
-const groups = computed(() => groupMentions(split.value[tab.value], 'none'))
+const groups = computed(() => groupMentions(split.value[tab.value], 'project'))
 
 const CATEGORY_ICONS = { reply: Reply, fyi: Info, done: CheckCheck } as const
 const tabOptions = computed(() => MENTION_CATEGORIES.map(c => ({
