@@ -108,7 +108,7 @@ const RUN_DOT: Record<RunDot, string> = {
             <span v-if="row.refText || row.workerCount" class="opacity-45" aria-hidden="true">·</span>
             <span class="min-w-0 truncate">{{ row.accountText }}</span>
           </template>
-          <template v-if="density === 'comfortable' && row.started">
+          <template v-if="density === 'comfortable' && row.started && row.modelShort">
             <span class="opacity-45" aria-hidden="true">·</span>
             <span class="min-w-0 truncate font-mono text-caption">{{ row.modelShort }}</span>
           </template>

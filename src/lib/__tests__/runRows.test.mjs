@@ -76,7 +76,12 @@ test('row: an unstarted session hides its meta', () => {
   assert.equal(row.accountModelLine, '')
   assert.equal(row.statusTitle, 'common.status.draft')
   const codex = webRunRow(run({ engine: 'codex' }), ctx())
-  assert.equal(codex.accountModelLine, 'dashboard.engine.codex · codex')
+  // No model on the wire: the engine is not shown as one.
+  assert.equal(codex.accountModelLine, 'dashboard.engine.codex')
+  assert.equal(codex.modelShort, '')
+  const opus = webRunRow(run({ model: 'claude-opus-5-5' }), ctx())
+  assert.equal(opus.accountModelLine, 'claude-opus-5-5')
+  assert.equal(opus.modelShort, 'opus-5-5')
 })
 
 test('project runs: one project, pinned first, then latest activity, searched', () => {

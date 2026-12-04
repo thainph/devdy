@@ -921,6 +921,10 @@ export function createRunStore(
    * are only memory — and on a phone a few long runs can get the tab killed. */
   function releaseInactiveRuns(): void {
     const keep = retained()
+    // Only the runs still shown keep their file lists (the phone: active + last left).
+    for (const id of Object.keys(state.filesByRun)) {
+      if (id !== state.activeRunId && id !== lastLeftRunId && !keep.has(id)) delete state.filesByRun[id]
+    }
     for (const id of state.runIds) {
       if (id === state.activeRunId || id === lastLeftRunId || keep.has(id)) continue
       const run = state.runs[id]

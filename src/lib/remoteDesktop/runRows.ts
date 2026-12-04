@@ -19,6 +19,8 @@ export interface WebRunInfo {
   ref_number?: number | null
   status: string
   engine: string
+  /** The model the run uses (a Host that does not report it: hidden). */
+  model?: string | null
   created_at: string
   updated_at?: string | null
   finished_at?: string | null
@@ -90,8 +92,9 @@ export function webRunRow(run: WebRunInfo, ctx: WebRunRowContext): RunHistoryRow
   const at = webRunActivityAt(run)
   const started = run.status !== 'fetched'
   const accountText = run.engine === 'codex' ? t('dashboard.engine.codex') : ''
-  const modelShort = run.engine
-  const accountModelLine = started ? (accountText ? `${accountText} · ${modelShort}` : modelShort) : ''
+  const model = run.model?.trim() || ''
+  const modelShort = model.replace(/^claude-/, '')
+  const accountModelLine = started ? [accountText, model].filter(Boolean).join(' · ') : ''
   const timestamp = formatRunTimestamp(at)
   const tool = ctx.pendingTool(run.id)
   const refText = run.type !== 'session' && run.ref_number != null ? `#${run.ref_number}` : null

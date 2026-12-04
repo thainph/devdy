@@ -9,7 +9,7 @@
  * answering goes to the Host (`respond_permission`), and a card leaves only
  * once the Host confirms it (`permission_resolved`).
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import PermissionStackView, { type PermissionStackEntry } from '@/components/PermissionStackView.vue'
 import { useMarkdown } from '@/lib/markdown'
 import { promote } from '@/lib/permissionSurface'
@@ -52,6 +52,17 @@ const entries = computed<PermissionStackEntry[]>(() => {
         allowAlways: webAllowAlways(request, remember),
       }
     })
+})
+
+// Answered / resolved requests leave the hidden set (and the bring-forward order
+// keeps only runs that still ask).
+watch(entries, (list) => {
+  const ids = new Set(list.map((e) => e.requestId))
+  if ([...collapsed.value].some((id) => !ids.has(id))) {
+    collapsed.value = new Set([...collapsed.value].filter((id) => ids.has(id)))
+  }
+  const runs = new Set(list.map((e) => e.runId))
+  if (promoted.value.some((id) => !runs.has(id))) promoted.value = promoted.value.filter((id) => runs.has(id))
 })
 
 function respond(e: PermissionStackEntry, decision: Parameters<typeof respondPermissionCmd>[2], answers?: Record<string, string>): void {
