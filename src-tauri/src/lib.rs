@@ -832,6 +832,7 @@ pub fn run() {
             show_run_finished_notification,
             show_calendar_reminder,
             remote_set_config,
+            remote::tool_perms::remote_tool_perms_reply,
             remote_enable,
             remote_disable,
             remote_create_session_link,

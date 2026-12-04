@@ -808,6 +808,15 @@ async fn send_toggles(ctx: &HandlerCtx, project_id: &str) -> DataResult {
     Ok(None)
 }
 
+/// A fresh `project_toggles` after a change made elsewhere (a group switch).
+pub(super) async fn push_toggles(ctx: &HandlerCtx, project_id: &str) -> Result<(), String> {
+    match send_toggles(ctx, project_id).await {
+        Ok(_) => Ok(()),
+        Err(Failure::Failed(e)) => Err(e),
+        Err(Failure::Rejected(r)) => Err(r.as_str().to_string()),
+    }
+}
+
 async fn require_project_id(ctx: &HandlerCtx, cmd: &CmdPayload) -> Result<String, Failure> {
     let pid = valid_id(cmd.project_id.as_deref())?;
     require_project(ctx, Some(&pid)).await?;

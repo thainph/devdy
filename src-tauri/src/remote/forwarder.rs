@@ -1066,6 +1066,7 @@ pub async fn build_project_list(db: &Db, with_links: bool) -> Vec<ProjectInfo> {
     .await
     .unwrap_or_default();
     let mut servers = if with_links { project_server_links(db).await } else { HashMap::new() };
+    let conflicts = if with_links { crate::remote::projects_admin::conflict_counts(db).await } else { HashMap::new() };
     rows.into_iter()
         .map(|r| {
             let id: String = r.get("id");
@@ -1096,6 +1097,7 @@ pub async fn build_project_list(db: &Db, with_links: bool) -> Vec<ProjectInfo> {
                 }
             });
             ProjectInfo {
+                conflicts: conflicts.get(&id).copied().unwrap_or(0),
                 id,
                 name: r.get("name"),
                 path: r.get("path"),

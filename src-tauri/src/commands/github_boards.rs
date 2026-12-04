@@ -157,12 +157,22 @@ pub async fn set_project_github_board(
     project_id: String,
     board_id: Option<String>,
 ) -> Result<(), String> {
+    set_project_github_board_inner(&app, db.inner(), &project_id, board_id.as_deref()).await
+}
+
+/// [`set_project_github_board`] without the Tauri state (shared with Remote Control).
+pub(crate) async fn set_project_github_board_inner(
+    app: &AppHandle,
+    db: &Db,
+    project_id: &str,
+    board_id: Option<&str>,
+) -> Result<(), String> {
     sqlx::query("UPDATE projects SET github_board_id = ? WHERE id = ?")
-        .bind(&board_id)
-        .bind(&project_id)
-        .execute(db.inner())
+        .bind(board_id)
+        .bind(project_id)
+        .execute(db)
         .await
         .map_err(|e| e.to_string())?;
-    emit_projects_changed(&app);
+    emit_projects_changed(app);
     Ok(())
 }

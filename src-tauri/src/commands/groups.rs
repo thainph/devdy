@@ -648,7 +648,15 @@ pub async fn get_project_groups(
     kind: String,
     project_id: String,
 ) -> Result<Vec<ProjectGroupState>, String> {
-    let kind = GroupKind::parse(&kind)?;
+    get_project_groups_inner(db.inner(), GroupKind::parse(&kind)?, &project_id).await
+}
+
+/// [`get_project_groups`] without the Tauri state (shared with Remote Control).
+pub(crate) async fn get_project_groups_inner(
+    db: &Db,
+    kind: GroupKind,
+    project_id: &str,
+) -> Result<Vec<ProjectGroupState>, String> {
     let rows = sqlx::query(&format!(
         "SELECT g.id, g.name, g.description, g.color,
                 (SELECT COUNT(*) FROM {members} m WHERE m.group_id = g.id) as member_count,
@@ -665,9 +673,9 @@ pub async fn get_project_groups(
         project_groups = kind.project_groups_table(),
         groups = kind.groups_table(),
     ))
-    .bind(&project_id)
-    .bind(&project_id)
-    .fetch_all(db.inner())
+    .bind(project_id)
+    .bind(project_id)
+    .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
 
@@ -709,10 +717,18 @@ pub async fn enable_group_for_project(
     project_id: String,
     group_id: String,
 ) -> Result<GroupApplyOutcome, String> {
-    let kind = GroupKind::parse(&kind)?;
-    let db = db.inner();
-    let folder_missing = crate::commands::rules::project_folder_missing(db, &project_id).await;
-    let mut outcome = enable_group(db, kind, &project_id, &group_id).await?;
+    enable_group_for_project_inner(db.inner(), GroupKind::parse(&kind)?, &project_id, &group_id).await
+}
+
+/// [`enable_group_for_project`] without the Tauri state (shared with Remote Control).
+pub(crate) async fn enable_group_for_project_inner(
+    db: &Db,
+    kind: GroupKind,
+    project_id: &str,
+    group_id: &str,
+) -> Result<GroupApplyOutcome, String> {
+    let folder_missing = crate::commands::rules::project_folder_missing(db, project_id).await;
+    let mut outcome = enable_group(db, kind, project_id, group_id).await?;
     outcome.folder_missing = folder_missing;
     Ok(outcome)
 }
@@ -749,30 +765,37 @@ pub async fn disable_group_for_project(
     project_id: String,
     group_id: String,
 ) -> Result<GroupDisableOutcome, String> {
-    let kind = GroupKind::parse(&kind)?;
-    let db = db.inner();
+    disable_group_for_project_inner(db.inner(), GroupKind::parse(&kind)?, &project_id, &group_id).await
+}
 
+/// [`disable_group_for_project`] without the Tauri state (shared with Remote Control).
+pub(crate) async fn disable_group_for_project_inner(
+    db: &Db,
+    kind: GroupKind,
+    project_id: &str,
+    group_id: &str,
+) -> Result<GroupDisableOutcome, String> {
     sqlx::query(&format!(
         "DELETE FROM {} WHERE project_id = ? AND group_id = ?",
         kind.project_groups_table()
     ))
-    .bind(&project_id)
-    .bind(&group_id)
+    .bind(project_id)
+    .bind(group_id)
     .execute(db)
     .await
     .map_err(|e| e.to_string())?;
 
     let mut outcome = GroupDisableOutcome::default();
-    for item_id in member_ids(db, kind, &group_id).await? {
-        if is_manual(db, kind, &project_id, &item_id).await? {
+    for item_id in member_ids(db, kind, group_id).await? {
+        if is_manual(db, kind, project_id, &item_id).await? {
             outcome.kept_manual += 1;
             continue;
         }
-        if claimed_by_other_group(db, kind, &project_id, &item_id, &group_id).await? {
+        if claimed_by_other_group(db, kind, project_id, &item_id, group_id).await? {
             outcome.kept_other_group += 1;
             continue;
         }
-        match remove_item(db, kind, &project_id, &item_id).await {
+        match remove_item(db, kind, project_id, &item_id).await {
             Ok(()) => outcome.removed += 1,
             Err(error) => outcome.failures.push(GroupItemFailure {
                 item_id: item_id.clone(),

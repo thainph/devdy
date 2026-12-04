@@ -1100,6 +1100,11 @@ pub async fn resolve_rule_sync_conflict(
     conflict_id: String,
     overwrite: bool,
 ) -> Result<(), String> {
+    resolve_rule_sync_conflict_inner(db.inner(), &conflict_id, overwrite).await
+}
+
+/// [`resolve_rule_sync_conflict`] without the Tauri state (shared with Remote Control).
+pub(crate) async fn resolve_rule_sync_conflict_inner(db: &Db, conflict_id: &str, overwrite: bool) -> Result<(), String> {
     use sqlx::Row;
     if overwrite {
         let row = sqlx::query(
@@ -1110,8 +1115,8 @@ pub async fn resolve_rule_sync_conflict(
              JOIN projects p ON p.id = rc.project_id
              WHERE rc.id = ?"
         )
-        .bind(&conflict_id)
-        .fetch_one(db.inner())
+        .bind(conflict_id)
+        .fetch_one(db)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -1132,7 +1137,7 @@ pub async fn resolve_rule_sync_conflict(
                 .bind(&h)
                 .bind(&project_id)
                 .bind(&rule_id)
-                .execute(db.inner())
+                .execute(db)
                 .await
                 .map_err(|e| e.to_string())?;
         } else {
@@ -1141,15 +1146,15 @@ pub async fn resolve_rule_sync_conflict(
                 .bind(&h)
                 .bind(&project_id)
                 .bind(&rule_id)
-                .execute(db.inner())
+                .execute(db)
                 .await
                 .map_err(|e| e.to_string())?;
         }
     }
 
     sqlx::query("UPDATE rule_sync_conflicts SET resolved = 1 WHERE id = ?")
-        .bind(&conflict_id)
-        .execute(db.inner())
+        .bind(conflict_id)
+        .execute(db)
         .await
         .map_err(|e| e.to_string())?;
     Ok(())

@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 115] = [
+pub const ALLOW_LIST: [&str; 128] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -186,7 +186,52 @@ pub const ALLOW_LIST: [&str; 115] = [
     // feature `run_links`.
     "linked_run_link",
     "run_links_list",
+    // Project administration (host feature `project_admin`); refused unless
+    // the client advertised `data` (see PROJECT_ADMIN_ACTIONS).
+    "project_detect",
+    "project_add",
+    "project_remove",
+    "project_settings_get",
+    "project_rename",
+    "project_repo_add",
+    "project_repo_remove",
+    "project_worktree_set",
+    "project_worktree_remove",
+    "project_board_set",
+    "project_group_set",
+    "project_conflict_resolve",
+    "project_tool_perm_set",
 ];
+
+/// The project administration actions (host feature
+/// [`crate::remote::protocol::FEATURE_PROJECT_ADMIN`]): add / remove a project
+/// and the desktop project settings beyond the switches. Like the switches
+/// they need the client's `data` flag.
+pub const PROJECT_ADMIN_ACTIONS: [&str; 13] = [
+    "project_detect",
+    "project_add",
+    "project_remove",
+    "project_settings_get",
+    "project_rename",
+    "project_repo_add",
+    "project_repo_remove",
+    "project_worktree_set",
+    "project_worktree_remove",
+    "project_board_set",
+    "project_group_set",
+    "project_conflict_resolve",
+    "project_tool_perm_set",
+];
+
+/// Whether `action` is one of the [`PROJECT_ADMIN_ACTIONS`].
+pub fn is_project_admin_action(action: &str) -> bool {
+    PROJECT_ADMIN_ACTIONS.contains(&action)
+}
+
+/// Whether a session may run `action` given its negotiated `data` flag.
+pub fn project_admin_action_permitted(action: &str, data_enabled: bool) -> bool {
+    data_enabled || !is_project_admin_action(action)
+}
 
 /// The conductor-worker actions: list a conductor's workers, stop one, change
 /// its worker cap. Advertised by the Host, so no client flag gates them.
@@ -498,7 +543,7 @@ pub fn is_allowed_action(action: &str) -> bool {
 /// Browsing costs the Controller several of these per screen (open a run: list
 /// + history + meta + usage + files). Charging them to the 30/min command
 /// budget would make normal navigation trip the abuse limiter.
-pub const READ_ONLY_ACTIONS: [&str; 41] = [
+pub const READ_ONLY_ACTIONS: [&str; 42] = [
     "request_history",
     "list_runs",
     "list_projects",
@@ -575,6 +620,9 @@ pub const READ_ONLY_ACTIONS: [&str; 41] = [
     "run_links_list",
     // A tool call's full output from the run log.
     "run_tool_result",
+    // A project's settings. Every project admin write (and `project_detect`,
+    // which walks the disk) stays on the command budget.
+    "project_settings_get",
 ];
 
 /// Whether `action` only reads state (and so uses the browse budget).
@@ -1147,6 +1195,18 @@ mod tests {
         for a in ["push_subscribe", "push_unsubscribe", "push_test", "push_events_set"] {
             assert!(!is_read_only_action(a), "{a} is on the command budget");
         }
+    }
+
+    #[test]
+    fn project_admin_actions_need_data_and_only_the_settings_read_is_cheap() {
+        for a in PROJECT_ADMIN_ACTIONS {
+            assert!(is_allowed_action(a), "{a} is allow-listed");
+            assert!(!project_admin_action_permitted(a, false), "{a} needs the data flag");
+            assert!(project_admin_action_permitted(a, true));
+            assert!(!is_data_action(a), "{a} has its own dispatcher");
+            assert_eq!(is_read_only_action(a), a == "project_settings_get", "{a} budget");
+        }
+        assert!(project_admin_action_permitted("list_projects", false));
     }
 
     #[test]

@@ -47,10 +47,15 @@ pub async fn get_instruction_warnings(
     db: State<'_, Db>,
     project_id: String,
 ) -> Result<Vec<InstructionWarning>, String> {
+    get_instruction_warnings_inner(db.inner(), &project_id).await
+}
+
+/// [`get_instruction_warnings`] without the Tauri state (shared with Remote Control).
+pub(crate) async fn get_instruction_warnings_inner(db: &Db, project_id: &str) -> Result<Vec<InstructionWarning>, String> {
     use sqlx::Row;
     let row = sqlx::query("SELECT path FROM projects WHERE id = ?")
-        .bind(&project_id)
-        .fetch_one(db.inner())
+        .bind(project_id)
+        .fetch_one(db)
         .await
         .map_err(|e| format!("Project not found: {}", e))?;
     let path: String = row.get("path");
@@ -61,8 +66,8 @@ pub async fn get_instruction_warnings(
          UNION ALL
          SELECT 'rule' AS kind, r.name FROM project_rules pr JOIN rules r ON r.id = pr.rule_id WHERE pr.project_id = ?1",
     )
-    .bind(&project_id)
-    .fetch_all(db.inner())
+    .bind(project_id)
+    .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
     let mut candidates = Vec::new();

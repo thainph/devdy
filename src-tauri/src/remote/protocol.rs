@@ -520,6 +520,13 @@ pub enum StreamPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         claude_account_id: Option<String>,
     },
+    // ---- Project administration ([`FEATURE_PROJECT_ADMIN`]) ----
+    /// A project's settings beyond its switches (Overview, board, groups,
+    /// conflicts, warnings, tool permissions); see
+    /// [`crate::remote::projects_admin::ProjectSettingsInfo`].
+    ProjectSettings(Box<crate::remote::projects_admin::ProjectSettingsInfo>),
+    /// What `project_detect` found in a typed folder (the Add Project dialog).
+    ProjectDetected(crate::remote::projects_admin::ProjectDetectedInfo),
     // ---- Data features ([`FEATURE_DATA`]) ----
     /// Every todo (the Controller filters by project / done locally).
     TodoList { todos: Vec<TodoInfo> },
@@ -1742,9 +1749,9 @@ pub const FEATURE_BUDGET_OVERRIDE: &str = "budget_override";
 /// the Slack window parity (with its images), the Notes / Todos extras,
 /// the todo AI, the session menu / Dashboard History, the Delivery Radar's
 /// refresh and settings, Force kill, the editable app settings, the
-/// over-budget override, a session's linked items, file uploads and a tool
-/// call's full output.
-pub const HOST_FEATURES: [&str; 36] = [
+/// over-budget override, a session's linked items, file uploads, a tool
+/// call's full output and project administration.
+pub const HOST_FEATURES: [&str; 37] = [
     "data",
     "inbox",
     "remember",
@@ -1781,7 +1788,15 @@ pub const HOST_FEATURES: [&str; 36] = [
     FEATURE_RUN_LINKS,
     FEATURE_FILE_UPLOAD,
     FEATURE_TOOL_RESULT,
+    FEATURE_PROJECT_ADMIN,
 ];
+
+/// What this Host advertises (under the client's `data` flag) when it serves
+/// project administration: add / remove projects, and project settings'
+/// Overview, GitHub board, groups, conflicts and tool permissions
+/// ([`crate::remote::command::PROJECT_ADMIN_ACTIONS`]), plus the project
+/// list's `conflicts` count.
+pub const FEATURE_PROJECT_ADMIN: &str = "project_admin";
 
 /// Host feature: `request_history` / `open_run` accept a [`HistoryCursor`] and
 /// answer with [`StreamPayload::HistoryPage`]. Without a cursor both keep the
@@ -1894,6 +1909,14 @@ pub struct ProjectInfo {
     /// absent otherwise and from an older Host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub links: Option<ProjectLinks>,
+    /// Unresolved skill + rule sync conflicts (the desktop sidebar's Projects
+    /// badge); sent with `links`, absent when none.
+    #[serde(default, skip_serializing_if = "no_conflicts")]
+    pub conflicts: u32,
+}
+
+fn no_conflicts(n: &u32) -> bool {
+    *n == 0
 }
 
 /// A project's linked accounts and servers, as labels only — never a login,
@@ -2322,7 +2345,8 @@ mod tests {
                 "budget_override",
                 "run_links",
                 "file_upload",
-                "tool_result"
+                "tool_result",
+                "project_admin"
             ])
         );
     }

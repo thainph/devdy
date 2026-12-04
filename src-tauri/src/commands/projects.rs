@@ -577,7 +577,7 @@ pub async fn detect_project_info(path: String) -> Result<DetectedProjectInfo, St
         .map_err(|e| e.to_string())?
 }
 
-fn detect_project_info_blocking(path: String) -> Result<DetectedProjectInfo, String> {
+pub(crate) fn detect_project_info_blocking(path: String) -> Result<DetectedProjectInfo, String> {
     if !Path::new(&path).exists() {
         return Err("Path does not exist".to_string());
     }
@@ -702,6 +702,11 @@ pub async fn add_project(
     db: State<'_, Db>,
     payload: AddProjectPayload,
 ) -> Result<Project, String> {
+    add_project_inner(&app, db.inner(), payload).await
+}
+
+/// [`add_project`] without the Tauri state (shared with Remote Control).
+pub(crate) async fn add_project_inner(app: &AppHandle, db: &Db, payload: AddProjectPayload) -> Result<Project, String> {
     if !Path::new(&payload.path).exists() {
         return Err("Project path does not exist".to_string());
     }
@@ -719,7 +724,7 @@ pub async fn add_project(
     // Append new projects to the end of the manual order.
     use sqlx::Row;
     let position: i64 = sqlx::query("SELECT COALESCE(MAX(position), -1) + 1 AS next FROM projects")
-        .fetch_one(db.inner())
+        .fetch_one(db)
         .await
         .map_err(|e| e.to_string())?
         .get("next");
@@ -730,7 +735,7 @@ pub async fn add_project(
         .bind(&payload.path)
         .bind(&now)
         .bind(position)
-        .execute(db.inner())
+        .execute(db)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -754,12 +759,12 @@ pub async fn add_project(
             .bind(&provider)
             .bind(&repo.gitlab_project_path)
             .bind(repo.gitlab_project_id)
-            .execute(db.inner())
+            .execute(db)
             .await
             .map_err(|e| e.to_string())?;
         }
     }
-    emit_projects_changed(&app);
+    emit_projects_changed(app);
 
     Ok(Project {
         id,
@@ -792,29 +797,34 @@ pub async fn remove_project(
     db: State<'_, Db>,
     id: String,
 ) -> Result<(), String> {
+    remove_project_inner(&app, db.inner(), &id).await
+}
+
+/// [`remove_project`] without the Tauri state (shared with Remote Control).
+pub(crate) async fn remove_project_inner(app: &AppHandle, db: &Db, id: &str) -> Result<(), String> {
     // Session links of Slack threads / notes / todos: the project's runs cascade
     // away below and the link tables have no FK to runs.
-    let unlinked = crate::slack_threads::run_links::delete_for_project(db.inner(), &id)
+    let unlinked = crate::slack_threads::run_links::delete_for_project(db, id)
         .await
         .map_err(|e| e.to_string())?;
-    let items_unlinked = crate::item_links::delete_for_project(db.inner(), &id)
+    let items_unlinked = crate::item_links::delete_for_project(db, id)
         .await
         .map_err(|e| e.to_string())?;
     sqlx::query("DELETE FROM projects WHERE id = ?")
-        .bind(&id)
-        .execute(db.inner())
+        .bind(id)
+        .execute(db)
         .await
         .map_err(|e| e.to_string())?;
     if unlinked > 0 {
-        crate::slack_threads::emit_all_changed(&app);
+        crate::slack_threads::emit_all_changed(app);
     }
     if items_unlinked > 0 {
-        crate::item_links::emit_changed(&app, None);
+        crate::item_links::emit_changed(app, None);
     }
     if let Ok(app_data_dir) = app.path().app_data_dir() {
-        crate::aws_sandbox::remove_project_aws_config(&app_data_dir, &id);
+        crate::aws_sandbox::remove_project_aws_config(&app_data_dir, id);
     }
-    emit_projects_changed(&app);
+    emit_projects_changed(app);
     Ok(())
 }
 
@@ -826,13 +836,7 @@ pub async fn update_project(
     name: String,
 ) -> Result<Project, String> {
     use sqlx::Row;
-    sqlx::query("UPDATE projects SET name = ? WHERE id = ?")
-        .bind(&name)
-        .bind(&id)
-        .execute(db.inner())
-        .await
-        .map_err(|e| e.to_string())?;
-    emit_projects_changed(&app);
+    rename_project_inner(&app, db.inner(), &id, &name).await?;
 
     let row = sqlx::query(
         "SELECT p.id, p.name, p.path, p.created_at, p.github_account_id, p.gitlab_account_id, \
@@ -873,6 +877,18 @@ pub async fn update_project(
         last_used_at: row.get("last_used_at"),
         position: row.get("position"),
     })
+}
+
+/// Rename a project (the write half of [`update_project`], shared with Remote Control).
+pub(crate) async fn rename_project_inner(app: &AppHandle, db: &Db, id: &str, name: &str) -> Result<(), String> {
+    sqlx::query("UPDATE projects SET name = ? WHERE id = ?")
+        .bind(name)
+        .bind(id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    emit_projects_changed(app);
+    Ok(())
 }
 
 /// Persist a new project order. The frontend sends the full list of ids
@@ -923,11 +939,16 @@ const REPO_COLUMNS: &str = "id, project_id, name, path, github_owner, github_rep
 
 #[tauri::command]
 pub async fn list_repos(db: State<'_, Db>, project_id: String) -> Result<Vec<Repo>, String> {
+    list_repos_inner(db.inner(), &project_id).await
+}
+
+/// [`list_repos`] without the Tauri state (shared with Remote Control).
+pub(crate) async fn list_repos_inner(db: &Db, project_id: &str) -> Result<Vec<Repo>, String> {
     let rows = sqlx::query(&format!(
         "SELECT {REPO_COLUMNS} FROM repos WHERE project_id = ? ORDER BY name"
     ))
-    .bind(&project_id)
-    .fetch_all(db.inner())
+    .bind(project_id)
+    .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
 
@@ -947,6 +968,17 @@ pub async fn add_repo(
     gitlab_project_path: Option<String>,
     gitlab_project_id: Option<i64>,
 ) -> Result<Repo, String> {
+    add_repo_inner(
+        db.inner(),
+        project_id,
+        AddRepoPayload { name, path, github_owner, github_repo, provider, gitlab_project_path, gitlab_project_id },
+    )
+    .await
+}
+
+/// [`add_repo`] without the Tauri state (shared with Remote Control).
+pub(crate) async fn add_repo_inner(db: &Db, project_id: String, repo: AddRepoPayload) -> Result<Repo, String> {
+    let AddRepoPayload { name, path, github_owner, github_repo, provider, gitlab_project_path, gitlab_project_id } = repo;
     let id = Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
     let provider = provider
@@ -965,7 +997,7 @@ pub async fn add_repo(
     .bind(&provider)
     .bind(&gitlab_project_path)
     .bind(gitlab_project_id)
-    .execute(db.inner())
+    .execute(db)
     .await
     .map_err(|e| e.to_string())?;
 
@@ -1035,9 +1067,14 @@ pub async fn update_repo(
 
 #[tauri::command]
 pub async fn remove_repo(db: State<'_, Db>, id: String) -> Result<(), String> {
+    remove_repo_inner(db.inner(), &id).await
+}
+
+/// [`remove_repo`] without the Tauri state (shared with Remote Control).
+pub(crate) async fn remove_repo_inner(db: &Db, id: &str) -> Result<(), String> {
     sqlx::query("DELETE FROM repos WHERE id = ?")
-        .bind(&id)
-        .execute(db.inner())
+        .bind(id)
+        .execute(db)
         .await
         .map_err(|e| e.to_string())?;
     Ok(())
@@ -1469,6 +1506,11 @@ pub async fn resolve_sync_conflict(
     conflict_id: String,
     overwrite: bool,
 ) -> Result<(), String> {
+    resolve_sync_conflict_inner(db.inner(), &conflict_id, overwrite).await
+}
+
+/// [`resolve_sync_conflict`] without the Tauri state (shared with Remote Control).
+pub(crate) async fn resolve_sync_conflict_inner(db: &Db, conflict_id: &str, overwrite: bool) -> Result<(), String> {
     use sqlx::Row;
     if overwrite {
         // Legacy conflicts (from the copy era). The user chose the central version, so the edited
@@ -1483,8 +1525,8 @@ pub async fn resolve_sync_conflict(
              JOIN project_skills ps ON ps.project_id = sc.project_id AND ps.skill_id = sc.skill_id
              WHERE sc.id = ?",
         )
-        .bind(&conflict_id)
-        .fetch_optional(db.inner())
+        .bind(conflict_id)
+        .fetch_optional(db)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -1530,15 +1572,15 @@ pub async fn resolve_sync_conflict(
             .bind(&hash_codex)
             .bind(&project_id)
             .bind(&skill_id)
-            .execute(db.inner())
+            .execute(db)
             .await
             .map_err(|e| e.to_string())?;
         }
     }
 
     sqlx::query("UPDATE sync_conflicts SET resolved = 1 WHERE id = ?")
-        .bind(&conflict_id)
-        .execute(db.inner())
+        .bind(conflict_id)
+        .execute(db)
         .await
         .map_err(|e| e.to_string())?;
 

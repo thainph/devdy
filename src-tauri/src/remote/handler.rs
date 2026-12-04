@@ -440,6 +440,13 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         return;
     }
 
+    // Gate 3: project administration needs the data screens too.
+    if !crate::remote::command::project_admin_action_permitted(action, ctx.data) {
+        reject(ctx, action, None, RejectReason::NotAllowed).await;
+        command_ack(ctx, &cmd, false, Some(RejectReason::NotAllowed.as_str())).await;
+        return;
+    }
+
     // Gate 3a: Focus actions only for a Controller that negotiated both data
     // and the board.
     if !focus_action_permitted(action, ctx.data && ctx.focus) {
@@ -519,6 +526,10 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
 
     if is_data_action(action) {
         crate::remote::data::handle(ctx, &cmd).await;
+        return;
+    }
+    if crate::remote::command::is_project_admin_action(action) {
+        crate::remote::projects_admin::handle(ctx, &cmd).await;
         return;
     }
     if is_focus_action(action) {

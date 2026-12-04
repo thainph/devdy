@@ -39,6 +39,7 @@ pub mod outbound;
 pub mod mentions;
 pub mod pr;
 pub mod processes;
+pub mod projects_admin;
 pub mod protocol;
 pub mod quota;
 pub mod slack;
@@ -48,6 +49,7 @@ pub mod run_menu;
 pub mod session;
 pub mod tool_result;
 pub mod uploads;
+pub mod tool_perms;
 
 pub use bus::{RemoteBus, RemoteRunEvent};
 pub use meta::{apply_run_meta, RunMetaStore};
