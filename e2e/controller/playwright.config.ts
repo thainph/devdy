@@ -4,7 +4,8 @@
 // Run: pnpm test:e2e:controller   (add --update-snapshots to re-baseline)
 import { defineConfig, devices } from '@playwright/test'
 
-const PORT = 1430
+// CONTROLLER_E2E_PORT: run several worktrees' suites side by side.
+const PORT = Number(process.env.CONTROLLER_E2E_PORT) || 1430
 
 export default defineConfig({
   testDir: '.',
