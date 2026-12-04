@@ -16,7 +16,9 @@
     "processes",
     "processes_v2",
     "slack_actions",
-    "file_read"
+    "file_read",
+    "mention_actions",
+    "pr_reviewed_elsewhere"
   ],
   "otp": "123456",
   "onAuth": [
@@ -260,7 +262,59 @@
             "number": 7,
             "title": "Bump dependencies",
             "html_url": "https://example.test/acme/demo-app/pull/7",
-            "author_login": "deps-bot",
+            "author_login": "dana",
+            "author_is_bot": false,
+            "labels": [],
+            "updated_at": "2026-05-31T20:00:00Z",
+            "mapped": true,
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "account_label": "work",
+            "review_decision": null,
+            "ci_state": "PENDING",
+            "additions": 3,
+            "deletions": 2,
+            "requested_reviewers": [],
+            "reviewer_accounts": [
+              {
+                "account_label": "work"
+              }
+            ]
+          },
+          {
+            "key": "acme/demo-app#8",
+            "owner": "acme",
+            "repo": "demo-app",
+            "number": 8,
+            "title": "Add CSV export",
+            "html_url": "https://example.test/acme/demo-app/pull/8",
+            "author_login": "erin",
+            "author_is_bot": false,
+            "labels": [],
+            "updated_at": "2026-05-31T21:00:00Z",
+            "mapped": true,
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "account_label": "work",
+            "review_decision": null,
+            "ci_state": "PENDING",
+            "additions": 3,
+            "deletions": 2,
+            "requested_reviewers": [],
+            "reviewer_accounts": [
+              {
+                "account_label": "work"
+              }
+            ]
+          },
+          {
+            "key": "acme/demo-app#9",
+            "owner": "acme",
+            "repo": "demo-app",
+            "number": 9,
+            "title": "Update lockfile",
+            "html_url": "https://example.test/acme/demo-app/pull/9",
+            "author_login": "renovate[bot]",
             "author_is_bot": true,
             "labels": [],
             "updated_at": "2026-05-31T20:00:00Z",
@@ -278,9 +332,62 @@
                 "account_label": "work"
               }
             ]
+          },
+          {
+            "key": "other/tools#3",
+            "owner": "other",
+            "repo": "tools",
+            "number": 3,
+            "title": "Fix flaky CI job",
+            "html_url": "https://example.test/other/tools/pull/3",
+            "author_login": "frank",
+            "author_is_bot": false,
+            "labels": [],
+            "updated_at": "2026-05-31T20:00:00Z",
+            "mapped": false,
+            "account_label": "work",
+            "review_decision": null,
+            "ci_state": "PENDING",
+            "additions": 3,
+            "deletions": 2,
+            "requested_reviewers": [],
+            "reviewer_accounts": [
+              {
+                "account_label": "work"
+              }
+            ]
           }
         ],
-        "fetched_at": "2026-06-01T09:50:00Z"
+        "fetched_at": "2026-06-01T09:50:00Z",
+        "reviewed_elsewhere": [
+          {
+            "key": "acme/demo-app#10",
+            "owner": "acme",
+            "repo": "demo-app",
+            "number": 10,
+            "title": "Rename settings keys",
+            "html_url": "https://example.test/acme/demo-app/pull/10",
+            "author_login": "gina",
+            "author_is_bot": false,
+            "labels": [],
+            "updated_at": "2026-05-31T20:00:00Z",
+            "mapped": true,
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "account_label": "work",
+            "review_decision": null,
+            "ci_state": "PENDING",
+            "additions": 3,
+            "deletions": 2,
+            "requested_reviewers": [],
+            "reviewer_accounts": [
+              {
+                "account_label": "work"
+              }
+            ],
+            "reviewed_elsewhere_by": "personal"
+          }
+        ]
       }
     ],
     "todo_list": [
@@ -354,6 +461,64 @@
             "newer_comments": 0,
             "reason": "mention",
             "trigger_url": "https://example.test/acme/website/pull/55#issuecomment-99"
+          },
+          {
+            "key": "acct-1:thread-100",
+            "account_label": "work",
+            "account_login": "alice",
+            "kind": "PullRequest",
+            "owner": "acme",
+            "repo": "website",
+            "number": 56,
+            "title": "Release notes for 2.0",
+            "html_url": "https://example.test/acme/website/pull/56",
+            "updated_at": "2026-06-01T09:00:00Z",
+            "category": "fyi",
+            "answered": false,
+            "project_id": "proj-site",
+            "project_name": "website",
+            "existing_run_id": null,
+            "existing_run_status": null,
+            "snippet": "FYI: release notes are up",
+            "author_login": "carol",
+            "state": "open",
+            "unread": false,
+            "triage_pending": false,
+            "summary": null,
+            "category_source": "user",
+            "category_reason": null,
+            "newer_comments": 0,
+            "reason": "mention",
+            "trigger_url": "https://example.test/acme/website/pull/56#c1"
+          },
+          {
+            "key": "acct-1:thread-101",
+            "account_label": "work",
+            "account_login": "alice",
+            "kind": "Issue",
+            "owner": "acme",
+            "repo": "website",
+            "number": 12,
+            "title": "Docs typo",
+            "html_url": "https://example.test/acme/website/issues/12",
+            "updated_at": "2026-06-01T09:00:00Z",
+            "category": "done",
+            "answered": true,
+            "project_id": "proj-site",
+            "project_name": "website",
+            "existing_run_id": null,
+            "existing_run_status": null,
+            "snippet": "Fixed, thanks",
+            "author_login": "dave",
+            "state": "open",
+            "unread": false,
+            "triage_pending": false,
+            "summary": null,
+            "category_source": "ai",
+            "category_reason": null,
+            "newer_comments": 0,
+            "reason": "mention",
+            "trigger_url": "https://example.test/acme/website/issues/12#c2"
           }
         ],
         "fetched_at": "2026-06-01T09:50:00Z"
@@ -407,6 +572,19 @@
           "description": "Run the test suite"
         },
         "cwd": "/work/demo-app"
+      }
+    ],
+    "mention_mutes_list": [
+      {
+        "kind": "mention_mutes",
+        "mutes": [
+          {
+            "scope": "repo",
+            "target": "acme/legacy",
+            "label": "acme/legacy",
+            "muted_at": "2026-05-30T00:00:00Z"
+          }
+        ]
       }
     ]
   },

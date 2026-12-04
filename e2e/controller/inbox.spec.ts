@@ -25,7 +25,8 @@ test('PR review button sends pr_review_start to the Host', async ({ page }) => {
   // "Bump dependencies" is mapped with no existing run → shows the "AI Review" button
   await expect(pane.getByText('Bump dependencies')).toBeVisible()
   // Click by accessible label — more reliable than traversal selectors
-  await pane.getByTitle('AI Review').click()
+  // Scoped to the card: the group header's "AI review all (N)" matches the title too.
+  await pane.locator('[data-inbox-key$="acme/demo-app#7"]').getByTitle('AI Review', { exact: true }).click()
   // Poll until pr_review_start appears in the fake's sent log
   await page.waitForFunction(
     () => ((window as unknown as { __controllerFake?: { sent: { action: string }[] } }).__controllerFake?.sent ?? [])
