@@ -9,22 +9,20 @@ import DockWindowButton from '@/components/surfaces/DockWindowButton.vue'
 import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import {
-  BookMarked, ChevronRight, ExternalLink, EyeOff, Link2, FolderOpen, ListPlus, Radar, RefreshCw, Search, SearchX, Settings2, X,
+  EyeOff, ExternalLink, FolderOpen, Link2, ListPlus, Radar, RefreshCw, Search, Settings2,
 } from 'lucide-vue-next'
 import { useProjectsStore, type Project } from '@/stores/projects'
 import { useDeliveryRadarStore } from '@/stores/deliveryRadar'
 import {
-  Banner, Button, Card, ContextMenu, DropdownItem, Input, SegmentedControl, Skeleton,
+  Banner, Button, ContextMenu, DropdownItem, Input, SegmentedControl, Skeleton,
 } from '@/components/ui'
 import { useSearchBox } from '@/composables/useFindShortcut'
 import { useToast } from '@/composables/useToast'
 import { DELIVERY_RADAR_OPEN_ROUTE, type DeliveryRadarOpenRoute } from '@/lib/deliveryRadarWindow'
 import TodoCaptureModal from '@/components/focus/TodoCaptureModal.vue'
 import DoneStatusesModal from '@/components/radar/DoneStatusesModal.vue'
-import RadarIssueRow from '@/components/radar/RadarIssueRow.vue'
-import RadarMilestoneView from '@/components/radar/RadarMilestoneView.vue'
+import RadarBoard from '@/components/radar/RadarBoard.vue'
 import RadarProjectPicker from '@/components/radar/RadarProjectPicker.vue'
-import { IGRID, TONE_BG, TONE_CHIP, TONE_TEXT } from '@/components/radar/radarStyles'
 import RadarSettingsModal from '@/components/radar/RadarSettingsModal.vue'
 import type { TodoPrefill } from '@/lib/focus'
 import { sortProjectsByName } from '@/lib/projectOptions'
@@ -35,13 +33,8 @@ import {
   classifyAll,
   countByStatus,
   filterIssues,
-  sectionByRepo,
-  swatchClass,
-  visibleRows,
   type ClassifiedIssue,
-  type RadarGroup,
   type RadarGroupMode,
-  type RadarRepoSection,
   type RadarStatus,
 } from '@/lib/deliveryRadar'
 
@@ -58,7 +51,6 @@ const { toast } = useToast()
 const isRadarWindow = new URLSearchParams(window.location.search).get('radarWindow') === '1'
 const PROJECTS_KEY = 'devdy:radarProjects'
 const GROUP_KEY = 'devdy:radarGroupMode'
-const BY_REPO_KEY = 'devdy:radarByRepo'
 const VIEW_KEY = 'devdy:radarViewMode'
 
 // ── Project scope ────────────────────────────────────────────────────────────
@@ -185,130 +177,14 @@ const groups = computed(() =>
   buildGroups(filterIssues(classified.value, { status: statusFilter.value, query: query.value }), groupMode.value),
 )
 
-function toggleStatus(s: RadarStatus) {
-  statusFilter.value = statusFilter.value === s ? null : s
+function copyLink(url: string) {
+  window.navigator.clipboard
+    .writeText(url)
+    .then(() => toast.success(t('radar.linkCopied')))
+    .catch((e) => toast.error(String(e)))
 }
 
 // Columns of the summary table (on-track only counts towards "Open").
-const COLUMNS: RadarStatus[] = ['overdue', 'due-soon', 'not-started', 'stale', 'no-deadline']
-// Status strip: what needs someone's attention, then what is fine.
-const HOT: RadarStatus[] = ['overdue', 'due-soon', 'not-started', 'stale']
-const CALM: RadarStatus[] = ['no-deadline', 'on-track']
-
-function statusHint(s: RadarStatus): string {
-  const days = s === 'due-soon' ? store.thresholds.dueSoonDays : store.thresholds.staleDays
-  return t(`radar.statusHint.${s}`, { days })
-}
-
-// ── Expansion ────────────────────────────────────────────────────────────────
-function groupId(g: RadarGroup): string {
-  return g.key ?? '\u0000unassigned'
-}
-const expanded = ref<Set<string>>(new Set())
-function toggleGroup(g: RadarGroup) {
-  const next = new Set(expanded.value)
-  const id = groupId(g)
-  if (next.has(id)) next.delete(id)
-  else next.add(id)
-  expanded.value = next
-}
-const allExpanded = computed(() => groups.value.length > 0 && groups.value.every((g) => expanded.value.has(groupId(g))))
-function toggleAll() {
-  expanded.value = allExpanded.value ? new Set() : new Set(groups.value.map(groupId))
-}
-// Parent issues whose sub-issues are folded, per group (the same issue can sit
-// in several person groups). Everything starts unfolded.
-const collapsed = ref<Set<string>>(new Set())
-function treeId(g: RadarGroup, i: ClassifiedIssue): string {
-  return `${groupId(g)}\u0001${i.key}`
-}
-function toggleChildren(g: RadarGroup, i: ClassifiedIssue) {
-  const next = new Set(collapsed.value)
-  const id = treeId(g, i)
-  if (next.has(id)) next.delete(id)
-  else next.add(id)
-  collapsed.value = next
-}
-function sectionRows(g: RadarGroup, rows: RadarGroup['rows']) {
-  return visibleRows(rows, (key) => collapsed.value.has(`${groupId(g)}\u0001${key}`))
-}
-
-// Issues of a group split per repo (header only when the group spans several).
-const byRepo = ref(localStorage.getItem(BY_REPO_KEY) !== '0')
-watch(byRepo, (v) => {
-  try { localStorage.setItem(BY_REPO_KEY, v ? '1' : '0') } catch { /* best-effort */ }
-})
-const foldedRepos = ref<Set<string>>(new Set())
-function repoId(g: RadarGroup, s: RadarRepoSection): string {
-  return `${groupId(g)}\u0002${s.key}`
-}
-function toggleRepo(g: RadarGroup, s: RadarRepoSection) {
-  const next = new Set(foldedRepos.value)
-  const id = repoId(g, s)
-  if (next.has(id)) next.delete(id)
-  else next.add(id)
-  foldedRepos.value = next
-}
-/** Sections to render; `null` header = one flat list (split off, or a single repo). */
-function groupSections(g: RadarGroup): { section: RadarRepoSection | null, rows: RadarGroup['rows'] }[] {
-  const sections = byRepo.value ? sectionByRepo(g.rows) : []
-  if (sections.length < 2) return [{ section: null, rows: g.rows }]
-  return sections.map((section) => ({ section, rows: section.rows }))
-}
-/** Statuses that need attention, as compact counts on a repo header. */
-function sectionHot(s: RadarRepoSection): RadarStatus[] {
-  return HOT.filter((st) => s.counts[st] > 0)
-}
-
-// Narrowing to one status or a search means "show me those issues": open everything.
-watch([statusFilter, query], ([s, q]) => {
-  if (s || q.trim()) {
-    expanded.value = new Set(groups.value.map(groupId))
-    collapsed.value = new Set()
-    foldedRepos.value = new Set()
-  }
-})
-watch(groupMode, () => {
-  expanded.value = new Set()
-  collapsed.value = new Set()
-  foldedRepos.value = new Set()
-})
-
-function groupLabel(g: RadarGroup): string {
-  return g.key === null ? t('radar.unassigned') : g.label
-}
-function groupInitial(g: RadarGroup): string {
-  return g.key === null ? '?' : (g.label.replace(/^[^\p{L}\p{N}]+/u, '')[0] ?? '?').toUpperCase()
-}
-/** Worst status that needs attention in the group: the colour of its left stripe. */
-function groupSeverity(g: RadarGroup): RadarStatus | null {
-  return HOT.find((s) => g.counts[s] > 0) ?? null
-}
-function isTesterGroup(g: RadarGroup): boolean {
-  return groupMode.value === 'person' && g.key !== null && store.roleOf(g.key) === 'tester'
-}
-
-// ── Issue rows ───────────────────────────────────────────────────────────────
-/** People shown on an issue's second line: everyone (project mode) or the co-assignees (person mode). */
-function issuePeople(i: ClassifiedIssue, g: RadarGroup): string[] {
-  if (groupMode.value === 'project') return i.assignees
-  return g.key === null ? [] : i.assignees.filter((a) => a !== g.key)
-}
-function openIssue(i: ClassifiedIssue) {
-  openUrl(i.htmlUrl).catch(() => {})
-}
-
-// ── Followed people ──────────────────────────────────────────────────────────
-// Group menu (right-click a person): stop following them.
-const groupMenu = ref<{ x: number, y: number, group: RadarGroup } | null>(null)
-function openGroupMenu(e: MouseEvent, g: RadarGroup) {
-  if (groupMode.value === 'person') groupMenu.value = { x: e.clientX, y: e.clientY, group: g }
-}
-function hideGroup() {
-  const g = groupMenu.value?.group
-  groupMenu.value = null
-  if (g) store.setHidden(g.key, true)
-}
 // Everyone the settings can switch on/off: assignees seen in scope (with their
 // open work, hidden or not) plus anyone already hidden.
 const members = computed(() => {
@@ -329,41 +205,30 @@ const members = computed(() => {
     unassigned,
   }
 })
-const hiddenCount = computed(() => store.hidden.length)
 
 // Project warnings fold into one line once there are several.
 const warningsOpen = ref(false)
 
-// Row menu (right-click): "+ Todo" from the issue (title, project, link and
-// deadline prefilled), open it on GitHub, copy its link.
-const rowMenu = ref<{ x: number, y: number, issue: ClassifiedIssue } | null>(null)
-const todoPrefill = ref<TodoPrefill | null>(null)
+// Context menus (moved here from RadarBoard to keep ContextMenu out of shared chunks).
+const rowMenu = ref<{ x: number; y: number; issue: ClassifiedIssue } | null>(null)
+const groupMenu = ref<{ x: number; y: number; group: { key: string | null; label: string } } | null>(null)
+const msLinkMenu = ref<{ x: number; y: number; links: { htmlUrl: string; repo: string }[] } | null>(null)
+
 function openRowMenu(e: MouseEvent, issue: ClassifiedIssue) {
   rowMenu.value = { x: e.clientX, y: e.clientY, issue }
 }
+function openGroupMenu(e: MouseEvent, group: { key: string | null; label: string }) {
+  groupMenu.value = { x: e.clientX, y: e.clientY, group }
+}
+
+// Row menu "Add Todo": open the capture modal prefilled from the issue.
+const todoPrefill = ref<TodoPrefill | null>(null)
 function addTodo(issue: ClassifiedIssue) {
-  rowMenu.value = null
   todoPrefill.value = {
     text: `${issue.title} (${issue.repo}#${issue.number})`,
     projectId: issue.projectId,
     sourceUrl: issue.htmlUrl,
     dueDate: /^\d{4}-\d{2}-\d{2}/.exec(issue.deadline ?? '')?.[0] ?? null,
-  }
-}
-function openFromMenu() {
-  const issue = rowMenu.value?.issue
-  rowMenu.value = null
-  if (issue) openIssue(issue)
-}
-async function copyLinkFromMenu() {
-  const issue = rowMenu.value?.issue
-  rowMenu.value = null
-  if (!issue) return
-  try {
-    await navigator.clipboard.writeText(issue.htmlUrl)
-    toast.success(t('radar.linkCopied'))
-  } catch (e) {
-    toast.error(String(e))
   }
 }
 
@@ -414,8 +279,6 @@ function openSettings(p: Project) {
   emit(DELIVERY_RADAR_OPEN_ROUTE, { path: `/projects/${p.id}/settings` } satisfies DeliveryRadarOpenRoute).catch(() => {})
 }
 
-// A narrow pane (split view) shrinks the status columns to their counts, a dot heading each.
-const GRID = 'grid grid-cols-[minmax(0,1fr)_repeat(5,24px)_32px_52px] @[40rem]/screen:grid-cols-[minmax(140px,1fr)_repeat(5,minmax(56px,92px))_minmax(48px,68px)_minmax(64px,84px)] items-center gap-x-1'
 </script>
 
 <template>
@@ -516,7 +379,7 @@ const GRID = 'grid grid-cols-[minmax(0,1fr)_repeat(5,24px)_32px_52px] @[40rem]/s
             @click="warningsOpen = !warningsOpen"
           >
             {{ t('radar.warningsCount', { n: banners.length }, banners.length) }}
-            <ChevronRight class="ml-auto h-3.5 w-3.5 transition-transform" :class="{ 'rotate-90': warningsOpen }" :stroke-width="2" />
+            <span class="ml-auto h-3.5 w-3.5 transition-transform" :class="{ 'rotate-90': warningsOpen }">›</span>
           </button>
           <template v-if="banners.length === 1 || warningsOpen">
             <Banner v-for="b in banners" :key="b.id" :tone="b.tone">
@@ -533,237 +396,62 @@ const GRID = 'grid grid-cols-[minmax(0,1fr)_repeat(5,24px)_32px_52px] @[40rem]/s
           </template>
         </template>
 
-        <!-- Mode B: per milestone -->
-        <RadarMilestoneView
-          v-if="viewMode === 'milestones'"
-          :views="milestoneViews"
-          :now="now"
+        <!-- Board: status strip + rollup table (pure component shared with the web pane) -->
+        <RadarBoard
+          :groups="groups"
+          :milestone-views="milestoneViews"
+          :counts="counts"
+          :view-mode="viewMode"
+          :group-mode="groupMode"
+          :status-filter="statusFilter"
           :query="query"
-          :due-soon-days="store.thresholds.dueSoonDays"
-          :lag-pct="store.thresholds.milestoneLagPct"
-          @open-issue="openIssue"
+          :now="now"
+          :thresholds="store.thresholds"
+          :can-hide-member="true"
+          @update:status-filter="statusFilter = $event"
+          @open-issue="(url) => openUrl(url).catch(() => {})"
+          @add-todo="addTodo"
+          @copy-link="copyLink"
+          @hide-group="(key) => store.setHidden(key, true)"
           @row-menu="openRowMenu"
+          @group-menu="openGroupMenu"
+          @milestone-link-menu="(e, links) => msLinkMenu = { x: e.clientX, y: e.clientY, links }"
         />
 
-        <template v-else>
-        <!-- Status strip: needs attention (big, coloured) | fine (quiet). Click = filter. -->
-        <Card body-class="grid grid-cols-1 @[36rem]/screen:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-          <section v-for="(part, pi) in [HOT, CALM]" :key="pi" :class="pi === 1 ? 'border-t @[36rem]/screen:border-t-0 @[36rem]/screen:border-l border-border/60 bg-muted/30' : ''">
-            <h3 class="px-3.5 pt-2 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
-              {{ pi === 0 ? t('radar.needsAttention') : t('radar.fine') }}
-            </h3>
-            <div class="grid" :style="{ gridTemplateColumns: `repeat(${part.length}, minmax(0, 1fr))` }">
-              <button
-                v-for="s in part" :key="s"
-                class="relative flex min-w-0 flex-col items-start gap-0.5 px-3.5 pt-1 pb-2.5 text-left transition-[background-color,opacity] hover:bg-accent/50"
-                :class="[TONE_TEXT[s], statusFilter && statusFilter !== s ? 'opacity-45' : '']"
-                :title="`${statusHint(s)} — ${t('radar.filterHint')}`"
-                :aria-pressed="statusFilter === s"
-                @click="toggleStatus(s)"
-              >
-                <span
-                  class="font-semibold leading-tight tabular-nums"
-                  :class="[pi === 0 ? 'text-2xl' : 'text-xl', counts[s] > 0 ? '' : 'text-subtle-foreground']"
-                >{{ counts[s] }}</span>
-                <span class="flex max-w-full items-center gap-1.5 text-xs text-muted-foreground">
-                  <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="TONE_BG[s]" />
-                  <span class="truncate">{{ t(`radar.status.${s}`) }}</span>
-                </span>
-                <span v-if="statusFilter === s" class="absolute inset-x-2.5 bottom-0 h-0.5 rounded-t" :class="TONE_BG[s]" />
-              </button>
-            </div>
-          </section>
-        </Card>
+        <!-- Issue context menu -->
+        <ContextMenu :open="!!rowMenu" :x="rowMenu?.x ?? 0" :y="rowMenu?.y ?? 0" @close="rowMenu = null">
+          <DropdownItem @click="rowMenu && addTodo(rowMenu.issue); rowMenu = null">
+            <ListPlus class="h-3.5 w-3.5" :stroke-width="1.75" />
+            {{ t('focus.addTodoHint') }}
+          </DropdownItem>
+          <DropdownItem @click="rowMenu && openUrl(rowMenu.issue.htmlUrl).catch(() => {}); rowMenu = null">
+            <ExternalLink class="h-3.5 w-3.5" :stroke-width="1.75" />
+            {{ t('radar.openOnGithub') }}
+          </DropdownItem>
+          <DropdownItem @click="rowMenu && copyLink(rowMenu.issue.htmlUrl); rowMenu = null">
+            <Link2 class="h-3.5 w-3.5" :stroke-width="1.75" />
+            {{ t('radar.copyLink') }}
+          </DropdownItem>
+        </ContextMenu>
 
-        <!-- Filter state + table controls -->
-        <div class="flex items-center gap-2 min-h-6 text-xs text-muted-foreground">
-          <template v-if="statusFilter">
-            {{ t('radar.filtering') }}
-            <span class="inline-flex items-center gap-1 rounded-full py-0.5 pl-2 pr-1 font-medium" :class="TONE_CHIP[statusFilter]">
-              {{ t(`radar.status.${statusFilter}`) }}
-              <button class="rounded-full p-0.5 hover:bg-foreground/10" :title="t('radar.clearFilter')" :aria-label="t('radar.clearFilter')" @click="statusFilter = null">
-                <X class="h-3 w-3" :stroke-width="2" />
-              </button>
-            </span>
-          </template>
-          <span v-else-if="groups.length">
-            {{ groupMode === 'person' ? t('radar.groupsByPerson', { n: groups.length }, groups.length) : t('radar.groupsByProject', { n: groups.length }, groups.length) }}
-          </span>
-          <div class="ml-auto flex items-center gap-3">
-            <button
-              v-if="hiddenCount"
-              class="inline-flex items-center gap-1 hover:text-foreground"
-              :title="t('radar.settings.membersTitle')"
-              @click="settingsOpen = true"
-            >
-              <EyeOff class="h-3 w-3" :stroke-width="1.75" />
-              {{ t('radar.hiddenCount', { n: hiddenCount }) }}
-            </button>
-            <button
-              v-if="groups.length"
-              class="inline-flex items-center gap-1 rounded px-1 transition-colors"
-              :class="byRepo ? 'text-foreground font-medium' : 'hover:text-foreground'"
-              :aria-pressed="byRepo"
-              :title="t('radar.byRepoHint')"
-              @click="byRepo = !byRepo"
-            >
-              <BookMarked class="h-3 w-3" :class="byRepo ? 'text-primary' : ''" :stroke-width="1.75" />
-              {{ t('radar.byRepo') }}
-            </button>
-            <button v-if="groups.length" class="font-medium text-primary hover:underline" @click="toggleAll">
-              {{ allExpanded ? t('radar.collapseAll') : t('radar.expandAll') }}
-            </button>
-          </div>
-        </div>
+        <!-- Group context menu (hide member) -->
+        <ContextMenu :open="!!groupMenu" :x="groupMenu?.x ?? 0" :y="groupMenu?.y ?? 0" @close="groupMenu = null">
+          <DropdownItem @click="groupMenu && store.setHidden(groupMenu.group.key, true); groupMenu = null">
+            <EyeOff class="h-3.5 w-3.5" :stroke-width="1.75" />
+            {{ t('radar.hideMember', { name: groupMenu?.group.label ?? '' }) }}
+          </DropdownItem>
+        </ContextMenu>
 
-        <!-- Empty -->
-        <div v-if="groups.length === 0" class="flex flex-col items-center justify-center min-h-60 text-center">
-          <div class="flex h-12 w-12 items-center justify-center rounded-xl bg-muted mb-4">
-            <SearchX class="h-6 w-6 text-muted-foreground" :stroke-width="1.5" />
-          </div>
-          <p class="text-sm font-medium">{{ t('radar.nothingTitle') }}</p>
-          <p class="text-xs text-muted-foreground mt-1">{{ t('radar.nothingHint') }}</p>
-        </div>
-
-        <!-- Rollup table -->
-        <Card v-else body-class="text-xs">
-          <div :class="GRID" class="pl-4 pr-3 h-8 border-b border-border/60 bg-muted/30 text-meta text-muted-foreground font-medium">
-            <div class="truncate">{{ groupMode === 'person' ? t('radar.colPerson') : t('radar.colProject') }}</div>
-            <div v-for="s in COLUMNS" :key="s" class="text-center truncate" :title="statusHint(s)">
-              <span class="hidden @[40rem]/screen:inline">{{ t(`radar.status.${s}`) }}</span>
-              <span class="inline-block h-1.5 w-1.5 rounded-full @[40rem]/screen:hidden" :class="TONE_BG[s]" :aria-label="t(`radar.status.${s}`)" />
-            </div>
-            <div class="text-center truncate" :title="t('radar.colTotal')">{{ t('radar.colTotal') }}</div>
-            <div class="text-center truncate" :title="t('radar.colWorst')">{{ t('radar.colWorst') }}</div>
-          </div>
-
-          <div v-for="g in groups" :key="groupId(g)" class="border-b border-border/50 last:border-b-0">
-            <button
-              :class="GRID"
-              class="relative w-full pl-4 pr-3 min-h-13 py-1.5 text-left hover:bg-accent/40 transition-colors"
-              :aria-expanded="expanded.has(groupId(g))"
-              @click="toggleGroup(g)"
-              @contextmenu.prevent="openGroupMenu($event, g)"
-            >
-              <!-- Severity stripe: worst status needing attention -->
-              <span v-if="groupSeverity(g)" class="absolute left-0 inset-y-2 w-[3px] rounded-r" :class="TONE_BG[groupSeverity(g)!]" />
-              <span class="flex items-center gap-2 min-w-0">
-                <ChevronRight
-                  class="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform"
-                  :class="{ 'rotate-90': expanded.has(groupId(g)) }"
-                  :stroke-width="2"
-                />
-                <span class="hidden h-6.5 w-6.5 shrink-0 items-center justify-center rounded-full bg-muted text-meta font-semibold text-muted-foreground @[40rem]/screen:flex">
-                  {{ groupInitial(g) }}
-                </span>
-                <span class="flex min-w-0 flex-col">
-                  <span class="flex items-center gap-1.5 min-w-0">
-                    <span class="truncate text-body font-semibold" :class="{ 'italic font-medium text-muted-foreground': g.key === null }">{{ groupLabel(g) }}</span>
-                    <span
-                      v-if="isTesterGroup(g)"
-                      class="shrink-0 rounded border border-info/30 bg-info/15 px-1 text-2xs font-medium text-info"
-                      :title="t('radar.testerHint')"
-                    >{{ t('radar.tester') }}</span>
-                  </span>
-                  <span class="truncate text-meta text-muted-foreground" :title="g.related.join(', ')">{{ g.related.join(' · ') }}</span>
-                </span>
-              </span>
-              <span v-for="s in COLUMNS" :key="s" class="text-center tabular-nums">
-                <span v-if="g.counts[s] > 0" class="text-title font-semibold" :class="TONE_TEXT[s]">{{ g.counts[s] }}</span>
-                <span v-else class="text-subtle-foreground">·</span>
-              </span>
-              <span class="text-center font-semibold tabular-nums">{{ g.total }}</span>
-              <span class="text-center tabular-nums" :class="g.worstLateDays ? 'text-destructive font-semibold' : 'text-subtle-foreground'">
-                {{ g.worstLateDays ? t('radar.nDays', { n: g.worstLateDays }, g.worstLateDays) : '–' }}
-              </span>
-            </button>
-
-            <!-- Issues of the group -->
-            <div v-if="expanded.has(groupId(g))" class="bg-muted/25 border-t border-border/40 pt-1 pb-1.5">
-              <div :class="IGRID" class="pl-9 pr-3 py-1 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
-                <span>{{ t('radar.colIssue') }}</span>
-                <span class="hidden @[36rem]/screen:block truncate">{{ t('radar.colBoardStatus') }}</span>
-                <span class="truncate">{{ t('radar.colDeadline') }}</span>
-                <span class="truncate text-right">{{ t('radar.colUpdated') }}</span>
-              </div>
-              <template v-for="{ section, rows } in groupSections(g)" :key="section?.key ?? 'all'">
-              <!-- Repo header: project (person mode), repo, open count, what needs attention. Click = fold. -->
-              <button
-                v-if="section"
-                class="mx-1.5 mt-1.5 flex w-[calc(100%-0.75rem)] items-center gap-2 rounded-md px-2 py-1 text-left text-label hover:bg-accent/50"
-                :aria-expanded="!foldedRepos.has(repoId(g, section))"
-                @click="toggleRepo(g, section)"
-              >
-                <ChevronRight
-                  class="h-3 w-3 shrink-0 text-muted-foreground transition-transform"
-                  :class="{ 'rotate-90': !foldedRepos.has(repoId(g, section)) }"
-                  :stroke-width="2"
-                />
-                <template v-if="groupMode === 'person'">
-                  <span class="h-1.75 w-1.75 shrink-0 rounded-[2px]" :class="swatchClass(section.projectName)" />
-                  <span class="shrink-0 font-medium text-muted-foreground">{{ section.projectName }}</span>
-                  <span class="shrink-0 text-subtle-foreground">/</span>
-                </template>
-                <BookMarked v-else class="h-3 w-3 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-                <span class="truncate font-mono text-label font-semibold text-foreground">{{ section.repo }}</span>
-                <span class="shrink-0 rounded-full bg-muted px-1.5 text-2xs font-medium tabular-nums text-muted-foreground">{{ section.total }}</span>
-                <span class="ml-auto flex shrink-0 items-center gap-2.5 tabular-nums">
-                  <span
-                    v-for="st in sectionHot(section)" :key="st"
-                    class="flex items-center gap-1 text-meta font-semibold"
-                    :class="TONE_TEXT[st]"
-                    :title="t(`radar.status.${st}`)"
-                  >
-                    <span class="h-1.5 w-1.5 rounded-full" :class="TONE_BG[st]" />{{ section.counts[st] }}
-                  </span>
-                </span>
-              </button>
-              <div v-if="!section || !foldedRepos.has(repoId(g, section))" class="divide-y divide-border/40" :class="{ 'ml-3 border-l border-border/50': section }">
-              <RadarIssueRow
-                v-for="{ issue: i, depth, hasChildren, hidden } in sectionRows(g, rows)" :key="i.key"
-                :issue="i"
-                :depth="depth"
-                :has-children="hasChildren"
-                :hidden="hidden"
-                :now="now"
-                :show-repo="!section || section.repo !== i.repo"
-                :show-project="groupMode === 'person' && (!section || section.projectId !== i.projectId)"
-                :people="issuePeople(i, g)"
-                :co-assigned="groupMode === 'person'"
-                :show-unassigned="groupMode === 'project'"
-                @toggle-children="toggleChildren(g, i)"
-                @open="openIssue(i)"
-                @menu="openRowMenu($event, i)"
-              />
-              </div>
-              </template>
-            </div>
-          </div>
-        </Card>
-        </template>
+        <!-- Milestone multi-repo link menu -->
+        <ContextMenu :open="!!msLinkMenu" :x="msLinkMenu?.x ?? 0" :y="msLinkMenu?.y ?? 0" @close="msLinkMenu = null">
+          <DropdownItem v-for="l in msLinkMenu?.links ?? []" :key="l.htmlUrl" @click="openUrl(l.htmlUrl).catch(() => {}); msLinkMenu = null">
+            <ExternalLink class="h-3.5 w-3.5" :stroke-width="1.75" />
+            <span class="font-mono">{{ l.repo }}</span>
+          </DropdownItem>
+        </ContextMenu>
       </div>
     </div>
 
-    <ContextMenu :open="!!rowMenu" :x="rowMenu?.x ?? 0" :y="rowMenu?.y ?? 0" @close="rowMenu = null">
-      <DropdownItem @click="rowMenu && addTodo(rowMenu.issue)">
-        <ListPlus class="h-3.5 w-3.5" :stroke-width="1.75" />
-        {{ t('focus.addTodoHint') }}
-      </DropdownItem>
-      <DropdownItem @click="openFromMenu">
-        <ExternalLink class="h-3.5 w-3.5" :stroke-width="1.75" />
-        {{ t('radar.openOnGithub') }}
-      </DropdownItem>
-      <DropdownItem @click="copyLinkFromMenu">
-        <Link2 class="h-3.5 w-3.5" :stroke-width="1.75" />
-        {{ t('radar.copyLink') }}
-      </DropdownItem>
-    </ContextMenu>
-    <ContextMenu :open="!!groupMenu" :x="groupMenu?.x ?? 0" :y="groupMenu?.y ?? 0" @close="groupMenu = null">
-      <DropdownItem @click="hideGroup">
-        <EyeOff class="h-3.5 w-3.5" :stroke-width="1.75" />
-        {{ t('radar.hideMember', { name: groupMenu ? groupLabel(groupMenu.group) : '' }) }}
-      </DropdownItem>
-    </ContextMenu>
     <TodoCaptureModal :open="!!todoPrefill" :prefill="todoPrefill" @close="todoPrefill = null" />
     <RadarSettingsModal
       :open="settingsOpen"

@@ -5,9 +5,8 @@
 // Expanding a milestone lists its open work with the same rows as mode A.
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { openUrl } from '@tauri-apps/plugin-opener'
 import { CalendarDays, CheckCircle2, ChevronRight, ExternalLink, Flag, SearchX, X } from 'lucide-vue-next'
-import { Card, ContextMenu, DropdownItem } from '@/components/ui'
+import { Card } from '@/components/ui'
 import {
   compareMilestones,
   countMilestones,
@@ -33,6 +32,10 @@ const props = defineProps<{
 const emit = defineEmits<{
   'open-issue': [issue: ClassifiedIssue]
   'row-menu': [e: MouseEvent, issue: ClassifiedIssue]
+  /** Open a URL in the external browser. Parent provides the platform service. */
+  'open-link': [url: string]
+  /** Multiple milestone GitHub links — parent renders a context menu. */
+  'milestone-link-menu': [e: MouseEvent, links: { htmlUrl: string; repo: string }[]]
 }>()
 
 const { t, locale } = useI18n()
@@ -176,14 +179,9 @@ function initial(name: string): string {
 }
 
 // ── GitHub links ─────────────────────────────────────────────────────────────
-const linkMenu = ref<{ x: number, y: number, view: MilestoneView } | null>(null)
 function openMilestone(e: MouseEvent, v: MilestoneView) {
-  if (v.links.length === 1) openUrl(v.links[0].htmlUrl).catch(() => {})
-  else linkMenu.value = { x: e.clientX, y: e.clientY, view: v }
-}
-function openLink(url: string) {
-  linkMenu.value = null
-  openUrl(url).catch(() => {})
+  if (v.links.length === 1) emit('open-link', v.links[0].htmlUrl)
+  else emit('milestone-link-menu', e, v.links)
 }
 
 // Narrow panes keep milestone, due date and progress; counts and health join the title.
@@ -442,11 +440,5 @@ const PAST_DEV_STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, h
       </div>
     </Card>
 
-    <ContextMenu :open="!!linkMenu" :x="linkMenu?.x ?? 0" :y="linkMenu?.y ?? 0" @close="linkMenu = null">
-      <DropdownItem v-for="l in linkMenu?.view.links ?? []" :key="l.htmlUrl" @click="openLink(l.htmlUrl)">
-        <ExternalLink class="h-3.5 w-3.5" :stroke-width="1.75" />
-        <span class="font-mono">{{ l.repo }}</span>
-      </DropdownItem>
-    </ContextMenu>
   </div>
 </template>
