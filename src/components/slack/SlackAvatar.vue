@@ -29,7 +29,8 @@ const platform = usePlatform()
 const src = computed(() => {
   if (!props.path || failed.value) return null
   if (platform.resolveFileSrc) return platform.resolveFileSrc(props.path)
-  if (/^https?:\/\//i.test(props.path)) return props.path
+  // The web loads only https avatars (no mixed content, nothing over plain http).
+  if (/^https:\/\//i.test(props.path)) return props.path
   return null
 })
 </script>

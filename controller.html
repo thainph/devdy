@@ -6,6 +6,14 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
+    <!-- Content Security Policy: scripts only from this origin (the session
+         token sits in localStorage, so no injected script may run), the relay
+         over wss, images inline / https only. `ws://localhost` is Vite's dev
+         reload channel. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' wss: https: ws://localhost:* ws://127.0.0.1:*; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'"
+    />
     <meta name="color-scheme" content="dark light" />
     <meta name="theme-color" content="#0b0b12" />
     <!-- Installable PWA ("Add to Home Screen"). The manifest is a .json file on

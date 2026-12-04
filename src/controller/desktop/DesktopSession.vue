@@ -11,7 +11,7 @@ import { runIdOf } from '@/lib/remoteDesktop/surfaceHash'
 import { useControllerSession } from '../session'
 import DesktopShell from './DesktopShell.vue'
 import { runPaneComposer, runPaneOutboxStarted, runPanesVisible } from './runPanes'
-import { createWebPlatform } from './platform'
+import { createWebPlatform, guardBrowserLinks } from './platform'
 import { createSurfaceRouter, SURFACE_ROUTER_KEY } from './surfaceRouter'
 
 const session = useControllerSession()
@@ -29,6 +29,9 @@ function projectOf(runId: string): string | undefined {
 const router = createSurfaceRouter(projectOf)
 provide(SURFACE_ROUTER_KEY, router)
 provide(PLATFORM_KEY, createWebPlatform(router.openSession))
+// Links the browser would follow by itself (middle-click, its link menu) keep to
+// the schemes openExternal allows.
+const offLinkGuard = guardBrowserLinks()
 
 const offLayout = session.setLayout({
   openRunIds: () => {
@@ -50,6 +53,7 @@ const offReset = session.onReset((reason) => {
 })
 
 onBeforeUnmount(() => {
+  offLinkGuard()
   offReset()
   offLayout()
   router.dispose()
