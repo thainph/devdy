@@ -316,7 +316,7 @@ function openSession(e: ReturnType<typeof remoteEntryToBg>) {
               {{ query.trim() ? t('processes.noMatch', { q: query.trim() }) : t('processes.noneInFilter') }}
             </p>
           </div>
-          <p class="border-t border-border/60 px-3 py-2 text-meta text-muted-foreground">{{ t('processes.signalsHint') }}</p>
+          <p class="border-t border-border/60 px-3 py-2 text-meta text-muted-foreground">{{ t('processes.signalsHintWeb') }}</p>
         </div>
       </div>
     </div>

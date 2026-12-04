@@ -91,6 +91,7 @@
   "noMatch": "Không có tiến trình nào khớp “{q}”.",
   "noneInFilter": "Hiện không có gì ở đây.",
   "signalsHint": "Dừng = SIGTERM, sau 3 giây thì SIGKILL · Buộc dừng = SIGKILL ngay",
+  "signalsHintWeb": "Dừng = SIGTERM, sau 3 giây thì SIGKILL",
   "filter": {
     "all": "Tất cả",
     "leftovers": "Còn sót",

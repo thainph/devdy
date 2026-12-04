@@ -91,6 +91,7 @@
   "noMatch": "No process matches “{q}”.",
   "noneInFilter": "Nothing here right now.",
   "signalsHint": "Stop = SIGTERM, then SIGKILL after 3 s · Force kill = SIGKILL now",
+  "signalsHintWeb": "Stop = SIGTERM, then SIGKILL after 3 s",
   "filter": {
     "all": "All",
     "leftovers": "Leftovers",
