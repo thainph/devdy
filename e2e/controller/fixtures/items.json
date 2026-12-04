@@ -1,0 +1,288 @@
+{
+  "hostFeatures": [
+    "data",
+    "inbox",
+    "remember",
+    "focus",
+    "pr",
+    "run_actions",
+    "seen",
+    "conductor_workers",
+    "attention",
+    "handoff",
+    "radar",
+    "mentions",
+    "slack_threads",
+    "processes",
+    "processes_v2",
+    "slack_actions",
+    "file_read",
+    "linked_sessions",
+    "items_v2"
+  ],
+  "onAuth": [
+    {
+      "kind": "plan_usage",
+      "claude": null,
+      "codex": null,
+      "claude_account": "acct-1",
+      "claude_accounts": [
+        {
+          "id": "acct-1",
+          "name": "demo@example.com",
+          "is_default": true
+        }
+      ]
+    }
+  ],
+  "replies": {
+    "list_runs": [
+      {
+        "kind": "run_list",
+        "runs": [
+          {
+            "id": "run-alpha",
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "title": "Add pagination to the orders API",
+            "status": "idle",
+            "engine": "claude",
+            "model": "claude-sonnet-4-5",
+            "created_at": "2026-05-31T09:00:00Z",
+            "updated_at": "2026-05-31T09:00:00Z",
+            "type": "session"
+          }
+        ]
+      }
+    ],
+    "list_projects": [
+      {
+        "kind": "project_list",
+        "projects": [
+          {
+            "id": "proj-demo",
+            "name": "demo-app",
+            "path": "/work/demo-app",
+            "pinned": false
+          }
+        ]
+      }
+    ],
+    "list_pending": [
+      {
+        "kind": "pending_list",
+        "items": []
+      }
+    ],
+    "list_plan_usage": [
+      {
+        "kind": "plan_usage",
+        "claude": null,
+        "codex": null,
+        "claude_account": "acct-1",
+        "claude_accounts": [
+          {
+            "id": "acct-1",
+            "name": "demo@example.com",
+            "is_default": true
+          }
+        ]
+      }
+    ],
+    "open_run:run-alpha": [
+      {
+        "kind": "run_view",
+        "id": "run-alpha",
+        "project_id": "proj-demo",
+        "title": "Add pagination to the orders API",
+        "status": "idle",
+        "engine": "claude",
+        "model": "claude-sonnet-4-5",
+        "permission_mode": "default",
+        "messages": [],
+        "created_at": "2026-05-31T09:00:00Z",
+        "updated_at": "2026-05-31T09:00:00Z"
+      }
+    ],
+    "todo_list": [
+      {
+        "kind": "todo_list",
+        "todos": [
+          {
+            "id": "todo-late",
+            "text": "Fix the login timeout",
+            "done": false,
+            "project_id": "proj-demo",
+            "due_date": "2026-05-29",
+            "created_at": "2026-05-20T10:00:00Z",
+            "status": "todo",
+            "priority": 1,
+            "linked_run_count": 2
+          },
+          {
+            "id": "todo-late2",
+            "text": "Answer the vendor email",
+            "done": false,
+            "project_id": null,
+            "due_date": "2026-05-31",
+            "created_at": "2026-05-21T10:00:00Z",
+            "status": "todo",
+            "priority": 2,
+            "linked_run_count": 0
+          },
+          {
+            "id": "todo-today",
+            "text": "Prepare the demo",
+            "done": false,
+            "project_id": "proj-demo",
+            "due_date": "2026-06-01",
+            "due_time": "09:00",
+            "created_at": "2026-05-22T10:00:00Z",
+            "status": "todo",
+            "priority": 2,
+            "effective_due": "2026-06-01T09:00:00Z",
+            "linked_run_count": 0
+          },
+          {
+            "id": "todo-wait",
+            "text": "Wait for design sign-off",
+            "done": false,
+            "project_id": "proj-demo",
+            "due_date": null,
+            "created_at": "2026-05-23T10:00:00Z",
+            "status": "waiting",
+            "priority": 2,
+            "linked_run_count": 0
+          },
+          {
+            "id": "todo-free",
+            "text": "Tidy the README",
+            "done": false,
+            "project_id": "proj-demo",
+            "due_date": null,
+            "created_at": "2026-05-24T10:00:00Z",
+            "status": "todo",
+            "priority": 3,
+            "linked_run_count": 0
+          }
+        ]
+      }
+    ],
+    "note_list": [
+      {
+        "kind": "note_list",
+        "notes": [
+          {
+            "id": "note-1",
+            "title": "Architecture decisions",
+            "preview": "We decided to use a layered cache",
+            "project_id": "proj-demo",
+            "updated_at": "2026-05-30T12:00:00Z",
+            "created_at": "2026-05-01T08:00:00Z",
+            "linked_run_count": 1
+          },
+          {
+            "id": "note-2",
+            "title": "Meeting notes 2026-05-31",
+            "preview": "Sprint planning summary",
+            "project_id": "proj-demo",
+            "updated_at": "2026-05-31T14:00:00Z",
+            "created_at": "2026-05-31T14:00:00Z",
+            "linked_run_count": 0
+          },
+          {
+            "id": "note-3",
+            "title": "Loose idea",
+            "preview": "Something for later",
+            "project_id": null,
+            "updated_at": "2026-05-31T15:00:00Z",
+            "created_at": "2026-05-31T15:00:00Z",
+            "linked_run_count": 0
+          }
+        ],
+        "project_id": null,
+        "query": null
+      }
+    ],
+    "note_search": [
+      {
+        "kind": "note_list",
+        "notes": [
+          {
+            "id": "note-2",
+            "title": "Meeting notes 2026-05-31",
+            "preview": "Sprint planning summary",
+            "project_id": "proj-demo",
+            "updated_at": "2026-05-31T14:00:00Z",
+            "created_at": "2026-05-31T14:00:00Z",
+            "linked_run_count": 0
+          }
+        ],
+        "project_id": null,
+        "query": "zebra"
+      }
+    ],
+    "note_get:note-1": [
+      {
+        "kind": "note",
+        "note": {
+          "id": "note-1",
+          "title": "Architecture decisions",
+          "content": "We decided to use a layered cache.\n\nSee [the spec](docs/spec.md#cache) and [site](https://example.com/x).",
+          "project_id": "proj-demo",
+          "updated_at": "2026-05-30T12:00:00Z",
+          "created_at": "2026-05-01T08:00:00Z",
+          "linked_run_count": 1
+        }
+      }
+    ],
+    "note_get:note-2": [
+      {
+        "kind": "note",
+        "note": {
+          "id": "note-2",
+          "title": "Meeting notes 2026-05-31",
+          "content": "Sprint planning summary.\n\nThe word zebra-retro only lives deep in the body.",
+          "project_id": "proj-demo",
+          "updated_at": "2026-05-31T14:00:00Z",
+          "created_at": "2026-05-31T14:00:00Z",
+          "linked_run_count": 0
+        }
+      }
+    ],
+    "note_get:note-3": [
+      {
+        "kind": "note",
+        "note": {
+          "id": "note-3",
+          "title": "Loose idea",
+          "content": "Something for later.",
+          "project_id": null,
+          "updated_at": "2026-05-31T15:00:00Z",
+          "created_at": "2026-05-31T15:00:00Z",
+          "linked_run_count": 0
+        }
+      }
+    ],
+    "linked_runs_list:todo-late": [
+      {
+        "kind": "linked_runs",
+        "link_kind": "todo",
+        "item_id": "todo-late",
+        "runs": []
+      }
+    ],
+    "linked_runs_list:note-1": [
+      {
+        "kind": "linked_runs",
+        "link_kind": "note",
+        "item_id": "note-1",
+        "runs": []
+      }
+    ]
+  },
+  "ackItemId": {
+    "todo_add": "todo-new",
+    "note_add": "note-new"
+  }
+}

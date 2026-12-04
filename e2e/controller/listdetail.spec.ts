@@ -191,7 +191,8 @@ test('List panes: unsupported actions are absent, not dead buttons', async ({ pa
   await todos.getByRole('button', { name: 'More actions' }).click()
   // The Slack tab stays mounted (hidden) behind this one: only the open menu counts.
   await expect(page.getByRole('menuitem', { name: 'Copy ID' }).locator('visible=true')).toBeVisible()
-  await expect(page.getByRole('menuitem', { name: 'Delete' })).toHaveCount(0)
+  // A todo deletes like on the desktop (items.spec.ts).
+  await expect(page.getByRole('menuitem', { name: 'Delete' }).locator('visible=true')).toBeVisible()
 })
 
 test('Slack pane: rename and project go to the Host', async ({ page }) => {
