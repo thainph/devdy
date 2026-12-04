@@ -791,13 +791,18 @@ pub async fn fetch_pr(
 /// `input_path` may have moved if the run still used the pre-canonical layout.
 #[tauri::command]
 pub async fn refetch_run(db: State<'_, Db>, run_id: String) -> Result<RunRecord, String> {
+    refetch_run_inner(db.inner(), run_id).await
+}
+
+/// [`refetch_run`] for callers holding the pool (Remote Control's `run_refetch`).
+pub async fn refetch_run_inner(db: &Db, run_id: String) -> Result<RunRecord, String> {
     use sqlx::Row;
 
     let row = sqlx::query(
         "SELECT id, project_id, repo_id, type, ref_number, status, engine, model, input_path, output_path, session_id, claude_account_id, github_account_id, started_at, finished_at, created_at, last_activity_at, title, pinned, protected FROM runs WHERE id = ?",
     )
     .bind(&run_id)
-    .fetch_one(db.inner())
+    .fetch_one(db)
     .await
     .map_err(|e| e.to_string())?;
 
@@ -817,12 +822,12 @@ pub async fn refetch_run(db: State<'_, Db>, run_id: String) -> Result<RunRecord,
 
     let project_row = sqlx::query("SELECT path FROM projects WHERE id = ?")
         .bind(&project_id)
-        .fetch_one(db.inner())
+        .fetch_one(db)
         .await
         .map_err(|e| e.to_string())?;
     let project_path: String = project_row.get("path");
 
-    let repo = load_repo_identity(db.inner(), &repo_id_val).await?;
+    let repo = load_repo_identity(db, &repo_id_val).await?;
     let repo_slug = repo.slug();
 
     // Lazy migration off the old `issue-<linked>/pr-<n>.md` layout: move the file
@@ -843,14 +848,14 @@ pub async fn refetch_run(db: State<'_, Db>, run_id: String) -> Result<RunRecord,
         let _ = sqlx::query("UPDATE runs SET input_path = ? WHERE input_path = ?")
             .bind(&canonical_str)
             .bind(&input_path_val)
-            .execute(db.inner())
+            .execute(db)
             .await;
         // Only 'fetched' runs still point output_path at the markdown; once a run
         // has executed it points at its log, which must not be rewritten.
         let _ = sqlx::query("UPDATE runs SET output_path = ? WHERE output_path = ?")
             .bind(&canonical_str)
             .bind(&input_path_val)
-            .execute(db.inner())
+            .execute(db)
             .await;
         // The old `issue-<n>/` folder may now be empty; drop it if so.
         if let Some(parent) = Path::new(&input_path_val).parent() {
@@ -867,7 +872,7 @@ pub async fn refetch_run(db: State<'_, Db>, run_id: String) -> Result<RunRecord,
     // canonical file in place; run record/output/session stay untouched.
     let md = match repo.provider.as_str() {
         "gitlab" => {
-            let client = gitlab_client_for(db.inner(), &project_id, &repo).await?;
+            let client = gitlab_client_for(db, &project_id, &repo).await?;
             match run_type.as_str() {
                 "analyze_issue" => client.build_issue_markdown(ref_num).await?,
                 _ => client.build_mr_markdown(ref_num, linked, true, loc).await?,
@@ -887,7 +892,7 @@ pub async fn refetch_run(db: State<'_, Db>, run_id: String) -> Result<RunRecord,
             let github_account_id: Option<String> = row.get("github_account_id");
             let client = match &github_account_id {
                 Some(account_id) => github::client_for_account(account_id),
-                None => github::client_for_project(db.inner(), &project_id).await,
+                None => github::client_for_project(db, &project_id).await,
             }
             .map_err(|e| e.to_string())?;
             match run_type.as_str() {
@@ -906,7 +911,7 @@ pub async fn refetch_run(db: State<'_, Db>, run_id: String) -> Result<RunRecord,
         .bind(&ref_title)
         .bind(&ref_author)
         .bind(&run_id)
-        .execute(db.inner())
+        .execute(db)
         .await;
 
     // `output_path` still points at the markdown only while the run is 'fetched';

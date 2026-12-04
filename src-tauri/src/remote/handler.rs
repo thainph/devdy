@@ -289,12 +289,17 @@ pub(super) async fn command_ack_for(
     reason: Option<&str>,
     run_id: Option<String>,
 ) {
-    send_command_ack(ctx, cmd, accepted, reason, run_id, None).await;
+    send_command_ack(ctx, cmd, accepted, reason, run_id, None, None).await;
 }
 
 /// An accepted ack naming the todo / note a data action created.
 pub(super) async fn command_ack_item(ctx: &HandlerCtx, cmd: &CmdPayload, item_id: Option<String>) {
-    send_command_ack(ctx, cmd, true, None, None, item_id).await;
+    send_command_ack(ctx, cmd, true, None, None, item_id, None).await;
+}
+
+/// An accepted ack saying how many things the command changed.
+pub(super) async fn command_ack_count(ctx: &HandlerCtx, cmd: &CmdPayload, count: u64) {
+    send_command_ack(ctx, cmd, true, None, None, None, Some(count)).await;
 }
 
 async fn send_command_ack(
@@ -304,6 +309,7 @@ async fn send_command_ack(
     reason: Option<&str>,
     run_id: Option<String>,
     item_id: Option<String>,
+    count: Option<u64>,
 ) {
     let Some(command_id) = cmd.command_id.clone() else {
         return;
@@ -317,6 +323,7 @@ async fn send_command_ack(
             reason: reason.map(str::to_string),
             run_id,
             item_id,
+            count,
         },
     )
     .await;
@@ -462,6 +469,13 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         return;
     }
 
+    // Gate 3d': the session menu / History actions under the same flag.
+    if !crate::remote::command::run_menu_action_permitted(action, ctx.run_actions) {
+        reject(ctx, action, None, RejectReason::NotAllowed).await;
+        command_ack(ctx, &cmd, false, Some(RejectReason::NotAllowed.as_str())).await;
+        return;
+    }
+
     // Gate 3g: GitHub mention actions only for a Controller that negotiated them.
     if !mention_action_permitted(action, ctx.mentions) {
         reject(ctx, action, None, RejectReason::NotAllowed).await;
@@ -533,6 +547,10 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
     }
     if is_run_action(action) {
         handle_run_action(ctx, &cmd).await;
+        return;
+    }
+    if crate::remote::command::is_run_menu_action(action) {
+        crate::remote::run_menu::handle(ctx, &cmd).await;
         return;
     }
     if is_mention_action(action) {
@@ -858,7 +876,7 @@ pub(super) async fn message_claim_as(
                 ClaimResult::Run => (stored, None),
                 ClaimResult::Item => (None, stored),
             };
-            send_command_ack(ctx, cmd, true, duplicate, run_id, item_id).await
+            send_command_ack(ctx, cmd, true, duplicate, run_id, item_id, None).await
         }
         MessageClaim::InFlight => command_ack(ctx, cmd, false, Some(RejectReason::InFlight.as_str())).await,
     }

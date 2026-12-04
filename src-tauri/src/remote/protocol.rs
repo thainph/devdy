@@ -335,6 +335,10 @@ pub enum StreamPayload {
         /// `todo_add` / `note_add`: the new item's id.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         item_id: Option<String>,
+        /// How many things the command changed: `cleanup_leftovers` (entries
+        /// stopped), `runs_clear_all` (runs deleted) ([`FEATURE_RUN_MENU`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<u64>,
     },
     /// Correlated permission outcome so an old response cannot clear a newer
     /// pending request in the Controller UI.
@@ -638,6 +642,11 @@ pub enum StreamPayload {
         /// Logical CPU core count. Absent from older hosts (additive).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sys_cpu_count: Option<u32>,
+        /// Events per minute summed over the live runs, oldest first — the
+        /// Dashboard's activity chart ([`FEATURE_RUN_MENU`]). Absent from
+        /// older hosts.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        activity: Vec<u32>,
     },
 
     // ---- PR inbox ([`FEATURE_PR`]) ----
@@ -803,6 +812,39 @@ pub enum StreamPayload {
         link_kind: String,
         item_id: String,
         runs: Vec<LinkedRunWire>,
+    },
+    // ---- Session menu / Dashboard History ([`FEATURE_RUN_MENU`]) ----
+    /// One page of the Dashboard's History (`run_history_list`), the desktop's
+    /// `list_run_history` rows as they are (camelCase, as the shared view
+    /// reads them). Sent just before the command's ack, which it names.
+    RunHistoryPage {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command_id: Option<String>,
+        rows: Vec<crate::runs::run_history::HistoryRun>,
+    },
+    /// The runs `runs_mark_all_seen` marked read (what its Undo restores).
+    RunsMarkedSeen {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command_id: Option<String>,
+        run_ids: Vec<String>,
+    },
+    /// A run's own log file (`run_log_read`): its path (home shown as `~`) and
+    /// at most the last [`crate::remote::run_menu::LOG_READ_MAX`] bytes.
+    RunLog {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command_id: Option<String>,
+        run_id: String,
+        /// None when the run has no log yet.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(default)]
+        text: String,
+        /// The file's full size in bytes.
+        #[serde(default)]
+        size: u64,
+        /// Only the end of the file is in `text`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
     },
 }
 
@@ -1534,6 +1576,14 @@ pub const FEATURE_PR_REVIEWED_ELSEWHERE: &str = "pr_reviewed_elsewhere";
 /// lookback, AI sorting and per-account error codes on the list frames and
 /// the mention cards' times. Without it the web client hides those settings.
 pub const FEATURE_INBOX_SETTINGS: &str = "inbox_settings";
+/// What this Host advertises (no client flag needed; the actions stay under the
+/// client's `run_actions` flag and need `multi_run`) for the desktop's session
+/// menu and Dashboard History: `run_set_protected`, `run_refetch`,
+/// `run_log_read`, `run_history_list`, `runs_mark_all_seen`,
+/// `runs_mark_unread`, `runs_clear_all`, `RunInfo.web_url`, a `count` on the
+/// `cleanup_leftovers` ack and `activity` on `process_list`. An older Host
+/// refuses them, so the web client hides those items without it.
+pub const FEATURE_RUN_MENU: &str = "run_menu";
 
 /// What this Host advertises (no client flag needed) for the Slack window's
 /// remaining parity: `slack_threads_list` with a `query`, `slack_thread_delete`,
@@ -1570,10 +1620,10 @@ pub const FEATURE_FOCUS_AI: &str = "focus_ai";
 /// engine handoff, the Delivery Radar, GitHub mentions, Slack threads, the
 /// compact dashboard and background-process management (with the Slack thread
 /// actions and the richer process list), linked sessions, the mention
-/// actions, the PR inbox's reviewed-elsewhere list, the inbox settings and
-/// the Slack window parity (with its images), the Notes / Todos extras and
-/// the todo AI.
-pub const HOST_FEATURES: [&str; 28] = [
+/// actions, the PR inbox's reviewed-elsewhere list, the inbox settings,
+/// the Slack window parity (with its images), the Notes / Todos extras,
+/// the todo AI and the session menu / Dashboard History.
+pub const HOST_FEATURES: [&str; 29] = [
     "data",
     "inbox",
     "remember",
@@ -1602,6 +1652,7 @@ pub const HOST_FEATURES: [&str; 28] = [
     FEATURE_SLACK_FILES,
     FEATURE_ITEMS_V2,
     FEATURE_FOCUS_AI,
+    FEATURE_RUN_MENU,
 ];
 
 /// Host feature: `request_history` / `open_run` accept a [`HistoryCursor`] and
@@ -1813,6 +1864,10 @@ pub struct RunInfo {
     /// Controller can tell an older Host (no field) apart.
     #[serde(default)]
     pub live: bool,
+    /// The issue / PR page on GitHub / GitLab for an issue / PR run whose repo
+    /// is known ([`FEATURE_RUN_MENU`]); the session menu's "Open on GitHub".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_url: Option<String>,
 }
 
 fn is_zero(n: &i64) -> bool {
@@ -2018,6 +2073,22 @@ pub struct CmdPayload {
     /// thread, whose workspace it belongs to).
     #[serde(default)]
     pub user_id: Option<String>,
+    // ---- Session menu / Dashboard History ([`FEATURE_RUN_MENU`]) ----
+    /// `run_history_list`: only runs unread since the user last saw them.
+    #[serde(default)]
+    pub unread_only: Option<bool>,
+    /// `run_history_list`: the last row of the previous page
+    /// (`lastActivityAt`, `runId`); absent starts from the newest.
+    #[serde(default)]
+    pub before_at: Option<String>,
+    #[serde(default)]
+    pub before_id: Option<String>,
+    /// `run_history_list`: rows wanted (the Host caps it).
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// `runs_mark_unread`: the runs to mark unread (an Undo of mark-all-read).
+    #[serde(default)]
+    pub run_ids: Option<Vec<String>>,
 }
 
 /// The E2E handshake exchange (spec §3). Ephemeral public keys are NOT secret,
@@ -2094,9 +2165,91 @@ mod tests {
                 "slack_parity",
                 "slack_files",
                 "items_v2",
-                "focus_ai"
+                "focus_ai",
+                "run_menu"
             ])
         );
+    }
+
+    #[test]
+    fn run_menu_frames_match_the_controller() {
+        let row = crate::runs::run_history::HistoryRun {
+            run_id: "r1".into(),
+            project_id: "p1".into(),
+            project_name: "Proj".into(),
+            run_type: "review_pr".into(),
+            ref_number: Some(4),
+            title: None,
+            ref_title: Some("Fix".into()),
+            status: "done".into(),
+            engine: "claude".into(),
+            role: None,
+            worker_count: 0,
+            pinned: false,
+            protected: true,
+            unread: true,
+            account_name: Some("Work".into()),
+            repo_provider: Some("github".into()),
+            repo_path: Some("o/r".into()),
+            last_activity_at: "2026-01-01T00:00:00Z".into(),
+        };
+        let v = serde_json::to_value(StreamPayload::RunHistoryPage { command_id: Some("c1".into()), rows: vec![row] })
+            .unwrap();
+        assert_eq!(v["kind"], "run_history_page");
+        assert_eq!(v["command_id"], "c1");
+        // The desktop's camelCase row, as the shared History view reads it.
+        assert_eq!(v["rows"][0]["runId"], "r1");
+        assert_eq!(v["rows"][0]["lastActivityAt"], "2026-01-01T00:00:00Z");
+        assert_eq!(v["rows"][0]["repoPath"], "o/r");
+
+        let v = serde_json::to_value(StreamPayload::RunsMarkedSeen { command_id: None, run_ids: vec!["a".into()] })
+            .unwrap();
+        assert_eq!(v, serde_json::json!({ "kind": "runs_marked_seen", "run_ids": ["a"] }));
+
+        let v = serde_json::to_value(StreamPayload::RunLog {
+            command_id: Some("c2".into()),
+            run_id: "r1".into(),
+            path: Some("~/p/.devdy/runs/r1.log".into()),
+            text: "x\n".into(),
+            size: 9,
+            truncated: false,
+        })
+        .unwrap();
+        assert_eq!(v["kind"], "run_log");
+        assert_eq!(v["path"], "~/p/.devdy/runs/r1.log");
+        assert!(v.get("truncated").is_none(), "false is left out");
+
+        let ack = serde_json::to_value(StreamPayload::CommandAck {
+            command_id: "c3".into(),
+            action: "runs_clear_all".into(),
+            accepted: true,
+            reason: None,
+            run_id: None,
+            item_id: None,
+            count: Some(3),
+        })
+        .unwrap();
+        assert_eq!(ack["count"], 3);
+    }
+
+    #[test]
+    fn run_menu_command_fields_parse() {
+        let cmd: CmdPayload = serde_json::from_value(serde_json::json!({
+            "action": "run_history_list",
+            "query": "fix",
+            "unread_only": true,
+            "before_at": "2026-01-01",
+            "before_id": "r9",
+            "limit": 40,
+        }))
+        .unwrap();
+        assert_eq!(cmd.unread_only, Some(true));
+        assert_eq!(cmd.before_at.as_deref(), Some("2026-01-01"));
+        assert_eq!(cmd.before_id.as_deref(), Some("r9"));
+        assert_eq!(cmd.limit, Some(40));
+        let cmd: CmdPayload =
+            serde_json::from_value(serde_json::json!({ "action": "runs_mark_unread", "run_ids": ["a", "b"] })).unwrap();
+        assert_eq!(cmd.run_ids.as_deref(), Some(&["a".to_string(), "b".to_string()][..]));
     }
 
     #[test]

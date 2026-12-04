@@ -485,6 +485,7 @@ async fn live_workers_by_conductor(db: &Db, live: &HashSet<String>) -> HashMap<S
 }
 
 pub async fn build_run_list(db: &Db, only_run_id: Option<&str>, live: &HashSet<String>) -> Vec<RunInfo> {
+    use crate::runs::run_history::REPO_JOIN;
     const ACTIVITY: &str = "COALESCE(r.last_activity_at, r.finished_at, r.started_at, r.created_at)";
     let columns = format!(
         "SELECT r.id AS id, r.project_id AS project_id, p.name AS project_name,
@@ -493,10 +494,14 @@ pub async fn build_run_list(db: &Db, only_run_id: Option<&str>, live: &HashSet<S
                 {ACTIVITY} AS updated_at, r.finished_at AS finished_at, r.pinned AS pinned,
                 r.seen_at AS seen_at, r.protected AS protected,
                 (SELECT COUNT(*) FROM runs w WHERE w.conductor_run_id = r.id) AS worker_count,
-                wt.branch AS worktree_branch
+                wt.branch AS worktree_branch, rp.provider AS repo_provider,
+                CASE WHEN rp.provider = 'gitlab' THEN rp.gitlab_project_path
+                     WHEN rp.github_owner IS NOT NULL AND rp.github_repo IS NOT NULL
+                     THEN rp.github_owner || '/' || rp.github_repo END AS repo_path
          FROM runs r
          JOIN projects p ON p.id = r.project_id
-         LEFT JOIN worktrees wt ON wt.path = r.worktree_path"
+         LEFT JOIN worktrees wt ON wt.path = r.worktree_path
+         {REPO_JOIN}"
     );
     let rows = match only_run_id {
         Some(run_id) => sqlx::query(&format!("{columns} WHERE r.id = ?"))
@@ -525,13 +530,21 @@ pub async fn build_run_list(db: &Db, only_run_id: Option<&str>, live: &HashSet<S
             let status: String = r.get("status");
             let workers_running = live_workers.get(&id).copied().unwrap_or(0);
             let live = run_is_live(&id, &status, live, workers_running);
+            let run_type: String = r.get("run_type");
+            let ref_number: Option<i64> = r.get("ref_number");
+            let web_url = crate::remote::run_menu::run_web_url(
+                &run_type,
+                r.get::<Option<String>, _>("repo_provider").as_deref(),
+                r.get::<Option<String>, _>("repo_path").as_deref(),
+                ref_number,
+            );
             RunInfo {
             id,
             project_id: r.get("project_id"),
             project_name: r.get("project_name"),
             title: r.get("title"),
-            run_type: r.get("run_type"),
-            ref_number: r.get("ref_number"),
+            run_type,
+            ref_number,
             status,
             engine: r.get("engine"),
             created_at: r.get("created_at"),
@@ -544,6 +557,7 @@ pub async fn build_run_list(db: &Db, only_run_id: Option<&str>, live: &HashSet<S
             protected: r.get::<i64, _>("protected") != 0,
             worktree_branch: r.get("worktree_branch"),
             live,
+            web_url,
             }
         })
         .collect()
@@ -1869,6 +1883,29 @@ mod tests {
         assert_eq!(runs[0].worker_count, 0);
     }
 
+    #[tokio::test]
+    async fn run_list_carries_the_issue_or_pr_link() {
+        let db = list_db().await;
+        add_project(&db, "p", "proj", 0).await;
+        sqlx::query(
+            "INSERT INTO repos (id, project_id, name, path, github_owner, github_repo, created_at, provider)
+             VALUES ('repo', 'p', 'r', '/tmp/r', 'o', 'r', '2026-01-01', 'github')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        add_run(&db, "pr", "p", "2026-02-01", false, None).await;
+        add_run(&db, "plain", "p", "2026-01-02", false, None).await;
+        sqlx::query("UPDATE runs SET type = 'review_pr', ref_number = 12, repo_id = 'repo' WHERE id = 'pr'")
+            .execute(&db)
+            .await
+            .unwrap();
+        let runs = build_run_list(&db, None, &HashSet::new()).await;
+        let url = |id: &str| runs.iter().find(|r| r.id == id).unwrap().web_url.clone();
+        assert_eq!(url("pr").as_deref(), Some("https://github.com/o/r/pull/12"));
+        assert_eq!(url("plain"), None, "a session has no issue / PR page");
+    }
+
     async fn set_status(db: &Db, id: &str, status: &str) {
         sqlx::query("UPDATE runs SET status = ? WHERE id = ?").bind(status).bind(id).execute(db).await.unwrap();
     }
@@ -1937,6 +1974,7 @@ mod tests {
             protected: false,
             worktree_branch: None,
             live: false,
+            web_url: None,
         };
         let v = serde_json::to_value(&info).unwrap();
         assert_eq!(v["live"], false);

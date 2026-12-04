@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 95] = [
+pub const ALLOW_LIST: [&str; 102] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -153,6 +153,15 @@ pub const ALLOW_LIST: [&str; 95] = [
     "linked_runs_list",
     "linked_run_unlink",
     "item_start_session",
+    // The session menu and Dashboard History (host feature `run_menu`, see
+    // RUN_MENU_ACTIONS).
+    "run_set_protected",
+    "run_refetch",
+    "run_log_read",
+    "run_history_list",
+    "runs_mark_all_seen",
+    "runs_mark_unread",
+    "runs_clear_all",
 ];
 
 /// The conductor-worker actions: list a conductor's workers, stop one, change
@@ -278,6 +287,30 @@ pub fn is_run_action(action: &str) -> bool {
 /// Whether a session may run `action` given its negotiated `run_actions` flag.
 pub fn run_action_permitted(action: &str, run_actions_enabled: bool) -> bool {
     run_actions_enabled || !is_run_action(action)
+}
+
+/// The session menu / Dashboard History actions (host feature
+/// [`crate::remote::protocol::FEATURE_RUN_MENU`]): allow-listed, but only for a
+/// Controller that advertised `run_actions` (and, checked in the handler,
+/// `multi_run`).
+pub const RUN_MENU_ACTIONS: [&str; 7] = [
+    "run_set_protected",
+    "run_refetch",
+    "run_log_read",
+    "run_history_list",
+    "runs_mark_all_seen",
+    "runs_mark_unread",
+    "runs_clear_all",
+];
+
+/// Whether `action` is one of the [`RUN_MENU_ACTIONS`].
+pub fn is_run_menu_action(action: &str) -> bool {
+    RUN_MENU_ACTIONS.contains(&action)
+}
+
+/// Whether a session may run `action` given its negotiated `run_actions` flag.
+pub fn run_menu_action_permitted(action: &str, run_actions_enabled: bool) -> bool {
+    run_actions_enabled || !is_run_menu_action(action)
 }
 
 /// The handoff action: allow-listed, but only for a Controller that advertised
@@ -432,7 +465,7 @@ pub fn is_allowed_action(action: &str) -> bool {
 /// Browsing costs the Controller several of these per screen (open a run: list
 /// + history + meta + usage + files). Charging them to the 30/min command
 /// budget would make normal navigation trip the abuse limiter.
-pub const READ_ONLY_ACTIONS: [&str; 35] = [
+pub const READ_ONLY_ACTIONS: [&str; 37] = [
     "request_history",
     "list_runs",
     "list_projects",
@@ -498,6 +531,10 @@ pub const READ_ONLY_ACTIONS: [&str; 35] = [
     // A target's linked sessions. Unlinking and starting a session stay on the
     // command budget.
     "linked_runs_list",
+    // Dashboard History pages and a run's log. Protect, refetch, mark read /
+    // unread and Clear all stay on the command budget.
+    "run_history_list",
+    "run_log_read",
 ];
 
 /// Whether `action` only reads state (and so uses the browse budget).
@@ -917,6 +954,7 @@ mod tests {
             .chain(PUSH_ACTIONS.iter())
             .chain(PR_ACTIONS.iter())
             .chain(RUN_ACTIONS.iter())
+            .chain(RUN_MENU_ACTIONS.iter())
             .chain(MENTION_ACTIONS.iter())
             .chain(SLACK_ACTIONS.iter())
         {
@@ -1035,6 +1073,25 @@ mod tests {
         }
         for a in ["run_Rename", "run_DELETE", "rerun_run", "delete_run"] {
             assert!(!is_allowed_action(a), "{a} must be rejected (case-sensitive / wrong spelling)");
+        }
+    }
+
+    #[test]
+    fn run_menu_actions_are_allow_listed_gated_and_budgeted() {
+        for a in RUN_MENU_ACTIONS {
+            assert!(is_allowed_action(a), "{a} must be allow-listed");
+            assert!(!run_menu_action_permitted(a, false), "{a} needs the run_actions flag");
+            assert!(run_menu_action_permitted(a, true));
+        }
+        for a in ["list_runs", "run_rename", "todo_list"] {
+            assert!(run_menu_action_permitted(a, false), "{a} does not depend on the run menu");
+        }
+        // Browsing History and reading a log are reads; everything else changes runs.
+        for a in ["run_history_list", "run_log_read"] {
+            assert!(is_read_only_action(a), "{a} is browse traffic");
+        }
+        for a in ["run_set_protected", "run_refetch", "runs_mark_all_seen", "runs_mark_unread", "runs_clear_all"] {
+            assert!(!is_read_only_action(a), "{a} stays on the command budget");
         }
     }
 

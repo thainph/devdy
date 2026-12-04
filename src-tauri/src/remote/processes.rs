@@ -23,7 +23,7 @@
 
 use crate::procs::{ProcHistorySamples, ProcKind, ProcState, ProcTracker};
 use crate::remote::command::RejectReason;
-use crate::remote::handler::{accept, command_ack, reject, send_payload, HandlerCtx};
+use crate::remote::handler::{accept, command_ack, command_ack_count, reject, send_payload, HandlerCtx};
 use crate::remote::protocol::{CmdPayload, RemoteChildProc, RemoteProcEntry, StreamPayload};
 use std::sync::Arc;
 use std::time::Duration;
@@ -78,6 +78,7 @@ async fn send_snapshot(ctx: &HandlerCtx) {
                         .map(|n| n.get() as u32)
                         .unwrap_or(1),
                 ),
+                activity: crate::remote::run_menu::live_activity(&ctx.registry).await,
             },
         )
         .await;
@@ -155,6 +156,7 @@ async fn send_snapshot(ctx: &HandlerCtx) {
                     .map(|n| n.get() as u32)
                     .unwrap_or(1),
             ),
+            activity: crate::remote::run_menu::live_activity(&ctx.registry).await,
         },
     )
     .await;
@@ -293,7 +295,8 @@ async fn handle_cleanup_leftovers(ctx: &HandlerCtx, cmd: &CmdPayload) {
     stop_targets(ctx, &targets).await;
 
     accept(ctx, action, None, None).await;
-    command_ack(ctx, cmd, true, None).await;
+    // The Dashboard's toast says how many it stopped (as the desktop's does).
+    command_ack_count(ctx, cmd, targets.len() as u64).await;
 
     send_snapshot(ctx).await;
 }
@@ -463,6 +466,7 @@ mod tests {
             rss_history: vec![],
             sys_mem_total: Some(16_777_216), // 16 GiB in KiB
             sys_cpu_count: None,
+            activity: vec![],
         };
         let j = serde_json::to_value(&payload).unwrap();
         assert_eq!(j["kind"], "process_list");
@@ -478,6 +482,7 @@ mod tests {
             rss_history: vec![],
             sys_mem_total: None,
             sys_cpu_count: None,
+            activity: vec![],
         };
         let j = serde_json::to_value(&payload).unwrap();
         assert_eq!(j["kind"], "process_list");
@@ -494,6 +499,7 @@ mod tests {
             rss_history: vec![],
             sys_mem_total: None,
             sys_cpu_count: Some(8),
+            activity: vec![],
         };
         let j = serde_json::to_value(&payload).unwrap();
         assert_eq!(j["kind"], "process_list");
@@ -509,6 +515,7 @@ mod tests {
             rss_history: vec![],
             sys_mem_total: None,
             sys_cpu_count: None,
+            activity: vec![],
         };
         let j = serde_json::to_value(&payload).unwrap();
         assert_eq!(j["kind"], "process_list");

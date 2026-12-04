@@ -4044,6 +4044,16 @@ pub async fn delete_all_runs(
     registry: State<'_, RunRegistry>,
     project_id: String,
 ) -> Result<u32, String> {
+    delete_all_runs_inner(&app, db.inner(), registry.inner(), &project_id).await
+}
+
+/// [`delete_all_runs`] for callers holding the pool (Remote Control's `runs_clear_all`).
+pub async fn delete_all_runs_inner(
+    app: &AppHandle,
+    db: &Db,
+    registry: &RunRegistry,
+    project_id: &str,
+) -> Result<u32, String> {
     use sqlx::Row;
 
     let rows = sqlx::query(
@@ -4053,8 +4063,8 @@ pub async fn delete_all_runs(
              SELECT 1 FROM runs c WHERE c.id = r.conductor_run_id AND c.protected = 1 \
          )",
     )
-        .bind(&project_id)
-        .fetch_all(db.inner())
+        .bind(project_id)
+        .fetch_all(db)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -4064,24 +4074,24 @@ pub async fn delete_all_runs(
         let id: String = row.get("id");
         // A worker already removed with its session simply fails to load here.
         if let Ok(outcome) = delete_run_tree(
-            db.inner(),
-            registry.inner(),
+            db,
+            registry,
             conductor.as_ref().map(|c| c.inner()),
             &id,
         )
         .await
         {
             deleted += outcome.deleted;
-            prune_run_audit(db.inner(), &outcome.deleted_ids).await;
+            prune_run_audit(db, &outcome.deleted_ids).await;
             for path in outcome.leftover_files {
                 eprintln!("[delete_all_runs] could not remove transcript {path}");
             }
         }
     }
     if deleted > 0 {
-        crate::slack_threads::emit_all_changed(&app);
-        crate::item_links::emit_changed(&app, None);
-        crate::remote::live_lists::emit_runs_changed(&app);
+        crate::slack_threads::emit_all_changed(app);
+        crate::item_links::emit_changed(app, None);
+        crate::remote::live_lists::emit_runs_changed(app);
     }
     Ok(deleted)
 }

@@ -12,7 +12,7 @@
 //! one) and, for an issue / PR run, the repo it is about.
 
 use crate::db::Db;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use tauri::{AppHandle, State};
 
@@ -38,7 +38,7 @@ pub(crate) const ACCOUNT_AND_REPO: &str = "CASE WHEN r.engine = 'claude' THEN CO
          THEN rp.github_owner || '/' || rp.github_repo END AS repo_path";
 pub(crate) const REPO_JOIN: &str = "LEFT JOIN repos rp ON rp.id = r.repo_id AND r.type != 'session'";
 
-#[derive(Debug, Serialize, Clone, PartialEq)]
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryRun {
     pub run_id: String,

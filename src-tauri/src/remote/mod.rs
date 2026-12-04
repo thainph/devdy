@@ -43,6 +43,7 @@ pub mod quota;
 pub mod slack;
 pub mod push;
 pub mod radar;
+pub mod run_menu;
 pub mod session;
 
 pub use bus::{RemoteBus, RemoteRunEvent};
