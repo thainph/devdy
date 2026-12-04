@@ -4,6 +4,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  bulkNextStep,
+  isConnectionFailure,
   mentionMenuModel,
   mentionRef,
   prHeaderCount,
@@ -18,6 +20,8 @@ import {
   mentionUnmuteCmd,
   parseStreamPayload,
 } from '../../controller/protocol.ts'
+import { createMentionsStore } from '../../controller/mentionsStore.ts'
+import { createPrStore } from '../../controller/prStore.ts'
 
 function pr(over = {}) {
   return {
@@ -255,4 +259,57 @@ test('mention command builders name the mention by key only', () => {
   assert.equal(mentionSetCategoryCmd('acc:1', null).category, 'auto')
   assert.deepEqual(mentionMuteCmd('acc:1', 'repo'), { kind: 'cmd', action: 'mention_mute', item_id: 'acc:1', scope: 'repo' })
   assert.deepEqual(mentionUnmuteCmd('repo', 'acme/web'), { kind: 'cmd', action: 'mention_unmute', item_id: 'acme/web', scope: 'repo' })
+})
+
+// ── "AI review all": stop on close / a dropped link ──────────────────────────
+
+test('isConnectionFailure: only codes that mean the link is down', () => {
+  for (const c of ['not_connected', 'connection_lost', 'disconnected']) assert.equal(isConnectionFailure(c), true, c)
+  for (const c of ['busy', 'not_mapped', 'rate_limited', 'failed', null, undefined, '']) assert.equal(isConnectionFailure(c), false, String(c))
+})
+
+test('bulkNextStep: continue, cancelled on unmount, disconnected once the link is down', () => {
+  const ok = { cancelled: false, connected: true, lastFailure: null }
+  assert.equal(bulkNextStep(ok), 'continue')
+  assert.equal(bulkNextStep({ ...ok, lastFailure: 'busy' }), 'continue', 'one refused PR does not stop the batch')
+  assert.equal(bulkNextStep({ ...ok, cancelled: true }), 'cancelled')
+  assert.equal(bulkNextStep({ ...ok, cancelled: true, connected: false }), 'cancelled', 'a closed pane stays quiet')
+  assert.equal(bulkNextStep({ ...ok, connected: false }), 'disconnected')
+  assert.equal(bulkNextStep({ ...ok, lastFailure: 'connection_lost' }), 'disconnected')
+  assert.equal(bulkNextStep({ ...ok, lastFailure: 'not_connected' }), 'disconnected')
+})
+
+test('prStore keeps the raw refusal code of the last review, cleared on success', async () => {
+  let ack = null
+  const store = createPrStore((_cmd, onAck) => { ack = onAck; return true }, (r) => `msg:${r}`)
+  const refused = store.review('acme/web#1')
+  ack(false, 'connection_lost')
+  assert.equal(await refused, null)
+  assert.equal(store.state.lastCode, 'connection_lost')
+  const accepted = store.review('acme/web#2')
+  ack(true, null, 'run-1')
+  assert.equal(await accepted, 'run-1')
+  assert.equal(store.state.lastCode, null)
+  const offline = createPrStore(() => false, (r) => `msg:${r}`)
+  assert.equal(await offline.review('acme/web#3'), null)
+  assert.equal(offline.state.lastCode, 'not_connected')
+})
+
+// ── Mention menu while a Check with AI start is in flight ────────────────────
+
+test('mentionsStore: a menu write on a busy mention says why (in_flight), sends nothing', async () => {
+  const sentCmds = []
+  const acks = []
+  const store = createMentionsStore((cmd, onAck) => { sentCmds.push(cmd.action); acks.push(onAck); return true }, (r) => `msg:${r}`)
+  const check = store.checkStart('acc:1')
+  assert.equal(store.state.busy['acc:1'], true)
+  assert.equal(await store.markRead('acc:1'), false)
+  assert.equal(store.state.error, 'msg:in_flight')
+  assert.deepEqual(sentCmds, ['mention_check_start'], 'the mark read was not sent')
+  acks[0](true, null, 'run-9')
+  assert.equal(await check, 'run-9')
+  const read = store.markRead('acc:1')
+  acks[1](true, null)
+  assert.equal(await read, true)
+  assert.equal(store.state.error, null)
 })

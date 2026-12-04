@@ -142,6 +142,8 @@ export function createPrInboxSource(prStore: PrStore) {
     failedAccounts: computed(() => prStore.state.failedAccounts),
     review(key: string) { return prStore.review(key) },
     reviewAgain(key: string) { return prStore.reviewAgain(key) },
+    /** The last refused review's raw code (null after an accepted one). */
+    lastCode: computed(() => prStore.state.lastCode),
     busyKeys: computed(() => prStore.state.busy),
   }
 }

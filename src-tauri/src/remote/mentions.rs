@@ -192,6 +192,13 @@ impl From<RejectReason> for Failure {
     }
 }
 
+/// What an accepted item action records in the audit log's `reason`: the
+/// mention key (or muted `owner/repo`) it changed — the table has no item
+/// column, and run-less actions leave `run_id` empty.
+fn item_audit_reason(item_id: &str) -> String {
+    format!("item:{item_id}")
+}
+
 /// Log the full error locally, keep only its code on the wire.
 fn failed(e: String) -> Failure {
     tracing::debug!(event = "remote_mention_action_failed", error = %e);
@@ -252,7 +259,7 @@ async fn finish(ctx: &HandlerCtx, cmd: &CmdPayload, result: MentionResult) {
             command_ack_for(ctx, cmd, true, None, run_id).await;
         }
         Ok(Done::Item(item_id)) => {
-            accept(ctx, action, None, None).await;
+            accept(ctx, action, None, Some(&item_audit_reason(&item_id))).await;
             command_ack_item(ctx, cmd, Some(item_id)).await;
         }
         Err(Failure::Rejected(reason)) => {
@@ -537,6 +544,12 @@ mod tests {
         assert!(is_muted(&list, "repo", "acme/web"));
         assert!(!is_muted(&list, "repo", "acc:123"), "the scope must match too");
         assert!(!is_muted(&list, "thread", "acc:999"));
+    }
+
+    #[test]
+    fn accepted_item_actions_audit_their_key() {
+        assert_eq!(item_audit_reason("acc:123"), "item:acc:123");
+        assert_eq!(item_audit_reason("acme/web"), "item:acme/web");
     }
 
     #[test]

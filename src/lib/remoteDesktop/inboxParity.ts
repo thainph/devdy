@@ -47,6 +47,29 @@ export function prHeaderCount(visible: number, total: number): { count: number |
   return visible < total ? { count: `${visible} / ${total}`, partial: true } : { count: total, partial: false }
 }
 
+/** Refusal codes that mean the link to the Host is down, not that this PR was refused. */
+const CONNECTION_FAILURES = ['not_connected', 'connection_lost', 'disconnected']
+
+/** Whether a refused review's code means the connection dropped. */
+export function isConnectionFailure(code: string | null | undefined): boolean {
+  return !!code && CONNECTION_FAILURES.includes(code)
+}
+
+/**
+ * What "AI review all" does before its next PR: carry on, stop quietly (the
+ * pane closed), or stop with one summary error (the link to the Host is
+ * down — before sending, or the last start failed for that reason).
+ */
+export function bulkNextStep(opts: {
+  cancelled: boolean
+  connected: boolean
+  lastFailure: string | null
+}): 'continue' | 'cancelled' | 'disconnected' {
+  if (opts.cancelled) return 'cancelled'
+  if (!opts.connected || isConnectionFailure(opts.lastFailure)) return 'disconnected'
+  return 'continue'
+}
+
 // ── Mention card menu ────────────────────────────────────────────────────────
 
 export interface MentionMenuModel {

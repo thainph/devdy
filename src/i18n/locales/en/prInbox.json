@@ -78,6 +78,7 @@
   "moreActions": "More actions",
   "staleTitle": "No updates for more than {days} days",
   "bulk": {
+    "interrupted": "Connection to the host lost — started {started} of {total} reviews",
     "action": "AI review all ({count})",
     "progress": "Reviewing {done}/{total}…",
     "confirmTitle": "AI review all",

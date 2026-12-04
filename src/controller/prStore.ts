@@ -44,6 +44,9 @@ export interface PrState {
   busy: Record<string, true>
   /** The last refused action, already human-readable. */
   error: string | null
+  /** The last refused review action's raw code (`connection_lost` …); null
+   * once one is accepted. Lets a batch tell a dropped link from a refusal. */
+  lastCode: string | null
 }
 
 export function createPrStore(send: SendCommand, describeError: (reason: string | null) => string) {
@@ -57,6 +60,7 @@ export function createPrStore(send: SendCommand, describeError: (reason: string 
     loadFailed: false,
     busy: {},
     error: null,
+    lastCode: null,
   })
 
   function apply(p: StreamPayload): void {
@@ -102,12 +106,14 @@ export function createPrStore(send: SendCommand, describeError: (reason: string 
     return new Promise((resolve) => {
       const sent = send(cmd, (accepted, reason, runId) => {
         delete state.busy[key]
+        state.lastCode = accepted ? null : (reason ?? 'failed')
         if (!accepted) state.error = describeError(reason ?? null)
         resolve(accepted ? (runId ?? null) : null)
       })
       if (sent) {
         state.busy[key] = true
       } else {
+        state.lastCode = 'not_connected'
         state.error = describeError('not_connected')
         resolve(null)
       }
@@ -143,6 +149,7 @@ export function createPrStore(send: SendCommand, describeError: (reason: string 
     state.loadFailed = false
     state.busy = {}
     state.error = null
+    state.lastCode = null
   }
 
   return { state, apply, load, refresh, review, reviewAgain, reload, clearError, reset }

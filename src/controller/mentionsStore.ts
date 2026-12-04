@@ -124,7 +124,12 @@ export function createMentionsStore(send: SendCommand, describeError: (reason: s
   /** Send a card-menu write for one mention (busy while it is in flight);
    * resolves true once the Host accepted it. */
   function write(key: string, cmd: CmdPayload): Promise<boolean> {
-    if (state.busy[key]) return Promise.resolve(false)
+    // Another action on this mention (e.g. a Check with AI start) is still
+    // waiting for the Host: say so instead of failing silently.
+    if (state.busy[key]) {
+      state.error = describeError('in_flight')
+      return Promise.resolve(false)
+    }
     state.error = null
     return new Promise((resolve) => {
       const sent = send(cmd, (accepted, reason) => {

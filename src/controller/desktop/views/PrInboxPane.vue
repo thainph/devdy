@@ -8,7 +8,7 @@
  * only the desktop sets — the background check interval and the review
  * prompts — is left out of the modal.
  */
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { PaneEmits, PaneProps } from '../panes'
 import { paneKeyOf } from '@/lib/remoteDesktop/surfaceHash'
@@ -37,7 +37,7 @@ import {
   UNMAPPED_PROJECT_VALUE,
   type PrFilterOption,
 } from '@/lib/prInboxFilters'
-import { prHeaderCount, prMenuModel, readPrPrefs } from '@/lib/remoteDesktop/inboxParity'
+import { bulkNextStep, prHeaderCount, prMenuModel, readPrPrefs } from '@/lib/remoteDesktop/inboxParity'
 import type { TodoPrefill } from '@/lib/focus'
 import { usePlatform } from '@/lib/platform'
 import { useInboxKeyboard } from '@/composables/useInboxKeyboard'
@@ -312,9 +312,18 @@ const keyboard = useInboxKeyboard({
 
 // "AI review all" on a group header: confirm, then start the group's eligible
 // PRs one at a time, capped per click, as on the desktop. Each PR is
-// re-resolved from the current inbox right before it starts (a push may have
-// linked a run meanwhile); one refusal is reported and skipped.
+// re-resolved from the inbox shown (reviewed-elsewhere PRs included) right
+// before it starts (a push may have linked a run meanwhile); one refusal is
+// reported and skipped. The batch stops when the pane closes, and stops with
+// one error once the link to the Host is down.
 const bulk = ref<{ groupKey: string; done: number; total: number } | null>(null)
+let unmounted = false
+onBeforeUnmount(() => { unmounted = true })
+
+function connected(): boolean {
+  const st = session.conn.value?.state
+  return st?.status.value === 'connected' && st?.auth.value === 'authenticated'
+}
 
 function bulkCandidates(group: PrGroup) {
   return bulkReviewCandidates(group.items, isBusy)
@@ -339,22 +348,37 @@ async function reviewAll(group: PrGroup) {
   bulk.value = { ...progress }
   let started = 0
   let failed = 0
+  let lastFailure: string | null = null
+  let stop: 'continue' | 'cancelled' | 'disconnected' = 'continue'
   try {
     for (const key of keys) {
-      const item = (source.items.value ?? []).find(i => itemKey(i) === key)
+      stop = bulkNextStep({ cancelled: unmounted, connected: connected(), lastFailure })
+      if (stop !== 'continue') break
+      const item = items.value.find(i => itemKey(i) === key)
       if (canStartReview(item, !!item && isBusy(item))) {
         if (await source.review(key)) {
           started += 1
+          lastFailure = null
         } else {
-          failed += 1
-          toast.error(t('prInbox.bulk.itemFailed', { repo: item.repo, number: item.number, error: failure() }))
+          lastFailure = source.lastCode.value
+          // A dropped link is reported once, below — not per PR.
+          if (bulkNextStep({ cancelled: unmounted, connected: true, lastFailure }) === 'continue') {
+            failed += 1
+            toast.error(t('prInbox.bulk.itemFailed', { repo: item.repo, number: item.number, error: failure() }))
+          }
         }
       }
       progress.done += 1
       bulk.value = { ...progress }
     }
+    if (stop === 'continue') stop = bulkNextStep({ cancelled: unmounted, connected: true, lastFailure })
   } finally {
     bulk.value = null
+  }
+  if (stop === 'cancelled') return
+  if (stop === 'disconnected') {
+    toast.error(t('prInbox.bulk.interrupted', { started, total: keys.length }))
+    return
   }
   if (started > 0) toast.success(t('prInbox.bulk.started', { count: started }, started))
   if (failed > 0 && started === 0) toast.error(t('prInbox.bulk.allFailed', { count: failed }, failed))

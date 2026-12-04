@@ -78,6 +78,7 @@
   "moreActions": "Thao tác khác",
   "staleTitle": "Không có cập nhật hơn {days} ngày",
   "bulk": {
+    "interrupted": "Mất kết nối tới host — đã bắt đầu {started}/{total} review",
     "action": "AI review tất cả ({count})",
     "progress": "Đang review {done}/{total}…",
     "confirmTitle": "AI review tất cả",

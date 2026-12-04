@@ -158,6 +158,30 @@ test.describe('PR inbox pane', () => {
     const site = pane.locator('[data-group-key]', { hasText: 'website' }).first()
     await expect(site.getByRole('button', { name: /AI review all/ })).toHaveCount(0)
   })
+
+  test('"AI review all" also starts the reviewed-elsewhere PRs it counts once they are shown', async ({ page }) => {
+    const pane = await prPane(page)
+    await pane.getByText('1 PR already reviewed with another account hidden').locator('..').getByRole('button', { name: 'Show' }).click()
+    const group = pane.locator('[data-group-key]', { hasText: 'demo-app' }).first()
+    await group.getByRole('button', { name: 'AI review all (3)' }).click()
+    await page.getByRole('dialog', { name: 'AI review all' }).getByRole('button', { name: 'Start 3 reviews' }).click()
+    await expect.poll(async () => (await sent(page)).filter(c => c.action === 'pr_review_start').map(c => c.item_id).sort())
+      .toEqual(['acme/demo-app#10', 'acme/demo-app#7', 'acme/demo-app#8'])
+  })
+
+  test('"AI review all" stops at a dropped link with one summary error', async ({ page }) => {
+    const pane = await prPane(page)
+    await page.evaluate(() => {
+      (window as unknown as { __controllerFake: { refuse: Record<string, string> } }).__controllerFake.refuse.pr_review_start = 'connection_lost'
+    })
+    const group = pane.locator('[data-group-key]', { hasText: 'demo-app' }).first()
+    await group.getByRole('button', { name: 'AI review all (2)' }).click()
+    await page.getByRole('dialog', { name: 'AI review all' }).getByRole('button', { name: 'Start 2 reviews' }).click()
+    await expect(page.getByText('Connection to the host lost — started 0 of 2 reviews')).toHaveCount(1)
+    // Only the first start was tried, and no per-PR error toasts.
+    expect((await sent(page)).filter(c => c.action === 'pr_review_start')).toHaveLength(1)
+    await expect(page.getByText(/Could not start review for/)).toHaveCount(0)
+  })
 })
 
 // ── GitHub Mentions ──────────────────────────────────────────────────────────
