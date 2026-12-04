@@ -3,6 +3,7 @@ import vue from '@vitejs/plugin-vue'
 import tailwindcss from '@tailwindcss/vite'
 import VueI18nPlugin from '@intlify/unplugin-vue-i18n/vite'
 import { fileURLToPath, URL } from 'node:url'
+import { controllerBundleGuard } from './scripts/controller-bundle-guard.mjs'
 
 const host = process.env.TAURI_DEV_HOST
 
@@ -24,6 +25,9 @@ export default defineConfig(async ({ mode }) => ({
       strictMessage: false,
       dropMessageCompiler: true,
     }),
+    // Fails the build if Tauri code (or the Playwright fake) becomes reachable
+    // from controller.html through a shared chunk.
+    controllerBundleGuard({ mode }),
   ],
   resolve: {
     alias: [
