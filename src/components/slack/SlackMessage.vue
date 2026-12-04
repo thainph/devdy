@@ -12,8 +12,8 @@
 // badge then shows next to the name.
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { openUrl } from '@tauri-apps/plugin-opener'
 import { Check, Copy, Languages, UserCheck, UserX } from 'lucide-vue-next'
+import { usePlatform } from '@/lib/platform'
 import { Button } from '@/components/ui'
 import { useToast } from '@/composables/useToast'
 import { emojiFor } from '@/lib/slackEmoji'
@@ -42,6 +42,7 @@ const emit = defineEmits<{ toggleOriginal: []; openImage: [fileId: string]; togg
 
 const { t } = useI18n()
 const { toast } = useToast()
+const platform = usePlatform()
 
 const isBot = computed(() => !!props.message.botId || !!props.user?.isBot)
 const name = computed(() => props.user?.displayName || props.message.authorName || props.message.userId || '?')
@@ -85,9 +86,7 @@ function onBodyClick(e: MouseEvent) {
   e.preventDefault()
   const href = anchor.getAttribute('href') ?? ''
   if (/^(https?:|mailto:)/i.test(href)) {
-    openUrl(href).catch(() => {
-      /* opener unavailable */
-    })
+    platform.openExternal(href)
   }
 }
 </script>

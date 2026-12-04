@@ -4,11 +4,9 @@
 // file to the OS (openPath).
 import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { convertFileSrc } from '@tauri-apps/api/core'
-import { openPath } from '@tauri-apps/plugin-opener'
 import { ChevronLeft, ChevronRight, ExternalLink, X } from 'lucide-vue-next'
 import { Button } from '@/components/ui'
-import { useToast } from '@/composables/useToast'
+import { usePlatform } from '@/lib/platform'
 import { formatSize } from '@/lib/slackThreadUtils'
 import type { SlackFile } from '@/stores/slackThreads'
 
@@ -22,7 +20,7 @@ const props = defineProps<{
 const emit = defineEmits<{ close: []; select: [fileId: string] }>()
 
 const { t } = useI18n()
-const { toast } = useToast()
+const platform = usePlatform()
 
 const index = computed(() => Math.max(0, props.images.findIndex((f) => f.id === props.currentId)))
 const current = computed(() => props.images[index.value] ?? null)
@@ -33,13 +31,9 @@ function step(delta: number) {
   emit('select', props.images[(index.value + delta + n) % n].id)
 }
 
-async function openDefault() {
+function openDefault() {
   if (!current.value?.filePath) return
-  try {
-    await openPath(current.value.filePath)
-  } catch (e) {
-    toast.error(t('slackThread.file.openFailed', { error: String(e) }))
-  }
+  platform.openPath?.(current.value.filePath)
 }
 
 function onKey(e: KeyboardEvent) {
@@ -70,7 +64,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
           {{ formatSize(current.size) }}<template v-if="images.length > 1"> · {{ index + 1 }}/{{ images.length }}</template>
         </span>
       </span>
-      <Button variant="outline" size="xs" @click="openDefault">
+      <Button v-if="platform.openPath" variant="outline" size="xs" @click="openDefault">
         <ExternalLink class="h-3 w-3" :stroke-width="1.75" />
         {{ t('slackThread.lightbox.openDefault') }}
       </Button>
@@ -87,7 +81,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
 
     <div class="relative flex min-h-0 flex-1 items-center justify-center px-14 pb-6" @click.self="emit('close')">
       <img
-        :src="convertFileSrc(current.filePath!)"
+        :src="platform.resolveFileSrc?.(current.filePath!) ?? ''"
         :alt="current.title || current.name"
         class="max-h-full max-w-full object-contain"
       >

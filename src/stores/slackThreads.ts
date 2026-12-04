@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { invoke } from '@/lib/tauri'
 import { linkTargetRun, type SessionLink, type SessionLinkSource } from '@/lib/sessionLinks'
+import type { SlackFetchStatus } from '@/lib/slackTypes'
 
 /**
  * Slack threads fetched by Devdy from a thread link (Slack Web API) and
@@ -10,7 +11,11 @@ import { linkTargetRun, type SessionLink, type SessionLinkSource } from '@/lib/s
  * backend contract (serde camelCase) — see
  * docs/srs-slack-thread-translate.md §10.
  */
-export type SlackFetchStatus = 'pending' | 'fetching' | 'translating' | 'ready' | 'error'
+// SlackFetchStatus and isBusy live in @/lib/slackTypes so that shared
+// components (SlackThreadPane, SlackThreadHeader, etc.) can import them
+// without transitively pulling in @/lib/tauri via this store.
+export type { SlackFetchStatus } from '@/lib/slackTypes'
+export { isBusy } from '@/lib/slackTypes'
 export type SlackTranslateStatus = 'pending' | 'done' | 'skipped' | 'error'
 export type SlackDownloadStatus = 'done' | 'pending' | 'error' | 'too_large' | 'unavailable'
 
@@ -170,11 +175,6 @@ export interface SlackTokenStatus {
 export const SLACK_THREADS_CHANGED = 'slack-threads://changed'
 /** Job progress (phase + done/total), throttled by the backend. */
 export const SLACK_THREADS_PROGRESS = 'slack-threads://progress'
-
-/** A job is queued or running for the thread. */
-export function isBusy(status: SlackFetchStatus): boolean {
-  return status === 'pending' || status === 'fetching' || status === 'translating'
-}
 
 /**
  * Command errors are `"<code>: <detail>"`; returns the code part, or null when

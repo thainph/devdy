@@ -2,7 +2,7 @@
 // A Slack-style rounded-square avatar: the cached image (asset protocol), or the
 // sender's initials on a tone picked from their id when there is none / it fails.
 import { computed, ref, watch } from 'vue'
-import { convertFileSrc } from '@tauri-apps/api/core'
+import { usePlatform } from '@/lib/platform'
 import { avatarTone, initials } from '@/lib/slackThreadUtils'
 
 const props = withDefaults(
@@ -25,7 +25,13 @@ watch(
   },
 )
 
-const src = computed(() => (props.path && !failed.value ? convertFileSrc(props.path) : null))
+const platform = usePlatform()
+const src = computed(() => {
+  if (!props.path || failed.value) return null
+  if (platform.resolveFileSrc) return platform.resolveFileSrc(props.path)
+  if (/^https?:\/\//i.test(props.path)) return props.path
+  return null
+})
 </script>
 
 <template>

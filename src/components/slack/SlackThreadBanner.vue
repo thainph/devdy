@@ -10,7 +10,8 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Archive, Loader2, RotateCw, Server } from 'lucide-vue-next'
 import { Banner, Button } from '@/components/ui'
-import { isBusy, type SlackThreadProgress, type SlackThreadSummary } from '@/stores/slackThreads'
+import { isBusy } from '@/lib/slackTypes'
+import type { SlackThreadProgress, SlackThreadSummary } from '@/stores/slackThreads'
 import { useSlackText } from './useSlackText'
 
 const props = defineProps<{

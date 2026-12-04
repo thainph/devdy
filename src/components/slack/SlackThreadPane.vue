@@ -11,17 +11,16 @@
 // The reply composer (Vietnamese → English, then post) sits under the thread.
 import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { convertFileSrc } from '@tauri-apps/api/core'
-import { openPath, openUrl } from '@tauri-apps/plugin-opener'
+import { usePlatform } from '@/lib/platform'
 import { useMarkdown } from '@/lib/markdown'
 import type { MrkdwnContext } from '@/lib/slackMrkdwn'
 import { groupMessages } from '@/lib/slackThreadUtils'
-import {
-  isBusy,
-  type SlackFile,
-  type SlackThreadProgress,
-  type SlackThreadRunLink,
-  type SlackThreadView,
+import { isBusy } from '@/lib/slackTypes'
+import type {
+  SlackFile,
+  SlackThreadProgress,
+  SlackThreadRunLink,
+  SlackThreadView,
 } from '@/stores/slackThreads'
 import { Button } from '@/components/ui'
 import SlackThreadHeader from './SlackThreadHeader.vue'
@@ -30,9 +29,9 @@ import SlackMessage from './SlackMessage.vue'
 import SlackMessageFiles from './SlackMessageFiles.vue'
 import SlackImageLightbox from './SlackImageLightbox.vue'
 import SlackReplyComposer from './SlackReplyComposer.vue'
-import { useSlackCustomersStore } from '@/stores/slackCustomers'
 import { useToast } from '@/composables/useToast'
 import type { SessionLink } from '@/lib/sessionLinks'
+import type { ProjectOption } from '@/lib/projectOptions'
 
 const props = defineProps<{
   view: SlackThreadView
@@ -47,6 +46,18 @@ const props = defineProps<{
   refreshing: boolean
   /** Copy ID just fired (header ⋯ menu tick). */
   copiedId: boolean
+  /** Pre-computed project options for the header picker; absent = no picker. */
+  projectOptions?: ProjectOption[]
+  /** Customer-marking interface; null = no customer management on this platform. */
+  customerMgr?: {
+    isCustomer(teamId: string, userId: string): boolean
+    mark(teamId: string, userId: string, projectId: string | null): Promise<void>
+    unmark(teamId: string, userId: string): Promise<void>
+  } | null
+  /** Post a reply to this thread; return true on success. */
+  onSend?: (threadId: string, text: string) => Promise<boolean>
+  /** Translate text; absent = no auto-translate. */
+  onTranslate?: (text: string) => Promise<string>
 }>()
 
 const emit = defineEmits<{
@@ -68,8 +79,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const { toast } = useToast()
-const customers = useSlackCustomersStore()
-void customers.start()
+const platform = usePlatform()
 const { renderText, loadMarkdown } = useMarkdown()
 loadMarkdown()
 
@@ -113,22 +123,23 @@ resetWindow()
 
 /** Whether the sender is a marked customer; null when it cannot be marked. */
 function customerOf(userId: string | null, botId: string | null): boolean | null {
+  const mgr = props.customerMgr
   const team = props.view.teamId
-  if (!team || !userId || botId || props.view.users[userId]?.isBot) return null
-  return customers.isCustomer(team, userId)
+  if (!mgr || !team || !userId || botId || props.view.users[userId]?.isBot) return null
+  return mgr.isCustomer(team, userId)
 }
 
 async function toggleCustomer(userId: string | null) {
+  const mgr = props.customerMgr
   const team = props.view.teamId
-  if (!team || !userId) return
+  if (!mgr || !team || !userId) return
   const name = props.view.users[userId]?.displayName ?? userId
   try {
-    if (customers.isCustomer(team, userId)) {
-      await customers.unmark(team, userId)
+    if (mgr.isCustomer(team, userId)) {
+      await mgr.unmark(team, userId)
       toast.success(t('slackThread.customer.unmarked', { name }))
     } else {
-      // Default the customer's project to the thread's.
-      await customers.mark(team, userId, props.view.projectId)
+      await mgr.mark(team, userId, props.view.projectId)
       toast.success(t('slackThread.customer.marked', { name }))
     }
   } catch (e) {
@@ -167,7 +178,8 @@ const legacyHtml = computed(() => {
   let md = props.view.legacyContent ?? ''
   for (const f of legacyFiles.value) {
     if (!f.filePath) continue
-    const url = convertFileSrc(f.filePath)
+    const url = platform.resolveFileSrc?.(f.filePath)
+    if (!url) continue
     for (const ref of new Set([f.name, `./${f.name}`, encodeURI(f.name)])) {
       md = md.split(`](${ref})`).join(`](${url})`)
     }
@@ -180,15 +192,15 @@ function onLegacyClick(e: MouseEvent) {
   if (!anchor) return
   e.preventDefault()
   const href = anchor.getAttribute('href') ?? ''
-  const file = legacyFiles.value.find((f) => f.filePath && convertFileSrc(f.filePath) === href)
+  const file = legacyFiles.value.find((f) => {
+    if (!f.filePath) return false
+    const url = platform.resolveFileSrc?.(f.filePath)
+    return url && url === href
+  })
   if (file?.filePath) {
-    openPath(file.filePath).catch(() => {
-      /* opener unavailable */
-    })
+    platform.openPath?.(file.filePath)
   } else if (/^(https?:|mailto:)/i.test(href)) {
-    openUrl(href).catch(() => {
-      /* opener unavailable */
-    })
+    platform.openExternal(href)
   }
 }
 
@@ -317,6 +329,7 @@ watch(
       :show-original="showOriginal"
       :refreshing="refreshing || isBusy(view.fetchStatus)"
       :copied-id="copiedId"
+      :project-options="projectOptions"
       @start-rename="emit('startRename')"
       @commit-rename="emit('commitRename', $event)"
       @cancel-rename="emit('cancelRename')"
@@ -330,7 +343,9 @@ watch(
       @new-session="emit('newSession')"
       @copy-id="emit('copyId')"
       @delete="emit('delete')"
-    />
+    >
+      <template v-if="$slots['add-todo']" #add-todo><slot name="add-todo" /></template>
+    </SlackThreadHeader>
     <SlackThreadBanner
       :thread="view"
       :progress="progress"
@@ -394,7 +409,12 @@ watch(
       </div>
     </div>
 
-    <SlackReplyComposer v-if="view.threadUrl" :thread-id="view.id" />
+    <SlackReplyComposer
+      v-if="view.threadUrl && onSend"
+      :thread-id="view.id"
+      :on-send="(text) => onSend!(view.id, text)"
+      :on-translate="onTranslate"
+    />
 
     <SlackImageLightbox
       v-if="lightboxId"

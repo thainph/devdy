@@ -18,13 +18,14 @@ import { useI18n } from 'vue-i18n'
 import { ExternalLink, Languages, PencilLine, RefreshCcw, RotateCw } from 'lucide-vue-next'
 import { Button, DropdownItem } from '@/components/ui'
 import InlineRenameInput from '@/components/InlineRenameInput.vue'
-import ProjectSelect from '@/components/ProjectSelect.vue'
+import ProjectSelectPure from '@/components/ProjectSelectPure.vue'
 import { formatFullDate } from '@/lib/slackThreadUtils'
-import { isBusy, type SlackThreadRunLink, type SlackThreadSummary } from '@/stores/slackThreads'
+import { isBusy } from '@/lib/slackTypes'
+import type { SlackThreadRunLink, SlackThreadSummary } from '@/stores/slackThreads'
 import LinkedSessionsMenu from '@/components/sessions/LinkedSessionsMenu.vue'
 import DetailActionsMenu from '@/components/sessions/DetailActionsMenu.vue'
-import AddTodoButton from '@/components/focus/AddTodoButton.vue'
 import type { SessionLink } from '@/lib/sessionLinks'
+import type { ProjectOption } from '@/lib/projectOptions'
 
 const props = defineProps<{
   thread: SlackThreadSummary
@@ -35,6 +36,8 @@ const props = defineProps<{
   refreshing: boolean
   /** Copy ID just fired: its icon becomes a tick. */
   copiedId: boolean
+  /** Pre-computed project options; absent = no project picker shown. */
+  projectOptions?: ProjectOption[]
 }>()
 
 const emit = defineEmits<{
@@ -62,12 +65,6 @@ const meta = computed(() => {
   const channel = th.channel ? `#${th.channel}` : th.channelId ? `#${th.channelId}` : ''
   return [channel, th.workspace ?? th.workspaceDomain ?? ''].filter(Boolean).join(' · ')
 })
-
-const todoPrefill = computed(() => ({
-  text: props.thread.title,
-  projectId: props.thread.projectId,
-  sourceUrl: props.thread.threadUrl,
-}))
 
 const metaTitle = computed(() =>
   props.thread.fetchedAt
@@ -116,9 +113,10 @@ const metaTitle = computed(() =>
       <p v-if="meta" class="min-w-0 flex-1 basis-40 truncate text-xs text-muted-foreground" :title="metaTitle">{{ meta }}</p>
       <div class="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
         <!-- The thread's project and its sessions: linking depends on the project. -->
-        <div class="w-[11rem] min-w-[5.5rem] shrink">
-          <ProjectSelect
+        <div v-if="projectOptions !== undefined" class="w-[11rem] min-w-[5.5rem] shrink">
+          <ProjectSelectPure
             :model-value="thread.projectId"
+            :options="projectOptions"
             variant="outline"
             size="sm"
             @update:model-value="emit('setProject', $event)"
@@ -134,7 +132,7 @@ const metaTitle = computed(() =>
           @unlink-run="emit('unlinkRun', $event)"
           @new-session="emit('newSession')"
         />
-        <AddTodoButton :prefill="todoPrefill" variant="label" size="sm" />
+        <slot name="add-todo" />
         <div class="mx-0.5 h-4 w-px shrink-0 bg-border" aria-hidden="true" />
         <Button
           :variant="showOriginal ? 'primary' : 'outline'"

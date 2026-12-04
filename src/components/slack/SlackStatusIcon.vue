@@ -5,7 +5,8 @@
 // Nothing for a clean `ready` thread.
 import { computed } from 'vue'
 import { AlertCircle, Loader2 } from 'lucide-vue-next'
-import { isBusy, type SlackThreadProgress, type SlackThreadSummary } from '@/stores/slackThreads'
+import { isBusy } from '@/lib/slackTypes'
+import type { SlackThreadProgress, SlackThreadSummary } from '@/stores/slackThreads'
 import { useSlackText } from './useSlackText'
 
 const props = defineProps<{

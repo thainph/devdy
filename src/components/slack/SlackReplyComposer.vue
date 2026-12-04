@@ -25,10 +25,13 @@ import { useI18n } from 'vue-i18n'
 import { Languages, Loader2, SendHorizontal } from 'lucide-vue-next'
 import { Button, Textarea, ToggleSwitch } from '@/components/ui'
 import { useToast } from '@/composables/useToast'
-import { errorCode, useSlackThreadsStore } from '@/stores/slackThreads'
 import { useSlackText } from './useSlackText'
 
-const props = defineProps<{ threadId: string }>()
+const props = defineProps<{
+  threadId: string
+  onSend: (text: string) => Promise<boolean>
+  onTranslate?: (text: string) => Promise<string>
+}>()
 
 /** Typing pause before the draft is translated. */
 const TRANSLATE_DELAY_MS = 900
@@ -37,7 +40,8 @@ const AUTO_TRANSLATE_KEY = 'devdy.slackReply.autoTranslate'
 const { t } = useI18n()
 const { toast } = useToast()
 const { errorText } = useSlackText()
-const store = useSlackThreadsStore()
+
+const translateAvailable = computed(() => !!props.onTranslate)
 
 const source = ref('')
 const english = ref('')
@@ -54,12 +58,13 @@ let requestSeq = 0
 const trimmed = computed(() => source.value.trim())
 const stale = computed(() => !!trimmed.value && translatedFrom.value !== trimmed.value)
 const canSend = computed(() =>
-  autoTranslate.value
+  autoTranslate.value && translateAvailable.value
     ? !!english.value.trim() && !stale.value && !translating.value && !sending.value
     : !!trimmed.value && !sending.value,
 )
 
 function toggleAutoTranslate() {
+  if (!translateAvailable.value) return
   autoTranslate.value = !autoTranslate.value
   localStorage.setItem(AUTO_TRANSLATE_KEY, autoTranslate.value ? '1' : '0')
   if (autoTranslate.value) {
@@ -112,7 +117,7 @@ onBeforeUnmount(() => {
 
 async function translate() {
   if (timer) clearTimeout(timer)
-  if (!autoTranslate.value) return
+  if (!autoTranslate.value || !translateAvailable.value) return
   const text = trimmed.value
   if (!text) {
     english.value = ''
@@ -125,14 +130,13 @@ async function translate() {
   translating.value = true
   translateError.value = null
   try {
-    const out = await store.translateReply(text)
+    const out = await props.onTranslate!(text)
     if (seq !== requestSeq) return
     english.value = out
     translatedFrom.value = text
   } catch (e) {
     if (seq !== requestSeq) return
-    const { code, detail } = errorCode(e)
-    translateError.value = errorText(code, detail)
+    translateError.value = errorText(null, String(e instanceof Error ? e.message : e))
   } finally {
     if (seq === requestSeq) translating.value = false
   }
@@ -141,7 +145,7 @@ async function translate() {
 function onSourceInput(value: string) {
   source.value = value
   if (timer) clearTimeout(timer)
-  if (autoTranslate.value) timer = setTimeout(translate, TRANSLATE_DELAY_MS)
+  if (autoTranslate.value && translateAvailable.value) timer = setTimeout(translate, TRANSLATE_DELAY_MS)
 }
 
 async function send() {
@@ -149,13 +153,17 @@ async function send() {
   const id = props.threadId
   sending.value = true
   try {
-    await store.postReply(id, autoTranslate.value ? english.value.trim() : trimmed.value)
-    toast.success(t('slackThread.reply.sent'))
-    drafts.delete(id)
-    if (id === props.threadId) load(id)
+    const text = autoTranslate.value && translateAvailable.value ? english.value.trim() : trimmed.value
+    const ok = await props.onSend(text)
+    if (ok) {
+      toast.success(t('slackThread.reply.sent'))
+      drafts.delete(id)
+      if (id === props.threadId) load(id)
+    } else {
+      toast.error(t('slackThread.reply.sendFailed', { error: t('common.unknownError') }))
+    }
   } catch (e) {
-    const { code, detail } = errorCode(e)
-    toast.error(t('slackThread.reply.sendFailed', { error: errorText(code, detail) }))
+    toast.error(t('slackThread.reply.sendFailed', { error: String(e instanceof Error ? e.message : e) }))
   } finally {
     sending.value = false
   }
@@ -164,8 +172,8 @@ async function send() {
 function onKeydown(e: KeyboardEvent) {
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
     e.preventDefault()
-    if (autoTranslate.value && stale.value) translate()
-    else send()
+    if (translateAvailable.value && autoTranslate.value && stale.value) translate()
+    else void send()
   }
 }
 </script>
@@ -177,14 +185,14 @@ function onKeydown(e: KeyboardEvent) {
       rows="2"
       class="max-h-40 min-h-[3.25rem]"
       :placeholder="
-        autoTranslate ? t('slackThread.reply.placeholder') : t('slackThread.reply.placeholderRaw')
+        translateAvailable && autoTranslate ? t('slackThread.reply.placeholder') : t('slackThread.reply.placeholderRaw')
       "
       :disabled="sending"
       @update:model-value="onSourceInput"
       @blur="translate"
     />
 
-    <div v-if="autoTranslate && (trimmed || english)" class="mt-2 space-y-1">
+    <div v-if="translateAvailable && autoTranslate && (trimmed || english)" class="mt-2 space-y-1">
       <div class="flex items-center gap-1.5 text-meta text-muted-foreground">
         <Languages class="h-3.5 w-3.5" />
         <span class="font-medium">{{ t('slackThread.reply.englishLabel') }}</span>
@@ -209,12 +217,12 @@ function onKeydown(e: KeyboardEvent) {
 
     <div class="mt-2 flex items-center justify-between gap-2">
       <div class="flex min-w-0 items-center gap-3">
-        <label class="flex shrink-0 cursor-pointer items-center gap-1.5 text-meta text-muted-foreground">
+        <label v-if="translateAvailable" class="flex shrink-0 cursor-pointer items-center gap-1.5 text-meta text-muted-foreground">
           <ToggleSwitch :checked="autoTranslate" :disabled="sending" @toggle="toggleAutoTranslate" />
           {{ t('slackThread.reply.autoTranslate') }}
         </label>
         <span class="truncate text-meta text-muted-foreground">
-          {{ autoTranslate ? t('slackThread.reply.hint') : t('slackThread.reply.hintRaw') }}
+          {{ translateAvailable && autoTranslate ? t('slackThread.reply.hint') : t('slackThread.reply.hintRaw') }}
         </span>
       </div>
       <Button size="sm" :disabled="!canSend" @click="send">

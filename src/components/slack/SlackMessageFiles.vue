@@ -5,8 +5,7 @@
 // dimmed cards with the reason + "Open in Slack" (permalink).
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { convertFileSrc } from '@tauri-apps/api/core'
-import { openPath, openUrl } from '@tauri-apps/plugin-opener'
+import { usePlatform } from '@/lib/platform'
 import {
   ExternalLink,
   File,
@@ -18,7 +17,6 @@ import {
   FileVideo,
   FileAudio,
 } from 'lucide-vue-next'
-import { useToast } from '@/composables/useToast'
 import { formatSize } from '@/lib/slackThreadUtils'
 import type { SlackFile } from '@/stores/slackThreads'
 
@@ -26,7 +24,7 @@ const props = defineProps<{ files: SlackFile[] }>()
 const emit = defineEmits<{ openImage: [fileId: string] }>()
 
 const { t } = useI18n()
-const { toast } = useToast()
+const platform = usePlatform()
 
 const images = computed(() => props.files.filter((f) => f.isImage && f.filePath))
 const others = computed(() => props.files.filter((f) => !(f.isImage && f.filePath)))
@@ -66,13 +64,9 @@ function thumbStyle(f: SlackFile) {
 
 async function openFile(f: SlackFile) {
   if (f.filePath && f.downloadStatus === 'done') {
-    try {
-      await openPath(f.filePath)
-    } catch (e) {
-      toast.error(t('slackThread.file.openFailed', { error: String(e) }))
-    }
+    platform.openPath?.(f.filePath)
   } else if (f.permalink) {
-    openUrl(f.permalink).catch((e) => toast.error(String(e)))
+    platform.openExternal(f.permalink)
   }
 }
 </script>
@@ -90,7 +84,7 @@ async function openFile(f: SlackFile) {
         @click="emit('openImage', f.id)"
       >
         <img
-          :src="convertFileSrc(f.filePath!)"
+          :src="platform.resolveFileSrc?.(f.filePath!) ?? ''"
           :alt="f.title || f.name"
           class="h-full max-h-[240px] w-full max-w-[360px] object-contain"
           loading="lazy"
