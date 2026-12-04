@@ -21,6 +21,8 @@
 @source "../components/slack";
 @source "../components/items";
 @source "../components/listDetail";
+/* Shared composables build class names too (useListPane's width / float). */
+@source "../composables";
 @source "../components/radar";
 @source "../components/processes";
 @source "../components/sidePanels";
