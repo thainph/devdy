@@ -1,0 +1,261 @@
+{
+  "hostFeatures": [
+    "data",
+    "inbox",
+    "remember",
+    "focus",
+    "pr",
+    "run_actions",
+    "seen",
+    "conductor_workers",
+    "attention",
+    "handoff",
+    "radar",
+    "mentions",
+    "slack_threads",
+    "processes",
+    "processes_v2",
+    "slack_actions",
+    "file_read"
+  ],
+  "otp": "123456",
+  "onAuth": [
+    {
+      "kind": "plan_usage",
+      "claude": null,
+      "codex": null,
+      "claude_account": "acct-1",
+      "claude_accounts": [{ "id": "acct-1", "name": "demo@example.com", "is_default": true }]
+    }
+  ],
+  "replies": {
+    "list_runs": [
+      {
+        "kind": "run_list",
+        "runs": [
+          {
+            "id": "run-alpha",
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "title": "Add pagination to the orders API",
+            "status": "idle",
+            "engine": "claude",
+            "model": "claude-sonnet-4-5",
+            "created_at": "2026-05-31T09:00:00Z",
+            "updated_at": "2026-05-31T09:00:00Z"
+          }
+        ]
+      }
+    ],
+    "list_projects": [
+      {
+        "kind": "project_list",
+        "projects": [
+          {
+            "id": "proj-demo",
+            "name": "demo-app",
+            "path": "/work/demo-app",
+            "pinned": false
+          }
+        ]
+      }
+    ],
+    "list_pending": [{ "kind": "pending_list", "items": [] }],
+    "list_plan_usage": [{ "kind": "plan_usage", "claude": null, "codex": null, "claude_account": "acct-1", "claude_accounts": [{ "id": "acct-1", "name": "demo@example.com", "is_default": true }] }],
+    "pr_inbox_list": [{ "kind": "pr_inbox_list", "items": [] }],
+    "todo_list": [
+      {
+        "kind": "todo_list",
+        "todos": [
+          {
+            "id": "todo-1",
+            "text": "Review the API design doc",
+            "done": false,
+            "project_id": "proj-demo",
+            "due_date": "2026-06-02",
+            "created_at": "2026-05-29T10:00:00Z"
+          },
+          {
+            "id": "todo-2",
+            "text": "Update the CHANGELOG",
+            "done": false,
+            "project_id": null,
+            "due_date": null,
+            "created_at": "2026-05-31T10:00:00Z"
+          },
+          {
+            "id": "todo-3",
+            "text": "Deploy to staging",
+            "done": true,
+            "project_id": "proj-demo",
+            "due_date": null,
+            "created_at": "2026-05-28T10:00:00Z",
+            "completed_at": "2026-05-29T15:00:00Z"
+          }
+        ]
+      }
+    ],
+    "note_list": [
+      {
+        "kind": "note_list",
+        "notes": [
+          {
+            "id": "note-1",
+            "title": "Architecture decisions",
+            "preview": "We decided to use a layered cache",
+            "project_id": "proj-demo",
+            "updated_at": "2026-05-30T12:00:00Z"
+          },
+          {
+            "id": "note-2",
+            "title": "Meeting notes 2026-05-31",
+            "preview": "Sprint planning summary",
+            "project_id": null,
+            "updated_at": "2026-05-31T14:00:00Z"
+          }
+        ],
+        "project_id": null,
+        "query": null
+      }
+    ],
+    "note": [
+      {
+        "kind": "note",
+        "note": {
+          "id": "note-1",
+          "title": "Architecture decisions",
+          "content": "We decided to use a layered cache for the API responses.\n\nThis reduces DB load significantly.",
+          "project_id": "proj-demo",
+          "updated_at": "2026-05-30T12:00:00Z"
+        }
+      }
+    ],
+    "mentions_list": [{ "kind": "mentions_list", "items": [] }],
+    "slack_threads_list": [
+      {
+        "kind": "slack_thread_list",
+        "threads": [
+          {
+            "id": "thread-1",
+            "title": "Prod issue: orders API timeout",
+            "title_custom": false,
+            "project_id": "proj-demo",
+            "workspace": "Acme",
+            "channel": "eng-incidents",
+            "fetch_status": "ready",
+            "new_count": 2,
+            "reply_count": 3,
+            "updated_at": "2026-05-31T08:00:00Z",
+            "fetched_at": "2026-05-31T08:05:00Z",
+            "thread_url": "https://acme.slack.com/archives/C01/p1234567",
+            "last_reply_at": "2026-05-31T08:00:00Z",
+            "preview": "We are seeing 5xx errors on /orders",
+            "participants": ["alice", "bob"],
+            "participant_count": 2,
+            "last_author": "bob",
+            "last_text": "I will roll back now",
+            "last_by_me": false
+          },
+          {
+            "id": "thread-2",
+            "title": "Design review for the new dashboard",
+            "title_custom": false,
+            "project_id": null,
+            "workspace": "Acme",
+            "channel": "design",
+            "fetch_status": "pending",
+            "new_count": 0,
+            "reply_count": 1,
+            "updated_at": "2026-05-30T16:00:00Z",
+            "fetched_at": null,
+            "thread_url": "https://acme.slack.com/archives/C02/p9999999",
+            "last_reply_at": "2026-05-30T16:00:00Z",
+            "preview": "Here are the mockups",
+            "participants": ["carol"],
+            "participant_count": 1,
+            "last_author": "carol",
+            "last_text": "Here are the mockups",
+            "last_by_me": false
+          }
+        ]
+      }
+    ],
+    "slack_thread_get": [
+      {
+        "kind": "slack_thread_detail",
+        "thread": {
+          "id": "thread-1",
+          "title": "Prod issue: orders API timeout",
+          "title_custom": false,
+          "project_id": "proj-demo",
+          "workspace": "Acme",
+          "channel": "eng-incidents",
+          "fetch_status": "ready",
+          "new_count": 2,
+          "reply_count": 3,
+          "updated_at": "2026-05-31T08:00:00Z",
+          "fetched_at": "2026-05-31T08:05:00Z",
+          "thread_url": "https://acme.slack.com/archives/C01/p1234567",
+          "last_reply_at": "2026-05-31T08:00:00Z",
+          "preview": "We are seeing 5xx errors on /orders",
+          "participants": ["alice", "bob"],
+          "participant_count": 2,
+          "last_author": "bob",
+          "last_text": "I will roll back now",
+          "last_by_me": false,
+          "messages": [
+            {
+              "ts": "1748679600.000001",
+              "author_name": "alice",
+              "text": "Chúng ta đang thấy lỗi 5xx trên /orders",
+              "text_original": "We are seeing 5xx errors on /orders",
+              "posted_at": "2026-05-31T07:00:00Z",
+              "is_bot": false,
+              "user_id": "U_ALICE",
+              "avatar_url": null,
+              "subtype": null,
+              "edited": false,
+              "files": []
+            },
+            {
+              "ts": "1748679600.000002",
+              "author_name": "bob",
+              "text": "Tôi sẽ rollback ngay",
+              "text_original": "I will roll back now",
+              "posted_at": "2026-05-31T08:00:00Z",
+              "is_bot": false,
+              "user_id": "U_BOB",
+              "avatar_url": null,
+              "subtype": null,
+              "edited": false,
+              "files": []
+            }
+          ],
+          "users": {
+            "U_ALICE": { "name": "alice", "real_name": "Alice Smith", "avatar_url": null, "is_bot": false },
+            "U_BOB": { "name": "bob", "real_name": "Bob Jones", "avatar_url": null, "is_bot": false }
+          },
+          "channels": {},
+          "self_user_id": "U_BOB"
+        }
+      }
+    ],
+    "radar_list": [{ "kind": "radar_summary", "projects": [] }],
+    "list_processes": [{ "kind": "process_list", "processes": [] }],
+    "open_run:run-alpha": [
+      {
+        "kind": "run_view",
+        "id": "run-alpha",
+        "project_id": "proj-demo",
+        "title": "Add pagination to the orders API",
+        "status": "idle",
+        "engine": "claude",
+        "model": "claude-sonnet-4-5",
+        "permission_mode": "default",
+        "messages": [],
+        "created_at": "2026-05-31T09:00:00Z",
+        "updated_at": "2026-05-31T09:00:00Z"
+      }
+    ]
+  }
+}
