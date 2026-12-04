@@ -5,9 +5,8 @@
 // presses Add. Cancellable while it runs.
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Loader2, Sparkles, X } from 'lucide-vue-next'
-import { Button } from '@/components/ui'
 import { useToast } from '@/composables/useToast'
+import FocusAiSuggestButtonView from './FocusAiSuggestButtonView.vue'
 import { useFocusAiStore } from '@/stores/focusAi'
 import { applySuggestion, type TodoDraft } from '@/lib/focus'
 import { useFocusAiActions } from './useFocusAiActions'
@@ -39,20 +38,11 @@ async function suggest() {
 </script>
 
 <template>
-  <span v-if="draft.sourceUrl" class="ml-auto flex items-center gap-1">
-    <template v-if="running">
-      <span class="flex items-center gap-1 text-meta text-muted-foreground">
-        <Loader2 class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
-        {{ t('focus.ai.suggesting') }}
-      </span>
-      <Button variant="ghost" size="xs" @click="ai.cancel(key)">
-        <X class="h-3 w-3" :stroke-width="2" />
-        {{ t('focus.ai.cancel') }}
-      </Button>
-    </template>
-    <Button v-else variant="outline" size="xs" :title="reason || t('focus.ai.suggestHint')" @click="suggest">
-      <Sparkles class="h-3 w-3" :stroke-width="1.75" />
-      {{ t('focus.capture.suggest') }}
-    </Button>
-  </span>
+  <FocusAiSuggestButtonView
+    :has-source="!!draft.sourceUrl"
+    :running="running"
+    :reason="reason"
+    @suggest="suggest"
+    @cancel="ai.cancel(key)"
+  />
 </template>
