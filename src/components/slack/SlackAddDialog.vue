@@ -1,20 +1,12 @@
 <script setup lang="ts">
-// "+ Add thread": paste a Slack thread link (+ optional project). The link is
-// checked client-side first (spec §4) for an early hint; the backend's error
-// code is the authority and shows inline. Without any Slack token the dialog
-// warns (and links to the MCP settings) but still lets the thread be added.
-import { computed, nextTick, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
-import { Server } from 'lucide-vue-next'
-import { Banner, Button, Input, Modal } from '@/components/ui'
-import ProjectSelect from '@/components/ProjectSelect.vue'
-import { checkThreadLink } from '@/lib/slackThreadUtils'
-import {
-  errorCode,
-  useSlackThreadsStore,
-  type AddSlackThreadResult,
-} from '@/stores/slackThreads'
-import { useSlackText } from './useSlackText'
+// The desktop's "+ Add thread" dialog: SlackAddDialogView over the Slack
+// threads and projects stores. Each time it opens it asks whether any Slack
+// token is set up (no token: the view warns).
+import { computed, ref, watch } from 'vue'
+import SlackAddDialogView from './SlackAddDialogView.vue'
+import { useSlackThreadsStore, type AddSlackThreadResult } from '@/stores/slackThreads'
+import { useProjectsStore } from '@/stores/projects'
+import { projectOptions } from '@/lib/projectOptions'
 
 const props = defineProps<{
   open: boolean
@@ -28,28 +20,16 @@ const emit = defineEmits<{
   openMcp: []
 }>()
 
-const { t } = useI18n()
 const store = useSlackThreadsStore()
-const { errorText } = useSlackText()
+const projects = useProjectsStore()
+const options = computed(() => projectOptions(projects.projects))
 
-const url = ref('')
-const projectId = ref<string | null>(null)
-const submitting = ref(false)
-const serverError = ref<string | null>(null)
 const noToken = ref(false)
-const formEl = ref<HTMLElement | null>(null)
-
 watch(
   () => props.open,
   async (open) => {
     if (!open) return
-    url.value = ''
-    projectId.value = props.defaultProjectId
-    serverError.value = null
-    submitting.value = false
     noToken.value = false
-    await nextTick()
-    formEl.value?.querySelector('input')?.focus()
     try {
       noToken.value = (await store.tokenStatus()).state === 'none'
     } catch {
@@ -58,74 +38,17 @@ watch(
   },
   { immediate: true },
 )
-
-watch(url, () => {
-  serverError.value = null
-})
-
-/** Early, client-side hint; empty input shows nothing. */
-const linkCheck = computed(() => (url.value.trim() ? checkThreadLink(url.value) : null))
-const clientError = computed(() =>
-  linkCheck.value && linkCheck.value !== 'ok' ? errorText(linkCheck.value) : null,
-)
-const canSubmit = computed(() => linkCheck.value === 'ok' && !submitting.value)
-
-async function submit() {
-  if (!canSubmit.value) return
-  submitting.value = true
-  serverError.value = null
-  try {
-    const res = await store.add(url.value.trim(), projectId.value)
-    emit('added', res)
-  } catch (e) {
-    const { code, detail } = errorCode(e)
-    serverError.value = errorText(code, detail)
-  } finally {
-    submitting.value = false
-  }
-}
-
-// Enter in the link field submits (the project picker keeps Enter for itself).
-function onKeydown(e: KeyboardEvent) {
-  if (e.isComposing || e.keyCode === 229) return
-  if (e.key === 'Enter' && (e.target as HTMLElement | null)?.tagName === 'INPUT') {
-    e.preventDefault()
-    void submit()
-  }
-}
 </script>
 
 <template>
-  <Modal :open="open" :title="t('slackThread.add.title')" size="md" @close="emit('close')">
-    <div ref="formEl" class="space-y-3 px-4 py-4" @keydown="onKeydown">
-      <div class="space-y-1">
-        <label class="text-xs font-medium text-foreground">{{ t('slackThread.add.urlLabel') }}</label>
-        <Input v-model="url" :placeholder="t('slackThread.add.urlPlaceholder')" spellcheck="false" />
-        <p v-if="clientError || serverError" class="text-meta text-destructive">
-          {{ serverError ?? clientError }}
-        </p>
-        <p v-else class="text-meta text-muted-foreground">{{ t('slackThread.add.urlHint') }}</p>
-      </div>
-
-      <div class="space-y-1">
-        <label class="text-xs font-medium text-foreground">{{ t('slackThread.add.project') }}</label>
-        <ProjectSelect v-model="projectId" variant="default" />
-      </div>
-
-      <Banner v-if="noToken" tone="warning" class="text-xs">
-        <div class="space-y-1.5">
-          <p>{{ t('slackThread.add.noToken') }}</p>
-          <Button variant="outline" size="xs" @click="emit('openMcp')">
-            <Server class="h-3 w-3" :stroke-width="1.75" />
-            {{ t('slackThread.banner.openMcp') }}
-          </Button>
-        </div>
-      </Banner>
-    </div>
-
-    <template #footer>
-      <Button variant="ghost" size="sm" @click="emit('close')">{{ t('common.cancel') }}</Button>
-      <Button size="sm" :disabled="!canSubmit" @click="submit">{{ t('slackThread.add.submit') }}</Button>
-    </template>
-  </Modal>
+  <SlackAddDialogView
+    :open="open"
+    :default-project-id="defaultProjectId"
+    :project-options="options"
+    :no-token="noToken"
+    :add="(url, projectId) => store.add(url, projectId)"
+    @close="emit('close')"
+    @added="emit('added', $event)"
+    @open-mcp="emit('openMcp')"
+  />
 </template>

@@ -8,9 +8,10 @@
 // start a new one, asks it with WINDOW_OPEN_RUN / WINDOW_NEW_SESSION (handled
 // in App.vue).
 import { invoke } from '@/lib/tauri'
+import type { LinkKind } from '@/lib/linkReference'
 
-/** What a session can be linked to. */
-export type LinkKind = 'slack' | 'note' | 'todo'
+export type { LinkKind } from '@/lib/linkReference'
+export { linkReference } from '@/lib/linkReference'
 
 export interface LinkTarget {
   kind: LinkKind
@@ -70,16 +71,6 @@ export interface WindowNewSession {
   projectId: string
   text: string
   target: LinkTarget
-}
-
-const REF_TAG: Record<LinkKind, string> = { slack: 'Slack', note: 'Note', todo: 'Todo' }
-
-/**
- * The one-line composer reference the AI resolves through the devdy MCP tools:
- * `[Slack] <title> (id: …)`, `[Note] <title> (id: …)`, `[Todo] (id: …)`.
- */
-export function linkReference(kind: LinkKind, id: string, title?: string): string {
-  return `[${REF_TAG[kind]}]${title ? ` ${title}` : ''} (id: ${id})`
 }
 
 /** Link `target` to a session (idempotent; the first source wins). */
