@@ -177,8 +177,7 @@ test('List panes: unsupported actions are absent, not dead buttons', async ({ pa
   const slack = slackPane(page)
   await slack.getByRole('button', { name: /Prod issue: orders API timeout/i }).click()
   await expect(slack.getByText('alice')).toBeVisible()
-  await expect(slack.getByRole('button', { name: 'New', exact: true })).toHaveCount(0)
-  await expect(slack.getByRole('button', { name: /Sessions/ })).toHaveCount(0)
+  // New and Sessions are supported now (links.spec.ts); their labels are real words.
   await expect(slack.getByText(/sessionLink\./)).toHaveCount(0)
   await slack.getByRole('button', { name: 'More actions' }).click()
   await expect(page.getByRole('menuitem', { name: /Re-translate/ })).toBeVisible()
@@ -189,8 +188,6 @@ test('List panes: unsupported actions are absent, not dead buttons', async ({ pa
   await page.goto('/controller.html?fixture=listdetail&layout=desktop#/todos')
   const todos = todosPane(page)
   await todos.getByText('Review the API design doc').click()
-  await expect(todos.getByRole('button', { name: 'New', exact: true })).toHaveCount(0)
-  await expect(todos.getByRole('button', { name: /Sessions/ })).toHaveCount(0)
   await todos.getByRole('button', { name: 'More actions' }).click()
   // The Slack tab stays mounted (hidden) behind this one: only the open menu counts.
   await expect(page.getByRole('menuitem', { name: 'Copy ID' }).locator('visible=true')).toBeVisible()

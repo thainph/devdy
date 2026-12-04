@@ -9,8 +9,9 @@
  *     `submitOtp(fixture.otp)` on a fresh link;
  *   - every accepted gate sends `onAuth` frames, then replays the link's run
  *     (`replies["open_run:<link run>"]`), as the Host does;
- *   - each command is recorded and answered with `replies["<action>:<run_id>"]`
- *     or `replies["<action>"]` frames, then acked.
+ *   - each command is recorded and answered with `replies["<action>:<run_id>"]`,
+ *     `replies["<action>:<item_id>"]` or `replies["<action>"]` frames, then
+ *     acked (with `ackRunId` / `ackItemId` by action).
  * Frames go through `parseStreamPayload`, so fixtures must stay wire-valid.
  *
  * Tests drive it through `window.__controllerFake` (sent commands, extra frames,
@@ -35,12 +36,14 @@ export interface FakeFixture {
   otp?: string
   /** Frames sent after every accepted gate. */
   onAuth?: unknown[]
-  /** Frames answering a command, by `action:run_id` or `action`. */
+  /** Frames answering a command, by `action:run_id`, `action:item_id` or `action`. */
   replies?: Record<string, unknown[]>
   /** Acks that refuse, by `action` (value: the reason). */
   refuse?: Record<string, string>
   /** `run_id` handed back with an accepted ack, by `action`. */
   ackRunId?: Record<string, string>
+  /** `item_id` handed back with an accepted ack, by `action`. */
+  ackItemId?: Record<string, string>
 }
 
 export interface FakeControl {
@@ -162,12 +165,16 @@ class FakeConnection {
     if (!this.isActive) return false
     control().sent.push(cmd)
     const fx = this.fixture ?? {}
-    const frames = fx.replies?.[`${cmd.action}:${cmd.run_id ?? ''}`] ?? fx.replies?.[cmd.action] ?? []
+    const frames =
+      fx.replies?.[`${cmd.action}:${cmd.run_id ?? ''}`] ??
+      (cmd.item_id ? fx.replies?.[`${cmd.action}:${cmd.item_id}`] : undefined) ??
+      fx.replies?.[cmd.action] ??
+      []
     setTimeout(() => {
       if (this.closed) return
       for (const f of frames) this.deliver(f)
       const refused = control().refuse[cmd.action] ?? fx.refuse?.[cmd.action]
-      onAck?.(!refused, refused ?? null, fx.ackRunId?.[cmd.action] ?? null)
+      onAck?.(!refused, refused ?? null, fx.ackRunId?.[cmd.action] ?? null, fx.ackItemId?.[cmd.action] ?? null)
     }, 0)
     return true
   }
