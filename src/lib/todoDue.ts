@@ -59,3 +59,24 @@ export function compareByDue(a: DueSortable, b: DueSortable): number {
   }
   return a.at < b.at ? -1 : a.at > b.at ? 1 : 0
 }
+
+/** What `isPastDue` reads off a todo (a remote `TodoInfo` fits). */
+export interface PastDueTodo {
+  done: boolean
+  due_date?: string | null
+  due_time?: string | null
+}
+
+/**
+ * Late like the desktop's Focus board counts it (stores/focus `overdueCount`):
+ * a deadline day already gone, or today past its due time — `due_time`, else
+ * the end of the working day (`workEnd`, `HH:MM`; Focus BR-03).
+ */
+export function isPastDue(todo: PastDueTodo, now: Date = new Date(), workEnd = '18:00'): boolean {
+  if (todo.done || !todo.due_date) return false
+  const days = daysUntil(todo.due_date, localYmd(now))
+  if (days == null) return false
+  if (days !== 0) return days < 0
+  const m = /^(\d{1,2}):(\d{2})/.exec(todo.due_time?.trim() || workEnd) ?? /^(\d{1,2}):(\d{2})/.exec('18:00')!
+  return now.getHours() * 60 + now.getMinutes() >= +m[1] * 60 + +m[2]
+}

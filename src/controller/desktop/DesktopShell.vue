@@ -12,7 +12,7 @@
  */
 import { computed, onBeforeUnmount, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Columns2 } from 'lucide-vue-next'
+import { Cog, Columns2 } from 'lucide-vue-next'
 import AppSidebar from '@/components/shell/AppSidebar.vue'
 import AppTitlebar from '@/components/shell/AppTitlebar.vue'
 import FocusModePill from '@/components/shell/FocusModePill.vue'
@@ -89,13 +89,28 @@ function sortTabsByActivity(): void {
   tabs.reorder(sortByActivity(tabs.entries, activityOf))
 }
 
+// Auto-sort, as on the desktop (components/WorkspaceTabs): a project that gets
+// busier (a run starts, a prompt is asked) moves its tab up; one going quiet
+// stays put, so the strip doesn't jump back.
+const ranks = computed(() => {
+  const out: Record<string, number> = {}
+  for (const [id, st] of Object.entries(source.projectStates.value)) out[id] = activityRank(st)
+  return out
+})
+watch(ranks, (next, prev) => {
+  if (!tabs.autoSort) return
+  if (Object.entries(next).some(([id, r]) => r < (prev?.[id] ?? 2))) sortTabsByActivity()
+})
+
 function menuFor(tab: TabEntry): TabMenuEntry[] {
   return buildTabMenu(
     tab,
     {
-      // No windows to pop out to, no Finder / path / editable project settings.
+      // No windows to pop out to, no Finder; the path and the project's
+      // settings (the Projects page's) are there.
       canPopout: false,
-      projectExtras: false,
+      projectExtras: true,
+      canReveal: false,
       canOpenRight: router.canOpenInRightHalf(tab),
       anyActive: anyActive.value,
       autoSort: tabs.autoSort,
@@ -116,6 +131,11 @@ function onMenu(action: TabMenuAction, tab: TabEntry): void {
       return router.openInRightHalf(tab)
     case 'pin':
       return tabs.setPinned(tabEntryKey(tab), !tab.pinned)
+    case 'copyPath':
+      return void copyProjectPath(tab)
+    case 'projectSettings':
+      if (tab.type === 'project') router.openSurface('projects', { settings: tab.projectId })
+      return
     case 'sortByActivity':
       return sortTabsByActivity()
     case 'autoSort':
@@ -130,6 +150,17 @@ function onMenu(action: TabMenuAction, tab: TabEntry): void {
       return router.closeEntriesRightOf(tab)
     case 'closeIdle':
       return router.closeIdleEntries(isBusy)
+  }
+}
+
+async function copyProjectPath(tab: TabEntry): Promise<void> {
+  const path = tab.type === 'project' ? source.projectPath(tab.projectId) : null
+  if (!path) return
+  try {
+    await navigator.clipboard.writeText(path)
+    toast.success(t('misc.tabs.pathCopied'))
+  } catch {
+    toast.error(t('files.tree.toastFailedCopyPath'))
   }
 }
 
@@ -162,13 +193,14 @@ function startSession(projectId: string): void {
 
 // ── Pending pill + the corner stack (T2) ─────────────────────────────────────
 const corner = ref<InstanceType<typeof PermissionCorner> | null>(null)
+// As on the desktop (App.vue): the first card the stack shows (its front card,
+// else the first hidden one) comes to the front with the keyboard in it; with
+// nothing stacked (every prompt docked in a split session), that session.
 function onPendingPill(): void {
+  const front = corner.value?.firstRunId()
+  if (front) return corner.value?.focusRun(front)
   const target = source.firstPending.value
-  if (!target) return
-  router.openSession(target.open)
-  // The asking run's card comes to the front — a worker's own, not its
-  // conductor's (unless the session docks it, split).
-  corner.value?.bring(target.ask)
+  if (target) router.openSession(target.open)
 }
 // While split, a session's prompt is docked in its own pane, not stacked.
 const dockedRunIds = computed(() =>
@@ -267,10 +299,25 @@ const CONNECTION_DOT = { ok: 'bg-success', wait: 'bg-warning', down: 'bg-destruc
       <!-- While split the sidebar shrinks to its icons, as on the desktop. -->
       <AppSidebar :rows="nav.rows.value" :visible="sidebarVisible" :compact="router.isSplit.value" @select="nav.select">
         <template #footer="{ compact }">
-          <!-- The browser's connection to the Host (the desktop shows its own
-               version and Remote Control dot here). -->
+          <!-- Warning row while processes outlive their session (the desktop's
+               BackgroundProcessesDock). -->
+          <div v-if="source.leftoverCount.value > 0" class="px-2 pb-2 border-t border-border/50 pt-2" data-leftovers-row>
+            <button
+              type="button"
+              class="flex w-full items-center gap-2 py-1.5 px-2 rounded-md text-xs transition-colors cursor-pointer select-none text-warning hover:bg-warning/10"
+              :class="router.left.value.kind === 'page' && router.left.value.page === 'processes' && 'bg-warning/10'"
+              :title="t('processes.dock.title')"
+              @click="router.openSurface('processes')"
+            >
+              <Cog class="h-3.5 w-3.5 shrink-0" :stroke-width="2" />
+              <span class="flex-1 truncate text-left">{{ t('processes.dock.label', { n: source.leftoverCount.value }, source.leftoverCount.value) }}</span>
+            </button>
+          </div>
+          <!-- The Host's version (else this web client) and the browser's
+               connection to the Host (the desktop's Remote Control dot). -->
           <div class="flex items-center justify-between gap-2 px-4 py-3 border-t border-border/50">
-            <p v-if="!compact" class="text-2xs text-subtle-foreground font-mono">{{ t('remoteDesktop.footer.client') }}</p>
+            <p v-if="!compact && source.hostVersion.value" class="text-2xs text-subtle-foreground font-mono" data-host-version>v{{ source.hostVersion.value }}</p>
+            <p v-else-if="!compact" class="text-2xs text-subtle-foreground font-mono">{{ t('remoteDesktop.footer.client') }}</p>
             <span
               class="inline-flex items-center gap-1.5 text-2xs text-muted-foreground"
               :title="source.connection.value.label"

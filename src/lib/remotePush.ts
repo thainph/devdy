@@ -192,3 +192,13 @@ export function withoutRunOpen(href: string): string {
   url.searchParams.delete(RUN_OPEN_PARAM)
   return url.toString()
 }
+
+/** A tapped quota alert: the page URL the worker opens (`?open=quota`). */
+export function quotaOpenFromSearch(search: string): boolean {
+  return new URLSearchParams(search).get(FOCUS_OPEN) === 'quota'
+}
+
+/** A tapped quota alert from a service worker message (`devdy:open-quota`). */
+export function quotaOpenFromMessage(msg: unknown): boolean {
+  return !!msg && typeof msg === 'object' && (msg as { type?: unknown }).type === 'devdy:open-quota'
+}

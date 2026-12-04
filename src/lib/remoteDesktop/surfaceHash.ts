@@ -25,11 +25,56 @@ export const WEB_PAGE_PATHS: Record<WebPageKind, string> = {
 
 const WEB_PAGES = Object.keys(WEB_PAGE_PATHS) as WebPageKind[]
 
+/** The query a web page keeps in its hash (the desktop keeps the same in its
+ * route): the Processes filter and the way back to the Dashboard, the project
+ * whose settings the Projects page shows. */
+const PAGE_PARAM_KEYS: Record<WebPageKind, readonly string[]> = {
+  dashboard: [],
+  processes: ['filter', 'from'],
+  projects: ['settings'],
+  settings: [],
+  about: [],
+}
+
+/** Keep only the params a page understands, as non-empty strings. */
+export function cleanPageParams(page: WebPageKind, params: Record<string, unknown> | null | undefined): SurfaceParams {
+  const out: SurfaceParams = {}
+  if (!params) return out
+  for (const key of PAGE_PARAM_KEYS[page]) {
+    const v = params[key]
+    if (typeof v === 'string' && v !== '') out[key] = v
+  }
+  return out
+}
+
+/** A page ref; `params` only when it has some (a bare page compares equal). */
+export function pageRef(page: WebPageKind, params?: Record<string, unknown> | null): SurfaceRef {
+  const clean = cleanPageParams(page, params)
+  return Object.keys(clean).length ? { kind: 'page', page, params: clean } : { kind: 'page', page }
+}
+
+function queryOf(params: SurfaceParams): string {
+  return new URLSearchParams(Object.entries(params).sort(([a], [b]) => (a < b ? -1 : 1))).toString()
+}
+
+function paramsOfQuery(query: string): Record<string, string> {
+  const params: Record<string, string> = {}
+  for (const [k, v] of new URLSearchParams(query)) params[k] = v
+  return params
+}
+
+/** A page's path with its params (`/processes?filter=leftovers`): the full
+ * path its workspace tab remembers. */
+export function pageFullPath(page: WebPageKind, params?: SurfaceParams): string {
+  const query = queryOf(cleanPageParams(page, params))
+  return `${WEB_PAGE_PATHS[page]}${query ? `?${query}` : ''}`
+}
+
 /** What one pane shows. */
 export type SurfaceRef =
   | { kind: 'project'; projectId: string; runId: string | null }
   | { kind: 'surface'; surface: SurfaceKind; params: SurfaceParams }
-  | { kind: 'page'; page: WebPageKind }
+  | { kind: 'page'; page: WebPageKind; params?: SurfaceParams }
   /** A session whose project is not known (no project tab to put it in). */
   | { kind: 'run'; runId: string }
 
@@ -75,12 +120,10 @@ export function parseSurfaceHash(hash: string): SurfaceRef | null {
     return runId ? { kind: 'project', projectId, runId } : null
   }
   const page = WEB_PAGES.find((p) => WEB_PAGE_PATHS[p] === path)
-  if (page) return { kind: 'page', page }
+  if (page) return pageRef(page, paramsOfQuery(query))
   const surface = SURFACE_KINDS.find((k) => SURFACE_PATHS[k] === path)
   if (!surface) return null
-  const params: Record<string, string> = {}
-  for (const [k, v] of new URLSearchParams(query)) params[k] = v
-  return { kind: 'surface', surface, params: cleanParams(surface, params) }
+  return { kind: 'surface', surface, params: cleanParams(surface, paramsOfQuery(query)) }
 }
 
 /** The hash for a ref (`#/…`); parses back to the same ref. */
@@ -89,10 +132,9 @@ export function surfaceHash(ref: SurfaceRef): string {
     const base = `#/p/${encodeURIComponent(ref.projectId)}`
     return ref.runId ? `${base}/run/${encodeURIComponent(ref.runId)}` : base
   }
-  if (ref.kind === 'page') return `#${WEB_PAGE_PATHS[ref.page]}`
+  if (ref.kind === 'page') return `#${pageFullPath(ref.page, ref.params)}`
   if (ref.kind === 'run') return `#/run/${encodeURIComponent(ref.runId)}`
-  const params = cleanParams(ref.surface, ref.params)
-  const query = new URLSearchParams(Object.entries(params).sort(([a], [b]) => (a < b ? -1 : 1))).toString()
+  const query = queryOf(cleanParams(ref.surface, ref.params))
   return `#${SURFACE_PATHS[ref.surface]}${query ? `?${query}` : ''}`
 }
 
@@ -110,7 +152,9 @@ export function refForEntry(e: TabEntry): SurfaceRef | null {
   if (e.type === 'project') return { kind: 'project', projectId: e.projectId, runId: e.lastRunId }
   if (e.type === 'surface') return { kind: 'surface', surface: e.surface, params: { ...e.params } }
   const page = WEB_PAGES.find((p) => WEB_PAGE_PATHS[p] === e.path)
-  return page ? { kind: 'page', page } : null
+  if (!page) return null
+  const q = e.fullPath.indexOf('?')
+  return pageRef(page, q < 0 ? null : paramsOfQuery(e.fullPath.slice(q + 1)))
 }
 
 /** Whether a hash is empty or a route — anything else (a pairing link) must

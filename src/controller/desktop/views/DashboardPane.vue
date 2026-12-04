@@ -62,7 +62,7 @@ onBeforeUnmount(() => clearInterval(nowTimer))
 // ── Resources tile → the Processes page (on its leftovers when asked) ────────
 function openProcesses(filter?: 'leftovers') {
   requestedProcessesFilter.value = filter ?? null
-  emit('open-surface', 'processes')
+  emit('open-surface', 'processes', filter ? { from: 'dashboard', filter } : { from: 'dashboard' })
 }
 
 // ── Cleanup (the Background processes action), as the desktop's ─────────────

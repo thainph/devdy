@@ -376,6 +376,10 @@ pub enum StreamPayload {
         /// follows the browser language.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host_locale: Option<String>,
+        /// The Host app's version (the desktop's sidebar footer shows its own).
+        /// Not a secret: the relay's device-sync listing carries it too.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_version: Option<String>,
     },
     /// Password login succeeded (Host → Controller, on the login room): a full
     /// session link + token so the Controller continues on the session path.
@@ -2132,9 +2136,11 @@ mod tests {
             idle_expires_at: 1,
             host_features: HOST_FEATURES.iter().map(|f| f.to_string()).collect(),
             host_locale: Some("vi".into()),
+            host_version: Some("1.2.3".into()),
         })
         .unwrap();
         assert_eq!(v["host_locale"], "vi");
+        assert_eq!(v["host_version"], "1.2.3");
         assert_eq!(
             v["host_features"],
             serde_json::json!([

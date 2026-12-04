@@ -285,3 +285,23 @@ test('the page reads a reminder tap from its URL or a worker message', () => {
     'https://r.example/controller.html?x=1#k=v',
   )
 })
+
+test('tapping a quota alert opens the quota sheet', async () => {
+  const { quotaOpenFromSearch, quotaOpenFromMessage } = await import('../remotePush.ts')
+  const w = fakeWorkerEnv()
+  const msgs = []
+  const notification = { close() {}, data: { url: '', quota: true } }
+  await w.fire('notificationclick', { notification })
+  assert.deepEqual(w.calls.at(-1), ['openWindow', '/controller.html?open=quota'])
+  assert.equal(quotaOpenFromSearch(new URL('https://r.example' + w.calls.at(-1)[1]).search), true)
+  assert.equal(quotaOpenFromSearch('?open=todo'), false)
+  w.windows.push({
+    url: 'https://relay.example/controller.html',
+    postMessage: (m) => msgs.push(JSON.parse(JSON.stringify(m))),
+    focus: async () => msgs.push('focus'),
+  })
+  await w.fire('notificationclick', { notification })
+  assert.deepEqual(msgs, [{ type: 'devdy:open-quota' }, 'focus'])
+  assert.equal(quotaOpenFromMessage(msgs[0]), true)
+  assert.equal(quotaOpenFromMessage({ type: 'devdy:open-inbox' }), false)
+})

@@ -35,6 +35,8 @@ export interface FakeFixture {
   hostFeatures?: string[]
   /** `session_token.host_locale` (none = an older Host). */
   hostLocale?: string
+  /** The Host app version the session token carries (absent = an older Host). */
+  hostVersion?: string
   /** The OTP a fresh link accepts. */
   otp?: string
   /** Frames sent after every accepted gate. */
@@ -113,6 +115,7 @@ class FakeConnection {
       auth: ref<AuthState | null>(null),
       superseded: ref(false),
       hostFeatures: ref<string[] | null>(null),
+      hostVersion: ref<string | null>(null),
       authEpoch: ref(0),
       streamGaps: ref(0),
       reconnectAttempt: ref(0),
@@ -208,6 +211,7 @@ class FakeConnection {
     const dropped = (params.get('dropFeatures') ?? '').split(',')
     this.state.hostFeatures.value = (fx.hostFeatures ?? []).filter((f) => !dropped.includes(f))
     setHostLocale(params.get('hostLocale') ?? fx.hostLocale)
+    this.state.hostVersion.value = fx.hostVersion ?? null
     this.state.connectedSince.value = Date.now()
     this.state.authEpoch.value += 1
     for (const f of fx.onAuth ?? []) this.deliver(f)

@@ -42,6 +42,8 @@ import {
   type SurfaceRef,
   WEB_PAGE_PATHS,
   type WebPageKind,
+  pageFullPath,
+  pageRef,
 } from '@/lib/remoteDesktop/surfaceHash'
 import { PANES } from './panes'
 import PlaceholderPane from './PlaceholderPane.vue'
@@ -149,7 +151,7 @@ export function createSurfaceRouter(projectOf: (runId: string) => string | undef
     if (r.kind === 'run') return surfaceRefKey(r)
     if (r.kind === 'project') tabs.open(r.projectId, r.runId)
     else if (r.kind === 'surface') tabs.openSurface(r.surface, r.params)
-    else tabs.openPage(WEB_PAGE_PATHS[r.page])
+    else tabs.openPage(WEB_PAGE_PATHS[r.page], pageFullPath(r.page, r.params))
     return surfaceRefKey(r)
   }
 
@@ -413,9 +415,17 @@ export function createSurfaceRouter(projectOf: (runId: string) => string | undef
       open(pid ? { kind: 'project', projectId: pid, runId } : { kind: 'run', runId })
     },
     openSurface(kind, params = {}) {
-      open(isWebPage(kind) ? { kind: 'page', page: kind } : { kind: 'surface', surface: kind, params })
+      open(isWebPage(kind) ? pageRef(kind, params) : { kind: 'surface', surface: kind, params })
     },
     setParams(shown, params) {
+      if (shown.kind === 'page') {
+        // A page re-pointed in place (the Processes filter): same tab, its
+        // full path remembers the params (the right half reads it from there).
+        const r = pageRef(shown.page, params)
+        register(r)
+        if (sameSurface(left.value, shown)) setLeft(r, true)
+        return
+      }
       if (shown.kind !== 'surface') return
       const r: SurfaceRef = { kind: 'surface', surface: shown.surface, params }
       // Same tab (files are keyed by their path: those are opened, not re-pointed).

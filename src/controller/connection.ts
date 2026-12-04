@@ -158,6 +158,8 @@ export interface ControllerState {
   /** What the Host advertised on the last session token; null until then, and
    * empty from an older Host (see `hostHas`). */
   hostFeatures: Ref<string[] | null>
+  /** The Host app's version from the last session token; null from an older Host. */
+  hostVersion: Ref<string | null>
   /** Bumps on every accepted gate (first pairing AND each reconnect). `auth`
    * stays `authenticated` across a re-dial, so watch this to re-send what the
    * Host forgot (it resets subscriptions to the link's run on every gate). */
@@ -277,6 +279,7 @@ export class ControllerConnection {
       auth: ref<AuthState | null>(null),
       superseded: ref<boolean>(false),
       hostFeatures: ref<string[] | null>(null),
+      hostVersion: ref<string | null>(null),
       authEpoch: ref(0),
       streamGaps: ref(0),
       reconnectAttempt: ref(0),
@@ -850,6 +853,7 @@ export class ControllerConnection {
     if (payload.kind === 'session_token') {
       this.state.hostFeatures.value = payload.host_features
       setHostLocale(payload.host_locale)
+      this.state.hostVersion.value = payload.host_version ?? null
       this.onSessionToken(payload.token)
       return
     }

@@ -9,7 +9,7 @@
  * per-project switches (ProjectSettingsView). Everything else in project
  * settings stays on the desktop.
  */
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Radar, Settings } from 'lucide-vue-next'
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
@@ -24,8 +24,8 @@ import type { PaneEmits, PaneProps } from '../panes'
 import { useSurfaceRouter } from '../surfaceRouter'
 import ProjectSettingsView from './ProjectSettingsView.vue'
 
-defineProps<PaneProps>()
-defineEmits<PaneEmits>()
+const props = defineProps<PaneProps>()
+const emit = defineEmits<PaneEmits>()
 
 const { t } = useI18n()
 const session = useControllerSession()
@@ -54,6 +54,14 @@ function openProject(projectId: string): void {
 /** The project whose settings show in place of the grid (the desktop's
  * `/projects/:id/settings`); null: the grid. */
 const settingsId = ref<string | null>(null)
+// Opened on one project's settings (a project tab's menu: `?settings=<id>`).
+watch(
+  () => (props.surface.kind === 'page' ? (props.surface.params?.settings ?? null) : null),
+  (id) => {
+    if (id) settingsId.value = id
+  },
+  { immediate: true },
+)
 const settingsProject = computed(() => projects.value.find((p) => p.id === settingsId.value) ?? null)
 </script>
 
@@ -62,7 +70,7 @@ const settingsProject = computed(() => projects.value.find((p) => p.id === setti
     <ProjectSettingsView
       v-if="settingsProject"
       :project="settingsProject"
-      @back="settingsId = null"
+      @back="settingsId = null; emit('set-params', {})"
     />
 
     <div v-else class="@container/screen flex flex-col h-full">

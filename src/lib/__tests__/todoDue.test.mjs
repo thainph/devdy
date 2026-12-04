@@ -46,3 +46,20 @@ test('compareByDue: open first, earliest deadline first, undated last, oldest br
     ['late', 'today', 'nov-old', 'nov-new', 'bad', 'none', 'done'],
   )
 })
+
+test('isPastDue: a past day, or today past its due time / the end of work', async () => {
+  const { isPastDue } = await import('../todoDue.ts')
+  const at = (h, m = 0) => new Date(2026, 9, 29, h, m)
+  assert.equal(isPastDue({ done: false, due_date: '2026-10-28' }, at(8)), true)
+  assert.equal(isPastDue({ done: false, due_date: '2026-10-30' }, at(23)), false)
+  // Today without a time: late from the end of the working day.
+  assert.equal(isPastDue({ done: false, due_date: '2026-10-29' }, at(17, 59), '18:00'), false)
+  assert.equal(isPastDue({ done: false, due_date: '2026-10-29' }, at(18), '18:00'), true)
+  assert.equal(isPastDue({ done: false, due_date: '2026-10-29' }, at(17), '17:00'), true)
+  // Today with a time: late from that time.
+  assert.equal(isPastDue({ done: false, due_date: '2026-10-29', due_time: '10:30' }, at(10, 29)), false)
+  assert.equal(isPastDue({ done: false, due_date: '2026-10-29', due_time: '10:30' }, at(10, 30)), true)
+  // Done or undated never counts.
+  assert.equal(isPastDue({ done: true, due_date: '2026-10-01' }, at(8)), false)
+  assert.equal(isPastDue({ done: false, due_date: null }, at(8)), false)
+})

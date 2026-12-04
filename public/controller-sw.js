@@ -15,7 +15,7 @@
  *     here too.
  *   - `notificationclick`: focus the open controller (or open one) on the
  *     Inbox — or, for a Focus reminder, on the Todo tab with that todo open;
- *     a quota alert just brings the app up (its header shows quota).
+ *     a quota alert opens the quota sheet.
  *   - `pushsubscriptionchange`: re-subscribe with the same Host key and tell any
  *     open controller, which hands the new endpoint to the Host (the worker
  *     cannot reach the Host itself: that channel is end-to-end encrypted).
@@ -167,17 +167,18 @@ self.addEventListener('notificationclick', (event) => {
   const runId = !focus && data && typeof data.run_id === 'string' ? data.run_id : null
   const newWindowUrl = focus
     ? focusUrl(focus.todoId)
-    : runId
-      ? `${APP_URL}?run=${encodeURIComponent(runId)}`
-      : APP_URL
+    : quota
+      ? `${APP_URL}?open=quota`
+      : runId
+        ? `${APP_URL}?run=${encodeURIComponent(runId)}`
+        : APP_URL
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
       const open = list.find((c) => new URL(c.url).pathname === APP_URL)
       if (open) {
         if (focus) open.postMessage({ type: 'devdy:open-todo', todo_id: focus.todoId })
-        else if (quota) {
-          // The header shows quota on every screen: just bring the app up.
-        } else if (runId) open.postMessage({ type: 'devdy:open-run', run_id: runId })
+        else if (quota) open.postMessage({ type: 'devdy:open-quota' })
+        else if (runId) open.postMessage({ type: 'devdy:open-run', run_id: runId })
         else open.postMessage({ type: 'devdy:open-inbox' })
         return open.focus()
       }

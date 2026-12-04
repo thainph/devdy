@@ -280,6 +280,8 @@ export interface SessionTokenKind {
   host_features: string[]
   /** The desktop's UI language (`en` / `vi`); null from an older Host. */
   host_locale: string | null
+  /** The Host app's version; absent from an older Host. */
+  host_version?: string
 }
 /**
  * The outcome of an auth attempt. `ok:false` means the OTP was wrong / expired /
@@ -1410,6 +1412,7 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
               ? o.host_features.filter((f): f is string => typeof f === 'string')
               : [],
             host_locale: typeof o.host_locale === 'string' ? o.host_locale : null,
+            ...(typeof o.host_version === 'string' && o.host_version ? { host_version: o.host_version } : {}),
           }
         : null
     case 'auth_result':

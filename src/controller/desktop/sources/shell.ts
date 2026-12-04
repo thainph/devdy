@@ -6,7 +6,7 @@
  * the footer dot. Data loading (first pairing, every reconnect) is the
  * session's; this only reads.
  */
-import { computed, type ComputedRef } from 'vue'
+import { computed, onBeforeUnmount, ref, watch, type ComputedRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { pendingCount, pendingPillTarget } from '@/lib/remoteInbox'
 import { isRunning } from '@/lib/remoteDashboard'
@@ -14,7 +14,10 @@ import { prBadgeCount, readPrPrefs } from '@/lib/remoteDesktop/inboxParity'
 import { hostHas } from '../../protocol'
 import { usePersistedPrefs, wirePrToItem } from './inbox'
 import { mentionsToReply } from '@/lib/remoteMentions'
-import { localYmd } from '@/lib/todoDue'
+import { strayCount, type RemoteProcEntry } from '@/lib/remoteProcs'
+import { isPastDue } from '@/lib/todoDue'
+import { visibleInterval } from '@/lib/visibleInterval'
+import { FEATURE_PROCESSES, hostHas, listProcessesCmd } from '../../protocol'
 import type { ControllerSession } from '../../session'
 
 export interface ProjectLiveState {
@@ -26,6 +29,8 @@ export type ConnectionTone = 'ok' | 'wait' | 'down'
 
 export interface ShellSource {
   projectName: (id: string) => string | null
+  /** The project's folder on the Host (the tab menu's Copy path). */
+  projectPath: (id: string) => string | null
   /** Live state per project id (projects with nothing going on are absent). */
   projectStates: ComputedRef<Record<string, ProjectLiveState>>
   /** Prompts waiting across every run. */
@@ -40,13 +45,22 @@ export interface ShellSource {
   overdueCount: ComputedRef<number>
   /** The footer dot: the browser's connection to the Host. */
   connection: ComputedRef<{ tone: ConnectionTone; label: string }>
+  /** The Host app's version (the footer); null from an older Host. */
+  hostVersion: ComputedRef<string | null>
+  /** Processes left behind by ended sessions (the sidebar's warning row). */
+  leftoverCount: ComputedRef<number>
 }
+
+/** How often the shell re-reads the process list for the leftovers row (the
+ * desktop gets it pushed; the Processes pane polls faster on its own). */
+const LEFTOVER_POLL_MS = 30_000
 
 export function createShellSource(session: ControllerSession): ShellSource {
   const { t } = useI18n()
   const { runStore, prStore, mentionsStore, dataStore } = session
 
   const projectName = (id: string) => runStore.state.projectList.find((p) => p.id === id)?.name ?? null
+  const projectPath = (id: string) => runStore.state.projectList.find((p) => p.id === id)?.path || null
 
   /** A run's project: its own row, else (a worker) its conductor's. */
   function projectOfRun(runId: string): string | null {
@@ -85,11 +99,37 @@ export function createShellSource(session: ControllerSession): ShellSource {
     prPrefs,
   ))
   const mentionCount = computed(() => mentionsToReply(mentionsStore.state.items))
+  // Late like the desktop's badge (stores/focus): past the due time, or the end
+  // of the working day — so it moves with the clock, not only with the list.
+  const now = ref(new Date())
+  const stopClock = visibleInterval(() => (now.value = new Date()), 60_000)
   const overdueCount = computed(() => {
     const todos = dataStore.state.todos
     if (!todos) return 0
-    const today = localYmd()
-    return todos.filter((td) => !td.done && td.due_date && td.due_date < today).length
+    const workEnd = dataStore.state.settings?.work_end
+    return todos.filter((td) => isPastDue(td, now.value, workEnd)).length
+  })
+
+  // The leftovers row: the process list, polled while the window is visible.
+  const procEntries = ref<readonly RemoteProcEntry[]>([])
+  const offProcs = session.onFrame('process_list', (p) => (procEntries.value = p.entries))
+  const hasProcs = () => hostHas(session.hostFeatures.value, FEATURE_PROCESSES)
+  const pollProcs = () => {
+    if (hasProcs()) session.send(listProcessesCmd())
+  }
+  const stopPoll = visibleInterval(pollProcs, LEFTOVER_POLL_MS)
+  watch(
+    () => [session.conn.value?.state.authEpoch.value ?? 0, session.hostFeatures.value] as const,
+    ([epoch, features]) => {
+      if (epoch && features) pollProcs()
+    },
+    { immediate: true },
+  )
+  const leftoverCount = computed(() => strayCount([...procEntries.value]))
+  onBeforeUnmount(() => {
+    stopClock()
+    stopPoll()
+    offProcs()
   })
 
   const connection = computed(() => {
@@ -104,6 +144,7 @@ export function createShellSource(session: ControllerSession): ShellSource {
 
   return {
     projectName,
+    projectPath,
     projectStates,
     pendingTotal,
     firstPending,
@@ -111,5 +152,7 @@ export function createShellSource(session: ControllerSession): ShellSource {
     mentionCount,
     overdueCount,
     connection,
+    hostVersion: computed(() => session.conn.value?.state.hostVersion.value ?? null),
+    leftoverCount,
   }
 }

@@ -12,7 +12,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import PermissionStackView, { type PermissionStackEntry } from '@/components/PermissionStackView.vue'
 import { useMarkdown } from '@/lib/markdown'
-import { promote } from '@/lib/permissionSurface'
+import { promote, stackLayout } from '@/lib/permissionSurface'
 import { webAllowAlways, wireDecision } from '@/lib/remoteDesktop/runComposer'
 import { webRunLabel } from '@/lib/remoteDesktop/runRows'
 import { useI18n } from 'vue-i18n'
@@ -85,9 +85,28 @@ function bring(runId: string): void {
   }
 }
 
+const stack = ref<InstanceType<typeof PermissionStackView> | null>(null)
+
+/** The run the stack shows first (its front card, else the first hidden one);
+ * null when nothing is stacked (every prompt docked in a split session). */
+function firstRunId(): string | null {
+  const docked = props.dockedRunIds
+  const stacked = docked.length ? entries.value.filter((e) => !docked.includes(e.runId)) : entries.value
+  const l = stackLayout(stacked, collapsed.value, promoted.value)
+  return (l.visible[0] ?? l.overflow[0] ?? l.collapsed[0])?.runId ?? null
+}
+
+/** Bring `runId`'s card to the front with the keyboard in it (the pill). */
+function focusRun(runId: string): void {
+  bring(runId)
+  void stack.value?.focusFront()
+}
+
 defineExpose({
-  /** Bring `runId`'s card to the front (the title bar's pending pill). */
+  /** Bring `runId`'s card to the front. */
   bring,
+  firstRunId,
+  focusRun,
 })
 
 function openSession(runId: string): void {
@@ -97,6 +116,7 @@ function openSession(runId: string): void {
 
 <template>
   <PermissionStackView
+    ref="stack"
     :entries="entries"
     :collapsed="collapsed"
     :promoted="promoted"

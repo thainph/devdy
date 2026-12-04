@@ -109,3 +109,18 @@ test('the About page (shortcuts) is a web page route', () => {
     page: 'about',
   })
 })
+
+test('a page keeps its own params in the hash and its tab', async () => {
+  const { pageFullPath, pageRef } = await import('../remoteDesktop/surfaceHash.ts')
+  const r = parseSurfaceHash('#/processes?from=dashboard&filter=leftovers&x=1')
+  assert.deepEqual(r, { kind: 'page', page: 'processes', params: { filter: 'leftovers', from: 'dashboard' } })
+  assert.equal(surfaceHash(r), '#/processes?filter=leftovers&from=dashboard')
+  assert.equal(surfaceRefKey(r), 'page:/processes', 'one tab whatever the filter')
+  assert.deepEqual(parseSurfaceHash('#/dashboard?filter=x'), { kind: 'page', page: 'dashboard' }, 'unknown params dropped')
+  assert.equal(pageFullPath('projects', { settings: 'p1' }), '/projects?settings=p1')
+  assert.deepEqual(
+    refForEntry({ type: 'page', id: 'page:/processes', path: '/processes', fullPath: '/processes?filter=sessions' }),
+    { kind: 'page', page: 'processes', params: { filter: 'sessions' } },
+  )
+  assert.deepEqual(pageRef('processes', {}), { kind: 'page', page: 'processes' })
+})

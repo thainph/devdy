@@ -33,6 +33,8 @@ import { isRunning as runIsRunning } from '@/lib/remoteDashboard'
 import {
   focusOpenFromMessage,
   focusOpenFromSearch,
+  quotaOpenFromMessage,
+  quotaOpenFromSearch,
   runOpenFromMessage,
   runOpenFromSearch,
   withoutFocusOpen,
@@ -414,7 +416,9 @@ export function createControllerSession(): ControllerSession {
   // A tapped reminder: the worker posts `devdy:open-todo` to an open window, or
   // opens one on `?open=todo&todo=<id>`. Shown once the session is usable.
   const focusOpen = ref<FocusOpen | null>(focusOpenFromSearch(window.location.search))
-  if (focusOpen.value) history.replaceState(history.state, '', withoutFocusOpen(window.location.href))
+  // A tapped quota alert (`?open=quota` / `devdy:open-quota`): the quota sheet.
+  const quotaOpen = ref(quotaOpenFromSearch(window.location.search))
+  if (focusOpen.value || quotaOpen.value) history.replaceState(history.state, '', withoutFocusOpen(window.location.href))
   watch(
     () => [focusOpen.value, ready(), hostFeatures.value] as const,
     ([target, isReady, features]) => {
@@ -422,6 +426,15 @@ export function createControllerSession(): ControllerSession {
       focusOpen.value = null
       if (!has('data')) return
       withLayout((l) => l.showTodo(target.todoId))
+    },
+  )
+
+  watch(
+    () => [quotaOpen.value, ready()] as const,
+    ([open, isReady]) => {
+      if (!open || !isReady) return
+      quotaOpen.value = false
+      quota.sheetOpen.value = true
     },
   )
 
@@ -622,6 +635,7 @@ export function createControllerSession(): ControllerSession {
     const open = focusOpenFromMessage(msg)
     if (open) focusOpen.value = open
     // A tapped run-summary push: open that run directly.
+    if (quotaOpenFromMessage(msg)) quotaOpen.value = true
     const tapped = runOpenFromMessage(msg)
     if (tapped && phase.value === 'session') withLayout((l) => l.showRun(tapped, 'tap'))
     // The browser rotated the push subscription: re-sync it with the Host.

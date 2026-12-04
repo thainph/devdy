@@ -1275,6 +1275,7 @@ async fn try_authenticate_first_frame(
         idle_expires_at: idle_expires,
         host_features: crate::remote::protocol::HOST_FEATURES.iter().map(|f| f.to_string()).collect(),
         host_locale: Some(host_locale(&deps.db).await),
+        host_version: Some(deps.app.package_info().version.to_string()),
     };
     if let Ok(json) = serde_json::to_vec(&token_payload) {
         let c = session.seal(&json);

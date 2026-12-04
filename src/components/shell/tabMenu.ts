@@ -1,8 +1,7 @@
 // The right-click menu of a workspace tab (components/shell/WorkspaceTabsBar),
 // built the same way for the desktop app and the Remote Control web client so
 // the two keep one order. What a host cannot do is left out through the
-// context: the web has no pop-out windows and no Finder / path / editable
-// project settings.
+// context: the web has no pop-out windows and no Finder.
 import type { Component } from 'vue'
 import {
   ArrowRightToLine,
@@ -57,6 +56,9 @@ export interface TabMenuContext {
   canPopout: boolean
   /** Reveal in Finder / Copy path / Project settings. */
   projectExtras: boolean
+  /** Reveal in Finder among the project extras (default: with them; the web
+   * has no Finder). */
+  canReveal?: boolean
   canOpenRight: boolean
   /** Any project tab busy: "Sort by activity" has something to do. */
   anyActive: boolean
@@ -92,7 +94,7 @@ export function buildTabMenu(tab: TabEntry, ctx: TabMenuContext, t: Translate): 
   // project
   if (tab.type === 'project' && ctx.projectExtras) {
     sep()
-    item({ id: 'reveal', label: t('misc.tabs.revealInFinder'), icon: FolderSearch })
+    if (ctx.canReveal ?? true) item({ id: 'reveal', label: t('misc.tabs.revealInFinder'), icon: FolderSearch })
     item({ id: 'copyPath', label: t('misc.tabs.copyPath'), icon: Copy })
     item({ id: 'projectSettings', label: t('misc.tabs.projectSettings'), icon: Settings })
   }
