@@ -14,7 +14,8 @@
 //! to a plain file name, written with `create_new` into a fresh directory —
 //! never over an existing file, never outside the uploads dir (a symlinked
 //! `.devdy` / `uploads` is refused). Per project, uploads older than
-//! [`UPLOAD_MAX_AGE`] are removed and the rest may hold at most
+//! [`UPLOAD_MAX_AGE`] are removed (on each upload, and for every project at
+//! app start: [`sweep_all`]) and the rest may hold at most
 //! [`PROJECT_QUOTA_BYTES`]; `.devdy/` is kept out of the project's `git status`
 //! as worktrees do. The bytes are never logged; failures put a short code on
 //! the wire.
@@ -147,6 +148,31 @@ pub fn prune_uploads(root: &Path, max_age: Duration, now: SystemTime) -> std::io
         }
     }
     Ok(kept)
+}
+
+/// Remove every project's uploads older than [`UPLOAD_MAX_AGE`]: run once
+/// at app start, in the background (an upload also prunes its own project).
+/// One project at a time on the blocking pool; failures are logged only.
+/// Returns how many projects were swept.
+pub async fn sweep_all(db: &crate::db::Db) -> usize {
+    let paths: Vec<String> = match sqlx::query_scalar("SELECT path FROM projects").fetch_all(db).await {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!(event = "upload_sweep_failed", error = %e);
+            return 0;
+        }
+    };
+    let mut swept = 0;
+    for path in paths.into_iter().filter(|p| !p.trim().is_empty()) {
+        let root = PathBuf::from(path);
+        let done = tokio::task::spawn_blocking(move || prune_uploads(&root, UPLOAD_MAX_AGE, SystemTime::now())).await;
+        match done {
+            Ok(Ok(_)) => swept += 1,
+            Ok(Err(e)) => tracing::debug!(event = "upload_sweep_project_failed", error = %e),
+            Err(e) => tracing::debug!(event = "upload_sweep_project_failed", error = %e),
+        }
+    }
+    swept
 }
 
 /// Prune, check the project quota, then write: what `run_upload_file` does
@@ -339,6 +365,42 @@ mod tests {
         assert_eq!(store_upload(&root, "one-more.txt", b"x", SystemTime::now()), Err(QUOTA));
         assert_eq!(QUOTA.code, "upload_quota");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Back-date an upload folder by `days`.
+    fn age(dir: &Path, days: u64) {
+        let when = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
+        std::fs::File::open(dir).unwrap().set_modified(when).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_startup_sweep_removes_old_uploads_in_every_project() {
+        let db = crate::slack_threads::tests::memory_db().await;
+        let (a, b) = (scratch(), scratch());
+        for (id, root) in [("pa", &a), ("pb", &b)] {
+            sqlx::query("INSERT INTO projects (id, name, path, created_at) VALUES (?, ?, ?, 'c')")
+                .bind(id)
+                .bind(id)
+                .bind(root.to_string_lossy().to_string())
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        let old_a = write_upload(&a, "old.txt", b"x").unwrap();
+        let old_b = write_upload(&b, "old.txt", b"x").unwrap();
+        let fresh = write_upload(&b, "fresh.txt", b"x").unwrap();
+        age(old_a.parent().unwrap(), 8);
+        age(old_b.parent().unwrap(), 30);
+        // A project whose folder is gone is skipped, not an error.
+        sqlx::query("INSERT INTO projects (id, name, path, created_at) VALUES ('pc', 'pc', '/nonexistent-devdy-sweep', 'c')")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(sweep_all(&db).await >= 3);
+        assert!(!old_a.exists() && !old_b.exists());
+        assert!(fresh.exists(), "a recent upload stays");
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
     }
 
     #[cfg(unix)]

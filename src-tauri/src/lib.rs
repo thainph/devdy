@@ -266,6 +266,14 @@ pub fn run() {
                     }
                 });
             }
+            // Remote Control uploads older than a week, in every project: off
+            // the startup path (one project at a time on the blocking pool).
+            {
+                let db = db.clone();
+                tauri::async_runtime::spawn(async move {
+                    remote::uploads::sweep_all(&db).await;
+                });
+            }
             // Skills / rules linked while a project folder was missing (device
             // sync, another machine's layout): install them now that it exists.
             {
