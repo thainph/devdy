@@ -18,7 +18,7 @@
 // in the right-click menu owned by the view.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { openUrl } from '@tauri-apps/plugin-opener'
+import { usePlatform } from '@/lib/platform'
 import type { PrInboxItem } from '@/stores/prInbox'
 import type { PrGroupBy } from '@/lib/prInboxGrouping'
 import { isStale, reviewerAccountsOf, reviewStatusOf, STALE_AFTER_DAYS } from '@/lib/prInboxFilters'
@@ -61,6 +61,7 @@ const emit = defineEmits<{
 }>()
 
 const { t, te } = useI18n()
+const platform = usePlatform()
 
 const compact = computed(() => props.density === 'compact')
 
@@ -133,7 +134,7 @@ function onAction() {
 }
 
 function openPr() {
-  openUrl(props.item.html_url).catch(() => { /* opener unavailable */ })
+  platform.openExternal(props.item.html_url)
 }
 
 function relativeTime(iso: string): string {

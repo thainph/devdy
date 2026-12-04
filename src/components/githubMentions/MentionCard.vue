@@ -9,11 +9,9 @@
 // + Todo, move, dismiss, mute) is in the right-click menu the view owns.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { openUrl } from '@tauri-apps/plugin-opener'
 import InboxCard, { type InboxCardAccount } from '@/components/inbox/InboxCard.vue'
 import InboxActionButton from '@/components/inbox/InboxActionButton.vue'
 import PrAvatar from '@/components/prInbox/PrAvatar.vue'
-import { useGithubMentionsStore } from '@/stores/githubMentions'
 import { categoryOf, isStale, mentionedAt, type MentionCheckStatus, type MentionGroupBy, type MentionItem } from '@/lib/githubMentions'
 import { Sparkles, User } from 'lucide-vue-next'
 
@@ -44,10 +42,10 @@ const emit = defineEmits<{
   select: [item: MentionItem]
   menu: [item: MentionItem, x: number, y: number]
   check: [item: MentionItem]
+  open: [item: MentionItem]
 }>()
 
 const { t } = useI18n()
-const store = useGithubMentionsStore()
 
 const stale = computed(() => categoryOf(props.item) === 'reply' && isStale(props.item))
 const settled = computed(() => categoryOf(props.item) === 'done')
@@ -92,9 +90,7 @@ function relativeTime(iso: string): string {
 }
 
 function open() {
-  const url = props.item.trigger?.html_url || props.item.html_url
-  openUrl(url).catch(() => { /* opener unavailable */ })
-  if (props.item.unread) store.markRead(props.item.key).catch(() => { /* stays unread */ })
+  emit('open', props.item)
 }
 </script>
 

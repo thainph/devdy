@@ -215,6 +215,13 @@ async function check(item: MentionItem) {
   }
 }
 
+// Card @open (from MentionCard): open on GitHub and mark read.
+function openMention(item: MentionItem) {
+  const url = item.trigger?.html_url || item.html_url
+  openUrl(url).catch(() => {})
+  if (item.unread) store.markRead(item.key).catch(() => {})
+}
+
 // Keyboard: j / k select a row, Enter = "Check with AI" (or open its
 // session), o = open on GitHub (marks read), c = copy link.
 const scrollEl = ref<HTMLElement | null>(null)
@@ -469,6 +476,7 @@ async function menuAction(action: 'open' | 'read' | 'copy' | 'dismiss' | 'muteTh
                 @select="keyboard.select(item.key)"
                 @menu="openMenu"
                 @check="check"
+                @open="openMention"
               />
             </InboxList>
           </section>
