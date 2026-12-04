@@ -1,0 +1,38 @@
+/**
+ * The desktop layout's pane registry: which component renders each kind of
+ * screen. One line per pane, added by the track that builds it, e.g.
+ *   run: () => import('./views/RunPane.vue'),
+ * Every pane loads lazily (its own chunk). A key without an entry renders
+ * PlaceholderPane.
+ *
+ * Pane contract — every pane takes {@link PaneProps} and may emit
+ * {@link PaneEmits}; the shell handles the emits (an opened session lands in its
+ * project tab).
+ */
+import type { Component } from 'vue'
+import type { SurfaceParams } from '@/lib/surfaces'
+import type { PaneSide } from '@/lib/workspaceState'
+import type { PaneKey, SurfaceRef, WebPageKind } from '@/lib/remoteDesktop/surfaceHash'
+import type { SurfaceKind } from '@/lib/surfaces'
+
+export type { PaneKey, PaneSide, SurfaceRef }
+
+export interface PaneProps {
+  /** What this pane shows. */
+  surface: SurfaceRef
+  /** Which half it is in (`left` also when not split). */
+  pane: PaneSide
+  /** It took the last click: keyboard shortcuts act here. */
+  focused: boolean
+}
+
+export type PaneEmits = {
+  /** Show a session in its project tab. */
+  'open-session': [runId: string, projectId?: string]
+  /** Show a surface or web page. */
+  'open-surface': [kind: SurfaceKind | WebPageKind, params?: SurfaceParams]
+}
+
+export const PANES: Partial<Record<PaneKey, () => Promise<Component | { default: Component }>>> = {
+  // Tracks: one line per pane, in this order.
+}

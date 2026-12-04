@@ -1,0 +1,15 @@
+import { registerMessages } from './core'
+
+/**
+ * Extra namespaces for the Controller's desktop-browser layout (≥1024px). Only
+ * the lazily loaded desktop chunk imports this, so the phone never downloads
+ * them. A desktop pane reading another namespace adds it to both globs (as a
+ * `{a,b}` brace list once there are several).
+ */
+type LocaleModule = { default: Record<string, unknown> }
+
+// Vite needs literal glob patterns, so the list is spelled out twice.
+registerMessages({
+  en: import.meta.glob<LocaleModule>('./locales/en/remoteDesktop.json', { eager: true }),
+  vi: import.meta.glob<LocaleModule>('./locales/vi/remoteDesktop.json', { eager: true }),
+})

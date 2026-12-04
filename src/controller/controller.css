@@ -10,6 +10,22 @@
 @source "../components/AppSelect.vue";
 @source "../components/ui";
 @source "../lib";
+/* The desktop-browser layout (≥1024px, ./desktop/) renders these shared desktop
+ * component dirs (remote-desktop plan §1.4). */
+@source "../components/shell";
+@source "../components/run";
+@source "../components/dashboard";
+@source "../components/inbox";
+@source "../components/prInbox";
+@source "../components/githubMentions";
+@source "../components/slack";
+@source "../components/items";
+@source "../components/listDetail";
+@source "../components/radar";
+@source "../components/processes";
+@source "../components/sidePanels";
+@source "../components/PermissionPrompt.vue";
+@source "../components/WorkspaceTab.vue";
 @import "../assets/base.css";
 /* Same as the desktop: 1x screens (a desktop browser on an external monitor),
  * then Reduce transparency / Increase contrast / forced colors (data-reduce-

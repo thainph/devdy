@@ -1,0 +1,10 @@
+{
+  "placeholder": {
+    "title": "Not available yet",
+    "body": "This screen is still being built for the browser layout."
+  },
+  "pane": {
+    "left": "Main pane",
+    "right": "Side pane"
+  }
+}

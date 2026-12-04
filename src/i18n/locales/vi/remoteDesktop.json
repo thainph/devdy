@@ -1,0 +1,10 @@
+{
+  "placeholder": {
+    "title": "Chưa có",
+    "body": "Màn hình này đang được làm cho giao diện trình duyệt."
+  },
+  "pane": {
+    "left": "Ô chính",
+    "right": "Ô phụ"
+  }
+}
