@@ -14,7 +14,7 @@ import { prBadgeCount, readPrPrefs } from '@/lib/remoteDesktop/inboxParity'
 import { usePersistedPrefs, wirePrToItem } from './inbox'
 import { mentionsToReply } from '@/lib/remoteMentions'
 import { strayCount, type RemoteProcEntry } from '@/lib/remoteProcs'
-import { isPastDue } from '@/lib/todoDue'
+import { remoteLatenessById } from '@/lib/remoteTodoLateness'
 import { visibleInterval } from '@/lib/visibleInterval'
 import { FEATURE_PROCESSES, hostHas, listProcessesCmd } from '../../protocol'
 import type { ControllerSession } from '../../session'
@@ -105,8 +105,8 @@ export function createShellSource(session: ControllerSession): ShellSource {
   const overdueCount = computed(() => {
     const todos = dataStore.state.todos
     if (!todos) return 0
-    const workEnd = dataStore.state.settings?.work_end
-    return todos.filter((td) => isPastDue(td, now.value, workEnd)).length
+    const late = remoteLatenessById(todos, now.value.getTime(), dataStore.state.settings?.work_end)
+    return Object.values(late).filter((l) => l.radar === 'overdue').length
   })
 
   // The leftovers row: the process list, polled while the window is visible.
