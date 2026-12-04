@@ -1,25 +1,21 @@
 <script setup lang="ts">
-/**
- * Slack Threads pane for the Remote Control desktop layout. Shows the thread
- * sidebar on the left and the thread detail pane on the right, using the same
- * shared components as the desktop SlackThreadsWindow — but driven by the
- * controller's slackStore instead of Tauri IPC.
- *
- * Customer management and auto-translate are unavailable on the web.
- * Unsupported desktop actions (delete, new session, rename, MCP settings) are
- * handled silently — SlackThreadHeader shows them but they are no-ops here until
- * those features are added.
- */
+// Slack Threads pane of the web layout: the shared SlackSidebar /
+// SlackThreadPane over the controller's slackStore. Rename, project,
+// re-translate, refresh and replies go to the Host; what the web cannot do
+// (add, delete, linked sessions, customers, reply translation) is not shown.
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePlatform } from '@/lib/platform'
 import { provideListPane } from '@/composables/useListPane'
+import { useToast } from '@/composables/useToast'
 import {
+  SLACK_NO_PROJECT,
   defaultSlackListView,
   matchesSlackView,
   slackActivityCounts,
   type SlackListView,
 } from '@/lib/slackListView'
+import { projectOptions as allProjectOptions, projectOptionsForIds } from '@/lib/projectOptions'
 import SlackSidebar from '@/components/slack/SlackSidebar.vue'
 import SlackThreadPane from '@/components/slack/SlackThreadPane.vue'
 import { useControllerSession } from '../../session'
@@ -32,9 +28,10 @@ defineEmits<PaneEmits>()
 provideListPane('slack', { autoHide: true })
 
 const { t } = useI18n()
+const { toast } = useToast()
 const platform = usePlatform()
 const session = useControllerSession()
-const slackStore = session.slackStore
+const { slackStore, runStore } = session
 
 const source = createSlackSource(slackStore)
 
@@ -55,22 +52,72 @@ const activityCounts = computed(() => slackActivityCounts(threads.value, listVie
 const emptyStore = computed(() => threads.value.length === 0)
 const errorLine = computed(() => slackStore.state.error ?? (slackStore.state.loadFailed ? t('common.loadFailed') : null))
 
+const projectName = (id: string) => runStore.state.projectList.find((p) => p.id === id)?.name
+
+/** Projects of the filter menu: those with threads, plus the one filtered on. */
+const filterOptions = computed(() => {
+  const ids = new Set<string>()
+  for (const th of threads.value) if (th.projectId) ids.add(th.projectId)
+  const scoped = listView.value.project
+  if (scoped && scoped !== SLACK_NO_PROJECT) ids.add(scoped)
+  return projectOptionsForIds(ids, projectName)
+})
+const pickerOptions = computed(() => allProjectOptions(runStore.state.projectList))
+
 // ── Detail state ─────────────────────────────────────────────────────────────
 
 const detail = computed(() => source.detail.value)
 const showOriginal = ref(false)
 const openedNewCount = ref(0)
+const renaming = ref(false)
 
 function select(id: string) {
-  const row = threads.value.find((t) => t.id === id)
+  const row = threads.value.find((th) => th.id === id)
   openedNewCount.value = row?.newCount ?? 0
+  renaming.value = false
   slackStore.get(id)
 }
 
-// ── Reply ────────────────────────────────────────────────────────────────────
+/** A refused action: the store has already put it into words. */
+function refused() {
+  toast.error(slackStore.state.error ?? t('common.unknownError'))
+}
 
-async function onSend(threadId: string, text: string): Promise<boolean> {
-  return slackStore.reply(threadId, text)
+async function commitRename(title: string) {
+  renaming.value = false
+  const v = detail.value
+  if (!v || !title || title === v.title) return
+  if (!(await slackStore.rename(v.id, title))) refused()
+}
+
+async function setProject(projectId: string | null) {
+  const v = detail.value
+  if (!v || projectId === v.projectId) return
+  if (!(await slackStore.setProject(v.id, projectId))) refused()
+}
+
+async function retranslate() {
+  const v = detail.value
+  if (v && !(await slackStore.retranslate(v.id))) refused()
+}
+
+const copiedId = ref(false)
+async function copyId() {
+  const id = detail.value?.id
+  if (!id) return
+  try {
+    await navigator.clipboard.writeText(id)
+    copiedId.value = true
+    setTimeout(() => (copiedId.value = false), 1500)
+    toast.success(t('item.idCopied'))
+  } catch {
+    /* clipboard unavailable */
+  }
+}
+
+/** Rejects on a refusal, so the composer keeps the draft and shows why. */
+async function onSend(threadId: string, text: string): Promise<void> {
+  if (!(await slackStore.reply(threadId, text))) throw new Error(slackStore.state.error ?? t('common.unknownError'))
 }
 
 // ── Load ─────────────────────────────────────────────────────────────────────
@@ -92,16 +139,14 @@ onMounted(() => {
       :empty-store="emptyStore"
       :selected-id="slackStore.state.detailId"
       :progress="{}"
-      :project-options="[]"
+      :project-options="filterOptions"
       :error="errorLine"
       :pinned="false"
       :embedded="true"
       :reloading="false"
+      :can-add="false"
       @select="select"
-      @add="() => {}"
       @retry="slackStore.load()"
-      @toggle-pin="() => {}"
-      @dock="() => {}"
       @reload="slackStore.load()"
     />
 
@@ -112,26 +157,23 @@ onMounted(() => {
       :progress="null"
       :show-original="showOriginal"
       :new-count="openedNewCount"
-      :renaming="false"
+      :renaming="renaming"
       :refreshing="slackStore.state.detailRefreshing"
-      :copied-id="false"
-      :project-options="[]"
+      :copied-id="copiedId"
+      :project-options="pickerOptions"
       :customer-mgr="null"
       :on-send="onSend"
-      @start-rename="() => {}"
-      @commit-rename="() => {}"
-      @cancel-rename="() => {}"
+      :can-delete="false"
+      :show-sessions="false"
+      @start-rename="renaming = true"
+      @commit-rename="commitRename"
+      @cancel-rename="renaming = false"
       @toggle-original="showOriginal = !showOriginal"
       @refresh="slackStore.state.detailId && slackStore.refresh(slackStore.state.detailId)"
-      @retranslate="() => {}"
+      @retranslate="retranslate"
       @open-in-slack="detail?.threadUrl && platform.openExternal(detail.threadUrl)"
-      @open-mcp="() => {}"
-      @open-run="() => {}"
-      @unlink-run="() => {}"
-      @new-session="() => {}"
-      @copy-id="() => {}"
-      @delete="() => {}"
-      @set-project="() => {}"
+      @copy-id="copyId"
+      @set-project="setProject"
     />
 
     <div v-else-if="!slackStore.state.loadFailed" class="flex flex-1 items-center justify-center">

@@ -25,7 +25,13 @@
       "claude": null,
       "codex": null,
       "claude_account": "acct-1",
-      "claude_accounts": [{ "id": "acct-1", "name": "demo@example.com", "is_default": true }]
+      "claude_accounts": [
+        {
+          "id": "acct-1",
+          "name": "demo@example.com",
+          "is_default": true
+        }
+      ]
     }
   ],
   "replies": {
@@ -60,9 +66,33 @@
         ]
       }
     ],
-    "list_pending": [{ "kind": "pending_list", "items": [] }],
-    "list_plan_usage": [{ "kind": "plan_usage", "claude": null, "codex": null, "claude_account": "acct-1", "claude_accounts": [{ "id": "acct-1", "name": "demo@example.com", "is_default": true }] }],
-    "pr_inbox_list": [{ "kind": "pr_inbox_list", "items": [] }],
+    "list_pending": [
+      {
+        "kind": "pending_list",
+        "items": []
+      }
+    ],
+    "list_plan_usage": [
+      {
+        "kind": "plan_usage",
+        "claude": null,
+        "codex": null,
+        "claude_account": "acct-1",
+        "claude_accounts": [
+          {
+            "id": "acct-1",
+            "name": "demo@example.com",
+            "is_default": true
+          }
+        ]
+      }
+    ],
+    "pr_inbox_list": [
+      {
+        "kind": "pr_inbox_list",
+        "items": []
+      }
+    ],
     "todo_list": [
       {
         "kind": "todo_list",
@@ -118,19 +148,12 @@
         "query": null
       }
     ],
-    "note": [
+    "mentions_list": [
       {
-        "kind": "note",
-        "note": {
-          "id": "note-1",
-          "title": "Architecture decisions",
-          "content": "We decided to use a layered cache for the API responses.\n\nThis reduces DB load significantly.",
-          "project_id": "proj-demo",
-          "updated_at": "2026-05-30T12:00:00Z"
-        }
+        "kind": "mentions_list",
+        "items": []
       }
     ],
-    "mentions_list": [{ "kind": "mentions_list", "items": [] }],
     "slack_threads_list": [
       {
         "kind": "slack_thread_list",
@@ -150,7 +173,10 @@
             "thread_url": "https://acme.slack.com/archives/C01/p1234567",
             "last_reply_at": "2026-05-31T08:00:00Z",
             "preview": "We are seeing 5xx errors on /orders",
-            "participants": ["alice", "bob"],
+            "participants": [
+              "alice",
+              "bob"
+            ],
             "participant_count": 2,
             "last_author": "bob",
             "last_text": "I will roll back now",
@@ -171,7 +197,9 @@
             "thread_url": "https://acme.slack.com/archives/C02/p9999999",
             "last_reply_at": "2026-05-30T16:00:00Z",
             "preview": "Here are the mockups",
-            "participants": ["carol"],
+            "participants": [
+              "carol"
+            ],
             "participant_count": 1,
             "last_author": "carol",
             "last_text": "Here are the mockups",
@@ -198,7 +226,10 @@
           "thread_url": "https://acme.slack.com/archives/C01/p1234567",
           "last_reply_at": "2026-05-31T08:00:00Z",
           "preview": "We are seeing 5xx errors on /orders",
-          "participants": ["alice", "bob"],
+          "participants": [
+            "alice",
+            "bob"
+          ],
           "participant_count": 2,
           "last_author": "bob",
           "last_text": "I will roll back now",
@@ -232,16 +263,36 @@
             }
           ],
           "users": {
-            "U_ALICE": { "name": "alice", "real_name": "Alice Smith", "avatar_url": null, "is_bot": false },
-            "U_BOB": { "name": "bob", "real_name": "Bob Jones", "avatar_url": null, "is_bot": false }
+            "U_ALICE": {
+              "name": "alice",
+              "real_name": "Alice Smith",
+              "avatar_url": null,
+              "is_bot": false
+            },
+            "U_BOB": {
+              "name": "bob",
+              "real_name": "Bob Jones",
+              "avatar_url": null,
+              "is_bot": false
+            }
           },
           "channels": {},
           "self_user_id": "U_BOB"
         }
       }
     ],
-    "radar_list": [{ "kind": "radar_summary", "projects": [] }],
-    "list_processes": [{ "kind": "process_list", "processes": [] }],
+    "radar_list": [
+      {
+        "kind": "radar_summary",
+        "projects": []
+      }
+    ],
+    "list_processes": [
+      {
+        "kind": "process_list",
+        "processes": []
+      }
+    ],
     "open_run:run-alpha": [
       {
         "kind": "run_view",
@@ -256,6 +307,21 @@
         "created_at": "2026-05-31T09:00:00Z",
         "updated_at": "2026-05-31T09:00:00Z"
       }
+    ],
+    "note_get": [
+      {
+        "kind": "note",
+        "note": {
+          "id": "note-1",
+          "title": "Architecture decisions",
+          "content": "We decided to use a layered cache for the API responses.\n\nThis reduces DB load significantly.",
+          "project_id": "proj-demo",
+          "updated_at": "2026-05-30T12:00:00Z"
+        }
+      }
     ]
+  },
+  "refuse": {
+    "slack_thread_reply": "no_token"
   }
 }
