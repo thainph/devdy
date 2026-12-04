@@ -3,7 +3,7 @@
 // their repos), classified against the Deadline of each project's linked
 // GitHub Project board and rolled up per assignee — so a manager sees at a
 // glance who is late. Rendered only in its own OS window (lib/deliveryRadarWindow).
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DockWindowButton from '@/components/surfaces/DockWindowButton.vue'
 import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -24,6 +24,7 @@ import DoneStatusesModal from '@/components/radar/DoneStatusesModal.vue'
 import RadarBoard from '@/components/radar/RadarBoard.vue'
 import RadarProjectPicker from '@/components/radar/RadarProjectPicker.vue'
 import RadarSettingsModal from '@/components/radar/RadarSettingsModal.vue'
+import { RADAR_SETTINGS_KEY } from '@/components/radar/radarSettingsPort'
 import type { TodoPrefill } from '@/lib/focus'
 import { sortProjectsByName } from '@/lib/projectOptions'
 import { visibleInterval } from '@/lib/visibleInterval'
@@ -46,6 +47,8 @@ const props = defineProps<{
 const { t } = useI18n()
 const projectsStore = useProjectsStore()
 const store = useDeliveryRadarStore()
+// The settings dialogs edit this store.
+provide(RADAR_SETTINGS_KEY, store)
 const { toast } = useToast()
 
 const isRadarWindow = new URLSearchParams(window.location.search).get('radarWindow') === '1'
