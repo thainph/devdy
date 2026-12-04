@@ -208,9 +208,11 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
     state.detailRefreshing = false
   }
 
-  /** After a reconnect: re-fetch if the tab has been opened. */
+  /** After a reconnect: re-fetch if the tab has been opened, and the open thread
+   * (replies posted while the socket was down never arrived). */
   function reload(): void {
     if (state.threads !== null || state.loadFailed) load()
+    if (state.detailId) get(state.detailId)
   }
 
   function clearError(): void {

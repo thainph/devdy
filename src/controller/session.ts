@@ -573,6 +573,7 @@ export function createControllerSession(): ControllerSession {
       if (has('data')) data.reload()
       if (has('pr')) prs.reload()
       if (has('conductor_workers')) conductors.reload()
+      if (has('slack_threads')) slack.reload()
       // The badges need their lists whichever screen is on.
       loadBadges()
       if (has('push')) {
