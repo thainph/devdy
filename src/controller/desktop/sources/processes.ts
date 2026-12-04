@@ -23,6 +23,8 @@ export function createProcessesSource(): ProcessesSource {
   const entries = ref<readonly RemoteProcEntry[]>([])
   const cpuHistory = ref<readonly number[]>([])
   const rssHistory = ref<readonly number[]>([])
+  const totalMemKb = ref(0)
+  const cpuCount = ref(0)
   const loading = ref(false)
   const error = ref<string | null>(null)
 
@@ -30,6 +32,9 @@ export function createProcessesSource(): ProcessesSource {
     entries.value = p.entries
     cpuHistory.value = p.cpu_history ?? []
     rssHistory.value = p.rss_history ?? []
+    // Additive T3 fields (absent / 0 from older Hosts).
+    if (p.sys_mem_total) totalMemKb.value = p.sys_mem_total
+    if (p.sys_cpu_count) cpuCount.value = p.sys_cpu_count
     loading.value = false
     error.value = null
   })
@@ -42,7 +47,11 @@ export function createProcessesSource(): ProcessesSource {
   function refresh(): void {
     if (!available()) return
     loading.value = true
-    send(listProcessesCmd())
+    const sent = send(listProcessesCmd())
+    if (!sent) {
+      loading.value = false
+      error.value = 'connection_lost'
+    }
   }
 
   async function killEntry(id: string, _force: boolean): Promise<void> {
@@ -76,6 +85,8 @@ export function createProcessesSource(): ProcessesSource {
     entries: computed(() => entries.value),
     cpuHistory: computed(() => cpuHistory.value),
     rssHistory: computed(() => rssHistory.value),
+    totalMemKb: computed(() => totalMemKb.value),
+    cpuCount: computed(() => cpuCount.value),
     loading: computed(() => loading.value),
     error: computed(() => error.value),
     refresh,

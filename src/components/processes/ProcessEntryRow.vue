@@ -29,6 +29,8 @@ const props = defineProps<{
   rssMax: number
   /** An action on this entry is in flight. */
   busy?: boolean
+  /** Show the force-kill (Skull) button. Set false on web where the protocol carries no force flag. */
+  canForce?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -104,6 +106,7 @@ function toggle() {
           {{ t('processes.actions.stop') }}
         </Button>
         <Button
+          v-if="canForce !== false"
           variant="destructive-ghost"
           size="icon-sm"
           :disabled="busy"

@@ -82,26 +82,34 @@ watch(() => source.entries.value, () => { now.value = Date.now() })
 const busy = reactive(new Set<string>())
 const bulkBusy = ref(false)
 
-// Auto-refresh every 3 s while visible.
+// Auto-refresh every 3 s while the pane is mounted and the document is visible.
+// Pauses when the user switches tabs / minimises the window (document.hidden),
+// resumes immediately on return. Runs regardless of which pane has focus so
+// that the data stays fresh in split views too.
 let refreshTimer: ReturnType<typeof setInterval> | null = null
 
 function startAutoRefresh() {
-  if (refreshTimer) return
+  if (refreshTimer || document.hidden) return
   source.refresh()
-  refreshTimer = setInterval(() => source.refresh(), 3000)
+  refreshTimer = setInterval(() => { if (!document.hidden) source.refresh() }, 3000)
 }
 function stopAutoRefresh() {
   if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null }
 }
 
-// Pause when pane is not focused to avoid spurious traffic.
-watch(() => props.focused, (focused) => {
-  if (focused) startAutoRefresh()
-  else stopAutoRefresh()
-}, { immediate: true })
+function onVisibilityChange() {
+  if (document.hidden) stopAutoRefresh()
+  else startAutoRefresh()
+}
 
-onMounted(() => { if (props.focused) startAutoRefresh() })
-onUnmounted(() => stopAutoRefresh())
+onMounted(() => {
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  startAutoRefresh()
+})
+onUnmounted(() => {
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  stopAutoRefresh()
+})
 
 function reportStopped(n: number) {
   if (n > 0) toast.success(t('processes.toast.stopped', { n }, n))
@@ -137,14 +145,6 @@ async function stopEntry(e: ReturnType<typeof remoteEntryToBg>) {
   await runKill([e.id], false)
 }
 
-async function forceEntry(e: ReturnType<typeof remoteEntryToBg>) {
-  const ok = await confirm({
-    title: t('processes.confirm.forceTitle'),
-    message: t('processes.confirm.forceMessage', { label: e.label }),
-    confirmLabel: t('processes.actions.forceKill'),
-  })
-  if (ok) await runKill([e.id], true)
-}
 
 async function killPid(e: ReturnType<typeof remoteEntryToBg>, pid: number) {
   busy.add(e.id)
@@ -252,7 +252,8 @@ function openSession(e: ReturnType<typeof remoteEntryToBg>) {
           :cpu-history="source.cpuHistory.value"
           :rss-kb="totalRssVal"
           :rss-history="source.rssHistory.value"
-          :total-mem-kb="0"
+          :total-mem-kb="source.totalMemKb.value"
+          :cpu-count="source.cpuCount.value"
           :counts="counts"
           :group-count="bgEntries.length"
           :leftover-rss-kb="leftoverRss"
@@ -303,8 +304,8 @@ function openSession(e: ReturnType<typeof remoteEntryToBg>) {
                   :cpu-max="cpuMax"
                   :rss-max="rssMax"
                   :busy="busy.has(e.id) || bulkBusy"
+                  :can-force="false"
                   @stop="stopEntry(e)"
-                  @force="forceEntry(e)"
                   @open="openSession(e)"
                   @kill-pid="(pid) => killPid(e, pid)"
                 />

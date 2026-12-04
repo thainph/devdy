@@ -6,11 +6,12 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { FolderOpen, Radar, RefreshCw, Search } from 'lucide-vue-next'
-import { Button, Input, SegmentedControl, Skeleton } from '@/components/ui'
+import { ExternalLink, FolderOpen, Link2, ListPlus, Radar, RefreshCw, Search } from 'lucide-vue-next'
+import { Button, ContextMenu, DropdownItem, Input, SegmentedControl, Skeleton } from '@/components/ui'
 import RadarBoard from '@/components/radar/RadarBoard.vue'
 import RadarProjectPicker from '@/components/radar/RadarProjectPicker.vue'
 import { usePlatform } from '@/lib/platform'
+import { useToast } from '@/composables/useToast'
 import {
   buildGroups,
   classifyAll,
@@ -36,6 +37,7 @@ defineEmits<PaneEmits>()
 const { t } = useI18n()
 const platform = usePlatform()
 const session = useControllerSession()
+const { toast } = useToast()
 
 const source = createRadarSource()
 
@@ -113,6 +115,16 @@ function relativeTime(ms: number): string {
   return t('radar.daysAgo', { days: Math.round(hours / 24) })
 }
 
+// ── Row context menu ──────────────────────────────────────────────────────────
+const rowMenu = ref<{ x: number; y: number; issue: ClassifiedIssue } | null>(null)
+
+function openRowMenu(e: MouseEvent, issue: ClassifiedIssue) {
+  rowMenu.value = { x: e.clientX, y: e.clientY, issue }
+}
+
+// ── Milestone link menu ───────────────────────────────────────────────────────
+const msLinkMenu = ref<{ x: number; y: number; links: { htmlUrl: string; repo: string }[] } | null>(null)
+
 // ── Todo creation (view-only "Tạo todo mới") ─────────────────────────────────
 const canAddTodo = computed(() => hostHas(session.hostFeatures.value, FEATURE_DATA))
 
@@ -120,11 +132,21 @@ function addTodo(issue: ClassifiedIssue): void {
   if (!canAddTodo.value) return
   const text = `${issue.title} (${issue.repo}#${issue.number})`
   const dueDate = /^\d{4}-\d{2}-\d{2}/.exec(issue.deadline ?? '')?.[0] ?? null
-  session.send(todoAddCmd({ text, projectId: issue.projectId, dueDate }))
+  const sent = session.send(
+    todoAddCmd({ text, projectId: issue.projectId, dueDate, sourceUrl: issue.htmlUrl }),
+    (accepted) => {
+      if (accepted) toast.success(t('item.todoAdded'))
+      else toast.error(t('item.todoAdded'))
+    },
+  )
+  if (!sent) toast.error(t('item.todoAdded'))
 }
 
 function copyLink(url: string) {
-  window.navigator.clipboard.writeText(url).catch(() => {})
+  window.navigator.clipboard
+    .writeText(url)
+    .then(() => toast.success(t('radar.linkCopied')))
+    .catch(() => {})
 }
 
 // ── Lifecycle ─────────────────────────────────────────────────────────────────
@@ -225,10 +247,37 @@ watch(
           @add-todo="addTodo"
           @copy-link="copyLink"
           @hide-group="() => {}"
-          @row-menu="() => {}"
+          @row-menu="openRowMenu"
           @group-menu="() => {}"
-          @milestone-link-menu="(_, links) => links[0] && platform.openExternal(links[0].htmlUrl)"
+          @milestone-link-menu="(e, links) => {
+            if (links.length <= 1) { links[0] && platform.openExternal(links[0].htmlUrl) }
+            else { msLinkMenu = { x: e.clientX, y: e.clientY, links } }
+          }"
         />
+
+        <!-- Issue row context menu -->
+        <ContextMenu :open="!!rowMenu" :x="rowMenu?.x ?? 0" :y="rowMenu?.y ?? 0" @close="rowMenu = null">
+          <DropdownItem :disabled="!canAddTodo" @click="rowMenu && addTodo(rowMenu.issue); rowMenu = null">
+            <ListPlus class="h-3.5 w-3.5" :stroke-width="1.75" />
+            {{ t('focus.addTodoHint') }}
+          </DropdownItem>
+          <DropdownItem @click="rowMenu && copyLink(rowMenu.issue.htmlUrl); rowMenu = null">
+            <Link2 class="h-3.5 w-3.5" :stroke-width="1.75" />
+            {{ t('radar.copyLink') }}
+          </DropdownItem>
+          <DropdownItem @click="rowMenu && platform.openExternal(rowMenu.issue.htmlUrl); rowMenu = null">
+            <ExternalLink class="h-3.5 w-3.5" :stroke-width="1.75" />
+            {{ t('radar.openOnGithub') }}
+          </DropdownItem>
+        </ContextMenu>
+
+        <!-- Milestone multi-repo link menu -->
+        <ContextMenu :open="!!msLinkMenu" :x="msLinkMenu?.x ?? 0" :y="msLinkMenu?.y ?? 0" @close="msLinkMenu = null">
+          <DropdownItem v-for="l in msLinkMenu?.links ?? []" :key="l.htmlUrl" @click="platform.openExternal(l.htmlUrl); msLinkMenu = null">
+            <ExternalLink class="h-3.5 w-3.5" :stroke-width="1.75" />
+            <span class="font-mono">{{ l.repo }}</span>
+          </DropdownItem>
+        </ContextMenu>
       </div>
     </div>
   </section>

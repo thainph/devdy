@@ -124,6 +124,14 @@ export interface ProcessesSource {
   entries: PortValue<readonly RemoteProcEntry[]>
   cpuHistory: PortValue<readonly number[]>
   rssHistory: PortValue<readonly number[]>
+  /**
+   * Total installed RAM reported by the Host in KiB; 0 when not yet received.
+   * Populated from the `sys_mem_total` field of the `process_list` frame
+   * (absent from older Hosts).
+   */
+  totalMemKb: PortValue<number>
+  /** The Host's logical CPU core count (`sys_cpu_count`); 0 when unknown. */
+  cpuCount: PortValue<number>
   loading: PortValue<boolean>
   error: PortValue<string | null>
   refresh(): void

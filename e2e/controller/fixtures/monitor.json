@@ -293,9 +293,14 @@
           }
         ],
         "cpu_history": [2.1, 3.4, 5.0, 8.2, 11.5, 13.0, 12.5],
-        "rss_history": [90000, 95000, 100000, 102400, 102400, 102400, 123072]
+        "rss_history": [90000, 95000, 100000, 102400, 102400, 102400, 123072],
+        "sys_mem_total": 16777216,
+        "sys_cpu_count": 8
       }
     ],
+    "kill_process": [],
+    "cleanup_leftovers": [],
+    "todo_add": [],
     "open_run:run-mon-1": [
       {
         "kind": "run_meta",

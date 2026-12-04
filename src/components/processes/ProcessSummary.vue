@@ -19,6 +19,8 @@ const props = defineProps<{
   rssHistory: readonly number[]
   /** Machine RAM in KB, 0 = unknown. */
   totalMemKb: number
+  /** Logical cores of the machine the processes run on; unset/0 = this machine's. */
+  cpuCount?: number
   counts: Record<ProcFilter, number>
   groupCount: number
   leftoverRssKb: number
@@ -26,8 +28,9 @@ const props = defineProps<{
 const emit = defineEmits<{ review: [] }>()
 const { t } = useI18n()
 
-const cores = typeof navigator !== 'undefined' && navigator.hardwareConcurrency > 0 ? navigator.hardwareConcurrency : 1
-const share = (v: number) => Math.min(100, v / cores)
+const localCores = typeof navigator !== 'undefined' && navigator.hardwareConcurrency > 0 ? navigator.hardwareConcurrency : 1
+const cores = computed(() => (props.cpuCount && props.cpuCount > 0 ? props.cpuCount : localCores))
+const share = (v: number) => Math.min(100, v / cores.value)
 const cpuShare = computed(() => share(props.cpu))
 const cpuShareHistory = computed(() => props.cpuHistory.map(share))
 const cpuHot = computed(() => cpuShare.value >= 70)

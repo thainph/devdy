@@ -5,7 +5,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  BookMarked, ChevronRight, SearchX, X,
+  BookMarked, ChevronRight, EyeOff, SearchX, X,
 } from 'lucide-vue-next'
 import { Card } from '@/components/ui'
 import RadarIssueRow from './RadarIssueRow.vue'
@@ -37,6 +37,17 @@ const props = defineProps<{
   thresholds: RadarThresholds
   /** Set false on the web to hide "Hide member" in the group context menu. */
   canHideMember?: boolean
+  /**
+   * Logins (lowercase) of people whose role is "tester". Controls the QA badge.
+   * Pass `store.testers` from the desktop screen; leave unset (or `[]`) on web
+   * where roles are unknown.
+   */
+  testerLogins?: string[]
+  /**
+   * Number of members currently hidden by the user's radar settings — shows
+   * the "N hidden" chip. Only meaningful when `canHideMember` is true.
+   */
+  hiddenCount?: number
 }>()
 
 const emit = defineEmits<{
@@ -51,6 +62,8 @@ const emit = defineEmits<{
   'group-menu': [e: MouseEvent, group: RadarGroup]
   /** Multiple GitHub links for a milestone — parent renders a context menu. */
   'milestone-link-menu': [e: MouseEvent, links: { htmlUrl: string; repo: string }[]]
+  /** User clicked the "N hidden" chip to open member settings. */
+  'manage-hidden': []
 }>()
 
 const { t } = useI18n()
@@ -152,7 +165,11 @@ function groupSeverity(g: RadarGroup): RadarStatus | null {
   return HOT.find((s) => g.counts[s] > 0) ?? null
 }
 function isTesterGroup(g: RadarGroup): boolean {
-  return props.groupMode === 'person' && g.key !== null
+  return (
+    props.groupMode === 'person' &&
+    g.key !== null &&
+    (props.testerLogins ?? []).includes(g.key.toLowerCase())
+  )
 }
 
 // Issue people: co-assignees in person mode, all assignees in project mode.
@@ -223,6 +240,15 @@ function issuePeople(i: ClassifiedIssue, g: RadarGroup): string[] {
         <span v-else-if="groups.length">
           {{ groupMode === 'person' ? t('radar.groupsByPerson', { n: groups.length }, groups.length) : t('radar.groupsByProject', { n: groups.length }, groups.length) }}
         </span>
+        <button
+          v-if="canHideMember && hiddenCount"
+          class="inline-flex items-center gap-1 rounded-full border border-border/60 bg-muted py-0.5 pl-1.5 pr-2 font-medium text-muted-foreground hover:bg-accent/60 transition-colors"
+          :title="t('radar.hiddenCount', { n: hiddenCount })"
+          @click="emit('manage-hidden')"
+        >
+          <EyeOff class="h-3 w-3 shrink-0" :stroke-width="1.75" />
+          {{ t('radar.hiddenCount', { n: hiddenCount }) }}
+        </button>
         <div class="ml-auto flex items-center gap-3">
           <button
             v-if="groups.length"

@@ -408,6 +408,8 @@ function openSettings(p: Project) {
           :now="now"
           :thresholds="store.thresholds"
           :can-hide-member="true"
+          :tester-logins="store.testers"
+          :hidden-count="store.hidden.length"
           @update:status-filter="statusFilter = $event"
           @open-issue="(url) => openUrl(url).catch(() => {})"
           @add-todo="addTodo"
@@ -416,6 +418,7 @@ function openSettings(p: Project) {
           @row-menu="openRowMenu"
           @group-menu="openGroupMenu"
           @milestone-link-menu="(e, links) => msLinkMenu = { x: e.clientX, y: e.clientY, links }"
+          @manage-hidden="settingsOpen = true"
         />
 
         <!-- Issue context menu -->

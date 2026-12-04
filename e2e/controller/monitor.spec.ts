@@ -63,6 +63,20 @@ test.describe('RadarPane', () => {
     await expect(page.getByText('Replace JWT with session tokens')).toHaveCount(0)
   })
 
+  test('row right-click sends todo_add via context menu', async ({ page }) => {
+    await prepare(page, { token: true })
+    await page.goto('/controller.html?fixture=monitor&layout=desktop#/radar')
+    await expect(page.getByRole('button', { name: 'Expand all' })).toBeVisible()
+    await page.getByRole('button', { name: 'Expand all' }).click()
+    // Right-click the first issue row to open the context menu.
+    await page.getByText('Replace JWT with session tokens').click({ button: 'right' })
+    await expect(page.getByRole('menuitem', { name: /todo/i })).toBeVisible()
+    await page.getByRole('menuitem', { name: /todo/i }).click()
+    await expect
+      .poll(async () => await sentActions(page))
+      .toContain('todo_add')
+  })
+
   test('snapshot at 1440px', async ({ page }) => {
     await page.clock.setFixedTime(NOW)
     await prepare(page, { token: true })
@@ -116,6 +130,42 @@ test.describe('ProcessesPane', () => {
     await expect
       .poll(async () => (await sentActions(page)).filter((a) => a === 'list_processes').length)
       .toBeGreaterThan(before)
+  })
+
+  test('stop active session: confirm then kill', async ({ page }) => {
+    await prepare(page, { token: true })
+    await page.goto('/controller.html?fixture=monitor&layout=desktop#/processes')
+    const pane = page.locator('[data-pane="left"] [data-pane-key="processes"]')
+    await expect(pane.getByText('Fix the login redirect')).toBeVisible()
+    // The active run row is the div[role="button"] toggle grid that contains the label.
+    const entryRow = pane.locator('div[role="button"]').filter({ hasText: 'Fix the login redirect' })
+    await entryRow.getByRole('button', { name: /stop/i }).click()
+    // The confirm modal should appear (title "Stop this session?").
+    const confirmDlg = page.getByRole('dialog', { name: /stop this session/i })
+    await expect(confirmDlg).toBeVisible()
+    await confirmDlg.getByRole('button', { name: /stop/i }).click()
+    // kill_process should be sent.
+    await expect
+      .poll(async () => await sentActions(page))
+      .toContain('kill_process')
+  })
+
+  test('stop active session: cancel keeps entry', async ({ page }) => {
+    await prepare(page, { token: true })
+    await page.goto('/controller.html?fixture=monitor&layout=desktop#/processes')
+    const pane = page.locator('[data-pane="left"] [data-pane-key="processes"]')
+    await expect(pane.getByText('Fix the login redirect')).toBeVisible()
+    const before = (await sentActions(page)).filter((a) => a === 'kill_process').length
+    const entryRow = pane.locator('div[role="button"]').filter({ hasText: 'Fix the login redirect' })
+    await entryRow.getByRole('button', { name: /stop/i }).click()
+    const confirmDlg = page.getByRole('dialog', { name: /stop this session/i })
+    await expect(confirmDlg).toBeVisible()
+    await confirmDlg.getByRole('button', { name: /cancel/i }).click()
+    // No kill_process should have been sent.
+    const after = (await sentActions(page)).filter((a) => a === 'kill_process').length
+    expect(after).toBe(before)
+    // Entry should still be visible.
+    await expect(pane.getByText('Fix the login redirect')).toBeVisible()
   })
 
   test('snapshot at 1440px', async ({ page }) => {
