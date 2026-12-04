@@ -40,6 +40,7 @@ import PermissionCorner from './PermissionCorner.vue'
 import { useShellNav } from './shellNav'
 import { createShellSource, type ProjectLiveState } from './sources/shell'
 import { useSurfaceRouter } from './surfaceRouter'
+import { openWebItemCreate } from './itemCreate'
 import WebCommandPalette from './WebCommandPalette.vue'
 
 const router = useSurfaceRouter()
@@ -212,10 +213,9 @@ function onCommand(c: WebCommand): void {
       return ui.toggleFocus()
     case 'newSession':
       return palette.value?.newSession()
-    case 'newTodo': {
-      const l = router.left.value
-      return router.openSurface('todos', l.kind === 'project' ? { projectId: l.projectId } : {})
-    }
+    case 'newTodo':
+      // The new-todo form, captured from the session on screen (as the desktop's ⌥⌘N).
+      return openWebItemCreate(router, 'todo')
   }
 }
 const offKeymap = installKeymap(onCommand, mac)

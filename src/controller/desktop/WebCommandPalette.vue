@@ -9,7 +9,7 @@
  */
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Columns2, FileText, FolderOpen, Info, MessageSquare, PanelRightClose, Plus, Settings, X } from 'lucide-vue-next'
+import { Columns2, FileText, FolderOpen, Info, ListTodo, MessageSquare, PanelRightClose, Plus, Settings, StickyNote, X } from 'lucide-vue-next'
 import CommandPaletteDialog from '@/components/shell/CommandPaletteDialog.vue'
 import type { PaletteGroupId, PaletteItem, PaletteMode } from '@/components/shell/palette'
 import { keyLabel, type ShortcutKey } from '@/lib/shortcuts'
@@ -22,6 +22,7 @@ import { useControllerSession } from '../session'
 import { isMacPlatform } from './keymap'
 import type { ShellScreen } from './shellNav'
 import { useSurfaceRouter } from './surfaceRouter'
+import { openWebItemCreate } from './itemCreate'
 
 const props = defineProps<{
   mode: PaletteMode | null
@@ -138,6 +139,21 @@ function actionItems(): PaletteItem[] {
       icon: Plus,
       shortcut: keys('Alt', 'N'),
       run: () => newSession(),
+    },
+    {
+      key: 'action:newTodo',
+      group: 'actions',
+      label: t('palette.actions.newTodo'),
+      icon: ListTodo,
+      shortcut: keys('Mod', 'Alt', 'N'),
+      run: () => openWebItemCreate(router, 'todo'),
+    },
+    {
+      key: 'action:newNote',
+      group: 'actions',
+      label: t('palette.actions.newNote'),
+      icon: StickyNote,
+      run: () => openWebItemCreate(router, 'note'),
     },
   ]
   if (router.canSplit.value) {
