@@ -25,7 +25,7 @@ import {
   extractAllIssues,
 } from '@/lib/radarPhone'
 import { paneKeyOf } from '@/lib/remoteDesktop/surfaceHash'
-import { FEATURE_DATA, hostHas, todoAddCmd } from '../../protocol'
+import { FEATURE_DATA, FEATURE_RADAR, hostHas, todoAddCmd } from '../../protocol'
 import { useControllerSession } from '../../session'
 import { createRadarSource } from '../sources/radar'
 import type { PaneEmits, PaneProps } from '../panes'
@@ -136,6 +136,15 @@ onMounted(() => {
 watch(scopeIds, (ids, prev) => {
   if (ids.join() !== prev?.join()) source.refresh(ids)
 })
+
+// Also fire when the connection first authenticates (covers the deep-link case
+// where the pane mounts before auth completes and the initial refresh was a no-op).
+watch(
+  () => session.hostFeatures.value,
+  (features, prev) => {
+    if (!prev && features && hostHas(features, FEATURE_RADAR)) source.refresh(scopeIds.value)
+  },
+)
 </script>
 
 <template>
