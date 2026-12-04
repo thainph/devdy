@@ -1,11 +1,14 @@
 <script setup lang="ts">
-// Dashboard History: every session that ran, in every project, latest activity
+// Dashboard History (pure: data through a `HistorySource`, no Tauri — the
+// desktop's HistoryList and the Remote Control web Dashboard both render it):
+// every session that ran, in every project, latest activity
 // first, one continuous list that loads older pages as it scrolls to the end.
 // Search is by session name; "Unread" keeps only runs that finished since the
 // user last saw them. Laid out like Running: a tray (`.rt-tray`) with the
 // header inside and every run a card on it; a read run's card sits back. A click asks the parent to open the run (in its own
 // window); the row stops reading as unread right away. A right-click (or the
-// Menu key / Shift+F10) opens the shared session menu (`SessionMenu`). The ✓✓
+// Menu key / Shift+F10) asks the parent for its session menu (`menu`); the
+// parent reports what the menu changed through the exposed methods. The ✓✓
 // next to the unread count marks every unread run read (only those matching
 // the search, when there is one), with an Undo on the toast.
 //
@@ -16,17 +19,15 @@
 // Unread = the persisted read state (`runs.seen_at`, shared with the Remote
 // Control Inbox and set by whichever window shows the run), minus what was
 // changed from here (opened, marked read / unread) since the last fetch. A
-// run finishing does not emit `runs:list_changed`, so a change in `liveUnread`
-// (this window saw a finish) is what re-reads the list then.
+// run finishing does not always signal `onChanged`, so a change in
+// `liveUnread` (this window saw a finish) is what re-reads the list then.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { CheckCheck, History, Search } from 'lucide-vue-next'
 import { Button, Input, SegmentedControl } from '@/components/ui'
 import { useToast } from '@/composables/useToast'
-import { invoke } from '@/lib/tauri'
+import type { HistorySource } from '@/lib/ports/history'
 import {
-  CMD_RUN_HISTORY,
   HISTORY_MAX_PAGE,
   HISTORY_PAGE,
   appendHistory,
@@ -40,14 +41,20 @@ import {
 } from '@/lib/runHistory'
 import SessionKindTile from './SessionKindTile.vue'
 import TrayEmpty from './TrayEmpty.vue'
-import SessionMenu, { menuPoint, type SessionMenuTarget } from './SessionMenu.vue'
 
 const props = defineProps<{
   now: number
   /** Runs this window saw finish and nobody opened here: a change means "re-read". */
   liveUnread: ReadonlySet<string>
+  source: HistorySource
+  /** The run whose session menu is open (its card stays highlighted). */
+  menuRunId?: string | null
 }>()
-const emit = defineEmits<{ open: [run: HistoryRun, where: 'window' | 'main'] }>()
+const emit = defineEmits<{
+  open: [run: HistoryRun, where: 'window' | 'main']
+  /** Right-click / Menu key: `unread` is the row's read state as shown (null while running). */
+  menu: [run: HistoryRun, e: MouseEvent, unread: boolean | null]
+}>()
 const { t } = useI18n()
 const { toast } = useToast()
 
@@ -93,11 +100,10 @@ const rows = computed(() => (show.value === 'unread' ? items.value.filter(isUnre
 let generation = 0
 
 async function fetchPage(before: HistoryRun | null, limit: number): Promise<HistoryRun[]> {
-  return invoke<HistoryRun[]>(CMD_RUN_HISTORY, {
+  return props.source.fetchPage({
     query: query.value.trim() || null,
     unreadOnly: show.value === 'unread',
-    beforeAt: before?.lastActivityAt ?? null,
-    beforeId: before?.runId ?? null,
+    before,
     limit,
   })
 }
@@ -179,7 +185,7 @@ const scroller = ref<HTMLElement | null>(null)
 const sentinel = ref<HTMLElement | null>(null)
 let observer: IntersectionObserver | null = null
 
-let unlisten: UnlistenFn | null = null
+let unlisten: (() => void) | null = null
 let disposed = false
 onMounted(async () => {
   void reset()
@@ -191,11 +197,11 @@ onMounted(async () => {
   )
   if (sentinel.value) observer.observe(sentinel.value)
   try {
-    const off = await listen('runs:list_changed', refreshSoon)
+    const off = await props.source.onChanged(refreshSoon)
     if (disposed) off()
     else unlisten = off
   } catch {
-    /* outside the Tauri shell */
+    /* no change feed (outside the Tauri shell) */
   }
 })
 onBeforeUnmount(() => {
@@ -233,40 +239,20 @@ function ago(r: HistoryRun): string {
 }
 
 // ── Menu (right-click) ───────────────────────────────────────────────────────
-const menu = ref<{ open: boolean; x: number; y: number; target: SessionMenuTarget | null }>({ open: false, x: 0, y: 0, target: null })
 function openMenu(r: HistoryRun, e: MouseEvent) {
-  menu.value = {
-    open: true,
-    ...menuPoint(e),
-    target: {
-      runId: r.runId,
-      projectId: r.projectId,
-      name: name(r),
-      runType: r.runType,
-      refNumber: r.refNumber,
-      repoPath: r.repoPath,
-      repoProvider: r.repoProvider,
-      title: historyTitle(r),
-      pinned: r.pinned,
-      protected: r.protected,
-      live: r.status === 'running',
-      deletable: r.status !== 'running',
-      unread: r.status === 'running' ? null : isUnread(r),
-    },
-  }
-}
-function closeMenu() {
-  menu.value = { ...menu.value, open: false }
+  emit('menu', r, e, r.status === 'running' ? null : isUnread(r))
 }
 function findRun(id: string): HistoryRun | undefined {
   return items.value.find((x) => x.runId === id)
 }
-function onMenuOpen(target: SessionMenuTarget, where: 'window' | 'main') {
-  const r = findRun(target.runId)
+/** The menu's "Open": as a click on the row. */
+function openRun(runId: string, where: 'window' | 'main') {
+  const r = findRun(runId)
   if (r) open(r, where)
 }
-function onMenuRead(target: SessionMenuTarget, unread: boolean) {
-  const r = findRun(target.runId)
+/** The menu marked one run read (false) or unread (true). */
+function markOne(runId: string, unread: boolean) {
+  const r = findRun(runId)
   if (r) overrideRead(r, unread)
 }
 // ── Mark all as read ─────────────────────────────────────────────────────────
@@ -277,7 +263,7 @@ async function markAllRead() {
   if (marking.value) return
   marking.value = true
   try {
-    const ids = await invoke<string[]>('mark_all_runs_seen', { query: query.value.trim() || null })
+    const ids = await props.source.markAllSeen(query.value.trim() || null)
     setRead(ids, false)
     if (!ids.length) return
     toast.success(t('dashboard.history.markedAllRead', { n: ids.length }, ids.length), {
@@ -291,7 +277,7 @@ async function markAllRead() {
 }
 async function undoMarkAll(ids: string[]) {
   try {
-    await invoke('mark_runs_unread', { runIds: ids })
+    await props.source.markUnread(ids)
     setRead(ids, true)
   } catch (e) {
     toast.error(String(e))
@@ -318,7 +304,7 @@ function onSearchKey(e: KeyboardEvent) {
     ;(e.target as HTMLElement).blur()
   }
 }
-defineExpose({ focusSearch })
+defineExpose({ focusSearch, refresh, openRun, markOne, remove: onDeleted })
 </script>
 
 <template>
@@ -362,7 +348,7 @@ defineExpose({ focusSearch })
             class="rt-row relative flex w-full min-w-0 cursor-pointer items-center gap-3 rounded-lg border py-[11px] pr-2.5 pl-3 text-left transition-colors hover:border-primary/40 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary motion-reduce:transition-none"
             :class="[
               isUnread(r) ? 'border-border/50 bg-card shadow-sm shadow-black/5' : 'border-transparent bg-card/60 hover:bg-card',
-              menu.open && menu.target?.runId === r.runId && 'border-primary/40! bg-card!',
+              menuRunId === r.runId && 'border-primary/40! bg-card!',
             ]"
             :title="`${name(r)} — ${statusLabel(r)}`"
             @click="open(r)"
@@ -408,16 +394,5 @@ defineExpose({ focusSearch })
       <p v-if="loading && items.length" class="py-2 text-center text-meta text-muted-foreground" aria-live="polite">{{ t('dashboard.history.loadingMore') }}</p>
     </div>
 
-    <SessionMenu
-      :open="menu.open"
-      :x="menu.x"
-      :y="menu.y"
-      :target="menu.target"
-      @close="closeMenu"
-      @open-run="onMenuOpen"
-      @read="onMenuRead"
-      @changed="refresh"
-      @deleted="onDeleted"
-    />
   </section>
 </template>

@@ -7,6 +7,8 @@
  * Quotas: quotaCtx.accounts → QuotaView[].
  * Resources: processList + sys_mem_total (captured from process_list frames).
  * Today: finished runs whose finished_at falls in today's local day.
+ * Activity: `process_list.activity` (host feature `run_menu`).
+ * History: {@link createWebHistorySource} over the `run_history_list` actions.
  */
 import { computed, onScopeDispose, ref, watch, type ComputedRef } from 'vue'
 import { isRunning, listedRunTitle } from '@/lib/remoteDashboard'
@@ -17,6 +19,43 @@ import type { DashboardSource } from '@/lib/ports/index'
 import type { RecentRun, RuntimeToday } from '@/lib/runtimeSnapshot'
 import type { NowLine } from '@/lib/runtimeDashboard'
 import type { ControllerSession } from '@/controller/session'
+import type { HistorySource } from '@/lib/ports/history'
+import type { RunMenuApi } from '@/controller/desktop/runMenu'
+
+/** Re-read History at most this often on `run_list` pushes (the Host's browse
+ * budget is 120 reads a minute). */
+const HISTORY_REFRESH_MIN_MS = 3_000
+
+/** The Dashboard History over the Host's `run_menu` actions: pages, search and
+ * the Unread filter (`run_history_list`), mark all read + Undo, and a re-read
+ * whenever the Host pushes a new run list (throttled). */
+export function createWebHistorySource(session: Pick<ControllerSession, 'onFrame'>, api: RunMenuApi): HistorySource {
+  return {
+    fetchPage: ({ query, unreadOnly, before, limit }) =>
+      api.historyPage({ query, unreadOnly, limit, before: before ? { at: before.lastActivityAt, id: before.runId } : null }),
+    markAllSeen: (query) => api.markAllSeen(query),
+    markUnread: async (runIds) => {
+      if (runIds.length) await api.markManyUnread(runIds)
+    },
+    onChanged: (cb) => {
+      let last = 0
+      let timer: ReturnType<typeof setTimeout> | null = null
+      const fire = () => {
+        timer = null
+        last = Date.now()
+        cb()
+      }
+      const off = session.onFrame('run_list', () => {
+        if (timer) return
+        timer = setTimeout(fire, Math.max(0, last + HISTORY_REFRESH_MIN_MS - Date.now()))
+      })
+      return () => {
+        off()
+        if (timer) clearTimeout(timer)
+      }
+    },
+  }
+}
 
 // Local day boundary helpers (no dependency on Date.now — passed in as now).
 function startOfTodayMs(): number {
@@ -35,26 +74,34 @@ function startOfTodayMs(): number {
 export function createDashboardSource(
   session: ControllerSession,
   openSession: (runId: string, projectId?: string) => void,
-): DashboardSource {
+): DashboardSource & { activity: ComputedRef<readonly number[]>; loadError: ComputedRef<string | null> } {
   const { runStore, quotaCtx } = session
 
   // sys_mem_total / sys_cpu_count from process_list frames (additive, may be absent).
   const sysMemTotal = ref<number>(0)
   const sysCpuCount = ref<number>(0)
+  /** Events per minute over the live runs (the activity chart). */
+  const activity = ref<readonly number[]>([])
+  /** The Host refused the dashboard's process list (the desktop's load error). */
+  const loadError = ref<string | null>(null)
   const off = session.onFrame('process_list', (f) => {
     if (f.sys_mem_total) sysMemTotal.value = f.sys_mem_total
     if (f.sys_cpu_count) sysCpuCount.value = f.sys_cpu_count
+    activity.value = f.activity ?? []
   })
   onScopeDispose(off)
 
   // Poll process list when host supports it; pause when the tab is hidden.
+  function requestList() {
+    session.send(listProcessesCmd(), (accepted, reason) => {
+      loadError.value = accepted || reason === 'host_ack_timeout' ? null : session.friendlyNotice(reason ?? 'rejected')
+    })
+  }
   function sendList() {
-    if (!document.hidden && hostHas(session.hostFeatures.value, FEATURE_PROCESSES)) {
-      session.send(listProcessesCmd())
-    }
+    if (!document.hidden && hostHas(session.hostFeatures.value, FEATURE_PROCESSES)) requestList()
   }
   watch(session.hostFeatures, (features) => {
-    if (hostHas(features, FEATURE_PROCESSES)) session.send(listProcessesCmd())
+    if (hostHas(features, FEATURE_PROCESSES)) requestList()
   }, { immediate: true })
   const procTimer = setInterval(sendList, 10_000)
   document.addEventListener('visibilitychange', sendList)
@@ -189,5 +236,7 @@ export function createDashboardSource(
     resources,
     today,
     openSession,
+    activity: computed(() => activity.value),
+    loadError: computed(() => loadError.value),
   }
 }

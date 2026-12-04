@@ -24,7 +24,7 @@ import {
 } from '@/lib/backgroundProcesses'
 import { paneKeyOf } from '@/lib/remoteDesktop/surfaceHash'
 import { remoteEntryToBg, procErrorKind } from '@/lib/remoteProcs'
-import { createProcessesSource } from '../sources/processes'
+import { createProcessesSource, requestedProcessesFilter } from '../sources/processes'
 import type { PaneEmits, PaneProps } from '../panes'
 
 const props = defineProps<PaneProps>()
@@ -50,6 +50,16 @@ const rssMax = computed(() => Math.max(0, ...bgEntries.value.map((e) => e.rss_kb
 
 
 const filter = ref<ProcFilter>('all')
+// Opened from the Dashboard's Resources tile on its leftovers: show those.
+watch(
+  requestedProcessesFilter,
+  (f) => {
+    if (!f) return
+    filter.value = f
+    requestedProcessesFilter.value = null
+  },
+  { immediate: true },
+)
 const filterOptions = computed<SegmentedOption<ProcFilter>[]>(() =>
   (['all', 'leftovers', 'sessions', 'services'] as const).map((f) => ({
     value: f,

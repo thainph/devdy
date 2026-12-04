@@ -99,3 +99,8 @@ export function createProcessesSource(): ProcessesSource & { canManage: Computed
     canManage,
   }
 }
+
+/** The filter the next Processes view opens on: the Dashboard's Resources tile
+ * asks for `leftovers` (the desktop passes it in the route), and an open pane
+ * follows. Taken (cleared) by the pane that applies it. */
+export const requestedProcessesFilter = ref<'leftovers' | null>(null)
