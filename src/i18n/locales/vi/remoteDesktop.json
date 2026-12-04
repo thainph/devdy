@@ -23,7 +23,17 @@
     "thisBrowser": "Cài đặt của trình duyệt này và Remote Control trên máy host",
     "device": "Thiết bị này",
     "relay": "Relay",
-    "host": "Vân tay máy host"
+    "host": "Vân tay máy host",
+    "layout": "Bố cục",
+    "layoutAuto": "Tự động",
+    "layoutAutoDesc": "Desktop trên màn hình rộng (≥1024 px), điện thoại khi nhỏ hơn",
+    "layoutPhone": "Điện thoại",
+    "layoutPhoneDesc": "Luôn dùng giao diện điện thoại",
+    "layoutDesktop": "Máy tính",
+    "layoutDesktopDesc": "Luôn dùng giao diện máy tính"
+  },
+  "file": {
+    "noRun": "Mở một session trước để xem file dự án."
   },
   "about": {
     "client": "Devdy web client",

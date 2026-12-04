@@ -13,7 +13,7 @@ const shell = (page: Page) => page.locator('.ctl-desktop-shell')
 test('crossing 1024px swaps the layout and keeps the one connection', async ({ page }) => {
   await prepare(page, { token: true })
   await page.setViewportSize({ width: 1023, height: 800 })
-  await page.goto('/controller.html?fixture=default&layout=desktop')
+  await page.goto('/controller.html?fixture=default')
   await expect(inbox(page)).toBeVisible()
   await expect(page.locator('html')).toHaveClass(/ctl-phone/)
   expect(await connections(page)).toBe(1)
@@ -36,7 +36,7 @@ test('crossing 1024px swaps the layout and keeps the one connection', async ({ p
 test("switching to the desktop layout drops the phone's Back layers", async ({ page }) => {
   await prepare(page, { token: true })
   await page.setViewportSize(PHONE)
-  await page.goto('/controller.html?fixture=default&layout=desktop')
+  await page.goto('/controller.html?fixture=default')
   await page.getByText('Fix the login redirect').first().click()
   await expect(page.getByText('I found the problem').first()).toBeVisible()
   expect(await page.evaluate(() => (history.state as { navLayer?: string } | null)?.navLayer)).toBe('run')
@@ -45,10 +45,18 @@ test("switching to the desktop layout drops the phone's Back layers", async ({ p
   await expect.poll(() => page.evaluate(() => (history.state as { navLayer?: string } | null)?.navLayer ?? null)).toBeNull()
 })
 
-test('without the opt-in a wide window keeps the phone layout', async ({ page }) => {
+test('auto default: a wide window shows the desktop layout', async ({ page }) => {
   await prepare(page, { token: true })
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/controller.html?fixture=default')
+  await expect(shell(page)).toBeVisible()
+  await expect(page.locator('html')).toHaveClass(/ctl-desktop/)
+})
+
+test('?layout=phone forces phone on a wide window', async ({ page }) => {
+  await prepare(page, { token: true })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/controller.html?fixture=default&layout=phone')
   await expect(inbox(page)).toBeVisible()
   await expect(shell(page)).toHaveCount(0)
 })

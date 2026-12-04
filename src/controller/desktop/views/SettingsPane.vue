@@ -6,15 +6,16 @@
  * (Disconnect). The phone's Setting screens, in a desktop-styled settings
  * surface. App settings, accounts and secrets stay on the desktop.
  */
-import { computed, ref } from 'vue'
+import { computed, inject, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Bell, LogOut, Palette, Plug, Settings, Target, type LucideIcon } from 'lucide-vue-next'
+import { Bell, Layout, LogOut, Palette, Plug, Settings, Target, type LucideIcon } from 'lucide-vue-next'
 import { Button } from '@/components/ui'
 import { useConfirm } from '@/composables/useConfirm'
 import { relayHost, shortFingerprint } from '@/lib/controllerConnectionInfo'
 import FocusSettingsView from '../../components/FocusSettingsView.vue'
 import PushSettingsView from '../../components/PushSettingsView.vue'
 import ThemeSettingsView from '../../components/ThemeSettingsView.vue'
+import { LAYOUT_CHOICE_KEY, type LayoutChoice } from '../../layoutPreference'
 import { hostHas } from '../../protocol'
 import { useControllerSession } from '../../session'
 import type { PaneEmits, PaneProps } from '../panes'
@@ -27,7 +28,12 @@ const session = useControllerSession()
 const { dataStore, pushStore } = session
 const { confirm } = useConfirm()
 
-type Section = 'appearance' | 'push' | 'focus' | 'device'
+const layoutChoice = inject(LAYOUT_CHOICE_KEY)
+function setLayout(c: LayoutChoice): void {
+  if (layoutChoice) layoutChoice.value = c
+}
+
+type Section = 'appearance' | 'push' | 'focus' | 'layout' | 'device'
 
 const hasPush = computed(() => hostHas(session.hostFeatures.value, 'push'))
 const hasFocus = computed(
@@ -40,9 +46,16 @@ const sections = computed(() => {
   ]
   if (hasPush.value) out.push({ id: 'push', label: t('controller.push.title'), icon: Bell })
   if (hasFocus.value) out.push({ id: 'focus', label: t('controller.focus.settings.title'), icon: Target })
+  out.push({ id: 'layout', label: t('remoteDesktop.settings.layout'), icon: Layout })
   out.push({ id: 'device', label: t('remoteDesktop.settings.device'), icon: Plug })
   return out
 })
+
+const LAYOUT_OPTIONS: { value: LayoutChoice; labelKey: string; descKey: string }[] = [
+  { value: 'auto', labelKey: 'remoteDesktop.settings.layoutAuto', descKey: 'remoteDesktop.settings.layoutAutoDesc' },
+  { value: 'phone', labelKey: 'remoteDesktop.settings.layoutPhone', descKey: 'remoteDesktop.settings.layoutPhoneDesc' },
+  { value: 'desktop', labelKey: 'remoteDesktop.settings.layoutDesktop', descKey: 'remoteDesktop.settings.layoutDesktopDesc' },
+]
 
 const picked = ref<Section>('appearance')
 /** The picked section, while this Host has it. */
@@ -106,6 +119,29 @@ async function disconnect(): Promise<void> {
             @back="picked = 'appearance'"
             @clear-error="dataStore.clearError()"
           />
+          <div v-else-if="section === 'layout'" class="flex flex-col gap-3 px-3 py-3">
+            <fieldset class="divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-card text-sm">
+              <label
+                v-for="opt in LAYOUT_OPTIONS"
+                :key="opt.value"
+                class="flex cursor-pointer items-start gap-3 px-3 py-2.5 hover:bg-accent/40"
+                :data-layout-option="opt.value"
+              >
+                <input
+                  type="radio"
+                  name="layout-choice"
+                  :value="opt.value"
+                  :checked="(layoutChoice ?? 'auto') === opt.value"
+                  class="mt-0.5 shrink-0 accent-primary"
+                  @change="setLayout(opt.value)"
+                />
+                <span class="flex flex-col gap-0.5">
+                  <span class="font-medium text-foreground">{{ t(opt.labelKey) }}</span>
+                  <span class="text-xs text-muted-foreground">{{ t(opt.descKey) }}</span>
+                </span>
+              </label>
+            </fieldset>
+          </div>
           <div v-else class="flex flex-col gap-4 px-3 py-3">
             <dl class="divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-card text-sm">
               <div class="flex items-center gap-3 px-3 py-2.5">

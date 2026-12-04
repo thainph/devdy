@@ -23,7 +23,17 @@
     "thisBrowser": "This browser and the Host's Remote Control settings",
     "device": "This device",
     "relay": "Relay",
-    "host": "Host fingerprint"
+    "host": "Host fingerprint",
+    "layout": "Layout",
+    "layoutAuto": "Auto",
+    "layoutAutoDesc": "Desktop on wide screens (≥1024 px), phone otherwise",
+    "layoutPhone": "Phone",
+    "layoutPhoneDesc": "Always use the phone layout",
+    "layoutDesktop": "Desktop",
+    "layoutDesktopDesc": "Always use the desktop layout"
+  },
+  "file": {
+    "noRun": "Open a session first to view project files."
   },
   "about": {
     "client": "Devdy web client",
