@@ -9,7 +9,7 @@ import type { MentionItem } from '@/lib/githubMentions'
 import type { PrInboxInfo, MentionInfo, MentionMuteInfo } from '../../protocol'
 import type { PrStore } from '../../prStore'
 import type { MentionsStore } from '../../mentionsStore'
-import { computed, reactive, watch } from 'vue'
+import { computed, effectScope, reactive, watch } from 'vue'
 
 /** Map a wire PrInboxInfo to a desktop PrInboxItem (best-effort on missing fields). */
 export function wirePrToItem(pr: PrInboxInfo): PrInboxItem {
@@ -92,17 +92,19 @@ export function wireMentionToItem(m: MentionInfo, opts: { markRead?: boolean } =
       ? {
           id: 0,
           author_login: m.author_login ?? '',
-          author_avatar_url: '',
+          author_avatar_url: m.trigger_avatar_url ?? '',
           body: m.snippet ?? '',
           html_url: triggerUrl,
-          created_at: m.updated_at,
+          // When the comment was written (card time, stale flag, tab order);
+          // an older Host only has the thread's last activity.
+          created_at: m.mentioned_at ?? m.updated_at,
           review_comment: false,
           path: null,
         }
       : null,
     newer_comments: m.newer_comments ?? 0,
     answered: m.answered,
-    answered_at: null,
+    answered_at: m.answered_at ?? null,
     project_id: m.project_id ?? null,
     // Use project_id as a synthetic repo_id: checkStatusOf checks both are
     // non-null before deciding a mention is mapped; without this the AI button
@@ -140,6 +142,12 @@ export function createPrInboxSource(prStore: PrStore) {
     /** The last refused action, already human-readable. */
     actionError: computed(() => prStore.state.error),
     failedAccounts: computed(() => prStore.state.failedAccounts),
+    /** The configured GitHub accounts (label + can fetch), oldest first. */
+    accounts: computed(() => prStore.state.accounts),
+    pollMinutes: computed(() => prStore.state.pollMinutes),
+    setPollMinutes(minutes: number) { return prStore.setPollMinutes(minutes) },
+    loadPrompt(kind: 'review' | 'rereview') { return prStore.loadPrompt(kind) },
+    savePrompt: prStore.savePrompt,
     review(key: string) { return prStore.review(key) },
     reviewAgain(key: string) { return prStore.reviewAgain(key) },
     /** The last refused review's raw code (null after an accepted one). */
@@ -164,6 +172,14 @@ export function createMentionsSource(mentionsStore: MentionsStore, markRead: () 
     /** The last refused action, already human-readable. */
     actionError: computed(() => mentionsStore.state.error),
     failedAccounts: computed(() => mentionsStore.state.failedAccounts),
+    /** Why each failed account failed (codes). */
+    accountErrors: computed(() => mentionsStore.state.accountErrors),
+    lookbackDays: computed(() => mentionsStore.state.lookbackDays),
+    aiTriage: computed(() => mentionsStore.state.aiTriage),
+    setLookbackDays(days: number) { return mentionsStore.setLookbackDays(days) },
+    setAiTriage(enabled: boolean) { return mentionsStore.setAiTriage(enabled) },
+    loadPrompt() { return mentionsStore.loadPrompt() },
+    savePrompt: mentionsStore.savePrompt,
     checkStart(key: string) { return mentionsStore.checkStart(key) },
     dismiss(key: string) { return mentionsStore.dismiss(key) },
     markRead(key: string) { return mentionsStore.markRead(key) },
@@ -178,13 +194,21 @@ export function createMentionsSource(mentionsStore: MentionsStore, markRead: () 
 
 export type MentionsWebSource = ReturnType<typeof createMentionsSource>
 
+/** One prefs object per storage key, shared by every reader on the page (the
+ * pane and the sidebar badge see the same choices at once). */
+const sharedPrefs = new Map<string, object>()
+
 /**
  * View preferences the browser keeps for a web inbox pane (group-by, filters,
  * bots …), like the desktop's localStorage choices: read once through
  * `parse` (which checks every value), saved on every change. Storage may be
- * missing (private window): the choices then last for this page only.
+ * missing (private window): the choices then last for this page only. Every
+ * caller with the same key gets the same reactive object, like the desktop's
+ * one store.
  */
 export function usePersistedPrefs<T extends object>(key: string, parse: (raw: unknown) => T): T {
+  const existing = sharedPrefs.get(key)
+  if (existing) return existing as T
   let raw: unknown = undefined
   try {
     const stored = localStorage.getItem(key)
@@ -193,15 +217,19 @@ export function usePersistedPrefs<T extends object>(key: string, parse: (raw: un
     /* corrupt or unavailable — the defaults */
   }
   const prefs = reactive(parse(raw)) as T
-  watch(
-    () => JSON.stringify(prefs),
-    (json) => {
-      try {
-        localStorage.setItem(key, json)
-      } catch {
-        /* storage unavailable — keep the in-memory choice */
-      }
-    },
-  )
+  sharedPrefs.set(key, prefs)
+  // Detached: the saving outlives whichever component asked first.
+  effectScope(true).run(() => {
+    watch(
+      () => JSON.stringify(prefs),
+      (json) => {
+        try {
+          localStorage.setItem(key, json)
+        } catch {
+          /* storage unavailable — keep the in-memory choice */
+        }
+      },
+    )
+  })
   return prefs
 }

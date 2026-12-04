@@ -120,5 +120,13 @@
     "closed": "Closed",
     "reacted": "You reacted",
     "user": "Moved by you"
+  },
+  "accountError": {
+    "auth": "the token was refused — check it in Settings",
+    "forbidden": "access denied",
+    "rate_limited": "GitHub rate limit reached, try again later",
+    "timeout": "GitHub took too long to answer",
+    "network": "could not reach GitHub",
+    "failed": "the fetch failed"
   }
 }

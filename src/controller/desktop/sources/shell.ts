@@ -9,7 +9,10 @@
 import { computed, type ComputedRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { pendingCount, pendingPillTarget } from '@/lib/remoteInbox'
-import { isRunning, prNeedsReview } from '@/lib/remoteDashboard'
+import { isRunning } from '@/lib/remoteDashboard'
+import { prBadgeCount, readPrPrefs } from '@/lib/remoteDesktop/inboxParity'
+import { hostHas } from '../../protocol'
+import { usePersistedPrefs, wirePrToItem } from './inbox'
 import { mentionsToReply } from '@/lib/remoteMentions'
 import { localYmd } from '@/lib/todoDue'
 import type { ControllerSession } from '../../session'
@@ -73,7 +76,14 @@ export function createShellSource(session: ControllerSession): ShellSource {
     pendingPillTarget(runStore.state.pendingQueues, runStore.state.pendingSeenAt, session.conductorStore.state.parentOf),
   )
 
-  const prCount = computed(() => (prStore.state.items ?? []).filter(prNeedsReview).length)
+  // The desktop's PR Inbox badge rule (store `pendingCount`): the PRs the
+  // inbox shows, with the pane's own hide-bots / reviewed-elsewhere choices.
+  const prPrefs = usePersistedPrefs('devdy.remoteDesktop.prInbox', readPrPrefs)
+  const prCount = computed(() => prBadgeCount(
+    (prStore.state.items ?? []).map(wirePrToItem),
+    hostHas(session.hostFeatures.value, 'pr_reviewed_elsewhere') ? prStore.state.reviewedElsewhere.map(wirePrToItem) : [],
+    prPrefs,
+  ))
   const mentionCount = computed(() => mentionsToReply(mentionsStore.state.items))
   const overdueCount = computed(() => {
     const todos = dataStore.state.todos

@@ -120,5 +120,13 @@
     "closed": "Đã đóng",
     "reacted": "Bạn đã react",
     "user": "Bạn đã chuyển"
+  },
+  "accountError": {
+    "auth": "token bị từ chối — kiểm tra trong Cài đặt",
+    "forbidden": "không có quyền truy cập",
+    "rate_limited": "đã chạm giới hạn của GitHub, thử lại sau",
+    "timeout": "GitHub phản hồi quá lâu",
+    "network": "không kết nối được GitHub",
+    "failed": "lấy dữ liệu thất bại"
   }
 }

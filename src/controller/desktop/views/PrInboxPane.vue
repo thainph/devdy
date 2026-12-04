@@ -4,15 +4,15 @@
  * the Host's inbox instead of Tauri. Same header (count, search, refresh, the
  * "Filter & display" modal), grouping, bulk "AI review all", keyboard and
  * right-click menu. View preferences (group-by, density, filters, bots) are
- * kept by this browser, as the desktop keeps them in its own storage. What
- * only the desktop sets — the background check interval and the review
- * prompts — is left out of the modal.
+ * kept by this browser, as the desktop keeps them in its own storage. The
+ * background check interval and the review prompts are the Host's settings:
+ * shown when it has `inbox_settings`, left out of the modal otherwise.
  */
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { PaneEmits, PaneProps } from '../panes'
 import { paneKeyOf } from '@/lib/remoteDesktop/surfaceHash'
-import { hostHas } from '@/controller/protocol'
+import { hostHas, listSavedPromptsCmd } from '@/controller/protocol'
 import { useControllerSession } from '@/controller/session'
 import { createPrInboxSource, usePersistedPrefs } from '../sources/inbox'
 import type { PrInboxItem } from '@/stores/prInbox'
@@ -37,7 +37,12 @@ import {
   UNMAPPED_PROJECT_VALUE,
   type PrFilterOption,
 } from '@/lib/prInboxFilters'
-import { bulkNextStep, prHeaderCount, prMenuModel, readPrPrefs } from '@/lib/remoteDesktop/inboxParity'
+import {
+  bulkNextStep, configuredAccounts, fetchErrorKey, prHeaderCount, prMenuModel, readPrPrefs,
+} from '@/lib/remoteDesktop/inboxParity'
+import { visibleInterval } from '@/lib/visibleInterval'
+import type { PrPromptKind } from '@/stores/prInbox'
+import PromptConfigModal from '@/components/PromptConfigModal.vue'
 import type { TodoPrefill } from '@/lib/focus'
 import { usePlatform } from '@/lib/platform'
 import { useInboxKeyboard } from '@/composables/useInboxKeyboard'
@@ -72,9 +77,21 @@ const source = createPrInboxSource(session.prStore)
 const prefs = usePersistedPrefs('devdy.remoteDesktop.prInbox', readPrPrefs)
 
 const paneKey = computed(() => paneKeyOf(props.surface))
-const now = Date.now()
+
+// Shared clock for relative times + the stale badge, ticking once a minute
+// (asleep while the tab is hidden), as on the desktop.
+const now = ref(Date.now())
+let stopClock: (() => void) | null = null
+onMounted(() => { stopClock = visibleInterval(() => { now.value = Date.now() }, 60_000) })
+onBeforeUnmount(() => stopClock?.())
 
 const hasElsewhere = computed(() => hostHas(session.hostFeatures.value, 'pr_reviewed_elsewhere'))
+const hasSettings = computed(() => hostHas(session.hostFeatures.value, 'inbox_settings'))
+/** The last fetch's failure in words (the Host sends a code only). */
+const fetchError = computed(() => {
+  const key = fetchErrorKey('prs', source.error.value)
+  return key ? t(key) : null
+})
 const canTodo = computed(() => hostHas(session.hostFeatures.value, 'data'))
 
 /** Use the wire key when available (lowercase); fall back to reconstructed. */
@@ -121,9 +138,11 @@ const grouped = computed(() => groupPrInbox(filtered.value, {
 const headerCount = computed(() => prHeaderCount(grouped.value.visibleCount, items.value.length))
 
 const ambiguousRepos = computed(() => ambiguousRepoNames(items.value))
-// Account ids stay on the Host: the labels stand in (colour by hash).
-const showAccountChip = computed(() => effectiveAccountCount(null, items.value) > 1)
-const accountTone = makeAccountTone([])
+// The configured accounts (labels only; ids stay on the Host) decide the
+// "review as" chip and its colours, as on the desktop.
+const accounts = computed(() => configuredAccounts(source.accounts.value))
+const showAccountChip = computed(() => effectiveAccountCount(accounts.value, items.value) > 1)
+const accountTone = computed(() => makeAccountTone(accounts.value))
 
 function setFilter(dimension: PrFilterDimension, values: string[]) {
   prefs.filters = sanitizeFilters({ ...prefs.filters, [dimension]: values })
@@ -192,6 +211,38 @@ function removeBotLogin(login: string) {
 function manageBots(close: () => void) {
   close()
   botAccountsOpen.value = true
+}
+
+// --- Host settings (background check, review prompts) -----------------------
+
+async function setPoll(minutes: number) {
+  try {
+    await source.setPollMinutes(minutes)
+  } catch (e) {
+    toast.error(t('prInbox.poll.saveFailed', { error: e instanceof Error ? e.message : String(e) }))
+  }
+}
+
+// The review prompt editor; the kind outlives `open` so the closing modal keeps its title.
+const promptEditorOpen = ref(false)
+const promptEditorKind = ref<PrPromptKind>('review')
+function editPrompt(kind: PrPromptKind, close: () => void) {
+  close()
+  // The prompt library first: its frame lands before the prompt's.
+  session.conn.value?.sendCommand(listSavedPromptsCmd())
+  promptEditorKind.value = kind
+  promptEditorOpen.value = true
+}
+
+function loadPrompt() {
+  return source.loadPrompt(promptEditorKind.value)
+}
+function savePromptText(prompt: string) {
+  return source.savePrompt(promptEditorKind.value, { text: prompt })
+}
+// Unlinking is part of saving the text (the Host does both), so only a link is sent.
+async function savePromptId(id: string | null) {
+  if (id) await source.savePrompt(promptEditorKind.value, { savedPromptId: id })
 }
 
 // --- Card menu (right-click) ----------------------------------------------------
@@ -422,12 +473,15 @@ async function reviewAll(group: PrGroup) {
             :hide-reviewed-elsewhere="hasElsewhere ? prefs.hideReviewedElsewhere : null"
             :hide-bots="prefs.hideBots"
             :bot-login-count="prefs.botLogins.length"
-            :show-prompts="false"
+            :poll-minutes="hasSettings ? source.pollMinutes.value : undefined"
+            :show-prompts="hasSettings"
             @set-group-by="(v) => (prefs.groupBy = v)"
             @set-density="(v) => (prefs.density = v)"
             @set-hide-reviewed-elsewhere="(v) => (prefs.hideReviewedElsewhere = v)"
             @set-hide-bots="(v) => (prefs.hideBots = v)"
             @manage-bots="manageBots(close)"
+            @set-poll="setPoll"
+            @edit-prompt="(k) => editPrompt(k, close)"
           />
         </InboxOptionsButton>
       </template>
@@ -451,11 +505,39 @@ async function reviewAll(group: PrGroup) {
         <p class="mt-0.5 text-muted-foreground">
           {{ source.failedAccounts.value.join(', ') }} — {{ t('prInbox.partialFailBody') }}
         </p>
+        <template #actions>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            :disabled="source.loading.value || bulk !== null"
+            :title="t('common.refresh')"
+            :aria-label="t('common.refresh')"
+            @click="source.refresh()"
+          >
+            <RefreshCw class="h-3 w-3" :class="{ 'animate-spin': source.loading.value }" :stroke-width="2" />
+          </Button>
+        </template>
       </Banner>
-      <Banner v-if="source.error.value" tone="destructive" class="mb-4">{{ source.error.value }}</Banner>
+      <Banner v-if="fetchError" tone="destructive" class="mb-4">{{ fetchError }}</Banner>
 
-      <div v-if="source.loading.value && items.length === 0" class="flex flex-col gap-2">
-        <Skeleton v-for="i in 5" :key="i" class="h-20 rounded-lg" />
+      <!-- Loading skeleton — mirrors the PR card layout, as on the desktop. -->
+      <div v-if="source.loading.value && items.length === 0" class="flex flex-col gap-3">
+        <div
+          v-for="(w, i) in [72, 54, 80, 60, 66]" :key="i"
+          class="animate-fade-rise flex items-center gap-4 rounded-lg border border-border/60 bg-card p-4"
+          :style="{ animationDelay: `${i * 70}ms` }"
+        >
+          <Skeleton class="h-9 w-9 shrink-0 rounded-lg" />
+          <div class="min-w-0 flex-1 space-y-2.5">
+            <Skeleton class="h-3.5 rounded" :style="{ width: `${w}%` }" />
+            <div class="flex items-center gap-2">
+              <Skeleton class="h-2.5 w-28 rounded" />
+              <Skeleton class="h-2.5 w-16 rounded" />
+              <Skeleton class="h-2.5 w-20 rounded" />
+            </div>
+          </div>
+          <Skeleton class="h-7 w-24 shrink-0 rounded-md" />
+        </div>
       </div>
 
       <div
@@ -466,6 +548,13 @@ async function reviewAll(group: PrGroup) {
           <GitPullRequest class="h-6 w-6 text-muted-foreground" :stroke-width="1.5" />
         </div>
         <p class="text-sm font-medium">{{ t('prInbox.emptyTitle') }}</p>
+        <p class="mt-1 max-w-64 text-xs text-muted-foreground">
+          {{ t('prInbox.emptyBody') }}
+        </p>
+        <Button class="mt-4" @click="source.refresh()">
+          <RefreshCw class="h-3.5 w-3.5" :stroke-width="2" />
+          {{ t('common.refresh') }}
+        </Button>
       </div>
 
       <div v-else class="@container/list flex flex-col gap-5">
@@ -652,5 +741,16 @@ async function reviewAll(group: PrGroup) {
       @remove="removeBotLogin"
     />
     <WebTodoCaptureModal :open="todoOpen" :prefill="todoPrefill" @close="todoOpen = false" />
+    <PromptConfigModal
+      v-if="hasSettings"
+      :open="promptEditorOpen"
+      :title="t(`prInbox.prompt.${promptEditorKind}.title`)"
+      :hint="t(`prInbox.prompt.${promptEditorKind}.hint`)"
+      :load="loadPrompt"
+      :save-text="savePromptText"
+      :save-id="savePromptId"
+      :saved-prompts="session.runStore.state.savedPrompts"
+      @close="promptEditorOpen = false"
+    />
   </section>
 </template>

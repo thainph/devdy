@@ -5,8 +5,8 @@
 // PRs reviewed with another account, bots (hide switch + the bot-accounts
 // entry) and the review / re-review prompt editors as bordered "→" entries.
 // The desktop binds it to its store (PrInboxDisplayPanel); the Remote Control
-// web pane to its own view preferences, leaving out what only the desktop
-// sets (the poll interval and the prompts).
+// web pane to its own view preferences and the Host's settings (the poll
+// interval and the prompts are left out for a Host without them).
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { PrInboxDensity, PrPromptKind } from '@/stores/prInbox'

@@ -5,8 +5,8 @@
 // look, the background AI sorting switch, the entry to the "Check with AI"
 // prompt editor, and the muted threads / repos ("Not interested") with a way
 // to unmute them. The desktop binds it to its store (MentionDisplayPanel); the
-// Remote Control web pane leaves out what only the desktop sets (lookback, AI
-// sorting, the prompt) by passing null / false.
+// Remote Control web pane leaves out what an older Host cannot set (lookback,
+// AI sorting, the prompt) by passing null / false.
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Button, SegmentedControl, ToggleSwitch } from '@/components/ui'

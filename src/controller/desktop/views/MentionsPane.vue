@@ -5,14 +5,14 @@
  * header (count, search, refresh, the "Filter & display" modal), the Needs
  * reply / FYI / Done tabs, grouping, keyboard and right-click menu. Mark read,
  * move, mute and the muted list need a Host with `mention_actions`; without
- * it those rows are hidden. What only the desktop sets — lookback days, AI
- * sorting and the check prompt — is left out of the modal.
+ * it those rows are hidden. Lookback days, AI sorting and the check prompt
+ * are the Host's settings: shown when it has `inbox_settings`.
  */
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { PaneEmits, PaneProps } from '../panes'
 import { paneKeyOf } from '@/lib/remoteDesktop/surfaceHash'
-import { hostHas, type MentionMuteInfo } from '@/controller/protocol'
+import { hostHas, listSavedPromptsCmd, type MentionMuteInfo } from '@/controller/protocol'
 import { useControllerSession } from '@/controller/session'
 import { createMentionsSource, usePersistedPrefs } from '../sources/inbox'
 import {
@@ -33,8 +33,11 @@ import {
   type MentionGroup,
   type MentionItem,
 } from '@/lib/githubMentions'
-import { ambiguousRepoNames, makeAccountTone } from '@/lib/prInboxFilters'
-import { mentionMenuModel, mentionRef, readMentionPrefs } from '@/lib/remoteDesktop/inboxParity'
+import { ambiguousRepoNames } from '@/lib/prInboxFilters'
+import {
+  accountErrorKey, fetchErrorKey, mentionAccountTone, mentionMenuModel, mentionRef, readMentionPrefs,
+} from '@/lib/remoteDesktop/inboxParity'
+import PromptConfigModal from '@/components/PromptConfigModal.vue'
 import type { TodoPrefill } from '@/lib/focus'
 import { usePlatform } from '@/lib/platform'
 import { useInboxKeyboard } from '@/composables/useInboxKeyboard'
@@ -65,10 +68,25 @@ const platform = usePlatform()
 const session = useControllerSession()
 const hostActions = computed(() => hostHas(session.hostFeatures.value, 'mention_actions'))
 const canTodo = computed(() => hostHas(session.hostFeatures.value, 'data'))
+const hasSettings = computed(() => hostHas(session.hostFeatures.value, 'inbox_settings'))
 const source = createMentionsSource(session.mentionsStore, () => hostActions.value)
 const prefs = usePersistedPrefs('devdy.remoteDesktop.mentions', readMentionPrefs)
 
 const paneKey = computed(() => paneKeyOf(props.surface))
+
+/** The last fetch's failure in words (the Host sends a code only). */
+const fetchError = computed(() => {
+  const key = fetchErrorKey('mentions', source.error.value)
+  return key ? t(key) : null
+})
+/** Each failed account and why (a code from the Host, never the error text). */
+const failedDetails = computed(() => {
+  const errors = source.accountErrors.value
+  if (errors.length === 0) return source.failedAccounts.value.join(' · ')
+  return errors.map(e => `${e.account_label}: ${t(accountErrorKey(e.code))}`).join(' · ')
+})
+/** How many days back mentions are looked at (the desktop's default until the Host says). */
+const lookbackDays = computed(() => source.lookbackDays.value ?? 3)
 
 const items = computed(() => source.items.value ?? [])
 const search = ref('')
@@ -134,8 +152,9 @@ function toggleGroup(key: string) {
 }
 
 const ambiguousRepos = computed(() => ambiguousRepoNames(items.value))
-// Account ids stay on the Host: colour by hash.
-const accountTone = makeAccountTone([])
+// The account dot's colour by the configured list (the PR inbox frame carries
+// it), as on the desktop.
+const accountTone = computed(() => mentionAccountTone(session.prStore.state.accounts, items.value))
 const showAccount = computed(() => new Set(items.value.map(i => i.account_label)).size > 1)
 
 // ── Check with AI ────────────────────────────────────────────────────────────
@@ -279,6 +298,42 @@ async function menuAction(action: 'open' | 'read' | 'copy' | 'dismiss' | 'muteTh
   }
 }
 
+// ── Host settings (lookback, AI sorting, check prompt) ──────────────────────
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
+
+async function setLookback(days: number) {
+  try {
+    await source.setLookbackDays(days)
+  } catch (e) {
+    toast.error(errorText(e))
+  }
+}
+
+async function toggleAiTriage() {
+  try {
+    await source.setAiTriage(!source.aiTriage.value)
+  } catch (e) {
+    toast.error(errorText(e))
+  }
+}
+
+const promptEditorOpen = ref(false)
+function editPrompt(close: () => void) {
+  close()
+  // The prompt library first: its frame lands before the prompt's.
+  session.conn.value?.sendCommand(listSavedPromptsCmd())
+  promptEditorOpen.value = true
+}
+function savePromptText(prompt: string) {
+  return source.savePrompt({ text: prompt })
+}
+// Unlinking is part of saving the text (the Host does both), so only a link is sent.
+async function savePromptId(id: string | null) {
+  if (id) await source.savePrompt({ savedPromptId: id })
+}
+
 async function unmute(m: MentionMuteInfo) {
   if (await source.unmute(m)) toast.success(t('githubMentions.muted.unmuted', { name: m.label }))
   else toast.error(failure())
@@ -309,7 +364,7 @@ async function unmute(m: MentionMuteInfo) {
         >
           <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': source.loading.value }" :stroke-width="1.75" />
         </Button>
-        <InboxOptionsButton :active-count="activeCount" @clear="clearFilters">
+        <InboxOptionsButton v-slot="{ close }" :active-count="activeCount" @clear="clearFilters">
           <MentionFiltersPanel
             :options="options"
             :model-value="prefs.filters"
@@ -318,11 +373,14 @@ async function unmute(m: MentionMuteInfo) {
           />
           <MentionDisplaySections
             :group-by="prefs.groupBy"
-            :lookback-days="null"
-            :ai-triage="null"
-            :show-prompt="false"
+            :lookback-days="hasSettings ? source.lookbackDays.value : null"
+            :ai-triage="hasSettings ? source.aiTriage.value : null"
+            :show-prompt="hasSettings"
             :mutes="hostActions ? (source.mutes.value ?? []) : null"
             @set-group-by="(v) => (prefs.groupBy = v)"
+            @set-lookback="setLookback"
+            @toggle-ai-triage="toggleAiTriage"
+            @edit-prompt="editPrompt(close)"
             @unmute="(m) => unmute(m as MentionMuteInfo)"
           />
         </InboxOptionsButton>
@@ -338,10 +396,10 @@ async function unmute(m: MentionMuteInfo) {
       tabindex="0"
       @keydown="keyboard.onKeydown"
     >
-      <Banner v-if="source.error.value" tone="destructive" class="mb-4">{{ source.error.value }}</Banner>
+      <Banner v-if="fetchError" tone="destructive" class="mb-4">{{ fetchError }}</Banner>
       <Banner v-if="source.failedAccounts.value.length > 0" tone="warning" class="mb-4">
         <p class="font-medium text-warning">{{ t('githubMentions.partialFailTitle', source.failedAccounts.value.length) }}</p>
-        <p class="mt-0.5 text-muted-foreground">{{ source.failedAccounts.value.join(' · ') }}</p>
+        <p class="mt-0.5 text-muted-foreground">{{ failedDetails }}</p>
       </Banner>
 
       <div v-if="source.loading.value && items.length === 0" class="flex flex-col gap-2">
@@ -350,13 +408,14 @@ async function unmute(m: MentionMuteInfo) {
       </div>
 
       <div
-        v-else-if="items.length === 0 && !source.error.value"
+        v-else-if="items.length === 0 && !fetchError"
         class="flex h-full min-h-80 flex-col items-center justify-center text-center"
       >
         <div class="mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-muted">
           <AtSign class="h-6 w-6 text-muted-foreground" :stroke-width="1.5" />
         </div>
         <p class="text-sm font-medium">{{ t('githubMentions.emptyTitle') }}</p>
+        <p class="mt-1 max-w-72 text-xs text-muted-foreground">{{ t('githubMentions.emptyHint', { days: lookbackDays }) }}</p>
       </div>
 
       <div v-else class="@container/list flex flex-col gap-5">
@@ -388,7 +447,7 @@ async function unmute(m: MentionMuteInfo) {
 
           <p v-if="split[prefs.tab].length === 0" class="flex items-center gap-2 text-xs text-muted-foreground">
             <Check v-if="prefs.tab === 'reply'" class="h-4 w-4 text-success" :stroke-width="2" />
-            {{ t(`githubMentions.tabEmpty.${prefs.tab}`, { days: 3 }) }}
+            {{ t(`githubMentions.tabEmpty.${prefs.tab}`, { days: Math.min(7, lookbackDays) }) }}
           </p>
 
           <section v-for="g in groups" :key="g.key" class="flex flex-col gap-2">
@@ -480,5 +539,16 @@ async function unmute(m: MentionMuteInfo) {
       </template>
     </ContextMenu>
     <WebTodoCaptureModal :open="todoOpen" :prefill="todoPrefill" @close="todoOpen = false" />
+    <PromptConfigModal
+      v-if="hasSettings"
+      :open="promptEditorOpen"
+      :title="t('githubMentions.prompt.title')"
+      :hint="t('githubMentions.prompt.hint')"
+      :load="source.loadPrompt"
+      :save-text="savePromptText"
+      :save-id="savePromptId"
+      :saved-prompts="session.runStore.state.savedPrompts"
+      @close="promptEditorOpen = false"
+    />
   </section>
 </template>

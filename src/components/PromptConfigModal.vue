@@ -3,12 +3,13 @@
 // Mentions "Check with AI" prompt): either a Settings → Prompt Templates entry
 // (stored as its id) or custom text; both are backend settings so every window
 // shares them. A blank custom prompt falls back to the default. The caller
-// passes how to load / save its own setting keys.
+// passes how to load / save its own setting keys. The Remote Control web panes
+// pass the Host's prompt library as `savedPrompts` (no app settings there).
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppSettingsStore } from '@/stores/appSettings'
 import { useToast } from '@/composables/useToast'
-import { parseSavedPrompts, promptLabel } from '@/lib/savedPrompts'
+import { parseSavedPrompts, promptLabel, type SavedPrompt } from '@/lib/savedPrompts'
 import { Modal, Button, Textarea } from '@/components/ui'
 import AppSelect from '@/components/AppSelect.vue'
 
@@ -21,6 +22,8 @@ const props = defineProps<{
   load: () => Promise<PromptConfig>
   saveText: (prompt: string) => Promise<void>
   saveId: (savedPromptId: string | null) => Promise<void>
+  /** The prompt library; omitted = the app settings' (the desktop). */
+  savedPrompts?: SavedPrompt[] | null
 }>()
 const emit = defineEmits<{ close: [] }>()
 
@@ -32,7 +35,7 @@ const draft = ref('')
 const source = ref('')
 const saving = ref(false)
 
-const savedPrompts = computed(() => parseSavedPrompts(appSettings.settings?.saved_prompts))
+const savedPrompts = computed(() => props.savedPrompts ?? parseSavedPrompts(appSettings.settings?.saved_prompts))
 const sourceOptions = computed(() => [
   { value: '', label: t('prInbox.prompt.custom') },
   ...savedPrompts.value.map(p => ({ value: p.id, label: promptLabel(p) })),
@@ -47,16 +50,20 @@ watch(() => [props.open, props.title] as const, async ([o]) => {
   draft.value = ''
   source.value = ''
   try {
-    const [config] = await Promise.all([props.load(), appSettings.refresh()])
+    const [config] = await Promise.all([props.load(), props.savedPrompts ? null : appSettings.refresh()])
     draft.value = config.prompt
     // A link to a prompt deleted from the library shows as custom text.
     if (config.saved_prompt_id && savedPrompts.value.some(p => p.id === config.saved_prompt_id)) {
       source.value = config.saved_prompt_id
     }
   } catch (e) {
-    toast.error(String(e))
+    toast.error(errorText(e))
   }
 }, { immediate: true })
+
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
 
 async function save(reset = false) {
   saving.value = true
@@ -72,7 +79,7 @@ async function save(reset = false) {
     }
     emit('close')
   } catch (e) {
-    toast.error(t('prInbox.prompt.saveFailed', { error: String(e) }))
+    toast.error(t('prInbox.prompt.saveFailed', { error: errorText(e) }))
   } finally {
     saving.value = false
   }
