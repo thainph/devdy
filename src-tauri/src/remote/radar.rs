@@ -1,4 +1,5 @@
-//! Remote Control Delivery Radar: `radar_list`.
+//! Remote Control Delivery Radar: `radar_list`, `radar_refresh`,
+//! `radar_settings_set`.
 //!
 //! Only reached for a Controller that advertised
 //! [`FEATURE_RADAR`](crate::remote::protocol::FEATURE_RADAR).
@@ -6,19 +7,36 @@
 //! The Controller requests the saved board snapshots for a list of project ids
 //! (or all radar-covered projects when none are given). The Host queries the
 //! `radar_snapshots` table and returns the boards as a `StreamPayload::Radar`
-//! frame. This is read-only: snapshots are written by the desktop radar window.
+//! frame. `radar_refresh` fetches the boards from GitHub first, as the desktop
+//! radar's Refresh does (`commands::radar::refresh_projects`: the projects' own
+//! accounts, through the Host — no token leaves it). `radar_settings_set`
+//! saves the radar settings the desktop keeps (thresholds, done-status rules,
+//! testers, hidden members) and tells the desktop windows.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use tauri::Emitter;
 
 use crate::remote::command::RejectReason;
 use crate::remote::handler::{accept, command_ack, reject, send_payload, HandlerCtx};
-use crate::remote::protocol::{CmdPayload, StreamPayload};
+use crate::remote::protocol::{CmdPayload, RadarBoardWire, StreamPayload};
+
+/// The desktop windows' event for settings saved elsewhere (stores/deliveryRadar).
+pub const SETTINGS_CHANGED_EVENT: &str = "radar:settings-changed";
 
 /// Dispatch radar actions.
-pub(crate) async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
+pub(crate) async fn handle(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) {
     match cmd.action.as_str() {
         "radar_list" => handle_radar_list(ctx, cmd).await,
+        "radar_refresh" => handle_radar_refresh(ctx, cmd).await,
+        "radar_settings_set" => handle_radar_settings_set(ctx, cmd).await,
         _ => reject(ctx, &cmd.action, cmd.run_id.as_deref(), RejectReason::NotAllowed).await,
     }
 }
+
+/// Longest fetch error passed on per project.
+const MAX_ERROR_CHARS: usize = 300;
 
 /// At most this many project ids are honoured from one request.
 const MAX_REQUESTED_PROJECTS: usize = 64;
@@ -92,6 +110,59 @@ pub(crate) fn split_settings(
     (done_rules, thresholds)
 }
 
+/// Whether a board's `field_mappings` JSON maps the Deadline field.
+fn deadline_mapped(field_mappings: Option<&str>) -> bool {
+    field_mappings
+        .and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok())
+        .and_then(|v| v.get("deadlineFieldId").and_then(|d| d.as_str()).map(|d| !d.trim().is_empty()))
+        .unwrap_or(false)
+}
+
+/// The projects with a linked GitHub Project board (what the desktop radar
+/// lists), with whether their Deadline field is mapped.
+async fn board_projects(db: &crate::db::Db) -> Result<Vec<RadarBoardWire>, String> {
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT p.id, b.field_mappings FROM projects p \
+         JOIN github_boards b ON b.id = p.github_board_id \
+         WHERE COALESCE(b.url, '') <> ''",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows
+        .into_iter()
+        .map(|(project_id, m)| RadarBoardWire { deadline_mapped: deadline_mapped(m.as_deref()), project_id })
+        .collect())
+}
+
+/// The `radar` frame for `project_ids`: their saved boards, the settings and
+/// the board projects (plus `errors` after a refresh).
+async fn radar_payload(
+    db: &crate::db::Db,
+    project_ids: &[String],
+    errors: Option<BTreeMap<String, String>>,
+) -> Result<StreamPayload, String> {
+    let snapshots = crate::commands::radar::load_snapshots(db, project_ids).await?;
+    // Load the desktop's done rules and thresholds so the phone classifies identically.
+    let (done_rules, thresholds) = split_settings(load_radar_settings(db).await);
+    let boards = match board_projects(db).await {
+        Ok(b) => Some(b),
+        Err(e) => {
+            tracing::warn!(event = "remote_radar_boards_failed", error = %e);
+            None
+        }
+    };
+    let items = snapshots
+        .into_iter()
+        .map(|s| crate::remote::protocol::RadarSnapshotWire {
+            project_id: s.project_id,
+            board: s.board,
+            saved_at: s.saved_at,
+        })
+        .collect();
+    Ok(StreamPayload::Radar { snapshots: items, done_rules, thresholds, boards, errors })
+}
+
 /// `radar_list` — send saved radar snapshots to the Controller.
 ///
 /// The optional `project_ids` field (a JSON array on `cmd.project_ids`) scopes
@@ -108,30 +179,132 @@ async fn handle_radar_list(ctx: &HandlerCtx, cmd: &CmdPayload) {
     };
     let project_ids = scope_projects(covered, cmd.project_ids.as_deref());
 
-    let snapshots = match crate::commands::radar::load_snapshots(&ctx.db, &project_ids).await {
-        Ok(s) => s,
+    let payload = match radar_payload(&ctx.db, &project_ids, None).await {
+        Ok(p) => p,
         Err(e) => {
             tracing::warn!(event = "remote_radar_load_failed", error = %e);
             command_ack(ctx, cmd, false, Some("db_error")).await;
             return;
         }
     };
+    send_payload(ctx, payload).await;
+    accept(ctx, &cmd.action, None, None).await;
+    command_ack(ctx, cmd, true, None).await;
+}
 
-    // Load the desktop's done rules and thresholds so the phone classifies identically.
-    let settings = load_radar_settings(&ctx.db).await;
-    let (done_rules, thresholds) = split_settings(settings);
+/// A fetch error as the Controller may see it: one line, bounded.
+fn clip_error(e: &str) -> String {
+    let line = e.lines().next().unwrap_or("").trim();
+    let mut out: String = line.chars().take(MAX_ERROR_CHARS).collect();
+    if line.chars().count() > MAX_ERROR_CHARS {
+        out.push('…');
+    }
+    out
+}
 
-    // Convert to wire format.
-    let items: Vec<crate::remote::protocol::RadarSnapshotWire> = snapshots
-        .into_iter()
-        .map(|s| crate::remote::protocol::RadarSnapshotWire {
-            project_id: s.project_id,
-            board: s.board,
-            saved_at: s.saved_at,
-        })
-        .collect();
+/// `radar_refresh` — fetch the scoped boards from GitHub (the desktop's
+/// Refresh), then send them like `radar_list`, with each failure. Acked at
+/// once; the frame follows when the fetch ends (it can outlast the ack wait).
+async fn handle_radar_refresh(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) {
+    let covered = match crate::commands::radar::radar_project_ids(&ctx.db).await {
+        Ok(ids) => ids,
+        Err(e) => {
+            tracing::warn!(event = "remote_radar_refresh_failed", error = %e);
+            command_ack(ctx, cmd, false, Some("db_error")).await;
+            return;
+        }
+    };
+    let project_ids = scope_projects(covered, cmd.project_ids.as_deref());
+    accept(ctx, &cmd.action, None, None).await;
+    command_ack(ctx, cmd, true, None).await;
 
-    send_payload(ctx, StreamPayload::Radar { snapshots: items, done_rules, thresholds }).await;
+    let ctx = ctx.clone();
+    tokio::spawn(async move {
+        let errors: BTreeMap<String, String> = crate::commands::radar::refresh_projects(&ctx.db, project_ids.clone())
+            .await
+            .into_iter()
+            .map(|(id, e)| (id, clip_error(&e)))
+            .collect();
+        match radar_payload(&ctx.db, &project_ids, Some(errors)).await {
+            Ok(p) => send_payload(&ctx, p).await,
+            Err(e) => tracing::warn!(event = "remote_radar_load_failed", error = %e),
+        }
+    });
+}
+
+/// Most entries kept per list / map of the settings.
+const MAX_SETTING_ENTRIES: usize = 500;
+/// Longest login / status name kept.
+const MAX_NAME_CHARS: usize = 100;
+/// The stages a board status can be put in (lib/deliveryRadar `RADAR_STAGES`).
+const STAGES: [&str; 3] = ["dev", "qa", "done"];
+
+fn clean_name(v: &serde_json::Value) -> Option<String> {
+    let s = v.as_str()?.trim();
+    (!s.is_empty() && s.chars().count() <= MAX_NAME_CHARS).then(|| s.to_lowercase())
+}
+
+fn clean_days(v: Option<&serde_json::Value>, max: f64) -> Option<serde_json::Value> {
+    let n = v?.as_f64()?;
+    (n.is_finite() && (0.0..=max).contains(&n)).then(|| serde_json::json!(n.round() as i64))
+}
+
+/// The radar settings as the desktop store mirrors them
+/// (`{thresholds, stages, testers, hidden, hideUnassigned}`), from what a
+/// Controller sent: unknown keys dropped, names lowercased, sizes bounded.
+/// `None` when it is not an object.
+pub(crate) fn normalize_settings(raw: &serde_json::Value) -> Option<serde_json::Value> {
+    let obj = raw.as_object()?;
+    let mut thresholds = serde_json::Map::new();
+    if let Some(t) = obj.get("thresholds").and_then(|t| t.as_object()) {
+        for (key, max) in [("dueSoonDays", 365.0), ("staleDays", 365.0), ("milestoneLagPct", 100.0)] {
+            if let Some(v) = clean_days(t.get(key), max) {
+                thresholds.insert(key.into(), v);
+            }
+        }
+    }
+    let mut stages = serde_json::Map::new();
+    if let Some(m) = obj.get("stages").and_then(|m| m.as_object()) {
+        for (name, stage) in m.iter().take(MAX_SETTING_ENTRIES) {
+            let (Some(name), Some(stage)) = (clean_name(&serde_json::json!(name)), stage.as_str()) else { continue };
+            if STAGES.contains(&stage) {
+                stages.insert(name, serde_json::json!(stage));
+            }
+        }
+    }
+    let logins = |key: &str| -> Vec<String> {
+        let mut out: Vec<String> = obj
+            .get(key)
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().take(MAX_SETTING_ENTRIES).filter_map(clean_name).collect())
+            .unwrap_or_default();
+        out.sort();
+        out.dedup();
+        out
+    };
+    Some(serde_json::json!({
+        "thresholds": thresholds,
+        "stages": stages,
+        "testers": logins("testers"),
+        "hidden": logins("hidden"),
+        "hideUnassigned": obj.get("hideUnassigned").and_then(|v| v.as_bool()).unwrap_or(false),
+    }))
+}
+
+/// `radar_settings_set` — save the radar settings (`settings`) where the
+/// desktop mirrors its own, and tell its windows to take them.
+async fn handle_radar_settings_set(ctx: &HandlerCtx, cmd: &CmdPayload) {
+    let Some(settings) = cmd.settings.as_ref().and_then(normalize_settings) else {
+        reject(ctx, &cmd.action, None, RejectReason::Malformed).await;
+        command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
+        return;
+    };
+    if let Err(e) = crate::commands::radar::save_settings(&ctx.db, &settings).await {
+        tracing::warn!(event = "remote_radar_settings_failed", error = %e);
+        command_ack(ctx, cmd, false, Some("db_error")).await;
+        return;
+    }
+    let _ = ctx.app.emit(SETTINGS_CHANGED_EVENT, &settings);
     accept(ctx, &cmd.action, None, None).await;
     command_ack(ctx, cmd, true, None).await;
 }
@@ -192,6 +365,77 @@ mod tests {
         assert_eq!(scope_projects(covered.clone(), Some(&[])), covered, "empty = all covered");
         assert_eq!(scope_projects(covered.clone(), Some(&ids(&["c", "x", "a", "c"]))), ids(&["c", "a"]));
         assert!(scope_projects(covered, Some(&ids(&["x"]))).is_empty(), "never an uncovered project");
+    }
+
+    #[test]
+    fn deadline_mapping_is_read_from_the_board_fields() {
+        assert!(deadline_mapped(Some(r#"{"deadlineFieldId":"F1"}"#)));
+        assert!(!deadline_mapped(Some(r#"{"deadlineFieldId":""}"#)));
+        assert!(!deadline_mapped(Some(r#"{"deadlineFieldId":null}"#)));
+        assert!(!deadline_mapped(Some("not json")));
+        assert!(!deadline_mapped(None));
+    }
+
+    #[test]
+    fn settings_from_a_controller_are_normalized() {
+        let v = normalize_settings(&json(
+            r#"{"thresholds":{"dueSoonDays":3.4,"staleDays":-1,"milestoneLagPct":250,"x":1},
+                "stages":{"In Review":"qa","Done ":"done","Weird":"nope"},
+                "testers":["Bob","bob"," ",7],"hidden":["Eve"],"hideUnassigned":true,"token":"x"}"#,
+        ))
+        .unwrap();
+        assert_eq!(v["thresholds"], json(r#"{"dueSoonDays":3}"#));
+        assert_eq!(v["stages"], json(r#"{"in review":"qa","done":"done"}"#));
+        assert_eq!(v["testers"], json(r#"["bob"]"#));
+        assert_eq!(v["hidden"], json(r#"["eve"]"#));
+        assert_eq!(v["hideUnassigned"], true);
+        assert!(v.get("token").is_none(), "unknown keys never stored");
+        assert!(normalize_settings(&json("[]")).is_none());
+    }
+
+    #[test]
+    fn a_fetch_error_is_one_bounded_line() {
+        assert_eq!(clip_error("bad\nsecond"), "bad");
+        let long = "x".repeat(MAX_ERROR_CHARS + 10);
+        assert_eq!(clip_error(&long).chars().count(), MAX_ERROR_CHARS + 1);
+    }
+
+    #[tokio::test]
+    async fn board_projects_lists_linked_boards_only() {
+        let db = crate::slack_threads::tests::memory_db().await;
+        // The boards' GitHub account is beside the point here.
+        sqlx::query("PRAGMA foreign_keys = OFF").execute(&db).await.unwrap();
+        for (id, url, m) in [("b1", "https://board/1", r#"{"deadlineFieldId":"D"}"#), ("b2", "https://board/2", "{}")] {
+            sqlx::query("INSERT INTO github_boards (id, account_id, url, title, field_mappings, created_at) VALUES (?, 'a', ?, 't', ?, 'c')")
+                .bind(id)
+                .bind(url)
+                .bind(m)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        // memory_db has p1 / p2 (no board); a third project stays without one.
+        for (id, board) in [("p1", "b1"), ("p2", "b2")] {
+            sqlx::query("UPDATE projects SET github_board_id = ? WHERE id = ?")
+                .bind(board)
+                .bind(id)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        sqlx::query("INSERT INTO projects (id, name, path, created_at) VALUES ('p3', 'p3', '/tmp/radar-p3', 'c')")
+            .execute(&db)
+            .await
+            .unwrap();
+        let mut boards = board_projects(&db).await.unwrap();
+        boards.sort_by(|a, b| a.project_id.cmp(&b.project_id));
+        assert_eq!(
+            boards,
+            vec![
+                RadarBoardWire { project_id: "p1".into(), deadline_mapped: true },
+                RadarBoardWire { project_id: "p2".into(), deadline_mapped: false },
+            ]
+        );
     }
 
     #[test]

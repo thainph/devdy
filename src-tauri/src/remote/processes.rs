@@ -207,7 +207,9 @@ async fn handle_kill(ctx: &HandlerCtx, cmd: &CmdPayload) {
         return;
     }
 
-    stop_targets(ctx, &targets).await;
+    // `force`: the desktop's Force kill (SIGKILL at once) — the same targets,
+    // so the same SEC-013 limits.
+    stop_targets(ctx, &targets, cmd.force == Some(true)).await;
 
     accept(ctx, action, None, None).await;
     command_ack(ctx, cmd, true, None).await;
@@ -292,7 +294,7 @@ async fn handle_cleanup_leftovers(ctx: &HandlerCtx, cmd: &CmdPayload) {
         .into_iter()
         .filter(|t| is_cleanup_target(t.kind, t.state))
         .collect();
-    stop_targets(ctx, &targets).await;
+    stop_targets(ctx, &targets, false).await;
 
     accept(ctx, action, None, None).await;
     // The Dashboard's toast says how many it stopped (as the desktop's does).
@@ -307,8 +309,9 @@ fn is_cleanup_target(kind: ProcKind, state: ProcState) -> bool {
 }
 
 /// Stop entries as the desktop's Stop does: a live run is cancelled first,
-/// then each process tree gets SIGTERM → grace → SIGKILL.
-async fn stop_targets(ctx: &HandlerCtx, targets: &[crate::procs::StopTarget]) {
+/// then each process tree gets SIGTERM → grace → SIGKILL (`force`: SIGKILL
+/// at once, the desktop's Force kill).
+async fn stop_targets(ctx: &HandlerCtx, targets: &[crate::procs::StopTarget], force: bool) {
     for t in targets {
         if t.kind == ProcKind::Run && t.state == ProcState::Active {
             if let Some(run_id) = &t.run_id {
@@ -323,7 +326,7 @@ async fn stop_targets(ctx: &HandlerCtx, targets: &[crate::procs::StopTarget]) {
     }
     let pids: Vec<(u32, String)> = targets.iter().flat_map(|t| t.pids.clone()).collect();
     let groups: Vec<u32> = targets.iter().flat_map(|t| t.groups.clone()).collect();
-    crate::procs::terminate(pids, groups, false, Duration::from_secs(3)).await;
+    crate::procs::terminate(pids, groups, force, Duration::from_secs(3)).await;
 }
 
 #[cfg(test)]

@@ -77,6 +77,12 @@ pub async fn set_radar_settings(
     db: tauri::State<'_, Db>,
     settings: serde_json::Value,
 ) -> Result<(), String> {
+    save_settings(db.inner(), &settings).await
+}
+
+/// Store the radar settings (`set_radar_settings`, and a Remote Control
+/// Controller's edit).
+pub async fn save_settings(db: &Db, settings: &serde_json::Value) -> Result<(), String> {
     if !settings.is_object() {
         return Err("radar settings must be an object".into());
     }
@@ -86,10 +92,25 @@ pub async fn set_radar_settings(
     )
     .bind(SETTINGS_KEY)
     .bind(settings.to_string())
-    .execute(db.inner())
+    .execute(db)
     .await
     .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// The saved radar settings (null before any were saved): a window opening
+/// takes them over its own copy, so an edit made elsewhere sticks.
+#[tauri::command]
+pub async fn get_radar_settings(db: tauri::State<'_, Db>) -> Result<serde_json::Value, String> {
+    let row: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(SETTINGS_KEY)
+        .fetch_optional(db.inner())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(row
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or(serde_json::Value::Null))
 }
 
 /// A saved board, as the radar store keeps it (`board` is the camelCase

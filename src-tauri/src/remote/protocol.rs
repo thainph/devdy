@@ -712,6 +712,15 @@ pub enum StreamPayload {
         /// Absent from older Hosts.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thresholds: Option<serde_json::Value>,
+        /// The projects the desktop radar covers: those with a linked GitHub
+        /// Project board, and whether its Deadline field is mapped
+        /// ([`FEATURE_RADAR_ACTIONS`]; absent from older Hosts).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        boards: Option<Vec<RadarBoardWire>>,
+        /// `radar_refresh`: the projects whose GitHub fetch failed (id →
+        /// message). Absent on a plain `radar_list`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        errors: Option<std::collections::BTreeMap<String, String>>,
     },
     // ---- GitHub Mentions ([`FEATURE_MENTIONS`]) ----
     /// The user's GitHub mentions from the Host's cache. Pushed on
@@ -877,6 +886,15 @@ pub struct ConductorWorkerInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity_at: Option<String>,
     pub project_id: String,
+}
+
+/// A project the Delivery Radar covers (it has a linked GitHub Project board).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RadarBoardWire {
+    pub project_id: String,
+    /// The board's Deadline field is mapped (else the radar has no deadlines
+    /// for this project and says so).
+    pub deadline_mapped: bool,
 }
 
 /// One Delivery Radar board snapshot as the Controller sees it.
@@ -1615,6 +1633,16 @@ pub const FEATURE_ITEMS_V2: &str = "items_v2";
 /// `focus_ai_cancel` (✨ Suggest, answered by a `focus_ai_result`). They are
 /// Focus actions: the client must advertise `data` and `focus`.
 pub const FEATURE_FOCUS_AI: &str = "focus_ai";
+/// What this Host advertises (no client flag needed) for the Delivery Radar
+/// beyond reading snapshots: `radar_refresh` (fetch the boards from GitHub
+/// with the projects' own accounts) and `radar_settings_set` (the radar
+/// settings, done-status rules and hidden members), and the `boards` list on
+/// the `radar` frame. Still under the client's `radar` flag.
+pub const FEATURE_RADAR_ACTIONS: &str = "radar_actions";
+
+/// What this Host advertises (no client flag needed) when `kill_process`
+/// takes `force` (SIGKILL at once, the desktop's Force kill).
+pub const FEATURE_PROCESS_FORCE: &str = "process_force";
 
 /// What this Host advertises in `session_token.host_features`: the data
 /// screens, the Inbox's `list_pending`, Always (`allow_always` /
@@ -1626,8 +1654,9 @@ pub const FEATURE_FOCUS_AI: &str = "focus_ai";
 /// actions and the richer process list), linked sessions, the mention
 /// actions, the PR inbox's reviewed-elsewhere list, the inbox settings,
 /// the Slack window parity (with its images), the Notes / Todos extras,
-/// the todo AI and the session menu / Dashboard History.
-pub const HOST_FEATURES: [&str; 29] = [
+/// the todo AI, the session menu / Dashboard History, the Delivery Radar's
+/// refresh and settings, and Force kill.
+pub const HOST_FEATURES: [&str; 31] = [
     "data",
     "inbox",
     "remember",
@@ -1657,6 +1686,8 @@ pub const HOST_FEATURES: [&str; 29] = [
     FEATURE_ITEMS_V2,
     FEATURE_FOCUS_AI,
     FEATURE_RUN_MENU,
+    FEATURE_RADAR_ACTIONS,
+    FEATURE_PROCESS_FORCE,
 ];
 
 /// Host feature: `request_history` / `open_run` accept a [`HistoryCursor`] and
@@ -2093,6 +2124,10 @@ pub struct CmdPayload {
     /// `runs_mark_unread`: the runs to mark unread (an Undo of mark-all-read).
     #[serde(default)]
     pub run_ids: Option<Vec<String>>,
+    // ---- Background processes ([`FEATURE_PROCESS_FORCE`]) ----
+    /// `kill_process`: SIGKILL at once instead of SIGTERM → grace → SIGKILL.
+    #[serde(default)]
+    pub force: Option<bool>,
 }
 
 /// The E2E handshake exchange (spec §3). Ephemeral public keys are NOT secret,
@@ -2172,7 +2207,9 @@ mod tests {
                 "slack_files",
                 "items_v2",
                 "focus_ai",
-                "run_menu"
+                "run_menu",
+                "radar_actions",
+                "process_force"
             ])
         );
     }

@@ -6,7 +6,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { CheckCheck, ChevronRight } from 'lucide-vue-next'
 import { Button, Input, Modal, ToggleSwitch } from '@/components/ui'
-import { useDeliveryRadarStore } from '@/stores/deliveryRadar'
+import { useRadarSettings } from './radarSettingsPort'
 
 const props = defineProps<{
   open: boolean
@@ -17,7 +17,7 @@ const props = defineProps<{
 const emit = defineEmits<{ close: [], doneRules: [] }>()
 
 const { t } = useI18n()
-const store = useDeliveryRadarStore()
+const store = useRadarSettings()
 
 const memberQuery = ref('')
 // Followed people first, hidden ones after; unassigned last.

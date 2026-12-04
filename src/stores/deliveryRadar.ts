@@ -1,6 +1,10 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
+import { listen } from '@tauri-apps/api/event'
 import { invoke } from '@/lib/tauri'
+import {
+  assigneesOf, normalizeStages, normalizeTesters, roleIn, statusOptionsOf, withHidden, type StatusOptionInfo,
+} from '@/lib/radarSettings'
 import {
   DEFAULT_THRESHOLDS, type DoneRules, type RadarIssue, type RadarMilestoneGroup, type RadarRole, type RadarStage,
   type RadarThresholds, type StageMap,
@@ -17,14 +21,7 @@ interface MilestoneBoard {
   statusOptions?: { name: string, color: string | null }[]
 }
 
-export interface StatusOptionInfo {
-  name: string
-  color: string | null
-  /** Open issues currently in this status. */
-  count: number
-  /** Projects whose board has this status. */
-  projectIds: string[]
-}
+export type { StatusOptionInfo }
 
 export interface ProjectBoardState {
   board: MilestoneBoard
@@ -144,15 +141,41 @@ export const useDeliveryRadarStore = defineStore('deliveryRadar', () => {
   const hiddenLogins = computed(() => hidden.value.filter((l): l is string => l !== null))
   const hideUnassigned = computed(() => hidden.value.includes(null))
   // Mirrored to the app DB so the built-in MCP radar tools classify the same way.
-  watch(
-    [thresholds, stages, testers, hiddenLogins, hideUnassigned],
-    ([t, s, l, h, u]) => {
-      invoke('set_radar_settings', {
-        settings: { thresholds: t, stages: s, testers: l, hidden: h, hideUnassigned: u },
-      }).catch(() => {})
-    },
-    { deep: true, immediate: true },
-  )
+  // The DB copy is also where a Remote Control edit lands: a window opening
+  // takes it over its own (older) copy first, then follows later edits
+  // (`radar:settings-changed`), so the mirror never writes a stale copy back.
+  let mirroring = false
+  function mirror() {
+    if (!mirroring) return
+    invoke('set_radar_settings', {
+      settings: {
+        thresholds: thresholds.value, stages: stages.value, testers: testers.value,
+        hidden: hiddenLogins.value, hideUnassigned: hideUnassigned.value,
+      },
+    }).catch(() => {})
+  }
+  watch([thresholds, stages, testers, hiddenLogins, hideUnassigned], mirror, { deep: true })
+
+  /** Take settings saved elsewhere (`{thresholds, stages, testers, hidden, hideUnassigned}`). */
+  function applySaved(raw: unknown) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return
+    const v = raw as Record<string, unknown>
+    if (v.thresholds && typeof v.thresholds === 'object') thresholds.value = { ...DEFAULT_THRESHOLDS, ...(v.thresholds as Partial<RadarThresholds>) }
+    if (v.stages && typeof v.stages === 'object' && !Array.isArray(v.stages)) stages.value = { ...(v.stages as StageMap) }
+    if (Array.isArray(v.testers)) testers.value = v.testers.filter((l): l is string => typeof l === 'string')
+    if (Array.isArray(v.hidden)) {
+      const logins = v.hidden.filter((l): l is string => typeof l === 'string')
+      hidden.value = v.hideUnassigned === true ? [...logins, null] : logins
+    }
+  }
+  invoke<unknown>('get_radar_settings')
+    .then(applySaved)
+    .catch(() => {}) // outside the Tauri shell / an older backend: this window's copy
+    .finally(() => {
+      mirroring = true
+      mirror()
+    })
+  listen<unknown>('radar:settings-changed', (e) => applySaved(e.payload)).catch(() => {})
 
   const doneRules = computed<DoneRules>(() => ({
     stages: stages.value, testers: testers.value, hidden: hiddenLogins.value, hideUnassigned: hideUnassigned.value,
@@ -160,13 +183,11 @@ export const useDeliveryRadarStore = defineStore('deliveryRadar', () => {
 
   /** Overrides keyed by status name; anything not listed falls back to the default. */
   function setStages(next: Record<string, RadarStage>) {
-    const out: StageMap = {}
-    for (const [name, stage] of Object.entries(next)) out[name.trim().toLowerCase()] = stage
-    stages.value = out
+    stages.value = normalizeStages(next)
   }
 
   function roleOf(login: string): RadarRole {
-    return testers.value.includes(login.toLowerCase()) ? 'tester' : 'dev'
+    return roleIn(testers.value, login)
   }
 
   /** Is this login (`null` = unassigned issues) left out of the radar? */
@@ -175,57 +196,27 @@ export const useDeliveryRadarStore = defineStore('deliveryRadar', () => {
   }
 
   function setHidden(login: string | null, off: boolean) {
-    const id = login === null ? null : login.toLowerCase()
-    const rest = hidden.value.filter((l) => l !== id)
-    hidden.value = off ? [...rest, id] : rest
+    hidden.value = withHidden(hidden.value, login, off)
   }
 
   function setTesters(logins: string[]) {
-    testers.value = [...new Set(logins.map((l) => l.toLowerCase()))].sort()
+    testers.value = normalizeTesters(logins)
   }
+
+  const boardsById = computed(() => {
+    const out: Record<string, MilestoneBoard> = {}
+    for (const [id, st] of Object.entries(boards.value)) out[id] = st.board
+    return out
+  })
 
   /** Every assignee seen on the given projects' issues (for the role picker). */
   function assigneesFor(projectIds: string[]): string[] {
-    const byKey = new Map<string, string>()
-    for (const id of projectIds) {
-      for (const g of boards.value[id]?.board.milestones ?? []) {
-        for (const i of g.issues) for (const a of i.assignees) byKey.set(a.toLowerCase(), a)
-      }
-    }
-    return [...byKey.values()].sort((a, b) => a.localeCompare(b))
+    return assigneesOf(boardsById.value, projectIds)
   }
 
-  /**
-   * The Status options of the projects' boards merged by name (case-insensitive),
-   * in board order, plus any status seen on their issues (renamed / removed columns).
-   */
+  /** The projects' board statuses merged by name (lib/radarSettings `statusOptionsOf`). */
   function statusOptionsFor(projectIds: string[]): StatusOptionInfo[] {
-    const byKey = new Map<string, StatusOptionInfo>()
-    const add = (projectId: string, name: string, color: string | null) => {
-      let info = byKey.get(name.toLowerCase())
-      if (!info) {
-        info = { name, color, count: 0, projectIds: [] }
-        byKey.set(name.toLowerCase(), info)
-      }
-      if (!info.color) info.color = color
-      if (!info.projectIds.includes(projectId)) info.projectIds.push(projectId)
-      return info
-    }
-    for (const id of projectIds) {
-      const board = boards.value[id]?.board
-      for (const o of board?.statusOptions ?? []) {
-        // Snapshots from before colours were returned hold plain names.
-        const opt = typeof o === 'string' ? { name: o as string, color: null } : o
-        add(id, opt.name, opt.color)
-      }
-      for (const g of board?.milestones ?? []) {
-        for (const i of g.issues) {
-          const name = i.status?.trim()
-          if (name) add(id, name, i.statusColor).count++
-        }
-      }
-    }
-    return [...byKey.values()]
+    return statusOptionsOf(boardsById.value, projectIds)
   }
 
   function setLoading(projectId: string, on: boolean) {

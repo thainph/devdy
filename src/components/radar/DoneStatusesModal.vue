@@ -9,13 +9,14 @@ import { useI18n } from 'vue-i18n'
 import { Button, Modal, SegmentedControl } from '@/components/ui'
 import PrAvatar from '@/components/prInbox/PrAvatar.vue'
 import { RADAR_STAGES, defaultStage, statusDotClass, type RadarStage } from '@/lib/deliveryRadar'
-import { useDeliveryRadarStore, type StatusOptionInfo } from '@/stores/deliveryRadar'
+import { useRadarSettings } from './radarSettingsPort'
+import type { StatusOptionInfo } from '@/lib/radarSettings'
 
 const props = defineProps<{ open: boolean, projects: { id: string, name: string }[] }>()
 const emit = defineEmits<{ close: [] }>()
 
 const { t } = useI18n()
-const store = useDeliveryRadarStore()
+const store = useRadarSettings()
 
 const options = ref<StatusOptionInfo[]>([])
 /** Stage picked per lowercased status name (only the ones differing from the default are saved). */

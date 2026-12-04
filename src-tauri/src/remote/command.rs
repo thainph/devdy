@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 102] = [
+pub const ALLOW_LIST: [&str; 104] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -103,6 +103,10 @@ pub const ALLOW_LIST: [&str; 102] = [
     "handoff_run",
     // Delivery Radar snapshot list; refused unless the client advertised `radar`.
     "radar_list",
+    // Fetch the boards from GitHub / save the radar settings (host feature
+    // `radar_actions`, still under the client's `radar` flag).
+    "radar_refresh",
+    "radar_settings_set",
     // GitHub mentions; refused unless the client advertised `mentions` (see MENTION_ACTIONS).
     "mentions_list",
     "mentions_refresh",
@@ -329,7 +333,7 @@ pub fn handoff_action_permitted(action: &str, handoff_enabled: bool) -> bool {
 
 /// The Delivery Radar actions: allow-listed, but only for a Controller that
 /// advertised [`crate::remote::protocol::FEATURE_RADAR`].
-pub const RADAR_ACTIONS: [&str; 1] = ["radar_list"];
+pub const RADAR_ACTIONS: [&str; 3] = ["radar_list", "radar_refresh", "radar_settings_set"];
 
 /// Whether `action` is one of the [`RADAR_ACTIONS`].
 pub fn is_radar_action(action: &str) -> bool {
