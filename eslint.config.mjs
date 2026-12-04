@@ -6,7 +6,7 @@ import {
 } from '@vue/eslint-config-typescript'
 import skipFormatting from '@vue/eslint-config-prettier/skip-formatting'
 
-const SHARED_DIRS = 'shell,run,dashboard,inbox,prInbox,githubMentions,slack,items,listDetail,radar,processes,sidePanels'
+const SHARED_DIRS = 'shell,run,dashboard,inbox,prInbox,githubMentions,slack,items,listDetail,radar,processes,sidePanels,projects'
 const SHARED_FILES = [
   `src/components/{${SHARED_DIRS}}/**`,
   'src/components/{StreamLog,PermissionPrompt,PermissionStackView,WorkspaceTab}.vue',

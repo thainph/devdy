@@ -26,6 +26,7 @@
 @source "../components/radar";
 @source "../components/processes";
 @source "../components/sidePanels";
+@source "../components/projects";
 @source "../components/PermissionPrompt.vue";
 @source "../components/WorkspaceTab.vue";
 @import "../assets/base.css";

@@ -12,9 +12,12 @@ import { useAzureAccountsStore } from '@/stores/azureAccounts'
 import { open } from '@tauri-apps/plugin-dialog'
 import { invoke } from '@/lib/tauri'
 import { parseRepoUrl, repoKey } from '@/lib/repoUrl'
-import { foldText } from '@/lib/controllerProjectScope'
-import { Plus, FolderOpen, GitBranch, Github, Gitlab, Trash2, AlertTriangle, SquareTerminal, Code2, Settings, HardDrive, Cloud, CloudCog, Radar, GripVertical, SearchX } from 'lucide-vue-next'
-import { Button, Input, Badge, Modal, Card, PageHeader, PageHeaderButton, PageHeaderSearch, Banner } from '@/components/ui'
+import { buildProjectChips, searchProjects, type ProjectCardChip } from '@/lib/projectCards'
+import { Plus, FolderOpen, GitBranch, Github, Gitlab, Trash2, AlertTriangle, SquareTerminal, Code2, Settings, Radar } from 'lucide-vue-next'
+import { Button, Input, Badge, Modal, PageHeader, PageHeaderButton, PageHeaderSearch, Banner } from '@/components/ui'
+import ProjectCard from '@/components/projects/ProjectCard.vue'
+import ProjectsEmpty from '@/components/projects/ProjectsEmpty.vue'
+import ProjectsNoMatch from '@/components/projects/ProjectsNoMatch.vue'
 import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
 import { useDragSort } from '@/composables/useDragSort'
@@ -56,8 +59,6 @@ function azureAccount(accountId: string | null) {
 
 // Mapped VPS servers per project (project_servers has no bulk endpoint, so we
 // fan out list_project_servers once after the projects load).
-const MAX_SERVER_CHIPS = 2
-type SrvTone = 'success' | 'error' | 'neutral'
 const projectServers = ref<Record<string, ProjectServer[]>>({})
 async function loadProjectServers() {
   const entries = await Promise.all(
@@ -72,30 +73,31 @@ async function loadProjectServers() {
   projectServers.value = Object.fromEntries(entries)
 }
 
-// Decorate each project's servers into header-style chips (tone by status,
-// collapsing the overflow into a single "+N").
+// Each card's footer chips: default git / cloud accounts (+N other enabled) and
+// the mapped servers, toned by status (lib/projectCards).
 const projectChips = computed(() => {
-  const map: Record<string, {
-    visible: { key: string; label: string; tone: SrvTone; title: string }[]
-    hiddenCount: number
-    hiddenTitle: string
-  }> = {}
+  const map: Record<string, ProjectCardChip[]> = {}
   for (const p of store.projects) {
-    const chips = (projectServers.value[p.id] ?? []).map((s) => {
-      const tone: SrvTone = s.status === 'online' ? 'success' : s.status === 'offline' ? 'error' : 'neutral'
-      const status = s.status ? ` · ${s.status}` : ''
-      return {
+    const aws = awsAccount(p.aws_account_id)
+    const azure = azureAccount(p.azure_account_id)
+    map[p.id] = buildProjectChips({
+      github: p.github_account_id ? { label: accountLabel(p.github_account_id), count: p.github_account_ids.length } : null,
+      gitlab: p.gitlab_account_id ? { label: gitlabAccountLabel(p.gitlab_account_id), count: p.gitlab_account_ids.length } : null,
+      servers: (projectServers.value[p.id] ?? []).map((s) => ({
         key: `${s.id}-${s.role}`,
         label: s.label,
-        tone,
-        title: `${s.role}: ${s.username}@${s.host}:${s.port}${status}`,
-      }
-    })
-    map[p.id] = {
-      visible: chips.slice(0, MAX_SERVER_CHIPS),
-      hiddenCount: Math.max(0, chips.length - MAX_SERVER_CHIPS),
-      hiddenTitle: chips.slice(MAX_SERVER_CHIPS).map((c) => c.label).join('\n'),
-    }
+        status: s.status,
+        title: `${s.role}: ${s.username}@${s.host}:${s.port}${s.status ? ` · ${s.status}` : ''}`,
+      })),
+      aws: aws ? { label: aws.label, count: p.aws_account_ids.length, title: t('projects.awsChipTitle', { label: aws.label, region: aws.region }) } : null,
+      azure: azure
+        ? {
+            label: azure.label,
+            count: p.azure_account_ids.length,
+            title: t('projects.azureChipTitle', { label: azure.label, subscription: azure.subscription_name ?? azure.subscription_id ?? '—' }),
+          }
+        : null,
+    }, t('projects.unknownAccount'))
   }
   return map
 })
@@ -105,12 +107,7 @@ const projectChips = computed(() => {
 const search = ref('')
 const searching = computed(() => search.value.trim() !== '')
 // Keep each project's index in store.projects — drag & drop works on those.
-const visibleProjects = computed(() => {
-  const q = foldText(search.value.trim())
-  return store.projects
-    .map((project, index) => ({ project, index }))
-    .filter(({ project }) => !q || foldText(project.name).includes(q))
-})
+const visibleProjects = computed(() => searchProjects(store.projects, search.value))
 
 // --- Drag & drop reorder ------------------------------------------------------
 // Only the grip handle starts a drag — the card itself is a big click target
@@ -330,142 +327,40 @@ async function handleOpenInFolder(project: { path: string }) {
         {{ store.error }}
       </Banner>
 
-      <div v-else-if="store.projects.length === 0" class="flex flex-col items-center justify-center h-full min-h-80 text-center">
-        <div class="flex h-12 w-12 items-center justify-center rounded-xl bg-muted mb-4">
-          <FolderOpen class="h-6 w-6 text-muted-foreground" :stroke-width="1.5" />
-        </div>
-        <p class="text-sm font-medium">{{ t('projects.emptyTitle') }}</p>
-        <p class="text-xs text-muted-foreground mt-1 max-w-50">{{ t('projects.emptyHint') }}</p>
-        <Button
-          class="mt-4"
-          @click="handleAdd"
-        >
-          <Plus class="h-3.5 w-3.5" :stroke-width="2" />
-          {{ t('projects.addProject') }}
-        </Button>
-      </div>
+      <ProjectsEmpty
+        v-else-if="store.projects.length === 0"
+        :title="t('projects.emptyTitle')"
+        :hint="t('projects.emptyHint')"
+      >
+        <template #action>
+          <Button
+            class="mt-4"
+            @click="handleAdd"
+          >
+            <Plus class="h-3.5 w-3.5" :stroke-width="2" />
+            {{ t('projects.addProject') }}
+          </Button>
+        </template>
+      </ProjectsEmpty>
 
       <template v-else>
-      <div
-        v-if="visibleProjects.length === 0"
-        class="flex items-center gap-2 rounded-lg border border-dashed border-border/60 px-3 py-3 text-xs text-muted-foreground"
-      >
-        <SearchX class="h-4 w-4 shrink-0" :stroke-width="1.75" />
-        <span>{{ t('projects.noMatch') }}</span>
-        <span class="text-subtle-foreground">·</span>
-        <button type="button" class="font-medium text-primary hover:underline cursor-pointer" @click="search = ''">
-          {{ t('projects.clearSearch') }}
-        </button>
-      </div>
+      <ProjectsNoMatch v-if="visibleProjects.length === 0" @clear="search = ''" />
 
       <div v-else ref="gridRef" class="grid grid-cols-1 @[36rem]/screen:grid-cols-2 @[80rem]/screen:grid-cols-3 gap-3">
-        <Card
+        <ProjectCard
           v-for="{ project, index } in visibleProjects"
           :key="project.id"
           :data-drag-index="index"
-          class="group relative flex flex-col cursor-pointer hover:border-primary/40 hover:shadow-[0_1px_3px_0_rgb(0_0_0/0.08)]"
-          :class="dragFrom === index
-            ? 'shadow-xl ring-1 ring-primary/40 cursor-grabbing'
-            : 'transition-all duration-150 hover:-translate-y-0.5'"
+          :name="project.name"
+          :path="project.path"
+          :chips="projectChips[project.id] ?? []"
+          :reorderable="!searching"
+          :dragging="dragFrom === index"
           :style="cardStyle(index)"
-          body-class="flex flex-col flex-1 p-4"
-          @click="onCardClick(project.id)"
+          @open="onCardClick(project.id)"
+          @grip="startDrag(index, $event)"
         >
-          <!-- hover accent line -->
-          <span class="absolute inset-x-0 top-0 h-0.5 origin-left scale-x-0 bg-linear-to-r from-primary to-primary/30 transition-transform duration-200 group-hover:scale-x-100" />
-
-          <!-- Drag handle: appears on hover, starts a pointer-based reorder.
-               Hidden while searching — reordering a filtered subset is ambiguous. -->
-          <button
-            v-if="!searching"
-            class="absolute top-1.5 right-1.5 z-10 flex h-6 w-6 items-center justify-center rounded-md text-subtle-foreground hover:text-foreground hover:bg-accent group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-all cursor-grab active:cursor-grabbing touch-none"
-            :class="dragFrom === index ? 'opacity-100 text-foreground' : 'opacity-0'"
-            :title="t('projects.dragToReorder')"
-            :aria-label="t('projects.dragToReorder')"
-            @click.stop
-            @pointerdown="startDrag(index, $event)"
-          >
-            <GripVertical class="h-4 w-4" :stroke-width="2" />
-          </button>
-
-          <!-- Icon + name/path -->
-          <div class="flex items-start gap-3 mb-3">
-            <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 border border-primary/15 text-primary transition-colors group-hover:bg-primary/15 group-hover:border-primary/25">
-              <FolderOpen class="h-4.5 w-4.5" :stroke-width="1.75" />
-            </div>
-            <div class="min-w-0 flex-1">
-              <div class="flex items-center gap-1.5">
-                <!-- Keyboard entry to the card: its click bubbles to the Card's handler. -->
-                <button type="button" class="min-w-0 truncate rounded-sm text-left text-sm font-semibold leading-tight cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-ring">{{ project.name }}</button>
-              </div>
-              <p class="text-xs text-muted-foreground mt-1 line-clamp-2 leading-relaxed font-mono break-all">{{ project.path }}</p>
-            </div>
-          </div>
-
-          <!-- Footer -->
-          <div class="flex items-start justify-between gap-2 pt-2.5 border-t border-border/60 mt-auto">
-            <div class="flex items-center gap-1.5 flex-wrap min-w-0">
-              <Badge v-if="project.github_account_id" tone="info" class="max-w-[9rem]">
-                <Github class="h-2.5 w-2.5 shrink-0" :stroke-width="2" />
-                <span class="truncate">{{ accountLabel(project.github_account_id) }}</span>
-                <span v-if="project.github_account_ids.length > 1" class="shrink-0 opacity-70">+{{ project.github_account_ids.length - 1 }}</span>
-              </Badge>
-              <Badge v-if="project.gitlab_account_id" tone="warning" class="max-w-[9rem]">
-                <Gitlab class="h-2.5 w-2.5 shrink-0" :stroke-width="2" />
-                <span class="truncate">{{ gitlabAccountLabel(project.gitlab_account_id) }}</span>
-                <span v-if="project.gitlab_account_ids.length > 1" class="shrink-0 opacity-70">+{{ project.gitlab_account_ids.length - 1 }}</span>
-              </Badge>
-              <!-- Mapped VPS servers (tone by connection status). -->
-              <Badge
-                v-for="chip in projectChips[project.id]?.visible"
-                :key="chip.key"
-                :tone="chip.tone"
-                :title="chip.title"
-                class="max-w-[9rem]"
-              >
-                <HardDrive class="h-2.5 w-2.5 shrink-0" :stroke-width="2" />
-                <span class="truncate">{{ chip.label }}</span>
-              </Badge>
-              <Badge
-                v-if="projectChips[project.id]?.hiddenCount"
-                tone="neutral"
-                :title="projectChips[project.id]?.hiddenTitle"
-              >
-                <HardDrive class="h-2.5 w-2.5" :stroke-width="2" />
-                +{{ projectChips[project.id].hiddenCount }}
-              </Badge>
-              <!-- Default AWS account (+N other enabled). -->
-              <Badge
-                v-if="awsAccount(project.aws_account_id)"
-                tone="primary"
-                class="max-w-[9rem]"
-                :title="t('projects.awsChipTitle', { label: awsAccount(project.aws_account_id)!.label, region: awsAccount(project.aws_account_id)!.region })"
-              >
-                <Cloud class="h-2.5 w-2.5 shrink-0" :stroke-width="2" />
-                <span class="truncate">{{ awsAccount(project.aws_account_id)!.label }}</span>
-                <span v-if="project.aws_account_ids.length > 1" class="shrink-0 opacity-70">+{{ project.aws_account_ids.length - 1 }}</span>
-              </Badge>
-              <!-- Default Azure account (+N other enabled). -->
-              <Badge
-                v-if="azureAccount(project.azure_account_id)"
-                tone="primary"
-                class="max-w-[9rem]"
-                :title="t('projects.azureChipTitle', {
-                  label: azureAccount(project.azure_account_id)!.label,
-                  subscription: azureAccount(project.azure_account_id)!.subscription_name
-                    ?? azureAccount(project.azure_account_id)!.subscription_id ?? '—',
-                })"
-              >
-                <CloudCog class="h-2.5 w-2.5 shrink-0" :stroke-width="2" />
-                <span class="truncate">{{ azureAccount(project.azure_account_id)!.label }}</span>
-                <span v-if="project.azure_account_ids.length > 1" class="shrink-0 opacity-70">+{{ project.azure_account_ids.length - 1 }}</span>
-              </Badge>
-            </div>
-            <!-- Actions on hover: grouped into a segmented toolbar for a crisper, cohesive look -->
-            <div
-              class="flex items-center gap-0.5 rounded-lg border border-border/70 bg-card/80 p-0.5 shadow-sm opacity-0 translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 group-focus-within:opacity-100 group-focus-within:translate-x-0 transition-all duration-150"
-              @click.stop
-            >
+          <template #actions>
               <Button
                 variant="ghost"
                 size="icon-sm"
@@ -521,9 +416,8 @@ async function handleOpenInFolder(project: { path: string }) {
               >
                 <Trash2 class="h-3.5 w-3.5" :stroke-width="1.75" />
               </Button>
-            </div>
-          </div>
-        </Card>
+          </template>
+        </ProjectCard>
       </div>
       </template>
     </div>
