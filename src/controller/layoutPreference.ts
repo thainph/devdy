@@ -26,6 +26,16 @@ export function readLayoutChoice(): LayoutChoice {
   }
 }
 
+/**
+ * Whether the desktop layout shows: `desktop` always, `phone` never, `auto`
+ * when the window is wide enough (≥1024px, `wide`).
+ */
+export function showsDesktopLayout(choice: LayoutChoice, wide: boolean): boolean {
+  if (choice === 'desktop') return true
+  if (choice === 'phone') return false
+  return wide
+}
+
 /** Persist a layout choice to localStorage. */
 export function saveLayoutChoice(choice: LayoutChoice): void {
   try {
@@ -36,5 +46,6 @@ export function saveLayoutChoice(choice: LayoutChoice): void {
   }
 }
 
-/** Provided by Root.vue, injected by SettingsPane to change the layout. */
+/** Provided by Root.vue, injected by SettingsPane (and the phone's Setting menu,
+ * which offers the way back from a forced phone layout) to change the layout. */
 export const LAYOUT_CHOICE_KEY: InjectionKey<Ref<LayoutChoice>> = Symbol('controller-layout-choice')

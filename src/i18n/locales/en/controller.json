@@ -377,7 +377,9 @@
   "settingsMenu": {
     "project": "Project",
     "device": "This device",
-    "projectRow": "Project"
+    "projectRow": "Project",
+    "layoutUseAuto": "Use the automatic layout",
+    "layoutPhone": "Phone"
   },
   "push": {
     "title": "Notifications",

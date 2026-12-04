@@ -7,13 +7,14 @@
  * and notifications, and the connection
  * itself (Refresh re-fetches every tab, Disconnect).
  */
-import { computed, ref, type Component } from 'vue'
+import { computed, inject, ref, type Component } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   Bell,
   BellOff,
   ChevronRight,
   FolderOpen,
+  Layout,
   LogOut,
   Palette,
   Plug,
@@ -27,6 +28,7 @@ import {
 import { FOLLOW_HOST } from '@/lib/controllerAppearance'
 import { appearanceOverride } from '../appearance'
 import type { ProjectInfo, ProjectTogglesKind } from '../protocol'
+import { LAYOUT_CHOICE_KEY } from '../layoutPreference'
 import type { SettingsPage, ToggleGroup } from '../settingsMenu'
 
 const props = defineProps<{
@@ -91,6 +93,14 @@ const row =
   'flex w-full cursor-pointer items-center gap-2.5 px-3 py-2.5 border-b border-border/60 last:border-b-0 text-left text-sm font-medium'
 
 const confirmingDisconnect = ref(false)
+
+// A browser forced onto the phone layout (desktop Settings → Layout → Phone, or
+// `?layout=phone`) gets its way back here; the auto layout shows no row.
+const layoutChoice = inject(LAYOUT_CHOICE_KEY, null)
+const phoneForced = computed(() => layoutChoice?.value === 'phone')
+function useAutoLayout(): void {
+  if (layoutChoice) layoutChoice.value = 'auto'
+}
 </script>
 
 <template>
@@ -143,6 +153,11 @@ const confirmingDisconnect = ref(false)
           {{ pushOn ? t('controller.push.statusOn') : t('controller.push.statusOff') }}
         </span>
         <ChevronRight class="h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="2" />
+      </button>
+      <button v-if="phoneForced" type="button" :class="row" data-testid="layout-use-auto" @click="useAutoLayout">
+        <Layout class="h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="2" />
+        <span class="min-w-0 flex-1 truncate">{{ t('controller.settingsMenu.layoutUseAuto') }}</span>
+        <span class="shrink-0 text-xs text-muted-foreground">{{ t('controller.settingsMenu.layoutPhone') }}</span>
       </button>
     </div>
 

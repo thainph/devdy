@@ -12,7 +12,7 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, provide, ref, watch, watchEffect } from 'vue'
 import PhoneApp from './App.vue'
 import { CONTROLLER_SESSION_KEY, createControllerSession } from './session'
-import { LAYOUT_CHOICE_KEY, readLayoutChoice, saveLayoutChoice, type LayoutChoice } from './layoutPreference'
+import { LAYOUT_CHOICE_KEY, readLayoutChoice, saveLayoutChoice, showsDesktopLayout, type LayoutChoice } from './layoutPreference'
 
 /** The narrowest viewport that gets the desktop layout in auto mode. */
 const DESKTOP_MIN_WIDTH = 1024
@@ -33,10 +33,7 @@ const onWidth = (): void => { isWide.value = wideQuery.matches }
 wideQuery.addEventListener('change', onWidth)
 
 /** True when the desktop layout should be shown. */
-const wide = computed<boolean>(() => {
-  if (choiceRef.value === 'phone') return false
-  return isWide.value
-})
+const wide = computed<boolean>(() => showsDesktopLayout(choiceRef.value, isWide.value))
 
 // Layout root classes on <html>, so each layout's global rules stay its own.
 watchEffect(() => {

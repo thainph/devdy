@@ -377,7 +377,9 @@
   "settingsMenu": {
     "project": "Dự án",
     "device": "Thiết bị này",
-    "projectRow": "Project"
+    "projectRow": "Project",
+    "layoutUseAuto": "Dùng bố cục tự động",
+    "layoutPhone": "Điện thoại"
   },
   "push": {
     "title": "Thông báo",
