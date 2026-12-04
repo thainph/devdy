@@ -33,6 +33,18 @@ test('crossing 1024px swaps the layout and keeps the one connection', async ({ p
   expect(await connections(page)).toBe(1)
 })
 
+test("switching to the desktop layout drops the phone's Back layers", async ({ page }) => {
+  await prepare(page, { token: true })
+  await page.setViewportSize(PHONE)
+  await page.goto('/controller.html?fixture=default&layout=desktop')
+  await page.getByText('Fix the login redirect').first().click()
+  await expect(page.getByText('I found the problem').first()).toBeVisible()
+  expect(await page.evaluate(() => (history.state as { navLayer?: string } | null)?.navLayer)).toBe('run')
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await expect(shell(page)).toBeVisible()
+  await expect.poll(() => page.evaluate(() => (history.state as { navLayer?: string } | null)?.navLayer ?? null)).toBeNull()
+})
+
 test('without the opt-in a wide window keeps the phone layout', async ({ page }) => {
   await prepare(page, { token: true })
   await page.setViewportSize({ width: 1440, height: 900 })

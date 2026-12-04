@@ -6,6 +6,10 @@
  *
  * The left pane is the current tab (a project/session, a surface or a web page);
  * while split, the right pane is the store's right-hand tab.
+ *
+ * Create it only once paired (DesktopSession.vue): before that the hash may
+ * hold a pairing link that the session's boot must read. Even then a hash that
+ * is not a route is never rewritten until the user navigates.
  */
 import { computed, defineAsyncComponent, inject, markRaw, ref, type Component, type ComputedRef, type InjectionKey, type Ref } from 'vue'
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
@@ -13,6 +17,7 @@ import type { SurfaceKind, SurfaceParams } from '@/lib/surfaces'
 import type { PaneSide } from '@/lib/workspaceState'
 import {
   DEFAULT_SURFACE,
+  isRouteOrEmptyHash,
   paneKeyOf,
   parseSurfaceHash,
   refForEntry,
@@ -38,7 +43,8 @@ export interface SurfaceRouter {
   /** Show `ref` in a pane (default: the left one). */
   open: (ref: SurfaceRef, pane?: PaneSide) => void
   /** Show a session in its project tab (left pane). `projectId` is looked up
-   * from the run list when not given. */
+   * when not given (see `createSurfaceRouter`); a session without a known
+   * project shows on its own (`#/run/<id>`, no tab). */
   openSession: (runId: string, projectId?: string) => void
   /** Show a surface or web page (left pane). */
   openSurface: (kind: SurfaceKind | WebPageKind, params?: SurfaceParams) => void
@@ -73,12 +79,13 @@ function isWebPage(kind: string): kind is WebPageKind {
   return kind in WEB_PAGE_PATHS
 }
 
-/** `projectOf`: a run's project, from the session's run list. */
+/** `projectOf`: a run's project (the run list, else its conductor's). */
 export function createSurfaceRouter(projectOf: (runId: string) => string | undefined): SurfaceRouter {
   const tabs = useWorkspaceTabsStore()
 
   /** Put the ref's tab in the strip (idempotent) and return its key. */
   function register(r: SurfaceRef): string {
+    if (r.kind === 'run') return surfaceRefKey(r)
     if (r.kind === 'project') tabs.open(r.projectId, r.runId)
     else if (r.kind === 'surface') tabs.openSurface(r.surface, r.params)
     else tabs.openPage(WEB_PAGE_PATHS[r.page])
@@ -88,14 +95,17 @@ export function createSurfaceRouter(projectOf: (runId: string) => string | undef
   const initial = parseSurfaceHash(window.location.hash) ?? DEFAULT_SURFACE
   register(initial)
   const left = ref<SurfaceRef>(initial)
-  writeHash(initial, true)
+  // A pairing link (or anything else that is not a route) stays as it is.
+  if (isRouteOrEmptyHash(window.location.hash)) writeHash(initial, true)
 
   function writeHash(r: SurfaceRef, replace: boolean): void {
     const hash = surfaceHash(r)
     if (window.location.hash === hash) return
     const url = `${window.location.pathname}${window.location.search}${hash}`
-    if (replace) history.replaceState(history.state, '', url)
-    else history.pushState(history.state, '', url)
+    // Our own entry state (never one inherited from the phone's Back layers).
+    const state = { surface: hash }
+    if (replace) history.replaceState(state, '', url)
+    else history.pushState(state, '', url)
   }
 
   function open(r: SurfaceRef, pane: PaneSide = 'left'): void {
@@ -136,7 +146,7 @@ export function createSurfaceRouter(projectOf: (runId: string) => string | undef
     open,
     openSession(runId, projectId) {
       const pid = projectId ?? projectOf(runId)
-      if (pid) open({ kind: 'project', projectId: pid, runId })
+      open(pid ? { kind: 'project', projectId: pid, runId } : { kind: 'run', runId })
     },
     openSurface(kind, params = {}) {
       open(isWebPage(kind) ? { kind: 'page', page: kind } : { kind: 'surface', surface: kind, params })

@@ -4,7 +4,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   DEFAULT_SURFACE,
+  isRouteOrEmptyHash,
   paneKeyOf,
+  runIdOf,
   parseSurfaceHash,
   refForEntry,
   sameSurface,
@@ -75,4 +77,25 @@ test('pane keys and sameness', () => {
   assert.ok(sameSurface({ kind: 'page', page: 'dashboard' }, DEFAULT_SURFACE))
   assert.ok(!sameSurface({ kind: 'project', projectId: 'p', runId: 'a' }, { kind: 'project', projectId: 'p', runId: 'b' }))
   assert.ok(sameSurface(null, null))
+})
+
+test('a session without a project has its own route and no tab', () => {
+  const ref = { kind: 'run', runId: 'w/1' }
+  assert.equal(surfaceHash(ref), '#/run/w%2F1')
+  assert.deepEqual(parseSurfaceHash('#/run/w%2F1'), ref)
+  assert.equal(parseSurfaceHash('#/run/'), null)
+  assert.equal(parseSurfaceHash('#/run/a/b'), null)
+  assert.equal(paneKeyOf(ref), 'run')
+  assert.equal(surfaceRefKey(ref), 'run:w/1')
+  assert.equal(runIdOf(ref), 'w/1')
+  assert.equal(runIdOf({ kind: 'project', projectId: 'p', runId: 'r' }), 'r')
+  assert.equal(runIdOf(DEFAULT_SURFACE), null)
+})
+
+test('only empty or route hashes may be rewritten', () => {
+  assert.ok(isRouteOrEmptyHash(''))
+  assert.ok(isRouteOrEmptyHash('#'))
+  assert.ok(isRouteOrEmptyHash('#/dashboard'))
+  assert.ok(!isRouteOrEmptyHash('#relay_url=wss%3A%2F%2Fx&run_id=r'))
+  assert.ok(!isRouteOrEmptyHash('#/nope'))
 })

@@ -4,6 +4,7 @@
 //   #/dashboard  #/processes  #/projects  #/settings       web pages
 //   #/pr-inbox   #/github-mentions  #/slack?id=…  …        surfaces (lib/surfaces)
 //   #/p/<projectId>   #/p/<projectId>/run/<runId>          a project tab / session
+//   #/run/<runId>                                         a session whose project is unknown
 // Anything else (a pairing link in the hash, an empty hash) is not a route.
 //
 // Pure logic only — no Vue / router / Tauri imports — so it is unit-tested
@@ -28,6 +29,8 @@ export type SurfaceRef =
   | { kind: 'project'; projectId: string; runId: string | null }
   | { kind: 'surface'; surface: SurfaceKind; params: SurfaceParams }
   | { kind: 'page'; page: WebPageKind }
+  /** A session whose project is not known (no project tab to put it in). */
+  | { kind: 'run'; runId: string }
 
 /** The pane registry key a ref renders with (C/desktop/panes.ts). */
 export type PaneKey = 'run' | SurfaceKind | WebPageKind
@@ -36,7 +39,7 @@ export type PaneKey = 'run' | SurfaceKind | WebPageKind
 export const DEFAULT_SURFACE: SurfaceRef = { kind: 'page', page: 'dashboard' }
 
 export function paneKeyOf(ref: SurfaceRef): PaneKey {
-  if (ref.kind === 'project') return 'run'
+  if (ref.kind === 'project' || ref.kind === 'run') return 'run'
   return ref.kind === 'surface' ? ref.surface : ref.page
 }
 
@@ -58,6 +61,10 @@ export function parseSurfaceHash(hash: string): SurfaceRef | null {
   const query = q < 0 ? '' : raw.slice(q + 1)
 
   const segs = path.split('/').slice(1)
+  if (segs[0] === 'run') {
+    const runId = segs.length === 2 ? decode(segs[1]) : null
+    return runId ? { kind: 'run', runId } : null
+  }
   if (segs[0] === 'p') {
     if (segs.length !== 2 && !(segs.length === 4 && segs[2] === 'run')) return null
     const projectId = decode(segs[1])
@@ -82,14 +89,17 @@ export function surfaceHash(ref: SurfaceRef): string {
     return ref.runId ? `${base}/run/${encodeURIComponent(ref.runId)}` : base
   }
   if (ref.kind === 'page') return `#${WEB_PAGE_PATHS[ref.page]}`
+  if (ref.kind === 'run') return `#/run/${encodeURIComponent(ref.runId)}`
   const params = cleanParams(ref.surface, ref.params)
   const query = new URLSearchParams(Object.entries(params).sort(([a], [b]) => (a < b ? -1 : 1))).toString()
   return `#${SURFACE_PATHS[ref.surface]}${query ? `?${query}` : ''}`
 }
 
-/** The workspace-tab key (`tabEntryKey`) the ref's tab has. */
+/** The workspace-tab key (`tabEntryKey`) the ref's tab has (a project-less
+ * session has no tab: `run:<id>`). */
 export function surfaceRefKey(ref: SurfaceRef): string {
   if (ref.kind === 'project') return `project:${ref.projectId}`
+  if (ref.kind === 'run') return `run:${ref.runId}`
   if (ref.kind === 'page') return pageTabId(WEB_PAGE_PATHS[ref.page])
   return surfaceTabId(ref.surface, cleanParams(ref.surface, ref.params))
 }
@@ -100,6 +110,20 @@ export function refForEntry(e: TabEntry): SurfaceRef | null {
   if (e.type === 'surface') return { kind: 'surface', surface: e.surface, params: { ...e.params } }
   const page = WEB_PAGES.find((p) => WEB_PAGE_PATHS[p] === e.path)
   return page ? { kind: 'page', page } : null
+}
+
+/** Whether a hash is empty or a route — anything else (a pairing link) must
+ * be left alone. */
+export function isRouteOrEmptyHash(hash: string): boolean {
+  const raw = hash.replace(/^#/, '')
+  return raw === '' || parseSurfaceHash(hash) !== null
+}
+
+/** The session a ref shows, if any. */
+export function runIdOf(ref: SurfaceRef | null): string | null {
+  if (!ref) return null
+  if (ref.kind === 'run') return ref.runId
+  return ref.kind === 'project' ? ref.runId : null
 }
 
 /** Same screen (a session tab compares its run too). */
