@@ -69,6 +69,9 @@ export interface KeyLike {
   altKey: boolean
   shiftKey: boolean
   isComposing?: boolean
+  /** AltGr held (`getModifierState('AltGraph')`): Windows / Linux report it as
+   * Ctrl+Alt, but it types a character (AltGr+S = ś), never a shortcut. */
+  altGraph?: boolean
 }
 
 /** What a web shortcut asks the shell to do. */
@@ -94,7 +97,7 @@ export type WebCommand =
  * match, so ⌘⇧K or ⌥⌘1 stay the browser's / the page's.
  */
 export function matchWebShortcut(e: KeyLike, mac: boolean): WebCommand | null {
-  if (e.isComposing) return null
+  if (e.isComposing || e.altGraph) return null
   const mod = mac ? e.metaKey : e.ctrlKey
   // The "other" Ctrl/⌘: held only by the sidebar chord on a Mac.
   const extra = mac ? e.ctrlKey : e.metaKey
@@ -147,4 +150,22 @@ export function isWebReserved(keys: readonly ShortcutKey[]): boolean {
   if (!mods.has('Mod') || mods.has('Alt') || mods.has('Ctrl')) return false
   if (mods.has('Shift')) return last === '[' || last === ']' || last === 'W'
   return ['1…8', '9', 'N', 'W', 'Q', 'T', ',', '=', '-', '0'].includes(last) || /^[1-9]$/.test(last)
+}
+
+/** The commands on ⌥ alone (the remaps): ⌥ also types characters (⌥N ñ, ⌥⇧] ’,
+ * ⌥1 ¡ on a Mac), so these never fire while typing or behind a dialog. */
+const ALT_ONLY: ReadonlySet<WebCommand['cmd']> = new Set(['gotoTab', 'tabOffset', 'closeTab', 'settings', 'newSession'])
+
+export interface ShortcutContext {
+  /** The key went to a text field / contenteditable. */
+  typing: boolean
+  /** A dialog is open over the page. */
+  dialogOpen: boolean
+}
+
+/** Whether the shell should act on `command` here. ⌘ commands (⌘K, ⌘P, ⌘\…)
+ * work everywhere, in fields too, as on the desktop. */
+export function webShortcutApplies(command: WebCommand, ctx: ShortcutContext): boolean {
+  if (!ALT_ONLY.has(command.cmd)) return true
+  return !ctx.typing && !ctx.dialogOpen
 }

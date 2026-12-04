@@ -3,7 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { SHORTCUT_GROUPS } from '../shortcuts.ts'
-import { isWebReserved, matchWebShortcut, webShortcut, webShortcutGroups } from '../shortcutsWeb.ts'
+import { isWebReserved, matchWebShortcut, webShortcut, webShortcutApplies, webShortcutGroups } from '../shortcutsWeb.ts'
 
 const key = (code, mods = {}, k) => ({
   code,
@@ -102,4 +102,25 @@ test('reserved detection', () => {
   assert.equal(isWebReserved(['Ctrl', 'Mod', 'S']), false)
   assert.equal(isWebReserved(['Alt', 'N']), false)
   assert.equal(isWebReserved(['Esc']), false)
+})
+
+test('AltGr (reported as Ctrl+Alt) types, it is never a shortcut', () => {
+  assert.equal(matchWebShortcut(key('KeyS', { ctrlKey: true, altKey: true, altGraph: true }, 'ś'), false), null)
+  assert.equal(matchWebShortcut(key('KeyN', { ctrlKey: true, altKey: true, altGraph: true }, 'ń'), false), null)
+  assert.equal(matchWebShortcut(key('Digit1', { altKey: true, altGraph: true }, '¹'), false), null)
+})
+
+test('⌥-only commands wait while typing or behind a dialog; ⌘ ones do not', () => {
+  const free = { typing: false, dialogOpen: false }
+  const typing = { typing: true, dialogOpen: false }
+  const dialog = { typing: false, dialogOpen: true }
+  for (const c of [{ cmd: 'gotoTab', n: 1 }, { cmd: 'tabOffset', delta: 1 }, { cmd: 'closeTab' }, { cmd: 'settings' }, { cmd: 'newSession' }]) {
+    assert.equal(webShortcutApplies(c, free), true, c.cmd)
+    assert.equal(webShortcutApplies(c, typing), false, c.cmd)
+    assert.equal(webShortcutApplies(c, dialog), false, c.cmd)
+  }
+  for (const c of [{ cmd: 'palette' }, { cmd: 'quickOpen' }, { cmd: 'toggleSplit' }, { cmd: 'newTodo' }]) {
+    assert.equal(webShortcutApplies(c, typing), true, c.cmd)
+    assert.equal(webShortcutApplies(c, dialog), true, c.cmd)
+  }
 })

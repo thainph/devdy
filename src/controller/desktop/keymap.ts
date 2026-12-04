@@ -5,7 +5,7 @@
  * zoom stay the browser's. Screen keys (the composer's, a permission prompt's,
  * the Dashboard's j / k) belong to their panes.
  */
-import { matchWebShortcut, type WebCommand } from '@/lib/shortcutsWeb'
+import { matchWebShortcut, webShortcutApplies, type WebCommand } from '@/lib/shortcutsWeb'
 
 /** ⌘ is the Mod key (else Ctrl). */
 export function isMacPlatform(): boolean {
@@ -20,8 +20,24 @@ export type WebCommandHandler = (command: WebCommand) => void
 export function installKeymap(handle: WebCommandHandler, mac = isMacPlatform()): () => void {
   const onKeydown = (e: KeyboardEvent) => {
     if (e.defaultPrevented) return
-    const command = matchWebShortcut(e, mac)
+    const altGraph = typeof e.getModifierState === 'function' && e.getModifierState('AltGraph')
+    const command = matchWebShortcut(
+      {
+        key: e.key,
+        code: e.code,
+        metaKey: e.metaKey,
+        ctrlKey: e.ctrlKey,
+        altKey: e.altKey,
+        shiftKey: e.shiftKey,
+        isComposing: e.isComposing,
+        altGraph,
+      },
+      mac,
+    )
     if (!command) return
+    // ⌥ alone types characters: leave it to a field, and to an open dialog.
+    const ctx = { typing: isEditableTarget(e.target), dialogOpen: !!document.querySelector('[role="dialog"]') }
+    if (!webShortcutApplies(command, ctx)) return
     e.preventDefault()
     handle(command)
   }
