@@ -1120,10 +1120,6 @@ async fn complete_handshake(
     tracing::info!(event = "remote_handshake_ready", room_id = %room_id);
 }
 
-/// Try to open the controller's first sealed frame with `session_secret` then
-/// `otp`. On success: authenticate, mint + persist a session token, send it,
-/// start the scoped forward loop, and dispatch the frame.
-#[allow(clippy::too_many_arguments)]
 /// The desktop's UI language for `session_token.host_locale`: `vi` or `en`
 /// (the desktop's default when the setting was never saved).
 async fn host_locale(db: &Db) -> String {
@@ -1139,6 +1135,10 @@ fn normalize_locale(lang: Option<&str>) -> &'static str {
     if lang.map(str::trim) == Some("vi") { "vi" } else { "en" }
 }
 
+/// Try to open the controller's first sealed frame with `session_secret` then
+/// `otp`. On success: authenticate, mint + persist a session token, send it,
+/// start the scoped forward loop, and dispatch the frame.
+#[allow(clippy::too_many_arguments)]
 async fn try_authenticate_first_frame(
     room_id: String,
     cipher: &str,
@@ -1191,7 +1191,7 @@ async fn try_authenticate_first_frame(
             if attempts_left == 0 {
                 return None;
             }
-            master_password.as_deref().and_then(|p| try_open(p))
+            master_password.as_deref().and_then(try_open)
         })
         .or_else(|| {
             if otp_expired || attempts_left == 0 {
@@ -1390,7 +1390,7 @@ async fn try_authenticate_first_frame(
         &session,
         &room_id,
         out_tx,
-        &**seq,
+        seq,
         list_filter,
     )
     .await;
@@ -1401,7 +1401,7 @@ async fn try_authenticate_first_frame(
         use tauri::Manager;
         if let Some(store) = deps.app.try_state::<crate::remote::RunMetaStore>() {
             crate::remote::forwarder::send_run_meta(
-                &deps.db, &store, &session, &room_id, out_tx, &**seq, &run_id,
+                &deps.db, &store, &session, &room_id, out_tx, seq, &run_id,
             )
             .await;
         }
@@ -1409,10 +1409,10 @@ async fn try_authenticate_first_frame(
 
     // Push the initial subscription usage badges (Claude + Codex) so the
     // controller shows plan utilization from the first frame.
-    crate::remote::forwarder::send_plan_usage(&deps.db, &session, &room_id, out_tx, &**seq, &run_id).await;
+    crate::remote::forwarder::send_plan_usage(&deps.db, &session, &room_id, out_tx, seq, &run_id).await;
 
     // The desktop's theme, so the controller matches its colors.
-    crate::remote::forwarder::send_appearance(&deps.db, &session, &room_id, out_tx, &**seq).await;
+    crate::remote::forwarder::send_appearance(&deps.db, &session, &room_id, out_tx, seq).await;
 
     let ctx = Arc::new(HandlerCtx {
         app: deps.app.clone(),

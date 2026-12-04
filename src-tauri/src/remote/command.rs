@@ -542,8 +542,8 @@ pub fn is_allowed_action(action: &str) -> bool {
 /// Actions that only READ Host state — they cannot start, stop, answer or
 /// reconfigure anything, so they are not what BR-017 exists to cap.
 ///
-/// Browsing costs the Controller several of these per screen (open a run: list
-/// + history + meta + usage + files). Charging them to the 30/min command
+/// Browsing costs the Controller several of these per screen (opening a run
+/// asks for the list, history, meta, usage and files). Charging them to the 30/min command
 /// budget would make normal navigation trip the abuse limiter.
 pub const READ_ONLY_ACTIONS: [&str; 41] = [
     "request_history",

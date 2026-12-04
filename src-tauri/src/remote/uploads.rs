@@ -47,6 +47,9 @@ pub const fn wire_bytes(n: usize) -> usize {
     let sealed = b64 + FRAME_OVERHEAD + 64;
     sealed.div_ceil(3) * 4 + FRAME_OVERHEAD
 }
+
+// The biggest upload fits the Host / relay message limit with a quarter spare.
+const _: () = assert!(wire_bytes(MAX_UPLOAD_BYTES) * 4 <= crate::remote::MAX_WS_MESSAGE_BYTES * 3);
 /// Longest file name kept (in characters).
 const MAX_NAME_CHARS: usize = 120;
 

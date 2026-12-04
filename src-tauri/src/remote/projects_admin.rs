@@ -560,10 +560,9 @@ pub(crate) async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
 /// `op:tool` for the audit row: the op as sent if known, the tool name
 /// bounded and printable (it is the Controller's text).
 pub(crate) fn tool_perm_detail(cmd: &CmdPayload) -> String {
-    let op = match patch_str(cmd, "op") {
-        Some(op @ ("allow" | "deny" | "reset" | "reset_all")) => op,
-        _ => "?",
-    };
+    let op = patch_str(cmd, "op")
+        .filter(|op| matches!(*op, "allow" | "deny" | "reset" | "reset_all"))
+        .unwrap_or("?");
     let tool: String = patch_str(cmd, "tool")
         .unwrap_or("")
         .trim()
