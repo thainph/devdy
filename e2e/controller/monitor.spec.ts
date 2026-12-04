@@ -63,7 +63,7 @@ test.describe('RadarPane', () => {
     await expect(page.getByText('Replace JWT with session tokens')).toHaveCount(0)
   })
 
-  test('row right-click sends todo_add via context menu', async ({ page }) => {
+  test('row right-click opens the prefilled todo dialog, which sends todo_add', async ({ page }) => {
     await prepare(page, { token: true })
     await page.goto('/controller.html?fixture=monitor&layout=desktop#/radar')
     await expect(page.getByRole('button', { name: 'Expand all' })).toBeVisible()
@@ -72,6 +72,11 @@ test.describe('RadarPane', () => {
     await page.getByText('Replace JWT with session tokens').click({ button: 'right' })
     await expect(page.getByRole('menuitem', { name: /todo/i })).toBeVisible()
     await page.getByRole('menuitem', { name: /todo/i }).click()
+    // As on the desktop: the capture dialog, prefilled from the issue.
+    const dialog = page.getByRole('dialog', { name: 'New todo' })
+    await expect(dialog.getByRole('textbox').first()).toHaveValue(/Replace JWT with session tokens/)
+    expect(await sentActions(page)).not.toContain('todo_add')
+    await dialog.getByRole('button', { name: 'Add todo' }).click()
     await expect
       .poll(async () => await sentActions(page))
       .toContain('todo_add')

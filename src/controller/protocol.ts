@@ -917,6 +917,17 @@ export interface RadarKind {
   doneRules?: unknown
   /** Desktop classification thresholds (dueSoonDays, staleDays, milestoneLagPct); absent from older Hosts. */
   thresholds?: unknown
+  /** The projects with a linked GitHub Project board (the desktop radar's
+   * scope); absent from a Host without {@link FEATURE_RADAR_ACTIONS}. */
+  boards?: RadarBoardWire[]
+  /** `radar_refresh`: the projects whose GitHub fetch failed (id → message). */
+  errors?: Record<string, string>
+}
+
+/** A project the radar covers, and whether its board's Deadline field is mapped. */
+export interface RadarBoardWire {
+  project_id: string
+  deadline_mapped: boolean
 }
 
 // ══ region: mentions (T4) ═══════════════════════════════════════════════════
@@ -1744,6 +1755,25 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             }),
             doneRules: o.done_rules,
             thresholds: o.thresholds,
+            ...(Array.isArray(o.boards)
+              ? {
+                  boards: (o.boards as unknown[]).flatMap((b) => {
+                    const r = b as Record<string, unknown> | null
+                    return r && typeof r.project_id === 'string'
+                      ? [{ project_id: r.project_id, deadline_mapped: r.deadline_mapped === true }]
+                      : []
+                  }),
+                }
+              : {}),
+            ...(o.errors && typeof o.errors === 'object' && !Array.isArray(o.errors)
+              ? {
+                  errors: Object.fromEntries(
+                    Object.entries(o.errors as Record<string, unknown>).filter(
+                      (e): e is [string, string] => typeof e[1] === 'string',
+                    ),
+                  ),
+                }
+              : {}),
           }
         : null
     case 'mentions':
@@ -2444,7 +2474,7 @@ export type RunMenuAction =
 export type HandoffAction = 'handoff_run'
 
 /** Delivery Radar (a Controller that advertised FEATURE_RADAR). Owner: T6. */
-export type RadarAction = 'radar_list'
+export type RadarAction = 'radar_list' | 'radar_refresh' | 'radar_settings_set'
 
 /** GitHub Mentions (a Controller that advertised FEATURE_MENTIONS). Owner: T4. */
 export type MentionsAction =
@@ -2567,8 +2597,9 @@ export interface CmdPayload {
   /** `todo_add`: the todo's source link (http(s) or a shorthand like
    * `owner/repo#12`; the Host normalises it). */
   source_url?: string
-  /** `focus_settings_set`: the settings the phone edits (desktop-only keys are left out). */
-  settings?: Partial<FocusSettings>
+  /** `focus_settings_set`: the settings the phone edits (desktop-only keys are
+   * left out); `radar_settings_set`: the radar settings ({@link radarSettingsSetCmd}). */
+  settings?: Partial<FocusSettings> | Record<string, unknown>
   /** `project_toggle_set`: which kind of switch. */
   toggle_kind?: ToggleKind
   /** `project_toggle_set`: the new state. */
@@ -2619,6 +2650,8 @@ export interface CmdPayload {
   days?: number
   /** `slack_customer_mark` / `_unmark`: the Slack user (`item_id` = the thread). */
   user_id?: string
+  /** `kill_process`: SIGKILL at once (host feature `process_force`). */
+  force?: boolean
   /** `conductor_set_max_workers`: the new worker cap (the Host clamps it). */
   max_workers?: number
   /** `read_project_file`: the file to open (relative to the run's working
@@ -2777,6 +2810,12 @@ export const FEATURE_ITEMS_V2 = 'items_v2'
  * `focus_ai_suggest` / `focus_ai_cancel` (✨ Suggest, answered by a
  * {@link FocusAiResultKind}). Focus actions: needs FEATURE_DATA + FEATURE_FOCUS. */
 export const FEATURE_FOCUS_AI = 'focus_ai'
+/** Host only: `radar_refresh`, `radar_settings_set` and the radar frame's
+ * `boards` (still under the client's {@link FEATURE_RADAR}). */
+export const FEATURE_RADAR_ACTIONS = 'radar_actions'
+
+/** Host only: `kill_process` takes `force` (the desktop's Force kill). */
+export const FEATURE_PROCESS_FORCE = 'process_force'
 
 /** Host only: the desktop's session menu and Dashboard History — protect,
  * refetch the issue / PR, the run's log, the paged History with mark all read
@@ -2816,6 +2855,8 @@ export type HostFeature =
   | 'items_v2'
   | 'focus_ai'
   | 'run_menu'
+  | 'radar_actions'
+  | 'process_force'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -3602,6 +3643,23 @@ export function radarListCmd(projectIds: string[] = []): CmdPayload {
   return cmd
 }
 
+/**
+ * `radar_refresh` — fetch the boards from GitHub on the Host (the desktop's
+ * Refresh), then a {@link RadarKind} frame with them and each failure. Acked
+ * at once; the frame follows when the fetch ends.
+ */
+export function radarRefreshCmd(projectIds: string[] = []): CmdPayload {
+  const cmd: CmdPayload = { kind: 'cmd', action: 'radar_refresh' }
+  if (projectIds.length) cmd.project_ids = projectIds
+  return cmd
+}
+
+/** `radar_settings_set` — the radar settings as the desktop keeps them
+ * (`{thresholds, stages, testers, hidden, hideUnassigned}`). */
+export function radarSettingsSetCmd(settings: Record<string, unknown>): CmdPayload {
+  return { kind: 'cmd', action: 'radar_settings_set', settings }
+}
+
 // ══ region: runtime / processes commands (T3) ═══════════════════════════════
 // Process commands ({@link FEATURE_PROCESSES}).
 
@@ -3611,8 +3669,10 @@ export function listProcessesCmd(): CmdPayload {
 }
 
 /** `kill_process` — stop a Devdy-managed process entry by its id (SEC-013). */
-export function killProcessCmd(entryId: string): CmdPayload {
-  return { kind: 'cmd', action: 'kill_process', item_id: entryId }
+export function killProcessCmd(entryId: string, force = false): CmdPayload {
+  return force
+    ? { kind: 'cmd', action: 'kill_process', item_id: entryId, force: true }
+    : { kind: 'cmd', action: 'kill_process', item_id: entryId }
 }
 
 /** `kill_pid` — stop one specific pid inside a tracked non-infra entry (SEC-013). */
