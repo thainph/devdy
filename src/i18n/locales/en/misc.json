@@ -72,6 +72,7 @@
     "closeRight": "Close tabs to the right",
     "closeIdle": "Close idle tabs",
     "pathCopied": "Project path copied",
+    "pathCopyFailed": "Failed to copy path",
     "revealFailed": "Couldn't open the project folder"
   },
   "translate": {

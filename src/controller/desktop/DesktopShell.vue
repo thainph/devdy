@@ -160,7 +160,7 @@ async function copyProjectPath(tab: TabEntry): Promise<void> {
     await navigator.clipboard.writeText(path)
     toast.success(t('misc.tabs.pathCopied'))
   } catch {
-    toast.error(t('files.tree.toastFailedCopyPath'))
+    toast.error(t('misc.tabs.pathCopyFailed'))
   }
 }
 

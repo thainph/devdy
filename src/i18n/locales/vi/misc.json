@@ -72,6 +72,7 @@
     "closeRight": "Đóng các tab bên phải",
     "closeIdle": "Đóng các tab đang rảnh",
     "pathCopied": "Đã copy đường dẫn dự án",
+    "pathCopyFailed": "Sao chép đường dẫn thất bại",
     "revealFailed": "Không mở được thư mục dự án"
   },
   "translate": {
