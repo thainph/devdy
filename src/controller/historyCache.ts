@@ -188,6 +188,60 @@ export function cacheHostMismatch(stored: unknown, fp: string): boolean {
   return typeof stored === 'string' && stored !== fp
 }
 
+/**
+ * How long any cache call may take before the Controller stops waiting and
+ * fetches from the Host instead. IndexedDB answers in milliseconds — unless
+ * another tab of the Controller holds the database while a delete is pending,
+ * which queues every open in every tab until that tab lets go.
+ */
+export const CACHE_TIMEOUT_MS = 1500
+
+/** `work`, or `fallback` if it rejects or has not settled within `ms`. A value
+ * that only arrives after the deadline goes to `onLate` (e.g. to close a
+ * database connection nobody will use). */
+export function withTimeout<T>(
+  work: Promise<T>,
+  ms: number,
+  fallback: T,
+  onLate?: (value: T) => void,
+): Promise<T> {
+  return new Promise((resolve) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      settled = true
+      resolve(fallback)
+    }, ms)
+    work.then(
+      (value) => {
+        if (settled) return onLate?.(value)
+        settled = true
+        clearTimeout(timer)
+        resolve(value)
+      },
+      () => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(fallback)
+      },
+    )
+  })
+}
+
+/**
+ * What a catch-up (`after`) cursor sent with `open_run` can land on once the
+ * cache answers: the cached window it was computed from (`cache`), or nothing
+ * (`refetch`) — the read failed, timed out, or another tab evicted or replaced
+ * that window — so the run needs a fresh tail rather than only the lines after
+ * a window it does not have.
+ */
+export function hydrateOutcome(
+  cached: Pick<HistoryWindow, 'end' | 'logId'> | null,
+  cursor: { after?: number; log_id?: string },
+): 'cache' | 'refetch' {
+  return cached && cached.end === cursor.after && cached.logId === cursor.log_id ? 'cache' : 'refetch'
+}
+
 // ── IndexedDB + WebCrypto ────────────────────────────────────────────────
 
 const DB_NAME = 'devdy-controller-history'
@@ -218,18 +272,70 @@ function done(tx: IDBTransaction): Promise<void> {
   })
 }
 
-function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const r = indexedDB.open(DB_NAME, DB_VERSION)
+/**
+ * Open the database, or null within `ms`. Another tab never waits on this
+ * one: the connection closes itself on `versionchange` (that tab is deleting
+ * or upgrading) and `onVersionChange` drops it. An upgrade blocked by another
+ * tab is not waited for, and a connection that only opens after we gave up is
+ * closed so it cannot hold up a delete.
+ */
+function openDb(ms: number, onVersionChange: (db: IDBDatabase) => void): Promise<IDBDatabase | null> {
+  return new Promise((resolve) => {
+    let given = false
+    const finish = (db: IDBDatabase | null): void => {
+      if (given) {
+        db?.close()
+        return
+      }
+      given = true
+      clearTimeout(timer)
+      resolve(db)
+    }
+    const timer = setTimeout(() => finish(null), ms)
+    let r: IDBOpenDBRequest
+    try {
+      r = indexedDB.open(DB_NAME, DB_VERSION)
+    } catch {
+      finish(null)
+      return
+    }
     r.onupgradeneeded = () => {
       const db = r.result
       if (!db.objectStoreNames.contains(META)) db.createObjectStore(META)
       if (!db.objectStoreNames.contains(INDEX)) db.createObjectStore(INDEX, { keyPath: 'runId' })
       if (!db.objectStoreNames.contains(RUNS)) db.createObjectStore(RUNS)
     }
-    r.onsuccess = () => resolve(r.result)
-    r.onerror = () => reject(r.error)
-    r.onblocked = () => reject(new Error('blocked'))
+    r.onsuccess = () => {
+      const db = r.result
+      db.onversionchange = () => {
+        db.close()
+        onVersionChange(db)
+      }
+      finish(db)
+    }
+    r.onerror = () => finish(null)
+    r.onblocked = () => finish(null)
+  })
+}
+
+/** Delete the database without waiting on other tabs: a blocked delete stays
+ * queued in the browser and completes once they close (which they do on
+ * `versionchange`). Resolves on success, failure, blocked or after `ms`. */
+function deleteDb(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    const finish = (): void => {
+      clearTimeout(timer)
+      resolve()
+    }
+    try {
+      const r = indexedDB.deleteDatabase(DB_NAME)
+      r.onsuccess = finish
+      r.onerror = finish
+      r.onblocked = finish
+    } catch {
+      finish()
+    }
   })
 }
 
@@ -240,12 +346,18 @@ function aad(runId: string): Uint8Array {
 }
 
 /**
- * The persistent cache. Every method resolves (never rejects): a failure
- * reads as "not cached". Writes are coalesced per run.
+ * The persistent cache. Every method resolves (never rejects) and within
+ * {@link CACHE_TIMEOUT_MS}: a failure or a cache that does not answer reads as
+ * "not cached", so it can never hold up opening or rendering a session.
+ * Nothing is read or written until {@link bindHost} has tied the cache to the
+ * Host. Writes are coalesced per run.
  */
 export class HistoryCache {
   limits: CacheLimits
+  private readonly timeoutMs: number
   private db: Promise<IDBDatabase | null> | null = null
+  /** The open connection, once `db` resolved to one. */
+  private conn: IDBDatabase | null = null
   private key: Promise<CryptoKey | null> | null = null
   private idx = new Map<string, CacheIndexEntry>()
   private idxLoaded: Promise<void> | null = null
@@ -253,24 +365,46 @@ export class HistoryCache {
   private timer: ReturnType<typeof setTimeout> | null = null
   /** Bumped by `clear()` so writes queued before it are dropped. */
   private epoch = 0
+  /** The Host the stored transcripts are known to belong to (null: unbound). */
+  private bound: string | null = null
 
-  constructor(limits: CacheLimits = DEFAULT_LIMITS) {
+  constructor(limits: CacheLimits = DEFAULT_LIMITS, opts: { timeoutMs?: number } = {}) {
     this.limits = limits
+    this.timeoutMs = opts.timeoutMs ?? CACHE_TIMEOUT_MS
   }
 
   private getDb(): Promise<IDBDatabase | null> {
     if (!this.db) {
-      this.db =
-        typeof indexedDB === 'undefined' || typeof crypto === 'undefined' || !crypto.subtle
-          ? Promise.resolve(null)
-          : openDb().catch(() => null)
+      if (typeof indexedDB === 'undefined' || typeof crypto === 'undefined' || !crypto.subtle) {
+        this.db = Promise.resolve(null)
+        return this.db
+      }
+      const opening: Promise<IDBDatabase | null> = openDb(this.timeoutMs, (db) => this.dropConnection(db)).then((db) => {
+        // Not available now (another tab's delete is pending): try again next time.
+        if (!db && this.db === opening) this.db = null
+        if (db && this.db === opening) this.conn = db
+        else db?.close()
+        return db
+      })
+      this.db = opening
     }
     return this.db
   }
 
+  /** Another tab is deleting / upgrading the database: this connection is
+   * closed, and what was read through it (index, key) no longer holds. */
+  private dropConnection(db: IDBDatabase): void {
+    if (this.conn !== db) return
+    this.conn = null
+    this.db = null
+    this.key = null
+    this.idx.clear()
+    this.idxLoaded = null
+  }
+
   private getKey(): Promise<CryptoKey | null> {
     if (!this.key) {
-      this.key = (async () => {
+      const making: Promise<CryptoKey | null> = (async () => {
         const db = await this.getDb()
         if (!db) return null
         try {
@@ -284,7 +418,11 @@ export class HistoryCache {
         } catch {
           return null
         }
-      })()
+      })().then((key) => {
+        if (!key && this.key === making) this.key = null
+        return key
+      })
+      this.key = making
     }
     return this.key
   }
@@ -293,22 +431,29 @@ export class HistoryCache {
    * reads as "not cached" until this resolves. */
   ready(): Promise<void> {
     if (!this.idxLoaded) {
-      this.idxLoaded = (async () => {
+      // Dropped connection / clear() meanwhile: this read no longer counts.
+      const epoch = this.epoch
+      const conn = this.conn
+      const loading = (async () => {
         const db = await this.getDb()
         if (!db) return
         try {
           const all = (await req(db.transaction(INDEX).objectStore(INDEX).getAll())) as CacheIndexEntry[]
+          if (epoch !== this.epoch || (conn && conn !== this.conn)) return
           for (const e of all) if (e && typeof e.runId === 'string') this.idx.set(e.runId, e)
         } catch {
           // no index → nothing cached
         }
       })()
+      this.idxLoaded = loading
+      return withTimeout(loading, this.timeoutMs, undefined)
     }
-    return this.idxLoaded
+    return withTimeout(this.idxLoaded, this.timeoutMs, undefined)
   }
 
   /** The cached cursors for `runId`, if the index is loaded and has it. */
   peek(runId: string): CacheIndexEntry | null {
+    if (this.bound === null) return null
     const pending = this.pending.get(runId)
     if (pending) {
       return { runId, bytes: 0, usedAt: Date.now(), start: pending.start, end: pending.end, logId: pending.logId }
@@ -316,10 +461,16 @@ export class HistoryCache {
     return this.idx.get(runId) ?? null
   }
 
-  /** Read and decrypt a cached window. A blob that fails to open is dropped. */
-  async load(runId: string): Promise<HistoryWindow | null> {
+  /** Read and decrypt a cached window (null: not cached, unreadable, or the
+   * cache did not answer in time). A blob that fails to open is dropped. */
+  load(runId: string): Promise<HistoryWindow | null> {
+    if (this.bound === null) return Promise.resolve(null)
     const pending = this.pending.get(runId)
-    if (pending) return pending
+    if (pending) return Promise.resolve(pending)
+    return withTimeout(this.read(runId), this.timeoutMs, null)
+  }
+
+  private async read(runId: string): Promise<HistoryWindow | null> {
     await this.ready()
     if (!this.idx.has(runId)) return null
     const db = await this.getDb()
@@ -346,7 +497,7 @@ export class HistoryCache {
 
   /** Queue `win` to be written (coalesced; the latest window per run wins). */
   save(runId: string, win: HistoryWindow): void {
-    if (!win.lines.length) return
+    if (!win.lines.length || this.bound === null) return
     this.pending.set(runId, win)
     if (this.timer === null) this.timer = setTimeout(() => void this.flush(), 800)
   }
@@ -358,7 +509,7 @@ export class HistoryCache {
     const batch = [...this.pending]
     const epoch = this.epoch
     for (const [runId, win] of batch) {
-      await this.write(runId, win, epoch)
+      await withTimeout(this.write(runId, win, epoch), this.timeoutMs, undefined)
       if (this.pending.get(runId) === win) this.pending.delete(runId)
     }
   }
@@ -405,76 +556,96 @@ export class HistoryCache {
     }
   }
 
-  private async touch(runId: string): Promise<void> {
-    const e = this.idx.get(runId)
-    const db = await this.getDb()
-    if (!e || !db) return
-    try {
-      const next = { ...e, usedAt: Date.now() }
-      const tx = db.transaction(INDEX, 'readwrite')
-      tx.objectStore(INDEX).put(next)
-      await done(tx)
-      this.idx.set(runId, next)
-    } catch {
-      // ignore
-    }
+  private touch(runId: string): Promise<void> {
+    return withTimeout(
+      (async () => {
+        const e = this.idx.get(runId)
+        const db = await this.getDb()
+        if (!e || !db) return
+        try {
+          const next = { ...e, usedAt: Date.now() }
+          const tx = db.transaction(INDEX, 'readwrite')
+          tx.objectStore(INDEX).put(next)
+          await done(tx)
+          this.idx.set(runId, next)
+        } catch {
+          // ignore
+        }
+      })(),
+      this.timeoutMs,
+      undefined,
+    )
   }
 
   /** Forget one run. */
-  async remove(runId: string): Promise<void> {
+  remove(runId: string): Promise<void> {
     this.idx.delete(runId)
     this.pending.delete(runId)
-    const db = await this.getDb()
-    if (!db) return
-    try {
-      const tx = db.transaction([INDEX, RUNS], 'readwrite')
-      tx.objectStore(RUNS).delete(runId)
-      tx.objectStore(INDEX).delete(runId)
-      await done(tx)
-    } catch {
-      // ignore
-    }
+    return withTimeout(
+      (async () => {
+        const db = await this.getDb()
+        if (!db) return
+        try {
+          const tx = db.transaction([INDEX, RUNS], 'readwrite')
+          tx.objectStore(RUNS).delete(runId)
+          tx.objectStore(INDEX).delete(runId)
+          await done(tx)
+        } catch {
+          // ignore
+        }
+      })(),
+      this.timeoutMs,
+      undefined,
+    )
   }
 
   /** Tie the cache to the Host it is filled from: transcripts recorded for
    * another Host (paired before, never Disconnected) are wiped first. Resolves
-   * once the cache is safe to read for `fp`. */
-  async bindHost(fp: string): Promise<void> {
+   * within the timeout either way; until the binding is confirmed the cache
+   * stays off (nothing read or written), so a slow wipe can never show
+   * another Host's transcripts. */
+  bindHost(fp: string): Promise<void> {
+    return withTimeout(this.bind(fp), this.timeoutMs, undefined)
+  }
+
+  private async bind(fp: string): Promise<void> {
     const db = await this.getDb()
     if (!db) return
     try {
       const stored = await req(db.transaction(META).objectStore(META).get(HOST_ID))
-      if (stored === fp) return
+      if (stored === fp) {
+        this.bound = fp
+        return
+      }
       if (cacheHostMismatch(stored, fp)) await this.clear()
       const fresh = await this.getDb()
       if (!fresh) return
       const tx = fresh.transaction(META, 'readwrite')
       tx.objectStore(META).put(fp, HOST_ID)
       await done(tx)
+      this.bound = fp
     } catch {
       // Unreadable meta: start over rather than risk another Host's transcripts.
       await this.clear()
     }
   }
 
-  /** Wipe everything, key included (Disconnect / pairing another Host). */
+  /** Wipe everything, key included (Disconnect / pairing another Host). Never
+   * waits on other tabs: they close their connections when asked. */
   async clear(): Promise<void> {
     this.epoch += 1
     if (this.timer !== null) clearTimeout(this.timer)
     this.timer = null
     this.pending.clear()
     this.idx.clear()
-    const db = await this.getDb()
+    this.bound = null
+    const db = this.conn
+    this.conn = null
     this.db = null
     this.key = null
     this.idxLoaded = null
-    try {
-      db?.close()
-      if (typeof indexedDB !== 'undefined') await req(indexedDB.deleteDatabase(DB_NAME))
-    } catch {
-      // A blocked / failed delete still leaves nothing in memory; the next open
-      // finds whatever survived and the next clear tries again.
-    }
+    db?.close()
+    if (typeof indexedDB !== 'undefined') await deleteDb(this.timeoutMs)
   }
 }
 

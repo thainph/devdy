@@ -48,6 +48,7 @@ import {
   appendPage,
   emptyWindowAt,
   historyCache,
+  hydrateOutcome,
   prependPage,
   windowFromTail,
   type HistoryCache,
@@ -314,7 +315,15 @@ export interface RunStoreState {
  * A tiny reactive store. Not Pinia (the controller app is deliberately minimal
  * and standalone) — a `reactive` object is enough and keeps the bundle small.
  */
-export function createRunStore(opts: { cache?: HistoryCache } = {}) {
+export function createRunStore(
+  opts: {
+    cache?: HistoryCache
+    /** Ask the Host for `runId`'s history again (`request_history`); false when
+     * it could not be sent. Used when a catch-up cursor's cached window turns
+     * out to be unreadable, so the run still gets a full tail. */
+    refetch?: (runId: string, cursor: HistoryCursor) => boolean
+  } = {},
+) {
   const cache = opts.cache ?? historyCache()
   void cache.ready()
   const state = reactive<RunStoreState>({
@@ -360,6 +369,9 @@ export function createRunStore(opts: { cache?: HistoryCache } = {}) {
   // Runs whose cached window is being read: the cursor that was sent for it
   // and pages that finished before the cache answered (applied after it).
   const hydrating = new Map<string, { token: object; cursor: HistoryCursor; queue: CompletedPage[] }>()
+  // Runs waiting on a fresh tail because their cached window could not be read:
+  // the catch-up pages answering the old cursor are dropped until it lands.
+  const awaitingTail = new Set<string>()
 
   /** Replace the prompt queues and re-derive the per-run heads. */
   function setQueues(next: Record<string, PermissionRequest[]>): void {
@@ -706,6 +718,11 @@ export function createRunStore(opts: { cache?: HistoryCache } = {}) {
   }
 
   function finishPage(run: RunView, p: CompletedPage): void {
+    if (awaitingTail.has(run.runId)) {
+      // Lines after a window this device no longer has: wait for the tail.
+      if (p.mode !== 'tail' && !p.reset) return
+      awaitingTail.delete(run.runId)
+    }
     const win = run.window
     let next: HistoryWindow | null
     if (p.mode === 'before' && !p.reset) {
@@ -738,6 +755,7 @@ export function createRunStore(opts: { cache?: HistoryCache } = {}) {
   /** Read `runId`'s cached window; pages that finish meanwhile wait for it. */
   function hydrate(runId: string, cursor: HistoryCursor): void {
     const token = {}
+    awaitingTail.delete(runId)
     hydrating.set(runId, { token, cursor, queue: [] })
     const finish = (cached: HistoryWindow | null): void => {
       const h = hydrating.get(runId)
@@ -745,16 +763,27 @@ export function createRunStore(opts: { cache?: HistoryCache } = {}) {
       hydrating.delete(runId)
       flushQueued()
       const run = ensureRun(runId)
-      if (cached && cached.end === cursor.after && cached.logId === cursor.log_id) {
+      if (cached && hydrateOutcome(cached, cursor) === 'cache') {
         // Render the cache now; live entries that already came stay after it.
         setWindow(run, cached, 0, true)
         run.historyDone = true
-      } else if (cursor.after !== undefined) {
+      } else if (cursor.after !== undefined && !refetchTail(runId)) {
+        // No way to ask again: show what the catch-up brings, older on demand.
         setWindow(run, emptyWindowAt(cursor.after, cursor.log_id ?? ''), 0, false)
       }
       for (const p of h.queue) finishPage(run, p)
     }
     cache.load(runId).then(finish, () => finish(null))
+  }
+
+  /** The cache could not give back the window a catch-up cursor was sent for
+   * (unreadable, timed out, evicted by another tab): fetch a fresh tail. */
+  function refetchTail(runId: string): boolean {
+    if (!opts.refetch) return false
+    awaitingTail.add(runId)
+    if (opts.refetch(runId, { limit: TAIL_LINES })) return true
+    awaitingTail.delete(runId)
+    return false
   }
 
   /**
@@ -958,6 +987,7 @@ export function createRunStore(opts: { cache?: HistoryCache } = {}) {
     lastLeftRunId = null
     rebuilding.clear()
     hydrating.clear()
+    awaitingTail.clear()
     state.runList = []
     state.projectList = []
     state.pendingByRun = {}

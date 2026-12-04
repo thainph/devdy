@@ -149,7 +149,10 @@ import { useStoredChoice } from './composables/useStoredChoice'
 const { t, te } = useI18n()
 const { renderText, loadMarkdown } = useMarkdown()
 
-const store = createRunStore()
+// A catch-up whose cached window could not be read asks for a fresh tail.
+const store = createRunStore({
+  refetch: (id, cursor) => !!conn.value?.sendCommand(requestHistoryCmd(id, cursor)),
+})
 const conn = shallowRef<ControllerConnection | null>(null)
 
 // B6: Offline message queue — messages typed while disconnected.
