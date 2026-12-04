@@ -18,7 +18,8 @@
     "slack_actions",
     "file_read",
     "linked_sessions",
-    "items_v2"
+    "items_v2",
+    "focus_ai"
   ],
   "onAuth": [
     {
@@ -279,10 +280,190 @@
         "item_id": "note-1",
         "runs": []
       }
+    ],
+    "pr_inbox_list": [
+      {
+        "kind": "pr_inbox",
+        "items": [
+          {
+            "key": "acme/website#42",
+            "owner": "acme",
+            "repo": "website",
+            "number": 42,
+            "title": "Add dark mode toggle to settings",
+            "html_url": "https://example.test/acme/website/pull/42",
+            "author_login": "octo-dev",
+            "author_is_bot": false,
+            "labels": [
+              "ui"
+            ],
+            "updated_at": "2026-06-01T08:00:00Z",
+            "mapped": true,
+            "project_id": "proj-site",
+            "project_name": "website",
+            "account_label": "work",
+            "existing_run_id": "run-gamma",
+            "existing_run_status": "done",
+            "updated_since_review": true,
+            "review_decision": "CHANGES_REQUESTED",
+            "ci_state": "SUCCESS",
+            "additions": 120,
+            "deletions": 45,
+            "requested_reviewers": [
+              {
+                "login_or_slug": "alice",
+                "kind": "user",
+                "avatar_url": null
+              }
+            ],
+            "reviewer_accounts": [
+              {
+                "account_label": "work"
+              }
+            ],
+            "reviewed_elsewhere_by": null
+          },
+          {
+            "key": "acme/demo-app#7",
+            "owner": "acme",
+            "repo": "demo-app",
+            "number": 7,
+            "title": "Bump dependencies",
+            "html_url": "https://example.test/acme/demo-app/pull/7",
+            "author_login": "dana",
+            "author_is_bot": false,
+            "labels": [],
+            "updated_at": "2026-05-31T20:00:00Z",
+            "mapped": true,
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "account_label": "work",
+            "review_decision": null,
+            "ci_state": "PENDING",
+            "additions": 3,
+            "deletions": 2,
+            "requested_reviewers": [],
+            "reviewer_accounts": [
+              {
+                "account_label": "work"
+              }
+            ]
+          },
+          {
+            "key": "acme/demo-app#8",
+            "owner": "acme",
+            "repo": "demo-app",
+            "number": 8,
+            "title": "Add CSV export",
+            "html_url": "https://example.test/acme/demo-app/pull/8",
+            "author_login": "erin",
+            "author_is_bot": false,
+            "labels": [],
+            "updated_at": "2026-05-31T21:00:00Z",
+            "mapped": true,
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "account_label": "work",
+            "review_decision": null,
+            "ci_state": "PENDING",
+            "additions": 3,
+            "deletions": 2,
+            "requested_reviewers": [],
+            "reviewer_accounts": [
+              {
+                "account_label": "work"
+              }
+            ]
+          },
+          {
+            "key": "acme/demo-app#9",
+            "owner": "acme",
+            "repo": "demo-app",
+            "number": 9,
+            "title": "Update lockfile",
+            "html_url": "https://example.test/acme/demo-app/pull/9",
+            "author_login": "renovate[bot]",
+            "author_is_bot": true,
+            "labels": [],
+            "updated_at": "2026-05-31T20:00:00Z",
+            "mapped": true,
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "account_label": "work",
+            "review_decision": null,
+            "ci_state": "PENDING",
+            "additions": 3,
+            "deletions": 2,
+            "requested_reviewers": [],
+            "reviewer_accounts": [
+              {
+                "account_label": "work"
+              }
+            ]
+          },
+          {
+            "key": "other/tools#3",
+            "owner": "other",
+            "repo": "tools",
+            "number": 3,
+            "title": "Fix flaky CI job",
+            "html_url": "https://example.test/other/tools/pull/3",
+            "author_login": "frank",
+            "author_is_bot": false,
+            "labels": [],
+            "updated_at": "2026-05-31T20:00:00Z",
+            "mapped": false,
+            "account_label": "work",
+            "review_decision": null,
+            "ci_state": "PENDING",
+            "additions": 3,
+            "deletions": 2,
+            "requested_reviewers": [],
+            "reviewer_accounts": [
+              {
+                "account_label": "work"
+              }
+            ]
+          }
+        ],
+        "fetched_at": "2026-06-01T09:50:00Z",
+        "reviewed_elsewhere": [
+          {
+            "key": "acme/demo-app#10",
+            "owner": "acme",
+            "repo": "demo-app",
+            "number": 10,
+            "title": "Rename settings keys",
+            "html_url": "https://example.test/acme/demo-app/pull/10",
+            "author_login": "gina",
+            "author_is_bot": false,
+            "labels": [],
+            "updated_at": "2026-05-31T20:00:00Z",
+            "mapped": true,
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "account_label": "work",
+            "review_decision": null,
+            "ci_state": "PENDING",
+            "additions": 3,
+            "deletions": 2,
+            "requested_reviewers": [],
+            "reviewer_accounts": [
+              {
+                "account_label": "work"
+              }
+            ],
+            "reviewed_elsewhere_by": "personal"
+          }
+        ]
+      }
     ]
   },
   "ackItemId": {
     "todo_add": "todo-new",
     "note_add": "note-new"
+  },
+  "ackRunId": {
+    "todo_start_ai": "run-alpha"
   }
 }

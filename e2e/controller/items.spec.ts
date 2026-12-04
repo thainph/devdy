@@ -227,3 +227,57 @@ test('Notes: back on the tab re-reads the list; the sort is remembered', async (
     .poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('items.note.view') ?? 'null')?.sort))
     .toBe('title')
 })
+
+// ── AI (host feature focus_ai) ──────────────────────────────────────────────
+
+test('Todos: 🚀 Start with AI starts a session on the todo and opens it', async ({ page }) => {
+  await open(page, '#/todos')
+  const pane = todosPane(page)
+  await row(pane, 'Tidy the README').click()
+  await pane.getByRole('button', { name: 'Start with AI' }).click()
+  await expect.poll(async () => (await sentOf(page, 'todo_start_ai'))[0]?.item_id).toBe('todo-free')
+  const [cmd] = await sentOf(page, 'todo_start_ai')
+  expect((cmd as { client_msg_id?: string }).client_msg_id, 'a re-send starts it once').toBeTruthy()
+  await expect(page.getByText('Session started')).toBeVisible()
+  await expect(page.locator('[data-pane="left"] [data-pane-key="run"]')).toBeVisible()
+})
+
+test('Todos: Start with AI is hidden on an older Host', async ({ page }) => {
+  await open(page, '#/todos', '&dropFeatures=focus_ai')
+  const pane = todosPane(page)
+  await row(pane, 'Tidy the README').click()
+  await expect(pane.getByRole('button', { name: 'Edit' })).toBeVisible()
+  await expect(pane.getByRole('button', { name: 'Start with AI' })).toHaveCount(0)
+})
+
+test('"+ Todo": ✨ Suggest fills the form from the Host AI', async ({ page }) => {
+  await open(page, '#/pr-inbox')
+  const pr = page.locator('[data-pane="left"] [data-pane-key="prInbox"]')
+  await pr.getByText('Bump dependencies').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'New todo' }).click()
+  const dlg = page.getByRole('dialog', { name: 'New todo' })
+  await dlg.getByRole('button', { name: 'Suggest' }).click()
+  await expect.poll(async () => (await sentOf(page, 'focus_ai_suggest')).length).toBe(1)
+  const [req] = await sentOf(page, 'focus_ai_suggest')
+  expect((req as { source_url?: string }).source_url).toBe('https://example.test/acme/demo-app/pull/7')
+  await expect(dlg.getByText('Suggesting…')).toBeVisible()
+  await page.evaluate((id) => {
+    ;(window as unknown as { __controllerFake: { emit: (f: unknown) => void } }).__controllerFake.emit({
+      kind: 'focus_ai_result',
+      request_id: id,
+      ai_kind: 'suggest',
+      ok: true,
+      result: {
+        title: 'Bump deps',
+        due_date: null,
+        due_time: null,
+        due_evidence: null,
+        priority: 1,
+        estimate_min: 30,
+        reason: 'security fix',
+      },
+    })
+  }, req.request_id)
+  await expect(page.getByText('Suggestion filled in: security fix')).toBeVisible()
+  await expect(dlg.getByText('Suggesting…')).toHaveCount(0)
+})
