@@ -2,12 +2,15 @@
 /**
  * File viewer pane for the `file` surface (opened from the command palette).
  * Reads the file through the Host's `read_project_file` action via the shared
- * FileStore, which uses the active session's run id.
+ * FileStore, for the run the tab was opened from (its `runId` param: the file
+ * stays that project's after switching sessions or a reload). A tab without
+ * one (saved before it existed) falls back to the active session's run.
  */
 import { computed, inject, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { FileText, Loader2 } from 'lucide-vue-next'
 import { FILE_STORE_KEY, type FileReadResult } from '../../fileStore'
+import { useControllerSession } from '../../session'
 import type { PaneEmits, PaneProps } from '../panes'
 
 const props = defineProps<PaneProps>()
@@ -15,6 +18,10 @@ defineEmits<PaneEmits>()
 
 const { t } = useI18n()
 const fileStore = inject(FILE_STORE_KEY, null)
+const session = useControllerSession()
+/** Bumps on every accepted gate: a tab restored by a reload reads before the
+ * connection is up, so it reads again once it is (and after a reconnect). */
+const authEpoch = computed(() => session.conn.value?.state.authEpoch.value ?? 0)
 
 const params = computed(() => {
   const s = props.surface
@@ -22,6 +29,7 @@ const params = computed(() => {
 })
 
 const path = computed(() => params.value?.path ?? null)
+const runId = computed(() => params.value?.runId ?? null)
 const targetLine = computed(() => {
   const l = params.value?.line
   return l ? (parseInt(l, 10) || null) : null
@@ -32,13 +40,17 @@ const loading = ref(false)
 let seq = 0
 
 watch(
-  path,
-  async (p) => {
+  [path, runId, authEpoch],
+  async ([p, run]) => {
     const mine = ++seq
     result.value = null
-    if (!p || !fileStore) return
+    if (!p || !fileStore) {
+      // A read still in flight is dropped (`mine !== seq`): stop its spinner.
+      loading.value = false
+      return
+    }
     loading.value = true
-    const r = await fileStore.read(p)
+    const r = await fileStore.read(p, run)
     if (mine !== seq) return
     loading.value = false
     result.value = r

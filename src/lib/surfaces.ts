@@ -50,7 +50,9 @@ const PARAM_KEYS: Record<SurfaceKind, readonly string[]> = {
   slack: ['id', 'projectId'],
   todos: ['id', 'projectId'],
   notes: ['id', 'projectId'],
-  file: ['projectPath', 'path', 'line'],
+  // `runId`: the web layout's file tab reads through the run it was opened for
+  // (it never puts the Host's absolute project path in the URL).
+  file: ['projectPath', 'runId', 'path', 'line'],
 }
 
 export type SurfaceParams = Record<string, string>
@@ -76,7 +78,10 @@ export function cleanParams(kind: SurfaceKind, params: Record<string, unknown> |
  * Opening Todos on another item re-points the existing Todos tab.
  */
 export function surfaceTabId(kind: SurfaceKind, params: SurfaceParams = {}): string {
-  if (kind === 'file') return `surface:file:${params.projectPath ?? ''}|${params.path ?? ''}`
+  if (kind === 'file') {
+    const scope = params.projectPath ?? (params.runId ? `run:${params.runId}` : '')
+    return `surface:file:${scope}|${params.path ?? ''}`
+  }
   return `surface:${kind}`
 }
 

@@ -45,9 +45,9 @@ export function createFileStore(send: Send, runId: () => string | null, enabled:
     p.resolve(r)
   }
 
-  /** Ask the Host for one file of the run on screen. */
-  function read(path: string): Promise<FileReadResult> {
-    const run = runId()
+  /** Ask the Host for one file of `forRun`'s project (default: the run on screen). */
+  function read(path: string, forRun?: string | null): Promise<FileReadResult> {
+    const run = forRun || runId()
     if (!run) return Promise.resolve({ error: 'no_run' })
     const id =
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'

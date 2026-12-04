@@ -33,6 +33,18 @@ test('one tab per surface, one per file for the file viewer', () => {
   )
 })
 
+test("the web's file tab: keyed by its run, never by a Host path", () => {
+  assert.deepEqual(cleanParams('file', { runId: 'run-1', path: 'a.ts' }), { runId: 'run-1', path: 'a.ts' })
+  // Same path in two runs' projects: two tabs.
+  assert.notEqual(
+    surfaceTabId('file', { runId: 'run-1', path: 'a.ts' }),
+    surfaceTabId('file', { runId: 'run-2', path: 'a.ts' }),
+  )
+  assert.equal(surfaceTabId('file', { runId: 'run-1', path: 'a.ts' }), 'surface:file:run:run-1|a.ts')
+  // The desktop's tab id (with its project path) is unchanged.
+  assert.equal(surfaceTabId('file', { projectPath: '/p', path: 'a.ts' }), 'surface:file:/p|a.ts')
+})
+
 test('surface paths round-trip', () => {
   assert.equal(surfaceForPath('/calendar'), 'calendar')
   assert.equal(surfaceForPath('/github-mentions'), 'mentions')

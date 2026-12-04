@@ -113,7 +113,9 @@ function fileItems(): PaletteItem[] {
     label: path.split('/').pop() || path,
     detail: path,
     icon: FileText,
-    run: () => router.openSurface('file', { projectPath: project.path, path }),
+    // Keyed by the run (whose project the Host reads from), never by the Host's
+    // absolute project path: that would end up in the URL and browser history.
+    run: () => router.openSurface('file', { runId: run.runId, path }),
   }))
 }
 
