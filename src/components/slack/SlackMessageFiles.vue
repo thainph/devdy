@@ -72,7 +72,11 @@ async function openFile(f: SlackFile) {
       toast.error(t('slackThread.file.openFailed', { error: String(e) }))
     }
   } else if (f.permalink) {
-    platform.openExternal(f.permalink)
+    try {
+      await platform.openExternal(f.permalink)
+    } catch (e) {
+      toast.error(String(e))
+    }
   }
 }
 </script>

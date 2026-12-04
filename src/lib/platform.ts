@@ -12,8 +12,10 @@
 import { inject, type InjectionKey } from 'vue'
 
 export interface PlatformServices {
-  /** Open a URL outside the app (desktop: the system browser; web: a new tab). */
-  openExternal(url: string): void
+  /** Open a URL outside the app (desktop: the system browser; web: a new tab).
+   * The desktop's returns the opener's promise (it rejects when the OS refuses)
+   * for callers that tell the user; ignoring it is fine. */
+  openExternal(url: string): void | Promise<void>
   /** A local file path as a loadable URL (desktop: `convertFileSrc`). Absent
    * on the web, where host-local files cannot be shown: hide the image. */
   resolveFileSrc?(path: string): string | null

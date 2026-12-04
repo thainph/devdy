@@ -10,9 +10,11 @@ import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
 export function createTauriPlatform(router: Router): PlatformServices {
   return {
     openExternal(url) {
-      openUrl(url).catch(() => {
-        /* opener unavailable */
+      const opened = openUrl(url)
+      opened.catch(() => {
+        /* opener unavailable: only a caller that awaits it says so */
       })
+      return opened
     },
     resolveFileSrc: (path) => convertFileSrc(path),
     openPath: (path) => tauriOpenPath(path),

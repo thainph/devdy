@@ -62,7 +62,8 @@ const props = withDefaults(defineProps<{
   canRename?: boolean
   canDelete?: boolean
   showSessions?: boolean
-}>(), { canRename: true, canDelete: true, showSessions: true })
+  canRetranslate?: boolean
+}>(), { canRename: true, canDelete: true, showSessions: true, canRetranslate: true })
 
 const emit = defineEmits<{
   startRename: []
@@ -339,6 +340,7 @@ watch(
       :can-rename="canRename"
       :can-delete="canDelete"
       :show-sessions="showSessions"
+      :can-retranslate="canRetranslate"
       @start-rename="emit('startRename')"
       @commit-rename="emit('commitRename', $event)"
       @cancel-rename="emit('cancelRename')"

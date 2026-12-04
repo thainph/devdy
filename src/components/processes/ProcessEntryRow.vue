@@ -20,7 +20,7 @@ import {
   type BgEntry,
 } from '@/lib/backgroundProcesses'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   entry: BgEntry
   /** Wall clock for the age column; the screen ticks it with each refresh. */
   now: number
@@ -29,9 +29,11 @@ const props = defineProps<{
   rssMax: number
   /** An action on this entry is in flight. */
   busy?: boolean
-  /** Show the force-kill (Skull) button. Set false on web where the protocol carries no force flag. */
+  /** Show the force-kill (Skull) button (default on). Set false on web where the protocol carries no force flag. */
   canForce?: boolean
-}>()
+  /** Show the per-process Stop button (default on). Set false on web for a Host without `processes_v2`. */
+  canKillPid?: boolean
+}>(), { busy: false, canForce: true, canKillPid: true })
 
 const emit = defineEmits<{
   stop: []
@@ -106,7 +108,7 @@ function toggle() {
           {{ t('processes.actions.stop') }}
         </Button>
         <Button
-          v-if="canForce !== false"
+          v-if="canForce"
           variant="destructive-ghost"
           size="icon-sm"
           :disabled="busy"
@@ -144,6 +146,7 @@ function toggle() {
             <td class="py-1 text-right tabular-nums text-muted-foreground">{{ formatAge(p.started_at, now) }}</td>
             <td class="py-0.5 text-right">
               <Button
+                v-if="canKillPid"
                 variant="destructive-ghost"
                 size="icon-sm"
                 :disabled="busy"

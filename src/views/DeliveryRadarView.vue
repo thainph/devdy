@@ -9,7 +9,7 @@ import DockWindowButton from '@/components/surfaces/DockWindowButton.vue'
 import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import {
-  EyeOff, ExternalLink, FolderOpen, Link2, ListPlus, Radar, RefreshCw, Search, Settings2,
+  ChevronRight, EyeOff, ExternalLink, FolderOpen, Link2, ListPlus, Radar, RefreshCw, Search, Settings2,
 } from 'lucide-vue-next'
 import { useProjectsStore, type Project } from '@/stores/projects'
 import { useDeliveryRadarStore } from '@/stores/deliveryRadar'
@@ -220,6 +220,10 @@ function openRowMenu(e: MouseEvent, issue: ClassifiedIssue) {
 function openGroupMenu(e: MouseEvent, group: { key: string | null; label: string }) {
   groupMenu.value = { x: e.clientX, y: e.clientY, group }
 }
+/** The group as its row names it: the Unassigned group has no label of its own. */
+function groupMenuLabel(g: { key: string | null; label: string }): string {
+  return g.key === null ? t('radar.unassigned') : g.label
+}
 
 // Row menu "Add Todo": open the capture modal prefilled from the issue.
 const todoPrefill = ref<TodoPrefill | null>(null)
@@ -254,6 +258,8 @@ const banners = computed(() => {
 })
 
 const hasAnyData = computed(() => scopeIds.value.some((id) => !!store.boards[id]))
+/** Nothing of this scope cached yet and loading: the skeleton shows. */
+const firstLoad = computed(() => !hasAnyData.value && store.isLoading)
 const updatedAt = computed(() => store.oldestSavedAt(scopeIds.value))
 
 function relativeTime(ms: number | null | string): string {
@@ -349,7 +355,7 @@ function openSettings(p: Project) {
     </div>
 
     <!-- First load: skeleton mirroring the strip + table -->
-    <div v-else-if="!hasAnyData && store.isLoading" class="flex-1 min-h-0 overflow-auto p-3 space-y-4 @[40rem]/screen:p-6">
+    <div v-else-if="firstLoad" class="flex-1 min-h-0 overflow-auto p-3 space-y-4 @[40rem]/screen:p-6">
       <div class="grid grid-cols-3 @[52rem]/screen:grid-cols-6 gap-3">
         <div v-for="i in 6" :key="i" class="rounded-lg border border-border/60 bg-card p-3 space-y-2.5">
           <Skeleton class="h-6 w-10 rounded" />
@@ -365,7 +371,9 @@ function openSettings(p: Project) {
       </div>
     </div>
 
-    <div v-else class="flex-1 min-h-0 overflow-auto">
+    <!-- Kept mounted (v-show) while a scope with nothing cached loads: the board's
+         expanded / folded groups survive the skeleton. -->
+    <div v-if="boardProjects.length > 0" v-show="!firstLoad" class="flex-1 min-h-0 overflow-auto">
       <div class="p-3 space-y-3 @[40rem]/screen:p-6">
         <!-- Per-project problems: one line when there are several -->
         <template v-if="banners.length">
@@ -379,7 +387,7 @@ function openSettings(p: Project) {
             @click="warningsOpen = !warningsOpen"
           >
             {{ t('radar.warningsCount', { n: banners.length }, banners.length) }}
-            <span class="ml-auto h-3.5 w-3.5 transition-transform" :class="{ 'rotate-90': warningsOpen }">›</span>
+            <ChevronRight class="ml-auto h-3.5 w-3.5 transition-transform" :class="{ 'rotate-90': warningsOpen }" :stroke-width="2" />
           </button>
           <template v-if="banners.length === 1 || warningsOpen">
             <Banner v-for="b in banners" :key="b.id" :tone="b.tone">
@@ -441,7 +449,7 @@ function openSettings(p: Project) {
         <ContextMenu :open="!!groupMenu" :x="groupMenu?.x ?? 0" :y="groupMenu?.y ?? 0" @close="groupMenu = null">
           <DropdownItem @click="groupMenu && store.setHidden(groupMenu.group.key, true); groupMenu = null">
             <EyeOff class="h-3.5 w-3.5" :stroke-width="1.75" />
-            {{ t('radar.hideMember', { name: groupMenu?.group.label ?? '' }) }}
+            {{ t('radar.hideMember', { name: groupMenu ? groupMenuLabel(groupMenu.group) : '' }) }}
           </DropdownItem>
         </ContextMenu>
 

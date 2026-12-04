@@ -44,7 +44,9 @@ const props = withDefaults(defineProps<{
   canDelete?: boolean
   /** The Sessions menu (linked sessions, New session) is shown. */
   showSessions?: boolean
-}>(), { canRename: true, canDelete: true, showSessions: true })
+  /** ⋯ offers Translate again. */
+  canRetranslate?: boolean
+}>(), { canRename: true, canDelete: true, showSessions: true, canRetranslate: true })
 
 const emit = defineEmits<{
   startRename: []
@@ -182,6 +184,7 @@ const metaTitle = computed(() =>
           @delete="emit('delete')"
         >
           <DropdownItem
+            v-if="canRetranslate"
             :disabled="busy"
             :title="t('slackThread.header.retranslateHint')"
             @click="emit('retranslate')"
