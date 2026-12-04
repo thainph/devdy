@@ -73,7 +73,7 @@ test('reviewStatusOf covers every state', () => {
   assert.equal(reviewStatusOf(pr(unmapped), null), 'unmapped')
   assert.equal(reviewStatusOf(pr(), null), 'not_reviewed')
   assert.equal(reviewStatusOf(pr({ existing_run_id: 'r' }), 'running'), 'running')
-  assert.equal(reviewStatusOf(pr({ existing_run_id: 'r' }), 'fetched'), 'running')
+  assert.equal(reviewStatusOf(pr({ existing_run_id: 'r' }), 'fetched'), 'not_reviewed')
   assert.equal(reviewStatusOf(pr({ existing_run_id: 'r' }), 'done'), 'reviewed')
   assert.equal(reviewStatusOf(pr({ existing_run_id: 'r', updated_since_review: true }), 'done'), 'updated')
   // A run that is (re)streaming reads as running, even with new pushes.

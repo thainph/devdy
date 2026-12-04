@@ -42,7 +42,9 @@ export function hasActiveFilters(f: PrFilters): boolean {
 export function reviewStatusOf(item: PrInboxItem, runStatus: string | null): PrReviewStatus {
   if (!item.mapped) return 'unmapped'
   if (!item.existing_run_id) return 'not_reviewed'
-  if (runStatus === 'running' || runStatus === 'fetched') return 'running'
+  if (runStatus === 'running') return 'running'
+  // Fetched for review, never started: nothing was reviewed yet.
+  if (runStatus === 'fetched') return 'not_reviewed'
   return item.updated_since_review ? 'updated' : 'reviewed'
 }
 
