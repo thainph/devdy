@@ -292,7 +292,8 @@ fn push_sample(samples: &mut VecDeque<f64>, last: &mut Option<Instant>, cpu: f64
 }
 
 /// Physical memory of the machine in KiB (0 when unknown). Read once.
-fn total_mem_kb() -> u64 {
+/// Public so the remote process list frame can include it (G8).
+pub fn total_mem_kb() -> u64 {
     static TOTAL: OnceLock<u64> = OnceLock::new();
     *TOTAL.get_or_init(read_total_mem_bytes) / 1024
 }

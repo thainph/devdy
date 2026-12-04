@@ -611,6 +611,9 @@ pub enum StreamPayload {
         /// Aggregate RSS (KiB summed), oldest first (~12 samples).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         rss_history: Vec<u64>,
+        /// Machine total RAM (KiB). Absent from older hosts (G8, additive).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sys_mem_total: Option<u64>,
     },
 
     // ---- PR inbox ([`FEATURE_PR`]) ----

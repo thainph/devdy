@@ -726,6 +726,8 @@ export interface ProcessListKind {
   cpu_history: number[]
   /** Aggregate RSS history (KiB summed), oldest first (~12 samples). */
   rss_history: number[]
+  /** Machine total RAM (KiB). 0 or absent from older Hosts (G8, additive). */
+  sys_mem_total?: number
 }
 
 // ══ region: conductor & run attention ═══════════════════════════════════════
@@ -1471,6 +1473,7 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             rss_history: Array.isArray(o.rss_history)
               ? (o.rss_history as unknown[]).filter((v): v is number => typeof v === 'number')
               : [],
+            sys_mem_total: typeof o.sys_mem_total === 'number' ? o.sys_mem_total : undefined,
           }
         : null
     default:

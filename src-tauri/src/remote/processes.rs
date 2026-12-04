@@ -72,6 +72,7 @@ async fn send_snapshot(ctx: &HandlerCtx) {
                 entries: vec![],
                 cpu_history: vec![],
                 rss_history: vec![],
+                sys_mem_total: Some(crate::runs::runtime_snapshot::total_mem_kb()),
             },
         )
         .await;
@@ -143,6 +144,7 @@ async fn send_snapshot(ctx: &HandlerCtx) {
             entries,
             cpu_history,
             rss_history,
+            sys_mem_total: Some(crate::runs::runtime_snapshot::total_mem_kb()),
         },
     )
     .await;
@@ -438,5 +440,36 @@ mod tests {
         assert!(crate::procs::ProcKind::SshAgent.is_infra());
         assert!(crate::procs::ProcKind::Probe.is_infra());
         assert!(!crate::procs::ProcKind::Run.is_infra());
+    }
+
+    // ── G8: sys_mem_total in process_list frame ──────────────────────────────
+
+    #[test]
+    fn process_list_frame_includes_sys_mem_total() {
+        use crate::remote::protocol::StreamPayload;
+        let payload = StreamPayload::ProcessList {
+            entries: vec![],
+            cpu_history: vec![],
+            rss_history: vec![],
+            sys_mem_total: Some(16_777_216), // 16 GiB in KiB
+        };
+        let j = serde_json::to_value(&payload).unwrap();
+        assert_eq!(j["kind"], "process_list");
+        assert_eq!(j["sys_mem_total"], 16_777_216_u64);
+    }
+
+    #[test]
+    fn process_list_frame_omits_sys_mem_total_when_none() {
+        use crate::remote::protocol::StreamPayload;
+        let payload = StreamPayload::ProcessList {
+            entries: vec![],
+            cpu_history: vec![],
+            rss_history: vec![],
+            sys_mem_total: None,
+        };
+        let j = serde_json::to_value(&payload).unwrap();
+        assert_eq!(j["kind"], "process_list");
+        // skip_serializing_if = "Option::is_none" means the key must not appear.
+        assert!(j.get("sys_mem_total").is_none(), "sys_mem_total must be absent when None");
     }
 }
