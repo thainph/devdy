@@ -14,6 +14,11 @@ function onSelect(id: string): void {
   emit('set-params', { ...props.surface.params, id })
 }
 
+/** A relative link in a note / todo: its project's file, read without a run. */
+function onOpenFile(projectId: string, path: string): void {
+  emit('open-surface', 'file', { projectId, path })
+}
+
 const kind = computed<'note' | 'todo'>(() =>
   props.surface.kind === 'surface' && props.surface.surface === 'notes' ? 'note' : 'todo',
 )
@@ -24,5 +29,5 @@ const selectId = computed(() => {
 </script>
 
 <template>
-  <ItemsPaneBody :key="kind" :kind="kind" :select-id="selectId" @select="onSelect" />
+  <ItemsPaneBody :key="kind" :kind="kind" :select-id="selectId" @select="onSelect" @open-file="onOpenFile" />
 </template>

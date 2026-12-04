@@ -15,9 +15,10 @@ export function mapNote(w: NoteInfo): Note {
     content: w.content,
     project_id: w.project_id ?? null,
     position: 0,
-    created_at: w.updated_at,
+    // An older Host sends no creation time: the last edit stands in.
+    created_at: w.created_at ?? w.updated_at,
     updated_at: w.updated_at,
-    linked_run_count: 0,
+    linked_run_count: w.linked_run_count ?? 0,
   }
 }
 
@@ -29,9 +30,10 @@ export function mapNoteSummary(w: NoteSummary): Note {
     content: w.preview,
     project_id: w.project_id ?? null,
     position: 0,
-    created_at: w.updated_at,
+    // An older Host sends no creation time: the last edit stands in.
+    created_at: w.created_at ?? w.updated_at,
     updated_at: w.updated_at,
-    linked_run_count: 0,
+    linked_run_count: w.linked_run_count ?? 0,
   }
 }
 
@@ -44,7 +46,7 @@ export function mapTodo(w: TodoInfo): Todo {
     created_at: w.created_at,
     project_id: w.project_id ?? null,
     due_date: w.due_date ?? null,
-    linked_run_count: 0,
+    linked_run_count: w.linked_run_count ?? 0,
   }
 }
 
