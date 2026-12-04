@@ -55,6 +55,20 @@ const scopeProjects = computed(() =>
 )
 const scopeIds = computed(() => scopeProjects.value.map((p) => p.id))
 
+// Opened on one project (the Projects page's Radar button: `?project=<id>`),
+// as on the desktop: show only that project, also when the tab is re-pointed.
+// Applied once per project, as soon as it is known (the list may come later).
+let scopedTo: string | null = null
+watch(
+  () => [props.surface.kind === 'surface' ? props.surface.params.project : undefined, boardProjects.value] as const,
+  ([id]) => {
+    if (!id || id === scopedTo || !boardProjects.value.some((p) => p.id === id)) return
+    scopedTo = id
+    selectedProjects.value = new Set([id])
+  },
+  { immediate: true },
+)
+
 // ── Classification / grouping ─────────────────────────────────────────────────
 const now = ref(Date.now())
 const statusFilter = ref<RadarStatus | null>(null)

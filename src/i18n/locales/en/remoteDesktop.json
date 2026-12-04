@@ -15,9 +15,10 @@
     "offline": "Not connected to the Host"
   },
   "projects": {
-    "viewOnly": "View only · switches per project",
-    "open": "Open the project's tab",
-    "noToggles": "This Host does not serve project switches."
+    "emptyHint": "Add a project in the Devdy desktop app to see it here.",
+    "noToggles": "This Host does not serve project switches.",
+    "addOnDesktop": "Add one in the Devdy desktop app.",
+    "settingsOnDesktop": "Only the per-project switches can be changed here. Everything else in project settings is edited in the Devdy desktop app."
   },
   "settings": {
     "thisBrowser": "This browser and the Host's Remote Control settings",

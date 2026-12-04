@@ -15,9 +15,10 @@
     "offline": "Chưa kết nối tới máy host"
   },
   "projects": {
-    "viewOnly": "Chỉ xem · bật/tắt theo dự án",
-    "open": "Mở tab của dự án",
-    "noToggles": "Máy host này không hỗ trợ bật/tắt theo dự án."
+    "emptyHint": "Thêm dự án trong ứng dụng Devdy trên máy tính để thấy nó ở đây.",
+    "noToggles": "Máy host này không hỗ trợ bật/tắt theo dự án.",
+    "addOnDesktop": "Hãy thêm trong ứng dụng Devdy trên máy tính.",
+    "settingsOnDesktop": "Ở đây chỉ bật/tắt được theo từng dự án. Các cài đặt dự án khác chỉnh trong ứng dụng Devdy trên máy tính."
   },
   "settings": {
     "thisBrowser": "Cài đặt của trình duyệt này và Remote Control trên máy host",

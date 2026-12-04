@@ -15,6 +15,7 @@
 import type { FetchedModel } from '@/lib/engineOptions'
 import type { EstimateSource, FocusSettings, TodoPriority, TodoStatus } from '@/lib/focus'
 import { parseFocusSettings } from '../lib/remoteFocus.ts'
+import { parseProjectLinks, type ProjectLinksWire } from '../lib/remoteDesktop/projectLinks.ts'
 
 /** Re-exported so controller modules import wire types from one place. */
 export type { FetchedModel }
@@ -484,6 +485,9 @@ export interface ProjectInfo {
   id: string
   name: string
   path: string
+  /** The desktop's project-card footer (default accounts, mapped servers),
+   * labels only. Sent only with the data screens; absent from an older Host. */
+  links?: ProjectLinksWire
 }
 
 /** The projects the Controller can create a new run in (Phase 2). */
@@ -584,7 +588,15 @@ export interface ProjectTogglesKind {
   azure_accounts: ToggleItem[]
   /** At most one enabled; none means the project follows the default. */
   claude_accounts: ClaudeAccountToggle[]
+  /** The project's default account of each git / cloud kind: the row the Host
+   * marks `is_default`. Kept off the rows themselves so the phone's switch
+   * screens (which read `is_default` as the Claude app-wide default) are
+   * unchanged. Absent from an older Host. */
+  default_account_ids: DefaultAccountIds
 }
+
+/** See {@link ProjectTogglesKind.default_account_ids}. */
+export type DefaultAccountIds = Partial<Record<'github' | 'gitlab' | 'aws' | 'azure', string>>
 
 /** The desktop's theme (`light` / `dark` / `system` / `schedule`) + named color
  *  palette. The rest is absent from an older Host (it only mirrors light / dark);
@@ -1237,7 +1249,7 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
         : null
     case 'project_list':
       return Array.isArray(o.projects)
-        ? { kind: 'project_list', projects: (o.projects as unknown[]).filter(isProjectInfo) }
+        ? { kind: 'project_list', projects: (o.projects as unknown[]).filter(isProjectInfo).map(projectRow) }
         : null
     case 'plan_usage': {
       // Subscription usage badges (Claude + Codex). Each field is a serialized
@@ -1340,6 +1352,13 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
           enabled: i.enabled,
         }))
       const b = (o.builtin_devdy ?? {}) as Record<string, unknown>
+      const defaultId = (v: unknown): string | undefined =>
+        (Array.isArray(v) ? v : []).filter(isToggleItem).find((i) => (i as unknown as Record<string, unknown>).is_default === true)?.id
+      const default_account_ids: DefaultAccountIds = {}
+      for (const k of ['github', 'gitlab', 'aws', 'azure'] as const) {
+        const id = defaultId(o[`${k}_accounts`])
+        if (id) default_account_ids[k] = id
+      }
       return {
         kind: 'project_toggles',
         project_id: o.project_id,
@@ -1360,6 +1379,7 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             enabled: i.enabled,
             is_default: (i as unknown as Record<string, unknown>).is_default === true,
           })),
+        default_account_ids,
       }
     }
     case 'appearance':
@@ -1846,6 +1866,12 @@ function isProjectInfo(v: unknown): v is ProjectInfo {
   if (!v || typeof v !== 'object') return false
   const o = v as Record<string, unknown>
   return typeof o.id === 'string' && typeof o.name === 'string' && typeof o.path === 'string'
+}
+
+/** A project row with only the known fields (`links` narrowed). */
+function projectRow(p: ProjectInfo): ProjectInfo {
+  const links = parseProjectLinks(p.links)
+  return links ? { id: p.id, name: p.name, path: p.path, links } : { id: p.id, name: p.name, path: p.path }
 }
 
 /** Narrow one run-list row; drops anything missing the required fields. */

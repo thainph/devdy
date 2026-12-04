@@ -47,10 +47,9 @@ for (const width of WIDTHS) {
     // Projects is lit; PR badge from the fixture's PRs waiting for review.
     await expect(sidebar(page).locator('.is-active')).toHaveAttribute('title', 'Projects')
     await expect(sidebar(page).getByTitle('PR Reviews', { exact: true }).locator('.nav-badge')).toBeVisible()
-    // The Projects pane lists the Host's projects and asks for the first one's switches.
+    // The Projects pane lists the Host's projects (its switches: projects.spec.ts).
     await expect(leftPane(page).locator('[data-pane-key="projects"]')).toBeVisible()
     await expect(leftPane(page).locator('[data-project-row]', { hasText: 'demo-app' })).toBeVisible()
-    await expect.poll(() => sentActions(page)).toContain('project_toggles_get')
     // No horizontal page scroll, whatever the width.
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     await info.attach(`shell-${width}`, { body: await page.screenshot(), contentType: 'image/png' })
