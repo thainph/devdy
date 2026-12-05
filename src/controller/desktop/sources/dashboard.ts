@@ -9,13 +9,15 @@
  * Resources: processList + sys_mem_total (captured from process_list frames).
  * Today: finished runs whose finished_at falls in today's local day.
  * Activity: `process_list.activity` (host feature `run_menu`).
+ * Now line / running vs quiet: `process_list.run_now` (absent from an older Host).
  * History: {@link createWebHistorySource} over the `run_history_list` actions.
  */
-import { computed, onScopeDispose, ref, watch, type ComputedRef } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, watch, type ComputedRef } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { listedRunTitle } from '@/lib/remoteDashboard'
 import { webDashboardSessions } from '@/lib/remoteDesktop/dashboardSessions'
 import { parseTime } from '@/lib/runtimeDashboard'
-import { hostHas, FEATURE_PROCESSES, FEATURE_RUN_LIST_WORKERS, listProcessesCmd } from '@/controller/protocol'
+import { hostHas, FEATURE_PROCESSES, FEATURE_RUN_LIST_WORKERS, listProcessesCmd, type RunNowWire } from '@/controller/protocol'
 import type { QuotaView, ResourcesView } from '@/lib/viewTypes'
 import type { DashboardSource } from '@/lib/ports/index'
 import type { RecentRun, RuntimeToday } from '@/lib/runtimeSnapshot'
@@ -77,6 +79,7 @@ export function createDashboardSource(
   openSession: (runId: string, projectId?: string) => void,
 ): DashboardSource & { activity: ComputedRef<readonly number[]>; loadError: ComputedRef<string | null> } {
   const { runStore, quotaCtx } = session
+  const { t } = useI18n()
 
   // sys_mem_total / sys_cpu_count from process_list frames (additive, may be absent).
   const sysMemTotal = ref<number>(0)
@@ -85,10 +88,13 @@ export function createDashboardSource(
   const activity = ref<readonly number[]>([])
   /** The Host refused the dashboard's process list (the desktop's load error). */
   const loadError = ref<string | null>(null)
+  /** What each live run is doing now (`process_list.run_now`), by run id. */
+  const runNow = shallowRef<Record<string, RunNowWire>>({})
   const off = session.onFrame('process_list', (f) => {
     if (f.sys_mem_total) sysMemTotal.value = f.sys_mem_total
     if (f.sys_cpu_count) sysCpuCount.value = f.sys_cpu_count
     activity.value = f.activity ?? []
+    runNow.value = Object.fromEntries((f.run_now ?? []).map((r) => [r.run_id, r]))
   })
   onScopeDispose(off)
 
@@ -122,8 +128,9 @@ export function createDashboardSource(
       workers: hostHas(session.hostFeatures.value, FEATURE_RUN_LIST_WORKERS) ? state.workerList : [],
       pendingByRun: state.pendingByRun,
       attentionByRun: state.attentionByRun,
+      runNow: runNow.value,
       now: Date.now(),
-      untitled: 'Untitled session',
+      untitled: t('dashboard.untitled'),
     })
   })
 

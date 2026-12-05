@@ -83,3 +83,33 @@ test('a conductor before its first worker, an orphan worker, a finished worker',
   // Its conductor is not running: top level, as the desktop shows an orphan.
   assert.deepEqual(buildTree(sessions).map((n) => n.session.id).sort(), ['cond', 'orphan'])
 })
+
+test('what a run is doing now: a conductor using a tool runs, as on the desktop', () => {
+  const t0 = Date.parse('2026-06-01T10:00:00Z')
+  const sessions = webDashboardSessions(
+    input({
+      now: t0,
+      runs: [
+        run('cond', { role: 'conductor', worker_count: 1, workers_running: 1 }),
+        run('waiter', { role: 'conductor', worker_count: 1, workers_running: 1 }),
+        run('plain'),
+        run('stuck'),
+      ],
+      runNow: {
+        cond: { current_tool: { name: 'Bash', summary: 'pnpm test', started_at: '2026-06-01T09:59:00Z' }, last_event_at: '2026-06-01T09:59:30Z' },
+        waiter: { current_tool: { name: 'mcp__devdy-conductor__session_wait', summary: '', started_at: '2026-06-01T09:58:00Z' } },
+        plain: { last_tool: { name: 'Read', summary: 'main.rs', started_at: '2026-06-01T09:50:00Z' }, last_event_at: '2026-06-01T09:59:00Z' },
+        stuck: { last_event_at: '2026-06-01T09:40:00Z' },
+      },
+    }),
+  )
+  const by = Object.fromEntries(sessions.map((s) => [s.id, s]))
+  assert.equal(by.cond.state, 'running')
+  assert.deepEqual(by.cond.now, { kind: 'tool', tool: 'Bash', detail: 'pnpm test', since: Date.parse('2026-06-01T09:59:00Z') })
+  assert.equal(by.waiter.state, 'idle')
+  assert.equal(by.waiter.now.kind, 'wait')
+  assert.deepEqual(by.plain.now, { kind: 'last', tool: 'Read', detail: 'main.rs', since: null })
+  assert.equal(by.plain.state, 'running')
+  // No event for over five minutes: quiet.
+  assert.equal(by.stuck.state, 'quiet')
+})

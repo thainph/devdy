@@ -35,7 +35,7 @@ test('a conductor shows "▸ N workers" and expands to its workers, indented', a
   const ids = await tray(page).locator('[data-session-id]').evaluateAll((els) => els.map((e) => e.getAttribute('data-session-id')))
   const at = ids.indexOf('run-alpha')
   expect(ids.slice(at + 1, at + 6).sort()).toEqual(['worker-1', 'worker-2', 'worker-3', 'worker-4', 'worker-5'])
-  // A conductor between turns waits on its workers; the session count includes them.
+  // A conductor with live workers and no tool known to run waits on them; the session count includes them.
   await expect(row(page, 'run-alpha')).toHaveAttribute('data-state', 'idle')
   await expect(page.getByRole('region', { name: 'Sessions', exact: true })).toContainText('7')
 })
@@ -113,4 +113,23 @@ test('an older Host: the flat list, no worker rows', async ({ page }) => {
   // Its plain History list still says how many workers a conductor had.
   const history = page.getByRole('region', { name: 'History', exact: true })
   await expect(history.getByRole('button', { name: /Upgrade the build toolchain/ })).toContainText('2 workers')
+})
+
+test('a conductor using a tool shows running with its now line (process_list.run_now)', async ({ page }) => {
+  await openDashboard(page)
+  await expect(row(page, 'run-alpha')).toHaveAttribute('data-state', 'idle')
+  await page.evaluate(() =>
+    window.__controllerFake!.emit({
+      kind: 'process_list', entries: [], cpu_history: [], rss_history: [],
+      run_now: [
+        { run_id: 'run-alpha', current_tool: { name: 'Bash', summary: 'pnpm test', started_at: new Date().toISOString() }, last_event_at: new Date().toISOString() },
+        { run_id: 'worker-1', last_tool: { name: 'Read', summary: 'cart.test.ts', started_at: new Date().toISOString() }, last_event_at: new Date().toISOString() },
+      ],
+    }),
+  )
+  await expect(row(page, 'run-alpha')).toHaveAttribute('data-state', 'running')
+  // The now line reads in the row's tooltip, as on the desktop.
+  await expect(row(page, 'run-alpha').getByRole('button').first()).toHaveAttribute('title', /pnpm test/)
+  await page.getByRole('button', { name: 'Expand all' }).click()
+  await expect(row(page, 'worker-1').getByRole('button').first()).toHaveAttribute('title', /cart\.test\.ts/)
 })

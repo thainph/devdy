@@ -875,6 +875,47 @@ export interface ProcessListKind {
   /** Events per minute over the live runs, oldest first — the Dashboard's
    * activity chart (host feature `run_menu`; absent from an older Host). */
   activity?: number[]
+  /** What each live run is doing now (the Dashboard's "now" line and its
+   * running / quiet state); absent from an older Host. */
+  run_now?: RunNowWire[]
+}
+
+/** A tool call in {@link RunNowWire} (summary sanitized by the Host). */
+export interface RunNowToolWire {
+  name: string
+  summary: string
+  started_at: string
+}
+
+/** One live run's current activity on `process_list.run_now`. */
+export interface RunNowWire {
+  run_id: string
+  current_tool?: RunNowToolWire | null
+  last_tool?: RunNowToolWire | null
+  last_event_at?: string | null
+}
+
+function parseRunNowTool(v: unknown): RunNowToolWire | null {
+  if (!v || typeof v !== 'object') return null
+  const o = v as Record<string, unknown>
+  return typeof o.name === 'string'
+    ? { name: o.name, summary: typeof o.summary === 'string' ? o.summary : '', started_at: typeof o.started_at === 'string' ? o.started_at : '' }
+    : null
+}
+
+function parseRunNow(v: unknown): RunNowWire[] {
+  if (!Array.isArray(v)) return []
+  return v.flatMap((e) => {
+    if (!e || typeof e !== 'object') return []
+    const o = e as Record<string, unknown>
+    if (typeof o.run_id !== 'string') return []
+    return [{
+      run_id: o.run_id,
+      current_tool: parseRunNowTool(o.current_tool),
+      last_tool: parseRunNowTool(o.last_tool),
+      last_event_at: typeof o.last_event_at === 'string' ? o.last_event_at : null,
+    }]
+  })
 }
 
 // ══ region: session menu / Dashboard History (host feature `run_menu`) ══════
@@ -2176,6 +2217,7 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             activity: Array.isArray(o.activity)
               ? (o.activity as unknown[]).filter((v): v is number => typeof v === 'number')
               : undefined,
+            run_now: parseRunNow(o.run_now),
           }
         : null
     case 'run_history_page':

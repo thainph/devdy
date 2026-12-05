@@ -703,6 +703,11 @@ pub enum StreamPayload {
         /// older hosts.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         activity: Vec<u32>,
+        /// What each live run is doing now (the desktop Dashboard's "now"
+        /// line and running / quiet state), from the Host's in-memory run
+        /// activity. Absent from older hosts.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        run_now: Vec<RunNowInfo>,
     },
 
     // ---- PR inbox ([`FEATURE_PR`]) ----
@@ -1044,6 +1049,29 @@ pub struct RemoteChildProc {
 ///
 /// Only non-infra entries are included. No raw env vars or full file paths
 /// leave the Host; command lines are redacted and truncated (SEC-013).
+/// One live run's current activity in a [`StreamPayload::ProcessList`]. Tool
+/// summaries are the desktop's (well-known fields only, sanitized, truncated).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RunNowInfo {
+    pub run_id: String,
+    /// The tool running now, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_tool: Option<RunNowTool>,
+    /// The latest tool call, finished or not (shown when none is running).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_tool: Option<RunNowTool>,
+    /// RFC 3339 time of the run's last stream event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_event_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RunNowTool {
+    pub name: String,
+    pub summary: String,
+    pub started_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RemoteProcEntry {
     /// Devdy entry id — the only key `kill_process` accepts.

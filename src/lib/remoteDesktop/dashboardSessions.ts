@@ -36,8 +36,23 @@ export interface DashboardSessionsInput {
   pendingByRun: Readonly<Record<string, { tool_name: string } | undefined>>
   /** Active liveness notices of a run, by run id (host feature `attention`). */
   attentionByRun: Readonly<Record<string, readonly { kind: string }[] | undefined>>
+  /** What each live run is doing now, by run id (`process_list.run_now`;
+   * empty from an older Host: the state then rests on prompts and notices). */
+  runNow?: Readonly<Record<string, RunNowLike | undefined>>
   now: number
   untitled: string
+}
+
+export interface RunNowToolLike {
+  name: string
+  summary: string
+  started_at: string
+}
+
+export interface RunNowLike {
+  current_tool?: RunNowToolLike | null
+  last_tool?: RunNowToolLike | null
+  last_event_at?: string | null
 }
 
 export function webDashboardSessions(i: DashboardSessionsInput): RtSession[] {
@@ -57,6 +72,8 @@ export function webDashboardSessions(i: DashboardSessionsInput): RtSession[] {
 
 function build(run: DashboardRunLike, i: DashboardSessionsInput, liveWorkers: number, worker = false): RtSession {
   const pending = i.pendingByRun[run.id] ?? null
+  const act = i.runNow?.[run.id] ?? null
+  const current = act?.current_tool ?? null
   const conductor = !worker && (run.role === 'conductor' || (run.worker_count ?? 0) > 0)
   const state = classifyState({
     pending: pending ? 1 : 0,
@@ -65,18 +82,23 @@ function build(run: DashboardRunLike, i: DashboardSessionsInput, liveWorkers: nu
     // turns, live only through its workers.
     ended: run.status !== 'running',
     liveWorkers,
-    currentTool: null,
-    lastEventAt: null,
+    currentTool: current?.name ?? null,
+    lastEventAt: parseTime(act?.last_event_at),
     attention: (i.attentionByRun[run.id] ?? []).map((n) => n.kind),
     now: i.now,
   })
+  // The desktop's now line: the prompt, else the tool running, else the
+  // latest one; a conductor waiting on its workers reads as waiting.
   const now: NowLine = pending
     ? pending.tool_name === 'AskUserQuestion'
       ? { kind: 'question', tool: null, detail: '', since: null }
       : { kind: 'permission', tool: pending.tool_name, detail: '', since: null }
-    : state === 'idle'
-      ? { kind: 'wait', tool: null, detail: '', since: null }
-      : { kind: 'none', tool: null, detail: '', since: null }
+    : current
+      ? { kind: 'tool', tool: current.name, detail: current.summary, since: parseTime(current.started_at) }
+      : act?.last_tool
+        ? { kind: 'last', tool: act.last_tool.name, detail: act.last_tool.summary, since: null }
+        : { kind: 'none', tool: null, detail: '', since: null }
+  if (state === 'idle') now.kind = 'wait'
   return {
     id: run.id,
     runId: run.id,

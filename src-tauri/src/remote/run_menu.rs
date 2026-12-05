@@ -12,7 +12,7 @@
 
 use crate::remote::command::RejectReason;
 use crate::remote::handler::{accept, command_ack, command_ack_count, reject, send_payload, HandlerCtx};
-use crate::remote::protocol::{CmdPayload, StreamPayload};
+use crate::remote::protocol::{CmdPayload, RunNowInfo, RunNowTool, StreamPayload};
 use crate::runs::RunRegistry;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -47,6 +47,30 @@ pub async fn live_activity(registry: &RunRegistry) -> Vec<u32> {
     let now = chrono::Utc::now();
     let ids: Vec<String> = registry.lock().await.keys().cloned().collect();
     sum_series(ids.iter().filter_map(|id| crate::runs::runtime::get(id)).map(|a| a.events_per_minute(now)))
+}
+
+/// What each live run is doing now, from the in-memory run activity: the
+/// desktop Dashboard's "now" line (current or last tool) and its quiet clock.
+pub async fn live_now(registry: &RunRegistry) -> Vec<RunNowInfo> {
+    let mut ids: Vec<String> = registry.lock().await.keys().cloned().collect();
+    ids.sort();
+    ids.into_iter()
+        .filter_map(|id| crate::runs::runtime::get(&id).map(|a| run_now(id, &a)))
+        .collect()
+}
+
+fn run_now(run_id: String, a: &crate::runs::runtime::RunActivity) -> RunNowInfo {
+    let tool = |t: &crate::runs::runtime::OpenTool| RunNowTool {
+        name: t.name.clone(),
+        summary: t.summary.clone(),
+        started_at: t.started_at.to_rfc3339(),
+    };
+    RunNowInfo {
+        run_id,
+        current_tool: a.current_tool().map(tool),
+        last_tool: a.last_tool().map(tool),
+        last_event_at: a.last_event_at.map(|t| t.to_rfc3339()),
+    }
 }
 
 fn sum_series(series: impl Iterator<Item = Vec<u32>>) -> Vec<u32> {
@@ -369,6 +393,28 @@ mod tests {
         assert_eq!(run_web_url("review_pr", Some("github"), None, Some(1)), None);
         assert_eq!(run_web_url("review_pr", Some("github"), Some(" "), Some(1)), None);
         assert_eq!(run_web_url("review_pr", Some("github"), Some("o/r"), None), None);
+    }
+
+    #[test]
+    fn run_now_carries_the_current_and_last_tool() {
+        let mut a = crate::runs::runtime::RunActivity::new("claude");
+        let now = chrono::Utc::now();
+        let use_bash = serde_json::json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "pnpm test --token=ghp_secretsecretsecretsecret1234"}}
+        ]}});
+        a.observe(&use_bash, now);
+        let v = serde_json::to_value(run_now("r".into(), &a)).unwrap();
+        assert_eq!(v["run_id"], "r");
+        assert_eq!(v["current_tool"]["name"], "Bash");
+        assert!(!v["current_tool"]["summary"].as_str().unwrap().contains("ghp_secret"), "summaries are sanitized");
+        assert!(v["last_event_at"].is_string());
+
+        a.observe(&serde_json::json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "ok"}
+        ]}}), now);
+        let v = serde_json::to_value(run_now("r".into(), &a)).unwrap();
+        assert!(v.get("current_tool").is_none(), "nothing runs now");
+        assert_eq!(v["last_tool"]["name"], "Bash");
     }
 
     #[test]

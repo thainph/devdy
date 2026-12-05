@@ -79,6 +79,7 @@ async fn send_snapshot(ctx: &HandlerCtx) {
                         .unwrap_or(1),
                 ),
                 activity: crate::remote::run_menu::live_activity(&ctx.registry).await,
+                run_now: crate::remote::run_menu::live_now(&ctx.registry).await,
             },
         )
         .await;
@@ -157,6 +158,7 @@ async fn send_snapshot(ctx: &HandlerCtx) {
                     .unwrap_or(1),
             ),
             activity: crate::remote::run_menu::live_activity(&ctx.registry).await,
+            run_now: crate::remote::run_menu::live_now(&ctx.registry).await,
         },
     )
     .await;
@@ -479,6 +481,7 @@ mod tests {
             sys_mem_total: Some(16_777_216), // 16 GiB in KiB
             sys_cpu_count: None,
             activity: vec![],
+            run_now: vec![],
         };
         let j = serde_json::to_value(&payload).unwrap();
         assert_eq!(j["kind"], "process_list");
@@ -495,6 +498,7 @@ mod tests {
             sys_mem_total: None,
             sys_cpu_count: None,
             activity: vec![],
+            run_now: vec![],
         };
         let j = serde_json::to_value(&payload).unwrap();
         assert_eq!(j["kind"], "process_list");
@@ -512,6 +516,7 @@ mod tests {
             sys_mem_total: None,
             sys_cpu_count: Some(8),
             activity: vec![],
+            run_now: vec![],
         };
         let j = serde_json::to_value(&payload).unwrap();
         assert_eq!(j["kind"], "process_list");
@@ -528,6 +533,7 @@ mod tests {
             sys_mem_total: None,
             sys_cpu_count: None,
             activity: vec![],
+            run_now: vec![],
         };
         let j = serde_json::to_value(&payload).unwrap();
         assert_eq!(j["kind"], "process_list");
