@@ -41,6 +41,19 @@ window.addEventListener('unhandledrejection', (e) => {
   showFatal(`Lỗi tải tài nguyên: ${msg} — thử tải lại trang.`)
 })
 
+// A redeploy replaces the hashed chunks, so a page opened before it can ask for
+// a chunk that is gone. Reload once to pick up the new build (a timestamp in
+// sessionStorage stops a reload loop when the chunk is really missing).
+const CHUNK_RELOAD_KEY = 'devdy.chunkReloadAt'
+window.addEventListener('vite:preloadError', (e) => {
+  let last = 0
+  try { last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY)) || 0 } catch { /* storage blocked */ }
+  if (Date.now() - last < 30_000) return
+  try { sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now())) } catch { /* storage blocked */ }
+  e.preventDefault()
+  location.reload()
+})
+
 const app = createApp(Root)
 // The desktop layout reuses the desktop's Tauri-free Pinia stores (workspace
 // tabs, split layout, chat drafts); the phone layout does not use Pinia.
