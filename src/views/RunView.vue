@@ -30,11 +30,10 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { open as openFileDialog } from '@tauri-apps/plugin-dialog'
 import {
-  GitPullRequest, Bug, Cpu, Terminal, FileText, RotateCcw, MessageSquare,
-  Trash2, X, Github, Gitlab, Languages, StickyNote, ListTodo, Loader2, Network,
+  GitPullRequest, Cpu, Terminal, FileText, RotateCcw, MessageSquare,
+  Trash2, Github, Gitlab, Languages, StickyNote, ListTodo, Loader2, Network,
   FilePen, SquareTerminal, Plus, ArrowUpDown, SquareArrowOutUpRight
 } from 'lucide-vue-next'
-import { onClickOutside } from '@vueuse/core'
 import { type SavedPrompt, parseSavedPrompts } from '@/lib/savedPrompts'
 import CapturePicker from '@/components/CapturePicker.vue'
 import RunActionItems from '@/components/RunActionItems.vue'
@@ -52,6 +51,8 @@ import RunConversation from '@/components/run/RunConversation.vue'
 import RunLatestButton from '@/components/run/RunLatestButton.vue'
 import RunDock from '@/components/run/RunDock.vue'
 import RunComposer from '@/components/run/RunComposer.vue'
+import RunFetchPanel from '@/components/run/RunFetchPanel.vue'
+import { findRepoBySlug, parseIssueOrPrUrl, repoSlug } from '@/lib/issueRefUrl'
 import type { RunHistoryRowView } from '@/components/run/types'
 import BudgetBadge from '@/components/BudgetBadge.vue'
 import RunAttentionBanner from '@/components/RunAttentionBanner.vue'
@@ -74,7 +75,7 @@ import { changedFiles } from '@/lib/toolFiles'
 import { bashHistory } from '@/lib/bashHistory'
 import WorkerBulkSettingsModal from '@/components/conductor/WorkerBulkSettingsModal.vue'
 import { useConductorStore } from '@/stores/conductor'
-import { Button, Input, Modal, ContextMenu, DropdownItem, DropdownSeparator } from '@/components/ui'
+import { Button, Modal, ContextMenu, DropdownItem, DropdownSeparator } from '@/components/ui'
 import { menuPoint } from '@/components/dashboard/SessionMenu.vue'
 import { historyAgo, historyType } from '@/lib/runHistory'
 import AddTodoButton from '@/components/focus/AddTodoButton.vue'
@@ -418,8 +419,6 @@ const fetching = ref(false)
 // the run History gets the space. Closes on outside click, ✕ / Esc and after a
 // successful fetch.
 const fetchOpen = ref(false)
-const fetchPanelEl = ref<HTMLElement | null>(null)
-onClickOutside(fetchPanelEl, () => { fetchOpen.value = false })
 
 // Row density (persisted in the uiLayout store; shared with the worker panel),
 // set from the History search box's filter menu.
@@ -4255,49 +4254,6 @@ async function loadRunLog(runId: string, opts: { preferDisk?: boolean; force?: b
   }
 }
 
-/** What a pasted URL resolved to. `slug` is the repo it points at — `owner/repo`
- * for GitHub, the full project path for GitLab. */
-interface ParsedRef {
-  number: number
-  kind: 'issue' | 'pr'
-  slug: string
-}
-
-/** Parse an issue/PR/MR URL. Anything else — including a bare number — is null. */
-function parseIssueOrPrUrl(input: string): ParsedRef | null {
-  const val = input.trim()
-
-  // GitLab puts the ref under a `/-/` separator, and the project path may have
-  // any number of subgroup segments: host/group/sub/project/-/merge_requests/42
-  const gitlab = val.match(/^(?:https?:\/\/)?[^/\s]+\/(.+?)\/-\/(merge_requests|issues)\/(\d+)/i)
-  if (gitlab) {
-    return {
-      number: parseInt(gitlab[3]),
-      kind: gitlab[2].toLowerCase() === 'merge_requests' ? 'pr' : 'issue',
-      slug: gitlab[1],
-    }
-  }
-
-  // GitHub (and GHE — the host is ignored): host/owner/repo/pull/123
-  const github = val.match(/^(?:https?:\/\/)?[^/\s]+\/([^/\s]+\/[^/\s]+)\/(pull|issues)\/(\d+)/i)
-  if (github) {
-    return {
-      number: parseInt(github[3]),
-      kind: github[2].toLowerCase() === 'pull' ? 'pr' : 'issue',
-      slug: github[1],
-    }
-  }
-
-  return null
-}
-
-/** The repo slug as the pasted URL would spell it, for matching. */
-function repoSlug(r: Repo): string | null {
-  if (r.provider === 'gitlab') return r.gitlab_project_path
-  if (r.github_owner && r.github_repo) return `${r.github_owner}/${r.github_repo}`
-  return null
-}
-
 async function handleOpenInVscode() {
   if (!project.value) return
   try {
@@ -4345,9 +4301,7 @@ function handleRefInput(val: string) {
   if (!parsed) return
   // The URL names its own repo — resolve it rather than trusting a selection,
   // so #N is never pulled from a different repo than the one that was pasted.
-  const match = repos.value.find(
-    r => repoSlug(r)?.toLowerCase() === parsed.slug.toLowerCase(),
-  )
+  const match = findRepoBySlug(repos.value, parsed.slug, repoSlug)
   if (!match) {
     fetchError.value = t('run.repoNotInProject', { slug: parsed.slug })
     return
@@ -4555,88 +4509,20 @@ function handleRefInput(val: string) {
 
             <!-- Fetch issue / PR (from ⋯): a panel anchored under this head,
                  over the rows (the rail clips overflow). -->
-            <div
+            <RunFetchPanel
               v-if="fetchOpen"
-              ref="fetchPanelEl"
-              class="absolute left-2.5 right-2.5 top-full z-30 mt-1 space-y-3 rounded-md border border-border bg-popover p-3 shadow-lg shadow-black/20"
-              @keydown.esc.stop="fetchOpen = false"
-            >
-              <div class="flex items-center justify-between gap-2">
-                <p class="text-meta font-medium text-foreground/80">{{ t('run.fetchIssuePr') }}</p>
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  :title="t('common.close')"
-                  :aria-label="t('common.close')"
-                  @click="fetchOpen = false"
-                >
-                  <X class="h-3 w-3" :stroke-width="2" />
-                </Button>
-              </div>
-
-              <div v-if="repos.length === 0" class="text-2xs text-warning/80 leading-relaxed">
-                {{ t('run.noReposConfigured') }}
-              </div>
-
-              <!-- The URL is the whole form: it names the repo, the kind and the
-                   number, so there is nothing left to pick by hand. -->
-              <div>
-                <Input
-                  :model-value="refInput"
-                  @update:model-value="handleRefInput"
-                  :placeholder="t('run.refPlaceholder')"
-                  @keyup.enter="handleFetch()"
-                />
-                <p v-if="fetchError" class="mt-1 text-2xs text-destructive">{{ fetchError }}</p>
-              </div>
-
-              <!-- Echo back what the URL was understood to mean. -->
-              <div
-                v-if="detectedRef"
-                class="flex items-center gap-1.5 px-2 py-1 text-meta rounded-md bg-muted text-muted-foreground"
-              >
-                <component
-                  :is="detectedRef.kind === 'pr' ? GitPullRequest : Bug"
-                  class="h-3 w-3 shrink-0"
-                  :stroke-width="1.75"
-                />
-                <span class="truncate">
-                  {{ detectedRef.kind === 'pr' ? t('run.labelPr') : t('run.issue') }}
-                  #{{ detectedRef.number }} · {{ detectedRef.repoName }}
-                </span>
-              </div>
-
-              <Button
-                v-if="!needsLinkedIssue"
-                variant="outline"
-                class="w-full"
-                :disabled="fetching || !detectedRef"
-                @click="handleFetch()"
-              >
-                {{ fetching
-                  ? t('run.fetching')
-                  : detectedRef?.kind === 'pr' ? t('run.fetchPr')
-                  : detectedRef?.kind === 'issue' ? t('run.fetchIssue')
-                  : t('run.fetchIssuePr') }}
-              </Button>
-
-              <!-- Linked issue prompt (shown when PR body has no Fixes/Closes/Resolves #N) -->
-              <div v-if="needsLinkedIssue" class="space-y-2">
-                <Input
-                  v-model="linkedIssueInput"
-                  :placeholder="t('run.linkedIssuePlaceholder')"
-                  @keyup.enter="handleSubmitLinkedIssue"
-                />
-                <Button
-                  variant="outline"
-                  class="w-full"
-                  :disabled="fetching || !linkedIssueInput"
-                  @click="handleSubmitLinkedIssue"
-                >
-                  {{ fetching ? t('run.fetching') : t('run.fetchWithLinkedIssue') }}
-                </Button>
-              </div>
-            </div>
+              :ref-input="refInput"
+              v-model:linked-issue="linkedIssueInput"
+              :no-repos="repos.length === 0"
+              :error="fetchError"
+              :detected="detectedRef"
+              :needs-linked-issue="needsLinkedIssue"
+              :fetching="fetching"
+              @update:ref-input="handleRefInput"
+              @fetch="handleFetch()"
+              @submit-linked="handleSubmitLinkedIssue"
+              @close="fetchOpen = false"
+            />
           </template>
 
           <!-- Files tab: VSCode-style lazy file tree for this project. -->

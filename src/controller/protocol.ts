@@ -865,6 +865,24 @@ export interface RunsMarkedSeenKind {
   run_ids: string[]
 }
 
+/** One repo of a project as `run_fetch_repos` lists it (host feature
+ * `run_fetch`): its provider slug (`owner/repo`, the GitLab project path;
+ * null = no provider coordinates) and its name. */
+export interface FetchRepo {
+  id: string
+  name: string
+  provider: string
+  slug: string | null
+}
+
+/** A project's repos a pasted issue / PR link may name (`run_fetch_repos`). */
+export interface FetchReposKind {
+  kind: 'fetch_repos'
+  command_id: string | null
+  project_id: string
+  repos: FetchRepo[]
+}
+
 /** A run's own log (`run_log_read`): its path (home as `~`; null = no log
  * yet) and at most the end of the file. */
 export interface RunLogKind {
@@ -1382,6 +1400,7 @@ export type StreamPayload =
   | RunHistoryPageKind
   | RunsMarkedSeenKind
   | RunLogKind
+  | FetchReposKind
   | ProjectSettingsKind
   | ProjectDetectedKind
 
@@ -2118,6 +2137,26 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             run_ids: (o.run_ids as unknown[]).filter((v): v is string => typeof v === 'string'),
           }
         : null
+    case 'fetch_repos':
+      return typeof o.project_id === 'string' && Array.isArray(o.repos)
+        ? {
+            kind: 'fetch_repos',
+            command_id: typeof o.command_id === 'string' ? o.command_id : null,
+            project_id: o.project_id,
+            repos: (o.repos as unknown[]).flatMap((v): FetchRepo[] => {
+              const r = v && typeof v === 'object' ? (v as Record<string, unknown>) : null
+              if (!r || typeof r.id !== 'string' || typeof r.name !== 'string') return []
+              return [
+                {
+                  id: r.id,
+                  name: r.name,
+                  provider: typeof r.provider === 'string' ? r.provider : 'github',
+                  slug: typeof r.slug === 'string' ? r.slug : null,
+                },
+              ]
+            }),
+          }
+        : null
     case 'run_log':
       return typeof o.run_id === 'string'
         ? {
@@ -2612,6 +2651,9 @@ export type RunMenuAction =
   | 'runs_mark_all_seen'
   | 'runs_mark_unread'
   | 'runs_clear_all'
+  /** "Fetch Issue / PR" (host feature `run_fetch`; still under FEATURE_RUN_ACTIONS). */
+  | 'run_fetch_repos'
+  | 'run_fetch'
 
 /** Cross-engine handoff (a Controller that advertised FEATURE_HANDOFF). */
 export type HandoffAction = 'handoff_run'
@@ -2856,6 +2898,8 @@ export interface CmdPayload {
   limit?: number
   /** `runs_mark_unread`: the runs to mark unread again. */
   run_ids?: string[]
+  /** `run_fetch` of a PR / MR: the issue it resolves (the linked-issue step). */
+  linked_issue?: number
 }
 
 /** Which window of a run log to replay: `before` pages older, `after` catches
@@ -3009,6 +3053,11 @@ export const FEATURE_PROCESS_FORCE = 'process_force'
  * activity chart (`process_list.activity`). The actions need `run_actions`. */
 export const FEATURE_RUN_MENU = 'run_menu'
 
+/** Host only: the session rail's "Fetch Issue / PR" — `run_fetch_repos`
+ * ({@link FetchReposKind}) and `run_fetch` (acked with the new run). The
+ * actions need `run_actions`. */
+export const FEATURE_RUN_FETCH = 'run_fetch'
+
 /** Host only: the desktop settings a browser may edit (`app_settings_*`), the
  * saved prompt library (`saved_prompt_*`) and the paired devices (`devices_list`). */
 export const FEATURE_APP_SETTINGS = 'app_settings'
@@ -3053,6 +3102,7 @@ export type HostFeature =
   | 'file_upload'
   | 'tool_result'
   | 'project_admin'
+  | 'run_fetch'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -3855,6 +3905,28 @@ export function runsMarkUnreadCmd(runIds: string[]): CmdPayload {
 /** Delete every stopped, unprotected run of a project (the ack's `count`). */
 export function runsClearAllCmd(projectId: string): CmdPayload {
   return { kind: 'cmd', action: 'runs_clear_all', project_id: projectId }
+}
+
+// Fetch Issue / PR (host feature {@link FEATURE_RUN_FETCH}).
+
+/** A project's repos, for echoing what a pasted link names ({@link FetchReposKind}). */
+export function runFetchReposCmd(projectId: string): CmdPayload {
+  return { kind: 'cmd', action: 'run_fetch_repos', project_id: projectId }
+}
+
+/** Fetch the issue / PR a pasted link names into a new run of the project (the
+ * Host resolves the repo from the link; the ack names the run). A re-send with
+ * the same `clientMsgId` gets the same run back. */
+export function runFetchCmd(projectId: string, url: string, clientMsgId: string, linkedIssue?: number | null): CmdPayload {
+  const cmd: CmdPayload = {
+    kind: 'cmd',
+    action: 'run_fetch',
+    project_id: projectId,
+    source_url: url.trim(),
+    client_msg_id: clientMsgId,
+  }
+  if (linkedIssue != null) cmd.linked_issue = linkedIssue
+  return cmd
 }
 
 // ══ region: handoff commands ════════════════════════════════════════════════

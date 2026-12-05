@@ -301,7 +301,9 @@ test.describe('header', () => {
     const run = await open(page)
     const history = run.locator('.run-history')
     await expect(history).toBeVisible()
-    await history.getByRole('button', { name: /Hide the list/i }).click()
+    // As on the desktop, "Hide the list" sits in the head's split-button menu.
+    await history.getByRole('button', { name: 'More options' }).click()
+    await page.getByRole('menuitem', { name: /Hide the list/i }).click()
     await expect(history).toHaveCount(0)
     // Shown again from the header.
     await run.locator('.run-header').getByRole('button', { name: /Show the list/i }).click()

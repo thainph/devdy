@@ -1,0 +1,367 @@
+{
+  "hostFeatures": [
+    "data",
+    "inbox",
+    "remember",
+    "focus",
+    "pr",
+    "run_actions",
+    "seen",
+    "conductor_workers",
+    "attention",
+    "handoff",
+    "radar",
+    "mentions",
+    "slack_threads",
+    "processes",
+    "processes_v2",
+    "slack_actions",
+    "file_read",
+    "dashboard",
+    "run_menu",
+    "run_fetch"
+  ],
+  "onAuth": [
+    {
+      "kind": "plan_usage",
+      "claude": null,
+      "codex": null,
+      "claude_account": "acct-1",
+      "claude_accounts": [
+        {
+          "id": "acct-1",
+          "label": "Personal",
+          "active": true,
+          "budget": null,
+          "windows": {
+            "five_hour": {
+              "percent": 42,
+              "is_warning": false,
+              "is_over": false,
+              "reset": "2026-06-01T12:00:00Z",
+              "captured_at": "2026-06-01T09:55:00Z"
+            },
+            "week": {
+              "percent": 63,
+              "is_warning": false,
+              "is_over": false,
+              "reset": "2026-06-04T00:00:00Z",
+              "captured_at": "2026-06-01T09:55:00Z"
+            },
+            "plan": "max"
+          }
+        }
+      ],
+      "claude_windows": {
+        "five_hour": {
+          "percent": 42,
+          "is_warning": false,
+          "is_over": false,
+          "reset": "2026-06-01T12:00:00Z",
+          "captured_at": "2026-06-01T09:55:00Z"
+        },
+        "week": {
+          "percent": 63,
+          "is_warning": false,
+          "is_over": false,
+          "reset": "2026-06-04T00:00:00Z",
+          "captured_at": "2026-06-01T09:55:00Z"
+        },
+        "plan": "max"
+      },
+      "codex_windows": null
+    }
+  ],
+  "replies": {
+    "list_runs": [
+      {
+        "kind": "run_list",
+        "runs": [
+          {
+            "id": "run-alpha",
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "title": "Fix the login redirect",
+            "type": "session",
+            "status": "running",
+            "engine": "claude",
+            "created_at": "2026-06-01T09:10:00Z",
+            "updated_at": "2026-06-01T09:58:00Z"
+          },
+          {
+            "id": "run-beta",
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "title": "Add pagination to the orders API",
+            "type": "session",
+            "status": "done",
+            "engine": "codex",
+            "created_at": "2026-06-01T08:00:00Z",
+            "updated_at": "2026-06-01T09:30:00Z",
+            "finished_at": "2026-06-01T09:30:00Z",
+            "seen_at": null
+          },
+          {
+            "id": "run-gamma",
+            "project_id": "proj-site",
+            "project_name": "website",
+            "title": "Review PR #42",
+            "type": "review_pr",
+            "ref_number": 42,
+            "status": "done",
+            "engine": "claude",
+            "created_at": "2026-05-31T15:00:00Z",
+            "updated_at": "2026-05-31T16:00:00Z",
+            "finished_at": "2026-05-31T16:00:00Z",
+            "seen_at": "2026-05-31T17:00:00Z",
+            "pinned": true,
+            "web_url": "https://github.com/acme/website/pull/42"
+          },
+          {
+            "id": "run-delta",
+            "project_id": "proj-site",
+            "project_name": "website",
+            "title": "Upgrade the build toolchain",
+            "type": "session",
+            "status": "failed",
+            "engine": "claude",
+            "created_at": "2026-05-30T10:00:00Z",
+            "updated_at": "2026-05-30T11:00:00Z",
+            "finished_at": "2026-05-30T11:00:00Z",
+            "seen_at": "2026-05-30T12:00:00Z",
+            "protected": true
+          }
+        ]
+      }
+    ],
+    "list_projects": [
+      {
+        "kind": "project_list",
+        "projects": [
+          {
+            "id": "proj-demo",
+            "name": "demo-app",
+            "path": "/work/demo-app"
+          },
+          {
+            "id": "proj-site",
+            "name": "website",
+            "path": "/work/website"
+          }
+        ]
+      }
+    ],
+    "list_pending": [
+      {
+        "kind": "permission_request",
+        "run_id": "run-alpha",
+        "request_id": "req-1",
+        "tool": "Bash",
+        "input": {
+          "command": "npm test -- --watch=false",
+          "description": "Run the test suite"
+        },
+        "cwd": "/work/demo-app"
+      }
+    ],
+    "list_plan_usage": [
+      {
+        "kind": "plan_usage",
+        "claude": null,
+        "codex": null,
+        "claude_account": "acct-1",
+        "claude_accounts": [
+          {
+            "id": "acct-1",
+            "label": "Personal",
+            "active": true,
+            "budget": null,
+            "windows": {
+              "five_hour": {
+                "percent": 42,
+                "is_warning": false,
+                "is_over": false,
+                "reset": "2026-06-01T12:00:00Z",
+                "captured_at": "2026-06-01T09:55:00Z"
+              },
+              "week": {
+                "percent": 63,
+                "is_warning": false,
+                "is_over": false,
+                "reset": "2026-06-04T00:00:00Z",
+                "captured_at": "2026-06-01T09:55:00Z"
+              },
+              "plan": "max"
+            }
+          }
+        ],
+        "claude_windows": {
+          "five_hour": {
+            "percent": 42,
+            "is_warning": false,
+            "is_over": false,
+            "reset": "2026-06-01T12:00:00Z",
+            "captured_at": "2026-06-01T09:55:00Z"
+          },
+          "week": {
+            "percent": 63,
+            "is_warning": false,
+            "is_over": false,
+            "reset": "2026-06-04T00:00:00Z",
+            "captured_at": "2026-06-01T09:55:00Z"
+          },
+          "plan": "max"
+        },
+        "codex_windows": null
+      }
+    ],
+    "open_run:run-alpha": [
+      {
+        "kind": "run_meta",
+        "run_id": "run-alpha",
+        "engine": "claude",
+        "model": "sonnet",
+        "permission_mode": "default"
+      },
+      {
+        "kind": "history",
+        "run_id": "run-alpha",
+        "lines": [
+          "{\"type\": \"system\", \"subtype\": \"init\", \"session_id\": \"s-1\", \"model\": \"claude-sonnet\", \"cwd\": \"/work/demo-app\", \"tools\": []}",
+          "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"The login page redirects to a blank screen after sign-in. Please fix it.\"}}",
+          "{\"type\": \"assistant\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"text\", \"text\": \"I found the problem: the redirect target is read before the session cookie is set. I'll move the read after the cookie write and add a test.\"}]}}",
+          "{\"type\": \"assistant\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"tool_use\", \"id\": \"tu-1\", \"name\": \"Read\", \"input\": {\"file_path\": \"/work/demo-app/src/auth/login.ts\"}}]}}",
+          "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"tu-1\", \"content\": \"export function login() {}\"}]}}"
+        ],
+        "done": true
+      },
+      {
+        "kind": "permission_request",
+        "run_id": "run-alpha",
+        "request_id": "req-1",
+        "tool": "Bash",
+        "input": {
+          "command": "npm test -- --watch=false",
+          "description": "Run the test suite"
+        },
+        "cwd": "/work/demo-app"
+      }
+    ],
+    "run_fetch_repos": [
+      {
+        "kind": "fetch_repos",
+        "project_id": "proj-demo",
+        "repos": [
+          {
+            "id": "repo-web",
+            "name": "web",
+            "provider": "github",
+            "slug": "acme/web"
+          },
+          {
+            "id": "repo-api",
+            "name": "api",
+            "provider": "gitlab",
+            "slug": "acme/platform/api"
+          },
+          {
+            "id": "repo-local",
+            "name": "scratch",
+            "provider": "github"
+          }
+        ]
+      }
+    ],
+    "run_fetch": [
+      {
+        "kind": "run_list",
+        "runs": [
+          {
+            "id": "run-fetched",
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "title": null,
+            "type": "review_pr",
+            "ref_number": 42,
+            "status": "fetched",
+            "engine": "claude",
+            "created_at": "2026-06-01T10:00:00Z",
+            "updated_at": "2026-06-01T10:00:00Z",
+            "web_url": "https://github.com/acme/web/pull/42"
+          },
+          {
+            "id": "run-alpha",
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "title": "Fix the login redirect",
+            "type": "session",
+            "status": "running",
+            "engine": "claude",
+            "created_at": "2026-06-01T09:10:00Z",
+            "updated_at": "2026-06-01T09:58:00Z"
+          },
+          {
+            "id": "run-beta",
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "title": "Add pagination to the orders API",
+            "type": "session",
+            "status": "done",
+            "engine": "codex",
+            "created_at": "2026-06-01T08:00:00Z",
+            "updated_at": "2026-06-01T09:30:00Z",
+            "finished_at": "2026-06-01T09:30:00Z",
+            "seen_at": null
+          },
+          {
+            "id": "run-gamma",
+            "project_id": "proj-site",
+            "project_name": "website",
+            "title": "Review PR #42",
+            "type": "review_pr",
+            "ref_number": 42,
+            "status": "done",
+            "engine": "claude",
+            "created_at": "2026-05-31T15:00:00Z",
+            "updated_at": "2026-05-31T16:00:00Z",
+            "finished_at": "2026-05-31T16:00:00Z",
+            "seen_at": "2026-05-31T17:00:00Z",
+            "pinned": true,
+            "web_url": "https://github.com/acme/website/pull/42"
+          },
+          {
+            "id": "run-delta",
+            "project_id": "proj-site",
+            "project_name": "website",
+            "title": "Upgrade the build toolchain",
+            "type": "session",
+            "status": "failed",
+            "engine": "claude",
+            "created_at": "2026-05-30T10:00:00Z",
+            "updated_at": "2026-05-30T11:00:00Z",
+            "finished_at": "2026-05-30T11:00:00Z",
+            "seen_at": "2026-05-30T12:00:00Z",
+            "protected": true
+          }
+        ]
+      }
+    ],
+    "open_run:run-fetched": [
+      {
+        "kind": "run_meta",
+        "run_id": "run-fetched",
+        "engine": "claude",
+        "model": "sonnet",
+        "permission_mode": "default"
+      },
+      {
+        "kind": "history",
+        "run_id": "run-fetched",
+        "lines": []
+      }
+    ]
+  },
+  "ackRunId": {
+    "run_fetch": "run-fetched"
+  }
+}

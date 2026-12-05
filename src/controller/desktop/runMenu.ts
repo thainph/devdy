@@ -13,10 +13,13 @@ import { computed } from 'vue'
 import type { HistoryRun } from '@/lib/runHistory'
 import {
   FEATURE_RUN_ACTIONS,
+  FEATURE_RUN_FETCH,
   FEATURE_RUN_MENU,
   hostHas,
   cancelRunCmd,
   runDeleteCmd,
+  runFetchCmd,
+  runFetchReposCmd,
   runHistoryListCmd,
   runLogReadCmd,
   runMarkUnreadCmd,
@@ -29,6 +32,8 @@ import {
   runsMarkAllSeenCmd,
   runsMarkUnreadCmd,
   type CmdPayload,
+  type FetchRepo,
+  type FetchReposKind,
   type RunHistoryPageKind,
   type RunLogKind,
   type RunsMarkedSeenKind,
@@ -44,12 +49,15 @@ export class RunMenuError extends Error {
 
 export interface AckResult {
   count: number | null
+  /** The run the command created (`run_fetch`). */
+  runId: string | null
 }
 
 interface Replies {
   run_log: RunLogKind
   run_history_page: RunHistoryPageKind
   runs_marked_seen: RunsMarkedSeenKind
+  fetch_repos: FetchReposKind
 }
 type ReplyKind = keyof Replies
 type ReplyOf<K extends ReplyKind> = Replies[K]
@@ -67,11 +75,13 @@ export function createRunMenuApi(session: Pick<ControllerSession, 'send' | 'onFr
   const canAct = computed(() => hostHas(session.hostFeatures.value, FEATURE_RUN_ACTIONS))
   /** …and the session menu's other ones (protect, refetch, log, History, Clear all). */
   const hasMenu = computed(() => canAct.value && hostHas(session.hostFeatures.value, FEATURE_RUN_MENU))
+  /** …and "Fetch Issue / PR" of the rail's split button. */
+  const canFetch = computed(() => canAct.value && hostHas(session.hostFeatures.value, FEATURE_RUN_FETCH))
 
   function call(cmd: CmdPayload): Promise<AckResult> {
     return new Promise((resolve, reject) => {
-      const sent = session.send(cmd, (accepted, reason, _runId, _itemId, count) => {
-        if (accepted) resolve({ count: count ?? null })
+      const sent = session.send(cmd, (accepted, reason, runId, _itemId, count) => {
+        if (accepted) resolve({ count: count ?? null, runId: runId ?? null })
         else reject(new RunMenuError(reason ?? 'rejected'))
       })
       if (!sent) reject(new RunMenuError('connection_lost'))
@@ -80,7 +90,7 @@ export function createRunMenuApi(session: Pick<ControllerSession, 'send' | 'onFr
 
   /** For the commands the Host does not ack (`run_seen`, `cancel_run`): sent = done. */
   function fire(cmd: CmdPayload): Promise<AckResult> {
-    return session.send(cmd) ? Promise.resolve({ count: null }) : Promise.reject(new RunMenuError('connection_lost'))
+    return session.send(cmd) ? Promise.resolve({ count: null, runId: null }) : Promise.reject(new RunMenuError('connection_lost'))
   }
 
   /** Send `cmd` and resolve with its reply frame (null if none came). */
@@ -100,6 +110,7 @@ export function createRunMenuApi(session: Pick<ControllerSession, 'send' | 'onFr
   return {
     canAct,
     hasMenu,
+    canFetch,
     rename: (runId: string, title: string) => call(runRenameCmd(runId, title)),
     setPinned: (runId: string, on: boolean) => call(runSetPinnedCmd(runId, on)),
     setProtected: (runId: string, on: boolean) => call(runSetProtectedCmd(runId, on)),
@@ -115,6 +126,11 @@ export function createRunMenuApi(session: Pick<ControllerSession, 'send' | 'onFr
       (await request(runsMarkAllSeenCmd(query), 'runs_marked_seen'))?.run_ids ?? [],
     markManyUnread: (runIds: string[]) => call(runsMarkUnreadCmd(runIds)),
     clearAll: async (projectId: string): Promise<number> => (await call(runsClearAllCmd(projectId))).count ?? 0,
+    fetchRepos: async (projectId: string): Promise<FetchRepo[]> =>
+      (await request(runFetchReposCmd(projectId), 'fetch_repos'))?.repos ?? [],
+    /** Fetch the issue / PR `url` names; resolves with the new run's id. */
+    fetchRef: async (projectId: string, url: string, clientMsgId: string, linkedIssue?: number | null): Promise<string | null> =>
+      (await call(runFetchCmd(projectId, url, clientMsgId, linkedIssue))).runId,
   }
 }
 

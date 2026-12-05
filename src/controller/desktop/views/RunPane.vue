@@ -17,8 +17,8 @@
  */
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Cpu, FilePen, FileText, MessageSquare, MoreHorizontal, Network, Plus, RotateCcw, Search, SquareTerminal, Terminal, Trash2 } from 'lucide-vue-next'
-import { Button, DropdownItem, DropdownMenu, DropdownSeparator, Modal } from '@/components/ui'
+import { ArrowUpDown, Cpu, FilePen, FileText, GitPullRequest, MessageSquare, Network, RotateCcw, Search, SquareTerminal, Terminal, Trash2 } from 'lucide-vue-next'
+import { Button, DropdownItem, DropdownSeparator, Modal } from '@/components/ui'
 import RunHeader from '@/components/run/RunHeader.vue'
 import RunHistoryRail from '@/components/run/RunHistoryRail.vue'
 import RunTitlebar from '@/components/run/RunTitlebar.vue'
@@ -26,6 +26,7 @@ import RunConversation from '@/components/run/RunConversation.vue'
 import RunLatestButton from '@/components/run/RunLatestButton.vue'
 import RunDock from '@/components/run/RunDock.vue'
 import RunComposer, { type RunSelectOption } from '@/components/run/RunComposer.vue'
+import RunFetchPanel from '@/components/run/RunFetchPanel.vue'
 import RunContextMeter from '@/components/run/RunContextMeter.vue'
 import RunAttentionBanner from '@/components/RunAttentionBanner.vue'
 import SavedPromptPicker from '@/components/SavedPromptPicker.vue'
@@ -36,6 +37,7 @@ import BashSidePanel from '@/components/sidePanels/BashSidePanel.vue'
 import MessagesSidePanel from '@/components/sidePanels/MessagesSidePanel.vue'
 import type { SidePanelDef } from '@/components/sidePanels/types'
 import ListPaneButtons from '@/components/listDetail/ListPaneButtons.vue'
+import ListSidebarHeader from '@/components/listDetail/ListSidebarHeader.vue'
 import ListSearchBox from '@/components/listDetail/ListSearchBox.vue'
 import ListMenuLabel from '@/components/listDetail/ListMenuLabel.vue'
 import ListMenuCheck from '@/components/listDetail/ListMenuCheck.vue'
@@ -91,6 +93,7 @@ import WebTodoCaptureModal from '../WebTodoCaptureModal.vue'
 import WebWorkerSidePanel from './WebWorkerSidePanel.vue'
 import WebSessionMenu from '../WebSessionMenu.vue'
 import { useRailMenu } from '../railMenu'
+import { useRunFetch } from '../runFetch'
 
 const props = defineProps<PaneProps>()
 const emit = defineEmits<PaneEmits>()
@@ -268,6 +271,11 @@ const rail = useRailMenu(session, {
   onDeleted: (id) => {
     if (id === runId.value) show(null)
   },
+})
+// "Fetch Issue / PR" of the head's split button (host feature `run_fetch`).
+const runFetch = useRunFetch(session, rail.api, {
+  projectId,
+  open: (id) => show(id),
 })
 const anyWaiting = computed(() => waitingCount.value > 0)
 
@@ -1172,24 +1180,44 @@ function newSession(): void {
           @rename-cancel="rail.cancelRename"
         >
           <template #head>
-            <div class="flex items-center gap-2 px-3 pt-2.5 pb-1.5">
-              <span class="text-sm font-semibold">{{ t('remoteRun.history') }}</span>
-              <span class="text-meta tabular-nums text-muted-foreground">{{ rows.length }}</span>
-              <button
-                v-if="waitingCount || historyStatus === 'waiting'"
-                type="button"
-                class="h-5 shrink-0 cursor-pointer rounded-full px-2 text-meta font-semibold tabular-nums transition-colors"
-                :class="historyStatus === 'waiting' ? 'bg-warning text-warning-foreground' : 'bg-warning/15 text-warning hover:bg-warning/25'"
-                :aria-pressed="historyStatus === 'waiting'"
-                :title="t('run.waitingBadgeTitle')"
-                @click="historyStatus = historyStatus === 'waiting' ? '' : 'waiting'"
-              >{{ t('remoteRun.waiting', { n: waitingCount }) }}</button>
-              <DropdownMenu v-if="rail.api.hasMenu.value" class="ml-auto">
-                <template #trigger>
-                  <Button variant="ghost" size="icon-sm" :title="t('listPane.more')" :aria-label="t('listPane.more')">
-                    <MoreHorizontal class="h-3.5 w-3.5" :stroke-width="1.75" />
-                  </Button>
-                </template>
+            <!-- The desktop's head: "+ New session" split button whose ▾ holds
+                 Create (New session, Fetch Issue / PR) and List (Re-sort, Hide
+                 the list), then Clear all. The web list always sorts live, so
+                 Re-sort stays disabled (the desktop's "nothing to re-sort"). -->
+            <ListSidebarHeader
+              :title="t('run.history')"
+              :count="rows.length"
+              :new-label="t('run.newSession')"
+              :new-title="t('remoteRun.newSessionTitle')"
+              :new-item-label="t('run.newSession')"
+              :new-kbd="isMacPlatform() ? '⌥N' : 'Alt+N'"
+              :closable="bodyNarrow"
+              @new="newSession"
+              @close="historyOverlay = false"
+            >
+              <template v-if="waitingCount || historyStatus === 'waiting'" #badge>
+                <button
+                  type="button"
+                  class="h-5 shrink-0 cursor-pointer rounded-full px-2 text-meta font-semibold tabular-nums transition-colors"
+                  :class="historyStatus === 'waiting' ? 'bg-warning text-warning-foreground' : 'bg-warning/15 text-warning hover:bg-warning/25'"
+                  :aria-pressed="historyStatus === 'waiting'"
+                  :title="t('run.waitingBadgeTitle')"
+                  @click="historyStatus = historyStatus === 'waiting' ? '' : 'waiting'"
+                >{{ t('run.waitingCount', { n: waitingCount }) }}</button>
+              </template>
+              <template v-if="rail.api.canFetch.value" #create>
+                <DropdownItem @click="runFetch.open()">
+                  <GitPullRequest class="h-3.5 w-3.5" :stroke-width="1.75" />
+                  {{ t('run.fetchIssuePr') }}
+                </DropdownItem>
+              </template>
+              <template #menu>
+                <DropdownItem disabled :title="t('run.resortSessionsTitle')">
+                  <ArrowUpDown class="h-3.5 w-3.5" :stroke-width="1.75" />
+                  {{ t('run.resortSessions') }}
+                </DropdownItem>
+              </template>
+              <template v-if="rail.api.hasMenu.value" #danger>
                 <DropdownItem
                   variant="destructive"
                   :disabled="rail.clearingAll.value || projectRuns.length === 0"
@@ -1199,18 +1227,8 @@ function newSession(): void {
                   <Trash2 class="h-3.5 w-3.5" :stroke-width="1.75" />
                   {{ rail.clearingAll.value ? t('run.clearing') : t('run.clearAll') }}
                 </DropdownItem>
-              </DropdownMenu>
-              <Button
-                :class="!rail.api.hasMenu.value && 'ml-auto'"
-                size="sm"
-                :title="t('remoteRun.newSessionTitle')"
-                @click="newSession"
-              >
-                <Plus class="h-3.5 w-3.5" :stroke-width="2" />
-                {{ t('remoteRun.newSession') }}
-              </Button>
-              <ListPaneButtons v-if="!bodyNarrow" mode="hide" />
-            </div>
+              </template>
+            </ListSidebarHeader>
             <div class="px-2.5 pb-1.5 pt-0.5">
               <!-- ⌘F focuses it while History is on screen (in the focused half). -->
               <ListSearchBox
@@ -1252,6 +1270,21 @@ function newSession(): void {
               </ListSearchBox>
             </div>
             <ListFilterSummary :parts="historyFilterParts" @clear="historyStatus = ''" />
+
+            <RunFetchPanel
+              v-if="runFetch.fetchOpen.value"
+              :ref-input="runFetch.refInput.value"
+              v-model:linked-issue="runFetch.linkedIssueInput.value"
+              :no-repos="runFetch.reposLoaded.value && runFetch.repos.value.length === 0"
+              :error="runFetch.fetchError.value"
+              :detected="runFetch.detectedRef.value"
+              :needs-linked-issue="runFetch.needsLinkedIssue.value"
+              :fetching="runFetch.fetching.value"
+              @update:ref-input="runFetch.handleRefInput"
+              @fetch="runFetch.handleFetch()"
+              @submit-linked="runFetch.handleSubmitLinkedIssue"
+              @close="runFetch.fetchOpen.value = false"
+            />
           </template>
           <template #files>
             <div v-show="leftTab === 'files'" class="flex min-h-0 flex-1 flex-col">
