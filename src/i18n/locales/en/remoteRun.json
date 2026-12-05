@@ -40,5 +40,14 @@
     "notImage": "{name} is not an image: only PNG, JPEG, GIF or WebP can be attached.",
     "label": "Attach files",
     "limits": "Attach files (up to {image} MB per image, {file} MB per other file)"
+  },
+  "fetchError": {
+    "no_account": "No GitHub / GitLab account with a token is linked to this project on the desktop — link one in its project settings.",
+    "fetch_not_found": "Issue / PR not found, or the project's account has no access to it.",
+    "fetch_auth": "The token was refused — check the account in Settings on the desktop.",
+    "fetch_forbidden": "The token has no access to this repository — check its scopes / permissions in Settings on the desktop.",
+    "fetch_rate_limited": "GitHub / GitLab rate limit reached — try again in a few minutes.",
+    "fetch_network": "Could not reach GitHub / GitLab from the desktop — check its network.",
+    "fetch_failed": "GitHub / GitLab could not return this issue / PR — try again, or fetch it on the desktop for details."
   }
 }

@@ -127,6 +127,27 @@ test('no linked account on the Host: a friendly error, the panel stays', async (
   await expect(page).toHaveURL(/run-alpha$/)
 })
 
+for (const [code, text] of [
+  ['fetch_not_found', "Issue / PR not found, or the project's account has no access to it."],
+  ['fetch_auth', 'The token was refused — check the account in Settings on the desktop.'],
+  ['fetch_forbidden', 'The token has no access to this repository'],
+  ['fetch_rate_limited', 'GitHub / GitLab rate limit reached'],
+  ['fetch_network', 'Could not reach GitHub / GitLab from the desktop'],
+  ['fetch_failed', 'GitHub / GitLab could not return this issue / PR'],
+] as const) {
+  test(`a provider failure (${code}) reads as its own message`, async ({ page }) => {
+    await openRun(page)
+    await refuse(page, 'run_fetch', code)
+    await openFetch(page)
+    const p = panel(page)
+    await p.getByPlaceholder('Paste an issue or PR URL').fill('https://github.com/acme/web/pull/42')
+    await p.getByRole('button', { name: 'Fetch PR' }).click()
+    await expect(p).toContainText(text)
+    await expect(p).not.toContainText(code)
+    await expect(page).toHaveURL(/run-alpha$/)
+  })
+}
+
 test('Esc and ✕ close the panel', async ({ page }) => {
   await openRun(page)
   await openFetch(page)

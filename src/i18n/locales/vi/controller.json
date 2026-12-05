@@ -246,8 +246,7 @@
     "overBudget": "Đã vượt ngân sách (gói) của chu kỳ này — host chưa gửi.",
     "inFlight": "Đang gửi — thử lại sau giây lát.",
     "unknownCode": "{code}",
-    "upload_quota": "dung lượng tải lên của dự án này trên máy host đã đầy (200 MB, giữ 7 ngày)",
-    "no_account": "Dự án này chưa link tài khoản GitHub / GitLab (có token) trên desktop — hãy link trong cài đặt dự án."
+    "upload_quota": "dung lượng tải lên của dự án này trên máy host đã đầy (200 MB, giữ 7 ngày)"
   },
   "more": {
     "title": "Thêm",

@@ -225,6 +225,18 @@ fn review_state_label(state: Option<octocrab::models::pulls::ReviewState>) -> &'
     }
 }
 
+/// A GitHub API error as text: `GitHub API <status>: <message>` (octocrab's own
+/// Display is only the variant name, "GitHub"), or the first line of a
+/// transport error (its backtrace dropped). Never carries the token.
+pub(crate) fn github_error(e: octocrab::Error) -> String {
+    match &e {
+        octocrab::Error::GitHub { source, .. } => {
+            format!("GitHub API {}: {}", source.status_code.as_u16(), source.message)
+        }
+        _ => format!("GitHub request failed: {}", e.to_string().lines().next().unwrap_or_default()),
+    }
+}
+
 /// Fetch an issue + its human comments from GitHub and render the task markdown.
 /// Shared by `fetch_issue` (new run) and `refetch_run` (overwrite in place).
 async fn build_issue_markdown(
@@ -238,7 +250,7 @@ async fn build_issue_markdown(
         .issues(owner, repo)
         .get(issue_number)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(github_error)?;
 
     // Fetch comments
     let comments = client
@@ -247,7 +259,7 @@ async fn build_issue_markdown(
         .per_page(100)
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(github_error)?;
 
     // Build markdown content
     let mut md = format!(
@@ -456,7 +468,7 @@ async fn build_pr_markdown(
         .pulls(owner, repo)
         .get(pr_number)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(github_error)?;
 
     // Resolve linked issue: explicit param > GitHub "Development" linkage (GraphQL).
     // When no issue can be resolved, block with NO_LINKED_ISSUE unless the caller

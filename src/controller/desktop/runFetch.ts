@@ -8,7 +8,7 @@
  */
 import { ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { findRepoBySlug, parseIssueOrPrUrl } from '@/lib/issueRefUrl'
+import { fetchErrorKey, findRepoBySlug, parseIssueOrPrUrl } from '@/lib/issueRefUrl'
 import type { FetchRepo } from '../protocol'
 import type { ControllerSession } from '../session'
 import { RunMenuError, type RunMenuApi } from './runMenu'
@@ -128,7 +128,10 @@ export function useRunFetch(session: Pick<ControllerSession, 'friendlyNotice'>, 
       } else if (reason === 'repo_not_in_project') {
         fetchError.value = t('run.repoNotInProject', { slug: parsed.slug })
       } else {
-        fetchError.value = session.friendlyNotice(reason)
+        // A provider failure / missing account: its own message (the Host
+        // sends a code, never GitHub's or GitLab's text).
+        const key = fetchErrorKey(reason)
+        fetchError.value = key ? t(key) : session.friendlyNotice(reason)
       }
     } finally {
       fetching.value = false

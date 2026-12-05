@@ -64,3 +64,21 @@ export function findRepoBySlug<R>(repos: readonly R[], slug: string, slugOf: (r:
   const want = slug.toLowerCase()
   return repos.find((r) => slugOf(r)?.toLowerCase() === want) ?? null
 }
+
+/** The codes a refused Remote Control fetch (`run_fetch`) acks with that have
+ * their own message: provider failures (`fetch_*`, classified on the Host from
+ * the GitHub / GitLab answer — never its text) and a missing account. */
+export const FETCH_ERROR_CODES = [
+  'no_account',
+  'fetch_not_found',
+  'fetch_auth',
+  'fetch_forbidden',
+  'fetch_rate_limited',
+  'fetch_network',
+  'fetch_failed',
+] as const
+
+/** The i18n key of a fetch refusal's message, or null for any other code. */
+export function fetchErrorKey(code: string): string | null {
+  return (FETCH_ERROR_CODES as readonly string[]).includes(code) ? `remoteRun.fetchError.${code}` : null
+}

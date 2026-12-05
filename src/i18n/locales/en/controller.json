@@ -246,8 +246,7 @@
     "overBudget": "The plan budget for this cycle is used up — the host did not send it.",
     "inFlight": "Still sending — try again in a moment.",
     "unknownCode": "{code}",
-    "upload_quota": "this project's uploads on the Host are full (200 MB, kept 7 days)",
-    "no_account": "No GitHub / GitLab account with a token is linked to this project on the desktop — link one in its project settings."
+    "upload_quota": "this project's uploads on the Host are full (200 MB, kept 7 days)"
   },
   "more": {
     "title": "More",

@@ -2,7 +2,7 @@
 // Run: node --test src/lib/__tests__/issueRefUrl.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { findRepoBySlug, parseIssueOrPrUrl, repoSlug } from '../issueRefUrl.ts'
+import { FETCH_ERROR_CODES, fetchErrorKey, findRepoBySlug, parseIssueOrPrUrl, repoSlug } from '../issueRefUrl.ts'
 
 test('GitHub links: PR, issue, GHE, trailing parts, no scheme', () => {
   assert.deepEqual(parseIssueOrPrUrl('https://github.com/acme/web/pull/42'), { number: 42, kind: 'pr', slug: 'acme/web' })
@@ -35,4 +35,9 @@ test('repo slugs as a link spells them, matched case-insensitively', () => {
   ]
   assert.equal(findRepoBySlug(repos, 'ACME/Web', (r) => r.slug)?.id, 'a')
   assert.equal(findRepoBySlug(repos, 'other/web', (r) => r.slug), null)
+})
+
+test('fetch refusals map to their own message keys; other codes do not', () => {
+  for (const code of FETCH_ERROR_CODES) assert.equal(fetchErrorKey(code), `remoteRun.fetchError.${code}`)
+  for (const code of ['not_found', 'rate_limited', 'action_failed', 'no_linked_issue', '']) assert.equal(fetchErrorKey(code), null, code)
 })

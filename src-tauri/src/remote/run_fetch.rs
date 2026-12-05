@@ -120,7 +120,13 @@ fn resolve<'a>(repos: &'a [FetchRepo], slug: &str) -> Option<&'a FetchRepo> {
 }
 
 /// The stable code a failed fetch acks with; the error text itself (which may
-/// quote a provider answer) only goes to the debug log.
+/// quote a provider answer, a URL or an account) only goes to the debug log.
+///
+/// Provider failures get `fetch_*` codes so they never read as the Host's own
+/// `not_found` (unknown project) or `rate_limited` (its command budget):
+/// `fetch_not_found` (404 — or no access: GitHub hides private repos),
+/// `fetch_auth` (token refused), `fetch_forbidden` (token lacks access),
+/// `fetch_rate_limited`, `fetch_network`, else `fetch_failed`.
 pub fn error_code(e: &str) -> &'static str {
     const NO_ACCOUNT: [&str; 6] = [
         "No GitHub account linked",
@@ -131,11 +137,26 @@ pub fn error_code(e: &str) -> &'static str {
         "GitLab account chưa có PAT",
     ];
     if e.contains("NO_LINKED_ISSUE") {
-        "no_linked_issue"
-    } else if NO_ACCOUNT.iter().any(|m| e.contains(m)) {
-        "no_account"
+        return "no_linked_issue";
+    }
+    if NO_ACCOUNT.iter().any(|m| e.contains(m)) {
+        return "no_account";
+    }
+    let l = e.to_lowercase();
+    let any = |needles: &[&str]| needles.iter().any(|n| l.contains(n));
+    // GitHub answers a rate limit with 403 / 429: checked before forbidden.
+    if any(&["rate limit", "api 429", " 429"]) {
+        "fetch_rate_limited"
+    } else if any(&["api 401", "401 unauthorized", "bad credentials"]) {
+        "fetch_auth"
+    } else if any(&["api 403", "403 forbidden", "not accessible by"]) {
+        "fetch_forbidden"
+    } else if any(&["api 404", "(404)", "not found"]) {
+        "fetch_not_found"
+    } else if any(&["github request failed", "lỗi kết nối", "timed out", "timeout", "connect", "dns"]) {
+        "fetch_network"
     } else {
-        RejectReason::ActionFailed.as_str()
+        "fetch_failed"
     }
 }
 
@@ -370,8 +391,51 @@ mod tests {
             "no_account"
         );
         assert_eq!(error_code("GitLab account chưa có PAT. Hãy nhập lại token trong cài đặt."), "no_account");
-        // A provider error (it may quote the answer) never reaches the wire.
-        assert_eq!(error_code("GitHub: Not Found (token ghp_secret)"), "action_failed");
+    }
+
+    #[test]
+    fn github_failures_are_classified() {
+        for (text, code) in [
+            ("GitHub API 404: Not Found", "fetch_not_found"),
+            ("GitHub API 401: Bad credentials", "fetch_auth"),
+            ("GitHub API 403: Resource not accessible by personal access token", "fetch_forbidden"),
+            ("GitHub API 403: API rate limit exceeded for user ID 1.", "fetch_rate_limited"),
+            ("GitHub API 403: You have exceeded a secondary rate limit.", "fetch_rate_limited"),
+            ("GitHub API 429: Too Many Requests", "fetch_rate_limited"),
+            ("GitHub request failed: Hyper Error: error trying to connect: dns error", "fetch_network"),
+            ("GitHub request failed: Service Error: operation timed out", "fetch_network"),
+            ("GitHub API 500: Server Error", "fetch_failed"),
+            ("GitHub API 422: Validation Failed (token ghp_SECRET)", "fetch_failed"),
+            ("No such file or directory (os error 2)", "fetch_failed"),
+        ] {
+            assert_eq!(error_code(text), code, "{text}");
+        }
+    }
+
+    #[test]
+    fn gitlab_failures_are_classified() {
+        for (text, code) in [
+            ("GitLab API 401 Unauthorized. Kiểm tra: token còn hạn/đúng", "fetch_auth"),
+            ("GitLab API 403 Forbidden. Token thiếu quyền truy cập project này.", "fetch_forbidden"),
+            ("Không tìm thấy issue/MR trên GitLab (404). Kiểm tra IID và project.", "fetch_not_found"),
+            ("GitLab API lỗi: 429.", "fetch_rate_limited"),
+            ("Lỗi kết nối tới GitLab. Kiểm tra mạng và host.", "fetch_network"),
+            ("GitLab API lỗi: 502.", "fetch_failed"),
+            ("GitLab trả về dữ liệu không hợp lệ.", "fetch_failed"),
+        ] {
+            assert_eq!(error_code(text), code, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_code_never_carries_the_error_text() {
+        let codes = [
+            "no_linked_issue", "no_account", "fetch_not_found", "fetch_auth", "fetch_forbidden",
+            "fetch_rate_limited", "fetch_network", "fetch_failed",
+        ];
+        for text in ["GitHub API 404: Not Found ghp_SECRET", "https://x/y?private_token=abc", ""] {
+            assert!(codes.contains(&error_code(text)), "{text}");
+        }
     }
 
     #[test]

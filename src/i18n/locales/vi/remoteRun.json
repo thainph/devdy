@@ -40,5 +40,14 @@
     "notImage": "{name} không phải ảnh: chỉ đính kèm được PNG, JPEG, GIF hoặc WebP.",
     "label": "Đính kèm file",
     "limits": "Đính kèm tệp (tối đa {image} MB mỗi ảnh, {file} MB mỗi tệp khác)"
+  },
+  "fetchError": {
+    "no_account": "Dự án này chưa link tài khoản GitHub / GitLab (có token) trên desktop — hãy link trong cài đặt dự án.",
+    "fetch_not_found": "Không tìm thấy issue / PR, hoặc tài khoản của dự án không có quyền truy cập.",
+    "fetch_auth": "Token bị từ chối — kiểm tra tài khoản trong Cài đặt trên desktop.",
+    "fetch_forbidden": "Token không có quyền với repository này — kiểm tra scope / quyền trong Cài đặt trên desktop.",
+    "fetch_rate_limited": "Đã chạm giới hạn gọi API của GitHub / GitLab — thử lại sau vài phút.",
+    "fetch_network": "Desktop không kết nối được tới GitHub / GitLab — kiểm tra mạng của máy.",
+    "fetch_failed": "GitHub / GitLab không trả về được issue / PR này — thử lại, hoặc fetch trên desktop để xem chi tiết."
   }
 }
