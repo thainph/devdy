@@ -1033,7 +1033,7 @@ async fn run_triage(app: &AppHandle, db: &Db) {
     }
     recategorize(app, db).await;
 
-    let settings = crate::focus::settings::load(db).await.unwrap_or_default();
+    let (engine, model) = crate::commands::settings::resolve_default_engine_model(db).await;
     let lang = setting(db, "language").await.unwrap_or_default();
     let mut by_login: HashMap<String, Vec<MentionItem>> = HashMap::new();
     for i in todo {
@@ -1057,7 +1057,7 @@ async fn run_triage(app: &AppHandle, db: &Db) {
                 })
                 .collect();
             let prompt = triage::prompt(&entries, &login, &lang);
-            match ask_batch(app, db, prompt, batch.len(), &settings.ai_engine, &settings.ai_model).await {
+            match ask_batch(app, db, prompt, batch.len(), &engine, &model).await {
                 Ok(answers) => {
                     let updates = batch
                         .iter()

@@ -464,7 +464,7 @@ pub async fn tick(app: &tauri::AppHandle, db: &crate::db::Db) -> Result<usize, S
     let now = chrono::Local::now();
     let tz = now.timezone();
     let wh = settings.work_hours();
-    let ranking = rank_todos(todos, &now, &wh, settings.calibration_enabled, &samples);
+    let ranking = rank_todos(todos, &now, &wh, &samples);
     if !settings.notify_enabled {
         return Ok(0);
     }

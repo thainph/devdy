@@ -31,14 +31,14 @@ test('command builders', () => {
   assert.equal(todoAddCmd({ text: 'x', sourceUrl: '' }).source_url, undefined)
 })
 
-test('saving settings leaves out the desktop-only keys; the answer lands in state', async () => {
+test('saving settings sends them; the answer lands in state', async () => {
   const { sent, send } = fakeSend()
   const data = createDataStore(send, (r) => `err:${r}`)
   const done = data.saveSettings({ ...DEFAULT_FOCUS_SETTINGS, work_start: '08:00' })
   const cmd = sent[0].cmd
   assert.equal(cmd.action, 'focus_settings_set')
   assert.equal(cmd.settings.work_start, '08:00')
-  for (const k of ['ai_engine', 'ai_model', 'calendar_account_id', 'calendar_ids']) assert.equal(k in cmd.settings, false)
+  assert.deepEqual(Object.keys(cmd.settings).sort(), Object.keys(DEFAULT_FOCUS_SETTINGS).sort())
   sent[0].onAck(true)
   assert.equal((await done).ok, true)
   data.apply({ kind: 'focus_settings', settings: { ...DEFAULT_FOCUS_SETTINGS, work_start: '08:00' } })

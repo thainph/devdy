@@ -60,13 +60,15 @@ pub fn error_code(e: &str) -> &str {
     }
 }
 
-/// Settings only the desktop edits: a phone's copy of them may be stale (they
-/// are not pushed when changed on the desktop), so they are ignored on the wire.
-pub const DESKTOP_ONLY_SETTINGS: [&str; 4] = ["ai_engine", "ai_model", "calendar_account_id", "calendar_ids"];
+/// Settings that no longer exist (the global AI defaults and the dropped
+/// Calendar capacity replaced them; calibration is always on). An older
+/// Controller still sends them, so they are ignored on the wire, not refused.
+pub const RETIRED_SETTINGS: [&str; 5] =
+    ["ai_engine", "ai_model", "calendar_account_id", "calendar_ids", "calibration_enabled"];
 
 /// `current` with the keys of a `focus_settings_set` laid over it, so a phone
-/// that does not know a setting leaves it as it is; the
-/// [`DESKTOP_ONLY_SETTINGS`] are always kept. An unknown key or a wrongly typed
+/// that does not know a setting leaves it as it is; the [`RETIRED_SETTINGS`]
+/// are skipped. Any other unknown key or a wrongly typed
 /// value is malformed; the value rules (`FocusSettings::validated`) are checked
 /// by the caller.
 pub fn merge_settings(current: &FocusSettings, wire: Option<&Value>) -> Result<FocusSettings, RejectReason> {
@@ -75,11 +77,11 @@ pub fn merge_settings(current: &FocusSettings, wire: Option<&Value>) -> Result<F
         return Err(RejectReason::Malformed);
     };
     for (key, val) in patch {
+        if RETIRED_SETTINGS.contains(&key.as_str()) {
+            continue;
+        }
         if !merged.contains_key(key) {
             return Err(RejectReason::Malformed);
-        }
-        if DESKTOP_ONLY_SETTINGS.contains(&key.as_str()) {
-            continue;
         }
         merged.insert(key.clone(), val.clone());
     }
@@ -392,11 +394,7 @@ mod tests {
 
     #[test]
     fn settings_merge_over_the_stored_ones() {
-        let current = FocusSettings {
-            ai_engine: "codex".into(),
-            calendar_account_id: Some("g1".into()),
-            ..Default::default()
-        };
+        let current = FocusSettings { morning_time: "08:00".into(), ..Default::default() };
         let s = merge_settings(
             &current,
             Some(&json!({ "work_start": "08:30", "work_days": [1, 2, 3], "notify_enabled": false })),
@@ -406,18 +404,22 @@ mod tests {
         assert_eq!(s.work_days, vec![1, 2, 3]);
         assert!(!s.notify_enabled);
         // What the phone did not send is kept.
-        assert_eq!(s.ai_engine, "codex");
-        assert_eq!(s.calendar_account_id.as_deref(), Some("g1"));
+        assert_eq!(s.morning_time, "08:00");
         assert_eq!(s.work_end, current.work_end);
-        // A phone's (possibly stale) copy of the desktop-only ones is ignored.
+        // An older Controller's retired settings are ignored, not refused.
         let s = merge_settings(
             &current,
-            Some(&json!({ "ai_engine": "claude", "ai_model": "m", "calendar_account_id": null, "calendar_ids": ["x"] })),
+            Some(&json!({
+                "work_start": "08:30",
+                "ai_engine": "claude",
+                "ai_model": "m",
+                "calendar_account_id": null,
+                "calendar_ids": ["x"],
+                "calibration_enabled": false,
+            })),
         )
         .unwrap();
-        assert_eq!(s.ai_engine, "codex");
-        assert_eq!(s.calendar_account_id.as_deref(), Some("g1"));
-        assert_eq!(s.calendar_ids, current.calendar_ids);
+        assert_eq!(s, FocusSettings { work_start: "08:30".into(), ..current.clone() });
 
         let bad = |v: Value| merge_settings(&current, Some(&v)).unwrap_err();
         assert_eq!(bad(json!({ "unknown": 1 })), RejectReason::Malformed);

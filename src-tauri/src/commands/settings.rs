@@ -162,16 +162,13 @@ pub const PORTABLE_SETTING_KEYS: &[&str] = &[
     "tahoe_softness",
     "increase_contrast",
     "appearance_schedule",
-    // Focus (focus::settings); the calendar choice stays per machine.
+    // Focus (focus::settings).
     "focus.work_start",
     "focus.work_end",
     "focus.work_days",
     "focus.morning_time",
     "focus.notify_enabled",
     "focus.notify_kinds",
-    "focus.calibration_enabled",
-    "focus.ai_engine",
-    "focus.ai_model",
 ];
 
 /// Parse a `#rrggbb` hex string to RGB. Returns `None` on bad input.
@@ -387,6 +384,24 @@ pub async fn resolve_default_engine(db: &Db) -> String {
         .flatten()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| "claude".to_string())
+}
+
+/// The engine and model a one-shot AI call (GitHub mentions triage, Focus AI)
+/// uses: the global default engine and that engine's default model setting
+/// (`claude_model` / `codex_model`), as a new session gets them. An empty model
+/// means the engine's own default.
+pub async fn resolve_default_engine_model(db: &Db) -> (String, String) {
+    let engine = resolve_default_engine(db).await;
+    let key = if engine == "codex" { "codex_model" } else { "claude_model" };
+    let model = sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = ?")
+        .bind(key)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let model = model.trim().to_string();
+    (engine, model)
 }
 
 #[tauri::command]

@@ -33,7 +33,6 @@ export function normaliseFocusSettings(s: FocusSettings): FocusSettings {
   return {
     ...s,
     work_days: [...new Set(s.work_days)].sort((a, b) => a - b),
-    calendar_ids: [...s.calendar_ids],
     notify_kinds: notifyKindsOf(s.notify_kinds),
   }
 }
@@ -50,8 +49,6 @@ export function toggleWorkDay(days: number[], day: number): number[] {
 
 type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v)
-const strOrNull = (v: unknown): string | null => (typeof v === 'string' ? v : null)
-const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
 
 /** `FocusSettings`, unknown / missing fields defaulted; null when unusable. */
 export function parseFocusSettings(v: unknown): FocusSettings | null {
@@ -69,21 +66,5 @@ export function parseFocusSettings(v: unknown): FocusSettings | null {
     morning_time: typeof v.morning_time === 'string' ? v.morning_time : '09:00',
     notify_enabled: v.notify_enabled !== false,
     notify_kinds: kinds,
-    calendar_account_id: strOrNull(v.calendar_account_id),
-    calendar_ids: strings(v.calendar_ids),
-    calibration_enabled: v.calibration_enabled !== false,
-    ai_engine: typeof v.ai_engine === 'string' ? v.ai_engine : '',
-    ai_model: typeof v.ai_model === 'string' ? v.ai_model : '',
   }
-}
-
-/** Settings only the desktop edits (AI engine, Calendar choice); the Host
- * ignores them from a phone, so they are never sent. */
-export const DESKTOP_ONLY_SETTINGS = ['ai_engine', 'ai_model', 'calendar_account_id', 'calendar_ids'] as const
-
-/** `settings` without the {@link DESKTOP_ONLY_SETTINGS}: what a phone saves. */
-export function phoneSettings<T extends object>(settings: T): Partial<T> {
-  const out: Partial<T> = { ...settings }
-  for (const k of DESKTOP_ONLY_SETTINGS) delete (out as Record<string, unknown>)[k]
-  return out
 }

@@ -4,7 +4,6 @@
 use crate::commands::todos::{load_todos, Todo};
 use crate::db::Db;
 use crate::focus::score::{self, Bucket, Calibration, Reason, TodoInput, WorkHours};
-use crate::focus::capacity::{self, BusyOut, CalEvent, Capacity};
 use crate::focus::settings::{self as focus_settings, FocusSettings};
 use chrono::{DateTime, NaiveDateTime, TimeZone};
 use serde::Serialize;
@@ -26,12 +25,9 @@ pub struct BoardItem {
 
 #[derive(Debug, Serialize)]
 pub struct CalibrationInfo {
-    /// Applied to estimates (1.0 when calibration is off).
+    /// Applied to estimates (BR-10; 1.0 until there are enough samples).
     pub factor: f64,
     pub samples: usize,
-    pub enabled: bool,
-    /// The factor computed from history, whether applied or not.
-    pub measured: f64,
 }
 
 #[derive(Debug, Serialize)]
@@ -42,12 +38,6 @@ pub struct Board {
     pub items: Vec<BoardItem>,
     /// "Do now" todo ids, at most 3.
     pub top: Vec<String>,
-    /// Today's workload against the Calendar (BR-08); null when unavailable.
-    pub capacity: Option<Capacity>,
-    /// Why `capacity` is null: `no_account` (no Google account linked),
-    /// `loading` (first fetch still running; `focus:changed` follows), or the
-    /// Calendar error.
-    pub capacity_error: Option<String>,
     pub calibration: CalibrationInfo,
 }
 
@@ -85,13 +75,11 @@ pub fn rank_todos<Tz: TimeZone>(
     todos: Vec<Todo>,
     now: &DateTime<Tz>,
     wh: &WorkHours,
-    calibration_enabled: bool,
     samples: &[(i64, i64)],
 ) -> Ranking {
     let tz = now.timezone();
     let now_local = now.naive_local();
-    let Calibration { factor: measured, samples: n } = score::calibration(samples);
-    let factor = if calibration_enabled { measured } else { 1.0 };
+    let Calibration { factor, samples: n } = score::calibration(samples);
 
     let mut ranked: Vec<(Todo, score::Ranked, Option<NaiveDateTime>)> = todos
         .into_iter()
@@ -133,29 +121,23 @@ pub fn rank_todos<Tz: TimeZone>(
     Ranking {
         rows: ranked.into_iter().map(|(t, r, _)| (t, r)).collect(),
         top,
-        calibration: CalibrationInfo {
-            factor,
-            samples: n,
-            enabled: calibration_enabled,
-            measured,
-        },
+        calibration: CalibrationInfo { factor, samples: n },
     }
 }
 
 /// The board for `todos` at `now` (pure; `samples` = `(actual, estimate)` of
-/// done todos, newest first). `capacity` is filled by the caller.
+/// done todos, newest first).
 pub fn build_board<Tz: TimeZone>(
     todos: Vec<Todo>,
     now: DateTime<Tz>,
     wh: &WorkHours,
-    calibration_enabled: bool,
     samples: &[(i64, i64)],
 ) -> Board
 where
     Tz::Offset: std::fmt::Display,
 {
     let tz = now.timezone();
-    let Ranking { rows, top, calibration } = rank_todos(todos, &now, wh, calibration_enabled, samples);
+    let Ranking { rows, top, calibration } = rank_todos(todos, &now, wh, samples);
     let items = rows
         .into_iter()
         .map(|(todo, r)| BoardItem {
@@ -173,38 +155,7 @@ where
         now: now.to_rfc3339(),
         items,
         top,
-        capacity: None,
-        capacity_error: None,
         calibration,
-    }
-}
-
-/// BR-08 for the board at `now` with today's Calendar `events` (pure).
-pub fn capacity_for<Tz: TimeZone>(
-    board: &Board,
-    now: &DateTime<Tz>,
-    wh: &WorkHours,
-    events: &[CalEvent],
-) -> Capacity
-where
-    Tz::Offset: std::fmt::Display,
-{
-    let tz = now.timezone();
-    let now_local = now.naive_local();
-    let busy = capacity::busy_on(events, now_local.date());
-    Capacity {
-        need_min: capacity::need_minutes(
-            board.items.iter().map(|i| (i.bucket, i.effective_estimate_min)),
-        ),
-        free_min: capacity::free_minutes(now_local, wh, &busy),
-        busy: busy
-            .into_iter()
-            .map(|b| BusyOut {
-                start: to_rfc(b.start, &tz),
-                end: to_rfc(b.end, &tz),
-                title: b.title,
-            })
-            .collect(),
     }
 }
 
@@ -231,30 +182,14 @@ pub async fn board_inputs(db: &Db) -> Result<(FocusSettings, Vec<Todo>, Vec<(i64
 }
 
 #[tauri::command]
-pub async fn focus_board(app: AppHandle, db: State<'_, Db>) -> Result<Board, String> {
-    load_board(app, db.inner()).await
+pub async fn focus_board(db: State<'_, Db>) -> Result<Board, String> {
+    load_board(db.inner()).await
 }
 
-/// The board at this instant with today's Calendar load (`focus_board`).
-pub async fn load_board(app: AppHandle, db: &Db) -> Result<Board, String> {
+/// The board at this instant (`focus_board`).
+pub async fn load_board(db: &Db) -> Result<Board, String> {
     let (settings, todos, samples) = board_inputs(db).await?;
-    let now = chrono::Local::now();
-    let wh = settings.work_hours();
-    let mut board = build_board(todos, now, &wh, settings.calibration_enabled, &samples);
-    match crate::focus::calendar::today_events(
-        db,
-        &settings,
-        Some(app),
-        crate::focus::calendar::BOARD_WAIT,
-    )
-    .await {
-        Ok(events) => {
-            let events = crate::focus::calendar::to_local(&events);
-            board.capacity = Some(capacity_for(&board, &now, &wh, &events));
-        }
-        Err(e) => board.capacity_error = Some(e),
-    }
-    Ok(board)
+    Ok(build_board(todos, chrono::Local::now(), &settings.work_hours(), &samples))
 }
 
 /// The todo a reminder click asked to open, once (the Focus window reads it
@@ -345,7 +280,6 @@ mod tests {
             vec![plain, done_old, today, snoozed, done_legacy, overdue, done_new],
             now,
             &WorkHours::default(),
-            true,
             &[],
         );
         let ids: Vec<(&str, Bucket)> =
@@ -368,49 +302,18 @@ mod tests {
         // 240 working minutes left − 30 estimate − 15 aging (created 10:00).
         assert_eq!(today.score, 240 - 30 - 15);
         assert!(b.items[2].estimate_missing);
-        assert!(b.capacity.is_none());
         assert_eq!((b.calibration.factor, b.calibration.samples), (1.0, 0));
     }
 
     #[test]
-    fn calibration_applies_only_when_enabled() {
+    fn calibration_scales_estimates() {
         let now = tz().with_ymd_and_hms(2026, 10, 28, 11, 0, 0).unwrap();
         let mut t = todo("a", 0);
         t.estimate_min = Some(60);
         let samples = [(90, 60); 6];
-        let on = build_board(vec![t.clone()], now, &WorkHours::default(), true, &samples);
-        assert_eq!(on.calibration.factor, 1.5);
-        assert_eq!(on.items[0].effective_estimate_min, 90);
-        let off = build_board(vec![t], now, &WorkHours::default(), false, &samples);
-        assert_eq!((off.calibration.factor, off.calibration.measured), (1.0, 1.5));
-        assert_eq!(off.items[0].effective_estimate_min, 60);
-    }
-
-    #[test]
-    fn capacity_from_the_board() {
-        // Wednesday 2026-10-28 13:00 +07:00.
-        let now = tz().with_ymd_and_hms(2026, 10, 28, 13, 0, 0).unwrap();
-        let mut overdue = todo("overdue", 0);
-        overdue.due_date = Some("2026-10-27".into());
-        overdue.estimate_min = Some(30);
-        let mut today = todo("today", 1);
-        today.due_date = Some("2026-10-28".into());
-        today.estimate_min = Some(120);
-        let mut doing = todo("doing", 2);
-        doing.status = "doing".into();
-        let later = todo("later", 3);
-        let wh = WorkHours::default();
-        let board = build_board(vec![overdue, today, doing, later], now, &wh, true, &[]);
-        let at = |h: u32, m: u32| chrono::NaiveDate::from_ymd_opt(2026, 10, 28).unwrap().and_hms_opt(h, m, 0).unwrap();
-        let events = vec![
-            CalEvent { start: at(14, 0), end: at(15, 0), title: "Sync".into(), all_day: false, transparent: false, declined: false },
-            CalEvent { start: at(14, 30), end: at(16, 0), title: "Review".into(), all_day: false, transparent: false, declined: false },
-        ];
-        let c = capacity_for(&board, &now, &wh, &events);
-        // need: 30 + 120 + 60 (doing, no estimate); free: 13:00–18:00 = 300 − 120.
-        assert_eq!((c.need_min, c.free_min), (210, 180));
-        assert_eq!(c.busy.len(), 2);
-        assert_eq!(c.busy[0].start, "2026-10-28T14:00:00+07:00");
+        let b = build_board(vec![t], now, &WorkHours::default(), &samples);
+        assert_eq!((b.calibration.factor, b.calibration.samples), (1.5, 6));
+        assert_eq!(b.items[0].effective_estimate_min, 90);
     }
 
 }
