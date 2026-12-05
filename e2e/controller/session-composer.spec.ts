@@ -59,12 +59,15 @@ const OVER_BUDGET = {
 test.use({ viewport: VIEWPORT })
 
 test.describe('composer: quota', () => {
-  test('the quota strip sits by the context meter and opens the quota sheet', async ({ page }) => {
+  test('the quota chip shows full account names and opens the quota sheet', async ({ page }) => {
     const run = await open(page)
-    const strip = run.locator('.run-composer').getByRole('button', { name: /Quota \(5 h\)/ })
-    await expect(strip).toBeVisible()
-    await expect(strip).toContainText('42')
-    await strip.click()
+    // The new chip uses BudgetBadgeView: full account label "Personal" is visible
+    // in the chip, and the accessible name contains the account name too.
+    const chip = run.locator('.run-composer').getByRole('button', { name: /Quota.*Personal/ })
+    await expect(chip).toBeVisible()
+    await expect(chip).toContainText('Personal')
+    await expect(chip).toContainText('42')
+    await chip.click()
     await expect(page.getByRole('dialog').getByText('Personal').first()).toBeVisible()
   })
 

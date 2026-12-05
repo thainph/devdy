@@ -73,7 +73,7 @@ import { runOverBudget, SENDABLE_IMAGE_TYPES, wireDecision } from '@/lib/remoteD
 import { formatTokensShort, resolveContextLimit } from '@/lib/contextLimits'
 import { contextPercent, contextTone } from '@/lib/controllerSessionStatus'
 import { useConfirm } from '@/composables/useConfirm'
-import QuotaIndicator from '../../components/QuotaIndicator.vue'
+import WebBudgetChip from '../WebBudgetChip.vue'
 import type { RunHistoryDensity } from '@/lib/runViewTypes'
 import type { PermissionRequest } from '@/lib/viewTypes'
 import type { StreamEntry } from '@/lib/streamEvents'
@@ -1427,7 +1427,7 @@ function newSession(): void {
               @compact="composer.setText('/compact')"
             />
             <span v-if="source.contextTokens.value > 0 && session.quotaCtx.hasData.value" class="shrink-0 text-2xs text-subtle-foreground">·</span>
-            <QuotaIndicator variant="strip" />
+            <WebBudgetChip />
           </template>
         </RunComposer>
         <input
