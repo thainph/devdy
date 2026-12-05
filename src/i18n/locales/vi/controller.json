@@ -48,6 +48,7 @@
     "idle": "Chờ",
     "verifiedFingerprint": "Fingerprint host đã xác minh: {fp}",
     "loadOlder": "Tải tin nhắn cũ hơn",
+    "loadNewer": "Tải tin nhắn mới hơn",
     "loadingOlder": "Đang tải tin nhắn cũ hơn…",
     "disconnect": "Ngắt kết nối",
     "newest": "Mới nhất",

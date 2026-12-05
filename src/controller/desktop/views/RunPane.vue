@@ -11,9 +11,11 @@
  * panel's bulk engine / model / account and its pre-launch launch limit (a new
  * session's first turn carries no worker cap), translating a selection, a note
  * from a selection or the linked-notes menu (the web Notes pane takes no
- * run-filed create request yet). The Messages panel lists the prompts of the
- * loaded transcript (the Host sends no whole-session prompt index, so there is
- * no jump into the middle of the log either).
+ * run-filed create request yet). The Messages panel lists every prompt of the
+ * session from the Host's prompt index (host feature `prompt_index`; the
+ * loaded transcript's prompts on an older Host); a prompt outside the loaded
+ * window opens a window at it, paged older and newer like the desktop's
+ * history view, until Latest goes back to the live tail.
  */
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -62,7 +64,15 @@ import { runRefLine } from '@/lib/runRef'
 import type { TodoPrefill } from '@/lib/focus'
 import { ListPlus, ListTodo } from 'lucide-vue-next'
 import { useUILayoutStore } from '@/stores/uiLayout'
-import { useTurnNavigator } from '@/composables/useTurnNavigator'
+import { turnLabel, useTurnNavigator } from '@/composables/useTurnNavigator'
+import {
+  loadedOffset,
+  locatePrompt,
+  nextPromptTarget,
+  prevPromptTarget,
+  sessionNavTurns,
+  type LoadedRange,
+} from '@/lib/remoteDesktop/promptNav'
 import { useScrollMemory } from '@/composables/useScrollMemory'
 import { usePlatform } from '@/lib/platform'
 import { useMarkdown } from '@/lib/markdown'
@@ -379,6 +389,15 @@ function loadOlder(): void {
   if (el) anchor = { height: el.scrollHeight, top: el.scrollTop }
   source.loadOlder()
 }
+// Newer entries land below the reader (or the window joins the latest one):
+// the view stays where it is, whatever the bottom pin said.
+let keepPosition = false
+function loadNewer(): void {
+  if (!source.hasNewer.value || source.loadingNewer.value) return
+  stickToBottom.value = false
+  keepPosition = true
+  source.loadNewer()
+}
 function pinToBottom(): void {
   stickToBottom.value = true
   void nextTick(() => {
@@ -396,6 +415,12 @@ watch(
       void nextTick(() => (el.scrollTop = el.scrollHeight - a.height + a.top))
       return
     }
+    if (keepPosition) {
+      keepPosition = false
+      return
+    }
+    // A window opened mid-log never follows the bottom.
+    if (source.jumped.value) return
     if (len > (prev ?? 0) && source.entries.value[len - 1]?.kind === 'user') return pinToBottom()
     if (stickToBottom.value) void nextTick(scrollToBottom)
   },
@@ -434,7 +459,7 @@ watch(scroller, (el) => {
   contentRO = null
   if (!el || typeof ResizeObserver === 'undefined') return
   contentRO = new ResizeObserver(() => {
-    if (stickToBottom.value) scrollToBottom()
+    if (stickToBottom.value && !source.jumped.value) scrollToBottom()
   })
   for (const child of Array.from(el.children)) contentRO.observe(child)
   contentRO.observe(el)
@@ -863,37 +888,88 @@ const scrollMemory = useScrollMemory({
   jumpTo: async () => {},
 })
 onBeforeUnmount(() => scrollMemory.dispose())
-const navTurns = computed(() =>
+// The whole session's prompts (the Host's index), else the loaded ones; the
+// loaded window's prompts sit at `shownRange` in that list. While a window
+// opened mid-log is shown, the latest one's prompts are at `latestRange`.
+const loadedNav = computed(() =>
   promptTurns.value.map((turn) => {
     const e = logEntries.value[turn.entryIndex]
     return { label: turn.label, ts: e?.kind === 'user' ? e.ts : undefined }
   }),
 )
+const indexPrompts = computed(() => source.promptIndex.value?.prompts ?? null)
+const shownRange = computed<LoadedRange>(() => ({
+  offset: loadedOffset(indexPrompts.value, source.shownStart.value, promptTurns.value.length),
+  count: promptTurns.value.length,
+}))
+const latestNav = computed(() =>
+  source.jumped.value
+    ? source.latestEntries.value.flatMap((e) => (e.kind === 'user' ? [{ label: turnLabel(e.text), ts: e.ts }] : []))
+    : loadedNav.value,
+)
+const latestRange = computed<LoadedRange | null>(() => {
+  if (!source.jumped.value) return null
+  const count = latestNav.value.length
+  return { offset: loadedOffset(indexPrompts.value, source.latestStart.value, count), count }
+})
+// Prompts sent since the index was read come from the latest window.
+const navTurns = computed(() =>
+  sessionNavTurns(indexPrompts.value, latestNav.value, (latestRange.value ?? shownRange.value).offset, turnLabel),
+)
 const activeTurnSeq = ref(-1)
+/** Session index of the prompt at the top of the view (-1: above the first
+ * loaded one). */
 function activeSeq(): number {
   const at = activeEntryIndex()
-  return promptTurns.value.findIndex((turn) => turn.entryIndex === at)
+  const local = promptTurns.value.findIndex((turn) => turn.entryIndex === at)
+  return local < 0 ? -1 : shownRange.value.offset + local
 }
 function refreshActiveTurn(): void {
   activeTurnSeq.value = activeSeq()
 }
-function jumpToTurn(seq: number, smooth = false): void {
-  const turn = promptTurns.value[seq]
-  if (!turn) return
+function scrollToLoaded(local: number, smooth: boolean): boolean {
+  const turn = promptTurns.value[local]
+  if (!turn) return false
   scrollToTurn(turn.entryIndex, smooth)
   // Off the bottom now: the next streamed chunk must not pull the reader back.
   const el = scroller.value
   if (el) stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 80
-  activeTurnSeq.value = seq
+  return true
+}
+async function settle(): Promise<void> {
+  await nextTick()
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+}
+/** Jump to a prompt by its place in the whole session (RunView's
+ * `jumpToSessionTurn`): scroll when loaded, else open a window at its record. */
+async function jumpToTurn(seq: number, smooth = false): Promise<void> {
+  const target = locatePrompt(seq, navTurns.value, shownRange.value, latestRange.value)
+  if (!target) return
+  if (target.kind === 'shown') {
+    if (scrollToLoaded(target.local, smooth)) activeTurnSeq.value = seq
+    return
+  }
+  stickToBottom.value = false
+  if (target.kind === 'latest') source.leaveJump()
+  else if (!(await source.jumpTo(target.offset))) return
+  await settle()
+  // Landed: in the opened window, or (joined) back in the latest one.
+  const again = locatePrompt(seq, navTurns.value, shownRange.value, latestRange.value)
+  if (again?.kind === 'shown' && scrollToLoaded(again.local, smooth)) activeTurnSeq.value = seq
 }
 const showTurnNav = computed(() => navTurns.value.length > 1 && !!scroller.value)
 function prevTurn(): void {
-  const cur = activeSeq()
-  if (cur > 0) jumpToTurn(cur - 1)
+  const target = prevPromptTarget(activeSeq(), shownRange.value.offset)
+  if (target >= 0) void jumpToTurn(target)
 }
 function nextTurn(): void {
-  const cur = activeSeq()
-  if (cur + 1 < navTurns.value.length) jumpToTurn(cur + 1)
+  const target = nextPromptTarget(activeSeq(), shownRange.value.offset)
+  if (target < navTurns.value.length) void jumpToTurn(target)
+}
+/** Latest: back to the live tail (leaving a window opened mid-log). */
+function toLatest(): void {
+  if (source.jumped.value) source.leaveJump()
+  pinToBottom()
 }
 // ⌘/Ctrl+⌥+↑/↓ steps between prompts, as on the desktop.
 function onTurnNavKey(e: KeyboardEvent): void {
@@ -970,7 +1046,8 @@ const BASH_PANEL = markRaw(BashSidePanel)
 const sideOverlay = ref<string | null>(null)
 watch(bodyNarrow, () => (sideOverlay.value = null))
 const sidePanels = computed<SidePanelDef[]>(() => {
-  const entries = source.entries.value
+  // The latest window's, also while one opened mid-log is shown.
+  const entries = source.latestEntries.value
   const files = changedFiles(entries)
   const bash = bashHistory(entries)
   const panels: SidePanelDef[] = []
@@ -1015,12 +1092,12 @@ const sidePanels = computed<SidePanelDef[]>(() => {
     props: {
       turns,
       activeSeq: activeTurnSeq.value,
-      canPrev: showTurnNav.value && activeTurnSeq.value > 0,
-      canNext: showTurnNav.value && activeTurnSeq.value + 1 < turns.length,
+      canPrev: showTurnNav.value && prevPromptTarget(activeTurnSeq.value, shownRange.value.offset) >= 0,
+      canNext: showTurnNav.value && nextPromptTarget(activeTurnSeq.value, shownRange.value.offset) < turns.length,
       session: title.value,
     },
     on: {
-      jump: (seq: number) => jumpToTurn(seq, true),
+      jump: (seq: number) => void jumpToTurn(seq, true),
       prev: prevTurn,
       next: nextTurn,
     },
@@ -1342,10 +1419,13 @@ function newSession(): void {
             :loading-text="t('controller.session.loadingHistory')"
             has-stream
             :has-older="source.hasOlder.value"
-            :loading-more="source.loadingOlder.value"
+            :has-newer="source.hasNewer.value"
+            :loading-more="source.loadingOlder.value || source.loadingNewer.value || source.jumping.value"
             :older-label="t('controller.session.loadOlder')"
+            :newer-label="t('controller.session.loadNewer')"
             @scroll="onScroll"
             @older="loadOlder"
+            @newer="loadNewer"
             @open-file="openFile"
             @open-url="platform.openExternal"
             @edit-message="editAndResend"
@@ -1361,7 +1441,10 @@ function newSession(): void {
               </p>
             </div>
           </div>
-          <RunLatestButton v-if="runId && !stickToBottom && source.entries.value.length" @click="pinToBottom" />
+          <RunLatestButton
+            v-if="runId && (source.jumped.value || !stickToBottom) && source.entries.value.length"
+            @click="toLatest"
+          />
         </div>
 
         <RunDock

@@ -48,6 +48,7 @@
     "idle": "Idle",
     "verifiedFingerprint": "Verified host fingerprint: {fp}",
     "loadOlder": "Load older messages",
+    "loadNewer": "Load newer messages",
     "loadingOlder": "Loading older messages…",
     "disconnect": "Disconnect",
     "newest": "Newest",
