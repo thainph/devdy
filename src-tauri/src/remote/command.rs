@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 156] = [
+pub const ALLOW_LIST: [&str; 157] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -98,6 +98,9 @@ pub const ALLOW_LIST: [&str; 156] = [
     // The full output of one tool call, read back from the run log (host
     // feature `tool_result`).
     "run_tool_result",
+    // Every user prompt of a run, for the Messages panel (host feature
+    // `prompt_index`).
+    "run_prompt_index",
     // Run lifecycle actions (rename, pin, delete, rerun, mark-unread); refused
     // unless the client advertised `run_actions` (see RUN_ACTIONS).
     "run_rename",
@@ -595,7 +598,7 @@ pub fn is_allowed_action(action: &str) -> bool {
 /// Browsing costs the Controller several of these per screen (opening a run
 /// asks for the list, history, meta, usage and files). Charging them to the 30/min command
 /// budget would make normal navigation trip the abuse limiter.
-pub const READ_ONLY_ACTIONS: [&str; 47] = [
+pub const READ_ONLY_ACTIONS: [&str; 48] = [
     "request_history",
     "list_runs",
     "list_projects",
@@ -675,6 +678,9 @@ pub const READ_ONLY_ACTIONS: [&str; 47] = [
     "run_links_list",
     // `run_tool_result` scans a whole run log (up to its size) per call: it
     // stays on the command budget.
+    // The prompt index: its scan is cached per log and only extended as the
+    // log grows, so a re-request costs what was appended.
+    "run_prompt_index",
     // A project's settings. Every project admin write (and `project_detect`,
     // which walks the disk) stays on the command budget.
     "project_settings_get",
@@ -1289,6 +1295,15 @@ mod tests {
         assert!(project_admin_action_permitted("list_projects", false, false));
         // A tool call's full output scans a whole run log: command budget.
         assert!(!is_read_only_action("run_tool_result"));
+    }
+
+    #[test]
+    fn the_prompt_index_is_an_ungated_read() {
+        assert!(is_allowed_action("run_prompt_index"));
+        // Cached and extended incrementally: the browse budget, like history.
+        assert!(is_read_only_action("run_prompt_index"));
+        assert!(!is_data_action("run_prompt_index"));
+        assert!(!is_run_action("run_prompt_index"));
     }
 
     #[test]

@@ -630,6 +630,7 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         "read_project_file" => crate::remote::files::handle(ctx, &cmd).await,
         "run_upload_file" => crate::remote::uploads::handle(ctx, &cmd).await,
         "run_tool_result" => crate::remote::tool_result::handle(ctx, &cmd).await,
+        "run_prompt_index" => crate::remote::prompt_index::handle(ctx, &cmd).await,
         // Unreachable: allow-list already gated. Defensive audit.
         _ => reject(ctx, action, run_id.as_deref(), RejectReason::NotAllowed).await,
     }

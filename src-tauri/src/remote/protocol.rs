@@ -294,8 +294,8 @@ pub enum StreamPayload {
         run_id: String,
         lines: Vec<String>,
         done: bool,
-        /// `tail` | `before` | `after` — what the page answers. A `reset` page is
-        /// always a `tail`.
+        /// `tail` | `before` | `after` | `from` — what the page answers. A
+        /// `reset` page is always a `tail`.
         mode: String,
         /// Byte offset the first line starts at (pass as `before` for older).
         start: u64,
@@ -303,6 +303,10 @@ pub enum StreamPayload {
         end: u64,
         /// There is log content before `start`.
         has_older: bool,
+        /// A `from` page stopped short of the log's end (or of `until`):
+        /// there is more after `end` ([`FEATURE_PROMPT_INDEX`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        has_newer: bool,
         /// Fingerprint of the log's first record; a mismatch on `after` means
         /// the log was rewritten.
         log_id: String,
@@ -952,6 +956,19 @@ pub enum StreamPayload {
         truncated: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+    },
+    /// Every user prompt of a run's log, oldest first (`run_prompt_index`,
+    /// [`FEATURE_PROMPT_INDEX`]). `log_id` / `end` are the log the scan read
+    /// (as on a [`StreamPayload::HistoryPage`]); `truncated` when the run has
+    /// more than [`crate::remote::prompt_index::MAX_PROMPTS`] prompts (the
+    /// newest are kept).
+    PromptIndex {
+        run_id: String,
+        prompts: Vec<PromptIndexEntry>,
+        log_id: String,
+        end: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        truncated: bool,
     },
 }
 
@@ -1867,8 +1884,9 @@ pub const FEATURE_RUN_FETCH: &str = "run_fetch";
 /// refresh and settings, Force kill, the editable app settings, the
 /// over-budget override, a session's linked items, file uploads, a tool
 /// call's full output, project administration, Fetch Issue / PR, the
-/// Skills & Rules library, the MCP servers and the Dashboard's worker tree.
-pub const HOST_FEATURES: [&str; 42] = [
+/// Skills & Rules library, the MCP servers, the Dashboard's worker tree and
+/// a run's whole-session prompt index (with forward history pages).
+pub const HOST_FEATURES: [&str; 43] = [
     "data",
     "inbox",
     "remember",
@@ -1911,6 +1929,7 @@ pub const HOST_FEATURES: [&str; 42] = [
     FEATURE_MCP_ADMIN,
     FEATURE_RUN_LIST_WORKERS,
     FEATURE_RUN_METRICS,
+    FEATURE_PROMPT_INDEX,
 ];
 
 /// What this Host advertises (under the client's `data` flag) when it serves
@@ -1936,6 +1955,39 @@ pub const FEATURE_MCP_ADMIN: &str = "mcp_admin";
 /// old full tail replay, so older Controllers are unaffected.
 pub const FEATURE_HISTORY_PAGING: &str = "history_paging";
 
+/// Host feature: `run_prompt_index` answers every user prompt of a run's log
+/// ([`StreamPayload::PromptIndex`]), and a [`HistoryCursor`] may carry
+/// `from` (a forward page starting at a prompt or a window's end, bounded by
+/// `until`) — the desktop's jump into the middle of a session and its "show
+/// later". Read-only; the same run scope as `request_history`.
+pub const FEATURE_PROMPT_INDEX: &str = "prompt_index";
+
+/// One user prompt of a run log, as the Messages panel lists it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PromptIndexEntry {
+    /// Byte offset of the record in the run log (a record boundary: pass it as
+    /// a [`HistoryCursor`] `from` to open a window starting at this prompt).
+    pub offset: u64,
+    /// The prompt's text, whitespace collapsed and cut to
+    /// [`PROMPT_INDEX_TEXT_MAX`] characters (empty for an images-only prompt).
+    pub text: String,
+    /// When the record was written (epoch ms), if it carries a timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ts: Option<i64>,
+    /// How many images went with it.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub images: u32,
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
+/// Characters of a prompt's text the index carries: one past the desktop's
+/// 160-character jump-list label, so the Controller cuts it (with its `…`)
+/// exactly as `turnLabel` does.
+pub const PROMPT_INDEX_TEXT_MAX: usize = 161;
+
 /// Which window of a run log a paged history request wants. `before` pages
 /// older, `after` catches up from a cached end; neither means the newest
 /// `limit` lines.
@@ -1950,6 +2002,15 @@ pub struct HistoryCursor {
     /// `log_id` of the page the `after` cursor came from.
     #[serde(default)]
     pub log_id: Option<String>,
+    /// A forward page starting at this record boundary: at most `limit` lines
+    /// toward the end of the log ([`FEATURE_PROMPT_INDEX`]). Takes precedence
+    /// over `before` / `after`.
+    #[serde(default)]
+    pub from: Option<u64>,
+    /// With `from`: stop at this offset (a window the Controller already holds
+    /// starts there), so the page ends exactly where that window begins.
+    #[serde(default)]
+    pub until: Option<u64>,
 }
 
 /// Feature flag a Controller advertises to perform run lifecycle actions:
@@ -2516,7 +2577,8 @@ mod tests {
                 "skills_rules",
                 "mcp_admin",
                 "run_list_workers",
-                "run_metrics"
+                "run_metrics",
+                "prompt_index"
             ])
         );
     }

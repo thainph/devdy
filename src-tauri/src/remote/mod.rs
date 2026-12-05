@@ -38,6 +38,7 @@ pub mod meta;
 pub mod outbound;
 pub mod mentions;
 pub mod pr;
+pub mod prompt_index;
 pub mod processes;
 pub mod mcp_admin;
 pub mod projects_admin;

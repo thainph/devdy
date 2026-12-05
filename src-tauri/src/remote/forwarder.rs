@@ -1384,6 +1384,7 @@ pub(crate) struct HistoryPageData {
     pub start: u64,
     pub end: u64,
     pub has_older: bool,
+    pub has_newer: bool,
     pub log_id: String,
     pub reset: bool,
     pub preamble: Option<String>,
@@ -1398,7 +1399,7 @@ struct LogRecord {
 /// Offset just past the log's last newline. A final record still being
 /// written has no newline yet; the live stream delivers it, and a cursor never
 /// points into it.
-fn complete_len(f: &mut std::fs::File, len: u64) -> std::io::Result<u64> {
+pub(crate) fn complete_len(f: &mut std::fs::File, len: u64) -> std::io::Result<u64> {
     use std::io::{Read, Seek, SeekFrom};
     let mut chunk = vec![0u8; 64 * 1024];
     let mut pos = len;
@@ -1429,7 +1430,7 @@ fn is_record_boundary(f: &mut std::fs::File, at: u64) -> bool {
 /// [`LOG_ID_HEAD_BYTES`]). The first record never changes while a log only
 /// grows, so a different id means the file was replaced and byte cursors from
 /// the old one mean nothing.
-fn history_log_id(f: &mut std::fs::File, eof: u64) -> std::io::Result<String> {
+pub(crate) fn history_log_id(f: &mut std::fs::File, eof: u64) -> std::io::Result<String> {
     use std::io::{Read, Seek, SeekFrom};
     if eof == 0 {
         return Ok(String::new());
@@ -1604,9 +1605,121 @@ fn backward_page(
         start,
         end: before,
         has_older: start > 0,
+        has_newer: false,
         log_id,
         reset: false,
         preamble,
+    })
+}
+
+/// Where the record starting at `start` ends (just past its newline, or
+/// `stop`). Reads forward in small chunks and keeps nothing.
+fn record_end_after(f: &mut std::fs::File, start: u64, stop: u64) -> std::io::Result<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut pos = start;
+    while pos < stop {
+        let n = ((stop - pos) as usize).min(chunk.len());
+        f.seek(SeekFrom::Start(pos))?;
+        f.read_exact(&mut chunk[..n])?;
+        if let Some(i) = chunk[..n].iter().position(|b| *b == b'\n') {
+            return Ok(pos + i as u64 + 1);
+        }
+        pos += n as u64;
+    }
+    Ok(stop)
+}
+
+/// Read whole records forward from `from` (a record boundary), never past
+/// `stop` (one too): at most `limit` non-blank ones, holding at most
+/// [`PAGE_SCAN_RAW_BYTES`] raw bytes. When even the first record does not fit,
+/// it alone comes back as an [`oversize_record`] placeholder. Returns the
+/// records and where the read ended (just past the last one).
+fn read_records_after(
+    f: &mut std::fs::File,
+    from: u64,
+    stop: u64,
+    limit: usize,
+) -> std::io::Result<(Vec<LogRecord>, Vec<u64>, u64)> {
+    use std::io::{BufRead, Read, Seek, SeekFrom};
+    f.seek(SeekFrom::Start(from))?;
+    let mut reader = std::io::BufReader::with_capacity(PAGE_SCAN_CHUNK, &mut *f).take(stop.saturating_sub(from));
+    let mut recs: Vec<LogRecord> = Vec::new();
+    // Where each kept record ends (so the page can stop after any of them).
+    let mut ends: Vec<u64> = Vec::new();
+    let mut pos = from;
+    let mut held = 0usize;
+    let mut buf: Vec<u8> = Vec::new();
+    while pos < stop && recs.len() < limit {
+        buf.clear();
+        let room = PAGE_SCAN_RAW_BYTES.saturating_sub(held);
+        let n = (&mut reader).take(room as u64 + 1).read_until(b'\n', &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        if buf.last() != Some(&b'\n') {
+            // Over the raw cap (or a record cut by `stop`): a first record is
+            // shipped as a placeholder, a later one waits for the next page.
+            if !recs.is_empty() || pos + n as u64 >= stop {
+                break;
+            }
+            drop(reader);
+            let end = record_end_after(f, pos, stop)?;
+            let text = oversize_record(f, pos, end)?;
+            return Ok((vec![LogRecord { start: pos, text }], vec![end], end));
+        }
+        held += n;
+        let start = pos;
+        pos += n as u64;
+        let text = String::from_utf8_lossy(&buf[..n - 1]).trim_end_matches('\r').to_string();
+        if text.trim().is_empty() {
+            // Blank: skipped, but the read moves past it.
+            if let Some(last) = ends.last_mut() {
+                *last = pos;
+            }
+            continue;
+        }
+        recs.push(LogRecord { start, text });
+        ends.push(pos);
+    }
+    let end = ends.last().copied().unwrap_or(pos);
+    Ok((recs, ends, end))
+}
+
+/// A `from` page: records from `from` toward the end of the log, stopping at
+/// `stop` (the Controller's `until`, else the log's end), slimmed and kept
+/// under [`PAGE_MAX_BYTES`] (the first record always ships).
+fn forward_page(
+    f: &mut std::fs::File,
+    from: u64,
+    stop: u64,
+    eof: u64,
+    limit: usize,
+    log_id: String,
+) -> std::io::Result<HistoryPageData> {
+    let (recs, ends, read_end) = read_records_after(f, from, stop, limit)?;
+    let mut lines: Vec<String> = Vec::with_capacity(recs.len());
+    let mut bytes = 0usize;
+    let mut end = if recs.is_empty() { read_end } else { from };
+    for (rec, rec_end) in recs.into_iter().zip(ends) {
+        let line = slim_replay_line(&rec.text);
+        if !lines.is_empty() && bytes + line.len() > PAGE_MAX_BYTES {
+            break;
+        }
+        bytes += line.len();
+        lines.push(line);
+        end = rec_end;
+    }
+    Ok(HistoryPageData {
+        mode: "from",
+        lines,
+        start: from,
+        end,
+        has_older: from > 0,
+        has_newer: end < eof,
+        log_id,
+        reset: false,
+        preamble: None,
     })
 }
 
@@ -1620,7 +1733,7 @@ pub(crate) fn read_history_page(
 ) -> std::io::Result<HistoryPageData> {
     use std::io::{Read, Seek, SeekFrom};
     let limit = q.limit.map_or(PAGE_DEFAULT_LINES, |l| l as usize).clamp(1, REPLAY_MAX_LINES);
-    let wants_cursor = q.after.is_some() || q.before.is_some();
+    let wants_cursor = q.after.is_some() || q.before.is_some() || q.from.is_some();
     let mut f = match std::fs::File::open(path) {
         Ok(f) => f,
         // No log (yet): an empty tail, which also clears a stale cache.
@@ -1635,6 +1748,16 @@ pub(crate) fn read_history_page(
     let same_log = q.log_id.as_deref().is_none_or(|id| id == log_id);
     let fits = |f: &mut std::fs::File, at: u64| same_log && at <= eof && is_record_boundary(f, at);
 
+    if let Some(from) = q.from {
+        if fits(&mut f, from) {
+            // `until` past the end (or before `from`) just means the end.
+            let stop = q.until.filter(|u| *u >= from && *u <= eof).unwrap_or(eof);
+            return forward_page(&mut f, from, stop, eof, limit, log_id);
+        }
+        let mut page = backward_page(&mut f, path, "tail", eof, limit, log_id)?;
+        page.reset = true;
+        return Ok(page);
+    }
     if let Some(after) = q.after {
         if fits(&mut f, after) && eof - after <= CATCHUP_MAX_RAW_BYTES {
             let mut buf = vec![0u8; (eof - after) as usize];
@@ -1650,6 +1773,7 @@ pub(crate) fn read_history_page(
                     start: after,
                     end: eof,
                     has_older: after > 0,
+                    has_newer: false,
                     log_id,
                     reset: false,
                     preamble: None,
@@ -1690,7 +1814,7 @@ pub async fn replay_history_page(
         .ok()
         .and_then(|r| r.map_err(|e| tracing::debug!(event = "remote_history_page_failed", error = %e)).ok())
         .unwrap_or(HistoryPageData { mode: "tail", ..Default::default() });
-    let HistoryPageData { mode, lines, start, end, has_older, log_id, reset, preamble } = page;
+    let HistoryPageData { mode, lines, start, end, has_older, has_newer, log_id, reset, preamble } = page;
     let total = lines.len();
     let mut batches = batch_replay_lines(lines);
     if batches.is_empty() {
@@ -1706,6 +1830,7 @@ pub async fn replay_history_page(
             start,
             end,
             has_older,
+            has_newer,
             log_id: log_id.clone(),
             reset,
             // Only the first frame needs it.
@@ -2676,6 +2801,98 @@ mod tests {
                 assert!(recs[0].1.ends_with("bytes]") && recs[0].1.len() < REPLAY_MAX_STRING);
             }
         }
+    }
+
+    fn from(at: u64, until: Option<u64>, limit: u32, log_id: &str) -> HistoryCursor {
+        HistoryCursor { from: Some(at), until, limit: Some(limit), log_id: Some(log_id.into()), ..Default::default() }
+    }
+
+    #[test]
+    fn a_from_page_opens_a_window_mid_log_and_pages_both_ways() {
+        let body = numbered(30);
+        let path = write_log("page-from", &body);
+        let line_len = |i: usize| format!("{{\"type\":\"x\",\"i\":{i}}}\n").len() as u64;
+        let off = |i: usize| (0..i).map(line_len).sum::<u64>();
+        let tail = page(&path, lim(5));
+        let id = tail.log_id.clone();
+
+        // A window starting at record 10.
+        let mid = page(&path, from(off(10), None, 6, &id));
+        assert_eq!(mid.mode, "from");
+        assert!(!mid.reset);
+        assert_eq!(mid.lines.len(), 6);
+        assert!(mid.lines[0].contains("\"i\":10") && mid.lines[5].contains("\"i\":15"));
+        assert_eq!((mid.start, mid.end), (off(10), off(16)));
+        assert!(mid.has_older && mid.has_newer);
+        assert_eq!(mid.preamble, None);
+
+        // Older from its start, newer from its end — contiguous both ways.
+        let older = page(&path, HistoryCursor { before: Some(mid.start), limit: Some(4), log_id: Some(id.clone()), ..Default::default() });
+        assert_eq!((older.start, older.end), (off(6), off(10)));
+        let newer = page(&path, from(mid.end, None, 100, &id));
+        assert_eq!(newer.lines.len(), 14);
+        assert_eq!((newer.start, newer.end), (off(16), body.len() as u64));
+        assert!(!newer.has_newer);
+
+        // `until`: the page ends exactly where a held window begins.
+        let up_to = page(&path, from(mid.end, Some(tail.start), 100, &id));
+        assert_eq!(up_to.end, tail.start);
+        assert_eq!(up_to.lines.len(), 25 - 16);
+        assert!(up_to.has_newer);
+        // An `until` past the end (or before `from`) means the end.
+        assert_eq!(page(&path, from(mid.end, Some(1 << 40), 100, &id)).end, body.len() as u64);
+        assert_eq!(page(&path, from(mid.end, Some(1), 100, &id)).end, body.len() as u64);
+
+        // A cursor off a record boundary, or from another log, resets to a tail.
+        let bad = page(&path, from(off(10) + 1, None, 5, &id));
+        assert!(bad.reset && bad.mode == "tail");
+        let other = page(&path, from(off(10), None, 5, "not-this-log"));
+        assert!(other.reset && other.mode == "tail");
+        // At the end: nothing newer.
+        let at_end = page(&path, from(body.len() as u64, None, 5, &id));
+        assert!(at_end.lines.is_empty() && !at_end.has_newer && !at_end.reset);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_from_page_skips_blank_lines_and_ships_an_oversize_first_record_alone() {
+        let huge = format!("{{\"type\":\"x\",\"s\":\"{}\"}}", "h".repeat(PAGE_SCAN_RAW_BYTES + 4096));
+        let body = format!("{{\"type\":\"a\"}}\n\n{huge}\n{{\"type\":\"b\"}}\n");
+        let path = write_log("page-from-huge", &body);
+        let id = page(&path, lim(1)).log_id;
+        let first = page(&path, from(0, None, 100, &id));
+        // The big record waits for its own page.
+        assert_eq!(first.lines, vec!["{\"type\":\"a\"}".to_string()]);
+        let huge_start = "{\"type\":\"a\"}\n\n".len() as u64;
+        assert_eq!(first.end, huge_start);
+        let big = page(&path, from(first.end, None, 100, &id));
+        assert_eq!(big.lines.len(), 1);
+        assert!(big.lines[0].ends_with("bytes]") && big.lines[0].len() < REPLAY_MAX_STRING);
+        assert_eq!(big.end, huge_start + huge.len() as u64 + 1);
+        let last = page(&path, from(big.end, None, 100, &id));
+        assert_eq!(last.lines, vec!["{\"type\":\"b\"}".to_string()]);
+        assert!(!last.has_newer);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_from_page_frame_says_there_is_more() {
+        let v = serde_json::to_value(StreamPayload::HistoryPage {
+            run_id: "r".into(),
+            lines: vec![],
+            done: true,
+            mode: "from".into(),
+            start: 1,
+            end: 2,
+            has_older: true,
+            has_newer: true,
+            log_id: "x".into(),
+            reset: false,
+            preamble: None,
+        })
+        .unwrap();
+        assert_eq!(v["has_newer"], true);
+        assert_eq!(v["mode"], "from");
     }
 
     #[test]
