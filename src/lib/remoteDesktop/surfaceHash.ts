@@ -2,6 +2,7 @@
 // its URL hash and its workspace-tab key. No vue-router — the hash carries the
 // left pane so a reload or a deep link lands on the same screen:
 //   #/dashboard  #/processes  #/projects  #/settings  #/about   web pages
+//   #/skills?id=…  #/rules?new=1                          (the Skills / Rules screens)
 //   #/pr-inbox   #/github-mentions  #/slack?id=…  …        surfaces (lib/surfaces)
 //   #/p/<projectId>   #/p/<projectId>/run/<runId>          a project tab / session
 //   #/run/<runId>                                         a session whose project is unknown
@@ -13,7 +14,7 @@ import { cleanParams, SURFACE_KINDS, SURFACE_PATHS, surfaceTabId, type SurfaceKi
 import { pageTabId, type TabEntry } from '../workspaceState.ts'
 
 /** Screens of the web layout that are not desktop surfaces. */
-export type WebPageKind = 'dashboard' | 'processes' | 'projects' | 'settings' | 'about'
+export type WebPageKind = 'dashboard' | 'processes' | 'projects' | 'settings' | 'about' | 'skills' | 'rules'
 
 export const WEB_PAGE_PATHS: Record<WebPageKind, string> = {
   dashboard: '/dashboard',
@@ -21,6 +22,8 @@ export const WEB_PAGE_PATHS: Record<WebPageKind, string> = {
   projects: '/projects',
   settings: '/settings',
   about: '/about',
+  skills: '/skills',
+  rules: '/rules',
 }
 
 const WEB_PAGES = Object.keys(WEB_PAGE_PATHS) as WebPageKind[]
@@ -34,6 +37,9 @@ const PAGE_PARAM_KEYS: Record<WebPageKind, readonly string[]> = {
   projects: ['settings'],
   settings: [],
   about: [],
+  // The selected item (or `new=1`, a draft), as the desktop's `?id=` / `?new=1`.
+  skills: ['id', 'new'],
+  rules: ['id', 'new'],
 }
 
 /** Keep only the params a page understands, as non-empty strings. */

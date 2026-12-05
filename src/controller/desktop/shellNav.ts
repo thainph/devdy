@@ -1,7 +1,7 @@
 /**
  * The desktop layout's sidebar: the desktop app's rows in its order
  * (lib/sidebarLayout), minus the ones the remote protocol cannot serve
- * (REMOTE_HIDDEN_ROUTES), with the web's badges and active state. The same
+ * (REMOTE_HIDDEN_ROUTES, and Skills / Rules on a Host without them), with the web's badges and active state. The same
  * screens feed the command palette's "Screens" group.
  */
 import { computed, type Component, type ComputedRef } from 'vue'
@@ -9,7 +9,7 @@ import { useI18n } from 'vue-i18n'
 import { ListTodo, Slack, StickyNote } from 'lucide-vue-next'
 import type { SidebarRow } from '@/components/shell/sidebar'
 import { NAV_ROUTES, type NavRoute } from '@/lib/navigation'
-import { navPathActive, REMOTE_HIDDEN_ROUTES, sidebarSlots, type ListNavId } from '@/lib/sidebarLayout'
+import { navPathActive, remoteHiddenRoutes, sidebarSlots, type ListNavId } from '@/lib/sidebarLayout'
 import { SURFACE_PATHS, type SurfaceKind } from '@/lib/surfaces'
 import { surfaceHash, WEB_PAGE_PATHS, type SurfaceRef, type WebPageKind } from '@/lib/remoteDesktop/surfaceHash'
 import type { ShellSource } from './sources/shell'
@@ -49,7 +49,7 @@ export function useShellNav(
 ): { rows: ComputedRef<SidebarRow[]>; screens: ComputedRef<ShellScreen[]>; select: (key: string) => void } {
   const { t } = useI18n()
 
-  const slots = sidebarSlots(NAV_ROUTES, REMOTE_HIDDEN_ROUTES)
+  const slots = computed(() => sidebarSlots(NAV_ROUTES, remoteHiddenRoutes(source.hostFeatures.value)))
 
   function active(path: string, prefix = false): boolean {
     return (
@@ -77,7 +77,7 @@ export function useShellNav(
   }
 
   const rows = computed<SidebarRow[]>(() =>
-    slots.flatMap((slot, i): SidebarRow[] => {
+    slots.value.flatMap((slot, i): SidebarRow[] => {
       if (slot.kind === 'divider') return [{ kind: 'divider', key: `divider-${i}` }]
       if (slot.kind === 'list') {
         const row = LIST_ROWS[slot.id]

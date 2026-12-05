@@ -13,12 +13,12 @@ type LocaleModule = { default: Record<string, unknown> }
 // Vite needs literal glob patterns, so the list is spelled out twice.
 registerMessages({
   en: import.meta.glob<LocaleModule>(
-    './locales/en/{about,capture,common,conductor,dashboard,githubMentions,groups,item,listPane,nav,palette,prInbox,processes,projectDetail,projects,radar,remoteDesktop,remoteRun,run,sessionLink,sidePanels,slackThread,surfaces}.json',
+    './locales/en/{about,capture,common,conductor,dashboard,githubMentions,groups,item,listPane,nav,palette,prInbox,processes,projectDetail,projects,radar,remoteDesktop,remoteRun,rules,run,sessionLink,sidePanels,skills,slackThread,surfaces}.json',
     { eager: true },
   ),
 })
 addLazyVietnamese(
   import.meta.glob<LocaleModule>(
-    './locales/vi/{about,capture,common,conductor,dashboard,githubMentions,groups,item,listPane,nav,palette,prInbox,processes,projectDetail,projects,radar,remoteDesktop,remoteRun,run,sessionLink,sidePanels,slackThread,surfaces}.json',
+    './locales/vi/{about,capture,common,conductor,dashboard,githubMentions,groups,item,listPane,nav,palette,prInbox,processes,projectDetail,projects,radar,remoteDesktop,remoteRun,rules,run,sessionLink,sidePanels,skills,slackThread,surfaces}.json',
   ),
 )

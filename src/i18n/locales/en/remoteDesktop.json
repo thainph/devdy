@@ -69,5 +69,17 @@
     "same": "same",
     "browserZoom": "browser zoom",
     "remapHint": "Same keys as the desktop app. Where the browser keeps a key for itself, the web uses ⌥ instead of ⌘ (orange); — means the browser has no version."
+  },
+  "library": {
+    "unavailable": "Update Devdy on the Host to manage skills and rules from the browser.",
+    "failedDetail": "see the Devdy app on the Host for details",
+    "errors": {
+      "name_taken": "Another one already has this name.",
+      "invalid": "Check the name (letters, numbers, hyphens, underscores), description and target.",
+      "too_large": "This file is too large to send to the Host.",
+      "path_refused": "That file path can't be used here.",
+      "not_found": "That item no longer exists on the Host.",
+      "failed": "The Host could not save this change."
+    }
   }
 }

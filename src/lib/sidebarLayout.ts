@@ -20,18 +20,32 @@ export type ListNavId = (typeof LIST_NAV)[number]['id']
 
 /**
  * Rows the web client hides (remote-desktop plan D1): no remote protocol for
- * them (Calendar, Skills, Rules, MCP, Servers, Stats) or deliberately local
- * (Secret notes). Paths of lib/navigation's NAV_ROUTES plus LIST_NAV.
+ * them (Calendar, MCP, Servers, Stats) or deliberately local (Secret notes).
+ * Paths of lib/navigation's NAV_ROUTES plus LIST_NAV.
  */
 export const REMOTE_HIDDEN_ROUTES: ReadonlySet<string> = new Set([
   '/calendar',
   '/secret-notes',
-  '/skills',
-  '/rules',
   '/mcp',
   '/servers',
   '/stats',
 ])
+
+/** Rows the web client shows only when the Host advertises their feature. */
+export const REMOTE_FEATURE_ROUTES: Readonly<Record<string, string>> = {
+  '/skills': 'skills_rules',
+  '/rules': 'skills_rules',
+}
+
+/** The rows the web client hides for a Host advertising `features` (null:
+ * not known yet — an older Host's answer). */
+export function remoteHiddenRoutes(features: readonly string[] | null | undefined): ReadonlySet<string> {
+  const hidden = new Set(REMOTE_HIDDEN_ROUTES)
+  for (const [path, feature] of Object.entries(REMOTE_FEATURE_ROUTES)) {
+    if (!features?.includes(feature)) hidden.add(path)
+  }
+  return hidden
+}
 
 export interface RouteLike {
   path: string

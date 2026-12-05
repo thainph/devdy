@@ -55,6 +55,9 @@ export const PANES: Partial<Record<PaneKey, () => Promise<Component | { default:
   // T6 — Monitor
   radar: () => import('./views/RadarPane.vue'),
   processes: () => import('./views/ProcessesPane.vue'),
+  // Skills / Rules library
+  skills: () => import('./views/SkillsPane.vue'),
+  rules: () => import('./views/RulesPane.vue'),
   // File viewer (opened from the command palette's file list)
   file: () => import('./views/FilePane.vue'),
 }

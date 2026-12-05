@@ -69,5 +69,17 @@
     "same": "giống",
     "browserZoom": "zoom trình duyệt",
     "remapHint": "Cùng phím với app desktop. Phím nào trình duyệt giữ cho nó thì web dùng ⌥ thay cho ⌘ (màu cam); — là trình duyệt không có bản tương ứng."
+  },
+  "library": {
+    "unavailable": "Hãy cập nhật Devdy trên máy Host để quản lý skill và rule từ trình duyệt.",
+    "failedDetail": "xem chi tiết trong ứng dụng Devdy trên máy Host",
+    "errors": {
+      "name_taken": "Tên này đã được dùng.",
+      "invalid": "Kiểm tra lại tên (chữ, số, gạch ngang, gạch dưới), mô tả và đích.",
+      "too_large": "Tệp quá lớn để gửi tới máy Host.",
+      "path_refused": "Không dùng được đường dẫn tệp này ở đây.",
+      "not_found": "Mục này không còn trên máy Host.",
+      "failed": "Máy Host không lưu được thay đổi này."
+    }
   }
 }
