@@ -1,0 +1,678 @@
+{
+  "hostFeatures": [
+    "data",
+    "inbox",
+    "remember",
+    "focus",
+    "pr",
+    "run_actions",
+    "seen",
+    "attention",
+    "processes",
+    "file_read",
+    "project_admin",
+    "mcp_admin"
+  ],
+  "otp": "123456",
+  "replies": {
+    "list_runs": [
+      {
+        "kind": "run_list",
+        "runs": [
+          {
+            "id": "run-alpha",
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "title": "Fix the login redirect",
+            "type": "session",
+            "status": "running",
+            "engine": "claude",
+            "created_at": "2026-06-01T09:10:00Z",
+            "updated_at": "2026-06-01T09:58:00Z"
+          },
+          {
+            "id": "run-beta",
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "title": "Add pagination to the orders API",
+            "type": "session",
+            "status": "done",
+            "engine": "codex",
+            "created_at": "2026-06-01T08:00:00Z",
+            "updated_at": "2026-06-01T09:30:00Z",
+            "finished_at": "2026-06-01T09:30:00Z",
+            "seen_at": null
+          },
+          {
+            "id": "run-gamma",
+            "project_id": "proj-site",
+            "project_name": "website",
+            "title": "Review PR #42",
+            "type": "pr",
+            "ref_number": 42,
+            "status": "done",
+            "engine": "claude",
+            "created_at": "2026-05-31T15:00:00Z",
+            "updated_at": "2026-05-31T16:00:00Z",
+            "finished_at": "2026-05-31T16:00:00Z",
+            "seen_at": "2026-05-31T17:00:00Z",
+            "pinned": true
+          },
+          {
+            "id": "run-delta",
+            "project_id": "proj-site",
+            "project_name": "website",
+            "title": "Upgrade the build toolchain",
+            "type": "session",
+            "status": "failed",
+            "engine": "claude",
+            "created_at": "2026-05-30T10:00:00Z",
+            "updated_at": "2026-05-30T11:00:00Z",
+            "finished_at": "2026-05-30T11:00:00Z",
+            "seen_at": "2026-05-30T12:00:00Z"
+          }
+        ]
+      }
+    ],
+    "list_projects": [
+      {
+        "kind": "project_list",
+        "projects": [
+          {
+            "id": "proj-demo",
+            "name": "demo-app",
+            "path": "/home/dev/work/demo-app",
+            "links": {
+              "github": {
+                "label": "work",
+                "count": 1
+              }
+            },
+            "conflicts": 2
+          },
+          {
+            "id": "proj-site",
+            "name": "website",
+            "path": "/home/dev/work/website",
+            "links": {},
+            "conflicts": 1
+          }
+        ]
+      }
+    ],
+    "list_pending": [
+      {
+        "kind": "permission_request",
+        "run_id": "run-alpha",
+        "request_id": "req-1",
+        "tool": "Bash",
+        "input": {
+          "command": "npm test -- --watch=false",
+          "description": "Run the test suite"
+        },
+        "cwd": "/work/demo-app"
+      }
+    ],
+    "list_plan_usage": [
+      {
+        "kind": "plan_usage",
+        "claude": null,
+        "codex": null,
+        "claude_account": "acct-1",
+        "claude_accounts": [
+          {
+            "id": "acct-1",
+            "label": "Personal",
+            "active": true,
+            "budget": null,
+            "windows": {
+              "five_hour": {
+                "percent": 42,
+                "is_warning": false,
+                "is_over": false,
+                "reset": "2026-06-01T12:00:00Z",
+                "captured_at": "2026-06-01T09:55:00Z"
+              },
+              "week": {
+                "percent": 63,
+                "is_warning": false,
+                "is_over": false,
+                "reset": "2026-06-04T00:00:00Z",
+                "captured_at": "2026-06-01T09:55:00Z"
+              },
+              "plan": "max"
+            }
+          }
+        ],
+        "claude_windows": {
+          "five_hour": {
+            "percent": 42,
+            "is_warning": false,
+            "is_over": false,
+            "reset": "2026-06-01T12:00:00Z",
+            "captured_at": "2026-06-01T09:55:00Z"
+          },
+          "week": {
+            "percent": 63,
+            "is_warning": false,
+            "is_over": false,
+            "reset": "2026-06-04T00:00:00Z",
+            "captured_at": "2026-06-01T09:55:00Z"
+          },
+          "plan": "max"
+        },
+        "codex_windows": null
+      }
+    ],
+    "todo_list": [
+      {
+        "kind": "todo_list",
+        "todos": [
+          {
+            "id": "todo-1",
+            "text": "Write release notes\nCover the login fix",
+            "done": false,
+            "project_id": "proj-demo",
+            "due_date": "2026-05-30",
+            "created_at": "2026-05-29T10:00:00Z"
+          },
+          {
+            "id": "todo-2",
+            "text": "Plan the next sprint",
+            "done": false,
+            "project_id": null,
+            "due_date": "2026-06-01",
+            "created_at": "2026-05-31T10:00:00Z"
+          },
+          {
+            "id": "todo-3",
+            "text": "Rotate staging credentials",
+            "done": true,
+            "project_id": "proj-site",
+            "created_at": "2026-05-28T10:00:00Z",
+            "completed_at": "2026-05-29T10:00:00Z"
+          }
+        ]
+      }
+    ],
+    "note_list": [
+      {
+        "kind": "note_list",
+        "notes": [],
+        "project_id": null,
+        "query": null
+      }
+    ],
+    "project_toggles_get": [
+      {
+        "kind": "project_toggles",
+        "project_id": "proj-demo",
+        "mcp_servers": [],
+        "skills": [
+          {
+            "id": "s1",
+            "name": "git-flow",
+            "enabled": true
+          }
+        ],
+        "rules": [],
+        "builtin_devdy": {
+          "enabled": true,
+          "global": true
+        },
+        "servers": [],
+        "github_accounts": [
+          {
+            "id": "gh-work",
+            "name": "work",
+            "enabled": true,
+            "is_default": true
+          }
+        ],
+        "gitlab_accounts": [],
+        "aws_accounts": [],
+        "azure_accounts": [],
+        "claude_accounts": []
+      }
+    ],
+    "mcp_list": [
+      {
+        "kind": "mcp_servers",
+        "servers": [
+          {
+            "id": "srv-docs",
+            "name": "docs",
+            "description": "Team docs",
+            "transport": "http",
+            "url": "https://mcp.docs.example.test/mcp",
+            "env": [],
+            "headers": [
+              {
+                "key": "Authorization",
+                "has_value": true
+              }
+            ],
+            "enabled": false,
+            "created_at": "2026-05-21T10:00:00Z"
+          },
+          {
+            "id": "srv-legacy",
+            "name": "legacy-sse",
+            "description": "",
+            "transport": "sse",
+            "url": "https://sse.example.test/events",
+            "env": [],
+            "headers": [],
+            "enabled": true,
+            "created_at": "2026-05-22T10:00:00Z"
+          },
+          {
+            "id": "srv-notion",
+            "name": "notion",
+            "description": "Search & edit Notion pages",
+            "transport": "stdio",
+            "command": "npx",
+            "args": [
+              "-y",
+              "@notionhq/notion-mcp-server",
+              "--api-key",
+              "***"
+            ],
+            "masked": true,
+            "env": [
+              {
+                "key": "NOTION_TOKEN",
+                "has_value": true
+              },
+              {
+                "key": "NOTION_WORKSPACE",
+                "has_value": false
+              }
+            ],
+            "headers": [],
+            "enabled": true,
+            "created_at": "2026-05-20T10:00:00Z"
+          }
+        ],
+        "builtins": [
+          {
+            "name": "devdy",
+            "enabled": true
+          },
+          {
+            "name": "google",
+            "enabled": true
+          }
+        ],
+        "google_has_client": true,
+        "google_accounts": 0,
+        "default_engine": "codex"
+      }
+    ],
+    "mcp_server_create": [
+      {
+        "kind": "mcp_servers",
+        "servers": [
+          {
+            "id": "srv-new",
+            "name": "context7",
+            "description": "Up-to-date library docs to reduce hallucinated APIs.",
+            "transport": "http",
+            "url": "https://mcp.context7.com/mcp",
+            "env": [],
+            "headers": [],
+            "enabled": true,
+            "created_at": "2026-06-01T10:00:00Z"
+          },
+          {
+            "id": "srv-docs",
+            "name": "docs",
+            "description": "Team docs",
+            "transport": "http",
+            "url": "https://mcp.docs.example.test/mcp",
+            "env": [],
+            "headers": [
+              {
+                "key": "Authorization",
+                "has_value": true
+              }
+            ],
+            "enabled": false,
+            "created_at": "2026-05-21T10:00:00Z"
+          },
+          {
+            "id": "srv-legacy",
+            "name": "legacy-sse",
+            "description": "",
+            "transport": "sse",
+            "url": "https://sse.example.test/events",
+            "env": [],
+            "headers": [],
+            "enabled": true,
+            "created_at": "2026-05-22T10:00:00Z"
+          },
+          {
+            "id": "srv-notion",
+            "name": "notion",
+            "description": "Search & edit Notion pages",
+            "transport": "stdio",
+            "command": "npx",
+            "args": [
+              "-y",
+              "@notionhq/notion-mcp-server",
+              "--api-key",
+              "***"
+            ],
+            "masked": true,
+            "env": [
+              {
+                "key": "NOTION_TOKEN",
+                "has_value": true
+              },
+              {
+                "key": "NOTION_WORKSPACE",
+                "has_value": false
+              }
+            ],
+            "headers": [],
+            "enabled": true,
+            "created_at": "2026-05-20T10:00:00Z"
+          }
+        ],
+        "builtins": [
+          {
+            "name": "devdy",
+            "enabled": true
+          },
+          {
+            "name": "google",
+            "enabled": true
+          }
+        ],
+        "google_has_client": true,
+        "google_accounts": 0,
+        "default_engine": "codex"
+      }
+    ],
+    "mcp_server_update": [
+      {
+        "kind": "mcp_servers",
+        "servers": [
+          {
+            "id": "srv-docs",
+            "name": "docs",
+            "description": "Team docs",
+            "transport": "http",
+            "url": "https://mcp.docs.example.test/mcp",
+            "env": [],
+            "headers": [
+              {
+                "key": "Authorization",
+                "has_value": true
+              }
+            ],
+            "enabled": false,
+            "created_at": "2026-05-21T10:00:00Z"
+          },
+          {
+            "id": "srv-legacy",
+            "name": "legacy-sse",
+            "description": "",
+            "transport": "sse",
+            "url": "https://sse.example.test/events",
+            "env": [],
+            "headers": [],
+            "enabled": true,
+            "created_at": "2026-05-22T10:00:00Z"
+          },
+          {
+            "id": "srv-notion",
+            "name": "notion-work",
+            "description": "Search & edit Notion pages",
+            "transport": "stdio",
+            "command": "npx",
+            "args": [
+              "-y",
+              "@notionhq/notion-mcp-server",
+              "--api-key",
+              "***"
+            ],
+            "masked": true,
+            "env": [
+              {
+                "key": "NOTION_TOKEN",
+                "has_value": true
+              },
+              {
+                "key": "NOTION_WORKSPACE",
+                "has_value": true
+              }
+            ],
+            "headers": [],
+            "enabled": true,
+            "created_at": "2026-05-20T10:00:00Z"
+          }
+        ],
+        "builtins": [
+          {
+            "name": "devdy",
+            "enabled": true
+          },
+          {
+            "name": "google",
+            "enabled": true
+          }
+        ],
+        "google_has_client": true,
+        "google_accounts": 0,
+        "default_engine": "codex"
+      }
+    ],
+    "mcp_server_set_enabled": [
+      {
+        "kind": "mcp_servers",
+        "servers": [
+          {
+            "id": "srv-docs",
+            "name": "docs",
+            "description": "Team docs",
+            "transport": "http",
+            "url": "https://mcp.docs.example.test/mcp",
+            "env": [],
+            "headers": [
+              {
+                "key": "Authorization",
+                "has_value": true
+              }
+            ],
+            "enabled": false,
+            "created_at": "2026-05-21T10:00:00Z"
+          },
+          {
+            "id": "srv-legacy",
+            "name": "legacy-sse",
+            "description": "",
+            "transport": "sse",
+            "url": "https://sse.example.test/events",
+            "env": [],
+            "headers": [],
+            "enabled": true,
+            "created_at": "2026-05-22T10:00:00Z"
+          },
+          {
+            "id": "srv-notion",
+            "name": "notion",
+            "description": "Search & edit Notion pages",
+            "transport": "stdio",
+            "command": "npx",
+            "args": [
+              "-y",
+              "@notionhq/notion-mcp-server",
+              "--api-key",
+              "***"
+            ],
+            "masked": true,
+            "env": [
+              {
+                "key": "NOTION_TOKEN",
+                "has_value": true
+              },
+              {
+                "key": "NOTION_WORKSPACE",
+                "has_value": false
+              }
+            ],
+            "headers": [],
+            "enabled": false,
+            "created_at": "2026-05-20T10:00:00Z"
+          }
+        ],
+        "builtins": [
+          {
+            "name": "devdy",
+            "enabled": true
+          },
+          {
+            "name": "google",
+            "enabled": true
+          }
+        ],
+        "google_has_client": true,
+        "google_accounts": 0,
+        "default_engine": "codex"
+      }
+    ],
+    "mcp_builtin_set_enabled": [
+      {
+        "kind": "mcp_servers",
+        "servers": [
+          {
+            "id": "srv-docs",
+            "name": "docs",
+            "description": "Team docs",
+            "transport": "http",
+            "url": "https://mcp.docs.example.test/mcp",
+            "env": [],
+            "headers": [
+              {
+                "key": "Authorization",
+                "has_value": true
+              }
+            ],
+            "enabled": false,
+            "created_at": "2026-05-21T10:00:00Z"
+          },
+          {
+            "id": "srv-legacy",
+            "name": "legacy-sse",
+            "description": "",
+            "transport": "sse",
+            "url": "https://sse.example.test/events",
+            "env": [],
+            "headers": [],
+            "enabled": true,
+            "created_at": "2026-05-22T10:00:00Z"
+          },
+          {
+            "id": "srv-notion",
+            "name": "notion",
+            "description": "Search & edit Notion pages",
+            "transport": "stdio",
+            "command": "npx",
+            "args": [
+              "-y",
+              "@notionhq/notion-mcp-server",
+              "--api-key",
+              "***"
+            ],
+            "masked": true,
+            "env": [
+              {
+                "key": "NOTION_TOKEN",
+                "has_value": true
+              },
+              {
+                "key": "NOTION_WORKSPACE",
+                "has_value": false
+              }
+            ],
+            "headers": [],
+            "enabled": true,
+            "created_at": "2026-05-20T10:00:00Z"
+          }
+        ],
+        "builtins": [
+          {
+            "name": "devdy",
+            "enabled": true
+          },
+          {
+            "name": "google",
+            "enabled": false
+          }
+        ],
+        "google_has_client": true,
+        "google_accounts": 0,
+        "default_engine": "codex"
+      }
+    ],
+    "mcp_server_delete": [
+      {
+        "kind": "mcp_servers",
+        "servers": [
+          {
+            "id": "srv-docs",
+            "name": "docs",
+            "description": "Team docs",
+            "transport": "http",
+            "url": "https://mcp.docs.example.test/mcp",
+            "env": [],
+            "headers": [
+              {
+                "key": "Authorization",
+                "has_value": true
+              }
+            ],
+            "enabled": false,
+            "created_at": "2026-05-21T10:00:00Z"
+          },
+          {
+            "id": "srv-legacy",
+            "name": "legacy-sse",
+            "description": "",
+            "transport": "sse",
+            "url": "https://sse.example.test/events",
+            "env": [],
+            "headers": [],
+            "enabled": true,
+            "created_at": "2026-05-22T10:00:00Z"
+          }
+        ],
+        "builtins": [
+          {
+            "name": "devdy",
+            "enabled": true
+          },
+          {
+            "name": "google",
+            "enabled": true
+          }
+        ],
+        "google_has_client": true,
+        "google_accounts": 0,
+        "default_engine": "codex"
+      }
+    ],
+    "mcp_server_test": [
+      {
+        "kind": "mcp_test_result",
+        "item_id": "srv-notion",
+        "ok": false,
+        "message": "Server returned error: token *** rejected"
+      }
+    ]
+  },
+  "ackItemId": {
+    "mcp_server_create": "srv-new"
+  }
+}

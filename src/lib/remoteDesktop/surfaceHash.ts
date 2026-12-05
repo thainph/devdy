@@ -1,7 +1,7 @@
 // The Remote Control desktop layout's routes: what a pane shows (`SurfaceRef`),
 // its URL hash and its workspace-tab key. No vue-router — the hash carries the
 // left pane so a reload or a deep link lands on the same screen:
-//   #/dashboard  #/processes  #/projects  #/settings  #/about   web pages
+//   #/dashboard  #/processes  #/projects  #/settings  #/about  #/mcp   web pages
 //   #/skills?id=…  #/rules?new=1                          (the Skills / Rules screens)
 //   #/pr-inbox   #/github-mentions  #/slack?id=…  …        surfaces (lib/surfaces)
 //   #/p/<projectId>   #/p/<projectId>/run/<runId>          a project tab / session
@@ -14,7 +14,7 @@ import { cleanParams, SURFACE_KINDS, SURFACE_PATHS, surfaceTabId, type SurfaceKi
 import { pageTabId, type TabEntry } from '../workspaceState.ts'
 
 /** Screens of the web layout that are not desktop surfaces. */
-export type WebPageKind = 'dashboard' | 'processes' | 'projects' | 'settings' | 'about' | 'skills' | 'rules'
+export type WebPageKind = 'dashboard' | 'processes' | 'projects' | 'settings' | 'about' | 'skills' | 'rules' | 'mcp'
 
 export const WEB_PAGE_PATHS: Record<WebPageKind, string> = {
   dashboard: '/dashboard',
@@ -24,6 +24,7 @@ export const WEB_PAGE_PATHS: Record<WebPageKind, string> = {
   about: '/about',
   skills: '/skills',
   rules: '/rules',
+  mcp: '/mcp',
 }
 
 const WEB_PAGES = Object.keys(WEB_PAGE_PATHS) as WebPageKind[]
@@ -40,6 +41,8 @@ const PAGE_PARAM_KEYS: Record<WebPageKind, readonly string[]> = {
   // The selected item (or `new=1`, a draft), as the desktop's `?id=` / `?new=1`.
   skills: ['id', 'new'],
   rules: ['id', 'new'],
+  // The selected server or built-in / catalog row (never anything secret).
+  mcp: ['id'],
 }
 
 /** Keep only the params a page understands, as non-empty strings. */

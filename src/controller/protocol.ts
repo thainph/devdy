@@ -38,6 +38,13 @@ import {
   type LibraryOutcomeKind,
   type SkillFileKind,
 } from '../lib/remoteDesktop/library.ts'
+import {
+  parseMcpServers,
+  parseMcpTestResult,
+  type McpCmdWire,
+  type McpServersKind,
+  type McpTestResultKind,
+} from '../lib/remoteDesktop/mcp.ts'
 
 /** Re-exported so controller modules import wire types from one place. */
 export type { FetchedModel }
@@ -1423,6 +1430,8 @@ export type StreamPayload =
   | SkillFileKind
   | LibraryExportKind
   | LibraryGroupMembersKind
+  | McpServersKind
+  | McpTestResultKind
 
 /**
  * Narrow a decoded stream payload. Returns `null` for anything with an
@@ -1665,6 +1674,10 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
       return parseLibraryExport(o)
     case 'library_group_members':
       return parseLibraryGroupMembers(o)
+    case 'mcp_servers':
+      return parseMcpServers(o)
+    case 'mcp_test_result':
+      return parseMcpTestResult(o)
     case 'project_list':
       return Array.isArray(o.projects)
         ? { kind: 'project_list', projects: (o.projects as unknown[]).filter(isProjectInfo).map(projectRow) }
@@ -2799,6 +2812,18 @@ export type CmdAction =
   | AppSettingsAction
   | ProjectAdminAction
   | LibraryAction
+  | McpAdminAction
+
+/** The MCP servers screen (host feature `mcp_admin`, needs FEATURE_DATA and
+ * FEATURE_MULTI_RUN). */
+export type McpAdminAction =
+  | 'mcp_list'
+  | 'mcp_server_create'
+  | 'mcp_server_update'
+  | 'mcp_server_delete'
+  | 'mcp_server_set_enabled'
+  | 'mcp_builtin_set_enabled'
+  | 'mcp_server_test'
 
 /** The desktop settings a browser may edit, the prompt library and the paired
  * devices (host feature {@link FEATURE_APP_SETTINGS}). */
@@ -2955,6 +2980,10 @@ export interface CmdPayload {
   run_ids?: string[]
   /** `run_fetch` of a PR / MR: the issue it resolves (the linked-issue step). */
   linked_issue?: number
+  // ---- MCP servers (host feature `mcp_admin`) ----
+  /** `mcp_server_create` / `_update` / `_test`: the server's fields. Secret
+   * values in it are write-only (never sent back, never persisted here). */
+  mcp?: McpCmdWire
 }
 
 /** Which window of a run log to replay: `before` pages older, `after` catches
@@ -3163,6 +3192,7 @@ export type HostFeature =
   | 'project_admin'
   | 'run_fetch'
   | 'skills_rules'
+  | 'mcp_admin'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {

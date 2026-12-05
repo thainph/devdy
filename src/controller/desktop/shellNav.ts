@@ -1,7 +1,7 @@
 /**
  * The desktop layout's sidebar: the desktop app's rows in its order
  * (lib/sidebarLayout), minus the ones the remote protocol cannot serve
- * (REMOTE_HIDDEN_ROUTES, and Skills / Rules on a Host without them), with the web's badges and active state. The same
+ * (REMOTE_HIDDEN_ROUTES, and Skills / Rules / MCP on a Host without them), with the web's badges and active state. The same
  * screens feed the command palette's "Screens" group.
  */
 import { computed, type Component, type ComputedRef } from 'vue'

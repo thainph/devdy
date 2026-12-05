@@ -141,6 +141,11 @@ watch(
   },
 )
 
+/** A failed save / test: the desktop's invoke rejects with a string, the web's with an Error. */
+function errorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
+
 function errorText(err: FormError): string {
   return t(`mcp.editor.validation.${err.key}`, err.params ?? {})
 }
@@ -180,7 +185,7 @@ async function handleTest() {
       headers: p.headers,
     })
   } catch (e) {
-    testResult.value = { ok: false, message: String(e) }
+    testResult.value = { ok: false, message: errorMessage(e) }
   } finally {
     testing.value = false
   }
@@ -209,7 +214,7 @@ async function save() {
     }
     toast.success(t('mcp.editor.toast.saved'))
   } catch (e) {
-    toast.error(String(e))
+    toast.error(errorMessage(e))
   } finally {
     saving.value = false
   }

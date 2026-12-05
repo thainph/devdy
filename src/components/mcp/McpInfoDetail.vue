@@ -26,6 +26,9 @@ const props = defineProps<{
   /** Built-in rows: tool groups to list. */
   toolGroups?: string[]
   adding: boolean
+  /** Remote Control web: why Add is off here (a stdio entry is a new process
+   * for the Host, added on the desktop); null = it adds. */
+  addLockedReason?: string | null
 }>()
 
 const emit = defineEmits<{ add: []; settings: []; toggle: [] }>()
@@ -49,7 +52,13 @@ const meta = computed(() =>
             {{ t('mcp.list.builtin.settings') }}
           </Button>
         </template>
-        <Button v-else size="sm" :disabled="adding" @click="emit('add')">
+        <Button
+          v-else
+          size="sm"
+          :disabled="adding || !!addLockedReason"
+          :title="addLockedReason ?? undefined"
+          @click="emit('add')"
+        >
           <Plus class="h-3.5 w-3.5" :stroke-width="2" />
           {{ adding ? t('mcp.list.adding') : t('common.add') }}
         </Button>

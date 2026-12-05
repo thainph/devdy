@@ -81,5 +81,19 @@
       "not_found": "That item no longer exists on the Host.",
       "failed": "The Host could not save this change."
     }
+  },
+  "mcp": {
+    "unavailable": "This Host does not serve the MCP servers screen yet — update Devdy on the desktop.",
+    "targetLocked": "The transport, command, arguments and URL decide what the Host runs or connects to, so they can only be changed in the Devdy desktop app.",
+    "maskedNote": "Credentials in the URL or arguments are hidden.",
+    "stdioOnDesktop": "stdio servers run a process on the Host, so they are added in the Devdy desktop app.",
+    "saveBeforeTest": "Save the server first, then test it on the Host.",
+    "testOk": "Connected",
+    "testFailed": "Connection failed",
+    "errors": {
+      "name_taken": "An MCP server with that name already exists.",
+      "busy": "Another connection test is running on the Host — try again in a moment.",
+      "desktop_only": "Only in the Devdy desktop app (it changes what the Host runs, or uses a built-in server's name)."
+    }
   }
 }

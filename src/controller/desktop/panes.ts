@@ -58,6 +58,8 @@ export const PANES: Partial<Record<PaneKey, () => Promise<Component | { default:
   // Skills / Rules library
   skills: () => import('./views/SkillsPane.vue'),
   rules: () => import('./views/RulesPane.vue'),
+  // MCP servers (host feature mcp_admin)
+  mcp: () => import('./views/McpPane.vue'),
   // File viewer (opened from the command palette's file list)
   file: () => import('./views/FilePane.vue'),
 }

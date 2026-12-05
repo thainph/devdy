@@ -81,5 +81,19 @@
       "not_found": "Mục này không còn trên máy Host.",
       "failed": "Máy Host không lưu được thay đổi này."
     }
+  },
+  "mcp": {
+    "unavailable": "Host này chưa hỗ trợ màn hình MCP server — hãy cập nhật Devdy trên máy desktop.",
+    "targetLocked": "Transport, lệnh, tham số và URL quyết định Host sẽ chạy hay kết nối tới đâu, nên chỉ đổi được trong ứng dụng Devdy trên desktop.",
+    "maskedNote": "Thông tin đăng nhập trong URL hoặc tham số được ẩn.",
+    "stdioOnDesktop": "Server stdio chạy một tiến trình trên Host, nên chỉ thêm được trong ứng dụng Devdy trên desktop.",
+    "saveBeforeTest": "Hãy lưu server trước, rồi kiểm tra trên Host.",
+    "testOk": "Đã kết nối",
+    "testFailed": "Kết nối thất bại",
+    "errors": {
+      "name_taken": "Đã có MCP server trùng tên.",
+      "busy": "Host đang chạy một lần kiểm tra kết nối khác — thử lại sau giây lát.",
+      "desktop_only": "Chỉ làm được trong ứng dụng Devdy trên desktop (thay đổi thứ Host sẽ chạy, hoặc dùng tên của server có sẵn)."
+    }
   }
 }
