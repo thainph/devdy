@@ -59,7 +59,7 @@ pub struct AppliedRule {
     pub codex_skill: bool,
 }
 
-fn rules_dir(app: &AppHandle) -> PathBuf {
+pub(crate) fn rules_dir(app: &AppHandle) -> PathBuf {
     app.path().app_data_dir().unwrap().join("rules")
 }
 
@@ -184,9 +184,14 @@ fn remove_codex_skill_source(source_path: &str, name: &str) {
 
 #[tauri::command]
 pub async fn list_rules(db: State<'_, Db>) -> Result<Vec<Rule>, String> {
+    list_rules_inner(db.inner()).await
+}
+
+/// [`list_rules`] without the Tauri state (shared with Remote Control).
+pub(crate) async fn list_rules_inner(db: &Db) -> Result<Vec<Rule>, String> {
     use sqlx::Row;
     let rows = sqlx::query("SELECT id, name, description, target, source_path, updated_at FROM rules ORDER BY name")
-        .fetch_all(db.inner())
+        .fetch_all(db)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -202,10 +207,15 @@ pub async fn list_rules(db: State<'_, Db>) -> Result<Vec<Rule>, String> {
 
 #[tauri::command]
 pub async fn get_rule(db: State<'_, Db>, id: String) -> Result<RuleContent, String> {
+    get_rule_inner(db.inner(), &id).await
+}
+
+/// [`get_rule`] without the Tauri state (shared with Remote Control).
+pub(crate) async fn get_rule_inner(db: &Db, id: &str) -> Result<RuleContent, String> {
     use sqlx::Row;
     let row = sqlx::query("SELECT id, name, description, target, source_path, updated_at FROM rules WHERE id = ?")
-        .bind(&id)
-        .fetch_one(db.inner())
+        .bind(id)
+        .fetch_one(db)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -231,6 +241,11 @@ pub async fn create_rule(
     db: State<'_, Db>,
     payload: CreateRulePayload,
 ) -> Result<Rule, String> {
+    create_rule_inner(&rules_dir(&app), db.inner(), payload).await
+}
+
+/// [`create_rule`] into the library folder `dir` (shared with Remote Control).
+pub(crate) async fn create_rule_inner(dir: &Path, db: &Db, payload: CreateRulePayload) -> Result<Rule, String> {
     validate_rule_name(&payload.name)?;
     validate_target(&payload.target)?;
     if payload.description.is_empty() {
@@ -239,7 +254,7 @@ pub async fn create_rule(
 
     let existing = sqlx::query("SELECT id FROM rules WHERE name = ?")
         .bind(&payload.name)
-        .fetch_optional(db.inner())
+        .fetch_optional(db)
         .await
         .map_err(|e| e.to_string())?;
     if existing.is_some() {
@@ -247,8 +262,7 @@ pub async fn create_rule(
     }
 
     let id = Uuid::new_v4().to_string();
-    let dir = rules_dir(&app);
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let source_path = dir.join(format!("{}.md", payload.name));
     fs::write(&source_path, &payload.content).map_err(|e| e.to_string())?;
 
@@ -262,7 +276,7 @@ pub async fn create_rule(
         .bind(&payload.target)
         .bind(&source_path)
         .bind(&now)
-        .execute(db.inner())
+        .execute(db)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -282,6 +296,11 @@ pub async fn update_rule(
     db: State<'_, Db>,
     payload: UpdateRulePayload,
 ) -> Result<Rule, String> {
+    update_rule_inner(&rules_dir(&app), db.inner(), payload).await
+}
+
+/// [`update_rule`] in the library folder `dir` (shared with Remote Control).
+pub(crate) async fn update_rule_inner(dir: &Path, db: &Db, payload: UpdateRulePayload) -> Result<Rule, String> {
     use sqlx::Row;
     validate_rule_name(&payload.name)?;
     validate_target(&payload.target)?;
@@ -291,13 +310,13 @@ pub async fn update_rule(
 
     let row = sqlx::query("SELECT name, source_path FROM rules WHERE id = ?")
         .bind(&payload.id)
-        .fetch_one(db.inner())
+        .fetch_one(db)
         .await
         .map_err(|e| format!("Rule not found: {}", e))?;
     let old_name: String = row.get("name");
     let old_path: String = row.get("source_path");
     let renamed = old_name != payload.name;
-    let new_path = rules_dir(&app).join(format!("{}.md", payload.name));
+    let new_path = dir.join(format!("{}.md", payload.name));
 
     // Check before touching any file: renaming onto another rule's file would overwrite its
     // source — and through the links, every project using it.
@@ -305,7 +324,7 @@ pub async fn update_rule(
         let taken = sqlx::query("SELECT id FROM rules WHERE name = ? AND id != ?")
             .bind(&payload.name)
             .bind(&payload.id)
-            .fetch_optional(db.inner())
+            .fetch_optional(db)
             .await
             .map_err(|e| e.to_string())?;
         let case_only = project_links::same_file(&new_path, Path::new(&old_path));
@@ -325,7 +344,7 @@ pub async fn update_rule(
              FROM project_rules pr JOIN projects p ON p.id = pr.project_id WHERE pr.rule_id = ?"
         )
         .bind(&payload.id)
-        .fetch_all(db.inner())
+        .fetch_all(db)
         .await
         .map_err(|e| e.to_string())?;
         let mut errors = Vec::new();
@@ -360,13 +379,13 @@ pub async fn update_rule(
         .bind(&new_source_path)
         .bind(&now)
         .bind(&payload.id)
-        .execute(db.inner())
+        .execute(db)
         .await
         .map_err(|e| e.to_string())?;
 
     // Claude links to the source, so its content is already live; sync covers the AGENTS.md
     // block / Codex skill, target changes and renames. Failures surface rather than vanish.
-    let failures = sync_rule_to_projects(&db, &payload.id)
+    let failures = sync_rule_to_projects(db, &payload.id)
         .await
         .map_err(|e| e.to_string())?;
     if !(applies_codex(&payload.target) && parse_codex_mode(&payload.content) == CodexMode::Skill) {
@@ -463,15 +482,20 @@ pub async fn import_rule(
     db: State<'_, Db>,
     src_path: String,
 ) -> Result<Rule, String> {
-    use sqlx::Row;
     let content = fs::read_to_string(&src_path).map_err(|e| e.to_string())?;
-    let (name, description, target) = parse_rule_frontmatter(&content);
+    let stem = Path::new(&src_path).file_stem().map(|s| s.to_string_lossy().to_string());
+    import_rule_inner(&rules_dir(&app), db.inner(), &content, stem.as_deref()).await
+}
+
+/// Import a rule's markdown into the library folder `dir`: named by its
+/// frontmatter, else by `file_stem`; same name updates in place (shared with
+/// Remote Control's import).
+pub(crate) async fn import_rule_inner(dir: &Path, db: &Db, content: &str, file_stem: Option<&str>) -> Result<Rule, String> {
+    use sqlx::Row;
+    let (name, description, target) = parse_rule_frontmatter(content);
 
     let name = if name.is_empty() {
-        Path::new(&src_path)
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "imported".to_string())
+        file_stem.map(str::to_string).unwrap_or_else(|| "imported".to_string())
     } else {
         name
     };
@@ -479,16 +503,15 @@ pub async fn import_rule(
     let description = if description.is_empty() { name.clone() } else { description };
     let target = if target.is_empty() { "both".to_string() } else { target };
 
-    let dir = rules_dir(&app);
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let source_path = dir.join(format!("{}.md", name));
-    fs::write(&source_path, &content).map_err(|e| e.to_string())?;
+    fs::write(&source_path, content).map_err(|e| e.to_string())?;
     let source_path = source_path.to_string_lossy().to_string();
     let now = chrono::Utc::now().to_rfc3339();
 
     let existing = sqlx::query("SELECT id FROM rules WHERE name = ?")
         .bind(&name)
-        .fetch_optional(db.inner())
+        .fetch_optional(db)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -500,7 +523,7 @@ pub async fn import_rule(
             .bind(&source_path)
             .bind(&now)
             .bind(&id)
-            .execute(db.inner())
+            .execute(db)
             .await
             .map_err(|e| e.to_string())?;
         id
@@ -513,7 +536,7 @@ pub async fn import_rule(
             .bind(&target)
             .bind(&source_path)
             .bind(&now)
-            .execute(db.inner())
+            .execute(db)
             .await
             .map_err(|e| e.to_string())?;
         id
@@ -538,7 +561,7 @@ pub async fn open_rules_folder(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-fn parse_rule_frontmatter(content: &str) -> (String, String, String) {
+pub(crate) fn parse_rule_frontmatter(content: &str) -> (String, String, String) {
     let (name, description, target, _) = parse_rule_frontmatter_full(content);
     (name, description, target)
 }
@@ -670,9 +693,14 @@ pub async fn apply_rule_to_all_projects(
     db: State<'_, Db>,
     rule_id: String,
 ) -> Result<ApplyAllOutcome, String> {
+    apply_rule_to_all_projects_inner(db.inner(), &rule_id).await
+}
+
+/// [`apply_rule_to_all_projects`] without the Tauri state (shared with Remote Control).
+pub(crate) async fn apply_rule_to_all_projects_inner(db: &Db, rule_id: &str) -> Result<ApplyAllOutcome, String> {
     use sqlx::Row;
     let rows = sqlx::query("SELECT id, name FROM projects ORDER BY name")
-        .fetch_all(db.inner())
+        .fetch_all(db)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -682,8 +710,8 @@ pub async fn apply_rule_to_all_projects(
     for row in &rows {
         let project_id: String = row.get("id");
         let project_name: String = row.get("name");
-        let missing = project_folder_missing(db.inner(), &project_id).await;
-        match apply_rule_to_project(db.inner(), &project_id, &rule_id, true).await {
+        let missing = project_folder_missing(db, &project_id).await;
+        match apply_rule_to_project(db, &project_id, rule_id, true).await {
             Ok(()) if missing => saved_without_folder.push(SavedWithoutFolder { project_id, project_name }),
             Ok(()) => applied += 1,
             Err(error) => failures.push(ApplyFailure { project_id, project_name, error }),
@@ -700,6 +728,11 @@ pub async fn reapply_rules(
     db: State<'_, Db>,
     rule_id: Option<String>,
 ) -> Result<ApplyAllOutcome, String> {
+    reapply_rules_inner(db.inner(), rule_id).await
+}
+
+/// [`reapply_rules`] without the Tauri state (shared with Remote Control).
+pub(crate) async fn reapply_rules_inner(db: &Db, rule_id: Option<String>) -> Result<ApplyAllOutcome, String> {
     use sqlx::Row;
     let rows = sqlx::query(
         "SELECT pr.project_id, pr.rule_id, p.name as project_name, p.path, r.name as rule_name
@@ -710,7 +743,7 @@ pub async fn reapply_rules(
          ORDER BY p.name, r.name"
     )
     .bind(&rule_id)
-    .fetch_all(db.inner())
+    .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
 
@@ -729,7 +762,7 @@ pub async fn reapply_rules(
             saved_without_folder.push(SavedWithoutFolder { project_id, project_name });
             continue;
         }
-        let result = apply_rule_to_project(db.inner(), &project_id, &rid, false).await;
+        let result = apply_rule_to_project(db, &project_id, &rid, false).await;
         match result {
             Ok(()) => {
                 applied += 1;
@@ -738,7 +771,7 @@ pub async fn reapply_rules(
                 )
                 .bind(&project_id)
                 .bind(&rid)
-                .execute(db.inner())
+                .execute(db)
                 .await;
             }
             Err(error) => failures.push(ApplyFailure {

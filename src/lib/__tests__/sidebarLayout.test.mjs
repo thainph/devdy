@@ -2,7 +2,7 @@
 // Run: node --test src/lib/__tests__/sidebarLayout.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { navPathActive, REMOTE_HIDDEN_ROUTES, sidebarSlots } from '../sidebarLayout.ts'
+import { navPathActive, REMOTE_HIDDEN_ROUTES, remoteHiddenRoutes, sidebarSlots } from '../sidebarLayout.ts'
 
 // lib/navigation's NAV_ROUTES, paths and groups only.
 const ROUTES = [
@@ -34,11 +34,22 @@ test('desktop: every row, lists before the config divider', () => {
 })
 
 test('web: hidden rows go, and so does the divider they leave behind', () => {
-  assert.deepEqual(flat(sidebarSlots(ROUTES, REMOTE_HIDDEN_ROUTES)), [
+  assert.deepEqual(flat(sidebarSlots(ROUTES, remoteHiddenRoutes([]))), [
     '/dashboard', '/projects', '/pr-inbox', '/github-mentions', '/radar',
     '/todos', '/notes', '/slack',
     '-', '/processes', '/settings', '/about',
   ])
+})
+
+test('web: Skills and Rules show only for a Host that serves them', () => {
+  assert.deepEqual(flat(sidebarSlots(ROUTES, remoteHiddenRoutes(['data', 'skills_rules']))), [
+    '/dashboard', '/projects', '/pr-inbox', '/github-mentions', '/radar',
+    '/todos', '/notes', '/slack',
+    '-', '/skills', '/rules',
+    '-', '/processes', '/settings', '/about',
+  ])
+  assert.ok(remoteHiddenRoutes(null).has('/skills'), 'not known yet: hidden')
+  for (const p of REMOTE_HIDDEN_ROUTES) assert.ok(remoteHiddenRoutes(['skills_rules']).has(p))
 })
 
 test('no divider at either end', () => {

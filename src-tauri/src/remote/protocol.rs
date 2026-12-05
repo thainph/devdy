@@ -527,6 +527,24 @@ pub enum StreamPayload {
     ProjectSettings(Box<crate::remote::projects_admin::ProjectSettingsInfo>),
     /// What `project_detect` found in a typed folder (the Add Project dialog).
     ProjectDetected(crate::remote::projects_admin::ProjectDetectedInfo),
+    // ---- Skills & Rules library ([`FEATURE_SKILLS_RULES`]) ----
+    /// One kind's items, groups and memberships (`library_list`, and after
+    /// every library write).
+    Library(Box<crate::remote::library::LibraryInfo>),
+    /// One item's markdown and (a skill's) extra files (`library_get`).
+    LibraryItem(Box<crate::remote::library::LibraryItemContent>),
+    /// What an apply / re-apply / member change did, matched by `command_id`.
+    LibraryOutcome(crate::remote::library::LibraryOutcome),
+    /// A skill file's text (`skill_file_read`).
+    SkillFile(crate::remote::library::SkillFileContent),
+    /// An export to save in the browser (`library_export`), matched by `command_id`.
+    LibraryExport(crate::remote::library::LibraryExport),
+    /// A group's members, in order (`library_group_members_get`).
+    LibraryGroupMembers {
+        item_kind: String,
+        group_id: String,
+        item_ids: Vec<String>,
+    },
     // ---- Data features ([`FEATURE_DATA`]) ----
     /// Every todo (the Controller filters by project / done locally).
     TodoList { todos: Vec<TodoInfo> },
@@ -1765,8 +1783,9 @@ pub const FEATURE_RUN_FETCH: &str = "run_fetch";
 /// the todo AI, the session menu / Dashboard History, the Delivery Radar's
 /// refresh and settings, Force kill, the editable app settings, the
 /// over-budget override, a session's linked items, file uploads, a tool
-/// call's full output, project administration and Fetch Issue / PR.
-pub const HOST_FEATURES: [&str; 38] = [
+/// call's full output, project administration, Fetch Issue / PR and the
+/// Skills & Rules library.
+pub const HOST_FEATURES: [&str; 39] = [
     "data",
     "inbox",
     "remember",
@@ -1805,7 +1824,13 @@ pub const HOST_FEATURES: [&str; 38] = [
     FEATURE_TOOL_RESULT,
     FEATURE_PROJECT_ADMIN,
     FEATURE_RUN_FETCH,
+    FEATURE_SKILLS_RULES,
 ];
+
+/// What this Host advertises (under the client's `data` flag) when it serves
+/// the Skills and Rules screens: the library of both kinds, a skill's extra
+/// files, import / export and the groups ([`crate::remote::library::ACTIONS`]).
+pub const FEATURE_SKILLS_RULES: &str = "skills_rules";
 
 /// What this Host advertises (under the client's `data` flag) when it serves
 /// project administration: add / remove projects, and project settings'
@@ -2382,7 +2407,8 @@ mod tests {
                 "file_upload",
                 "tool_result",
                 "project_admin",
-                "run_fetch"
+                "run_fetch",
+                "skills_rules"
             ])
         );
     }

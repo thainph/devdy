@@ -24,6 +24,20 @@ import {
   type ProjectDetectedKind,
   type ProjectSettingsKind,
 } from '../lib/remoteDesktop/projectAdmin.ts'
+import {
+  parseLibrary,
+  parseLibraryExport,
+  parseLibraryGroupMembers,
+  parseLibraryItem,
+  parseLibraryOutcome,
+  parseSkillFile,
+  type LibraryExportKind,
+  type LibraryGroupMembersKind,
+  type LibraryItemKind,
+  type LibraryKindFrame,
+  type LibraryOutcomeKind,
+  type SkillFileKind,
+} from '../lib/remoteDesktop/library.ts'
 
 /** Re-exported so controller modules import wire types from one place. */
 export type { FetchedModel }
@@ -1403,6 +1417,12 @@ export type StreamPayload =
   | FetchReposKind
   | ProjectSettingsKind
   | ProjectDetectedKind
+  | LibraryKindFrame
+  | LibraryItemKind
+  | LibraryOutcomeKind
+  | SkillFileKind
+  | LibraryExportKind
+  | LibraryGroupMembersKind
 
 /**
  * Narrow a decoded stream payload. Returns `null` for anything with an
@@ -1633,6 +1653,18 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
       return parseProjectSettings(o)
     case 'project_detected':
       return parseProjectDetected(o)
+    case 'library':
+      return parseLibrary(o)
+    case 'library_item':
+      return parseLibraryItem(o)
+    case 'library_outcome':
+      return parseLibraryOutcome(o)
+    case 'skill_file':
+      return parseSkillFile(o)
+    case 'library_export':
+      return parseLibraryExport(o)
+    case 'library_group_members':
+      return parseLibraryGroupMembers(o)
     case 'project_list':
       return Array.isArray(o.projects)
         ? { kind: 'project_list', projects: (o.projects as unknown[]).filter(isProjectInfo).map(projectRow) }
@@ -2726,6 +2758,28 @@ export type ProjectAdminAction =
   | 'project_conflict_resolve'
   | 'project_tool_perm_set'
 
+/** The Skills & Rules library (host feature {@link FEATURE_SKILLS_RULES}, needs FEATURE_DATA). */
+export type LibraryAction =
+  | 'library_list'
+  | 'library_get'
+  | 'library_create'
+  | 'library_update'
+  | 'library_delete'
+  | 'library_apply_all'
+  | 'library_reapply'
+  | 'library_import'
+  | 'library_export'
+  | 'skill_file_read'
+  | 'skill_file_write'
+  | 'skill_file_delete'
+  | 'library_group_create'
+  | 'library_group_update'
+  | 'library_group_delete'
+  | 'library_group_reorder'
+  | 'library_group_members_get'
+  | 'library_group_members_set'
+  | 'library_group_apply_all'
+
 /** Every action a Controller command may carry. */
 export type CmdAction =
   | CoreAction
@@ -2744,6 +2798,7 @@ export type CmdAction =
   | RuntimeAction
   | AppSettingsAction
   | ProjectAdminAction
+  | LibraryAction
 
 /** The desktop settings a browser may edit, the prompt library and the paired
  * devices (host feature {@link FEATURE_APP_SETTINGS}). */
@@ -3062,6 +3117,10 @@ export const FEATURE_RUN_FETCH = 'run_fetch'
  * saved prompt library (`saved_prompt_*`) and the paired devices (`devices_list`). */
 export const FEATURE_APP_SETTINGS = 'app_settings'
 
+/** Host only (needs FEATURE_DATA): the Skills and Rules screens — the library
+ * of both kinds, a skill's extra files, import / export and the groups. */
+export const FEATURE_SKILLS_RULES = 'skills_rules'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
@@ -3103,6 +3162,7 @@ export type HostFeature =
   | 'tool_result'
   | 'project_admin'
   | 'run_fetch'
+  | 'skills_rules'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {

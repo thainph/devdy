@@ -4,12 +4,13 @@
 // frontmatter and are re-read from it. The skill's extra files (references/,
 // scripts/, …) are listed as tabs and shown read-only: the app has no command
 // to write them, so editing goes through the folder (or the devdy MCP tools).
+// Reads and saves go through `source` (the desktop's store and file system,
+// or the Remote Control web layout's Host actions — lib/ports/library).
 //
 // The host keys this component on the selection, so every skill starts from a
 // fresh editor (own undo history, own dirty baseline).
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { readDir, readTextFile, stat } from '@tauri-apps/plugin-fs'
 import {
   AlertCircle, Columns2, Download, Eye, FileText, FolderCheck, FolderOpen, LayoutTemplate,
   MoreHorizontal, Pencil, RefreshCw, Trash2,
@@ -18,10 +19,10 @@ import { AppSelect, Badge, Banner, Button, DropdownItem, DropdownMenu, DropdownS
 import DetailHeader from '@/components/listDetail/DetailHeader.vue'
 import DetailSection from '@/components/listDetail/DetailSection.vue'
 import SkillEditor from '@/components/SkillEditor.vue'
-import { useSkillsStore, type Skill, type SkillTarget } from '@/stores/skills'
+import type { Skill, SkillTarget } from '@/stores/skills'
+import type { SkillDetailSource } from '@/lib/ports/library'
 import type { Group } from '@/stores/groups'
 import { useToast } from '@/composables/useToast'
-import { invoke } from '@/lib/tauri'
 import { applyMermaidFence, vMermaid } from '@/lib/mermaid'
 import { vCopyCode } from '@/lib/copyCode'
 import {
@@ -29,6 +30,8 @@ import {
 } from '@/lib/skillRows'
 
 const props = defineProps<{
+  /** Where the skill and its files are read and saved. */
+  source: SkillDetailSource
   /** null = a new, unsaved skill. */
   skillId: string | null
   /** The store's row of the skill (meta line); null for a draft. */
@@ -54,7 +57,6 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
-const store = useSkillsStore()
 const { toast } = useToast()
 
 const isNew = computed(() => props.skillId === null)
@@ -62,7 +64,8 @@ const isNew = computed(() => props.skillId === null)
 const content = ref(SKILL_TEMPLATE)
 /** Content as last loaded/saved — `dirty` compares against it. */
 const original = ref(SKILL_TEMPLATE)
-const sourcePath = ref<string | null>(null)
+/** The skill as last loaded or saved (its folder, for the extra files). */
+const loaded = ref<Skill | null>(null)
 const loading = ref(false)
 const saving = ref(false)
 const editorRef = ref<InstanceType<typeof SkillEditor> | null>(null)
@@ -157,8 +160,6 @@ watch([content, viewMode], ([md, mode]) => {
 
 // ── Extra files ─────────────────────────────────────────────────────────────
 
-const MAX_FILES = 200
-const MAX_PREVIEW_BYTES = 512 * 1024
 const SKILL_MD = 'SKILL.md'
 
 const files = ref<string[]>([])
@@ -167,27 +168,15 @@ const fileText = ref<string | null>(null)
 /** Why `fileText` is null: a message key, or '' while loading. */
 const fileIssue = ref('')
 
-async function walk(root: string, rel: string, out: string[]) {
-  const entries = await readDir(rel ? `${root}/${rel}` : root)
-  entries.sort((a, b) => a.name.localeCompare(b.name))
-  for (const e of entries) {
-    if (out.length >= MAX_FILES) return
-    if (e.name.startsWith('.')) continue
-    const path = rel ? `${rel}/${e.name}` : e.name
-    if (e.isDirectory) await walk(root, path, out)
-    else if (path !== SKILL_MD) out.push(path)
-  }
-}
-
 async function loadFiles() {
-  const root = sourcePath.value
-  if (!root) {
+  const skill = loaded.value
+  if (!skill) {
     files.value = []
     return
   }
-  const out: string[] = []
+  let out: string[] = []
   try {
-    await walk(root, '', out)
+    out = await props.source.listFiles(skill)
   } catch {
     /* outside the readable scope or gone: show SKILL.md only */
   }
@@ -200,21 +189,17 @@ watch(activeFile, async (path) => {
   const seq = ++fileSeq
   fileText.value = null
   fileIssue.value = ''
-  if (path === SKILL_MD || !sourcePath.value) return
-  const full = `${sourcePath.value}/${path}`
+  const skill = loaded.value
+  if (path === SKILL_MD || !skill) return
+  let read
   try {
-    const info = await stat(full)
-    if (info.size > MAX_PREVIEW_BYTES) {
-      if (seq === fileSeq) fileIssue.value = 'skills.detail.fileTooLarge'
-      return
-    }
-    const text = await readTextFile(full)
-    if (seq !== fileSeq) return
-    if (text.includes('\u0000')) fileIssue.value = 'skills.detail.fileBinary'
-    else fileText.value = text
+    read = await props.source.readFile(skill, path)
   } catch {
-    if (seq === fileSeq) fileIssue.value = 'skills.detail.fileUnreadable'
+    read = { issue: 'skills.detail.fileUnreadable' }
   }
+  if (seq !== fileSeq) return
+  if ('text' in read) fileText.value = read.text
+  else fileIssue.value = read.issue
 })
 
 // ── Load / save ─────────────────────────────────────────────────────────────
@@ -223,10 +208,10 @@ onMounted(async () => {
   if (!props.skillId) return
   loading.value = true
   try {
-    const sc = await store.getSkill(props.skillId)
+    const sc = await props.source.getSkill(props.skillId)
     content.value = sc.content
     original.value = sc.content
-    sourcePath.value = sc.skill.source_path
+    loaded.value = sc.skill
     void loadFiles()
   } catch (e) {
     toast.error(String(e))
@@ -255,14 +240,13 @@ async function save() {
   saving.value = true
   try {
     const saved = props.skillId
-      ? await store.updateSkill({ id: props.skillId, ...payload })
-      : await store.createSkill(payload)
+      ? await props.source.updateSkill({ id: props.skillId, ...payload })
+      : await props.source.createSkill(payload)
     original.value = payload.content
     // A rename moves the folder.
-    if (saved.source_path !== sourcePath.value) {
-      sourcePath.value = saved.source_path
-      void loadFiles()
-    }
+    const before = loaded.value
+    loaded.value = saved
+    if (!before || saved.source_path !== before.source_path || saved.name !== before.name) void loadFiles()
     toast.success(t('skills.editor.toastSaved'))
     emit('saved', saved, !props.skillId)
   } catch (e) {
@@ -284,10 +268,13 @@ function insertTemplate() {
   editorRef.value?.insertTemplate()
 }
 
+/** The folder can be shown (the desktop, once the skill is saved). */
+const canOpenFolder = computed(() => !!props.source.openFolder && !!loaded.value?.source_path)
+
 async function openFolder() {
-  if (!props.skillId) return
+  if (!props.skillId || !props.source.openFolder) return
   try {
-    await invoke('open_skill_folder', { id: props.skillId })
+    await props.source.openFolder(props.skillId)
   } catch (e) {
     toast.error(String(e))
   }
@@ -326,7 +313,7 @@ defineExpose({ dirty, save })
             {{ t('skills.editor.insertTemplate') }}
           </DropdownItem>
           <template v-if="!isNew">
-            <DropdownItem v-if="sourcePath" @click="openFolder">
+            <DropdownItem v-if="canOpenFolder" @click="openFolder">
               <FolderOpen class="h-3.5 w-3.5" :stroke-width="1.75" />
               {{ t('skills.editor.openInFinder') }}
             </DropdownItem>
@@ -466,7 +453,7 @@ defineExpose({ dirty, save })
         <div class="flex shrink-0 items-center gap-2 border-b border-border/40 px-3 py-1.5 text-meta text-muted-foreground">
           <Badge tone="neutral" size="xs">{{ t('skills.detail.readOnly') }}</Badge>
           <span class="min-w-0 flex-1 truncate">{{ t('skills.detail.readOnlyHint') }}</span>
-          <Button v-if="sourcePath" variant="outline" size="xs" @click="openFolder">
+          <Button v-if="canOpenFolder" variant="outline" size="xs" @click="openFolder">
             <FolderOpen class="h-3 w-3" :stroke-width="1.75" />
             {{ t('skills.editor.openInFinder') }}
           </Button>

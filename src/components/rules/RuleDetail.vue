@@ -7,6 +7,8 @@
 // The host keys this component by the selection, so every rule starts from a
 // fresh draft; it asks `dirty` before switching. List-level actions (reapply,
 // apply to all, export, delete) are emitted for the host to confirm and run.
+// Reads and saves go through `source` (the desktop's rules store, or the
+// Remote Control web layout's Host actions — lib/ports/library).
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
@@ -17,7 +19,8 @@ import { AppSelect, Banner, Button, DropdownItem, DropdownMenu, DropdownSeparato
 import SkillEditor from '@/components/SkillEditor.vue'
 import DetailHeader from '@/components/listDetail/DetailHeader.vue'
 import DetailSection from '@/components/listDetail/DetailSection.vue'
-import { useRulesStore, type Rule, type RuleTarget } from '@/stores/rules'
+import type { Rule, RuleTarget } from '@/stores/rules'
+import type { RuleDetailSource } from '@/lib/ports/library'
 import type { Group } from '@/stores/groups'
 import { useToast } from '@/composables/useToast'
 import { applyMermaidFence, vMermaid } from '@/lib/mermaid'
@@ -27,6 +30,8 @@ import { formatFullDate } from '@/lib/slackThreadUtils'
 import { parseFrontmatter, setFrontmatterField, validateFrontmatter, type CodexMode } from '@/lib/rulesRows'
 
 const props = defineProps<{
+  /** Where the rule is read and saved. */
+  source: RuleDetailSource
   /** null = a new, unsaved rule. */
   ruleId: string | null
   /** The list entry of the rule (meta line, external-change detection). */
@@ -53,7 +58,6 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
-const store = useRulesStore()
 const { toast } = useToast()
 
 const RULE_TEMPLATE = `---
@@ -110,14 +114,16 @@ const meta = computed(() => {
 })
 
 const metaTitle = computed(() =>
-  props.rule ? `${t('rules.detail.metaUpdated', { age: formatFullDate(props.rule.updated_at) })}\n${props.rule.source_path}` : '',
+  props.rule
+    ? [t('rules.detail.metaUpdated', { age: formatFullDate(props.rule.updated_at) }), props.rule.source_path].filter(Boolean).join('\n')
+    : '',
 )
 
 async function load() {
   if (!props.ruleId) return
   loading.value = true
   try {
-    const rc = await store.getRule(props.ruleId)
+    const rc = await props.source.getRule(props.ruleId)
     content.value = rc.content
     original.value = rc.content
     loadFailed.value = false
@@ -230,8 +236,8 @@ async function save() {
   saving.value = true
   try {
     const saved = props.ruleId
-      ? await store.updateRule({ id: props.ruleId, ...payload })
-      : await store.createRule(payload)
+      ? await props.source.updateRule({ id: props.ruleId, ...payload })
+      : await props.source.createRule(payload)
     original.value = payload.content
     toast.success(t('rules.editor.toastSaved'))
     emit('saved', saved, !props.ruleId)
@@ -250,8 +256,9 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 async function openRulesFolder() {
+  if (!props.source.openRulesFolder) return
   try {
-    await store.openRulesFolder()
+    await props.source.openRulesFolder()
   } catch (e) {
     toast.error(String(e))
   }
@@ -280,7 +287,7 @@ defineExpose({ dirty, save })
             <LayoutTemplate class="h-3.5 w-3.5" :stroke-width="1.75" />
             {{ t('rules.editor.insertTemplate') }}
           </DropdownItem>
-          <DropdownItem @click="openRulesFolder">
+          <DropdownItem v-if="source.openRulesFolder" @click="openRulesFolder">
             <FolderOpen class="h-3.5 w-3.5" :stroke-width="1.75" />
             {{ t('rules.editor.openFolder') }}
           </DropdownItem>
@@ -375,7 +382,7 @@ defineExpose({ dirty, save })
         <div class="flex min-w-0 flex-1 items-center gap-0.5">
           <span
             class="flex shrink-0 items-center gap-1 rounded bg-background px-2 py-1 font-mono text-meta text-foreground shadow-sm"
-            :title="rule?.source_path ?? fileName"
+            :title="rule?.source_path || fileName"
           >
             <FileText class="h-3 w-3 shrink-0" :stroke-width="1.75" />
             <span class="max-w-48 truncate">{{ fileName }}</span>

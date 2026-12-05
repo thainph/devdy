@@ -5,9 +5,9 @@ import type { ApplyAllOutcome } from '@/stores/rules'
 
 export type GroupKind = 'skill' | 'rule'
 
-/** Badge tones a group can be tinted with — a fixed set, so group chips stay on the design system. */
-export const GROUP_COLORS = ['primary', 'info', 'success', 'warning', 'neutral'] as const
-export type GroupColor = (typeof GROUP_COLORS)[number]
+import type { GroupColor } from '@/lib/groupColors'
+
+export { GROUP_COLORS, type GroupColor } from '@/lib/groupColors'
 
 export interface Group {
   id: string

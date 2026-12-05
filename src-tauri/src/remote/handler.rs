@@ -444,6 +444,7 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
     // screens and a Controller that browses every run.
     if !crate::remote::command::project_admin_action_permitted(action, ctx.data, ctx.multi_run)
         || !crate::remote::app_settings::permitted(action, ctx.data, ctx.multi_run)
+        || !crate::remote::library::permitted(action, ctx.data, ctx.multi_run)
     {
         reject(ctx, action, None, RejectReason::NotAllowed).await;
         command_ack(ctx, &cmd, false, Some(RejectReason::NotAllowed.as_str())).await;
@@ -588,6 +589,10 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
     }
     if is_process_action(action) {
         crate::remote::processes::handle(ctx, &cmd).await;
+        return;
+    }
+    if crate::remote::library::is_action(action) {
+        crate::remote::library::handle(ctx, &cmd).await;
         return;
     }
     if crate::remote::app_settings::is_action(action) {

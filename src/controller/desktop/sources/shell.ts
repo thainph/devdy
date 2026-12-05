@@ -49,6 +49,8 @@ export interface ShellSource {
   connection: ComputedRef<{ tone: ConnectionTone; label: string }>
   /** The Host app's version (the footer); null from an older Host. */
   hostVersion: ComputedRef<string | null>
+  /** What the Host serves (the sidebar hides the screens it lacks); null before it says. */
+  hostFeatures: ComputedRef<readonly string[] | null>
   /** Processes left behind by ended sessions (the sidebar's warning row). */
   leftoverCount: ComputedRef<number>
 }
@@ -160,6 +162,7 @@ export function createShellSource(session: ControllerSession): ShellSource {
     conflictCount,
     connection,
     hostVersion: computed(() => session.conn.value?.state.hostVersion.value ?? null),
+    hostFeatures: computed(() => session.hostFeatures.value),
     leftoverCount,
   }
 }

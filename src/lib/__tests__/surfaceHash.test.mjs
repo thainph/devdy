@@ -67,7 +67,12 @@ test('workspace entries map back to refs', () => {
     kind: 'page',
     page: 'processes',
   })
-  assert.equal(refForEntry({ type: 'page', id: 'page:/skills', path: '/skills', fullPath: '/skills' }), null)
+  assert.equal(refForEntry({ type: 'page', id: 'page:/stats', path: '/stats', fullPath: '/stats' }), null)
+  assert.deepEqual(refForEntry({ type: 'page', id: 'page:/skills', path: '/skills', fullPath: '/skills?id=s1' }), {
+    kind: 'page',
+    page: 'skills',
+    params: { id: 's1' },
+  })
 })
 
 test('pane keys and sameness', () => {

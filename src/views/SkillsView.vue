@@ -20,6 +20,7 @@ import { provideListPane } from '@/composables/useListPane'
 import ListDetailSidebar from '@/components/listDetail/ListDetailSidebar.vue'
 import DetailEmpty from '@/components/listDetail/DetailEmpty.vue'
 import SkillDetail from '@/components/skills/SkillDetail.vue'
+import { useDesktopSkillSource } from '@/components/skills/desktopSkillSource'
 import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
 import { FILTER_UNGROUPED, buildSkillGroups } from '@/lib/skillRows'
@@ -36,6 +37,7 @@ const router = useRouter()
 const store = useSkillsStore()
 const projectsStore = useProjectsStore()
 const groupsStore = useSkillGroupsStore()
+const skillSource = useDesktopSkillSource()
 const { confirm } = useConfirm()
 const { toast } = useToast()
 const deletingId = ref<string | null>(null)
@@ -398,6 +400,7 @@ async function handleExport(skill: Skill) {
       v-if="detailKey"
       ref="detailRef"
       :key="detailKey"
+      :source="skillSource"
       :skill-id="selectedId"
       :skill="selectedSkill"
       :groups="selectedId ? groupsOf(selectedId) : []"
@@ -432,6 +435,8 @@ async function handleExport(skill: Skill) {
     <GroupManagerModal
       :open="groupsOpen"
       kind="skill"
+      :source="groupsStore"
+      :project-count="projectsStore.projects.length"
       :items="store.skills"
       @close="groupsOpen = false"
       @changed="groupsStore.fetchGroups()"

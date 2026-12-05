@@ -1,20 +1,27 @@
 <script setup lang="ts">
 // Group manager for skills and rules: create a group, pick its members, and (optionally) push it
-// to every project at once. One component serves both kinds — see `stores/groups.ts`.
+// to every project at once. One component serves both kinds — see `stores/groups.ts`. The groups
+// come from `source` (the desktop's groups store, or the Remote Control web layout's Host
+// actions — lib/ports/library).
 import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { savedWithoutFolderNames } from '@/lib/savedWithoutFolder'
 import { Button, Badge, Input, Modal, Textarea } from '@/components/ui'
 import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
-import { useProjectsStore } from '@/stores/projects'
-import { GROUP_COLORS, useGroupsStore, type Group, type GroupColor, type GroupKind } from '@/stores/groups'
+import type { Group, GroupKind } from '@/stores/groups'
+import { GROUP_COLORS, type GroupColor } from '@/lib/groupColors'
+import type { GroupsSource } from '@/lib/ports/library'
 import { Check, FolderCheck, GripVertical, Layers, Loader2, Plus, Trash2 } from 'lucide-vue-next'
 import { useDragSort } from '@/composables/useDragSort'
 
 const props = defineProps<{
   open: boolean
   kind: GroupKind
+  /** The kind's groups and their actions. */
+  source: GroupsSource
+  /** How many projects "Apply to all projects" reaches. */
+  projectCount: number
   /** Every skill (or rule) available to be put in a group. */
   items: { id: string; name: string; description: string }[]
 }>()
@@ -26,8 +33,7 @@ const { t } = useI18n()
 const fid = useId()
 const { confirm } = useConfirm()
 const { toast } = useToast()
-const store = useGroupsStore(props.kind)
-const projectsStore = useProjectsStore()
+const store = props.source
 
 const selectedId = ref<string | null>(null)
 const draftName = ref('')
@@ -148,7 +154,7 @@ async function handleDelete() {
 async function handleApplyToAll() {
   const group = selectedGroup.value
   if (!group) return
-  const total = projectsStore.projects.length
+  const total = props.projectCount
   if (total === 0) {
     toast.error(t('groups.toastNoProjects'))
     return

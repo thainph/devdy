@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 130] = [
+pub const ALLOW_LIST: [&str; 149] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -205,6 +205,27 @@ pub const ALLOW_LIST: [&str; 130] = [
     "project_group_set",
     "project_conflict_resolve",
     "project_tool_perm_set",
+    // The Skills & Rules library (host feature `skills_rules`, see
+    // remote::library); refused unless the client advertised `data`.
+    "library_list",
+    "library_get",
+    "library_create",
+    "library_update",
+    "library_delete",
+    "library_apply_all",
+    "library_reapply",
+    "library_import",
+    "library_export",
+    "skill_file_read",
+    "skill_file_write",
+    "skill_file_delete",
+    "library_group_create",
+    "library_group_update",
+    "library_group_delete",
+    "library_group_reorder",
+    "library_group_members_get",
+    "library_group_members_set",
+    "library_group_apply_all",
 ];
 
 /// The project administration actions (host feature
@@ -565,7 +586,7 @@ pub fn is_allowed_action(action: &str) -> bool {
 /// Browsing costs the Controller several of these per screen (opening a run
 /// asks for the list, history, meta, usage and files). Charging them to the 30/min command
 /// budget would make normal navigation trip the abuse limiter.
-pub const READ_ONLY_ACTIONS: [&str; 42] = [
+pub const READ_ONLY_ACTIONS: [&str; 46] = [
     "request_history",
     "list_runs",
     "list_projects",
@@ -648,6 +669,13 @@ pub const READ_ONLY_ACTIONS: [&str; 42] = [
     // A project's settings. Every project admin write (and `project_detect`,
     // which walks the disk) stays on the command budget.
     "project_settings_get",
+    // The Skills & Rules library's reads (lists, an item, a skill file, a
+    // group's members). Every write, import and export stays on the command
+    // budget.
+    "library_list",
+    "library_get",
+    "skill_file_read",
+    "library_group_members_get",
 ];
 
 /// Whether `action` only reads state (and so uses the browse budget).
