@@ -520,6 +520,19 @@ pub enum StreamPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         claude_account_id: Option<String>,
     },
+    // ---- MCP servers ([`FEATURE_MCP_ADMIN`]) ----
+    /// The MCP screen: user servers (env / header key names and whether a
+    /// value is stored — never a value), the built-ins' switches and whether
+    /// Google is set up. See [`crate::remote::mcp_admin::McpServersInfo`].
+    McpServers(Box<crate::remote::mcp_admin::McpServersInfo>),
+    /// How a `mcp_server_test` went; `message` has every secret masked, and is
+    /// absent when it could not be masked safely.
+    McpTestResult {
+        item_id: String,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
     // ---- Project administration ([`FEATURE_PROJECT_ADMIN`]) ----
     /// A project's settings beyond its switches (Overview, board, groups,
     /// conflicts, warnings, tool permissions); see
@@ -1783,9 +1796,9 @@ pub const FEATURE_RUN_FETCH: &str = "run_fetch";
 /// the todo AI, the session menu / Dashboard History, the Delivery Radar's
 /// refresh and settings, Force kill, the editable app settings, the
 /// over-budget override, a session's linked items, file uploads, a tool
-/// call's full output, project administration, Fetch Issue / PR and the
-/// Skills & Rules library.
-pub const HOST_FEATURES: [&str; 39] = [
+/// call's full output, project administration, Fetch Issue / PR, the
+/// Skills & Rules library and the MCP servers.
+pub const HOST_FEATURES: [&str; 40] = [
     "data",
     "inbox",
     "remember",
@@ -1825,6 +1838,7 @@ pub const HOST_FEATURES: [&str; 39] = [
     FEATURE_PROJECT_ADMIN,
     FEATURE_RUN_FETCH,
     FEATURE_SKILLS_RULES,
+    FEATURE_MCP_ADMIN,
 ];
 
 /// What this Host advertises (under the client's `data` flag) when it serves
@@ -1838,6 +1852,12 @@ pub const FEATURE_SKILLS_RULES: &str = "skills_rules";
 /// ([`crate::remote::command::PROJECT_ADMIN_ACTIONS`]), plus the project
 /// list's `conflicts` count.
 pub const FEATURE_PROJECT_ADMIN: &str = "project_admin";
+
+/// What this Host advertises (under the client's `data` flag, for a
+/// Controller that browses every run) when it serves the MCP servers screen
+/// (`mcp_*`, see [`crate::remote::mcp_admin`]). What the Host executes stays
+/// desktop-only; secret values are write-only.
+pub const FEATURE_MCP_ADMIN: &str = "mcp_admin";
 
 /// Host feature: `request_history` / `open_run` accept a [`HistoryCursor`] and
 /// answer with [`StreamPayload::HistoryPage`]. Without a cursor both keep the
@@ -2319,6 +2339,11 @@ pub struct CmdPayload {
     /// the PR names none (the desktop's linked-issue step).
     #[serde(default)]
     pub linked_issue: Option<u64>,
+    // ---- MCP servers ([`FEATURE_MCP_ADMIN`]) ----
+    /// `mcp_server_create` / `_update` / `_test`: the server's fields. Secret
+    /// values in it are write-only and hidden from `Debug`.
+    #[serde(default)]
+    pub mcp: Option<crate::remote::mcp_admin::McpCmdWire>,
 }
 
 /// The E2E handshake exchange (spec §3). Ephemeral public keys are NOT secret,
@@ -2408,7 +2433,8 @@ mod tests {
                 "tool_result",
                 "project_admin",
                 "run_fetch",
-                "skills_rules"
+                "skills_rules",
+                "mcp_admin"
             ])
         );
     }

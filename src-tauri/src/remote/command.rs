@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 149] = [
+pub const ALLOW_LIST: [&str; 156] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -226,6 +226,15 @@ pub const ALLOW_LIST: [&str; 149] = [
     "library_group_members_get",
     "library_group_members_set",
     "library_group_apply_all",
+    // The MCP servers screen (host feature `mcp_admin`); refused unless the
+    // client advertised `data` and browses every run (see remote::mcp_admin).
+    "mcp_list",
+    "mcp_server_create",
+    "mcp_server_update",
+    "mcp_server_delete",
+    "mcp_server_set_enabled",
+    "mcp_builtin_set_enabled",
+    "mcp_server_test",
 ];
 
 /// The project administration actions (host feature
@@ -586,7 +595,7 @@ pub fn is_allowed_action(action: &str) -> bool {
 /// Browsing costs the Controller several of these per screen (opening a run
 /// asks for the list, history, meta, usage and files). Charging them to the 30/min command
 /// budget would make normal navigation trip the abuse limiter.
-pub const READ_ONLY_ACTIONS: [&str; 46] = [
+pub const READ_ONLY_ACTIONS: [&str; 47] = [
     "request_history",
     "list_runs",
     "list_projects",
@@ -676,6 +685,9 @@ pub const READ_ONLY_ACTIONS: [&str; 46] = [
     "library_get",
     "skill_file_read",
     "library_group_members_get",
+    // The MCP servers list; every write and a connection test stay on the
+    // command budget.
+    "mcp_list",
 ];
 
 /// Whether `action` only reads state (and so uses the browse budget).

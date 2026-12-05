@@ -18,11 +18,21 @@ use uuid::Uuid;
 /// A single secret key/value row (env var or header) as sent from the UI.
 /// `value` is `None` on update when the user leaves an existing key untouched
 /// (→ keep the stored VALUE); `Some("")` / `Some(v)` overwrites it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct SecretEntry {
     pub key: String,
     #[serde(default)]
     pub value: Option<String>,
+}
+
+/// Never prints the VALUE (payloads holding it derive `Debug`).
+impl std::fmt::Debug for SecretEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretEntry")
+            .field("key", &self.key)
+            .field("value", &self.value.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 /// Server summary for list views (no secret VALUEs, no key names).
@@ -259,15 +269,56 @@ fn merge_secrets(
     out
 }
 
+/// Where a server's secret VALUEs are kept: the Keychain ([`KeychainSecrets`])
+/// in the app; tests use an in-memory map so they never touch the Keychain.
+pub trait McpSecretStore: Send + Sync {
+    /// Fail-closed: an empty payload when missing or unreadable.
+    fn get(&self, server_id: &str) -> secrets::McpSecrets;
+    fn set(
+        &self,
+        server_id: &str,
+        env: &HashMap<String, String>,
+        headers: &HashMap<String, String>,
+    ) -> Result<(), String>;
+    fn delete(&self, server_id: &str);
+}
+
+/// The consolidated Keychain item (`secrets.rs`).
+pub struct KeychainSecrets;
+
+impl McpSecretStore for KeychainSecrets {
+    fn get(&self, server_id: &str) -> secrets::McpSecrets {
+        secrets::get_mcp_secrets(server_id)
+    }
+
+    fn set(
+        &self,
+        server_id: &str,
+        env: &HashMap<String, String>,
+        headers: &HashMap<String, String>,
+    ) -> Result<(), String> {
+        secrets::set_mcp_secrets(server_id, env, headers)
+            .map_err(|e| format!("Failed to store secrets: {}", e))
+    }
+
+    fn delete(&self, server_id: &str) {
+        let _ = secrets::delete_mcp_secrets(server_id);
+    }
+}
+
 // ---- CRUD commands ---------------------------------------------------------
 
 #[tauri::command]
 pub async fn list_mcp_servers(db: State<'_, Db>) -> Result<Vec<McpServer>, String> {
+    list_mcp_servers_inner(db.inner()).await
+}
+
+pub async fn list_mcp_servers_inner(db: &Db) -> Result<Vec<McpServer>, String> {
     let rows = sqlx::query(&format!(
         "SELECT {} FROM mcp_servers ORDER BY name",
         SELECT_COLS
     ))
-    .fetch_all(db.inner())
+    .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
     Ok(rows.iter().map(row_to_server).collect())
@@ -275,12 +326,16 @@ pub async fn list_mcp_servers(db: State<'_, Db>) -> Result<Vec<McpServer>, Strin
 
 #[tauri::command]
 pub async fn get_mcp_server(db: State<'_, Db>, id: String) -> Result<McpServer, String> {
+    get_mcp_server_inner(db.inner(), &id).await
+}
+
+pub async fn get_mcp_server_inner(db: &Db, id: &str) -> Result<McpServer, String> {
     let row = sqlx::query(&format!(
         "SELECT {} FROM mcp_servers WHERE id = ?",
         SELECT_COLS
     ))
-    .bind(&id)
-    .fetch_one(db.inner())
+    .bind(id)
+    .fetch_one(db)
     .await
     .map_err(|e| format!("MCP server not found: {}", e))?;
     // Deliberately returns only env_keys/header_keys — never secret VALUEs.
@@ -291,6 +346,14 @@ pub async fn get_mcp_server(db: State<'_, Db>, id: String) -> Result<McpServer, 
 pub async fn create_mcp_server(
     db: State<'_, Db>,
     payload: CreateMcpServerPayload,
+) -> Result<McpServer, String> {
+    create_mcp_server_inner(db.inner(), payload, &KeychainSecrets).await
+}
+
+pub async fn create_mcp_server_inner(
+    db: &Db,
+    payload: CreateMcpServerPayload,
+    store: &dyn McpSecretStore,
 ) -> Result<McpServer, String> {
     validate_name(&payload.name)?;
     validate_shape(
@@ -303,7 +366,7 @@ pub async fn create_mcp_server(
 
     let existing = sqlx::query("SELECT id FROM mcp_servers WHERE name = ?")
         .bind(&payload.name)
-        .fetch_optional(db.inner())
+        .fetch_optional(db)
         .await
         .map_err(|e| e.to_string())?;
     if existing.is_some() {
@@ -317,7 +380,7 @@ pub async fn create_mcp_server(
     let (command, url) = normalized_fields(&payload.transport, payload.command, payload.url);
 
     insert_server_row(
-        db.inner(),
+        db,
         &id,
         &payload.name,
         &payload.description,
@@ -333,20 +396,27 @@ pub async fn create_mcp_server(
     .await?;
 
     // Persist secret VALUEs to the Keychain.
-    secrets::set_mcp_secrets(
+    store.set(
         &id,
         &map_from_entries(&payload.env),
         &map_from_entries(&payload.headers),
-    )
-    .map_err(|e| format!("Failed to store secrets: {}", e))?;
+    )?;
 
-    get_mcp_server(db, id).await
+    get_mcp_server_inner(db, &id).await
 }
 
 #[tauri::command]
 pub async fn update_mcp_server(
     db: State<'_, Db>,
     payload: UpdateMcpServerPayload,
+) -> Result<McpServer, String> {
+    update_mcp_server_inner(db.inner(), payload, &KeychainSecrets).await
+}
+
+pub async fn update_mcp_server_inner(
+    db: &Db,
+    payload: UpdateMcpServerPayload,
+    store: &dyn McpSecretStore,
 ) -> Result<McpServer, String> {
     validate_name(&payload.name)?;
     validate_shape(
@@ -360,7 +430,7 @@ pub async fn update_mcp_server(
     // Ensure the server exists.
     let _ = sqlx::query("SELECT id FROM mcp_servers WHERE id = ?")
         .bind(&payload.id)
-        .fetch_one(db.inner())
+        .fetch_one(db)
         .await
         .map_err(|e| format!("MCP server not found: {}", e))?;
 
@@ -368,7 +438,7 @@ pub async fn update_mcp_server(
     let clash = sqlx::query("SELECT id FROM mcp_servers WHERE name = ? AND id <> ?")
         .bind(&payload.name)
         .bind(&payload.id)
-        .fetch_optional(db.inner())
+        .fetch_optional(db)
         .await
         .map_err(|e| e.to_string())?;
     if clash.is_some() {
@@ -396,18 +466,31 @@ pub async fn update_mcp_server(
     .bind(&header_keys_json)
     .bind(payload.enabled as i64)
     .bind(&payload.id)
-    .execute(db.inner())
+    .execute(db)
     .await
     .map_err(|e| e.to_string())?;
 
     // Merge secrets: keep stored VALUE for keys with no new value supplied.
-    let prev = secrets::get_mcp_secrets(&payload.id);
+    let prev = store.get(&payload.id);
     let env_map = merge_secrets(&payload.env, &prev.env);
     let header_map = merge_secrets(&payload.headers, &prev.headers);
-    secrets::set_mcp_secrets(&payload.id, &env_map, &header_map)
-        .map_err(|e| format!("Failed to store secrets: {}", e))?;
+    store.set(&payload.id, &env_map, &header_map)?;
 
-    get_mcp_server(db, payload.id).await
+    get_mcp_server_inner(db, &payload.id).await
+}
+
+/// Switch one server on/off app-wide, nothing else touched. Idempotent.
+pub async fn set_mcp_server_enabled_inner(db: &Db, id: &str, enabled: bool) -> Result<(), String> {
+    let done = sqlx::query("UPDATE mcp_servers SET enabled = ? WHERE id = ?")
+        .bind(enabled as i64)
+        .bind(id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    if done.rows_affected() == 0 {
+        return Err("MCP server not found".to_string());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -416,6 +499,10 @@ pub async fn delete_mcp_server(db: State<'_, Db>, id: String) -> Result<(), Stri
 }
 
 pub async fn delete_mcp_server_inner(db: &Db, id: &str) -> Result<(), String> {
+    delete_mcp_server_with(db, id, &KeychainSecrets).await
+}
+
+pub async fn delete_mcp_server_with(db: &Db, id: &str, store: &dyn McpSecretStore) -> Result<(), String> {
     // Rows in project_mcp_servers are removed by the FK ON DELETE CASCADE.
     sqlx::query("DELETE FROM mcp_servers WHERE id = ?")
         .bind(id)
@@ -423,7 +510,7 @@ pub async fn delete_mcp_server_inner(db: &Db, id: &str) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
     // Remove the Keychain item too.
-    let _ = secrets::delete_mcp_secrets(id);
+    store.delete(id);
     Ok(())
 }
 
@@ -571,7 +658,7 @@ pub async fn set_project_mcp_server_enabled(
 
 #[tauri::command]
 pub async fn export_mcp_server(db: State<'_, Db>, id: String, path: String) -> Result<(), String> {
-    let server = get_mcp_server(db, id.clone()).await?;
+    let server = get_mcp_server_inner(db.inner(), &id).await?;
     // Export INCLUDES secret VALUEs (user-initiated to a chosen file).
     let secret = secrets::get_mcp_secrets(&id);
     let export = McpServerExport {
@@ -650,7 +737,7 @@ pub async fn import_mcp_server(db: State<'_, Db>, path: String) -> Result<McpSer
     secrets::set_mcp_secrets(&id, &export.env, &export.headers)
         .map_err(|e| format!("Failed to store secrets: {}", e))?;
 
-    get_mcp_server(db, id).await
+    get_mcp_server_inner(db.inner(), &id).await
 }
 
 /// Create or overwrite (by name) an MCP server from a settings backup. `secrets` replaces the
@@ -809,8 +896,17 @@ pub struct TestMcpConnectionPayload {
 pub async fn test_mcp_connection(
     payload: TestMcpConnectionPayload,
 ) -> Result<TestConnectionResult, String> {
+    Ok(test_mcp_connection_inner(payload, &KeychainSecrets).await)
+}
+
+/// Test a config; untouched secret rows of a saved server (`id`) reuse its
+/// stored VALUEs from `store`.
+pub async fn test_mcp_connection_inner(
+    payload: TestMcpConnectionPayload,
+    store: &dyn McpSecretStore,
+) -> TestConnectionResult {
     let prev = match payload.id.as_deref() {
-        Some(id) => secrets::get_mcp_secrets(id),
+        Some(id) => store.get(id),
         None => secrets::McpSecrets::default(),
     };
     let env = merge_secrets(&payload.env, &prev.env);
@@ -825,7 +921,7 @@ pub async fn test_mcp_connection(
             message: format!("Unknown transport '{}'", other),
         },
     };
-    Ok(result)
+    result
 }
 
 /// stdio: spawn command+args+env, send an `initialize` JSON-RPC over stdin,
@@ -1412,9 +1508,13 @@ pub async fn set_builtin_mcp_enabled(
     name: String,
     enabled: bool,
 ) -> Result<(), String> {
-    validate_builtin_name(&name)?;
+    set_builtin_mcp_enabled_inner(db.inner(), &name, enabled).await
+}
+
+pub async fn set_builtin_mcp_enabled_inner(db: &Db, name: &str, enabled: bool) -> Result<(), String> {
+    validate_builtin_name(name)?;
     crate::commands::settings::set_setting(
-        db.inner(),
+        db,
         &format!("mcp_builtin_{name}_enabled"),
         if enabled { "true" } else { "false" },
     )

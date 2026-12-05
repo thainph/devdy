@@ -445,6 +445,7 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
     if !crate::remote::command::project_admin_action_permitted(action, ctx.data, ctx.multi_run)
         || !crate::remote::app_settings::permitted(action, ctx.data, ctx.multi_run)
         || !crate::remote::library::permitted(action, ctx.data, ctx.multi_run)
+        || !crate::remote::mcp_admin::permitted(action, ctx.data, ctx.multi_run)
     {
         reject(ctx, action, None, RejectReason::NotAllowed).await;
         command_ack(ctx, &cmd, false, Some(RejectReason::NotAllowed.as_str())).await;
@@ -597,6 +598,10 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
     }
     if crate::remote::app_settings::is_action(action) {
         crate::remote::app_settings::handle(ctx, &cmd).await;
+        return;
+    }
+    if crate::remote::mcp_admin::is_action(action) {
+        crate::remote::mcp_admin::handle(ctx, &cmd).await;
         return;
     }
     // Gated per target (`link_kind`) inside, once the payload is parsed.

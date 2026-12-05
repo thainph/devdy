@@ -39,6 +39,7 @@ pub mod outbound;
 pub mod mentions;
 pub mod pr;
 pub mod processes;
+pub mod mcp_admin;
 pub mod projects_admin;
 pub mod library;
 pub mod protocol;
