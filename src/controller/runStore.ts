@@ -50,6 +50,7 @@ import {
   emptyWindowAt,
   historyCache,
   hydrateOutcome,
+  joinWindows,
   prependPage,
   windowFromTail,
   type HistoryCache,
@@ -63,6 +64,7 @@ import type {
   HistoryCursor,
   HistoryPageKind,
   PlanBudget,
+  PromptIndexKind,
   PlanWindowsWire,
   ProjectInfo,
   RunAttentionNotice,
@@ -119,6 +121,28 @@ interface RunView {
   rateLimit: RateLimitWindows | null
   /** Latest turn's usage (tokens + cost) for the usage badge. */
   usage: UsageInfo | null
+  /** A window opened in the middle of the log (a prompt jumped to from the
+   * desktop layout's Messages panel), shown instead of `entries` until the
+   * reader goes back to the latest. Live output keeps landing in `entries`. */
+  jump: JumpView | null
+  /** Where a jump is being opened (its `from` page not back yet). */
+  jumpPending: number | null
+  /** Every user prompt of the run (host feature `prompt_index`), or null
+   * until the Host answered. Raw: replaced whole, never mutated. */
+  promptIndex: PromptIndexKind | null
+}
+
+/** A mid-log window ({@link RunView.jump}). */
+export interface JumpView {
+  /** Raw: nothing renders it. */
+  window: HistoryWindow
+  /** `window` parsed (shallow-reactive). */
+  entries: StreamEntry[]
+  toolIndex: Map<string, number>
+  /** More log lies after the window. */
+  hasNewer: boolean
+  loadingOlder: boolean
+  loadingNewer: boolean
 }
 
 /** Coerce a claude.ai `resets_at` (ISO string or epoch secs/ms) to ISO. */
@@ -205,6 +229,8 @@ const TAIL_LINES = 300
 const OLDER_LINES = 200
 /** A "load older" without an answer by then is given up (can be retried). */
 const OLDER_TIMEOUT_MS = 20_000
+/** Lines a jump into the middle of the log opens, and per "load newer". */
+const JUMP_LINES = 200
 
 /** A finished page, waiting for the cached window it lands on. */
 type CompletedPage = HistoryPageKind & { liveMark: number }
@@ -417,6 +443,9 @@ export function createRunStore(
         sawAssistantUsage: false,
         rateLimit: null,
         usage: null,
+        jump: null,
+        jumpPending: null,
+        promptIndex: null,
       }
       state.runs[runId] = run
       state.runIds.push(runId)
@@ -478,6 +507,9 @@ export function createRunStore(
         break
       case 'history_page':
         applyHistoryPage(payload)
+        break
+      case 'prompt_index':
+        ensureRun(payload.run_id).promptIndex = markRaw(payload)
         break
       case 'stream':
         ensureRun(payload.run_id).status = 'running'
@@ -679,6 +711,8 @@ export function createRunStore(
     // A full replay (older Host) supersedes any paged window or cached read.
     hydrating.delete(runId)
     run.window = null
+    run.jump = null
+    run.jumpPending = null
     run.hasOlder = false
     run.loadingOlder = false
     const parsed: StreamState | null = parseStreamLog(buffered.join('\n'))
@@ -745,7 +779,63 @@ export function createRunStore(
     else finishPage(run, page)
   }
 
+  /** Parse `win` as the run's mid-log window. */
+  function setJump(run: RunView, win: HistoryWindow, hasNewer: boolean): void {
+    const parsed = parseStreamLogWindow(win.lines, { seedModel: run.model ?? modelFromPreamble(run.window?.preamble ?? null) })
+    run.jump = {
+      window: markRaw(win),
+      entries: shallowEntries(parsed.entries),
+      toolIndex: markRaw(parsed.toolIndex),
+      hasNewer,
+      loadingOlder: false,
+      loadingNewer: false,
+    }
+    // Paged down to the window holding the tail: one window again.
+    const main = run.window
+    if (main) {
+      const joined = joinWindows(win, main)
+      if (joined) {
+        setWindow(run, joined, 0, false)
+        run.jump = null
+        cache.save(run.runId, joined)
+      }
+    }
+  }
+
+  /** A page for the run's mid-log window (a `from` page, or the older page
+   * above it). Returns false when it is not one. */
+  function finishJumpPage(run: RunView, p: CompletedPage): boolean {
+    if (p.reset) {
+      run.jump = null
+      run.jumpPending = null
+      return false
+    }
+    const jump = run.jump
+    if (p.mode === 'from') {
+      if (run.jumpPending === p.start) {
+        run.jumpPending = null
+        setJump(run, windowFromTail({ ...p, preamble: null }, p.lines), p.has_newer)
+        return true
+      }
+      if (jump && jump.loadingNewer) {
+        const next = appendPage(jump.window, p, p.lines)
+        if (next) setJump(run, next, p.has_newer)
+        else jump.loadingNewer = false
+      }
+      // Anything else answers a jump since abandoned.
+      return true
+    }
+    if (p.mode === 'before' && jump && jump.loadingOlder && p.end === jump.window.start) {
+      const next = prependPage(jump.window, p, p.lines)
+      if (next) setJump(run, next, jump.hasNewer)
+      else jump.loadingOlder = false
+      return true
+    }
+    return false
+  }
+
   function finishPage(run: RunView, p: CompletedPage): void {
+    if (finishJumpPage(run, p)) return
     if (awaitingTail.has(run.runId)) {
       // Lines after a window this device no longer has: wait for the tail.
       if (p.mode !== 'tail' && !p.reset) return
@@ -772,6 +862,8 @@ export function createRunStore(
       setWindow(run, next, p.liveMark, true)
     } else {
       run.loadingOlder = false
+      // A tail of another log: a window opened in the old one means nothing.
+      if (run.jump && run.jump.window.logId !== p.log_id) run.jump = null
       next = windowFromTail(p, p.lines)
       setWindow(run, next, p.liveMark, true)
     }
@@ -840,6 +932,17 @@ export function createRunStore(
   function requestOlder(runId: string): HistoryCursor | null {
     flushQueued()
     const run = state.runs[runId]
+    const jump = run?.jump
+    if (run && jump) {
+      if (!jump.window.hasOlder || jump.loadingOlder || jump.loadingNewer || run.page) return null
+      jump.loadingOlder = true
+      const at = jump.window.start
+      setTimeout(() => {
+        const j = state.runs[runId]?.jump
+        if (j?.loadingOlder && j.window.start === at) j.loadingOlder = false
+      }, OLDER_TIMEOUT_MS)
+      return { before: at, log_id: jump.window.logId, limit: OLDER_LINES }
+    }
     const win = run?.window
     if (!run || !win || !win.hasOlder || run.loadingOlder || run.page || hydrating.has(runId)) return null
     run.loadingOlder = true
@@ -855,6 +958,70 @@ export function createRunStore(
   function olderFailed(runId: string): void {
     const run = state.runs[runId]
     if (run) run.loadingOlder = false
+    if (run?.jump) run.jump.loadingOlder = false
+  }
+
+  /** `until` for a forward page: where the window holding the tail starts,
+   * when it lies ahead of `from`. */
+  function untilFor(run: RunView, from: number): number | undefined {
+    const main = run.window
+    return main && main.start > from ? main.start : undefined
+  }
+
+  /**
+   * Open a window at `offset` (a prompt's record, from the prompt index): the
+   * cursor to send with `request_history`, or null when there is no paged log
+   * to land in (an older Host) or one is being opened already. Pair a failed
+   * send with {@link jumpFailed}.
+   */
+  function requestJump(runId: string, offset: number): HistoryCursor | null {
+    flushQueued()
+    const run = state.runs[runId]
+    const main = run?.window
+    if (!run || !main || run.page || hydrating.has(runId)) return null
+    run.jumpPending = offset
+    setTimeout(() => {
+      const r = state.runs[runId]
+      if (r?.jumpPending === offset) r.jumpPending = null
+    }, OLDER_TIMEOUT_MS)
+    const until = untilFor(run, offset)
+    return { from: offset, log_id: main.logId, limit: JUMP_LINES, ...(until !== undefined ? { until } : {}) }
+  }
+
+  /** The jump command never went out. */
+  function jumpFailed(runId: string): void {
+    const run = state.runs[runId]
+    if (run) run.jumpPending = null
+  }
+
+  /** The page below the mid-log window: the cursor to send, or null. */
+  function requestNewer(runId: string): HistoryCursor | null {
+    flushQueued()
+    const run = state.runs[runId]
+    const jump = run?.jump
+    if (!run || !jump || !jump.hasNewer || jump.loadingNewer || jump.loadingOlder || run.page) return null
+    jump.loadingNewer = true
+    const end = jump.window.end
+    setTimeout(() => {
+      const j = state.runs[runId]?.jump
+      if (j?.loadingNewer && j.window.end === end) j.loadingNewer = false
+    }, OLDER_TIMEOUT_MS)
+    const until = untilFor(run, end)
+    return { from: end, log_id: jump.window.logId, limit: JUMP_LINES, ...(until !== undefined ? { until } : {}) }
+  }
+
+  /** The "load newer" command never went out. */
+  function newerFailed(runId: string): void {
+    const jump = state.runs[runId]?.jump
+    if (jump) jump.loadingNewer = false
+  }
+
+  /** Back to the latest: drop the mid-log window. */
+  function leaveJump(runId: string): void {
+    const run = state.runs[runId]
+    if (!run) return
+    run.jump = null
+    run.jumpPending = null
   }
 
   /** Forget the liveness notices of `runId` (or all): done right before asking
@@ -1078,6 +1245,11 @@ export function createRunStore(
     historyQuery,
     requestOlder,
     olderFailed,
+    requestJump,
+    jumpFailed,
+    requestNewer,
+    newerFailed,
+    leaveJump,
     clearCache,
     clearAttention,
     bindCacheHost,

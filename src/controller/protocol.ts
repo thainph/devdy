@@ -242,13 +242,16 @@ export interface HistoryPageKind {
   run_id: string
   lines: string[]
   done: boolean
-  /** What the page answers; a `reset` page is always a `tail`. */
-  mode: 'tail' | 'before' | 'after'
+  /** What the page answers; a `reset` page is always a `tail`. `from`: a
+   * forward page (host feature `prompt_index`). */
+  mode: 'tail' | 'before' | 'after' | 'from'
   /** Where the first line starts (send as `before` for older lines). */
   start: number
   /** Just past the last line (send as `after` for newer lines). */
   end: number
   has_older: boolean
+  /** A `from` page stopped before the log's end: more lies after `end`. */
+  has_newer: boolean
   /** Fingerprint of the log's first record. */
   log_id: string
   /** The cursor sent no longer fits the log: this tail replaces the run. */
@@ -1401,6 +1404,28 @@ export interface RunLinksKind {
   items: RunLinkedItemInfo[]
 }
 
+/** One user prompt of a run log ({@link PromptIndexKind}). */
+export interface PromptIndexEntryInfo {
+  /** Byte offset of its record: a history `from` cursor opens a window there. */
+  offset: number
+  /** Whitespace collapsed, cut a character past the jump list's label. */
+  text: string
+  ts: number | null
+  images: number
+}
+
+/** Every user prompt of a run, oldest first (host feature `prompt_index`):
+ * the Messages panel's whole-session list. `log_id` / `end` name the log read. */
+export interface PromptIndexKind {
+  kind: 'prompt_index'
+  run_id: string
+  prompts: PromptIndexEntryInfo[]
+  log_id: string
+  end: number
+  /** Only the newest prompts are listed. */
+  truncated: boolean
+}
+
 /** A tool call's full output read back from the run log (host feature
  * `tool_result`); `error` is `not_found` / `failed`. */
 export interface ToolResultKind {
@@ -1499,6 +1524,7 @@ export type StreamPayload =
   | LinkedRunsKind
   | RunLinksKind
   | ToolResultKind
+  | PromptIndexKind
   | ProcessListKind
   | RunHistoryPageKind
   | RunsMarkedSeenKind
@@ -1572,7 +1598,7 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
     case 'history_page':
       return typeof o.run_id === 'string' &&
         Array.isArray(o.lines) &&
-        (o.mode === 'tail' || o.mode === 'before' || o.mode === 'after') &&
+        (o.mode === 'tail' || o.mode === 'before' || o.mode === 'after' || o.mode === 'from') &&
         typeof o.start === 'number' &&
         typeof o.end === 'number'
         ? {
@@ -1584,6 +1610,7 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             start: o.start,
             end: o.end,
             has_older: o.has_older === true,
+            has_newer: o.has_newer === true,
             log_id: typeof o.log_id === 'string' ? o.log_id : '',
             reset: o.reset === true,
             preamble: typeof o.preamble === 'string' ? o.preamble : null,
@@ -2167,6 +2194,29 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
               const run = toLinkedRun(r)
               return run ? [run] : []
             }),
+          }
+        : null
+    case 'prompt_index':
+      return typeof o.run_id === 'string' && Array.isArray(o.prompts)
+        ? {
+            kind: 'prompt_index',
+            run_id: o.run_id,
+            prompts: (o.prompts as unknown[]).flatMap((v) => {
+              if (!v || typeof v !== 'object') return []
+              const r = v as Record<string, unknown>
+              if (typeof r.offset !== 'number') return []
+              return [
+                {
+                  offset: r.offset,
+                  text: typeof r.text === 'string' ? r.text : '',
+                  ts: typeof r.ts === 'number' ? r.ts : null,
+                  images: typeof r.images === 'number' ? r.images : 0,
+                },
+              ]
+            }),
+            log_id: typeof o.log_id === 'string' ? o.log_id : '',
+            end: typeof o.end === 'number' ? o.end : 0,
+            truncated: o.truncated === true,
           }
         : null
     case 'tool_result':
@@ -2769,7 +2819,7 @@ export type PrAction =
 export type ConductorAction = 'conductor_workers_list' | 'conductor_worker_cancel' | 'conductor_set_max_workers'
 
 /** Read-only file viewer (host feature `file_read`). */
-export type FileAction = 'read_project_file' | 'run_upload_file' | 'run_tool_result'
+export type FileAction = 'read_project_file' | 'run_upload_file' | 'run_tool_result' | 'run_prompt_index'
 
 /** Run lifecycle (a Controller that advertised FEATURE_RUN_ACTIONS). */
 export type RunLifecycleAction = 'run_rename' | 'run_set_pinned' | 'run_delete' | 'run_rerun' | 'run_mark_unread'
@@ -3075,12 +3125,16 @@ export interface CmdPayload {
 }
 
 /** Which window of a run log to replay: `before` pages older, `after` catches
- * up from a cached end (with that page's `log_id`), neither = newest `limit`. */
+ * up from a cached end (with that page's `log_id`), neither = newest `limit`.
+ * `from` (host feature `prompt_index`): a forward page starting there, ending
+ * at `until` at the latest. */
 export interface HistoryCursor {
   before?: number
   after?: number
   limit?: number
   log_id?: string
+  from?: number
+  until?: number
 }
 
 /** The fields a `todo_update` may change (the Host refuses any other key). */
@@ -3293,6 +3347,7 @@ export type HostFeature =
   | 'mcp_admin'
   | 'run_list_workers'
   | 'run_metrics'
+  | 'prompt_index'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -3954,6 +4009,12 @@ export function runUploadFileCmd(
  * with a {@link ToolResultKind}. */
 export function runToolResultCmd(runId: string, toolUseId: string): CmdPayload {
   return { kind: 'cmd', action: 'run_tool_result', run_id: runId, item_id: toolUseId }
+}
+
+/** `run_prompt_index` — every user prompt of a run; answered with a
+ * {@link PromptIndexKind}. */
+export function runPromptIndexCmd(runId: string): CmdPayload {
+  return { kind: 'cmd', action: 'run_prompt_index', run_id: runId }
 }
 
 /** `run_links_list` — what a session is linked to; answered with a {@link RunLinksKind}. */

@@ -9,7 +9,7 @@
  * the device cache's cursor), marks it seen, and keeps its transcript while it
  * is on screen even when the other pane's run is the store's active one.
  */
-import { computed, ref, watch, type Ref } from 'vue'
+import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { mergeContextModel } from '@/lib/contextLimits'
 import { isUnread } from '@/lib/remoteInbox'
@@ -32,10 +32,12 @@ import {
   newSessionCmd,
   requestHistoryCmd,
   respondPermissionCmd,
+  runPromptIndexCmd,
   runSeenCmd,
   sendTurnCmd,
   setRunMetaCmd,
 } from '../../protocol'
+import type { PromptIndexKind } from '../../protocol'
 import type { ControllerSession } from '../../session'
 import { pageVisible } from '../runPanes'
 
@@ -52,13 +54,31 @@ export interface RunSourceOptions {
   onLeft?: (runId: string) => void
 }
 
+/** What the web pane has on top of the shared port: the whole-session
+ * prompt index and a window opened in the middle of the log. */
+export interface WebRunExtras {
+  hasNewer: Readonly<Ref<boolean>>
+  loadingNewer: Readonly<Ref<boolean>>
+  loadNewer(): void
+  /** A mid-log window is shown instead of the latest. */
+  jumped: Readonly<Ref<boolean>>
+  jumping: Readonly<Ref<boolean>>
+  jumpTo(offset: number): Promise<boolean>
+  leaveJump(): void
+  /** The latest window's entries (side panels keep reading these). */
+  latestEntries: Readonly<Ref<StreamEntry[]>>
+  shownStart: Readonly<Ref<number | null>>
+  latestStart: Readonly<Ref<number | null>>
+  promptIndex: Readonly<Ref<PromptIndexKind | null>>
+}
+
 const NO_ENTRIES: StreamEntry[] = []
 const NO_PROMPTS: PermissionRequest[] = []
 
 export function createRunSource(
   session: ControllerSession,
   opts: RunSourceOptions,
-): RunSource & { markSeen: () => void; dispose: () => void } {
+): RunSource & WebRunExtras & { markSeen: () => void; dispose: () => void } {
   const { t } = useI18n()
   const store = session.runStore
   const st = store.state
@@ -89,7 +109,34 @@ export function createRunSource(
   function open(id: string): void {
     store.clearAttention(id)
     session.conn.value?.openRun(id, store.historyQuery(id))
+    requestPromptIndex(id)
   }
+
+  // ── the whole session's prompts (host feature `prompt_index`) ──────────────
+  function requestPromptIndex(id: string | null = runId.value): void {
+    if (id && has('prompt_index')) session.send(runPromptIndexCmd(id))
+  }
+  // A prompt that arrived live (typed here or on the desktop) is not in the
+  // index yet: ask again once the turn settled in the log. Reconnects re-open
+  // the run, which asks again too.
+  let indexTimer: ReturnType<typeof setTimeout> | null = null
+  watch(
+    () => view.value?.entries.length ?? 0,
+    (len, prev) => {
+      const v = view.value
+      if (!v || !has('prompt_index') || len <= (prev ?? 0) || !v.historyDone) return
+      // Only what arrived live: a (re)loaded window is what the index read.
+      if (!v.entries.slice(Math.max(prev ?? 0, v.historyEntries)).some((e) => e.kind === 'user')) return
+      if (indexTimer) clearTimeout(indexTimer)
+      indexTimer = setTimeout(() => {
+        indexTimer = null
+        requestPromptIndex()
+      }, 1500)
+    },
+  )
+  onScopeDispose(() => {
+    if (indexTimer) clearTimeout(indexTimer)
+  })
 
   watch(
     [runId, opts.active] as const,
@@ -99,7 +146,11 @@ export function createRunSource(
       // Host's composer meta); the other one keeps its transcript (retained).
       if (id && (active || !st.activeRunId) && st.activeRunId !== id) store.setActiveRun(id)
       if (id && id !== prevId) open(id)
-      if (prevId && prevId !== id) opts.onLeft?.(prevId)
+      if (prevId && prevId !== id) {
+        // Coming back to a session lands on its latest, as on the desktop.
+        store.leaveJump(prevId)
+        opts.onLeft?.(prevId)
+      }
     },
     { immediate: true },
   )
@@ -190,6 +241,8 @@ export function createRunSource(
         }
         return
       }
+      // A turn goes out from the latest: leave a window opened mid-log.
+      store.leaveJump(id)
       // Offline: the session's outbox sends it on reconnect.
       if (!session.conn.value?.isActive) {
         session.outbox.enqueue({ runId: id, text: turn.text, mentions: turn.mentions, attachments: turn.attachments })
@@ -221,8 +274,38 @@ export function createRunSource(
     if (!id || !cursor) return
     if (!session.send(requestHistoryCmd(id, cursor))) store.olderFailed(id)
   }
+  function loadNewer(): void {
+    const id = runId.value
+    const cursor = id ? store.requestNewer(id) : null
+    if (!id || !cursor) return
+    if (!session.send(requestHistoryCmd(id, cursor))) store.newerFailed(id)
+  }
+  /** Open a window at a prompt's record (`offset`, from the prompt index).
+   * Resolves once it landed (true) or was given up (false). */
+  function jumpTo(offset: number): Promise<boolean> {
+    const id = runId.value
+    const cursor = id && has('prompt_index') ? store.requestJump(id, offset) : null
+    if (!id || !cursor) return Promise.resolve(false)
+    if (!session.send(requestHistoryCmd(id, cursor))) {
+      store.jumpFailed(id)
+      return Promise.resolve(false)
+    }
+    return new Promise((resolve) => {
+      const stop = watch(
+        () => st.runs[id]?.jumpPending,
+        (pending) => {
+          if (pending === offset) return
+          stop()
+          resolve(pending === null || pending === undefined)
+        },
+      )
+    })
+  }
 
-  const entries = computed<StreamEntry[]>(() => view.value?.entries ?? NO_ENTRIES)
+  const jump = computed(() => view.value?.jump ?? null)
+  /** What the transcript shows: the mid-log window, else the latest. */
+  const entries = computed<StreamEntry[]>(() => jump.value?.entries ?? view.value?.entries ?? NO_ENTRIES)
+  const latestEntries = computed<StreamEntry[]>(() => view.value?.entries ?? NO_ENTRIES)
   const projectFiles = computed<string[]>(() => {
     const id = runId.value
     if (!id) return []
@@ -243,9 +326,23 @@ export function createRunSource(
     sending,
     permissionQueue: computed(() => (runId.value ? (st.pendingQueues[runId.value] ?? NO_PROMPTS) : NO_PROMPTS)),
     historyLoading: computed(() => !!runId.value && !view.value?.historyDone && !entries.value.length),
-    hasOlder: computed(() => !!view.value?.hasOlder),
-    loadingOlder: computed(() => !!view.value?.loadingOlder),
+    hasOlder: computed(() => (jump.value ? jump.value.window.hasOlder : !!view.value?.hasOlder)),
+    loadingOlder: computed(() => (jump.value ? jump.value.loadingOlder : !!view.value?.loadingOlder)),
     loadOlder,
+    hasNewer: computed(() => !!jump.value?.hasNewer),
+    loadingNewer: computed(() => !!jump.value?.loadingNewer),
+    loadNewer,
+    jumped: computed(() => !!jump.value),
+    jumping: computed(() => view.value?.jumpPending != null),
+    jumpTo,
+    leaveJump() {
+      if (runId.value) store.leaveJump(runId.value)
+    },
+    latestEntries,
+    /** Where the shown window starts in the log (null: not paged). */
+    shownStart: computed(() => jump.value?.window.start ?? view.value?.window?.start ?? null),
+    latestStart: computed(() => view.value?.window?.start ?? null),
+    promptIndex: computed(() => (has('prompt_index') ? (view.value?.promptIndex ?? null) : null)),
     contextTokens: computed(() => view.value?.contextTokens ?? 0),
     contextModel: computed(() => mergeContextModel(view.value?.model ?? null, selection.value.model)),
     rateLimit: computed(() => view.value?.rateLimit ?? null),
@@ -274,7 +371,10 @@ export function createRunSource(
     markSeen,
     dispose() {
       offRetain()
-      if (runId.value) opts.onLeft?.(runId.value)
+      if (runId.value) {
+        store.leaveJump(runId.value)
+        opts.onLeft?.(runId.value)
+      }
     },
   }
 }

@@ -127,6 +127,22 @@ export function appendPage(
   }
 }
 
+/** Join two adjacent windows of the same log (`upper` ends exactly where
+ * `lower` starts) — a window opened mid-log that paged down to the one
+ * holding the tail. `null` when they do not meet. */
+export function joinWindows(upper: HistoryWindow, lower: HistoryWindow): HistoryWindow | null {
+  if (upper.end !== lower.start || upper.logId !== lower.logId) return null
+  return {
+    lines: upper.lines.concat(lower.lines),
+    segments: [...upper.segments, ...lower.segments],
+    start: upper.start,
+    end: lower.end,
+    hasOlder: upper.hasOlder,
+    logId: lower.logId,
+    preamble: lower.preamble ?? upper.preamble,
+  }
+}
+
 /** Drop the oldest pages until the window fits `maxBytes` (the newest page is
  * always kept). `start` moves to the first kept page, so paging older from the
  * trimmed window resumes exactly where it was cut. */
