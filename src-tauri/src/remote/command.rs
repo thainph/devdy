@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 148] = [
+pub const ALLOW_LIST: [&str; 149] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -225,6 +225,7 @@ pub const ALLOW_LIST: [&str; 148] = [
     "library_group_reorder",
     "library_group_members_get",
     "library_group_members_set",
+    "library_group_apply_all",
 ];
 
 /// The project administration actions (host feature

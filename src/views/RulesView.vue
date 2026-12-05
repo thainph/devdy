@@ -416,6 +416,7 @@ async function handleExport(rule: Rule) {
       v-if="isNew || selectedRule"
       ref="detailRef"
       :key="detailKey"
+      :source="store"
       :rule-id="isNew ? null : selectedId"
       :rule="isNew ? null : selectedRule"
       :groups="isNew || !selectedId ? [] : groupsOf(selectedId)"
@@ -436,6 +437,8 @@ async function handleExport(rule: Rule) {
     <GroupManagerModal
       :open="groupsOpen"
       kind="rule"
+      :source="groupsStore"
+      :project-count="projectsStore.projects.length"
       :items="store.rules"
       @close="groupsOpen = false"
       @changed="groupsStore.fetchGroups()"

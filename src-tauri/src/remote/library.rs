@@ -37,7 +37,7 @@ use crate::remote::handler::{
 use crate::remote::protocol::{CmdPayload, StreamPayload};
 
 /// The actions, all under [`FEATURE_SKILLS_RULES`](crate::remote::protocol::FEATURE_SKILLS_RULES).
-pub const ACTIONS: [&str; 18] = [
+pub const ACTIONS: [&str; 19] = [
     "library_list",
     "library_get",
     "library_create",
@@ -56,6 +56,7 @@ pub const ACTIONS: [&str; 18] = [
     "library_group_reorder",
     "library_group_members_get",
     "library_group_members_set",
+    "library_group_apply_all",
 ];
 
 pub fn is_action(action: &str) -> bool {
@@ -948,6 +949,20 @@ async fn run(ctx: &HandlerCtx, cmd: &CmdPayload) -> LibResult {
                 outcome.applied as u64,
                 outcome.failures.into_iter().map(|f| f.item_name).collect(),
                 vec![],
+            )
+            .await;
+            Ok(None)
+        }
+        "library_group_apply_all" => {
+            let id = require_group(db, kind, cmd).await?;
+            let outcome = groups::apply_group_to_all_projects_inner(db, kind, &id).await.map_err(failed)?;
+            projects::emit_projects_changed(&ctx.app);
+            send_outcome(
+                ctx,
+                cmd,
+                outcome.applied as u64,
+                outcome.failures.into_iter().map(|f| f.project_name).collect(),
+                outcome.saved_without_folder.into_iter().map(|s| s.project_name).collect(),
             )
             .await;
             Ok(None)
