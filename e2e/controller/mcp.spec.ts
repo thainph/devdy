@@ -77,7 +77,7 @@ test('a stdio server: target read-only, values write-only, the edit sends no tar
   await detail.locator('input[placeholder="my-mcp-server"]').fill('notion-work')
   await values.nth(1).fill('ws-123')
   await detail.getByRole('button', { name: 'Save', exact: true }).click()
-  await expect(page.getByText('Saved')).toBeVisible()
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
   const [update] = await sent(page, 'mcp_server_update')
   expect(update.item_id).toBe('srv-notion')
   expect(update.mcp).toEqual({
@@ -126,7 +126,7 @@ test('a new server: http / sse only, saved with a client_msg_id, then selected',
   await detail.locator('input[placeholder="my-mcp-server"]').fill('context7')
   await detail.locator('input[placeholder="https://example.com/mcp"]').fill('https://mcp.context7.com/mcp')
   await detail.getByRole('button', { name: 'Save', exact: true }).click()
-  await expect(page.getByText('Saved')).toBeVisible()
+  await expect(page.getByText('Saved', { exact: true })).toBeVisible()
   const [create] = await sent(page, 'mcp_server_create')
   expect(typeof create.client_msg_id).toBe('string')
   expect(create.mcp).toEqual({
