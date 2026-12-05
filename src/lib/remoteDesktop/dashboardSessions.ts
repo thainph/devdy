@@ -4,10 +4,12 @@
 // carrying its conductor so the shared `buildTree` nests it under its parent.
 // An older Host sends no workers: the list stays flat (a conductor still shows
 // as one through its `worker_count`).
+// Each row's CPU / RAM and context gauge come from `process_list.run_metrics`
+// (host feature `run_metrics`); an older Host leaves them unknown.
 //
 // Pure logic (no Vue / `@/` imports) for node:test.
 import { isRunning, listedRunTitle } from '../remoteDashboard.ts'
-import { classifyState, parseTime, type NowLine, type RtSession } from '../runtimeDashboard.ts'
+import { classifyState, contextPercent, parseTime, type NowLine, type RtSession } from '../runtimeDashboard.ts'
 
 /** The `RunInfo` fields this needs (the Host's run-list row). */
 export interface DashboardRunLike {
@@ -39,6 +41,9 @@ export interface DashboardSessionsInput {
   /** What each live run is doing now, by run id (`process_list.run_now`;
    * empty from an older Host: the state then rests on prompts and notices). */
   runNow?: Readonly<Record<string, RunNowLike | undefined>>
+  /** Each live run's gauges, by run id (`process_list.run_metrics`; empty
+   * from an older Host: CPU / RAM / context stay unknown). */
+  runMetrics?: Readonly<Record<string, RunMetricsLike | undefined>>
   now: number
   untitled: string
 }
@@ -53,6 +58,13 @@ export interface RunNowLike {
   current_tool?: RunNowToolLike | null
   last_tool?: RunNowToolLike | null
   last_event_at?: string | null
+}
+
+export interface RunMetricsLike {
+  cpu: number
+  rss_bytes: number
+  context_used: number | null
+  context_limit: number | null
 }
 
 export function webDashboardSessions(i: DashboardSessionsInput): RtSession[] {
@@ -73,6 +85,7 @@ export function webDashboardSessions(i: DashboardSessionsInput): RtSession[] {
 function build(run: DashboardRunLike, i: DashboardSessionsInput, liveWorkers: number, worker = false): RtSession {
   const pending = i.pendingByRun[run.id] ?? null
   const act = i.runNow?.[run.id] ?? null
+  const metrics = i.runMetrics?.[run.id] ?? null
   const current = act?.current_tool ?? null
   const conductor = !worker && (run.role === 'conductor' || (run.worker_count ?? 0) > 0)
   const state = classifyState({
@@ -120,9 +133,9 @@ function build(run: DashboardRunLike, i: DashboardSessionsInput, liveWorkers: nu
     waitingSince: null,
     startedAt: parseTime(run.created_at),
     now,
-    ctxPercent: null,
+    ctxPercent: metrics ? contextPercent(metrics.context_used, metrics.context_limit) : null,
     spark: [],
-    cpuPercent: null,
-    rssKb: null,
+    cpuPercent: metrics ? metrics.cpu : null,
+    rssKb: metrics ? Math.round(metrics.rss_bytes / 1024) : null,
   }
 }

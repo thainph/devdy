@@ -878,6 +878,39 @@ export interface ProcessListKind {
   /** What each live run is doing now (the Dashboard's "now" line and its
    * running / quiet state); absent from an older Host. */
   run_now?: RunNowWire[]
+  /** Each live run's CPU / RAM and context use (host feature `run_metrics`;
+   * absent from an older Host). */
+  run_metrics?: RunMetricsWire[]
+}
+
+/** One live run's gauges on `process_list.run_metrics`: numbers only. */
+export interface RunMetricsWire {
+  run_id: string
+  /** CPU % summed over the run's process tree. */
+  cpu: number
+  /** Resident memory (bytes) summed over the run's process tree. */
+  rss_bytes: number
+  /** Tokens in the context window now (0 = just compacted); null when unknown. */
+  context_used: number | null
+  /** The run's context-window limit; null when unknown. */
+  context_limit: number | null
+}
+
+function parseRunMetrics(v: unknown): RunMetricsWire[] {
+  if (!Array.isArray(v)) return []
+  const num = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? x : null)
+  return v.flatMap((e) => {
+    if (!e || typeof e !== 'object') return []
+    const o = e as Record<string, unknown>
+    if (typeof o.run_id !== 'string') return []
+    return [{
+      run_id: o.run_id,
+      cpu: num(o.cpu) ?? 0,
+      rss_bytes: num(o.rss_bytes) ?? 0,
+      context_used: num(o.context_used),
+      context_limit: num(o.context_limit),
+    }]
+  })
 }
 
 /** A tool call in {@link RunNowWire} (summary sanitized by the Host). */
@@ -2218,6 +2251,7 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
               ? (o.activity as unknown[]).filter((v): v is number => typeof v === 'number')
               : undefined,
             run_now: parseRunNow(o.run_now),
+            run_metrics: parseRunMetrics(o.run_metrics),
           }
         : null
     case 'run_history_page':
@@ -3135,6 +3169,11 @@ export const FEATURE_DASHBOARD = 'dashboard'
  * Without it the Dashboard keeps the flat list. */
 export const FEATURE_RUN_LIST_WORKERS = 'run_list_workers'
 
+/** Host feature: `process_list.run_metrics` (each live run's CPU, RAM and
+ * context use) — the Dashboard rows' context gauge. Without it the rows keep
+ * no gauge. */
+export const FEATURE_RUN_METRICS = 'run_metrics'
+
 /** Advertise background-process management (`list_processes`, `kill_process`). */
 export const FEATURE_PROCESSES = 'processes'
 
@@ -3253,6 +3292,7 @@ export type HostFeature =
   | 'skills_rules'
   | 'mcp_admin'
   | 'run_list_workers'
+  | 'run_metrics'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {

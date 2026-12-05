@@ -113,3 +113,28 @@ test('what a run is doing now: a conductor using a tool runs, as on the desktop'
   // No event for over five minutes: quiet.
   assert.equal(by.stuck.state, 'quiet')
 })
+
+test('run_metrics fill CPU / RAM and the context gauge like the desktop', () => {
+  const sessions = webDashboardSessions(
+    input({
+      runs: [run('cond', { role: 'conductor', worker_count: 1 }), run('plain'), run('fresh'), run('old')],
+      workers: [run('w1', { conductor_run_id: 'cond' })],
+      runMetrics: {
+        cond: { cpu: 12.5, rss_bytes: 2048 * 1024, context_used: 170_000, context_limit: 200_000 },
+        w1: { cpu: 0, rss_bytes: 0, context_used: 0, context_limit: 1_000_000 },
+        plain: { cpu: 3, rss_bytes: 1500, context_used: 999_999, context_limit: 200_000 },
+        fresh: { cpu: 1, rss_bytes: 0, context_used: null, context_limit: 200_000 },
+      },
+    }),
+  )
+  const by = Object.fromEntries(sessions.map((s) => [s.id, s]))
+  assert.deepEqual([by.cond.ctxPercent, by.cond.cpuPercent, by.cond.rssKb], [85, 12.5, 2048])
+  // Just compacted: 0%, not unknown.
+  assert.deepEqual([by.w1.ctxPercent, by.w1.cpuPercent, by.w1.rssKb], [0, 0, 0])
+  // Capped at 100; bytes round to KiB.
+  assert.deepEqual([by.plain.ctxPercent, by.plain.rssKb], [100, 1])
+  // No usage seen yet: the ring stays unknown.
+  assert.equal(by.fresh.ctxPercent, null)
+  // An older Host (no metrics for the run): all unknown.
+  assert.deepEqual([by.old.ctxPercent, by.old.cpuPercent, by.old.rssKb], [null, null, null])
+})
