@@ -405,15 +405,17 @@ test.describe('transcript', () => {
     await page.goto(RUN.replace('run/run-alpha', 'run/run-beta'))
     const run = pane(page)
     await expect(run.getByText('Pagination is in').first()).toBeVisible()
-    // Read from step 10 (its prompt at the top of the view).
-    await run.getByText('Step 10: check the orders endpoint').scrollIntoViewIfNeeded()
-    await page.evaluate(() => {
-      const el = document.querySelector('[data-pane-key="run"] [data-user-turn]')?.closest('.overflow-y-auto, [class*="overflow-y"]') as HTMLElement | null
+    // Read from step 10: its prompt at the top of the transcript's scroller,
+    // and the scroll event handled before anything else happens. No wait for
+    // the debounced capture — leaving the run must capture it on its own.
+    const atTop = await page.evaluate(() => {
       const step = [...document.querySelectorAll('[data-pane-key="run"] [data-user-turn]')].find((n) => n.textContent?.includes('Step 10:')) as HTMLElement
-      if (el && step) el.scrollTop += step.getBoundingClientRect().top - el.getBoundingClientRect().top
-      el?.dispatchEvent(new Event('scroll'))
+      const el = step.closest('.overflow-auto') as HTMLElement
+      el.scrollTop += step.getBoundingClientRect().top - el.getBoundingClientRect().top
+      el.dispatchEvent(new Event('scroll'))
+      return Math.abs(step.getBoundingClientRect().top - el.getBoundingClientRect().top) < 2
     })
-    await page.waitForTimeout(400)
+    expect(atTop).toBe(true)
     // Away and back.
     await run.locator('.run-history-list').getByText('Fix the login redirect').click()
     await expect(run.getByText('I found the problem').first()).toBeVisible()

@@ -17,7 +17,7 @@
  * window opens a window at it, paged older and newer like the desktop's
  * history view, until Latest goes back to the live tail.
  */
-import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowUpDown, Cpu, FilePen, FileText, GitPullRequest, MessageSquare, Network, RotateCcw, Search, SquareTerminal, Terminal, Trash2 } from 'lucide-vue-next'
 import { Button, DropdownItem, DropdownSeparator, Modal } from '@/components/ui'
@@ -354,7 +354,18 @@ function openLinked(kind: 'slack' | 'todos' | 'notes', id: string): void {
 }
 
 // The store's own (shallow-reactive) array: StreamLog follows it as it grows.
-const logEntries = computed(() => source.entries.value as StreamEntry[])
+// Taken over in the pre-render flush rather than read through: a run switch
+// changes `source.entries` at once, but the scroll memory captures the run
+// being left synchronously on that switch (while the DOM still shows it), and
+// its prompt list and readiness must still describe that run then.
+const logEntries = shallowRef(source.entries.value as StreamEntry[])
+watch(
+  () => source.entries.value,
+  (entries) => {
+    logEntries.value = entries as StreamEntry[]
+  },
+  { flush: 'pre' },
+)
 const projectFileSet = computed(() => new Set(source.projectFiles.value))
 const fileMatcher = computed(() => {
   const set = projectFileSet.value
@@ -884,7 +895,7 @@ const scrollMemory = useScrollMemory({
   navTurns: computed(() => promptTurns.value.map((turn) => ({ label: turn.label }))),
   activeEntryIndex,
   isNearBottom: (el) => el.scrollHeight - el.scrollTop - el.clientHeight < 80,
-  isReady: () => source.entries.value.length > 0,
+  isReady: () => logEntries.value.length > 0,
   jumpTo: async () => {},
 })
 onBeforeUnmount(() => scrollMemory.dispose())
