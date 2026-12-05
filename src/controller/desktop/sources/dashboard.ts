@@ -2,8 +2,9 @@
  * Maps controller stores to a {@link DashboardSource} for the web
  * DashboardPane. Owned by T3.
  *
- * Sessions: live-only RunInfo entries mapped to RtSession approximations.
- * Workers are absent from run_list; conductors show via worker_count.
+ * Sessions: the live runs plus `run_list.workers` (host feature
+ * `run_list_workers`) as RtSession approximations — workers nest under their
+ * conductor. An older Host sends no workers: conductors show via worker_count.
  * Quotas: quotaCtx.accounts → QuotaView[].
  * Resources: processList + sys_mem_total (captured from process_list frames).
  * Today: finished runs whose finished_at falls in today's local day.
@@ -11,13 +12,13 @@
  * History: {@link createWebHistorySource} over the `run_history_list` actions.
  */
 import { computed, onScopeDispose, ref, watch, type ComputedRef } from 'vue'
-import { isRunning, listedRunTitle } from '@/lib/remoteDashboard'
+import { listedRunTitle } from '@/lib/remoteDashboard'
+import { webDashboardSessions } from '@/lib/remoteDesktop/dashboardSessions'
 import { parseTime } from '@/lib/runtimeDashboard'
-import { hostHas, FEATURE_PROCESSES, listProcessesCmd } from '@/controller/protocol'
+import { hostHas, FEATURE_PROCESSES, FEATURE_RUN_LIST_WORKERS, listProcessesCmd } from '@/controller/protocol'
 import type { QuotaView, ResourcesView } from '@/lib/viewTypes'
 import type { DashboardSource } from '@/lib/ports/index'
 import type { RecentRun, RuntimeToday } from '@/lib/runtimeSnapshot'
-import type { NowLine } from '@/lib/runtimeDashboard'
 import type { ControllerSession } from '@/controller/session'
 import type { HistorySource } from '@/lib/ports/history'
 import type { RunMenuApi } from '@/controller/desktop/runMenu'
@@ -111,51 +112,19 @@ export function createDashboardSource(
   })
 
   // ── Sessions ────────────────────────────────────────────────────────────────
+  // The live runs plus the live conductor workers (host feature
+  // `run_list_workers`), nested under their conductor by DashboardLayout.
+  // Rebuilt on store changes only: the Host pushes the run list itself.
   const sessions = computed(() => {
     const state = runStore.state
-    return state.runList
-      .filter((run) => isRunning(run))
-      .map((run) => {
-        const pending = state.pendingByRun[run.id] ?? null
-        const conductor = (run.worker_count ?? 0) > 0
-        const idle = conductor && (run.workers_running ?? 1) === 0
-        const state_: import('@/lib/runtimeDashboard').SessionState = pending
-          ? 'waiting'
-          : idle
-            ? 'idle'
-            : 'running'
-        const nowLine: NowLine = pending
-          ? { kind: 'permission', tool: pending.tool_name, detail: '', since: null }
-          : idle
-            ? { kind: 'wait', tool: null, detail: '', since: null }
-            : { kind: 'none', tool: null, detail: '', since: null }
-        return {
-          id: run.id,
-          runId: run.id,
-          projectId: run.project_id,
-          projectName: run.project_name,
-          title: listedRunTitle(run) ?? run.title ?? 'Untitled session',
-          engine: (run.engine === 'codex' ? 'codex' : 'claude') as import('@/lib/runtimeDashboard').Engine,
-          role: (conductor ? 'conductor' : 'session') as import('@/lib/runtimeDashboard').SessionRole,
-          runType: run.type,
-          refNumber: run.ref_number ?? null,
-          accountName: null,
-          repoProvider: null,
-          repoPath: null,
-          pinned: run.pinned ?? false,
-          protected: run.protected ?? false,
-          conductorId: null,
-          live: true,
-          state: state_,
-          waitingSince: null,
-          startedAt: parseTime(run.created_at),
-          now: nowLine,
-          ctxPercent: null,
-          spark: [] as number[],
-          cpuPercent: null,
-          rssKb: null,
-        } satisfies import('@/lib/runtimeDashboard').RtSession
-      })
+    return webDashboardSessions({
+      runs: state.runList,
+      workers: hostHas(session.hostFeatures.value, FEATURE_RUN_LIST_WORKERS) ? state.workerList : [],
+      pendingByRun: state.pendingByRun,
+      attentionByRun: state.attentionByRun,
+      now: Date.now(),
+      untitled: 'Untitled session',
+    })
   })
 
   // ── Quotas ──────────────────────────────────────────────────────────────────

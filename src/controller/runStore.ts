@@ -248,6 +248,10 @@ export interface RunStoreState {
   activeRunId: string | null
   /** All runs the Host reports, newest activity first (the run browser). */
   runList: RunInfo[]
+  /** The conductor workers running now, each with its `conductor_run_id`
+   * (host feature `run_list_workers`; empty from an older Host). Kept apart
+   * from `runList`, which never lists workers. */
+  workerList: RunInfo[]
   /** Projects the runs belong to (groups the browser). */
   projectList: ProjectInfo[]
   /**
@@ -338,6 +342,7 @@ export function createRunStore(
     runs: {},
     activeRunId: null,
     runList: [],
+    workerList: [],
     projectList: [],
     pendingByRun: {},
     pendingQueues: {},
@@ -533,6 +538,10 @@ export function createRunStore(
             // that is the user's last activity, which a turn ending is not.
             info.finished_at = new Date().toISOString()
           }
+          // A worker whose turn ended leaves the Dashboard tree at once.
+          if (state.workerList.some((w) => w.id === payload.run_id)) {
+            state.workerList = state.workerList.filter((w) => w.id !== payload.run_id)
+          }
           // A finished run asks nothing any more.
           if (state.pendingQueues[payload.run_id]) {
             setQueues(dropRun(state.pendingQueues, payload.run_id))
@@ -599,6 +608,7 @@ export function createRunStore(
         break
       case 'run_list':
         state.runList = payload.runs
+        state.workerList = payload.workers ?? []
         for (const info of payload.runs) {
           ensureRun(info.id).status = listedRunStatus(info)
         }
@@ -1026,6 +1036,7 @@ export function createRunStore(
     hydrating.clear()
     awaitingTail.clear()
     state.runList = []
+    state.workerList = []
     state.projectList = []
     state.pendingByRun = {}
     state.pendingQueues = {}

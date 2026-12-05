@@ -530,12 +530,20 @@ export interface RunInfo {
   live?: boolean
   /** The issue / PR page on GitHub / GitLab (host feature `run_menu`). */
   web_url?: string | null
+  /** `conductor` (even before its first worker) / `worker`; absent for a
+   * plain run or from an older Host (host feature `run_list_workers`). */
+  role?: string | null
+  /** The conductor that spawned this worker (only on `run_list.workers`). */
+  conductor_run_id?: string | null
 }
 
 /** A snapshot of every run the Controller may browse/control (FR-004+). */
 export interface RunListKind {
   kind: 'run_list'
   runs: RunInfo[]
+  /** The conductor workers running now (host feature `run_list_workers`);
+   * empty from an older Host. Workers are never in `runs`. */
+  workers: RunInfo[]
 }
 
 /** One project the Controller can start a run in (mirror of Host `ProjectInfo`). */
@@ -1656,7 +1664,11 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
         : null
     case 'run_list':
       return Array.isArray(o.runs)
-        ? { kind: 'run_list', runs: (o.runs as unknown[]).filter(isRunInfo) }
+        ? {
+            kind: 'run_list',
+            runs: (o.runs as unknown[]).filter(isRunInfo),
+            workers: Array.isArray(o.workers) ? (o.workers as unknown[]).filter(isRunInfo) : [],
+          }
         : null
     case 'project_settings':
       return parseProjectSettings(o)
@@ -3076,6 +3088,11 @@ export const FEATURE_SLACK = 'slack_threads'
  * exposes the tab when this is present; no new actions are needed. */
 export const FEATURE_DASHBOARD = 'dashboard'
 
+/** Host feature: `run_list.workers` (the live conductor workers, with
+ * `conductor_run_id`) and `RunInfo.role` — the Dashboard's session tree.
+ * Without it the Dashboard keeps the flat list. */
+export const FEATURE_RUN_LIST_WORKERS = 'run_list_workers'
+
 /** Advertise background-process management (`list_processes`, `kill_process`). */
 export const FEATURE_PROCESSES = 'processes'
 
@@ -3193,6 +3210,7 @@ export type HostFeature =
   | 'run_fetch'
   | 'skills_rules'
   | 'mcp_admin'
+  | 'run_list_workers'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {

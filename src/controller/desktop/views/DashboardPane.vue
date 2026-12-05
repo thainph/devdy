@@ -114,10 +114,11 @@ function openMenu(r: HistoryRun, e: MouseEvent, unread: boolean | null) {
   if (!api.canAct.value) return
   menu.value = { open: true, ...menuPoint(e), target: targetFromHistory(r, historyTitle(r) ?? t('dashboard.untitled'), !!unread) }
 }
-/** A running row of the tray: the same menu, its read state not offered. */
+/** A running row of the tray (a worker's too): the same menu, its read state not offered. */
 function openSessionMenu(id: string, e: MouseEvent) {
   if (!api.canAct.value) return
-  const run = session.runStore.state.runList.find((r) => r.id === id)
+  const { runList, workerList } = session.runStore.state
+  const run = runList.find((r) => r.id === id) ?? workerList.find((r) => r.id === id)
   if (!run) return
   menu.value = {
     open: true,
@@ -238,7 +239,13 @@ function ago(run: RunInfo): string {
           >
             <div class="min-w-0 flex-1">
               <div class="truncate text-body font-medium">{{ runDisplayTitle(run) }}</div>
-              <div class="text-meta text-muted-foreground">{{ run.project_name }}</div>
+              <div class="flex min-w-0 gap-1.5 text-meta text-muted-foreground">
+                <span class="truncate">{{ run.project_name }}</span>
+                <template v-if="run.worker_count">
+                  <span class="opacity-45" aria-hidden="true">·</span>
+                  <span class="shrink-0">{{ t('dashboard.history.workers', { n: run.worker_count }, run.worker_count) }}</span>
+                </template>
+              </div>
             </div>
             <div class="shrink-0 text-right">
               <div class="text-meta" :class="historyStatusKey(run) === 'failed' ? 'text-destructive' : 'text-muted-foreground'">
