@@ -19,6 +19,33 @@ export interface McpServerLike {
   enabled: boolean
 }
 
+/** A saved server as the detail pane edits it (the store's McpServer). */
+export interface McpServerFull extends McpServerLike {
+  env_keys: string[]
+  header_keys: string[]
+  created_at: string
+}
+
+/** The create / update payload the detail pane saves (see {@link formPayload}). */
+export type McpServerPayload = ReturnType<typeof formPayload>
+
+/** The detail pane's Test connection request: the form as filled in. */
+export interface McpTestPayload {
+  /** A saved server: untouched secret rows fall back to its stored VALUEs. */
+  id?: string
+  transport: McpTransport
+  command: string | null
+  args: string[]
+  url: string | null
+  env: SecretEntryLike[]
+  headers: SecretEntryLike[]
+}
+
+export interface McpTestResult {
+  ok: boolean
+  message: string
+}
+
 /**
  * One-click catalog of commonly useful third-party MCP servers. Adding one
  * creates a stub (empty secret values) the user finishes in the detail pane.
@@ -81,6 +108,39 @@ export interface BuiltinInfo {
   name: string
   tools: string
   tone: BuiltinTone
+}
+
+/** The tool groups the built-in `devdy` server lists in its pane. */
+export const DEVDY_TOOL_GROUPS = [
+  '📝 notes_list / read / search / create / update / append / set_project / reorder / delete',
+  '🧠 sessions_recent / search / read',
+  '✅ todos_list / add / done / update / set_project / reorder / delete / clear_done',
+  '📁 project_info / projects_list / projects_create / repos_list / repos_add / repos_remove / file_tree',
+  '🔀 git_status / git_diff',
+  '🖥️ vps_list / vps_run',
+  '🧩 skills_list / read / create / update / delete',
+  '📏 rules_list / read / create / update / delete',
+  '💬 slack_threads_list / read / search / rename / set_project / delete',
+]
+
+/** A built-in's state (an `mcp.list.builtin.*` key): `google` is injected at
+ * run launch only with an OAuth client AND a connected account (the backend's
+ * `with_builtin_google` gate). */
+export type BuiltinState = 'active' | 'disabled' | 'needsClient' | 'noAccount'
+
+export function builtinState(
+  name: string,
+  on: boolean,
+  google: { hasClient: boolean; accounts: number },
+): BuiltinState {
+  if (!on) return 'disabled'
+  if (name !== 'google') return 'active'
+  if (!google.hasClient) return 'needsClient'
+  return google.accounts === 0 ? 'noAccount' : 'active'
+}
+
+export function builtinTone(state: BuiltinState): BuiltinTone {
+  return state === 'active' ? 'success' : state === 'disabled' ? 'neutral' : 'warning'
 }
 
 /** `command arg…` for stdio, the URL for http/sse. */
@@ -198,11 +258,11 @@ export interface McpForm {
   enabled: boolean
 }
 
-export function blankForm(): McpForm {
+export function blankForm(transport: McpTransport = 'stdio'): McpForm {
   return {
     name: '',
     description: '',
-    transport: 'stdio',
+    transport,
     command: '',
     argsText: '',
     url: '',

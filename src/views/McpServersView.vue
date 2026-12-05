@@ -21,13 +21,14 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { invoke } from '@tauri-apps/api/core'
 import { open, save } from '@tauri-apps/plugin-dialog'
-import { Circle, CircleCheck, CircleDashed, Plus, Server, TriangleAlert, Upload } from 'lucide-vue-next'
+import { Plus, Server, Upload } from 'lucide-vue-next'
 import { Button, DropdownItem } from '@/components/ui'
 import { provideListPane } from '@/composables/useListPane'
 import ListDetailSidebar from '@/components/listDetail/ListDetailSidebar.vue'
 import DetailEmpty from '@/components/listDetail/DetailEmpty.vue'
 import McpServerDetail from '@/components/mcp/McpServerDetail.vue'
 import McpInfoDetail from '@/components/mcp/McpInfoDetail.vue'
+import McpRowContent from '@/components/mcp/McpRowContent.vue'
 import { useActivatedRefresh } from '@/composables/useActivatedRefresh'
 import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
@@ -35,7 +36,10 @@ import { useMcpServersStore, type McpServer } from '@/stores/mcpServers'
 import { useAppSettingsStore } from '@/stores/appSettings'
 import {
   BUILTIN_PREFIX,
+  DEVDY_TOOL_GROUPS,
   MCP_CATALOG,
+  builtinState,
+  builtinTone,
   availableCatalog,
   builtinRow,
   catalogRow,
@@ -108,41 +112,31 @@ interface Builtin extends BuiltinInfo {
   toolGroups?: string[]
 }
 
-const DEVDY_TOOL_GROUPS = [
-  '📝 notes_list / read / search / create / update / append / set_project / reorder / delete',
-  '🧠 sessions_recent / search / read',
-  '✅ todos_list / add / done / update / set_project / reorder / delete / clear_done',
-  '📁 project_info / projects_list / projects_create / repos_list / repos_add / repos_remove / file_tree',
-  '🔀 git_status / git_diff',
-  '🖥️ vps_list / vps_run',
-  '🧩 skills_list / read / create / update / delete',
-  '📏 rules_list / read / create / update / delete',
-  '💬 slack_threads_list / read / search / rename / set_project / delete',
-]
-
 const builtins = computed<Builtin[]>(() => {
+  const google = { hasClient: googleHasClient.value, accounts: googleAccountCount.value }
   const devdyOn = builtinOn('devdy')
+  const devdyState = builtinState('devdy', devdyOn, google)
   const devdy: Builtin = {
     name: 'devdy',
     tools: 'mcp__devdy__*',
-    tone: devdyOn ? 'success' : 'neutral',
-    status: devdyOn ? t('mcp.list.builtin.active') : t('mcp.list.builtin.disabled'),
+    tone: builtinTone(devdyState),
+    status: t(`mcp.list.builtin.${devdyState}`),
     description: t('mcp.list.builtin.description', { tools: 'mcp__devdy__*' }),
     enabled: devdyOn,
     toolGroups: DEVDY_TOOL_GROUPS,
   }
   const googleOn = builtinOn('google')
-  const googleState = !googleOn ? 'disabled' : !googleHasClient.value ? 'needsClient' : googleAccountCount.value === 0 ? 'noAccount' : 'active'
-  const google: Builtin = {
+  const googleState = builtinState('google', googleOn, google)
+  const googleRow: Builtin = {
     name: 'google',
     tools: 'mcp__google__*',
-    tone: googleState === 'active' ? 'success' : googleState === 'disabled' ? 'neutral' : 'warning',
+    tone: builtinTone(googleState),
     status: t(`mcp.list.builtin.${googleState}`),
     description: t('mcp.list.builtin.googleDescription', { tools: 'mcp__google__*' }),
     enabled: googleOn,
     section: 'google',
   }
-  return [devdy, google]
+  return [devdy, googleRow]
 })
 
 // ── Sidebar rows ────────────────────────────────────────────────────────────
@@ -445,19 +439,6 @@ function onSaved(id: string) {
   if (id !== selectedId.value) setSelection(id)
 }
 
-/** Status dot of a row: on, off, or a built-in that needs setup. */
-/** Row status as a glyph (shape + colour, never colour alone) and its spoken label. */
-function rowStatus(row: McpRow): 'warning' | 'catalog' | 'enabled' | 'disabled' {
-  if (row.tone === 'warning') return 'warning'
-  if (row.kind === 'catalog') return 'catalog'
-  return row.enabled ? 'enabled' : 'disabled'
-}
-const STATUS_GLYPH = {
-  warning: { icon: TriangleAlert, class: 'text-warning' },
-  catalog: { icon: CircleDashed, class: 'text-muted-foreground/60' },
-  enabled: { icon: CircleCheck, class: 'text-success' },
-  disabled: { icon: Circle, class: 'text-subtle-foreground' },
-} as const
 </script>
 
 <template>
@@ -491,38 +472,7 @@ const STATUS_GLYPH = {
       </template>
 
       <template #row="{ row }">
-        <span class="flex min-w-0 items-center gap-1.5">
-          <component
-            :is="STATUS_GLYPH[rowStatus(row)].icon"
-            class="h-3 w-3 shrink-0"
-            :class="STATUS_GLYPH[rowStatus(row)].class"
-            :stroke-width="2.25"
-            aria-hidden="true"
-          />
-          <span class="sr-only">{{ t(`mcp.list.status.${rowStatus(row)}`) }}</span>
-          <span
-            class="min-w-0 flex-1 truncate font-mono text-sm font-medium leading-snug"
-            :class="((row.kind === 'server' && !row.enabled) || (row.kind === 'builtin' && row.tone === 'neutral')) && 'text-muted-foreground'"
-          >
-            {{ row.name }}
-          </span>
-          <span
-            v-if="row.transport === 'sse' && defaultIsCodex"
-            class="shrink-0 rounded bg-warning/15 px-1 text-2xs font-semibold text-warning"
-            :title="t('mcp.list.claudeOnlyTitle')"
-          >
-            {{ t('mcp.list.claudeOnly') }}
-          </span>
-          <span
-            v-if="row.kind === 'catalog'"
-            class="shrink-0 rounded bg-muted px-1 text-2xs font-semibold uppercase tracking-wide text-muted-foreground"
-          >
-            {{ row.transport }}
-          </span>
-        </span>
-        <span class="mt-1 truncate pl-3 font-mono text-meta text-subtle-foreground" :title="row.line">
-          {{ row.line || '—' }}
-        </span>
+        <McpRowContent :row="row" :default-is-codex="defaultIsCodex" />
       </template>
     </ListDetailSidebar>
 

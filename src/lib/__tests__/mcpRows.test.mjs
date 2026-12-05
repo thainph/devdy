@@ -8,6 +8,8 @@ import {
   MCP_CATALOG,
   availableCatalog,
   blankForm,
+  builtinState,
+  builtinTone,
   builtinRow,
   catalogRow,
   copyName,
@@ -182,4 +184,20 @@ test('mcpRowType maps rows to their sidebar folder', () => {
   const catalog = { id: 'catalog:x', kind: 'catalog', transport: 'http' }
   const server = { id: 's1', kind: 'server', transport: 'sse' }
   assert.deepEqual([builtin, catalog, server].map(mcpRowType), ['builtin', 'catalog', 'sse'])
+})
+
+test('builtinState: google needs a client and an account, devdy only its switch', () => {
+  const ok = { hasClient: true, accounts: 2 }
+  assert.equal(builtinState('devdy', true, { hasClient: false, accounts: 0 }), 'active')
+  assert.equal(builtinState('devdy', false, ok), 'disabled')
+  assert.equal(builtinState('google', false, ok), 'disabled')
+  assert.equal(builtinState('google', true, { hasClient: false, accounts: 1 }), 'needsClient')
+  assert.equal(builtinState('google', true, { hasClient: true, accounts: 0 }), 'noAccount')
+  assert.equal(builtinState('google', true, ok), 'active')
+  assert.deepEqual(['active', 'disabled', 'needsClient', 'noAccount'].map(builtinTone), ['success', 'neutral', 'warning', 'warning'])
+})
+
+test('blankForm takes the draft transport', () => {
+  assert.equal(blankForm().transport, 'stdio')
+  assert.equal(blankForm('http').transport, 'http')
 })

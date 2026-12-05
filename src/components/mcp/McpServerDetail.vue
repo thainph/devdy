@@ -1,43 +1,12 @@
 <script setup lang="ts">
-// Right pane of the MCP servers screen for a user server (or a new draft):
-// header with the live name, meta (transport · enabled · added) and actions
-// laid out like SkillDetail (Save · ⋯ with export / duplicate / delete), then a
-// Status section (enabled switch + Test connection) and the form in flat sections.
-//
-// A saved server's enable/disable applies at once (like the sidebar's power
-// button), so it is not part of the dirty check; on a draft it is a form field.
-// Secret VALUEs are write-only: stored keys come back without values, a blank
-// value on a stored key keeps it (see lib/mcpRows toSecretEntries).
-import { computed, ref, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
-import {
-  AlertCircle, AlertTriangle, CheckCircle2, Copy, Download, Loader2, MoreHorizontal, Plug, Plus, Trash2, X, XCircle,
-} from 'lucide-vue-next'
-import {
-  AppSelect, Badge, Banner, Button, DropdownItem, DropdownMenu, DropdownSeparator, Input, ToggleSwitch, Textarea,
-} from '@/components/ui'
-import DetailHeader from '@/components/listDetail/DetailHeader.vue'
-import DetailSection from '@/components/listDetail/DetailSection.vue'
-import { useToast } from '@/composables/useToast'
-import {
-  useMcpServersStore,
-  type McpServer,
-  type McpTransport,
-  type TestConnectionResult,
-} from '@/stores/mcpServers'
-import {
-  blankForm,
-  formFromServer,
-  formPayload,
-  formSnapshot,
-  isRemote,
-  validateForm,
-  validateTarget,
-  type FormError,
-  type McpForm,
-} from '@/lib/mcpRows'
+// The desktop's MCP server pane: McpServerDetailView saving through the store
+// (Tauri). The Remote Control web layout wraps the same view in its MCP pane.
+import { ref } from 'vue'
+import McpServerDetailView from './McpServerDetailView.vue'
+import { useMcpServersStore, type McpServer, type McpTransport } from '@/stores/mcpServers'
+import type { McpForm, McpServerFull, McpServerPayload, McpTestPayload } from '@/lib/mcpRows'
 
-const props = defineProps<{
+defineProps<{
   /** null = a new draft. */
   server: McpServer | null
   /** A draft's prefill (Duplicate). */
@@ -56,368 +25,42 @@ const emit = defineEmits<{
   delete: []
 }>()
 
-const { t, locale } = useI18n()
-const { toast } = useToast()
 const store = useMcpServersStore()
+const view = ref<InstanceType<typeof McpServerDetailView> | null>(null)
 
-const isNew = computed(() => props.server === null)
-
-const form = ref<McpForm>(props.server ? formFromServer(props.server) : { ...blankForm(), ...props.seed })
-// A draft compares against a blank form, so a prefilled one can be saved at once.
-const baseline = ref(formSnapshot(props.server ? formFromServer(props.server) : blankForm(), isNew.value))
-
-const dirty = computed(() => formSnapshot(form.value, isNew.value) !== baseline.value)
-
-const saving = ref(false)
-const testing = ref(false)
-const testResult = ref<TestConnectionResult | null>(null)
-const validationError = ref<string | null>(null)
-
-const remote = computed(() => isRemote(form.value.transport))
-const isSse = computed(() => form.value.transport === 'sse')
-/** The switch shows the saved state for a server, the draft's own otherwise. */
-const enabled = computed(() => props.server?.enabled ?? form.value.enabled)
-
-// stdio (local process) / http (remote) / sse (remote) are technical protocol
-// tokens and stay verbatim.
-const transportOptions = [
-  { value: 'stdio', label: 'stdio (local process)' },
-  { value: 'http', label: 'http (remote)' },
-  { value: 'sse', label: 'sse (remote)' },
-]
-
-function seedFrom(server: McpServer) {
-  form.value = formFromServer(server)
-  baseline.value = formSnapshot(form.value, false)
+async function create(payload: McpServerPayload): Promise<string> {
+  return (await store.createServer(payload)).id
 }
 
-// The store refetched (a sidebar toggle, a save, a refresh): follow it unless
-// the user is mid-edit — then only the enabled state, which isn't theirs.
-watch(
-  () => props.server,
-  (server) => {
-    if (!server) return
-    if (dirty.value) form.value.enabled = server.enabled
-    else seedFrom(server)
+function update(payload: McpServerPayload & { id: string }): Promise<McpServerFull> {
+  return store.updateServer(payload)
+}
+
+function test(payload: McpTestPayload) {
+  return store.testConnection({ ...payload, transport: payload.transport as McpTransport })
+}
+
+defineExpose({
+  get dirty() {
+    return view.value?.dirty ?? false
   },
-)
-
-function errorText(err: FormError): string {
-  return t(`mcp.editor.validation.${err.key}`, err.params ?? {})
-}
-
-function toggleEnabled() {
-  if (isNew.value) form.value.enabled = !form.value.enabled
-  else emit('toggleEnabled')
-}
-
-function addEnvRow() {
-  form.value.envRows.push({ key: '', value: '', existing: false })
-}
-function addHeaderRow() {
-  form.value.headerRows.push({ key: '', value: '', existing: false })
-}
-
-// Tests the form as currently filled in — no save needed, new or existing.
-async function handleTest() {
-  const err = validateTarget(form.value)
-  if (err) {
-    testResult.value = { ok: false, message: errorText(err) }
-    return
-  }
-  testing.value = true
-  testResult.value = null
-  const p = formPayload(form.value)
-  try {
-    testResult.value = await store.testConnection({
-      // Lets omitted secret VALUEs fall back to the stored ones.
-      id: props.server?.id,
-      transport: p.transport,
-      command: p.command,
-      args: p.args,
-      url: p.url,
-      env: p.env,
-      headers: p.headers,
-    })
-  } catch (e) {
-    testResult.value = { ok: false, message: String(e) }
-  } finally {
-    testing.value = false
-  }
-}
-
-async function save() {
-  if (!dirty.value || saving.value) return
-  const err = validateForm(form.value)
-  if (err) {
-    validationError.value = errorText(err)
-    return
-  }
-  validationError.value = null
-  saving.value = true
-  try {
-    const payload = formPayload(form.value)
-    if (props.server) {
-      const saved = await store.updateServer({ ...payload, id: props.server.id, enabled: props.server.enabled })
-      // Typed secret values are stored now: back to key-only rows.
-      seedFrom(saved)
-      emit('saved', saved.id)
-    } else {
-      const created = await store.createServer(payload)
-      baseline.value = formSnapshot(form.value, true)
-      emit('saved', created.id)
-    }
-    toast.success(t('mcp.editor.toast.saved'))
-  } catch (e) {
-    toast.error(String(e))
-  } finally {
-    saving.value = false
-  }
-}
-
-const meta = computed(() => {
-  const parts = [form.value.transport, enabled.value ? t('mcp.editor.enabled') : t('mcp.editor.disabled')]
-  parts.push(
-    props.server
-      ? t('mcp.detail.addedOn', {
-          date: new Date(props.server.created_at).toLocaleDateString(locale.value, {
-            month: 'short',
-            day: 'numeric',
-            year: 'numeric',
-          }),
-        })
-      : t('mcp.detail.notSaved'),
-  )
-  return parts.join(' · ')
 })
-
-function onKeydown(e: KeyboardEvent) {
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
-    e.preventDefault()
-    void save()
-  }
-}
-
-defineExpose({ dirty })
 </script>
 
 <template>
-  <section class="flex min-w-0 flex-1 flex-col" @keydown="onKeydown">
-    <DetailHeader :title="form.name.trim() || (server?.name ?? '')" :placeholder="t('mcp.editor.newTitle')">
-      <template #meta>
-        {{ meta }}<template v-if="isSse && defaultIsCodex">
-          ·
-          <span class="font-medium text-warning" :title="t('mcp.list.claudeOnlyTitle')">
-            {{ t('mcp.list.claudeOnly') }}
-          </span>
-        </template>
-      </template>
-      <template #actions>
-        <Button size="sm" :disabled="!dirty || saving" :title="t('mcp.detail.saveHint')" @click="save">
-          {{ saving ? t('mcp.editor.saving') : t('common.save') }}
-        </Button>
-        <DropdownMenu v-if="server" align="right">
-          <template #trigger>
-            <Button variant="outline" size="icon" :title="t('mcp.detail.moreActions')" :aria-label="t('mcp.detail.moreActions')">
-              <MoreHorizontal class="h-3.5 w-3.5" :stroke-width="1.75" />
-            </Button>
-          </template>
-          <DropdownItem @click="emit('export')">
-            <Download class="h-3.5 w-3.5" :stroke-width="1.75" />
-            {{ t('mcp.list.exportTitle') }}
-          </DropdownItem>
-          <DropdownItem @click="emit('duplicate')">
-            <Copy class="h-3.5 w-3.5" :stroke-width="1.75" />
-            {{ t('mcp.detail.duplicate') }}
-          </DropdownItem>
-          <DropdownSeparator />
-          <DropdownItem variant="destructive" @click="emit('delete')">
-            <Trash2 class="h-3.5 w-3.5" :stroke-width="1.75" />
-            {{ t('common.delete') }}
-          </DropdownItem>
-        </DropdownMenu>
-      </template>
-    </DetailHeader>
-
-    <Banner
-      v-if="validationError"
-      tone="warning"
-      :icon="AlertCircle"
-      class="shrink-0 rounded-none border-x-0 border-t-0 px-3 text-xs"
-    >
-      <p class="truncate" :title="validationError">{{ validationError }}</p>
-    </Banner>
-
-    <div class="min-h-0 flex-1 overflow-y-auto px-5">
-      <div class="max-w-xl">
-        <!-- Status: the enabled switch (a saved server applies at once) and Test
-             connection, which tests the form as filled in. -->
-        <DetailSection :title="t('mcp.detail.status')">
-          <div class="flex items-center gap-3">
-            <div class="min-w-0 flex-1">
-              <div class="text-xs font-medium">{{ enabled ? t('mcp.editor.enabled') : t('mcp.editor.disabled') }}</div>
-              <p class="text-meta text-muted-foreground">{{ t(isNew ? 'mcp.detail.enabledHintDraft' : 'mcp.detail.enabledHint') }}</p>
-            </div>
-            <ToggleSwitch
-              :checked="enabled"
-              :loading="toggling"
-              :label="enabled ? t('mcp.list.disable') : t('mcp.list.enable')"
-              @toggle="toggleEnabled"
-            />
-          </div>
-          <div class="flex items-center gap-3">
-            <div class="min-w-0 flex-1">
-              <div class="text-xs font-medium">{{ t('mcp.editor.testConnection') }}</div>
-              <p class="text-meta text-muted-foreground">{{ t('mcp.detail.testHint') }}</p>
-            </div>
-            <Button variant="outline" size="xs" class="shrink-0" :disabled="testing" @click="handleTest">
-              <Loader2 v-if="testing" class="h-3 w-3 animate-spin" :stroke-width="2" />
-              <Plug v-else class="h-3 w-3" :stroke-width="1.75" />
-              {{ testing ? t('mcp.editor.testing') : t('mcp.detail.test') }}
-            </Button>
-          </div>
-          <!-- Test connection result -->
-          <Banner
-            v-if="testResult"
-            :tone="testResult.ok ? 'success' : 'destructive'"
-            :icon="testResult.ok ? CheckCircle2 : XCircle"
-          >
-            {{ testResult.message }}
-            <template #actions>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                :title="t('mcp.detail.dismiss')"
-                :aria-label="t('mcp.detail.dismiss')"
-                @click="testResult = null"
-              >
-                <X class="h-3 w-3" :stroke-width="2" />
-              </Button>
-            </template>
-          </Banner>
-        </DetailSection>
-
-        <DetailSection :title="t('mcp.editor.general')" :hint="t('mcp.detail.generalHint')">
-          <div class="space-y-1.5">
-            <label class="text-meta font-medium text-muted-foreground">{{ t('mcp.editor.name') }}</label>
-            <Input v-model="form.name" size="sm" :placeholder="t('mcp.editor.namePlaceholder')" class="font-mono" />
-          </div>
-          <div class="space-y-1.5">
-            <label class="text-meta font-medium text-muted-foreground">{{ t('mcp.editor.description') }}</label>
-            <Input v-model="form.description" size="sm" :placeholder="t('mcp.editor.descriptionPlaceholder')" />
-          </div>
-          <div class="space-y-1.5">
-            <label class="text-meta font-medium text-muted-foreground">{{ t('mcp.editor.transport') }}</label>
-            <AppSelect
-              size="sm"
-              :model-value="form.transport"
-              :options="transportOptions"
-              @update:model-value="(v: string) => (form.transport = v as McpTransport)"
-            />
-            <p v-if="isSse" class="flex items-center gap-1 text-2xs text-warning">
-              <AlertTriangle class="h-3 w-3 shrink-0" :stroke-width="1.75" />
-              {{ t('mcp.editor.sseWarning') }}
-            </p>
-          </div>
-        </DetailSection>
-
-        <!-- stdio: the process to spawn -->
-        <template v-if="!remote">
-          <DetailSection :title="t('mcp.editor.process')">
-            <div class="space-y-1.5">
-              <label class="text-meta font-medium text-muted-foreground">{{ t('mcp.editor.command') }}</label>
-              <Input v-model="form.command" size="sm" :placeholder="t('mcp.editor.commandPlaceholder')" class="font-mono" />
-            </div>
-            <div class="space-y-1.5">
-              <label class="text-meta font-medium text-muted-foreground">{{ t('mcp.editor.args') }}</label>
-              <Textarea
-                v-model="form.argsText"
-                rows="3"
-                placeholder="-y&#10;@modelcontextprotocol/server-filesystem"
-                class="font-mono"
-              />
-            </div>
-          </DetailSection>
-
-          <DetailSection :title="t('mcp.editor.environment')" :hint="t('mcp.detail.secretsHint')">
-            <template #actions>
-              <Button variant="outline" size="xs" @click="addEnvRow">
-                <Plus class="h-3 w-3" :stroke-width="2" />
-                {{ t('common.add') }}
-              </Button>
-            </template>
-            <div v-if="form.envRows.length === 0" class="text-meta text-muted-foreground">{{ t('mcp.editor.noEnv') }}</div>
-            <div v-for="(row, i) in form.envRows" :key="i" class="flex items-center gap-1.5">
-              <Input v-model="row.key" size="sm" :placeholder="t('mcp.editor.keyPlaceholder')" class="flex-1 font-mono" />
-              <Input
-                v-model="row.value"
-                size="sm"
-                type="password"
-                autocomplete="off"
-                :placeholder="row.existing ? t('mcp.editor.unchangedPlaceholder') : t('mcp.editor.valuePlaceholder')"
-                class="flex-1 font-mono"
-              />
-              <Badge v-if="row.existing" tone="neutral" size="xs" class="shrink-0" :title="t('mcp.editor.storedTitle')">
-                {{ t('mcp.editor.stored') }}
-              </Badge>
-              <Button
-                variant="destructive-ghost"
-                size="icon-sm"
-                class="shrink-0"
-                :title="t('common.remove')"
-                :aria-label="t('common.remove')"
-                @click="form.envRows.splice(i, 1)"
-              >
-                <Trash2 class="h-3.5 w-3.5" :stroke-width="1.75" />
-              </Button>
-            </div>
-          </DetailSection>
-        </template>
-
-        <!-- http / sse: the endpoint -->
-        <template v-else>
-          <DetailSection :title="t('mcp.editor.endpoint')">
-            <div class="space-y-1.5">
-              <label class="text-meta font-medium text-muted-foreground">{{ t('mcp.editor.url') }}</label>
-              <Input v-model="form.url" size="sm" :placeholder="t('mcp.editor.urlPlaceholder')" class="font-mono" />
-            </div>
-          </DetailSection>
-
-          <DetailSection :title="t('mcp.editor.headers')" :hint="t('mcp.detail.secretsHint')">
-            <template #actions>
-              <Button variant="outline" size="xs" @click="addHeaderRow">
-                <Plus class="h-3 w-3" :stroke-width="2" />
-                {{ t('common.add') }}
-              </Button>
-            </template>
-            <div v-if="form.headerRows.length === 0" class="text-meta text-muted-foreground">{{ t('mcp.editor.noHeaders') }}</div>
-            <div v-for="(row, i) in form.headerRows" :key="i" class="flex items-center gap-1.5">
-              <Input v-model="row.key" size="sm" :placeholder="t('mcp.editor.authorizationPlaceholder')" class="flex-1 font-mono" />
-              <Input
-                v-model="row.value"
-                size="sm"
-                type="password"
-                autocomplete="off"
-                :placeholder="row.existing ? t('mcp.editor.unchangedPlaceholder') : t('mcp.editor.valuePlaceholder')"
-                class="flex-1 font-mono"
-              />
-              <Badge v-if="row.existing" tone="neutral" size="xs" class="shrink-0" :title="t('mcp.editor.storedTitle')">
-                {{ t('mcp.editor.stored') }}
-              </Badge>
-              <Button
-                variant="destructive-ghost"
-                size="icon-sm"
-                class="shrink-0"
-                :title="t('common.remove')"
-                :aria-label="t('common.remove')"
-                @click="form.headerRows.splice(i, 1)"
-              >
-                <Trash2 class="h-3.5 w-3.5" :stroke-width="1.75" />
-              </Button>
-            </div>
-          </DetailSection>
-        </template>
-      </div>
-    </div>
-  </section>
+  <McpServerDetailView
+    ref="view"
+    :server="server"
+    :seed="seed"
+    :default-is-codex="defaultIsCodex"
+    :toggling="toggling"
+    :create="create"
+    :update="update"
+    :test="test"
+    @saved="(id) => emit('saved', id)"
+    @toggle-enabled="emit('toggleEnabled')"
+    @export="emit('export')"
+    @duplicate="emit('duplicate')"
+    @delete="emit('delete')"
+  />
 </template>
