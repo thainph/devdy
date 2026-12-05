@@ -448,7 +448,7 @@ pub async fn project_toggles(db: &Db, project_id: &str) -> Result<StreamPayload,
     })
 }
 
-pub(super) async fn exists(db: &Db, table: &str, id: &str) -> bool {
+pub(crate) async fn exists(db: &Db, table: &str, id: &str) -> bool {
     // `table` is always one of our literals, never wire input.
     sqlx::query(&format!("SELECT 1 FROM {table} WHERE id = ? LIMIT 1"))
         .bind(id)

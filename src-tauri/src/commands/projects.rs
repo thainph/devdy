@@ -1141,9 +1141,14 @@ pub async fn apply_skill_to_all_projects(
     db: State<'_, Db>,
     skill_id: String,
 ) -> Result<ApplyAllOutcome, String> {
+    apply_skill_to_all_projects_inner(db.inner(), &skill_id).await
+}
+
+/// [`apply_skill_to_all_projects`] without the Tauri state (shared with Remote Control).
+pub(crate) async fn apply_skill_to_all_projects_inner(db: &Db, skill_id: &str) -> Result<ApplyAllOutcome, String> {
     use sqlx::Row;
     let rows = sqlx::query("SELECT id, name FROM projects ORDER BY name")
-        .fetch_all(db.inner())
+        .fetch_all(db)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -1153,8 +1158,8 @@ pub async fn apply_skill_to_all_projects(
     for row in &rows {
         let project_id: String = row.get("id");
         let project_name: String = row.get("name");
-        let missing = project_folder_missing(db.inner(), &project_id).await;
-        match apply_skill_to_project(db.inner(), &project_id, &skill_id, true).await {
+        let missing = project_folder_missing(db, &project_id).await;
+        match apply_skill_to_project(db, &project_id, skill_id, true).await {
             Ok(()) if missing => saved_without_folder.push(SavedWithoutFolder {
                 project_id,
                 project_name,
@@ -1182,6 +1187,11 @@ pub async fn reapply_skills(
     db: State<'_, Db>,
     skill_id: Option<String>,
 ) -> Result<ApplyAllOutcome, String> {
+    reapply_skills_inner(db.inner(), skill_id).await
+}
+
+/// [`reapply_skills`] without the Tauri state (shared with Remote Control).
+pub(crate) async fn reapply_skills_inner(db: &Db, skill_id: Option<String>) -> Result<ApplyAllOutcome, String> {
     use sqlx::Row;
     let rows = sqlx::query(
         "SELECT ps.project_id, ps.skill_id, p.name as project_name, p.path, s.name as skill_name
@@ -1192,7 +1202,7 @@ pub async fn reapply_skills(
          ORDER BY p.name, s.name",
     )
     .bind(&skill_id)
-    .fetch_all(db.inner())
+    .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
 
@@ -1214,7 +1224,7 @@ pub async fn reapply_skills(
             });
             continue;
         }
-        let result = apply_skill_to_project(db.inner(), &project_id, &sid, false).await;
+        let result = apply_skill_to_project(db, &project_id, &sid, false).await;
         match result {
             Ok(()) => {
                 applied += 1;
@@ -1223,7 +1233,7 @@ pub async fn reapply_skills(
                 )
                 .bind(&project_id)
                 .bind(&sid)
-                .execute(db.inner())
+                .execute(db)
                 .await;
             }
             Err(error) => failures.push(ApplyFailure {

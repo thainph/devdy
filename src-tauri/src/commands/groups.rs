@@ -476,9 +476,13 @@ pub async fn reorder_groups(
     kind: String,
     ids: Vec<String>,
 ) -> Result<(), String> {
-    let kind = GroupKind::parse(&kind)?;
+    reorder_groups_inner(db.inner(), GroupKind::parse(&kind)?, &ids).await
+}
+
+/// [`reorder_groups`] without the Tauri state (shared with Remote Control).
+pub(crate) async fn reorder_groups_inner(db: &Db, kind: GroupKind, ids: &[String]) -> Result<(), String> {
     let sql = format!("UPDATE {} SET position = ? WHERE id = ?", kind.groups_table());
-    let mut tx = db.inner().begin().await.map_err(|e| e.to_string())?;
+    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
     for (index, id) in ids.iter().enumerate() {
         sqlx::query(&sql)
             .bind(index as i64)
@@ -816,9 +820,15 @@ pub async fn apply_group_to_all_projects(
     kind: String,
     group_id: String,
 ) -> Result<ApplyAllOutcome, String> {
-    let kind = GroupKind::parse(&kind)?;
-    let db = db.inner();
+    apply_group_to_all_projects_inner(db.inner(), GroupKind::parse(&kind)?, &group_id).await
+}
 
+/// [`apply_group_to_all_projects`] without the Tauri state (shared with Remote Control).
+pub(crate) async fn apply_group_to_all_projects_inner(
+    db: &Db,
+    kind: GroupKind,
+    group_id: &str,
+) -> Result<ApplyAllOutcome, String> {
     let rows = sqlx::query("SELECT id, name FROM projects ORDER BY name")
         .fetch_all(db)
         .await
@@ -831,7 +841,7 @@ pub async fn apply_group_to_all_projects(
         let project_id: String = row.get("id");
         let project_name: String = row.get("name");
         let missing = crate::commands::rules::project_folder_missing(db, &project_id).await;
-        match enable_group(db, kind, &project_id, &group_id).await {
+        match enable_group(db, kind, &project_id, group_id).await {
             Ok(outcome) if outcome.failures.is_empty() && missing => {
                 saved_without_folder.push(SavedWithoutFolder {
                     project_id,

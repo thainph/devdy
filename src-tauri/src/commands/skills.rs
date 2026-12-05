@@ -43,7 +43,7 @@ pub struct UpdateSkillPayload {
     pub content: String,
 }
 
-fn skills_dir(app: &AppHandle) -> PathBuf {
+pub(crate) fn skills_dir(app: &AppHandle) -> PathBuf {
     app.path().app_data_dir().unwrap().join("skills")
 }
 
@@ -53,7 +53,7 @@ pub fn skill_hash(content: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
-fn validate_skill_name(name: &str) -> Result<(), String> {
+pub(crate) fn validate_skill_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("Skill name cannot be empty".to_string());
     }
@@ -63,7 +63,7 @@ fn validate_skill_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn parse_frontmatter(content: &str) -> (String, String) {
+pub(crate) fn parse_frontmatter(content: &str) -> (String, String) {
     // Extract name and description from YAML frontmatter
     if content.starts_with("---") {
         let rest = &content[3..];
@@ -235,8 +235,13 @@ pub fn remove_skill_artifacts(
 
 #[tauri::command]
 pub async fn list_skills(db: State<'_, Db>) -> Result<Vec<Skill>, String> {
+    list_skills_inner(db.inner()).await
+}
+
+/// [`list_skills`] without the Tauri state (shared with Remote Control).
+pub(crate) async fn list_skills_inner(db: &Db) -> Result<Vec<Skill>, String> {
     let rows = sqlx::query("SELECT id, name, description, target, source_path, updated_at FROM skills ORDER BY name")
-        .fetch_all(db.inner())
+        .fetch_all(db)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -257,10 +262,15 @@ pub async fn list_skills(db: State<'_, Db>) -> Result<Vec<Skill>, String> {
 
 #[tauri::command]
 pub async fn get_skill(db: State<'_, Db>, id: String) -> Result<SkillContent, String> {
+    get_skill_inner(db.inner(), &id).await
+}
+
+/// [`get_skill`] without the Tauri state (shared with Remote Control).
+pub(crate) async fn get_skill_inner(db: &Db, id: &str) -> Result<SkillContent, String> {
     use sqlx::Row;
     let row = sqlx::query("SELECT id, name, description, target, source_path, updated_at FROM skills WHERE id = ?")
-        .bind(&id)
-        .fetch_one(db.inner())
+        .bind(id)
+        .fetch_one(db)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -287,6 +297,11 @@ pub async fn create_skill(
     db: State<'_, Db>,
     payload: CreateSkillPayload,
 ) -> Result<Skill, String> {
+    create_skill_inner(&skills_dir(&app), db.inner(), payload).await
+}
+
+/// [`create_skill`] into the library folder `dir` (shared with Remote Control).
+pub(crate) async fn create_skill_inner(dir: &Path, db: &Db, payload: CreateSkillPayload) -> Result<Skill, String> {
     validate_skill_name(&payload.name)?;
     validate_target(&payload.target)?;
 
@@ -297,7 +312,7 @@ pub async fn create_skill(
     // Check name uniqueness
     let existing = sqlx::query("SELECT id FROM skills WHERE name = ?")
         .bind(&payload.name)
-        .fetch_optional(db.inner())
+        .fetch_optional(db)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -306,7 +321,7 @@ pub async fn create_skill(
     }
 
     let id = Uuid::new_v4().to_string();
-    let skill_dir = skills_dir(&app).join(&payload.name);
+    let skill_dir = dir.join(&payload.name);
     fs::create_dir_all(&skill_dir).map_err(|e| e.to_string())?;
     fs::write(skill_dir.join("SKILL.md"), &payload.content).map_err(|e| e.to_string())?;
 
@@ -320,7 +335,7 @@ pub async fn create_skill(
         .bind(&payload.target)
         .bind(&source_path)
         .bind(&now)
-        .execute(db.inner())
+        .execute(db)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -333,6 +348,11 @@ pub async fn update_skill(
     db: State<'_, Db>,
     payload: UpdateSkillPayload,
 ) -> Result<Skill, String> {
+    update_skill_inner(&skills_dir(&app), db.inner(), payload).await
+}
+
+/// [`update_skill`] in the library folder `dir` (shared with Remote Control).
+pub(crate) async fn update_skill_inner(dir: &Path, db: &Db, payload: UpdateSkillPayload) -> Result<Skill, String> {
     validate_skill_name(&payload.name)?;
     validate_target(&payload.target)?;
 
@@ -344,7 +364,7 @@ pub async fn update_skill(
     use sqlx::Row;
     let row = sqlx::query("SELECT name, source_path FROM skills WHERE id = ?")
         .bind(&payload.id)
-        .fetch_one(db.inner())
+        .fetch_one(db)
         .await
         .map_err(|e| format!("Skill not found: {}", e))?;
 
@@ -355,10 +375,10 @@ pub async fn update_skill(
         let taken = sqlx::query("SELECT id FROM skills WHERE name = ? AND id != ?")
             .bind(&payload.name)
             .bind(&payload.id)
-            .fetch_optional(db.inner())
+            .fetch_optional(db)
             .await
             .map_err(|e| e.to_string())?;
-        let new_dir = skills_dir(&app).join(&payload.name);
+        let new_dir = dir.join(&payload.name);
         let case_only = project_links::same_file(&new_dir, Path::new(&old_path));
         if taken.is_some() {
             return Err(format!("Skill '{}' already exists", payload.name));
@@ -376,7 +396,7 @@ pub async fn update_skill(
              FROM project_skills ps JOIN projects p ON p.id = ps.project_id WHERE ps.skill_id = ?"
         )
         .bind(&payload.id)
-        .fetch_all(db.inner())
+        .fetch_all(db)
         .await
         .map_err(|e| e.to_string())?;
         let mut errors = Vec::new();
@@ -395,7 +415,7 @@ pub async fn update_skill(
 
     let new_source_path = if old_name != payload.name {
         // Rename directory
-        let new_dir = skills_dir(&app).join(&payload.name);
+        let new_dir = dir.join(&payload.name);
         fs::rename(&old_path, &new_dir).map_err(|e| e.to_string())?;
         new_dir.to_string_lossy().to_string()
     } else {
@@ -414,13 +434,13 @@ pub async fn update_skill(
         .bind(&new_source_path)
         .bind(&now)
         .bind(&payload.id)
-        .execute(db.inner())
+        .execute(db)
         .await
         .map_err(|e| e.to_string())?;
 
     // Projects link to the source, so content is already live; sync covers target changes and
     // renames. Failures surface so a broken link is never silent.
-    let failures = sync_skill_to_projects(&db, &payload.id)
+    let failures = sync_skill_to_projects(db, &payload.id)
         .await
         .map_err(|e| e.to_string())?;
     if !failures.is_empty() {
@@ -582,6 +602,13 @@ pub async fn import_skill_zip(
         }
     }
 
+    register_imported_skill_inner(db.inner(), skill_name, &dest_dir).await
+}
+
+/// Record a skill folder just unpacked into the library (`dest_dir`, named
+/// `skill_name`): its description and target from SKILL.md, inserted or — same
+/// name — updated in place (shared with Remote Control's import).
+pub(crate) async fn register_imported_skill_inner(db: &Db, skill_name: String, dest_dir: &Path) -> Result<Skill, String> {
     // Read SKILL.md to get description
     let skill_md_path = dest_dir.join("SKILL.md");
     let content = fs::read_to_string(&skill_md_path).unwrap_or_default();
@@ -592,7 +619,7 @@ pub async fn import_skill_zip(
     // Upsert into DB
     let existing = sqlx::query("SELECT id FROM skills WHERE name = ?")
         .bind(&skill_name)
-        .fetch_optional(db.inner())
+        .fetch_optional(db)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -606,7 +633,7 @@ pub async fn import_skill_zip(
             .bind(dest_dir.to_string_lossy().as_ref())
             .bind(&now)
             .bind(&id)
-            .execute(db.inner())
+            .execute(db)
             .await
             .map_err(|e| e.to_string())?;
         id
@@ -620,7 +647,7 @@ pub async fn import_skill_zip(
             .bind(&target)
             .bind(dest_dir.to_string_lossy().as_ref())
             .bind(&now)
-            .execute(db.inner())
+            .execute(db)
             .await
             .map_err(|e| e.to_string())?;
         id

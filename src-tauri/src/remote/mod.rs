@@ -40,6 +40,7 @@ pub mod mentions;
 pub mod pr;
 pub mod processes;
 pub mod projects_admin;
+pub mod library;
 pub mod protocol;
 pub mod quota;
 pub mod slack;
