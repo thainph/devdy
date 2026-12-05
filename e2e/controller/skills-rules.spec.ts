@@ -37,7 +37,8 @@ test('the sidebar has Skills and Rules only when the Host serves them', async ({
   await expect(page).toHaveURL(/#\/rules$/)
 
   await open(page, '/dashboard', '&dropFeatures=skills_rules')
-  await expect(sidebarRow(page, 'Projects')).toBeVisible()
+  // The Projects row may carry a conflicts badge ("Projects 3"): match its link.
+  await expect(page.locator('.app-sidebar a[href="#/projects"]')).toBeVisible()
   await expect(sidebarRow(page, 'Skills')).toHaveCount(0)
   await expect(sidebarRow(page, 'Rules')).toHaveCount(0)
   // A deep link on an older Host says why instead of failing.
