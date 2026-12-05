@@ -484,15 +484,18 @@ async fn live_workers_by_conductor(db: &Db, live: &HashSet<String>) -> HashMap<S
     out
 }
 
-pub async fn build_run_list(db: &Db, only_run_id: Option<&str>, live: &HashSet<String>) -> Vec<RunInfo> {
+/// The run-list columns (`r` = the run), shared by [`build_run_list`] and
+/// [`build_live_workers`].
+fn run_list_columns() -> String {
     use crate::runs::run_history::REPO_JOIN;
     const ACTIVITY: &str = "COALESCE(r.last_activity_at, r.finished_at, r.started_at, r.created_at)";
-    let columns = format!(
+    format!(
         "SELECT r.id AS id, r.project_id AS project_id, p.name AS project_name,
                 r.title AS title, r.type AS run_type, r.ref_number AS ref_number,
                 r.status AS status, r.engine AS engine, r.created_at AS created_at,
                 {ACTIVITY} AS updated_at, r.finished_at AS finished_at, r.pinned AS pinned,
-                r.seen_at AS seen_at, r.protected AS protected,
+                r.seen_at AS seen_at, r.protected AS protected, r.role AS role,
+                r.conductor_run_id AS conductor_run_id,
                 (SELECT COUNT(*) FROM runs w WHERE w.conductor_run_id = r.id) AS worker_count,
                 wt.branch AS worktree_branch, rp.provider AS repo_provider,
                 CASE WHEN rp.provider = 'gitlab' THEN rp.gitlab_project_path
@@ -502,7 +505,49 @@ pub async fn build_run_list(db: &Db, only_run_id: Option<&str>, live: &HashSet<S
          JOIN projects p ON p.id = r.project_id
          LEFT JOIN worktrees wt ON wt.path = r.worktree_path
          {REPO_JOIN}"
+    )
+}
+
+fn run_info_from_row(r: &sqlx::sqlite::SqliteRow, live: &HashSet<String>, live_workers: &HashMap<String, i64>) -> RunInfo {
+    let id: String = r.get("id");
+    let status: String = r.get("status");
+    let workers_running = live_workers.get(&id).copied().unwrap_or(0);
+    let live = run_is_live(&id, &status, live, workers_running);
+    let run_type: String = r.get("run_type");
+    let ref_number: Option<i64> = r.get("ref_number");
+    let web_url = crate::remote::run_menu::run_web_url(
+        &run_type,
+        r.get::<Option<String>, _>("repo_provider").as_deref(),
+        r.get::<Option<String>, _>("repo_path").as_deref(),
+        ref_number,
     );
+    RunInfo {
+        id,
+        project_id: r.get("project_id"),
+        project_name: r.get("project_name"),
+        title: r.get("title"),
+        run_type,
+        ref_number,
+        status,
+        engine: r.get("engine"),
+        created_at: r.get("created_at"),
+        updated_at: r.get("updated_at"),
+        finished_at: r.get("finished_at"),
+        pinned: r.get::<i64, _>("pinned") != 0,
+        seen_at: r.get("seen_at"),
+        worker_count: r.get("worker_count"),
+        workers_running,
+        protected: r.get::<i64, _>("protected") != 0,
+        worktree_branch: r.get("worktree_branch"),
+        live,
+        web_url,
+        role: r.get::<Option<String>, _>("role").filter(|s| !s.is_empty() && s != "normal"),
+        conductor_run_id: r.get("conductor_run_id"),
+    }
+}
+
+pub async fn build_run_list(db: &Db, only_run_id: Option<&str>, live: &HashSet<String>) -> Vec<RunInfo> {
+    let columns = run_list_columns();
     let rows = match only_run_id {
         Some(run_id) => sqlx::query(&format!("{columns} WHERE r.id = ?"))
             .bind(run_id)
@@ -524,42 +569,28 @@ pub async fn build_run_list(db: &Db, only_run_id: Option<&str>, live: &HashSet<S
     }
     .unwrap_or_default();
     let live_workers = live_workers_by_conductor(db, live).await;
-    rows.into_iter()
-        .map(|r| {
-            let id: String = r.get("id");
-            let status: String = r.get("status");
-            let workers_running = live_workers.get(&id).copied().unwrap_or(0);
-            let live = run_is_live(&id, &status, live, workers_running);
-            let run_type: String = r.get("run_type");
-            let ref_number: Option<i64> = r.get("ref_number");
-            let web_url = crate::remote::run_menu::run_web_url(
-                &run_type,
-                r.get::<Option<String>, _>("repo_provider").as_deref(),
-                r.get::<Option<String>, _>("repo_path").as_deref(),
-                ref_number,
-            );
-            RunInfo {
-            id,
-            project_id: r.get("project_id"),
-            project_name: r.get("project_name"),
-            title: r.get("title"),
-            run_type,
-            ref_number,
-            status,
-            engine: r.get("engine"),
-            created_at: r.get("created_at"),
-            updated_at: r.get("updated_at"),
-            finished_at: r.get("finished_at"),
-            pinned: r.get::<i64, _>("pinned") != 0,
-            seen_at: r.get("seen_at"),
-            worker_count: r.get("worker_count"),
-            workers_running,
-            protected: r.get::<i64, _>("protected") != 0,
-            worktree_branch: r.get("worktree_branch"),
-            live,
-            web_url,
-            }
-        })
+    rows.iter().map(|r| run_info_from_row(r, live, &live_workers)).collect()
+}
+
+/// The conductor workers running now (a live sidecar), each with its
+/// `conductor_run_id`: what the desktop Dashboard nests under their conductor
+/// ([`crate::remote::protocol::FEATURE_RUN_LIST_WORKERS`]). Bounded by the run
+/// registry, so it stays small.
+pub async fn build_live_workers(db: &Db, live: &HashSet<String>) -> Vec<RunInfo> {
+    if live.is_empty() {
+        return Vec::new();
+    }
+    let rows = sqlx::query(&format!(
+        "{} WHERE r.conductor_run_id IS NOT NULL AND r.status = 'running' ORDER BY r.created_at, r.id",
+        run_list_columns()
+    ))
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    let none = HashMap::new();
+    rows.iter()
+        .map(|r| run_info_from_row(r, live, &none))
+        .filter(|w| w.live)
         .collect()
 }
 
@@ -573,8 +604,11 @@ pub async fn send_run_list(
     seq: &SeqCounter,
     only_run_id: Option<&str>,
 ) {
-    let runs = build_run_list(db, only_run_id, &live_run_ids(registry).await).await;
-    let payload = StreamPayload::RunList { runs };
+    let live = live_run_ids(registry).await;
+    let runs = build_run_list(db, only_run_id, &live).await;
+    // A Controller scoped to one run has no Dashboard: no workers for it.
+    let workers = if only_run_id.is_none() { build_live_workers(db, &live).await } else { Vec::new() };
+    let payload = StreamPayload::RunList { runs, workers };
     if let Some(env) = seal_stream(session, room_id, &payload, seq.next()) {
         let _ = out.send(env);
     }
@@ -1955,6 +1989,43 @@ mod tests {
         assert!(none.iter().all(|r| !r.live && r.workers_running == 0));
     }
 
+    #[tokio::test]
+    async fn live_workers_carry_their_conductor() {
+        let db = list_db().await;
+        add_project(&db, "p", "proj", 0).await;
+        add_run(&db, "cond", "p", "2026-01-01", false, None).await;
+        set_status(&db, "cond", "done").await;
+        sqlx::query("UPDATE runs SET role = 'conductor' WHERE id = 'cond'").execute(&db).await.unwrap();
+        for id in ["w_live", "w_stale", "w_done"] {
+            add_run(&db, id, "p", "2026-01-01", false, Some("cond")).await;
+            sqlx::query("UPDATE runs SET role = 'worker' WHERE id = ?").bind(id).execute(&db).await.unwrap();
+        }
+        set_status(&db, "w_live", "running").await;
+        set_status(&db, "w_stale", "running").await;
+        set_status(&db, "w_done", "done").await;
+
+        let live: HashSet<String> = ["w_live".to_string(), "w_done".to_string()].into();
+        let workers = build_live_workers(&db, &live).await;
+        // Only a running worker with a live sidecar; a left-over `running` row
+        // and a finished one are not on the Dashboard.
+        assert_eq!(workers.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["w_live"]);
+        assert_eq!(workers[0].conductor_run_id.as_deref(), Some("cond"));
+        assert_eq!(workers[0].role.as_deref(), Some("worker"));
+        assert!(workers[0].live);
+        assert!(build_live_workers(&db, &HashSet::new()).await.is_empty());
+
+        // The conductor row says what it is; workers stay out of `runs`.
+        let runs = build_run_list(&db, None, &live).await;
+        assert_eq!(runs.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["cond"]);
+        assert_eq!(runs[0].role.as_deref(), Some("conductor"));
+        assert_eq!(runs[0].conductor_run_id, None);
+
+        let v = serde_json::to_value(StreamPayload::RunList { runs, workers }).unwrap();
+        assert_eq!(v["workers"][0]["conductor_run_id"], "cond");
+        let v = serde_json::to_value(StreamPayload::RunList { runs: vec![], workers: vec![] }).unwrap();
+        assert!(v.get("workers").is_none(), "no workers: the frame an older Host sends");
+    }
+
     #[test]
     fn run_info_always_carries_live() {
         let info = RunInfo {
@@ -1977,9 +2048,13 @@ mod tests {
             worktree_branch: None,
             live: false,
             web_url: None,
+            role: None,
+            conductor_run_id: None,
         };
         let v = serde_json::to_value(&info).unwrap();
         assert_eq!(v["live"], false);
+        // Optional tree fields stay off the wire when unset (older Controllers).
+        assert!(v.get("role").is_none() && v.get("conductor_run_id").is_none());
     }
 
     #[tokio::test]

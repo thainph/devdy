@@ -398,7 +398,14 @@ pub enum StreamPayload {
         reason: Option<String>,
     },
     /// The single bound run's metadata (scoped run list — one run in v1).
-    RunList { runs: Vec<RunInfo> },
+    /// `workers`: the conductor workers running now, each with its
+    /// `conductor_run_id` — the desktop Dashboard's tree
+    /// ([`FEATURE_RUN_LIST_WORKERS`]). Workers stay out of `runs`.
+    RunList {
+        runs: Vec<RunInfo>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        workers: Vec<RunInfo>,
+    },
     /// The projects the Controller may create a new run in (kept for parity).
     ProjectList { projects: Vec<ProjectInfo> },
     /// Slash commands the Controller may offer in its composer palette.
@@ -1662,6 +1669,12 @@ pub const FEATURE_CONDUCTOR_WORKERS: &str = "conductor_workers";
 /// present, since the tab reuses existing payloads and needs no new actions.
 pub const FEATURE_DASHBOARD: &str = "dashboard";
 
+/// What this Host advertises (no client flag needed) for the Dashboard's
+/// session tree: `run_list.workers` (the live conductor workers, with
+/// `RunInfo.conductor_run_id`) and `RunInfo.role`. Without it the web client
+/// keeps the flat list (conductors only show their `worker_count`).
+pub const FEATURE_RUN_LIST_WORKERS: &str = "run_list_workers";
+
 /// Feature flag: the Host exposes the background-process list and accepts
 /// `kill_process` (`list_processes`, `kill_process`). Without it those actions
 /// are refused.
@@ -1797,8 +1810,8 @@ pub const FEATURE_RUN_FETCH: &str = "run_fetch";
 /// refresh and settings, Force kill, the editable app settings, the
 /// over-budget override, a session's linked items, file uploads, a tool
 /// call's full output, project administration, Fetch Issue / PR, the
-/// Skills & Rules library and the MCP servers.
-pub const HOST_FEATURES: [&str; 40] = [
+/// Skills & Rules library, the MCP servers and the Dashboard's worker tree.
+pub const HOST_FEATURES: [&str; 41] = [
     "data",
     "inbox",
     "remember",
@@ -1839,6 +1852,7 @@ pub const HOST_FEATURES: [&str; 40] = [
     FEATURE_RUN_FETCH,
     FEATURE_SKILLS_RULES,
     FEATURE_MCP_ADMIN,
+    FEATURE_RUN_LIST_WORKERS,
 ];
 
 /// What this Host advertises (under the client's `data` flag) when it serves
@@ -2094,6 +2108,14 @@ pub struct RunInfo {
     /// is known ([`FEATURE_RUN_MENU`]); the session menu's "Open on GitHub".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_url: Option<String>,
+    /// `conductor` for a conductor session (even before it spawns a worker),
+    /// `worker` for a worker; absent for a plain run or from an older Host
+    /// ([`FEATURE_RUN_LIST_WORKERS`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// The conductor that spawned this worker (only in `run_list.workers`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conductor_run_id: Option<String>,
 }
 
 fn is_zero(n: &i64) -> bool {
@@ -2434,7 +2456,8 @@ mod tests {
                 "project_admin",
                 "run_fetch",
                 "skills_rules",
-                "mcp_admin"
+                "mcp_admin",
+                "run_list_workers"
             ])
         );
     }
