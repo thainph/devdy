@@ -873,6 +873,15 @@ pub enum StreamPayload {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
     },
+    /// The repos of a project a pasted issue / PR link may name
+    /// (`run_fetch_repos`, [`FEATURE_RUN_FETCH`]): what the desktop's fetch
+    /// panel matches a URL against. Sent just before the command's ack.
+    FetchRepos {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command_id: Option<String>,
+        project_id: String,
+        repos: Vec<FetchRepo>,
+    },
     /// What one session is linked to — Slack threads, notes, todos (the
     /// desktop RunView's header menus); pushed on `run_links_list` and after a
     /// `linked_run_link` ([`FEATURE_RUN_LINKS`]). A kind the Controller did
@@ -1737,6 +1746,12 @@ pub const FEATURE_RUN_LINKS: &str = "run_links";
 /// "continue anyway" budget confirm).
 pub const FEATURE_BUDGET_OVERRIDE: &str = "budget_override";
 
+/// What this Host advertises (no client flag needed; the actions stay under the
+/// client's `run_actions` flag and need `multi_run`) for the session rail's
+/// "Fetch Issue / PR": `run_fetch_repos` (answered by a
+/// [`StreamPayload::FetchRepos`]) and `run_fetch` (acked with the new run).
+pub const FEATURE_RUN_FETCH: &str = "run_fetch";
+
 /// What this Host advertises in `session_token.host_features`: the data
 /// screens, the Inbox's `list_pending`, Always (`allow_always` /
 /// `deny_always`) from a Controller, Web Push, the Focus settings and the PR
@@ -1750,8 +1765,8 @@ pub const FEATURE_BUDGET_OVERRIDE: &str = "budget_override";
 /// the todo AI, the session menu / Dashboard History, the Delivery Radar's
 /// refresh and settings, Force kill, the editable app settings, the
 /// over-budget override, a session's linked items, file uploads, a tool
-/// call's full output and project administration.
-pub const HOST_FEATURES: [&str; 37] = [
+/// call's full output, project administration and Fetch Issue / PR.
+pub const HOST_FEATURES: [&str; 38] = [
     "data",
     "inbox",
     "remember",
@@ -1789,6 +1804,7 @@ pub const HOST_FEATURES: [&str; 37] = [
     FEATURE_FILE_UPLOAD,
     FEATURE_TOOL_RESULT,
     FEATURE_PROJECT_ADMIN,
+    FEATURE_RUN_FETCH,
 ];
 
 /// What this Host advertises (under the client's `data` flag) when it serves
@@ -1895,6 +1911,20 @@ pub struct LinkPayload {
     pub rendezvous_code: String,
     pub run_id: String,
     pub link_secret: String,
+}
+
+/// One repo of a project, as the fetch panel matches a pasted link: its
+/// provider slug (`owner/repo`, or the GitLab project path) and its name. No
+/// path, host or account.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FetchRepo {
+    pub id: String,
+    pub name: String,
+    /// `github` | `gitlab`.
+    pub provider: String,
+    /// None when the repo has no provider coordinates (it can't be fetched from).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slug: Option<String>,
 }
 
 /// One project the Controller can start a run in.
@@ -2259,6 +2289,11 @@ pub struct CmdPayload {
     /// `kill_process`: SIGKILL at once instead of SIGTERM → grace → SIGKILL.
     #[serde(default)]
     pub force: Option<bool>,
+    // ---- Fetch Issue / PR ([`FEATURE_RUN_FETCH`]) ----
+    /// `run_fetch` of a PR / MR: the issue it resolves, typed by the user when
+    /// the PR names none (the desktop's linked-issue step).
+    #[serde(default)]
+    pub linked_issue: Option<u64>,
 }
 
 /// The E2E handshake exchange (spec §3). Ephemeral public keys are NOT secret,
@@ -2346,7 +2381,8 @@ mod tests {
                 "run_links",
                 "file_upload",
                 "tool_result",
-                "project_admin"
+                "project_admin",
+                "run_fetch"
             ])
         );
     }

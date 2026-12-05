@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 128] = [
+pub const ALLOW_LIST: [&str; 130] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -172,6 +172,10 @@ pub const ALLOW_LIST: [&str; 128] = [
     "runs_mark_all_seen",
     "runs_mark_unread",
     "runs_clear_all",
+    // "Fetch Issue / PR" of the session rail's split button (host feature
+    // `run_fetch`, see RUN_FETCH_ACTIONS).
+    "run_fetch_repos",
+    "run_fetch",
     // Desktop settings a browser may edit, the saved prompt library and the
     // paired devices (host feature `app_settings`, see remote::app_settings).
     "app_settings_get",
@@ -384,6 +388,22 @@ pub fn run_menu_action_permitted(action: &str, run_actions_enabled: bool) -> boo
     run_actions_enabled || !is_run_menu_action(action)
 }
 
+/// "Fetch Issue / PR" (host feature
+/// [`crate::remote::protocol::FEATURE_RUN_FETCH`]): allow-listed, but only for
+/// a Controller that advertised `run_actions` (and, checked in the handler,
+/// `multi_run`), like the session menu.
+pub const RUN_FETCH_ACTIONS: [&str; 2] = ["run_fetch_repos", "run_fetch"];
+
+/// Whether `action` is one of the [`RUN_FETCH_ACTIONS`].
+pub fn is_run_fetch_action(action: &str) -> bool {
+    RUN_FETCH_ACTIONS.contains(&action)
+}
+
+/// Whether a session may run `action` given its negotiated `run_actions` flag.
+pub fn run_fetch_action_permitted(action: &str, run_actions_enabled: bool) -> bool {
+    run_actions_enabled || !is_run_fetch_action(action)
+}
+
 /// The handoff action: allow-listed, but only for a Controller that advertised
 /// [`crate::remote::protocol::FEATURE_HANDOFF`].
 pub const HANDOFF_ACTIONS: [&str; 1] = ["handoff_run"];
@@ -545,7 +565,7 @@ pub fn is_allowed_action(action: &str) -> bool {
 /// Browsing costs the Controller several of these per screen (opening a run
 /// asks for the list, history, meta, usage and files). Charging them to the 30/min command
 /// budget would make normal navigation trip the abuse limiter.
-pub const READ_ONLY_ACTIONS: [&str; 41] = [
+pub const READ_ONLY_ACTIONS: [&str; 42] = [
     "request_history",
     "list_runs",
     "list_projects",
@@ -615,6 +635,9 @@ pub const READ_ONLY_ACTIONS: [&str; 41] = [
     // unread and Clear all stay on the command budget.
     "run_history_list",
     "run_log_read",
+    // The repos a pasted issue / PR link may name. The fetch itself (GitHub /
+    // GitLab calls, a new run) stays on the command budget.
+    "run_fetch_repos",
     // The editable settings and the paired devices; writes stay on the
     // command budget.
     "app_settings_get",
@@ -1188,6 +1211,20 @@ mod tests {
         for a in ["run_set_protected", "run_refetch", "runs_mark_all_seen", "runs_mark_unread", "runs_clear_all"] {
             assert!(!is_read_only_action(a), "{a} stays on the command budget");
         }
+    }
+
+    #[test]
+    fn run_fetch_actions_are_allow_listed_gated_and_budgeted() {
+        for a in RUN_FETCH_ACTIONS {
+            assert!(is_allowed_action(a), "{a} must be allow-listed");
+            assert!(!run_fetch_action_permitted(a, false), "{a} needs the run_actions flag");
+            assert!(run_fetch_action_permitted(a, true));
+        }
+        for a in ["list_runs", "run_refetch", "todo_list"] {
+            assert!(run_fetch_action_permitted(a, false), "{a} does not depend on the fetch");
+        }
+        assert!(is_read_only_action("run_fetch_repos"), "listing repos is browse traffic");
+        assert!(!is_read_only_action("run_fetch"), "a fetch stays on the command budget");
     }
 
     #[test]

@@ -285,6 +285,17 @@ pub async fn fetch_issue(
     issue_number: u64,
     github_account_id: Option<String>,
 ) -> Result<RunRecord, String> {
+    fetch_issue_inner(db.inner(), project_id, repo_id, issue_number, github_account_id).await
+}
+
+/// [`fetch_issue`] for callers holding the pool (Remote Control's `run_fetch`).
+pub async fn fetch_issue_inner(
+    db: &Db,
+    project_id: String,
+    repo_id: String,
+    issue_number: u64,
+    github_account_id: Option<String>,
+) -> Result<RunRecord, String> {
     use sqlx::Row;
 
     // Optional GitHub account to pin the run to (GitHub Mentions passes the
@@ -295,7 +306,7 @@ pub async fn fetch_issue(
     if let Some(account_id) = &github_account_id {
         let exists = sqlx::query("SELECT 1 FROM github_accounts WHERE id = ?")
             .bind(account_id)
-            .fetch_optional(db.inner())
+            .fetch_optional(db)
             .await
             .map_err(|e| e.to_string())?;
         if exists.is_none() {
@@ -305,19 +316,19 @@ pub async fn fetch_issue(
 
     let project_row = sqlx::query("SELECT path FROM projects WHERE id = ?")
         .bind(&project_id)
-        .fetch_one(db.inner())
+        .fetch_one(db)
         .await
         .map_err(|e| e.to_string())?;
     let project_path: String = project_row.get("path");
 
-    let repo = load_repo_identity(db.inner(), &repo_id).await?;
+    let repo = load_repo_identity(db, &repo_id).await?;
     let repo_slug = repo.slug();
 
     // Branch by provider (FR-005/BR-001). Both branches namespace the task dir
     // by repo_slug (BR-008/AC-10) so distinct repos never collide.
     let md = match repo.provider.as_str() {
         "gitlab" => {
-            let client = gitlab_client_for(db.inner(), &project_id, &repo).await?;
+            let client = gitlab_client_for(db, &project_id, &repo).await?;
             client.build_issue_markdown(issue_number).await?
         }
         _ => {
@@ -331,7 +342,7 @@ pub async fn fetch_issue(
                 .ok_or("Repo has no GitHub repo configured")?;
             let client = match &github_account_id {
                 Some(account_id) => github::client_for_account(account_id),
-                None => github::client_for_project(db.inner(), &project_id).await,
+                None => github::client_for_project(db, &project_id).await,
             }
             .map_err(|e| e.to_string())?;
             build_issue_markdown(&client, &owner, &gh_repo, issue_number).await?
@@ -351,7 +362,7 @@ pub async fn fetch_issue(
     let (ref_title, ref_author) = ref_meta(&md);
 
     // Use the global default engine (per-project engine has been removed).
-    let engine = crate::commands::settings::resolve_default_engine(db.inner()).await;
+    let engine = crate::commands::settings::resolve_default_engine(db).await;
 
     // Insert run record
     let run_id = Uuid::new_v4().to_string();
@@ -371,7 +382,7 @@ pub async fn fetch_issue(
     .bind(&ref_title)
     .bind(&ref_author)
     .bind(&github_account_id)
-    .execute(db.inner())
+    .execute(db)
     .await
     .map_err(|e| e.to_string())?;
 
@@ -637,8 +648,34 @@ async fn build_pr_markdown(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn fetch_pr(
     db: State<'_, Db>,
+    project_id: String,
+    repo_id: String,
+    pr_number: u64,
+    linked_issue: Option<u64>,
+    allow_missing_issue: Option<bool>,
+    title: Option<String>,
+    github_account_id: Option<String>,
+) -> Result<RunRecord, String> {
+    fetch_pr_inner(
+        db.inner(),
+        project_id,
+        repo_id,
+        pr_number,
+        linked_issue,
+        allow_missing_issue,
+        title,
+        github_account_id,
+    )
+    .await
+}
+
+/// [`fetch_pr`] for callers holding the pool (Remote Control's `run_fetch`).
+#[allow(clippy::too_many_arguments)]
+pub async fn fetch_pr_inner(
+    db: &Db,
     project_id: String,
     repo_id: String,
     pr_number: u64,
@@ -658,7 +695,7 @@ pub async fn fetch_pr(
     if let Some(account_id) = &github_account_id {
         let exists = sqlx::query("SELECT 1 FROM github_accounts WHERE id = ?")
             .bind(account_id)
-            .fetch_optional(db.inner())
+            .fetch_optional(db)
             .await
             .map_err(|e| e.to_string())?;
         if exists.is_none() {
@@ -668,12 +705,12 @@ pub async fn fetch_pr(
 
     let project_row = sqlx::query("SELECT path FROM projects WHERE id = ?")
         .bind(&project_id)
-        .fetch_one(db.inner())
+        .fetch_one(db)
         .await
         .map_err(|e| e.to_string())?;
     let project_path: String = project_row.get("path");
 
-    let repo = load_repo_identity(db.inner(), &repo_id).await?;
+    let repo = load_repo_identity(db, &repo_id).await?;
     let repo_slug = repo.slug();
 
     let allow_missing_issue = allow_missing_issue.unwrap_or(false);
@@ -692,7 +729,7 @@ pub async fn fetch_pr(
     // Branch by provider (FR-005/BR-001).
     let md = match repo.provider.as_str() {
         "gitlab" => {
-            let client = gitlab_client_for(db.inner(), &project_id, &repo).await?;
+            let client = gitlab_client_for(db, &project_id, &repo).await?;
             client
                 .build_mr_markdown(pr_number, linked_issue, allow_missing_issue, loc)
                 .await?
@@ -708,7 +745,7 @@ pub async fn fetch_pr(
                 .ok_or("Repo has no GitHub repo configured")?;
             let client = match &github_account_id {
                 Some(account_id) => github::client_for_account(account_id),
-                None => github::client_for_project(db.inner(), &project_id).await,
+                None => github::client_for_project(db, &project_id).await,
             }
             .map_err(|e| e.to_string())?;
             build_pr_markdown(
@@ -731,7 +768,7 @@ pub async fn fetch_pr(
     fs::write(&file_path, &md).map_err(|e| e.to_string())?;
     let (ref_title, ref_author) = ref_meta(&md);
 
-    let engine = crate::commands::settings::resolve_default_engine(db.inner()).await;
+    let engine = crate::commands::settings::resolve_default_engine(db).await;
 
     let run_id = Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
@@ -751,7 +788,7 @@ pub async fn fetch_pr(
     .bind(&github_account_id)
     .bind(&ref_title)
     .bind(&ref_author)
-    .execute(db.inner())
+    .execute(db)
     .await
     .map_err(|e| e.to_string())?;
 

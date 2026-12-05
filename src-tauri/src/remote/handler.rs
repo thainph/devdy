@@ -486,6 +486,13 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         return;
     }
 
+    // Gate 3d'': Fetch Issue / PR under the same flag.
+    if !crate::remote::command::run_fetch_action_permitted(action, ctx.run_actions) {
+        reject(ctx, action, None, RejectReason::NotAllowed).await;
+        command_ack(ctx, &cmd, false, Some(RejectReason::NotAllowed.as_str())).await;
+        return;
+    }
+
     // Gate 3g: GitHub mention actions only for a Controller that negotiated them.
     if !mention_action_permitted(action, ctx.mentions) {
         reject(ctx, action, None, RejectReason::NotAllowed).await;
@@ -565,6 +572,10 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
     }
     if crate::remote::command::is_run_menu_action(action) {
         crate::remote::run_menu::handle(ctx, &cmd).await;
+        return;
+    }
+    if crate::remote::command::is_run_fetch_action(action) {
+        crate::remote::run_fetch::handle(ctx, &cmd).await;
         return;
     }
     if is_mention_action(action) {
