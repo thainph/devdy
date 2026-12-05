@@ -32,7 +32,8 @@ test('parseFocusSettings defaults and filters', () => {
   assert.deepEqual(s.notify_kinds, { morning: false })
   assert.equal(s.notify_enabled, true)
   assert.equal(s.morning_time, '09:00')
-  assert.equal(s.calendar_account_id, null)
+  // Settings an older Host still sends are dropped.
+  assert.equal('ai_engine' in parseFocusSettings({ work_start: '08:00', work_end: '17:00', work_days: [1], ai_engine: 'x' }), false)
   assert.equal(parseFocusSettings({ work_start: '08:00' }), null)
 })
 
@@ -47,10 +48,4 @@ test('normalise / validate settings', () => {
   assert.equal(focusSettingsError({ ...DEFAULT_FOCUS_SETTINGS, morning_time: '' }), 'morning')
   assert.deepEqual(toggleWorkDay([1, 3], 2), [1, 2, 3])
   assert.deepEqual(toggleWorkDay([1, 2, 3], 2), [1, 3])
-})
-
-test('phoneSettings drops the desktop-only keys', async () => {
-  const { phoneSettings } = await import('../remoteFocus.ts')
-  const out = phoneSettings({ work_start: '08:00', ai_engine: 'codex', ai_model: 'x', calendar_account_id: 'a', calendar_ids: ['c'] })
-  assert.deepEqual(out, { work_start: '08:00' })
 })

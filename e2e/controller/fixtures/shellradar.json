@@ -620,12 +620,7 @@
           "notify_enabled": true,
           "notify_kinds": {
             "morning": false
-          },
-          "calendar_account_id": null,
-          "calendar_ids": [],
-          "calibration_enabled": false,
-          "ai_engine": "",
-          "ai_model": ""
+          }
         }
       }
     ]

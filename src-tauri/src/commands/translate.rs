@@ -855,8 +855,9 @@ pub async fn submit_prompt(
 }
 
 /// [`submit_prompt`] with the engine / model swapped for `engine` / `model`
-/// (Focus AI settings; empty = the translate ones). A new engine without a
-/// model uses that engine's default.
+/// (the global AI defaults, `settings::resolve_default_engine_model`). Given an
+/// engine, `model` is used as is: empty = that engine's default, never the
+/// translate model. An empty engine keeps the translate ones.
 pub async fn submit_prompt_as(
     app: &AppHandle,
     db: &Db,
@@ -869,11 +870,10 @@ pub async fn submit_prompt_as(
         return Err(ERR_NOTHING_TO_TRANSLATE.to_string());
     }
     let mut settings = load_settings(db).await?;
-    if !engine.trim().is_empty() && !engine.trim().eq_ignore_ascii_case(settings.engine.trim()) {
+    if !engine.trim().is_empty() {
         settings.engine = engine.trim().to_ascii_lowercase();
-        settings.model = String::new();
-    }
-    if !model.trim().is_empty() {
+        settings.model = model.trim().to_string();
+    } else if !model.trim().is_empty() {
         settings.model = model.trim().to_string();
     }
     submit_with(app, state, &settings, prompt, true).await

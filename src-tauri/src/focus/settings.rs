@@ -10,7 +10,6 @@ use std::collections::HashMap;
 
 pub const PREFIX: &str = "focus.";
 
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NotifyKinds {
@@ -48,12 +47,6 @@ pub struct FocusSettings {
     pub morning_time: String,
     pub notify_enabled: bool,
     pub notify_kinds: NotifyKinds,
-    pub calendar_account_id: Option<String>,
-    pub calendar_ids: Vec<String>,
-    pub calibration_enabled: bool,
-    /// Empty = the translate engine / model.
-    pub ai_engine: String,
-    pub ai_model: String,
 }
 
 impl Default for FocusSettings {
@@ -65,11 +58,6 @@ impl Default for FocusSettings {
             morning_time: "09:00".into(),
             notify_enabled: true,
             notify_kinds: NotifyKinds::default(),
-            calendar_account_id: None,
-            calendar_ids: Vec::new(),
-            calibration_enabled: true,
-            ai_engine: String::new(),
-            ai_model: String::new(),
         }
     }
 }
@@ -98,13 +86,6 @@ impl FocusSettings {
         if self.work_days.is_empty() || self.work_days.iter().any(|d| !(1..=7).contains(d)) {
             return Err("work_days must list weekdays 1 (Monday) to 7 (Sunday)".into());
         }
-        self.calendar_account_id = self
-            .calendar_account_id
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        self.calendar_ids.retain(|s| !s.trim().is_empty());
-        self.ai_engine = self.ai_engine.trim().into();
-        self.ai_model = self.ai_model.trim().into();
         Ok(self)
     }
 
@@ -152,15 +133,6 @@ impl FocusSettings {
         if let Some(v) = json(get("notify_kinds")) {
             s.notify_kinds = v;
         }
-        s.calendar_account_id = get("calendar_account_id")
-            .filter(|v| !v.is_empty())
-            .map(Into::into);
-        if let Some(v) = json(get("calendar_ids")) {
-            s.calendar_ids = v;
-        }
-        s.calibration_enabled = bool_of("calibration_enabled", true);
-        s.ai_engine = get("ai_engine").unwrap_or("").into();
-        s.ai_model = get("ai_model").unwrap_or("").into();
         s
     }
 
@@ -174,14 +146,6 @@ impl FocusSettings {
             ("morning_time", self.morning_time.clone()),
             ("notify_enabled", b(self.notify_enabled)),
             ("notify_kinds", j(serde_json::json!(self.notify_kinds))),
-            (
-                "calendar_account_id",
-                self.calendar_account_id.clone().unwrap_or_default(),
-            ),
-            ("calendar_ids", j(serde_json::json!(self.calendar_ids))),
-            ("calibration_enabled", b(self.calibration_enabled)),
-            ("ai_engine", self.ai_engine.clone()),
-            ("ai_model", self.ai_model.clone()),
         ]
         .into_iter()
         .map(|(k, v)| (format!("{PREFIX}{k}"), v))
@@ -224,7 +188,7 @@ mod tests {
     fn defaults_and_work_hours() {
         let s = FocusSettings::default();
         assert_eq!(s.work_hours(), WorkHours::default());
-        assert!(s.notify_kinds.overdue && s.calibration_enabled && s.notify_enabled);
+        assert!(s.notify_kinds.overdue && s.notify_enabled);
         assert_eq!(FocusSettings::from_rows(&HashMap::new()), s);
     }
 
@@ -233,19 +197,16 @@ mod tests {
         let mut s = FocusSettings {
             work_start: "08:30".into(),
             work_days: vec![1, 2, 3, 4, 5, 6],
-            calendar_account_id: Some("acc".into()),
-            calendar_ids: vec!["primary".into()],
-            calibration_enabled: false,
+            notify_enabled: false,
             ..Default::default()
         };
         s.notify_kinds.morning = false;
         let rows: HashMap<String, String> = s.to_rows().into_iter().collect();
         assert!(rows.keys().all(|k| k.starts_with(PREFIX)));
-        // Backups carry every key but the per-machine calendar choice.
+        // Backups carry every key.
         use crate::commands::settings::PORTABLE_SETTING_KEYS;
         for k in rows.keys() {
-            let portable = PORTABLE_SETTING_KEYS.contains(&k.as_str());
-            assert_eq!(portable, !k.starts_with("focus.calendar_"), "{k}");
+            assert!(PORTABLE_SETTING_KEYS.contains(&k.as_str()), "{k}");
         }
         assert_eq!(FocusSettings::from_rows(&rows), s);
         let bad: HashMap<String, String> = [
@@ -270,11 +231,11 @@ mod tests {
         assert!(ok(FocusSettings { morning_time: "9:00".into(), ..Default::default() }).is_err());
         let v = ok(FocusSettings {
             work_days: vec![3, 1, 1],
-            calendar_account_id: Some("  ".into()),
+            work_start: " 08:00".into(),
             ..Default::default()
         })
         .unwrap();
         assert_eq!(v.work_days, vec![1, 3]);
-        assert_eq!(v.calendar_account_id, None);
+        assert_eq!(v.work_start, "08:00");
     }
 }

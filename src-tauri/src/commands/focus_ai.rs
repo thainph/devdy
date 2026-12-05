@@ -15,7 +15,6 @@ use crate::db::Db;
 use crate::focus::ai::{self, SourceCtx};
 use crate::focus::ai_util::AiEngine;
 use crate::focus::github::{GithubFetch, OctoGithub};
-use crate::focus::settings::{self as focus_settings, FocusSettings};
 use crate::focus::source_content::{github_content, slack_content, SlackMsg};
 use crate::runs::RunRegistry;
 use async_trait::async_trait;
@@ -135,14 +134,17 @@ impl AiEngine for FocusEngine {
     }
 }
 
-fn engine_for(app: &AppHandle, db: &Db, state: &FocusAiState, s: &FocusSettings) -> FocusEngine {
+/// A Focus AI engine on the global AI defaults (the engine and model a new
+/// session would get).
+async fn engine_for(app: &AppHandle, db: &Db, state: &FocusAiState) -> FocusEngine {
+    let (engine, model) = crate::commands::settings::resolve_default_engine_model(db).await;
     FocusEngine {
         app: app.clone(),
         db: db.clone(),
         state: state.translate.clone(),
         turn: TurnSlot::default(),
-        engine: s.ai_engine.clone(),
-        model: s.ai_model.clone(),
+        engine,
+        model,
     }
 }
 
@@ -402,8 +404,7 @@ pub async fn suggest_inner(
     request_id: Option<String>,
 ) -> Result<ai::Suggestion, String> {
     let db = db.clone();
-    let settings = focus_settings::load(&db).await?;
-    let engine = engine_for(app, &db, state, &settings);
+    let engine = engine_for(app, &db, state).await;
     let key = format!("suggest:{}", source_url.trim());
     let turn = engine.turn.clone();
     run_request(state, key, request_id, turn, async move {

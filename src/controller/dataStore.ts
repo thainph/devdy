@@ -14,7 +14,7 @@
  */
 import { reactive } from 'vue'
 import type { FocusSettings } from '@/lib/focus'
-import { focusErrorCode, phoneSettings } from '../lib/remoteFocus.ts'
+import { focusErrorCode } from '../lib/remoteFocus.ts'
 import { isRetryableSendFailure, overlayDone, planDoneRetries, shouldSendDone } from '../lib/remoteTodoUndo.ts'
 import type { CommandAckHandler } from './connection'
 import {
@@ -293,7 +293,7 @@ export function createDataStore(send: SendCommand, describeError: (reason: strin
 
   /** Save the settings; the Host answers with them normalised. */
   async function saveSettings(settings: FocusSettings): Promise<WriteOutcome> {
-    return writeAck(focusSettingsSetCmd(phoneSettings(settings)))
+    return writeAck(focusSettingsSetCmd(settings))
   }
 
   // ---- notes ----

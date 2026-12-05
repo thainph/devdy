@@ -129,26 +129,10 @@ export interface FocusItem {
   estimate_missing: boolean
 }
 
-export interface BusyBlock {
-  start: string
-  end: string
-  title?: string
-}
-
-export interface FocusCapacity {
-  need_min: number
-  free_min: number
-  busy: BusyBlock[]
-}
-
 export interface FocusCalibration {
-  /** Applied to estimates (1.0 when calibration is off). */
+  /** Applied to estimates (BR-10; 1.0 until there are enough samples). */
   factor: number
   samples: number
-  /** Settings switch (BR-10). */
-  enabled: boolean
-  /** The factor computed from history, whether applied or not. */
-  measured: number
 }
 
 export interface FocusBoard {
@@ -156,10 +140,6 @@ export interface FocusBoard {
   items: FocusItem[]
   /** Ids of "Làm ngay" (at most 3), in order. */
   top: string[]
-  /** Today's load against Google Calendar (BR-08); null when unavailable. */
-  capacity: FocusCapacity | null
-  /** Why `capacity` is null: `no_account`, `loading`, else a Calendar error. */
-  capacity_error?: string | null
   calibration: FocusCalibration
 }
 
@@ -171,12 +151,6 @@ export interface FocusSettings {
   morning_time: string
   notify_enabled: boolean
   notify_kinds: Record<string, boolean>
-  calendar_account_id: string | null
-  calendar_ids: string[]
-  calibration_enabled: boolean
-  /** '' = follow the translate engine / model. */
-  ai_engine: string
-  ai_model: string
 }
 
 export const DEFAULT_FOCUS_SETTINGS: FocusSettings = {
@@ -186,11 +160,6 @@ export const DEFAULT_FOCUS_SETTINGS: FocusSettings = {
   morning_time: '09:00',
   notify_enabled: true,
   notify_kinds: {},
-  calendar_account_id: null,
-  calendar_ids: [],
-  calibration_enabled: true,
-  ai_engine: '',
-  ai_model: '',
 }
 
 /** Emitted by the backend after every Focus write. */

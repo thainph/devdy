@@ -2,9 +2,7 @@
 // Settings → "Working hours & reminders" (docs/focus-board-spec.md §5.2):
 // working hours (deadlines without a time fall due at the end of the working
 // day, BR-03) and reminders (§3.4: master switch, per-kind switches, morning
-// summary time). The other settings (Calendar, calibration, AI) are no longer
-// shown since the board became the lateness view; they are kept as loaded and
-// saved back untouched.
+// summary time).
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Bell, Target } from 'lucide-vue-next'
@@ -28,7 +26,6 @@ function normalised(s: FocusSettings): FocusSettings {
   return {
     ...s,
     work_days: [...s.work_days],
-    calendar_ids: [...s.calendar_ids],
     notify_kinds: notifyKindsOf(s.notify_kinds),
   }
 }

@@ -2,9 +2,8 @@
 /**
  * Setting → Working hours & reminders on the phone (mirrors the desktop's
  * Settings section): working hours and days, the morning summary time and
- * reminders on / off and per kind. The other settings (AI engine, Google
- * Calendar, calibration) are no longer shown: they are kept as loaded and saved
- * back untouched. The Host validates and answers with the stored settings.
+ * reminders on / off and per kind. The Host validates and answers with the
+ * stored settings.
  *
  * A full-height screen like the todo editor (P8): Save sits in the header, the
  * screen follows the visual viewport, and Back with unsaved edits asks first.
