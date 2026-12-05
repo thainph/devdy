@@ -198,7 +198,7 @@ fn sql_error_kind(e: &sqlx::Error) -> &'static str {
     }
 }
 
-fn round1(x: f64) -> f64 {
+pub(crate) fn round1(x: f64) -> f64 {
     (x * 10.0).round() / 10.0
 }
 
@@ -238,6 +238,12 @@ struct ProcSummary {
     orphan_count: usize,
     /// run id → (cpu %, rss KiB) of its live process tree.
     per_run: HashMap<String, (f64, u64)>,
+}
+
+/// run id → (cpu %, rss KiB) of each active run's live process tree, as the
+/// snapshot's `runs[].cpuPercent` / `rssKb` (the Remote Dashboard reuses it).
+pub fn per_run_usage(views: &[crate::procs::EntryView]) -> HashMap<String, (f64, u64)> {
+    summarize_procs(views).per_run
 }
 
 fn summarize_procs(views: &[crate::procs::EntryView]) -> ProcSummary {

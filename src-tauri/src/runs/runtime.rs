@@ -114,6 +114,9 @@ pub struct RunActivity {
     /// when nothing is open (Codex reports its tools only once they finished).
     last_tool: Option<OpenTool>,
     pub context_tokens: Option<u64>,
+    /// The model the stream reports on `system.init` (without its `[1m]`
+    /// context variant): with the run's selection, it decides the context window.
+    pub model: Option<String>,
     /// A per-message assistant usage set `context_tokens` (the turn total of a
     /// `result` is then no longer used as a fallback).
     saw_message_usage: bool,
@@ -209,6 +212,11 @@ impl RunActivity {
                             self.open_tools.retain(|t| t.id != id);
                         }
                     }
+                }
+            }
+            "system" if str_of(v, "subtype") == Some("init") => {
+                if let Some(m) = str_of(v, "model").filter(|m| !m.trim().is_empty()) {
+                    self.model = Some(truncate(m, 80));
                 }
             }
             "system" if str_of(v, "subtype") == Some("compact_boundary") => {
@@ -1154,6 +1162,16 @@ mod tests {
         assert_eq!(a.context_tokens, Some(0));
         a.observe(&msg(1, 3_000, 0), at(0, 5));
         assert_eq!(a.context_tokens, Some(4_000));
+    }
+
+    #[test]
+    fn model_comes_from_system_init() {
+        let mut a = RunActivity::new("claude");
+        assert_eq!(a.model, None);
+        a.observe(&json!({"type": "system", "subtype": "init", "model": ""}), at(0, 0));
+        assert_eq!(a.model, None);
+        a.observe(&json!({"type": "system", "subtype": "init", "model": "claude-opus-4-8"}), at(0, 1));
+        assert_eq!(a.model.as_deref(), Some("claude-opus-4-8"));
     }
 
     #[test]

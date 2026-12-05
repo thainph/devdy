@@ -12,7 +12,7 @@
 
 use crate::remote::command::RejectReason;
 use crate::remote::handler::{accept, command_ack, command_ack_count, reject, send_payload, HandlerCtx};
-use crate::remote::protocol::{CmdPayload, RunNowInfo, RunNowTool, StreamPayload};
+use crate::remote::protocol::{CmdPayload, RunMetricsInfo, RunNowInfo, RunNowTool, StreamPayload};
 use crate::runs::RunRegistry;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -70,6 +70,68 @@ fn run_now(run_id: String, a: &crate::runs::runtime::RunActivity) -> RunNowInfo 
         current_tool: a.current_tool().map(tool),
         last_tool: a.last_tool().map(tool),
         last_event_at: a.last_event_at.map(|t| t.to_rfc3339()),
+    }
+}
+
+/// Each live run's CPU / RAM and context use, as the desktop Dashboard shows
+/// them ([`crate::remote::protocol::FEATURE_RUN_METRICS`]). `usage` is the
+/// per-run process totals of the Host's existing process sampling (no `ps`
+/// here); the context limit is the desktop's: the stream's model with the
+/// run's selected `[1m]` variant, or the user's override.
+pub async fn live_metrics(
+    registry: &RunRegistry,
+    db: &crate::db::Db,
+    usage: &std::collections::HashMap<String, (f64, u64)>,
+) -> Vec<RunMetricsInfo> {
+    let mut ids: Vec<String> = registry.lock().await.keys().cloned().collect();
+    if ids.is_empty() {
+        return vec![];
+    }
+    ids.sort();
+    let selected = selected_models(db, &ids).await;
+    let override_limit = sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'context_limit_override'")
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|v| crate::runs::context_limit::parse_override(&v));
+    ids.into_iter()
+        .map(|id| {
+            let a = crate::runs::runtime::get(&id).unwrap_or_default();
+            let model = selected.get(&id).map(String::as_str);
+            let res = usage.get(&id).copied();
+            run_metrics(id, &a, model, res, override_limit)
+        })
+        .collect()
+}
+
+/// The model each run was started with (`runs.model`, may carry `[1m]`).
+async fn selected_models(db: &crate::db::Db, ids: &[String]) -> std::collections::HashMap<String, String> {
+    let marks = vec!["?"; ids.len()].join(",");
+    let sql = format!("SELECT id, model FROM runs WHERE id IN ({marks}) AND model IS NOT NULL");
+    let mut q = sqlx::query_as::<_, (String, String)>(&sql);
+    for id in ids {
+        q = q.bind(id);
+    }
+    q.fetch_all(db).await.map(|rows| rows.into_iter().collect()).unwrap_or_default()
+}
+
+fn run_metrics(
+    run_id: String,
+    a: &crate::runs::runtime::RunActivity,
+    selected_model: Option<&str>,
+    usage: Option<(f64, u64)>,
+    override_limit: Option<u64>,
+) -> RunMetricsInfo {
+    use crate::runs::context_limit::{merge_context_model, resolve_context_limit};
+    let (cpu, rss_kb) = usage.unwrap_or((0.0, 0));
+    let model = merge_context_model(a.model.as_deref(), selected_model);
+    RunMetricsInfo {
+        run_id,
+        cpu: crate::runs::runtime_snapshot::round1(cpu),
+        rss_bytes: rss_kb.saturating_mul(1024),
+        context_used: a.context_tokens,
+        context_limit: Some(resolve_context_limit(model.as_deref(), override_limit)),
     }
 }
 
@@ -393,6 +455,27 @@ mod tests {
         assert_eq!(run_web_url("review_pr", Some("github"), None, Some(1)), None);
         assert_eq!(run_web_url("review_pr", Some("github"), Some(" "), Some(1)), None);
         assert_eq!(run_web_url("review_pr", Some("github"), Some("o/r"), None), None);
+    }
+
+    #[test]
+    fn run_metrics_are_numbers_with_the_desktop_context_limit() {
+        let mut a = crate::runs::runtime::RunActivity::new("claude");
+        a.observe(&serde_json::json!({"type": "system", "subtype": "init", "model": "claude-opus-4-8"}), chrono::Utc::now());
+        a.observe(
+            &serde_json::json!({"type": "assistant", "message": {"content": [], "usage": {"input_tokens": 10, "cache_read_input_tokens": 49_990}}}),
+            chrono::Utc::now(),
+        );
+        let m = run_metrics("r".into(), &a, Some("opus[1m]"), Some((12.345, 2048)), None);
+        assert_eq!(
+            serde_json::to_value(&m).unwrap(),
+            serde_json::json!({"run_id": "r", "cpu": 12.3, "rss_bytes": 2048 * 1024, "context_used": 50_000, "context_limit": 1_000_000})
+        );
+        // No process sample, no usage yet, the user's override.
+        let m = run_metrics("r2".into(), &crate::runs::runtime::RunActivity::new("codex"), None, None, Some(400_000));
+        assert_eq!(
+            serde_json::to_value(&m).unwrap(),
+            serde_json::json!({"run_id": "r2", "cpu": 0.0, "rss_bytes": 0, "context_limit": 400_000})
+        );
     }
 
     #[test]

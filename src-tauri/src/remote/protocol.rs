@@ -708,6 +708,11 @@ pub enum StreamPayload {
         /// activity. Absent from older hosts.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         run_now: Vec<RunNowInfo>,
+        /// Each live run's CPU / RAM (summed over its process tree) and
+        /// context use — the desktop Dashboard's session gauges
+        /// ([`FEATURE_RUN_METRICS`]). Numbers only. Absent from older hosts.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        run_metrics: Vec<RunMetricsInfo>,
     },
 
     // ---- PR inbox ([`FEATURE_PR`]) ----
@@ -1063,6 +1068,25 @@ pub struct RunNowInfo {
     /// RFC 3339 time of the run's last stream event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_event_at: Option<String>,
+}
+
+/// One live run's resource use and context window in a
+/// [`StreamPayload::ProcessList`] ([`FEATURE_RUN_METRICS`]): numbers only, as
+/// the desktop's runtime snapshot computes them.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RunMetricsInfo {
+    pub run_id: String,
+    /// CPU % summed over the run's live process tree (0 when unknown).
+    pub cpu: f64,
+    /// Resident memory in bytes summed over the run's process tree.
+    pub rss_bytes: u64,
+    /// Tokens in the context window now (0 = just compacted); None before
+    /// any usage was seen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_used: Option<u64>,
+    /// The run's context-window limit (model table + the user's override).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_limit: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1703,6 +1727,11 @@ pub const FEATURE_DASHBOARD: &str = "dashboard";
 /// keeps the flat list (conductors only show their `worker_count`).
 pub const FEATURE_RUN_LIST_WORKERS: &str = "run_list_workers";
 
+/// What this Host advertises (no client flag needed) when its `process_list`
+/// frame carries `run_metrics` (each live run's CPU, RAM and context use).
+/// Without it the web Dashboard's session rows keep no gauges.
+pub const FEATURE_RUN_METRICS: &str = "run_metrics";
+
 /// Feature flag: the Host exposes the background-process list and accepts
 /// `kill_process` (`list_processes`, `kill_process`). Without it those actions
 /// are refused.
@@ -1839,7 +1868,7 @@ pub const FEATURE_RUN_FETCH: &str = "run_fetch";
 /// over-budget override, a session's linked items, file uploads, a tool
 /// call's full output, project administration, Fetch Issue / PR, the
 /// Skills & Rules library, the MCP servers and the Dashboard's worker tree.
-pub const HOST_FEATURES: [&str; 41] = [
+pub const HOST_FEATURES: [&str; 42] = [
     "data",
     "inbox",
     "remember",
@@ -1881,6 +1910,7 @@ pub const HOST_FEATURES: [&str; 41] = [
     FEATURE_SKILLS_RULES,
     FEATURE_MCP_ADMIN,
     FEATURE_RUN_LIST_WORKERS,
+    FEATURE_RUN_METRICS,
 ];
 
 /// What this Host advertises (under the client's `data` flag) when it serves
@@ -2485,7 +2515,8 @@ mod tests {
                 "run_fetch",
                 "skills_rules",
                 "mcp_admin",
-                "run_list_workers"
+                "run_list_workers",
+                "run_metrics"
             ])
         );
     }

@@ -80,6 +80,7 @@ async fn send_snapshot(ctx: &HandlerCtx) {
                 ),
                 activity: crate::remote::run_menu::live_activity(&ctx.registry).await,
                 run_now: crate::remote::run_menu::live_now(&ctx.registry).await,
+                run_metrics: crate::remote::run_menu::live_metrics(&ctx.registry, &ctx.db, &Default::default()).await,
             },
         )
         .await;
@@ -87,6 +88,8 @@ async fn send_snapshot(ctx: &HandlerCtx) {
     };
     let snap =
         crate::procs::commands::snapshot(&ctx.app, tracker.inner(), &ctx.db).await;
+    // Per-run totals from the sample just taken (no extra `ps`).
+    let run_usage = crate::runs::runtime_snapshot::per_run_usage(&tracker.view());
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -159,6 +162,7 @@ async fn send_snapshot(ctx: &HandlerCtx) {
             ),
             activity: crate::remote::run_menu::live_activity(&ctx.registry).await,
             run_now: crate::remote::run_menu::live_now(&ctx.registry).await,
+            run_metrics: crate::remote::run_menu::live_metrics(&ctx.registry, &ctx.db, &run_usage).await,
         },
     )
     .await;
@@ -469,6 +473,37 @@ mod tests {
         assert!(!crate::procs::ProcKind::Run.is_infra());
     }
 
+    // ── run_metrics in process_list frame ────────────────────────────────────
+
+    #[test]
+    fn process_list_frame_carries_run_metrics_only_when_present() {
+        use crate::remote::protocol::{RunMetricsInfo, StreamPayload};
+        let frame = |run_metrics| StreamPayload::ProcessList {
+            entries: vec![],
+            cpu_history: vec![],
+            rss_history: vec![],
+            sys_mem_total: None,
+            sys_cpu_count: None,
+            activity: vec![],
+            run_now: vec![],
+            run_metrics,
+        };
+        let j = serde_json::to_value(frame(vec![])).unwrap();
+        assert!(j.get("run_metrics").is_none());
+        let j = serde_json::to_value(frame(vec![RunMetricsInfo {
+            run_id: "r1".into(),
+            cpu: 4.5,
+            rss_bytes: 1_048_576,
+            context_used: Some(1_000),
+            context_limit: Some(200_000),
+        }]))
+        .unwrap();
+        assert_eq!(
+            j["run_metrics"],
+            serde_json::json!([{"run_id": "r1", "cpu": 4.5, "rss_bytes": 1_048_576, "context_used": 1_000, "context_limit": 200_000}])
+        );
+    }
+
     // ── G8: sys_mem_total in process_list frame ──────────────────────────────
 
     #[test]
@@ -482,6 +517,7 @@ mod tests {
             sys_cpu_count: None,
             activity: vec![],
             run_now: vec![],
+            run_metrics: vec![],
         };
         let j = serde_json::to_value(&payload).unwrap();
         assert_eq!(j["kind"], "process_list");
@@ -499,6 +535,7 @@ mod tests {
             sys_cpu_count: None,
             activity: vec![],
             run_now: vec![],
+            run_metrics: vec![],
         };
         let j = serde_json::to_value(&payload).unwrap();
         assert_eq!(j["kind"], "process_list");
@@ -517,6 +554,7 @@ mod tests {
             sys_cpu_count: Some(8),
             activity: vec![],
             run_now: vec![],
+            run_metrics: vec![],
         };
         let j = serde_json::to_value(&payload).unwrap();
         assert_eq!(j["kind"], "process_list");
@@ -534,6 +572,7 @@ mod tests {
             sys_cpu_count: None,
             activity: vec![],
             run_now: vec![],
+            run_metrics: vec![],
         };
         let j = serde_json::to_value(&payload).unwrap();
         assert_eq!(j["kind"], "process_list");
