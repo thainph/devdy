@@ -405,6 +405,7 @@ pub async fn add_google_account(
     client_id: Option<String>,
     client_secret: Option<String>,
 ) -> Result<GoogleAccount, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let label = label.trim().to_string();
     if label.is_empty() {
         return Err("A label is required.".into());
@@ -485,6 +486,7 @@ pub async fn validate_google_account(
     db: State<'_, Db>,
     id: String,
 ) -> Result<GoogleValidation, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let refresh_token =
         secrets::get_google_account_token(&id).ok_or_else(|| GOOGLE_LOGIN_REQUIRED.to_string())?;
     let (client_id, client_secret) = match secrets::get_google_client() {
@@ -586,6 +588,7 @@ pub async fn reauth_google_account(
     db: State<'_, Db>,
     id: String,
 ) -> Result<GoogleAccount, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let row = sqlx::query("SELECT id, label, email, scope, is_default, created_at FROM google_accounts WHERE id = ?")
         .bind(&id)
         .fetch_optional(db.inner())
@@ -631,10 +634,18 @@ pub async fn reauth_google_account(
 /// oldest remaining account is promoted to default.
 #[tauri::command]
 pub async fn delete_google_account(db: State<'_, Db>, id: String) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     delete_google_account_inner(db.inner(), &id).await
 }
 
 pub async fn delete_google_account_inner(db: &Db, id: &str) -> Result<(), String> {
+    let _ = secrets::delete_google_account_token(id);
+    delete_google_account_rows(db, id).await
+}
+
+/// [`delete_google_account_inner`] without the Keychain part (a device sync removes the token
+/// itself, by compare-and-swap).
+pub(crate) async fn delete_google_account_rows(db: &Db, id: &str) -> Result<(), String> {
     let was_default: Option<i64> =
         sqlx::query_scalar("SELECT is_default FROM google_accounts WHERE id = ?")
             .bind(id)
@@ -642,7 +653,6 @@ pub async fn delete_google_account_inner(db: &Db, id: &str) -> Result<(), String
             .await
             .map_err(|e| e.to_string())?;
 
-    let _ = secrets::delete_google_account_token(id);
     sqlx::query("DELETE FROM google_accounts WHERE id = ?")
         .bind(id)
         .execute(db)
@@ -673,6 +683,7 @@ pub async fn rename_google_account(
     id: String,
     label: String,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let label = label.trim().to_string();
     if label.is_empty() {
         return Err("A label is required.".into());
@@ -695,6 +706,7 @@ pub async fn rename_google_account(
 /// Mark one account as the default (used when a tool call omits `account`).
 #[tauri::command]
 pub async fn set_default_google_account(db: State<'_, Db>, id: String) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     sqlx::query("UPDATE google_accounts SET is_default = 0")
         .execute(db.inner())
         .await
@@ -719,6 +731,7 @@ pub async fn google_client_status() -> Result<GoogleClientStatus, String> {
 /// can't be refreshed without the client).
 #[tauri::command]
 pub async fn google_forget_client(db: State<'_, Db>) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     sqlx::query("DELETE FROM google_accounts")
         .execute(db.inner())
         .await

@@ -207,6 +207,7 @@ pub async fn create_aws_account(
     db: State<'_, Db>,
     payload: CreateAwsAccountPayload,
 ) -> Result<AwsAccount, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let label = clean_required(&payload.label, "label")?;
     let region = normalize_region(payload.region);
     let tags = clean_optional(payload.tags);
@@ -244,6 +245,7 @@ pub async fn update_aws_account(
     db: State<'_, Db>,
     payload: UpdateAwsAccountPayload,
 ) -> Result<AwsAccount, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let current = fetch_account(db.inner(), &payload.id).await?;
     let label = clean_required(&payload.label, "label")?;
     let region = normalize_region(payload.region);
@@ -305,6 +307,7 @@ pub async fn delete_aws_account(
     db: State<'_, Db>,
     id: String,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     delete_aws_account_inner(app.path().app_data_dir().ok().as_deref(), db.inner(), &id).await
 }
 
@@ -315,6 +318,15 @@ pub async fn delete_aws_account_inner(
     id: &str,
 ) -> Result<(), String> {
     let _ = secrets::delete_aws_secret(id);
+    delete_aws_account_rows(app_data_dir, db, id).await
+}
+
+/// [`delete_aws_account_inner`] without the Keychain part (device sync tests run without it).
+pub(crate) async fn delete_aws_account_rows(
+    app_data_dir: Option<&std::path::Path>,
+    db: &Db,
+    id: &str,
+) -> Result<(), String> {
     // Capture the projects using this account as their default before we NULL
     // the link: their sandboxes follow the new default (or are removed).
     let affected: Vec<String> =
@@ -346,6 +358,7 @@ pub async fn delete_aws_account_inner(
 
 #[tauri::command]
 pub async fn validate_aws_account(db: State<'_, Db>, id: String) -> Result<AwsValidation, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let account = fetch_account(db.inner(), &id).await?;
     let profile_name = account
         .profile_name
@@ -393,6 +406,7 @@ pub async fn set_project_aws_account(
     project_id: String,
     account_id: Option<String>,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     super::project_git_accounts::set_default(
         db.inner(),
         super::project_git_accounts::AWS,

@@ -127,6 +127,7 @@ pub async fn save_github_board(
     title: String,
     field_mappings: String,
 ) -> Result<GithubBoard, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let url = url.trim();
     if url.is_empty() {
         return Err("Board URL is required.".to_string());
@@ -140,6 +141,7 @@ pub async fn save_github_board(
 /// Remove a board; projects that had it enabled lose it (ON DELETE SET NULL).
 #[tauri::command]
 pub async fn delete_github_board(app: AppHandle, db: State<'_, Db>, id: String) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     sqlx::query("DELETE FROM github_boards WHERE id = ?")
         .bind(&id)
         .execute(db.inner())
@@ -157,6 +159,7 @@ pub async fn set_project_github_board(
     project_id: String,
     board_id: Option<String>,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     set_project_github_board_inner(&app, db.inner(), &project_id, board_id.as_deref()).await
 }
 

@@ -37,6 +37,7 @@ pub fn emit_todos_changed(app: &AppHandle) {
 /// move the todo to `doing`. Bookkeeping only — failures are logged, not raised,
 /// since the session is already running.
 pub async fn start_todo_for_run(app: &AppHandle, db: &Db, todo_id: &str, run_id: &str) {
+    let _sync = crate::sync_freeze::shared_wait().await;
     if let Err(e) = item_links::link(db, ItemKind::Todo, todo_id, run_id, "created_from_item").await {
         tracing::warn!(event = "todo_run_link_failed", run_id, error = %String::from(e));
     }
@@ -59,6 +60,7 @@ pub async fn start_todo_for_run(app: &AppHandle, db: &Db, todo_id: &str, run_id:
 /// A session started by [`start_todo_for_run`] never ran: drop the link and put
 /// the todo back to `todo` (unless something else moved it meanwhile).
 pub async fn undo_todo_start(app: &AppHandle, db: &Db, todo_id: &str, run_id: &str) {
+    let _sync = crate::sync_freeze::shared_wait().await;
     let _ = sqlx::query("DELETE FROM todo_runs WHERE todo_id = ? AND run_id = ?")
         .bind(todo_id)
         .bind(run_id)
@@ -77,6 +79,7 @@ pub async fn undo_todo_start(app: &AppHandle, db: &Db, todo_id: &str, run_id: &s
 /// (its result — or its failure — waits for the user). Done todos and todos the
 /// user moved elsewhere are left alone.
 pub async fn sync_todo_with_run(app: &AppHandle, db: &Db, run_id: &str, turn_running: bool) {
+    let _sync = crate::sync_freeze::shared_wait().await;
     let (to, from) = if turn_running { ("doing", "waiting") } else { ("waiting", "doing") };
     let changed = sqlx::query(
         "UPDATE todos SET status = ?, updated_at = ? \

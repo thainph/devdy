@@ -314,6 +314,8 @@ pub enum Phase {
     Connecting,
     Auth,
     Downloading,
+    /// Comparing the pulled data with this machine (local only, never on the wire).
+    Analyzing,
     Applying,
     Done,
 }

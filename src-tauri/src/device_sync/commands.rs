@@ -1,13 +1,19 @@
 //! Tauri commands of the pulling side. Only the local UI can call them: the web
 //! controller has no channel to invoke Tauri commands on the host.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::db::Db;
-use crate::device_sync::bundle::{apply_sync_bundle, SyncCategories, SyncReport};
+use crate::device_sync::bundle::{open_sync_bundle, SyncCategories};
+use crate::device_sync::items::Category;
+use crate::device_sync::apply::{self, HistoryEntry, SyncReport, UndoReport};
+use crate::device_sync::plan::{
+    self, build_plan, load_base, local_items, mark_dependents, ApplyEnv, PlanSummary, Side,
+};
 use crate::device_sync::transport::{self, OnlineDevice, Phase, Progress, Puller};
 use crate::remote;
 
@@ -28,7 +34,7 @@ pub struct LastSync {
     pub source_device_id: String,
     /// The source's name as shown in the device list ("" when it had none).
     pub source_alias: String,
-    /// Categories ticked (mirror not counted).
+    /// Categories ticked and sent by the source.
     pub categories: u32,
     pub created: u32,
     pub updated: u32,
@@ -36,7 +42,8 @@ pub struct LastSync {
 }
 
 impl LastSync {
-    /// Summary of a pull from `source_device_id` that produced `report`.
+    /// Summary of a pull from `source_device_id` over `categories` (ticked and sent) that
+    /// produced `report`.
     pub fn new(
         at: chrono::DateTime<chrono::Utc>,
         source_device_id: &str,
@@ -44,22 +51,7 @@ impl LastSync {
         categories: &SyncCategories,
         report: &SyncReport,
     ) -> Self {
-        let c = categories;
-        let ticked = [
-            c.todos,
-            c.notes,
-            c.secret_notes,
-            c.slack_threads,
-            c.skills_rules,
-            c.projects,
-            c.settings,
-            c.mcp_servers,
-            c.vps_servers,
-            c.accounts,
-        ];
-        let sum = |f: fn(&crate::device_sync::bundle::SyncCounts) -> u32| {
-            report.counts.values().map(f).sum::<u32>()
-        };
+        let totals = apply::totals_of(&report.counts);
         let alias = source_alias.trim().to_lowercase();
         Self {
             at: at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
@@ -69,10 +61,10 @@ impl LastSync {
             } else {
                 String::new()
             },
-            categories: ticked.iter().filter(|t| **t).count() as u32,
-            created: sum(|c| c.created),
-            updated: sum(|c| c.updated),
-            deleted: sum(|c| c.deleted),
+            categories: Category::ALL.iter().filter(|c| c.on(categories)).count() as u32,
+            created: totals.created,
+            updated: totals.updated + totals.resolved_a,
+            deleted: totals.deleted,
         }
     }
 }
@@ -104,10 +96,47 @@ pub async fn device_sync_list_devices(db: State<'_, Db>) -> Result<Vec<OnlineDev
     transport::list_devices(&url, &token, &device_id).await
 }
 
-/// One pull at a time on this device.
+/// One device sync operation at a time on this device: analyze, apply, undo and the startup
+/// recovery of the undo history all hold it (the others get `busy`).
 static PULLING: AtomicBool = AtomicBool::new(false);
 
-struct PullGuard;
+pub(crate) struct PullGuard;
+
+/// The guard, or `None` when another operation holds it (`busy`).
+#[allow(clippy::unnecessary_lazy_evaluations)]
+pub(crate) fn try_guard() -> Option<PullGuard> {
+    // Lazily: a guard built and dropped when busy would release the holder's flag.
+    (!PULLING.swap(true, Ordering::SeqCst)).then(|| PullGuard)
+}
+
+/// The guard, waiting for the operation holding it to finish.
+async fn wait_guard() -> PullGuard {
+    loop {
+        if let Some(g) = try_guard() {
+            return g;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
+fn undo_save(id: &str, json: &str) -> Result<(), String> {
+    crate::secrets::set_device_sync_undo(&[(id.to_string(), json.to_string())]).map_err(|e| format!("keychain: {e}"))
+}
+
+fn undo_forget(ids: &[String]) {
+    if crate::secrets::delete_device_sync_undo(ids).is_err() {
+        tracing::warn!(event = "device_sync_undo_secrets_forget_failed");
+    }
+}
+
+/// The undo history's secrets live in the Keychain store.
+fn keychain_undo() -> apply::UndoSecrets<'static> {
+    apply::UndoSecrets {
+        save: &undo_save,
+        get: &crate::secrets::get_device_sync_undo,
+        forget: &undo_forget,
+    }
+}
 
 impl Drop for PullGuard {
     fn drop(&mut self) {
@@ -115,73 +144,312 @@ impl Drop for PullGuard {
     }
 }
 
-/// Pull `categories` from `device_id` and apply them here. `password` is the
-/// source device's master password; it never leaves this machine.
+/// The remembered key of a source device no longer opens it (its master
+/// password changed): the key is forgotten and the password must be typed.
+pub const ERR_SAVED_KEY_REJECTED: &str = "saved_password_rejected";
+/// No password typed and none remembered for that device.
+pub const ERR_PASSWORD_REQUIRED: &str = "password_required";
+
+/// Ids of the source devices whose master password this machine remembers
+/// (Keychain; never the values).
 #[tauri::command]
-pub async fn device_sync_pull(
+pub async fn device_sync_saved_keys() -> Result<Vec<String>, String> {
+    Ok(tokio::task::spawn_blocking(crate::secrets::device_sync_key_ids)
+        .await
+        .unwrap_or_default())
+}
+
+/// Forget the remembered master password of `device_id`.
+#[tauri::command]
+pub async fn device_sync_forget_key(device_id: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || crate::secrets::delete_device_sync_key(&device_id))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+/// Where the key of a pull comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeySource {
+    Typed,
+    Saved,
+}
+
+/// What to do with the remembered key once a pull ended: `Some(true)` store
+/// the typed key, `Some(false)` forget it, `None` leave it as it is.
+fn key_after_pull(source: KeySource, remember: bool, result: Result<(), &str>) -> Option<bool> {
+    match (source, result) {
+        // Proven right: keep it (or drop it when the user unticked Remember).
+        (KeySource::Typed, Ok(())) => Some(remember),
+        // A stale remembered key: forget it so the next try asks.
+        (KeySource::Saved, Err(transport::ERR_WRONG_PASSWORD)) => Some(false),
+        // Unproven typed key, or a saved one that failed for another reason
+        // (offline, timeout…): nothing learnt about the password.
+        _ => None,
+    }
+}
+
+/// The pull key: typed (derived from `password`) or remembered for `device_id`.
+async fn pull_key(device_id: &str, password: String) -> Result<([u8; 32], KeySource), String> {
+    if password.is_empty() {
+        let id = device_id.to_string();
+        let saved = tokio::task::spawn_blocking(move || crate::secrets::get_device_sync_key(&id))
+            .await
+            .ok()
+            .flatten();
+        return match saved {
+            Some(k) => Ok((k, KeySource::Saved)),
+            None => Err(ERR_PASSWORD_REQUIRED.to_string()),
+        };
+    }
+    let psk = tokio::task::spawn_blocking(move || remote::login::derive_login_psk(&password))
+        .await
+        .map_err(|_| transport::ERR_PROTOCOL.to_string())?;
+    Ok((psk, KeySource::Typed))
+}
+
+/// Remember / forget the key after a pull, as [`key_after_pull`] says.
+async fn settle_key(device_id: &str, psk: [u8; 32], source: KeySource, remember: bool, outcome: Result<(), &str>) {
+    match key_after_pull(source, remember, outcome) {
+        Some(true) => {
+            let id = device_id.to_string();
+            let saved = tokio::task::spawn_blocking(move || crate::secrets::set_device_sync_key(&id, &psk)).await;
+            if !matches!(saved, Ok(Ok(()))) {
+                // The pull itself succeeded; only remembering failed.
+                tracing::warn!(event = "device_sync_key_save_failed");
+            }
+        }
+        Some(false) => {
+            let id = device_id.to_string();
+            let _ = tokio::task::spawn_blocking(move || crate::secrets::delete_device_sync_key(&id)).await;
+        }
+        None => {}
+    }
+}
+
+/// This install's HMAC key for secret-bearing items (Keychain store).
+async fn hmac_key() -> Result<[u8; 32], String> {
+    tokio::task::spawn_blocking(crate::secrets::get_or_create_device_sync_hmac_key)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("keychain: {e}"))
+}
+
+/// Pull `categories` from `device_id`, compare them with this machine and the last sync, and
+/// return the plan for the user to confirm. Nothing is written here (bar a remembered key).
+/// `password` is the source device's master password; it never leaves this machine. Empty: the
+/// key remembered for that device is used. `remember` (default true) keeps the key derived from a
+/// typed password in the Keychain after a pull that proved it right, or forgets it when false.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn device_sync_analyze(
     app: AppHandle,
     db: State<'_, Db>,
     device_id: String,
     categories: SyncCategories,
-    password: String,
+    password: Option<String>,
+    remember: Option<bool>,
     source_alias: Option<String>,
-) -> Result<SyncReport, String> {
-    if password.is_empty() {
-        return Err(transport::ERR_WRONG_PASSWORD.to_string());
+) -> Result<PlanSummary, String> {
+    let remember = remember.unwrap_or(true);
+    let (psk, source) = pull_key(&device_id, password.unwrap_or_default()).await?;
+    let result = analyze_with_key(&app, db.inner(), &device_id, &categories, &psk, source_alias).await;
+    // Only the pull proves the key; an error after it (local read) says nothing against it.
+    let outcome = match &result {
+        Ok(_) => Ok(()),
+        Err(AnalyzeError::Pull(e)) => Err(e.as_str()),
+        Err(AnalyzeError::Local(_)) => Ok(()),
+    };
+    settle_key(&device_id, psk, source, remember, outcome).await;
+    match result {
+        Ok(summary) => Ok(summary),
+        Err(AnalyzeError::Pull(e)) if source == KeySource::Saved && e == transport::ERR_WRONG_PASSWORD => {
+            Err(ERR_SAVED_KEY_REJECTED.to_string())
+        }
+        Err(AnalyzeError::Pull(e) | AnalyzeError::Local(e)) => Err(e),
     }
-    if PULLING.swap(true, Ordering::SeqCst) {
-        return Err("busy".to_string());
-    }
-    let _guard = PullGuard;
-    let (url, _token, my_id) = relay_identity(db.inner()).await?;
+}
+
+enum AnalyzeError {
+    /// The pull failed (transport, password, bundle).
+    Pull(String),
+    /// The pull worked; reading this machine failed.
+    Local(String),
+}
+
+async fn analyze_with_key(
+    app: &AppHandle,
+    db: &Db,
+    device_id: &str,
+    categories: &SyncCategories,
+    psk: &[u8; 32],
+    source_alias: Option<String>,
+) -> Result<PlanSummary, AnalyzeError> {
+    use AnalyzeError::*;
+    let Some(_guard) = try_guard() else {
+        return Err(Pull("busy".to_string()));
+    };
+    let (url, _token, my_id) = relay_identity(db).await.map_err(Pull)?;
     if device_id == my_id {
-        return Err(transport::ERR_DEVICE_OFFLINE.to_string());
+        return Err(Pull(transport::ERR_DEVICE_OFFLINE.to_string()));
     }
     let emit = |p: Progress| {
         let _ = app.emit(PROGRESS_EVENT, p);
     };
-    let psk = tokio::task::spawn_blocking(move || remote::login::derive_login_psk(&password))
-        .await
-        .map_err(|_| transport::ERR_PROTOCOL.to_string())?;
     let puller = Puller {
         device_id: my_id,
-        alias: remote::device_alias(db.inner()).await.unwrap_or_default(),
+        alias: remote::device_alias(db).await.unwrap_or_default(),
     };
-    let pulled = transport::pull(&url, &device_id, &puller, &categories, &psk, &emit).await?;
+    let pulled = transport::pull(&url, device_id, &puller, categories, psk, &emit)
+        .await
+        .map_err(Pull)?;
     let total = pulled.bytes.len() as u64;
     emit(Progress {
-        phase: Phase::Applying,
+        phase: Phase::Analyzing,
         received: total,
         total,
     });
-    let report =
-        apply_sync_bundle(&app, db.inner(), pulled.bytes, &pulled.key, &categories).await?;
+    let payload = open_sync_bundle(pulled.bytes, &pulled.key).await.map_err(Pull)?;
+    let hmac = hmac_key().await.map_err(Local)?;
+    let env = ApplyEnv::for_app(app);
+    let cats = plan::effective(categories, &payload.categories);
+    let local = local_items(&env, db, &cats, &hmac).await.map_err(Local)?;
+    let base = load_base(db, device_id).await.map_err(Local)?;
+    let alias = source_alias.unwrap_or_default();
+    let mut plan = build_plan(payload, categories, device_id, &alias, local, &base, &hmac);
+    // A deletion that would also change memberships / project links is asked, never automatic.
+    mark_dependents(db, &mut plan).await.map_err(Local)?;
+    let summary = plan.summary();
+    plan::store_plan(plan);
     emit(Progress {
         phase: Phase::Done,
         received: total,
         total,
     });
-    tracing::info!(event = "device_sync_pulled", bytes = total);
-    let last = LastSync::new(
-        chrono::Utc::now(),
-        &device_id,
-        source_alias.as_deref().unwrap_or_default(),
-        &categories,
-        &report,
-    );
+    tracing::info!(event = "device_sync_analyzed", bytes = total, conflicts = summary.conflicts.len());
+    Ok(summary)
+}
+
+/// Apply an analysed plan with the user's choices (conflict id → `"a"` / `"b"`; a conflict left
+/// out keeps the local copy). Records the undo history and the new base.
+#[tauri::command]
+pub async fn device_sync_apply(
+    app: AppHandle,
+    db: State<'_, Db>,
+    plan_id: String,
+    choices: HashMap<String, Side>,
+) -> Result<SyncReport, String> {
+    let Some(_guard) = try_guard() else {
+        return Err("busy".to_string());
+    };
+    let db = db.inner();
+    // Every Devdy write waits while the sync applies, in this process and in sidecar-mcp (see
+    // `sync_freeze`); one already running finishes first.
+    crate::sync_freeze::frozen(Some(&app), db, FREEZE_WAIT, apply_frozen(&app, db, plan_id, choices)).await
+}
+
+async fn apply_frozen(app: &AppHandle, db: &Db, plan_id: String, choices: HashMap<String, Side>) -> Result<SyncReport, String> {
+    let plan = plan::take_plan(&plan_id).ok_or_else(|| ERR_PLAN_EXPIRED.to_string())?;
+    let my_id = remote::ensure_device_id(db).await?;
+    let hmac = hmac_key().await?;
+    let env = ApplyEnv::for_app(app);
+    let (source, alias, cats) = (plan.source_device_id.clone(), plan.source_alias.clone(), plan.cats.clone());
+    let _ = app.emit(PROGRESS_EVENT, Progress { phase: Phase::Applying, received: 0, total: 0 });
+    // Each previous secret goes to the Keychain store before its item is changed; a failure
+    // leaves that item unapplied (reported), never applied without its undo.
+    let report = apply::apply_plan(&env, db, plan, &choices, &my_id, &hmac, &keychain_undo()).await?;
+    prune(db).await;
+    let last = LastSync::new(chrono::Utc::now(), &source, &alias, &cats, &report);
     if let Ok(json) = serde_json::to_string(&last) {
-        // Only a display hint: a failed write must not fail the pull.
-        if let Err(e) = remote::set_setting(db.inner(), KEY_LAST_SYNC, &json).await {
+        // Only a display hint: a failed write must not fail the sync.
+        if let Err(e) = remote::set_setting(db, KEY_LAST_SYNC, &json).await {
             tracing::warn!(event = "device_sync_last_write_failed", error = %e);
         }
     }
+    let _ = app.emit(PROGRESS_EVENT, Progress { phase: Phase::Done, received: 0, total: 0 });
+    tracing::info!(event = "device_sync_applied", changes = report.history_id.is_some());
     Ok(report)
+}
+
+/// How long a sync waits for writes already running before giving up (`busy`).
+const FREEZE_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// The plan was dropped (expired, or the app restarted): analyse again.
+pub const ERR_PLAN_EXPIRED: &str = "plan_expired";
+
+/// Drop an analysed plan (the user cancelled): nothing is written.
+#[tauri::command]
+pub async fn device_sync_discard(plan_id: String) -> Result<(), String> {
+    plan::discard_plan(&plan_id);
+    Ok(())
+}
+
+/// The syncs that can still be undone, newest first.
+#[tauri::command]
+pub async fn device_sync_history(db: State<'_, Db>) -> Result<Vec<HistoryEntry>, String> {
+    apply::list_history(db.inner()).await
+}
+
+/// Undo one sync: put back what it changed here, unless edited since.
+#[tauri::command]
+pub async fn device_sync_undo(app: AppHandle, db: State<'_, Db>, history_id: String) -> Result<UndoReport, String> {
+    let Some(_guard) = try_guard() else {
+        return Err("busy".to_string());
+    };
+    let db = db.inner();
+    let report = crate::sync_freeze::frozen(Some(&app), db, FREEZE_WAIT, async {
+        let hmac = hmac_key().await?;
+        let env = ApplyEnv::for_app(&app);
+        apply::undo_sync(&env, db, &history_id, &hmac, &keychain_undo()).await
+    })
+    .await?;
+    tracing::info!(event = "device_sync_undone", restored = report.restored, removed = report.removed, skipped = report.skipped);
+    Ok(report)
+}
+
+/// At startup: history rows a crash left `pending` become undoable from what is here now, then
+/// the retention is applied.
+pub async fn startup(app: AppHandle, db: Db) {
+    // A freeze flag a crash left behind would refuse every sidecar-mcp write: drop it first.
+    crate::sync_freeze::clear_process_flag(&db).await;
+    // Held for the whole recovery: an analyze / apply / undo started meanwhile gets `busy`.
+    let _guard = wait_guard().await;
+    // Writes wait during the recovery too (in-process and sidecar-mcp); it gives up (and runs
+    // at the next start) if a write keeps it from starting for long.
+    let recovered = crate::sync_freeze::frozen(Some(&app), &db, FREEZE_WAIT, async {
+        let hmac = hmac_key().await?;
+        let env = ApplyEnv::for_app(&app);
+        if let Err(e) = apply::recover_pending(&env, &db, &hmac, None, &keychain_undo()).await {
+            tracing::warn!(event = "device_sync_history_recover_failed", error = %e);
+        }
+        if let Err(e) = apply::recover_undo(&env, &db, &hmac, None).await {
+            tracing::warn!(event = "device_sync_undo_recover_failed", error = %e);
+        }
+        prune(&db).await;
+        Ok(())
+    })
+    .await;
+    if let Err(e) = recovered {
+        tracing::warn!(event = "device_sync_history_recover_skipped", error = %e);
+    }
+}
+
+/// Drop history beyond the retention, secrets first, and forget kept secrets whose history item
+/// is gone. After each sync and at startup (the caller holds the guard).
+pub async fn prune(db: &Db) {
+    let kept = tokio::task::spawn_blocking(crate::secrets::device_sync_undo_ids)
+        .await
+        .unwrap_or_default();
+    let forget = |ids: &[String]| crate::secrets::delete_device_sync_undo(ids).map_err(|e| format!("keychain: {e}"));
+    if let Err(e) = apply::prune_history(db, chrono::Utc::now().timestamp_millis(), &kept, &forget).await {
+        tracing::warn!(event = "device_sync_history_prune_failed", error = %e);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::device_sync::bundle::SyncCounts;
+    use crate::device_sync::apply::SyncCounts;
 
     #[test]
     fn last_sync_sums_the_report_and_counts_ticked_categories() {
@@ -189,7 +457,6 @@ mod tests {
             todos: true,
             notes: true,
             settings: true,
-            mirror: true,
             ..Default::default()
         };
         let mut report = SyncReport::default();
@@ -200,7 +467,8 @@ mod tests {
                 updated: 14,
                 unchanged: 2,
                 deleted: 1,
-                skipped: 0,
+                resolved_a: 2,
+                ..Default::default()
             },
         );
         report.counts.insert(
@@ -208,9 +476,8 @@ mod tests {
             SyncCounts {
                 created: 1,
                 updated: 6,
-                unchanged: 0,
-                deleted: 0,
                 skipped: 4,
+                ..Default::default()
             },
         );
         let at = chrono::DateTime::parse_from_rfc3339("2026-11-04T10:42:07Z")
@@ -225,13 +492,27 @@ mod tests {
                 source_alias: "mac-mini".into(),
                 categories: 3,
                 created: 4,
-                updated: 20,
+                updated: 22,
                 deleted: 1,
             }
         );
         let json = serde_json::to_value(&last).unwrap();
         assert_eq!(json["sourceAlias"], "mac-mini");
         assert_eq!(json["sourceDeviceId"], "dev-b");
+    }
+
+    #[test]
+    fn remembered_key_follows_what_the_pull_proved() {
+        use KeySource::*;
+        let wrong = Err(transport::ERR_WRONG_PASSWORD);
+        let offline = Err(transport::ERR_DEVICE_OFFLINE);
+        assert_eq!(key_after_pull(Typed, true, Ok(())), Some(true));
+        assert_eq!(key_after_pull(Typed, false, Ok(())), Some(false));
+        assert_eq!(key_after_pull(Typed, true, wrong), None);
+        assert_eq!(key_after_pull(Typed, true, offline), None);
+        assert_eq!(key_after_pull(Saved, true, Ok(())), None);
+        assert_eq!(key_after_pull(Saved, true, wrong), Some(false));
+        assert_eq!(key_after_pull(Saved, true, offline), None);
     }
 
     #[test]

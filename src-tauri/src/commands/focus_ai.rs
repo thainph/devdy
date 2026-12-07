@@ -390,6 +390,7 @@ pub async fn focus_ai_suggest(
     title: Option<String>,
     request_id: Option<String>,
 ) -> Result<ai::Suggestion, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     suggest_inner(&app, db.inner(), state.inner(), source_url, project_id, title, request_id).await
 }
 
@@ -453,6 +454,7 @@ pub async fn focus_start_with_ai(
     todo_id: String,
     worktree: Option<bool>,
 ) -> Result<String, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     start_with_ai_inner(&app, db.inner(), registry.inner(), todo_id, worktree.unwrap_or(false)).await
 }
 

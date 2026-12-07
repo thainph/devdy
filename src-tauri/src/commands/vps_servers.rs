@@ -253,11 +253,8 @@ fn import_private_key_file(
 
 /// Whether `path` is a private key Devdy copied into its own key store (as opposed to a user path
 /// such as `~/.ssh/id_ed25519`, which is portable as a plain path).
-pub(crate) fn is_managed_key_path(app: &AppHandle, path: &str) -> bool {
-    app.path()
-        .app_data_dir()
-        .map(|dir| Path::new(path).starts_with(dir.join(SERVER_KEYS_DIR)))
-        .unwrap_or(false)
+pub(crate) fn is_managed_key_path_in(app_data: &Path, path: &str) -> bool {
+    Path::new(path).starts_with(app_data.join(SERVER_KEYS_DIR))
 }
 
 /// Write a private key restored from a settings backup into the server's managed key dir,
@@ -268,13 +265,25 @@ pub(crate) fn restore_managed_key(
     file_name: &str,
     data: &[u8],
 ) -> Result<String, String> {
+    let dest = stage_managed_key(app, server_id, file_name, data)?;
+    prune_imported_private_keys(app, server_id, &dest);
+    Ok(dest)
+}
+
+/// [`restore_managed_key`] without removing the server's other key files: the new key is
+/// written under a fresh name and the old one stays until the device sync cleanup runs after
+/// the caller's transaction ended (device sync: a rolled-back item must still find its key).
+pub(crate) fn stage_managed_key(
+    app: &AppHandle,
+    server_id: &str,
+    file_name: &str,
+    data: &[u8],
+) -> Result<String, String> {
     let dir = server_key_dir(app, server_id)?;
     let dest = dir.join(format!("{}-{}", Uuid::new_v4(), sanitize_key_filename(file_name)));
     fs::write(&dest, data).map_err(|e| format!("Failed to restore private key file: {e}"))?;
     set_private_permissions(&dest, 0o600);
-    let dest = dest.to_string_lossy().into_owned();
-    prune_imported_private_keys(app, server_id, &dest);
-    Ok(dest)
+    Ok(dest.to_string_lossy().into_owned())
 }
 
 fn server_key_dir_path(app: &AppHandle, server_id: &str) -> Option<PathBuf> {
@@ -372,6 +381,7 @@ pub async fn create_vps_server(
     db: State<'_, Db>,
     payload: CreateServerPayload,
 ) -> Result<VpsServer, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     // Validate BEFORE any DB write (BR-001..003).
     let fields = validate_payload(
         &payload.label,
@@ -437,6 +447,7 @@ pub async fn update_vps_server(
     db: State<'_, Db>,
     payload: UpdateServerPayload,
 ) -> Result<VpsServer, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     // Ensure the server exists and keep its existing key path as the default
     // when the user edits other fields without selecting a replacement key.
     let existing = sqlx::query("SELECT private_key_path FROM servers WHERE id = ?")
@@ -508,6 +519,7 @@ pub async fn delete_vps_server(
     db: State<'_, Db>,
     id: String,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     delete_vps_server_inner(Some(&app), db.inner(), &id).await
 }
 
@@ -700,6 +712,7 @@ pub async fn map_server_to_project(
     server_id: String,
     role: String,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let role = role.trim();
     let role = if role.is_empty() { "production" } else { role };
     let now = chrono::Utc::now().to_rfc3339();
@@ -756,6 +769,7 @@ pub async fn unmap_server(
     server_id: String,
     role: String,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     sqlx::query("DELETE FROM project_servers WHERE project_id = ? AND server_id = ? AND role = ?")
         .bind(&project_id)
         .bind(&server_id)

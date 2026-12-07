@@ -889,6 +889,9 @@ pub(crate) struct Sections {
     pub projects: bool,
     /// The secret notes vault (only ever read together with the other secrets).
     pub secret_vault: bool,
+    /// Leave out a skill / rule whose files can't be read instead of failing (a device sync
+    /// looking at this machine's own copies).
+    pub lenient: bool,
 }
 
 impl Sections {
@@ -903,6 +906,7 @@ impl Sections {
         slack: true,
         projects: true,
         secret_vault: true,
+        lenient: false,
     };
 }
 
@@ -925,13 +929,27 @@ pub(crate) async fn collect_sections(
     with_secrets: bool,
     sections: Sections,
 ) -> Result<(Bundle, SecretPayload), String> {
+    let app_data = app.path().app_data_dir().ok();
+    let version = app.package_info().version.to_string();
+    collect_sections_in(db, app_data.as_deref(), &version, with_secrets, sections).await
+}
+
+/// [`collect_sections`] without the app: `app_data` locates Devdy-managed VPS keys. Secrets
+/// (Keychain) are only read `with_secrets`.
+pub(crate) async fn collect_sections_in(
+    db: &Db,
+    app_data: Option<&Path>,
+    app_version: &str,
+    with_secrets: bool,
+    sections: Sections,
+) -> Result<(Bundle, SecretPayload), String> {
     let mut secret = SecretPayload::default();
     let err = |e: sqlx::Error| e.to_string();
     let mut bundle = Bundle {
         format: FORMAT.to_string(),
         version: VERSION,
         exported_at: chrono::Utc::now().to_rfc3339(),
-        app_version: app.package_info().version.to_string(),
+        app_version: app_version.to_string(),
         home_dir: std::env::var("HOME").ok().filter(|h| !h.is_empty()),
         ..Default::default()
     };
@@ -950,7 +968,7 @@ pub(crate) async fn collect_sections(
     }
 
     if sections.library {
-        let (skills, rules, skill_groups, rule_groups) = collect_library(db).await?;
+        let (skills, rules, skill_groups, rule_groups) = collect_library(db, sections.lenient, None).await?;
         bundle.skills = skills;
         bundle.rules = rules;
         bundle.skill_groups = skill_groups;
@@ -963,7 +981,7 @@ pub(crate) async fn collect_sections(
             .await
             .map_err(err)?
         {
-            let server = mcp::get_mcp_server(app.state::<Db>(), id.clone()).await?;
+            let server = mcp::get_mcp_server_inner(db, &id).await?;
             if with_secrets {
                 let s = secrets::get_mcp_secrets(&id);
                 if !s.env.is_empty() || !s.headers.is_empty() {
@@ -975,7 +993,7 @@ pub(crate) async fn collect_sections(
     }
 
     if sections.vps_servers {
-        bundle.vps_servers = collect_vps(app, db, with_secrets, &mut secret).await?;
+        bundle.vps_servers = collect_vps(app_data, db, with_secrets, &mut secret).await?;
     }
 
     if sections.accounts {
@@ -994,13 +1012,13 @@ pub(crate) async fn collect_sections(
     }
 
     if sections.notes {
-        bundle.notes = collect_notes(db).await?;
+        bundle.notes = collect_notes(db, None).await?;
     }
     if sections.todos {
-        bundle.todos = collect_todos(db).await?;
+        bundle.todos = collect_todos(db, None).await?;
     }
     if sections.slack {
-        let (threads, users, channels) = collect_slack(db).await?;
+        let (threads, users, channels) = collect_slack(db, None).await?;
         bundle.slack_threads = threads;
         bundle.slack_users = users;
         bundle.slack_channels = channels;
@@ -1012,8 +1030,11 @@ pub(crate) async fn collect_sections(
 }
 
 #[allow(clippy::type_complexity)]
-async fn collect_library(
+/// `only`: just the skill / rule of that name (groups are always all).
+pub(crate) async fn collect_library(
     db: &Db,
+    lenient: bool,
+    only: Option<&str>,
 ) -> Result<
     (
         Vec<SkillEntry>,
@@ -1026,13 +1047,20 @@ async fn collect_library(
     let err = |e: sqlx::Error| e.to_string();
     let mut skill_entries = Vec::new();
     for row in
-        sqlx::query("SELECT id, name, description, target, source_path FROM skills ORDER BY name")
+        sqlx::query("SELECT id, name, description, target, source_path FROM skills WHERE (? IS NULL OR name = ?) ORDER BY name")
+            .bind(only)
+            .bind(only)
             .fetch_all(db)
             .await
             .map_err(err)?
     {
         let source: String = row.get("source_path");
-        let files = skills::read_skill_tree(Path::new(&source))?
+        let tree = match skills::read_skill_tree(Path::new(&source)) {
+            Ok(tree) => tree,
+            Err(_) if lenient => continue,
+            Err(e) => return Err(e),
+        };
+        let files = tree
             .into_iter()
             .map(|(rel, data)| FileEntry {
                 path: rel_path_string(&rel),
@@ -1050,15 +1078,20 @@ async fn collect_library(
 
     let mut rule_entries = Vec::new();
     for row in
-        sqlx::query("SELECT id, name, description, target, source_path FROM rules ORDER BY name")
+        sqlx::query("SELECT id, name, description, target, source_path FROM rules WHERE (? IS NULL OR name = ?) ORDER BY name")
+            .bind(only)
+            .bind(only)
             .fetch_all(db)
             .await
             .map_err(err)?
     {
         let source: String = row.get("source_path");
         let name: String = row.get("name");
-        let content =
-            std::fs::read_to_string(&source).map_err(|e| format!("rule '{name}': {e}"))?;
+        let content = match std::fs::read_to_string(&source) {
+            Ok(c) => c,
+            Err(_) if lenient => continue,
+            Err(e) => return Err(format!("rule '{name}': {e}")),
+        };
         rule_entries.push(RuleEntry {
             id: row.get("id"),
             name,
@@ -1082,7 +1115,7 @@ async fn collect_library(
 }
 
 async fn collect_vps(
-    app: &AppHandle,
+    app_data: Option<&Path>,
     db: &Db,
     with_secrets: bool,
     secret: &mut SecretPayload,
@@ -1100,7 +1133,7 @@ async fn collect_vps(
         let key_path: Option<String> = row.get("private_key_path");
         let managed = key_path
             .as_deref()
-            .is_some_and(|p| vps_servers::is_managed_key_path(app, p));
+            .is_some_and(|p| app_data.is_some_and(|dir| vps_servers::is_managed_key_path_in(dir, p)));
         if with_secrets {
             let mut entry = ServerSecretEntry {
                 passphrase: secrets::get_server_secret(&id).passphrase,
@@ -1309,12 +1342,16 @@ fn project_of(row: &sqlx::sqlite::SqliteRow) -> Option<ProjectRef> {
     })
 }
 
-async fn collect_notes(db: &Db) -> Result<Vec<NoteEntry>, String> {
+/// Every note, or only note `only`.
+pub(crate) async fn collect_notes(db: &Db, only: Option<&str>) -> Result<Vec<NoteEntry>, String> {
     Ok(sqlx::query(
         "SELECT n.id, n.title, n.content, n.position, n.created_at, n.updated_at, \
                 p.name AS project_name, p.path AS project_path \
-         FROM notes n LEFT JOIN projects p ON p.id = n.project_id ORDER BY n.position",
+         FROM notes n LEFT JOIN projects p ON p.id = n.project_id \
+         WHERE (? IS NULL OR n.id = ?) ORDER BY n.position",
     )
+    .bind(only)
+    .bind(only)
     .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?
@@ -1331,13 +1368,17 @@ async fn collect_notes(db: &Db) -> Result<Vec<NoteEntry>, String> {
     .collect())
 }
 
-pub(crate) async fn collect_todos(db: &Db) -> Result<Vec<TodoEntry>, String> {
+/// Every todo, or only todo `only`.
+pub(crate) async fn collect_todos(db: &Db, only: Option<&str>) -> Result<Vec<TodoEntry>, String> {
     Ok(sqlx::query(&format!(
         "SELECT t.id, t.text, t.done, t.position, t.created_at, t.due_date, \
                 {} AS focus_json, p.name AS project_name, p.path AS project_path \
-         FROM todos t LEFT JOIN projects p ON p.id = t.project_id ORDER BY t.position",
+         FROM todos t LEFT JOIN projects p ON p.id = t.project_id \
+         WHERE (? IS NULL OR t.id = ?) ORDER BY t.position",
         todo_focus_sql()
     ))
+    .bind(only)
+    .bind(only)
     .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?
@@ -1519,8 +1560,10 @@ pub(crate) async fn collect_projects(db: &Db) -> Result<Vec<ProjectEntry>, Strin
     Ok(out)
 }
 
+/// Every Slack thread (or only thread id `only`) with the user / channel caches.
 pub(crate) async fn collect_slack(
     db: &Db,
+    only: Option<&str>,
 ) -> Result<
     (
         Vec<SlackThreadEntry>,
@@ -1537,8 +1580,11 @@ pub(crate) async fn collect_slack(
                 t.thread_url, t.fetched_at, t.reply_count, t.last_reply_ts, t.last_seen_ts, \
                 t.search_text, t.legacy, t.legacy_content, \
                 p.name AS project_name, p.path AS project_path \
-         FROM slack_threads t LEFT JOIN projects p ON p.id = t.project_id ORDER BY t.position",
+         FROM slack_threads t LEFT JOIN projects p ON p.id = t.project_id \
+         WHERE (? IS NULL OR t.id = ?) ORDER BY t.position",
     )
+    .bind(only)
+    .bind(only)
     .fetch_all(db)
     .await
     .map_err(err)?
@@ -1739,6 +1785,7 @@ pub async fn import_settings_backup(
     password: Option<String>,
     create_missing_dirs: Option<bool>,
 ) -> Result<ImportReport, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let bundle = read_bundle(&path)?;
     let password = password.filter(|p| !p.is_empty());
     let mut report = ImportReport::default();
@@ -1818,7 +1865,7 @@ async fn apply_bundle(
         report.record("mcpServers", &server.name, result);
     }
     for entry in &bundle.vps_servers {
-        let result = import_vps(&app, db, entry, secret.servers.get(&entry.id)).await;
+        let result = import_vps(&app, db, entry, secret.servers.get(&entry.id), false).await;
         report.record("vpsServers", &entry.label, result);
     }
     for entry in &bundle.github_accounts {
@@ -2173,6 +2220,8 @@ pub(crate) async fn import_vps(
     db: &Db,
     entry: &VpsEntry,
     secret: Option<&ServerSecretEntry>,
+    // Device sync: write a new managed key under a new name, leave the old one for later cleanup.
+    stage: bool,
 ) -> Result<Upsert, String> {
     if !matches!(entry.auth_method.as_str(), "agent" | "key") {
         return Err("unknown auth method".to_string());
@@ -2211,7 +2260,11 @@ pub(crate) async fn import_vps(
                     let file = secret
                         .and_then(|s| s.key_file_name.as_deref())
                         .unwrap_or("id_key");
-                    Some(vps_servers::restore_managed_key(app, &id, file, &data)?)
+                    Some(if stage {
+                        vps_servers::stage_managed_key(app, &id, file, &data)?
+                    } else {
+                        vps_servers::restore_managed_key(app, &id, file, &data)?
+                    })
                 }
             }
             None => local_key.clone(),
@@ -2453,8 +2506,9 @@ pub(crate) fn ensure_aws_profiles(
     entries: &[&AwsEntry],
     keys: &BTreeMap<String, AwsStaticKeys>,
 ) -> Vec<AwsProfileOutcome> {
-    // Tests must never write the developer's real ~/.aws; they use the `_at` form.
-    if cfg!(test) {
+    // Tests must never write the developer's real ~/.aws: only a per-thread test folder.
+    #[cfg(test)]
+    if crate::commands::aws_sso::test_aws_dir().is_none() {
         return Vec::new();
     }
     match crate::commands::aws_sso::aws_config_path() {
@@ -3874,7 +3928,7 @@ mod tests {
         .await
         .unwrap();
 
-        let (threads, users, channels) = collect_slack(&source).await.unwrap();
+        let (threads, users, channels) = collect_slack(&source, None).await.unwrap();
         assert_eq!(threads.len(), 1);
         assert_eq!(threads[0].messages.len(), 2);
         assert_eq!(threads[0].files.len(), 1);

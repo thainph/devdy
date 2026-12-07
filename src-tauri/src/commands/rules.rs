@@ -241,6 +241,7 @@ pub async fn create_rule(
     db: State<'_, Db>,
     payload: CreateRulePayload,
 ) -> Result<Rule, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     create_rule_inner(&rules_dir(&app), db.inner(), payload).await
 }
 
@@ -296,6 +297,7 @@ pub async fn update_rule(
     db: State<'_, Db>,
     payload: UpdateRulePayload,
 ) -> Result<Rule, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     update_rule_inner(&rules_dir(&app), db.inner(), payload).await
 }
 
@@ -407,22 +409,39 @@ pub(crate) async fn update_rule_inner(dir: &Path, db: &Db, payload: UpdateRulePa
 
 #[tauri::command]
 pub async fn delete_rule(db: State<'_, Db>, id: String) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     delete_rule_inner(db.inner(), &id, false).await
 }
 
 /// Delete a library rule: its project artifacts first, then the source file (moved to the legacy
 /// backups with `back_up`, removed otherwise) and the row.
 pub async fn delete_rule_inner(db: &Db, id: &str, back_up: bool) -> Result<(), String> {
+    let files = rule_files(db, id).await?;
+    remove_rule_files(&files, back_up)?;
+    sqlx::query("DELETE FROM rules WHERE id = ?")
+        .bind(id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// What deleting a rule removes on disk: its library file and what projects got from it.
+pub(crate) struct RuleFiles {
+    name: String,
+    source_path: String,
+    /// (project path, synced hash claude, applied to codex)
+    projects: Vec<(String, Option<String>, bool)>,
+}
+
+/// Read (before its row goes) what deleting rule `id` removes on disk.
+pub(crate) async fn rule_files(db: &Db, id: &str) -> Result<RuleFiles, String> {
     use sqlx::Row;
     let row = sqlx::query("SELECT name, source_path FROM rules WHERE id = ?")
         .bind(id)
         .fetch_one(db)
         .await
         .map_err(|e| format!("Rule not found: {}", e))?;
-    let name: String = row.get("name");
-    let source_path: String = row.get("source_path");
-
-    // Remove applied artifacts from every project — before the source goes, or links dangle.
     let projects = sqlx::query(
         "SELECT p.path, pr.synced_hash_claude, pr.synced_hash_codex
          FROM project_rules pr JOIN projects p ON p.id = pr.project_id WHERE pr.rule_id = ?"
@@ -430,32 +449,31 @@ pub async fn delete_rule_inner(db: &Db, id: &str, back_up: bool) -> Result<(), S
     .bind(id)
     .fetch_all(db)
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string())?
+    .iter()
+    .map(|r| (r.get("path"), r.get("synced_hash_claude"), r.get::<Option<String>, _>("synced_hash_codex").is_some()))
+    .collect();
+    Ok(RuleFiles { name: row.get("name"), source_path: row.get("source_path"), projects })
+}
+
+/// Remove a deleted rule's files: applied artifacts in every project first (or links dangle),
+/// then the library file (moved to the legacy backups with `back_up`).
+pub(crate) fn remove_rule_files(f: &RuleFiles, back_up: bool) -> Result<(), String> {
     let mut errors = Vec::new();
-    for prow in &projects {
-        let ppath: String = prow.get("path");
-        let prev_claude: Option<String> = prow.get("synced_hash_claude");
-        let had_codex = prow.get::<Option<String>, _>("synced_hash_codex").is_some();
-        if let Err(e) = remove_rule_artifacts(&ppath, &name, &source_path, prev_claude.as_deref(), had_codex) {
+    for (ppath, prev_claude, had_codex) in &f.projects {
+        if let Err(e) = remove_rule_artifacts(ppath, &f.name, &f.source_path, prev_claude.as_deref(), *had_codex) {
             errors.push(e);
         }
     }
     if !errors.is_empty() {
         return Err(format!("Not deleted — clean these up first:\n{}", errors.join("\n")));
     }
-
-    remove_codex_skill_source(&source_path, &name);
-    if back_up && Path::new(&source_path).exists() {
-        project_links::back_up_library_orphan(Path::new(&source_path), "rules")?;
+    remove_codex_skill_source(&f.source_path, &f.name);
+    if back_up && Path::new(&f.source_path).exists() {
+        project_links::back_up_library_orphan(Path::new(&f.source_path), "rules")?;
     } else {
-        let _ = fs::remove_file(&source_path);
+        let _ = fs::remove_file(&f.source_path);
     }
-
-    sqlx::query("DELETE FROM rules WHERE id = ?")
-        .bind(id)
-        .execute(db)
-        .await
-        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -482,6 +500,7 @@ pub async fn import_rule(
     db: State<'_, Db>,
     src_path: String,
 ) -> Result<Rule, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let content = fs::read_to_string(&src_path).map_err(|e| e.to_string())?;
     let stem = Path::new(&src_path).file_stem().map(|s| s.to_string_lossy().to_string());
     import_rule_inner(&rules_dir(&app), db.inner(), &content, stem.as_deref()).await
@@ -639,6 +658,7 @@ pub async fn apply_rule(
     project_id: String,
     rule_id: String,
 ) -> Result<ApplyOneOutcome, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let folder_missing = project_folder_missing(db.inner(), &project_id).await;
     apply_rule_to_project(db.inner(), &project_id, &rule_id, true).await?;
     Ok(ApplyOneOutcome { folder_missing })
@@ -693,6 +713,7 @@ pub async fn apply_rule_to_all_projects(
     db: State<'_, Db>,
     rule_id: String,
 ) -> Result<ApplyAllOutcome, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     apply_rule_to_all_projects_inner(db.inner(), &rule_id).await
 }
 
@@ -728,6 +749,7 @@ pub async fn reapply_rules(
     db: State<'_, Db>,
     rule_id: Option<String>,
 ) -> Result<ApplyAllOutcome, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     reapply_rules_inner(db.inner(), rule_id).await
 }
 
@@ -1008,6 +1030,7 @@ pub async fn remove_rule_from_project(
     project_id: String,
     rule_id: String,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     unlink_rule_from_project(db.inner(), &project_id, &rule_id).await
 }
 
@@ -1133,6 +1156,7 @@ pub async fn resolve_rule_sync_conflict(
     conflict_id: String,
     overwrite: bool,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     resolve_rule_sync_conflict_inner(db.inner(), &conflict_id, overwrite).await
 }
 

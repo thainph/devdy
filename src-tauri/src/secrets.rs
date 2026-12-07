@@ -71,6 +71,20 @@ struct SecretStore {
     /// `crate::secret_vault`).
     #[serde(default)]
     secret_vault: crate::secret_vault::VaultData,
+    /// Device pull sync: the login PSK derived from each source device's
+    /// master password (hex), keyed by that device's id, kept after a pull the
+    /// user asked to remember so the next pull needs no password. Never the
+    /// password itself. (`sync` is taken by the legacy field below.)
+    #[serde(default)]
+    device_sync_keys: HashMap<String, String>,
+    /// Device pull sync: this install's key (hex) for the HMAC of secret-bearing
+    /// items in `sync_base`, so SQLite never holds a plain hash of a token.
+    #[serde(default)]
+    device_sync_hmac_key: Option<String>,
+    /// Device pull sync undo: the secret part (JSON) of an item a sync changed,
+    /// keyed by its `sync_history_items` id; removed with the history entry.
+    #[serde(default)]
+    device_sync_undo: HashMap<String, String>,
     /// Two-way sync membership (group key + relay token) written by builds
     /// before sync was removed. Only its presence is recorded — the value is
     /// discarded while parsing — and it is never written back, so the next
@@ -289,9 +303,28 @@ fn snapshot(store: &SecretStore) -> Result<Pending> {
     Ok(Pending { version: VERSION.fetch_add(1, Ordering::SeqCst) + 1, json })
 }
 
+/// Test only: the secret store lives in memory, the Keychain is never read or written.
+#[cfg(test)]
+static TEST_MEMORY_STORE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Test only: use an in-memory secret store (empty unless already loaded) from now on in this
+/// test binary — never the Keychain.
+#[cfg(test)]
+pub(crate) fn use_memory_store_for_tests() {
+    TEST_MEMORY_STORE.store(true, Ordering::SeqCst);
+    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        *guard = Some(SecretStore::default());
+    }
+}
+
 impl Pending {
     /// Write the snapshot, unless a newer one was already written.
     fn write(self) -> Result<()> {
+        #[cfg(test)]
+        if TEST_MEMORY_STORE.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
         if *written >= self.version {
             return Ok(());
@@ -979,6 +1012,220 @@ pub fn has_remote_master_password() -> bool {
     get_remote_master_password().is_some()
 }
 
+/// Remember the login PSK of `device_id`'s master password for device sync.
+pub fn set_device_sync_key(device_id: &str, psk: &[u8; 32]) -> Result<()> {
+    let hex = crate::remote::pairing_hex(psk);
+    update(|store| {
+        store.device_sync_keys.insert(device_id.to_string(), hex);
+    })
+}
+
+/// The remembered login PSK of `device_id`, if any.
+pub fn get_device_sync_key(device_id: &str) -> Option<[u8; 32]> {
+    let guard = lock_loaded().ok()?;
+    let hex = guard.as_ref()?.device_sync_keys.get(device_id)?.clone();
+    crate::remote::pairing_unhex(&hex)?.try_into().ok()
+}
+
+/// Ids of the devices with a remembered key (no values).
+pub fn device_sync_key_ids() -> Vec<String> {
+    let Ok(guard) = lock_loaded() else { return Vec::new() };
+    let mut ids: Vec<String> = guard
+        .as_ref()
+        .map(|store| store.device_sync_keys.keys().cloned().collect())
+        .unwrap_or_default();
+    ids.sort();
+    ids
+}
+
+/// Forget the remembered key of `device_id` (no-op if absent; no write then).
+pub fn delete_device_sync_key(device_id: &str) -> Result<()> {
+    if !device_sync_key_ids().iter().any(|id| id == device_id) {
+        return Ok(());
+    }
+    update(|store| {
+        store.device_sync_keys.remove(device_id);
+    })
+}
+
+/// This install's device sync HMAC key, created on first use.
+pub fn get_or_create_device_sync_hmac_key() -> Result<[u8; 32]> {
+    let mut guard = lock_loaded()?;
+    let store = guard.as_mut().expect("store loaded");
+    if let Some(key) = store
+        .device_sync_hmac_key
+        .as_deref()
+        .and_then(crate::remote::pairing_unhex)
+        .and_then(|k| <[u8; 32]>::try_from(k).ok())
+    {
+        return Ok(key);
+    }
+    let mut key = [0u8; 32];
+    dryoc::rng::copy_randombytes(&mut key);
+    store.device_sync_hmac_key = Some(crate::remote::pairing_hex(&key));
+    // Written with `CACHE` held: a failed write must not leave a key that
+    // would change on the next launch (every base hash would then differ).
+    if let Err(e) = persist(store) {
+        store.device_sync_hmac_key = None;
+        return Err(e);
+    }
+    Ok(key)
+}
+
+/// Keep the secret part of a history item for undo.
+pub fn set_device_sync_undo(items: &[(String, String)]) -> Result<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    update(|store| {
+        for (id, json) in items {
+            store.device_sync_undo.insert(id.clone(), json.clone());
+        }
+    })
+}
+
+/// The secret part kept for history item `id`.
+pub fn get_device_sync_undo(id: &str) -> Option<String> {
+    let guard = lock_loaded().ok()?;
+    guard.as_ref()?.device_sync_undo.get(id).cloned()
+}
+
+/// Forget the secret parts of pruned history items (no write when none is kept).
+pub fn delete_device_sync_undo(ids: &[String]) -> Result<()> {
+    {
+        let guard = lock_loaded()?;
+        let kept = guard.as_ref().map(|s| &s.device_sync_undo);
+        if !ids.iter().any(|id| kept.is_some_and(|k| k.contains_key(id))) {
+            return Ok(());
+        }
+    }
+    update(|store| {
+        for id in ids {
+            store.device_sync_undo.remove(id);
+        }
+    })
+}
+
+/// A secret a device sync replaces with compare-and-swap (see [`compare_and_swap`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretSlot {
+    GithubPat,
+    GitlabPat,
+    GoogleToken,
+    /// MCP env / header VALUEs (`{"env": {...}, "headers": {...}}`; empty = none).
+    Mcp,
+    /// A VPS server's SSH key passphrase (a string).
+    ServerPassphrase,
+    /// The Google OAuth client (`{"client_id", "client_secret"}`; `id` unused).
+    GoogleClient,
+}
+
+/// The slot's current value as JSON (`None`: no secret).
+fn slot_value(store: &SecretStore, slot: SecretSlot, id: &str) -> Option<serde_json::Value> {
+    use serde_json::json;
+    match slot {
+        SecretSlot::GithubPat => store.github.get(id).map(|v| json!(v)),
+        SecretSlot::GitlabPat => store.gitlab.get(id).map(|v| json!(v)),
+        SecretSlot::GoogleToken => store.google_accounts.get(id).map(|v| json!(v)),
+        SecretSlot::Mcp => store
+            .mcp
+            .get(id)
+            .filter(|m| !m.env.is_empty() || !m.headers.is_empty())
+            .and_then(|m| serde_json::to_value(m).ok()),
+        SecretSlot::ServerPassphrase => store.servers.get(id).and_then(|s| s.passphrase.clone()).map(|p| json!(p)),
+        SecretSlot::GoogleClient => store.google_client.as_ref().and_then(|c| serde_json::to_value(c).ok()),
+    }
+}
+
+/// Replace the slot's value with `new` (`None`: remove it) only if it currently is `expected`.
+/// Returns whether it matched; on a mismatch nothing changes.
+fn cas_in(
+    store: &mut SecretStore,
+    slot: SecretSlot,
+    id: &str,
+    expected: Option<&serde_json::Value>,
+    new: Option<&serde_json::Value>,
+) -> std::result::Result<bool, String> {
+    if slot_value(store, slot, id).as_ref() != expected {
+        return Ok(false);
+    }
+    let text = |v: &serde_json::Value| v.as_str().map(str::to_string).ok_or_else(|| "bad secret".to_string());
+    let id = id.to_string();
+    match (slot, new) {
+        (SecretSlot::GithubPat, Some(v)) => {
+            store.github.insert(id, text(v)?);
+        }
+        (SecretSlot::GithubPat, None) => {
+            store.github.remove(&id);
+        }
+        (SecretSlot::GitlabPat, Some(v)) => {
+            store.gitlab.insert(id, text(v)?);
+        }
+        (SecretSlot::GitlabPat, None) => {
+            store.gitlab.remove(&id);
+        }
+        (SecretSlot::GoogleToken, Some(v)) => {
+            store.google_accounts.insert(id, text(v)?);
+        }
+        (SecretSlot::GoogleToken, None) => {
+            store.google_accounts.remove(&id);
+        }
+        (SecretSlot::Mcp, Some(v)) => {
+            let m: McpSecrets = serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+            store.mcp.insert(id, m);
+        }
+        (SecretSlot::Mcp, None) => {
+            store.mcp.remove(&id);
+        }
+        (SecretSlot::ServerPassphrase, Some(v)) => {
+            store.servers.insert(id, ServerSecrets { passphrase: Some(text(v)?) });
+        }
+        (SecretSlot::ServerPassphrase, None) => {
+            store.servers.remove(&id);
+        }
+        (SecretSlot::GoogleClient, Some(v)) => {
+            store.google_client = Some(serde_json::from_value(v.clone()).map_err(|e| e.to_string())?);
+        }
+        (SecretSlot::GoogleClient, None) => store.google_client = None,
+    }
+    Ok(true)
+}
+
+/// Whether the slot's current value is `expected` (a read-only check run before any side effect;
+/// the write itself is [`compare_and_swap`]).
+pub fn slot_matches(slot: SecretSlot, id: &str, expected: Option<&serde_json::Value>) -> Result<bool> {
+    let guard = lock_loaded()?;
+    let store = guard.as_ref().expect("store loaded");
+    Ok(slot_value(store, slot, id).as_ref() == expected)
+}
+
+/// History item ids with a kept undo secret (no values).
+pub fn device_sync_undo_ids() -> Vec<String> {
+    let Ok(guard) = lock_loaded() else { return Vec::new() };
+    guard.as_ref().map(|s| s.device_sync_undo.keys().cloned().collect()).unwrap_or_default()
+}
+
+/// Compare-and-swap of one secret, checked and replaced under ONE hold of the store lock, so a
+/// change made in between (by this app) is never overwritten: `Ok(false)` when the current value
+/// is not `expected`. Written to the Keychain only when it changed.
+pub fn compare_and_swap(
+    slot: SecretSlot,
+    id: &str,
+    expected: Option<&serde_json::Value>,
+    new: Option<&serde_json::Value>,
+) -> Result<bool> {
+    let pending = {
+        let mut guard = lock_loaded()?;
+        let store = guard.as_mut().expect("store loaded");
+        if !cas_in(store, slot, id, expected, new).map_err(|e| anyhow!(e))? {
+            return Ok(false);
+        }
+        snapshot(store)?
+    };
+    pending.write()?;
+    Ok(true)
+}
+
 /// Read the Web Push VAPID private key (base64url), if one was generated.
 pub fn get_remote_vapid_key() -> Option<String> {
     let guard = lock_loaded().ok()?;
@@ -1075,6 +1322,28 @@ pub fn with_vault<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compare_and_swap_only_replaces_the_expected_value() {
+        use serde_json::json;
+        let mut store = SecretStore::default();
+        store.github.insert("g1".into(), "old".into());
+        // A local change since the check: nothing is replaced.
+        assert_eq!(cas_in(&mut store, SecretSlot::GithubPat, "g1", Some(&json!("stale")), Some(&json!("new"))), Ok(false));
+        assert_eq!(store.github.get("g1").map(String::as_str), Some("old"));
+        assert_eq!(cas_in(&mut store, SecretSlot::GithubPat, "g1", Some(&json!("old")), Some(&json!("new"))), Ok(true));
+        assert_eq!(store.github.get("g1").map(String::as_str), Some("new"));
+        // Restore to "no secret" removes it, only if still the expected one.
+        assert_eq!(cas_in(&mut store, SecretSlot::GithubPat, "g1", Some(&json!("new")), None), Ok(true));
+        assert!(!store.github.contains_key("g1"));
+        // An empty MCP entry counts as none.
+        store.mcp.insert("m".into(), McpSecrets::default());
+        let v = json!({ "env": { "K": "V" }, "headers": {} });
+        assert_eq!(cas_in(&mut store, SecretSlot::Mcp, "m", None, Some(&v)), Ok(true));
+        assert_eq!(cas_in(&mut store, SecretSlot::Mcp, "m", None, None), Ok(false));
+        assert_eq!(cas_in(&mut store, SecretSlot::ServerPassphrase, "s", None, Some(&json!("pw"))), Ok(true));
+        assert_eq!(slot_value(&store, SecretSlot::ServerPassphrase, "s"), Some(json!("pw")));
+    }
 
     #[test]
     fn a_legacy_sync_membership_is_noticed_and_never_written_back() {

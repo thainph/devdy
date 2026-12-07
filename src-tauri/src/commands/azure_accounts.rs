@@ -468,6 +468,7 @@ pub async fn create_azure_account(
     db: State<'_, Db>,
     payload: CreateAzureAccountPayload,
 ) -> Result<AzureAccount, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let label = clean_required(&payload.label, "label")?;
     let tenant = clean_optional(payload.tenant);
     let subscription = clean_optional(payload.subscription);
@@ -520,6 +521,7 @@ pub async fn update_azure_account(
     db: State<'_, Db>,
     payload: UpdateAzureAccountPayload,
 ) -> Result<AzureAccount, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let current = fetch_account(&app, db.inner(), &payload.id).await?;
     let label = clean_required(&payload.label, "label")?;
     let tags = clean_optional(payload.tags);
@@ -576,6 +578,7 @@ pub async fn delete_azure_account(
     db: State<'_, Db>,
     id: String,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     delete_azure_account_inner(app_data_dir(&app).ok().as_deref(), db.inner(), &id).await
 }
 
@@ -585,6 +588,19 @@ pub async fn delete_azure_account_inner(
     db: &Db,
     id: &str,
 ) -> Result<(), String> {
+    delete_azure_account_rows(db, id).await?;
+    // Dropping the dir discards the account's az session and token cache. There
+    // are no per-project Azure sandboxes to clean: runs only ever see the shared
+    // empty dir, and the shims hand out the account dir per call.
+    if let Some(dir) = app_data_dir.and_then(|root| crate::azure_sandbox::account_dir(root, id)) {
+        crate::azure_sandbox::remove_account_dir(&dir);
+    }
+    Ok(())
+}
+
+/// [`delete_azure_account_inner`] without removing the account's config dir (a device sync
+/// removes it only once its transaction committed).
+pub(crate) async fn delete_azure_account_rows(db: &Db, id: &str) -> Result<(), String> {
     let lock = account_lock(id);
     let _guard = lock.lock().await;
     let _ = sqlx::query("UPDATE projects SET azure_account_id = NULL WHERE azure_account_id = ?")
@@ -600,12 +616,6 @@ pub async fn delete_azure_account_inner(
         .map_err(|e| e.to_string())?;
     super::project_git_accounts::repair_defaults(db, super::project_git_accounts::AZURE, None)
         .await?;
-    // Dropping the dir discards the account's az session and token cache. There
-    // are no per-project Azure sandboxes to clean: runs only ever see the shared
-    // empty dir, and the shims hand out the account dir per call.
-    if let Some(dir) = app_data_dir.and_then(|root| crate::azure_sandbox::account_dir(root, id)) {
-        crate::azure_sandbox::remove_account_dir(&dir);
-    }
     Ok(())
 }
 
@@ -615,6 +625,7 @@ pub async fn validate_azure_account(
     db: State<'_, Db>,
     id: String,
 ) -> Result<AzureValidation, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let dir = account_dir(&app, &id)?;
     let lock = account_lock(&id);
     let _guard = lock.lock().await;
@@ -695,6 +706,7 @@ pub async fn set_project_azure_account(
     project_id: String,
     account_id: Option<String>,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     super::project_git_accounts::set_default(
         db.inner(),
         super::project_git_accounts::AZURE,

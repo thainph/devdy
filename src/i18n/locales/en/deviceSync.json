@@ -18,13 +18,13 @@
     "polling": "Looking again every 5 seconds…"
   },
   "options": {
-    "from": "From {name} · ticked items overwrite what is on this machine",
+    "from": "From {name} · only what changed is applied; you choose when both machines changed the same item",
     "selectAll": "Select all",
     "selectNone": "Select none",
     "password": "Master password of",
     "passwordHint": "The master password set on {name} (Settings → Devices). Data is encrypted end to end.",
     "failed": "Sync from {name} failed — nothing was changed.",
-    "keepLocal": "Items only on this machine are kept."
+    "keepLocal": "Items only on this machine are never deleted. An item deleted on {name} is deleted here only if it is unchanged here."
   },
   "sections": {
     "todos": "Todos",
@@ -46,12 +46,13 @@
     "googleAccounts": "Google accounts",
     "claudeAccounts": "Claude accounts",
     "awsAccounts": "AWS accounts",
-    "azureAccounts": "Azure accounts"
+    "azureAccounts": "Azure accounts",
+    "googleClient": "Google OAuth client"
   },
   "rules": {
-    "todos": "Overwritten by todo, every field included (Focus, due date, project).",
-    "notes": "Overwritten by note.",
-    "secretNotes": "Stay sealed with their vault password; merged like a vault import.",
+    "todos": "Todo by todo, every field (Focus, due date, project).",
+    "notes": "Note by note.",
+    "secretNotes": "Note by note, still sealed with their vault password.",
     "slackThreads": "Threads, messages and translations; attachments are downloaded again.",
     "skillsRules": "Matched by name, with their groups and files.",
     "projects": "Only projects with the same name as one here; their settings, not their files.",
@@ -64,14 +65,16 @@
     "connecting": "Connecting to {name}",
     "auth": "Checking the master password",
     "downloading": "Downloading data",
+    "analyzing": "Comparing with this machine",
     "applying": "Applying on this machine",
     "done": "Done"
   },
   "running": {
-    "title": "Syncing {n} items from {name}…",
+    "title": "Comparing {n} items with {name}…",
     "keepOpen": "Keep both devices awake until it finishes.",
     "size": "{percent}% · {received} / {total} MB",
-    "slow": "Waiting for {name} to answer…"
+    "slow": "Waiting for {name} to answer…",
+    "applying": "Applying on this machine…"
   },
   "result": {
     "done": "Synced from {name} at {time}.",
@@ -80,7 +83,6 @@
     "unchanged": "Same",
     "deleted": "Deleted",
     "skipped": "Skipped",
-    "nothing": "Nothing was changed.",
     "reloginHint": "Claude, Azure and AWS SSO accounts need to sign in again on this machine.",
     "reloadHint": "Reload Devdy to apply the synced theme and settings everywhere.",
     "showMore": "Show {n} more",
@@ -91,8 +93,18 @@
       "created": "{n} new",
       "updated": "{n} updated",
       "deleted": "{n} deleted",
-      "skipped": "{n} skipped"
-    }
+      "skipped": "{n} skipped",
+      "kept": "{n} kept local",
+      "resolvedA": "{n} conflicts → theirs",
+      "resolvedB": "{n} conflicts → mine",
+      "partial": "{n} partly applied",
+      "failed": "{n} failed"
+    },
+    "kept": "Kept local",
+    "resolvedA": "Conflict → theirs",
+    "resolvedB": "Conflict → mine",
+    "partial": "Partial",
+    "failed": "Failed"
   },
   "errors": {
     "wrong_password": "The master password of {name} is wrong. Enter the master password set in Settings → Devices on {name} — not the one of this machine. After 5 wrong tries within 5 minutes, {name} locks syncing for about 5 minutes.",
@@ -111,7 +123,13 @@
     "relay_unreachable": "Cannot reach the relay. Check the network and the relay URL.",
     "relay_auth_failed": "The relay rejected this machine. Check the relay auth token in Settings → Devices.",
     "relay_unsupported": "The relay is too old for device sync. Update the relay server.",
-    "busy": "Another sync is already running. Wait for it to finish."
+    "busy": "Another sync is already running. Wait for it to finish.",
+    "saved_password_rejected": "The saved master password of {name} no longer works — it was probably changed on {name}. It has been forgotten; enter the current one.",
+    "password_required": "Enter the master password of {name}.",
+    "plan_expired": "The comparison expired (after 15 minutes). Sync again.",
+    "history_not_found": "This sync is no longer in the history.",
+    "history_already_undone": "This sync was already undone.",
+    "sync_in_progress": "A device sync is in progress: this change waited a minute and was not saved. Try again once the sync finishes."
   },
   "actions": {
     "cancel": "Cancel",
@@ -120,18 +138,10 @@
     "syncing": "Syncing…",
     "reload": "Reload app",
     "close": "Close",
-    "mirrorSync": "Delete and sync",
-    "syncN": "Sync {n} items from {name}",
-    "confirmDelete": "Next: confirm deletion"
-  },
-  "mirror": {
-    "label": "Mirror exactly (delete the rest)",
-    "hint": "Items only on this machine are DELETED in: Todos, Notes, Skills & Rules (with groups), MCP, VPS, Accounts. Secret notes, Slack threads, projects and general settings are never deleted."
-  },
-  "confirm": {
-    "title": "Delete items {name} doesn't have?",
-    "message": "Items only on this machine will be deleted in:",
-    "neverDeleted": "Secret notes, Slack threads, projects and general settings are never deleted. This cannot be undone."
+    "syncN": "Compare {n} items with {name}",
+    "apply": "Apply",
+    "applyChoices": "Apply · {a} from {name}, {b} kept",
+    "undo": "Undo this sync"
   },
   "warningGroups": {
     "problems": "Problems ({n})",
@@ -139,7 +149,7 @@
     "ready": "Set up on this machine ({n})",
     "folders": "Project folders not on this machine ({n})",
     "links": "Links to items not on this machine ({n})",
-    "mirror": "Mirror skipped ({n})"
+    "leftAlone": "Left alone ({n})"
   },
   "warnings": {
     "project_folder_missing": "Project '{project}': folder {path} is not on this machine — settings saved, skills and rules not copied into the folder yet.",
@@ -148,8 +158,6 @@
     "project_failed": "Project '{project}': {error}",
     "item_failed": "{section} '{name}': {error}",
     "project_sync_failed": "{section} '{name}': not updated in project {detail}",
-    "category_not_sent": "{section}: the other device did not send this, nothing deleted.",
-    "category_empty_no_mirror": "{section}: the other device has none, nothing deleted to be safe.",
     "delete_failed": "{section} '{name}': could not delete: {error}",
     "aws_profile_added": "AWS profile '{profile}' (account '{account}', sign-in at {url}) was added to ~/.aws/config. Log in to use it.",
     "aws_profile_conflict": "AWS profile '{profile}': [{section}] in ~/.aws/config has different values, so it was left unchanged.",
@@ -157,7 +165,25 @@
     "azure_login_needed": "Azure account '{account}' was added and is signed out on this machine.",
     "claude_login_needed": "Claude account '{account}' was added and is signed out on this machine.",
     "aws_keys_added": "AWS profile '{profile}' (account '{account}') was added to ~/.aws with its access keys. Ready to use.",
-    "other": "{message}"
+    "other": "{message}",
+    "changed_meanwhile": "{section} '{name}': edited here during the sync, left as it is.",
+    "undo_edited_since": "{section} '{name}': edited after the sync, not undone.",
+    "undo_later_sync": "{section} '{name}': changed again by a later sync, not undone.",
+    "item_partial": "{section} '{name}': written, but not exactly like the other machine's copy (something it refers to is not on this machine, or a merge-only field). The next sync will ask again.",
+    "history_failed": "{section} '{name}': could not save the undo copy ({error}), so it was not changed.",
+    "undo_partial": "{section} '{name}': put back, but not exactly as before.",
+    "undo_secret_missing": "{section} '{name}': its previous secret is no longer kept, not undone.",
+    "undo_has_links": "{section} '{name}': something now uses it (group or project), not removed.",
+    "undo_link_failed": "{section} '{name}': a link could not be put back: {error}",
+    "dependencies_changed": "{section} '{name}': what deleting it would also change is different from what you approved (something new uses it), so it was not deleted. Sync again to review.",
+    "undo_link_kept_newer": "{section} '{name}': a link was changed here since ({error}); the newer choice is kept.",
+    "undo_aws_profile_left": "{section} '{name}': its profile stays in ~/.aws/config (remove it there if needed).",
+    "undo_secret_left": "{section} '{name}': the credential the sync added could not be removed from here.",
+    "undo_not_exact": "{section} '{name}': it does not read back exactly as before the sync.",
+    "undo_needs_attention": "{section} '{name}': interrupted during the sync and found in an unexpected state, not undone automatically.",
+    "changed_after_write": "{section} '{name}': changed by something else right after the sync wrote it; that newer value is kept, and the undo will not replace it.",
+    "undo_incomplete": "{n} item(s) could not be undone yet (interrupted). Run “Undo this sync” again to finish.",
+    "delete_files_failed": "{section} '{name}': deleted, but its files could not be moved to the backups: {error}"
   },
   "linkKinds": {
     "mcpServer": "MCP server",
@@ -189,11 +215,6 @@
     "vpsServers": "Passphrases and keys included",
     "accounts": "GitHub/GitLab/Google tokens, AWS profiles"
   },
-  "advanced": {
-    "title": "Advanced",
-    "mirrorOn": "Mirror exactly: on",
-    "mirrorOff": "Mirror exactly: off"
-  },
   "card": {
     "title": "Sync between machines",
     "help": "Other machines can pull from this one with its master password while Remote Control is on.",
@@ -213,5 +234,82 @@
     "failed": "Login failed",
     "settingsHint": "You can also sign in from the account's section in Settings.",
     "notSignedIn": "The login finished but the account is still signed out."
+  },
+  "saved": {
+    "using": "Master password saved on this machine",
+    "enterAnother": "Enter another",
+    "forget": "Forget",
+    "remember": "Remember on this machine (Keychain)",
+    "hint": "Saved after an earlier sync from {name}. Only a key derived from it is kept, in this machine's Keychain."
+  },
+  "plan": {
+    "title": "Changes from {name}",
+    "firstSync": "First sync with {name}: items that differ between the two machines are listed below for you to choose.",
+    "columns": {
+      "create": "New",
+      "take": "Update",
+      "delete": "Delete",
+      "keep": "Keep local",
+      "stayDeleted": "Stay deleted",
+      "conflicts": "Conflicts"
+    },
+    "nothing": "Already in sync — nothing to change.",
+    "notSent": "{name} did not send {list}: nothing of it changes here. Update Devdy on {name} to sync it."
+  },
+  "conflicts": {
+    "title": "{n} items changed on both machines",
+    "help": "Choose which copy to keep for each. Nothing is written until you apply; cancel writes nothing.",
+    "there": "On {name}",
+    "here": "This machine",
+    "useThere": "Use {name}'s",
+    "keepHere": "Keep this machine's",
+    "allThere": "All from {name}",
+    "allHere": "Keep all local",
+    "reason": {
+      "both_changed": "Changed on both machines",
+      "deleted_there": "Deleted on {name}, changed here",
+      "deleted_here": "Deleted here, changed on {name}",
+      "first_sync": "Different on the two machines"
+    },
+    "deleted": "Deleted",
+    "notHere": "Not on this machine",
+    "secret": "Secret",
+    "secretDiffers": "Differs (hidden)",
+    "secretSame": "Same (hidden)",
+    "sameFields": "{n} identical fields",
+    "hideSame": "Hide identical fields",
+    "edited": "Edited {time}",
+    "diffLegend": "− only on {name} · + only on this machine",
+    "noFields": "No visible field differs.",
+    "secretNote": "Secret note {id}",
+    "suggested": "Suggested",
+    "impact": "Deleting it here also changes:",
+    "impactKinds": {
+      "project": "projects",
+      "skillGroup": "skill groups",
+      "ruleGroup": "rule groups",
+      "sessions": "linked sessions"
+    }
+  },
+  "history": {
+    "title": "Recent syncs",
+    "help": "Each sync can be undone for 3 days (last 5 syncs).",
+    "empty": "No sync to undo.",
+    "entry": "{when} · from {name}",
+    "summary": "{created} new · {updated} updated · {deleted} deleted",
+    "undone": "Undone",
+    "confirmTitle": "Undo this sync?",
+    "confirmMessage": "Put back what the sync from {name} changed on this machine. Items edited since then are left alone.",
+    "confirm": "Undo",
+    "attention": "{n} item(s) were interrupted during this sync and are in an unexpected state: they are not undone automatically. Check them; their previous copy is kept in this history until it expires."
+  },
+  "undo": {
+    "done": "Sync undone: {restored} put back, {removed} removed.",
+    "skipped": "{n} left alone (edited since, or changed by a later sync).",
+    "partial": "{n} put back only in part (see below)."
+  },
+  "freeze": {
+    "title": "Syncing from another device…",
+    "hint": "Changes wait until it finishes."
   }
 }

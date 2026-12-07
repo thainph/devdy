@@ -115,6 +115,7 @@ pub async fn add_note(
     project_id: Option<String>,
     run_id: Option<String>,
 ) -> Result<Note, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     add_note_inner(db.inner(), &title, &content, project_id, run_id).await
 }
 
@@ -182,6 +183,7 @@ pub async fn update_note(
     title: String,
     content: String,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     update_note_inner(db.inner(), &id, &title, &content).await
 }
 
@@ -211,6 +213,7 @@ pub async fn set_note_project(
     id: String,
     project_id: Option<String>,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     set_note_project_inner(db.inner(), &id, project_id.as_deref()).await
 }
 
@@ -232,6 +235,7 @@ pub async fn set_note_project_inner(
 
 #[tauri::command]
 pub async fn delete_note(db: State<'_, Db>, id: String) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     delete_note_inner(db.inner(), &id).await
 }
 
@@ -251,6 +255,7 @@ pub async fn delete_note_inner(db: &Db, id: &str) -> Result<(), String> {
 /// back the whole batch instead of leaving a partial deletion.
 #[tauri::command]
 pub async fn delete_notes(db: State<'_, Db>, ids: Vec<String>) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     if ids.is_empty() {
         return Ok(());
     }
@@ -274,6 +279,7 @@ pub async fn delete_notes(db: State<'_, Db>, ids: Vec<String>) -> Result<(), Str
 /// of prior position values. Done in one transaction to avoid partial reorders.
 #[tauri::command]
 pub async fn reorder_notes(db: State<'_, Db>, ids: Vec<String>) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let mut tx = db.inner().begin().await.map_err(|e| e.to_string())?;
     for (index, id) in ids.iter().enumerate() {
         sqlx::query("UPDATE notes SET position = ? WHERE id = ?")

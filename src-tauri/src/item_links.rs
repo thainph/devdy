@@ -140,6 +140,7 @@ pub async fn link(
     run_id: &str,
     source: &str,
 ) -> Result<LinkRunResult, CodedError> {
+    let _sync = crate::sync_freeze::shared_wait().await;
     if !SOURCES.contains(&source) {
         return Err(CodedError::new(
             "invalid_source",

@@ -101,6 +101,7 @@ pub async fn create_github_account(
     label: String,
     pat: String,
 ) -> Result<GithubAccount, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     // Validate first so we can store the login + scopes alongside the account.
     let validation = validate_token(&pat).await?;
 
@@ -139,6 +140,7 @@ pub async fn update_github_account(
     label: String,
     pat: Option<String>,
 ) -> Result<GithubAccount, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     // If a new PAT is supplied, re-validate and refresh username/scopes.
     if let Some(pat) = pat.as_ref().filter(|p| !p.trim().is_empty()) {
         let validation = validate_token(pat).await?;
@@ -174,11 +176,18 @@ pub async fn update_github_account(
 
 #[tauri::command]
 pub async fn delete_github_account(db: State<'_, Db>, id: String) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     delete_github_account_inner(db.inner(), &id).await
 }
 
 pub async fn delete_github_account_inner(db: &Db, id: &str) -> Result<(), String> {
     let _ = secrets::delete_account_pat(id);
+    delete_github_account_rows(db, id).await
+}
+
+/// [`delete_github_account_inner`] without the Keychain part (a device sync removes the token
+/// itself, by compare-and-swap).
+pub(crate) async fn delete_github_account_rows(db: &Db, id: &str) -> Result<(), String> {
     // projects.github_account_id is ON DELETE SET NULL and project_github_accounts
     // cascades, so linked projects simply unlink; a project that used it as the
     // default falls back to another enabled account.
@@ -196,6 +205,7 @@ pub async fn validate_github_account(
     db: State<'_, Db>,
     id: String,
 ) -> Result<PatValidation, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let pat = secrets::get_account_pat(&id).map_err(|e| format!("No PAT stored: {}", e))?;
     let validation = validate_token(&pat).await?;
 
@@ -219,6 +229,7 @@ pub async fn set_project_github_account(
     project_id: String,
     account_id: Option<String>,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     super::project_git_accounts::set_default(
         db.inner(),
         super::project_git_accounts::GITHUB,

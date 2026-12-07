@@ -187,6 +187,7 @@ pub async fn write_project_file(
     content: String,
     encoding: Option<String>,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     tokio::task::spawn_blocking(move || write_within(&project_path, &file_path, &content, encoding.as_deref()))
         .await
         .map_err(|e| format!("join error: {e}"))?
@@ -523,6 +524,7 @@ pub async fn create_dir(
     rel_dir: String,
     name: String,
 ) -> Result<String, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     tokio::task::spawn_blocking(move || {
         let root = canonical_root(&project_path)?;
         let name = validate_name(&name)?;
@@ -545,6 +547,7 @@ pub async fn create_file(
     rel_dir: String,
     name: String,
 ) -> Result<String, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     tokio::task::spawn_blocking(move || {
         let root = canonical_root(&project_path)?;
         let name = validate_name(&name)?;
@@ -575,6 +578,7 @@ pub async fn rename_entry(
     rel_path: String,
     new_name: String,
 ) -> Result<String, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     tokio::task::spawn_blocking(move || {
         let root = canonical_root(&project_path)?;
         let new_name = validate_name(&new_name)?;
@@ -602,6 +606,7 @@ pub async fn delete_entry(
     project_path: String,
     rel_path: String,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     tokio::task::spawn_blocking(move || {
         let root = canonical_root(&project_path)?;
         let target = resolve_existing(&root, &rel_path)?;
@@ -622,6 +627,7 @@ pub async fn copy_entry(
     src_rel: String,
     dest_dir: String,
 ) -> Result<String, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     tokio::task::spawn_blocking(move || {
         let root = canonical_root(&project_path)?;
         let src = resolve_existing(&root, &src_rel)?;
@@ -648,6 +654,7 @@ pub async fn move_entry(
     src_rel: String,
     dest_dir: String,
 ) -> Result<String, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     tokio::task::spawn_blocking(move || {
         let root = canonical_root(&project_path)?;
         let src = resolve_existing(&root, &src_rel)?;
@@ -681,6 +688,7 @@ pub async fn import_external_entries(
     src_paths: Vec<String>,
     dest_dir: String,
 ) -> Result<Vec<String>, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     tokio::task::spawn_blocking(move || {
         let root = canonical_root(&project_path)?;
         let dir = resolve_dir(&root, &dest_dir)?;

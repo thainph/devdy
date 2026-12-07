@@ -163,6 +163,7 @@ pub async fn load(db: &Db) -> Result<FocusSettings, String> {
 }
 
 pub async fn save(db: &Db, settings: FocusSettings) -> Result<FocusSettings, String> {
+    let _sync = crate::sync_freeze::shared_wait().await;
     let settings = settings.validated()?;
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
     for (k, v) in settings.to_rows() {

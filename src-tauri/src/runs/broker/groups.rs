@@ -37,6 +37,7 @@ pub const TOOL: &str = "groups";
 const COLORS: &[&str] = &["primary", "info", "success", "warning", "neutral"];
 
 pub async fn process(req: &BrokerRequest, db: &Db, resolver: &dyn ApproverResolver) -> BrokerResponse {
+    let _sync = crate::sync_freeze::shared_wait().await;
     let run_id = req.run_id.as_deref().unwrap_or("?");
     let deny = |reason: &str| {
         audit::audit_request(run_id, TOOL, &req.argv, "deny", Some(reason));

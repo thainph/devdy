@@ -524,6 +524,7 @@ impl SlackThreadsState {
     /// After a restart: unfinished rows back to `pending`, legacy / transient
     /// errors retried, merged-away legacy dirs removed, pending rows queued.
     pub async fn startup_recover(&self) {
+        let _sync = crate::sync_freeze::shared_wait().await;
         let db = &self.ctx.db;
         let _ = sqlx::query(
             "UPDATE slack_threads SET fetch_status = 'pending' \
@@ -569,6 +570,7 @@ impl SlackThreadsState {
         title: Option<&str>,
         from_api: bool,
     ) -> Result<AddSlackThreadResult, CodedError> {
+        let _sync = crate::sync_freeze::shared_wait().await;
         let link = link::parse_thread_link(url)?;
         let title = title.map(store::validate_title).transpose()?;
         let project_id = project_id.map(str::trim).filter(|p| !p.is_empty());
@@ -606,6 +608,7 @@ impl SlackThreadsState {
 
     /// Manual refresh: `pending` + queue (or one re-run if in flight).
     pub async fn refresh(&self, id: &str) -> Result<SlackThreadSummary, CodedError> {
+        let _sync = crate::sync_freeze::shared_wait().await;
         let summary = store::get_summary(&self.ctx.db, id).await?;
         if summary.legacy
             && summary
@@ -631,6 +634,7 @@ impl SlackThreadsState {
     /// Re-translate the whole thread: every message back to `pending`, then a
     /// normal refresh (a job in flight gets one re-run).
     pub async fn retranslate(&self, id: &str) -> Result<SlackThreadSummary, CodedError> {
+        let _sync = crate::sync_freeze::shared_wait().await;
         store::get_summary(&self.ctx.db, id).await?;
         store::reset_translations(&self.ctx.db, id)
             .await
@@ -641,6 +645,7 @@ impl SlackThreadsState {
     /// Post `text` as a reply in the thread (as the token's user), then refresh
     /// the thread so the new message shows up.
     pub async fn post_reply(&self, id: &str, text: &str) -> Result<SlackThreadSummary, CodedError> {
+        let _sync = crate::sync_freeze::shared_wait().await;
         let text = text.trim();
         if text.is_empty() {
             return Err(CodedError::new("empty_reply", "reply text is empty"));
@@ -680,6 +685,7 @@ impl SlackThreadsState {
     }
 
     pub async fn delete(&self, ids: &[String]) -> Result<(), CodedError> {
+        let _sync = crate::sync_freeze::shared_wait().await;
         if let Ok(mut q) = self.queue.lock() {
             q.pending.retain(|x| !ids.contains(x));
             for id in ids {

@@ -347,6 +347,7 @@ pub async fn create_mcp_server(
     db: State<'_, Db>,
     payload: CreateMcpServerPayload,
 ) -> Result<McpServer, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     create_mcp_server_inner(db.inner(), payload, &KeychainSecrets).await
 }
 
@@ -410,6 +411,7 @@ pub async fn update_mcp_server(
     db: State<'_, Db>,
     payload: UpdateMcpServerPayload,
 ) -> Result<McpServer, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     update_mcp_server_inner(db.inner(), payload, &KeychainSecrets).await
 }
 
@@ -495,6 +497,7 @@ pub async fn set_mcp_server_enabled_inner(db: &Db, id: &str, enabled: bool) -> R
 
 #[tauri::command]
 pub async fn delete_mcp_server(db: State<'_, Db>, id: String) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     delete_mcp_server_inner(db.inner(), &id).await
 }
 
@@ -602,6 +605,7 @@ pub async fn set_project_mcp_servers(
     project_id: String,
     server_ids: Vec<String>,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let mut tx = db.inner().begin().await.map_err(|e| e.to_string())?;
     sqlx::query("DELETE FROM project_mcp_servers WHERE project_id = ?")
         .bind(&project_id)
@@ -679,6 +683,7 @@ pub async fn export_mcp_server(db: State<'_, Db>, id: String, path: String) -> R
 
 #[tauri::command]
 pub async fn import_mcp_server(db: State<'_, Db>, path: String) -> Result<McpServer, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let raw = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
     let export: McpServerExport =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid MCP export file: {}", e))?;
@@ -1469,6 +1474,7 @@ pub async fn set_project_builtin_mcp_enabled(
     name: String,
     enabled: bool,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     set_project_builtin_mcp(db.inner(), &project_id, &name, enabled).await
 }
 
@@ -1508,6 +1514,7 @@ pub async fn set_builtin_mcp_enabled(
     name: String,
     enabled: bool,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     set_builtin_mcp_enabled_inner(db.inner(), &name, enabled).await
 }
 

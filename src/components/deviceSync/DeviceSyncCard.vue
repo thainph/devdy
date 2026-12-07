@@ -1,12 +1,14 @@
 <script setup lang="ts">
-// Settings → Devices, "Sync between devices": when this machine last pulled, and the
-// entry to the sync dialog. Pulling only needs a relay here (not Remote Control on).
+// Settings → Devices, "Sync between devices": when this machine last pulled, the entry to
+// the sync dialog, and the recent syncs that can be undone. Pulling only needs a relay here
+// (not Remote Control on).
 import { computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowDownToLine } from 'lucide-vue-next'
 import { Button, Card } from '@/components/ui'
 import { useRemoteControlStore } from '@/stores/remoteControl'
 import { useLastSync } from '@/composables/useLastSync'
+import DeviceSyncHistory from './DeviceSyncHistory.vue'
 
 const emit = defineEmits<{ sync: [] }>()
 
@@ -40,5 +42,6 @@ onMounted(refresh)
         <ArrowDownToLine class="h-3.5 w-3.5" :stroke-width="1.75" />{{ t('deviceSync.open') }}…
       </Button>
     </div>
+    <DeviceSyncHistory />
   </Card>
 </template>

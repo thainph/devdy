@@ -1,36 +1,46 @@
 <script setup lang="ts">
 // Device pull sync: pick another online Devdy and type its master password, tick what to
-// take, then pull once and overwrite local data (see docs/device-pull-sync-plan.md).
-// Steps: device (+ password) → options → (confirm, when mirror deletes) → running → result.
+// take, then pull once and compare it item by item with this machine and the last sync
+// (docs/device-sync-versioning.md). Only what changed is applied; an item changed on both
+// machines is a conflict the user resolves (per item, or per category). Nothing is written
+// before "Apply"; cancelling drops the analysis. Every applied sync can be undone for a while.
+// Steps: device (+ password) → options → running (analysis) → conflicts (only when there are
+// some) → applying → result.
 // A wrong password goes back to the device step with the password kept and focused.
+// "Remember on this machine" keeps the key derived from a password that worked in the
+// Keychain (per source device), so the next pull from that device needs no password.
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import {
-  AlertTriangle, ArrowDownToLine, Check, ChevronRight, Circle, FolderX, Info, KeyRound, Link2Off, Loader2,
-  Monitor, RefreshCw, RotateCcw, Trash2, WifiOff,
+  AlertTriangle, ArrowDownToLine, Check, Circle, FolderX, Info, KeyRound, Link2Off, Loader2,
+  Monitor, RefreshCw, RotateCcw, Undo2, WifiOff,
 } from 'lucide-vue-next'
 import { Banner, Button, Checkbox, Input, Modal } from '@/components/ui'
 import { invoke } from '@/lib/tauri'
 import {
-  DEVICE_SYNC_PROGRESS, REPORT_COLUMNS, SYNC_CATEGORY_KEYS, SYNC_GROUPS, SYNC_PHASES, WARNING_PREVIEW,
-  compactReport, defaultCategories, deviceLabel, deviceLabels, groupState, groupWarnings, isDeviceGone, loginFor,
-  mirrorDeletions, needsRelogin, progressPercent, reportTotals, selectedCategories, syncErrorCode,
-  type SyncCategories, type SyncCategory, type SyncDevice, type SyncProgress, type SyncReport, type SyncWarning,
-  type SyncWarningGroup,
+  DEVICE_SYNC_PROGRESS, PLAN_COLUMNS, REPORT_COLUMNS, SYNC_CATEGORY_KEYS, SYNC_GROUPS, SYNC_PHASES, WARNING_PREVIEW,
+  chooseCategory, choiceCounts, compactReport, conflictsByCategory, defaultCategories, deviceLabel, deviceLabels,
+  groupState, groupWarnings, initialChoices, isDeviceGone, loginFor, needsRelogin, planTotals, progressPercent,
+  reportTotals, selectedCategories, syncErrorCode,
+  type PlanSummary, type SyncCategories, type SyncCategory, type SyncDevice, type SyncProgress, type SyncReport,
+  type SyncSide, type SyncWarning, type SyncWarningGroup, type UndoReport,
 } from '@/lib/deviceSync'
 import { useDeviceSyncRefresh } from '@/composables/useDeviceSyncRefresh'
+import { bumpSyncHistory, useSyncHistory } from '@/composables/useSyncHistory'
 import { useRemoteControlStore } from '@/stores/remoteControl'
+import SyncConflictCard from './SyncConflictCard.vue'
 
 const props = defineProps<{ open: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 
 const { t, te } = useI18n()
 const { refreshAfterSync } = useDeviceSyncRefresh()
+const { undo: undoSync } = useSyncHistory()
 const store = useRemoteControlStore()
 
-type Step = 'device' | 'options' | 'confirm' | 'running' | 'result'
+type Step = 'device' | 'options' | 'running' | 'conflicts' | 'applying' | 'result'
 const step = ref<Step>('device')
 
 /** How often the device list is looked up again while it is empty. */
@@ -58,7 +68,47 @@ const passwordError = ref(false)
 /** Why the last sync failed, shown on top of the step it went back to. */
 const syncError = ref('')
 const passwordEl = ref<HTMLElement | null>(null)
-const canNext = computed(() => !!selectedDevice.value && !!password.value)
+/** Source devices whose master password this machine remembers. */
+const savedKeys = ref<Set<string>>(new Set())
+/** Keep the typed password's key after a pull that worked. */
+const remember = ref(true)
+/** Type a password although one is remembered (e.g. it changed on the other machine). */
+const typeAnyway = ref(false)
+const useSaved = computed(() => !!selectedDevice.value && savedKeys.value.has(selectedDevice.value.deviceId) && !typeAnyway.value)
+const canNext = computed(() => !!selectedDevice.value && (useSaved.value || !!password.value))
+
+async function loadSavedKeys() {
+  try {
+    savedKeys.value = new Set(await invoke<string[]>('device_sync_saved_keys'))
+  } catch {
+    savedKeys.value = new Set()
+  }
+}
+
+function setSaved(deviceId: string, saved: boolean) {
+  const next = new Set(savedKeys.value)
+  if (saved) next.add(deviceId)
+  else next.delete(deviceId)
+  savedKeys.value = next
+}
+
+async function forgetSaved() {
+  const d = selectedDevice.value
+  if (!d) return
+  try {
+    await invoke('device_sync_forget_key', { deviceId: d.deviceId })
+    setSaved(d.deviceId, false)
+    typeAnyway.value = false
+    void focusPassword()
+  } catch (e) {
+    syncError.value = errorMessage(e, selectedName.value)
+  }
+}
+
+function enterAnother() {
+  typeAnyway.value = true
+  void focusPassword()
+}
 
 async function focusPassword(select = false) {
   await nextTick()
@@ -93,6 +143,7 @@ function pick(d: SyncDevice) {
     selectedId.value = d.deviceId
     passwordError.value = false
     syncError.value = ''
+    typeAnyway.value = false
   }
   void focusPassword()
 }
@@ -117,11 +168,8 @@ watch(
 
 // ---- Step 2: categories ----
 const categories = ref<SyncCategories>(defaultCategories())
-const advancedOpen = ref(false)
 const pickedCount = computed(() => selectedCategories(categories.value).length)
 const allSelected = computed(() => pickedCount.value === SYNC_CATEGORY_KEYS.length)
-/** Ticked parts whose local-only items mirror deletes: non-empty means a confirm step first. */
-const mirrorParts = computed(() => mirrorDeletions(categories.value))
 
 function toggleAll() {
   const v = !allSelected.value
@@ -132,13 +180,36 @@ function setGroup(items: readonly SyncCategory[], v: boolean) {
   for (const k of items) categories.value[k] = v
 }
 
-function requestSync() {
-  if (!canNext.value || !pickedCount.value) return
-  if (mirrorParts.value.length) step.value = 'confirm'
-  else void runSync()
+// ---- Step 4: conflicts ----
+/** The analysis waiting for "Apply" (dropped on cancel). */
+const plan = ref<PlanSummary | null>(null)
+const choices = ref<Record<string, SyncSide>>({})
+const conflictGroups = computed(() => (plan.value ? conflictsByCategory(plan.value.conflicts) : []))
+const chosen = computed(() => (plan.value ? choiceCounts(choices.value, plan.value.conflicts) : { a: 0, b: 0 }))
+const planParts = computed(() => {
+  if (!plan.value) return []
+  const totals = planTotals(plan.value)
+  return PLAN_COLUMNS.filter(c => c !== 'conflicts' && totals[c] > 0).map(c => `${totals[c]} ${t(`deviceSync.plan.columns.${c}`)}`)
+})
+const notSentList = computed(() => (plan.value?.notSent ?? []).map(sectionLabel).join(', '))
+
+function choose(id: string, side: SyncSide) {
+  choices.value = { ...choices.value, [id]: side }
 }
 
-// ---- Step 3/4: progress + report ----
+function chooseAll(category: string, side: SyncSide) {
+  if (plan.value) choices.value = chooseCategory(choices.value, plan.value.conflicts, category, side)
+}
+
+/** Drop a pending analysis on the backend (cancel / close): nothing is written. */
+function discardPlan() {
+  const id = plan.value?.planId
+  plan.value = null
+  choices.value = {}
+  if (id) void invoke('device_sync_discard', { planId: id }).catch(() => {})
+}
+
+// ---- Step 3/5/6: progress + report ----
 const progress = ref<SyncProgress | null>(null)
 const report = ref<SyncReport | null>(null)
 const syncedSettings = ref(false)
@@ -155,7 +226,7 @@ const totals = computed(() => (report.value ? reportTotals(report.value) : null)
 const summaryParts = computed(() => {
   const s = totals.value
   if (!s) return []
-  return REPORT_COLUMNS.filter(c => s[c] > 0).map(c => t(`deviceSync.result.total.${c}`, { n: s[c] }))
+  return REPORT_COLUMNS.filter(c => s[c] > 0).map(c => t(`deviceSync.result.total.${c}`, { n: s[c], name: selectedName.value }))
 })
 const relogin = computed(() => (report.value ? needsRelogin(report.value) : false))
 const allWarningGroups = computed(() => (report.value ? groupWarnings(report.value.warnings) : []))
@@ -176,7 +247,7 @@ function visibleWarnings(group: SyncWarningGroup, items: SyncWarning[]) {
   return expanded.value.has(group) ? items : items.slice(0, WARNING_PREVIEW)
 }
 
-const GROUP_ICON = { problems: AlertTriangle, login: KeyRound, ready: Check, folders: FolderX, links: Link2Off, mirror: Info } as const
+const GROUP_ICON = { problems: AlertTriangle, login: KeyRound, ready: Check, folders: FolderX, links: Link2Off, leftAlone: Info } as const
 
 // Login for accounts the pull left signed out here (AWS profile, Azure, Claude), keyed by `loginFor().key`.
 // One AWS login covers every profile on the same sso-session.
@@ -293,16 +364,19 @@ function clearSlow() {
 
 async function runSync() {
   const device = selectedDevice.value
-  if (!device || !canNext.value) return
+  if (!device || !canNext.value || !pickedCount.value) return
   const name = selectedName.value
   passwordError.value = false
   syncError.value = ''
   expanded.value = new Set()
+  discardPlan()
   progress.value = { phase: 'connecting', received: 0, total: 0 }
   step.value = 'running'
   clearSlow()
   slowTimer = setTimeout(() => (slowConnect.value = progress.value?.phase === 'connecting'), 10_000)
   const picked = { ...categories.value }
+  const typed = useSaved.value ? '' : password.value
+  const keep = remember.value
   try {
     unlistenProgress = await listen<SyncProgress>(DEVICE_SYNC_PROGRESS, (e) => {
       if (e.payload) progress.value = e.payload
@@ -312,24 +386,30 @@ async function runSync() {
     // Outside Tauri: progress just stays on "connecting".
   }
   try {
-    report.value = await invoke<SyncReport>('device_sync_pull', {
+    const summary = await invoke<PlanSummary>('device_sync_analyze', {
       deviceId: device.deviceId,
       categories: picked,
-      password: password.value,
+      password: typed || null,
+      remember: keep,
       sourceAlias: device.alias,
     })
     password.value = ''
-    syncedSettings.value = picked.settings
-    finishedAt.value = new Date()
-    step.value = 'result'
-    store.refreshLastSync().catch(() => {})
-    await refreshAfterSync(picked)
+    if (typed) setSaved(device.deviceId, keep)
+    typeAnyway.value = false
+    plan.value = summary
+    choices.value = initialChoices(summary.conflicts)
+    // Conflicts need the user; otherwise the ticked categories were the confirmation.
+    if (summary.conflicts.length) step.value = 'conflicts'
+    else await applyPlan()
   } catch (e) {
     const code = syncErrorCode(e)
     syncError.value = errorMessage(e, name)
-    if (code === 'wrong_password' || isDeviceGone(code)) {
+    // The remembered key no longer opens that device: it was forgotten, so type the password.
+    if (code === 'saved_password_rejected' || code === 'password_required') setSaved(device.deviceId, false)
+    const badPassword = code === 'wrong_password' || code === 'saved_password_rejected' || code === 'password_required'
+    if (badPassword || isDeviceGone(code)) {
       // Back to the device step: fix the password, or pick a device that is still there.
-      passwordError.value = code === 'wrong_password'
+      passwordError.value = badPassword
       step.value = 'device'
       if (passwordError.value) void focusPassword(true)
       else void loadDevices()
@@ -343,15 +423,63 @@ async function runSync() {
   }
 }
 
+/** Write the analysed plan with the chosen sides; nothing was written before this. */
+async function applyPlan() {
+  const current = plan.value
+  if (!current) return
+  const picked = { ...categories.value }
+  step.value = 'applying'
+  try {
+    report.value = await invoke<SyncReport>('device_sync_apply', { planId: current.planId, choices: choices.value })
+    plan.value = { ...current, planId: '' }
+    syncedSettings.value = picked.settings
+    finishedAt.value = new Date()
+    undoResult.value = null
+    step.value = 'result'
+    store.refreshLastSync().catch(() => {})
+    bumpSyncHistory()
+    await refreshAfterSync(picked)
+  } catch (e) {
+    syncError.value = errorMessage(e, selectedName.value)
+    // The analysis is gone (applied in part, or expired): start again from the options.
+    plan.value = null
+    step.value = 'options'
+  }
+}
+
+// ---- Undo from the result ----
+const undoResult = ref<UndoReport | null>(null)
+const undoing = ref(false)
+const undoError = ref('')
+
+async function undoThisSync() {
+  const id = report.value?.historyId
+  if (!id || undoing.value) return
+  undoing.value = true
+  undoError.value = ''
+  try {
+    const r = await undoSync(id, selectedName.value)
+    if (r) undoResult.value = r
+  } catch (e) {
+    undoError.value = errorMessage(e, selectedName.value)
+  } finally {
+    undoing.value = false
+  }
+}
+
 function reset() {
   step.value = 'device'
   selectedId.value = null
   devicesError.value = ''
   devicesLoaded.value = false
   categories.value = defaultCategories()
-  advancedOpen.value = false
+  discardPlan()
+  undoResult.value = null
+  undoError.value = ''
   password.value = ''
   passwordError.value = false
+  typeAnyway.value = false
+  remember.value = true
   syncError.value = ''
   expanded.value = new Set()
   progress.value = null
@@ -363,7 +491,8 @@ function reset() {
 }
 
 function close() {
-  if (step.value === 'running') return
+  if (step.value === 'running' || step.value === 'applying') return
+  discardPlan()
   emit('close')
 }
 
@@ -378,14 +507,17 @@ watch(
     if (!open) {
       stopPolling()
       cancelRunningLogins()
+      discardPlan()
       return
     }
     reset()
+    void loadSavedKeys()
     void loadDevices()
   },
   { immediate: true },
 )
 onBeforeUnmount(() => {
+  discardPlan()
   cancelRunningLogins()
   stopPolling()
   clearSlow()
@@ -397,9 +529,9 @@ onBeforeUnmount(() => {
   <Modal
     :open="open"
     :title="t('deviceSync.title')"
-    size="md"
+    :size="step === 'conflicts' ? 'lg' : 'md'"
     scroll-body
-    :closable="step !== 'running'"
+    :closable="step !== 'running' && step !== 'applying'"
     :dismiss-on-overlay="false"
     @close="close"
   >
@@ -479,15 +611,28 @@ onBeforeUnmount(() => {
           <label class="text-xs font-medium text-muted-foreground">
             {{ t('deviceSync.options.password') }} <span class="font-mono text-foreground">{{ selectedName }}</span>
           </label>
-          <Input
-            v-model="password"
-            type="password"
-            autocomplete="off"
-            :invalid="passwordError"
-            @update:model-value="passwordError = false"
-            @keydown.enter="next"
-          />
-          <p class="text-meta text-muted-foreground">{{ t('deviceSync.options.passwordHint', { name: selectedName }) }}</p>
+          <div v-if="useSaved" class="flex items-center gap-2 rounded-md border border-border/60 bg-muted/20 px-2.5 py-2">
+            <KeyRound class="h-3.5 w-3.5 shrink-0 text-success" :stroke-width="1.75" />
+            <span class="min-w-0 flex-1 text-xs">{{ t('deviceSync.saved.using') }}</span>
+            <Button variant="ghost" size="xs" @click="enterAnother">{{ t('deviceSync.saved.enterAnother') }}</Button>
+            <Button variant="ghost" size="xs" @click="forgetSaved">{{ t('deviceSync.saved.forget') }}</Button>
+          </div>
+          <template v-else>
+            <Input
+              v-model="password"
+              type="password"
+              autocomplete="off"
+              :invalid="passwordError"
+              @update:model-value="passwordError = false"
+              @keydown.enter="next"
+            />
+            <Checkbox v-model="remember">
+              <span class="text-xs">{{ t('deviceSync.saved.remember') }}</span>
+            </Checkbox>
+          </template>
+          <p class="text-meta text-muted-foreground">
+            {{ useSaved ? t('deviceSync.saved.hint', { name: selectedName }) : t('deviceSync.options.passwordHint', { name: selectedName }) }}
+          </p>
         </section>
       </template>
     </div>
@@ -529,51 +674,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div class="space-y-2">
-        <button
-          type="button"
-          class="flex items-center gap-1 text-meta font-medium text-muted-foreground hover:text-foreground cursor-pointer"
-          :aria-expanded="advancedOpen"
-          @click="advancedOpen = !advancedOpen"
-        >
-          <ChevronRight class="h-3 w-3 transition-transform" :class="advancedOpen && 'rotate-90'" :stroke-width="2" />
-          {{ t('deviceSync.advanced.title') }}
-          <span v-if="!advancedOpen" class="font-normal">
-            · {{ categories.mirror ? t('deviceSync.advanced.mirrorOn') : t('deviceSync.advanced.mirrorOff') }}
-          </span>
-        </button>
-        <div
-          v-if="advancedOpen"
-          class="rounded-lg border px-3 py-2"
-          :class="categories.mirror ? 'border-destructive/40 bg-destructive/10' : 'border-border/60'"
-        >
-          <Checkbox v-model="categories.mirror" tone="destructive">
-            <span class="block text-xs font-medium">{{ t('deviceSync.mirror.label') }}</span>
-            <span class="block text-meta text-muted-foreground">{{ t('deviceSync.mirror.hint') }}</span>
-          </Checkbox>
-        </div>
-        <p v-if="!categories.mirror" class="text-meta text-muted-foreground">{{ t('deviceSync.options.keepLocal') }}</p>
-      </div>
-    </div>
-
-    <!-- Step 2b: confirm mirror deletions -->
-    <div v-else-if="step === 'confirm'" class="space-y-3 p-4">
-      <div class="flex gap-3">
-        <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive">
-          <AlertTriangle class="h-4 w-4" :stroke-width="1.75" />
-        </div>
-        <div class="min-w-0 space-y-2">
-          <p class="text-sm font-medium">{{ t('deviceSync.confirm.title', { name: selectedName }) }}</p>
-          <p class="text-xs text-muted-foreground">{{ t('deviceSync.confirm.message') }}</p>
-          <ul class="grid grid-cols-2 gap-1 text-xs">
-            <li v-for="k in mirrorParts" :key="k" class="flex items-center gap-1.5 text-destructive">
-              <Trash2 class="h-3 w-3 shrink-0" :stroke-width="1.75" />
-              {{ t(`deviceSync.sections.${k}`) }}
-            </li>
-          </ul>
-          <p class="text-meta text-muted-foreground">{{ t('deviceSync.confirm.neverDeleted') }}</p>
-        </div>
-      </div>
+      <p class="text-meta text-muted-foreground">{{ t('deviceSync.options.keepLocal', { name: selectedName }) }}</p>
     </div>
 
     <!-- Step 3: running -->
@@ -603,19 +704,67 @@ onBeforeUnmount(() => {
       <p class="text-meta text-muted-foreground">{{ t('deviceSync.running.keepOpen') }}</p>
     </div>
 
+    <!-- Step 4: conflicts (only when the analysis found some) -->
+    <div v-else-if="step === 'conflicts' && plan" class="space-y-3 p-4">
+      <div class="space-y-1">
+        <p class="text-sm font-medium">{{ t('deviceSync.conflicts.title', { n: plan.conflicts.length }) }}</p>
+        <p class="text-meta text-muted-foreground">{{ t('deviceSync.conflicts.help') }}</p>
+        <p v-if="planParts.length" class="text-meta text-muted-foreground">
+          {{ t('deviceSync.plan.title', { name: selectedName }) }}: {{ planParts.join(' · ') }}
+        </p>
+      </div>
+      <Banner v-if="plan.firstSync" tone="info">{{ t('deviceSync.plan.firstSync', { name: selectedName }) }}</Banner>
+      <Banner v-if="plan.notSent.length" tone="warning">{{ t('deviceSync.plan.notSent', { name: selectedName, list: notSentList }) }}</Banner>
+      <section v-for="g in conflictGroups" :key="g.category" class="space-y-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <h4 class="flex-1 text-xs font-medium">
+            {{ sectionLabel(g.category) }} <span class="tabular-nums text-muted-foreground">· {{ g.items.length }}</span>
+          </h4>
+          <Button variant="outline" size="xs" @click="chooseAll(g.category, 'a')">
+            {{ t('deviceSync.conflicts.allThere', { name: selectedName }) }}
+          </Button>
+          <Button variant="outline" size="xs" @click="chooseAll(g.category, 'b')">
+            {{ t('deviceSync.conflicts.allHere') }}
+          </Button>
+        </div>
+        <SyncConflictCard
+          v-for="c in g.items"
+          :key="c.id"
+          :conflict="c"
+          :choice="choices[c.id] ?? 'b'"
+          :name="selectedName"
+          @choose="choose(c.id, $event)"
+        />
+      </section>
+    </div>
+
+    <!-- Step 5: applying -->
+    <div v-else-if="step === 'applying'" class="flex items-center gap-2 p-4 text-xs">
+      <Loader2 class="h-3.5 w-3.5 animate-spin text-primary" :stroke-width="1.75" />
+      {{ t('deviceSync.running.applying') }}
+    </div>
+
     <!-- Step 4: report -->
     <div v-else-if="report" class="space-y-3 p-4">
       <Banner tone="success">
         {{ t('deviceSync.result.done', { name: selectedName, time: finishedAt?.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) ?? '' }) }}
       </Banner>
       <p v-if="summaryParts.length" class="text-sm font-medium">{{ summaryParts.join(' · ') }}</p>
+      <Banner v-if="plan?.notSent.length" tone="warning">{{ t('deviceSync.plan.notSent', { name: selectedName, list: notSentList }) }}</Banner>
+      <Banner v-if="undoError" tone="destructive" live>{{ undoError }}</Banner>
+      <Banner v-if="undoResult" tone="info" live>
+        <span class="block">{{ t('deviceSync.undo.done', { restored: undoResult.restored, removed: undoResult.removed }) }}</span>
+        <span v-if="undoResult.skipped" class="block">{{ t('deviceSync.undo.skipped', { n: undoResult.skipped }) }}</span>
+        <span v-if="undoResult.partial" class="block">{{ t('deviceSync.undo.partial', { n: undoResult.partial }) }}</span>
+        <span v-for="(w, i) in undoResult.warnings" :key="i" class="block text-meta">{{ warningText(w) }}</span>
+      </Banner>
 
       <template v-if="table.rows.length">
         <table class="w-full text-xs">
           <thead class="text-2xs uppercase tracking-wider text-muted-foreground">
             <tr>
               <th class="py-1 text-left font-medium" />
-              <th v-for="c in table.columns" :key="c" class="text-right font-medium">{{ t(`deviceSync.result.${c}`) }}</th>
+              <th v-for="c in table.columns" :key="c" class="text-right font-medium">{{ t(`deviceSync.result.${c}`, { name: selectedName }) }}</th>
             </tr>
           </thead>
           <tbody class="tabular-nums">
@@ -632,7 +781,7 @@ onBeforeUnmount(() => {
         </table>
         <p v-if="table.hidden" class="text-meta text-subtle-foreground">{{ t('deviceSync.result.hidden', { n: table.hidden }) }}</p>
       </template>
-      <p v-else class="text-meta text-muted-foreground">{{ t('deviceSync.result.nothing') }}</p>
+      <p v-else class="text-meta text-muted-foreground">{{ t('deviceSync.plan.nothing') }}</p>
 
       <section v-if="readyGroup" class="space-y-1 rounded-md border border-border bg-muted/30 p-2.5">
         <p class="flex items-center gap-1.5 text-meta font-medium text-muted-foreground">
@@ -734,26 +883,36 @@ onBeforeUnmount(() => {
       <template v-else-if="step === 'options'">
         <Button variant="ghost" size="sm" class="mr-auto" @click="step = 'device'">{{ t('deviceSync.actions.back') }}</Button>
         <Button variant="ghost" size="sm" @click="close">{{ t('deviceSync.actions.cancel') }}</Button>
-        <Button v-if="mirrorParts.length" variant="destructive" size="sm" :disabled="!pickedCount" @click="requestSync">
-          {{ t('deviceSync.actions.confirmDelete') }}
-        </Button>
-        <Button v-else size="sm" :disabled="!pickedCount" @click="requestSync">
+        <Button size="sm" :disabled="!pickedCount" @click="runSync">
           <ArrowDownToLine class="h-3.5 w-3.5" :stroke-width="1.75" />
           {{ t('deviceSync.actions.syncN', { n: pickedCount, name: selectedName }) }}
         </Button>
       </template>
-      <template v-else-if="step === 'confirm'">
-        <Button variant="ghost" size="sm" class="mr-auto" @click="step = 'options'">{{ t('deviceSync.actions.back') }}</Button>
-        <Button variant="destructive" size="sm" @click="runSync">
-          <Trash2 class="h-3.5 w-3.5" :stroke-width="1.75" />
-          {{ t('deviceSync.actions.mirrorSync') }}
-        </Button>
-      </template>
-      <template v-else-if="step === 'running'">
+      <template v-else-if="step === 'running' || step === 'applying'">
         <Button size="sm" disabled>
           <Loader2 class="h-3.5 w-3.5 animate-spin" :stroke-width="1.75" />
           {{ t('deviceSync.actions.syncing') }}
         </Button>
+      </template>
+      <template v-else-if="step === 'conflicts'">
+        <Button variant="ghost" size="sm" @click="close">{{ t('deviceSync.actions.cancel') }}</Button>
+        <Button size="sm" @click="applyPlan">
+          <Check class="h-3.5 w-3.5" :stroke-width="1.75" />
+          {{ t('deviceSync.actions.applyChoices', { a: chosen.a, b: chosen.b, name: selectedName }) }}
+        </Button>
+      </template>
+      <template v-else-if="report?.historyId && !undoResult">
+        <Button variant="outline" size="sm" class="mr-auto" :disabled="undoing" @click="undoThisSync">
+          <Loader2 v-if="undoing" class="h-3.5 w-3.5 animate-spin" :stroke-width="1.75" />
+          <Undo2 v-else class="h-3.5 w-3.5" :stroke-width="1.75" />
+          {{ t('deviceSync.actions.undo') }}
+        </Button>
+        <Button v-if="syncedSettings" variant="ghost" size="sm" @click="close">{{ t('deviceSync.actions.close') }}</Button>
+        <Button v-if="syncedSettings" size="sm" @click="reloadApp">
+          <RotateCcw class="h-3.5 w-3.5" :stroke-width="1.75" />
+          {{ t('deviceSync.actions.reload') }}
+        </Button>
+        <Button v-else size="sm" @click="close">{{ t('deviceSync.actions.close') }}</Button>
       </template>
       <template v-else-if="syncedSettings">
         <Button variant="ghost" size="sm" @click="close">{{ t('deviceSync.actions.close') }}</Button>

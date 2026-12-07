@@ -139,6 +139,7 @@ pub async fn add_todo(
     estimate_min: Option<i64>,
     source_url: Option<String>,
 ) -> Result<Todo, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let input = NewTodo {
         text,
         project_id,
@@ -227,6 +228,7 @@ pub async fn set_todo_project(
     id: String,
     project_id: Option<String>,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     set_todo_project_inner(db.inner(), &id, project_id.as_deref()).await?;
     focus::emit_todos_changed(&app);
     Ok(())
@@ -271,6 +273,7 @@ pub async fn set_todo_due_date(
     id: String,
     due_date: Option<String>,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let due_date = focus::validate::due_date(due_date.as_deref())?;
     sqlx::query(
         "UPDATE todos SET due_date = ?, due_time = CASE WHEN ? IS NULL THEN NULL ELSE due_time END, \
@@ -290,6 +293,7 @@ pub async fn set_todo_due_date(
 /// Flip `done`; `completed_at` follows it, and un-doing returns to `todo`.
 #[tauri::command]
 pub async fn toggle_todo(app: AppHandle, db: State<'_, Db>, id: String) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     toggle_todo_inner(&app, db.inner(), &id).await
 }
 
@@ -318,6 +322,7 @@ pub async fn update_todo(
     id: String,
     text: String,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let text = focus::validate::text(&text)?;
     sqlx::query("UPDATE todos SET text = ?, updated_at = ? WHERE id = ?")
         .bind(&text)
@@ -341,6 +346,7 @@ pub async fn update_todo_fields(
     id: String,
     patch: Map<String, Value>,
 ) -> Result<Todo, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     update_todo_fields_inner(&app, db.inner(), &id, &patch).await
 }
 
@@ -524,6 +530,7 @@ pub fn apply_patch(cur: &Todo, patch: &Map<String, Value>, now: &str) -> Result<
 
 #[tauri::command]
 pub async fn delete_todo(app: AppHandle, db: State<'_, Db>, id: String) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     delete_todo_inner(&app, db.inner(), &id).await
 }
 
@@ -548,6 +555,7 @@ pub async fn delete_todos(
     db: State<'_, Db>,
     ids: Vec<String>,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     delete_todos_inner(db.inner(), &ids).await?;
     focus::emit_todos_changed(&app);
     Ok(())
@@ -575,6 +583,7 @@ pub async fn delete_todos_inner(db: &Db, ids: &[String]) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn clear_completed_todos(app: AppHandle, db: State<'_, Db>) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     sqlx::query("DELETE FROM todo_runs WHERE todo_id IN (SELECT id FROM todos WHERE done = 1)")
         .execute(db.inner())
         .await
@@ -596,6 +605,7 @@ pub async fn reorder_todos(
     db: State<'_, Db>,
     ids: Vec<String>,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let mut tx = db.inner().begin().await.map_err(|e| e.to_string())?;
     for (index, id) in ids.iter().enumerate() {
         sqlx::query("UPDATE todos SET position = ? WHERE id = ?")

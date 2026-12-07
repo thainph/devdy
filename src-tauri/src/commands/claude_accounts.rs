@@ -142,6 +142,7 @@ pub async fn create_claude_account(
     db: State<'_, Db>,
     label: String,
 ) -> Result<ClaudeAccount, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let label = clean_label(&label)?;
     let id = Uuid::new_v4().to_string();
     let config_dir = account_config_dir(&app, &id)?;
@@ -184,6 +185,7 @@ pub async fn rename_claude_account(
     id: String,
     label: String,
 ) -> Result<ClaudeAccount, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let label = clean_label(&label)?;
     sqlx::query("UPDATE claude_accounts SET label = ? WHERE id = ?")
         .bind(&label)
@@ -202,6 +204,7 @@ pub async fn rename_claude_account(
 
 #[tauri::command]
 pub async fn delete_claude_account(db: State<'_, Db>, id: String) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     delete_claude_account_inner(db.inner(), &id).await
 }
 
@@ -248,6 +251,7 @@ pub async fn delete_claude_account_inner(db: &Db, id: &str) -> Result<(), String
 
 #[tauri::command]
 pub async fn set_default_claude_account(db: State<'_, Db>, id: String) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     set_default_claude_account_inner(db.inner(), &id).await
 }
 
@@ -283,6 +287,7 @@ pub async fn set_project_claude_account(
     project_id: String,
     account_id: Option<String>,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     set_project_account(db.inner(), &project_id, account_id.as_deref()).await
 }
 

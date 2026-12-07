@@ -702,6 +702,7 @@ pub async fn add_project(
     db: State<'_, Db>,
     payload: AddProjectPayload,
 ) -> Result<Project, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     add_project_inner(&app, db.inner(), payload).await
 }
 
@@ -797,6 +798,7 @@ pub async fn remove_project(
     db: State<'_, Db>,
     id: String,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     remove_project_inner(&app, db.inner(), &id).await
 }
 
@@ -835,6 +837,7 @@ pub async fn update_project(
     id: String,
     name: String,
 ) -> Result<Project, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     use sqlx::Row;
     rename_project_inner(&app, db.inner(), &id, &name).await?;
 
@@ -900,6 +903,7 @@ pub async fn reorder_projects(
     db: State<'_, Db>,
     ids: Vec<String>,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let mut tx = db.inner().begin().await.map_err(|e| e.to_string())?;
     for (index, id) in ids.iter().enumerate() {
         sqlx::query("UPDATE projects SET position = ? WHERE id = ?")
@@ -968,6 +972,7 @@ pub async fn add_repo(
     gitlab_project_path: Option<String>,
     gitlab_project_id: Option<i64>,
 ) -> Result<Repo, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     add_repo_inner(
         db.inner(),
         project_id,
@@ -1027,6 +1032,7 @@ pub async fn update_repo(
     gitlab_project_path: Option<String>,
     gitlab_project_id: Option<i64>,
 ) -> Result<Repo, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     // Preserve existing provider identity when the caller omits it — the current
     // GitHub-only repo editor doesn't send these fields, and we must not silently
     // downgrade a GitLab repo back to `github` (BR-001).
@@ -1067,6 +1073,7 @@ pub async fn update_repo(
 
 #[tauri::command]
 pub async fn remove_repo(db: State<'_, Db>, id: String) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     remove_repo_inner(db.inner(), &id).await
 }
 
@@ -1131,6 +1138,7 @@ pub async fn apply_skill(
     project_id: String,
     skill_id: String,
 ) -> Result<ApplyOneOutcome, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let folder_missing = project_folder_missing(db.inner(), &project_id).await;
     apply_skill_to_project(db.inner(), &project_id, &skill_id, true).await?;
     Ok(ApplyOneOutcome { folder_missing })
@@ -1141,6 +1149,7 @@ pub async fn apply_skill_to_all_projects(
     db: State<'_, Db>,
     skill_id: String,
 ) -> Result<ApplyAllOutcome, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     apply_skill_to_all_projects_inner(db.inner(), &skill_id).await
 }
 
@@ -1187,6 +1196,7 @@ pub async fn reapply_skills(
     db: State<'_, Db>,
     skill_id: Option<String>,
 ) -> Result<ApplyAllOutcome, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     reapply_skills_inner(db.inner(), skill_id).await
 }
 
@@ -1388,6 +1398,7 @@ pub async fn remove_skill_from_project(
     project_id: String,
     skill_id: String,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     unlink_skill_from_project(db.inner(), &project_id, &skill_id).await
 }
 
@@ -1516,6 +1527,7 @@ pub async fn resolve_sync_conflict(
     conflict_id: String,
     overwrite: bool,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     resolve_sync_conflict_inner(db.inner(), &conflict_id, overwrite).await
 }
 

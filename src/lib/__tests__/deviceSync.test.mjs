@@ -4,8 +4,17 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
-  MIRROR_DELETE_KEYS,
   SYNC_CATEGORY_KEYS,
+  impactGroups,
+  canUndo,
+  chooseCategory,
+  choiceCounts,
+  conflictFields,
+  conflictsByCategory,
+  initialChoices,
+  isTextField,
+  lineDiff,
+  planTotals,
   SYNC_GROUPS,
   compactReport,
   deviceLabels,
@@ -18,7 +27,6 @@ import {
   groupWarnings,
   loginFor,
   isDeviceGone,
-  mirrorDeletions,
   normalizeWarning,
   progressPercent,
   reportRows,
@@ -27,27 +35,11 @@ import {
   syncErrorCode,
 } from '../deviceSync.ts'
 
-test('defaultCategories ticks every category with mirror off', () => {
+test('defaultCategories ticks every category, nothing else', () => {
   const c = defaultCategories()
-  assert.deepEqual(Object.keys(c), [...SYNC_CATEGORY_KEYS, 'mirror'])
-  assert.equal(c.mirror, false)
+  assert.deepEqual(Object.keys(c), [...SYNC_CATEGORY_KEYS])
   assert.ok(SYNC_CATEGORY_KEYS.every(k => c[k] === true))
   assert.deepEqual(selectedCategories(c), [...SYNC_CATEGORY_KEYS])
-  assert.deepEqual(mirrorDeletions(c), [])
-})
-
-test('mirrorDeletions lists only ticked deletable categories', () => {
-  const c = defaultCategories()
-  c.mirror = true
-  assert.deepEqual(mirrorDeletions(c), [...MIRROR_DELETE_KEYS])
-  for (const k of ['secretNotes', 'slackThreads', 'projects', 'settings']) {
-    assert.ok(!MIRROR_DELETE_KEYS.includes(k), k)
-  }
-  c.notes = false
-  c.accounts = false
-  assert.deepEqual(mirrorDeletions(c), ['todos', 'skillsRules', 'mcpServers', 'vpsServers'])
-  c.mirror = false
-  assert.deepEqual(mirrorDeletions(c), [])
 })
 
 test('selectedCategories keeps category order', () => {
@@ -111,19 +103,19 @@ test('reportRows orders categories first, extras sorted, zero-filled', () => {
     warnings: [],
   })
   assert.deepEqual(rows.map(r => r.key), ['todos', 'accounts', 'alpha', 'zeta'])
-  assert.deepEqual(rows[2].counts, { created: 0, updated: 5, unchanged: 0, deleted: 0, skipped: 0 })
+  assert.deepEqual(rows[2].counts, { created: 0, updated: 5, unchanged: 0, deleted: 0, skipped: 0, kept: 0, resolvedA: 0, resolvedB: 0, partial: 0, failed: 0 })
 })
 
 test('reportTotals sums every row', () => {
   const total = reportTotals({
     counts: {
       todos: { created: 2, updated: 1, unchanged: 0, deleted: 4, skipped: 0 },
-      notes: { created: 1, updated: 1, unchanged: 1, deleted: 0, skipped: 1 },
+      notes: { created: 1, updated: 1, unchanged: 1, deleted: 0, skipped: 1, kept: 2, resolvedA: 1, resolvedB: 3 },
     },
     warnings: [],
   })
-  assert.deepEqual(total, { created: 3, updated: 2, unchanged: 1, deleted: 4, skipped: 1 })
-  assert.deepEqual(reportTotals({ counts: {}, warnings: [] }), { created: 0, updated: 0, unchanged: 0, deleted: 0, skipped: 0 })
+  assert.deepEqual(total, { created: 3, updated: 2, unchanged: 1, deleted: 4, skipped: 1, kept: 2, resolvedA: 1, resolvedB: 3, partial: 0, failed: 0 })
+  assert.deepEqual(reportTotals({ counts: {}, warnings: [] }), { created: 0, updated: 0, unchanged: 0, deleted: 0, skipped: 0, kept: 0, resolvedA: 0, resolvedB: 0, partial: 0, failed: 0 })
 })
 
 test('groupWarnings: accounts to log in to sit right after problems', () => {
@@ -135,10 +127,10 @@ test('groupWarnings: accounts to log in to sit right after problems', () => {
   assert.deepEqual(groups.map(g => [g.group, g.items.length]), [['problems', 1], ['login', 1], ['folders', 1]])
 })
 
-test('groupWarnings: problems first, then folders / links / mirror, repeats dropped', () => {
+test('groupWarnings: problems first, then folders / links / left alone, repeats dropped', () => {
   const folder = (project) => ({ code: 'project_folder_missing', params: { project, path: `/x/${project}` } })
   const groups = groupWarnings([
-    { code: 'category_empty_no_mirror', params: { section: 'skills' } },
+    { code: 'changed_meanwhile', params: { section: 'notes', name: 'n' } },
     folder('pms'),
     { code: 'link_target_missing', params: { project: 'pms', kind: 'vpsServer', name: 'prod' } },
     folder('sora'),
@@ -148,7 +140,7 @@ test('groupWarnings: problems first, then folders / links / mirror, repeats drop
     'legacy text',
   ])
   assert.deepEqual(groups.map(g => [g.group, g.items.length]), [
-    ['problems', 2], ['folders', 2], ['links', 1], ['mirror', 1],
+    ['problems', 2], ['folders', 2], ['links', 1], ['leftAlone', 1],
   ])
   assert.deepEqual(groups[0].items[1], { code: 'other', params: { message: 'legacy text' } })
   assert.deepEqual(groups[1].items.map(w => w.params.project), ['pms', 'sora'])
@@ -203,27 +195,28 @@ test('groupState: all, none or mixed', () => {
 })
 
 test('compactReport keeps rows and columns where something happened', () => {
-  const z = { created: 0, updated: 0, unchanged: 0, deleted: 0, skipped: 0 }
+  const z = { created: 0, updated: 0, unchanged: 0, deleted: 0, skipped: 0, kept: 0, resolvedA: 0, resolvedB: 0, partial: 0, failed: 0 }
   const { rows, columns, hidden } = compactReport({
     counts: {
-      todos: { ...z, created: 3, updated: 14, unchanged: 2 },
+      todos: { ...z, created: 3, updated: 14, unchanged: 2, resolvedB: 1 },
       notes: { ...z, unchanged: 7 },
-      projects: { ...z, updated: 2, skipped: 1 },
+      projects: { ...z, updated: 2, skipped: 1, kept: 1 },
       secretNotes: { ...z },
     },
     warnings: [],
   })
   assert.deepEqual(rows.map(r => r.key), ['todos', 'projects'])
-  assert.deepEqual(columns, ['created', 'updated', 'skipped'])
+  assert.deepEqual(columns, ['created', 'updated', 'kept', 'skipped', 'resolvedB'])
   assert.equal(hidden, 2)
   assert.deepEqual(compactReport({ counts: {}, warnings: [] }), { rows: [], columns: [], hidden: 0 })
 })
 
 test('needsRelogin only when a Claude / AWS / Azure account came in', () => {
-  const z = { created: 0, updated: 0, unchanged: 0, deleted: 0, skipped: 0 }
+  const z = { created: 0, updated: 0, unchanged: 0, deleted: 0, skipped: 0, kept: 0, resolvedA: 0, resolvedB: 0, partial: 0, failed: 0 }
   assert.equal(needsRelogin({ counts: { githubAccounts: { ...z, created: 1 } }, warnings: [] }), false)
   assert.equal(needsRelogin({ counts: { claudeAccounts: { ...z, unchanged: 2 } }, warnings: [] }), false)
   assert.equal(needsRelogin({ counts: { awsAccounts: { ...z, updated: 1 } }, warnings: [] }), true)
+  assert.equal(needsRelogin({ counts: { azureAccounts: { resolvedA: 1 } }, warnings: [] }), true)
 })
 
 test('syncDay buckets a time relative to now', () => {
@@ -255,4 +248,95 @@ test('groupWarnings: access-key AWS profiles are listed as set up, without a log
   const groups = groupWarnings([{ code: 'aws_profile_added', params: { profile: 'p', account: 'a', url: 'u' } }, w])
   assert.deepEqual(groups.map(g => [g.group, g.items.length]), [['login', 1], ['ready', 1]])
   assert.equal(loginFor(w), null)
+})
+
+const conflict = (id, category, suggested, extra = {}) => ({
+  id, kind: id.split('/')[0], category, key: id.split('/')[1], label: id, reason: 'both_changed',
+  a: { fields: {} }, b: { fields: {} }, changed: [], suggested, secret: false, secretDiffers: false, ...extra,
+})
+
+test('choices start on the suggested side and switch per category', () => {
+  const list = [conflict('notes/n1', 'notes', 'a'), conflict('notes/n2', 'notes', 'b'), conflict('todos/t1', 'todos', 'b')]
+  const start = initialChoices(list)
+  assert.deepEqual(start, { 'notes/n1': 'a', 'notes/n2': 'b', 'todos/t1': 'b' })
+  assert.deepEqual(choiceCounts(start, list), { a: 1, b: 2 })
+  const allA = chooseCategory(start, list, 'notes', 'a')
+  assert.deepEqual(allA, { 'notes/n1': 'a', 'notes/n2': 'a', 'todos/t1': 'b' })
+  // The input is not mutated.
+  assert.equal(start['notes/n2'], 'b')
+  // No choice = keep this machine's.
+  assert.deepEqual(choiceCounts({}, list), { a: 0, b: 3 })
+})
+
+test('conflictsByCategory follows the dialog order', () => {
+  const groups = conflictsByCategory([
+    conflict('settings/theme', 'settings', 'a'), conflict('todos/t', 'todos', 'a'),
+    conflict('x/y', 'zzz', 'a'), conflict('notes/n', 'notes', 'a'), conflict('todos/u', 'todos', 'a'),
+  ])
+  assert.deepEqual(groups.map(g => [g.category, g.items.length]), [['todos', 2], ['notes', 1], ['settings', 1], ['zzz', 1]])
+  assert.deepEqual(conflictsByCategory([]), [])
+})
+
+test('conflictFields lists changed fields first, missing sides included', () => {
+  const c = { a: { fields: { title: 'T', content: 'x', done: 'false' } }, b: null, changed: ['content', 'title', 'gone'] }
+  assert.deepEqual(conflictFields(c), { changed: ['content', 'title'], same: ['done'] })
+  assert.deepEqual(conflictFields({ a: null, b: null, changed: [] }), { changed: [], same: [] })
+})
+
+test('isTextField: content fields and long or multi-line values', () => {
+  assert.ok(isTextField('content'))
+  assert.ok(isTextField('SKILL.md'))
+  assert.ok(isTextField('description', 'a\nb', 'a'))
+  assert.ok(!isTextField('title', 'Short', 'Shorter'))
+})
+
+test('lineDiff marks lines only on one side', () => {
+  assert.deepEqual(lineDiff('a\nb\nc', 'a\nB\nc'), [
+    { op: 'same', text: 'a' }, { op: 'del', text: 'b' }, { op: 'add', text: 'B' }, { op: 'same', text: 'c' },
+  ])
+  assert.deepEqual(lineDiff('', 'x'), [{ op: 'add', text: 'x' }])
+  assert.deepEqual(lineDiff('x', ''), [{ op: 'del', text: 'x' }])
+  assert.deepEqual(lineDiff('same', 'same'), [{ op: 'same', text: 'same' }])
+  // Insertions in the middle keep the common lines.
+  const d = lineDiff('1\n2\n3\n4', '1\n2\nnew\n3\n4')
+  assert.deepEqual(d.filter(l => l.op !== 'same'), [{ op: 'add', text: 'new' }])
+  assert.equal(d.filter(l => l.op === 'same').length, 4)
+  // Huge inputs still come back whole (plain replace).
+  const big = Array.from({ length: 600 }, (_, i) => `a${i}`).join('\n')
+  const other = Array.from({ length: 600 }, (_, i) => `b${i}`).join('\n')
+  const huge = lineDiff(big, other)
+  assert.equal(huge.filter(l => l.op === 'del').length, 600)
+  assert.equal(huge.filter(l => l.op === 'add').length, 600)
+})
+
+test('planTotals sums the planned actions', () => {
+  const t = planTotals({ categories: [
+    { category: 'todos', create: 1, take: 2, delete: 0, keep: 1, unchanged: 5, stayDeleted: 0, conflicts: 2 },
+    { category: 'notes', create: 0, take: 1, delete: 1, keep: 0, unchanged: 1, stayDeleted: 1, conflicts: 0 },
+  ] })
+  assert.deepEqual(t, { create: 1, take: 3, delete: 1, keep: 1, stayDeleted: 1, conflicts: 2, unchanged: 6 })
+})
+
+test('canUndo: only entries not undone yet that changed something', () => {
+  assert.ok(canUndo({ undoneAt: null, items: 3 }))
+  assert.ok(!canUndo({ undoneAt: '2026-12-07T10:00:00Z', items: 3 }))
+  assert.ok(!canUndo({ items: 0 }))
+})
+
+test('progressPercent: analysing is past the download', () => {
+  assert.equal(progressPercent({ phase: 'analyzing', received: 5, total: 10 }), 100)
+})
+
+test('impactGroups groups names by kind, sorted and unique', () => {
+  assert.deepEqual(impactGroups([
+    { kind: 'project', name: 'shop' }, { kind: 'ruleGroup', name: 'Common' }, { kind: 'project', name: 'pms' },
+    { kind: 'project', name: 'shop' },
+  ]), [{ kind: 'project', names: ['pms', 'shop'] }, { kind: 'ruleGroup', names: ['Common'] }])
+  assert.deepEqual(impactGroups(undefined), [])
+})
+
+test('compactReport shows partial and failed columns', () => {
+  const z = { created: 0, updated: 0, unchanged: 0, deleted: 0, skipped: 0, kept: 0, resolvedA: 0, resolvedB: 0, partial: 0, failed: 0 }
+  const { columns } = compactReport({ counts: { notes: { ...z, partial: 1 }, todos: { ...z, failed: 2 } }, warnings: [] })
+  assert.deepEqual(columns, ['partial', 'failed'])
 })

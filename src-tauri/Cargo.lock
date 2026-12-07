@@ -1130,6 +1130,7 @@ dependencies = [
  "futures-util",
  "hex",
  "hkdf",
+ "hmac",
  "ignore",
  "infer 0.16.0",
  "keyring",

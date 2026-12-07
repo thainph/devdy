@@ -262,6 +262,7 @@ impl Job<'_> {
 
     /// Persist a status transition and notify.
     async fn set_status(&mut self, status: &'static str, phase: &'static str) -> Result<(), Fail> {
+        let _sync = crate::sync_freeze::shared_wait().await;
         let r = sqlx::query("UPDATE slack_threads SET fetch_status = ? WHERE id = ?")
             .bind(status)
             .bind(&self.id)
@@ -289,6 +290,7 @@ impl Job<'_> {
 
     /// Record a fatal error (data kept as is).
     async fn fail(&mut self, e: CodedError) -> JobEnd {
+        let _sync = crate::sync_freeze::shared_wait().await;
         let r = sqlx::query(
             "UPDATE slack_threads SET fetch_status = 'error', fetch_error_code = ?, \
              fetch_error = ?, warnings = ? WHERE id = ?",
@@ -324,6 +326,7 @@ impl Job<'_> {
     /// Make this row own `link`'s key. If another row already has it, the
     /// most recently updated row wins (SRS §12) and the other one is deleted.
     async fn ensure_key(&mut self, link: &ThreadLink) -> Result<(), Fail> {
+        let _sync = crate::sync_freeze::shared_wait().await;
         let current: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
             "SELECT channel_id, thread_ts, thread_url FROM slack_threads WHERE id = ?",
         )
@@ -583,6 +586,7 @@ impl Job<'_> {
         channel_name: Option<&str>,
         legacy: bool,
     ) -> Result<Vec<RemoteFile>, Fail> {
+        let _sync = crate::sync_freeze::shared_wait().await;
         let now = chrono::Utc::now().to_rfc3339();
         let mut tx = self.db().begin().await?;
 
@@ -986,6 +990,7 @@ impl Job<'_> {
 
     /// Recompute title / transcript and mark the thread `ready`.
     async fn finish(&mut self) -> Result<JobEnd, Fail> {
+        let _sync = crate::sync_freeze::shared_wait().await;
         self.refresh_derived().await?;
         let r = sqlx::query(
             "UPDATE slack_threads SET fetch_status = 'ready', fetch_error_code = NULL, \
@@ -1012,6 +1017,7 @@ impl Job<'_> {
     /// Recompute the auto title (unless user-chosen) and the search
     /// transcript from the stored messages (translated or not).
     async fn refresh_derived(&mut self) -> Result<(), Fail> {
+        let _sync = crate::sync_freeze::shared_wait().await;
         let team: Option<String> =
             sqlx::query_scalar("SELECT team_id FROM slack_threads WHERE id = ?")
                 .bind(&self.id)
@@ -1161,6 +1167,7 @@ impl TranslateSink for DbSink<'_, '_> {
     }
 
     async fn apply(&mut self, results: Vec<MsgResult>) -> Result<(), Stop> {
+        let _sync = crate::sync_freeze::shared_wait().await;
         for r in &results {
             let (vi, status, err) = match &r.outcome {
                 MsgOutcome::Done(t) => (Some(t.as_str()), "done", None),

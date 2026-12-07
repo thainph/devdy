@@ -536,6 +536,29 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         ctx.slide_idle();
     }
 
+    // Routes that write synced data (notes / todos, project config, Focus, radar boards, the
+    // library, app settings, MCP, links) hold the device sync freeze for their whole handling:
+    // while a sync applies, they wait (bounded), then are refused with `sync_in_progress`.
+    let writes_synced = is_data_action(action)
+        || crate::remote::command::is_project_admin_action(action)
+        || is_focus_action(action)
+        || is_radar_action(action)
+        || crate::remote::library::is_action(action)
+        || crate::remote::app_settings::is_action(action)
+        || crate::remote::mcp_admin::is_action(action)
+        || crate::remote::command::is_link_action(action);
+    let _sync = if writes_synced {
+        match crate::sync_freeze::shared().await {
+            Ok(g) => Some(g),
+            Err(e) => {
+                command_ack(ctx, &cmd, false, Some(&e)).await;
+                return;
+            }
+        }
+    } else {
+        None
+    };
+
     if is_data_action(action) {
         crate::remote::data::handle(ctx, &cmd).await;
         return;

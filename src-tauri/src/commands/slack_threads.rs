@@ -29,6 +29,7 @@ pub async fn add_slack_thread(
     url: String,
     project_id: Option<String>,
 ) -> CmdResult<AddSlackThreadResult> {
+    let _sync = crate::sync_freeze::shared().await?;
     state
         .add_thread(&url, project_id.as_deref(), None, false)
         .await
@@ -62,6 +63,7 @@ pub async fn refresh_slack_thread(
     state: State<'_, SlackThreadsState>,
     id: String,
 ) -> CmdResult<SlackThreadSummary> {
+    let _sync = crate::sync_freeze::shared().await?;
     state.refresh(&id).await.map_err(err)
 }
 
@@ -71,6 +73,7 @@ pub async fn retranslate_slack_thread(
     state: State<'_, SlackThreadsState>,
     id: String,
 ) -> CmdResult<SlackThreadSummary> {
+    let _sync = crate::sync_freeze::shared().await?;
     state.retranslate(&id).await.map_err(err)
 }
 
@@ -79,6 +82,7 @@ pub async fn mark_slack_thread_seen(
     state: State<'_, SlackThreadsState>,
     id: String,
 ) -> CmdResult<()> {
+    let _sync = crate::sync_freeze::shared().await?;
     store::mark_seen(&state.ctx().db, &id).await.map_err(err)?;
     state.ctx().emit_changed(&id, "updated");
     Ok(())
@@ -90,6 +94,7 @@ pub async fn rename_slack_thread(
     id: String,
     title: String,
 ) -> CmdResult<SlackThreadSummary> {
+    let _sync = crate::sync_freeze::shared().await?;
     let s = store::rename(&state.ctx().db, &id, &title)
         .await
         .map_err(err)?;
@@ -103,6 +108,7 @@ pub async fn set_slack_thread_project(
     id: String,
     project_id: Option<String>,
 ) -> CmdResult<()> {
+    let _sync = crate::sync_freeze::shared().await?;
     store::set_project(&state.ctx().db, &id, project_id.as_deref())
         .await
         .map_err(err)?;
@@ -115,6 +121,7 @@ pub async fn reorder_slack_threads(
     state: State<'_, SlackThreadsState>,
     ids: Vec<String>,
 ) -> CmdResult<()> {
+    let _sync = crate::sync_freeze::shared().await?;
     store::reorder(&state.ctx().db, &ids).await.map_err(err)?;
     for id in &ids {
         state.ctx().emit_changed(id, "updated");
@@ -128,6 +135,7 @@ pub async fn delete_slack_threads(
     state: State<'_, SlackThreadsState>,
     ids: Vec<String>,
 ) -> CmdResult<()> {
+    let _sync = crate::sync_freeze::shared().await?;
     state.delete(&ids).await.map_err(err)
 }
 
@@ -229,6 +237,7 @@ pub async fn link_slack_thread_run(
     run_id: String,
     source: String,
 ) -> CmdResult<LinkRunResult> {
+    let _sync = crate::sync_freeze::shared().await?;
     let r = run_links::link(&state.ctx().db, &thread_id, &run_id, &source)
         .await
         .map_err(err)?;
@@ -244,6 +253,7 @@ pub async fn unlink_slack_thread_run(
     thread_id: String,
     run_id: String,
 ) -> CmdResult<()> {
+    let _sync = crate::sync_freeze::shared().await?;
     if run_links::unlink(&state.ctx().db, &thread_id, &run_id)
         .await
         .map_err(err)?
@@ -302,6 +312,7 @@ pub async fn set_slack_customer(
     project_id: Option<String>,
     note: Option<String>,
 ) -> CmdResult<()> {
+    let _sync = crate::sync_freeze::shared().await?;
     customers::set(
         &state.ctx().db,
         &team_id,
@@ -322,6 +333,7 @@ pub async fn remove_slack_customer(
     team_id: String,
     user_id: String,
 ) -> CmdResult<()> {
+    let _sync = crate::sync_freeze::shared().await?;
     if customers::remove(&state.ctx().db, &team_id, &user_id)
         .await
         .map_err(err)?

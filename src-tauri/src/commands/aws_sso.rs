@@ -41,7 +41,29 @@ struct ConfigSection {
     kv: BTreeMap<String, String>,
 }
 
+// Tests point `aws_config_path` at a temp folder for their own thread only, so the
+// developer's real `~/.aws` is never read or written and parallel tests don't collide.
+#[cfg(test)]
+thread_local! {
+    static TEST_AWS_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Test only: use `dir` (or the real `~/.aws` again with `None`) on this thread.
+#[cfg(test)]
+pub(crate) fn set_test_aws_dir(dir: Option<PathBuf>) {
+    TEST_AWS_DIR.with(|d| *d.borrow_mut() = dir);
+}
+
+#[cfg(test)]
+pub(crate) fn test_aws_dir() -> Option<PathBuf> {
+    TEST_AWS_DIR.with(|d| d.borrow().clone())
+}
+
 pub(crate) fn aws_config_path() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(dir) = test_aws_dir() {
+        return Some(dir.join("config"));
+    }
     // Always target the canonical `~/.aws/config`; ignore any AWS_CONFIG_FILE
     // override (it may be an ephemeral per-run sandbox config).
     let home = std::env::var_os("HOME")?;

@@ -1106,6 +1106,7 @@ async fn setting(db: &Db, key: &str) -> Option<String> {
 }
 
 async fn set_setting(db: &Db, key: &str, value: &str) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared_wait().await;
     sqlx::query("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
         .bind(key)
         .bind(value)
@@ -1140,6 +1141,7 @@ type ThreadMemo = HashMap<String, (String, Option<MentionItem>)>;
 
 /// Load the per-thread results saved by a previous app run (first fetch only).
 async fn restore_threads(db: &Db) {
+    let _sync = crate::sync_freeze::shared_wait().await;
     if state().threads_restored.swap(true, Ordering::SeqCst) {
         return;
     }

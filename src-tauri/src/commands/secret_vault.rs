@@ -95,6 +95,7 @@ pub async fn secret_vault_status(webview: Webview) -> Result<VaultStatus, String
 /// Create the vault (unlocked) and return the recovery key, shown once.
 #[tauri::command]
 pub async fn secret_vault_setup(app: AppHandle, webview: Webview, password: String) -> Result<String, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     local_only(&webview)?;
     if with_vault(false, |d| Ok(d.header.is_some()))? {
         return Err(vault::E_EXISTS.into());
@@ -170,6 +171,7 @@ pub async fn secret_vault_change_password(
     current_password: Option<String>,
     password: String,
 ) -> Result<String, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     local_only(&webview)?;
     let _gate = PASSWORD_GATE.lock().await;
     let header = unlocked(false, |d, _| d.header.clone().ok_or_else(|| vault::E_MISSING.to_string()))?;
@@ -202,6 +204,7 @@ pub async fn secret_vault_change_password(
 /// Merge the notes of older vaults `password` opens into the current one.
 #[tauri::command]
 pub async fn secret_vault_merge_old(app: AppHandle, webview: Webview, password: String) -> Result<usize, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     local_only(&webview)?;
     let _gate = PASSWORD_GATE.lock().await;
     vault::check_throttle()?;
@@ -266,6 +269,7 @@ pub async fn secret_note_create(
     content: String,
     project_id: Option<String>,
 ) -> Result<SecretNoteMeta, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     local_only(&webview)?;
     let m = unlocked(true, |d, dek| vault::create(d, dek, &title, &content, project_id))?;
     changed(&app);
@@ -280,6 +284,7 @@ pub async fn secret_note_update(
     title: String,
     content: String,
 ) -> Result<SecretNoteMeta, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     local_only(&webview)?;
     let m = unlocked(true, |d, dek| vault::update(d, dek, &id, &title, &content))?;
     changed(&app);
@@ -293,6 +298,7 @@ pub async fn secret_note_set_project(
     id: String,
     project_id: Option<String>,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     local_only(&webview)?;
     unlocked(true, |d, _| vault::set_project(d, &id, project_id))?;
     changed(&app);
@@ -301,6 +307,7 @@ pub async fn secret_note_set_project(
 
 #[tauri::command]
 pub async fn secret_note_delete(app: AppHandle, webview: Webview, id: String) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     local_only(&webview)?;
     unlocked(true, |d, _| vault::delete(d, &id))?;
     changed(&app);
@@ -309,6 +316,7 @@ pub async fn secret_note_delete(app: AppHandle, webview: Webview, id: String) ->
 
 #[tauri::command]
 pub async fn secret_notes_reorder(app: AppHandle, webview: Webview, ids: Vec<String>) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     local_only(&webview)?;
     unlocked(true, |d, _| vault::reorder(d, &ids))?;
     changed(&app);
@@ -325,6 +333,7 @@ pub async fn secret_note_from_note(
     db: State<'_, Db>,
     note_id: String,
 ) -> Result<SecretNoteMeta, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     local_only_or(&webview, &[NOTES_WINDOW])?;
     let row = sqlx::query("SELECT title, content, project_id FROM notes WHERE id = ?")
         .bind(&note_id)

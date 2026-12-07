@@ -297,6 +297,7 @@ pub async fn create_skill(
     db: State<'_, Db>,
     payload: CreateSkillPayload,
 ) -> Result<Skill, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     create_skill_inner(&skills_dir(&app), db.inner(), payload).await
 }
 
@@ -348,6 +349,7 @@ pub async fn update_skill(
     db: State<'_, Db>,
     payload: UpdateSkillPayload,
 ) -> Result<Skill, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     update_skill_inner(&skills_dir(&app), db.inner(), payload).await
 }
 
@@ -462,22 +464,39 @@ pub async fn delete_skill(
     db: State<'_, Db>,
     id: String,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     delete_skill_inner(db.inner(), &id, false).await
 }
 
 /// Delete a library skill: its project links first, then the source folder (moved to the legacy
 /// backups with `back_up`, removed otherwise) and the row.
 pub async fn delete_skill_inner(db: &Db, id: &str, back_up: bool) -> Result<(), String> {
+    let files = skill_files(db, id).await?;
+    remove_skill_files(&files, back_up)?;
+    sqlx::query("DELETE FROM skills WHERE id = ?")
+        .bind(id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// What deleting a skill removes on disk: its library folder and what projects got from it.
+pub(crate) struct SkillFiles {
+    source_path: String,
+    /// (project path, skill name, synced hash claude, synced hash codex)
+    projects: Vec<(String, String, Option<String>, Option<String>)>,
+}
+
+/// Read (before its row goes) what deleting skill `id` removes on disk.
+pub(crate) async fn skill_files(db: &Db, id: &str) -> Result<SkillFiles, String> {
     use sqlx::Row;
     let row = sqlx::query("SELECT source_path FROM skills WHERE id = ?")
         .bind(id)
         .fetch_one(db)
         .await
         .map_err(|e| format!("Skill not found: {}", e))?;
-
     let source_path: String = row.get("source_path");
-
-    // Drop the project links first — they would dangle once the source is gone.
     let projects = sqlx::query(
         "SELECT p.path, s.name, ps.synced_hash_claude, ps.synced_hash_codex FROM project_skills ps
          JOIN projects p ON p.id = ps.project_id
@@ -487,33 +506,30 @@ pub async fn delete_skill_inner(db: &Db, id: &str, back_up: bool) -> Result<(), 
     .bind(id)
     .fetch_all(db)
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string())?
+    .iter()
+    .map(|r| (r.get("path"), r.get("name"), r.get("synced_hash_claude"), r.get("synced_hash_codex")))
+    .collect();
+    Ok(SkillFiles { source_path, projects })
+}
+
+/// Remove a deleted skill's files: the project links first (they would dangle once the source is
+/// gone), then the library folder (moved to the legacy backups with `back_up`).
+pub(crate) fn remove_skill_files(f: &SkillFiles, back_up: bool) -> Result<(), String> {
     let mut errors = Vec::new();
-    for prow in &projects {
-        let ppath: String = prow.get("path");
-        let name: String = prow.get("name");
-        let prev_claude: Option<String> = prow.get("synced_hash_claude");
-        let prev_codex: Option<String> = prow.get("synced_hash_codex");
-        if let Err(e) = remove_skill_artifacts(&ppath, &name, &source_path, prev_claude.as_deref(), prev_codex.as_deref()) {
+    for (ppath, name, prev_claude, prev_codex) in &f.projects {
+        if let Err(e) = remove_skill_artifacts(ppath, name, &f.source_path, prev_claude.as_deref(), prev_codex.as_deref()) {
             errors.push(e);
         }
     }
     if !errors.is_empty() {
         return Err(format!("Not deleted — clean these up first:\n{}", errors.join("\n")));
     }
-
-    if back_up && Path::new(&source_path).exists() {
-        project_links::back_up_library_orphan(Path::new(&source_path), "skills")?;
+    if back_up && Path::new(&f.source_path).exists() {
+        project_links::back_up_library_orphan(Path::new(&f.source_path), "skills")?;
     } else {
-        let _ = fs::remove_dir_all(&source_path);
+        let _ = fs::remove_dir_all(&f.source_path);
     }
-
-    sqlx::query("DELETE FROM skills WHERE id = ?")
-        .bind(id)
-        .execute(db)
-        .await
-        .map_err(|e| e.to_string())?;
-
     Ok(())
 }
 
@@ -563,6 +579,7 @@ pub async fn import_skill_zip(
     db: State<'_, Db>,
     zip_path: String,
 ) -> Result<Skill, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     use std::io::Read;
     use zip::ZipArchive;
 

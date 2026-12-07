@@ -211,6 +211,7 @@ pub async fn focus_settings_set(
     db: State<'_, Db>,
     settings: FocusSettings,
 ) -> Result<FocusSettings, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let saved = focus_settings::save(db.inner(), settings).await?;
     crate::focus::emit_todos_changed(&app);
     Ok(saved)

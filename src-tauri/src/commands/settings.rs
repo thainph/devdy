@@ -171,6 +171,30 @@ pub const PORTABLE_SETTING_KEYS: &[&str] = &[
     "focus.notify_kinds",
 ];
 
+/// Portable settings that still describe THIS machine (its terminal, windows,
+/// screen, CLI flags, account balancing, notifications): a backup restore keeps
+/// them, a device sync never carries them over.
+pub const MACHINE_LOCAL_SETTING_KEYS: &[&str] = &[
+    "terminal_app",
+    "window_mode",
+    "window_mode_overrides",
+    "window_dock_on_unplug",
+    "ui_scale",
+    "extra_args",
+    "quit_background_policy",
+    "split_compact_sidebar",
+    "claude_auto_balance",
+    "claude_auto_balance_min_swap_minutes",
+    "claude_auto_balance_swap_threshold_pct",
+    "focus.notify_enabled",
+    "focus.notify_kinds",
+];
+
+/// Whether a device sync carries setting `key`.
+pub fn is_sync_setting(key: &str) -> bool {
+    PORTABLE_SETTING_KEYS.contains(&key) && !MACHINE_LOCAL_SETTING_KEYS.contains(&key)
+}
+
 /// Parse a `#rrggbb` hex string to RGB. Returns `None` on bad input.
 fn parse_hex_color(hex: &str) -> Option<(u8, u8, u8)> {
     let h = hex.trim_start_matches('#');
@@ -411,6 +435,7 @@ pub async fn update_setting(
     key: String,
     value: String,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     set_setting(db.inner(), &key, &value).await?;
     crate::remote::live_lists::emit_setting_changed(&app, &key);
     Ok(())

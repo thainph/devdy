@@ -404,6 +404,7 @@ async fn setting(db: &Db, key: &str) -> Result<Option<String>, String> {
 }
 
 async fn delete_setting(db: &Db, key: &str) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared_wait().await;
     sqlx::query("DELETE FROM settings WHERE key = ?")
         .bind(key)
         .execute(db)

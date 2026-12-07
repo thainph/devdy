@@ -116,6 +116,7 @@ pub async fn create_gitlab_account(
     host: Option<String>,
     email: Option<String>,
 ) -> Result<GitlabAccount, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let host = normalize_host(host.as_deref());
     // Validate first so we can store the username/email alongside the account.
     let validation = validate_token(&host, &pat).await?;
@@ -165,6 +166,7 @@ pub async fn update_gitlab_account(
     host: Option<String>,
     email: Option<String>,
 ) -> Result<GitlabAccount, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let host = normalize_host(host.as_deref());
     // If a new PAT is supplied, re-validate and refresh username/email/scopes.
     if let Some(pat) = pat.as_ref().filter(|p| !p.trim().is_empty()) {
@@ -211,11 +213,18 @@ pub async fn update_gitlab_account(
 
 #[tauri::command]
 pub async fn delete_gitlab_account(db: State<'_, Db>, id: String) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     delete_gitlab_account_inner(db.inner(), &id).await
 }
 
 pub async fn delete_gitlab_account_inner(db: &Db, id: &str) -> Result<(), String> {
     let _ = secrets::delete_gitlab_account_pat(id);
+    delete_gitlab_account_rows(db, id).await
+}
+
+/// [`delete_gitlab_account_inner`] without the Keychain part (a device sync removes the token
+/// itself, by compare-and-swap).
+pub(crate) async fn delete_gitlab_account_rows(db: &Db, id: &str) -> Result<(), String> {
     // projects.gitlab_account_id is ON DELETE SET NULL and project_gitlab_accounts
     // cascades, so linked projects simply unlink; a project that used it as the
     // default falls back to another enabled account.
@@ -233,6 +242,7 @@ pub async fn validate_gitlab_account(
     db: State<'_, Db>,
     id: String,
 ) -> Result<PatValidation, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let pat = secrets::get_gitlab_account_pat(&id).map_err(|e| format!("No PAT stored: {}", e))?;
 
     let row = sqlx::query("SELECT host FROM gitlab_accounts WHERE id = ?")
@@ -264,6 +274,7 @@ pub async fn set_project_gitlab_account(
     project_id: String,
     account_id: Option<String>,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     super::project_git_accounts::set_default(
         db.inner(),
         super::project_git_accounts::GITLAB,

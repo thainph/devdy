@@ -26,6 +26,7 @@ import type { SidebarBadge, SidebarRow } from '@/components/shell/sidebar'
 import type { PaletteMode } from '@/components/shell/palette'
 import RemoteIndicator from '@/components/RemoteIndicator.vue'
 import { ConfirmModal, PromptModal, ToastHost } from '@/components/ui'
+import SyncFreezeBanner from '@/components/deviceSync/SyncFreezeBanner.vue'
 import { PR_INBOX_OPEN_WINDOW, PR_INBOX_WINDOW_OPEN_ROUTE, type PrInboxWindowOpenRoute } from '@/lib/prInboxWindow'
 import { CALENDAR_WINDOW_OPEN_ROUTE, type CalendarWindowOpenRoute } from '@/lib/calendarWindow'
 import { DELIVERY_RADAR_OPEN_ROUTE, type DeliveryRadarOpenRoute } from '@/lib/deliveryRadarWindow'
@@ -1216,6 +1217,9 @@ onMounted(async () => {
 </script>
 
 <template>
+  <!-- Every window: a device sync is applying (all writes wait meanwhile). -->
+  <SyncFreezeBanner />
+
   <!-- Pop-out file viewer window: bare layout, no app chrome. -->
   <FileViewerWindow v-if="isFileWindow" />
 

@@ -357,6 +357,7 @@ pub async fn create_group(
     kind: String,
     payload: CreateGroupPayload,
 ) -> Result<Group, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     create_group_inner(db.inner(), GroupKind::parse(&kind)?, payload).await
 }
 
@@ -412,6 +413,7 @@ pub async fn update_group(
     kind: String,
     payload: UpdateGroupPayload,
 ) -> Result<Group, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     update_group_inner(db.inner(), GroupKind::parse(&kind)?, payload).await
 }
 
@@ -476,6 +478,7 @@ pub async fn reorder_groups(
     kind: String,
     ids: Vec<String>,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     reorder_groups_inner(db.inner(), GroupKind::parse(&kind)?, &ids).await
 }
 
@@ -499,6 +502,7 @@ pub(crate) async fn reorder_groups_inner(db: &Db, kind: GroupKind, ids: &[String
 /// and rules themselves — and whatever is already applied to projects — are left untouched.
 #[tauri::command]
 pub async fn delete_group(db: State<'_, Db>, kind: String, group_id: String) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let kind = GroupKind::parse(&kind)?;
     delete_group_inner(db.inner(), kind, &group_id).await
 }
@@ -572,6 +576,7 @@ pub async fn set_group_members(
     group_id: String,
     item_ids: Vec<String>,
 ) -> Result<GroupApplyOutcome, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let kind = GroupKind::parse(&kind)?;
     set_group_members_inner(db.inner(), kind, &group_id, item_ids).await
 }
@@ -721,6 +726,7 @@ pub async fn enable_group_for_project(
     project_id: String,
     group_id: String,
 ) -> Result<GroupApplyOutcome, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     enable_group_for_project_inner(db.inner(), GroupKind::parse(&kind)?, &project_id, &group_id).await
 }
 
@@ -769,6 +775,7 @@ pub async fn disable_group_for_project(
     project_id: String,
     group_id: String,
 ) -> Result<GroupDisableOutcome, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     disable_group_for_project_inner(db.inner(), GroupKind::parse(&kind)?, &project_id, &group_id).await
 }
 
@@ -820,6 +827,7 @@ pub async fn apply_group_to_all_projects(
     kind: String,
     group_id: String,
 ) -> Result<ApplyAllOutcome, String> {
+    let _sync = crate::sync_freeze::shared().await?;
     apply_group_to_all_projects_inner(db.inner(), GroupKind::parse(&kind)?, &group_id).await
 }
 

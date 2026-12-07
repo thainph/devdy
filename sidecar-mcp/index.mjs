@@ -86,6 +86,21 @@ const fmtTokens = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${
 // ---- Tool registry ---------------------------------------------------------
 // Each: { description, inputSchema (JSON Schema), handler(args) -> string }.
 
+/**
+ * Tools that write Devdy data directly (SQLite and, for skills / rules, their files). Each runs
+ * inside one `store.tx` (BEGIN IMMEDIATE), which refuses it while Devdy applies a device sync.
+ * Tools going through the app (Slack add / refresh / reply, groups) are frozen there.
+ */
+export const WRITE_TOOLS = new Set([
+  'notes_create', 'notes_update', 'notes_append', 'notes_delete', 'notes_set_project', 'notes_reorder',
+  'todos_add', 'todos_set_due', 'todos_done', 'todos_update', 'todos_delete', 'todos_clear_done',
+  'todos_set_project', 'todos_reorder',
+  'projects_create', 'repos_add', 'repos_remove',
+  'skills_create', 'skills_update', 'skills_delete', 'skills_write_file', 'skills_delete_file',
+  'rules_create', 'rules_update', 'rules_delete',
+  'slack_threads_rename', 'slack_threads_delete', 'slack_threads_set_project',
+]);
+
 const tools = {
   notes_list: {
     description:
@@ -1111,7 +1126,10 @@ function handle(msg) {
       const fail = (e) =>
         reply(id, { content: [{ type: 'text', text: `Error: ${e && e.message ? e.message : e}` }], isError: true });
       try {
-        const text = tool.handler((params && params.arguments) || {});
+        const args = (params && params.arguments) || {};
+        // A tool that writes Devdy data runs whole (SQLite + files) in one store transaction,
+        // refused while the app's device sync freeze is set.
+        const text = WRITE_TOOLS.has(name) ? store.tx(() => tool.handler(args)) : tool.handler(args);
         if (text && typeof text.then === 'function') {
           // Async tool (e.g. one waiting on the app or a server): keep the process
           // alive until it answers, even if stdin closes meanwhile.

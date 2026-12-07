@@ -283,6 +283,7 @@ pub async fn sync_files(
     files_ok: bool,
     progress: &(dyn Fn(usize, usize) + Send + Sync),
 ) -> Result<FileSync, sqlx::Error> {
+    let _sync = crate::sync_freeze::shared_wait().await;
     let mut out = FileSync::default();
     let warn = |w: &'static str, out: &mut FileSync| {
         if !out.warnings.contains(&w) {

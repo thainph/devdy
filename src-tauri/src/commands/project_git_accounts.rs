@@ -172,6 +172,7 @@ pub async fn set_project_git_account_enabled(
     account_id: String,
     enabled: bool,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     set_enabled(
         db.inner(),
         self::provider(&provider)?,
@@ -193,6 +194,7 @@ pub async fn set_project_cloud_account_enabled(
     account_id: String,
     enabled: bool,
 ) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
     let p = cloud_provider(&provider)?;
     set_cloud_enabled(&app, db.inner(), p, &project_id, &account_id, enabled).await
 }

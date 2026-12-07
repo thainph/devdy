@@ -1,0 +1,1910 @@
+//! Tests of `device_sync::plan`: the decision table end to end on a real (in-memory) DB, the
+//! writers through a sync, the base, undo and retention.
+
+use super::*;
+use crate::commands::settings_backup as backup;
+use crate::device_sync::apply::*;
+use crate::device_sync::bundle::SyncWarning;
+use std::collections::BTreeSet;
+use serde_json::{json, Value};
+
+const K: [u8; 32] = [9u8; 32];
+
+fn keep_ok(_: &str, _: &str) -> Result<(), String> {
+    Ok(())
+}
+fn keep_fails(_: &str, _: &str) -> Result<(), String> {
+    Err("keychain locked".to_string())
+}
+fn kept_none(_: &str) -> Option<String> {
+    None
+}
+fn forget_none(_: &[String]) {}
+
+/// An undo-secrets store that keeps nothing (the tests have no Keychain).
+fn no_store() -> UndoSecrets<'static> {
+    UndoSecrets { save: &keep_ok, get: &kept_none, forget: &forget_none }
+}
+const SRC: &str = "dev-a";
+
+/// A file database in WAL mode like the app's: each item transaction opens its own connection
+/// to it (an in-memory database would be a different one per connection).
+async fn test_db() -> Db {
+    let path = std::env::temp_dir().join(format!("devdy-sync-db-{}.db", uuid::Uuid::new_v4()));
+    let opts = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true)
+        .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+        .busy_timeout(std::time::Duration::from_secs(10));
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(4)
+        .connect_with(opts)
+        .await
+        .unwrap();
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+    pool
+}
+
+async fn exec(db: &Db, sqls: &[&str]) {
+    for sql in sqls {
+        sqlx::query(sql).execute(db).await.unwrap();
+    }
+}
+
+async fn count(db: &Db, sql: &str) -> i64 {
+    sqlx::query_scalar(sql).fetch_one(db).await.unwrap()
+}
+
+async fn text(db: &Db, sql: &str) -> Option<String> {
+    sqlx::query_scalar(sql).fetch_optional(db).await.unwrap()
+}
+
+fn temp_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("devdy-sync-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn env(dir: &std::path::Path) -> ApplyEnv<'static> {
+    ApplyEnv {
+        app: None,
+        app_data: Some(dir.to_path_buf()),
+        secrets: false,
+    }
+}
+
+fn cats_of(keys: &[&str]) -> SyncCategories {
+    let mut c = SyncCategories::default();
+    for k in keys {
+        let cat = Category::ALL.into_iter().find(|c| c.key() == *k).unwrap();
+        set_category(&mut c, cat);
+    }
+    c
+}
+
+fn payload(categories: SyncCategories, sections: Value) -> SyncPayload {
+    let mut bundle = json!({ "format": "devdy-settings-backup", "version": 1, "exported_at": "" });
+    for (k, v) in sections.as_object().unwrap() {
+        bundle[k] = v.clone();
+    }
+    SyncPayload {
+        format: "devdy-device-sync".into(),
+        version: 1,
+        categories,
+        bundle: serde_json::from_value(bundle).unwrap(),
+        ..Default::default()
+    }
+}
+
+fn todo(id: &str, text: &str, project: Option<&str>) -> Value {
+    json!({
+        "id": id, "text": text, "done": false, "position": 0, "created_at": "c",
+        "due_date": "2026-11-05",
+        "project": project.map(|p| json!({ "name": p, "path": format!("/source/{p}") })),
+        "focus": { "due_time": "09:30", "priority": 1, "status": "todo" },
+    })
+}
+
+fn note(id: &str, content: &str, updated: &str) -> Value {
+    json!({ "id": id, "title": id, "content": content, "position": 0, "created_at": "c", "updated_at": updated })
+}
+
+async fn analyze(db: &Db, dir: &std::path::Path, p: SyncPayload, ticked: &SyncCategories) -> Plan {
+    let cats = effective(ticked, &p.categories);
+    let local = local_items(&env(dir), db, &cats, &K).await.unwrap();
+    let base = load_base(db, SRC).await.unwrap();
+    let mut plan = build_plan(p, ticked, SRC, "mac-a", local, &base, &K);
+    mark_dependents(db, &mut plan).await.unwrap();
+    plan
+}
+
+fn decisions(plan: &Plan) -> Vec<(String, Decision)> {
+    plan.items
+        .iter()
+        .map(|i| (format!("{}/{}", i.kind, i.key), i.decision))
+        .collect()
+}
+
+fn decision_of(plan: &Plan, id: &str) -> Decision {
+    plan.items
+        .iter()
+        .find(|i| conflict_id(i.kind, &i.key) == id)
+        .unwrap_or_else(|| panic!("no {id} in {:?}", decisions(plan)))
+        .decision
+}
+
+fn all(plan: &Plan, side: Side) -> HashMap<String, Side> {
+    plan.items
+        .iter()
+        .filter(|i| matches!(i.decision, Decision::Conflict(_)))
+        .map(|i| (conflict_id(i.kind, &i.key), side))
+        .collect()
+}
+
+async fn apply(db: &Db, dir: &std::path::Path, plan: Plan, choices: HashMap<String, Side>) -> SyncReport {
+    apply_plan(&env(dir), db, plan, &choices, "dev-b-0000", &K, &no_store()).await.unwrap()
+}
+
+/// Analyse + apply, every conflict resolved with `side`.
+async fn sync(db: &Db, dir: &std::path::Path, p: SyncPayload, ticked: &SyncCategories, side: Side) -> SyncReport {
+    let plan = analyze(db, dir, p, ticked).await;
+    let choices = all(&plan, side);
+    apply(db, dir, plan, choices).await
+}
+
+fn counts<'a>(report: &'a SyncReport, kind: &str) -> &'a SyncCounts {
+    report
+        .counts
+        .get(kind)
+        .unwrap_or_else(|| panic!("no {kind} in {report:?}"))
+}
+
+use crate::device_sync::versioning::ConflictReason::*;
+
+#[tokio::test]
+async fn first_sync_creates_records_equal_and_asks_on_differences() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &[
+        "INSERT INTO notes (id, title, content, position, created_at, updated_at) VALUES ('same', 'same', 'x', 0, 'c', 'u1')",
+        "INSERT INTO notes (id, title, content, position, created_at, updated_at) VALUES ('diff', 'diff', 'mine', 0, 'c', '2026-12-02')",
+        "INSERT INTO notes (id, title, content, position, created_at, updated_at) VALUES ('old', 'old', 'mine', 0, 'c', '2026-12-09')",
+        "INSERT INTO notes (id, title, content, position, created_at, updated_at) VALUES ('local', 'local', 'only here', 0, 'c', 'u')",
+    ]).await;
+    let cats = cats_of(&["notes"]);
+    // Equal except a timestamp sync rewrites: still equal.
+    let p = payload(cats.clone(), json!({ "notes": [
+        note("same", "x", "u2"), note("diff", "theirs", "2026-12-05"), note("old", "theirs", "2026-12-01"),
+        note("new", "fresh", "u"),
+    ]}));
+    let plan = analyze(&db, &dir, p, &cats).await;
+    assert!(plan.first_sync);
+    assert_eq!(decision_of(&plan, "notes/same"), Decision::RecordBase);
+    assert_eq!(decision_of(&plan, "notes/new"), Decision::Create);
+    assert_eq!(decision_of(&plan, "notes/diff"), Decision::Conflict(FirstSync));
+    assert_eq!(decision_of(&plan, "notes/local"), Decision::Keep);
+    let summary = plan.summary();
+    let diff = summary.conflicts.iter().find(|c| c.id == "notes/diff").unwrap();
+    // Newer updated_at suggested: A here, B for 'old'.
+    assert_eq!(diff.suggested, Side::A);
+    assert_eq!(diff.changed, vec!["content".to_string()]);
+    assert_eq!(diff.a.as_ref().unwrap().fields["content"], "theirs");
+    assert_eq!(diff.b.as_ref().unwrap().fields["content"], "mine");
+    let old = summary.conflicts.iter().find(|c| c.id == "notes/old").unwrap();
+    assert_eq!(old.suggested, Side::B);
+    let c = &summary.categories[0];
+    assert_eq!((c.category.as_str(), c.create, c.unchanged, c.conflicts), ("notes", 1, 1, 2));
+
+    // Nothing written before the user confirms.
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM notes WHERE id = 'new'").await, 0);
+    let choices = HashMap::from([("notes/diff".to_string(), Side::A), ("notes/old".to_string(), Side::B)]);
+    let report = apply(&db, &dir, plan, choices).await;
+    let n = counts(&report, "notes");
+    assert_eq!((n.created, n.resolved_a, n.resolved_b, n.unchanged), (1, 1, 1, 1));
+    assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'diff'").await.unwrap(), "theirs");
+    assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'old'").await.unwrap(), "mine");
+    assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'local'").await.unwrap(), "only here");
+    // Base for every item A has (+ none for the local-only one).
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_base WHERE source_device_id = 'dev-a'").await, 4);
+    assert!(report.history_id.is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn second_sync_follows_every_row_of_the_decision_table() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["notes"]);
+    let ids = ["a_changed", "b_changed", "both_same", "both_diff", "a_del", "a_del_b_changed", "b_del", "both_del"];
+    let first: Vec<Value> = ids.iter().map(|id| note(id, "v0", "u0")).collect();
+    sync(&db, &dir, payload(cats.clone(), json!({ "notes": first })), &cats, Side::A).await;
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM notes").await, 8);
+
+    // Local edits since.
+    exec(&db, &[
+        "UPDATE notes SET content = 'local' WHERE id IN ('b_changed', 'a_del_b_changed', 'both_diff')",
+        "UPDATE notes SET content = 'v1' WHERE id = 'both_same'",
+        "DELETE FROM notes WHERE id IN ('b_del', 'both_del')",
+    ]).await;
+    // Source edits since.
+    let second = json!({ "notes": [
+        note("a_changed", "v1", "u1"), note("b_changed", "v0", "u0"), note("both_same", "v1", "u1"),
+        note("both_diff", "theirs", "u1"), note("b_del", "v0", "u0"),
+    ]});
+    let plan = analyze(&db, &dir, payload(cats.clone(), second.clone()), &cats).await;
+    assert!(!plan.first_sync);
+    let expect = [
+        ("a_changed", Decision::Take),
+        ("b_changed", Decision::Keep),
+        ("both_same", Decision::RecordBase),
+        ("both_diff", Decision::Conflict(BothChanged)),
+        ("a_del", Decision::Delete),
+        ("a_del_b_changed", Decision::Conflict(DeletedThere)),
+        ("b_del", Decision::Keep),
+        ("both_del", Decision::Forget),
+    ];
+    for (id, d) in expect {
+        assert_eq!(decision_of(&plan, &format!("notes/{id}")), d, "{id}");
+    }
+    let c = plan.summary().categories[0].clone();
+    assert_eq!((c.take, c.keep, c.delete, c.stay_deleted, c.conflicts), (1, 1, 1, 1, 2));
+
+    let report = apply(&db, &dir, plan, HashMap::new()).await;
+    let n = counts(&report, "notes");
+    assert_eq!((n.updated, n.deleted, n.kept, n.skipped, n.resolved_b), (1, 1, 1, 1, 2));
+    let content = |id: &'static str| {
+        let db = db.clone();
+        async move { text(&db, &format!("SELECT content FROM notes WHERE id = '{id}'")).await }
+    };
+    assert_eq!(content("a_changed").await.as_deref(), Some("v1"));
+    assert_eq!(content("b_changed").await.as_deref(), Some("local"));
+    assert_eq!(content("both_diff").await.as_deref(), Some("local"));
+    assert_eq!(content("a_del").await, None);
+    assert_eq!(content("a_del_b_changed").await.as_deref(), Some("local"));
+    // Deleted here, unchanged there: not re-created.
+    assert_eq!(content("b_del").await, None);
+
+    // Same source data again: nothing left to do, the kept conflicts don't come back.
+    let plan = analyze(&db, &dir, payload(cats.clone(), second), &cats).await;
+    let pending: Vec<_> = decisions(&plan)
+        .into_iter()
+        .filter(|(_, d)| !matches!(d, Decision::Keep | Decision::RecordBase))
+        .collect();
+    assert!(pending.is_empty(), "{pending:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_change_after_a_kept_conflict_is_taken_and_b_deleted_then_a_changed_asks() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["notes"]);
+    sync(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "v0", "u"), note("gone", "v0", "u")] })), &cats, Side::A).await;
+    exec(&db, &["DELETE FROM notes WHERE id = 'gone'"]).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "v0", "u"), note("gone", "v9", "u")] })), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/gone"), Decision::Conflict(DeletedHere));
+    // Re-create it from the source.
+    let choices = all(&plan, Side::A);
+    let report = apply(&db, &dir, plan, choices).await;
+    assert_eq!(counts(&report, "notes").resolved_a, 1);
+    assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'gone'").await.as_deref(), Some("v9"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_category_not_sent_deletes_nothing_and_keeps_its_base() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let both = cats_of(&["todos", "notes"]);
+    sync(&db, &dir, payload(both.clone(), json!({ "todos": [todo("t1", "x", None)], "notes": [note("n1", "c", "u")] })), &both, Side::A).await;
+    let base_before = count(&db, "SELECT COUNT(*) FROM device_sync_base WHERE kind = 'todos'").await;
+    assert_eq!(base_before, 1);
+
+    // An older source (or one told only notes) sends no todos at all.
+    let only_notes = cats_of(&["notes"]);
+    let plan = analyze(&db, &dir, payload(only_notes, json!({ "notes": [note("n1", "c", "u")] })), &both).await;
+    assert_eq!(plan.not_sent, vec![Category::Todos]);
+    assert!(plan.items.iter().all(|i| i.kind != "todos"));
+    assert_eq!(plan.summary().not_sent, vec!["todos".to_string()]);
+    apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM todos WHERE id = 't1'").await, 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_base WHERE kind = 'todos'").await, 1);
+
+    // Sent but unticked here: same.
+    let plan = analyze(&db, &dir, payload(both.clone(), json!({ "todos": [], "notes": [] })), &cats_of(&["notes"])).await;
+    assert!(plan.items.iter().all(|i| i.kind != "todos"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_kind_sent_empty_asks_instead_of_deleting() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["notes"]);
+    sync(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n1", "c", "u"), note("n2", "c", "u")] })), &cats, Side::A).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "notes": [] })), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/n1"), Decision::Conflict(DeletedThere));
+    let summary = plan.summary();
+    assert!(summary.conflicts.iter().all(|c| c.suggested == Side::B && c.a.is_none()));
+    // Only one left there: a normal deletion.
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n1", "c", "u")] })), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/n2"), Decision::Delete);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn never_deleting_kinds_ignore_source_deletions_and_machine_settings_stay() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &[
+        "INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'shop', '/here/shop', 'c')",
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('terminal_app', 'Ghostty')",
+    ]).await;
+    let cats = cats_of(&["settings", "projects", "slackThreads"]);
+    let thread = json!({ "id": "st1", "title": "T", "position": 0, "created_at": "c", "updated_at": "u", "channel_id": "C1", "thread_ts": "1.0" });
+    let project = json!({ "id": "x", "name": "shop", "path": "/a/shop", "default_engine": "codex", "created_at": "c" });
+    let first = json!({
+        "settings": { "language": "vi", "terminal_app": "iTerm", "ui_scale": "1.5" },
+        "projects": [project], "slack_threads": [thread],
+    });
+    sync(&db, &dir, payload(cats.clone(), first), &cats, Side::A).await;
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'language'").await.as_deref(), Some("vi"));
+    // Machine-local settings never travel.
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'terminal_app'").await.as_deref(), Some("Ghostty"));
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'ui_scale'").await, None);
+    assert_eq!(text(&db, "SELECT default_engine FROM projects WHERE id = 'p1'").await.as_deref(), Some("codex"));
+
+    // Everything gone on the source: nothing deleted here.
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "settings": {}, "projects": [], "slack_threads": [] })), &cats).await;
+    assert!(
+        plan.items.iter().all(|i| i.decision == Decision::Keep),
+        "{:?}",
+        decisions(&plan)
+    );
+    apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM projects").await, 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM slack_threads").await, 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM settings WHERE key = 'language'").await, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn an_item_edited_after_the_analysis_is_left_alone() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["todos"]);
+    exec(&db, &["INSERT INTO todos (id, text, done, position, created_at) VALUES ('t1', 'mine', 0, 0, 'c')"]).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "todos": [todo("t1", "theirs", None), todo("t2", "new", None)] })), &cats).await;
+    let choices = all(&plan, Side::A);
+    exec(&db, &["UPDATE todos SET text = 'edited meanwhile' WHERE id = 't1'"]).await;
+    let report = apply(&db, &dir, plan, choices).await;
+    assert_eq!(text(&db, "SELECT text FROM todos WHERE id = 't1'").await.as_deref(), Some("edited meanwhile"));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM todos WHERE id = 't2'").await, 1);
+    assert!(report.warnings.iter().any(|w| w.code == "changed_meanwhile"), "{:?}", report.warnings);
+    // No base recorded for it: the next sync still asks.
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_base WHERE key = 't1'").await, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn undo_restores_updates_removes_creations_and_brings_back_deletions() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["notes", "settings"]);
+    sync(&db, &dir, payload(cats.clone(), json!({ "notes": [note("upd", "v0", "u0"), note("del", "v0", "u0")] })), &cats, Side::A).await;
+    exec(&db, &["INSERT OR REPLACE INTO settings (key, value) VALUES ('language', 'en')"]).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({
+        "notes": [note("upd", "v1", "u1"), note("new", "fresh", "u1")],
+        "settings": { "language": "vi", "translate_style": "formal" },
+    })), &cats).await;
+    let choices = all(&plan, Side::A);
+    let report = apply(&db, &dir, plan, choices).await;
+    let history_id = report.history_id.clone().unwrap();
+    assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'upd'").await.as_deref(), Some("v1"));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM notes WHERE id = 'del'").await, 0);
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'translate_style'").await.as_deref(), Some("formal"));
+    let history = list_history(&db).await.unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].id, history_id);
+    // upd, new, del, language (first-sync conflict → A), translate_style.
+    assert_eq!(history[0].items, 5);
+
+    let undo = undo_sync(&env(&dir), &db, &history_id, &K, &no_store()).await.unwrap();
+    assert_eq!((undo.restored, undo.removed, undo.skipped), (3, 2, 0), "{:?}", undo.warnings);
+    assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'upd'").await.as_deref(), Some("v0"));
+    assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'del'").await.as_deref(), Some("v0"));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM notes WHERE id = 'new'").await, 0);
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'language'").await.as_deref(), Some("en"));
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'translate_style'").await, None);
+    assert!(list_history(&db).await.unwrap()[0].undone_at.is_some());
+    assert_eq!(
+        undo_sync(&env(&dir), &db, &history_id, &K, &no_store()).await.err().as_deref(),
+        Some("history_already_undone")
+    );
+
+    // Next sync with the same source data: no silent re-take — undone items count as changed
+    // here, the removed one stays removed.
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({
+        "notes": [note("upd", "v1", "u1"), note("new", "fresh", "u1")],
+        "settings": { "language": "vi", "translate_style": "formal" },
+    })), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/upd"), Decision::Keep);
+    assert_eq!(decision_of(&plan, "notes/new"), Decision::Keep);
+    assert_eq!(decision_of(&plan, "settings/language"), Decision::Keep);
+    // The source changes it again: a conflict, never a silent take.
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "notes": [note("upd", "v2", "u2"), note("new", "fresh2", "u2")], "settings": {} })), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/upd"), Decision::Conflict(BothChanged));
+    assert_eq!(decision_of(&plan, "notes/new"), Decision::Conflict(DeletedHere));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn undo_keeps_later_local_edits_and_later_syncs() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["notes"]);
+    let r1 = sync(&db, &dir, payload(cats.clone(), json!({ "notes": [note("a", "v0", "u"), note("b", "v0", "u")] })), &cats, Side::A).await;
+    let first = r1.history_id.unwrap();
+    exec(&db, &["UPDATE notes SET content = 'edited' WHERE id = 'a'"]).await;
+    let r2 = sync(&db, &dir, payload(cats.clone(), json!({ "notes": [note("a", "v0", "u"), note("b", "v1", "u")] })), &cats, Side::A).await;
+    assert!(r2.history_id.is_some());
+    let undo = undo_sync(&env(&dir), &db, &first, &K, &no_store()).await.unwrap();
+    assert_eq!((undo.restored, undo.removed, undo.skipped), (0, 0, 2));
+    let codes: BTreeSet<String> = undo.warnings.iter().map(|w| w.code.clone()).collect();
+    assert_eq!(codes, BTreeSet::from(["undo_edited_since".to_string(), "undo_later_sync".to_string()]));
+    assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'a'").await.as_deref(), Some("edited"));
+    assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'b'").await.as_deref(), Some("v1"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn history_is_pruned_to_three_days_and_five_entries() {
+    let db = test_db().await;
+    let day = 24 * 3600 * 1000;
+    let now = 100 * day;
+    for i in 0..7i64 {
+        let at = now - i * 1000;
+        exec(&db, &[
+            &format!("INSERT INTO device_sync_history (id, source_device_id, at, at_ms) VALUES ('h{i}', 's', 'x', {at})"),
+            &format!("INSERT INTO device_sync_history_items (id, history_id, seq, kind, key, action, version, has_secret) VALUES ('i{i}', 'h{i}', 0, 'notes', 'n', 'updated', 'v', {})", i % 2),
+        ]).await;
+    }
+    exec(&db, &[&format!("INSERT INTO device_sync_history (id, source_device_id, at, at_ms) VALUES ('old', 's', 'x', {})", now - 4 * day)]).await;
+    let forgotten = std::sync::Mutex::new(Vec::<String>::new());
+    let forget = |ids: &[String]| {
+        forgotten.lock().unwrap().extend(ids.iter().cloned());
+        Ok(())
+    };
+    prune_history(&db, now, &[], &forget).await.unwrap();
+    // h5 / h6 (beyond five) and the 4-day-old one go; of those, i5 kept a secret.
+    assert_eq!(*forgotten.lock().unwrap(), vec!["i5".to_string()]);
+    let left: Vec<String> = sqlx::query_scalar("SELECT id FROM device_sync_history ORDER BY id").fetch_all(&db).await.unwrap();
+    assert_eq!(left, vec!["h0", "h1", "h2", "h3", "h4"]);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_history_items").await, 5);
+}
+
+// ---- The writers through a sync (ported from the source-wins apply) ----
+
+#[tokio::test]
+async fn todos_resolve_projects_by_name_and_local_only_todos_stay() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &[
+        "INSERT INTO projects (id, name, path, created_at) VALUES ('p-shop', 'shop', '/here/shop', 'c')",
+        "INSERT INTO todos (id, text, done, position, created_at, project_id) VALUES ('t1', 'old', 0, 0, 'c', 'p-shop')",
+        "INSERT INTO todos (id, text, done, position, created_at) VALUES ('t-local', 'mine', 0, 1, 'c')",
+    ]).await;
+    let cats = cats_of(&["todos"]);
+    let todos = json!({ "todos": [
+        // Its project doesn't exist here: the link is cleared, not kept.
+        todo("t1", "new", Some("ghost")),
+        // Same project name, different path on the source: matched by name.
+        todo("t2", "fresh", Some("shop")),
+    ]});
+    let report = sync(&db, &dir, payload(cats.clone(), todos), &cats, Side::A).await;
+    let c = counts(&report, "todos");
+    // t1's project isn't here: written without it, reported as partial, no base recorded.
+    assert_eq!((c.created, c.partial, c.deleted), (1, 1, 0));
+    assert!(report.warnings.contains(&SyncWarning::new("item_partial", &[("section", "todos"), ("name", "new")])));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_base WHERE kind = 'todos' AND key = 't1'").await, 0);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM todos WHERE id = 't-local'").await, 1);
+    let t1: (String, Option<String>, Option<String>, String) =
+        sqlx::query_as("SELECT text, project_id, due_time, due_date FROM todos WHERE id = 't1'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(t1, ("new".into(), None, Some("09:30".into()), "2026-11-05".into()));
+    assert_eq!(text(&db, "SELECT project_id FROM todos WHERE id = 't2'").await.as_deref(), Some("p-shop"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn notes_and_slack_threads_resolve_projects_by_name_only() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    // 'beta' here sits at the path 'alpha' has on the source.
+    exec(&db, &[
+        "INSERT INTO projects (id, name, path, created_at) VALUES ('p-alpha', 'alpha', '/elsewhere', 'c')",
+        "INSERT INTO projects (id, name, path, created_at) VALUES ('p-beta', 'beta', '/source/alpha', 'c')",
+    ]).await;
+    let cats = cats_of(&["notes", "slackThreads"]);
+    let project = json!({ "name": "alpha", "path": "/source/alpha" });
+    let mut n = note("n1", "c", "u");
+    n["project"] = project.clone();
+    let thread = json!({
+        "id": "st1", "title": "thread", "position": 0, "created_at": "c", "updated_at": "u",
+        "channel_id": "C1", "thread_ts": "1.0", "project": project,
+    });
+    sync(&db, &dir, payload(cats.clone(), json!({ "notes": [n], "slack_threads": [thread] })), &cats, Side::A).await;
+    assert_eq!(text(&db, "SELECT project_id FROM notes WHERE id = 'n1'").await.as_deref(), Some("p-alpha"));
+    assert_eq!(
+        text(&db, "SELECT project_id FROM slack_threads WHERE channel_id = 'C1' AND thread_ts = '1.0'").await.as_deref(),
+        Some("p-alpha")
+    );
+    // A backup restore still prefers the path.
+    let entry: backup::NoteEntry = serde_json::from_value(json!({
+        "id": "n2", "title": "n2", "content": "c", "position": 0, "created_at": "c",
+        "updated_at": "u", "project": { "name": "alpha", "path": "/source/alpha" },
+    }))
+    .unwrap();
+    backup::import_note(&db, &entry).await.unwrap();
+    assert_eq!(text(&db, "SELECT project_id FROM notes WHERE id = 'n2'").await.as_deref(), Some("p-beta"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn projects_apply_only_to_an_existing_name() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let missing = dir.join("not-created");
+    exec(&db, &[
+        "INSERT INTO projects (id, name, path, created_at) VALUES ('p-shop', 'shop', '/nowhere/b/shop', 'c')",
+        "INSERT INTO github_accounts (id, label, created_at) VALUES ('gh1', 'work', 'c')",
+        "INSERT INTO mcp_servers (id, name, transport, created_at) VALUES ('m1', 'slack', 'stdio', 'c')",
+        "INSERT INTO project_builtin_mcp_disabled (project_id, name, created_at) VALUES ('p-shop', 'devdy', 'c')",
+    ]).await;
+    let cats = cats_of(&["projects"]);
+    let mut p = payload(
+        cats.clone(),
+        json!({ "projects": [
+            {
+                "id": "src-1", "name": "shop", "path": missing.to_string_lossy(), "default_engine": "codex",
+                "created_at": "c", "github_project_board_url": "https://board",
+                "github_project_field_mappings": "{}", "github_board_account": "work",
+                "repos": [{ "name": "api", "path": "/source/shop/api", "created_at": "c" }],
+                "mcp_servers": ["slack"],
+                "servers": [{ "server": "prod", "role": "production" }],
+            },
+            { "id": "src-2", "name": "ghost", "path": missing.join("ghost").to_string_lossy(), "default_engine": "claude", "created_at": "c" },
+        ]}),
+    );
+    p.builtin_mcp_disabled.insert("shop".into(), vec!["google".into()]);
+    let report = sync(&db, &dir, p, &cats, Side::A).await;
+
+    let c = counts(&report, "projects");
+    // 'shop' links a VPS that isn't here: partial; 'ghost' isn't here at all: skipped.
+    assert_eq!((c.created, c.partial, c.skipped, c.deleted), (0, 1, 1, 0));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM projects").await, 1);
+    let (path, engine, board): (String, String, Option<String>) = sqlx::query_as(
+        "SELECT p.path, p.default_engine, b.url FROM projects p \
+         LEFT JOIN github_boards b ON b.id = p.github_board_id WHERE p.id = 'p-shop'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    // Path untouched, no repo added, no folder created.
+    assert_eq!(path, "/nowhere/b/shop");
+    assert_eq!((engine.as_str(), board.as_deref()), ("codex", Some("https://board")));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM repos").await, 0);
+    assert!(!missing.exists());
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM project_mcp_servers WHERE project_id = 'p-shop' AND server_id = 'm1'").await, 1);
+    let off: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM project_builtin_mcp_disabled WHERE project_id = 'p-shop' ORDER BY name",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(off, vec!["google".to_string()]);
+    let vps_missing = SyncWarning::new(
+        "link_target_missing",
+        &[("project", "shop"), ("kind", "vpsServer"), ("name", "prod")],
+    );
+    assert!(report.warnings.contains(&vps_missing), "{:?}", report.warnings);
+    // The ghost project gets no base: still "new" next time, still not created.
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_base WHERE kind = 'projects' AND key = 'ghost'").await, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn project_links_are_saved_when_its_folder_is_missing() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let pms = dir.join("sora-techs/pms");
+    let lib = dir.join("lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    let git_src = lib.join("git-rule.md");
+    std::fs::write(&git_src, "Commit in English.\n").unwrap();
+    let sqls = [
+        format!("INSERT INTO projects (id, name, path, created_at) VALUES ('p-pms', 'pms', '{}', 'c')", pms.display()),
+        format!("INSERT INTO rules (id, name, description, target, source_path, updated_at) \
+             VALUES ('r2', 'git-rule', 'd', 'both', '{}', 'u')", git_src.display()),
+        "INSERT INTO mcp_servers (id, name, transport, created_at) VALUES ('m1', 'slack', 'stdio', 'c')".into(),
+        "INSERT INTO github_accounts (id, label, created_at) VALUES ('gh1', 'work', 'c')".into(),
+    ];
+    let refs: Vec<&str> = sqls.iter().map(String::as_str).collect();
+    exec(&db, &refs).await;
+    let cats = cats_of(&["projects"]);
+    let p = payload(cats.clone(), json!({ "projects": [{
+        "id": "x1", "name": "pms", "path": "/source/pms", "default_engine": "claude", "created_at": "c",
+        "rules": [{ "name": "git-rule", "manual": true }], "mcp_servers": ["slack"],
+        "github_accounts": ["work"], "github_account": "work",
+    }]}));
+    let report = sync(&db, &dir, p, &cats, Side::A).await;
+    for (what, sql) in [
+        ("rule", "SELECT COUNT(*) FROM project_rules WHERE project_id = 'p-pms' AND rule_id = 'r2'"),
+        ("mcp", "SELECT COUNT(*) FROM project_mcp_servers WHERE project_id = 'p-pms' AND server_id = 'm1'"),
+        ("github", "SELECT COUNT(*) FROM project_github_accounts WHERE project_id = 'p-pms' AND account_id = 'gh1'"),
+    ] {
+        assert_eq!(count(&db, sql).await, 1, "{what}");
+    }
+    assert!(!pms.exists());
+    assert_eq!(
+        report.warnings.first(),
+        Some(&SyncWarning::new("project_folder_missing", &[("project", "pms"), ("path", &pms.to_string_lossy())])),
+        "{:?}",
+        report.warnings
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn claude_aws_azure_accounts_carry_no_credentials() {
+    let target = test_db().await;
+    let dir = temp_dir();
+    exec(&target, &[
+        "INSERT INTO aws_accounts (id, label, auth_method, region, access_key_id, created_at) \
+         VALUES ('a9', 'prod', 'keys', 'us-east-1', 'AKIALOCALKEY', 'c')",
+        "INSERT INTO claude_accounts (id, label, config_dir, status, is_default, created_at) \
+         VALUES ('c9', 'work', '/local/claude', 'ok', 1, 'c')",
+    ]).await;
+    let cats = cats_of(&["accounts"]);
+    let p = payload(cats.clone(), json!({
+        "aws_accounts": [{ "id": "a1", "label": "prod", "auth_method": "keys", "region": "eu-west-1" }],
+        "claude_accounts": [{ "id": "c1", "label": "work" }, { "id": "c2", "label": "fresh" }],
+        "azure_accounts": [{ "id": "z1", "label": "corp", "tenant": "contoso" }],
+    }));
+    let report = sync(&db_ref(&target), &dir, p, &cats, Side::A).await;
+    assert_eq!(
+        report.warnings,
+        vec![
+            SyncWarning::new("azure_login_needed", &[("account", "corp"), ("id", "z1")]),
+            SyncWarning::new("claude_login_needed", &[("account", "fresh"), ("id", "c2")]),
+        ]
+    );
+    let (region, key): (String, Option<String>) =
+        sqlx::query_as("SELECT region, access_key_id FROM aws_accounts WHERE label = 'prod'")
+            .fetch_one(&target)
+            .await
+            .unwrap();
+    assert_eq!((region.as_str(), key.as_deref()), ("eu-west-1", Some("AKIALOCALKEY")));
+    let (dir_kept, status): (String, String) =
+        sqlx::query_as("SELECT config_dir, status FROM claude_accounts WHERE label = 'work'")
+            .fetch_one(&target)
+            .await
+            .unwrap();
+    assert_eq!((dir_kept.as_str(), status.as_str()), ("/local/claude", "ok"));
+    let (status, default): (String, i64) =
+        sqlx::query_as("SELECT status, is_default FROM claude_accounts WHERE label = 'fresh'")
+            .fetch_one(&target)
+            .await
+            .unwrap();
+    assert_eq!((status.as_str(), default), ("unknown", 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn db_ref(db: &Db) -> Db {
+    db.clone()
+}
+
+// ---- Review round 2: one test per finding ----
+
+/// P1 #1: a conflict resolved "keep local" is never overwritten or deleted by a later sync.
+#[tokio::test]
+async fn p1_kept_local_copy_is_never_taken_or_deleted_later() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["notes"]);
+    let other = note("other", "x", "u");
+    sync(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "v0", "u"), other.clone()] })), &cats, Side::A).await;
+    exec(&db, &["UPDATE notes SET content = 'mine' WHERE id = 'n'"]).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "a1", "u"), other.clone()] })), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/n"), Decision::Conflict(BothChanged));
+    // Keep local (no choice = keep).
+    apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'n'").await.as_deref(), Some("mine"));
+
+    // The source edits again: asked, suggested keep local — never an automatic take.
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "a2", "u"), other.clone()] })), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/n"), Decision::Conflict(BothChanged));
+    assert_eq!(plan.summary().conflicts[0].suggested, Side::B);
+    apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'n'").await.as_deref(), Some("mine"));
+    // The source deletes it: asked too, never an automatic delete.
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "notes": [other] })), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/n"), Decision::Conflict(DeletedThere));
+    apply(&db, &dir, plan, HashMap::new()).await;
+    assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'n'").await.as_deref(), Some("mine"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P1 #2: an item equal at analysis but edited before apply is not recorded as agreed.
+#[tokio::test]
+async fn p1_edits_between_analyze_and_apply_are_never_recorded_as_agreed() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["notes"]);
+    exec(&db, &["INSERT INTO notes (id, title, content, position, created_at, updated_at) VALUES ('same', 'same', 'x', 0, 'c', 'u')"]).await;
+    let p = || payload(cats.clone(), json!({ "notes": [note("same", "x", "u")] }));
+    let plan = analyze(&db, &dir, p(), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/same"), Decision::RecordBase);
+    exec(&db, &["UPDATE notes SET content = 'edited meanwhile' WHERE id = 'same'"]).await;
+    let report = apply(&db, &dir, plan, HashMap::new()).await;
+    assert!(report.warnings.contains(&SyncWarning::new("changed_meanwhile", &[("section", "notes"), ("name", "same")])));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_base").await, 0);
+    // So the next sync asks instead of treating the edit as agreed.
+    let plan = analyze(&db, &dir, p(), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/same"), Decision::Conflict(FirstSync));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P1 #3: a deletion that would ripple into project links / group memberships is asked, and its
+/// undo puts those back.
+#[tokio::test]
+async fn p1_deleting_a_linked_group_or_grouped_rule_asks_and_undo_restores_links() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let rule_file = dir.join("git.md");
+    std::fs::write(&rule_file, "Commit in English.\n").unwrap();
+    let other_file = dir.join("other.md");
+    std::fs::write(&other_file, "x\n").unwrap();
+    let sqls = [
+        "INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'shop', '/nowhere/shop', 'c')".to_string(),
+        "INSERT INTO skill_groups (id, name, description, position, created_at, updated_at) VALUES ('g1', 'core', '', 0, 'c', 'u')".into(),
+        "INSERT INTO skill_groups (id, name, description, position, created_at, updated_at) VALUES ('g2', 'keep', '', 1, 'c', 'u')".into(),
+        "INSERT INTO project_skill_groups (project_id, group_id, enabled_at) VALUES ('p1', 'g1', 'c')".into(),
+        format!("INSERT INTO rules (id, name, description, target, source_path, updated_at) VALUES ('r1', 'git', 'd', 'both', '{}', 'u')", rule_file.display()),
+        format!("INSERT INTO rules (id, name, description, target, source_path, updated_at) VALUES ('r2', 'other', 'd', 'both', '{}', 'u')", other_file.display()),
+        "INSERT INTO rule_groups (id, name, description, position, created_at, updated_at) VALUES ('rg', 'Common', '', 0, 'c', 'u')".into(),
+        "INSERT INTO rule_group_members (group_id, rule_id, position) VALUES ('rg', 'r1', 0)".into(),
+    ];
+    let refs: Vec<&str> = sqls.iter().map(String::as_str).collect();
+    exec(&db, &refs).await;
+    let cats = cats_of(&["skillsRules"]);
+    let group = |name: &str, members: Value| json!({ "name": name, "description": "", "members": members });
+    let rule = |name: &str, content: &str| json!({ "id": name, "name": name, "description": "d", "target": "both", "content": content });
+    let first = json!({
+        "skill_groups": [group("core", json!([])), group("keep", json!([]))],
+        "rules": [rule("git", "Commit in English.\n"), rule("other", "x\n")],
+        "rule_groups": [group("Common", json!(["git"]))],
+    });
+    let plan = analyze(&db, &dir, payload(cats.clone(), first), &cats).await;
+    assert!(plan.items.iter().all(|i| i.decision == Decision::RecordBase), "{:?}", decisions(&plan));
+    apply(&db, &dir, plan, HashMap::new()).await;
+
+    // The source deleted group 'core' (linked to project 'shop') and rule 'git' (in 'Common').
+    let second = json!({
+        "skill_groups": [group("keep", json!([]))],
+        "rules": [rule("other", "x\n")],
+        "rule_groups": [group("Common", json!(["git"]))],
+    });
+    let plan = analyze(&db, &dir, payload(cats.clone(), second), &cats).await;
+    assert_eq!(decision_of(&plan, "skillGroups/core"), Decision::Conflict(DeletedThere));
+    assert_eq!(decision_of(&plan, "rules/git"), Decision::Conflict(DeletedThere));
+    let summary = plan.summary();
+    let core = summary.conflicts.iter().find(|c| c.id == "skillGroups/core").unwrap();
+    assert_eq!(core.impact, vec![Impact { kind: "project".into(), name: "shop".into() }]);
+    assert_eq!(core.suggested, Side::B);
+    let git = summary.conflicts.iter().find(|c| c.id == "rules/git").unwrap();
+    assert_eq!(git.impact, vec![Impact { kind: "ruleGroup".into(), name: "Common".into() }]);
+
+    // Delete the group anyway; the undo brings back the group AND its project link.
+    let choices = HashMap::from([("skillGroups/core".to_string(), Side::A)]);
+    let report = apply(&db, &dir, plan, choices).await;
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM skill_groups WHERE name = 'core'").await, 0);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM project_skill_groups").await, 0);
+    // The rule kept: still in its group.
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM rule_group_members WHERE rule_id = 'r1'").await, 1);
+    let undo = undo_sync(&env(&dir), &db, &report.history_id.unwrap(), &K, &no_store()).await.unwrap();
+    assert_eq!((undo.restored, undo.skipped), (1, 0), "{:?}", undo.warnings);
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM project_skill_groups x JOIN skill_groups g ON g.id = x.group_id WHERE g.name = 'core' AND x.project_id = 'p1'").await,
+        1
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P1 #4a: history is saved before the item changes; a previous secret that can't be kept leaves
+/// the item unapplied.
+#[tokio::test]
+async fn p1_a_failed_secret_save_leaves_the_item_unapplied() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["notes"]);
+    sync(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "v0", "u")] })), &cats, Side::A).await;
+    let fail = UndoSecrets { save: &keep_fails, get: &kept_none, forget: &forget_none };
+    // The local copy reads back with a secret and it can't be kept for undo → not applied.
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "v1", "u")] })), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/n"), Decision::Take);
+    let report = apply_with_secret(&db, &dir, plan, &fail).await;
+    assert_eq!(counts(&report, "notes").failed, 1);
+    assert!(report.warnings.iter().any(|w| w.code == "history_failed"), "{:?}", report.warnings);
+    assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'n'").await.as_deref(), Some("v0"));
+    assert_eq!(report.history_id, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Apply where every local copy reads back with a secret (the test env has no Keychain).
+async fn apply_with_secret(db: &Db, dir: &std::path::Path, plan: Plan, store: &UndoSecrets<'_>) -> SyncReport {
+    with_fake_secret(true);
+    let r = apply_plan(&env(dir), db, plan, &HashMap::new(), "dev-b", &K, store).await.unwrap();
+    with_fake_secret(false);
+    r
+}
+
+/// P1 #4b: a writer that fails midway changes nothing in SQLite (one transaction), keeps no
+/// stray history and no new base.
+#[tokio::test]
+async fn p1_a_writer_failing_midway_changes_nothing_and_keeps_the_base() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["todos"]);
+    sync(&db, &dir, payload(cats.clone(), json!({ "todos": [todo("t1", "x", None)] })), &cats, Side::A).await;
+    let base_before = text(&db, "SELECT hash FROM device_sync_base WHERE key = 't1'").await;
+    // The Focus columns can't be written: write_todo saves the text, then fails.
+    exec(&db, &["CREATE TRIGGER no_focus BEFORE UPDATE OF due_time ON todos BEGIN SELECT RAISE(ABORT, 'boom'); END"]).await;
+    let mut changed = todo("t1", "y", None);
+    changed["focus"]["due_time"] = json!("10:00");
+    let report = sync(&db, &dir, payload(cats.clone(), json!({ "todos": [changed] })), &cats, Side::A).await;
+    assert_eq!(counts(&report, "todos").failed, 1);
+    assert!(report.warnings.iter().any(|w| w.code == "item_failed"), "{:?}", report.warnings);
+    // The half-done write was rolled back with the rest of the item.
+    assert_eq!(text(&db, "SELECT text FROM todos WHERE id = 't1'").await.as_deref(), Some("x"));
+    assert_eq!(text(&db, "SELECT hash FROM device_sync_base WHERE key = 't1'").await, base_before);
+    assert_eq!(report.history_id, None);
+    // Only the first sync's row; nothing pending left behind.
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_history_items").await, 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_history_items WHERE state = 'pending'").await, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P2 #5: groups are replaced exactly; a write that can't match the source is partial, no base.
+#[tokio::test]
+async fn p2_groups_replace_members_and_lossy_writes_are_partial() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &[
+        "INSERT INTO skills (id, name, description, target, source_path, updated_at) VALUES ('s1', 'a', 'd', 'both', '/nowhere/a', 'u')",
+        "INSERT INTO skills (id, name, description, target, source_path, updated_at) VALUES ('s2', 'b', 'd', 'both', '/nowhere/b', 'u')",
+        "INSERT INTO skill_groups (id, name, description, position, created_at, updated_at) VALUES ('g1', 'core', '', 0, 'c', 'u')",
+        "INSERT INTO skill_group_members (group_id, skill_id, position) VALUES ('g1', 's1', 0)",
+        "INSERT INTO skill_group_members (group_id, skill_id, position) VALUES ('g1', 's2', 1)",
+    ]).await;
+    let cats = cats_of(&["skillsRules", "notes"]);
+    let group = |members: Value| json!({ "name": "core", "description": "", "members": members });
+    sync(&db, &dir, payload(cats.clone(), json!({ "skill_groups": [group(json!(["a", "b"]))], "notes": [note("n", "c", "u")] })), &cats, Side::A).await;
+    let mut moved = note("n", "c", "u");
+    moved["project"] = json!({ "name": "ghost", "path": "/x" });
+    let report = sync(&db, &dir, payload(cats.clone(), json!({ "skill_groups": [group(json!(["a"]))], "notes": [moved] })), &cats, Side::A).await;
+    let members: Vec<String> = sqlx::query_scalar("SELECT skill_id FROM skill_group_members WHERE group_id = 'g1'")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert_eq!(members, vec!["s1".to_string()]);
+    assert_eq!(counts(&report, "skillGroups").updated, 1);
+    // Its project isn't here: partial, the old base stays.
+    assert_eq!(counts(&report, "notes").partial, 1);
+    let local_base = text(&db, "SELECT local_hash FROM device_sync_base WHERE key = 'n'").await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "c", "u")], "skill_groups": [group(json!(["a"]))] })), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/n"), Decision::Keep);
+    assert!(local_base.is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn p2_undo_secret_rules() {
+    assert_eq!(secret_restore(true, Some("\"tok\""), true), SecretRestore::Restore(json!("tok")));
+    assert_eq!(secret_restore(true, None, true), SecretRestore::Missing);
+    assert_eq!(secret_restore(false, None, true), SecretRestore::Clear);
+    assert_eq!(secret_restore(false, None, false), SecretRestore::Nothing);
+}
+
+/// P2 #6: an undo whose previous secret is no longer kept fails that item, never "restored".
+#[tokio::test]
+async fn p2_undo_fails_an_item_whose_kept_secret_is_gone() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["notes"]);
+    sync(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "v0", "u")] })), &cats, Side::A).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "v1", "u")] })), &cats).await;
+    let report = apply_with_secret(&db, &dir, plan, &no_store()).await;
+    let history_id = report.history_id.unwrap();
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_history_items WHERE has_secret = 1").await, 1);
+    with_fake_secret(true);
+    let undo = undo_sync(&env(&dir), &db, &history_id, &K, &no_store()).await.unwrap();
+    with_fake_secret(false);
+    assert_eq!((undo.restored, undo.skipped), (0, 1));
+    assert!(undo.warnings.iter().any(|w| w.code == "undo_secret_missing"), "{:?}", undo.warnings);
+    assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'n'").await.as_deref(), Some("v1"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P2 #7: an undo leaves a sync-created Slack thread that was fetched since.
+#[tokio::test]
+async fn p2_undo_leaves_a_slack_thread_fetched_after_the_sync() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["slackThreads"]);
+    let thread = json!({ "id": "st1", "title": "T", "position": 0, "created_at": "c", "updated_at": "u", "channel_id": "C1", "thread_ts": "1.0" });
+    let report = sync(&db, &dir, payload(cats.clone(), json!({ "slack_threads": [thread] })), &cats, Side::A).await;
+    assert_eq!(counts(&report, "slackThreads").created, 1);
+    exec(&db, &["INSERT INTO slack_messages (thread_id, ts, seq, text_raw, src_hash, translate_status, reactions, file_ids) \
+                 VALUES ('st1', '1.0', 0, 'hello', 'h', 'done', '[]', '[]')"]).await;
+    let undo = undo_sync(&env(&dir), &db, &report.history_id.unwrap(), &K, &no_store()).await.unwrap();
+    assert_eq!((undo.removed, undo.skipped), (0, 1));
+    assert!(undo.warnings.iter().any(|w| w.code == "undo_edited_since"), "{:?}", undo.warnings);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM slack_messages WHERE thread_id = 'st1'").await, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- Review round 3 ----
+
+/// Spawn a local write on the test thread (runs while the sync awaits); its handle is kept.
+fn spawn_write(db: &Db, sql: &'static str, slot: &std::rc::Rc<std::cell::RefCell<Option<tokio::task::JoinHandle<()>>>>) {
+    let db = db.clone();
+    let handle = tokio::spawn(async move {
+        sqlx::query(sql).execute(&db).await.expect("the local write goes through once the sync commits");
+    });
+    *slot.borrow_mut() = Some(handle);
+}
+
+/// #1: a local save landing between the freshness check and the write waits for the item's
+/// transaction (BEGIN IMMEDIATE) and then wins — never overwritten by the sync, never lost.
+#[tokio::test]
+async fn r3_a_local_save_during_apply_is_blocked_then_kept() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["notes"]);
+    sync(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "v0", "u")] })), &cats, Side::A).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "v1", "u")] })), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/n"), Decision::Take);
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (hook_db, hook_slot) = (db.clone(), slot.clone());
+    set_after_check_hook(Some(Box::new(move || {
+        spawn_write(&hook_db, "UPDATE notes SET content = 'user' WHERE id = 'n'", &hook_slot)
+    })));
+    let report = apply(&db, &dir, plan, HashMap::new()).await;
+    set_after_check_hook(None);
+    let handle = slot.borrow_mut().take().expect("the hook ran");
+    handle.await.unwrap();
+    assert_eq!(counts(&report, "notes").updated, 1);
+    // Had the save landed before the sync's write, it would read 'v1' now.
+    assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'n'").await.as_deref(), Some("user"));
+    // And the next sync keeps it (changed here only).
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "v1", "u")] })), &cats).await;
+    assert_eq!(decision_of(&plan, "notes/n"), Decision::Keep);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #1 (undo): same for a local save during an undo.
+#[tokio::test]
+async fn r3_a_local_save_during_undo_is_blocked_then_kept() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["notes"]);
+    sync(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "v0", "u")] })), &cats, Side::A).await;
+    let r = sync(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "v1", "u")] })), &cats, Side::A).await;
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (hook_db, hook_slot) = (db.clone(), slot.clone());
+    set_after_check_hook(Some(Box::new(move || {
+        spawn_write(&hook_db, "UPDATE notes SET content = 'user' WHERE id = 'n'", &hook_slot)
+    })));
+    let undo = undo_sync(&env(&dir), &db, &r.history_id.unwrap(), &K, &no_store()).await.unwrap();
+    set_after_check_hook(None);
+    let handle = slot.borrow_mut().take().expect("the hook ran");
+    handle.await.unwrap();
+    assert_eq!(undo.restored, 1, "{:?}", undo.warnings);
+    assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'n'").await.as_deref(), Some("user"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #2: dependencies that appear after the analysis stop the deletion.
+#[tokio::test]
+async fn r3_dependencies_changed_after_analyze_skip_the_deletion() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &[
+        "INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'shop', '/nowhere/shop', 'c')",
+        "INSERT INTO skill_groups (id, name, description, position, created_at, updated_at) VALUES ('g1', 'core', '', 0, 'c', 'u')",
+        "INSERT INTO skill_groups (id, name, description, position, created_at, updated_at) VALUES ('g2', 'keep', '', 1, 'c', 'u')",
+    ]).await;
+    let cats = cats_of(&["skillsRules"]);
+    let group = |name: &str| json!({ "name": name, "description": "", "members": [] });
+    sync(&db, &dir, payload(cats.clone(), json!({ "skill_groups": [group("core"), group("keep")] })), &cats, Side::A).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "skill_groups": [group("keep")] })), &cats).await;
+    // Nothing used it at analysis time: a plain deletion.
+    assert_eq!(decision_of(&plan, "skillGroups/core"), Decision::Delete);
+    exec(&db, &["INSERT INTO project_skill_groups (project_id, group_id, enabled_at) VALUES ('p1', 'g1', 'c')"]).await;
+    let report = apply(&db, &dir, plan, HashMap::new()).await;
+    assert!(report.warnings.contains(&SyncWarning::new("dependencies_changed", &[("section", "skillGroups"), ("name", "core")])));
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM project_skill_groups WHERE group_id = 'g1'").await, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #2: a GitHub account's boards in use by projects are part of what deleting it changes, and
+/// the board link is captured and put back on the re-created account's board.
+#[tokio::test]
+async fn r3_github_board_links_are_in_the_impact_and_restored() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &[
+        "INSERT INTO github_accounts (id, label, created_at) VALUES ('gh1', 'work', 'c')",
+        "INSERT INTO github_accounts (id, label, created_at) VALUES ('gh2', 'home', 'c')",
+        "INSERT INTO github_boards (id, account_id, url, title, field_mappings, created_at) VALUES ('b1', 'gh1', 'https://board', 't', '{}', 'c')",
+        "INSERT INTO projects (id, name, path, created_at, github_board_id) VALUES ('p1', 'shop', '/nowhere/shop', 'c', 'b1')",
+    ]).await;
+    let cats = cats_of(&["accounts"]);
+    let acct = |id: &str, label: &str, boards: Value| json!({ "id": id, "label": label, "boards": boards });
+    let board = json!([{ "url": "https://board", "title": "t", "field_mappings": "{}" }]);
+    sync(&db, &dir, payload(cats.clone(), json!({ "github_accounts": [acct("gh1", "work", board.clone()), acct("gh2", "home", json!([]))] })), &cats, Side::A).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "github_accounts": [acct("gh2", "home", json!([]))] })), &cats).await;
+    assert_eq!(decision_of(&plan, "githubAccounts/work"), Decision::Conflict(DeletedThere));
+    let c = plan.summary().conflicts.into_iter().find(|c| c.id == "githubAccounts/work").unwrap();
+    assert_eq!(c.impact, vec![Impact { kind: "project".into(), name: "shop".into() }]);
+
+    // Capture, delete as the app's FKs do, re-create the account + board, restore.
+    let links = capture_links(&db, "githubAccounts", "work").await.unwrap().unwrap();
+    exec(&db, &["DELETE FROM github_accounts WHERE id = 'gh1'"]).await;
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM projects WHERE id = 'p1' AND github_board_id IS NULL").await, 1);
+    exec(&db, &[
+        "INSERT INTO github_accounts (id, label, created_at) VALUES ('gh9', 'work', 'c')",
+        "INSERT INTO github_boards (id, account_id, url, title, field_mappings, created_at) VALUES ('b9', 'gh9', 'https://board', 't', '{}', 'c')",
+    ]).await;
+    let restored = restore_links(&db, "githubAccounts", "work", &links).await.unwrap();
+    assert!(restored.problems.is_empty(), "{:?}", restored.problems);
+    assert_eq!(text(&db, "SELECT github_board_id FROM projects WHERE id = 'p1'").await.as_deref(), Some("b9"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #3: a failed finalisation of a SQLite-only item rolls everything back and leaves nothing
+/// pending.
+#[tokio::test]
+async fn r3_failed_finalisation_leaves_nothing_pending() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["notes"]);
+    sync(&db, &dir, payload(cats.clone(), json!({ "notes": [note("m", "w0", "u")] })), &cats, Side::A).await;
+    exec(&db, &["CREATE TRIGGER no_finish BEFORE UPDATE OF state ON device_sync_history_items \
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END"]).await;
+    let base_before = text(&db, "SELECT local_hash FROM device_sync_base WHERE key = 'm'").await;
+    let report = sync(&db, &dir, payload(cats.clone(), json!({ "notes": [note("m", "w9", "u")] })), &cats, Side::A).await;
+    assert_eq!(counts(&report, "notes").failed, 1, "{report:?}");
+    assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'm'").await.as_deref(), Some("w0"));
+    assert_eq!(text(&db, "SELECT local_hash FROM device_sync_base WHERE key = 'm'").await, base_before);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_history_items WHERE state <> 'done'").await, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #4: an undo that can't put a link back (the project's default moved on) keeps the newer
+/// choice and reports partial, never restored.
+#[tokio::test]
+async fn r3_undo_is_partial_when_a_link_moved_on() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &[
+        "INSERT INTO claude_accounts (id, label, config_dir, created_at) VALUES ('c1', 'work', '/x/work', 'c')",
+        "INSERT INTO claude_accounts (id, label, config_dir, created_at) VALUES ('c2', 'home', '/x/home', 'c')",
+        "INSERT INTO projects (id, name, path, created_at, claude_account_id) VALUES ('p1', 'shop', '/nowhere/shop', 'c', 'c1')",
+    ]).await;
+    let cats = cats_of(&["accounts"]);
+    let acct = |id: &str, label: &str| json!({ "id": id, "label": label });
+    sync(&db, &dir, payload(cats.clone(), json!({ "claude_accounts": [acct("c1", "work"), acct("c2", "home")] })), &cats, Side::A).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "claude_accounts": [acct("c2", "home")] })), &cats).await;
+    assert_eq!(decision_of(&plan, "claudeAccounts/work"), Decision::Conflict(DeletedThere));
+    let report = apply(&db, &dir, plan, HashMap::from([("claudeAccounts/work".to_string(), Side::A)])).await;
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM projects WHERE id = 'p1' AND claude_account_id IS NULL").await, 1);
+    // The user then picks another default for the project.
+    exec(&db, &["UPDATE projects SET claude_account_id = 'c2' WHERE id = 'p1'"]).await;
+    let undo = undo_sync(&env(&dir), &db, &report.history_id.unwrap(), &K, &no_store()).await.unwrap();
+    assert_eq!((undo.restored, undo.partial), (0, 1), "{:?}", undo.warnings);
+    assert!(undo.warnings.iter().any(|w| w.code == "undo_link_kept_newer"), "{:?}", undo.warnings);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM claude_accounts WHERE label = 'work'").await, 1);
+    assert_eq!(text(&db, "SELECT claude_account_id FROM projects WHERE id = 'p1'").await.as_deref(), Some("c2"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #5: the AWS profile is written before the fingerprint is taken, so an undo right after the
+/// sync is not "edited since"; the profile left in ~/.aws makes it partial, never restored.
+#[tokio::test]
+async fn r3_aws_undo_right_after_sync() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let aws = dir.join("aws");
+    std::fs::create_dir_all(&aws).unwrap();
+    crate::commands::aws_sso::set_test_aws_dir(Some(aws.clone()));
+    let cats = cats_of(&["accounts"]);
+    let account = json!({
+        "id": "a1", "label": "prod", "auth_method": "profile", "region": "eu-west-1", "profile_name": "prod-admin",
+        "profile_config": {
+            "profile": { "sso_session": "corp", "sso_account_id": "111122223333", "sso_role_name": "Admin", "region": "eu-west-1" },
+            "ssoSession": { "sso_start_url": "https://corp.awsapps.com/start", "sso_region": "eu-west-1" },
+        },
+    });
+    let report = sync(&db, &dir, payload(cats.clone(), json!({ "aws_accounts": [account] })), &cats, Side::A).await;
+    let config = std::fs::read_to_string(aws.join("config")).unwrap_or_default();
+    assert!(config.contains("prod-admin"), "{config} {report:?}");
+    assert_eq!(counts(&report, "awsAccounts").created, 1, "{report:?}");
+    let undo = undo_sync(&env(&dir), &db, &report.history_id.unwrap(), &K, &no_store()).await.unwrap();
+    crate::commands::aws_sso::set_test_aws_dir(None);
+    assert!(!undo.warnings.iter().any(|w| w.code == "undo_edited_since"), "{:?}", undo.warnings);
+    assert_eq!((undo.removed, undo.partial), (0, 1), "{:?}", undo.warnings);
+    assert!(undo.warnings.iter().any(|w| w.code == "undo_aws_profile_left"), "{:?}", undo.warnings);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM aws_accounts").await, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- Review round 4 ----
+
+/// A pending history row as phase 1 leaves it (phase 2 never ran / rolled back).
+async fn pending_row(db: &Db, id: &str, kind: &str, key: &str, previous: Option<Value>, side: Option<(&str, &str)>) {
+    sqlx::query("INSERT OR IGNORE INTO device_sync_history (id, source_device_id, at, at_ms) VALUES ('h-crash', 'dev-a', 'x', 1)")
+        .execute(db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO device_sync_history_items (id, history_id, seq, kind, key, action, version, previous, has_secret, \
+         state, side_prev, side_expected) VALUES (?, 'h-crash', 1, ?, ?, 'updated', 'v', ?, 0, 'pending', ?, ?)",
+    )
+    .bind(id)
+    .bind(kind)
+    .bind(key)
+    .bind(previous.map(|p| p.to_string()))
+    .bind(side.map(|s| s.0.to_string()))
+    .bind(side.map(|s| s.1.to_string()))
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+/// #1: a pending SQLite-only row means nothing was applied: recovery drops it (never inferred
+/// from the current state), and no undo can then touch a later local edit.
+#[tokio::test]
+async fn r4_pending_sqlite_row_is_dropped_and_a_later_edit_is_safe() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &["INSERT INTO notes (id, title, content, position, created_at, updated_at) VALUES ('n', 'n', 'B0', 0, 'c', 'u')"]).await;
+    pending_row(&db, "i1", "notes", "n", Some(note("n", "B0", "u")), None).await;
+    // The user saves after the interrupted sync.
+    exec(&db, &["UPDATE notes SET content = 'B1' WHERE id = 'n'"]).await;
+    assert_eq!(recover_row(&env(&dir), &db, &K, "i1").await.unwrap(), Recovered::Dropped);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_history_items").await, 0);
+    assert_eq!(recover_pending(&env(&dir), &db, &K, None, &no_store()).await.unwrap(), 0);
+    // Nothing left to undo; the edit stays.
+    let undo = undo_sync(&env(&dir), &db, "h-crash", &K, &no_store()).await.unwrap();
+    assert_eq!((undo.restored, undo.removed, undo.partial), (0, 0, 0));
+    assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'n'").await.as_deref(), Some("B1"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #1: a pending row with a file side effect is resolved only on an exact match:
+/// expected → done (undoable), previous → dropped, anything else → needs_attention (not undone).
+#[tokio::test]
+async fn r4_side_effect_rows_recover_only_on_an_exact_match() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let file = dir.join("git.md");
+    let sql = format!(
+        "INSERT INTO rules (id, name, description, target, source_path, updated_at) VALUES ('r1', 'git', 'd', 'both', '{}', 'u')",
+        file.display()
+    );
+    exec(&db, &[sql.as_str()]).await;
+    let e = env(&dir);
+    let fp = |content: &'static str| {
+        let (db, file) = (db.clone(), file.clone());
+        async move {
+            std::fs::write(&file, content).unwrap();
+            let item = current_item(&env(file.parent().unwrap()), &db, "rules", "git", &K).await.unwrap();
+            side_fp("rules", item.as_ref()).unwrap()
+        }
+    };
+    let (prev, expected) = (fp("before\n").await, fp("after\n").await);
+    let previous = || Some(json!({ "id": "r1", "name": "git", "description": "d", "target": "both", "content": "before\n" }));
+
+    // The side effect happened (file = what the sync wrote): done, and undoable.
+    pending_row(&db, "i-done", "rules", "git", previous(), Some((&prev, &expected))).await;
+    // Phase 1 also records the SQLite part as it was (unchanged since: the description).
+    let now = current_item(&e, &db, "rules", "git", &K).await.unwrap();
+    sqlx::query("UPDATE device_sync_history_items SET prev_sql = ? WHERE id = 'i-done'")
+        .bind(sql_fp("rules", now.as_ref()))
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(recover_row(&e, &db, &K, "i-done").await.unwrap(), Recovered::Done);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_history_items WHERE id = 'i-done' AND state = 'done' AND after_hash IS NOT NULL").await, 1);
+    exec(&db, &["DELETE FROM device_sync_history_items"]).await;
+
+    // Never happened (file = before): dropped.
+    std::fs::write(&file, "before\n").unwrap();
+    pending_row(&db, "i-prev", "rules", "git", previous(), Some((&prev, &expected))).await;
+    assert_eq!(recover_row(&e, &db, &K, "i-prev").await.unwrap(), Recovered::Dropped);
+
+    // Anything else (edited by someone): needs attention, and an undo leaves it alone.
+    std::fs::write(&file, "the user's own edit\n").unwrap();
+    pending_row(&db, "i-other", "rules", "git", previous(), Some((&prev, &expected))).await;
+    assert_eq!(recover_row(&e, &db, &K, "i-other").await.unwrap(), Recovered::NeedsAttention);
+    let undo = undo_sync(&e, &db, "h-crash", &K, &no_store()).await.unwrap();
+    assert_eq!(undo.skipped, 1);
+    assert!(undo.warnings.iter().any(|w| w.code == "undo_needs_attention"), "{:?}", undo.warnings);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "the user's own edit\n");
+    let history = list_history(&db).await.unwrap();
+    assert_eq!(history[0].attention, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #2: recovery transitions are conditional — a row finalised meanwhile is never touched — and
+/// apply / undo can't run while the recovery holds the guard.
+#[tokio::test]
+async fn r4_recovery_never_touches_a_finalised_row_and_holds_the_guard() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    exec(&db, &["INSERT INTO notes (id, title, content, position, created_at, updated_at) VALUES ('n', 'n', 'x', 0, 'c', 'u')"]).await;
+    pending_row(&db, "i1", "notes", "n", Some(note("n", "x", "u")), None).await;
+    // The apply finalises it between the recovery's listing and its transition.
+    exec(&db, &["UPDATE device_sync_history_items SET state = 'done', after_hash = 'h' WHERE id = 'i1'"]).await;
+    assert_eq!(recover_row(&env(&dir), &db, &K, "i1").await.unwrap(), Recovered::NotPending);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_history_items WHERE id = 'i1' AND state = 'done' AND after_hash = 'h'").await, 1);
+    // One holder at a time: while the startup recovery holds it, an apply / undo gets `busy`.
+    let held = crate::device_sync::commands::try_guard().expect("free");
+    assert!(crate::device_sync::commands::try_guard().is_none());
+    drop(held);
+    assert!(crate::device_sync::commands::try_guard().is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #3: a secret note saved between the check and the replace is kept: the compare and the
+/// replace happen in one closure on the vault data (one hold of the store lock).
+#[test]
+fn r4_secret_note_saved_between_check_and_replace_is_kept() {
+    use crate::secret_vault::{SealedNote, VaultData};
+    let n = |c: &str| SealedNote {
+        vault_id: "v".into(),
+        nonce: "n".into(),
+        ciphertext: c.into(),
+        project_id: None,
+        position: 0,
+        created_at: "c".into(),
+        updated_at: c.into(),
+    };
+    let mut vault = VaultData::default();
+    vault.notes.insert("s1".into(), n("checked"));
+    let expected = serde_json::to_value(n("checked")).unwrap();
+    // The user saves between the sync's check and its replace.
+    vault.notes.insert("s1".into(), n("user"));
+    assert!(!cas_note(&mut vault, "s1", Some(&expected), Some(n("from-source"))));
+    assert_eq!(vault.notes["s1"].ciphertext, "user");
+    assert!(!cas_note(&mut vault, "s1", Some(&expected), None));
+    assert!(vault.notes.contains_key("s1"));
+    // Unchanged since the check: replaced / removed.
+    let now = serde_json::to_value(n("user")).unwrap();
+    assert!(cas_note(&mut vault, "s1", Some(&now), Some(n("from-source"))));
+    assert_eq!(vault.notes["s1"].ciphertext, "from-source");
+}
+
+/// #3: a rule file edited by an external editor after the check is not overwritten (re-hash right
+/// before the write; best-effort, no OS lock).
+#[tokio::test]
+async fn r4_rule_file_edited_after_the_check_is_kept() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let file = dir.join("git.md");
+    std::fs::write(&file, "v0\n").unwrap();
+    let sql = format!(
+        "INSERT INTO rules (id, name, description, target, source_path, updated_at) VALUES ('r1', 'git', 'd', 'both', '{}', 'u')",
+        file.display()
+    );
+    exec(&db, &[sql.as_str()]).await;
+    let cats = cats_of(&["skillsRules"]);
+    let rule = |c: &str| json!({ "rules": [{ "id": "r1", "name": "git", "description": "d", "target": "both", "content": c }] });
+    sync(&db, &dir, payload(cats.clone(), rule("v0\n")), &cats, Side::A).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), rule("v1\n")), &cats).await;
+    assert_eq!(decision_of(&plan, "rules/git"), Decision::Take);
+    let edited = file.clone();
+    set_after_check_hook(Some(Box::new(move || std::fs::write(&edited, "edited in an editor\n").unwrap())));
+    let report = apply(&db, &dir, plan, HashMap::new()).await;
+    set_after_check_hook(None);
+    assert!(report.warnings.contains(&SyncWarning::new("changed_meanwhile", &[("section", "rules"), ("name", "git")])), "{:?}", report.warnings);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "edited in an editor\n");
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_history_items WHERE kind = 'rules'").await, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- Review round 5 ----
+
+/// #1 (round 5) + B (round 6): VPS key files. The sync's new key is staged next to the old one;
+/// once the item's transaction ended, only the paths THIS sync staged / replaced are removed,
+/// and only if the server row no longer references them — a key another command staged in the
+/// same folder (K2) is never touched.
+#[tokio::test]
+async fn r6_vps_cleanup_removes_only_the_paths_this_sync_staged_or_replaced() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let keys = dir.join("server-keys").join("s1");
+    std::fs::create_dir_all(&keys).unwrap();
+    let path = |n: &str| keys.join(n).to_string_lossy().into_owned();
+    let (k0, k1, k2) = (path("k0-id"), path("k1-id"), path("k2-id"));
+    for k in [&k0, &k1, &k2] {
+        std::fs::write(k, "key").unwrap();
+    }
+    let insert = format!(
+        "INSERT INTO servers (id, label, host, username, auth_method, private_key_path, created_at) \
+         VALUES ('s1', 'prod', 'h', 'u', 'key', '{k0}', 'c')"
+    );
+    exec(&db, &[insert.as_str()]).await;
+    let e = env(&dir);
+    let mut ctx = WriteCtx::default();
+    let staged = |ctx: &mut WriteCtx| {
+        ctx.cleanup.push(Cleanup::VpsKey { server_id: "s1".into(), staged: Some(k1.clone()), replaced: Some(k0.clone()) })
+    };
+    // Rolled back (the row still points at K0): the staged K1 goes; K0 and the unrelated K2 stay.
+    staged(&mut ctx);
+    run_cleanup(&e, &db, &mut ctx).await;
+    assert!(std::path::Path::new(&k0).exists() && !std::path::Path::new(&k1).exists());
+    assert!(std::path::Path::new(&k2).exists(), "never a file this sync didn't write or replace");
+    // Committed (the row points at K1): only the replaced K0 goes.
+    std::fs::write(&k1, "key").unwrap();
+    exec(&db, &[format!("UPDATE servers SET private_key_path = '{k1}' WHERE id = 's1'").as_str()]).await;
+    staged(&mut ctx);
+    run_cleanup(&e, &db, &mut ctx).await;
+    assert!(!std::path::Path::new(&k0).exists() && std::path::Path::new(&k1).exists() && std::path::Path::new(&k2).exists());
+    // A committed delete removes the key the row used — only that one.
+    exec(&db, &["DELETE FROM servers WHERE id = 's1'"]).await;
+    ctx.cleanup.push(Cleanup::VpsKey { server_id: "s1".into(), staged: None, replaced: Some(k1.clone()) });
+    run_cleanup(&e, &db, &mut ctx).await;
+    assert!(!std::path::Path::new(&k1).exists() && std::path::Path::new(&k2).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #1: after a side effect may have happened, a failure — even a compare-and-swap mismatch —
+/// never drops the journal row; only a mismatch found before any side effect does.
+#[test]
+fn r5_journal_is_kept_after_any_side_effect() {
+    assert!(!keep_journal(true, false));
+    assert!(keep_journal(true, true));
+    assert!(keep_journal(false, true));
+    assert!(keep_journal(false, false));
+}
+
+/// #2: a pending row whose file side effect happened is undoable only while its SQLite part is
+/// untouched (and then only for the files); a user edit of the SQLite fields → needs_attention.
+#[tokio::test]
+async fn r5_recovery_refuses_a_side_effect_row_once_its_sqlite_part_was_edited() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let file = dir.join("git.md");
+    let sql = format!(
+        "INSERT INTO rules (id, name, description, target, source_path, updated_at) VALUES ('r1', 'git', 'd', 'both', '{}', 'u')",
+        file.display()
+    );
+    exec(&db, &[sql.as_str()]).await;
+    let e = env(&dir);
+    let read = || async { current_item(&env(&dir), &db, "rules", "git", &K).await.unwrap() };
+    std::fs::write(&file, "before\n").unwrap();
+    let before = read().await;
+    let (prev, prev_sql) = (side_fp("rules", before.as_ref()).unwrap(), sql_fp("rules", before.as_ref()));
+    std::fs::write(&file, "after\n").unwrap();
+    let expected = side_fp("rules", read().await.as_ref()).unwrap();
+    let pending = |id: &'static str| {
+        let (db, prev, expected, prev_sql) = (db.clone(), prev.clone(), expected.clone(), prev_sql.clone());
+        async move {
+            pending_row(&db, id, "rules", "git", None, Some((&prev, &expected))).await;
+            sqlx::query("UPDATE device_sync_history_items SET prev_sql = ? WHERE id = ?")
+                .bind(&prev_sql)
+                .bind(id)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+    };
+    // File written by the sync, SQLite untouched: undoable, files only.
+    pending("i-ok").await;
+    assert_eq!(recover_row(&e, &db, &K, "i-ok").await.unwrap(), Recovered::Done);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_history_items WHERE id = 'i-ok' AND side_only = 1").await, 1);
+    // Same file state, but the user edited the description since: never taken as the sync's.
+    exec(&db, &["UPDATE rules SET description = 'D1' WHERE id = 'r1'"]).await;
+    pending("i-edited").await;
+    assert_eq!(recover_row(&e, &db, &K, "i-edited").await.unwrap(), Recovered::NeedsAttention);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn r5_side_only_undo_keeps_the_sqlite_fields() {
+    let current = json!({ "name": "git", "description": "D1 (user)", "content": "after" });
+    let previous = json!({ "name": "git", "description": "d", "content": "before" });
+    assert_eq!(
+        side_only_entry(&current, &previous),
+        json!({ "name": "git", "description": "D1 (user)", "content": "before" })
+    );
+}
+
+/// #3: a value saved over the compare-and-swap's before the read-back is never recorded as the
+/// sync's result: the fingerprint is what was written, the item is partial, its undo refuses.
+#[test]
+fn r5_after_fingerprint_is_what_the_swap_wrote() {
+    let bundle: backup::Bundle = serde_json::from_value(json!({
+        "format": "devdy-settings-backup", "version": 1, "exported_at": "",
+        "github_accounts": [{ "id": "g1", "label": "work", "username": "me" }],
+        "vps_servers": [{ "id": "v1", "label": "prod", "host": "h", "port": 22, "username": "u", "auth_method": "key" }],
+    }))
+    .unwrap();
+    let item = |gh: &str, pass: &str| {
+        let mut sec = backup::SecretPayload::default();
+        sec.github.insert("g1".into(), gh.into());
+        sec.servers.insert("v1".into(), backup::ServerSecretEntry { passphrase: Some(pass.into()), ..Default::default() });
+        crate::device_sync::items::extract_items(&bundle, &sec, &Default::default(), &cats_of(&["accounts", "vpsServers"]), &K)
+    };
+    let (wrote, saved_over) = (item("A1", "P1"), item("B2", "P2"));
+    let find = |items: &Vec<crate::device_sync::items::Item>, kind: &str| items.iter().find(|i| i.kind == kind).unwrap().clone();
+    // GitHub token: B2 read back after writing A1.
+    let (full, ok) = after_fingerprint("githubAccounts", &find(&saved_over, "githubAccounts"), Some(&Some(json!("A1"))), &K);
+    assert!(!ok);
+    assert_eq!(full, find(&wrote, "githubAccounts").full);
+    assert_ne!(full, find(&saved_over, "githubAccounts").full);
+    // Read back as written: its own fingerprint.
+    let (full, ok) = after_fingerprint("githubAccounts", &find(&wrote, "githubAccounts"), Some(&Some(json!("A1"))), &K);
+    assert!(ok);
+    assert_eq!(full, find(&wrote, "githubAccounts").full);
+    // VPS passphrase (the slot is only the passphrase within its secret entry).
+    let (full, ok) = after_fingerprint("vpsServers", &find(&saved_over, "vpsServers"), Some(&Some(json!("P1"))), &K);
+    assert!(!ok);
+    assert_eq!(full, find(&wrote, "vpsServers").full);
+}
+
+/// #4: prune forgets the kept secrets first and keeps the rows when that fails; it also
+/// forgets secrets whose history item no longer exists.
+#[tokio::test]
+async fn r5_prune_forgets_secrets_first_and_reconciles_orphans() {
+    let db = test_db().await;
+    let day = 24 * 3600 * 1000;
+    exec(&db, &[
+        &format!("INSERT INTO device_sync_history (id, source_device_id, at, at_ms) VALUES ('old', 's', 'x', {})", 100 * day - 4 * day),
+        "INSERT INTO device_sync_history_items (id, history_id, seq, kind, key, action, version, has_secret) VALUES ('i-old', 'old', 0, 'notes', 'n', 'updated', 'v', 1)",
+        &format!("INSERT INTO device_sync_history (id, source_device_id, at, at_ms) VALUES ('new', 's', 'x', {})", 100 * day),
+        "INSERT INTO device_sync_history_items (id, history_id, seq, kind, key, action, version, has_secret) VALUES ('i-new', 'new', 0, 'notes', 'n', 'updated', 'v', 1)",
+    ]).await;
+    let store = std::sync::Mutex::new(std::collections::BTreeSet::from(["i-old".to_string(), "i-new".to_string(), "i-lost".to_string()]));
+    let kept: Vec<String> = store.lock().unwrap().iter().cloned().collect();
+    // The Keychain write fails: the rows stay (retried next time), nothing half-done.
+    let failing = |_: &[String]| Err("keychain locked".to_string());
+    assert!(prune_history(&db, 100 * day, &kept, &failing).await.is_err());
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_history_items WHERE id = 'i-old'").await, 1);
+    // Works: secrets first, then rows; the orphan 'i-lost' is forgotten too, 'i-new' kept.
+    let forget = |ids: &[String]| {
+        let mut s = store.lock().unwrap();
+        for id in ids {
+            s.remove(id);
+        }
+        Ok(())
+    };
+    prune_history(&db, 100 * day, &kept, &forget).await.unwrap();
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_history_items WHERE id = 'i-old'").await, 0);
+    assert_eq!(*store.lock().unwrap(), std::collections::BTreeSet::from(["i-new".to_string()]));
+}
+
+// ---- Review round 6 ----
+
+/// A: while a sync holds the freeze, a gated write (here Focus settings) waits; the sync's own
+/// task passes the same gate (no deadlock), and runs a real apply meanwhile; the write goes
+/// through once the sync ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r6_freeze_holds_gated_writes_until_the_sync_ends() {
+    let _serial = crate::sync_freeze::TEST_SERIAL.lock().await;
+    let db = test_db().await;
+    let dir = temp_dir();
+    let sync = crate::sync_freeze::exclusive(None, std::time::Duration::from_secs(5)).await.unwrap();
+    let (wdb, wrote) = (db.clone(), std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let flag = wrote.clone();
+    let write = tokio::spawn(async move {
+        let s = crate::focus::settings::FocusSettings { work_start: "07:30".into(), ..Default::default() };
+        crate::focus::settings::save(&wdb, s).await.unwrap();
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    // The sync's own task: a gated fn and a whole apply, both without waiting.
+    let own = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        crate::focus::settings::save(&db, crate::focus::settings::FocusSettings::default()),
+    )
+    .await;
+    assert!(matches!(own, Ok(Ok(_))), "the sync passes its own gate");
+    let cats = cats_of(&["notes"]);
+    let r = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        sync_report(&db, &dir, payload(cats.clone(), json!({ "notes": [note("n", "v", "u")] })), &cats),
+    )
+    .await
+    .expect("an apply under the freeze never deadlocks");
+    assert_eq!(counts(&r, "notes").created, 1);
+    assert!(!wrote.load(std::sync::atomic::Ordering::SeqCst), "the gated write waits for the sync");
+    drop(sync);
+    write.await.unwrap();
+    assert!(wrote.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'focus.work_start'").await.as_deref(), Some("07:30"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+async fn sync_report(db: &Db, dir: &std::path::Path, p: SyncPayload, cats: &SyncCategories) -> SyncReport {
+    sync(db, dir, p, cats, Side::A).await
+}
+
+/// B: a value a compare-and-swap wrote, gone right after (deleted by another command): the
+/// history keeps what was written, never "absent" — the undo refuses instead of re-creating.
+#[test]
+fn r6_after_state_of_a_written_item_gone_right_after() {
+    let bundle: backup::Bundle = serde_json::from_value(json!({
+        "format": "devdy-settings-backup", "version": 1, "exported_at": "",
+        "github_accounts": [{ "id": "g1", "label": "work" }],
+    }))
+    .unwrap();
+    let mut sec = backup::SecretPayload::default();
+    sec.github.insert("g1".into(), "A1".into());
+    let items = crate::device_sync::items::extract_items(&bundle, &sec, &Default::default(), &cats_of(&["accounts"]), &K);
+    let written = &items[0];
+    let (fp, as_written) = after_state("githubAccounts", None, Some(&Some(json!("A1"))), Some(written), &K);
+    assert!(!as_written);
+    assert_eq!(fp.as_deref(), Some(written.full.as_str()));
+    // A delete (wrote "nothing") that reads back absent: as expected.
+    assert_eq!(after_state("githubAccounts", None, Some(&None), None, &K), (None, true));
+}
+
+/// B: an account delete removes only its rows after the token's compare-and-swap — no second,
+/// unconditional token delete. (Here, without a Keychain, that delete would also block on it.)
+#[tokio::test]
+async fn r6_account_delete_is_rows_only_after_the_swap() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["accounts"]);
+    let acct = |id: &str, label: &str| json!({ "id": id, "label": label });
+    exec(&db, &[
+        "INSERT INTO github_accounts (id, label, created_at) VALUES ('g1', 'work', 'c')",
+        "INSERT INTO github_accounts (id, label, created_at) VALUES ('g2', 'home', 'c')",
+    ]).await;
+    sync(&db, &dir, payload(cats.clone(), json!({ "github_accounts": [acct("g1", "work"), acct("g2", "home")] })), &cats, Side::A).await;
+    let r = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        sync_report(&db, &dir, payload(cats.clone(), json!({ "github_accounts": [acct("g2", "home")] })), &cats),
+    )
+    .await
+    .expect("no Keychain access on the delete path");
+    assert_eq!(counts(&r, "githubAccounts").deleted, 1, "{r:?}");
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM github_accounts WHERE id = 'g1'").await, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// C: a rule delete moves its file only once the row is really gone — a rolled-back item keeps
+/// its row AND its file in place; a committed one has its file moved out after.
+#[tokio::test]
+async fn r6_rule_delete_moves_files_only_after_commit() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let (git, other) = (dir.join("git.md"), dir.join("other.md"));
+    std::fs::write(&git, "Commit in English.\n").unwrap();
+    std::fs::write(&other, "x\n").unwrap();
+    let sqls = [
+        format!("INSERT INTO rules (id, name, description, target, source_path, updated_at) VALUES ('r1', 'git', 'd', 'both', '{}', 'u')", git.display()),
+        format!("INSERT INTO rules (id, name, description, target, source_path, updated_at) VALUES ('r2', 'other', 'd', 'both', '{}', 'u')", other.display()),
+    ];
+    let refs: Vec<&str> = sqls.iter().map(String::as_str).collect();
+    exec(&db, &refs).await;
+    let cats = cats_of(&["skillsRules"]);
+    let rule = |n: &str, c: &str| json!({ "id": n, "name": n, "description": "d", "target": "both", "content": c });
+    sync(&db, &dir, payload(cats.clone(), json!({ "rules": [rule("git", "Commit in English.\n"), rule("other", "x\n")] })), &cats, Side::A).await;
+    // The source deleted 'git'; the item's finalisation fails → rolled back.
+    exec(&db, &["CREATE TRIGGER no_finish BEFORE UPDATE OF state ON device_sync_history_items BEGIN SELECT RAISE(ABORT, 'crash'); END"]).await;
+    let only_other = json!({ "rules": [rule("other", "x\n")] });
+    let r = sync(&db, &dir, payload(cats.clone(), only_other.clone()), &cats, Side::A).await;
+    assert_eq!(counts(&r, "rules").failed, 1, "{r:?}");
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM rules WHERE id = 'r1'").await, 1);
+    assert!(git.exists(), "the file stays where the row points");
+    // Committed this time: the row is gone, then its file is moved out.
+    exec(&db, &["DROP TRIGGER no_finish"]).await;
+    let r = sync(&db, &dir, payload(cats.clone(), only_other), &cats, Side::A).await;
+    assert_eq!(counts(&r, "rules").deleted, 1, "{r:?}");
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM rules WHERE id = 'r1'").await, 0);
+    assert!(!git.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// C: an undo interrupted on one item is journaled: that item is not finalised, the entry stays
+/// undoable (no `undone_at`), and running the undo again completes it without redoing the rest.
+#[tokio::test]
+async fn r6_an_interrupted_undo_can_be_completed() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let cats = cats_of(&["notes"]);
+    sync(&db, &dir, payload(cats.clone(), json!({ "notes": [note("a", "a0", "u"), note("b", "b0", "u")] })), &cats, Side::A).await;
+    let r = sync(&db, &dir, payload(cats.clone(), json!({ "notes": [note("a", "a1", "u"), note("b", "b1", "u")] })), &cats, Side::A).await;
+    let hid = r.history_id.unwrap();
+    exec(&db, &["CREATE TRIGGER crash_b BEFORE UPDATE OF undo_state ON device_sync_history_items \
+                 WHEN NEW.undo_state = 'done' AND OLD.key = 'b' BEGIN SELECT RAISE(ABORT, 'crash'); END"]).await;
+    let undo = undo_sync(&env(&dir), &db, &hid, &K, &no_store()).await.unwrap();
+    assert_eq!(undo.restored, 1, "{:?}", undo.warnings);
+    assert!(undo.warnings.iter().any(|w| w.code == "undo_incomplete"), "{:?}", undo.warnings);
+    assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'a'").await.as_deref(), Some("a0"));
+    assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'b'").await.as_deref(), Some("b1"));
+    let undone = format!("SELECT COUNT(*) FROM device_sync_history WHERE id = '{hid}' AND undone_at IS NOT NULL");
+    assert_eq!(count(&db, &undone).await, 0, "not undone while an item is unfinished");
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM device_sync_history_items WHERE undo_state = 'pending'").await, 0);
+    // Again, after the crash cause is gone: completes 'b' only.
+    exec(&db, &["DROP TRIGGER crash_b"]).await;
+    let undo = undo_sync(&env(&dir), &db, &hid, &K, &no_store()).await.unwrap();
+    assert_eq!((undo.restored, undo.skipped), (1, 0), "{:?}", undo.warnings);
+    assert_eq!(text(&db, "SELECT content FROM notes WHERE id = 'b'").await.as_deref(), Some("b0"));
+    assert_eq!(count(&db, &undone).await, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- Review round 7 ----
+
+/// 1a: the in-app file editor's write waits for a sync, for its whole (blocking) duration.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r7_project_file_writes_wait_for_the_sync() {
+    let _serial = crate::sync_freeze::TEST_SERIAL.lock().await;
+    let dir = temp_dir();
+    let file = dir.join("SKILL.md");
+    std::fs::write(&file, "before").unwrap();
+    let sync = crate::sync_freeze::exclusive(None, std::time::Duration::from_secs(5)).await.unwrap();
+    let (root, path) = (dir.to_string_lossy().into_owned(), file.to_string_lossy().into_owned());
+    let write = tokio::spawn(crate::commands::files::write_project_file(root, path, "edited".into(), None));
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "before", "the editor's save waits for the sync");
+    drop(sync);
+    write.await.unwrap().unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "edited");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 1b: the cross-process flag (read by sidecar-mcp inside its own transactions) is set exactly
+/// while a sync holds the freeze, after the in-process side is held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r7_the_process_flag_is_set_for_the_whole_freeze() {
+    let _serial = crate::sync_freeze::TEST_SERIAL.lock().await;
+    let db = test_db().await;
+    let flag = "SELECT COUNT(*) FROM settings WHERE key = 'device_sync_frozen'";
+    let during = crate::sync_freeze::frozen(None, &db, std::time::Duration::from_secs(5), async {
+        assert!(crate::sync_freeze::is_frozen(), "in-process side held first");
+        Ok(count(&db, flag).await)
+    })
+    .await
+    .unwrap();
+    assert_eq!(during, 1);
+    assert_eq!(count(&db, flag).await, 0, "cleared when the sync ends");
+    // A failing operation clears it too.
+    let r: Result<(), String> =
+        crate::sync_freeze::frozen(None, &db, std::time::Duration::from_secs(5), async { Err("boom".into()) }).await;
+    assert!(r.is_err());
+    assert_eq!(count(&db, flag).await, 0);
+    // A stale one (crash) is dropped at startup.
+    exec(&db, &["INSERT INTO settings (key, value) VALUES ('device_sync_frozen', '1')"]).await;
+    crate::sync_freeze::clear_process_flag(&db).await;
+    assert_eq!(count(&db, flag).await, 0);
+}
+
+/// 1c: skills / rules: the after-state is what the sync WROTE; an edit landing before the
+/// read-back is not taken as the sync's result (partial, undo refuses).
+#[test]
+fn r7_skill_rule_after_state_is_what_was_written() {
+    let bundle = |content: &str| -> backup::Bundle {
+        serde_json::from_value(json!({
+            "format": "devdy-settings-backup", "version": 1, "exported_at": "",
+            "rules": [{ "id": "r1", "name": "git", "description": "d", "target": "both", "content": content }],
+        }))
+        .unwrap()
+    };
+    let item = |content: &str| {
+        crate::device_sync::items::extract_items(&bundle(content), &Default::default(), &Default::default(), &cats_of(&["skillsRules"]), &K)
+            .remove(0)
+    };
+    let (written, edited) = (item("from the sync"), item("user edit after the write"));
+    let w = json!("from the sync");
+    // Read back as written: its own fingerprint.
+    assert_eq!(after_files_state("rules", Some(&written), Some(&w)), None);
+    // Edited in between: the fingerprint of what was written, flagged.
+    let (fp, ok) = after_files_state("rules", Some(&edited), Some(&w)).unwrap();
+    assert!(!ok);
+    assert_eq!(fp.as_deref(), Some(written.full.as_str()));
+    assert_ne!(fp.as_deref(), Some(edited.full.as_str()));
+    // Gone right after: never "absent".
+    let (fp, ok) = after_files_state("rules", None, Some(&w)).unwrap();
+    assert!(!ok && fp.is_some());
+    assert_eq!(after_files_state("notes", Some(&written), Some(&w)), None);
+}
+
+static KEPT: std::sync::LazyLock<std::sync::Mutex<HashMap<String, String>>> = std::sync::LazyLock::new(Default::default);
+fn keep_mem(id: &str, json: &str) -> Result<(), String> {
+    KEPT.lock().unwrap().insert(id.to_string(), json.to_string());
+    Ok(())
+}
+fn kept_mem(id: &str) -> Option<String> {
+    KEPT.lock().unwrap().get(id).cloned()
+}
+
+/// 2: an account (metadata + token) whose undo was interrupted right after the token's
+/// compare-and-swap (SQLite rolled back): recovery marks it "side restored", the entry is not
+/// undone yet, and the next undo completes the metadata without touching the token again.
+#[tokio::test]
+async fn r7_undo_interrupted_after_the_token_swap_is_completed() {
+    crate::secrets::use_memory_store_for_tests();
+    let db = test_db().await;
+    let dir = temp_dir();
+    let e = ApplyEnv { app: None, app_data: Some(dir.clone()), secrets: true };
+    let store = UndoSecrets { save: &keep_mem, get: &kept_mem, forget: &forget_none };
+    // A local account whose token / username the source changes. Unique ids: the store is global.
+    let (id, label) = (format!("g-{}", uuid::Uuid::new_v4()), format!("work-{}", uuid::Uuid::new_v4()));
+    exec(&db, &[format!("INSERT INTO github_accounts (id, label, username, created_at) VALUES ('{id}', '{label}', 'old-user', 'c')").as_str()]).await;
+    crate::secrets::set_account_pat(&id, "T0").unwrap();
+    let cats = cats_of(&["accounts"]);
+    let account = |user: &str| json!({ "github_accounts": [{ "id": "src", "label": label, "username": user }] });
+    let with_token = |user: &str, token: &str| {
+        let mut p = payload(cats.clone(), account(user));
+        p.secrets.github.insert("src".into(), token.into());
+        p
+    };
+    let run = |p: SyncPayload| {
+        let (db, e, store) = (db.clone(), &e, &store);
+        async move {
+            let cats = cats_of(&["accounts"]);
+            let local = local_items(e, &db, &effective(&cats, &p.categories), &K).await.unwrap();
+            let base = load_base(&db, SRC).await.unwrap();
+            let plan = build_plan(p, &cats, SRC, "mac-a", local, &base, &K);
+            let choices = all(&plan, Side::A);
+            apply_plan(e, &db, plan, &choices, "dev-b", &K, store).await.unwrap()
+        }
+    };
+    let r = run(with_token("new-user", "T1")).await;
+    assert_eq!(crate::secrets::get_account_pat(&id).unwrap(), "T1", "{r:?}");
+    let hid = r.history_id.expect("a change was recorded");
+
+    // The undo's SQLite part fails right after its token swap (as a crash would).
+    exec(&db, &["CREATE TRIGGER crash_undo BEFORE UPDATE OF undo_state ON device_sync_history_items \
+                 WHEN NEW.undo_state = 'done' BEGIN SELECT RAISE(ABORT, 'crash'); END"]).await;
+    let undo = undo_sync(&e, &db, &hid, &K, &store).await.unwrap();
+    assert_eq!(crate::secrets::get_account_pat(&id).unwrap(), "T0", "the token swap happened");
+    assert_eq!(text(&db, &format!("SELECT username FROM github_accounts WHERE id = '{id}'")).await.as_deref(), Some("new-user"));
+    let state = format!("SELECT undo_state FROM device_sync_history_items WHERE history_id = '{hid}'");
+    assert_eq!(text(&db, &state).await.as_deref(), Some("side_restored"), "{:?}", undo.warnings);
+    let undone = format!("SELECT COUNT(*) FROM device_sync_history WHERE id = '{hid}' AND undone_at IS NOT NULL");
+    assert_eq!(count(&db, &undone).await, 0, "not undone while an item is unfinished");
+
+    // Next undo: completes the metadata; the token stays as the first attempt put it back.
+    exec(&db, &["DROP TRIGGER crash_undo"]).await;
+    let undo = undo_sync(&e, &db, &hid, &K, &store).await.unwrap();
+    assert_eq!(undo.restored, 1, "{:?}", undo.warnings);
+    assert_eq!(text(&db, &format!("SELECT username FROM github_accounts WHERE id = '{id}'")).await.as_deref(), Some("old-user"));
+    assert_eq!(crate::secrets::get_account_pat(&id).unwrap(), "T0");
+    assert_eq!(count(&db, &undone).await, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- Final review ----
+
+/// Write `sql` to the test DB from another connection, synchronously (from a sync test hook).
+fn write_elsewhere(db: &Db, sql: &'static str) {
+    let opts = (*db.connect_options()).clone();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move {
+            let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+            sqlx::query(sql).execute(&pool).await.unwrap();
+            pool.close().await;
+        })
+    })
+    .join()
+    .unwrap();
+}
+
+/// A resumed undo (side already put back) whose item changes between its two steps keeps its
+/// `side_restored` marker — never "skipped" — so the entry is not marked undone; a later run
+/// that finds it changed for good marks it `needs_attention`, still not undone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn final_a_resumed_undo_changed_between_steps_keeps_its_marker() {
+    crate::secrets::use_memory_store_for_tests();
+    let db = test_db().await;
+    let dir = temp_dir();
+    let e = ApplyEnv { app: None, app_data: Some(dir.clone()), secrets: true };
+    let store = UndoSecrets { save: &keep_mem, get: &kept_mem, forget: &forget_none };
+    let id = format!("g-{}", uuid::Uuid::new_v4());
+    let label = format!("work-{}", uuid::Uuid::new_v4());
+    exec(&db, &[format!("INSERT INTO github_accounts (id, label, username, created_at) VALUES ('{id}', '{label}', 'old-user', 'c')").as_str()]).await;
+    crate::secrets::set_account_pat(&id, "T0").unwrap();
+    let cats = cats_of(&["accounts"]);
+    let mut p = payload(cats.clone(), json!({ "github_accounts": [{ "id": "src", "label": label, "username": "new-user" }] }));
+    p.secrets.github.insert("src".into(), "T1".into());
+    let local = local_items(&e, &db, &effective(&cats, &p.categories), &K).await.unwrap();
+    let base = load_base(&db, SRC).await.unwrap();
+    let plan = build_plan(p, &cats, SRC, "mac-a", local, &base, &K);
+    let choices = all(&plan, Side::A);
+    let hid = apply_plan(&e, &db, plan, &choices, "dev-b", &K, &store).await.unwrap().history_id.unwrap();
+    // First undo: interrupted right after its token swap → side_restored.
+    exec(&db, &["CREATE TRIGGER crash_undo BEFORE UPDATE OF undo_state ON device_sync_history_items \
+                 WHEN NEW.undo_state = 'done' BEGIN SELECT RAISE(ABORT, 'crash'); END"]).await;
+    undo_sync(&e, &db, &hid, &K, &store).await.unwrap();
+    exec(&db, &["DROP TRIGGER crash_undo"]).await;
+    let state = format!("SELECT undo_state FROM device_sync_history_items WHERE history_id = '{hid}'");
+    assert_eq!(text(&db, &state).await.as_deref(), Some("side_restored"));
+    let undone = format!("SELECT COUNT(*) FROM device_sync_history WHERE id = '{hid}' AND undone_at IS NOT NULL");
+
+    // Resumed: the account is edited between the journal step and the change step.
+    let hook_db = db.clone();
+    let edit: &'static str = Box::leak(format!("UPDATE github_accounts SET username = 'edited' WHERE id = '{id}'").into_boxed_str());
+    set_between_undo_steps_hook(Some(Box::new(move || write_elsewhere(&hook_db, edit))));
+    let undo = undo_sync(&e, &db, &hid, &K, &store).await.unwrap();
+    set_between_undo_steps_hook(None);
+    assert_eq!(undo.restored, 0, "{:?}", undo.warnings);
+    assert_eq!(text(&db, &state).await.as_deref(), Some("side_restored"), "the marker is kept");
+    assert_eq!(count(&db, &undone).await, 0, "never undone while half-restored");
+
+    // Next run: changed for good → needs attention, still not undone; the user's edit stays.
+    let undo = undo_sync(&e, &db, &hid, &K, &store).await.unwrap();
+    assert!(undo.warnings.iter().any(|w| w.code == "undo_needs_attention"), "{:?}", undo.warnings);
+    assert_eq!(text(&db, &state).await.as_deref(), Some("needs_attention"));
+    assert_eq!(count(&db, &undone).await, 0);
+    assert_eq!(text(&db, &format!("SELECT username FROM github_accounts WHERE id = '{id}'")).await.as_deref(), Some("edited"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The flag's clear is retried before the freeze is released; still failing, it is retried in
+/// the background and the freeze stays reported as on until it works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn final_a_flag_that_cannot_be_cleared_keeps_the_freeze_reported() {
+    let _serial = crate::sync_freeze::TEST_SERIAL.lock().await;
+    let db = test_db().await;
+    let flag = "SELECT COUNT(*) FROM settings WHERE key = 'device_sync_frozen'";
+    exec(&db, &["CREATE TRIGGER no_clear BEFORE DELETE ON settings WHEN OLD.key = 'device_sync_frozen' \
+                 BEGIN SELECT RAISE(ABORT, 'locked'); END"]).await;
+    let r = crate::sync_freeze::frozen(None, &db, std::time::Duration::from_secs(5), async { Ok(()) }).await;
+    assert!(r.is_ok());
+    assert_eq!(count(&db, flag).await, 1, "still set");
+    assert!(crate::sync_freeze::is_frozen(), "reported as frozen while the flag is stuck");
+    exec(&db, &["DROP TRIGGER no_clear"]).await;
+    let t0 = std::time::Instant::now();
+    while crate::sync_freeze::is_frozen() && t0.elapsed() < std::time::Duration::from_secs(10) {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(!crate::sync_freeze::is_frozen(), "cleared by the background retry");
+    assert_eq!(count(&db, flag).await, 0);
+}
+
+/// A panic in the sync clears the flag before the freeze is released; and a clear only ever
+/// removes its own flag, never a newer sync's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn final_the_flag_is_cleared_before_release_and_only_by_its_owner() {
+    let _serial = crate::sync_freeze::TEST_SERIAL.lock().await;
+    let db = test_db().await;
+    let flag = "SELECT COUNT(*) FROM settings WHERE key = 'device_sync_frozen'";
+    let pdb = db.clone();
+    let joined = tokio::spawn(async move {
+        crate::sync_freeze::frozen(None, &pdb, std::time::Duration::from_secs(5), async {
+            if true {
+                panic!("sync crashed");
+            }
+            Ok(())
+        })
+        .await
+    })
+    .await;
+    assert!(joined.unwrap_err().is_panic(), "the panic is resumed");
+    assert_eq!(count(&db, flag).await, 0, "cleared before the freeze was released");
+    assert!(!crate::sync_freeze::is_frozen());
+    // An old freeze's clear (late) after a newer sync set its own flag: the newer one stays.
+    let old = crate::sync_freeze::set_process_flag(&db).await.unwrap();
+    exec(&db, &["UPDATE settings SET value = 'newer-sync-token' WHERE key = 'device_sync_frozen'"]).await;
+    assert!(old.clear(None).await);
+    assert_eq!(text(&db, "SELECT value FROM settings WHERE key = 'device_sync_frozen'").await.as_deref(), Some("newer-sync-token"));
+}

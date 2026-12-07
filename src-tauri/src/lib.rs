@@ -1,3 +1,4 @@
+pub mod sync_freeze;
 mod aws_sandbox;
 mod azure_sandbox;
 mod blocking;
@@ -358,6 +359,13 @@ pub fn run() {
             ));
             // Focus reminders (focus::scheduler): a 60 s tick while the app runs.
             focus::scheduler::start(app.handle().clone(), app.state::<db::Db>().inner().clone());
+            // Device sync undo history: recover rows a crash left pending, then drop what is
+            // past its retention (3 days / 5 syncs).
+            {
+                let db = app.state::<db::Db>().inner().clone();
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(device_sync::commands::startup(handle, db));
+            }
             // PR Inbox poller (pr_inbox): cache + "new PR to review" notifications.
             pr_inbox::start(app.handle().clone(), app.state::<db::Db>().inner().clone());
             // GitHub Mentions poller (github_mentions): cache of mentions waiting for an answer.
@@ -852,8 +860,15 @@ pub fn run() {
             remote_set_master_password,
             remote_set_device_alias,
             device_sync::commands::device_sync_list_devices,
-            device_sync::commands::device_sync_pull,
+            device_sync::commands::device_sync_analyze,
+            device_sync::commands::device_sync_apply,
+            device_sync::commands::device_sync_discard,
+            device_sync::commands::device_sync_history,
+            device_sync::commands::device_sync_undo,
             device_sync::commands::device_sync_last,
+            sync_freeze::device_sync_frozen,
+            device_sync::commands::device_sync_saved_keys,
+            device_sync::commands::device_sync_forget_key,
             remote_get_audit,
             remote_clear_audit,
             remote_status,

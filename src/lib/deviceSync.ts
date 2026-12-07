@@ -1,6 +1,8 @@
 // Device pull sync: wire types + pure helpers for the Sync dialog. Mirrors the
-// `device_sync_*` commands (one-shot pull from another online Devdy, overwrites
-// local data per category — see docs/device-pull-sync-plan.md).
+// `device_sync_*` commands: pull from another online Devdy, compare item by item
+// with this machine and the last sync (`device_sync_analyze`), let the user pick
+// a side for each conflict, then apply only that (`device_sync_apply`); every
+// applied sync can be undone for a while (`device_sync_history` / `_undo`).
 
 export interface SyncDevice {
   deviceId: string
@@ -14,28 +16,34 @@ export const SYNC_CATEGORY_KEYS = [
 ] as const
 
 export type SyncCategory = (typeof SYNC_CATEGORY_KEYS)[number]
-/** Ticked categories + `mirror`: also delete local items the source doesn't have. */
-export type SyncCategories = Record<SyncCategory, boolean> & { mirror: boolean }
-
-/**
- * Categories whose local-only items `mirror` deletes. Secret notes, Slack threads, projects
- * and general settings are never deleted.
- */
-export const MIRROR_DELETE_KEYS = [
-  'todos', 'notes', 'skillsRules', 'mcpServers', 'vpsServers', 'accounts',
-] as const satisfies readonly SyncCategory[]
+/** Ticked categories. */
+export type SyncCategories = Record<SyncCategory, boolean>
 
 export interface SyncCounts {
+  /** New here, from the other machine. */
   created: number
+  /** Taken from the other machine over an unchanged local copy. */
   updated: number
   unchanged: number
   deleted: number
+  /** Deleted here and not re-created, project not here, or edited meanwhile. */
   skipped: number
+  /** Changed only here: kept. */
+  kept: number
+  /** Conflicts resolved with the other machine's / this machine's copy. */
+  resolvedA: number
+  resolvedB: number
+  /** Written, but not fully like the other machine's copy; the next sync asks again. */
+  partial: number
+  /** Could not be written (see the warnings). */
+  failed: number
 }
 
 export interface SyncReport {
-  counts: Record<string, SyncCounts>
+  counts: Record<string, Partial<SyncCounts>>
   warnings: SyncWarning[]
+  /** Undo history entry of this sync; null when nothing was written. */
+  historyId?: string | null
 }
 
 /**
@@ -43,8 +51,10 @@ export interface SyncReport {
  * `project_folder_missing` {project, path}, `link_target_missing` {project, kind, name},
  * `link_failed` {project, name, error}, `project_failed` {project, error},
  * `item_failed` {section, name, error}, `project_sync_failed` {section, name, detail},
- * `category_not_sent` / `category_empty_no_mirror` {section},
- * `delete_failed` {section, name, error}, `aws_profile_added` {profile, account, url},
+ * `delete_failed` {section, name, error}, `changed_meanwhile` {section, name},
+ * `undo_edited_since` / `undo_later_sync` / `undo_has_links` / `undo_secret_missing` /
+ * `undo_partial` / `item_partial` / `dependencies_changed` / `undo_aws_profile_left` / `undo_secret_left` /
+ * `undo_not_exact` {section, name}, `undo_link_kept_newer` {section, name, error}, `history_failed` / `undo_link_failed` {section, name, error}, `aws_profile_added` {profile, account, url},
  * `aws_keys_added` {profile, account}, `aws_profile_conflict` {profile, section}, `aws_profile_failed` {profile, error},
  * `azure_login_needed` / `claude_login_needed` {account, id}, `other` {message}.
  */
@@ -53,7 +63,7 @@ export interface SyncWarning {
   params: Record<string, string>
 }
 
-export type SyncWarningGroup = 'folders' | 'links' | 'mirror' | 'problems' | 'login' | 'ready'
+export type SyncWarningGroup = 'folders' | 'links' | 'leftAlone' | 'problems' | 'login' | 'ready'
 
 const WARNING_GROUP: Record<string, SyncWarningGroup> = {
   aws_profile_added: 'login',
@@ -63,11 +73,16 @@ const WARNING_GROUP: Record<string, SyncWarningGroup> = {
   project_folder_missing: 'folders',
   link_target_missing: 'links',
   link_failed: 'links',
-  category_not_sent: 'mirror',
-  category_empty_no_mirror: 'mirror',
+  changed_meanwhile: 'leftAlone',
+  undo_edited_since: 'leftAlone',
+  undo_later_sync: 'leftAlone',
+  undo_has_links: 'leftAlone',
+  dependencies_changed: 'leftAlone',
+  undo_needs_attention: 'leftAlone',
+  changed_after_write: 'leftAlone',
 }
 
-const WARNING_GROUP_ORDER: SyncWarningGroup[] = ['problems', 'login', 'ready', 'folders', 'links', 'mirror']
+const WARNING_GROUP_ORDER: SyncWarningGroup[] = ['problems', 'login', 'ready', 'folders', 'links', 'leftAlone']
 
 /** Warnings shown per group before "show N more". */
 export const WARNING_PREVIEW = 3
@@ -80,7 +95,7 @@ export function normalizeWarning(w: SyncWarning | string): SyncWarning {
 
 /**
  * Warnings by group, real problems first, then accounts to log in to, accounts set up, folder notes, missing link targets and
- * mirror notes; empty groups dropped, order inside a group kept. Exact repeats are dropped.
+ * items left alone; empty groups dropped, order inside a group kept. Exact repeats are dropped.
  */
 export function groupWarnings(warnings: (SyncWarning | string)[]): { group: SyncWarningGroup, items: SyncWarning[] }[] {
   const seen = new Set<string>()
@@ -115,7 +130,7 @@ export function loginFor(w: SyncWarning): SyncLogin | null {
   return null
 }
 
-export type SyncPhase = 'connecting' | 'auth' | 'downloading' | 'applying' | 'done'
+export type SyncPhase = 'connecting' | 'auth' | 'downloading' | 'analyzing' | 'applying' | 'done'
 
 export interface SyncProgress {
   phase: SyncPhase
@@ -123,24 +138,22 @@ export interface SyncProgress {
   total: number
 }
 
+/** Tauri event `{ frozen: boolean }`: a device sync holds the write freeze (all writes wait). */
+export const DEVICE_SYNC_FREEZE = 'device-sync-freeze'
+
 /** Tauri event carrying `SyncProgress` while a pull runs. */
 export const DEVICE_SYNC_PROGRESS = 'device-sync-progress'
 
-export const SYNC_PHASES: SyncPhase[] = ['connecting', 'auth', 'downloading', 'applying', 'done']
+/** The steps of an analysis (the pull), in order. */
+export const SYNC_PHASES: SyncPhase[] = ['connecting', 'auth', 'downloading', 'analyzing', 'done']
 
-/** Every category ticked, mirror off: the dialog's starting state. */
+/** Every category ticked: the dialog's starting state. */
 export function defaultCategories(): SyncCategories {
-  return { ...Object.fromEntries(SYNC_CATEGORY_KEYS.map(k => [k, true])), mirror: false } as SyncCategories
+  return Object.fromEntries(SYNC_CATEGORY_KEYS.map(k => [k, true])) as SyncCategories
 }
 
 export function selectedCategories(c: SyncCategories): SyncCategory[] {
   return SYNC_CATEGORY_KEYS.filter(k => c[k])
-}
-
-/** Ticked categories where local-only items get deleted (empty unless `mirror` is on). */
-export function mirrorDeletions(c: SyncCategories): SyncCategory[] {
-  if (!c.mirror) return []
-  return MIRROR_DELETE_KEYS.filter(k => c[k])
 }
 
 /** Error codes the `device_sync_*` commands return as plain strings (i18n `deviceSync.errors.<code>`). */
@@ -149,6 +162,8 @@ export const SYNC_ERROR_CODES = [
   'device_disconnected', 'source_failed', 'bad_request', 'bundle_too_large', 'bundle_corrupt',
   'bundle_unsupported_version', 'protocol_error',
   'relay_not_configured', 'relay_unreachable', 'relay_auth_failed', 'relay_unsupported', 'busy',
+  'saved_password_rejected', 'password_required', 'plan_expired',
+  'history_not_found', 'history_already_undone', 'sync_in_progress',
 ] as const
 
 export type SyncErrorCode = (typeof SYNC_ERROR_CODES)[number]
@@ -216,7 +231,7 @@ export function progressPercent(p: SyncProgress | null): number {
   if (p.phase === 'downloading' && p.total > 0) {
     return Math.min(100, Math.max(0, Math.round((p.received / p.total) * 100)))
   }
-  return p.phase === 'applying' ? 100 : 0
+  return p.phase === 'analyzing' || p.phase === 'applying' ? 100 : 0
 }
 
 export interface SyncReportRow {
@@ -224,7 +239,9 @@ export interface SyncReportRow {
   counts: SyncCounts
 }
 
-const EMPTY_COUNTS: SyncCounts = { created: 0, updated: 0, unchanged: 0, deleted: 0, skipped: 0 }
+const EMPTY_COUNTS: SyncCounts = {
+  created: 0, updated: 0, unchanged: 0, deleted: 0, skipped: 0, kept: 0, resolvedA: 0, resolvedB: 0, partial: 0, failed: 0,
+}
 
 /**
  * Report rows in a stable order: the category order first, then any extra keys the
@@ -252,7 +269,7 @@ export function syncDay(at: string, now: Date = new Date()): 'today' | 'yesterda
 }
 
 /** The report columns shown in the result table: Same is never a column. */
-export const REPORT_COLUMNS = ['created', 'updated', 'deleted', 'skipped'] as const
+export const REPORT_COLUMNS = ['created', 'updated', 'kept', 'deleted', 'skipped', 'resolvedA', 'resolvedB', 'partial', 'failed'] as const
 export type ReportColumn = (typeof REPORT_COLUMNS)[number]
 
 /**
@@ -273,7 +290,7 @@ const RELOGIN_SECTIONS = ['claudeAccounts', 'awsAccounts', 'azureAccounts']
 export function needsRelogin(report: SyncReport): boolean {
   return RELOGIN_SECTIONS.some((k) => {
     const c = report.counts?.[k]
-    return !!c && (c.created > 0 || c.updated > 0)
+    return !!c && ((c.created ?? 0) > 0 || (c.updated ?? 0) > 0 || (c.resolvedA ?? 0) > 0)
   })
 }
 
@@ -283,4 +300,213 @@ export function reportTotals(report: SyncReport): SyncCounts {
     for (const k of Object.keys(total) as (keyof SyncCounts)[]) total[k] += row.counts[k] || 0
   }
   return total
+}
+
+// ---- Analysis, conflicts, history ---------------------------------------------
+
+/** Which copy a conflict keeps: `a` the other machine's, `b` this machine's. */
+export type SyncSide = 'a' | 'b'
+
+export type ConflictReason = 'both_changed' | 'deleted_there' | 'deleted_here' | 'first_sync'
+
+/** What the analysis plans for one category (`device_sync_analyze`). */
+export interface CategoryPlan {
+  category: string
+  create: number
+  take: number
+  delete: number
+  /** Changed only here: kept. */
+  keep: number
+  unchanged: number
+  /** Deleted here, unchanged there: not re-created. */
+  stayDeleted: number
+  conflicts: number
+}
+
+/** One side of a conflict: the synced fields as text (never a secret). */
+export interface ConflictSide {
+  fields: Record<string, string>
+  updatedAt?: string | null
+}
+
+export interface SyncConflict {
+  /** `kind/key`: the key of `choices` in `device_sync_apply`. */
+  id: string
+  kind: string
+  category: string
+  key: string
+  label: string
+  reason: ConflictReason
+  /** null: deleted (or never there) on that side. */
+  a: ConflictSide | null
+  b: ConflictSide | null
+  changed: string[]
+  suggested: SyncSide
+  secret: boolean
+  secretDiffers: boolean
+  /** What deleting it here would also change (group memberships, project links). */
+  impact: SyncImpact[]
+}
+
+export interface SyncImpact {
+  /** `sessions`: `name` is how many sessions are linked. */
+  kind: 'skillGroup' | 'ruleGroup' | 'project' | 'sessions' | string
+  name: string
+}
+
+/** Impacts grouped by kind, names sorted: `[{ kind: 'project', names: ['pms', 'shop'] }]`. */
+export function impactGroups(impact: SyncImpact[] | undefined): { kind: string, names: string[] }[] {
+  const map = new Map<string, string[]>()
+  for (const i of impact ?? []) map.set(i.kind, [...(map.get(i.kind) ?? []), i.name])
+  return [...map.keys()].sort().map(kind => ({ kind, names: [...new Set(map.get(kind))].sort() }))
+}
+
+export interface PlanSummary {
+  planId: string
+  sourceDeviceId: string
+  sourceAlias: string
+  firstSync: boolean
+  categories: CategoryPlan[]
+  /** Ticked here but not sent by the other machine (older Devdy): nothing of it changes. */
+  notSent: string[]
+  conflicts: SyncConflict[]
+}
+
+/** One applied sync that can be undone (`device_sync_history`). */
+export interface SyncHistoryEntry {
+  id: string
+  sourceDeviceId: string
+  sourceAlias: string
+  at: string
+  summary: SyncCounts
+  items: number
+  undoneAt?: string | null
+  /** Items an interrupted sync left in an unexpected state: not undone automatically. */
+  attention?: number
+}
+
+export interface UndoReport {
+  restored: number
+  /** Put back, but not exactly (see the warnings). */
+  partial: number
+  removed: number
+  skipped: number
+  warnings: SyncWarning[]
+}
+
+/** The planned actions shown before applying, in display order. */
+export const PLAN_COLUMNS = ['create', 'take', 'delete', 'keep', 'stayDeleted', 'conflicts'] as const
+export type PlanColumn = (typeof PLAN_COLUMNS)[number]
+
+/** Totals of a plan over every category. */
+export function planTotals(plan: Pick<PlanSummary, 'categories'>): Record<PlanColumn | 'unchanged', number> {
+  const t = { create: 0, take: 0, delete: 0, keep: 0, stayDeleted: 0, conflicts: 0, unchanged: 0 }
+  for (const c of plan.categories ?? []) {
+    for (const k of Object.keys(t) as (keyof typeof t)[]) t[k] += c[k] || 0
+  }
+  return t
+}
+
+/** Every conflict on its suggested side: the conflict step's starting state. */
+export function initialChoices(conflicts: SyncConflict[]): Record<string, SyncSide> {
+  return Object.fromEntries(conflicts.map(c => [c.id, c.suggested]))
+}
+
+/** `choices` with every conflict of `category` set to `side`. */
+export function chooseCategory(
+  choices: Record<string, SyncSide>,
+  conflicts: SyncConflict[],
+  category: string,
+  side: SyncSide,
+): Record<string, SyncSide> {
+  const next = { ...choices }
+  for (const c of conflicts) if (c.category === category) next[c.id] = side
+  return next
+}
+
+/** How many conflicts take each side; a conflict without a choice keeps this machine's. */
+export function choiceCounts(choices: Record<string, SyncSide>, conflicts: SyncConflict[]): Record<SyncSide, number> {
+  const out = { a: 0, b: 0 }
+  for (const c of conflicts) out[choices[c.id] === 'a' ? 'a' : 'b']++
+  return out
+}
+
+/** Conflicts grouped by category, in the dialog's category order (unknown ones last). */
+export function conflictsByCategory(conflicts: SyncConflict[]): { category: string, items: SyncConflict[] }[] {
+  const order = (k: string) => {
+    const i = (SYNC_CATEGORY_KEYS as readonly string[]).indexOf(k)
+    return i < 0 ? SYNC_CATEGORY_KEYS.length : i
+  }
+  const map = new Map<string, SyncConflict[]>()
+  for (const c of conflicts) map.set(c.category, [...(map.get(c.category) ?? []), c])
+  return [...map.keys()]
+    .sort((x, y) => order(x) - order(y) || x.localeCompare(y))
+    .map(category => ({ category, items: map.get(category)! }))
+}
+
+/** Field names of a conflict, the changed ones first, each list sorted. */
+export function conflictFields(c: Pick<SyncConflict, 'a' | 'b' | 'changed'>): { changed: string[], same: string[] } {
+  const all = new Set([...Object.keys(c.a?.fields ?? {}), ...Object.keys(c.b?.fields ?? {})])
+  const changed = [...new Set(c.changed)].filter(k => all.has(k)).sort()
+  const same = [...all].filter(k => !changed.includes(k)).sort()
+  return { changed, same }
+}
+
+/** Fields shown as a line diff rather than side by side (long text). */
+export function isTextField(field: string, a = '', b = ''): boolean {
+  return ['content', 'text', 'SKILL.md'].includes(field) || a.includes('\n') || b.includes('\n') || a.length + b.length > 160
+}
+
+export type DiffOp = 'same' | 'del' | 'add'
+export interface DiffLine { op: DiffOp, text: string }
+
+/** Above this many line pairs the diff falls back to "all removed, all added". */
+const DIFF_MAX_CELLS = 250_000
+
+/**
+ * Line diff of `a` (the other machine) → `b` (this machine): `del` lines only in `a`, `add`
+ * lines only in `b`, by longest common subsequence. Huge inputs fall back to a plain replace.
+ */
+export function lineDiff(a: string, b: string): DiffLine[] {
+  const x = a === '' ? [] : a.split('\n')
+  const y = b === '' ? [] : b.split('\n')
+  // Common head and tail first: most edits are local.
+  let head = 0
+  while (head < x.length && head < y.length && x[head] === y[head]) head++
+  let tail = 0
+  while (tail < x.length - head && tail < y.length - head && x[x.length - 1 - tail] === y[y.length - 1 - tail]) tail++
+  const xs = x.slice(head, x.length - tail)
+  const ys = y.slice(head, y.length - tail)
+  const out: DiffLine[] = x.slice(0, head).map(text => ({ op: 'same', text }))
+  if (xs.length * ys.length > DIFF_MAX_CELLS) {
+    out.push(...xs.map(text => ({ op: 'del' as const, text })), ...ys.map(text => ({ op: 'add' as const, text })))
+  } else {
+    // lcs[i][j]: LCS length of xs[i..] and ys[j..].
+    const lcs = Array.from({ length: xs.length + 1 }, () => new Array<number>(ys.length + 1).fill(0))
+    for (let i = xs.length - 1; i >= 0; i--) {
+      for (let j = ys.length - 1; j >= 0; j--) {
+        lcs[i][j] = xs[i] === ys[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1])
+      }
+    }
+    let i = 0
+    let j = 0
+    while (i < xs.length || j < ys.length) {
+      if (i < xs.length && j < ys.length && xs[i] === ys[j]) {
+        out.push({ op: 'same', text: xs[i] })
+        i++
+        j++
+      } else if (j < ys.length && (i >= xs.length || lcs[i][j + 1] > lcs[i + 1][j])) {
+        out.push({ op: 'add', text: ys[j++] })
+      } else {
+        out.push({ op: 'del', text: xs[i++] })
+      }
+    }
+  }
+  out.push(...x.slice(x.length - tail).map(text => ({ op: 'same' as const, text })))
+  return out
+}
+
+/** Whether a history entry can still be undone. */
+export function canUndo(entry: Pick<SyncHistoryEntry, 'undoneAt' | 'items'>): boolean {
+  return !entry.undoneAt && entry.items > 0
 }

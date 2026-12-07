@@ -18,13 +18,13 @@
     "polling": "Tự tìm lại mỗi 5 giây…"
   },
   "options": {
-    "from": "Từ {name} · mục được chọn sẽ ghi đè dữ liệu trên máy này",
+    "from": "Từ {name} · chỉ áp dụng phần đã thay đổi; mục bị sửa ở cả hai máy thì bạn chọn",
     "selectAll": "Chọn tất cả",
     "selectNone": "Bỏ chọn tất cả",
     "password": "Mật khẩu chính của",
     "passwordHint": "Mật khẩu chính đặt ở {name} (Cài đặt → Thiết bị). Dữ liệu được mã hoá đầu cuối.",
     "failed": "Đồng bộ từ {name} thất bại — chưa có gì bị thay đổi.",
-    "keepLocal": "Mục chỉ có ở máy này được giữ nguyên."
+    "keepLocal": "Mục chỉ có ở máy này không bao giờ bị xoá. Mục đã xoá trên {name} chỉ bị xoá ở đây nếu ở đây chưa sửa."
   },
   "sections": {
     "todos": "Todo",
@@ -46,12 +46,13 @@
     "googleAccounts": "Tài khoản Google",
     "claudeAccounts": "Tài khoản Claude",
     "awsAccounts": "Tài khoản AWS",
-    "azureAccounts": "Tài khoản Azure"
+    "azureAccounts": "Tài khoản Azure",
+    "googleClient": "Google OAuth client"
   },
   "rules": {
-    "todos": "Ghi đè theo từng todo, đủ mọi thuộc tính (Focus, hạn, project).",
-    "notes": "Ghi đè theo từng note.",
-    "secretNotes": "Vẫn khoá bằng vault password; gộp như khi import vault.",
+    "todos": "Theo từng todo, đủ mọi thuộc tính (Focus, hạn, project).",
+    "notes": "Theo từng note.",
+    "secretNotes": "Theo từng note, vẫn khoá bằng vault password.",
     "slackThreads": "Thread, tin nhắn và bản dịch; file đính kèm sẽ tự tải lại.",
     "skillsRules": "Khớp theo tên, kèm nhóm và file.",
     "projects": "Chỉ project trùng tên với project ở máy này; đồng bộ cài đặt, không chép file.",
@@ -64,14 +65,16 @@
     "connecting": "Kết nối tới {name}",
     "auth": "Kiểm tra mật khẩu chính",
     "downloading": "Tải dữ liệu",
+    "analyzing": "So sánh với máy này",
     "applying": "Áp dụng trên máy này",
     "done": "Xong"
   },
   "running": {
-    "title": "Đang đồng bộ {n} mục từ {name}…",
+    "title": "Đang so sánh {n} mục với {name}…",
     "keepOpen": "Giữ cả hai máy không ngủ cho tới khi xong.",
     "size": "{percent}% · {received} / {total} MB",
-    "slow": "Đang chờ {name} phản hồi…"
+    "slow": "Đang chờ {name} phản hồi…",
+    "applying": "Đang áp dụng trên máy này…"
   },
   "result": {
     "done": "Đã đồng bộ từ {name} lúc {time}.",
@@ -80,7 +83,6 @@
     "unchanged": "Giữ nguyên",
     "deleted": "Xoá",
     "skipped": "Bỏ qua",
-    "nothing": "Không có gì thay đổi.",
     "reloginHint": "Tài khoản Claude, Azure và AWS SSO cần đăng nhập lại trên máy này.",
     "reloadHint": "Tải lại Devdy để áp dụng theme và cài đặt vừa đồng bộ ở mọi nơi.",
     "showMore": "Xem thêm {n}",
@@ -91,8 +93,18 @@
       "created": "Thêm {n}",
       "updated": "Cập nhật {n}",
       "deleted": "Xoá {n}",
-      "skipped": "Bỏ qua {n}"
-    }
+      "skipped": "Bỏ qua {n}",
+      "kept": "Giữ {n} bản máy này",
+      "resolvedA": "{n} xung đột lấy bản kia",
+      "resolvedB": "{n} xung đột giữ bản này",
+      "partial": "{n} áp dụng một phần",
+      "failed": "{n} lỗi"
+    },
+    "kept": "Giữ bản máy này",
+    "resolvedA": "Xung đột → bản kia",
+    "resolvedB": "Xung đột → bản này",
+    "partial": "Một phần",
+    "failed": "Lỗi"
   },
   "errors": {
     "wrong_password": "Mật khẩu chính của {name} không đúng. Nhập mật khẩu chính đặt ở Cài đặt → Thiết bị của máy {name} (không phải của máy này). Sai 5 lần trong 5 phút thì {name} sẽ khoá đồng bộ khoảng 5 phút.",
@@ -111,7 +123,13 @@
     "relay_unreachable": "Không kết nối được relay. Kiểm tra mạng và URL relay.",
     "relay_auth_failed": "Relay từ chối máy này. Kiểm tra auth token relay ở Cài đặt → Thiết bị.",
     "relay_unsupported": "Relay đã cũ, chưa hỗ trợ đồng bộ thiết bị. Hãy cập nhật relay server.",
-    "busy": "Đang có một lần đồng bộ khác. Đợi nó xong rồi thử lại."
+    "busy": "Đang có một lần đồng bộ khác. Đợi nó xong rồi thử lại.",
+    "saved_password_rejected": "Master password đã lưu của {name} không còn đúng — có thể đã được đổi trên {name}. Đã xoá mật khẩu đã lưu; hãy nhập mật khẩu hiện tại.",
+    "password_required": "Nhập master password của {name}.",
+    "plan_expired": "Kết quả so sánh đã hết hạn (sau 15 phút). Hãy đồng bộ lại.",
+    "history_not_found": "Lần đồng bộ này không còn trong lịch sử.",
+    "history_already_undone": "Lần đồng bộ này đã được hoàn tác.",
+    "sync_in_progress": "Đang đồng bộ thiết bị: thay đổi này đã chờ một phút và chưa được lưu. Hãy thử lại khi đồng bộ xong."
   },
   "actions": {
     "cancel": "Huỷ",
@@ -120,18 +138,10 @@
     "syncing": "Đang đồng bộ…",
     "reload": "Tải lại app",
     "close": "Đóng",
-    "mirrorSync": "Xoá và đồng bộ",
-    "syncN": "Đồng bộ {n} mục từ {name}",
-    "confirmDelete": "Tiếp: xác nhận xoá"
-  },
-  "mirror": {
-    "label": "Đồng bộ y hệt (xoá phần thừa)",
-    "hint": "Mục chỉ có ở máy này sẽ bị XOÁ trong: Todo, Note, Skill & Rule (kèm nhóm), MCP, VPS, Tài khoản. Secret note, Slack thread, Project và Cài đặt chung không bao giờ bị xoá."
-  },
-  "confirm": {
-    "title": "Xoá các mục không có trên {name}?",
-    "message": "Mục chỉ có ở máy này sẽ bị xoá trong:",
-    "neverDeleted": "Secret note, Slack thread, Project và Cài đặt chung không bao giờ bị xoá. Không hoàn tác được."
+    "syncN": "So sánh {n} mục với {name}",
+    "apply": "Áp dụng",
+    "applyChoices": "Áp dụng · {a} từ {name}, giữ {b}",
+    "undo": "Hoàn tác lần đồng bộ này"
   },
   "warningGroups": {
     "problems": "Lỗi ({n})",
@@ -139,7 +149,7 @@
     "ready": "Đã thiết lập trên máy này ({n})",
     "folders": "Thư mục project không có trên máy này ({n})",
     "links": "Liên kết tới mục không có trên máy này ({n})",
-    "mirror": "Không xoá khi đồng bộ y hệt ({n})"
+    "leftAlone": "Để nguyên ({n})"
   },
   "warnings": {
     "project_folder_missing": "Project '{project}': thư mục {path} không có trên máy này — đã lưu cài đặt, chưa chép skill/rule vào thư mục.",
@@ -148,8 +158,6 @@
     "project_failed": "Project '{project}': {error}",
     "item_failed": "{section} '{name}': {error}",
     "project_sync_failed": "{section} '{name}': chưa cập nhật được vào project {detail}",
-    "category_not_sent": "{section}: máy kia không gửi mục này, không xoá gì.",
-    "category_empty_no_mirror": "{section}: máy kia không có mục nào, để an toàn không xoá gì.",
     "delete_failed": "{section} '{name}': không xoá được: {error}",
     "aws_profile_added": "Đã thêm AWS profile '{profile}' (account '{account}', đăng nhập tại {url}) vào ~/.aws/config. Đăng nhập để dùng.",
     "aws_profile_conflict": "AWS profile '{profile}': [{section}] trong ~/.aws/config có giá trị khác nên được giữ nguyên.",
@@ -157,7 +165,25 @@
     "azure_login_needed": "Đã thêm Azure account '{account}', máy này chưa đăng nhập.",
     "claude_login_needed": "Đã thêm Claude account '{account}', máy này chưa đăng nhập.",
     "aws_keys_added": "Đã thêm AWS profile '{profile}' (account '{account}') kèm access key vào ~/.aws. Dùng được ngay.",
-    "other": "{message}"
+    "other": "{message}",
+    "changed_meanwhile": "{section} '{name}': vừa được sửa ở đây trong lúc đồng bộ, giữ nguyên.",
+    "undo_edited_since": "{section} '{name}': đã sửa sau lần đồng bộ, không hoàn tác.",
+    "undo_later_sync": "{section} '{name}': đã bị một lần đồng bộ sau thay đổi tiếp, không hoàn tác.",
+    "item_partial": "{section} '{name}': đã ghi nhưng chưa giống hệt bản máy kia (thứ nó trỏ tới không có trên máy này, hoặc trường chỉ gộp được). Lần đồng bộ sau sẽ hỏi lại.",
+    "history_failed": "{section} '{name}': không lưu được bản để hoàn tác ({error}) nên chưa thay đổi.",
+    "undo_partial": "{section} '{name}': đã trả lại nhưng chưa giống hệt như trước.",
+    "undo_secret_missing": "{section} '{name}': bí mật cũ không còn được lưu, không hoàn tác.",
+    "undo_has_links": "{section} '{name}': đang được dùng (nhóm hoặc project), không gỡ.",
+    "undo_link_failed": "{section} '{name}': không trả lại được một liên kết: {error}",
+    "dependencies_changed": "{section} '{name}': những gì việc xoá sẽ kéo theo đã khác lúc bạn duyệt (có thứ mới đang dùng nó) nên chưa xoá. Hãy đồng bộ lại để xem.",
+    "undo_link_kept_newer": "{section} '{name}': một liên kết đã được đổi ở đây sau đó ({error}); giữ lựa chọn mới hơn.",
+    "undo_aws_profile_left": "{section} '{name}': profile vẫn còn trong ~/.aws/config (gỡ ở đó nếu cần).",
+    "undo_secret_left": "{section} '{name}': không gỡ được thông tin đăng nhập mà lần đồng bộ đã thêm.",
+    "undo_not_exact": "{section} '{name}': đọc lại không giống hệt như trước lần đồng bộ.",
+    "undo_needs_attention": "{section} '{name}': bị gián đoạn khi đồng bộ và đang ở trạng thái không như dự kiến, không tự hoàn tác.",
+    "changed_after_write": "{section} '{name}': bị thay đổi ngay sau khi đồng bộ ghi; giữ giá trị mới hơn đó, và hoàn tác sẽ không ghi đè lên nó.",
+    "undo_incomplete": "{n} mục chưa hoàn tác được (bị gián đoạn). Bấm “Hoàn tác lần đồng bộ này” lần nữa để hoàn tất.",
+    "delete_files_failed": "{section} '{name}': đã xoá nhưng không chuyển được file vào bản sao lưu: {error}"
   },
   "linkKinds": {
     "mcpServer": "MCP server",
@@ -189,11 +215,6 @@
     "vpsServers": "Gồm passphrase và key",
     "accounts": "Token GitHub/GitLab/Google, AWS profile"
   },
-  "advanced": {
-    "title": "Nâng cao",
-    "mirrorOn": "Đồng bộ y hệt: bật",
-    "mirrorOff": "Đồng bộ y hệt: tắt"
-  },
   "card": {
     "title": "Đồng bộ giữa các máy",
     "help": "Máy khác lấy được dữ liệu từ máy này bằng mật khẩu chính khi điều khiển từ xa đang bật.",
@@ -213,5 +234,82 @@
     "failed": "Đăng nhập thất bại",
     "settingsHint": "Bạn cũng có thể đăng nhập ở mục của account đó trong Settings.",
     "notSignedIn": "Đã chạy đăng nhập nhưng account vẫn chưa đăng nhập."
+  },
+  "saved": {
+    "using": "Đã lưu master password trên máy này",
+    "enterAnother": "Nhập mật khẩu khác",
+    "forget": "Quên",
+    "remember": "Ghi nhớ trên máy này (Keychain)",
+    "hint": "Đã lưu từ lần đồng bộ trước với {name}. Chỉ lưu khoá suy ra từ mật khẩu, trong Keychain của máy này."
+  },
+  "plan": {
+    "title": "Thay đổi từ {name}",
+    "firstSync": "Lần đầu đồng bộ với {name}: các mục khác nhau giữa hai máy được liệt kê bên dưới để bạn chọn.",
+    "columns": {
+      "create": "Mới",
+      "take": "Cập nhật",
+      "delete": "Xoá",
+      "keep": "Giữ bản máy này",
+      "stayDeleted": "Vẫn xoá",
+      "conflicts": "Xung đột"
+    },
+    "nothing": "Đã đồng bộ — không có gì cần thay đổi.",
+    "notSent": "{name} không gửi {list}: phần đó ở đây không đổi. Cập nhật Devdy trên {name} để đồng bộ được."
+  },
+  "conflicts": {
+    "title": "{n} mục bị sửa ở cả hai máy",
+    "help": "Chọn giữ bản nào cho từng mục. Chưa ghi gì cho tới khi bạn bấm áp dụng; huỷ thì không ghi gì.",
+    "there": "Trên {name}",
+    "here": "Máy này",
+    "useThere": "Dùng bản {name}",
+    "keepHere": "Giữ bản máy này",
+    "allThere": "Tất cả từ {name}",
+    "allHere": "Giữ tất cả bản máy này",
+    "reason": {
+      "both_changed": "Đã sửa ở cả hai máy",
+      "deleted_there": "Đã xoá trên {name}, ở đây có sửa",
+      "deleted_here": "Đã xoá ở đây, trên {name} có sửa",
+      "first_sync": "Hai máy đang khác nhau"
+    },
+    "deleted": "Đã xoá",
+    "notHere": "Không có trên máy này",
+    "secret": "Bí mật",
+    "secretDiffers": "Khác nhau (ẩn)",
+    "secretSame": "Giống nhau (ẩn)",
+    "sameFields": "{n} trường giống nhau",
+    "hideSame": "Ẩn trường giống nhau",
+    "edited": "Sửa lúc {time}",
+    "diffLegend": "− chỉ có trên {name} · + chỉ có trên máy này",
+    "noFields": "Không có trường hiển thị nào khác nhau.",
+    "secretNote": "Secret note {id}",
+    "suggested": "Gợi ý",
+    "impact": "Xoá ở đây cũng sẽ thay đổi:",
+    "impactKinds": {
+      "project": "project",
+      "skillGroup": "nhóm skill",
+      "ruleGroup": "nhóm rule",
+      "sessions": "session liên kết"
+    }
+  },
+  "history": {
+    "title": "Các lần đồng bộ gần đây",
+    "help": "Mỗi lần đồng bộ hoàn tác được trong 3 ngày (5 lần gần nhất).",
+    "empty": "Không có lần đồng bộ nào để hoàn tác.",
+    "entry": "{when} · từ {name}",
+    "summary": "thêm {created} · cập nhật {updated} · xoá {deleted}",
+    "undone": "Đã hoàn tác",
+    "confirmTitle": "Hoàn tác lần đồng bộ này?",
+    "confirmMessage": "Trả lại những gì lần đồng bộ từ {name} đã thay đổi trên máy này. Mục đã sửa sau đó được giữ nguyên.",
+    "confirm": "Hoàn tác",
+    "attention": "{n} mục bị gián đoạn trong lần đồng bộ này và đang ở trạng thái không như dự kiến: không tự hoàn tác. Hãy kiểm tra; bản trước đó vẫn được giữ trong lịch sử tới khi hết hạn."
+  },
+  "undo": {
+    "done": "Đã hoàn tác: trả lại {restored}, gỡ {removed}.",
+    "skipped": "Giữ nguyên {n} mục (đã sửa sau đó, hoặc bị lần đồng bộ sau thay đổi).",
+    "partial": "{n} mục chỉ trả lại được một phần (xem bên dưới)."
+  },
+  "freeze": {
+    "title": "Đang đồng bộ từ máy khác…",
+    "hint": "Các thay đổi sẽ chờ tới khi xong."
   }
 }

@@ -42,7 +42,7 @@ function db() {
 const nowIso = () => new Date().toISOString();
 
 // Shared with slack-store.mjs (same handle, same transaction / id / scope rules).
-export { db, tx, normIds, requireProject, nowRfc3339 };
+export { db, tx, normIds, requireProject, nowRfc3339, FROZEN_KEY, SyncInProgressError };
 
 /**
  * Current UTC time in the exact shape of Rust's `chrono::Utc::now().to_rfc3339()`
@@ -61,15 +61,46 @@ function nowRfc3339() {
   return `${base}${f}+00:00`;
 }
 
-/** Run `fn` inside a transaction so a failure mid-batch rolls the whole thing back. */
+/**
+ * Settings key the Devdy app sets while a device sync applies / undoes / recovers (its write
+ * freeze; see the app's `sync_freeze`). Every write here checks it inside its own
+ * `BEGIN IMMEDIATE`: the app writes the flag with the write lock too, so a write already
+ * running finishes (its files included) before the flag commits, and none starts after.
+ */
+const FROZEN_KEY = 'device_sync_frozen';
+
+/** A write refused because a device sync is in progress in Devdy (nothing was changed). */
+class SyncInProgressError extends Error {
+  constructor() {
+    super('sync_in_progress: Devdy is syncing from another device, so nothing was changed. Try again when it finishes.');
+    this.code = 'sync_in_progress';
+  }
+}
+
+let txDepth = 0;
+
+/**
+ * Run `fn` inside a transaction so a failure mid-batch rolls the whole thing back. Every write of
+ * Devdy data goes through here — file writes (skill / rule files) included, INSIDE `fn` — so it
+ * is refused while Devdy's device sync freeze is set. Re-entrant: a nested call joins the outer
+ * transaction.
+ */
 function tx(fn) {
   const d = db();
+  if (txDepth > 0) return fn(d);
   // IMMEDIATE takes the write lock up front, so a busy DB waits out
   // busy_timeout here instead of failing with SQLITE_BUSY when a deferred
   // read transaction tries to upgrade to a write.
   d.exec('BEGIN IMMEDIATE');
+  txDepth += 1;
   try {
+    const frozen = d.prepare('SELECT value FROM settings WHERE key = ?').get(FROZEN_KEY);
+    if (frozen && frozen.value) throw new SyncInProgressError();
     const out = fn(d);
+    if (out && typeof out.then === 'function') {
+      // Only synchronous work fits in one transaction: never commit around an await.
+      throw new Error('internal: an async function cannot run inside a store transaction');
+    }
     d.exec('COMMIT');
     return out;
   } catch (err) {
@@ -79,6 +110,8 @@ function tx(fn) {
       /* the transaction is already gone — surface the original error */
     }
     throw err;
+  } finally {
+    txDepth -= 1;
   }
 }
 
