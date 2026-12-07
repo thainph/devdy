@@ -215,9 +215,9 @@ type ShellEnv = (Option<String>, Option<String>);
 /// actually running `node` and asking for `process.execPath` — that works no
 /// matter how the version manager exposes it.
 static SHELL_ENV: OnceLock<ShellEnv> = OnceLock::new();
-/// When the probe last failed (or timed out), and whether a background retry
-/// is under way. Only a success is cached: a cold-boot shell can be slow once,
-/// and caching that would leave nvm users without `node` until a restart.
+/// When the probe last failed (or timed out), and whether a retry is under way.
+/// Only a success is cached: a cold-boot shell can be slow once, and caching
+/// that would leave nvm users without `node` until a restart.
 static SHELL_PROBE_STATE: std::sync::Mutex<ShellProbeState> =
     std::sync::Mutex::new(ShellProbeState { failed_at: None, retrying: false });
 /// Serializes probes, so concurrent callers share one shell.
@@ -229,10 +229,22 @@ struct ShellProbeState {
     retrying: bool,
 }
 
-/// The login-shell environment. Only the very first probe is waited for (and
-/// startup's `prewarm_shell_env` usually has it done by then); after a failure
-/// callers go without it at once while a retry, when due, runs on its own
-/// thread — so a broken shell never costs a caller the probe timeout again.
+/// Clears `retrying` when the retry ends, however it ends.
+struct RetryDone;
+
+impl Drop for RetryDone {
+    fn drop(&mut self) {
+        SHELL_PROBE_STATE.lock().unwrap_or_else(|p| p.into_inner()).retrying = false;
+    }
+}
+
+/// The login-shell environment. The first probe is waited for (startup's
+/// `prewarm_shell_env` usually has it done by then), and so is a due retry
+/// after a failure — by the one caller that triggers it, so that start still
+/// gets `node` once the shell answers. Callers meanwhile, and until the retry
+/// is due, go without it at once: a broken shell costs one caller per
+/// `SHELL_PROBE_RETRY` the timeout, never every caller. Waiting never stalls a
+/// tokio worker (see `off_async_worker`).
 fn probe_shell_env() -> &'static ShellEnv {
     if let Some(env) = SHELL_ENV.get() {
         return env;
@@ -240,17 +252,16 @@ fn probe_shell_env() -> &'static ShellEnv {
     let failed_at = {
         let mut st = SHELL_PROBE_STATE.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(t) = st.failed_at {
-            if shell_probe_due(Some(t), std::time::Instant::now()) && !st.retrying {
-                st.retrying = true;
-                std::thread::spawn(move || {
-                    run_shell_probe_once(Some(t));
-                    SHELL_PROBE_STATE.lock().unwrap_or_else(|p| p.into_inner()).retrying = false;
-                });
+            if st.retrying || !shell_probe_due(Some(t), std::time::Instant::now()) {
+                return &NO_SHELL_ENV;
             }
-            return &NO_SHELL_ENV;
+            st.retrying = true;
+            Some(t)
+        } else {
+            None
         }
-        st.failed_at
     };
+    let _done = failed_at.map(|_| RetryDone);
     off_async_worker(|| run_shell_probe_once(failed_at))
 }
 
