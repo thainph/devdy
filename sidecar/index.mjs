@@ -509,6 +509,12 @@ function startQuery(firstText, opts = {}, firstImages) {
         // the tokens just consumed. Best-effort: may miss if the session tears
         // down first; captureUsage()'s single-flight dedupes with the init call.
         if (message && message.type === 'result') requestUsageCapture()
+        // 'warning' polling runs only while a turn streams: Devdy keeps the
+        // session up between turns, and an idle one must not keep polling.
+        if (pollWhileRunning && message) {
+          if (message.type === 'result') stopUsagePolling()
+          else startUsagePolling(usagePollMs)
+        }
       }
       stopUsagePolling()
       await flushUsageCaptures()
