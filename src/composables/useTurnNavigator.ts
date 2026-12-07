@@ -15,7 +15,7 @@
 // stay smooth, and a second reader walking every turn would undo that.
 import { computed, toRaw, type Ref } from 'vue'
 import type { StreamEntry } from '@/lib/streamEvents'
-import { memoByEntry } from '@/lib/entryCache'
+import { memoByEntry, stableList } from '@/lib/entryCache'
 import { prefersReducedMotion } from '@/lib/motion'
 
 export interface PromptTurn {
@@ -46,12 +46,15 @@ export function useTurnNavigator(
   // entry object (user entries are never replaced) instead of re-flattening
   // every prompt's text each time.
   const labelOf = memoByEntry((e: Extract<StreamEntry, { kind: 'user' }>) => turnLabel(e.text))
-  const turns = computed<PromptTurn[]>(() => {
+  // The list keeps its identity while the prompts didn't change (a text delta
+  // or a tool result), so the jump list and side panels built from it don't
+  // re-render on every flush.
+  const turns = computed<PromptTurn[]>((prev) => {
     const out: PromptTurn[] = []
     entries.value.forEach((e, entryIndex) => {
       if (e.kind === 'user') out.push({ entryIndex, label: labelOf(toRaw(e)) })
     })
-    return out
+    return stableList(prev, out, (a, b) => a.entryIndex === b.entryIndex && a.label === b.label)
   })
 
   // Turn elements in document order, paired with how far below the container's

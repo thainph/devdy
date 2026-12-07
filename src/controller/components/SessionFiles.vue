@@ -11,6 +11,7 @@ import { useI18n } from 'vue-i18n'
 import { FileDiff } from 'lucide-vue-next'
 import type { StreamEntry } from '@/lib/streamEvents'
 import { changeTotals, sessionChanges } from '@/lib/sessionChanges'
+import { memoOnTools } from '@/lib/entryCache'
 import { FILE_STORE_KEY } from '../fileStore'
 import ChangedFilesSheet from './ChangedFilesSheet.vue'
 import FileViewerSheet from './FileViewerSheet.vue'
@@ -26,7 +27,10 @@ const props = defineProps<{
 const { t } = useI18n()
 const files = inject(FILE_STORE_KEY, null)
 
-const changes = computed(() => sessionChanges(props.entries))
+// Re-derived only when a tool entry changed (not per streamed text delta);
+// each edit's line diff is itself computed once (see `sessionChanges`).
+const changesOf = memoOnTools(sessionChanges)
+const changes = computed(() => changesOf(props.entries))
 const totals = computed(() => changeTotals(changes.value))
 const canOpen = computed(() => !!files?.enabled())
 

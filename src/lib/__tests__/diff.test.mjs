@@ -45,3 +45,40 @@ test('computeDiff rows are unchanged by the typed-array table', () => {
   assert.equal(d.added, 2)
   assert.equal(d.removed, 1)
 })
+
+test('diffStats (Myers) matches computeDiff on larger random edits', () => {
+  const rand = rng(7)
+  const alphabet = ['a', 'b', 'c', 'd', 'e', 'f', '', '}', 'return x', 'let y = 1']
+  for (let k = 0; k < 60; k++) {
+    const len = 50 + Math.floor(rand() * 250)
+    const base = randomText(rand, len, alphabet).split('\n')
+    // Mutate a copy: a few replaced, inserted and deleted lines.
+    const next = base.slice()
+    const edits = Math.floor(rand() * 40)
+    for (let e = 0; e < edits; e++) {
+      const at = Math.floor(rand() * (next.length + 1))
+      const op = rand()
+      if (op < 0.33) next.splice(at, 1)
+      else if (op < 0.66) next.splice(at, 0, alphabet[Math.floor(rand() * alphabet.length)])
+      else next[at] = `changed ${e}`
+    }
+    const before = base.join('\n')
+    const after = next.join('\n')
+    const full = computeDiff(before, after, { fold: false })
+    assert.deepEqual(diffStats(before, after), { added: full.added, removed: full.removed }, `case ${k}`)
+  }
+})
+
+test('diffStats stays exact for a fully rewritten mid-size snippet', () => {
+  const before = Array.from({ length: 400 }, (_, i) => `old ${i}`).join('\n')
+  const after = Array.from({ length: 450 }, (_, i) => `new ${i}`).join('\n')
+  assert.deepEqual(diffStats(before, after), { added: 450, removed: 400 })
+})
+
+test('diffStats stays exact for a large rewrite with reordered lines', () => {
+  const rand = rng(3)
+  const before = Array.from({ length: 1200 }, () => `l${Math.floor(rand() * 400)}`).join('\n')
+  const after = Array.from({ length: 1200 }, () => `l${Math.floor(rand() * 400)}`).join('\n')
+  const full = computeDiff(before, after, { fold: false })
+  assert.deepEqual(diffStats(before, after), { added: full.added, removed: full.removed })
+})

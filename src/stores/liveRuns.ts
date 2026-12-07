@@ -46,8 +46,16 @@ export interface LiveSession {
    * an entry. Replace an entry (`entries[i] = {...}`) instead of mutating it.
    */
   entries: StreamEntry[]
+  /** Shallow-reactive too: trimmed by swapping in a new array, never per line. */
   outputLines: { text: string; isStderr: boolean }[]
   hasStreamEvents: boolean
+  /**
+   * The transcript (`entries` / `outputLines`) was released to save memory —
+   * a finished run nobody has opened since. The metadata (status, unread mark)
+   * stays; opening the run reads its log from disk instead, and a resume
+   * starts the session over (see `ensure`).
+   */
+  entriesDropped: boolean
   status: string
   sessionId: string | null
   permissionQueue: PermissionRequest[]
@@ -154,11 +162,15 @@ class BufferedOutput {
   }
 }
 
-/** Append a raw output line, trimming the oldest once the cap is exceeded. */
+/**
+ * Append a raw output line, trimming the oldest once the cap is exceeded. The
+ * trim swaps in a new array: a `splice` from the front would shift (and
+ * trigger) every remaining index.
+ */
 function pushOutputLine(s: LiveSession, text: string, isStderr: boolean) {
   s.outputLines.push({ text, isStderr })
   if (s.outputLines.length > MAX_OUTPUT_LINES + OUTPUT_TRIM_SLACK) {
-    s.outputLines.splice(0, s.outputLines.length - MAX_OUTPUT_LINES)
+    s.outputLines = shallowReactive(s.outputLines.slice(-MAX_OUTPUT_LINES))
   }
 }
 
@@ -216,6 +228,10 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
   // How far each session's entries were scanned for sessionId / model / results
   // (see `scanNewEntries`), so a flush only looks at what it appended.
   const scannedUpTo = new Map<string, number>()
+  // Runs holding lines this store added itself (budget notice, a failed
+  // permission answer, RunView's failure output): they never reach the on-disk
+  // log, so such a session's transcript is never dropped (`dropEntries`).
+  const localLineRuns = new Set<string>()
 
   // ── Store-wide flush scheduler ──────────────────────────────────────────
   // Every listened run buffers its incoming events; ONE frame callback drains
@@ -278,8 +294,8 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
   }
 
   /**
-   * Drop the least-recently-touched finished sessions once there are more than
-   * `MAX_TERMINAL_SESSIONS` of them.
+   * Reclaim the least-recently-touched finished sessions once more than
+   * `MAX_TERMINAL_SESSIONS` of them hold a transcript.
    *
    * A session is only ever a candidate when ALL of these hold, because each one
    * means something still depends on the in-memory state:
@@ -287,30 +303,46 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
    *  2. `permissionQueue` is empty — a pending prompt must survive even if the
    *     status already went terminal (an abnormal combination, but dropping it
    *     would strand a prompt the user can never answer);
-   *  3. `notifyDone` is false — the user hasn't acknowledged the finish yet, and
-   *     the Dashboard still marks it unread;
-   *  4. no `doneCallbacks` — a subscriber registered these and keeps them across
+   *  3. no `doneCallbacks` — a subscriber registered these and keeps them across
    *     turns on purpose; evicting would break its relay mid-conversation;
-   *  5. the backend hasn't reported it live (`activeRunIds`) — a run resumed
+   *  4. the backend hasn't reported it live (`activeRunIds`) — a run resumed
    *     from the backend (e.g. a conductor follow-up) can still carry a stale
    *     terminal `status`, and evicting it drops the listener that answers its
    *     permission prompts, hanging the run.
+   * An unread one (`notifyDone`: the Dashboard still marks it until the user
+   * opens it) only has its transcript dropped (`dropEntries`) — the session
+   * itself carries that mark — unless it holds lines that aren't in the
+   * on-disk log (`localLineRuns`), then it is kept whole. Others are
+   * discarded outright.
    */
   function evictTerminalSessions() {
-    const candidates: { runId: string; touched: number }[] = []
+    const candidates: { runId: string; touched: number; unread: boolean }[] = []
     sessions.forEach((s, id) => {
+      if (s.entriesDropped) return
+      if (s.notifyDone && localLineRuns.has(id)) return
       if (!TERMINAL_STATUSES.has(s.status)) return
       if (s.permissionQueue.length) return
-      if (s.notifyDone) return
       if (doneCallbacks.get(id)?.size) return
       if (activeRunIds.has(id)) return
-      candidates.push({ runId: id, touched: lastTouched.get(id) ?? 0 })
+      candidates.push({ runId: id, touched: lastTouched.get(id) ?? 0, unread: s.notifyDone })
     })
     if (candidates.length <= MAX_TERMINAL_SESSIONS) return
     candidates.sort((a, b) => a.touched - b.touched)
     for (const c of candidates.slice(0, candidates.length - MAX_TERMINAL_SESSIONS)) {
-      discard(c.runId)
+      if (c.unread) dropEntries(c.runId)
+      else discard(c.runId)
     }
+  }
+
+  /** Release a finished session's transcript but keep the session (see `entriesDropped`). */
+  function dropEntries(runId: string) {
+    const s = sessions.get(runId)
+    if (!s) return
+    s.entries = shallowReactive([])
+    s.outputLines = shallowReactive([])
+    s.entriesDropped = true
+    toolIndexes.set(runId, new Map())
+    scannedUpTo.delete(runId)
   }
 
   function get(runId: string): LiveSession | undefined {
@@ -321,6 +353,13 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
 
   function ensure(runId: string, projectId: string): LiveSession {
     let s = sessions.get(runId)
+    // A session whose transcript was dropped can't be continued in place: a
+    // new turn would show without the turns before it. Start it over, as for
+    // a run that was never in memory.
+    if (s?.entriesDropped) {
+      discard(runId)
+      s = undefined
+    }
     if (!s) {
       s = reactive({
         runId,
@@ -328,8 +367,9 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
         // Shallow: a deep proxy per entry made every stream event pay for
         // tracking on each field read, across every live run.
         entries: shallowReactive([] as StreamEntry[]),
-        outputLines: [] as { text: string; isStderr: boolean }[],
+        outputLines: shallowReactive([] as { text: string; isStderr: boolean }[]),
         hasStreamEvents: false,
+        entriesDropped: false,
         status: 'running',
         sessionId: null as string | null,
         permissionQueue: [] as PermissionRequest[],
@@ -436,6 +476,10 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
    * earlier log ends for RunView to seed; an existing session already holds it.
    */
   async function activate(runId: string, projectId: string, historyEnd?: number | null) {
+    // A dropped session starts over (see `ensure`) — discarded here, BEFORE
+    // the run is marked live: `discard` would otherwise clear that mark again
+    // and leave a running session evictable.
+    if (sessions.get(runId)?.entriesDropped) discard(runId)
     activeRunIds.add(runId)
     const isNew = !sessions.has(runId)
     const s = ensure(runId, projectId)
@@ -452,6 +496,9 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
    */
   async function startListening(runId: string, projectId: string) {
     if (unlisteners.has(runId)) return
+    // Start a dropped session over before reserving the listener slot: the
+    // `ensure` below would otherwise discard it — and the slot with it.
+    if (sessions.get(runId)?.entriesDropped) discard(runId)
     // Reserve the slot SYNCHRONOUSLY before the `await listen(...)` calls below.
     // Two callers can fire in the same tick (e.g. RunView's `run:activated`
     // handler and the Conductor workspace's watcher both starting the conductor
@@ -618,6 +665,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
       await listen<{ run_id: string; source: string; percent: number }>(
         `run:budget_exceeded:${runId}`,
         (event) => {
+          if (!owns()) return
           // A turn just tipped the global budget over. The backend will refuse
           // the next turn; flag it so the UI can warn and disable quick-send.
           flushEvents() // keep the notice after the transcript that preceded it
@@ -626,6 +674,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
           const what = event.payload.source === 'plan' ? 'subscription plan' : 'token budget'
           const line = `⚠ Budget reached: ${pct}% of the ${what} limit. New turns are blocked (override per turn to continue).`
           pushOutputLine(s, line, true)
+          localLineRuns.add(runId)
           if (s.hasStreamEvents) s.entries.push({ kind: 'error', text: line })
         },
       ),
@@ -641,6 +690,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
       }>(
         `run:attention:${runId}`,
         (event) => {
+          if (!owns()) return
           const { key, kind, message, params, active } = event.payload
           const rest = s.attention.filter((a) => a.key !== key)
           s.attention = active
@@ -811,6 +861,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
       const line = `⚠ Couldn't send the permission answer for ${req.tool_name}: ${String(e)}. The request is still open — answer it again to retry, or stop the session.`
       if (s) {
         pushOutputLine(s, line, true)
+        localLineRuns.add(runId)
         if (s.hasStreamEvents) s.entries.push({ kind: 'error', text: line })
       }
       return false
@@ -951,12 +1002,20 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
    */
   function appendOutput(runId: string, text: string, isStderr = true) {
     const s = sessions.get(runId)
-    if (s) pushOutputLine(s, text, isStderr)
+    if (!s) return
+    pushOutputLine(s, text, isStderr)
+    localLineRuns.add(runId)
   }
 
   /** Clear the "run finished" notification once the user has viewed the run. */
   function markSeen(runId: string) {
     const s = sessions.get(runId)
+    // Opened at last: the transcript is read from disk (RunView skips a
+    // dropped session), so all that was left of it can go.
+    if (s?.entriesDropped) {
+      discard(runId)
+      return
+    }
     if (s && s.notifyDone) s.notifyDone = false
     touch(runId)
     // Acknowledging the finish clears guard (3), so this session may now be
@@ -998,6 +1057,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
     lastTouched.delete(runId)
     activeRunIds.delete(runId)
     seenPermissionIds.delete(runId)
+    localLineRuns.delete(runId)
   }
 
   // Sessions shown as running that the backend didn't report live on the last

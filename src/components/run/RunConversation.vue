@@ -21,6 +21,8 @@ defineProps<{
   renderText: (md: string, skipCache?: boolean) => string
   fileMatcher?: Matcher
   canEditMessages?: boolean
+  /** The log's identity (run id): StreamLog drops per-entry UI state on change. */
+  resetKey?: string | null
   /** Reading the log: a spinner with `loadingText` instead of the transcript. */
   loading?: boolean
   loadingText?: string
@@ -99,6 +101,7 @@ defineExpose({ el })
         :render-text="renderText"
         :file-matcher="fileMatcher"
         :can-edit-messages="canEditMessages"
+        :reset-key="resetKey"
         @open-file="(p, l) => emit('open-file', p, l)"
         @edit-message="(text, images) => emit('edit-message', text, images)"
         @open-url="(u) => emit('open-url', u)"

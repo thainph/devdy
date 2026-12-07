@@ -42,7 +42,9 @@ import type {
 } from '../protocol'
 import type { OutboxEntry } from '../outbox'
 // B3: open files / changed files (state in the injected file store).
-import { lineAwareMatcher, sessionChanges } from '@/lib/sessionChanges'
+import { lineAwareMatcher } from '@/lib/sessionChanges'
+import { changedFiles as listChangedFiles } from '@/lib/toolFiles'
+import { memoOnTools } from '@/lib/entryCache'
 import { FILE_STORE_KEY } from '../fileStore'
 import SessionFiles from './SessionFiles.vue'
 
@@ -188,7 +190,10 @@ const hasQuota = computed(() => !!slots.quota)
 const isTouch = typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches
 const composerFocused = ref(false)
 const folded = computed(() => composerFocused.value && (keyboardOpen.value || isTouch))
-const changedFiles = computed(() => (files ? sessionChanges(props.entries).length : 0))
+// Only the count shows here: the file list (no line diffs), and only re-read
+// when a tool entry changed, not on every streamed text delta.
+const changedFileCount = memoOnTools((entries: readonly StreamEntry[]) => listChangedFiles(entries).length)
+const changedFiles = computed(() => (files ? changedFileCount(props.entries) : 0))
 const chips = computed(() =>
   foldedChips({
     attentionCount: props.attention.length,
@@ -267,11 +272,28 @@ function scrollToBottom(): void {
   if (el) el.scrollTop = el.scrollHeight
 }
 
+// A touch / trackpad scroll fires several events per frame, and reading
+// `scrollHeight` in each forces a layout mid-scroll. Read once per frame.
+let scrollFrame = 0
 function onScroll(): void {
-  const el = mainEl.value
-  if (!el) return
-  stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 80
-  older.onScroll()
+  if (scrollFrame) return
+  scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = 0
+    const el = mainEl.value
+    if (!el) return
+    stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+    older.onScroll()
+  })
+}
+
+// Follow new output at most once per frame (several entries can land in one).
+let bottomFrame = 0
+function scheduleScrollToBottom(): void {
+  if (bottomFrame) return
+  bottomFrame = requestAnimationFrame(() => {
+    bottomFrame = 0
+    if (shouldAutoScroll()) scrollToBottom()
+  })
 }
 
 const older = useOlderHistory({
@@ -322,11 +344,9 @@ watch(
       return
     }
     if (!shouldAutoScroll()) return
-    // Re-check after Vue patches the stream: the user may start selecting text
-    // after this watcher queued the update but before the DOM flush completes.
-    void nextTick(() => {
-      if (shouldAutoScroll()) scrollToBottom()
-    })
+    // Re-checked in the frame after Vue patches the stream: the user may start
+    // selecting text after this watcher queued the update.
+    scheduleScrollToBottom()
   },
 )
 
@@ -381,6 +401,8 @@ onUnmounted(() => {
   window.removeEventListener('pointerup', onWindowPointerUp)
   window.removeEventListener('pointercancel', onWindowPointerUp)
   resizeObserver?.disconnect()
+  cancelAnimationFrame(scrollFrame)
+  cancelAnimationFrame(bottomFrame)
 })
 </script>
 
@@ -509,7 +531,7 @@ onUnmounted(() => {
             </div>
             <StreamLog
               :entries="entries" :running="running" :render-text="renderText" :file-matcher="fileMatcher"
-              :can-edit-messages="canEditMessages"
+              :can-edit-messages="canEditMessages" :reset-key="runKey"
               @open-file="(p, l) => files?.open(p, l)" @open-url="openUrl" @edit-message="handleEditMessage"
             />
           </template>

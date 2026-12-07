@@ -30,3 +30,47 @@ export function unseenAtEnds<T>(list: readonly T[], seen: (item: T) => boolean):
   for (let i = list.length - 1; i >= head && !seen(list[i]); i--) out.push(i)
   return out
 }
+
+function sameItems(a: readonly unknown[], b: readonly unknown[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
+
+/**
+ * Memoize a derivation that only reads a log's TOOL entries (changed files,
+ * Bash history, session diffs): `fn` re-runs only when a tool entry was added,
+ * replaced (its result landed) or removed, or an extra argument changed — not
+ * on every streamed text delta. Between those the previous result is returned
+ * as is, so its identity stays stable for watchers and computed consumers.
+ */
+export function memoOnTools<E extends { kind: string }, A extends unknown[], R>(
+  fn: (entries: readonly E[], ...args: A) => R,
+): (entries: readonly E[], ...args: A) => R {
+  let tools: E[] | null = null
+  let lastArgs: A | null = null
+  let value: R
+  return (entries, ...args) => {
+    const next: E[] = []
+    for (const e of entries) if (e.kind === 'tool') next.push(e)
+    if (tools && lastArgs && sameItems(next, tools) && sameItems(args, lastArgs)) return value
+    tools = next
+    lastArgs = args
+    value = fn(entries, ...args)
+    return value
+  }
+}
+
+/**
+ * `next` unless it holds the same items as `prev` (by `same`), then `prev`: a
+ * list rebuilt on every flush keeps its identity while nothing in it changed.
+ */
+export function stableList<T>(
+  prev: readonly T[] | undefined,
+  next: T[],
+  same: (a: T, b: T) => boolean = Object.is,
+): T[] {
+  if (!prev || prev.length !== next.length) return next
+  for (let i = 0; i < next.length; i++) if (!same(prev[i], next[i])) return next
+  return prev as T[]
+}

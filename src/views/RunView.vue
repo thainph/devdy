@@ -73,6 +73,7 @@ import BashSidePanel from '@/components/sidePanels/BashSidePanel.vue'
 import type { SidePanelDef } from '@/components/sidePanels/types'
 import { changedFiles } from '@/lib/toolFiles'
 import { bashHistory } from '@/lib/bashHistory'
+import { memoOnTools, stableList } from '@/lib/entryCache'
 import WorkerBulkSettingsModal from '@/components/conductor/WorkerBulkSettingsModal.vue'
 import { useConductorStore } from '@/stores/conductor'
 import { Button, Modal, ContextMenu, DropdownItem, DropdownSeparator } from '@/components/ui'
@@ -868,6 +869,15 @@ watch(
   },
   { immediate: true },
 )
+// Safety net: should the store release the transcript of the run on screen
+// (`entriesDropped` — normally only unread runs, which this view never is),
+// show it from disk rather than an empty live pane.
+watch(
+  () => session.value?.entriesDropped,
+  (dropped) => {
+    if (dropped && currentRunId.value && !isViewingHistory.value) void loadRunLog(currentRunId.value)
+  },
+)
 const liveEntries = computed(() => session.value?.entries ?? [])
 const liveOutputLines = computed(() => session.value?.outputLines ?? [])
 const liveHasStream = computed(() => session.value?.hasStreamEvents ?? false)
@@ -1395,13 +1405,19 @@ const isViewingHistory = computed(() => !!viewingLogRunId.value)
 const mentionedFileEntries = computed(() =>
   isViewingHistory.value ? historyToolEntries.value : liveEntries.value,
 )
-const sessionChangedFiles = computed(() => changedFiles(mentionedFileEntries.value))
+// Both derivations only read tool entries: re-run them when one changed, not
+// on every streamed text delta, and hand the side panels the same array
+// (identity) while nothing did.
+const changedFilesOf = memoOnTools(changedFiles)
+const sessionChangedFiles = computed(() => changedFilesOf(mentionedFileEntries.value))
 // The Bash panel's commands: same live-vs-persisted split, but a persisted run
 // reads its own scan, which keeps the output `get_run_tool_records` strips.
+const bashHistoryOf = memoOnTools((entries: readonly StreamEntry[], live: boolean) => bashHistory(entries, { live }))
 const sessionBashCommands = computed(() =>
-  bashHistory(isViewingHistory.value ? historyBashEntries.value : liveEntries.value, {
-    live: !isViewingHistory.value && currentStatus.value === 'running',
-  }),
+  bashHistoryOf(
+    isViewingHistory.value ? historyBashEntries.value : liveEntries.value,
+    !isViewingHistory.value && currentStatus.value === 'running',
+  ),
 )
 const hasLiveOutput = computed(
   () => liveOutputLines.value.length > 0 || liveEntries.value.length > 0 || currentStatus.value === 'running'
@@ -1686,13 +1702,17 @@ watch(
 // The list that actually drives the navigator: the whole-session scan when it's
 // at least as complete as what's loaded, otherwise the loaded turns (covers a
 // live run that just produced a prompt the scan predates, and the pre-scan gap).
-const navTurns = computed<{ label: string; offset?: number; ts?: number }[]>(() =>
+const navTurns = computed<{ label: string; offset?: number; ts?: number }[]>((prev) =>
   sessionTurns.value.length >= promptTurns.value.length && sessionTurns.value.length > 0
     ? sessionTurns.value
-    : promptTurns.value.map((t) => {
-        const e = turnEntries.value[t.entryIndex]
-        return { label: t.label, ts: e?.kind === 'user' ? e.ts : undefined }
-      }),
+    : stableList(
+        prev,
+        promptTurns.value.map((t) => {
+          const e = turnEntries.value[t.entryIndex]
+          return { label: t.label, ts: e?.kind === 'user' ? e.ts : undefined }
+        }),
+        (a, b) => a.label === b.label && a.ts === b.ts && a.offset === b.offset,
+      ),
 )
 
 // Session-prompt index of the loaded window's first turn. While more content
@@ -4126,7 +4146,9 @@ async function loadRunLog(runId: string, opts: { preferDisk?: boolean; force?: b
   // outside Devdy. A plain window refocus (preferDisk without force) keeps the
   // live view untouched so it doesn't blank + re-render (the "flash").
   const liveSession = live.get(runId)
-  if (liveSession && !(opts.force && liveSession.status !== 'running')) {
+  // A finished session whose transcript the store released (unread, see
+  // `entriesDropped`) reads its log from disk like any past run.
+  if (liveSession && !liveSession.entriesDropped && !(opts.force && liveSession.status !== 'running')) {
     clearHistoryView()
     if (liveSession.status === 'running' && !live.isListening(runId)) {
       await live.startListening(runId, projectId.value)
@@ -4657,6 +4679,7 @@ function handleRefInput(val: string) {
               v-if="isViewingHistory"
               ref="historyConvRef"
               :entries="historyEntries"
+              :reset-key="viewingLogRunId"
               :running="false"
               :render-text="renderText"
               :file-matcher="fileMatcher"
@@ -4684,6 +4707,7 @@ function handleRefInput(val: string) {
               v-else-if="hasLiveOutput"
               ref="liveConvRef"
               :entries="liveEntries"
+              :reset-key="currentRunId"
               :running="currentStatus === 'running'"
               :awaiting-input="!!(currentRunId && pendingRequest(currentRunId))"
               :render-text="renderText"

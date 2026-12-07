@@ -79,6 +79,7 @@ import { useMarkdown } from '@/lib/markdown'
 import { matchProjectFile } from '@/lib/fileLinks'
 import { changedFiles } from '@/lib/toolFiles'
 import { bashHistory } from '@/lib/bashHistory'
+import { memoOnTools, stableList } from '@/lib/entryCache'
 import { combinedModelOptions, effectiveModelOptions, engineForModel, PERMISSION_MODE_OPTIONS } from '@/lib/engineOptions'
 import { webProjectRuns, webRunLabel, webRunRow } from '@/lib/remoteDesktop/runRows'
 import { runOverBudget, SENDABLE_IMAGE_TYPES, wireDecision } from '@/lib/remoteDesktop/runComposer'
@@ -388,13 +389,33 @@ function scrollToBottom(): void {
   const el = scroller.value
   if (el) el.scrollTop = el.scrollHeight
 }
+// Several scroll events land per frame; the bottom-pin check reads layout
+// (`scrollHeight`), so it runs once per frame, like the desktop's.
+let scrollFrame = 0
 function onScroll(): void {
-  const el = scroller.value
-  if (!el) return
-  stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 80
-  scrollMemory.schedule()
   selectionTrigger.value = null
+  if (scrollFrame) return
+  scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = 0
+    const el = scroller.value
+    if (!el) return
+    stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+    scrollMemory.schedule()
+  })
 }
+// Follow new output at most once per frame (several entries can land in one).
+let bottomFrame = 0
+function scheduleScrollToBottom(): void {
+  if (bottomFrame) return
+  bottomFrame = requestAnimationFrame(() => {
+    bottomFrame = 0
+    if (stickToBottom.value && !source.jumped.value) scrollToBottom()
+  })
+}
+onBeforeUnmount(() => {
+  cancelAnimationFrame(scrollFrame)
+  cancelAnimationFrame(bottomFrame)
+})
 function loadOlder(): void {
   const el = scroller.value
   if (el) anchor = { height: el.scrollHeight, top: el.scrollTop }
@@ -433,7 +454,7 @@ watch(
     // A window opened mid-log never follows the bottom.
     if (source.jumped.value) return
     if (len > (prev ?? 0) && source.entries.value[len - 1]?.kind === 'user') return pinToBottom()
-    if (stickToBottom.value) void nextTick(scrollToBottom)
+    if (stickToBottom.value) scheduleScrollToBottom()
   },
 )
 // Per-run reading position (the desktop's scroll memory): the run the memory
@@ -913,9 +934,15 @@ const shownRange = computed<LoadedRange>(() => ({
   offset: loadedOffset(indexPrompts.value, source.shownStart.value, promptTurns.value.length),
   count: promptTurns.value.length,
 }))
-const latestNav = computed(() =>
+// Kept by identity while the prompts are the same: the latest window streams
+// on while a mid-log one is shown.
+const latestNav = computed<{ label: string; ts?: number }[]>((prev) =>
   source.jumped.value
-    ? source.latestEntries.value.flatMap((e) => (e.kind === 'user' ? [{ label: turnLabel(e.text), ts: e.ts }] : []))
+    ? stableList(
+        prev,
+        source.latestEntries.value.flatMap((e) => (e.kind === 'user' ? [{ label: turnLabel(e.text), ts: e.ts }] : [])),
+        (a, b) => a.label === b.label && a.ts === b.ts,
+      )
     : loadedNav.value,
 )
 const latestRange = computed<LoadedRange | null>(() => {
@@ -1056,11 +1083,15 @@ const FILES_PANEL = markRaw(FilesSidePanel)
 const BASH_PANEL = markRaw(BashSidePanel)
 const sideOverlay = ref<string | null>(null)
 watch(bodyNarrow, () => (sideOverlay.value = null))
+// Tool-only derivations: re-run when a tool entry changed, not per streamed
+// text delta, so the panel props keep their identity in between.
+const changedFilesOf = memoOnTools(changedFiles)
+const bashHistoryOf = memoOnTools((entries: readonly StreamEntry[]) => bashHistory(entries))
 const sidePanels = computed<SidePanelDef[]>(() => {
   // The latest window's, also while one opened mid-log is shown.
   const entries = source.latestEntries.value
-  const files = changedFiles(entries)
-  const bash = bashHistory(entries)
+  const files = changedFilesOf(entries)
+  const bash = bashHistoryOf(entries)
   const panels: SidePanelDef[] = []
   if (workers.show.value) {
     const items = workers.items.value
@@ -1421,6 +1452,7 @@ function newSession(): void {
             v-if="runId"
             ref="convRef"
             :entries="logEntries"
+            :reset-key="runId"
             :running="running"
             :awaiting-input="!!pending"
             :render-text="renderText"

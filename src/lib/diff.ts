@@ -95,13 +95,67 @@ function splitLines(s: string): string[] {
   return t.split('\n')
 }
 
+// `diffStats` runs synchronously for every Edit header and every changed file
+// of a session. Myers gets `STATS_BUDGET` steps — plenty for any edit that
+// changes a few hundred lines — before the exact rolling LCS rows take over.
+const STATS_BUDGET = 1_000_000
+
+/**
+ * Edit distance (insertions + deletions) between `a[lo..hiA)` and
+ * `b[lo..hiB)` by Myers' O(ND) greedy walk, or -1 once it has spent `budget`
+ * steps. `n + m − D` is twice the LCS length.
+ */
+function myersDistance(a: string[], b: string[], lo: number, hiA: number, hiB: number, budget: number): number {
+  const n = hiA - lo
+  const m = hiB - lo
+  // The k-loop alone costs ~D²/2 steps, so D can never pass √(2·budget).
+  const max = Math.min(n + m, Math.ceil(Math.sqrt(2 * budget)) + 1)
+  const off = max + 1
+  const v = new Int32Array(2 * max + 3)
+  let work = 0
+  for (let d = 0; d <= max; d++) {
+    for (let k = -d; k <= d; k += 2) {
+      let x = k === -d || (k !== d && v[off + k - 1] < v[off + k + 1]) ? v[off + k + 1] : v[off + k - 1] + 1
+      let y = x - k
+      while (x < n && y < m && a[lo + x] === b[lo + y]) {
+        x++
+        y++
+        work++
+      }
+      v[off + k] = x
+      if (x >= n && y >= m) return d
+    }
+    work += d + 1
+    if (work > budget) return -1
+  }
+  return -1
+}
+
+/** LCS length of `a[lo..hiA)` / `b[lo..hiB)` with two rolling rows. */
+function rollingLcs(a: string[], b: string[], lo: number, hiA: number, hiB: number): number {
+  let prev = new Uint32Array(hiB - lo + 1)
+  let cur = new Uint32Array(hiB - lo + 1)
+  for (let i = hiA - 1; i >= lo; i--) {
+    for (let j = hiB - 1; j >= lo; j--) {
+      const k = j - lo
+      cur[k] = a[i] === b[j] ? prev[k + 1] + 1 : Math.max(prev[k], cur[k + 1])
+    }
+    const t = prev
+    prev = cur
+    cur = t
+  }
+  return prev[0]
+}
+
 /**
  * Just the +added / −removed counts `computeDiff` would report, without
  * building rows. Every LCS alignment has the same length, so the counts are
  * `n − L` / `m − L`; the common head and tail are always part of an LCS, so
- * they are trimmed first (an Edit's old/new strings mostly share both), and L
- * of the middle takes two rolling rows instead of a full table. Same cap as
- * `computeDiff`, so a header badge always matches the diff it summarizes.
+ * they are trimmed first (an Edit's old/new strings mostly share both). L of
+ * the middle comes from Myers' O(ND) walk — near-linear for a typical edit —
+ * else (a large, mostly rewritten middle) two rolling rows; both are exact.
+ * Same `MAX_CELLS` cap as `computeDiff`, so a header badge matches the diff it
+ * summarizes.
  */
 export function diffStats(before: string, after: string): { added: number; removed: number } {
   const a = splitLines(before)
@@ -117,18 +171,13 @@ export function diffStats(before: string, after: string): { added: number; remov
     hiA--
     hiB--
   }
-  let prev = new Uint32Array(hiB - lo + 1)
-  let cur = new Uint32Array(hiB - lo + 1)
-  for (let i = hiA - 1; i >= lo; i--) {
-    for (let j = hiB - 1; j >= lo; j--) {
-      const k = j - lo
-      cur[k] = a[i] === b[j] ? prev[k + 1] + 1 : Math.max(prev[k], cur[k + 1])
-    }
-    const t = prev
-    prev = cur
-    cur = t
+  let mid: number
+  if (hiA === lo || hiB === lo) mid = 0
+  else {
+    const d = myersDistance(a, b, lo, hiA, hiB, STATS_BUDGET)
+    mid = d >= 0 ? (hiA - lo + (hiB - lo) - d) / 2 : rollingLcs(a, b, lo, hiA, hiB)
   }
-  const lcs = lo + (n - hiA) + prev[0]
+  const lcs = lo + (n - hiA) + mid
   return { added: m - lcs, removed: n - lcs }
 }
 

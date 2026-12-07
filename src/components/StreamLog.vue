@@ -18,6 +18,9 @@ import DiffView from './DiffView.vue'
 import { Button, CollapsibleMessage } from '@/components/ui'
 import { clockTime, dayDividers, dayKey, dayLabel, fullDateTime, turnDuration } from '@/lib/chatTime'
 import { memoByEntry, unseenAtEnds } from '@/lib/entryCache'
+import { chunkEntries, type EntryChunk } from '@/lib/entryChunks'
+import { visibleInterval } from '@/lib/visibleInterval'
+import StreamLogChunk from './StreamLogChunk.vue'
 import { intlLocale } from '@/lib/dateValue'
 import { shortModelId } from '@/lib/runDisplay'
 
@@ -34,6 +37,12 @@ const props = defineProps<{
   canEditMessages?: boolean
   /** The run is blocked on a permission / question response (announced to screen readers). */
   awaitingInput?: boolean
+  /**
+   * Identity of the log on screen (the run id). When it changes the per-entry
+   * UI state (expanded cards, copy flashes, show-all) is dropped, so one
+   * StreamLog reused across runs doesn't accumulate every run's state.
+   */
+  resetKey?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -102,9 +111,23 @@ function parseLineRef(ref: string): number | null {
 
 // Directive: mark inline `<code>` tokens that name a real project file so they
 // render as clickable file links (handled by the container's click listener).
+// Bound with the element's HTML (`v-file-links="html"`), it skips the DOM scan
+// while neither that nor the matcher changed: a streaming entry's StreamText
+// re-renders on every delta, but its HTML only on a reveal tick.
+const decorated = new WeakMap<HTMLElement, { html: string; match: StreamLogMatcher }>()
+type StreamLogMatcher = ((raw: string) => string | null) | undefined
 const vFileLinks = {
-  mounted: (el: HTMLElement) => decorateFileLinks(el),
-  updated: (el: HTMLElement) => decorateFileLinks(el),
+  mounted: (el: HTMLElement, b: { value?: string }) => decorateOnce(el, b.value),
+  updated: (el: HTMLElement, b: { value?: string }) => decorateOnce(el, b.value),
+}
+
+function decorateOnce(el: HTMLElement, html: string | undefined) {
+  if (html !== undefined) {
+    const last = decorated.get(el)
+    if (last && last.html === html && last.match === props.fileMatcher) return
+    decorated.set(el, { html, match: props.fileMatcher })
+  }
+  decorateFileLinks(el)
 }
 
 function decorateFileLinks(el: HTMLElement) {
@@ -485,9 +508,18 @@ const expanded = ref<Record<number, boolean>>({})
 // seen. Only the unseen entries at either end are visited (`unseenAtEnds`) —
 // that is where new ones arrive — rather than the whole log on every flush.
 const seenKeys = new Set<number>()
+// Bumped when `resetKey` changes; a memo dependency of every entry, so the new
+// log never reuses a cached entry rendered with the old state (or an image
+// object URL revoked since).
+const resetEpoch = ref(0)
+let lastResetKey = props.resetKey
 watch(
-  [() => props.entries, () => props.entries.length],
+  [() => props.entries, () => props.entries.length, () => props.resetKey],
   () => {
+    if (props.resetKey !== lastResetKey) {
+      lastResetKey = props.resetKey
+      resetEntryState()
+    }
     const list = props.entries
     for (const i of unseenAtEnds(list, (e) => seenKeys.has(keyOf(e)))) {
       const e = list[i]
@@ -507,6 +539,19 @@ watch(
 function toggle(entry: StreamEntry) {
   const k = keyOf(entry)
   expanded.value[k] = !expanded.value[k]
+}
+
+// ── Another log on screen ───────────────────────────────────────────────────
+// (`resetKey` changed — see the watch above.)
+function resetEntryState() {
+  expanded.value = {}
+  expandedCompacts.value = new Set()
+  copiedCmd.value = {}
+  fullOutput.value = new Set()
+  seenKeys.clear()
+  prevChunks = []
+  revokeImageUrls()
+  resetEpoch.value++
 }
 
 // ── Large tool output ───────────────────────────────────────────────────────
@@ -654,19 +699,91 @@ const dividerItem = memoByEntry((e: StreamEntry) => {
   const ts = DIVIDER_KINDS.has(e.kind) ? (e as { ts?: number }).ts : undefined
   return { key: keyOf(e), ts, day: ts === undefined ? undefined : dayKey(ts) }
 })
-const dividers = computed(() => dayDividers(props.entries.map((e) => dividerItem(toRaw(e)))))
 
-// "Today" / "Yesterday" must roll over at midnight on a log left open.
+// ── Chunked rendering ───────────────────────────────────────────────────────
+// The entries render in fixed-size chunks (`StreamLogChunk`), each re-rendered
+// only when its own entries (or state they read) changed: a streamed flush
+// then costs the live chunk, not a walk over every entry of a long run. The
+// chunk list itself is rebuilt per flush but reuses every chunk whose entries
+// are still the same objects (see `chunkEntries`).
+const CHUNK_SIZE = 50
+let prevChunks: EntryChunk<StreamEntry>[] = []
+const chunks = computed(() => {
+  void resetEpoch.value // another log: chunk it anew
+  // Spread: one iteration dependency on the (shallow-reactive) array, which
+  // any slot write triggers, instead of one per index.
+  const next = chunkEntries([...props.entries], prevChunks, CHUNK_SIZE)
+  prevChunks = next
+  return next
+})
+
+// Day dividers per chunk, each continuing from the day the chunks before it
+// ended on. Kept per chunk `items` array (and that day), so a settled chunk's
+// map — a prop of its StreamLogChunk — keeps its identity across flushes.
+const chunkDividerCache = new WeakMap<readonly StreamEntry[], { prevDay: number | null; map: Map<number, number> }>()
+const chunkLastDay = new WeakMap<readonly StreamEntry[], number | null>()
+function lastDayOf(items: readonly StreamEntry[]): number | null {
+  let day = chunkLastDay.get(items)
+  if (day !== undefined) return day
+  day = null
+  for (let i = items.length - 1; i >= 0 && day === null; i--) day = dividerItem(items[i]).day ?? null
+  chunkLastDay.set(items, day)
+  return day
+}
+const chunkDividers = computed(() => {
+  const out = new Map<number, Map<number, number>>()
+  let prevDay: number | null = null
+  for (const c of chunks.value) {
+    let hit = chunkDividerCache.get(c.items)
+    if (!hit || hit.prevDay !== prevDay) {
+      hit = { prevDay, map: dayDividers(c.items.map(dividerItem), prevDay) }
+      chunkDividerCache.set(c.items, hit)
+    }
+    out.set(c.key, hit.map)
+    prevDay = lastDayOf(c.items) ?? prevDay
+  }
+  return out
+})
+const NO_DIVIDERS: ReadonlyMap<number, number> = new Map()
+
+// "Today" / "Yesterday" must roll over at midnight on a log left open. Only
+// while the window is visible: it catches up the moment it is shown again.
 const todayKey = ref(dayKey(Date.now()))
-const dayTimer = setInterval(() => { todayKey.value = dayKey(Date.now()) }, 60_000)
+const stopDayTimer = visibleInterval(() => { todayKey.value = dayKey(Date.now()) }, 60_000)
 
 const bcp47 = computed(() => intlLocale(locale.value))
 
 // Memo dep for an entry's divider: its time, and today's date while it has
 // one (the label is relative). Empty when the entry has no divider.
-function dividerDep(entry: StreamEntry): string {
-  const ts = dividers.value.get(keyOf(entry))
+function dividerDep(entry: StreamEntry, dividers: ReadonlyMap<number, number>): string {
+  const ts = dividers.get(keyOf(entry))
   return ts === undefined ? '' : `${ts}:${todayKey.value}`
+}
+
+// ── Attached images ─────────────────────────────────────────────────────────
+// A user image arrives as base64. Bound as a `data:` URL, the full base64 text
+// is rebuilt into a new string on every render of the entry and the browser
+// keeps its own decoded copy of that URL; a Blob object URL is decoded once
+// and referenced by a short handle. Revoked with the log (reset / unmount).
+const imageUrls = new Map<ImageAttachment, string>()
+function imageSrc(img: ImageAttachment): string {
+  const hit = imageUrls.get(img)
+  if (hit) return hit
+  let url: string
+  try {
+    const bin = atob(img.data)
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+    url = URL.createObjectURL(new Blob([bytes], { type: img.media_type }))
+  } catch {
+    return `data:${img.media_type};base64,${img.data}`
+  }
+  imageUrls.set(img, url)
+  return url
+}
+function revokeImageUrls() {
+  for (const url of imageUrls.values()) URL.revokeObjectURL(url)
+  imageUrls.clear()
 }
 
 function dividerLabel(ts: number): string {
@@ -825,13 +942,60 @@ const renderEpoch = computed(() => {
 })
 
 onBeforeUnmount(() => {
-  clearInterval(dayTimer)
+  stopDayTimer()
+  revokeImageUrls()
   widthObserver?.disconnect()
   widthObserver = null
   clearTimeout(invalidateTimer)
   for (const el of observedEntries) entrySizeObserver?.unobserve(el)
   observedEntries.clear()
 })
+
+// The v-memo deps of an entry (see StreamLogChunk). They list every reactive
+// value this entry's markup reads:
+// - the entry (replaced, never mutated, on a delta or a tool result) and its
+//   late-attached result;
+// - the per-entry toggle / flash / collapse / show-all state;
+// - `fileMatcher` (the project file list loads after the first render; file
+//   links must appear once it does);
+// - `renderEpoch` (markdown-it finished loading: re-render the plain-text
+//   fallback entries rendered before it);
+// - the text entry being streamed re-renders per delta, but that only patches
+//   its StreamText child, which owns the typewriter reveal and re-parses
+//   markdown on a reveal tick alone;
+// - a user turn's index (`data-user-turn`; a history prepend shifts it
+//   without touching the entry) and whether it is the latest turn (that one
+//   never collapses);
+// - whether a user message offers "Edit & resend" (`canEditMessages`);
+// - the day divider (its time, plus today's date for Today/Yesterday) and the
+//   locale (every t() label and formatted time);
+// - `resetEpoch` (another log: never reuse an entry rendered for the old one).
+function entryMemo(entry: StreamEntry, index: number, dividers: ReadonlyMap<number, number>): unknown[] {
+  const k = keyOf(entry)
+  const user = entry.kind === 'user'
+  return [
+    entry, user && props.canEditMessages, toolResult(entry), expanded.value[k], expandedCompacts.value.has(k),
+    copiedCmd.value[k], fullOutput.value.has(k), props.fileMatcher, renderEpoch.value, user ? index : -1,
+    user && k === lastUserKey.value, dividerDep(entry, dividers), locale.value, resetEpoch.value,
+  ]
+}
+
+// The entry wrapper's attributes. `data-user-turn` marks the reader's
+// landmarks: the turn navigator in RunView walks these to jump between the
+// user's own messages. `data-tool-id` anchors a tool step for the Bash
+// panel's "Show in chat". `data-step` / `data-status` / `--step-color` feed
+// the timeline skins.
+function entryAttrs(entry: StreamEntry, index: number): Record<string, unknown> {
+  return {
+    'data-entry': '',
+    'data-user-turn': entry.kind === 'user' ? index : undefined,
+    'data-tool-id': entry.kind === 'tool' ? entry.id : undefined,
+    'data-step': entry.kind === 'tool' || entry.kind === 'thinking' ? entry.kind : undefined,
+    'data-empty': entry.kind === 'thinking' && !entry.text.trim() ? '' : undefined,
+    style: entry.kind === 'tool' ? { '--step-color': entry.result?.is_error ? 'hsl(var(--destructive))' : toolStyle(entry.name).dot } : undefined,
+    'data-status': entry.kind === 'tool' ? stepStatus(entry) : undefined,
+  }
+}
 
 // A tool result attaches to its entry AFTER the tool call is first rendered
 // (same object, mutated in place). v-memo compares by reference, so we surface
@@ -845,27 +1009,9 @@ function toolResult(e: StreamEntry): unknown {
 <template>
   <div ref="rootEl" class="stream-log space-y-5" :class="{ 'stream-log--live': running }">
     <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">{{ announcement }}</div>
-    <!-- v-memo: freeze a finalized entry so a streamed update to the LAST
-         entry (or a tool result attaching, a toggle, a copy flash) never
-         re-renders the whole history. It sits on the v-for element itself — the
-         only place Vue keeps one memo per item. The deps list every reactive
-         value this entry's markup reads:
-         - the entry (replaced, never mutated, on a delta or a tool result) and
-           its late-attached result;
-         - the per-entry toggle / flash / collapse / show-all state;
-         - `fileMatcher` (the project file list loads after the first render;
-           file links must appear once it does);
-         - `renderEpoch` (markdown-it finished loading: re-render the plain-text
-           fallback entries rendered before it);
-         - the text entry being streamed re-renders per delta, but that only
-           patches its StreamText child, which owns the typewriter reveal and
-           re-parses markdown on a reveal tick alone;
-         - a user turn's index (`data-user-turn`; a history prepend shifts it
-           without touching the entry) and whether it is the latest turn (that
-           one never collapses);
-         - whether a user message offers "Edit & resend" (`canEditMessages`);
-         - the day divider (its time, plus today's date for Today/Yesterday)
-           and the locale (every t() label and formatted time). -->
+    <!-- v-memo (in StreamLogChunk, deps from `entryMemo`): freeze a finalized
+         entry so a streamed update to the LAST entry (or a tool result
+         attaching, a toggle, a copy flash) never re-renders the whole history. -->
     <!-- `stream-log--live` opts the entries into `content-visibility: auto` so WebKit
          skips layout+paint while it is off-screen, keeping the reflow cost of
          each streamed chunk proportional to what's on screen. It takes effect
@@ -880,23 +1026,24 @@ function toolResult(e: StreamEntry): unknown {
          Both are decided in CSS (container class + `:nth-last-child`, see the
          style block), not per entry, so a turn starting, ending or appending
          an entry never invalidates every entry's memo. -->
-    <!-- `data-user-turn` marks the reader's landmarks: the turn navigator in
-         RunView walks these to jump between the user's own messages. On the
-         wrapper, not the bubble, so the jump lands on the top of the turn.
-         `data-tool-id` anchors a tool step for the Bash panel's "Show in chat". -->
-    <div
-      v-for="(entry, i) in entries"
-      :key="keyOf(entry)"
-      v-memo="[entry, entry.kind === 'user' && canEditMessages, toolResult(entry), expanded[keyOf(entry)], expandedCompacts.has(keyOf(entry)), copiedCmd[keyOf(entry)], fullOutput.has(keyOf(entry)), fileMatcher, renderEpoch, entry.kind === 'user' ? i : -1, entry.kind === 'user' && keyOf(entry) === lastUserKey, dividerDep(entry), locale]"
-      v-entry-size
-      data-entry
-      :data-user-turn="entry.kind === 'user' ? i : undefined"
-      :data-tool-id="entry.kind === 'tool' ? entry.id : undefined"
-      :data-step="entry.kind === 'tool' || entry.kind === 'thinking' ? entry.kind : undefined"
-      :data-empty="entry.kind === 'thinking' && !entry.text.trim() ? '' : undefined"
-      :style="entry.kind === 'tool' ? { '--step-color': entry.result?.is_error ? 'hsl(var(--destructive))' : toolStyle(entry.name).dot } : undefined"
-      :data-status="entry.kind === 'tool' ? stepStatus(entry) : undefined"
+    <!-- Chunked: each StreamLogChunk renders its own entries (with its own
+         v-memo cache) and re-renders only when its entries or the state they
+         read changed (see `chunks`); it adds no element, so the entries stay
+         direct children of this log. Each entry's wrapper, its memo deps and
+         attributes come from `entryMemo` / `entryAttrs`; the slot renders its
+         content. The slot reads only its own props, never `chunk`, which keeps
+         it a stable slot Vue doesn't force-update. -->
+    <StreamLogChunk
+      v-for="chunk in chunks"
+      :key="chunk.key"
+      :items="chunk.items"
+      :start="chunk.start"
+      :dividers="chunkDividers.get(chunk.key) ?? NO_DIVIDERS"
+      :memo="entryMemo"
+      :attrs="entryAttrs"
+      :entry-size="vEntrySize"
     >
+    <template #default="{ entry, dividers }">
       <!-- Day divider, inside the entry so it shares its memo. Only chat
            entries get one (see `dividers`), so it never sits inside a
            timeline step. -->
@@ -939,7 +1086,7 @@ function toolResult(e: StreamEntry): unknown {
             <img
               v-for="(img, ii) in entry.images"
               :key="ii"
-              :src="`data:${img.media_type};base64,${img.data}`"
+              :src="imageSrc(img)"
               class="max-h-40 max-w-48 rounded-md border border-primary/20 object-contain"
               :alt="t('run.attachedImage')"
             />
@@ -1075,7 +1222,7 @@ function toolResult(e: StreamEntry): unknown {
         :slot-deps="fileMatcher"
       >
         <div
-          v-file-links
+          v-file-links="html"
           v-mermaid="!streaming"
           v-copy-code="!streaming"
           v-html="html"
@@ -1639,7 +1786,8 @@ function toolResult(e: StreamEntry): unknown {
         <AlertTriangle class="h-3 w-3 mt-0.5 shrink-0" :stroke-width="1.75" />
         <span class="whitespace-pre-wrap">{{ entry.text }}</span>
       </div>
-    </div><!-- /v-memo per-entry wrapper -->
+    </template>
+    </StreamLogChunk>
 
     <!-- Running indicator -->
     <div
