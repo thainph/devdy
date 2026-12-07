@@ -1242,11 +1242,16 @@ async fn warm_key_for(
         .await
         .ok()?;
     let mut homes: Vec<PathBuf> = Vec::new();
+    // User / local-scope MCP servers live in `.claude.json`: next to `.claude`
+    // for the global profile, inside the config dir for an account's.
+    let mut claude_json: Vec<PathBuf> = Vec::new();
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
         homes.push(home.join(".claude"));
         homes.push(home.join(".codex"));
+        claude_json.push(home.join(".claude.json"));
     }
     if let Some(dir) = inputs.claude_account.map(|a| PathBuf::from(&a.config_dir)) {
+        claude_json.push(dir.join(".claude.json"));
         homes.push(dir);
     }
     if let Some(dir) = std::env::var_os("CODEX_HOME") {
@@ -1254,7 +1259,7 @@ async fn warm_key_for(
     }
     let cwd = PathBuf::from(inputs.run_cwd);
     let context = tokio::task::spawn_blocking(move || {
-        crate::runs::warm::context_fingerprint(&cwd, &homes)
+        crate::runs::warm::context_fingerprint(&cwd, &homes, &claude_json)
     })
     .await
     .ok()?;
@@ -4688,6 +4693,26 @@ pub(crate) async fn resume_run_with(
             let generation = crate::runs::next_generation();
             let mut handles = lent.handles;
             handles.generation = generation;
+            // Registered with the credential broker only while it runs a turn
+            // (see `warm::borrow`). Without the broker this turn can't be
+            // served: let the process go (killed with its group) and fail as a
+            // cold start would.
+            let Some(runs) = app.try_state::<BrokerRuns>().map(|r| r.inner().clone()) else {
+                if let Some(pgid) = handles.pgid {
+                    kill_process_group(pgid);
+                }
+                let _ = handles.child.start_kill();
+                let _ = lent.go.send(None);
+                return Err("credential broker not initialized".to_string());
+            };
+            handles.broker_run = Some(BrokerRunGuard::register(
+                runs,
+                run_id.clone(),
+                BrokerRunCtx {
+                    cwd: Some(run_cwd.clone()),
+                    project_id: Some(project_id.clone()),
+                },
+            ));
             let mark = async {
                 sqlx::query(&mark_running)
                     .bind(&model)

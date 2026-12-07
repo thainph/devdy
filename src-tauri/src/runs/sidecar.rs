@@ -863,6 +863,11 @@ pub async fn drain_sidecar(
     let mut heartbeat_declared = false;
     // This turn runs on a process kept warm from the previous one.
     let mut warm_turn = false;
+    // This process's latest `system.init`, tagged `devdy_replayed`, as a line
+    // and as a value: replayed at the start of a warm turn that brings none of
+    // its own (codex sends one per process), so the transcript and the
+    // controllers still see one per turn (model, session, slash commands).
+    let mut replay_init: Option<(String, Value)> = None;
 
     // Surface a watchdog message as a log line in the run (live + log + remote).
     async fn watchdog_line(
@@ -1039,6 +1044,8 @@ pub async fn drain_sidecar(
         let mut events = EventBatch::new();
         // The turn ended and its process is kept warm (see `runs::warm`).
         let mut warm_end = false;
+        // A warm turn whose first engine event is still to come (see `replay_init`).
+        let mut init_pending = warm_turn;
 
         loop {
             tokio::select! {
@@ -1159,6 +1166,18 @@ pub async fn drain_sidecar(
                             let is_result = kind == "result";
                             let mut queue_event = false;
                             let mut tap_remote = false;
+                            if is_engine_event && std::mem::take(&mut init_pending) && !is_init_event(parsed.as_ref()) {
+                                if let Some((line, value)) = replay_init.as_ref() {
+                                    append_log(&log_buf, &format!("{}\n", line)).await;
+                                    if let Some(bus) = &remote_bus {
+                                        bus.publish_stream(|| crate::remote::RemoteRunEvent::Event {
+                                            run_id: run_id.clone(),
+                                            event: value.clone(),
+                                        });
+                                    }
+                                    events.push(line.clone());
+                                }
+                            }
                             if let Some(v) = parsed.as_ref() {
                                 crate::runs::runtime::observe(&run_id, v);
                             }
@@ -1375,6 +1394,7 @@ pub async fn drain_sidecar(
                                             .get("claude_code_version")
                                             .and_then(|x| x.as_str())
                                             .map(str::to_string);
+                                        replay_init = Some(replayed_init(v));
                                         results_in_process = 0;
                                         // A conductor's turn is live: a worker finishing now
                                         // defers its wake until this turn's `result`.
@@ -1683,6 +1703,10 @@ pub async fn drain_sidecar(
         // the status write — so a follow-up that sees this turn finished finds it.
         let parked = match (kept, warm_key.clone()) {
             (Some(mut handles), Some(key)) if warm_end => {
+                // Idle, it gets no credentials: whatever the turn left running
+                // in the background must not keep reaching the broker as this
+                // run. A borrower registers it again for the next turn.
+                drop(handles.broker_run.take());
                 let (ctl_tx, ctl_rx) = tokio::sync::mpsc::unbounded_channel();
                 let token = crate::runs::warm::park(
                     &run_id,
@@ -1690,7 +1714,6 @@ pub async fn drain_sidecar(
                         key,
                         session_id: session_id_arc.lock().await.clone(),
                         pgid: handles.pgid,
-                        broker_run: handles.broker_run.take(),
                         ctl: ctl_tx,
                     },
                 );
@@ -1838,6 +1861,24 @@ async fn persist_usage_snapshot(
 /// its stdin: only a spawn with a warm key (a run start/resume), after a clean
 /// turn, with its input still open, and without per-run SSH access (its agent
 /// holds the keys of the moment; a follow-up always gets a fresh one).
+/// Is this a `system.init`?
+fn is_init_event(v: Option<&Value>) -> bool {
+    v.is_some_and(|v| {
+        v.get("type").and_then(|t| t.as_str()) == Some("system")
+            && v.get("subtype").and_then(|s| s.as_str()) == Some("init")
+    })
+}
+
+/// A `system.init` to replay on a later turn of the same process, marked
+/// `devdy_replayed: true` (as a line and as a value).
+fn replayed_init(init: &Value) -> (String, Value) {
+    let mut v = init.clone();
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("devdy_replayed".into(), Value::Bool(true));
+    }
+    (v.to_string(), v)
+}
+
 /// Usage stays exact across turns of one process: a Claude CLI whose running
 /// totals reset per process (before the carry-over versions) can't tell an
 /// in-process turn from a fresh one in the ledger, so its process is never
@@ -1954,6 +1995,10 @@ async fn park_warm(
     if let Some(done) = done {
         let _ = done.send(());
     }
+    // Only now, with the process gone: a lend that raced the release is still
+    // queued here, and its borrower starts cold once this drops it — never
+    // while this process still holds the session.
+    drop(ctl_rx);
     None
 }
 
@@ -3246,6 +3291,19 @@ mod turn_end_tests {
         // A last line without a newline (EOF) is kept whole.
         let mut buf = b"tail".to_vec();
         assert_eq!(take_line(&mut buf), "tail");
+    }
+
+    #[test]
+    fn a_replayed_init_is_the_same_init_marked_as_replayed() {
+        let init = serde_json::json!({ "type": "system", "subtype": "init", "model": "m", "session_id": "s" });
+        let (line, value) = replayed_init(&init);
+        assert_eq!(value["model"], "m");
+        assert_eq!(value["devdy_replayed"], true);
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), value);
+        assert!(is_init_event(Some(&init)));
+        assert!(is_init_event(Some(&value)));
+        assert!(!is_init_event(Some(&serde_json::json!({ "type": "system", "subtype": "status" }))));
+        assert!(!is_init_event(None));
     }
 
     #[test]

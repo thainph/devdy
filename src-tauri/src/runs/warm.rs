@@ -16,7 +16,7 @@
 //! (oldest first), a config mismatch on resume, cancel / delete of the run, an
 //! account or MCP change ([`release_all`]), and app quit ([`kill_all`]).
 
-use super::{BrokerRunGuard, RunHandles};
+use super::RunHandles;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{LazyLock, Mutex as StdMutex};
 use std::time::{Duration, Instant};
@@ -112,10 +112,6 @@ pub struct ParkInfo {
     pub key: WarmKey,
     pub session_id: Option<String>,
     pub pgid: Option<u32>,
-    /// Held here, not in the drain: whoever removes the entry drops it at once,
-    /// so a cold start of the same run (which registers its own) can never
-    /// lose its registration to this one's late drop.
-    pub broker_run: Option<BrokerRunGuard>,
     pub ctl: mpsc::UnboundedSender<Ctl>,
 }
 
@@ -172,8 +168,7 @@ fn lock<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Tell removed entries' drains to let their processes go (their broker
-/// registrations drop with them, here).
+/// Tell removed entries' drains to let their processes go.
 fn release_entries(entries: Vec<Parked>) {
     for p in entries {
         let _ = p.info.ctl.send(Ctl::Release(None));
@@ -230,7 +225,12 @@ pub fn is_warm(run_id: &str) -> bool {
 
 /// Borrow `run_id`'s warm process for a new turn when it was spawned with
 /// `key` for `session_id`. A parked process that doesn't match is released.
-/// None: start cold.
+/// None: start cold — never before the process it replaces is gone (or
+/// `RELEASE_WAIT` passed), so two processes never work on one session.
+///
+/// A parked process is not registered with the credential broker (whatever it
+/// left running in the background gets no credentials while the run is idle):
+/// the borrower registers the lent handles again before the new turn.
 pub async fn borrow(run_id: &str, key: &WarmKey, session_id: Option<&str>) -> Option<Lent> {
     let parked = lock(&POOL).entries.remove(run_id)?;
     if !reusable(&parked.info.key, parked.info.session_id.as_deref(), key, session_id) {
@@ -251,11 +251,16 @@ pub async fn borrow(run_id: &str, key: &WarmKey, session_id: Option<&str>) -> Op
     if info.ctl.send(Ctl::Lend(tx)).is_err() {
         return None;
     }
-    // Err: the drain let the process go meanwhile (exit, timeout).
-    let mut lent = rx.await.ok()?;
-    lent.handles.broker_run = info.broker_run;
+    // Err: the drain let the process go meanwhile (idle timeout, exit). It
+    // only drops a queued lend once that process is gone (see `park_warm`);
+    // the timeout bounds a drain that never answers.
+    let lent = tokio::time::timeout(LEND_WAIT, rx).await.ok()?.ok()?;
     Some(lent)
 }
+
+/// How long a borrower waits for a lend: a parked drain answers at once, or
+/// after letting its process go (closing stdin, up to the exit grace, reaping).
+const LEND_WAIT: Duration = Duration::from_secs(15);
 
 // ---- files the engine loads at session start --------------------------------
 
@@ -275,6 +280,10 @@ const CONFIG_ENTRIES: &[&str] = &[
     "output-styles",
     "prompts",
     "hooks",
+    // Installed plugins (which are enabled lives in settings.json). Not the
+    // whole dir: it also holds cloned marketplaces and caches.
+    "plugins/installed_plugins.json",
+    "plugins/known_marketplaces.json",
 ];
 /// Files read from the working directory and every ancestor of it.
 const MEMORY_FILES: &[&str] = &["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md"];
@@ -283,9 +292,14 @@ const MAX_ENTRIES: usize = 5000;
 
 /// A fingerprint of the instruction / rule / skill / settings files a session
 /// picked up at start: `cwd`'s memory files (and its ancestors'), its `.claude`
-/// / `.codex` / `.mcp.json`, and the given config homes. A changed file means
+/// / `.codex` / `.mcp.json`, the given config homes, and the MCP servers of the
+/// given `.claude.json` files (see [`claude_json_mcp`]). A changed file means
 /// the warm process runs on stale ones, so it is not reused. Blocking I/O.
-pub fn context_fingerprint(cwd: &std::path::Path, config_homes: &[std::path::PathBuf]) -> String {
+pub fn context_fingerprint(
+    cwd: &std::path::Path,
+    config_homes: &[std::path::PathBuf],
+    claude_json: &[std::path::PathBuf],
+) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let mut budget = MAX_ENTRIES;
@@ -304,11 +318,41 @@ pub fn context_fingerprint(cwd: &std::path::Path, config_homes: &[std::path::Pat
             walk_into(&home.join(entry), 0, &mut budget, &mut h);
         }
     }
+    for path in claude_json {
+        path.hash(&mut h);
+        claude_json_mcp(path, cwd).hash(&mut h);
+    }
     // Too many files to look at: never reuse rather than guess.
     if budget == 0 {
         return format!("unbounded-{}", std::process::id());
     }
     format!("{:016x}", h.finish())
+}
+
+/// The MCP servers a Claude `.claude.json` holds for a session in `cwd`: the
+/// user-scope `mcpServers` and the local-scope ones under `projects[<dir>]`
+/// for `cwd` and its ancestors (`claude mcp add`). Only those sections: the
+/// file itself is rewritten on every CLI launch. A file that can't be read
+/// or parsed contributes its stat instead, so a change still shows.
+fn claude_json_mcp(path: &std::path::Path, cwd: &std::path::Path) -> String {
+    let Some(v) = std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+    else {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        stat_into(path, &mut h);
+        return format!("unreadable:{:016x}", std::hash::Hasher::finish(&h));
+    };
+    let mut parts = vec![v.get("mcpServers").map(|s| s.to_string()).unwrap_or_default()];
+    if let Some(projects) = v.get("projects").and_then(|p| p.as_object()) {
+        for dir in cwd.ancestors() {
+            let servers = projects
+                .get(dir.to_string_lossy().as_ref())
+                .and_then(|p| p.get("mcpServers"));
+            parts.push(servers.map(|s| s.to_string()).unwrap_or_default());
+        }
+    }
+    parts.join("\n")
 }
 
 fn stat_into(path: &std::path::Path, h: &mut impl std::hash::Hasher) {
@@ -360,7 +404,7 @@ mod tests {
 
     fn info(k: WarmKey) -> (ParkInfo, mpsc::UnboundedReceiver<Ctl>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let info = ParkInfo { key: k, session_id: Some("s".into()), pgid: None, broker_run: None, ctl: tx };
+        let info = ParkInfo { key: k, session_id: Some("s".into()), pgid: None, ctl: tx };
         (info, rx)
     }
 
@@ -465,7 +509,8 @@ mod tests {
         std::fs::create_dir_all(cwd.join(".claude/rules")).unwrap();
         std::fs::create_dir_all(home.join("skills/s1")).unwrap();
         std::fs::create_dir_all(home.join("projects")).unwrap();
-        let fp = || context_fingerprint(&cwd, std::slice::from_ref(&home));
+        let claude_json = root.join(".claude.json");
+        let fp = || context_fingerprint(&cwd, std::slice::from_ref(&home), std::slice::from_ref(&claude_json));
         let base = fp();
         assert_eq!(base, fp(), "stable");
         // Transcripts change every turn and are not part of it.
@@ -478,7 +523,33 @@ mod tests {
         let with_skill = fp();
         assert_ne!(with_rule, with_skill);
         std::fs::write(cwd.join("CLAUDE.md"), "memory").unwrap();
-        assert_ne!(with_skill, fp());
+        let with_memory = fp();
+        assert_ne!(with_skill, with_memory);
+
+        // .claude.json: only its MCP sections count (the CLI rewrites the rest
+        // on every launch).
+        let cwd_key = cwd.to_string_lossy().into_owned();
+        let write_json = |v: serde_json::Value| std::fs::write(&claude_json, v.to_string()).unwrap();
+        write_json(serde_json::json!({ "numStartups": 1, "projects": { cwd_key.clone(): { "history": [] } } }));
+        let json_base = fp();
+        write_json(serde_json::json!({ "numStartups": 2, "projects": { cwd_key.clone(): { "history": ["x"] } } }));
+        assert_eq!(json_base, fp(), "launch bookkeeping is ignored");
+        write_json(serde_json::json!({ "numStartups": 2, "mcpServers": { "u": { "command": "x" } } }));
+        let with_user_mcp = fp();
+        assert_ne!(json_base, with_user_mcp, "user-scope server");
+        write_json(serde_json::json!({
+            "mcpServers": { "u": { "command": "x" } },
+            "projects": { cwd_key.clone(): { "mcpServers": { "l": { "command": "y" } } } },
+        }));
+        assert_ne!(with_user_mcp, fp(), "local-scope server for this project");
+
+        // An installed plugin.
+        std::fs::create_dir_all(home.join("plugins/cache/big")).unwrap();
+        let before_plugin = fp();
+        std::fs::write(home.join("plugins/cache/big/blob"), "cache").unwrap();
+        assert_eq!(before_plugin, fp(), "plugin caches are ignored");
+        std::fs::write(home.join("plugins/installed_plugins.json"), "{}").unwrap();
+        assert_ne!(before_plugin, fp());
         let _ = std::fs::remove_dir_all(&root);
     }
 
