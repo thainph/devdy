@@ -215,25 +215,65 @@ type ShellEnv = (Option<String>, Option<String>);
 /// actually running `node` and asking for `process.execPath` — that works no
 /// matter how the version manager exposes it.
 static SHELL_ENV: OnceLock<ShellEnv> = OnceLock::new();
-/// When the probe last failed (or timed out). Only a success is cached: a
-/// cold-boot shell can be slow once, and caching that would leave nvm users
-/// without `node` until a restart. The lock also serializes probes.
-static SHELL_PROBE_FAILED_AT: std::sync::Mutex<Option<std::time::Instant>> =
-    std::sync::Mutex::new(None);
+/// When the probe last failed (or timed out), and whether a background retry
+/// is under way. Only a success is cached: a cold-boot shell can be slow once,
+/// and caching that would leave nvm users without `node` until a restart.
+static SHELL_PROBE_STATE: std::sync::Mutex<ShellProbeState> =
+    std::sync::Mutex::new(ShellProbeState { failed_at: None, retrying: false });
+/// Serializes probes, so concurrent callers share one shell.
+static SHELL_PROBE_RUN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static NO_SHELL_ENV: ShellEnv = (None, None);
 
+struct ShellProbeState {
+    failed_at: Option<std::time::Instant>,
+    retrying: bool,
+}
+
+/// The login-shell environment. Only the very first probe is waited for (and
+/// startup's `prewarm_shell_env` usually has it done by then); after a failure
+/// callers go without it at once while a retry, when due, runs on its own
+/// thread — so a broken shell never costs a caller the probe timeout again.
 fn probe_shell_env() -> &'static ShellEnv {
     if let Some(env) = SHELL_ENV.get() {
         return env;
     }
-    let Ok(mut failed_at) = SHELL_PROBE_FAILED_AT.lock() else {
-        return &NO_SHELL_ENV;
+    let failed_at = {
+        let mut st = SHELL_PROBE_STATE.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(t) = st.failed_at {
+            if shell_probe_due(Some(t), std::time::Instant::now()) && !st.retrying {
+                st.retrying = true;
+                std::thread::spawn(move || {
+                    run_shell_probe_once(Some(t));
+                    SHELL_PROBE_STATE.lock().unwrap_or_else(|p| p.into_inner()).retrying = false;
+                });
+            }
+            return &NO_SHELL_ENV;
+        }
+        st.failed_at
     };
-    // Probed by another caller while we waited for the lock.
+    off_async_worker(|| run_shell_probe_once(failed_at))
+}
+
+/// Run a blocking section without stalling a tokio worker: on a multi-thread
+/// runtime the worker hands its other tasks off first (`block_in_place`).
+/// Callers like `augment_command_path` are sync but reached from async code.
+fn off_async_worker<T>(f: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(f)
+        }
+        _ => f(),
+    }
+}
+
+/// Probe the login shell unless another caller already did: one that
+/// succeeded (cached), or one that failed since `seen_failure` was read.
+fn run_shell_probe_once(seen_failure: Option<std::time::Instant>) -> &'static ShellEnv {
+    let _probe = SHELL_PROBE_RUN.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(env) = SHELL_ENV.get() {
         return env;
     }
-    if !shell_probe_due(*failed_at, std::time::Instant::now()) {
+    if SHELL_PROBE_STATE.lock().unwrap_or_else(|p| p.into_inner()).failed_at != seen_failure {
         return &NO_SHELL_ENV;
     }
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
@@ -243,7 +283,8 @@ fn probe_shell_env() -> &'static ShellEnv {
          node -e 'process.stdout.write(process.execPath)' 2>/dev/null; \
          printf '\\n__DEVDY_PATH__:%s\\n' \"$PATH\"";
     let Some(s) = run_shell_probe(&shell, script, SHELL_PROBE_TIMEOUT) else {
-        *failed_at = Some(std::time::Instant::now());
+        SHELL_PROBE_STATE.lock().unwrap_or_else(|p| p.into_inner()).failed_at =
+            Some(std::time::Instant::now());
         return &NO_SHELL_ENV;
     };
     let extract = |marker: &str| -> Option<String> {
