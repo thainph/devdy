@@ -869,6 +869,15 @@ watch(
   },
   { immediate: true },
 )
+// Safety net: should the store release the transcript of the run on screen
+// (`entriesDropped` — normally only unread runs, which this view never is),
+// show it from disk rather than an empty live pane.
+watch(
+  () => session.value?.entriesDropped,
+  (dropped) => {
+    if (dropped && currentRunId.value && !isViewingHistory.value) void loadRunLog(currentRunId.value)
+  },
+)
 const liveEntries = computed(() => session.value?.entries ?? [])
 const liveOutputLines = computed(() => session.value?.outputLines ?? [])
 const liveHasStream = computed(() => session.value?.hasStreamEvents ?? false)
@@ -4137,7 +4146,9 @@ async function loadRunLog(runId: string, opts: { preferDisk?: boolean; force?: b
   // outside Devdy. A plain window refocus (preferDisk without force) keeps the
   // live view untouched so it doesn't blank + re-render (the "flash").
   const liveSession = live.get(runId)
-  if (liveSession && !(opts.force && liveSession.status !== 'running')) {
+  // A finished session whose transcript the store released (unread, see
+  // `entriesDropped`) reads its log from disk like any past run.
+  if (liveSession && !liveSession.entriesDropped && !(opts.force && liveSession.status !== 'running')) {
     clearHistoryView()
     if (liveSession.status === 'running' && !live.isListening(runId)) {
       await live.startListening(runId, projectId.value)
