@@ -617,11 +617,13 @@ let monitorTimer: ReturnType<typeof setInterval> | null = null
 // never needs an IPC call. Defaults to true so we don't miss a monitor change
 // that happened before the first check.
 let hasSurfaceWindows = true
+let visibilityChangeHandler: (() => void) | null = null
 async function refreshSurfaceWindowCount() {
   try { hasSurfaceWindows = (await getAllWebviewWindows()).length > 1 } catch { /* keep true */ }
 }
 function startMonitorWatch() {
   let last = 0
+  let monitorTick = 0
   const check = async () => {
     const now = await monitorCount(true)
     const before = last
@@ -634,8 +636,12 @@ function startMonitorWatch() {
   // A hidden (minimised / closed-to-tray) main window has no tabs on screen to
   // dock into view; the next visible tick still sees the change.
   // Skip when no pop-out windows exist (nothing to dock). The count is refreshed
-  // on visibility change — no IPC inside the hot interval path.
+  // on visibility change and every ~30 s (6th tick) as a safety net so that a
+  // pop-out opened while the main window stays visible does not leave the flag
+  // stale indefinitely — no IPC inside the other hot-path ticks.
   monitorTimer = setInterval(() => {
+    monitorTick++
+    if (monitorTick % 6 === 0) void refreshSurfaceWindowCount()
     if (document.hidden || !hasSurfaceWindows) return
     void check()
   }, 5000)
@@ -863,6 +869,10 @@ onBeforeUnmount(() => {
   trayClockTimer = null
   if (monitorTimer) clearInterval(monitorTimer)
   monitorTimer = null
+  if (visibilityChangeHandler) {
+    document.removeEventListener('visibilitychange', visibilityChangeHandler)
+    visibilityChangeHandler = null
+  }
   unbindMenuActions?.()
   unbindMenuActions = null
   unlistenMenu?.()
@@ -1208,9 +1218,10 @@ onMounted(async () => {
   // Pop-outs asking for a surface tab, and surface windows docking back.
   unlistenSurfaces = await listenSurfaceRequests()
   void refreshSurfaceWindowCount()
-  document.addEventListener('visibilitychange', () => {
+  visibilityChangeHandler = () => {
     if (!document.hidden) void refreshSurfaceWindowCount()
-  })
+  }
+  document.addEventListener('visibilitychange', visibilityChangeHandler)
   startMonitorWatch()
 
   // Load projects up front so app-wide UI (e.g. permission notifications) can
