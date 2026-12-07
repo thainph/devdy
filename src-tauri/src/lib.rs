@@ -889,6 +889,13 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| {
+            if let tauri::RunEvent::WindowEvent {
+                event: tauri::WindowEvent::Focused(focused),
+                ..
+            } = &event
+            {
+                runs::session_watcher::set_app_focused(*focused);
+            }
             match event {
                 // Closing the MAIN window quits the whole app. On macOS this would
                 // otherwise leave the process alive because the frameless,

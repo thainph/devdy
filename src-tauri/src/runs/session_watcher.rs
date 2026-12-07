@@ -7,9 +7,10 @@
 //! turns added to one Devdy started) shows up without a manual refresh.
 //!
 //! On a debounced change it maps the file back to a project and upserts the
-//! session into Devdy's run/log/usage model, then emits `sessions:changed` so
-//! the UI refetches the run list and reloads the open run. Live runs are left
-//! untouched: Devdy's own running sessions write to these stores too (so they
+//! session into Devdy's run/log/usage model (converting only what was appended),
+//! then — when the run's log or usage actually changed — emits
+//! `sessions:changed` so the UI refetches the run list and reloads the open
+//! run. Live runs are left untouched: Devdy's own running sessions write to these stores too (so they
 //! fire constantly), and are skipped by one cheap query before any file or
 //! project work.
 
@@ -21,6 +22,7 @@ use crate::commands::sessions::{blocking, encode_project_dir, upsert_claude_sess
 use sqlx::{Pool, Sqlite};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
@@ -28,11 +30,33 @@ use tauri::{AppHandle, Emitter};
 /// Coalesce the burst of events the engines emit while appending to a transcript.
 const DEBOUNCE: Duration = Duration::from_millis(400);
 
-/// Fewest seconds between two passes over the same transcript. A pass re-parses
-/// the whole file and rewrites the run's log, and an external session appends
-/// every few hundred ms; changes inside the window fold into one trailing pass,
-/// so the final state is still mirrored.
+/// Fewest seconds between two passes over the same transcript while a Devdy
+/// window has focus. A pass converts what was appended and updates the run's
+/// log, and an external session appends every few hundred ms; changes inside
+/// the window fold into one trailing pass, so the final state is still mirrored.
 const MIN_RESYNC: Duration = Duration::from_millis(2500);
+
+/// [`MIN_RESYNC`] while no Devdy window has focus: nobody is watching the run
+/// list, so batch harder. Coming back into focus picks up the latest state on
+/// the next pass (and opening a run syncs it first, see `get_run_log`).
+const MIN_RESYNC_UNFOCUSED: Duration = Duration::from_secs(10);
+
+/// Whether a Devdy window has focus, fed by the window `Focused` events.
+static APP_FOCUSED: AtomicBool = AtomicBool::new(true);
+
+/// Record a window focus change. With several windows, focus moving between
+/// them reports the old window's `false` before the new one's `true`.
+pub fn set_app_focused(focused: bool) {
+    APP_FOCUSED.store(focused, Ordering::Relaxed);
+}
+
+fn min_resync() -> Duration {
+    if APP_FOCUSED.load(Ordering::Relaxed) {
+        MIN_RESYNC
+    } else {
+        MIN_RESYNC_UNFOCUSED
+    }
+}
 
 /// Start watching the Claude and Codex transcript stores for changes. Spawns a
 /// background thread that owns the OS watcher and a batching loop; returns
@@ -124,9 +148,10 @@ pub fn start(db: Pool<Sqlite>, app: AppHandle) {
                     loop {
                         let started = std::time::Instant::now();
                         handle_change(&db, &app, &path).await;
-                        // Keep the path claimed for the rest of MIN_RESYNC:
-                        // changes meanwhile only mark it dirty (trailing pass).
-                        tokio::time::sleep(MIN_RESYNC.saturating_sub(started.elapsed())).await;
+                        // Keep the path claimed for the rest of the resync
+                        // window: changes meanwhile only mark it dirty
+                        // (trailing pass).
+                        tokio::time::sleep(min_resync().saturating_sub(started.elapsed())).await;
                         if !take_rerun(&in_flight, &path) {
                             break;
                         }

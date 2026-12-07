@@ -14,8 +14,11 @@
 //! Everything after parsing reuses the engine-agnostic core in [`sessions`].
 
 use super::sessions::{
-    upsert_session_run_core, ParsedTranscript, SyncOutcome, UsageTotals,
+    emit_log_line, upsert_session_run_core, ParseState, SyncOutcome, TranscriptFormat,
+    UsageTotals,
 };
+#[cfg(test)]
+use super::sessions::ParsedTranscript;
 use crate::db::Db;
 use chrono::TimeZone;
 use serde_json::Value;
@@ -232,160 +235,134 @@ fn map_function_call(name: &str, args: &Value) -> (String, Value) {
 }
 
 /// Translate a Codex rollout into a Devdy [`ParsedTranscript`].
+#[cfg(test)]
+pub(crate) fn parse_codex_rollout(file: &Path, project_path: &str) -> Option<ParsedTranscript> {
+    super::sessions::parse_with(file, project_path, CODEX_FORMAT)
+}
+
+pub(crate) const CODEX_FORMAT: TranscriptFormat = TranscriptFormat {
+    convert: convert_codex_line,
+    require_turns: false,
+};
+
+/// Codex line converter (see [`TranscriptFormat`]).
 ///
 /// Text turns come from the clean `event_msg` user/agent messages; tool calls
 /// from `response_item` `function_call`/`function_call_output`. Codex `reasoning`
 /// is encrypted (no plaintext) so it is omitted. Token usage is the last
 /// cumulative `token_count` (mapped like the live sidecar's `mapCodexUsage`).
-pub(crate) fn parse_codex_rollout(file: &Path, project_path: &str) -> Option<ParsedTranscript> {
-    let raw = fs::read_to_string(file).ok()?;
-
-    let mut log = String::new();
-    let mut first_user: Option<String> = None;
-    let mut model: Option<String> = None;
-    let mut turn_count = 0i64;
-    let mut usage = UsageTotals::default();
-    let mut cwd_matches = false;
-
-    let mut push = |obj: Value| {
-        log.push_str(&serde_json::to_string(&obj).unwrap_or_default());
-        log.push('\n');
-    };
-
-    for line in raw.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        let payload = v.get("payload");
-        // Capture cwd (project match) and a model id wherever they first appear.
-        if let Some(p) = payload {
-            if !cwd_matches {
-                if let Some(c) = p.get("cwd").and_then(|x| x.as_str()) {
-                    cwd_matches = crate::worktrees::cwd_in_project(project_path, c);
-                }
-            }
-            if model.is_none() {
-                if let Some(m) = p.get("model").and_then(|x| x.as_str()) {
-                    model = Some(m.to_string());
-                }
+fn convert_codex_line(st: &mut ParseState, v: &Value, project_path: &str, out: &mut Vec<u8>) {
+    let payload = v.get("payload");
+    // Capture cwd (project match) and a model id wherever they first appear.
+    if let Some(p) = payload {
+        if !st.cwd_matches {
+            if let Some(c) = p.get("cwd").and_then(|x| x.as_str()) {
+                st.cwd_matches = crate::worktrees::cwd_in_project(project_path, c);
             }
         }
-
-        match v.get("type").and_then(|x| x.as_str()).unwrap_or("") {
-            "event_msg" => {
-                let Some(p) = payload else { continue };
-                match p.get("type").and_then(|x| x.as_str()).unwrap_or("") {
-                    "user_message" => {
-                        if let Some(text) = p.get("message").and_then(|x| x.as_str()) {
-                            // Drop a one-time <session-framing> seed Devdy prepended
-                            // on resume — it is system framing, not the user's words.
-                            let text = crate::conductor::strip_session_framing(text).trim();
-                            if !text.is_empty() {
-                                if first_user.is_none() {
-                                    first_user = Some(text.to_string());
-                                }
-                                push(serde_json::json!({
-                                    "type": "user",
-                                    "message": { "role": "user", "content": text },
-                                }));
-                            }
-                        }
-                    }
-                    "agent_message" => {
-                        if let Some(text) = p.get("message").and_then(|x| x.as_str()) {
-                            let text = text.trim();
-                            if !text.is_empty() {
-                                turn_count += 1;
-                                push(serde_json::json!({
-                                    "type": "assistant",
-                                    "message": { "role": "assistant",
-                                        "content": [{ "type": "text", "text": text }] },
-                                }));
-                            }
-                        }
-                    }
-                    "token_count" => {
-                        // Cumulative session total; the last one wins.
-                        if let Some(info) = p.get("info") {
-                            let tot = info.get("total_token_usage").unwrap_or(info);
-                            let g = |k: &str| tot.get(k).and_then(|x| x.as_i64()).unwrap_or(0);
-                            let cached = g("cached_input_tokens");
-                            let input_total = g("input_tokens");
-                            usage = UsageTotals {
-                                input: (input_total - cached).max(0),
-                                output: g("output_tokens") + g("reasoning_output_tokens"),
-                                cache_creation: 0,
-                                cache_read: cached,
-                            };
-                        }
-                    }
-                    _ => {}
-                }
+        if st.model.is_none() {
+            if let Some(m) = p.get("model").and_then(|x| x.as_str()) {
+                st.model = Some(m.to_string());
             }
-            "response_item" => {
-                let Some(p) = payload else { continue };
-                match p.get("type").and_then(|x| x.as_str()).unwrap_or("") {
-                    "function_call" => {
-                        let name = p.get("name").and_then(|x| x.as_str()).unwrap_or("tool");
-                        let call_id = p.get("call_id").and_then(|x| x.as_str()).unwrap_or("");
-                        // `arguments` is a JSON-encoded string.
-                        let args: Value = p
-                            .get("arguments")
-                            .and_then(|x| x.as_str())
-                            .and_then(|s| serde_json::from_str(s).ok())
-                            .unwrap_or(Value::Null);
-                        let (tool_name, input) = map_function_call(name, &args);
-                        push(serde_json::json!({
-                            "type": "assistant",
-                            "message": { "role": "assistant", "content": [
-                                { "type": "tool_use", "id": call_id, "name": tool_name, "input": input }
-                            ] },
-                        }));
-                    }
-                    "function_call_output" => {
-                        let call_id = p.get("call_id").and_then(|x| x.as_str()).unwrap_or("");
-                        let output = p
-                            .get("output")
-                            .and_then(|x| x.as_str())
-                            .map(str::to_string)
-                            .unwrap_or_else(|| p.get("output").map(|v| v.to_string()).unwrap_or_default());
-                        // Best-effort error flag from the shell exit footer.
-                        let is_error = output.contains("exited with code")
-                            && !output.contains("exited with code 0");
-                        push(serde_json::json!({
-                            "type": "user",
-                            "message": { "role": "user", "content": [
-                                { "type": "tool_result", "tool_use_id": call_id,
-                                  "content": output, "is_error": is_error }
-                            ] },
-                        }));
-                    }
-                    // message (duplicates event_msg text) and reasoning (encrypted)
-                    // are intentionally skipped.
-                    _ => {}
-                }
-            }
-            _ => {}
         }
     }
 
-    if !cwd_matches || log.is_empty() {
-        return None;
+    match v.get("type").and_then(|x| x.as_str()).unwrap_or("") {
+        "event_msg" => {
+            let Some(p) = payload else { return };
+            match p.get("type").and_then(|x| x.as_str()).unwrap_or("") {
+                "user_message" => {
+                    if let Some(text) = p.get("message").and_then(|x| x.as_str()) {
+                        // Drop a one-time <session-framing> seed Devdy prepended
+                        // on resume — it is system framing, not the user's words.
+                        let text = crate::conductor::strip_session_framing(text).trim();
+                        if !text.is_empty() {
+                            if st.first_message.is_none() {
+                                st.first_message = Some(text.to_string());
+                            }
+                            emit_log_line(st, out, &serde_json::json!({
+                                "type": "user",
+                                "message": { "role": "user", "content": text },
+                            }));
+                        }
+                    }
+                }
+                "agent_message" => {
+                    if let Some(text) = p.get("message").and_then(|x| x.as_str()) {
+                        let text = text.trim();
+                        if !text.is_empty() {
+                            st.turn_count += 1;
+                            emit_log_line(st, out, &serde_json::json!({
+                                "type": "assistant",
+                                "message": { "role": "assistant",
+                                    "content": [{ "type": "text", "text": text }] },
+                            }));
+                        }
+                    }
+                }
+                "token_count" => {
+                    // Cumulative session total; the last one wins.
+                    if let Some(info) = p.get("info") {
+                        let tot = info.get("total_token_usage").unwrap_or(info);
+                        let g = |k: &str| tot.get(k).and_then(|x| x.as_i64()).unwrap_or(0);
+                        let cached = g("cached_input_tokens");
+                        let input_total = g("input_tokens");
+                        st.usage = UsageTotals {
+                            input: (input_total - cached).max(0),
+                            output: g("output_tokens") + g("reasoning_output_tokens"),
+                            cache_creation: 0,
+                            cache_read: cached,
+                        };
+                    }
+                }
+                _ => {}
+            }
+        }
+        "response_item" => {
+            let Some(p) = payload else { return };
+            match p.get("type").and_then(|x| x.as_str()).unwrap_or("") {
+                "function_call" => {
+                    let name = p.get("name").and_then(|x| x.as_str()).unwrap_or("tool");
+                    let call_id = p.get("call_id").and_then(|x| x.as_str()).unwrap_or("");
+                    // `arguments` is a JSON-encoded string.
+                    let args: Value = p
+                        .get("arguments")
+                        .and_then(|x| x.as_str())
+                        .and_then(|s| serde_json::from_str(s).ok())
+                        .unwrap_or(Value::Null);
+                    let (tool_name, input) = map_function_call(name, &args);
+                    emit_log_line(st, out, &serde_json::json!({
+                        "type": "assistant",
+                        "message": { "role": "assistant", "content": [
+                            { "type": "tool_use", "id": call_id, "name": tool_name, "input": input }
+                        ] },
+                    }));
+                }
+                "function_call_output" => {
+                    let call_id = p.get("call_id").and_then(|x| x.as_str()).unwrap_or("");
+                    let output = p
+                        .get("output")
+                        .and_then(|x| x.as_str())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| p.get("output").map(|v| v.to_string()).unwrap_or_default());
+                    // Best-effort error flag from the shell exit footer.
+                    let is_error = output.contains("exited with code")
+                        && !output.contains("exited with code 0");
+                    emit_log_line(st, out, &serde_json::json!({
+                        "type": "user",
+                        "message": { "role": "user", "content": [
+                            { "type": "tool_result", "tool_use_id": call_id,
+                              "content": output, "is_error": is_error }
+                        ] },
+                    }));
+                }
+                // message (duplicates event_msg text) and reasoning (encrypted)
+                // are intentionally skipped.
+                _ => {}
+            }
+        }
+        _ => {}
     }
-
-    let title = super::sessions::title_from_first_message(first_user.as_deref());
-
-    Some(ParsedTranscript {
-        log,
-        title,
-        model,
-        turn_count,
-        usage,
-    })
 }
 
 /// Codex upsert when the rollout path is already known (the watcher has it) —
@@ -407,7 +384,7 @@ pub(crate) async fn upsert_codex_session_file(
         session_id,
         "codex",
         file,
-        parse_codex_rollout,
+        CODEX_FORMAT,
         defer_when_busy,
     )
     .await
@@ -713,6 +690,53 @@ mod tests {
         // user + agent text + tool_use + tool_result = 4 log lines.
         assert_eq!(p.log.lines().count(), 4);
         let _ = fs::remove_file(&f);
+    }
+
+    use crate::commands::sessions::test_support::*;
+
+    const CODEX_PARTS: [&str; 3] = [
+        concat!(
+            r#"{"type":"session_meta","payload":{"cwd":"{CWD}","id":"s1","model":"gpt-x"}}"#, "\n",
+            r#"{"type":"event_msg","payload":{"type":"user_message","message":"<session-framing>\nseed\n</session-framing>\n\nSửa lỗi"}}"#, "\n",
+            r#"{"type":"response_item","payload":{"type":"reasoning","encrypted_content":"zzz"}}"#, "\n",
+            r#"{"type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"c1","arguments":"{\"cmd\":\"ls\"}"}}"#, "\n",
+            r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"c1","output":"exited with code 1"}}"#, "\n",
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":20,"output_tokens":30,"reasoning_output_tokens":5}}}}"#, "\n",
+            r#"{"type":"event_msg","payload":{"type":"agent_message","message":"Xong ✅"}}"#, "\n",
+        ),
+        concat!(
+            r#"{"type":"turn_context","payload":{"cwd":"{CWD}","model":"gpt-y"}}"#, "\n",
+            r#"{"type":"event_msg","payload":{"type":"user_message","message":"Thêm test"}}"#, "\n",
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":300,"cached_input_tokens":200,"output_tokens":60,"reasoning_output_tokens":0}}}}"#, "\n",
+            r#"{"type":"event_msg","payload":{"type":"agent_message","message":"Đã thêm"}}"#, "\n",
+        ),
+        concat!(
+            r#"{"type":"session_meta","payload":{"cwd":"{CWD}","id":"s1"}}"#, "\n",
+            r#"{"type":"event_msg","payload":{"type":"user_message","message":"Other"}}"#, "\n",
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"input_tokens":5,"output_tokens":5}}}"#, "\n",
+            r#"{"type":"event_msg","payload":{"type":"agent_message","message":"Ok"}}"#, "\n",
+            r#"{"type":"event_msg","payload":{"type":"user_message","message":"More"}}"#, "\n",
+        ),
+    ];
+
+    #[test]
+    fn incremental_conversion_equals_full_parse_codex() {
+        let content = CODEX_PARTS[..2].concat().replace("{CWD}", "/proj");
+        for chunk in [1, 2, 3, 5, 7, 13, 64, 333, content.len()] {
+            assert_incremental_equals_full(&content, "/proj", CODEX_FORMAT, chunk);
+        }
+        let f = temp_file("incr_full", &content);
+        let p = parse_codex_rollout(&f, "/proj").unwrap();
+        assert_eq!(p.turn_count, 2);
+        // The last cumulative token_count wins.
+        assert_eq!(p.usage, UsageTotals { input: 100, output: 60, cache_creation: 0, cache_read: 200 });
+        assert_eq!(p.title, "Sửa lỗi");
+        let _ = fs::remove_file(&f);
+    }
+
+    #[tokio::test]
+    async fn sync_appends_incrementally_and_rebuilds_atomically_codex() {
+        assert_sync_lifecycle("codex", CODEX_FORMAT, CODEX_PARTS).await;
     }
 
     #[test]
