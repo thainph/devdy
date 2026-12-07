@@ -84,7 +84,6 @@ import { useRunsStore } from '@/stores/runs'
 import { useConductorStore } from '@/stores/conductor'
 import {
   refreshTray,
-  buildTrayItems,
   runDisplayName,
   parseTrayAction,
   setNotificationPause,
@@ -101,6 +100,8 @@ import { focusSessionWindow } from '@/lib/sessionWindow'
 import { useBackgroundProcessesStore } from '@/stores/backgroundProcesses'
 import { EVT_TRAY_OPEN } from '@/lib/backgroundProcesses'
 import BackgroundProcessesDock from '@/components/processes/BackgroundProcessesDock.vue'
+import { visibleInterval } from '@/lib/visibleInterval'
+import { getAllWebviewWindows } from '@tauri-apps/api/webviewWindow'
 
 // Pop-out windows load the same SPA with a query flag; render a bare,
 // chrome-less host (no sidebar / nav / background work) in those cases.
@@ -243,10 +244,15 @@ if (!isPopoutWindow && !isSessionWindow) {
 // finishing / blocking on a permission, or being renamed (even runs never popped
 // out into their own window), counts moving, the clock passing a minute.
 // Debounced: a burst of stream events shouldn't rebuild the native menu on every one.
+let trayClockStop: (() => void) | null = null
 if (!isPopoutWindow && !isSessionWindow) {
   let trayTimer: ReturnType<typeof setTimeout> | null = null
   watch(
-    () => `${live.runningIds.length}|${JSON.stringify(buildTrayItems())}`,
+    () => {
+      let pending = 0
+      live.sessions.forEach((s) => { pending += s.permissionQueue.length })
+      return `${live.runningIds.length}|${live.runningIds.join(',')}|${pending}|${trayClock.value}`
+    },
     () => {
       if (trayTimer) clearTimeout(trayTimer)
       trayTimer = setTimeout(() => {
@@ -256,7 +262,7 @@ if (!isPopoutWindow && !isSessionWindow) {
     },
   )
   // "in 25m", today's todos and the pause deadline are time-relative.
-  setInterval(() => {
+  trayClockStop = visibleInterval(() => {
     trayClock.value = Date.now()
   }, 30_000)
 
@@ -622,8 +628,16 @@ function startMonitorWatch() {
   void check()
   // A hidden (minimised / closed-to-tray) main window has no tabs on screen to
   // dock into view; the next visible tick still sees the change.
-  monitorTimer = setInterval(() => {
-    if (!document.hidden) void check()
+  // Skip when no pop-out windows exist (nothing to dock).
+  monitorTimer = setInterval(async () => {
+    if (document.hidden) return
+    try {
+      const wins = await getAllWebviewWindows()
+      if (wins.length <= 1) return
+    } catch {
+      /* outside the Tauri shell */
+    }
+    void check()
   }, 5000)
 }
 
@@ -845,6 +859,8 @@ onBeforeUnmount(() => {
   unlistenWindowNewSession = null
   unlistenSurfaces?.()
   unlistenSurfaces = null
+  trayClockStop?.()
+  trayClockStop = null
   if (monitorTimer) clearInterval(monitorTimer)
   monitorTimer = null
   unbindMenuActions?.()

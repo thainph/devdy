@@ -454,14 +454,9 @@ export async function refreshTray(): Promise<void> {
     const others = wins
       .filter((w) => w.label !== 'main' && !HIDDEN_WINDOW_LABELS.has(w.label))
       .sort((a, b) => a.label.localeCompare(b.label))
-    for (const w of others) {
-      let title = ''
-      try {
-        title = await w.title()
-      } catch {
-        /* window may be mid-teardown */
-      }
-      windows.push({ kind: 'item', id: winId(w.label), label: labelFor(w.label, title) })
+    const titles = await Promise.all(others.map((w) => w.title().catch(() => '')))
+    for (let i = 0; i < others.length; i++) {
+      windows.push({ kind: 'item', id: winId(others[i].label), label: labelFor(others[i].label, titles[i]) })
     }
 
     // The badge and the body need every live run, so they must come from the

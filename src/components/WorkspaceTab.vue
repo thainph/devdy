@@ -66,7 +66,7 @@ function onClose(ev: MouseEvent) {
       <span class="flex shrink-0" :class="pinned ? 'absolute right-1 top-1 h-1.5 w-1.5' : 'relative h-2 w-2'">
         <span
           v-if="running"
-          class="absolute inline-flex h-full w-full rounded-full bg-primary opacity-60 animate-ping"
+          class="absolute inline-flex h-full w-full rounded-full bg-primary opacity-60 animate-ping motion-reduce:animate-none"
         />
         <span
           class="relative inline-flex h-full w-full rounded-full"

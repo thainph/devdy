@@ -142,8 +142,13 @@
   }
   .rt-item[data-state='waiting']::after {
     opacity: 0;
-    will-change: opacity;
-    animation: rt-breathe 2.6s ease-in-out infinite;
+    animation: rt-breathe 2.6s ease-in-out 20;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .rt-item[data-state='waiting']::after {
+      animation: none;
+      opacity: 0.6;
+    }
   }
 }
 

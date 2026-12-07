@@ -361,7 +361,7 @@ async function openLinkedFile(href: string, newWindow: boolean) {
 // ── Syntax highlighting (shiki) for the raw text view ───────────────────────
 type HlToken = { content: string; color?: string }
 const highlightedLines = ref<HlToken[][] | null>(null)
-const MAX_HIGHLIGHT_BYTES = 200_000
+const MAX_HIGHLIGHT_BYTES = 100_000
 let highlightSeq = 0
 async function refreshHighlight() {
   highlightedLines.value = null
@@ -371,12 +371,28 @@ async function refreshHighlight() {
   const lang = classify(curPath.value, probe.value).lang
   if (!lang) return
   const seq = ++highlightSeq
+  await new Promise<void>(r => setTimeout(r, 0))
+  if (highlightSeq !== seq) return
   try {
-    const { codeToTokens } = await import('shiki')
     const dark = document.documentElement.classList.contains('dark')
-    const opts = { lang, theme: dark ? 'github-dark' : 'github-light' } as Parameters<typeof codeToTokens>[1]
-    const { tokens } = await codeToTokens(code, opts)
-    if (seq === highlightSeq) {
+    const theme = dark ? 'github-dark' : 'github-light'
+    const [{ createHighlighterCore }, { createJavaScriptRegexEngine }, { bundledLanguages }, { bundledThemes }] = await Promise.all([
+      import('shiki/core'),
+      import('shiki/engine/javascript'),
+      import('shiki/langs'),
+      import('shiki/themes'),
+    ])
+    if (highlightSeq !== seq) return
+    const langLoader = bundledLanguages[lang as keyof typeof bundledLanguages]
+    if (!langLoader) return
+    const hl = await createHighlighterCore({
+      themes: [bundledThemes[theme as keyof typeof bundledThemes]],
+      langs: [langLoader],
+      engine: createJavaScriptRegexEngine(),
+    })
+    const { tokens } = hl.codeToTokens(code, { lang, theme })
+    hl.dispose()
+    if (highlightSeq === seq) {
       highlightedLines.value = tokens.map((line) => line.map((t) => ({ content: t.content, color: t.color })))
     }
   } catch {

@@ -621,6 +621,7 @@ async function reviewAll(group: PrGroup) {
             <PrInboxCard
               v-for="(item, i) in group.items"
               :key="rowKey(group, item)"
+              style="content-visibility:auto;contain-intrinsic-size:auto 72px"
               :data-inbox-key="rowKey(group, item)"
               :item="item"
               :density="store.density"

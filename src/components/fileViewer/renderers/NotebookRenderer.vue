@@ -49,17 +49,33 @@ watch(() => props.content, async (content) => {
   }
   const lang = notebook.value.metadata?.language_info?.name || notebook.value.metadata?.kernelspec?.language || notebook.value.metadata?.kernelspec?.name || 'python'
   try {
-    const { codeToTokens } = await import('shiki')
+    const dark = document.documentElement.classList.contains('dark')
+    const theme = dark ? 'github-dark' : 'github-light'
+    const [{ createHighlighterCore }, { createJavaScriptRegexEngine }, { bundledLanguages }, { bundledThemes }] = await Promise.all([
+      import('shiki/core'),
+      import('shiki/engine/javascript'),
+      import('shiki/langs'),
+      import('shiki/themes'),
+    ])
+    if (current !== generation) return
+    const langLoader = bundledLanguages[lang as keyof typeof bundledLanguages]
+    if (!langLoader) return
+    const hl = await createHighlighterCore({
+      themes: [bundledThemes[theme as keyof typeof bundledThemes]],
+      langs: [langLoader],
+      engine: createJavaScriptRegexEngine(),
+    })
     for (const [index, cell] of cells.value.entries()) {
-      if (current !== generation) return
-      if (cell.cell_type !== 'code' || source(cell).length > 200000) continue
+      if (current !== generation) { hl.dispose(); return }
+      if (cell.cell_type !== 'code' || source(cell).length > 100_000) continue
+      await new Promise<void>(r => setTimeout(r, 0))
+      if (current !== generation) { hl.dispose(); return }
       try {
-        const opts = { lang, theme: document.documentElement.classList.contains('dark') ? 'github-dark' : 'github-light' } as Parameters<typeof codeToTokens>[1]
-        const result = await codeToTokens(source(cell), opts)
-        if (current !== generation) return
+        const result = hl.codeToTokens(source(cell), { lang, theme })
         highlighted.value[index] = result.tokens.map((line) => line.map((token) => ({ content: token.content, color: token.color })))
-      } catch { /* Unsupported languages remain readable as plain text. */ }
+      } catch { /* Unsupported cell remains plain text. */ }
     }
+    hl.dispose()
   } catch { /* Highlighting is optional. */ }
 }, { immediate: true })
 onMounted(viewer.rendererReady)

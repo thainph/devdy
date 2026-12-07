@@ -49,7 +49,9 @@ import {
 } from '@/lib/runtimeDashboard'
 
 const POLL_MS = 3000
+const POLL_MS_IDLE = 15_000
 const TICK_MS = 1000
+const TICK_MS_IDLE = 30_000
 const QUOTA_POLL_MS = 60_000
 const EVENT_DEBOUNCE_MS = 300
 const CPU_HISTORY = 12
@@ -394,7 +396,11 @@ export function useRuntimeDashboard() {
         invoke<RuntimeSnapshot>(CMD_RUNTIME_SNAPSHOT),
       ])
       if (runs.status === 'fulfilled') {
-        activeRuns.value = runs.value
+        const newRuns = runs.value
+        const prev = activeRuns.value
+        const changed = newRuns.length !== prev.length ||
+          newRuns.some((r, i) => r.run_id !== prev[i]?.run_id || r.live !== prev[i]?.live || r.pending_permissions !== prev[i]?.pending_permissions)
+        if (changed) activeRuns.value = newRuns
         loadError.value = null
       } else {
         loadError.value = String(runs.reason)
@@ -459,10 +465,11 @@ export function useRuntimeDashboard() {
 
   function start() {
     if (pollTimer || disposed) return
+    const idle = activeRuns.value.length === 0
     void poll()
     void loadQuotas()
-    pollTimer = setInterval(() => void poll(), POLL_MS)
-    tickTimer = setInterval(rebuild, TICK_MS)
+    pollTimer = setInterval(() => void poll(), idle ? POLL_MS_IDLE : POLL_MS)
+    tickTimer = setInterval(rebuild, idle ? TICK_MS_IDLE : TICK_MS)
     quotaTimer = setInterval(() => void loadQuotas(), QUOTA_POLL_MS)
     if (!hasSnapshot.value && loaded.value) startBgWatch()
   }
@@ -470,6 +477,11 @@ export function useRuntimeDashboard() {
     for (const tm of [pollTimer, tickTimer, quotaTimer]) if (tm) clearInterval(tm)
     pollTimer = tickTimer = quotaTimer = null
     stopBgWatch()
+  }
+  function restartWithRate() {
+    if (!pollTimer || disposed) return
+    stop()
+    start()
   }
   function onVisibility() {
     if (visible()) start()
@@ -497,6 +509,11 @@ export function useRuntimeDashboard() {
     rebuild()
     soon()
   })
+  // Restart timers when transitioning between idle (no runs) and active.
+  watch(
+    () => activeRuns.value.length === 0,
+    () => restartWithRate(),
+  )
 
   async function on(event: string, handler: () => void) {
     const off = await listen(event, handler)

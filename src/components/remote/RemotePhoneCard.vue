@@ -10,6 +10,7 @@ import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
 import { invoke } from '@/lib/tauri'
 import { useRemoteControlStore } from '@/stores/remoteControl'
+import { visibleInterval } from '@/lib/visibleInterval'
 
 interface PushEvents {
   pending: boolean
@@ -46,7 +47,7 @@ const awayOnly = ref(true)
 const loaded = ref(false)
 const busyId = ref<string | null>(null)
 const kicking = ref(false)
-let pollTimer: ReturnType<typeof setInterval> | null = null
+let stopPoll: (() => void) | null = null
 
 async function load() {
   try {
@@ -63,10 +64,10 @@ async function load() {
 onMounted(() => {
   load()
   // Phones subscribe out-of-band; keep the list current while open.
-  pollTimer = setInterval(() => load(), 10_000)
+  stopPoll = visibleInterval(() => load(), 10_000)
 })
 onUnmounted(() => {
-  if (pollTimer) clearInterval(pollTimer)
+  stopPoll?.()
 })
 
 async function toggleKind(kind: (typeof KINDS)[number]) {
