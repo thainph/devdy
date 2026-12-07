@@ -531,7 +531,7 @@ onUnmounted(() => {
             </div>
             <StreamLog
               :entries="entries" :running="running" :render-text="renderText" :file-matcher="fileMatcher"
-              :can-edit-messages="canEditMessages"
+              :can-edit-messages="canEditMessages" :reset-key="runKey"
               @open-file="(p, l) => files?.open(p, l)" @open-url="openUrl" @edit-message="handleEditMessage"
             />
           </template>

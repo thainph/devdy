@@ -1452,6 +1452,7 @@ function newSession(): void {
             v-if="runId"
             ref="convRef"
             :entries="logEntries"
+            :reset-key="runId"
             :running="running"
             :awaiting-input="!!pending"
             :render-text="renderText"

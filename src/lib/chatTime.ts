@@ -13,11 +13,15 @@ export function dayKey(ts: number): number {
  * one whose local day differs from the previous timestamped item's. Returns
  * the divider's time per item key; untimed items never get one and don't
  * break the comparison. An item may carry its `day` (`dayKey(ts)`) precomputed,
- * so a caller re-running this per flush can cache it.
+ * so a caller re-running this per flush can cache it. A log split into slices
+ * runs it per slice, passing the day the previous slice ended on.
  */
-export function dayDividers<K>(items: Iterable<{ key: K; ts?: number; day?: number }>): Map<K, number> {
+export function dayDividers<K>(
+  items: Iterable<{ key: K; ts?: number; day?: number }>,
+  /** The day of the last timestamped item before `items` (a later slice). */
+  prevDay: number | null = null,
+): Map<K, number> {
   const out = new Map<K, number>()
-  let prevDay: number | null = null
   for (const it of items) {
     if (it.ts === undefined) continue
     const day = it.day ?? dayKey(it.ts)
