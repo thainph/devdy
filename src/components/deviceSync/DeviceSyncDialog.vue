@@ -627,7 +627,7 @@ onBeforeUnmount(() => {
               @keydown.enter="next"
             />
             <Checkbox v-model="remember">
-              <span class="text-xs">{{ t('deviceSync.saved.remember') }}</span>
+              <span class="block text-xs">{{ t('deviceSync.saved.remember') }}</span>
             </Checkbox>
           </template>
           <p class="text-meta text-muted-foreground">
@@ -660,7 +660,7 @@ onBeforeUnmount(() => {
             :model-value="groupState(categories, g.items)"
             @update:model-value="setGroup(g.items, $event)"
           >
-            <span class="text-xs font-medium">{{ t(`deviceSync.groups.${g.key}`) }}</span>
+            <span class="block text-xs font-medium">{{ t(`deviceSync.groups.${g.key}`) }}</span>
           </Checkbox>
           <span class="text-2xs tabular-nums text-muted-foreground">
             {{ g.items.filter(k => categories[k]).length }}/{{ g.items.length }}

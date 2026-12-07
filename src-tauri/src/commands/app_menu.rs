@@ -19,12 +19,18 @@
 //! The Window menu also lists every open window. That list is owned by the tray
 //! (`tray.rs`), which any window can refresh, so the last spec is cached here and
 //! the menu is rebuilt whenever the tray's window list changes.
+//!
+//! Rebuilding installs a whole new menu on the main thread, which stalls the
+//! webview's paint. So the few items that follow the screen in view (Hide/Show
+//! List, the Session items) are patched in place instead, through
+//! `update_app_menu_items` and the item handles kept from the last build.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use serde::Deserialize;
 use tauri::menu::{
-    IsMenuItem, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder,
+    IsMenuItem, MenuBuilder, MenuItem, MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder,
 };
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
@@ -91,6 +97,45 @@ pub struct AppMenuState {
     spec: Mutex<Option<MenuSpec>>,
 }
 
+/// Handles of the installed menu's clickable items, by id, so an update can
+/// change a label or the enabled state without a rebuild. Managed on the first
+/// build (it is generic over the runtime, unlike `AppMenuState`).
+struct AppMenuItems<R: Runtime>(Mutex<HashMap<String, MenuItem<R>>>);
+
+/// A change to one clickable item: its label and/or whether it is enabled.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ItemUpdate {
+    id: String,
+    label: Option<String>,
+    enabled: Option<bool>,
+}
+
+/// Apply `update` to the item with its id in the cached spec. Whether it was found.
+fn patch_spec(items: &mut [ItemSpec], update: &ItemUpdate) -> bool {
+    for item in items {
+        match item {
+            ItemSpec::Item {
+                id, label, enabled, ..
+            } if *id == update.id => {
+                if let Some(l) = &update.label {
+                    *label = l.clone();
+                }
+                if let Some(e) = update.enabled {
+                    *enabled = e;
+                }
+                return true;
+            }
+            ItemSpec::Submenu { items, .. } => {
+                if patch_spec(items, update) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Build one OS-provided item with the given label. Unknown roles yield `None`
 /// rather than failing the whole menu: a typo should cost one item, not the
 /// entire menu bar. Roles a platform doesn't support (services/hide on
@@ -127,6 +172,7 @@ fn build_submenu<R: Runtime>(
     label: &str,
     items: &[ItemSpec],
     windows: &[TrayItem],
+    handles: &mut HashMap<String, MenuItem<R>>,
 ) -> Result<Submenu<R>, String> {
     let mut submenu = SubmenuBuilder::new(app, label);
     for item in items {
@@ -159,10 +205,12 @@ fn build_submenu<R: Runtime>(
                     builder = builder.accelerator(acc);
                 }
                 let built = builder.build(app).map_err(|e| e.to_string())?;
-                submenu.item(&built)
+                let submenu = submenu.item(&built);
+                handles.insert(id.clone(), built);
+                submenu
             }
             ItemSpec::Submenu { label, items } => {
-                submenu.item(&build_submenu(app, label, items, windows)?)
+                submenu.item(&build_submenu(app, label, items, windows, handles)?)
             }
             ItemSpec::WindowList => {
                 // Only the clickable rows; the tray's section header is redundant
@@ -199,12 +247,25 @@ pub fn rebuild<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     };
     let windows = tray::cached_windows(app);
 
+    let mut handles = HashMap::new();
     let mut menu = MenuBuilder::new(app);
     for sub in &spec.submenus {
-        menu = menu.item(&build_submenu(app, &sub.label, &sub.items, &windows)?);
+        menu = menu.item(&build_submenu(
+            app,
+            &sub.label,
+            &sub.items,
+            &windows,
+            &mut handles,
+        )?);
     }
     let menu = menu.build().map_err(|e| e.to_string())?;
     app.set_menu(menu).map_err(|e| e.to_string())?;
+    match app.try_state::<AppMenuItems<R>>() {
+        Some(items) => *items.0.lock().map_err(|e| e.to_string())? = handles,
+        None => {
+            app.manage(AppMenuItems(Mutex::new(handles)));
+        }
+    }
     Ok(())
 }
 
@@ -216,6 +277,46 @@ pub fn set_app_menu<R: Runtime>(app: AppHandle<R>, spec: MenuSpec) -> Result<(),
         *state.spec.lock().map_err(|e| e.to_string())? = Some(spec);
     }
     rebuild(&app)
+}
+
+/// Change labels / enabled states of items in the installed menu, in place. The
+/// cached spec is patched too, so a later rebuild (window list) keeps them. An id
+/// with no installed item falls back to a full rebuild from the patched spec.
+#[tauri::command]
+pub fn update_app_menu_items<R: Runtime>(
+    app: AppHandle<R>,
+    updates: Vec<ItemUpdate>,
+) -> Result<(), String> {
+    let Some(state) = app.try_state::<AppMenuState>() else {
+        return Ok(());
+    };
+    {
+        let mut spec = state.spec.lock().map_err(|e| e.to_string())?;
+        let Some(spec) = spec.as_mut() else {
+            return Ok(());
+        };
+        for update in &updates {
+            spec.submenus
+                .iter_mut()
+                .any(|sub| patch_spec(&mut sub.items, update));
+        }
+    }
+    let Some(items) = app.try_state::<AppMenuItems<R>>() else {
+        return rebuild(&app);
+    };
+    let handles = items.0.lock().map_err(|e| e.to_string())?.clone();
+    for update in &updates {
+        let Some(item) = handles.get(&update.id) else {
+            return rebuild(&app);
+        };
+        if let Some(label) = &update.label {
+            item.set_text(label).map_err(|e| e.to_string())?;
+        }
+        if let Some(enabled) = update.enabled {
+            item.set_enabled(enabled).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 /// Items that act on the main window's own UI — the command palette and its tab

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useProjectsStore } from '@/stores/projects'
@@ -789,10 +789,10 @@ watch(
       uiLayout.hiddenPanes.join(),
       tabsStore.focusedPane,
     ] as const,
-  async () => {
+  () => {
     if (isPopoutWindow || isSessionWindow) return
-    await nextTick()
-    applyAppMenu(menuState())
+    // Read once the navigation has settled; unchanged menus are not resent.
+    applyAppMenu(menuState)
   },
 )
 
@@ -1016,7 +1016,7 @@ onMounted(async () => {
   } catch {
     // Ignore (e.g. running outside the Tauri shell during dev in a browser).
   }
-  applyAppMenu(menuState())
+  applyAppMenu(menuState)
 
   // Populate the menu-bar dropdown (pop-outs re-send the window list as they
   // open — see lib/tray.ts / lib/sessionWindow.ts).

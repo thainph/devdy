@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { invoke } from '@/lib/tauri'
 import { i18n } from '@/i18n'
 import { NAV_ROUTES } from '@/lib/navigation'
+import { diffMenuSpec, type ItemSpec, type MenuSpec } from '@/lib/appMenuDiff'
 
 /**
  * Native menu bar (File / Edit / View / Session / Go / Tab / Window / Help).
@@ -22,18 +23,6 @@ import { NAV_ROUTES } from '@/lib/navigation'
 const MENU_ACTION_EVENT = 'menu://action'
 
 export const IS_MAC = /mac/i.test(navigator.userAgent)
-
-type ItemSpec =
-  | { kind: 'item'; id: string; label: string; accelerator?: string; enabled?: boolean }
-  | { kind: 'predefined'; role: string; label?: string }
-  | { kind: 'submenu'; label: string; items: ItemSpec[] }
-  // Replaced in Rust by the open-window list the tray keeps (see tray.rs).
-  | { kind: 'windowList' }
-  | { kind: 'separator' }
-
-interface MenuSpec {
-  submenus: { label: string; items: ItemSpec[] }[]
-}
 
 export interface MenuState {
   sidebarHidden: boolean
@@ -327,11 +316,43 @@ function buildSpec(state: MenuState): MenuSpec {
 }
 
 /** Install (or re-install) the menu for the given layout state. */
-export async function applyAppMenu(state: MenuState): Promise<void> {
+// `set_app_menu` rebuilds and installs every native item on the main thread,
+// which stalls the webview's paint — and App.vue asks on every navigation, so a
+// tab switch used to flicker. Calls are coalesced (a tab switch unbinds the old
+// RunView's items and binds the new one's in quick succession); then a spec
+// equal to the one installed is not sent at all, and one differing only in
+// labels / enabled states is patched in place (see lib/appMenuDiff.ts).
+const APPLY_DELAY_MS = 120
+let pendingState: (() => MenuState) | null = null
+let applyTimer: ReturnType<typeof setTimeout> | null = null
+let installedSpec: MenuSpec | null = null
+
+/**
+ * Install the menu for the state `getState` reads once the burst has settled
+ * (it may read the DOM, so it runs late, not at call time).
+ */
+export function applyAppMenu(getState: () => MenuState): void {
+  pendingState = getState
+  if (applyTimer) return
+  applyTimer = setTimeout(() => {
+    applyTimer = null
+    const read = pendingState
+    pendingState = null
+    if (read) void installSpec(buildSpec(read()))
+  }, APPLY_DELAY_MS)
+}
+
+async function installSpec(spec: MenuSpec): Promise<void> {
+  const change = diffMenuSpec(installedSpec, spec)
+  if (change.kind === 'none') return
+  installedSpec = spec
   try {
-    await invoke('set_app_menu', { spec: buildSpec(state) })
+    if (change.kind === 'update') await invoke('update_app_menu_items', { updates: change.updates })
+    else await invoke('set_app_menu', { spec })
   } catch {
-    // Outside the Tauri shell (browser dev) there is no menu bar to set.
+    // Outside the Tauri shell (browser dev) there is no menu bar to set; let a
+    // later call retry rather than treat this spec as installed.
+    installedSpec = null
   }
 }
 

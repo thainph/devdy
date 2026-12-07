@@ -24,7 +24,7 @@ mod secrets;
 mod slack_threads;
 mod worktrees;
 
-use commands::app_menu::set_app_menu;
+use commands::app_menu::{set_app_menu, update_app_menu_items};
 use commands::tray::set_tray_menu;
 use commands::aws_accounts::{
     aws_sso_login, create_aws_account, delete_aws_account, list_aws_accounts,
@@ -506,6 +506,7 @@ pub fn run() {
             commands::file_preview::quicklook::quicklook_open,
             commands::file_preview::probe::probe_file,
             set_app_menu,
+            update_app_menu_items,
             set_tray_menu,
             commands::autostart::autostart_get,
             commands::autostart::autostart_set,
