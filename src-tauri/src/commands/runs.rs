@@ -2078,7 +2078,13 @@ fn read_records_backwards(
 
     const CHUNK: u64 = 64 * 1024;
     let mut region_start = end;
-    let mut buf: Vec<u8> = Vec::new();
+    // Chunks newest-first, joined once at the end: prepending each chunk to one
+    // buffer (and recounting it) would copy a multi-MB record quadratically.
+    let mut chunks: Vec<Vec<u8>> = Vec::new();
+    let mut region_len: u64 = 0;
+    let mut newlines: usize = 0;
+    // The region always ends at `end`, so its last byte is fixed by the first chunk.
+    let mut trailing: usize = 0;
 
     loop {
         let next_start = region_start.saturating_sub(CHUNK);
@@ -2089,21 +2095,23 @@ fn read_records_backwards(
         let mut chunk = vec![0u8; read_len];
         f.seek(SeekFrom::Start(next_start))?;
         f.read_exact(&mut chunk)?;
-        chunk.extend_from_slice(&buf);
-        buf = chunk;
+        if chunks.is_empty() {
+            trailing = usize::from(chunk.last().is_some_and(|b| *b != b'\n'));
+        }
+        newlines += chunk.iter().filter(|b| **b == b'\n').count();
+        region_len += read_len as u64;
+        chunks.push(chunk);
         region_start = next_start;
 
         if region_start == 0 {
             break;
         }
 
-        // How many WHOLE records the buffer currently holds. Every '\n'
+        // How many WHOLE records the region currently holds. Every '\n'
         // terminates one, but while the region starts mid-file the first of them
         // closes a record whose head we never read — that one gets discarded, so
         // it must not be counted. Bytes after the final '\n' are a whole record
         // too (the file's last line, when it isn't newline-terminated).
-        let newlines = buf.iter().filter(|b| **b == b'\n').count();
-        let trailing = usize::from(buf.last().map(|b| *b != b'\n').unwrap_or(false));
         let complete = newlines.saturating_sub(1) + trailing;
 
         if complete >= max_records {
@@ -2113,10 +2121,12 @@ fn read_records_backwards(
         // record is in hand. Without that condition a record longer than the cap
         // would end the walk with nothing to return, and paging could never get
         // past it.
-        if buf.len() as u64 >= max_bytes && complete >= 1 {
+        if region_len >= max_bytes && complete >= 1 {
             break;
         }
     }
+    chunks.reverse();
+    let buf = chunks.concat();
 
     // Record starts within `buf`. When the region begins mid-file, byte 0 is the
     // tail of a record whose head we never read — skip it.
@@ -2624,24 +2634,75 @@ pub async fn get_run_tool_result(db: State<'_, Db>, run_id: String, tool_use_id:
     }).await.map_err(|e| e.to_string())?
 }
 
+/// Where a tool result was last found: `(log path, tool_use_id, line offset)`,
+/// most recent last. Re-opening the same result seeks straight to its line
+/// (verified on read, so a rewritten log just falls back to the scan).
+static TOOL_RESULT_OFFSETS: std::sync::Mutex<std::collections::VecDeque<(String, String, u64)>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+const TOOL_RESULT_OFFSETS_CAP: usize = 64;
+
 pub(crate) fn scan_tool_result(path: &Path, tool_use_id: &str) -> Result<String, String> {
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Seek, SeekFrom};
+    let key = path.to_string_lossy().into_owned();
+    let remembered = TOOL_RESULT_OFFSETS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(p, id, _)| *p == key && id == tool_use_id)
+        .map(|(_, _, off)| *off);
     let file = fs::File::open(path).map_err(|e| format!("open log: {}", e))?;
-    for line in BufReader::new(file).lines() {
-        let line = line.map_err(|e| format!("read log: {}", e))?;
-        if !line.contains("tool_result") { continue; }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
-        if v.get("type").and_then(|v| v.as_str()) != Some("user") { continue; }
-        if let Some(blocks) = v.pointer("/message/content").and_then(|v| v.as_array()) {
-            for block in blocks {
-                if block.get("type").and_then(|v| v.as_str()) == Some("tool_result")
-                    && block.get("tool_use_id").and_then(|v| v.as_str()) == Some(tool_use_id) {
-                    return Ok(tool_result_text(block.get("content")));
-                }
+    let mut reader = BufReader::with_capacity(256 * 1024, file);
+    let mut raw = Vec::new();
+
+    if let Some(off) = remembered {
+        let hit = reader.seek(SeekFrom::Start(off)).is_ok()
+            && reader.read_until(b'\n', &mut raw).is_ok_and(|n| n > 0);
+        if hit {
+            if let Some(text) = tool_result_in_line(&String::from_utf8_lossy(&raw), tool_use_id) {
+                return Ok(text);
             }
+        }
+        reader.seek(SeekFrom::Start(0)).map_err(|e| format!("read log: {}", e))?;
+    }
+
+    // The id appears verbatim in its record unless JSON had to escape it; only
+    // ids made of plain characters can be matched on the raw text.
+    let plain_id = !tool_use_id.is_empty()
+        && tool_use_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'));
+    let mut offset = 0u64;
+    loop {
+        raw.clear();
+        let n = reader.read_until(b'\n', &mut raw).map_err(|e| format!("read log: {}", e))?;
+        if n == 0 { break; }
+        let start = offset;
+        offset += n as u64;
+        let line = String::from_utf8_lossy(&raw);
+        if !line.contains("tool_result") || (plain_id && !line.contains(tool_use_id)) { continue; }
+        if let Some(text) = tool_result_in_line(&line, tool_use_id) {
+            let mut memo = TOOL_RESULT_OFFSETS.lock().unwrap_or_else(|e| e.into_inner());
+            memo.retain(|(p, id, _)| !(*p == key && id == tool_use_id));
+            memo.push_back((key, tool_use_id.to_string(), start));
+            while memo.len() > TOOL_RESULT_OFFSETS_CAP {
+                memo.pop_front();
+            }
+            return Ok(text);
         }
     }
     Err("tool result not found".to_string())
+}
+
+/// The text of `tool_use_id`'s result when `line` is the user record carrying it.
+fn tool_result_in_line(line: &str, tool_use_id: &str) -> Option<String> {
+    let v = serde_json::from_str::<serde_json::Value>(line.trim_end()).ok()?;
+    if v.get("type").and_then(|v| v.as_str()) != Some("user") { return None; }
+    v.pointer("/message/content")?
+        .as_array()?
+        .iter()
+        .find(|block| {
+            block.get("type").and_then(|v| v.as_str()) == Some("tool_result")
+                && block.get("tool_use_id").and_then(|v| v.as_str()) == Some(tool_use_id)
+        })
+        .map(|block| tool_result_text(block.get("content")))
 }
 
 /// Keep the first and last `keep` bytes of `s` (on char boundaries), with a
@@ -3769,13 +3830,7 @@ async fn mirror_claude_transcript_for_account(
     if dest.is_file() {
         if let Some(live) = transcript_path.map(PathBuf::from).filter(|p| p.is_file()) {
             if live != dest && is_newer_file(&live, &dest) {
-                fs::copy(&live, &dest).map_err(|e| {
-                    format!(
-                        "Failed to refresh Claude transcript from {} to {}: {e}",
-                        live.display(),
-                        dest.display()
-                    )
-                })?;
+                copy_transcript_off_thread(live, dest.clone(), "refresh").await?;
             }
         }
         return Ok(Some(dest));
@@ -3789,17 +3844,27 @@ async fn mirror_claude_transcript_for_account(
     if src == dest {
         return Ok(Some(dest));
     }
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    fs::copy(&src, &dest).map_err(|e| {
-        format!(
-            "Failed to copy Claude transcript from {} to {}: {e}",
-            src.display(),
-            dest.display()
-        )
-    })?;
+    copy_transcript_off_thread(src, dest.clone(), "copy").await?;
     Ok(Some(dest))
+}
+
+/// Copy a transcript (often tens of MB) on the blocking pool, creating the
+/// destination's directory first. `verb` names the operation in the error.
+async fn copy_transcript_off_thread(src: PathBuf, dest: PathBuf, verb: &'static str) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        fs::copy(&src, &dest).map(|_| ()).map_err(|e| {
+            format!(
+                "Failed to {verb} Claude transcript from {} to {}: {e}",
+                src.display(),
+                dest.display()
+            )
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// `a` was modified strictly after `b` (false when either mtime is unreadable).
@@ -4801,6 +4866,69 @@ mod log_page_tests {
     }
 
     #[test]
+    fn a_single_huge_record_is_read_whole() {
+        // ~10MB on one line (a pasted image): many 64KB chunks, one record.
+        let big = "b".repeat(10 * 1024 * 1024 + 123);
+        let p = temp_log("huge_one", &format!("{}\n", big));
+        let (recs, cursor) = read_records_backwards(&p, u64::MAX, 80, 1 << 20).unwrap();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].len(), big.len());
+        assert_eq!(cursor, 0);
+
+        // Same record between neighbours: under a 1MB cap it is a page of its
+        // own; under a larger one it comes with its newer neighbour.
+        let p2 = temp_log("huge_mid", &format!("head\n{}\ntail\n", big));
+        let (recs, cursor) = read_records_backwards(&p2, u64::MAX, 2, 1 << 20).unwrap();
+        assert_eq!(recs, vec!["tail".to_string()]);
+        let (recs, cursor_big) = read_records_backwards(&p2, cursor, 2, 1 << 20).unwrap();
+        assert_eq!(recs.len(), 2);
+        assert_eq!(recs[0], "head");
+        assert_eq!(recs[1].len(), big.len());
+        assert_eq!(cursor_big, 0);
+        let (recs, cursor) = read_records_backwards(&p2, u64::MAX, 2, 1 << 25).unwrap();
+        assert_eq!(recs.len(), 2);
+        assert_eq!(recs[0].len(), big.len());
+        assert_eq!(recs[1], "tail");
+        assert_eq!(cursor, 5);
+        let (older, cursor) = read_records_backwards(&p2, cursor, 80, 1 << 20).unwrap();
+        assert_eq!(older, vec!["head".to_string()]);
+        assert_eq!(cursor, 0);
+        let _ = fs::remove_file(&p);
+        let _ = fs::remove_file(&p2);
+    }
+
+    #[test]
+    fn crlf_records_lose_their_carriage_return() {
+        let p = temp_log("crlf", "a\r\nb\r\nc\r\n");
+        let (recs, cursor) = read_records_backwards(&p, u64::MAX, 2, 1 << 20).unwrap();
+        assert_eq!(recs, vec!["b".to_string(), "c".to_string()]);
+        assert_eq!(cursor, 3);
+        let (older, cursor) = read_records_backwards(&p, cursor, 2, 1 << 20).unwrap();
+        assert_eq!(older, vec!["a".to_string()]);
+        assert_eq!(cursor, 0);
+        let _ = fs::remove_file(&p);
+    }
+
+    #[test]
+    fn newline_on_a_chunk_boundary_and_blank_lines() {
+        // The newest record ends exactly where a 64KB chunk starts reading from.
+        let first = "f".repeat(64 * 1024 - 1);
+        let content = format!("{}\n\n{}\n", "o".repeat(1000), first);
+        let p = temp_log("boundary", &content);
+        let (recs, cursor) = read_records_backwards(&p, u64::MAX, 1, 1 << 20).unwrap();
+        assert_eq!(recs, vec![first.clone()]);
+        assert_eq!(cursor, 1002);
+        // Blank lines are not records.
+        let (older, cursor) = read_records_backwards(&p, cursor, 80, 1 << 20).unwrap();
+        assert_eq!(older, vec!["o".repeat(1000)]);
+        assert_eq!(cursor, 0);
+        // `before` mid-file: the record ending at the cut is the newest one.
+        let (mid, _) = read_records_backwards(&p, 1001, 80, 1 << 20).unwrap();
+        assert_eq!(mid, vec!["o".repeat(1000)]);
+        let _ = fs::remove_file(&p);
+    }
+
+    #[test]
     fn handles_a_file_with_no_trailing_newline() {
         let p = temp_log("nonl", "a\nb\nlast-unterminated");
         let (recs, _) = read_records_backwards(&p, u64::MAX, 2, 1 << 20).unwrap();
@@ -5434,6 +5562,36 @@ mod bash_record_tests {
         assert_eq!(result["message"]["content"][0]["truncated"], true);
         assert_eq!(scan_tool_result(&path, "t1").unwrap(), output);
         assert!(scan_tool_result(&path, "missing").is_err());
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn tool_result_lookup_matches_the_exact_id_and_reuses_its_offset() {
+        let path = std::env::temp_dir().join(format!("devdy-toolres-{}.log", uuid::Uuid::new_v4()));
+        let result = |id: &str, text: &str| {
+            json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id,"content":text}]}}).to_string()
+        };
+        // A prefix id ("t1" in "t10"), a mention in assistant text, a block-array
+        // result, a non-UTF-8 line and a CRLF ending must not confuse the lookup.
+        let mention = json!({"type":"assistant","message":{"content":[{"type":"text","text":"tool_result t1"}]}}).to_string();
+        let blocks = json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}]}}).to_string();
+        let mut content = format!("{}\n{}\n", result("t10", "ten"), mention).into_bytes();
+        content.extend_from_slice(b"\xff\xfe tool_result junk\n");
+        content.extend_from_slice(format!("{}\r\n{}\n", result("t1", "one"), blocks).as_bytes());
+        fs::write(&path, &content).unwrap();
+
+        assert_eq!(scan_tool_result(&path, "t1").unwrap(), "one");
+        assert_eq!(scan_tool_result(&path, "t10").unwrap(), "ten");
+        assert_eq!(scan_tool_result(&path, "t2").unwrap(), "a\nb");
+        assert!(scan_tool_result(&path, "t3").is_err());
+        assert!(scan_tool_result(&path, "").is_err());
+        // Served again from the remembered offset.
+        assert_eq!(scan_tool_result(&path, "t1").unwrap(), "one");
+
+        // The log is rewritten: the remembered offset no longer holds the
+        // record, so the lookup falls back to a scan.
+        fs::write(&path, format!("{}\n{}\n", mention, result("t1", "moved"))).unwrap();
+        assert_eq!(scan_tool_result(&path, "t1").unwrap(), "moved");
         fs::remove_file(path).unwrap();
     }
 
