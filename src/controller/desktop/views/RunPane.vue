@@ -389,13 +389,33 @@ function scrollToBottom(): void {
   const el = scroller.value
   if (el) el.scrollTop = el.scrollHeight
 }
+// Several scroll events land per frame; the bottom-pin check reads layout
+// (`scrollHeight`), so it runs once per frame, like the desktop's.
+let scrollFrame = 0
 function onScroll(): void {
-  const el = scroller.value
-  if (!el) return
-  stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 80
-  scrollMemory.schedule()
   selectionTrigger.value = null
+  if (scrollFrame) return
+  scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = 0
+    const el = scroller.value
+    if (!el) return
+    stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+    scrollMemory.schedule()
+  })
 }
+// Follow new output at most once per frame (several entries can land in one).
+let bottomFrame = 0
+function scheduleScrollToBottom(): void {
+  if (bottomFrame) return
+  bottomFrame = requestAnimationFrame(() => {
+    bottomFrame = 0
+    if (stickToBottom.value && !source.jumped.value) scrollToBottom()
+  })
+}
+onBeforeUnmount(() => {
+  cancelAnimationFrame(scrollFrame)
+  cancelAnimationFrame(bottomFrame)
+})
 function loadOlder(): void {
   const el = scroller.value
   if (el) anchor = { height: el.scrollHeight, top: el.scrollTop }
@@ -434,7 +454,7 @@ watch(
     // A window opened mid-log never follows the bottom.
     if (source.jumped.value) return
     if (len > (prev ?? 0) && source.entries.value[len - 1]?.kind === 'user') return pinToBottom()
-    if (stickToBottom.value) void nextTick(scrollToBottom)
+    if (stickToBottom.value) scheduleScrollToBottom()
   },
 )
 // Per-run reading position (the desktop's scroll memory): the run the memory

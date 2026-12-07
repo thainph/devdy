@@ -272,11 +272,28 @@ function scrollToBottom(): void {
   if (el) el.scrollTop = el.scrollHeight
 }
 
+// A touch / trackpad scroll fires several events per frame, and reading
+// `scrollHeight` in each forces a layout mid-scroll. Read once per frame.
+let scrollFrame = 0
 function onScroll(): void {
-  const el = mainEl.value
-  if (!el) return
-  stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 80
-  older.onScroll()
+  if (scrollFrame) return
+  scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = 0
+    const el = mainEl.value
+    if (!el) return
+    stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+    older.onScroll()
+  })
+}
+
+// Follow new output at most once per frame (several entries can land in one).
+let bottomFrame = 0
+function scheduleScrollToBottom(): void {
+  if (bottomFrame) return
+  bottomFrame = requestAnimationFrame(() => {
+    bottomFrame = 0
+    if (shouldAutoScroll()) scrollToBottom()
+  })
 }
 
 const older = useOlderHistory({
@@ -327,11 +344,9 @@ watch(
       return
     }
     if (!shouldAutoScroll()) return
-    // Re-check after Vue patches the stream: the user may start selecting text
-    // after this watcher queued the update but before the DOM flush completes.
-    void nextTick(() => {
-      if (shouldAutoScroll()) scrollToBottom()
-    })
+    // Re-checked in the frame after Vue patches the stream: the user may start
+    // selecting text after this watcher queued the update.
+    scheduleScrollToBottom()
   },
 )
 
@@ -386,6 +401,8 @@ onUnmounted(() => {
   window.removeEventListener('pointerup', onWindowPointerUp)
   window.removeEventListener('pointercancel', onWindowPointerUp)
   resizeObserver?.disconnect()
+  cancelAnimationFrame(scrollFrame)
+  cancelAnimationFrame(bottomFrame)
 })
 </script>
 
