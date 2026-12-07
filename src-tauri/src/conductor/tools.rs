@@ -16,7 +16,6 @@ use crate::runs::RunRegistry;
 
 const DEFAULT_WAIT_MS: u64 = 120_000;
 const MAX_WAIT_MS: u64 = 600_000;
-pub(crate) const POLL_INTERVAL_MS: u64 = 400;
 /// How long a permission request must stay unanswered before a worker is
 /// reported as `awaiting_permission`.
 const AWAITING_PERMISSION_MIN_MS: u64 = 10_000;
@@ -874,13 +873,26 @@ async fn session_wait(
     let started = Instant::now();
     let deadline = started + Duration::from_millis(timeout_ms);
 
+    let notify = state.conductor.run_finished_notify.clone();
     loop {
+        // Pre-arm the notification BEFORE taking the snapshot so that a run
+        // finishing during wait_snapshot isn't dropped — it will be delivered
+        // when we reach the select even if notify_waiters() fired in between.
+        let n = notify.clone();
+        let notified = n.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
         let (done, pending) = wait_snapshot(state, conductor_run_id, &ids).await?;
         if pending.is_empty() || Instant::now() >= deadline {
             let waited_ms = started.elapsed().as_millis() as u64;
             return Ok(build_wait_result(done, pending, waited_ms));
         }
-        tokio::time::sleep(Duration::from_millis(POLL_INTERVAL_MS)).await;
+        // Wake immediately when any run finishes; fall back to 5 s safety poll.
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+            _ = &mut notified => {}
+        }
     }
 }
 

@@ -94,6 +94,9 @@ pub struct TrayState {
     items: Mutex<Vec<TrayItem>>,
     windows: Mutex<Vec<TrayItem>>,
     quit_label: Mutex<String>,
+    /// Last title value sent; `None` = never set (icon-only). Used to skip
+    /// redundant `set_title` calls on every session-update resend.
+    last_title: Mutex<Option<String>>,
 }
 
 impl Default for TrayState {
@@ -102,6 +105,7 @@ impl Default for TrayState {
             items: Mutex::default(),
             windows: Mutex::default(),
             quit_label: Mutex::new("Quit Devdy".into()),
+            last_title: Mutex::new(None),
         }
     }
 }
@@ -305,42 +309,92 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     Ok(())
 }
 
+/// Result of applying a [`TraySpec`] to [`TrayState`].
+struct TrayApplyResult {
+    menu_changed: bool,
+    windows_changed: bool,
+    /// `Some(v)` when the title changed and must be re-sent to the OS tray.
+    title_update: Option<Option<String>>,
+    /// Current items/windows/quit_label (only meaningful when `menu_changed`).
+    items: Vec<TrayItem>,
+    windows: Vec<TrayItem>,
+    quit_label: String,
+}
+
+/// Merge `spec` into the cached [`TrayState`] and report what changed.
+/// Extracted so unit tests can call this without an `AppHandle`.
+fn apply_tray_spec(state: &TrayState, spec: TraySpec) -> Result<TrayApplyResult, String> {
+    let mut windows_changed = false;
+    let mut menu_changed = false;
+    let mut title_update: Option<Option<String>> = None;
+
+    let mut items = state.items.lock().map_err(|e| e.to_string())?;
+    let mut windows = state.windows.lock().map_err(|e| e.to_string())?;
+    let mut quit_label = state.quit_label.lock().map_err(|e| e.to_string())?;
+    if let Some(q) = spec.quit_label.filter(|q| !q.is_empty()) {
+        if *quit_label != q {
+            menu_changed = true;
+            *quit_label = q;
+        }
+    }
+    if let Some(i) = spec.items {
+        if *items != i {
+            menu_changed = true;
+            *items = i;
+        }
+    }
+    if let Some(w) = spec.windows {
+        windows_changed = *windows != w;
+        if windows_changed {
+            menu_changed = true;
+        }
+        *windows = w;
+    }
+    if let Some(title) = spec.title {
+        let new_title = title.as_deref().filter(|t| !t.is_empty()).map(str::to_string);
+        let mut last_title = state.last_title.lock().map_err(|e| e.to_string())?;
+        if *last_title != new_title {
+            *last_title = new_title.clone();
+            title_update = Some(new_title);
+        }
+    }
+    Ok(TrayApplyResult {
+        menu_changed,
+        windows_changed,
+        title_update,
+        items: items.clone(),
+        windows: windows.clone(),
+        quit_label: quit_label.clone(),
+    })
+}
+
 /// Update the part(s) the frontend sent and rebuild the tray menu.
+/// Early-returns without rebuilding the menu (or touching the tray) when
+/// nothing actually changed — the main window resends on every session update.
 #[tauri::command]
 pub fn set_tray_menu<R: Runtime>(app: AppHandle<R>, spec: TraySpec) -> Result<(), String> {
     let Some(state) = app.try_state::<TrayState>() else {
         return Ok(());
     };
-    let mut windows_changed = false;
-    let menu = {
-        let mut items = state.items.lock().map_err(|e| e.to_string())?;
-        let mut windows = state.windows.lock().map_err(|e| e.to_string())?;
-        let mut quit_label = state.quit_label.lock().map_err(|e| e.to_string())?;
-        if let Some(q) = spec.quit_label.filter(|q| !q.is_empty()) {
-            *quit_label = q;
-        }
-        if let Some(i) = spec.items {
-            *items = i;
-        }
-        if let Some(w) = spec.windows {
-            windows_changed = *windows != w;
-            *windows = w;
-        }
-        build_menu(&app, &items, &windows, &quit_label)?
+    let r = apply_tray_spec(&state, spec)?;
+    let menu = if r.menu_changed {
+        Some(build_menu(&app, &r.items, &r.windows, &r.quit_label)?)
+    } else {
+        None
     };
     // The app menu's Window submenu mirrors the window list. Rebuilt only on a
     // real change: the main window resends the tray on every session update.
-    if windows_changed {
+    if r.windows_changed {
         super::app_menu::rebuild(&app)?;
     }
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        tray.set_menu(Some(menu)).map_err(|e| e.to_string())?;
-        // Only touch the title when the frontend actually sent one (outer Some);
-        // an empty string collapses back to icon-only, a non-empty one shows the
-        // badge beside the glyph.
-        if let Some(title) = &spec.title {
-            let title = title.as_deref().filter(|t| !t.is_empty());
-            tray.set_title(title).map_err(|e| e.to_string())?;
+        if let Some(menu) = menu {
+            tray.set_menu(Some(menu)).map_err(|e| e.to_string())?;
+        }
+        // Only touch the title when the frontend actually sent one (outer Some).
+        // Compare with the last value to avoid a redundant syscall every resend.
+        if let Some(new_title) = r.title_update {
+            tray.set_title(new_title.as_deref()).map_err(|e| e.to_string())?;
         }
     }
     Ok(())
@@ -370,6 +424,45 @@ mod tests {
             vec![item("tray:win:calendar"), item("tray:win:session-1")]
         );
         assert!(other_windows(&[item(MAIN_WIN_ID)]).is_empty());
+    }
+
+    fn spec_items(items: Vec<TrayItem>) -> TraySpec {
+        TraySpec { items: Some(items), windows: None, quit_label: None, title: None }
+    }
+
+    fn spec_title(title: Option<&str>) -> TraySpec {
+        TraySpec { items: None, windows: None, quit_label: None, title: Some(title.map(str::to_string)) }
+    }
+
+    #[test]
+    fn dedup_state_detects_changes() {
+        let state = TrayState::default();
+        let items_a = vec![item("tray:win:main")];
+        let items_b = vec![item("tray:win:main"), item("tray:win:calendar")];
+
+        // First update: items change from empty to items_a.
+        let r = apply_tray_spec(&state, spec_items(items_a.clone())).unwrap();
+        assert!(r.menu_changed, "first update must be detected as a change");
+
+        // Second update with the same items: no change.
+        let r2 = apply_tray_spec(&state, spec_items(items_a.clone())).unwrap();
+        assert!(!r2.menu_changed, "identical re-send must not be detected as a change");
+
+        // Third update with different items: change detected.
+        let r3 = apply_tray_spec(&state, spec_items(items_b)).unwrap();
+        assert!(r3.menu_changed, "actually different items must be detected as a change");
+
+        // Title dedup: first send is a change.
+        let rt1 = apply_tray_spec(&state, spec_title(Some("⚠1"))).unwrap();
+        assert!(rt1.title_update.is_some(), "new title must trigger an update");
+
+        // Same title again: no change.
+        let rt2 = apply_tray_spec(&state, spec_title(Some("⚠1"))).unwrap();
+        assert!(rt2.title_update.is_none(), "same title must not be re-sent");
+
+        // Different title: change detected.
+        let rt3 = apply_tray_spec(&state, spec_title(Some("⚠2"))).unwrap();
+        assert!(rt3.title_update.is_some(), "changed title must trigger an update");
     }
 
     #[test]

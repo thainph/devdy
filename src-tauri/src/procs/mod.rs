@@ -25,6 +25,10 @@ use tauri::{AppHandle, Emitter, Manager};
 const RELEASE_GRACE: Duration = Duration::from_secs(3);
 /// Background sampling period.
 pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
+/// When only infra (non-Run) processes are tracked, run ps this often instead.
+/// Translate/SlackTranslate sidecars still need to be watched for exit, but not
+/// at 5 s — 60 s is plenty.
+const INFRA_SAMPLE_INTERVAL: Duration = Duration::from_secs(60);
 /// Number of aggregate CPU/RSS samples kept for sparkline history.
 pub const HISTORY_SAMPLES: usize = 12;
 
@@ -394,6 +398,13 @@ impl ProcTracker {
         Some((counts, changed))
     }
 
+    /// True when every tracked entry is infrastructure (non-Run). Used to slow
+    /// down the ps poll interval when no user sessions are running.
+    fn all_infra(&self) -> bool {
+        let inner = self.lock();
+        !inner.entries.is_empty() && inner.entries.values().all(|e| e.kind.is_infra())
+    }
+
     pub fn counts(&self) -> Counts {
         let inner = self.lock();
         counts_of(&inner, Instant::now())
@@ -731,6 +742,11 @@ pub fn start_sampler<R: tauri::Runtime>(app: AppHandle<R>, tracker: ProcTracker)
         let kick = tracker.lock().kick.clone();
         let mut tick = tokio::time::interval(SAMPLE_INTERVAL);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Track when we last sampled an infra-only snapshot so we can slow down
+        // the ps poll rate when no user sessions are running.
+        let mut last_infra_sample = tokio::time::Instant::now()
+            .checked_sub(INFRA_SAMPLE_INTERVAL)
+            .unwrap_or_else(tokio::time::Instant::now);
         loop {
             tokio::select! {
                 _ = tick.tick() => {}
@@ -750,6 +766,11 @@ pub fn start_sampler<R: tauri::Runtime>(app: AppHandle<R>, tracker: ProcTracker)
                 }
                 continue;
             }
+            // Only infra processes (translate sidecars, ssh-agents, probes):
+            // skip the expensive ps scan unless INFRA_SAMPLE_INTERVAL has passed.
+            if tracker.all_infra() && last_infra_sample.elapsed() < INFRA_SAMPLE_INTERVAL {
+                continue;
+            }
             let rows = tokio::task::spawn_blocking(ps::snapshot)
                 .await
                 .ok()
@@ -763,6 +784,9 @@ pub fn start_sampler<R: tauri::Runtime>(app: AppHandle<R>, tracker: ProcTracker)
                 if let Some(hist) = app.try_state::<ProcHistorySamples>() {
                     let (cpu, rss_kb) = history_totals(&tracker.view());
                     hist.push(cpu, rss_kb);
+                }
+                if tracker.all_infra() {
+                    last_infra_sample = tokio::time::Instant::now();
                 }
             }
         }
