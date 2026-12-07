@@ -96,12 +96,9 @@ function splitLines(s: string): string[] {
 }
 
 // `diffStats` runs synchronously for every Edit header and every changed file
-// of a session, so its exact count is bounded far below `MAX_CELLS`: Myers
-// gets `STATS_BUDGET` steps (plenty for any edit that changes a few hundred
-// lines), then the rolling LCS rows up to `STATS_DP_CELLS`; past both it falls
-// back to an approximate count (see `approxLcs`).
+// of a session. Myers gets `STATS_BUDGET` steps — plenty for any edit that
+// changes a few hundred lines — before the exact rolling LCS rows take over.
 const STATS_BUDGET = 1_000_000
-const STATS_DP_CELLS = 250_000
 
 /**
  * Edit distance (insertions + deletions) between `a[lo..hiA)` and
@@ -151,33 +148,14 @@ function rollingLcs(a: string[], b: string[], lo: number, hiA: number, hiB: numb
 }
 
 /**
- * Upper bound of the LCS length: the lines both sides share, ignoring order.
- * Linear, so a pathological edit still gets a badge — one that can only
- * under-count the change, never invent one.
- */
-function approxLcs(a: string[], b: string[], lo: number, hiA: number, hiB: number): number {
-  const counts = new Map<string, number>()
-  for (let i = lo; i < hiA; i++) counts.set(a[i], (counts.get(a[i]) ?? 0) + 1)
-  let shared = 0
-  for (let j = lo; j < hiB; j++) {
-    const c = counts.get(b[j])
-    if (c) {
-      shared++
-      counts.set(b[j], c - 1)
-    }
-  }
-  return shared
-}
-
-/**
  * Just the +added / −removed counts `computeDiff` would report, without
  * building rows. Every LCS alignment has the same length, so the counts are
  * `n − L` / `m − L`; the common head and tail are always part of an LCS, so
  * they are trimmed first (an Edit's old/new strings mostly share both). L of
  * the middle comes from Myers' O(ND) walk — near-linear for a typical edit —
- * else two rolling rows; both are exact. Only a huge, mostly rewritten middle
- * gets an approximate count. Same `MAX_CELLS` cap as `computeDiff`, so a
- * header badge matches the diff it summarizes.
+ * else (a large, mostly rewritten middle) two rolling rows; both are exact.
+ * Same `MAX_CELLS` cap as `computeDiff`, so a header badge matches the diff it
+ * summarizes.
  */
 export function diffStats(before: string, after: string): { added: number; removed: number } {
   const a = splitLines(before)
@@ -197,9 +175,7 @@ export function diffStats(before: string, after: string): { added: number; remov
   if (hiA === lo || hiB === lo) mid = 0
   else {
     const d = myersDistance(a, b, lo, hiA, hiB, STATS_BUDGET)
-    if (d >= 0) mid = (hiA - lo + (hiB - lo) - d) / 2
-    else if ((hiA - lo) * (hiB - lo) <= STATS_DP_CELLS) mid = rollingLcs(a, b, lo, hiA, hiB)
-    else mid = approxLcs(a, b, lo, hiA, hiB)
+    mid = d >= 0 ? (hiA - lo + (hiB - lo) - d) / 2 : rollingLcs(a, b, lo, hiA, hiB)
   }
   const lcs = lo + (n - hiA) + mid
   return { added: m - lcs, removed: n - lcs }
