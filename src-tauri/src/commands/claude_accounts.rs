@@ -204,6 +204,8 @@ pub async fn rename_claude_account(
 
 #[tauri::command]
 pub async fn delete_claude_account(db: State<'_, Db>, id: String) -> Result<(), String> {
+    // Warm sidecars run on the account they started with (see runs::warm).
+    crate::runs::warm::release_all();
     let _sync = crate::sync_freeze::shared().await?;
     delete_claude_account_inner(db.inner(), &id).await
 }
@@ -251,6 +253,8 @@ pub async fn delete_claude_account_inner(db: &Db, id: &str) -> Result<(), String
 
 #[tauri::command]
 pub async fn set_default_claude_account(db: State<'_, Db>, id: String) -> Result<(), String> {
+    // Warm sidecars run on the account they started with (see runs::warm).
+    crate::runs::warm::release_all();
     let _sync = crate::sync_freeze::shared().await?;
     set_default_claude_account_inner(db.inner(), &id).await
 }
@@ -287,6 +291,8 @@ pub async fn set_project_claude_account(
     project_id: String,
     account_id: Option<String>,
 ) -> Result<(), String> {
+    // Warm sidecars run on the account they started with (see runs::warm).
+    crate::runs::warm::release_all();
     let _sync = crate::sync_freeze::shared().await?;
     set_project_account(db.inner(), &project_id, account_id.as_deref()).await
 }
@@ -396,6 +402,8 @@ pub async fn login_claude_account(
     db: State<'_, Db>,
     id: String,
 ) -> Result<ClaudeValidation, String> {
+    // Warm sidecars run on the account they started with (see runs::warm).
+    crate::runs::warm::release_all();
     let account = fetch_account(db.inner(), &id).await?;
     std::fs::create_dir_all(&account.config_dir).map_err(|e| e.to_string())?;
     let claude_bin = load_claude_path(db.inner()).await?;

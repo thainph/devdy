@@ -13,6 +13,7 @@ pub mod sidecar;
 pub mod ssh_access;
 pub mod stdin_writer;
 pub mod usage_cost;
+pub mod warm;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -203,14 +204,22 @@ pub enum TurnEnd {
 
 /// Unregister spawn `generation` of `run_id` (dropping its handles) and say how
 /// its turn ended. Never removes the handles of a newer spawn.
+#[cfg(test)]
 pub fn end_turn(reg: &mut HashMap<String, RunHandles>, run_id: &str, generation: u64) -> TurnEnd {
+    take_turn(reg, run_id, generation).0
+}
+
+/// [`end_turn`] that hands the removed handles back (a finished turn whose
+/// process is kept warm) instead of dropping them.
+pub fn take_turn(
+    reg: &mut HashMap<String, RunHandles>,
+    run_id: &str,
+    generation: u64,
+) -> (TurnEnd, Option<RunHandles>) {
     match reg.get(run_id).map(|h| h.generation) {
-        None => TurnEnd::Cancelled,
-        Some(g) if g == generation => {
-            reg.remove(run_id);
-            TurnEnd::Finished
-        }
-        Some(_) => TurnEnd::Superseded,
+        None => (TurnEnd::Cancelled, None),
+        Some(g) if g == generation => (TurnEnd::Finished, reg.remove(run_id)),
+        Some(_) => (TurnEnd::Superseded, None),
     }
 }
 

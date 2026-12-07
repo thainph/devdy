@@ -103,7 +103,16 @@ pub fn request_quit(app: &AppHandle) -> bool {
     });
     // Only user work warrants a question: live runs, and whatever runs (or a
     // previous session) left behind. App plumbing is always stopped silently.
-    let entries: Vec<BgEntry> = snap.entries.into_iter().filter(|e| !e.infra).collect();
+    // A run's idle warm process (its turn is over) is not work to ask about.
+    let entries: Vec<BgEntry> = snap
+        .entries
+        .into_iter()
+        .filter(|e| !e.infra)
+        .filter(|e| {
+            !(e.state == ProcState::Active
+                && e.run_id.as_deref().is_some_and(crate::runs::warm::is_warm))
+        })
+        .collect();
     let count = |state: ProcState| entries.iter().filter(|e| e.state == state).count();
     let counts = Counts {
         active: count(ProcState::Active).max(live_runs),
@@ -240,6 +249,8 @@ pub fn on_exit(app: &AppHandle) {
 /// Slack / Focus AI sessions, so no `claude` / `codex` process lingers
 /// burning API tokens. Idempotent; also run on `RunEvent::Exit`.
 pub fn stop_app_sidecars(app: &AppHandle) {
+    // Idle processes kept warm between turns (not in the registry).
+    crate::runs::warm::kill_all();
     let registry = app.state::<RunRegistry>().inner().clone();
     tauri::async_runtime::block_on(async move {
         let mut reg = registry.lock().await;

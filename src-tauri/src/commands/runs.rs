@@ -411,15 +411,15 @@ pub(crate) async fn start_run_inner(
         if claude_path != "claude" && !claude_path.trim().is_empty() {
             cmd.env("DEVDY_CLAUDE_PATH", &claude_path);
         }
-        cmd.env(
-            "DEVDY_USAGE_CAPTURE_MODE",
-            claude_usage_capture_mode(db, claude_account.as_ref().map(|a| a.id.as_str())).await,
-        );
+        let usage_capture_mode =
+            claude_usage_capture_mode(db, claude_account.as_ref().map(|a| a.id.as_str())).await;
+        cmd.env("DEVDY_USAGE_CAPTURE_MODE", usage_capture_mode);
         cmd.env("DEVDY_USAGE_POLL_MS", "60000");
         // Stream text/thinking deltas so the chat renders as the model writes.
         cmd.env("DEVDY_PARTIAL_MESSAGES", "1");
         // "Only use Devdy-managed MCP servers": the sidecar sets strictMcpConfig.
-        if crate::commands::mcp::strict_mcp_config_enabled(db).await {
+        let strict_mcp = crate::commands::mcp::strict_mcp_config_enabled(db).await;
+        if strict_mcp {
             cmd.env("DEVDY_STRICT_MCP", "1");
         }
         if let Some(m) = &model {
@@ -449,6 +449,41 @@ pub(crate) async fn start_run_inner(
             conductor_token.is_some(),
         )
         .await?;
+        // GĐ6 (AC1): describe the project's pre-wired git account(s) to Claude
+        // via an appended system prompt. `None` when nothing is linked → no
+        // field is added and the run behaves exactly as before (AC6). Never
+        // contains a token — label/username/host metadata only.
+        let account_context = crate::runs::broker::token::build_account_context(
+            &db_pool,
+            &project_id,
+            Some(&payload.run_id),
+        )
+        .await;
+        // What a follow-up must match to reuse this process once the turn ends.
+        let warm_key = warm_key_for(
+            &app,
+            db,
+            &WarmInputs {
+                engine: "claude",
+                model: model.as_deref(),
+                permission_mode: &permission_mode,
+                claude_account: claude_account.as_ref(),
+                run_cwd: &run_cwd,
+                node_bin: &node_bin,
+                sidecar_script: &sidecar_script,
+                engine_path: custom_engine_path(&claude_path, "claude"),
+                mcp: &mcp,
+                framing: extra_system_prompt.as_deref(),
+                account_context: account_context.as_deref(),
+                conductor: conductor_token.is_some(),
+                conductor_tools_allowed: auto_allow_conductor_tools,
+                strict_mcp,
+                usage_capture_mode,
+            },
+            &payload.run_id,
+            &project_id,
+        )
+        .await;
 
         let mut child = cmd
             .spawn()
@@ -466,17 +501,6 @@ pub(crate) async fn start_run_inner(
         // Build the first turn (queued below, once the run is registered).
         let mut first_line: Option<String> = None;
         if input.is_some() {
-            // GĐ6 (AC1): describe the project's pre-wired git account(s) to Claude
-            // via an appended system prompt. `None` when nothing is linked → no
-            // field is added and the run behaves exactly as before (AC6). Never
-            // contains a token — label/username/host metadata only.
-            let account_context =
-                crate::runs::broker::token::build_account_context(
-                &db_pool,
-                &project_id,
-                Some(&payload.run_id),
-            )
-            .await;
             let mut options = serde_json::json!({
                 "cwd": run_cwd,
                 "permissionMode": sdk_permission_mode(&permission_mode),
@@ -549,6 +573,9 @@ pub(crate) async fn start_run_inner(
             return Ok(());
         }
 
+        if let Some(key) = warm_key {
+            crate::runs::warm::set_spawn_key(generation, key);
+        }
         tokio::spawn(drain_sidecar(
             app,
             run_id,
@@ -614,6 +641,34 @@ pub(crate) async fn start_run_inner(
     if let Some(extra) = &extra_system_prompt {
         cmd.env("DEVDY_CODEX_DEVELOPER_INSTRUCTIONS", extra);
     }
+    let account_context =
+        crate::runs::broker::token::build_account_context(&db_pool, &project_id, Some(&payload.run_id))
+            .await;
+    // What a follow-up must match to reuse this process once the turn ends.
+    let warm_key = warm_key_for(
+        &app,
+        db,
+        &WarmInputs {
+            engine: "codex",
+            model: model.as_deref(),
+            permission_mode: &permission_mode,
+            claude_account: None,
+            run_cwd: &run_cwd,
+            node_bin: &node_bin,
+            sidecar_script: &sidecar_script,
+            engine_path: custom_engine_path(&codex_path, "codex"),
+            mcp: &codex_mcp,
+            framing: extra_system_prompt.as_deref(),
+            account_context: account_context.as_deref(),
+            conductor: conductor_token.is_some(),
+            conductor_tools_allowed: false,
+            strict_mcp: false,
+            usage_capture_mode: "",
+        },
+        &payload.run_id,
+        &project_id,
+    )
+    .await;
     cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -635,13 +690,6 @@ pub(crate) async fn start_run_inner(
     // Build the first turn (queued below, once the run is registered).
     let mut first_line: Option<String> = None;
     if input.is_some() {
-        let account_context =
-            crate::runs::broker::token::build_account_context(
-                &db_pool,
-                &project_id,
-                Some(&payload.run_id),
-            )
-            .await;
         let prompt_text = account_context
             .as_ref()
             .map(|ctx| format!("{ctx}\n\nUser request:\n{prompt}"))
@@ -704,6 +752,9 @@ pub(crate) async fn start_run_inner(
         return Ok(());
     }
 
+    if let Some(key) = warm_key {
+        crate::runs::warm::set_spawn_key(generation, key);
+    }
     tokio::spawn(drain_sidecar(
         app,
         run_id,
@@ -1019,11 +1070,40 @@ async fn wire_broker(
             project_id: Some(project_id.to_string()),
         },
     );
+    wire_broker_env(app, db, cmd, &sock_path, run_id, project_id, project_path).await?;
 
+    // ssh-transparent-connect: wire per-run transparent SSH for this project's
+    // mapped VPS servers. No mapping → Ok(None) (no env set, no agent — AC-305).
+    // The shim dir is already on PATH (prepend_shim_path above), so the ssh/scp
+    // shims resolve; prepare_ssh_access only adds DEVDY_SSH_CONFIG + SSH_AUTH_SOCK.
+    // Fail-soft: a genuine setup error degrades to no-ssh rather than aborting.
+    let ssh_access = match ssh_access::prepare_ssh_access(app, db, cmd, run_id, project_id).await {
+        Ok(guard) => guard,
+        Err(e) => {
+            eprintln!("devdy: transparent ssh setup failed (run continues without it): {e}");
+            None
+        }
+    };
+
+    Ok((guard, ssh_access))
+}
+
+/// The env half of [`wire_broker`]: shims, broker socket, git / commit identity,
+/// AWS / Azure / gh / glab isolation. No side effect beyond the env (and the
+/// shared sandbox dirs), so it also feeds [`broker_env_fingerprint`].
+async fn wire_broker_env(
+    app: &AppHandle,
+    db: &Db,
+    cmd: &mut Command,
+    sock_path: &Path,
+    run_id: &str,
+    project_id: &str,
+    project_path: &str,
+) -> Result<(), String> {
     // Shim dir goes FIRST on PATH (after augment_command_path has run).
     let shim_dir = resolve_shim_dir(app)?;
     prepend_shim_path(cmd, &shim_dir);
-    cmd.env("DEVDY_BROKER_SOCK", &sock_path);
+    cmd.env("DEVDY_BROKER_SOCK", sock_path);
     cmd.env("DEVDY_PROJECT_ID", project_id);
     // Fallback working directory for the sidecar: if `process.cwd()` throws
     // (e.g. EPERM on macOS when the project folder is TCC-protected / on a
@@ -1052,21 +1132,133 @@ async fn wire_broker(
     // gh / glab: a real binary reached around the shim (e.g. a login shell that
     // reorders PATH) must not find the user's own login.
     wire_git_cli_config(app, cmd);
+    Ok(())
+}
 
-    // ssh-transparent-connect: wire per-run transparent SSH for this project's
-    // mapped VPS servers. No mapping → Ok(None) (no env set, no agent — AC-305).
-    // The shim dir is already on PATH (prepend_shim_path above), so the ssh/scp
-    // shims resolve; prepare_ssh_access only adds DEVDY_SSH_CONFIG + SSH_AUTH_SOCK.
-    // Fail-soft: a genuine setup error degrades to no-ssh rather than aborting.
-    let ssh_access = match ssh_access::prepare_ssh_access(app, db, cmd, run_id, project_id).await {
-        Ok(guard) => guard,
-        Err(e) => {
-            eprintln!("devdy: transparent ssh setup failed (run continues without it): {e}");
-            None
-        }
-    };
+/// The env a run's sidecar gets from [`wire_broker_env`] (plus the PATH and MCP
+/// timeout every run gets), as one comparable string: a warm process is only
+/// reused while it would be wired the same way (commit identity, AWS account…).
+async fn broker_env_fingerprint(
+    app: &AppHandle,
+    db: &Db,
+    run_id: &str,
+    project_id: &str,
+    project_path: &str,
+) -> Result<String, String> {
+    let sock_path = app
+        .try_state::<BrokerHandle>()
+        .ok_or_else(|| "credential broker not initialized".to_string())?
+        .path
+        .clone();
+    let mut cmd = Command::new("devdy-warm-key");
+    augment_command_path(&mut cmd);
+    apply_mcp_tool_timeout(&mut cmd);
+    wire_broker_env(app, db, &mut cmd, &sock_path, run_id, project_id, project_path).await?;
+    Ok(env_fingerprint(&cmd))
+}
 
-    Ok((guard, ssh_access))
+/// A command's env overrides, sorted, one `KEY=value` (or `KEY` for a removal)
+/// per line.
+fn env_fingerprint(cmd: &Command) -> String {
+    let mut vars: Vec<String> = cmd
+        .as_std()
+        .get_envs()
+        .map(|(k, v)| match v {
+            Some(v) => format!("{}={}", k.to_string_lossy(), v.to_string_lossy()),
+            None => k.to_string_lossy().into_owned(),
+        })
+        .collect();
+    vars.sort();
+    vars.join("\n")
+}
+
+/// A configured engine binary as the run uses it: "" for the default.
+fn custom_engine_path<'a>(configured: &'a str, default: &str) -> &'a str {
+    let p = configured.trim();
+    if p == default || p.is_empty() {
+        ""
+    } else {
+        configured
+    }
+}
+
+/// What a run's sidecar process is configured with, beyond its broker env: a
+/// follow-up reuses a warm process (see `runs::warm`) only when every one of
+/// these is unchanged. Built the same way on start and resume so the two compare.
+struct WarmInputs<'a> {
+    engine: &'a str,
+    model: Option<&'a str>,
+    permission_mode: &'a str,
+    claude_account: Option<&'a crate::commands::claude_accounts::ClaudeRuntimeAccount>,
+    run_cwd: &'a str,
+    node_bin: &'a str,
+    sidecar_script: &'a Path,
+    /// The configured claude / codex binary ("" = bundled / on PATH).
+    engine_path: &'a str,
+    mcp: &'a serde_json::Value,
+    /// Conductor framing / worker instruction.
+    framing: Option<&'a str>,
+    /// Git account context (an appended system prompt / first-prompt prefix).
+    account_context: Option<&'a str>,
+    conductor: bool,
+    conductor_tools_allowed: bool,
+    strict_mcp: bool,
+    usage_capture_mode: &'a str,
+}
+
+fn warm_key_of(i: &WarmInputs<'_>, broker_env: String, context: String) -> crate::runs::warm::WarmKey {
+    crate::runs::warm::WarmKey::new()
+        .with("engine", i.engine)
+        .with_opt("model", i.model)
+        .with("permission_mode", i.permission_mode)
+        .with_opt("claude_account", i.claude_account.map(|a| a.id.as_str()))
+        .with_opt("claude_config_dir", i.claude_account.map(|a| a.config_dir.as_str()))
+        .with("cwd", i.run_cwd)
+        .with("node", i.node_bin)
+        .with("sidecar", i.sidecar_script.to_string_lossy())
+        .with("engine_path", i.engine_path)
+        .with("mcp", i.mcp.to_string())
+        .with_opt("framing", i.framing)
+        .with_opt("account_context", i.account_context)
+        .with("conductor", i.conductor.to_string())
+        .with("conductor_tools_allowed", i.conductor_tools_allowed.to_string())
+        .with("strict_mcp", i.strict_mcp.to_string())
+        .with("usage_capture_mode", i.usage_capture_mode)
+        .with("broker_env", broker_env)
+        .with("context_files", context)
+}
+
+/// [`warm_key_of`] plus the parts read from outside: the broker env and the
+/// rule / skill / settings files the engine loads at start. None when either
+/// can't be read (the process is then simply never reused).
+async fn warm_key_for(
+    app: &AppHandle,
+    db: &Db,
+    inputs: &WarmInputs<'_>,
+    run_id: &str,
+    project_id: &str,
+) -> Option<crate::runs::warm::WarmKey> {
+    let broker_env = broker_env_fingerprint(app, db, run_id, project_id, inputs.run_cwd)
+        .await
+        .ok()?;
+    let mut homes: Vec<PathBuf> = Vec::new();
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        homes.push(home.join(".claude"));
+        homes.push(home.join(".codex"));
+    }
+    if let Some(dir) = inputs.claude_account.map(|a| PathBuf::from(&a.config_dir)) {
+        homes.push(dir);
+    }
+    if let Some(dir) = std::env::var_os("CODEX_HOME") {
+        homes.push(PathBuf::from(dir));
+    }
+    let cwd = PathBuf::from(inputs.run_cwd);
+    let context = tokio::task::spawn_blocking(move || {
+        crate::runs::warm::context_fingerprint(&cwd, &homes)
+    })
+    .await
+    .ok()?;
+    Some(warm_key_of(inputs, broker_env, context))
 }
 
 /// A session whose worktree was deleted can't start or resume (its checkout and
@@ -1340,6 +1532,8 @@ pub(crate) async fn stop_local_sidecar(registry: &RunRegistry, run_id: &str) -> 
         }
         handle
     };
+    // Not live, but its finished turn's process may still be warm: let it go.
+    crate::runs::warm::release(run_id);
     let Some(mut handles) = handle else { return false };
     // Its open prompts die with it. Cleared here, not left to its drain: a
     // resume may register the next turn first, and that drain then leaves the
@@ -3533,6 +3727,8 @@ async fn delete_single_run(
             return Err("Run is still active — cancel it before deleting".to_string());
         }
     }
+    // A warm process of a finished turn goes with the run.
+    crate::runs::warm::release(run_id);
 
     let row = sqlx::query(
         "SELECT r.status, r.input_path, r.project_id, r.session_id, r.engine, r.transcript_path, p.path as project_path,
@@ -3914,6 +4110,8 @@ pub async fn set_run_claude_account_inner(
     account_id: Option<String>,
 ) -> Result<(), String> {
     use sqlx::Row;
+    // A warm process runs on the previous account's credentials.
+    crate::runs::warm::release(&run_id);
 
     let account_id = account_id.and_then(|v| {
         let v = v.trim().to_string();
@@ -4422,6 +4620,102 @@ pub(crate) async fn resume_run_with(
     } else {
         resolve_sidecar(&app, &node_path, &sidecar_path)?
     };
+
+    // The process config, resolved once for both the warm check and the spawn.
+    // Re-inject the project's MCP servers on resume: a resumed run spawns a
+    // FRESH sidecar/query whose first prompt arrives via send_user_message
+    // WITHOUT options, so (unlike start_run) MCP would otherwise be lost. A
+    // resumed conductor keeps its `session_*` control tools: its session
+    // (restored on startup for pre-restart sessions) is still registered.
+    let is_conductor = conductor_launch.is_some();
+    let (run_mcp, _skipped) = assemble_run_mcp(
+        &app,
+        db.inner(),
+        &engine,
+        &node_bin,
+        &project_id,
+        &run_cwd,
+        &run_id,
+        is_conductor,
+    )
+    .await?;
+    let (usage_capture_mode, strict_mcp) = if engine == "claude" {
+        (
+            claude_usage_capture_mode(db.inner(), claude_account.as_ref().map(|a| a.id.as_str())).await,
+            crate::commands::mcp::strict_mcp_config_enabled(db.inner()).await,
+        )
+    } else {
+        ("", false)
+    };
+    let account_context =
+        crate::runs::broker::token::build_account_context(db.inner(), &project_id, Some(&run_id)).await;
+    let warm_key = warm_key_for(
+        &app,
+        db.inner(),
+        &WarmInputs {
+            engine: &engine,
+            model: model.as_deref(),
+            permission_mode: &permission_mode,
+            claude_account: claude_account.as_ref(),
+            run_cwd: &run_cwd,
+            node_bin: &node_bin,
+            sidecar_script: &sidecar_script,
+            engine_path: if engine == "codex" {
+                custom_engine_path(&codex_path, "codex")
+            } else {
+                custom_engine_path(&claude_path, "claude")
+            },
+            mcp: &run_mcp,
+            framing: framing.as_deref(),
+            account_context: account_context.as_deref(),
+            conductor: is_conductor,
+            conductor_tools_allowed: engine == "claude"
+                && is_conductor
+                && permission_mode != "bypassPermissions",
+            strict_mcp,
+            usage_capture_mode,
+        },
+        &run_id,
+        &project_id,
+    )
+    .await;
+
+    // The run's previous turn may have left its process warm (see `runs::warm`):
+    // with the very same config and session, the follow-up runs on it instead of
+    // a cold start. Anything else releases it first.
+    if let (true, Some(key)) = (transcript_available, warm_key.as_ref()) {
+        if let Some(lent) = crate::runs::warm::borrow(&run_id, key, Some(&session_id)).await {
+            let generation = crate::runs::next_generation();
+            let mut handles = lent.handles;
+            handles.generation = generation;
+            let mark = async {
+                sqlx::query(&mark_running)
+                    .bind(&model)
+                    .bind(&started_at)
+                    .bind(&started_at)
+                    .bind(&run_id)
+                    .execute(db.inner())
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| {
+                        (r.rows_affected() > 0)
+                            .then_some(())
+                            .ok_or_else(|| "Run is already active".to_string())
+                    })
+            };
+            let registered =
+                register_spawned(db.inner(), registry.inner(), claim, &run_id, handles, mark).await;
+            // Its drain starts the new turn, or (not registered: the process
+            // was killed) just sees it out.
+            let _ = lent.go.send(matches!(registered, Ok(true)).then_some(generation));
+            if stamp_activity {
+                crate::remote::live_lists::emit_runs_changed(&app);
+            }
+            return registered.map(|_| ());
+        }
+    }
+    crate::runs::warm::release(&run_id);
+
     let mut cmd = Command::new(&node_bin);
     cmd.current_dir(&run_cwd).arg(&sidecar_script);
     if transcript_available {
@@ -4450,22 +4744,9 @@ pub(crate) async fn resume_run_with(
         if let Some(m) = &model {
             cmd.env("DEVDY_CODEX_MODEL", m);
         }
-        // Re-inject the project's MCP servers on resume: a resumed run spawns a
-        // FRESH sidecar/query whose first prompt arrives via send_user_message
-        // WITHOUT options, so (unlike start_run) MCP would otherwise be lost.
-        let (codex_mcp, _skipped) = assemble_run_mcp(
-            &app,
-            db.inner(),
-            "codex",
-            &node_bin,
-            &project_id,
-            &run_cwd,
-            &run_id,
-            conductor_launch.is_some(),
-        )
-        .await?;
-        if !codex_mcp.is_null() {
-            cmd.env("DEVDY_CODEX_MCP", codex_mcp.to_string());
+        // MCP servers re-injected on resume (resolved above).
+        if !run_mcp.is_null() {
+            cmd.env("DEVDY_CODEX_MCP", run_mcp.to_string());
         }
         // Codex ignores developerInstructions on thread/resume (verified against a
         // real Codex), so a thread never started with this framing (e.g. a legacy
@@ -4490,35 +4771,19 @@ pub(crate) async fn resume_run_with(
         if claude_path != "claude" && !claude_path.trim().is_empty() {
             cmd.env("DEVDY_CLAUDE_PATH", &claude_path);
         }
-        cmd.env(
-            "DEVDY_USAGE_CAPTURE_MODE",
-            claude_usage_capture_mode(db.inner(), claude_account.as_ref().map(|a| a.id.as_str())).await,
-        );
+        cmd.env("DEVDY_USAGE_CAPTURE_MODE", usage_capture_mode);
         cmd.env("DEVDY_USAGE_POLL_MS", "60000");
         cmd.env("DEVDY_PARTIAL_MESSAGES", "1");
-        if crate::commands::mcp::strict_mcp_config_enabled(db.inner()).await {
+        if strict_mcp {
             cmd.env("DEVDY_STRICT_MCP", "1");
         }
         if let Some(m) = &model {
             cmd.env("DEVDY_MODEL", m);
         }
-        // Re-inject MCP on resume (see the Codex branch above). The sidecar reads
+        // Re-inject MCP on resume (resolved above). The sidecar reads
         // DEVDY_MCP_SERVERS as a fallback when the first prompt carries no options.
-        // A resumed conductor keeps its `session_*` control tools: its session
-        // (restored on startup for pre-restart sessions) is still registered.
-        let (mcp, _skipped) = assemble_run_mcp(
-            &app,
-            db.inner(),
-            "claude",
-            &node_bin,
-            &project_id,
-            &run_cwd,
-            &run_id,
-            conductor_launch.is_some(),
-        )
-        .await?;
-        if !mcp.is_null() {
-            cmd.env("DEVDY_MCP_SERVERS", mcp.to_string());
+        if !run_mcp.is_null() {
+            cmd.env("DEVDY_MCP_SERVERS", run_mcp.to_string());
         }
         // Sidecar fallbacks for a resumed first prompt that carries no options:
         // the Claude SDK does not persist an appended system prompt, so the
@@ -4624,6 +4889,9 @@ pub(crate) async fn resume_run_with(
     let db_pool = db.inner().clone();
     let registry_arc = registry.inner().clone();
 
+    if let Some(key) = warm_key {
+        crate::runs::warm::set_spawn_key(generation, key);
+    }
     tokio::spawn(drain_sidecar(
         app,
         run_id.clone(),
@@ -5607,5 +5875,91 @@ mod bash_record_tests {
         let wide = "é".repeat(50);
         let capped = cap_middle(&wide, 5);
         assert!(capped.contains("bytes omitted"));
+    }
+}
+
+#[cfg(test)]
+mod warm_key_tests {
+    use super::*;
+    use crate::commands::claude_accounts::ClaudeRuntimeAccount;
+
+    fn account(id: &str, dir: &str) -> ClaudeRuntimeAccount {
+        ClaudeRuntimeAccount { id: id.into(), label: id.into(), config_dir: dir.into() }
+    }
+
+    /// One input changed at a time must change the key; an identical config
+    /// (start vs resume built separately) must not.
+    #[test]
+    fn every_input_takes_part_in_the_reuse_decision() {
+        let acct = account("a1", "/cfg/a1");
+        let other_acct = account("a2", "/cfg/a2");
+        let same_id_other_dir = account("a1", "/cfg/elsewhere");
+        let mcp = serde_json::json!({ "devdy": { "command": "node" } });
+        let other_mcp = serde_json::json!({ "devdy": { "command": "node" }, "x": {} });
+        let script = PathBuf::from("/app/sidecar/index.mjs");
+        let other_script = PathBuf::from("/app/sidecar-codex/index.mjs");
+        let base = || WarmInputs {
+            engine: "claude",
+            model: Some("claude-opus"),
+            permission_mode: "default",
+            claude_account: Some(&acct),
+            run_cwd: "/p",
+            node_bin: "/usr/bin/node",
+            sidecar_script: &script,
+            engine_path: "",
+            mcp: &mcp,
+            framing: Some("framing"),
+            account_context: None,
+            conductor: true,
+            conductor_tools_allowed: true,
+            strict_mcp: false,
+            usage_capture_mode: "normal",
+        };
+        let key = |i: &WarmInputs<'_>| warm_key_of(i, "ENV=1".into(), "ctx".into());
+        let reference = key(&base());
+        assert_eq!(reference, key(&base()));
+
+        let variants: Vec<(&str, WarmInputs<'_>)> = vec![
+            ("engine", WarmInputs { engine: "codex", ..base() }),
+            ("model", WarmInputs { model: Some("claude-sonnet"), ..base() }),
+            ("model unset", WarmInputs { model: None, ..base() }),
+            ("permission", WarmInputs { permission_mode: "acceptEdits", ..base() }),
+            ("account", WarmInputs { claude_account: Some(&other_acct), ..base() }),
+            ("account dir", WarmInputs { claude_account: Some(&same_id_other_dir), ..base() }),
+            ("no account", WarmInputs { claude_account: None, ..base() }),
+            ("cwd", WarmInputs { run_cwd: "/p/worktree", ..base() }),
+            ("node", WarmInputs { node_bin: "/opt/node", ..base() }),
+            ("sidecar", WarmInputs { sidecar_script: &other_script, ..base() }),
+            ("engine path", WarmInputs { engine_path: "/opt/claude", ..base() }),
+            ("mcp", WarmInputs { mcp: &other_mcp, ..base() }),
+            ("framing", WarmInputs { framing: Some("other"), ..base() }),
+            ("no framing", WarmInputs { framing: None, ..base() }),
+            ("account context", WarmInputs { account_context: Some("git: x"), ..base() }),
+            ("conductor", WarmInputs { conductor: false, ..base() }),
+            ("conductor tools", WarmInputs { conductor_tools_allowed: false, ..base() }),
+            ("strict mcp", WarmInputs { strict_mcp: true, ..base() }),
+            ("usage mode", WarmInputs { usage_capture_mode: "warning", ..base() }),
+        ];
+        for (what, inputs) in variants {
+            assert_ne!(reference, key(&inputs), "{what} must take part");
+        }
+        assert_ne!(reference, warm_key_of(&base(), "ENV=2".into(), "ctx".into()), "broker env");
+        assert_ne!(reference, warm_key_of(&base(), "ENV=1".into(), "ctx2".into()), "context files");
+    }
+
+    #[test]
+    fn engine_paths_and_env_fingerprints_compare_as_used() {
+        assert_eq!(custom_engine_path("claude", "claude"), "");
+        assert_eq!(custom_engine_path("  ", "claude"), "");
+        assert_eq!(custom_engine_path("/opt/claude", "claude"), "/opt/claude");
+
+        let mut a = Command::new("x");
+        a.env("B", "2").env("A", "1").env_remove("GH_TOKEN");
+        let mut b = Command::new("y");
+        b.env_remove("GH_TOKEN").env("A", "1").env("B", "2");
+        assert_eq!(env_fingerprint(&a), env_fingerprint(&b), "order-independent");
+        assert_eq!(env_fingerprint(&a), "A=1\nB=2\nGH_TOKEN");
+        b.env("B", "3");
+        assert_ne!(env_fingerprint(&a), env_fingerprint(&b));
     }
 }
