@@ -547,45 +547,128 @@ fn ends_with_newline(path: &Path) -> bool {
 /// Partial messages put a `stream_event` on stdout per token; one webview IPC
 /// message per token, times several streaming runs, swamps the UI thread.
 const EVENT_BATCH_WINDOW: std::time::Duration = std::time::Duration::from_millis(40);
-/// Emit early once this many events are buffered (bounds the payload size).
+/// Emit early once this many items are buffered (bounds the payload size).
 const EVENT_BATCH_MAX: usize = 256;
+/// Raw stderr lines a flush emits one `run:output` each; any more in the same
+/// window are folded into one last multi-line `run:output`, so a chatty stderr
+/// (a trace dump, a warning loop) can't flood the webview with one IPC message
+/// per line.
+const STDERR_LINES_PER_FLUSH: usize = 16;
 
-/// Coalesces a run's stream-json events into `run:events:<run_id>` arrays.
+/// One queued webview emit, in stdout order.
+enum Batched {
+    /// Consecutive stream events, as their raw JSON lines: one `run:events` array.
+    Events(Vec<String>),
+    /// A `run:output` payload (a `_devdy_log` / `_devdy_stderr` / non-JSON line).
+    Output(Value),
+}
+
+/// Coalesces a run's webview emits per ~40ms window: stream-json events go out
+/// as `run:events:<run_id>` arrays, interleaved in stdout order with the
+/// `run:output:<run_id>` lines between them; raw stderr lines (another pipe, so
+/// not ordered against stdout anyway) follow them.
 ///
 /// Every other per-run emit that the webview orders against the transcript
-/// (`run:output`, permission prompts, attention, budget, `run:done`) must call
-/// `flush` first, so the frontend still sees events in stdout order.
+/// (permission prompts, attention, budget, `run:done`) must call `flush` first,
+/// so the frontend still sees events in stdout order.
 struct EventBatch {
-    pending: Vec<Value>,
+    queue: Vec<Batched>,
+    /// Items in `queue` and `stderr`.
+    queued: usize,
+    stderr: Vec<String>,
     deadline: Option<tokio::time::Instant>,
 }
 
 impl EventBatch {
     fn new() -> Self {
-        Self { pending: Vec::new(), deadline: None }
+        Self { queue: Vec::new(), queued: 0, stderr: Vec::new(), deadline: None }
     }
 
-    /// Queue an event; arms the batch window on the first one.
-    fn push(&mut self, v: Value) {
-        if self.pending.is_empty() {
+    /// Count an item in; arms the batch window on the first one.
+    fn arm(&mut self) {
+        if self.deadline.is_none() {
             self.deadline = Some(tokio::time::Instant::now() + EVENT_BATCH_WINDOW);
         }
-        self.pending.push(v);
+        self.queued += 1;
+    }
+
+    /// Queue a stream event by its raw line, which must be valid JSON: it is
+    /// emitted verbatim rather than re-serialized from its parsed form.
+    fn push(&mut self, raw: String) {
+        self.arm();
+        match self.queue.last_mut() {
+            Some(Batched::Events(lines)) => lines.push(raw),
+            _ => self.queue.push(Batched::Events(vec![raw])),
+        }
+    }
+
+    /// Queue a `run:output` payload after whatever is queued already.
+    fn push_output(&mut self, payload: Value) {
+        self.arm();
+        self.queue.push(Batched::Output(payload));
+    }
+
+    /// Queue a raw stderr line.
+    fn push_stderr(&mut self, line: String) {
+        self.arm();
+        self.stderr.push(line);
     }
 
     fn is_full(&self) -> bool {
-        self.pending.len() >= EVENT_BATCH_MAX
+        self.queued >= EVENT_BATCH_MAX
     }
 
     /// Emit whatever is buffered (no-op when empty) and disarm the window.
     fn flush(&mut self, app: &AppHandle, run_id: &str) {
         self.deadline = None;
-        if self.pending.is_empty() {
+        if self.queued == 0 {
             return;
         }
-        let batch = std::mem::take(&mut self.pending);
-        let _ = app.emit(&format!("run:events:{}", run_id), batch);
+        self.queued = 0;
+        let output = format!("run:output:{}", run_id);
+        for item in self.queue.drain(..) {
+            match item {
+                Batched::Events(lines) => {
+                    let _ = app.emit_str(&format!("run:events:{}", run_id), json_array(&lines));
+                }
+                Batched::Output(payload) => {
+                    let _ = app.emit(&output, payload);
+                }
+            }
+        }
+        for payload in stderr_payloads(run_id, std::mem::take(&mut self.stderr)) {
+            let _ = app.emit(&output, payload);
+        }
     }
+}
+
+/// `[a,b,…]` from JSON texts — the same array `serde_json` would write for
+/// their parsed values, minus the re-serialization (and with each event's own
+/// key order and number spelling kept, as in the on-disk log).
+fn json_array(items: &[String]) -> String {
+    let mut out = String::with_capacity(items.iter().map(|i| i.len() + 1).sum::<usize>() + 1);
+    out.push('[');
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(item);
+    }
+    out.push(']');
+    out
+}
+
+/// `run:output` payloads for a window's raw stderr lines: one each, up to
+/// `STDERR_LINES_PER_FLUSH`, the rest joined into the last one.
+fn stderr_payloads(run_id: &str, mut lines: Vec<String>) -> Vec<Value> {
+    if lines.len() > STDERR_LINES_PER_FLUSH {
+        let rest = lines.split_off(STDERR_LINES_PER_FLUSH - 1).join("\n");
+        lines.push(rest);
+    }
+    lines
+        .into_iter()
+        .map(|line| serde_json::json!({ "run_id": run_id, "line": line, "is_stderr": true }))
+        .collect()
 }
 
 /// Show a permission request to the user: desktop drawer and paired phones.
@@ -638,7 +721,7 @@ pub async fn drain_sidecar(
     // as EOF and end the run.
     let mut stdout_reader = BufReader::new(stdout);
     let mut stdout_buf: Vec<u8> = Vec::new();
-    let mut stderr_reader = BufReader::new(stderr).lines();
+    let mut stderr_reader = CappedLines::new(BufReader::new(stderr), STDERR_LINE_MAX);
     // stderr reached EOF (or failed): stop polling it, or `select!` would spin
     // on its instant `None` until stdout closes.
     let mut stderr_done = false;
@@ -800,7 +883,7 @@ pub async fn drain_sidecar(
         let is_err = level == "error";
         append_log(buf, &format!("[log:{}] {}\n", level, msg)).await;
         if let Some(bus) = bus {
-            bus.publish(crate::remote::RemoteRunEvent::Output {
+            bus.publish_stream(|| crate::remote::RemoteRunEvent::Output {
                 run_id: run_id.to_string(),
                 line: msg.to_string(),
                 is_stderr: is_err,
@@ -981,15 +1064,18 @@ pub async fn drain_sidecar(
                             .and_then(|v| v.get("type"))
                             .and_then(|v| v.as_str())
                             .unwrap_or("");
-                        // Engine events join the batch; control lines and non-JSON
-                        // output emit on their own channels, so release the batch
-                        // first to keep the webview's view in stdout order.
+                        // Engine events and output lines join the batch; other
+                        // control lines emit on their own channels, so release the
+                        // batch first to keep the webview's view in stdout order.
                         let is_engine_event = parsed.is_some() && !kind.starts_with("_devdy_");
-                        if !is_engine_event {
+                        let is_output_line = parsed.is_none()
+                            || matches!(kind, "_devdy_log" | "_devdy_stderr" | "_devdy_error");
+                        if !is_engine_event && !is_output_line {
                             events.flush(&app, &run_id);
                         }
                         let is_result = kind == "result";
                         let mut queue_event = false;
+                        let mut tap_remote = false;
                         if let Some(v) = parsed.as_ref() {
                             crate::runs::runtime::observe(&run_id, v);
                         }
@@ -1119,14 +1205,13 @@ pub async fn drain_sidecar(
                                 let is_err = level == "error";
                                 append_log(&log_buf, &format!("[log:{}] {}\n", level, text)).await;
                                 if let Some(bus) = &remote_bus {
-                                    bus.publish(crate::remote::RemoteRunEvent::Output {
+                                    bus.publish_stream(|| crate::remote::RemoteRunEvent::Output {
                                         run_id: run_id.clone(),
                                         line: text.clone(),
                                         is_stderr: is_err,
                                     });
                                 }
-                                let _ = app.emit(
-                                    &format!("run:output:{}", run_id),
+                                events.push_output(
                                     serde_json::json!({ "run_id": run_id, "line": text, "is_stderr": is_err, "level": level }),
                                 );
                             }
@@ -1136,14 +1221,13 @@ pub async fn drain_sidecar(
                                     .and_then(|x| x.as_str()).unwrap_or("").to_string();
                                 append_log(&log_buf, &format!("[stderr] {}\n", text)).await;
                                 if let Some(bus) = &remote_bus {
-                                    bus.publish(crate::remote::RemoteRunEvent::Output {
+                                    bus.publish_stream(|| crate::remote::RemoteRunEvent::Output {
                                         run_id: run_id.clone(),
                                         line: text.clone(),
                                         is_stderr: true,
                                     });
                                 }
-                                let _ = app.emit(
-                                    &format!("run:output:{}", run_id),
+                                events.push_output(
                                     serde_json::json!({ "run_id": run_id, "line": text, "is_stderr": true, "level": "error" }),
                                 );
                             }
@@ -1368,41 +1452,44 @@ pub async fn drain_sidecar(
                                         }
                                     }
                                 }
-                                if let Some(bus) = remote_bus.as_ref().filter(|_| !is_delta) {
-                                    bus.publish(crate::remote::RemoteRunEvent::Event {
-                                        run_id: run_id.clone(),
-                                        event: v.clone(),
-                                    });
-                                }
-                                // Queued below, once `parsed` is no longer borrowed
-                                // (moved into the batch rather than cloned).
+                                // Queued (and tapped for remote) below, once `parsed`
+                                // is no longer borrowed: moved rather than cloned.
                                 queue_event = true;
+                                tap_remote = !is_delta;
                             }
                             // ---- non-JSON line (rare) ---------------------------
                             (None, _) => {
                                 append_log(&log_buf, &format!("{}\n", l)).await;
                                 if let Some(bus) = &remote_bus {
-                                    bus.publish(crate::remote::RemoteRunEvent::Output {
+                                    bus.publish_stream(|| crate::remote::RemoteRunEvent::Output {
                                         run_id: run_id.clone(),
                                         line: l.clone(),
                                         is_stderr: false,
                                     });
                                 }
-                                let _ = app.emit(
-                                    &format!("run:output:{}", run_id),
+                                events.push_output(
                                     serde_json::json!({ "run_id": run_id, "line": l, "is_stderr": false }),
                                 );
                             }
                         }
                         if queue_event {
-                            if let Some(v) = parsed {
-                                events.push(v);
-                                // A turn's end goes out at once: `run:done` and the
-                                // finished state shouldn't wait on the window.
-                                if is_result || events.is_full() {
-                                    events.flush(&app, &run_id);
-                                }
+                            if let (true, Some(bus), Some(v)) = (tap_remote, &remote_bus, parsed) {
+                                bus.publish_stream(|| crate::remote::RemoteRunEvent::Event {
+                                    run_id: run_id.clone(),
+                                    event: v,
+                                });
                             }
+                            // The line parsed as JSON, so it goes to the webview
+                            // as is (see `EventBatch::push`).
+                            events.push(l);
+                            // A turn's end goes out at once: `run:done` and the
+                            // finished state shouldn't wait on the window.
+                            if is_result {
+                                events.flush(&app, &run_id);
+                            }
+                        }
+                        if events.is_full() {
+                            events.flush(&app, &run_id);
                         }
                     }
                     _ => break,
@@ -1411,29 +1498,31 @@ pub async fn drain_sidecar(
             line = stderr_reader.next_line(), if !stderr_done => {
                 let l = match line {
                     Ok(Some(l)) => l,
-                    // A line that isn't UTF-8 is skipped, not taken for EOF.
-                    Err(e) if e.kind() == std::io::ErrorKind::InvalidData => continue,
                     _ => {
                         stderr_done = true;
                         continue;
                     }
                 };
                 {
-                    events.flush(&app, &run_id);
                     let actions = liveness.on_output(tokio::time::Instant::now());
+                    if !actions.is_empty() {
+                        events.flush(&app, &run_id);
+                    }
                     apply_liveness(actions, &app, &log_buf, &remote_bus, &run_id).await;
                     append_log(&log_buf, &format!("[stderr] {}\n", l)).await;
                     if let Some(bus) = &remote_bus {
-                        bus.publish(crate::remote::RemoteRunEvent::Output {
+                        bus.publish_stream(|| crate::remote::RemoteRunEvent::Output {
                             run_id: run_id.clone(),
                             line: l.clone(),
                             is_stderr: true,
                         });
                     }
-                    let _ = app.emit(
-                        &format!("run:output:{}", run_id),
-                        serde_json::json!({ "run_id": run_id, "line": l, "is_stderr": true }),
-                    );
+                    // Batched rather than emitted (and the batch flushed) per
+                    // line: see `EventBatch` / `STDERR_LINES_PER_FLUSH`.
+                    events.push_stderr(l);
+                    if events.is_full() {
+                        events.flush(&app, &run_id);
+                    }
                 }
             }
         }
@@ -1468,17 +1557,15 @@ pub async fn drain_sidecar(
     for l in trailing {
         append_log(&log_buf, &format!("[stderr] {}\n", l)).await;
         if let Some(bus) = &remote_bus {
-            bus.publish(crate::remote::RemoteRunEvent::Output {
+            bus.publish_stream(|| crate::remote::RemoteRunEvent::Output {
                 run_id: run_id.clone(),
                 line: l.clone(),
                 is_stderr: true,
             });
         }
-        let _ = app.emit(
-            &format!("run:output:{}", run_id),
-            serde_json::json!({ "run_id": run_id, "line": l, "is_stderr": true }),
-        );
+        events.push_stderr(l);
     }
+    events.flush(&app, &run_id);
 
     // Final persist (anything appended since the last periodic flush).
     flush_log_off_thread(&mut log_file, &log_buf).await;
@@ -1628,9 +1715,82 @@ fn take_line(buf: &mut Vec<u8>) -> String {
             buf.pop();
         }
     }
+    if buf.capacity() > STDOUT_BUF_KEEP {
+        // A huge line (an image, a whole file read): hand its allocation over
+        // instead of copying it, which also stops the reader from holding
+        // multi-MB of capacity for the rest of the run.
+        return utf8_lossy_owned(std::mem::take(buf));
+    }
     let line = String::from_utf8_lossy(buf).into_owned();
     buf.clear();
     line
+}
+
+/// Line buffer capacity the stdout reader keeps between lines.
+const STDOUT_BUF_KEEP: usize = 1024 * 1024;
+
+/// Bytes kept of one sidecar stderr line; the rest is dropped and counted in a
+/// marker. stderr is diagnostics, and an unbounded line (a dumped buffer, a
+/// minified bundle in a stack trace) would otherwise be held, logged and sent
+/// to the webview whole.
+const STDERR_LINE_MAX: usize = 64 * 1024;
+
+fn utf8_lossy_owned(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+/// Lines of a pipe, each cut to `cap` bytes, decoded lossily (one bad UTF-8
+/// byte must not read as EOF). Cancel-safe: a partial line stays buffered when
+/// a `select!` drops `next_line`.
+struct CappedLines<R> {
+    reader: R,
+    buf: Vec<u8>,
+    /// Bytes of the current line dropped past `cap`.
+    dropped: usize,
+    cap: usize,
+}
+
+impl<R: tokio::io::AsyncBufRead + Unpin> CappedLines<R> {
+    fn new(reader: R, cap: usize) -> Self {
+        Self { reader, buf: Vec::new(), dropped: 0, cap }
+    }
+
+    /// The next line without its ending, or `None` at EOF.
+    async fn next_line(&mut self) -> std::io::Result<Option<String>> {
+        loop {
+            let avail = self.reader.fill_buf().await?;
+            if avail.is_empty() {
+                if self.buf.is_empty() && self.dropped == 0 {
+                    return Ok(None);
+                }
+                return Ok(Some(self.take()));
+            }
+            // Nothing awaits from here to `consume`, so a cancel can't lose bytes.
+            let newline = avail.iter().position(|b| *b == b'\n');
+            let content = newline.unwrap_or(avail.len());
+            let keep = content.min(self.cap.saturating_sub(self.buf.len()));
+            self.buf.extend_from_slice(&avail[..keep]);
+            self.dropped += content - keep;
+            self.reader.consume(newline.map_or(content, |i| i + 1));
+            if newline.is_some() {
+                return Ok(Some(self.take()));
+            }
+        }
+    }
+
+    fn take(&mut self) -> String {
+        let mut bytes = std::mem::take(&mut self.buf);
+        if self.dropped == 0 && bytes.last() == Some(&b'\r') {
+            bytes.pop();
+        }
+        let mut line = utf8_lossy_owned(bytes);
+        if self.dropped > 0 {
+            line.push_str(&format!(" … [{} more bytes]", self.dropped));
+            self.dropped = 0;
+        }
+        line
+    }
 }
 
 /// Grace window after a background task drains to 0 before the deferred
@@ -1644,7 +1804,7 @@ const DRAIN_CLOSE_GRACE: std::time::Duration = std::time::Duration::from_millis(
 /// `grace`: a descendant that inherited the pipe can hold it open indefinitely.
 /// Returns the lines read and whether EOF was reached.
 async fn drain_trailing_lines<R>(
-    reader: &mut tokio::io::Lines<R>,
+    reader: &mut CappedLines<R>,
     grace: std::time::Duration,
 ) -> (Vec<String>, bool)
 where
@@ -2577,8 +2737,8 @@ mod turn_end_tests {
         detach_process_group(&mut cmd);
         let mut child = cmd.spawn().unwrap();
         let pgid = child.id();
-        let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
-        let mut stderr = BufReader::new(child.stderr.take().unwrap()).lines();
+        let mut stdout = CappedLines::new(BufReader::new(child.stdout.take().unwrap()), STDERR_LINE_MAX);
+        let mut stderr = CappedLines::new(BufReader::new(child.stderr.take().unwrap()), STDERR_LINE_MAX);
         assert!(child.wait().await.unwrap().success());
         assert_eq!(child.id(), None, "reaped child has no id any more");
 
@@ -2640,7 +2800,7 @@ mod turn_end_tests {
         detach_process_group(&mut cmd);
         let mut child = cmd.spawn().unwrap();
         let pgid = child.id();
-        let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut stdout = CappedLines::new(BufReader::new(child.stdout.take().unwrap()), STDERR_LINE_MAX);
         assert!(child.wait().await.unwrap().success());
         // Poll rather than sleep a fixed time: perl may not have written its pid
         // yet on a slow CI runner (the file can also exist but still be empty).
@@ -2720,6 +2880,83 @@ mod turn_end_tests {
         // A last line without a newline (EOF) is kept whole.
         let mut buf = b"tail".to_vec();
         assert_eq!(take_line(&mut buf), "tail");
+    }
+
+    #[test]
+    fn a_huge_stdout_line_releases_its_buffer() {
+        let mut buf = vec![b'a'; STDOUT_BUF_KEEP + 10];
+        buf.push(b'\n');
+        assert_eq!(take_line(&mut buf).len(), STDOUT_BUF_KEEP + 10);
+        assert_eq!(buf.capacity(), 0);
+        // A normal line keeps the buffer for the next one.
+        let mut buf = Vec::with_capacity(4096);
+        buf.extend_from_slice(b"{}\n");
+        assert_eq!(take_line(&mut buf), "{}");
+        assert!(buf.capacity() >= 4096);
+    }
+
+    #[tokio::test]
+    async fn stderr_lines_are_capped_and_decoded_lossily() {
+        let mut input = Vec::new();
+        input.extend_from_slice(b"short\r\n");
+        input.extend_from_slice(&[b'x'; 100]);
+        input.push(b'\n');
+        input.extend_from_slice(b"bad \xff bytes!\n");
+        input.extend_from_slice(b"\n");
+        input.extend_from_slice(b"no newline at eof");
+        // A tiny reader buffer makes lines span many `fill_buf` calls.
+        let reader = tokio::io::BufReader::with_capacity(7, std::io::Cursor::new(input));
+        let mut lines = CappedLines::new(reader, 10);
+        assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("short"));
+        assert_eq!(
+            lines.next_line().await.unwrap().as_deref(),
+            Some("xxxxxxxxxx … [90 more bytes]")
+        );
+        assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("bad \u{fffd} byte … [2 more bytes]"));
+        assert_eq!(lines.next_line().await.unwrap().as_deref(), Some(""));
+        assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("no newline … [7 more bytes]"));
+        assert_eq!(lines.next_line().await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_stderr_read_keeps_its_partial_line() {
+        let (mut tx, rx) = tokio::io::duplex(64);
+        let mut lines = CappedLines::new(BufReader::new(rx), STDERR_LINE_MAX);
+        tokio::io::AsyncWriteExt::write_all(&mut tx, b"par").await.unwrap();
+        let timed_out = tokio::time::timeout(std::time::Duration::from_millis(50), lines.next_line()).await;
+        assert!(timed_out.is_err(), "no full line yet");
+        tokio::io::AsyncWriteExt::write_all(&mut tx, b"tial\nnext\n").await.unwrap();
+        assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("partial"));
+        assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("next"));
+    }
+
+    #[test]
+    fn raw_event_batch_is_the_array_of_the_parsed_events() {
+        let lines = vec![
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"hé \"q\"  "}]}}"#.to_string(),
+            r#"{"z":1,"a":[1.5,-2e3,null,true]}"#.to_string(),
+            "  {\"type\":\"result\"}  ".to_string(),
+        ];
+        let parsed: Vec<Value> = lines.iter().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let batch: Value = serde_json::from_str(&json_array(&lines)).unwrap();
+        assert_eq!(batch, Value::Array(parsed));
+        assert_eq!(json_array(&[]), "[]");
+    }
+
+    #[test]
+    fn a_stderr_flood_is_folded_per_flush() {
+        let few: Vec<String> = (0..3).map(|i| i.to_string()).collect();
+        let out = stderr_payloads("r", few);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0], serde_json::json!({ "run_id": "r", "line": "0", "is_stderr": true }));
+
+        let many: Vec<String> = (0..100).map(|i| i.to_string()).collect();
+        let out = stderr_payloads("r", many);
+        assert_eq!(out.len(), STDERR_LINES_PER_FLUSH);
+        assert_eq!(out[STDERR_LINES_PER_FLUSH - 2]["line"], (STDERR_LINES_PER_FLUSH - 2).to_string());
+        let folded = out.last().unwrap()["line"].as_str().unwrap().to_string();
+        let expected: Vec<String> = (STDERR_LINES_PER_FLUSH - 1..100).map(|i| i.to_string()).collect();
+        assert_eq!(folded, expected.join("\n"));
     }
 
     #[tokio::test]
