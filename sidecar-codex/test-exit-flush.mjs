@@ -29,11 +29,18 @@ const timer = setTimeout(() => { child.kill('SIGKILL'); report('timeout') }, 20_
 const chunks = []
 let prompted = false
 let stalled = false
+let ended = false
 child.stdout.on('data', (chunk) => {
   chunks.push(chunk)
   if (!prompted && Buffer.concat(chunks).includes('"_devdy_ready"')) {
     prompted = true
     child.stdin.write(JSON.stringify({ type: 'prompt', text: 'go' }) + '\n')
+  }
+  // The turn is over: end the session the way the broker does (it keeps a
+  // finished turn's sidecar up until it closes stdin).
+  if (!ended && Buffer.concat(chunks).includes('"type":"result"')) {
+    ended = true
+    child.stdin.end()
   }
   // Once the reply starts, stop reading for a while: a lagging broker.
   if (prompted && !stalled && Buffer.concat(chunks).includes('"assistant"')) {

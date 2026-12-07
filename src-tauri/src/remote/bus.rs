@@ -102,6 +102,22 @@ impl RemoteBus {
         let _ = self.tx.send(event);
     }
 
+    /// Publish a stream event (`Event` / `Output`) built only when a forwarder
+    /// is listening, so the always-registered bus costs no deep clone of every
+    /// run event while Remote Control is off. Not for `Attention` / `Done`:
+    /// those feed the snapshot even with no one listening.
+    pub fn publish_stream(&self, event: impl FnOnce() -> RemoteRunEvent) {
+        if self.tx.receiver_count() == 0 {
+            return;
+        }
+        let event = event();
+        debug_assert!(matches!(
+            event,
+            RemoteRunEvent::Event { .. } | RemoteRunEvent::Output { .. }
+        ));
+        let _ = self.tx.send(event);
+    }
+
     /// Keep the active-notice snapshot in step (also while no one listens, so a
     /// Controller connecting later still gets it).
     fn track_attention(&self, event: &RemoteRunEvent) {
@@ -187,6 +203,22 @@ mod tests {
         bus.publish(RemoteRunEvent::Done { run_id: "r1".into(), status: "done".into() });
         assert!(bus.active_attention(Some("r1")).is_empty());
         assert_eq!(keys(&bus.active_attention(None)), ["r2/quiet"]);
+    }
+
+    #[test]
+    fn stream_events_are_built_only_for_a_listener() {
+        let bus = RemoteBus::new();
+        let built = std::cell::Cell::new(0);
+        let output = || {
+            built.set(built.get() + 1);
+            RemoteRunEvent::Output { run_id: "r".into(), line: "x".into(), is_stderr: false }
+        };
+        bus.publish_stream(output);
+        assert_eq!(built.get(), 0);
+        let mut rx = bus.subscribe();
+        bus.publish_stream(output);
+        assert_eq!(built.get(), 1);
+        assert!(matches!(rx.try_recv(), Ok(RemoteRunEvent::Output { .. })));
     }
 
     #[test]

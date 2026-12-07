@@ -990,7 +990,11 @@ function onServerMessage(msg) {
         ctrl('_devdy_done')
         turnActive = false
         turnCompleted = true
-        shutdown(0)
+        // This turn's usage is reported: a later turn must not report it again.
+        lastTokenBreakdown = null
+        // The thread stays up for the next prompt (Devdy keeps a finished turn's
+        // process warm); it ends once the broker closes our stdin.
+        if (inputClosed && !promptQueue.length) shutdown(0)
         break
       }
       case 'error':
@@ -1150,6 +1154,7 @@ function sandboxPolicyObject(sandbox) {
 async function startTurn(text, images) {
   if (!threadId) { ctrl('_devdy_error', { error: 'no thread' }); return }
   turnActive = true
+  turnCompleted = false
   turnStartedAt = Date.now()
   const input = []
   // Prepend the one-time framing seed to the first turn of a resumed thread.

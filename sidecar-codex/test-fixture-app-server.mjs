@@ -30,6 +30,10 @@ const decisionOut = process.env.DEVDY_DECISION_OUT
 // test-exit-flush.mjs: answer turn/start with a ~2 MB reply, then complete.
 const bigTurn = process.env.DEVDY_FIXTURE_BIG_TURN === '1'
 const bigTurnText = () => 'é'.repeat(4) + 'x'.repeat(2 * 1024 * 1024) + ' Tiếng Việt ✓ 日本語'
+// test-multi-turn.mjs: every turn/start answers with a short reply; only the
+// first turn reports token usage.
+const simpleTurns = process.env.DEVDY_FIXTURE_SIMPLE_TURNS === '1'
+let turnCount = 0
 let buffer = ''
 
 function send(message) {
@@ -59,6 +63,23 @@ process.stdin.on('data', (chunk) => {
       send({ jsonrpc: '2.0', id: message.id, result: {} })
     } else if (message.method === 'turn/start') {
       send({ jsonrpc: '2.0', id: message.id, result: { turn: { id: 'fixture-turn' } } })
+      if (simpleTurns) {
+        turnCount += 1
+        if (turnCount === 1) {
+          send({
+            jsonrpc: '2.0',
+            method: 'thread/tokenUsage/updated',
+            params: { tokenUsage: { last: { inputTokens: 10, cachedInputTokens: 0, outputTokens: 5 } } },
+          })
+        }
+        send({
+          jsonrpc: '2.0',
+          method: 'item/completed',
+          params: { item: { id: `fixture-reply-${turnCount}`, type: 'agentMessage', text: `reply ${turnCount}` } },
+        })
+        send({ jsonrpc: '2.0', method: 'turn/completed', params: { turn: { id: `fixture-turn-${turnCount}`, status: 'completed' } } })
+        continue
+      }
       if (bigTurn) {
         // A large reply written in two pieces split inside a multi-byte UTF-8
         // character, then the turn ends at once.

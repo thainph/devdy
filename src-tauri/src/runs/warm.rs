@@ -1,0 +1,592 @@
+//! Warm sidecars: a run's process tree kept alive for a short while after its
+//! turn ended, so a follow-up turn skips the cold start (Node + SDK load, CLI /
+//! app-server boot, transcript reload, every MCP server's handshake).
+//!
+//! The turn itself ends exactly as before — `run:done`, final status, usage,
+//! conductor wake — and the run leaves the [`RunRegistry`](super::RunRegistry):
+//! nothing treats a warm run as live. Only the process stays: its drain keeps
+//! the [`RunHandles`] and parks here. A resume whose effective config is
+//! identical to the one the process was spawned with ([`WarmKey`]) borrows the
+//! handles back ([`borrow`]) and registers them as a new turn; anything else
+//! releases it and starts cold, as before. Releasing closes the sidecar's stdin
+//! — the same graceful end a finished turn used to get — and the drain then
+//! finishes silently: process exit is no longer a turn event.
+//!
+//! Released on: idle timeout ([`IDLE_TIMEOUT`]), eviction past [`MAX_WARM`]
+//! (oldest first), a config mismatch on resume, cancel / delete of the run, an
+//! account or MCP change ([`release_all`]), and app quit ([`kill_all`]).
+
+use super::RunHandles;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{LazyLock, Mutex as StdMutex};
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, oneshot};
+
+/// How long a finished turn's process waits for a follow-up.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(180);
+/// Warm processes kept at once (each is a Node sidecar + CLI + MCP servers).
+pub const MAX_WARM: usize = 4;
+
+/// Everything a run's process was configured with that a follow-up must match
+/// to reuse it: engine, model, permission mode, account, cwd, binaries, MCP
+/// servers, framing / system prompt, broker-wired env, the rule / skill /
+/// settings files the CLI loaded… One entry per input, compared as a whole.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WarmKey(BTreeMap<&'static str, String>);
+
+impl WarmKey {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with(mut self, name: &'static str, value: impl Into<String>) -> Self {
+        self.0.insert(name, value.into());
+        self
+    }
+
+    pub fn with_opt(self, name: &'static str, value: Option<&str>) -> Self {
+        // Distinct from any Some(..) value, including Some("").
+        let v = value.map_or_else(|| "\u{0}none".to_string(), |s| format!("={s}"));
+        self.with(name, v)
+    }
+
+    /// The inputs that differ (for a log line), or empty when equal.
+    pub fn diff(&self, other: &WarmKey) -> Vec<&'static str> {
+        let mut names: Vec<&'static str> = self
+            .0
+            .iter()
+            .filter(|(k, v)| other.0.get(*k) != Some(v))
+            .map(|(k, _)| *k)
+            .collect();
+        names.extend(other.0.keys().filter(|k| !self.0.contains_key(*k)));
+        names
+    }
+}
+
+/// Whether a parked process may serve a follow-up: same config, same session.
+pub fn reusable(
+    parked: &WarmKey,
+    parked_session: Option<&str>,
+    wanted: &WarmKey,
+    wanted_session: Option<&str>,
+) -> bool {
+    parked_session.is_some() && parked_session == wanted_session && parked == wanted
+}
+
+// ---- spawn keys -------------------------------------------------------------
+
+/// The key each spawn was configured with, by generation, until its drain
+/// takes it. A spawn without one (translation, probes…) never parks.
+static SPAWN_KEYS: LazyLock<StdMutex<HashMap<u64, WarmKey>>> =
+    LazyLock::new(|| StdMutex::new(HashMap::new()));
+
+pub fn set_spawn_key(generation: u64, key: WarmKey) {
+    lock(&SPAWN_KEYS).insert(generation, key);
+}
+
+pub fn take_spawn_key(generation: u64) -> Option<WarmKey> {
+    lock(&SPAWN_KEYS).remove(&generation)
+}
+
+// ---- the pool ---------------------------------------------------------------
+
+/// Sent to a parked drain.
+pub enum Ctl {
+    /// Hand the handles over for a new turn.
+    Lend(oneshot::Sender<Lent>),
+    /// Close stdin and let the process end; reports on the sender (if any) once
+    /// it is gone.
+    Release(Option<oneshot::Sender<()>>),
+}
+
+/// A parked process's handles, lent to the resume that reuses it. `go` tells the
+/// drain the new turn's generation once the handles are registered, or `None`
+/// when that failed (the process was then killed).
+pub struct Lent {
+    pub handles: RunHandles,
+    pub go: oneshot::Sender<Option<u64>>,
+}
+
+/// What the drain parks with.
+pub struct ParkInfo {
+    pub key: WarmKey,
+    pub session_id: Option<String>,
+    pub pgid: Option<u32>,
+    pub ctl: mpsc::UnboundedSender<Ctl>,
+}
+
+struct Parked {
+    info: ParkInfo,
+    token: u64,
+    since: Instant,
+}
+
+#[derive(Default)]
+struct Pool {
+    entries: HashMap<String, Parked>,
+    next_token: u64,
+}
+
+impl Pool {
+    /// Park `run_id`; returns its token and the entries evicted to stay within
+    /// `cap` (oldest first) — plus a previous entry of the same run, if any.
+    fn park(&mut self, run_id: &str, info: ParkInfo, now: Instant, cap: usize) -> (u64, Vec<Parked>) {
+        let mut out = Vec::new();
+        if let Some(old) = self.entries.remove(run_id) {
+            out.push(old);
+        }
+        while self.entries.len() >= cap.max(1) {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, p)| p.since)
+                .map(|(id, _)| id.clone())
+            else {
+                break;
+            };
+            out.extend(self.entries.remove(&oldest));
+        }
+        self.next_token += 1;
+        let token = self.next_token;
+        self.entries.insert(run_id.to_string(), Parked { info, token, since: now });
+        (token, out)
+    }
+
+    /// Remove `run_id`'s entry only while it is still the one parked as `token`.
+    fn unpark(&mut self, run_id: &str, token: u64) -> Option<Parked> {
+        if self.entries.get(run_id).is_some_and(|p| p.token == token) {
+            self.entries.remove(run_id)
+        } else {
+            None
+        }
+    }
+}
+
+static POOL: LazyLock<StdMutex<Pool>> = LazyLock::new(|| StdMutex::new(Pool::default()));
+
+fn lock<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Tell removed entries' drains to let their processes go.
+fn release_entries(entries: Vec<Parked>) {
+    for p in entries {
+        let _ = p.info.ctl.send(Ctl::Release(None));
+    }
+}
+
+/// How long a cold start waits for the warm process it replaces to end, so the
+/// two never work on the same session at once.
+const RELEASE_WAIT: Duration = Duration::from_secs(5);
+
+/// Park a finished turn's process. Returns the token [`unpark`] needs.
+pub fn park(run_id: &str, info: ParkInfo) -> u64 {
+    let (token, evicted) = lock(&POOL).park(run_id, info, Instant::now(), MAX_WARM);
+    release_entries(evicted);
+    token
+}
+
+/// The drain gives its entry up (idle timeout, process exited). False when it
+/// is no longer parked (borrowed or released meanwhile).
+pub fn unpark(run_id: &str, token: u64) -> bool {
+    let removed = lock(&POOL).unpark(run_id, token);
+    removed.is_some()
+}
+
+/// Release `run_id`'s warm process, if any.
+pub fn release(run_id: &str) -> bool {
+    let removed = lock(&POOL).entries.remove(run_id);
+    let found = removed.is_some();
+    release_entries(removed.into_iter().collect());
+    found
+}
+
+/// Release every warm process (an account or MCP config changed).
+pub fn release_all() {
+    let removed: Vec<Parked> = lock(&POOL).entries.drain().map(|(_, p)| p).collect();
+    release_entries(removed);
+}
+
+/// App quit: kill every warm process group now (no drain will run any more).
+pub fn kill_all() {
+    let removed: Vec<Parked> = lock(&POOL).entries.drain().map(|(_, p)| p).collect();
+    for p in &removed {
+        if let Some(pgid) = p.info.pgid {
+            crate::runs::sidecar::kill_process_group(pgid);
+        }
+    }
+    release_entries(removed);
+}
+
+/// Whether `run_id` has a warm (idle, finished-turn) process.
+pub fn is_warm(run_id: &str) -> bool {
+    lock(&POOL).entries.contains_key(run_id)
+}
+
+/// Borrow `run_id`'s warm process for a new turn when it was spawned with
+/// `key` for `session_id`. A parked process that doesn't match is released.
+/// None: start cold — never before the process it replaces is gone (or
+/// `RELEASE_WAIT` passed), so two processes never work on one session.
+///
+/// A parked process is not registered with the credential broker (whatever it
+/// left running in the background gets no credentials while the run is idle):
+/// the borrower registers the lent handles again before the new turn.
+pub async fn borrow(run_id: &str, key: &WarmKey, session_id: Option<&str>) -> Option<Lent> {
+    let parked = lock(&POOL).entries.remove(run_id)?;
+    if !reusable(&parked.info.key, parked.info.session_id.as_deref(), key, session_id) {
+        tracing::debug!(
+            event = "warm_sidecar_mismatch",
+            run_id,
+            differs = ?parked.info.key.diff(key),
+        );
+        let (done_tx, done_rx) = oneshot::channel();
+        if parked.info.ctl.send(Ctl::Release(Some(done_tx))).is_ok() {
+            drop(parked);
+            let _ = tokio::time::timeout(RELEASE_WAIT, done_rx).await;
+        }
+        return None;
+    }
+    let Parked { info, .. } = parked;
+    let (tx, rx) = oneshot::channel();
+    if info.ctl.send(Ctl::Lend(tx)).is_err() {
+        return None;
+    }
+    // Err: the drain let the process go meanwhile (idle timeout, exit). It
+    // only drops a queued lend once that process is gone (see `park_warm`);
+    // the timeout bounds a drain that never answers.
+    let lent = tokio::time::timeout(LEND_WAIT, rx).await.ok()?.ok()?;
+    Some(lent)
+}
+
+/// How long a borrower waits for a lend: a parked drain answers at once, or
+/// after letting its process go (closing stdin, up to the exit grace, reaping).
+const LEND_WAIT: Duration = Duration::from_secs(15);
+
+// ---- files the engine loads at session start --------------------------------
+
+/// Entries of a config directory the CLI reads when a session starts (rules,
+/// skills, agents, commands, settings, MCP config). Transcripts, caches and logs
+/// are left out: they change on every turn.
+const CONFIG_ENTRIES: &[&str] = &[
+    "settings.json",
+    "settings.local.json",
+    "CLAUDE.md",
+    "AGENTS.md",
+    "config.toml",
+    "rules",
+    "skills",
+    "agents",
+    "commands",
+    "output-styles",
+    "prompts",
+    "hooks",
+    // Installed plugins (which are enabled lives in settings.json). Not the
+    // whole dir: it also holds cloned marketplaces and caches.
+    "plugins/installed_plugins.json",
+    "plugins/known_marketplaces.json",
+];
+/// Files read from the working directory and every ancestor of it.
+const MEMORY_FILES: &[&str] = &["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md"];
+const MAX_DEPTH: usize = 5;
+const MAX_ENTRIES: usize = 5000;
+
+/// A fingerprint of the instruction / rule / skill / settings files a session
+/// picked up at start: `cwd`'s memory files (and its ancestors'), its `.claude`
+/// / `.codex` / `.mcp.json`, the given config homes, and the MCP servers of the
+/// given `.claude.json` files (see [`claude_json_mcp`]). A changed file means
+/// the warm process runs on stale ones, so it is not reused. Blocking I/O.
+pub fn context_fingerprint(
+    cwd: &std::path::Path,
+    config_homes: &[std::path::PathBuf],
+    claude_json: &[std::path::PathBuf],
+) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut budget = MAX_ENTRIES;
+    for dir in cwd.ancestors() {
+        for name in MEMORY_FILES {
+            stat_into(&dir.join(name), &mut h);
+        }
+    }
+    stat_into(&cwd.join(".mcp.json"), &mut h);
+    for home in [cwd.join(".claude"), cwd.join(".codex")]
+        .into_iter()
+        .chain(config_homes.iter().cloned())
+    {
+        home.hash(&mut h);
+        for entry in CONFIG_ENTRIES {
+            walk_into(&home.join(entry), 0, &mut budget, &mut h);
+        }
+    }
+    for path in claude_json {
+        path.hash(&mut h);
+        claude_json_mcp(path, cwd).hash(&mut h);
+    }
+    // Too many files to look at: never reuse rather than guess.
+    if budget == 0 {
+        return format!("unbounded-{}", std::process::id());
+    }
+    format!("{:016x}", h.finish())
+}
+
+/// The MCP servers a Claude `.claude.json` holds for a session in `cwd`: the
+/// user-scope `mcpServers` and the local-scope ones under `projects[<dir>]`
+/// for `cwd` and its ancestors (`claude mcp add`). Only those sections: the
+/// file itself is rewritten on every CLI launch. A file that can't be read
+/// or parsed contributes its stat instead, so a change still shows.
+fn claude_json_mcp(path: &std::path::Path, cwd: &std::path::Path) -> String {
+    let Some(v) = std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+    else {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        stat_into(path, &mut h);
+        return format!("unreadable:{:016x}", std::hash::Hasher::finish(&h));
+    };
+    let mut parts = vec![v.get("mcpServers").map(|s| s.to_string()).unwrap_or_default()];
+    if let Some(projects) = v.get("projects").and_then(|p| p.as_object()) {
+        for dir in cwd.ancestors() {
+            let servers = projects
+                .get(dir.to_string_lossy().as_ref())
+                .and_then(|p| p.get("mcpServers"));
+            parts.push(servers.map(|s| s.to_string()).unwrap_or_default());
+        }
+    }
+    parts.join("\n")
+}
+
+fn stat_into(path: &std::path::Path, h: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    path.hash(h);
+    match std::fs::metadata(path) {
+        Ok(m) => {
+            m.len().hash(h);
+            m.is_dir().hash(h);
+            m.modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .hash(h);
+        }
+        Err(_) => 0u8.hash(h),
+    }
+}
+
+fn walk_into(path: &std::path::Path, depth: usize, budget: &mut usize, h: &mut impl std::hash::Hasher) {
+    if *budget == 0 {
+        return;
+    }
+    *budget -= 1;
+    stat_into(path, h);
+    if depth >= MAX_DEPTH || !path.is_dir() {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(path) else {
+        return;
+    };
+    let mut children: Vec<std::path::PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    children.sort();
+    for child in children {
+        walk_into(&child, depth + 1, budget, h);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(model: &str) -> WarmKey {
+        WarmKey::new()
+            .with("engine", "claude")
+            .with("model", model)
+            .with_opt("framing", None)
+    }
+
+    fn info(k: WarmKey) -> (ParkInfo, mpsc::UnboundedReceiver<Ctl>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let info = ParkInfo { key: k, session_id: Some("s".into()), pgid: None, ctl: tx };
+        (info, rx)
+    }
+
+    #[test]
+    fn reuse_needs_the_same_config_and_session() {
+        let a = key("opus");
+        assert!(reusable(&a, Some("s"), &key("opus"), Some("s")));
+        assert!(!reusable(&a, Some("s"), &key("sonnet"), Some("s")));
+        assert!(!reusable(&a, Some("s"), &a, Some("other")));
+        assert!(!reusable(&a, None, &a, None), "a process without a session is never reused");
+        // An unset input is not the same as an empty one, and a missing input
+        // is not the same as a present one.
+        assert_ne!(
+            WarmKey::new().with_opt("x", None),
+            WarmKey::new().with_opt("x", Some(""))
+        );
+        assert_ne!(key("opus"), key("opus").with("extra", ""));
+        assert_eq!(key("opus").diff(&key("sonnet")), vec!["model"]);
+        assert_eq!(key("opus").diff(&key("opus").with("mcp", "{}")), vec!["mcp"]);
+    }
+
+    #[test]
+    fn the_pool_evicts_the_oldest_past_its_cap() {
+        let mut pool = Pool::default();
+        let t0 = Instant::now();
+        let mut rxs = Vec::new();
+        for (i, run) in ["a", "b", "c"].iter().enumerate() {
+            let (inf, rx) = info(key("m"));
+            rxs.push(rx);
+            let (_, evicted) = pool.park(run, inf, t0 + Duration::from_secs(i as u64), 2);
+            if i < 2 {
+                assert!(evicted.is_empty());
+            } else {
+                assert_eq!(evicted.len(), 1, "one over the cap");
+                release_entries(evicted);
+            }
+        }
+        assert!(!pool.entries.contains_key("a"), "oldest evicted");
+        assert!(pool.entries.contains_key("b") && pool.entries.contains_key("c"));
+        assert!(matches!(rxs[0].try_recv(), Ok(Ctl::Release(_))), "evicted drain told to release");
+        assert!(rxs[1].try_recv().is_err());
+    }
+
+    #[test]
+    fn reparking_a_run_replaces_and_releases_its_old_entry() {
+        let mut pool = Pool::default();
+        let now = Instant::now();
+        let (i1, mut rx1) = info(key("m"));
+        let (t1, _) = pool.park("a", i1, now, 4);
+        let (i2, _rx2) = info(key("m"));
+        let (t2, old) = pool.park("a", i2, now, 4);
+        assert_ne!(t1, t2);
+        assert_eq!(old.len(), 1);
+        release_entries(old);
+        assert!(matches!(rx1.try_recv(), Ok(Ctl::Release(_))));
+        // A stale token never removes the newer entry.
+        assert!(pool.unpark("a", t1).is_none());
+        assert!(pool.unpark("a", t2).is_some());
+        assert!(pool.entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn borrow_releases_a_mismatch_and_lends_a_match() {
+        // A mismatch: removed and told to release.
+        // The borrower waits for the released process to be gone.
+        let (inf, mut rx) = info(key("opus"));
+        park("warm-test-mismatch", inf);
+        assert!(is_warm("warm-test-mismatch"));
+        let drain = tokio::spawn(async move {
+            let Some(Ctl::Release(Some(done))) = rx.recv().await else { panic!("expected a release") };
+            done.send(()).unwrap();
+        });
+        let started = Instant::now();
+        assert!(borrow("warm-test-mismatch", &key("sonnet"), Some("s")).await.is_none());
+        assert!(started.elapsed() < RELEASE_WAIT);
+        assert!(!is_warm("warm-test-mismatch"));
+        drain.await.unwrap();
+
+        // A drain that already went away: no lend, cold start.
+        let (inf, rx) = info(key("opus"));
+        park("warm-test-gone", inf);
+        drop(rx);
+        assert!(borrow("warm-test-gone", &key("opus"), Some("s")).await.is_none());
+
+        // Nothing parked.
+        assert!(borrow("warm-test-none", &key("opus"), Some("s")).await.is_none());
+
+        // Release by id.
+        let (inf, mut rx) = info(key("opus"));
+        let token = park("warm-test-release", inf);
+        assert!(release("warm-test-release"));
+        assert!(matches!(rx.try_recv(), Ok(Ctl::Release(_))));
+        assert!(!unpark("warm-test-release", token), "already gone");
+        assert!(!release("warm-test-release"));
+    }
+
+    #[test]
+    fn context_fingerprint_follows_rule_skill_and_memory_files() {
+        let root = std::env::temp_dir().join(format!("devdy-warm-ctx-{}", uuid::Uuid::new_v4()));
+        let cwd = root.join("proj");
+        let home = root.join("home");
+        std::fs::create_dir_all(cwd.join(".claude/rules")).unwrap();
+        std::fs::create_dir_all(home.join("skills/s1")).unwrap();
+        std::fs::create_dir_all(home.join("projects")).unwrap();
+        let claude_json = root.join(".claude.json");
+        let fp = || context_fingerprint(&cwd, std::slice::from_ref(&home), std::slice::from_ref(&claude_json));
+        let base = fp();
+        assert_eq!(base, fp(), "stable");
+        // Transcripts change every turn and are not part of it.
+        std::fs::write(home.join("projects/t.jsonl"), "x").unwrap();
+        assert_eq!(base, fp());
+        std::fs::write(cwd.join(".claude/rules/r.md"), "rule").unwrap();
+        let with_rule = fp();
+        assert_ne!(base, with_rule);
+        std::fs::write(home.join("skills/s1/SKILL.md"), "skill").unwrap();
+        let with_skill = fp();
+        assert_ne!(with_rule, with_skill);
+        std::fs::write(cwd.join("CLAUDE.md"), "memory").unwrap();
+        let with_memory = fp();
+        assert_ne!(with_skill, with_memory);
+
+        // .claude.json: only its MCP sections count (the CLI rewrites the rest
+        // on every launch).
+        let cwd_key = cwd.to_string_lossy().into_owned();
+        let write_json = |v: serde_json::Value| std::fs::write(&claude_json, v.to_string()).unwrap();
+        write_json(serde_json::json!({ "numStartups": 1, "projects": { cwd_key.clone(): { "history": [] } } }));
+        let json_base = fp();
+        write_json(serde_json::json!({ "numStartups": 2, "projects": { cwd_key.clone(): { "history": ["x"] } } }));
+        assert_eq!(json_base, fp(), "launch bookkeeping is ignored");
+        write_json(serde_json::json!({ "numStartups": 2, "mcpServers": { "u": { "command": "x" } } }));
+        let with_user_mcp = fp();
+        assert_ne!(json_base, with_user_mcp, "user-scope server");
+        write_json(serde_json::json!({
+            "mcpServers": { "u": { "command": "x" } },
+            "projects": { cwd_key.clone(): { "mcpServers": { "l": { "command": "y" } } } },
+        }));
+        assert_ne!(with_user_mcp, fp(), "local-scope server for this project");
+
+        // An installed plugin.
+        std::fs::create_dir_all(home.join("plugins/cache/big")).unwrap();
+        let before_plugin = fp();
+        std::fs::write(home.join("plugins/cache/big/blob"), "cache").unwrap();
+        assert_eq!(before_plugin, fp(), "plugin caches are ignored");
+        std::fs::write(home.join("plugins/installed_plugins.json"), "{}").unwrap();
+        assert_ne!(before_plugin, fp());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_matching_borrow_gets_the_handles_back() {
+        let (inf, mut rx) = info(key("opus"));
+        park("warm-test-lend", inf);
+        // The parked drain's side: lend its handles, then expect the go.
+        let drain = tokio::spawn(async move {
+            let Some(Ctl::Lend(reply)) = rx.recv().await else { panic!("expected a lend") };
+            let child = tokio::process::Command::new("true").kill_on_drop(true).spawn().unwrap();
+            let handles = RunHandles {
+                generation: 1,
+                pgid: None,
+                child,
+                stdin: None,
+                session_id: std::sync::Arc::new(tokio::sync::Mutex::new(Some("s".into()))),
+                log_buf: std::sync::Arc::new(tokio::sync::Mutex::new(String::new())),
+                broker_run: None,
+                ssh_access: None,
+                proc: None,
+            };
+            let (go, go_rx) = oneshot::channel();
+            assert!(reply.send(Lent { handles, go }).is_ok());
+            go_rx.await.unwrap()
+        });
+        let lent = borrow("warm-test-lend", &key("opus"), Some("s")).await.expect("lent");
+        assert!(!is_warm("warm-test-lend"), "no longer parked while lent");
+        assert_eq!(lent.handles.generation, 1);
+        lent.go.send(Some(42)).unwrap();
+        assert_eq!(drain.await.unwrap(), Some(42));
+    }
+
+    #[test]
+    fn spawn_keys_are_taken_once() {
+        set_spawn_key(u64::MAX - 7, key("m"));
+        assert_eq!(take_spawn_key(u64::MAX - 7), Some(key("m")));
+        assert_eq!(take_spawn_key(u64::MAX - 7), None);
+    }
+}
