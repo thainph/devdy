@@ -7,7 +7,7 @@ edition = "2021"
 
 [lib]
 name = "devdy_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -24,7 +24,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
 toml = "0.9"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "sync", "time", "process", "fs"] }
 sqlx = { version = "0.8", features = ["sqlite", "runtime-tokio", "migrate", "macros"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 anyhow = "1"
@@ -93,6 +93,11 @@ objc2-core-foundation = { version = "0.3", default-features = false, features = 
 # Process-group SIGKILL on app exit / cancel, so sidecar + CLI children don't
 # linger and burn API tokens after the app closes.
 libc = "0.2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
 
 # Xcode 27's `strip` emits proc-macro dylibs with a mis-aligned LINKEDIT string
 # pool that dyld refuses to load (sqlx_macros fails in release builds). Proc

@@ -42,9 +42,26 @@
     ],
     "resources": {
       "../sidecar": "sidecar",
-      "../sidecar-codex": "sidecar-codex",
-      "../sidecar-proxy": "sidecar-proxy",
-      "../sidecar-mcp": "sidecar-mcp"
+      "../sidecar-codex/index.mjs": "sidecar-codex/index.mjs",
+      "../sidecar-proxy/aws": "sidecar-proxy/aws",
+      "../sidecar-proxy/az": "sidecar-proxy/az",
+      "../sidecar-proxy/devdy-askpass": "sidecar-proxy/devdy-askpass",
+      "../sidecar-proxy/devdy-mcp-launch.mjs": "sidecar-proxy/devdy-mcp-launch.mjs",
+      "../sidecar-proxy/gh": "sidecar-proxy/gh",
+      "../sidecar-proxy/git-credential-devdy": "sidecar-proxy/git-credential-devdy",
+      "../sidecar-proxy/git-credential-devdy.mjs": "sidecar-proxy/git-credential-devdy.mjs",
+      "../sidecar-proxy/glab": "sidecar-proxy/glab",
+      "../sidecar-proxy/package.json": "sidecar-proxy/package.json",
+      "../sidecar-proxy/scp": "sidecar-proxy/scp",
+      "../sidecar-proxy/shim.mjs": "sidecar-proxy/shim.mjs",
+      "../sidecar-proxy/ssh": "sidecar-proxy/ssh",
+      "../sidecar-proxy/ssh-shim.mjs": "sidecar-proxy/ssh-shim.mjs",
+      "../sidecar-proxy/terraform": "sidecar-proxy/terraform",
+      "../sidecar-proxy/terraform-scan.mjs": "sidecar-proxy/terraform-scan.mjs",
+      "../sidecar-mcp/index.mjs": "sidecar-mcp/index.mjs",
+      "../sidecar-mcp/google.mjs": "sidecar-mcp/google.mjs",
+      "../sidecar-mcp/lib": "sidecar-mcp/lib",
+      "../sidecar-mcp/package.json": "sidecar-mcp/package.json"
     }
   }
 }

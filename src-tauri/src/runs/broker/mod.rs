@@ -283,27 +283,14 @@ impl Drop for BrokerHandle {
     }
 }
 
-fn socket_path(label: &str) -> PathBuf {
-    std::env::temp_dir()
-        .join("devdy-broker")
-        .join(format!("{label}.sock"))
-}
-
-/// Bind the app-wide Unix socket, spawn the accept loop, and return a handle.
-/// The socket path is `BrokerHandle.path`; pass it to every run's shim via env.
-/// Lives for the whole app lifetime (dropped only on app exit), so runs never
-/// race a per-run socket that appears/disappears with them.
-pub async fn start_broker(db: Db, cfg: BrokerConfig) -> Result<BrokerHandle, String> {
-    let path = socket_path(&cfg.socket_label);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    // Remove any stale socket (e.g. from a previous app run) to avoid AddrInUse.
+/// Try to create the broker socket directory, remove any stale socket, bind a
+/// new one, and restrict it to the owner (0600). Returns the path and listener
+/// on success.
+fn try_bind_socket(dir: &PathBuf, label: &str) -> Result<(PathBuf, UnixListener), String> {
+    let path = dir.join(format!("{label}.sock"));
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&path);
-
     let listener = UnixListener::bind(&path).map_err(|e| e.to_string())?;
-
-    // Best-effort: restrict the socket to the owner.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -313,6 +300,35 @@ pub async fn start_broker(db: Db, cfg: BrokerConfig) -> Result<BrokerHandle, Str
             let _ = std::fs::set_permissions(&path, perm);
         }
     }
+    Ok((path, listener))
+}
+
+/// Bind the app-wide Unix socket, spawn the accept loop, and return a handle.
+/// The socket path is `BrokerHandle.path`; pass it to every run's shim via env.
+/// Lives for the whole app lifetime (dropped only on app exit), so runs never
+/// race a per-run socket that appears/disappears with them.
+///
+/// Tries `/tmp/devdy-broker/` first; falls back to `~/.devdy/broker/` when
+/// that directory is inaccessible (e.g. wrong owner from a previous root run).
+pub async fn start_broker(db: Db, cfg: BrokerConfig) -> Result<BrokerHandle, String> {
+    let primary = std::env::temp_dir().join("devdy-broker");
+    let (path, listener) = match try_bind_socket(&primary, &cfg.socket_label) {
+        Ok(v) => v,
+        Err(primary_err) => {
+            let home = std::env::var("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| std::env::temp_dir());
+            let fallback = home.join(".devdy").join("broker");
+            tracing::warn!(
+                event = "broker_primary_bind_failed",
+                primary_dir = %primary.display(),
+                fallback_dir = %fallback.display(),
+                error = %primary_err,
+            );
+            try_bind_socket(&fallback, &cfg.socket_label)
+                .map_err(|e2| format!("broker bind failed — primary: {primary_err}; fallback: {e2}"))?
+        }
+    };
 
     let resolver = cfg.resolver.clone();
     let db_clone = db.clone();

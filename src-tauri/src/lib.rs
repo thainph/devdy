@@ -171,6 +171,22 @@ use runs::broker::{start_broker, ApproverResolver, BrokerConfig};
 use runs::{new_broker_approvals, new_broker_runs, new_registry, RunRegistry};
 use std::sync::Arc;
 
+/// Show a native error dialog (via tauri-plugin-dialog) then exit. Used for
+/// fatal startup failures so the user sees a human-readable message instead of
+/// a silent crash. Never returns.
+fn fatal_startup_error(handle: &tauri::AppHandle, msg: &str) -> ! {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+    tracing::error!(event = "startup_fatal", error = msg);
+    eprintln!("[devdy] startup fatal: {msg}");
+    handle
+        .dialog()
+        .message(msg)
+        .title("Devdy — Startup Error")
+        .kind(MessageDialogKind::Error)
+        .blocking_show();
+    std::process::exit(1);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -201,14 +217,15 @@ pub fn run() {
         .setup(|app| {
             std::thread::spawn(commands::file_preview::quicklook::cleanup_cache);
             use tauri::Manager;
+            let handle = app.handle().clone();
             let app_data_dir = app
                 .path()
                 .app_data_dir()
-                .expect("Failed to get app data dir");
+                .unwrap_or_else(|e| fatal_startup_error(&handle, &format!("Failed to get app data dir: {e}")));
             std::fs::create_dir_all(app_data_dir.join("skills"))
-                .expect("Failed to create skills dir");
+                .unwrap_or_else(|e| fatal_startup_error(&handle, &format!("Failed to create skills dir: {e}")));
             std::fs::create_dir_all(app_data_dir.join("rules"))
-                .expect("Failed to create rules dir");
+                .unwrap_or_else(|e| fatal_startup_error(&handle, &format!("Failed to create rules dir: {e}")));
             commands::project_links::set_backup_root(app_data_dir.join("legacy-backups"));
             commands::mcp_packages::set_root(app_data_dir.join("mcp-packages"));
             runs::sidecar::prewarm_shell_env();
@@ -247,7 +264,7 @@ pub fn run() {
 
             let db_path = app_data_dir.join("data.db");
             let db = tauri::async_runtime::block_on(db::init_db(&db_path))
-                .expect("Failed to initialize database");
+                .unwrap_or_else(|e| fatal_startup_error(&handle, &format!("Failed to initialize database: {e}")));
             // Paint the main window in the stored theme's neutral before its
             // page loads, so launch never flashes white (index.html takes over).
             if let Some(w) = app.get_webview_window("main") {
@@ -324,7 +341,7 @@ pub fn run() {
                     app: Some(app.handle().clone()),
                 },
             ))
-            .expect("Failed to start credential broker");
+            .unwrap_or_else(|e| fatal_startup_error(&handle, &format!("Failed to start credential broker: {e}")));
 
             app.manage(db);
             app.manage(FileTreeWatchers::default());
