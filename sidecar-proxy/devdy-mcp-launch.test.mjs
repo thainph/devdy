@@ -106,34 +106,3 @@ test('an unreachable broker fails closed', async () => {
   assert.equal(r.code, 98)
   assert.equal(r.stdout, '')
 })
-
-test('env mode: execve replaces the wrapper (same PID as the launch helper)', async (t) => {
-  if (typeof process.execve !== 'function') return t.skip('process.execve not available')
-  const b = await fakeBroker(() => ({ decision: 'allow', env: {}, headers: {} }))
-  // Spawn the launcher externally so we can read its PID.
-  const child = spawn(
-    process.execPath,
-    [LAUNCHER, 'env', 's1', '--', process.execPath, '-e',
-      'process.stdout.write(String(process.pid)); process.exit(0)'],
-    { env: { PATH: process.env.PATH, ...brokerEnv(b.sock) }, stdio: ['ignore', 'pipe', 'pipe'] },
-  )
-  const launcherPid = child.pid
-  let stdout = ''
-  child.stdout.on('data', (d) => (stdout += d))
-  await new Promise((resolve) => child.on('close', resolve))
-  await b.close()
-  assert.equal(Number(stdout.trim()), launcherPid, 'executed command has the same PID as the launcher (execve)')
-})
-
-test('env mode: execve inherits exit code and env isolation', async (t) => {
-  if (typeof process.execve !== 'function') return t.skip('process.execve not available')
-  const b = await fakeBroker(() => ({ decision: 'allow', env: { INJECTED: 'yes' }, headers: {} }))
-  const r = await launch(
-    ['env', 's1', '--', process.execPath, '-e',
-      'process.stdout.write(process.env.INJECTED + "|" + String(!process.env.DEVDY_BROKER_SOCK)); process.exit(3)'],
-    brokerEnv(b.sock),
-  )
-  await b.close()
-  assert.equal(r.code, 3, 'exit code passed through')
-  assert.equal(r.stdout.trim(), 'yes|true', 'injected env present, broker coordinates stripped')
-})

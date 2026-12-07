@@ -70,12 +70,12 @@ export function parseTranscript(raw) {
 
 /**
  * Resolve and read a run's transcript. `projectPath` is the run's project dir
- * (from the joined `projects.path`). Returns {messages, source} or null.
+ * (from the joined `projects.path`). Returns {messages, source, truncated} or null.
  *
- * Large files (> SEARCH_MAX_BYTES) are tail-read: the most recent messages are
- * kept. The first (possibly partial) line of the tail window is discarded so we
- * always parse complete JSON objects. The session_read handler already applies a
- * max_chars cap via renderTranscript, so the caller is protected either way.
+ * Large files (> SEARCH_MAX_BYTES) are head-read to keep the same message order
+ * as small logs (earliest turns first, matching renderTranscript's output).  An
+ * explicit truncation sentinel is appended so the caller's markdown output
+ * signals the cut-off rather than silently ending mid-session.
  */
 export function readRunTranscript(run, projectPath) {
   const candidates = [];
@@ -87,25 +87,32 @@ export function readRunTranscript(run, projectPath) {
     try {
       if (!file || !fs.existsSync(file)) continue;
       let raw;
+      let truncated = false;
       const { size } = fs.statSync(file);
       if (size <= SEARCH_MAX_BYTES) {
         raw = fs.readFileSync(file, 'utf8');
       } else {
-        // Read only the tail to avoid loading a >100 MB log into memory.
+        // Head-read: keep the same message order as small logs (oldest first).
         const buf = Buffer.allocUnsafe(SEARCH_MAX_BYTES);
         const fd = fs.openSync(file, 'r');
         try {
-          const n = fs.readSync(fd, buf, 0, SEARCH_MAX_BYTES, size - SEARCH_MAX_BYTES);
+          const n = fs.readSync(fd, buf, 0, SEARCH_MAX_BYTES, 0);
           raw = buf.slice(0, n).toString('utf8');
         } finally {
           fs.closeSync(fd);
         }
-        // The window may start mid-line; skip the incomplete first line.
-        const nl = raw.indexOf('\n');
-        if (nl >= 0) raw = raw.slice(nl + 1);
+        // The window may end mid-line; drop the incomplete last line.
+        const lastNl = raw.lastIndexOf('\n');
+        if (lastNl >= 0) raw = raw.slice(0, lastNl + 1);
+        truncated = true;
       }
       const messages = parseTranscript(raw);
-      if (messages.length) return { messages, source: file };
+      if (!messages.length) continue;
+      if (truncated) {
+        const skipped = size - SEARCH_MAX_BYTES;
+        messages.push({ role: 'system', text: `[transcript truncated — ${skipped.toLocaleString()} bytes not shown; use session_search to find content in the later part]` });
+      }
+      return { messages, source: file };
     } catch {
       // Unreadable candidate — try the next one.
     }
