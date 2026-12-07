@@ -97,7 +97,7 @@ libc = "0.2"
 [profile.release]
 lto = "thin"
 codegen-units = 1
-strip = "symbols"
+strip = "debuginfo"
 
 # Xcode 27's `strip` emits proc-macro dylibs with a mis-aligned LINKEDIT string
 # pool that dyld refuses to load (sqlx_macros fails in release builds). Proc
