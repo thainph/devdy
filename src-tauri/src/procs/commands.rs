@@ -111,6 +111,15 @@ async fn enrich(db: &Db, views: Vec<EntryView>) -> Vec<BgEntry> {
                 .map(|(l, _)| l.clone())
                 .filter(|l| !l.is_empty())
                 .unwrap_or_else(|| v.label.clone());
+            // A finished run's process kept warm for a follow-up is not work.
+            let label = if v.kind == ProcKind::Run
+                && v.state == ProcState::Active
+                && v.run_id.as_deref().is_some_and(crate::runs::warm::is_warm)
+            {
+                format!("{label} (idle, kept warm)")
+            } else {
+                label
+            };
             let project_id = v
                 .project_id
                 .clone()
