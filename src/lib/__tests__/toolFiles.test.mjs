@@ -47,3 +47,11 @@ test('changedFiles reads Codex multi-file payloads', () => {
   assert.deepEqual(files.map((f) => [f.path, f.count]), [['a/one.rs', 2], ['a/two.rs', 1]])
   assert.deepEqual(toolFileTargets({ file_path: ' p ' }), ['p'])
 })
+
+test('toolFileTargets is computed once per input object', () => {
+  const input = { input: '*** Begin Patch\n*** Update File: a.ts\n@@\n-x\n+y\n*** End Patch' }
+  const first = toolFileTargets(input)
+  assert.deepEqual(first, ['a.ts'])
+  assert.equal(toolFileTargets(input), first)
+  assert.deepEqual(toolFileTargets(null), [])
+})

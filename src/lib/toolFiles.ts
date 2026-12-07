@@ -16,13 +16,29 @@ export function asObj(v: unknown): Record<string, unknown> {
   return v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
 }
 
+// Per input object: a tool's input never changes once streamed (a result
+// replaces the entry but keeps its `input`), and the changed-files / Bash
+// derivations re-read every tool of the session on each streamed flush —
+// without this every Codex `apply_patch` text is regex-scanned again each time.
+const targetsCache = new WeakMap<object, readonly string[]>()
+
 /**
- * Every file a single tool_use touches, in the order they appear.
+ * Every file a single tool_use touches, in the order they appear. Shared per
+ * input object — callers must not mutate it.
  *
  * A Set, not an array: one payload can name the same file twice (e.g. a `path`
  * key alongside a `changes` entry) and that must not inflate the touch count.
  */
-export function toolFileTargets(input: unknown): string[] {
+export function toolFileTargets(input: unknown): readonly string[] {
+  if (!input || typeof input !== 'object') return []
+  const hit = targetsCache.get(input)
+  if (hit) return hit
+  const targets = computeFileTargets(input)
+  targetsCache.set(input, targets)
+  return targets
+}
+
+function computeFileTargets(input: object): string[] {
   const obj = asObj(input)
   const out = new Set<string>()
   const push = (v: unknown) => {

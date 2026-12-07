@@ -42,7 +42,9 @@ import type {
 } from '../protocol'
 import type { OutboxEntry } from '../outbox'
 // B3: open files / changed files (state in the injected file store).
-import { lineAwareMatcher, sessionChanges } from '@/lib/sessionChanges'
+import { lineAwareMatcher } from '@/lib/sessionChanges'
+import { changedFiles as listChangedFiles } from '@/lib/toolFiles'
+import { memoOnTools } from '@/lib/entryCache'
 import { FILE_STORE_KEY } from '../fileStore'
 import SessionFiles from './SessionFiles.vue'
 
@@ -188,7 +190,10 @@ const hasQuota = computed(() => !!slots.quota)
 const isTouch = typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches
 const composerFocused = ref(false)
 const folded = computed(() => composerFocused.value && (keyboardOpen.value || isTouch))
-const changedFiles = computed(() => (files ? sessionChanges(props.entries).length : 0))
+// Only the count shows here: the file list (no line diffs), and only re-read
+// when a tool entry changed, not on every streamed text delta.
+const changedFileCount = memoOnTools((entries: readonly StreamEntry[]) => listChangedFiles(entries).length)
+const changedFiles = computed(() => (files ? changedFileCount(props.entries) : 0))
 const chips = computed(() =>
   foldedChips({
     attentionCount: props.attention.length,

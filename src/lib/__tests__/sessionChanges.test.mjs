@@ -81,3 +81,12 @@ test('isMarkdownPath', () => {
   assert.ok(isMarkdownPath('docs/X.MD'))
   assert.ok(!isMarkdownPath('a.ts'))
 })
+
+test('a re-derivation reuses each edit\'s parsed parts and counts', () => {
+  const edit = tool('Edit', { file_path: 'a.ts', old_string: 'x\ny', new_string: 'x\nz\nw' })
+  const first = sessionChanges([edit])
+  // The same tool input, now with its result attached (a replaced entry).
+  const again = sessionChanges([{ ...edit, result: { is_error: false } }])
+  assert.equal(again[0].parts[0], first[0].parts[0])
+  assert.deepEqual(again.map((c) => [c.added, c.removed]), [[2, 1]])
+})

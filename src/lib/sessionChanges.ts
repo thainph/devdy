@@ -84,20 +84,43 @@ export function toolEditParts(name: string, input: unknown): DiffPart[] {
   return []
 }
 
+interface CountedPart {
+  /** The file it belongs to (a Codex part's own path, else the call's target). */
+  file: string
+  part: DiffPart
+  added: number
+  removed: number
+}
+
+// One write call's parts with their +/− counts, per input object (a tool's
+// input is never mutated, and its result replaces the entry, not the input):
+// the line diffs run once per edit rather than on every call over the session.
+const partsCache = new WeakMap<object, CountedPart[]>()
+function countedParts(name: string, input: unknown): CountedPart[] {
+  const cached = input && typeof input === 'object' ? partsCache.get(input) : undefined
+  if (cached) return cached
+  const primary = toolFileTarget(input)
+  const out = toolEditParts(name, input).map((part) => ({
+    file: part.path ?? primary ?? '',
+    part: { before: part.before, after: part.after },
+    ...diffStats(part.before, part.after),
+  }))
+  if (input && typeof input === 'object') partsCache.set(input, out)
+  return out
+}
+
 /** Every file the session wrote, with its edits and +/− totals. */
 export function sessionChanges(entries: readonly ToolEntryLike[]): SessionChange[] {
   const files = changedFiles(entries)
   const byPath = new Map<string, SessionChange>(files.map((f) => [f.path, { ...f, added: 0, removed: 0, parts: [] }]))
   for (const e of entries) {
     if (e.kind !== 'tool' || !writeActionOf(e.name ?? '') || e.result?.is_error) continue
-    const primary = toolFileTarget(e.input)
-    for (const part of toolEditParts(e.name ?? '', e.input)) {
-      const file = byPath.get(part.path ?? primary ?? '')
+    for (const c of countedParts(e.name ?? '', e.input)) {
+      const file = byPath.get(c.file)
       if (!file) continue
-      file.parts.push({ before: part.before, after: part.after })
-      const s = diffStats(part.before, part.after)
-      file.added += s.added
-      file.removed += s.removed
+      file.parts.push(c.part)
+      file.added += c.added
+      file.removed += c.removed
     }
   }
   return [...byPath.values()]

@@ -79,6 +79,7 @@ import { useMarkdown } from '@/lib/markdown'
 import { matchProjectFile } from '@/lib/fileLinks'
 import { changedFiles } from '@/lib/toolFiles'
 import { bashHistory } from '@/lib/bashHistory'
+import { memoOnTools, stableList } from '@/lib/entryCache'
 import { combinedModelOptions, effectiveModelOptions, engineForModel, PERMISSION_MODE_OPTIONS } from '@/lib/engineOptions'
 import { webProjectRuns, webRunLabel, webRunRow } from '@/lib/remoteDesktop/runRows'
 import { runOverBudget, SENDABLE_IMAGE_TYPES, wireDecision } from '@/lib/remoteDesktop/runComposer'
@@ -913,9 +914,15 @@ const shownRange = computed<LoadedRange>(() => ({
   offset: loadedOffset(indexPrompts.value, source.shownStart.value, promptTurns.value.length),
   count: promptTurns.value.length,
 }))
-const latestNav = computed(() =>
+// Kept by identity while the prompts are the same: the latest window streams
+// on while a mid-log one is shown.
+const latestNav = computed<{ label: string; ts?: number }[]>((prev) =>
   source.jumped.value
-    ? source.latestEntries.value.flatMap((e) => (e.kind === 'user' ? [{ label: turnLabel(e.text), ts: e.ts }] : []))
+    ? stableList(
+        prev,
+        source.latestEntries.value.flatMap((e) => (e.kind === 'user' ? [{ label: turnLabel(e.text), ts: e.ts }] : [])),
+        (a, b) => a.label === b.label && a.ts === b.ts,
+      )
     : loadedNav.value,
 )
 const latestRange = computed<LoadedRange | null>(() => {
@@ -1056,11 +1063,15 @@ const FILES_PANEL = markRaw(FilesSidePanel)
 const BASH_PANEL = markRaw(BashSidePanel)
 const sideOverlay = ref<string | null>(null)
 watch(bodyNarrow, () => (sideOverlay.value = null))
+// Tool-only derivations: re-run when a tool entry changed, not per streamed
+// text delta, so the panel props keep their identity in between.
+const changedFilesOf = memoOnTools(changedFiles)
+const bashHistoryOf = memoOnTools((entries: readonly StreamEntry[]) => bashHistory(entries))
 const sidePanels = computed<SidePanelDef[]>(() => {
   // The latest window's, also while one opened mid-log is shown.
   const entries = source.latestEntries.value
-  const files = changedFiles(entries)
-  const bash = bashHistory(entries)
+  const files = changedFilesOf(entries)
+  const bash = bashHistoryOf(entries)
   const panels: SidePanelDef[] = []
   if (workers.show.value) {
     const items = workers.items.value
