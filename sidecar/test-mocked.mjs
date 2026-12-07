@@ -215,6 +215,30 @@ const tests = {
     assert.ok(o.disallowedTools.includes('Bash(security find-generic-password:*)'))
   },
 
+  // Devdy keeps a finished turn's sidecar warm: the session must stay up after a
+  // result and run a later prompt as the next turn, until stdin closes.
+  async 'a finished turn stays up; a follow-up prompt runs as the next turn'() {
+    let closedEarly = false
+    let ended = false
+    const { messages, code } = await runSidecar('permission', (msg, ctl, all) => {
+      if (msg.type === '_devdy_ready') startPrompt(ctl)
+      if (msg.type === '_devdy_permission_request') {
+        ctl.send({ type: 'permission_response', requestId: msg.requestId, decision: 'allow' })
+      }
+      if (msg.type === '_devdy_closed' && !ended) closedEarly = true
+      if (msg.type === 'result') {
+        const n = of(all, 'result').length
+        if (n === 1) setTimeout(() => ctl.send({ type: 'prompt', text: 'again' }), 300)
+        else setTimeout(() => { ended = true; ctl.closeInput() }, 100)
+      }
+    })
+    assert.equal(closedEarly, false, 'session closed before its input did')
+    assert.equal(of(messages, 'result').length, 2)
+    assert.equal(of(messages, 'system').filter((m) => m.subtype === 'init').length, 1, 'one session')
+    assert.equal(of(messages, '_devdy_closed')[0]?.code, 0)
+    assert.equal(code, 0)
+  },
+
   // "Only use Devdy-managed MCP servers": the broker env turns on strictMcpConfig
   // while keeping the servers Devdy passes in.
   async 'DEVDY_STRICT_MCP=1 sets strictMcpConfig and keeps passed servers'() {
