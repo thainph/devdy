@@ -46,7 +46,7 @@ pub fn needs_probe(windows: &crate::commands::stats::PlanWindowsStatus) -> bool 
 /// The probes a refresh may run: every managed Claude account (or the global
 /// one without accounts), and Codex only once it has ever reported usage — a
 /// user who never runs Codex should not get a `codex` process per connect.
-async fn targets(db: &Db) -> Vec<ProbeTarget> {
+pub(crate) async fn targets(db: &Db) -> Vec<ProbeTarget> {
     let ids: Vec<String> = sqlx::query_scalar(
         "SELECT id FROM claude_accounts ORDER BY is_default DESC, label COLLATE NOCASE ASC",
     )

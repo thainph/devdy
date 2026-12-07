@@ -613,6 +613,91 @@ pub async fn get_plan_usage_codex(db: State<'_, Db>) -> Result<Option<PlanUsage>
     load_plan_usage_key(db.inner(), "plan_usage_codex").await
 }
 
+/// One managed Claude account in [`PlanUsageOverview`].
+#[derive(Debug, Serialize)]
+pub struct PlanUsageAccount {
+    pub id: String,
+    pub label: String,
+    /// The default account (what a new run uses).
+    pub active: bool,
+    pub budget: BudgetStatus,
+    pub windows: PlanWindowsStatus,
+}
+
+/// Every plan window the Stats screen's quota section shows, shaped like the
+/// Remote Control `plan_usage` frame so both render through
+/// `src/lib/controllerQuota.ts`: each managed Claude account (default first),
+/// the default / global Claude snapshot, and Codex.
+#[derive(Debug, Serialize)]
+pub struct PlanUsageOverview {
+    pub claude_accounts: Vec<PlanUsageAccount>,
+    pub claude: BudgetStatus,
+    pub claude_windows: PlanWindowsStatus,
+    pub codex: BudgetStatus,
+    pub codex_windows: PlanWindowsStatus,
+}
+
+async fn plan_usage_overview(db: &Db) -> PlanUsageOverview {
+    let rows = sqlx::query(
+        "SELECT id, label, is_default FROM claude_accounts
+         ORDER BY is_default DESC, label COLLATE NOCASE ASC",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    let mut claude_accounts = Vec::with_capacity(rows.len());
+    for r in &rows {
+        let id: String = r.get("id");
+        let key = claude_plan_usage_key(Some(&id));
+        claude_accounts.push(PlanUsageAccount {
+            active: r.get::<i64, _>("is_default") != 0,
+            label: r.get("label"),
+            budget: budget_status(db, &key).await,
+            windows: plan_windows_status(db, &key).await,
+            id,
+        });
+    }
+    let claude_key = default_claude_plan_usage_key(db).await;
+    PlanUsageOverview {
+        claude_accounts,
+        claude: budget_status(db, &claude_key).await,
+        claude_windows: plan_windows_status(db, &claude_key).await,
+        codex: budget_status(db, CODEX_PLAN_USAGE_KEY).await,
+        codex_windows: plan_windows_status(db, CODEX_PLAN_USAGE_KEY).await,
+    }
+}
+
+/// The stored plan windows of every account (no probe).
+#[tauri::command]
+pub async fn get_plan_usage_overview(db: State<'_, Db>) -> Result<PlanUsageOverview, String> {
+    Ok(plan_usage_overview(db.inner()).await)
+}
+
+/// Re-probe every account (each managed Claude account, or the global one, and
+/// Codex once it has ever reported usage) one at a time, then return the
+/// overview. Probes share the rate limit of [`crate::plan_probe`]: one refused
+/// keeps its stored snapshot. A failed probe is skipped, not an error.
+#[tauri::command]
+pub async fn refresh_plan_usage_overview(
+    app: AppHandle,
+    db: State<'_, Db>,
+) -> Result<PlanUsageOverview, String> {
+    let db = db.inner();
+    for t in crate::remote::quota::targets(db).await {
+        let result = match &t {
+            crate::remote::quota::ProbeTarget::Claude(id) => {
+                probe_claude_plan_usage(&app, db, id.as_deref(), true).await
+            }
+            crate::remote::quota::ProbeTarget::Codex => probe_codex_plan_usage(&app, db, true).await,
+        };
+        if result.is_err() {
+            // The reason may name local paths: log the kind only.
+            tracing::info!(event = "plan_probe_failed", provider = if t == crate::remote::quota::ProbeTarget::Codex { "codex" } else { "claude" });
+        }
+    }
+    Ok(plan_usage_overview(db).await)
+}
+
 #[tauri::command]
 pub async fn refresh_plan_usage(
     app: AppHandle,

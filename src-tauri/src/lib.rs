@@ -118,8 +118,8 @@ use commands::skills::{
 };
 use commands::stats::{
     backfill_usage, get_budget_status, get_claude_account_budget, get_codex_budget_status,
-    get_plan_usage, get_plan_usage_codex, get_run_budget, get_usage_stats,
-    refresh_codex_plan_usage, refresh_plan_usage, reset_usage_stats,
+    get_plan_usage, get_plan_usage_codex, get_plan_usage_overview, get_run_budget, get_usage_stats,
+    refresh_codex_plan_usage, refresh_plan_usage, refresh_plan_usage_overview, reset_usage_stats,
 };
 use commands::storage::get_storage_stats;
 use commands::instruction_checks::get_instruction_warnings;
@@ -755,6 +755,8 @@ pub fn run() {
             get_run_budget,
             get_plan_usage,
             get_plan_usage_codex,
+            get_plan_usage_overview,
+            refresh_plan_usage_overview,
             refresh_plan_usage,
             refresh_codex_plan_usage,
             reconcile_claude_sessions,

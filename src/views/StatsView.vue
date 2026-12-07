@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // Usage Stats: tokens / cost / runs recorded per run, filtered by range,
 // engine, project and Claude account (all in the page header), plus a
-// read-only disk-usage strip. Laid out dense: one KPI strip, the daily chart
+// read-only disk-usage strip. The plan quota of every account sits on top
+// (QuotaOverview), as on the web. Laid out dense: one KPI strip, the daily chart
 // beside the engine split, three ranked breakdowns side by side, storage last.
 import { ref, computed, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -17,6 +18,7 @@ import { Bar } from 'vue-chartjs'
 import { Coins, RefreshCw, Trash2, Loader2, Info, AlertTriangle } from 'lucide-vue-next'
 import { Button, Input, Card, AppSelect, PageHeader, PageHeaderButton, SegmentedControl, type SegmentedOption } from '@/components/ui'
 import RankedTable, { type RankedRow } from '@/components/stats/RankedTable.vue'
+import QuotaOverview from '@/components/stats/QuotaOverview.vue'
 import { useProjectsStore } from '@/stores/projects'
 import { useClaudeAccountsStore } from '@/stores/claudeAccounts'
 import { useThemeTokens } from '@/composables/useThemeTokens'
@@ -331,6 +333,9 @@ async function loadStorage() {
     <div class="flex-1 overflow-auto px-3 py-4 space-y-3 @[40rem]/screen:px-6">
       <p v-if="actionMsg" class="text-xs text-muted-foreground">{{ actionMsg }}</p>
       <p v-if="error" class="text-xs text-destructive">{{ error }}</p>
+
+      <!-- Quota: plan limits per account (independent of the filters) -->
+      <QuotaOverview />
 
       <!-- Empty state -->
       <div

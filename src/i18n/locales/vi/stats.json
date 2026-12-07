@@ -83,5 +83,10 @@
     "typeToConfirm": "Gõ {word} để xác nhận:",
     "resetEverything": "Đặt lại toàn bộ"
   },
+  "quota": {
+    "title": "Quota",
+    "default": "mặc định",
+    "refreshTitle": "Kiểm tra lại hạn mức gói của mọi tài khoản ngay"
+  },
   "engineLine": "{tokens} token · {cost} · {runs} run"
 }

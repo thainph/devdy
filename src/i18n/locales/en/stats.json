@@ -83,5 +83,10 @@
     "typeToConfirm": "Type {word} to confirm:",
     "resetEverything": "Reset everything"
   },
+  "quota": {
+    "title": "Quota",
+    "default": "default",
+    "refreshTitle": "Check every account’s plan limits now"
+  },
   "engineLine": "{tokens} tokens · {cost} · {runs} runs"
 }
