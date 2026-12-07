@@ -86,6 +86,16 @@ async function main() {
   // other servers' secrets (as shim.mjs does for the real gh/aws).
   const env = { ...process.env, ...creds.env }
   for (const k of BROKER_ENV) delete env[k]
+  // Replace this Node wrapper with the real server (Node ≥23.11) so the ~35 MB
+  // Node process does not stay alive for the server's whole lifetime.  stdio is
+  // plain-inherited, so execve is safe; signals reach the server directly.
+  if (typeof process.execve === 'function') {
+    try {
+      process.execve(parsed.command, [parsed.command, ...parsed.args], env)
+    } catch (e) {
+      fail(EXIT_EXEC_FAILED, `failed to exec ${parsed.command}: ${e.code || e.message}`)
+    }
+  }
   const child = spawn(parsed.command, parsed.args, { stdio: 'inherit', env })
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(sig, () => child.kill(sig))

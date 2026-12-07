@@ -114,17 +114,25 @@ export async function gapi(url, opts = {}) {
   return ct.includes('application/json') ? res.json() : res.text();
 }
 
-/** Hand-rolled JSON-RPC 2.0 stdio server. `tools` is a map of
- *  { name: { description, inputSchema, handler(args) -> string|Promise<string> } }.
- *  With `multiAccount: true`, every tool gains an optional `account` argument
- *  (which connected account to act as), a `list_accounts` tool is added, and each
- *  handler runs inside the account context so getAccessToken() picks the right
- *  account automatically. */
-export function runServer({ serverInfo, tools, multiAccount = false }) {
+/** Hand-rolled JSON-RPC 2.0 stdio server.
+ *
+ *  `tools` — static map of { name: { description, inputSchema, handler } }.
+ *  `loadTools` — async function returning the same shape; called lazily on the
+ *    first tools/list or tools/call so the initialize handshake is fast.
+ *  Pass exactly one of the two; `loadTools` takes precedence.
+ *
+ *  With `multiAccount: true`, every tool gains an optional `account` argument,
+ *  a `list_accounts` tool is added, and each handler runs inside the account
+ *  context so getAccessToken() picks the right account automatically. */
+export function runServer({ serverInfo, tools: staticTools, loadTools, multiAccount = false }) {
   const DEFAULT_PROTOCOL = '2025-06-18';
 
-  if (multiAccount) {
-    for (const t of Object.values(tools)) {
+  let tools = staticTools || {};
+  let toolsReady = !loadTools;
+  let toolsPromise = null;
+
+  function applyMultiAccount(map) {
+    for (const t of Object.values(map)) {
       t.inputSchema = t.inputSchema || { type: 'object', properties: {} };
       t.inputSchema.properties = t.inputSchema.properties || {};
       if (!t.inputSchema.properties.account) {
@@ -134,7 +142,7 @@ export function runServer({ serverInfo, tools, multiAccount = false }) {
         };
       }
     }
-    tools.list_accounts = {
+    map.list_accounts = {
       description: 'List the connected Google accounts (label, email, which is default). Use a label as the `account` argument on other tools.',
       inputSchema: { type: 'object', properties: {} },
       handler: () => {
@@ -144,6 +152,20 @@ export function runServer({ serverInfo, tools, multiAccount = false }) {
           : 'No accounts connected.';
       },
     };
+    return map;
+  }
+
+  if (!loadTools && multiAccount) applyMultiAccount(tools);
+
+  async function ensureTools() {
+    if (toolsReady) return;
+    if (!toolsPromise) {
+      toolsPromise = Promise.resolve(loadTools()).then((loaded) => {
+        tools = multiAccount ? applyMultiAccount(loaded) : loaded;
+        toolsReady = true;
+      });
+    }
+    return toolsPromise;
   }
 
   const log = (...a) => process.stderr.write(`[${serverInfo.name}-mcp] ${a.join(' ')}\n`);
@@ -172,6 +194,7 @@ export function runServer({ serverInfo, tools, multiAccount = false }) {
         if (isRequest) reply(id, {});
         return;
       case 'tools/list':
+        await ensureTools();
         reply(id, {
           tools: Object.entries(tools).map(([name, t]) => ({
             name,
@@ -181,6 +204,7 @@ export function runServer({ serverInfo, tools, multiAccount = false }) {
         });
         return;
       case 'tools/call': {
+        await ensureTools();
         const name = params && params.name;
         const tool = tools[name];
         if (!tool) {

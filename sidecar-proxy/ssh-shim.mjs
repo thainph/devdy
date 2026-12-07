@@ -75,7 +75,16 @@ export function run(tool) {
   }
 
   // stdio inherited so interactive/streamed remote output flows through.
-  const child = spawn(realBin, buildArgs(config, argv), { stdio: 'inherit' })
+  // Replace this Node wrapper with the real binary (Node ≥23.11) to free ~35 MB.
+  const execArgv = buildArgs(config, argv)
+  if (typeof process.execve === 'function') {
+    try {
+      process.execve(realBin, [realBin, ...execArgv], Object.assign({}, process.env))
+    } catch {
+      // fall through to spawn
+    }
+  }
+  const child = spawn(realBin, execArgv, { stdio: 'inherit' })
   forwardTermination(child)
   child.on('error', () => {
     process.stderr.write(`devdy: failed to exec ${tool}\n`)

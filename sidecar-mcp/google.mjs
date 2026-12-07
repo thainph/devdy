@@ -14,11 +14,10 @@
 //
 // Zero runtime dependencies (Node 18+ global fetch).
 
+import { enableCompileCache } from 'node:module';
+if (typeof enableCompileCache === 'function') enableCompileCache();
+
 import { runServer } from './lib/google.mjs';
-import { tools as calendarTools } from './lib/google/calendar.mjs';
-import { tools as driveTools } from './lib/google/drive.mjs';
-import { tools as mailTools } from './lib/google/mail.mjs';
-import { tools as sheetsTools } from './lib/google/sheets.mjs';
 
 /** Copy a tool group under `<prefix><name>`. `runServer` mutates each
  *  `inputSchema.properties` to add the shared `account` argument, so clone both
@@ -35,11 +34,22 @@ function prefixed(prefix, group) {
   return out;
 }
 
-const tools = {
-  ...prefixed('drive_', driveTools),
-  ...prefixed('sheets_', sheetsTools),
-  ...prefixed('mail_', mailTools),
-  ...prefixed('cal_', calendarTools),
-};
+// Tool modules are loaded lazily on the first tools/list or tools/call so the
+// initialize handshake completes fast (no need to parse ~1600 lines of tool
+// definitions before replying to the client).
+async function loadTools() {
+  const [cal, drive, mail, sheets] = await Promise.all([
+    import('./lib/google/calendar.mjs'),
+    import('./lib/google/drive.mjs'),
+    import('./lib/google/mail.mjs'),
+    import('./lib/google/sheets.mjs'),
+  ]);
+  return {
+    ...prefixed('drive_', drive.tools),
+    ...prefixed('sheets_', sheets.tools),
+    ...prefixed('mail_', mail.tools),
+    ...prefixed('cal_', cal.tools),
+  };
+}
 
-runServer({ serverInfo: { name: 'google', version: '1.0.0' }, tools, multiAccount: true });
+runServer({ serverInfo: { name: 'google', version: '1.0.0' }, loadTools, multiAccount: true });

@@ -19,6 +19,9 @@
 // dependency-free (nothing to `npm install` / bundle). Only JSON-RPC frames go to
 // stdout; everything else must use stderr.
 
+import { enableCompileCache } from 'node:module';
+if (typeof enableCompileCache === 'function') enableCompileCache();
+
 import * as store from './lib/store.mjs';
 import * as projectsStore from './lib/projects-store.mjs';
 import { readRunTranscript, renderTranscript, searchRunTranscript, SEARCH_MAX_BYTES } from './lib/transcript.mjs';

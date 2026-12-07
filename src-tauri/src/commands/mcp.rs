@@ -1595,7 +1595,13 @@ pub async fn with_builtin_google(
     if !builtin_mcp_enabled(db, "google", project_id).await {
         return mcp;
     }
-    if secrets::get_google_client().is_none() {
+    // Keychain reads can block on the initial secret-store load (one-time per
+    // process) or on a macOS security-daemon call.  Offload to spawn_blocking so
+    // we do not stall a tokio worker thread while waiting.
+    let has_client = tokio::task::spawn_blocking(secrets::get_google_client)
+        .await
+        .is_ok_and(|v| v.is_some());
+    if !has_client {
         return mcp;
     }
     let rows = match sqlx::query(
@@ -1608,10 +1614,22 @@ pub async fn with_builtin_google(
         _ => return mcp,
     };
 
+    // Collect account ids, then filter by token presence in one spawn_blocking call.
+    let account_ids: Vec<String> = rows.iter().map(|r| r.get::<String, _>("id")).collect();
+    let valid_ids: std::collections::HashSet<String> =
+        tokio::task::spawn_blocking(move || {
+            account_ids
+                .into_iter()
+                .filter(|id| secrets::get_google_account_token(id).is_some())
+                .collect()
+        })
+        .await
+        .unwrap_or_default();
+
     let mut accounts = Vec::new();
     for row in &rows {
         let id: String = row.get("id");
-        if secrets::get_google_account_token(&id).is_none() {
+        if !valid_ids.contains(&id) {
             continue;
         }
         accounts.push(serde_json::json!({

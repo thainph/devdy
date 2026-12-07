@@ -43,6 +43,9 @@
 // Resume: if options.resume is absent but DEVDY_RESUME_SESSION is set in env,
 // the first prompt resumes that session.
 
+import { enableCompileCache } from 'node:module'
+if (typeof enableCompileCache === 'function') enableCompileCache()
+
 import { query } from '@anthropic-ai/claude-agent-sdk'
 import { randomUUID } from 'node:crypto'
 import readline from 'node:readline'
@@ -190,7 +193,7 @@ function requestUsageCapture() {
   p.finally(() => pendingUsageCaptures.delete(p))
 }
 
-async function flushUsageCaptures(timeoutMs = 3000) {
+async function flushUsageCaptures(timeoutMs = 1000) {
   if (!pendingUsageCaptures.size) return
   await Promise.race([
     Promise.allSettled([...pendingUsageCaptures]),

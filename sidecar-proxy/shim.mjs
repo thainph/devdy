@@ -395,6 +395,15 @@ export async function run(tool) {
   // can be explained — the real CLI's advice (`az logout`/`az login`) does not
   // apply inside a run, whose login lives in Devdy's managed account dir.
   const watchMfa = hasAzure && (tool === 'az' || tool === 'terraform')
+  // When no stderr tee is needed, replace this Node wrapper with the real binary
+  // (Node ≥23.11) to free ~35 MB of wrapper process memory.
+  if (!watchMfa && typeof process.execve === 'function') {
+    try {
+      process.execve(realBin, [realBin, ...execArgv], childEnv)
+    } catch {
+      // fall through to spawn
+    }
+  }
   const child = spawn(realBin, execArgv, {
     stdio: watchMfa ? ['inherit', 'inherit', 'pipe'] : 'inherit',
     env: childEnv,

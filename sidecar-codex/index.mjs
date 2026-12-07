@@ -23,6 +23,9 @@
 // Auth: `codex app-server` reads the same ChatGPT login as the codex CLI, so
 // runs bill against the user's subscription — no API key.
 
+import { enableCompileCache } from 'node:module'
+if (typeof enableCompileCache === 'function') enableCompileCache()
+
 import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
@@ -108,9 +111,25 @@ const MCP_TOOL_TIMEOUT_SEC = (() => {
 // Translated chat records carry a `timestamp` like Claude's own (the chat shows
 // when each message landed).
 const STAMPED = new Set(['assistant', 'user', 'result'])
+
+// Cap tool_result display content so a noisy command (make, test runner, diff)
+// doesn't blow the UI / log with megabytes of text.  Codex itself already has
+// the full output; this only affects what the stream-json log and the UI render.
+const TOOL_RESULT_MAX_CHARS = 30_000
+function capToolResult(s) {
+  if (typeof s !== 'string' || s.length <= TOOL_RESULT_MAX_CHARS) return s
+  const truncated = s.length - TOOL_RESULT_MAX_CHARS
+  return s.slice(0, TOOL_RESULT_MAX_CHARS) + `\n…truncated ${truncated} chars`
+}
+
 function out(obj) {
   if (STAMPED.has(obj.type) && obj.timestamp === undefined) obj = { ...obj, timestamp: new Date().toISOString() }
-  process.stdout.write(JSON.stringify(obj) + '\n')
+  const ok = process.stdout.write(JSON.stringify(obj) + '\n')
+  // Back-pressure: pause reading codex stdout while our stdout buffer is full.
+  if (!ok && typeof codex !== 'undefined' && codex.stdout) {
+    codex.stdout.pause()
+    process.stdout.once('drain', () => codex.stdout.resume())
+  }
 }
 function ctrl(type, extra = {}) { out({ type, ...extra }) }
 
@@ -861,9 +880,10 @@ function emitItem(item) {
         item.status === 'declined' ||
         declinedCommands.delete(cmdKey(item.command))
       const isError = rejected || (item.exitCode != null && item.exitCode !== 0)
-      const output = rejected
+      const rawOutput = rejected
         ? 'Rejected by user — command was not run.'
         : (item.aggregatedOutput != null ? String(item.aggregatedOutput) : '')
+      const output = capToolResult(rawOutput)
       out({ type: 'user', message: { role: 'user', content: [
         { type: 'tool_result', tool_use_id: item.id, content: output, is_error: isError, ...(item.exitCode != null ? { exit_code: item.exitCode } : {}) },
       ] } })
@@ -871,8 +891,12 @@ function emitItem(item) {
     }
     case 'fileChange': {
       // Map to an Edit-like tool_use so the frontend diff view can render it.
+      // Cap the `input` field to avoid emitting multi-MB diffs into the stream log.
+      const fileInput = item.input != null
+        ? { ...item, input: capToolResult(String(item.input)) }
+        : item
       out({ type: 'assistant', message: { role: 'assistant', content: [
-        { type: 'tool_use', id: item.id, name: 'Edit', input: item },
+        { type: 'tool_use', id: item.id, name: 'Edit', input: fileInput },
       ] } })
       break
     }

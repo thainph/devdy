@@ -71,6 +71,11 @@ export function parseTranscript(raw) {
 /**
  * Resolve and read a run's transcript. `projectPath` is the run's project dir
  * (from the joined `projects.path`). Returns {messages, source} or null.
+ *
+ * Large files (> SEARCH_MAX_BYTES) are tail-read: the most recent messages are
+ * kept. The first (possibly partial) line of the tail window is discarded so we
+ * always parse complete JSON objects. The session_read handler already applies a
+ * max_chars cap via renderTranscript, so the caller is protected either way.
  */
 export function readRunTranscript(run, projectPath) {
   const candidates = [];
@@ -80,11 +85,27 @@ export function readRunTranscript(run, projectPath) {
   if (run.transcript_path) candidates.push(run.transcript_path);
   for (const file of candidates) {
     try {
-      if (file && fs.existsSync(file)) {
-        const raw = fs.readFileSync(file, 'utf8');
-        const messages = parseTranscript(raw);
-        if (messages.length) return { messages, source: file };
+      if (!file || !fs.existsSync(file)) continue;
+      let raw;
+      const { size } = fs.statSync(file);
+      if (size <= SEARCH_MAX_BYTES) {
+        raw = fs.readFileSync(file, 'utf8');
+      } else {
+        // Read only the tail to avoid loading a >100 MB log into memory.
+        const buf = Buffer.allocUnsafe(SEARCH_MAX_BYTES);
+        const fd = fs.openSync(file, 'r');
+        try {
+          const n = fs.readSync(fd, buf, 0, SEARCH_MAX_BYTES, size - SEARCH_MAX_BYTES);
+          raw = buf.slice(0, n).toString('utf8');
+        } finally {
+          fs.closeSync(fd);
+        }
+        // The window may start mid-line; skip the incomplete first line.
+        const nl = raw.indexOf('\n');
+        if (nl >= 0) raw = raw.slice(nl + 1);
       }
+      const messages = parseTranscript(raw);
+      if (messages.length) return { messages, source: file };
     } catch {
       // Unreadable candidate — try the next one.
     }
