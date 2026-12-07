@@ -21,6 +21,7 @@ import { splitFrontmatter, frontmatterHtml } from '@/lib/markdownFrontmatter'
 
 import { classify, isMacPlatform, type FileProbe, type RendererId } from '@/lib/fileKind'
 import { needsContent } from './registry'
+import { getHighlighter } from '@/lib/shikiHighlighter'
 
 export type RendererMenuItem = { id: string; label: string; action: () => void }
 export interface ViewerProps { projectPath: string; path: string; line: number | null; canCompare: boolean }
@@ -361,7 +362,7 @@ async function openLinkedFile(href: string, newWindow: boolean) {
 // ── Syntax highlighting (shiki) for the raw text view ───────────────────────
 type HlToken = { content: string; color?: string }
 const highlightedLines = ref<HlToken[][] | null>(null)
-const MAX_HIGHLIGHT_BYTES = 200_000
+const MAX_HIGHLIGHT_BYTES = 100_000
 let highlightSeq = 0
 async function refreshHighlight() {
   highlightedLines.value = null
@@ -371,12 +372,15 @@ async function refreshHighlight() {
   const lang = classify(curPath.value, probe.value).lang
   if (!lang) return
   const seq = ++highlightSeq
+  await new Promise<void>(r => setTimeout(r, 0))
+  if (highlightSeq !== seq) return
   try {
-    const { codeToTokens } = await import('shiki')
     const dark = document.documentElement.classList.contains('dark')
-    const opts = { lang, theme: dark ? 'github-dark' : 'github-light' } as Parameters<typeof codeToTokens>[1]
-    const { tokens } = await codeToTokens(code, opts)
-    if (seq === highlightSeq) {
+    const theme = dark ? 'github-dark' : 'github-light'
+    const hl = await getHighlighter(lang, theme)
+    if (!hl || highlightSeq !== seq) return
+    const { tokens } = hl.codeToTokens(code, { lang, theme })
+    if (highlightSeq === seq) {
       highlightedLines.value = tokens.map((line) => line.map((t) => ({ content: t.content, color: t.color })))
     }
   } catch {

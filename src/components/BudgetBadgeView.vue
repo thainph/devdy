@@ -29,13 +29,14 @@ export interface ProviderView {
 import { onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AlertTriangle, RefreshCw, Star } from 'lucide-vue-next'
+import { visibleInterval } from '@/lib/visibleInterval'
 
 defineProps<{ providers: ProviderView[] }>()
 
 const { t } = useI18n()
 const now = ref(Date.now())
-const clock = setInterval(() => (now.value = Date.now()), 30_000)
-onUnmounted(() => clearInterval(clock))
+const stopClock = visibleInterval(() => { now.value = Date.now() }, 30_000)
+onUnmounted(() => stopClock())
 
 const PERIOD_LABEL: Record<string, () => string> = {
   week: () => t('misc.budget.thisWeek'),

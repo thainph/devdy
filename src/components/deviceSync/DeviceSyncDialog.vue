@@ -12,6 +12,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { visibleInterval } from '@/lib/visibleInterval'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import {
   AlertTriangle, ArrowDownToLine, Check, Circle, FolderX, Info, KeyRound, Link2Off, Loader2,
@@ -153,16 +154,16 @@ function next() {
 }
 
 // Look again every few seconds while nobody is online (only while this dialog is open).
-let pollTimer: ReturnType<typeof setInterval> | null = null
-function stopPolling() {
-  if (pollTimer) clearInterval(pollTimer)
-  pollTimer = null
+let stopPolling: (() => void) | null = null
+function clearPolling() {
+  stopPolling?.()
+  stopPolling = null
 }
 watch(
   () => props.open && step.value === 'device' && devicesLoaded.value && !devices.value.length,
   (poll) => {
-    stopPolling()
-    if (poll) pollTimer = setInterval(() => void loadDevices(), EMPTY_POLL_MS)
+    clearPolling()
+    if (poll) stopPolling = visibleInterval(() => void loadDevices(), EMPTY_POLL_MS)
   },
 )
 
@@ -505,7 +506,7 @@ watch(
   () => props.open,
   (open) => {
     if (!open) {
-      stopPolling()
+      clearPolling()
       cancelRunningLogins()
       discardPlan()
       return
@@ -519,7 +520,7 @@ watch(
 onBeforeUnmount(() => {
   discardPlan()
   cancelRunningLogins()
-  stopPolling()
+  clearPolling()
   clearSlow()
   unlistenProgress?.()
 })

@@ -14,6 +14,7 @@ import { langFromPath } from '@/lib/fileKind'
 import { isMarkdownPath } from '@/lib/sessionChanges'
 import type { FileReadResult } from '../fileStore'
 import HeaderButton from './HeaderButton.vue'
+import { getHighlighter } from '@/lib/shikiHighlighter'
 
 const props = defineProps<{
   path: string
@@ -26,7 +27,7 @@ const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
 
 /** Bigger files keep plain text: tokenizing them on a phone stalls the UI. */
-const MAX_HIGHLIGHT_CHARS = 200_000
+const MAX_HIGHLIGHT_CHARS = 100_000
 
 const result = ref<FileReadResult | null>(null)
 const wrap = ref(false)
@@ -94,11 +95,14 @@ async function highlight(seq: number): Promise<void> {
   const code = text.value
   const lang = langFromPath(shownPath.value)
   if (!code || !lang || code.length > MAX_HIGHLIGHT_CHARS) return
+  await new Promise<void>(r => setTimeout(r, 0))
+  if (seq !== loadSeq) return
   try {
-    const { codeToTokens } = await import('shiki')
     const dark = document.documentElement.classList.contains('dark')
-    const opts = { lang, theme: dark ? 'github-dark' : 'github-light' } as Parameters<typeof codeToTokens>[1]
-    const { tokens } = await codeToTokens(code.replace(/\n$/, ''), opts)
+    const theme = dark ? 'github-dark' : 'github-light'
+    const hl = await getHighlighter(lang, theme)
+    if (!hl || seq !== loadSeq) return
+    const { tokens } = hl.codeToTokens(code.replace(/\n$/, ''), { lang, theme })
     if (seq === loadSeq) highlighted.value = tokens.map((l) => l.map((tk) => ({ content: tk.content, color: tk.color })))
   } catch {
     // Unknown grammar or load failure: plain text stays.

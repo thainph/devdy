@@ -141,7 +141,7 @@ onBeforeUnmount(() => stopWatch?.())
         <span class="relative flex h-2 w-2">
           <span
             v-if="isControlled(tone)"
-            class="absolute inline-flex h-full w-full rounded-full opacity-60 animate-ping"
+            class="absolute inline-flex h-full w-full rounded-full opacity-60 animate-ping motion-reduce:animate-none"
             :class="REMOTE_DOT_CLASS[tone]"
           />
           <span class="relative inline-flex h-2 w-2 rounded-full" :class="REMOTE_DOT_CLASS[tone]" />

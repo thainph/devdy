@@ -49,6 +49,7 @@
     --tahoe-wall-aurora-1: 35%;
     --tahoe-wall-aurora-2: 30%;
     --tahoe-pane-alpha: 0.66;
+    --tahoe-pane-noblur-alpha: 0.91;
     --tahoe-surface-alpha: 0.9;
     --tahoe-menu-alpha: 0.88;
     --tahoe-sheet-alpha: 0.96;
@@ -108,6 +109,7 @@
     --tahoe-wall-aurora-1: 40%;
     --tahoe-wall-aurora-2: 35%;
     --tahoe-pane-alpha: 0.72;
+    --tahoe-pane-noblur-alpha: 0.95;
     --tahoe-surface-alpha: 0.9;
     --tahoe-menu-alpha: 0.92;
     --tahoe-sheet-alpha: 0.96;
@@ -145,6 +147,7 @@
    * enough that text on them passes AA over the most tinted wallpaper spot
    * (tahoePalette.test.mjs composites them layer by layer for every tone). */
   --tahoe-pane: hsl(var(--sidebar) / var(--tahoe-pane-alpha));
+  --tahoe-pane-noblur: hsl(var(--sidebar) / var(--tahoe-pane-noblur-alpha));
   --tahoe-surface: hsl(var(--card) / var(--tahoe-surface-alpha));
   --tahoe-menu: hsl(var(--popover) / var(--tahoe-menu-alpha));
   /* Sheets laid over content (a peeking list, floating History): near-opaque so
@@ -250,9 +253,7 @@
   border-right: 0;
   border-radius: 18px;
   overflow: hidden;
-  background-color: var(--tahoe-pane);
-  backdrop-filter: var(--tahoe-blur);
-  -webkit-backdrop-filter: var(--tahoe-blur);
+  background-color: var(--tahoe-pane-noblur);
   box-shadow:
     inset 0 1px 0 var(--tahoe-specular),
     inset 0 0 0 var(--hairline) var(--tahoe-rim),
@@ -534,9 +535,7 @@
 }
 [data-theme='tahoe'] .split-pane {
   border-radius: 18px;
-  background-color: var(--tahoe-pane);
-  backdrop-filter: var(--tahoe-blur);
-  -webkit-backdrop-filter: var(--tahoe-blur);
+  background-color: var(--tahoe-pane-noblur);
   box-shadow:
     inset 0 1px 0 var(--tahoe-specular),
     inset 0 0 0 var(--hairline) var(--tahoe-rim),
@@ -597,9 +596,7 @@
   height: calc(100% - 8px);
   margin-right: 8px;
   border-radius: 18px;
-  background-color: var(--tahoe-pane);
-  backdrop-filter: var(--tahoe-blur);
-  -webkit-backdrop-filter: var(--tahoe-blur);
+  background-color: var(--tahoe-pane-noblur);
   box-shadow:
     inset 0 1px 0 var(--tahoe-specular),
     inset 0 0 0 var(--hairline) var(--tahoe-rim),
@@ -611,9 +608,7 @@
   height: calc(100% - 16px);
   margin: 8px;
   border-radius: 18px;
-  background-color: var(--tahoe-pane);
-  backdrop-filter: var(--tahoe-blur);
-  -webkit-backdrop-filter: var(--tahoe-blur);
+  background-color: var(--tahoe-pane-noblur);
   box-shadow:
     inset 0 1px 0 var(--tahoe-specular),
     inset 0 0 0 var(--hairline) var(--tahoe-rim),

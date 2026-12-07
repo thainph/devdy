@@ -8,6 +8,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { visibleInterval } from '@/lib/visibleInterval'
 import { CheckCircle2, Loader2, RefreshCw } from 'lucide-vue-next'
 import { Badge, Button, Card } from '@/components/ui'
 import { invoke } from '@/lib/tauri'
@@ -113,12 +114,12 @@ function windows(a: QuotaAccountView): { key: string; label: string; w: QuotaWin
   ].filter((x): x is { key: string; label: string; w: QuotaWindowView } => !!x.w)
 }
 
-let tick: ReturnType<typeof setInterval> | null = null
+let stopTick: (() => void) | null = null
 let unlisten: UnlistenFn | null = null
 let disposed = false
 onMounted(async () => {
   void load()
-  tick = setInterval(() => { now.value = Date.now() }, 30_000)
+  stopTick = visibleInterval(() => { now.value = Date.now() }, 30_000)
   try {
     const off = await listen('plan_usage_updated', () => void load())
     if (disposed) off()
@@ -129,7 +130,7 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   disposed = true
-  if (tick) clearInterval(tick)
+  stopTick?.()
   unlisten?.()
 })
 </script>

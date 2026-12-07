@@ -18,6 +18,7 @@
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { visibleInterval } from '@/lib/visibleInterval'
 import { Modal, Button } from '@/components/ui'
 import { useToast } from '@/composables/useToast'
 import { useRemoteControlStore, type SessionLink } from '@/stores/remoteControl'
@@ -79,7 +80,7 @@ const idleRemainingLabel = computed(() => {
 
 // Clock driving the connected view's idle-expiry countdown.
 const now = ref(Math.floor(Date.now() / 1000))
-let clockTimer: ReturnType<typeof setInterval> | null = null
+let stopClock: (() => void) | null = null
 
 const unlisteners: UnlistenFn[] = []
 let copyTimer: ReturnType<typeof setTimeout> | null = null
@@ -283,15 +284,13 @@ async function subscribe() {
 }
 
 onMounted(async () => {
-  clockTimer = setInterval(() => {
-    now.value = Math.floor(Date.now() / 1000)
-  }, 1000)
+  stopClock = visibleInterval(() => { now.value = Math.floor(Date.now() / 1000) }, 1000)
   await subscribe()
   await openFlow()
 })
 
 onBeforeUnmount(() => {
-  if (clockTimer) clearInterval(clockTimer)
+  stopClock?.()
   if (copyTimer) clearTimeout(copyTimer)
   for (const un of unlisteners) {
     try {
@@ -396,7 +395,7 @@ watch(() => props.runId, () => {
       <!-- connected -->
       <div v-else-if="phase === 'connected'" class="flex flex-col items-center gap-4 py-6">
         <span class="relative flex h-3 w-3">
-          <span class="absolute inline-flex h-full w-full rounded-full bg-success opacity-75 animate-ping" />
+          <span class="absolute inline-flex h-full w-full rounded-full bg-success opacity-75 animate-ping motion-reduce:animate-none" />
           <span class="relative inline-flex h-3 w-3 rounded-full bg-success" />
         </span>
         <ShieldCheck class="h-8 w-8 text-success" :stroke-width="1.75" />
