@@ -161,7 +161,7 @@ where
 
 /// `(actual_min, estimate_min)` of the 20 most recently completed todos that
 /// have both (BR-10).
-async fn calibration_samples(db: &Db) -> Result<Vec<(i64, i64)>, String> {
+pub async fn calibration_samples(db: &Db) -> Result<Vec<(i64, i64)>, String> {
     sqlx::query_as(
         "SELECT actual_min, estimate_min FROM todos \
          WHERE done = 1 AND actual_min > 0 AND estimate_min > 0 \

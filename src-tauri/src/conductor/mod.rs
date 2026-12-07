@@ -319,6 +319,9 @@ pub struct ConductorState {
     /// Serializes "count running workers → start one" so parallel
     /// `session_spawn` / resuming `session_send` calls can't both pass the cap.
     start_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Notified whenever any run finishes (run:done). `session_wait` and the
+    /// SSE stream use this to wake immediately instead of polling at 400 ms.
+    pub run_finished_notify: Arc<tokio::sync::Notify>,
 }
 
 impl Default for ConductorState {
@@ -341,6 +344,7 @@ impl ConductorState {
                 wake_tx: None,
             })),
             start_lock: Arc::new(tokio::sync::Mutex::new(())),
+            run_finished_notify: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
@@ -448,12 +452,16 @@ impl ConductorState {
     /// Enqueue a finished run id for the wake consumer. A no-op before the consumer
     /// is installed. Never blocks and never calls `resume_run` itself — that keeps
     /// the sidecar drain's future free of a cyclic dependency on itself.
+    ///
+    /// Also notifies `run_finished_notify` so `session_wait` and the SSE stream
+    /// wake up immediately instead of waiting out their poll interval.
     pub fn notify_run_finished(&self, run_id: String) {
         if let Ok(g) = self.inner.lock() {
             if let Some(tx) = g.wake_tx.as_ref() {
                 let _ = tx.send(run_id);
             }
         }
+        self.run_finished_notify.notify_waiters();
     }
 
     /// A tracked conductor's sidecar started a turn (`system/init`).

@@ -456,18 +456,27 @@ pub fn signature_changed(sig: String) -> bool {
 /// One reminder pass: refresh the boards after outside writes, decide,
 /// record, notify.
 pub async fn tick(app: &tauri::AppHandle, db: &crate::db::Db) -> Result<usize, String> {
-    use crate::commands::focus::{board_inputs, rank_todos, to_local};
+    use crate::commands::focus::{rank_todos, to_local};
+    // Cheap aggregate query: detects any write (the MCP sidecar, Remote
+    // Control) and tells the board UI about it.
     if signature_changed(todos_signature(db).await?) {
         super::emit_todos_changed(app);
     }
-    let (settings, todos, samples) = board_inputs(db).await?;
+    // Load settings first (a few rows from `settings` table): if notifications
+    // are off we can skip the expensive load_todos + rank_todos entirely.
+    let settings = crate::focus::settings::load(db).await?;
+    if !settings.notify_enabled {
+        return Ok(0);
+    }
+    // Load only undone todos for the reminder pass: done items never trigger
+    // notifications, and skipping the per-row linked_run_count subquery saves
+    // a correlated SELECT for every todo row.
+    let todos = crate::commands::todos::load_todos_undone(db).await?;
+    let samples = crate::commands::focus::calibration_samples(db).await?;
     let now = chrono::Local::now();
     let tz = now.timezone();
     let wh = settings.work_hours();
     let ranking = rank_todos(todos, &now, &wh, &samples);
-    if !settings.notify_enabled {
-        return Ok(0);
-    }
     let items: Vec<SchedItem> = ranking
         .rows
         .iter()

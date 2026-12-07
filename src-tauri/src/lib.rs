@@ -370,6 +370,14 @@ pub fn run() {
             pr_inbox::start(app.handle().clone(), app.state::<db::Db>().inner().clone());
             // GitHub Mentions poller (github_mentions): cache of mentions waiting for an answer.
             github_mentions::start(app.handle().clone(), app.state::<db::Db>().inner().clone());
+            // Remote audit retention: prune old rows at startup + once per day.
+            {
+                let db = app.state::<db::Db>().inner().clone();
+                tauri::async_runtime::spawn(async move {
+                    remote::audit::prune_audit(&db).await;
+                    remote::audit::start_daily_prune(db);
+                });
+            }
             commands::secret_vault::spawn_auto_lock(app.handle().clone());
             app.manage(BalanceGuard::default());
             app.manage(new_registry());

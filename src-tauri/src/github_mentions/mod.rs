@@ -55,6 +55,12 @@ pub const LOOKBACK_CHOICES: &[i64] = &[1, 3, 7, 14, 30];
 /// (v3: + thread state, reactions and later comments for the triage.)
 const THREADS_KEY: &str = "github_mentions.threads.v3";
 const OLD_THREADS_KEYS: &[&str] = &["github_mentions.threads.v2"];
+/// Per-account Last-Modified header value from the most recent 200 response.
+/// Key is `github_mentions.last_modified.{account_id}`.
+const LAST_MODIFIED_KEY_PREFIX: &str = "github_mentions.last_modified.";
+/// X-Poll-Interval returned by the server (seconds), stored and honoured as a
+/// minimum poll delay. Key `github_mentions.server_poll_interval_secs`.
+const SERVER_POLL_INTERVAL_KEY: &str = "github_mentions.server_poll_interval_secs";
 /// A waiting mention's thread state / reactions are re-read this often: a
 /// reaction or a close does not always move the notification.
 const RECHECK_AFTER: chrono::Duration = chrono::Duration::minutes(15);
@@ -368,6 +374,69 @@ async fn accounts(db: &Db) -> Result<Vec<Account>, String> {
         .map(|r| Account { id: r.get("id"), label: r.get("label"), login: r.get("username") })
         .filter(|a| secrets::has_account_pat(&a.id))
         .collect())
+}
+
+/// Reconstruct cached items for one account from the in-memory thread memo.
+/// Used when the notifications API returns 304 (nothing changed).
+fn account_items_from_memo(account_id: &str, dismissed: &HashSet<String>) -> Vec<MentionItem> {
+    let prefix = format!("{account_id}:");
+    if let Ok(m) = state().threads.lock() {
+        m.iter()
+            .filter(|(k, _)| k.starts_with(&prefix))
+            .filter_map(|(_, (_, item))| item.clone())
+            .filter(|i| !dismissed.contains(&dismiss_key(i)))
+            .collect()
+    } else {
+        Vec::new()
+    }
+}
+
+/// Fetch the first page of notifications for `account_id` using reqwest so we
+/// can read the `Last-Modified` / `X-Poll-Interval` response headers and send
+/// `If-Modified-Since` on subsequent calls. Returns `(notifications, new_last_modified,
+/// poll_interval_secs)` on 200, or `None` on 304 (no change).
+async fn fetch_notifications_raw(
+    pat: &str,
+    since: &str,
+    last_modified: Option<&str>,
+) -> Result<Option<(Vec<Notification>, Option<String>, Option<u64>)>, String> {
+    let url = "https://api.github.com/notifications";
+    let client = reqwest::Client::new();
+    let mut req = client
+        .get(url)
+        .header("Authorization", format!("token {pat}"))
+        .header("User-Agent", "devdy/github-mentions")
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .query(&[
+            ("participating", "true"),
+            ("all", "true"),
+            ("since", since),
+            ("per_page", "100"),
+        ]);
+    if let Some(lm) = last_modified {
+        req = req.header("If-Modified-Since", lm);
+    }
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let status = resp.status();
+    let new_last_modified = resp
+        .headers()
+        .get("Last-Modified")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let poll_interval_secs: Option<u64> = resp
+        .headers()
+        .get("X-Poll-Interval")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok());
+    if status == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        return Err(format!("GitHub notifications API: {status}"));
+    }
+    let notifications: Vec<Notification> = resp.json().await.map_err(|e| e.to_string())?;
+    Ok(Some((notifications, new_last_modified, poll_interval_secs)))
 }
 
 /// `owner/repo/{issues|pulls}/N` API url → number.
@@ -719,29 +788,34 @@ async fn memo_item(
     item.filter(|i| !i.answered_at.as_deref().is_some_and(|a| a < answered_cutoff))
 }
 
+/// Returned by `fetch_account`: either fresh items (200) or cached items (304).
+enum FetchAccountResult {
+    Fresh(Vec<MentionItem>),
+    /// 304 Not Modified: nothing changed, return items from the thread memo.
+    NotModified(Vec<MentionItem>),
+}
+
 async fn fetch_account(
     acct: &Account,
+    db: &Db,
     dismissed: &HashSet<String>,
     muted: &MuteSet,
     lookback_days: i64,
-) -> Result<Vec<MentionItem>, String> {
-    let client = github::client_for_account(&acct.id).map_err(|e| e.to_string())?;
+) -> Result<FetchAccountResult, String> {
     let now = chrono::Utc::now();
     let since = (now - chrono::Duration::days(lookback_days)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let answered_cutoff = (now - chrono::Duration::days(ANSWERED_KEEP_DAYS.min(lookback_days))).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
 
+    let lm_key = format!("{LAST_MODIFIED_KEY_PREFIX}{}", acct.id);
+    let last_modified = setting(db, &lm_key).await;
+
+    let pat = crate::secrets::get_account_pat(&acct.id).map_err(|e| e.to_string())?;
     let mut last_err = None;
-    let mut notifications: Option<Vec<Notification>> = None;
+    let mut fetch_result = None;
     for attempt in 0u32..3 {
-        match get_all::<Notification>(
-            &client,
-            "/notifications",
-            &[("participating", "true"), ("all", "true"), ("since", &since), ("per_page", "50")],
-        )
-        .await
-        {
-            Ok(n) => {
-                notifications = Some(n);
+        match fetch_notifications_raw(&pat, &since, last_modified.as_deref()).await {
+            Ok(r) => {
+                fetch_result = Some(r);
                 break;
             }
             Err(e) => {
@@ -752,9 +826,24 @@ async fn fetch_account(
             }
         }
     }
-    let Some(mut notifications) = notifications else {
-        return Err(last_err.unwrap_or_else(|| "GitHub notifications failed".into()));
+    let fetch_result = fetch_result.ok_or_else(|| last_err.unwrap_or_else(|| "GitHub notifications failed".into()))?;
+
+    // 304: nothing changed — reconstruct items from the thread memo.
+    let Some((mut notifications, new_last_modified, poll_interval_secs)) = fetch_result else {
+        return Ok(FetchAccountResult::NotModified(
+            account_items_from_memo(&acct.id, dismissed),
+        ));
     };
+
+    // Persist the new Last-Modified and X-Poll-Interval when present.
+    if let Some(lm) = new_last_modified {
+        let _ = set_setting(db, &lm_key, &lm).await;
+    }
+    if let Some(secs) = poll_interval_secs {
+        let _ = set_setting(db, SERVER_POLL_INTERVAL_KEY, &secs.to_string()).await;
+    }
+
+    let client = github::client_for_account(&acct.id).map_err(|e| e.to_string())?;
     // Muted threads / repos are dropped before their comments are read.
     notifications.retain(|n| {
         REASONS.contains(&n.reason.as_str())
@@ -774,7 +863,9 @@ async fn fetch_account(
         .filter_map(|i| async move { i })
         .collect()
         .await;
-    Ok(items.into_iter().filter(|i| !dismissed.contains(&dismiss_key(i))).collect())
+    Ok(FetchAccountResult::Fresh(
+        items.into_iter().filter(|i| !dismissed.contains(&dismiss_key(i))).collect(),
+    ))
 }
 
 /// What "Ignore" remembers: the thread plus the comment waiting for an answer,
@@ -790,15 +881,24 @@ async fn fetch_all(db: &Db) -> Result<MentionsResult, String> {
     let muted = MuteSet::from(&load_muted(db).await);
     restore_threads(db).await;
     let lookback = lookback_days(db).await;
-    let results = futures_util::future::join_all(accounts.iter().map(|a| fetch_account(a, &dismissed, &muted, lookback))).await;
+    let results = futures_util::future::join_all(accounts.iter().map(|a| fetch_account(a, db, &dismissed, &muted, lookback))).await;
 
     let mut out = MentionsResult::default();
     let mut seen = HashSet::new();
+    let mut any_fresh = false;
     for (acct, res) in accounts.iter().zip(results) {
         match res {
-            Ok(items) => {
+            Ok(FetchAccountResult::Fresh(items)) => {
+                any_fresh = true;
                 for item in items {
-                    // The same thread reaching two accounts: keep the first.
+                    let thread = format!("{}/{}#{:?}:{:?}", item.owner, item.repo, item.number, item.trigger.as_ref().map(|t| t.id));
+                    if seen.insert(thread.to_lowercase()) {
+                        out.items.push(item);
+                    }
+                }
+            }
+            Ok(FetchAccountResult::NotModified(items)) => {
+                for item in items {
                     let thread = format!("{}/{}#{:?}:{:?}", item.owner, item.repo, item.number, item.trigger.as_ref().map(|t| t.id));
                     if seen.insert(thread.to_lowercase()) {
                         out.items.push(item);
@@ -812,10 +912,14 @@ async fn fetch_all(db: &Db) -> Result<MentionsResult, String> {
             }),
         }
     }
-    save_threads(db).await;
+    // Only persist the thread memo when at least one account returned fresh data —
+    // a 304-only round hasn't changed anything, so the write is a no-op at best.
+    if any_fresh {
+        save_threads(db).await;
+    }
     enrich(db, &mut out.items).await;
     categorize(db, &mut out.items).await;
-    let at =|i: &MentionItem| i.trigger.as_ref().map(|t| t.created_at.clone()).unwrap_or_else(|| i.updated_at.clone());
+    let at = |i: &MentionItem| i.trigger.as_ref().map(|t| t.created_at.clone()).unwrap_or_else(|| i.updated_at.clone());
     out.items.sort_by(|a, b| a.answered.cmp(&b.answered).then_with(|| at(b).cmp(&at(a))));
     Ok(out)
 }
@@ -1278,7 +1382,13 @@ pub fn start(app: AppHandle, db: Db) {
             let wait = if minutes == 0 {
                 IDLE_TICK
             } else {
-                let interval = Duration::from_secs(minutes * 60);
+                // Honour the server's X-Poll-Interval as a floor (GitHub's
+                // rate-limit guidance; default: none = use user setting only).
+                let server_secs = setting(&db, SERVER_POLL_INTERVAL_KEY)
+                    .await
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    .unwrap_or(0);
+                let interval = Duration::from_secs((minutes * 60).max(server_secs));
                 match cached_at().map(|at| at.elapsed()) {
                     Some(age) if age < interval => interval - age,
                     _ => {

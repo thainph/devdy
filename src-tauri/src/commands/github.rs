@@ -1600,6 +1600,9 @@ pub(crate) async fn fetch_review_requested_prs(db: &Db) -> Result<PrInboxResult,
     }
     // Keyed by project + GitHub repo + PR number: a project can track several
     // repos, and PR numbers are only unique within one repo.
+    // The inner subquery uses idx_runs_type_repo_ref (migration 0096) to find
+    // the latest run per (project_id, repo_id, ref_number) in SQL, avoiding the
+    // full sequential scan + Rust dedup of the previous approach.
     type RunKey = (String, String, String, i64);
     let mut latest_runs: std::collections::HashMap<RunKey, (String, String, Option<String>)> =
         std::collections::HashMap::new();
@@ -1610,7 +1613,13 @@ pub(crate) async fn fetch_review_requested_prs(db: &Db) -> Result<PrInboxResult,
          FROM runs ru JOIN repos re ON re.id = ru.repo_id
          WHERE ru.type = 'review_pr' AND ru.ref_number IS NOT NULL
            AND re.github_owner IS NOT NULL AND re.github_repo IS NOT NULL
-         ORDER BY ru.created_at DESC",
+           AND ru.created_at = (
+               SELECT MAX(ru2.created_at) FROM runs ru2
+               WHERE ru2.type = 'review_pr'
+                 AND ru2.repo_id = ru.repo_id
+                 AND ru2.project_id = ru.project_id
+                 AND ru2.ref_number = ru.ref_number
+           )",
     )
     .fetch_all(db)
     .await
@@ -1622,6 +1631,8 @@ pub(crate) async fn fetch_review_requested_prs(db: &Db) -> Result<PrInboxResult,
             row.get::<String, _>("repo").to_lowercase(),
             row.get::<i64, _>("ref_number"),
         );
+        // or_insert keeps the Rust dedup as a safety net when two runs share
+        // the same created_at timestamp (extremely unlikely but possible).
         latest_runs
             .entry(key)
             .or_insert((row.get("id"), row.get("status"), row.get("input_path")));

@@ -94,6 +94,19 @@ pub async fn load_todos(db: &Db) -> Result<Vec<Todo>, String> {
     Ok(rows.iter().map(row_to_todo).collect())
 }
 
+/// Undone todos only, without the linked_run_count subquery. Used by the
+/// reminder scheduler which does not display done rows or link counts.
+pub async fn load_todos_undone(db: &Db) -> Result<Vec<Todo>, String> {
+    let rows = sqlx::query(&format!(
+        "SELECT {TODO_COLS}, 0 AS linked_run_count FROM todos t \
+         WHERE t.done = 0 ORDER BY t.position ASC, t.created_at DESC",
+    ))
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows.iter().map(row_to_todo).collect())
+}
+
 pub async fn get_todo<'e, E: sqlx::SqliteExecutor<'e>>(db: E, id: &str) -> Result<Todo, String> {
     let row = sqlx::query(&format!(
         "SELECT {TODO_COLS}, {} FROM todos t WHERE t.id = ?",

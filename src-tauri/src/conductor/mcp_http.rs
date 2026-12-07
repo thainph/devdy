@@ -225,9 +225,11 @@ async fn session_wait_stream(
         started: Instant,
         deadline: Instant,
         done: bool,
+        notify: std::sync::Arc<tokio::sync::Notify>,
     }
 
     let started = Instant::now();
+    let notify = state.conductor.run_finished_notify.clone();
     let init = WaitState {
         state: state.clone(),
         conductor_run_id: conductor_run_id.to_string(),
@@ -238,6 +240,7 @@ async fn session_wait_stream(
         started,
         deadline: started + Duration::from_millis(timeout_ms),
         done: false,
+        notify,
     };
 
     let stream = futures_util::stream::unfold(init, |mut st| async move {
@@ -291,7 +294,12 @@ async fn session_wait_stream(
                 let ev = Event::default().data(payload.to_string());
                 return Some((Ok(ev), st));
             }
-            tokio::time::sleep(Duration::from_millis(tools::POLL_INTERVAL_MS)).await;
+            // Wake immediately when any run finishes; fall back to 5 s safety poll.
+            let notify = st.notify.clone();
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                _ = notify.notified() => {}
+            }
         }
     });
 
