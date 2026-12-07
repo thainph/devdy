@@ -951,6 +951,52 @@ onBeforeUnmount(() => {
   observedEntries.clear()
 })
 
+// The v-memo deps of an entry (see StreamLogChunk). They list every reactive
+// value this entry's markup reads:
+// - the entry (replaced, never mutated, on a delta or a tool result) and its
+//   late-attached result;
+// - the per-entry toggle / flash / collapse / show-all state;
+// - `fileMatcher` (the project file list loads after the first render; file
+//   links must appear once it does);
+// - `renderEpoch` (markdown-it finished loading: re-render the plain-text
+//   fallback entries rendered before it);
+// - the text entry being streamed re-renders per delta, but that only patches
+//   its StreamText child, which owns the typewriter reveal and re-parses
+//   markdown on a reveal tick alone;
+// - a user turn's index (`data-user-turn`; a history prepend shifts it
+//   without touching the entry) and whether it is the latest turn (that one
+//   never collapses);
+// - whether a user message offers "Edit & resend" (`canEditMessages`);
+// - the day divider (its time, plus today's date for Today/Yesterday) and the
+//   locale (every t() label and formatted time);
+// - `resetEpoch` (another log: never reuse an entry rendered for the old one).
+function entryMemo(entry: StreamEntry, index: number, dividers: ReadonlyMap<number, number>): unknown[] {
+  const k = keyOf(entry)
+  const user = entry.kind === 'user'
+  return [
+    entry, user && props.canEditMessages, toolResult(entry), expanded.value[k], expandedCompacts.value.has(k),
+    copiedCmd.value[k], fullOutput.value.has(k), props.fileMatcher, renderEpoch.value, user ? index : -1,
+    user && k === lastUserKey.value, dividerDep(entry, dividers), locale.value, resetEpoch.value,
+  ]
+}
+
+// The entry wrapper's attributes. `data-user-turn` marks the reader's
+// landmarks: the turn navigator in RunView walks these to jump between the
+// user's own messages. `data-tool-id` anchors a tool step for the Bash
+// panel's "Show in chat". `data-step` / `data-status` / `--step-color` feed
+// the timeline skins.
+function entryAttrs(entry: StreamEntry, index: number): Record<string, unknown> {
+  return {
+    'data-entry': '',
+    'data-user-turn': entry.kind === 'user' ? index : undefined,
+    'data-tool-id': entry.kind === 'tool' ? entry.id : undefined,
+    'data-step': entry.kind === 'tool' || entry.kind === 'thinking' ? entry.kind : undefined,
+    'data-empty': entry.kind === 'thinking' && !entry.text.trim() ? '' : undefined,
+    style: entry.kind === 'tool' ? { '--step-color': entry.result?.is_error ? 'hsl(var(--destructive))' : toolStyle(entry.name).dot } : undefined,
+    'data-status': entry.kind === 'tool' ? stepStatus(entry) : undefined,
+  }
+}
+
 // A tool result attaches to its entry AFTER the tool call is first rendered
 // (same object, mutated in place). v-memo compares by reference, so we surface
 // it as an explicit memo dependency — this is the one in-place mutation an
@@ -963,27 +1009,9 @@ function toolResult(e: StreamEntry): unknown {
 <template>
   <div ref="rootEl" class="stream-log space-y-5" :class="{ 'stream-log--live': running }">
     <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">{{ announcement }}</div>
-    <!-- v-memo: freeze a finalized entry so a streamed update to the LAST
-         entry (or a tool result attaching, a toggle, a copy flash) never
-         re-renders the whole history. It sits on the v-for element itself — the
-         only place Vue keeps one memo per item. The deps list every reactive
-         value this entry's markup reads:
-         - the entry (replaced, never mutated, on a delta or a tool result) and
-           its late-attached result;
-         - the per-entry toggle / flash / collapse / show-all state;
-         - `fileMatcher` (the project file list loads after the first render;
-           file links must appear once it does);
-         - `renderEpoch` (markdown-it finished loading: re-render the plain-text
-           fallback entries rendered before it);
-         - the text entry being streamed re-renders per delta, but that only
-           patches its StreamText child, which owns the typewriter reveal and
-           re-parses markdown on a reveal tick alone;
-         - a user turn's index (`data-user-turn`; a history prepend shifts it
-           without touching the entry) and whether it is the latest turn (that
-           one never collapses);
-         - whether a user message offers "Edit & resend" (`canEditMessages`);
-         - the day divider (its time, plus today's date for Today/Yesterday)
-           and the locale (every t() label and formatted time). -->
+    <!-- v-memo (in StreamLogChunk, deps from `entryMemo`): freeze a finalized
+         entry so a streamed update to the LAST entry (or a tool result
+         attaching, a toggle, a copy flash) never re-renders the whole history. -->
     <!-- `stream-log--live` opts the entries into `content-visibility: auto` so WebKit
          skips layout+paint while it is off-screen, keeping the reflow cost of
          each streamed chunk proportional to what's on screen. It takes effect
@@ -998,40 +1026,24 @@ function toolResult(e: StreamEntry): unknown {
          Both are decided in CSS (container class + `:nth-last-child`, see the
          style block), not per entry, so a turn starting, ending or appending
          an entry never invalidates every entry's memo. -->
-    <!-- `data-user-turn` marks the reader's landmarks: the turn navigator in
-         RunView walks these to jump between the user's own messages. On the
-         wrapper, not the bubble, so the jump lands on the top of the turn.
-         `data-tool-id` anchors a tool step for the Bash panel's "Show in chat". -->
-    <!-- Chunked: each StreamLogChunk re-renders only when its entries or the
-         state they read changed (see `chunks`); the slot renders its entries
-         in place, so they stay direct children of this log. The slot reads
-         only its own props (`items` / `start` / `dividers`), never `chunk`,
-         which keeps it a stable slot Vue doesn't force-update. -->
+    <!-- Chunked: each StreamLogChunk renders its own entries (with its own
+         v-memo cache) and re-renders only when its entries or the state they
+         read changed (see `chunks`); it adds no element, so the entries stay
+         direct children of this log. Each entry's wrapper, its memo deps and
+         attributes come from `entryMemo` / `entryAttrs`; the slot renders its
+         content. The slot reads only its own props, never `chunk`, which keeps
+         it a stable slot Vue doesn't force-update. -->
     <StreamLogChunk
       v-for="chunk in chunks"
       :key="chunk.key"
       :items="chunk.items"
       :start="chunk.start"
       :dividers="chunkDividers.get(chunk.key) ?? NO_DIVIDERS"
+      :memo="entryMemo"
+      :attrs="entryAttrs"
+      :entry-size="vEntrySize"
     >
-    <template #default="{ items, start, dividers }">
-    <!-- The rule can't tell a slot from a nested v-for: this v-for + v-memo
-         compiles into the slot's own function, rendered by the chunk. -->
-    <!-- eslint-disable vue/valid-v-memo -->
-    <div
-      v-for="(entry, j) in items"
-      :key="keyOf(entry)"
-      v-memo="[entry, entry.kind === 'user' && canEditMessages, toolResult(entry), expanded[keyOf(entry)], expandedCompacts.has(keyOf(entry)), copiedCmd[keyOf(entry)], fullOutput.has(keyOf(entry)), fileMatcher, renderEpoch, entry.kind === 'user' ? start + j : -1, entry.kind === 'user' && keyOf(entry) === lastUserKey, dividerDep(entry, dividers), locale, resetEpoch]"
-      v-entry-size
-      data-entry
-      :data-user-turn="entry.kind === 'user' ? start + j : undefined"
-      :data-tool-id="entry.kind === 'tool' ? entry.id : undefined"
-      :data-step="entry.kind === 'tool' || entry.kind === 'thinking' ? entry.kind : undefined"
-      :data-empty="entry.kind === 'thinking' && !entry.text.trim() ? '' : undefined"
-      :style="entry.kind === 'tool' ? { '--step-color': entry.result?.is_error ? 'hsl(var(--destructive))' : toolStyle(entry.name).dot } : undefined"
-      :data-status="entry.kind === 'tool' ? stepStatus(entry) : undefined"
-    >
-      <!-- eslint-enable vue/valid-v-memo -->
+    <template #default="{ entry, dividers }">
       <!-- Day divider, inside the entry so it shares its memo. Only chat
            entries get one (see `dividers`), so it never sits inside a
            timeline step. -->
@@ -1774,7 +1786,6 @@ function toolResult(e: StreamEntry): unknown {
         <AlertTriangle class="h-3 w-3 mt-0.5 shrink-0" :stroke-width="1.75" />
         <span class="whitespace-pre-wrap">{{ entry.text }}</span>
       </div>
-    </div><!-- /v-memo per-entry wrapper -->
     </template>
     </StreamLogChunk>
 
