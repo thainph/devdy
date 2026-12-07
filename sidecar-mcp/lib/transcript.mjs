@@ -70,7 +70,12 @@ export function parseTranscript(raw) {
 
 /**
  * Resolve and read a run's transcript. `projectPath` is the run's project dir
- * (from the joined `projects.path`). Returns {messages, source} or null.
+ * (from the joined `projects.path`). Returns {messages, source, truncated} or null.
+ *
+ * Large files (> SEARCH_MAX_BYTES) are head-read to keep the same message order
+ * as small logs (earliest turns first, matching renderTranscript's output).  An
+ * explicit truncation sentinel is appended so the caller's markdown output
+ * signals the cut-off rather than silently ending mid-session.
  */
 export function readRunTranscript(run, projectPath) {
   const candidates = [];
@@ -80,11 +85,34 @@ export function readRunTranscript(run, projectPath) {
   if (run.transcript_path) candidates.push(run.transcript_path);
   for (const file of candidates) {
     try {
-      if (file && fs.existsSync(file)) {
-        const raw = fs.readFileSync(file, 'utf8');
-        const messages = parseTranscript(raw);
-        if (messages.length) return { messages, source: file };
+      if (!file || !fs.existsSync(file)) continue;
+      let raw;
+      let truncated = false;
+      const { size } = fs.statSync(file);
+      if (size <= SEARCH_MAX_BYTES) {
+        raw = fs.readFileSync(file, 'utf8');
+      } else {
+        // Head-read: keep the same message order as small logs (oldest first).
+        const buf = Buffer.allocUnsafe(SEARCH_MAX_BYTES);
+        const fd = fs.openSync(file, 'r');
+        try {
+          const n = fs.readSync(fd, buf, 0, SEARCH_MAX_BYTES, 0);
+          raw = buf.slice(0, n).toString('utf8');
+        } finally {
+          fs.closeSync(fd);
+        }
+        // The window may end mid-line; drop the incomplete last line.
+        const lastNl = raw.lastIndexOf('\n');
+        if (lastNl >= 0) raw = raw.slice(0, lastNl + 1);
+        truncated = true;
       }
+      const messages = parseTranscript(raw);
+      if (!messages.length) continue;
+      if (truncated) {
+        const skipped = size - SEARCH_MAX_BYTES;
+        messages.push({ role: 'system', text: `[transcript truncated — ${skipped.toLocaleString()} bytes not shown; use session_search to find content in the later part]` });
+      }
+      return { messages, source: file };
     } catch {
       // Unreadable candidate — try the next one.
     }
