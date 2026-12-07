@@ -249,6 +249,13 @@ async fn session_wait_stream(
         }
         let tick_start = Instant::now();
         loop {
+            // Pre-arm before the snapshot: a finish arriving during
+            // wait_snapshot is still delivered when we reach the select.
+            let n = st.notify.clone();
+            let notified = n.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
             let (done, pending) = match tools::wait_snapshot(&st.state, &st.conductor_run_id, &st.ids).await {
                 Ok(snap) => snap,
                 Err(msg) => {
@@ -295,10 +302,9 @@ async fn session_wait_stream(
                 return Some((Ok(ev), st));
             }
             // Wake immediately when any run finishes; fall back to 5 s safety poll.
-            let notify = st.notify.clone();
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(5)) => {}
-                _ = notify.notified() => {}
+                _ = &mut notified => {}
             }
         }
     });

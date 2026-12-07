@@ -20,9 +20,11 @@ use serde::Serialize;
 use sqlx::Row;
 use uuid::Uuid;
 
-/// Rows older than this are eligible for pruning.
+/// Rows older than this are eligible for pruning (used by [`prune_audit`]).
+#[allow(dead_code)]
 const RETENTION_DAYS: i64 = 90;
-/// Hard cap on audit table size (oldest rows dropped first).
+/// Hard cap on audit table size, oldest rows dropped first (used by [`prune_audit`]).
+#[allow(dead_code)]
 const MAX_ROWS: i64 = 50_000;
 
 /// Audit result values (DATA-003).
@@ -116,10 +118,12 @@ pub async fn delete_for_run(db: &Db, run_id: &str) -> Result<u64, String> {
     Ok(res.rows_affected())
 }
 
-/// Automatic retention pruning: delete rows older than [`RETENTION_DAYS`] and,
+/// Retention pruning helper: delete rows older than [`RETENTION_DAYS`] and,
 /// if the table still exceeds [`MAX_ROWS`], drop the oldest rows down to that
-/// cap. Called at startup and once per day (via `start_daily_prune`). Best-
-/// effort — a failure is logged but does not propagate.
+/// cap. Best-effort — a failure is logged but does not propagate. Available
+/// for future explicit-purge wiring (not called automatically — see the
+/// module-level spec note about append-only semantics).
+#[allow(dead_code)]
 pub async fn prune_audit(db: &Db) {
     let cutoff = (chrono::Utc::now() - chrono::Duration::days(RETENTION_DAYS)).to_rfc3339();
     let res: Result<(), sqlx::Error> = async {
@@ -144,16 +148,6 @@ pub async fn prune_audit(db: &Db) {
     if let Err(e) = res {
         tracing::warn!(event = "remote_audit_prune_failed", error = %e);
     }
-}
-
-/// Spawn a background task that runs [`prune_audit`] once per day.
-pub fn start_daily_prune(db: Db) {
-    tauri::async_runtime::spawn(async move {
-        loop {
-            tokio::time::sleep(std::time::Duration::from_secs(86_400)).await;
-            prune_audit(&db).await;
-        }
-    });
 }
 
 /// Delete every audit entry (owner-initiated purge). Returns the number of rows

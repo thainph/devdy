@@ -356,6 +356,9 @@ pub async fn sync_files(
     drop(_sync);
 
     // Mark unavailable / too-large files. Guard covers these DB writes.
+    // No remote_updated re-check here: Mark plans are determined solely by the
+    // remote file's current properties (mode, size, url) rather than by DB row
+    // state, so they remain valid even if device sync updated the row in the gap.
     {
         let _sync = crate::sync_freeze::shared_wait().await;
         for (f, plan) in &plans {
@@ -443,6 +446,25 @@ pub async fn sync_files(
         // so the next download result can be fetched before re-acquiring.
         {
             let _sync = crate::sync_freeze::shared_wait().await;
+            // Re-validate: check that remote_updated hasn't changed since
+            // planning (device sync could have updated the file reference or
+            // completed the download in the gap, making this result stale).
+            // Skip if the row is gone, the file version changed, or another
+            // device already marked it done (don't overwrite with an error).
+            let current: Option<(Option<i64>, String)> = sqlx::query_as(
+                "SELECT remote_updated, download_status FROM slack_files \
+                 WHERE thread_id = ? AND slack_file_id = ?",
+            )
+            .bind(thread_id)
+            .bind(&f.slack_file_id)
+            .fetch_optional(&ctx.db)
+            .await
+            .ok()
+            .flatten();
+            match &current {
+                Some((val, cur_status)) if *val == f.remote_updated && cur_status != "done" => {}
+                _ => continue, // row gone, file version changed, or already done by sync
+            }
             let res = sqlx::query(
                 "UPDATE slack_files SET download_status = ?, download_error = ?, file_path = ? \
                  WHERE thread_id = ? AND slack_file_id = ?",

@@ -376,67 +376,115 @@ async fn accounts(db: &Db) -> Result<Vec<Account>, String> {
         .collect())
 }
 
-/// Reconstruct cached items for one account from the in-memory thread memo.
-/// Used when the notifications API returns 304 (nothing changed).
-fn account_items_from_memo(account_id: &str, dismissed: &HashSet<String>) -> Vec<MentionItem> {
+/// Reconstruct cached items for one account from the in-memory thread memo,
+/// applying the same filters as the 200 path (muted, answered cutoff, dismissed).
+/// Used when the notifications API returns 304 (nothing changed from GitHub).
+fn account_items_from_memo(
+    account_id: &str,
+    dismissed: &HashSet<String>,
+    muted: &MuteSet,
+    answered_cutoff: &str,
+) -> Vec<MentionItem> {
     let prefix = format!("{account_id}:");
     if let Ok(m) = state().threads.lock() {
         m.iter()
             .filter(|(k, _)| k.starts_with(&prefix))
-            .filter_map(|(_, (_, item))| item.clone())
-            .filter(|i| !dismissed.contains(&dismiss_key(i)))
+            .filter_map(|(thread_key, (_, item))| {
+                let item = item.as_ref()?;
+                // Apply the same filters as the 200 path.
+                if muted.mutes(thread_key, &item.owner, &item.repo) {
+                    return None;
+                }
+                if item.answered_at.as_deref().is_some_and(|a| a < answered_cutoff) {
+                    return None;
+                }
+                if dismissed.contains(&dismiss_key(item)) {
+                    return None;
+                }
+                Some(item.clone())
+            })
             .collect()
     } else {
         Vec::new()
     }
 }
 
-/// Fetch the first page of notifications for `account_id` using reqwest so we
-/// can read the `Last-Modified` / `X-Poll-Interval` response headers and send
-/// `If-Modified-Since` on subsequent calls. Returns `(notifications, new_last_modified,
-/// poll_interval_secs)` on 200, or `None` on 304 (no change).
+/// Extract the `rel="next"` URL from a GitHub `Link` response header.
+fn next_link(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    let link = headers.get("Link")?.to_str().ok()?;
+    // Format: `<url>; rel="next", <url>; rel="last"`
+    link.split(',').find_map(|part| {
+        let mut it = part.splitn(2, ';');
+        let url = it.next()?.trim().trim_start_matches('<').trim_end_matches('>').to_string();
+        let rel = it.next()?.trim();
+        if rel.contains(r#"rel="next""#) { Some(url) } else { None }
+    })
+}
+
+/// Fetch ALL notifications pages using reqwest so we can read the
+/// `Last-Modified` / `X-Poll-Interval` response headers and send
+/// `If-Modified-Since` on subsequent calls.
+///
+/// - Page 1 carries `If-Modified-Since`; a 304 short-circuits and returns `None`.
+/// - Subsequent pages follow the `Link: rel="next"` header with no
+///   `If-Modified-Since` (the first-page 304 is authoritative for the whole set).
+/// - Returns `Some((notifications, last_modified, poll_interval_secs))` on 200,
+///   `None` on 304.
 async fn fetch_notifications_raw(
     pat: &str,
     since: &str,
     last_modified: Option<&str>,
 ) -> Result<Option<(Vec<Notification>, Option<String>, Option<u64>)>, String> {
-    let url = "https://api.github.com/notifications";
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    // --- Page 1: include If-Modified-Since, collect headers ---
     let mut req = client
-        .get(url)
+        .get("https://api.github.com/notifications")
         .header("Authorization", format!("token {pat}"))
         .header("User-Agent", "devdy/github-mentions")
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
-        .query(&[
-            ("participating", "true"),
-            ("all", "true"),
-            ("since", since),
-            ("per_page", "100"),
-        ]);
+        .query(&[("participating", "true"), ("all", "true"), ("since", since), ("per_page", "100")]);
     if let Some(lm) = last_modified {
         req = req.header("If-Modified-Since", lm);
     }
     let resp = req.send().await.map_err(|e| e.to_string())?;
     let status = resp.status();
-    let new_last_modified = resp
-        .headers()
-        .get("Last-Modified")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-    let poll_interval_secs: Option<u64> = resp
-        .headers()
-        .get("X-Poll-Interval")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse().ok());
     if status == reqwest::StatusCode::NOT_MODIFIED {
         return Ok(None);
     }
     if !status.is_success() {
         return Err(format!("GitHub notifications API: {status}"));
     }
-    let notifications: Vec<Notification> = resp.json().await.map_err(|e| e.to_string())?;
-    Ok(Some((notifications, new_last_modified, poll_interval_secs)))
+    // Capture headers before consuming the body.
+    let new_last_modified = resp.headers().get("Last-Modified").and_then(|v| v.to_str().ok()).map(str::to_string);
+    let poll_interval_secs: Option<u64> = resp.headers().get("X-Poll-Interval").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok());
+    let mut next_url = next_link(resp.headers());
+    let mut all: Vec<Notification> = resp.json().await.map_err(|e| e.to_string())?;
+
+    // --- Subsequent pages: follow Link rel="next", no If-Modified-Since ---
+    while let Some(url) = next_url {
+        let resp = client
+            .get(&url)
+            .header("Authorization", format!("token {pat}"))
+            .header("User-Agent", "devdy/github-mentions")
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            break; // best-effort: stop on a pagination error
+        }
+        next_url = next_link(resp.headers());
+        let page: Vec<Notification> = resp.json().await.map_err(|e| e.to_string())?;
+        all.extend(page);
+    }
+
+    Ok(Some((all, new_last_modified, poll_interval_secs)))
 }
 
 /// `owner/repo/{issues|pulls}/N` API url → number.
@@ -828,10 +876,11 @@ async fn fetch_account(
     }
     let fetch_result = fetch_result.ok_or_else(|| last_err.unwrap_or_else(|| "GitHub notifications failed".into()))?;
 
-    // 304: nothing changed — reconstruct items from the thread memo.
+    // 304: nothing changed from GitHub — apply the same filters as the 200 path
+    // (muted repos, answered cutoff, dismissed) using the in-memory thread memo.
     let Some((mut notifications, new_last_modified, poll_interval_secs)) = fetch_result else {
         return Ok(FetchAccountResult::NotModified(
-            account_items_from_memo(&acct.id, dismissed),
+            account_items_from_memo(&acct.id, dismissed, muted, &answered_cutoff),
         ));
     };
 
@@ -1420,6 +1469,14 @@ pub async fn set_github_mentions_lookback_days(db: State<'_, Db>, days: i64) -> 
         return Err(format!("Unsupported window: {days} days"));
     }
     set_setting(&db, LOOKBACK_KEY, &days.to_string()).await?;
+    // The window changed: Last-Modified headers from the previous window are no
+    // longer valid (the `since` param will be different), so clear them to force
+    // a fresh 200 on the next fetch rather than a potentially incorrect 304.
+    let _ = sqlx::query(
+        "DELETE FROM settings WHERE key LIKE 'github_mentions.last_modified.%'",
+    )
+    .execute(&*db)
+    .await;
     if let Ok(mut m) = state().threads.lock() {
         m.clear();
     }

@@ -1613,12 +1613,14 @@ pub(crate) async fn fetch_review_requested_prs(db: &Db) -> Result<PrInboxResult,
          FROM runs ru JOIN repos re ON re.id = ru.repo_id
          WHERE ru.type = 'review_pr' AND ru.ref_number IS NOT NULL
            AND re.github_owner IS NOT NULL AND re.github_repo IS NOT NULL
-           AND ru.created_at = (
-               SELECT MAX(ru2.created_at) FROM runs ru2
+           AND ru.id = (
+               SELECT ru2.id FROM runs ru2
                WHERE ru2.type = 'review_pr'
                  AND ru2.repo_id = ru.repo_id
                  AND ru2.project_id = ru.project_id
                  AND ru2.ref_number = ru.ref_number
+               ORDER BY ru2.created_at DESC, ru2.id DESC
+               LIMIT 1
            )",
     )
     .fetch_all(db)
