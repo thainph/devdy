@@ -47,6 +47,7 @@ html[data-reduce-transparency='true'][data-theme='tahoe'] {
   --tahoe-blur: none;
   --tahoe-blur-heavy: none;
   --tahoe-pane: hsl(var(--sidebar));
+  --tahoe-pane-noblur: hsl(var(--sidebar));
   --tahoe-surface: hsl(var(--card));
   --tahoe-menu: hsl(var(--popover));
   --tahoe-sheet: hsl(var(--popover));

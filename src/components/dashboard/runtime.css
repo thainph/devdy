@@ -142,13 +142,14 @@
   }
   .rt-item[data-state='waiting']::after {
     opacity: 0;
-    animation: rt-breathe 2.6s ease-in-out 20;
+    animation: rt-breathe 2.6s ease-in-out 20 forwards;
   }
-  @media (prefers-reduced-motion: reduce) {
-    .rt-item[data-state='waiting']::after {
-      animation: none;
-      opacity: 0.6;
-    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rt-item[data-state='waiting']::after {
+    animation: none;
+    opacity: 0.6;
   }
 }
 
@@ -173,6 +174,7 @@
 }
 @keyframes rt-breathe {
   50% { opacity: 1; }
+  100% { opacity: 0.5; }
 }
 
 /* ── A bento tile that opens another screen (Resources → Processes) ────────── */

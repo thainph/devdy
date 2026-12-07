@@ -5,6 +5,7 @@ import { vMermaid } from '@/lib/mermaid'
 import { vCopyCode } from '@/lib/copyCode'
 import { viewerKey } from '../context'
 import type { RendererProps } from '../RendererProps'
+import { getHighlighter } from '@/lib/shikiHighlighter'
 
 type Text = string | string[]
 type Output = { output_type: string; text?: Text; data?: Record<string, Text>; ename?: string; evalue?: string; traceback?: string[] }
@@ -51,31 +52,18 @@ watch(() => props.content, async (content) => {
   try {
     const dark = document.documentElement.classList.contains('dark')
     const theme = dark ? 'github-dark' : 'github-light'
-    const [{ createHighlighterCore }, { createJavaScriptRegexEngine }, { bundledLanguages }, { bundledThemes }] = await Promise.all([
-      import('shiki/core'),
-      import('shiki/engine/javascript'),
-      import('shiki/langs'),
-      import('shiki/themes'),
-    ])
-    if (current !== generation) return
-    const langLoader = bundledLanguages[lang as keyof typeof bundledLanguages]
-    if (!langLoader) return
-    const hl = await createHighlighterCore({
-      themes: [bundledThemes[theme as keyof typeof bundledThemes]],
-      langs: [langLoader],
-      engine: createJavaScriptRegexEngine(),
-    })
+    const hl = await getHighlighter(lang, theme)
+    if (!hl || current !== generation) return
     for (const [index, cell] of cells.value.entries()) {
-      if (current !== generation) { hl.dispose(); return }
+      if (current !== generation) return
       if (cell.cell_type !== 'code' || source(cell).length > 100_000) continue
       await new Promise<void>(r => setTimeout(r, 0))
-      if (current !== generation) { hl.dispose(); return }
+      if (current !== generation) return
       try {
         const result = hl.codeToTokens(source(cell), { lang, theme })
         highlighted.value[index] = result.tokens.map((line) => line.map((token) => ({ content: token.content, color: token.color })))
       } catch { /* Unsupported cell remains plain text. */ }
     }
-    hl.dispose()
   } catch { /* Highlighting is optional. */ }
 }, { immediate: true })
 onMounted(viewer.rendererReady)

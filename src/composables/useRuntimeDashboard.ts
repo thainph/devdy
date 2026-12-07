@@ -398,8 +398,10 @@ export function useRuntimeDashboard() {
       if (runs.status === 'fulfilled') {
         const newRuns = runs.value
         const prev = activeRuns.value
+        const sig = (r: ActiveRun) =>
+          `${r.run_id}|${r.live}|${r.pending_permissions}|${r.waiting_since}|${r.title}|${r.model}|${r.account_name}|${r.engine}|${r.role}|${r.conductor_run_id}|${r.pinned}|${r.protected}|${r.project_name}|${r.ref_number}`
         const changed = newRuns.length !== prev.length ||
-          newRuns.some((r, i) => r.run_id !== prev[i]?.run_id || r.live !== prev[i]?.live || r.pending_permissions !== prev[i]?.pending_permissions)
+          newRuns.some((r, i) => sig(r) !== sig(prev[i]))
         if (changed) activeRuns.value = newRuns
         loadError.value = null
       } else {

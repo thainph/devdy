@@ -21,6 +21,7 @@ import { splitFrontmatter, frontmatterHtml } from '@/lib/markdownFrontmatter'
 
 import { classify, isMacPlatform, type FileProbe, type RendererId } from '@/lib/fileKind'
 import { needsContent } from './registry'
+import { getHighlighter } from '@/lib/shikiHighlighter'
 
 export type RendererMenuItem = { id: string; label: string; action: () => void }
 export interface ViewerProps { projectPath: string; path: string; line: number | null; canCompare: boolean }
@@ -376,22 +377,9 @@ async function refreshHighlight() {
   try {
     const dark = document.documentElement.classList.contains('dark')
     const theme = dark ? 'github-dark' : 'github-light'
-    const [{ createHighlighterCore }, { createJavaScriptRegexEngine }, { bundledLanguages }, { bundledThemes }] = await Promise.all([
-      import('shiki/core'),
-      import('shiki/engine/javascript'),
-      import('shiki/langs'),
-      import('shiki/themes'),
-    ])
-    if (highlightSeq !== seq) return
-    const langLoader = bundledLanguages[lang as keyof typeof bundledLanguages]
-    if (!langLoader) return
-    const hl = await createHighlighterCore({
-      themes: [bundledThemes[theme as keyof typeof bundledThemes]],
-      langs: [langLoader],
-      engine: createJavaScriptRegexEngine(),
-    })
+    const hl = await getHighlighter(lang, theme)
+    if (!hl || highlightSeq !== seq) return
     const { tokens } = hl.codeToTokens(code, { lang, theme })
-    hl.dispose()
     if (highlightSeq === seq) {
       highlightedLines.value = tokens.map((line) => line.map((t) => ({ content: t.content, color: t.color })))
     }

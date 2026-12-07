@@ -14,6 +14,7 @@ import { langFromPath } from '@/lib/fileKind'
 import { isMarkdownPath } from '@/lib/sessionChanges'
 import type { FileReadResult } from '../fileStore'
 import HeaderButton from './HeaderButton.vue'
+import { getHighlighter } from '@/lib/shikiHighlighter'
 
 const props = defineProps<{
   path: string
@@ -99,22 +100,9 @@ async function highlight(seq: number): Promise<void> {
   try {
     const dark = document.documentElement.classList.contains('dark')
     const theme = dark ? 'github-dark' : 'github-light'
-    const [{ createHighlighterCore }, { createJavaScriptRegexEngine }, { bundledLanguages }, { bundledThemes }] = await Promise.all([
-      import('shiki/core'),
-      import('shiki/engine/javascript'),
-      import('shiki/langs'),
-      import('shiki/themes'),
-    ])
-    if (seq !== loadSeq) return
-    const langLoader = bundledLanguages[lang as keyof typeof bundledLanguages]
-    if (!langLoader) return
-    const hl = await createHighlighterCore({
-      themes: [bundledThemes[theme as keyof typeof bundledThemes]],
-      langs: [langLoader],
-      engine: createJavaScriptRegexEngine(),
-    })
+    const hl = await getHighlighter(lang, theme)
+    if (!hl || seq !== loadSeq) return
     const { tokens } = hl.codeToTokens(code.replace(/\n$/, ''), { lang, theme })
-    hl.dispose()
     if (seq === loadSeq) highlighted.value = tokens.map((l) => l.map((tk) => ({ content: tk.content, color: tk.color })))
   } catch {
     // Unknown grammar or load failure: plain text stays.

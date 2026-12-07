@@ -84,6 +84,7 @@ import { useRunsStore } from '@/stores/runs'
 import { useConductorStore } from '@/stores/conductor'
 import {
   refreshTray,
+  buildTrayItems,
   runDisplayName,
   parseTrayAction,
   setNotificationPause,
@@ -100,7 +101,6 @@ import { focusSessionWindow } from '@/lib/sessionWindow'
 import { useBackgroundProcessesStore } from '@/stores/backgroundProcesses'
 import { EVT_TRAY_OPEN } from '@/lib/backgroundProcesses'
 import BackgroundProcessesDock from '@/components/processes/BackgroundProcessesDock.vue'
-import { visibleInterval } from '@/lib/visibleInterval'
 import { getAllWebviewWindows } from '@tauri-apps/api/webviewWindow'
 
 // Pop-out windows load the same SPA with a query flag; render a bare,
@@ -244,25 +244,22 @@ if (!isPopoutWindow && !isSessionWindow) {
 // finishing / blocking on a permission, or being renamed (even runs never popped
 // out into their own window), counts moving, the clock passing a minute.
 // Debounced: a burst of stream events shouldn't rebuild the native menu on every one.
-let trayClockStop: (() => void) | null = null
+let trayClockTimer: ReturnType<typeof setInterval> | null = null
 if (!isPopoutWindow && !isSessionWindow) {
   let trayTimer: ReturnType<typeof setTimeout> | null = null
   watch(
-    () => {
-      let pending = 0
-      live.sessions.forEach((s) => { pending += s.permissionQueue.length })
-      return `${live.runningIds.length}|${live.runningIds.join(',')}|${pending}|${trayClock.value}`
-    },
+    () => JSON.stringify(buildTrayItems()),
     () => {
       if (trayTimer) clearTimeout(trayTimer)
       trayTimer = setTimeout(() => {
         trayTimer = null
         void refreshTray()
-      }, 150)
+      }, 250)
     },
   )
   // "in 25m", today's todos and the pause deadline are time-relative.
-  trayClockStop = visibleInterval(() => {
+  // Must be a plain setInterval — the tray is used while the window is hidden.
+  trayClockTimer = setInterval(() => {
     trayClock.value = Date.now()
   }, 30_000)
 
@@ -615,6 +612,14 @@ let unlistenSurfaces: UnlistenFn | null = null
 // (PR Inbox, Calendar…) come back as tabs if the setting asks for it. macOS has
 // no "monitors changed" event the webview can hear.
 let monitorTimer: ReturnType<typeof setInterval> | null = null
+// Tracks whether any pop-out windows exist (surface windows, session pop-outs…).
+// Initialised once on mount; refreshed on visibility change so the interval
+// never needs an IPC call. Defaults to true so we don't miss a monitor change
+// that happened before the first check.
+let hasSurfaceWindows = true
+async function refreshSurfaceWindowCount() {
+  try { hasSurfaceWindows = (await getAllWebviewWindows()).length > 1 } catch { /* keep true */ }
+}
 function startMonitorWatch() {
   let last = 0
   const check = async () => {
@@ -628,15 +633,10 @@ function startMonitorWatch() {
   void check()
   // A hidden (minimised / closed-to-tray) main window has no tabs on screen to
   // dock into view; the next visible tick still sees the change.
-  // Skip when no pop-out windows exist (nothing to dock).
-  monitorTimer = setInterval(async () => {
-    if (document.hidden) return
-    try {
-      const wins = await getAllWebviewWindows()
-      if (wins.length <= 1) return
-    } catch {
-      /* outside the Tauri shell */
-    }
+  // Skip when no pop-out windows exist (nothing to dock). The count is refreshed
+  // on visibility change — no IPC inside the hot interval path.
+  monitorTimer = setInterval(() => {
+    if (document.hidden || !hasSurfaceWindows) return
     void check()
   }, 5000)
 }
@@ -859,8 +859,8 @@ onBeforeUnmount(() => {
   unlistenWindowNewSession = null
   unlistenSurfaces?.()
   unlistenSurfaces = null
-  trayClockStop?.()
-  trayClockStop = null
+  if (trayClockTimer) clearInterval(trayClockTimer)
+  trayClockTimer = null
   if (monitorTimer) clearInterval(monitorTimer)
   monitorTimer = null
   unbindMenuActions?.()
@@ -1207,6 +1207,10 @@ onMounted(async () => {
 
   // Pop-outs asking for a surface tab, and surface windows docking back.
   unlistenSurfaces = await listenSurfaceRequests()
+  void refreshSurfaceWindowCount()
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) void refreshSurfaceWindowCount()
+  })
   startMonitorWatch()
 
   // Load projects up front so app-wide UI (e.g. permission notifications) can
