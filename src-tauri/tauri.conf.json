@@ -43,6 +43,7 @@
     "resources": {
       "../sidecar": "sidecar",
       "../sidecar-codex/index.mjs": "sidecar-codex/index.mjs",
+      "../sidecar-codex/main.mjs": "sidecar-codex/main.mjs",
       "../sidecar-proxy/aws": "sidecar-proxy/aws",
       "../sidecar-proxy/az": "sidecar-proxy/az",
       "../sidecar-proxy/devdy-askpass": "sidecar-proxy/devdy-askpass",
@@ -59,7 +60,9 @@
       "../sidecar-proxy/terraform": "sidecar-proxy/terraform",
       "../sidecar-proxy/terraform-scan.mjs": "sidecar-proxy/terraform-scan.mjs",
       "../sidecar-mcp/index.mjs": "sidecar-mcp/index.mjs",
+      "../sidecar-mcp/main.mjs": "sidecar-mcp/main.mjs",
       "../sidecar-mcp/google.mjs": "sidecar-mcp/google.mjs",
+      "../sidecar-mcp/google-main.mjs": "sidecar-mcp/google-main.mjs",
       "../sidecar-mcp/lib": "sidecar-mcp/lib",
       "../sidecar-mcp/package.json": "sidecar-mcp/package.json"
     }
