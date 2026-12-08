@@ -4206,8 +4206,22 @@ async function loadRunLog(runId: string, opts: { preferDisk?: boolean; force?: b
     // re-read the entire file, re-encoded it as JSON across IPC and re-parsed
     // it, just to discover the bytes were identical.
     if (isFocusRefresh && historyRevision.value) {
+      const prevRev = historyRevision.value
       const rev = await runsStore.getRunLogRevision(runId)
-      if (sameRunLogRevision(rev, historyRevision.value)) return
+      if (sameRunLogRevision(rev, prevRev)) return
+      // The log grew while the reader is up in it (often a window restored
+      // mid-file, or older pages loaded). Swapping in the tail page and
+      // replaying a pixel scrollTop over it lands them somewhere else entirely —
+      // usually near the top. Leave the window alone and offer the new records
+      // below: scrolling down appends them, "latest" reloads the tail.
+      if (!wasNearBottom && historyHasStream.value) {
+        if (viewingLogRunId.value !== runId) return
+        const appended = rev.source === prevRev.source && rev.path === prevRev.path && rev.size >= prevRev.size
+        // A rewritten file has no valid forward offset: only a full reload.
+        if (!appended) historyBottomCursor.value = null
+        historyHasMoreBelow.value = true
+        return
+      }
     }
 
     const page = await runsStore.getRunLogPage(runId, undefined, HISTORY_PAGE_INITIAL)
