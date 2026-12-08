@@ -30,6 +30,7 @@
 @source "../components/PermissionPrompt.vue";
 @source "../components/WorkspaceTab.vue";
 @source "../components/SavedPromptPicker.vue";
+@source "../components/CapturePickerMenu.vue";
 @import "../assets/base.css";
 /* Same as the desktop: 1x screens (a desktop browser on an external monitor),
  * then Reduce transparency / Increase contrast / forced colors (data-reduce-
