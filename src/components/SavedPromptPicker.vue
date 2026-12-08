@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // "Insert saved prompt" picker for the chat composer — same look and keyboard
 // contract as CapturePicker: a search box (title + body), ↑ ↓ move, Enter
-// inserts. Each row is a single dense line: the prompt's label, then a muted
-// body preview filling the rest of the row.
+// inserts. Rows show only the prompt's label; the active prompt's body is
+// previewed (up to 3 lines) below the list, command-palette style.
 //
 // The host inserts the emitted body at the caret (own line, focus, never sends).
 import { computed, nextTick, ref, watch } from 'vue'
@@ -34,14 +34,7 @@ const filtered = computed(() => {
   return props.prompts.filter((p) => `${p.title}\n${p.body}`.toLowerCase().includes(q))
 })
 
-/**
- * One-line body preview. When the prompt has no title its label already is the
- * first body line, so preview the next non-empty line instead.
- */
-function preview(p: SavedPrompt): string {
-  const lines = p.body.split('\n').map((l) => l.trim()).filter(Boolean)
-  return (p.title.trim() ? lines[0] : lines[1]) ?? ''
-}
+const activePrompt = computed(() => filtered.value[active.value] ?? null)
 
 function onOpenChange(value: boolean) {
   open.value = value
@@ -91,7 +84,7 @@ watch(active, (i) => {
       </Button>
     </template>
 
-    <div class="w-[28rem] max-w-[calc(100vw-1rem)]">
+    <div class="w-96 max-w-[calc(100vw-1rem)]">
       <!-- Clicks stop here so they don't close the menu. -->
       <div class="relative mb-1" @click.stop>
         <Search
@@ -108,9 +101,9 @@ watch(active, (i) => {
         >
       </div>
 
-      <!-- Compact single-line rows (label · preview) and a viewport-relative
-           height so a long library shows ~3x more prompts at once. -->
-      <div class="max-h-[min(32rem,calc(100vh-8rem))] overflow-y-auto">
+      <!-- Title-only rows and a viewport-relative height so a long library
+           stays scannable; the active prompt's body is previewed below. -->
+      <div class="max-h-[min(24rem,calc(100vh-14rem))] overflow-y-auto">
         <p
           v-if="filtered.length === 0"
           class="px-2.5 py-4 text-center text-meta text-muted-foreground"
@@ -124,25 +117,21 @@ watch(active, (i) => {
           :key="p.id"
           :ref="(el) => { if (el) rowEls[i] = el as HTMLButtonElement }"
           type="button"
-          class="flex w-full cursor-pointer items-baseline gap-2 rounded px-2 py-1 text-left transition-colors"
+          class="block w-full cursor-pointer truncate rounded px-2 py-1 text-left text-body text-popover-foreground transition-colors"
           :class="active === i ? 'bg-accent' : 'hover:bg-accent'"
-          :title="p.body"
           @mouseenter="active = i"
           @click="emit('insert', p)"
         >
-          <span class="max-w-[60%] shrink-0 truncate text-body text-popover-foreground">{{ promptLabel(p) }}</span>
-          <span
-            v-if="preview(p)"
-            class="min-w-0 flex-1 truncate text-meta text-muted-foreground"
-          >{{ preview(p) }}</span>
+          {{ promptLabel(p) }}
         </button>
       </div>
+      <!-- Fixed 3-line height so the panel doesn't jump as the selection moves. -->
       <p
-        v-if="filtered.length"
-        class="mt-1 border-t border-border px-2 pt-1 text-right text-meta text-muted-foreground"
+        v-if="activePrompt"
+        class="mt-1 line-clamp-3 min-h-[calc(3lh+0.25rem)] whitespace-pre-line break-words border-t border-border px-2 pt-1 text-meta text-muted-foreground"
         @click.stop
       >
-        {{ filtered.length }} / {{ prompts.length }}
+        {{ activePrompt.body.trim() }}
       </p>
     </div>
   </DropdownMenu>
