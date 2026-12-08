@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // "Insert saved prompt" picker for the chat composer — same look and keyboard
 // contract as CapturePicker: a search box (title + body), ↑ ↓ move, Enter
-// inserts. Each row shows the prompt's label plus a one-line body preview.
+// inserts. Each row is a single dense line: the prompt's label, then a muted
+// body preview filling the rest of the row.
 //
 // The host inserts the emitted body at the caret (own line, focus, never sends).
 import { computed, nextTick, ref, watch } from 'vue'
@@ -90,7 +91,7 @@ watch(active, (i) => {
       </Button>
     </template>
 
-    <div class="w-80">
+    <div class="w-[28rem] max-w-[calc(100vw-1rem)]">
       <!-- Clicks stop here so they don't close the menu. -->
       <div class="relative mb-1" @click.stop>
         <Search
@@ -107,7 +108,9 @@ watch(active, (i) => {
         >
       </div>
 
-      <div class="max-h-72 overflow-y-auto">
+      <!-- Compact single-line rows (label · preview) and a viewport-relative
+           height so a long library shows ~3x more prompts at once. -->
+      <div class="max-h-[min(32rem,calc(100vh-8rem))] overflow-y-auto">
         <p
           v-if="filtered.length === 0"
           class="px-2.5 py-4 text-center text-meta text-muted-foreground"
@@ -121,22 +124,26 @@ watch(active, (i) => {
           :key="p.id"
           :ref="(el) => { if (el) rowEls[i] = el as HTMLButtonElement }"
           type="button"
-          class="flex w-full cursor-pointer items-start gap-2 rounded px-2.5 py-1.5 text-left transition-colors"
+          class="flex w-full cursor-pointer items-baseline gap-2 rounded px-2 py-1 text-left transition-colors"
           :class="active === i ? 'bg-accent' : 'hover:bg-accent'"
           :title="p.body"
           @mouseenter="active = i"
           @click="emit('insert', p)"
         >
-          <BookMarked class="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-          <span class="block min-w-0 flex-1">
-            <span class="block w-full truncate text-body text-popover-foreground">{{ promptLabel(p) }}</span>
-            <span
-              v-if="preview(p)"
-              class="block w-full truncate text-meta text-muted-foreground"
-            >{{ preview(p) }}</span>
-          </span>
+          <span class="max-w-[60%] shrink-0 truncate text-body text-popover-foreground">{{ promptLabel(p) }}</span>
+          <span
+            v-if="preview(p)"
+            class="min-w-0 flex-1 truncate text-meta text-muted-foreground"
+          >{{ preview(p) }}</span>
         </button>
       </div>
+      <p
+        v-if="filtered.length"
+        class="mt-1 border-t border-border px-2 pt-1 text-right text-meta text-muted-foreground"
+        @click.stop
+      >
+        {{ filtered.length }} / {{ prompts.length }}
+      </p>
     </div>
   </DropdownMenu>
 </template>
