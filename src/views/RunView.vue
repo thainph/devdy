@@ -1737,6 +1737,10 @@ const scrollMemory = useScrollMemory({
   loadedTurnOffset,
   navTurns,
   activeEntryIndex,
+  turnTs: (entryIndex) => {
+    const e = turnEntries.value[entryIndex]
+    return e?.kind === 'user' ? e.ts : undefined
+  },
   isNearBottom,
   isReady: () =>
     isViewingHistory.value

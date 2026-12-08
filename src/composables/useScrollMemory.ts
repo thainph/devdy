@@ -23,6 +23,8 @@ interface Options {
   /** Whole-session prompt list (offsets known once the log scan resolves). */
   navTurns: Ref<{ label: string; offset?: number }[]>
   activeEntryIndex: () => number
+  /** Timestamp of the prompt at `entryIndex`, when known. */
+  turnTs: (entryIndex: number) => number | undefined
   isNearBottom: (el: HTMLElement) => boolean
   /** Whether the pane shows real content (not a loading / empty state). */
   isReady: () => boolean
@@ -68,6 +70,7 @@ export function useScrollMemory(o: Options) {
       turnSeq: seq,
       turnOffset: o.navTurns.value[seq]?.offset,
       turnLabel: turn.label,
+      turnTs: o.turnTs(turn.entryIndex),
       delta: el.getBoundingClientRect().top - node.getBoundingClientRect().top,
       scrollTop: el.scrollTop,
     })
@@ -93,16 +96,30 @@ export function useScrollMemory(o: Options) {
     if (runId) capture(runId)
   }
 
-  // The loaded prompt matching the memo: by session index first, then by label
-  // (the index can drift if the whole-session scan hadn't resolved at capture).
+  // The loaded prompt matching the memo. The session index drifts (the
+  // whole-session scan may lag a live run's newest prompts, or not have
+  // resolved yet), so it can land on ANOTHER prompt with the same label — a
+  // repeated "ok" / "continue" — and park the reader far from where they were.
+  // When several prompts share the label, the timestamp decides; the index is
+  // trusted only for a label that is unique or a memo without a timestamp.
   function locate(memo: SessionScrollMemo): number | null {
     const turns = o.turns.value
+    const same = turns.filter((t) => t.label === memo.turnLabel)
+    if (!same.length) return null
+    if (same.length === 1) return same[0].entryIndex
+    if (memo.turnTs !== undefined) {
+      let best: { entryIndex: number; gap: number } | null = null
+      for (const t of same) {
+        const ts = o.turnTs(t.entryIndex)
+        if (ts === undefined) continue
+        const gap = Math.abs(ts - memo.turnTs)
+        if (!best || gap < best.gap) best = { entryIndex: t.entryIndex, gap }
+      }
+      if (best) return best.entryIndex
+    }
     const byIndex = turns[memo.turnSeq - o.loadedTurnOffset.value]
     if (byIndex && byIndex.label === memo.turnLabel) return byIndex.entryIndex
-    for (let i = turns.length - 1; i >= 0; i--) {
-      if (turns[i].label === memo.turnLabel) return turns[i].entryIndex
-    }
-    return null
+    return same[same.length - 1].entryIndex
   }
 
   function apply(entryIndex: number, delta: number) {

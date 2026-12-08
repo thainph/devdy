@@ -22,6 +22,11 @@ export interface SessionScrollMemo {
   turnOffset?: number
   /** One-line label of the anchor prompt, to verify it is still the same turn. */
   turnLabel: string
+  /**
+   * The anchor prompt's timestamp: tells apart prompts with the same label
+   * ("ok", "continue"…) when the session index has drifted.
+   */
+  turnTs?: number
   /** px between the anchor prompt's top and the viewport top. */
   delta: number
   /** Raw scrollTop — only used when there is no prompt to anchor on. */
@@ -43,6 +48,7 @@ function sanitize(raw: unknown): SessionScrollMemo | null {
     turnSeq: o.turnSeq,
     turnOffset: typeof o.turnOffset === 'number' ? o.turnOffset : undefined,
     turnLabel: typeof o.turnLabel === 'string' ? o.turnLabel : '',
+    turnTs: typeof o.turnTs === 'number' ? o.turnTs : undefined,
     delta: typeof o.delta === 'number' ? o.delta : 0,
     scrollTop: typeof o.scrollTop === 'number' ? o.scrollTop : 0,
     updatedAt: typeof o.updatedAt === 'number' ? o.updatedAt : 0,

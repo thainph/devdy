@@ -915,6 +915,10 @@ const scrollMemory = useScrollMemory({
   loadedTurnOffset: ref(0),
   navTurns: computed(() => promptTurns.value.map((turn) => ({ label: turn.label }))),
   activeEntryIndex,
+  turnTs: (entryIndex) => {
+    const e = logEntries.value[entryIndex]
+    return e?.kind === 'user' ? e.ts : undefined
+  },
   isNearBottom: (el) => el.scrollHeight - el.scrollTop - el.clientHeight < 80,
   isReady: () => logEntries.value.length > 0,
   jumpTo: async () => {},
