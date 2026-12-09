@@ -461,6 +461,35 @@ pub async fn load_default_target(db: &Db) -> Result<String, String> {
     Ok(load_settings(db).await?.default_target)
 }
 
+/// [`load_default_target`] as a prompt-ready name ("Vietnamese"): the language
+/// every AI-written text for the user is in. The UI language only drives the UI.
+pub async fn output_language_name(db: &Db) -> String {
+    target_language_name(&load_default_target(db).await.unwrap_or_default())
+}
+
+/// The language's name in Vietnamese ("tiếng Nhật"), for the Vietnamese default
+/// prompts that say which language to answer in.
+pub fn vietnamese_language_name(code: &str) -> String {
+    match target_language_name(code).as_str() {
+        "Vietnamese" => "tiếng Việt".to_string(),
+        "English" => "tiếng Anh".to_string(),
+        "Japanese" => "tiếng Nhật".to_string(),
+        "Chinese (Simplified)" => "tiếng Trung (giản thể)".to_string(),
+        "Korean" => "tiếng Hàn".to_string(),
+        "French" => "tiếng Pháp".to_string(),
+        "German" => "tiếng Đức".to_string(),
+        "Spanish" => "tiếng Tây Ban Nha".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// A built-in Vietnamese default prompt with its "tiếng Việt" swapped for the
+/// translate target language.
+pub async fn localize_default_prompt(db: &Db, default: &str) -> String {
+    let lang = vietnamese_language_name(&load_default_target(db).await.unwrap_or_default());
+    default.replace("tiếng Việt", &lang)
+}
+
 fn build_prompt(source: &str, target_name: &str, style: &str) -> String {
     format!(
         "You are a professional translator. Translate the text delimited by <<<>>> into {target_name}.\n\

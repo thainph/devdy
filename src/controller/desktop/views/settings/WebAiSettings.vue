@@ -153,6 +153,7 @@ const translateStyleOptions = computed(() => [
       <div class="space-y-1.5">
         <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.ai.targetLanguage') }}</label>
         <AppSelect size="sm" :model-value="s.translate_target_lang" :options="TRANSLATE_TARGET_OPTIONS" @update:model-value="(v: string) => set('translate_target_lang', v)" />
+        <p class="text-meta text-muted-foreground">{{ t('settings.ai.targetLanguageHint') }}</p>
       </div>
       <div class="space-y-1.5">
         <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.ai.translationStyle') }}</label>

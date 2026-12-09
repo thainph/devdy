@@ -281,6 +281,7 @@
     "translateModel": "Translate model",
     "translateModelHint": "\"Default\" → picks a fast model (Claude uses Haiku) for faster translation.",
     "targetLanguage": "Target language",
+    "targetLanguageHint": "Also the language of every AI-written text: Slack thread translation, mention summaries, ✨ Suggest, and the default PR review / Check with AI prompts. The interface language only changes the UI.",
     "translationStyle": "Translation style",
     "styleNatural": "Natural — fluent, natural phrasing",
     "styleLiteral": "Literal — close to the source",

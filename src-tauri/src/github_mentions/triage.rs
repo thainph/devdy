@@ -101,7 +101,7 @@ fn one_line(s: &str, max: usize) -> String {
 }
 
 pub fn prompt(entries: &[Entry], login: &str, lang: &str) -> String {
-    let language = if lang.trim().eq_ignore_ascii_case("en") { "English" } else { "Vietnamese" };
+    let language = crate::commands::translate::target_language_name(lang);
     let mut out = format!(
         "You triage GitHub mentions for the user @{login}. For each mention below decide what it needs from them:\n\
          - \"reply\": a question, request, decision or review aimed at @{login} that is still open.\n\

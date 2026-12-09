@@ -2300,6 +2300,7 @@ watch(() => settings.value.language, (v) => {
               <div class="space-y-1.5">
                 <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.ai.targetLanguage') }}</label>
                 <AppSelect size="sm" v-model="settings.translate_target_lang" :options="TRANSLATE_TARGET_OPTIONS" />
+                <p class="text-meta text-muted-foreground">{{ t('settings.ai.targetLanguageHint') }}</p>
               </div>
               <div class="space-y-1.5">
                 <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.ai.translationStyle') }}</label>

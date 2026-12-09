@@ -69,8 +69,9 @@ const LATER_KEPT: usize = 3;
 const LATER_CHARS: usize = 300;
 /// AI sorting after each fetch ("true" by default).
 const AI_TRIAGE_KEY: &str = "github_mentions.ai_triage";
-/// `triage_key` → the AI's verdict.
-const TRIAGE_KEY: &str = "github_mentions.triage.v1";
+/// `triage_key` → the AI's verdict. v2: summaries follow `translate_target_lang`
+/// instead of the UI language, so v1's (English) summaries are redone.
+const TRIAGE_KEY: &str = "github_mentions.triage.v2";
 const MAX_TRIAGE: usize = 1000;
 /// Mentions per AI prompt.
 const TRIAGE_BATCH: usize = 10;
@@ -1187,7 +1188,8 @@ async fn run_triage(app: &AppHandle, db: &Db) {
     recategorize(app, db).await;
 
     let (engine, model) = crate::commands::settings::resolve_default_engine_model(db).await;
-    let lang = setting(db, "language").await.unwrap_or_default();
+    // Summaries are for reading, like translations: written in the translate target language.
+    let lang = crate::commands::translate::load_default_target(db).await.unwrap_or_else(|_| "vi".into());
     let mut by_login: HashMap<String, Vec<MentionItem>> = HashMap::new();
     for i in todo {
         by_login.entry(i.account_login.clone()).or_default().push(i);

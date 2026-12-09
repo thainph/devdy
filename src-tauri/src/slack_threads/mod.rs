@@ -269,6 +269,10 @@ impl TranslateEngine for SidecarEngine {
         crate::commands::translate::style_instruction(&style).to_string()
     }
 
+    async fn target_language(&self) -> String {
+        crate::commands::translate::output_language_name(&self.db).await
+    }
+
     async fn translate(&self, prompt: String) -> Result<String, EngineError> {
         use crate::commands::translate::submit_prompt;
         let (app, db, state) = (self.app.clone(), self.db.clone(), self.state.0.clone());

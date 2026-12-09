@@ -144,20 +144,28 @@ pub fn build_batches(blocks: Vec<Block>, max_chars: usize) -> Vec<Vec<Block>> {
     batches
 }
 
-pub fn build_batch_prompt(blocks: &[Block], style_instruction: &str) -> String {
-    let mut p = String::from(
-        "You translate Slack messages into Vietnamese. The input is a list of <m id=\"…\">…</m> blocks.\n\
+/// `target` is the language name ("Vietnamese", see `target_language_name`).
+/// The Japanese-specific rules only apply when the target is not Japanese.
+pub fn build_batch_prompt(blocks: &[Block], style_instruction: &str, target: &str) -> String {
+    let mut p = format!(
+        "You translate Slack messages into {target}. The input is a list of <m id=\"…\">…</m> blocks.\n\
          Rules:\n\
-         - Output exactly the same blocks with the same ids in the same order; each block contains only the Vietnamese translation of its own content. Output nothing outside the blocks.\n\
+         - Output exactly the same blocks with the same ids in the same order; each block contains only the {target} translation of its own content. Output nothing outside the blocks.\n\
          - Tokens like ⟦3⟧ are placeholders for mentions, links, code and emoji: copy every placeholder unchanged, exactly once, at the natural position.\n\
          - Keep Slack formatting markers (*bold*, _italic_, ~strike~, leading \"> \" quotes, bullets, numbering, line breaks) and HTML entities (&lt; &gt; &amp;) unchanged.\n\
-         - Keep file names, identifiers and URLs unchanged. Keep names already written in Latin script unchanged.\n\
-         - The reader cannot read Japanese: no Japanese characters (kanji, hiragana, katakana) may remain in the output except inside a parenthesized gloss.\n\
-         - Romanize Japanese person, company and place names (Hepburn) and write honorifics as -san / -sama (竹内さん → Takeuchi-san, 矢作 → Yahagi); katakana renderings of foreign names go back to the original name (フーンさん → Hung-san).\n\
-         - Translate Japanese business and domain terms into Vietnamese, even when they appear inside English or Vietnamese text. When a term looks like a screen, feature or document name, add the original once in parentheses: 実行予算 → ngân sách thực hiện (実行予算), 146案件 → dự án 146.\n\
-         - If a block is already Vietnamese and contains no Japanese, copy it unchanged.\n\
-         - These rules take precedence over the style below.\n",
+         - Keep file names, identifiers and URLs unchanged. Keep names already written in Latin script unchanged.\n"
     );
+    if target != "Japanese" {
+        p.push_str(&format!(
+        "- The reader cannot read Japanese: no Japanese characters (kanji, hiragana, katakana) may remain in the output except inside a parenthesized gloss.\n\
+         - Romanize Japanese person, company and place names (Hepburn) and write honorifics as -san / -sama (竹内さん → Takeuchi-san, 矢作 → Yahagi); katakana renderings of foreign names go back to the original name (フーンさん → Hung-san).\n\
+         - Translate Japanese business and domain terms into {target}, even when they appear inside English or {target} text. When a term looks like a screen, feature or document name, add the original once in parentheses (into Vietnamese: 実行予算 → ngân sách thực hiện (実行予算), 146案件 → dự án 146).\n\
+         - If a block is already {target} and contains no Japanese, copy it unchanged.\n"
+        ));
+    } else {
+        p.push_str(&format!("- If a block is already {target}, copy it unchanged.\n"));
+    }
+    p.push_str("- These rules take precedence over the style below.\n");
     p.push_str(style_instruction);
     p.push_str("\n\n");
     for b in blocks {
@@ -166,11 +174,11 @@ pub fn build_batch_prompt(blocks: &[Block], style_instruction: &str) -> String {
     p
 }
 
-/// Prompt turning the user's (usually Vietnamese) reply into English before it
-/// is posted to the thread.
-pub fn build_reply_prompt(text: &str) -> String {
+/// Prompt turning the user's reply (usually in `source`, their translate target
+/// language name) into English before it is posted to the thread.
+pub fn build_reply_prompt(text: &str, source: &str) -> String {
     format!(
-        "You translate a Slack thread reply written by a Vietnamese software engineer into English for colleagues and customers.\n\
+        "You translate a Slack thread reply, written by a software engineer usually in {source}, into English for colleagues and customers.\n\
          Rules:\n\
          - Output ONLY the English reply text — no preamble, no notes, no quotes, no delimiters.\n\
          - Use clear, polite, concise business English; keep the meaning and every detail, do not add content.\n\
@@ -264,6 +272,10 @@ pub enum EngineError {
 pub trait TranslateEngine: Send + Sync {
     /// `style_instruction(translate_style)`.
     async fn style_instruction(&self) -> String;
+    /// The language to translate into (`target_language_name(translate_target_lang)`).
+    async fn target_language(&self) -> String {
+        "Vietnamese".to_string()
+    }
     async fn translate(&self, prompt: String) -> Result<String, EngineError>;
 }
 
@@ -305,9 +317,10 @@ pub struct RunSummary {
 async fn run_batch(
     engine: &dyn TranslateEngine,
     style: &str,
+    target: &str,
     blocks: &[Block],
 ) -> Result<HashMap<String, Result<String, String>>, EngineError> {
-    let prompt = build_batch_prompt(blocks, style);
+    let prompt = build_batch_prompt(blocks, style, target);
     match engine.translate(prompt).await {
         Ok(out) => Ok(parse_batch_output(&out, blocks)),
         Err(EngineError::Failed(e)) => Ok(blocks
@@ -368,10 +381,10 @@ pub async fn run_translation(
     if !skipped.is_empty() {
         sink.apply(skipped).await?;
     }
-    let style = if prepared.is_empty() {
-        String::new()
+    let (style, target) = if prepared.is_empty() {
+        (String::new(), String::new())
     } else {
-        engine.style_instruction().await
+        (engine.style_instruction().await, engine.target_language().await)
     };
 
     let by_block: HashMap<String, usize> = prepared
@@ -393,7 +406,7 @@ pub async fn run_translation(
     let mut block_results: HashMap<String, Result<String, String>> = HashMap::new();
     let mut unavailable: Option<String> = None;
     for batch in &batches {
-        match run_batch(engine, &style, batch).await {
+        match run_batch(engine, &style, &target, batch).await {
             Ok(r) => block_results.extend(r),
             Err(EngineError::Unavailable(e)) | Err(EngineError::Failed(e)) => {
                 unavailable = Some(e);
@@ -458,7 +471,7 @@ pub async fn run_translation(
         let mut results: HashMap<String, Result<String, String>> = HashMap::new();
         let mut aborted = None;
         for batch in &batches {
-            match run_batch(engine, &style, batch).await {
+            match run_batch(engine, &style, &target, batch).await {
                 Ok(r) => results.extend(r),
                 Err(EngineError::Unavailable(e)) | Err(EngineError::Failed(e)) => {
                     aborted = Some(e);
@@ -551,8 +564,10 @@ pub(crate) mod tests {
                 text: "hi ⟦0⟧".into(),
             }],
             "STYLE",
+            "Vietnamese",
         );
         assert!(p.starts_with("You translate Slack messages into Vietnamese."));
+        assert!(p.contains("no Japanese characters"));
         assert!(p.contains("copy every placeholder unchanged"));
         assert!(p.ends_with("STYLE\n\n<m id=\"3\">\nhi ⟦0⟧\n</m>\n"));
     }

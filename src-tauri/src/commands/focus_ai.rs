@@ -213,15 +213,10 @@ fn local_now() -> DateTime<Local> {
     Local::now()
 }
 
-/// UI language (`en` | `vi`) for the AI's text; Vietnamese by default.
+/// The translate target language (`vi` by default) for the AI's text; the UI
+/// language only drives the UI.
 async fn app_language(db: &Db) -> String {
-    sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'language'")
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten()
-        .filter(|l| l.trim().eq_ignore_ascii_case("en"))
-        .unwrap_or_else(|| "vi".into())
+    crate::commands::translate::load_default_target(db).await.unwrap_or_else(|_| "vi".into())
 }
 
 async fn project_name(db: &Db, id: Option<&str>) -> Option<String> {

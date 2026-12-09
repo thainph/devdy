@@ -281,6 +281,7 @@
     "translateModel": "Model dịch",
     "translateModelHint": "\"Default\" → chọn model nhanh (Claude dùng Haiku) để dịch nhanh hơn.",
     "targetLanguage": "Ngôn ngữ đích",
+    "targetLanguageHint": "Cũng là ngôn ngữ của mọi nội dung AI viết: dịch Slack thread, tóm tắt mention, ✨ Suggest, prompt mặc định review PR / Check with AI. Ngôn ngữ giao diện chỉ đổi giao diện.",
     "translationStyle": "Phong cách dịch",
     "styleNatural": "Natural — thoát ý, tự nhiên",
     "styleLiteral": "Literal — sát nghĩa",

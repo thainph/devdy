@@ -20,12 +20,8 @@ const ESTIMATE_MAX: i64 = 2400;
 // ── Shared ──────────────────────────────────────────────────────────────────
 
 /// Output language of the human-readable fields.
-fn language(lang: &str) -> &'static str {
-    if lang.trim().eq_ignore_ascii_case("en") {
-        "English"
-    } else {
-        "Vietnamese"
-    }
+fn language(lang: &str) -> String {
+    crate::commands::translate::target_language_name(lang)
 }
 
 /// What the AI gets about a todo's source. `content` is empty when only the

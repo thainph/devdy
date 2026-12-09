@@ -391,7 +391,10 @@ pub async fn resolve_configured_prompt(db: &Db, text_key: &str, id_key: &str, de
             return Ok(body);
         }
     }
-    Ok(setting(db, text_key).await?.unwrap_or_else(|| default.to_string()))
+    match setting(db, text_key).await? {
+        Some(text) => Ok(text),
+        None => Ok(crate::commands::translate::localize_default_prompt(db, default).await),
+    }
 }
 
 async fn setting(db: &Db, key: &str) -> Result<Option<String>, String> {
@@ -429,10 +432,11 @@ pub async fn get_pr_inbox_prompt_config(db: tauri::State<'_, Db>, kind: PromptKi
 
 /// [`get_pr_inbox_prompt_config`] for a prompt stored under other keys.
 pub async fn prompt_config(db: &Db, text_key: &str, id_key: &str, default: &str) -> Result<PrPromptConfig, String> {
-    Ok(PrPromptConfig {
-        saved_prompt_id: setting(db, id_key).await?,
-        prompt: setting(db, text_key).await?.unwrap_or_else(|| default.to_string()),
-    })
+    let prompt = match setting(db, text_key).await? {
+        Some(text) => text,
+        None => crate::commands::translate::localize_default_prompt(db, default).await,
+    };
+    Ok(PrPromptConfig { saved_prompt_id: setting(db, id_key).await?, prompt })
 }
 
 /// Link a prompt to a saved prompt (Settings → Prompt Templates), or unlink it
@@ -466,7 +470,7 @@ pub async fn set_pr_inbox_prompt(db: tauri::State<'_, Db>, kind: PromptKind, pro
 /// [`set_pr_inbox_prompt`] for a prompt stored under another key.
 pub async fn save_prompt_text(db: &Db, text_key: &str, default: &str, prompt: &str) -> Result<(), String> {
     let prompt = prompt.trim();
-    if prompt.is_empty() || prompt == default {
+    if prompt.is_empty() || prompt == default || prompt == crate::commands::translate::localize_default_prompt(db, default).await {
         return delete_setting(db, text_key).await;
     }
     crate::commands::settings::set_setting(db, text_key, prompt).await
