@@ -27,6 +27,11 @@ export interface SessionScrollMemo {
    * ("ok", "continue"…) when the session index has drifted.
    */
   turnTs?: number
+  /**
+   * How many later prompts share the anchor's label, counted in a window that
+   * reaches the end of the log; the fallback when prompts carry no timestamp.
+   */
+  labelFromEnd?: number
   /** px between the anchor prompt's top and the viewport top. */
   delta: number
   /** Raw scrollTop — only used when there is no prompt to anchor on. */
@@ -49,6 +54,7 @@ function sanitize(raw: unknown): SessionScrollMemo | null {
     turnOffset: typeof o.turnOffset === 'number' ? o.turnOffset : undefined,
     turnLabel: typeof o.turnLabel === 'string' ? o.turnLabel : '',
     turnTs: typeof o.turnTs === 'number' ? o.turnTs : undefined,
+    labelFromEnd: typeof o.labelFromEnd === 'number' ? o.labelFromEnd : undefined,
     delta: typeof o.delta === 'number' ? o.delta : 0,
     scrollTop: typeof o.scrollTop === 'number' ? o.scrollTop : 0,
     updatedAt: typeof o.updatedAt === 'number' ? o.updatedAt : 0,

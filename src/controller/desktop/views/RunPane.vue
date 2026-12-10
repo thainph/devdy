@@ -919,6 +919,7 @@ const scrollMemory = useScrollMemory({
     const e = logEntries.value[entryIndex]
     return e?.kind === 'user' ? e.ts : undefined
   },
+  reachesEnd: () => !source.hasNewer.value,
   isNearBottom: (el) => el.scrollHeight - el.scrollTop - el.clientHeight < 80,
   isReady: () => logEntries.value.length > 0,
   jumpTo: async () => {},

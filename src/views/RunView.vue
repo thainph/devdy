@@ -753,7 +753,10 @@ async function loadHistoryBashEntries(runId: string) {
 // Load the window just older than what's on screen and prepend it, preserving
 // the viewport: older entries push everything down, so bump scrollTop by exactly
 // the height they added (measured across the next frame) and the content the
-// user was reading stays put.
+// user was reading stays put. The bump applies to the scrollTop of THAT frame,
+// not the one read before the fetch: a position restored meanwhile (reopening
+// the session starts at the top, which kicks off this load) must not be undone.
+// Resolves once the bump has been applied.
 async function showEarlierHistory() {
   const runId = viewingLogRunId.value
   if (!runId || !historyHasMore.value || historyLoadingMore.value) return
@@ -761,7 +764,6 @@ async function showEarlierHistory() {
   historyLoadingMore.value = true
   const el = historyEl.value
   const beforeHeight = el?.scrollHeight ?? 0
-  const beforeTop = el?.scrollTop ?? 0
   try {
     const page = await runsStore.getRunLogPage(runId, historyCursor.value, HISTORY_PAGE_STEP)
     // The run may have been switched while this was in flight.
@@ -777,11 +779,11 @@ async function showEarlierHistory() {
       firstLoadedSeq.value = Math.max(0, firstLoadedSeq.value - added)
     }
     await nextTick()
-    requestAnimationFrame(() => {
+    await new Promise<void>((resolve) => requestAnimationFrame(() => {
       const e = historyEl.value
-      if (!e) return
-      e.scrollTop = beforeTop + (e.scrollHeight - beforeHeight)
-    })
+      if (e) e.scrollTop += e.scrollHeight - beforeHeight
+      resolve()
+    }))
   } catch {
     /* leave what's already loaded on screen */
   } finally {
@@ -1741,6 +1743,7 @@ const scrollMemory = useScrollMemory({
     const e = turnEntries.value[entryIndex]
     return e?.kind === 'user' ? e.ts : undefined
   },
+  reachesEnd: () => !isViewingHistory.value || !historyHasMoreBelow.value,
   isNearBottom,
   isReady: () =>
     isViewingHistory.value
@@ -1750,6 +1753,14 @@ const scrollMemory = useScrollMemory({
     if (!isViewingHistory.value || !historyHasStream.value) return
     firstLoadedSeq.value = seq
     await jumpToHistoryOffset(offset)
+  },
+  loadOlder: async () => {
+    if (!isViewingHistory.value || !historyHasMore.value) return false
+    // An auto-load may already be in flight: let it land first.
+    for (let i = 0; i < 100 && historyLoadingMore.value; i++) await new Promise((r) => setTimeout(r, 30))
+    if (!historyHasMore.value || historyLoadingMore.value) return false
+    await showEarlierHistory()
+    return true
   },
 })
 

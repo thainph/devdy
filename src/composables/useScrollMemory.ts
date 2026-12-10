@@ -25,12 +25,22 @@ interface Options {
   activeEntryIndex: () => number
   /** Timestamp of the prompt at `entryIndex`, when known. */
   turnTs: (entryIndex: number) => number | undefined
+  /** Whether the loaded window runs to the end of the log (no newer records below). */
+  reachesEnd: () => boolean
   isNearBottom: (el: HTMLElement) => boolean
   /** Whether the pane shows real content (not a loading / empty state). */
   isReady: () => boolean
   /** Load a window starting at the prompt `seq` (byte `offset`), if the pane supports it. */
   jumpTo: (seq: number, offset: number) => Promise<void>
+  /**
+   * Prepend the next older page, keeping the viewport put; false when there is
+   * none (or the pane doesn't page).
+   */
+  loadOlder?: () => Promise<boolean>
 }
+
+/** Pages the restore may pull in above the anchor before giving up. */
+const MAX_OLDER_PAGES = 20
 
 function frame() {
   return new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
@@ -71,6 +81,7 @@ export function useScrollMemory(o: Options) {
       turnOffset: o.navTurns.value[seq]?.offset,
       turnLabel: turn.label,
       turnTs: o.turnTs(turn.entryIndex),
+      labelFromEnd: o.reachesEnd() ? turns.slice(local + 1).filter((t) => t.label === turn.label).length : undefined,
       delta: el.getBoundingClientRect().top - node.getBoundingClientRect().top,
       scrollTop: el.scrollTop,
     })
@@ -100,13 +111,13 @@ export function useScrollMemory(o: Options) {
   // whole-session scan may lag a live run's newest prompts, or not have
   // resolved yet), so it can land on ANOTHER prompt with the same label — a
   // repeated "ok" / "continue" — and park the reader far from where they were.
-  // When several prompts share the label, the timestamp decides; the index is
-  // trusted only for a label that is unique or a memo without a timestamp.
+  // When several prompts share the label, the timestamp decides, else the
+  // anchor's rank among them counted from the end of the log (Devdy's own logs
+  // often carry no timestamp on prompts); the index is the last resort.
   function locate(memo: SessionScrollMemo): number | null {
     const turns = o.turns.value
     const same = turns.filter((t) => t.label === memo.turnLabel)
     if (!same.length) return null
-    if (same.length === 1) return same[0].entryIndex
     if (memo.turnTs !== undefined) {
       let best: { entryIndex: number; gap: number } | null = null
       for (const t of same) {
@@ -117,17 +128,61 @@ export function useScrollMemory(o: Options) {
       }
       if (best) return best.entryIndex
     }
+    if (memo.labelFromEnd !== undefined && o.reachesEnd()) {
+      // Fewer of them loaded than the rank needs: the anchor is further up,
+      // and any of the loaded ones would be the wrong prompt.
+      return same[same.length - 1 - memo.labelFromEnd]?.entryIndex ?? null
+    }
+    if (same.length === 1) return same[0].entryIndex
     const byIndex = turns[memo.turnSeq - o.loadedTurnOffset.value]
     if (byIndex && byIndex.label === memo.turnLabel) return byIndex.entryIndex
     return same[same.length - 1].entryIndex
   }
 
-  function apply(entryIndex: number, delta: number) {
+  // The scrollTop that puts the anchor `delta` px past the viewport top, or
+  // null when the anchor isn't on screen.
+  function target(entryIndex: number, delta: number): number | null {
     const root = o.scrollEl.value
     const node = root && turnEl(root, entryIndex)
-    if (!root || !node) return
+    if (!root || !node) return null
     const current = root.getBoundingClientRect().top - node.getBoundingClientRect().top
-    if (current !== delta) root.scrollTop += delta - current
+    return root.scrollTop + delta - current
+  }
+
+  function apply(entryIndex: number, delta: number) {
+    const root = o.scrollEl.value
+    const top = target(entryIndex, delta)
+    if (root && top !== null && top !== root.scrollTop) root.scrollTop = top
+  }
+
+  // A ranked anchor (see `locate`) needs that many prompts with its label
+  // loaded: page older content in until they are.
+  async function loadRanked(memo: SessionScrollMemo, runId: string) {
+    if (memo.labelFromEnd === undefined || memo.turnTs !== undefined || !o.loadOlder || !o.reachesEnd()) return
+    for (let i = 0; i < MAX_OLDER_PAGES; i++) {
+      const loaded = o.turns.value.filter((t) => t.label === memo.turnLabel).length
+      if (loaded > memo.labelFromEnd) return
+      if (!(await o.loadOlder())) return
+      await nextTick()
+      await frame()
+      if (o.runId.value !== runId) return
+    }
+  }
+
+  // The reader was parked above the anchor prompt (a stretch with no prompt of
+  // its own, e.g. older pages they had loaded), further up than the reopened
+  // window reaches: the browser would clamp that to the very top. Page older
+  // content in until the spot exists again.
+  async function loadAbove(entryIndex: number, delta: number, runId: string) {
+    if (!o.loadOlder) return
+    for (let i = 0; i < MAX_OLDER_PAGES; i++) {
+      const top = target(entryIndex, delta)
+      if (top === null || top >= 0) return
+      if (!(await o.loadOlder())) return
+      await nextTick()
+      await frame()
+      if (o.runId.value !== runId) return
+    }
   }
 
   // Markdown, mermaid and images keep laying out after the first frame, which
@@ -176,6 +231,8 @@ export function useScrollMemory(o: Options) {
         return true
       }
 
+      await loadRanked(memo, runId)
+      if (o.runId.value !== runId) return false
       let entryIndex = locate(memo)
       const offset = memo.turnOffset
       if (entryIndex === null && offset !== undefined && (logSize === undefined || offset < logSize)) {
@@ -189,6 +246,8 @@ export function useScrollMemory(o: Options) {
         store.forget(runId)
         return false
       }
+      await loadAbove(entryIndex, memo.delta, runId)
+      if (o.runId.value !== runId) return false
       apply(entryIndex, memo.delta)
       hold(entryIndex, memo.delta)
       return true
