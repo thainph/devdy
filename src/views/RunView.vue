@@ -81,7 +81,6 @@ import { menuPoint } from '@/components/dashboard/SessionMenu.vue'
 import { historyAgo, historyType } from '@/lib/runHistory'
 import AddTodoButton from '@/components/focus/AddTodoButton.vue'
 import { useTurnNavigator, turnLabel } from '@/composables/useTurnNavigator'
-import { useScrollMemory } from '@/composables/useScrollMemory'
 import { useConfirm } from '@/composables/useConfirm'
 import { usePrompt } from '@/composables/usePrompt'
 import { useToast } from '@/composables/useToast'
@@ -1507,10 +1506,10 @@ watch(
 onBeforeUnmount(() => clearTimeout(legacyRenderTimer))
 const historyLegacyHtml = computed(() => historyHasStream.value ? '' : renderText(viewingLog.value))
 
-// Whether the live output is "pinned" to the bottom. We only auto-scroll when
-// the user is already near the bottom; if they scroll up to read earlier
-// output, we leave their position alone until they come back down.
-const stickToBottom = ref(true)
+// The output never scrolls on its own: no following the stream, no restoring a
+// reading position, no re-anchoring on resize. Each of those fought the reader
+// one way or another. It moves only when the reader asks (the "latest" button,
+// sending a message, the prompt navigator) and once when a run is opened.
 const SCROLL_PIN_THRESHOLD = 80 // px from the bottom counted as "at bottom"
 
 function isNearBottom(el: HTMLElement) {
@@ -1523,120 +1522,22 @@ function scrollOutputToBottom() {
   })
 }
 
-// Re-evaluate the pin whenever the user scrolls the live output.
+// Away from the bottom of the live output: shows the "latest" button. Read once
+// per frame — a trackpad fires several scroll events per frame, and each read of
+// `scrollHeight` forces a layout.
+const outputAwayFromBottom = ref(false)
+let scrollSettleFrame = 0
 function onOutputScroll() {
   // The floating translate button is anchored to a viewport rect that scrolling
   // invalidates — hide it (the popover, once open, dismisses on its own).
   clearTranslateTrigger()
-  scheduleScrollSettle()
-  scrollMemory.schedule()
-}
-
-// --- Scroll anchoring across layout resizes ---------------------------------
-// When the question panel opens/closes (or the split is dragged), the output
-// column changes width, text re-wraps and the total scrollHeight changes. A
-// pixel-based scrollTop then points at different content, so the reader jumps.
-// We fix this by anchoring on an *element* near the top of the viewport and
-// restoring scrollTop after the reflow so that element stays put.
-type ScrollAnchor = { bottom: true } | { el: Element; offset: number } | null
-let scrollAnchor: ScrollAnchor = null
-
-// The scrollable output may wrap its content in a single container (StreamLog's
-// `.space-y-3` root, or the legacy markdown div). Descend through single-child
-// wrappers to reach the actual list of block entries we can anchor on.
-function outputBlocks(root: HTMLElement): Element[] {
-  let node: Element = root
-  while (node.children.length === 1) node = node.children[0]
-  return Array.from(node.children)
-}
-
-function captureScrollAnchor() {
-  const el = outputEl.value
-  if (!el) return
-  // If pinned to the bottom, keep it pinned — no element anchor needed.
-  if (stickToBottom.value) { scrollAnchor = { bottom: true }; return }
-  const top = el.getBoundingClientRect().top
-  // Runs every scroll frame: binary-search the first block reaching the
-  // viewport top (blocks are stacked, so bottoms only grow) instead of reading
-  // the rect of every block above it in a long log.
-  const blocks = outputBlocks(el)
-  let lo = 0
-  let hi = blocks.length
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1
-    if (blocks[mid].getBoundingClientRect().bottom >= top) hi = mid
-    else lo = mid + 1
-  }
-  for (let i = lo; i < blocks.length; i++) {
-    const r = blocks[i].getBoundingClientRect()
-    if (r.height > 0 && r.bottom >= top) {
-      scrollAnchor = { el: blocks[i], offset: r.top - top }
-      return
-    }
-  }
-  scrollAnchor = null
-}
-
-// Everything a scroll has to recompute reads layout: `scrollHeight` for the
-// bottom pin, entry rects for the anchor. A trackpad emits several scroll events
-// per frame, and each of those reads forces a synchronous layout mid-scroll —
-// that is the stutter. Coalesce into one read per frame; both values only have
-// to be current by the time the frame is painted.
-let scrollSettleFrame = 0
-function scheduleScrollSettle() {
   if (scrollSettleFrame) return
   scrollSettleFrame = requestAnimationFrame(() => {
     scrollSettleFrame = 0
-    // Pointer interaction pauses auto-follow. Do not silently re-enable it while
-    // the pointer is still down (for example while drag-selecting text).
-    if (outputEl.value && !pointerDownInOutput.value) {
-      stickToBottom.value = isNearBottom(outputEl.value)
-    }
-    captureScrollAnchor()
+    const el = outputEl.value
+    outputAwayFromBottom.value = !!el && !isNearBottom(el)
   })
 }
-
-function restoreScrollAnchor() {
-  const el = outputEl.value
-  const a = scrollAnchor
-  if (!el || !a) return
-  if ('bottom' in a) { el.scrollTop = el.scrollHeight; return }
-  const top = el.getBoundingClientRect().top
-  const delta = (a.el.getBoundingClientRect().top - top) - a.offset
-  if (delta) el.scrollTop += delta
-}
-
-// Attach a ResizeObserver to the output element whenever it mounts, so any
-// width/height change restores the reading position. The output appears and
-// disappears via v-if, so we track the ref rather than observing once at mount.
-let outputRO: ResizeObserver | null = null
-// Streaming text grows the last entry in place (and StreamLog reveals it over
-// several frames), so the entry count the watcher below keys on stays flat.
-// Follow the content's actual height instead; the child list is re-observed
-// when the output switches between StreamLog and the legacy markdown view.
-let contentRO: ResizeObserver | null = null
-let contentMO: MutationObserver | null = null
-watch(outputEl, (el) => {
-  outputRO?.disconnect()
-  outputRO = null
-  contentRO?.disconnect()
-  contentRO = null
-  contentMO?.disconnect()
-  contentMO = null
-  if (el) {
-    outputRO = new ResizeObserver(() => restoreScrollAnchor())
-    outputRO.observe(el)
-    const ro = new ResizeObserver(() => keepPinnedToBottom())
-    const observeChildren = () => {
-      ro.disconnect()
-      for (const child of Array.from(el.children)) ro.observe(child)
-    }
-    observeChildren()
-    contentRO = ro
-    contentMO = new MutationObserver(observeChildren)
-    contentMO.observe(el, { childList: true })
-  }
-})
 
 // ── Jump between user prompts ───────────────────────────────────────────────
 // In a long run, scrolling back to "where did I ask for this?" is a long drag
@@ -1728,42 +1629,6 @@ const loadedTurnOffset = computed(() =>
     : Math.max(0, navTurns.value.length - promptTurns.value.length),
 )
 
-// Remember where the reader was in each session (anchored on these same prompt
-// landmarks) so reopening it — from its project tab, the History list or after
-// a reload — lands back on that spot instead of the end of the log.
-const scrollMemory = useScrollMemory({
-  runId: currentRunId,
-  projectId,
-  scrollEl: turnScrollEl,
-  turns: promptTurns,
-  loadedTurnOffset,
-  navTurns,
-  activeEntryIndex,
-  turnTs: (entryIndex) => {
-    const e = turnEntries.value[entryIndex]
-    return e?.kind === 'user' ? e.ts : undefined
-  },
-  reachesEnd: () => !isViewingHistory.value || !historyHasMoreBelow.value,
-  isNearBottom,
-  isReady: () =>
-    isViewingHistory.value
-      ? !historyLoading.value && (historyEntries.value.length > 0 || !!viewingLog.value)
-      : liveEntries.value.length > 0 || liveOutputLines.value.length > 0,
-  jumpTo: async (seq, offset) => {
-    if (!isViewingHistory.value || !historyHasStream.value) return
-    firstLoadedSeq.value = seq
-    await jumpToHistoryOffset(offset)
-  },
-  loadOlder: async () => {
-    if (!isViewingHistory.value || !historyHasMore.value) return false
-    // An auto-load may already be in flight: let it land first.
-    for (let i = 0; i < 100 && historyLoadingMore.value; i++) await new Promise((r) => setTimeout(r, 30))
-    if (!historyHasMore.value || historyLoadingMore.value) return false
-    await showEarlierHistory()
-    return true
-  },
-})
-
 // One landmark is nothing to navigate between, and the legacy (non-stream)
 // renderer has no turn markers to walk.
 const showTurnNav = computed(
@@ -1792,16 +1657,8 @@ function refreshActiveTurn() {
   activeTurnSeq.value = activeSessionSeq()
 }
 
-// Jumping away from the bottom has to release the auto-follow pin, or the next
-// streamed chunk yanks the reader straight back down.
-function afterTurnJump() {
-  const el = outputEl.value
-  if (el && !isViewingHistory.value) stickToBottom.value = isNearBottom(el)
-}
-
 function goToTurn(entryIndex: number, smooth = false) {
   scrollToTurn(entryIndex, smooth)
-  afterTurnJump()
   const li = loadedTurnIndexOf(entryIndex)
   if (li >= 0) activeTurnSeq.value = loadedTurnOffset.value + li
 }
@@ -2039,33 +1896,9 @@ async function showToolInChat(toolId: string) {
   }
   const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
   el.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' })
-  afterTurnJump()
   const target = el
   target.classList.add(...TOOL_FLASH)
   setTimeout(() => target.classList.remove(...TOOL_FLASH), 1200)
-}
-
-// While the user is actively interacting with the output — holding the mouse
-// down to drag-select, or with text already selected inside it — we must NOT
-// yank the view to the bottom when new streamed content arrives. Otherwise a
-// click/selection near the bottom gets interrupted the moment a new chunk lands.
-const pointerDownInOutput = ref(false)
-function onOutputPointerDown() {
-  pointerDownInOutput.value = true
-  // A click means the user is reading/interacting with the current content.
-  // Pause auto-follow until they deliberately scroll back to the bottom.
-  stickToBottom.value = false
-}
-function onWindowPointerUp() {
-  pointerDownInOutput.value = false
-}
-function hasOutputSelection() {
-  const sel = window.getSelection()
-  if (!sel || sel.isCollapsed || !outputEl.value) return false
-  return (
-    (sel.anchorNode != null && outputEl.value.contains(sel.anchorNode)) ||
-    (sel.focusNode != null && outputEl.value.contains(sel.focusNode))
-  )
 }
 
 // ── Translate selection ─────────────────────────────────────────────────────
@@ -2104,7 +1937,6 @@ function scheduleHistoryBottomCheck() {
 function scrollHistoryToLatest() {
   const id = viewingLogRunId.value
   if (!id) return
-  scrollMemory.forget(id)
   if (historyHasMoreBelow.value) {
     void loadRunLog(id)
     return
@@ -2114,7 +1946,6 @@ function scrollHistoryToLatest() {
 
 function onHistoryScroll() {
   clearTranslateTrigger()
-  scrollMemory.schedule()
   scheduleHistoryBottomCheck()
   const el = historyEl.value
   if (!el || historyLoadingMore.value || Date.now() < historyAutoLoadBlockedUntil) return
@@ -2197,49 +2028,9 @@ function captureSelectionAsTodo() {
   translateTrigger.value = null
 }
 
-// Keep the live output pinned to the bottom as new entries/lines arrive for
-// the focused, running run — but only while the user is parked at the bottom
-// and not in the middle of selecting/clicking inside the output.
-// Whether we should currently keep the output pinned to the bottom: the run is
-// live, we're not in history view, the user is parked at the bottom, and isn't
-// mid-selection/click inside the output.
-function shouldPinToBottom() {
-  return (
-    currentStatus.value === 'running' &&
-    !isViewingHistory.value &&
-    stickToBottom.value &&
-    !pointerDownInOutput.value &&
-    !hasOutputSelection()
-  )
-}
-
-// Pin in a single requestAnimationFrame — this runs AFTER Vue patches the stream
-// and the browser has computed layout, so we read `scrollHeight` exactly once
-// per frame instead of forcing a reflow on every streamed event (the old nested
-// nextTicks + repeated scrollHeight reads were the layout-thrash source). The
-// guards are re-checked inside the frame: a pointer interaction may begin after
-// the watcher fires but before this callback runs.
-function keepPinnedToBottom() {
-  if (!shouldPinToBottom()) return
-  requestAnimationFrame(() => {
-    if (shouldPinToBottom() && outputEl.value) {
-      outputEl.value.scrollTop = outputEl.value.scrollHeight
-    }
-  })
-}
-
-watch(
-  () => [liveEntries.value.length, liveOutputLines.value.length, currentStatus.value] as const,
-  keepPinnedToBottom
-)
-
-// When switching to another run's live output, jump to its latest output.
+// When switching to another run's live output, open it at its latest output.
 watch(currentRunId, (id) => {
-  // A run the reader left mid-way is restored by `loadRunLog` instead; pinning
-  // here would let the next streamed chunk drag them away from it.
-  const memo = scrollMemory.peek(id)
-  stickToBottom.value = !memo
-  if (!memo) scrollOutputToBottom()
+  scrollOutputToBottom()
   scrollActiveSessionIntoView()
   closeRunSettingsMenu()
   clearTranslateTrigger()
@@ -2323,7 +2114,6 @@ onMounted(async () => {
   }
   if (disposed) return
   window.addEventListener('focus', onAppFocus)
-  window.addEventListener('pointerup', onWindowPointerUp)
   window.addEventListener('mouseup', onSelectionMouseUp)
   window.addEventListener('keydown', onTurnNavKey)
   setupMentionBridge()
@@ -2412,10 +2202,6 @@ function onAppFocus() {
   if (conductorStore.selectedId) void conductorStore.refreshDetail()
 }
 
-// Leaving the screen (e.g. switching project tabs remounts RunView): save the
-// reading position while the output is still in the DOM.
-onBeforeUnmount(() => scrollMemory.dispose())
-
 onUnmounted(() => {
   disposed = true
   // Run event listeners live in the liveRuns store, so they intentionally
@@ -2423,12 +2209,6 @@ onUnmounted(() => {
   // while the user is on another screen.
   conductorStore.stopPolling()
   if (isResizing.value) stopResize()
-  outputRO?.disconnect()
-  outputRO = null
-  contentRO?.disconnect()
-  contentRO = null
-  contentMO?.disconnect()
-  contentMO = null
   if (scrollSettleFrame) {
     cancelAnimationFrame(scrollSettleFrame)
     scrollSettleFrame = 0
@@ -2439,7 +2219,6 @@ onUnmounted(() => {
   }
   window.removeEventListener('focus', onAppFocus)
   document.removeEventListener('mousedown', onRunSettingsPointerDown)
-  window.removeEventListener('pointerup', onWindowPointerUp)
   window.removeEventListener('mouseup', onSelectionMouseUp)
   window.removeEventListener('keydown', onTurnNavKey)
   sessionsChangedUnlisten?.()
@@ -2509,7 +2288,6 @@ async function handleFetch(linkedIssueOverride?: number) {
       run = await runsStore.fetchPr(projectId.value, target.repoId, target.number, linkedIssueOverride)
     }
     await runsStore.fetchRuns(projectId.value)
-    scrollMemory.flush()
     currentRunId.value = run.id
     clearHistoryView()
     needsLinkedIssue.value = false
@@ -2663,13 +2441,10 @@ async function launchConductor(
   engineChoice?: string,
 ) {
   const engine = engineChoice || effectiveEngine.value
-  scrollMemory.flush()
   currentRunId.value = runId
   clearHistoryView()
   live.reset(runId, projectId.value)
   if (goal) live.pushUser(runId, projectId.value, goal, images)
-  stickToBottom.value = true // re-pin: the user just sent a message
-  scrollMemory.forget(runId)
   syncLoadedRunEngine(engine)
   setLocalRunStatus(runId, 'running', engine)
   await live.startListening(runId, projectId.value)
@@ -3593,9 +3368,7 @@ async function handleSendFollowUp() {
 
     // Show the user message right away in the timeline (running / resume paths).
     live.pushUser(id, projectId.value, prompt, images)
-    stickToBottom.value = true // re-pin: the user just sent a message
-    scrollMemory.forget(id)
-    scrollOutputToBottom()
+    scrollOutputToBottom() // once, to show the message just sent
 
     if (!wasRunning) {
       live.setStatus(id, 'running')
@@ -4076,7 +3849,6 @@ async function handleDeleteRun(runId: string) {
     // Forget the deleted run so its project tab won't resume onto it, and
     // navigate away from a deep-linked deleted run so the URL stays consistent.
     tabsStore.forgetRun(runId)
-    scrollMemory.forget(runId)
     if (activeRunId.value === runId) {
       router.replace(`/projects/${projectId.value}`)
     }
@@ -4141,8 +3913,6 @@ watch(
 )
 
 async function loadRunLog(runId: string, opts: { preferDisk?: boolean; force?: boolean } = {}) {
-  // Save where the reader was in the outgoing run while its DOM is still up.
-  if (currentRunId.value !== runId) scrollMemory.flush()
   currentRunId.value = runId
   // Reflect this run's metadata so the chat composer can decide eligibility.
   const meta = runsStore.runs.find(r => r.id === runId)
@@ -4169,10 +3939,7 @@ async function loadRunLog(runId: string, opts: { preferDisk?: boolean; force?: b
       await live.startListening(runId, projectId.value)
     }
     await seedLiveHistory(runId)
-    if (!opts.preferDisk && !(await scrollMemory.restore(runId)) && currentRunId.value === runId) {
-      stickToBottom.value = true
-      scrollOutputToBottom()
-    }
+    if (!opts.preferDisk && currentRunId.value === runId) scrollOutputToBottom()
     return
   }
 
@@ -4183,12 +3950,9 @@ async function loadRunLog(runId: string, opts: { preferDisk?: boolean; force?: b
     return
   }
 
-  // On a focus refresh we're re-reading a log the user is already viewing, so
-  // preserve their scroll position instead of yanking them to the bottom. Only
-  // re-pin to the bottom if they were already near it.
+  // On a focus refresh we're re-reading a log the user is already viewing: it
+  // must not move what's on screen.
   const isFocusRefresh = !!opts.preferDisk && viewingLogRunId.value === runId
-  const prevScrollTop = historyEl.value?.scrollTop ?? 0
-  const wasNearBottom = historyEl.value ? isNearBottom(historyEl.value) : true
 
   // Fresh open: clear immediately and show the loading animation. Focus refresh:
   // keep the current content on screen (no clear, no spinner) — we only touch
@@ -4224,12 +3988,10 @@ async function loadRunLog(runId: string, opts: { preferDisk?: boolean; force?: b
       const prevRev = historyRevision.value
       const rev = await runsStore.getRunLogRevision(runId)
       if (sameRunLogRevision(rev, prevRev)) return
-      // The log grew while the reader is up in it (often a window restored
-      // mid-file, or older pages loaded). Swapping in the tail page and
-      // replaying a pixel scrollTop over it lands them somewhere else entirely —
-      // usually near the top. Leave the window alone and offer the new records
-      // below: scrolling down appends them, "latest" reloads the tail.
-      if (!wasNearBottom && historyHasStream.value) {
+      // The log changed under the reader. Swapping in a fresh tail page would
+      // move what's on screen; leave the window alone and offer the new records
+      // below instead: scrolling down appends them, "latest" reloads the tail.
+      if (historyHasStream.value) {
         if (viewingLogRunId.value !== runId) return
         const appended = rev.source === prevRev.source && rev.path === prevRev.path && rev.size >= prevRev.size
         // A rewritten file has no valid forward offset: only a full reload.
@@ -4264,21 +4026,14 @@ async function loadRunLog(runId: string, opts: { preferDisk?: boolean; force?: b
       // Whole-run scans for the changed-files and Bash panels, off the critical path.
       void loadHistoryToolEntries(runId)
       void loadHistoryBashEntries(runId)
-      const logSize = page.revision.size
-      nextTick(async () => {
-        if (!historyEl.value) return
-        if (isFocusRefresh && !wasNearBottom) {
-          // Keep the user where they were reading — don't jump on refocus.
-          historyEl.value.scrollTop = prevScrollTop
-          return
-        }
-        // Fresh load / switch run: back to where the reader left off, else the
-        // end so the latest AI result is visible.
-        if (!isFocusRefresh && (await scrollMemory.restore(runId, logSize))) return
-        if (historyEl.value && viewingLogRunId.value === runId) {
-          historyEl.value.scrollTop = historyEl.value.scrollHeight
-        }
-      })
+      // Opening a run shows its latest output, once.
+      if (!isFocusRefresh) {
+        nextTick(() => {
+          if (historyEl.value && viewingLogRunId.value === runId) {
+            historyEl.value.scrollTop = historyEl.value.scrollHeight
+          }
+        })
+      }
     } else {
       // Nothing parsed as stream records. Either the run produced no output, or
       // this is a legacy/plain-markdown log — the only case that still needs the
@@ -4289,7 +4044,6 @@ async function loadRunLog(runId: string, opts: { preferDisk?: boolean; force?: b
         historyHasStream.value = false
         historyRevision.value = page.revision
         viewingLog.value = content
-        if (!isFocusRefresh) void scrollMemory.restore(runId)
       } else {
         viewingLog.value = ''
         viewingLogRunId.value = null
@@ -4746,7 +4500,6 @@ function handleRefInput(val: string) {
               :legacy-html="liveLegacyHtml"
               :legacy-cursor="currentStatus === 'running'"
               @scroll="onOutputScroll"
-              @pointerdown="onOutputPointerDown"
               @open-file="openFile"
               @edit-message="editAndResend"
               @open-url="onOpenUrl"
@@ -4775,8 +4528,8 @@ function handleRefInput(val: string) {
                  away from the bottom of the live output. The prompt navigator
                  now lives in the toolbar, so this always sits at the bottom. -->
             <RunLatestButton
-              v-if="hasLiveOutput && !isViewingHistory && !stickToBottom"
-              @click="stickToBottom = true; scrollOutputToBottom()"
+              v-if="hasLiveOutput && !isViewingHistory && outputAwayFromBottom"
+              @click="scrollOutputToBottom()"
             />
             <RunLatestButton
               v-else-if="isViewingHistory && historyHasStream && !historyLoading && (historyAwayFromBottom || historyHasMoreBelow)"
