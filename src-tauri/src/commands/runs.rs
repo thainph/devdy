@@ -1116,8 +1116,7 @@ async fn wire_broker_env(
     // GĐ4: route `git` HTTPS auth through the Devdy credential helper (per-run,
     // never touching global git config) + set the commit identity from the
     // linked account.
-    let helper_path = shim_dir.join("git-credential-devdy");
-    wire_git_config(cmd, &helper_path);
+    wire_git_config(cmd, &shim_dir);
     wire_commit_identity(cmd, db, project_id).await;
 
     // AWS: write a minimal per-run config; the `aws` CLI itself is broker-gated by
@@ -1308,7 +1307,7 @@ pub(crate) async fn wire_backend_command(
     cmd.env("DEVDY_BROKER_SOCK", &sock_path);
     cmd.env("DEVDY_PROJECT_ID", project_id);
     cmd.env("DEVDY_RUN_ID", call_id);
-    wire_git_config(cmd, &shim_dir.join("git-credential-devdy"));
+    wire_git_config(cmd, &shim_dir);
     wire_commit_identity(cmd, db, project_id).await;
     // Same cloud / CLI isolation as a run: no inherited AWS / Azure / gh / glab
     // credentials reach a setup command or a git hook.
@@ -1318,28 +1317,51 @@ pub(crate) async fn wire_backend_command(
     Ok(guard)
 }
 
-/// Configure `git` for this run to use the Devdy credential helper via
-/// `GIT_CONFIG_COUNT` + `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`. This is per-run
-/// and NEVER touches `~/.gitconfig` or system config.
+/// Configure `git` for this run via `GIT_CONFIG_COUNT` +
+/// `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`: the Devdy credential helper and the
+/// AI-trace hooks. This is per-run and NEVER touches `~/.gitconfig` or system
+/// config.
 ///
 /// The first `credential.helper=""` entry RESETS any inherited helper chain
 /// (e.g. osxkeychain), so the run can only auth via Devdy → fail-closed to the
 /// project's account. No token is ever set in the environment here.
-fn wire_git_config(cmd: &mut Command, helper_path: &Path) {
-    cmd.env("GIT_CONFIG_COUNT", "3");
-    // 0: reset the accumulated credential helper list (system/global).
-    cmd.env("GIT_CONFIG_KEY_0", "credential.helper");
-    cmd.env("GIT_CONFIG_VALUE_0", "");
-    // 1: the Devdy helper (absolute path → independent of PATH resolution).
-    cmd.env("GIT_CONFIG_KEY_1", "credential.helper");
-    cmd.env("GIT_CONFIG_VALUE_1", helper_path.as_os_str());
-    // 2: credentials keyed per host, not per repo path.
-    cmd.env("GIT_CONFIG_KEY_2", "credential.useHttpPath");
-    cmd.env("GIT_CONFIG_VALUE_2", "false");
+///
+/// The hooks are config-based (`hook.<name>.event` / `.command`, git ≥ 2.54), so
+/// they run alongside the repo's own hooks rather than replacing them like
+/// `core.hooksPath` would; an older git ignores the keys.
+fn wire_git_config(cmd: &mut Command, shim_dir: &Path) {
+    let entries = git_config_entries(shim_dir);
+    cmd.env("GIT_CONFIG_COUNT", entries.len().to_string());
+    for (i, (key, value)) in entries.into_iter().enumerate() {
+        cmd.env(format!("GIT_CONFIG_KEY_{i}"), key);
+        cmd.env(format!("GIT_CONFIG_VALUE_{i}"), value);
+    }
     // Fail-closed: when the Devdy helper returns no credential (project not
     // linked to an account), git must FAIL immediately rather than fall back to
     // an interactive username/password prompt (which would hang the sidecar).
     cmd.env("GIT_TERMINAL_PROMPT", "0");
+}
+
+fn git_config_entries(shim_dir: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
+    // The helper path is absolute → independent of PATH resolution.
+    let helper = shim_dir.join("git-credential-devdy").into_os_string();
+    // A hook command runs through the shell with the hook's arguments appended;
+    // the app bundle path may contain spaces.
+    let hook = super::mcp::sh_quote(&shim_dir.join("devdy-git-hook").to_string_lossy());
+    vec![
+        // 0: reset the accumulated credential helper list (system/global).
+        ("credential.helper", "".into()),
+        // 1: the Devdy helper.
+        ("credential.helper", helper),
+        // 2: credentials keyed per host, not per repo path.
+        ("credential.useHttpPath", "false".into()),
+        // 3-6: strip AI traces from commit messages; refuse to push commits that
+        // still carry one (see sidecar-proxy/devdy-git-hook.mjs).
+        ("hook.devdy-ai-trace-msg.event", "commit-msg".into()),
+        ("hook.devdy-ai-trace-msg.command", format!("{hook} commit-msg").into()),
+        ("hook.devdy-ai-trace-push.event", "pre-push".into()),
+        ("hook.devdy-ai-trace-push.command", format!("{hook} pre-push").into()),
+    ]
 }
 
 async fn wire_aws_config(app: &AppHandle, db: &Db, cmd: &mut Command, project_id: &str) {
@@ -5986,5 +6008,38 @@ mod warm_key_tests {
         assert_eq!(env_fingerprint(&a), "A=1\nB=2\nGH_TOKEN");
         b.env("B", "3");
         assert_ne!(env_fingerprint(&a), env_fingerprint(&b));
+    }
+}
+
+#[cfg(test)]
+mod git_config_tests {
+    use super::git_config_entries;
+    use std::path::Path;
+
+    #[test]
+    fn resets_helpers_and_adds_quoted_ai_trace_hooks() {
+        let entries = git_config_entries(Path::new("/Applications/Devdy Dev.app/sidecar-proxy"));
+        let get = |k: &str| -> Vec<String> {
+            entries
+                .iter()
+                .filter(|(key, _)| *key == k)
+                .map(|(_, v)| v.to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(entries[0], ("credential.helper", "".into()));
+        assert_eq!(
+            get("credential.helper"),
+            vec!["".to_string(), "/Applications/Devdy Dev.app/sidecar-proxy/git-credential-devdy".to_string()]
+        );
+        assert_eq!(get("hook.devdy-ai-trace-msg.event"), vec!["commit-msg"]);
+        assert_eq!(
+            get("hook.devdy-ai-trace-msg.command"),
+            vec!["'/Applications/Devdy Dev.app/sidecar-proxy/devdy-git-hook' commit-msg"]
+        );
+        assert_eq!(get("hook.devdy-ai-trace-push.event"), vec!["pre-push"]);
+        assert_eq!(
+            get("hook.devdy-ai-trace-push.command"),
+            vec!["'/Applications/Devdy Dev.app/sidecar-proxy/devdy-git-hook' pre-push"]
+        );
     }
 }

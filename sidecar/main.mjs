@@ -334,8 +334,16 @@ function devdyManagesAgentsMd(cwd) {
 }
 function claudeMdOnly(options) {
   options.settings = {
+    ...options.settings,
     pluginConfigs: { 'agents-md@builtin': { options: { instructionFiles: 'claude-md' } } },
   }
+}
+// The CLI tells the model to sign commits / PRs (`Co-Authored-By: Claude`,
+// `🤖 Generated with Claude Code`); turn that off at the source. The git hooks
+// and the gh/glab shim (sidecar-proxy/ai-trace.mjs) catch whatever still slips by.
+const NO_ATTRIBUTION_SETTINGS = {
+  attribution: { commit: '', pr: '', sessionUrl: false },
+  includeCoAuthoredBy: false, // older CLIs
 }
 
 let currentQuery = null
@@ -431,6 +439,7 @@ function startQuery(firstText, opts = {}, firstImages) {
   // sessions run in bypass and never need it).
   if (permissionMode !== 'bypassPermissions') options.canUseTool = canUseTool
   options.disallowedTools = KEYCHAIN_DENY_RULES
+  options.settings = { ...NO_ATTRIBUTION_SETTINGS }
   // Model: explicit per-turn option wins, else the broker-provided env default.
   if (opts.model) options.model = opts.model
   else if (process.env.DEVDY_MODEL) options.model = process.env.DEVDY_MODEL

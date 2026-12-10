@@ -396,6 +396,30 @@ pub fn escalate_terraform_external_code(
     ))
 }
 
+/// Deny a gh / glab call whose posted text (titles, bodies, `api` fields, body
+/// files, stdin) carries AI signatures — the shim scans it (`ai-trace.mjs`) and
+/// sends one label per hit, or a "cannot read" label when it could not check a
+/// file (fail-closed). Pure; an already-denied call keeps its own reason.
+pub fn deny_ai_traces(decision: PolicyDecision, hits: &[String]) -> PolicyDecision {
+    if hits.is_empty() || matches!(decision, PolicyDecision::Deny { .. }) {
+        return decision;
+    }
+    let detail: Vec<String> = hits
+        .iter()
+        .take(5)
+        .map(|h| h.chars().filter(|c| !c.is_control()).take(160).collect())
+        .collect();
+    let more = if hits.len() > 5 {
+        format!(" (+{} more)", hits.len() - 5)
+    } else {
+        String::new()
+    };
+    deny(&format!(
+        "blocked: the text to post carries AI traces — {}{more}. Remove those lines (no AI co-author trailers, \"Generated with …\" footers or AI tool links) and run the command again",
+        detail.join("; ")
+    ))
+}
+
 /// `-name`, `--name`, or `-name=...` (terraform accepts single or double dash).
 fn tf_flag_is(flag: &str, name: &str) -> bool {
     let f = flag.trim_start_matches('-');
@@ -562,6 +586,36 @@ fn evaluate_az(argv: &[String]) -> PolicyDecision {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deny_ai_traces_blocks_on_hits_only() {
+        assert_eq!(deny_ai_traces(PolicyDecision::Allow, &[]), PolicyDecision::Allow);
+        let ask_d = ask("x");
+        assert_eq!(deny_ai_traces(ask_d.clone(), &[]), ask_d);
+        let hits = vec!["ai-trailer in --body: \"Co-Authored-By: Claude\"".to_string()];
+        for d in [PolicyDecision::Allow, ask_d] {
+            match deny_ai_traces(d, &hits) {
+                PolicyDecision::Deny { reason } => {
+                    assert!(reason.contains("AI traces"));
+                    assert!(reason.contains("Co-Authored-By: Claude"));
+                }
+                other => panic!("expected deny, got {other:?}"),
+            }
+        }
+        // An existing deny keeps its reason.
+        let d = deny("nope");
+        assert_eq!(deny_ai_traces(d.clone(), &hits), d);
+        // Control characters are stripped and the list is capped.
+        let many: Vec<String> = (0..8).map(|i| format!("hit{i}\u{1b}[31m")).collect();
+        match deny_ai_traces(PolicyDecision::Allow, &many) {
+            PolicyDecision::Deny { reason } => {
+                assert!(!reason.contains('\u{1b}'));
+                assert!(reason.contains("(+3 more)"));
+                assert!(!reason.contains("hit5"));
+            }
+            other => panic!("expected deny, got {other:?}"),
+        }
+    }
 
     fn argv(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|s| s.to_string()).collect()

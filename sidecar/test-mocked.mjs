@@ -213,6 +213,9 @@ const tests = {
     assert.equal(o.permissionMode, 'default')
     // Keychain reads through the `security` CLI are denied in every session.
     assert.ok(o.disallowedTools.includes('Bash(security find-generic-password:*)'))
+    // The CLI must not tell the model to sign commits / PRs.
+    assert.deepEqual(o.settings.attribution, { commit: '', pr: '', sessionUrl: false })
+    assert.equal(o.settings.includeCoAuthoredBy, false)
   },
 
   // Devdy keeps a finished turn's sidecar warm: the session must stay up after a

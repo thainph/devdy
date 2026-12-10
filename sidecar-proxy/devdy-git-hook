@@ -1,0 +1,6 @@
+#!/usr/bin/env node
+// Devdy per-run git hook entry — see devdy-git-hook.mjs. git runs it as
+// `devdy-git-hook <event> <hook args…>` (config-based hooks set via GIT_CONFIG_*).
+import { main } from './devdy-git-hook.mjs'
+
+process.exit(main(process.argv.slice(2)))

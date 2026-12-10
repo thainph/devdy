@@ -83,6 +83,11 @@ pub struct BrokerRequest {
     /// Up to a few `file:kind` labels backing `tf_external_code`, for the reason.
     #[serde(default)]
     pub tf_external_hits: Vec<String>,
+    /// gh / glab only: AI signatures the shim found in the text the call would
+    /// post (one short label each, incl. "cannot read …" when it could not check
+    /// a body file). Non-empty → deny. Absent → none (older shim).
+    #[serde(default)]
+    pub ai_trace_hits: Vec<String>,
     /// mcp only: the MCP server whose env/headers are wanted — a user server's
     /// id, or `@conductor` (see `mcp_creds`).
     #[serde(default)]
@@ -465,6 +470,7 @@ async fn process_line(
             req.tf_external_code,
             &req.tf_external_hits,
         ),
+        "gh" | "glab" => policy::deny_ai_traces(decision, &req.ai_trace_hits),
         _ => decision,
     };
 
@@ -1378,6 +1384,28 @@ mod tests {
         )
         .await;
         assert_eq!(resp.decision, "deny");
+        assert!(resp.token.is_none());
+    }
+
+    #[tokio::test]
+    async fn round_trip_gh_ai_trace_hits_are_denied() {
+        let db = mem_db().await;
+        sqlx::query("INSERT INTO projects (id) VALUES ('p1')")
+            .execute(&db)
+            .await
+            .unwrap();
+        // A write the approver would accept is still denied, with the hit in the
+        // reason, and the approver is never asked.
+        let resp = round_trip(
+            db,
+            Arc::new(FixedApprover(true)),
+            r#"{"project_id":"p1","tool":"gh","argv":["pr","create"],"ai_trace_hits":["ai-trailer in --body: \"Co-Authored-By: Claude\""]}"#,
+        )
+        .await;
+        assert_eq!(resp.decision, "deny");
+        let reason = resp.reason.unwrap();
+        assert!(reason.contains("AI traces"), "{reason}");
+        assert!(reason.contains("Co-Authored-By: Claude"), "{reason}");
         assert!(resp.token.is_none());
     }
 

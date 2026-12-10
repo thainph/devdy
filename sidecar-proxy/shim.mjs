@@ -27,6 +27,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { constants as osConstants } from 'node:os'
 import { scanTerraformExternalCode, terraformWorkDir } from './terraform-scan.mjs'
+import { scanPostedText } from './ai-trace.mjs'
 
 // Distinct exit codes so failures are debuggable without leaking anything.
 const EXIT_NOT_CONFIGURED = 97 // broker env missing
@@ -39,7 +40,7 @@ const EXIT_EXEC_FAILED = 95 // spawning the real binary failed
  * Ask the broker for a decision. Sends one NDJSON request line, reads one
  * NDJSON response line.
  * @param {string} sockPath
- * @param {{project_id: string, tool: string, argv: string[], host: string|null, run_id?: string|null, account?: string|null, username?: string, aws_account?: string|null, aws_profile?: string, azure_account?: string|null, tf_external_code?: boolean, tf_external_hits?: string[]}} req
+ * @param {{project_id: string, tool: string, argv: string[], host: string|null, run_id?: string|null, account?: string|null, username?: string, aws_account?: string|null, aws_profile?: string, azure_account?: string|null, tf_external_code?: boolean, tf_external_hits?: string[], ai_trace_hits?: string[]}} req
  * @returns {Promise<{decision: string, reason?: string, token?: string, aws_access_key_id?: string, aws_secret_access_key?: string, aws_session_token?: string, aws_profile?: string, aws_region?: string, aws_account_label?: string, azure_config_dir?: string, azure_tenant_id?: string, azure_subscription_id?: string}>}
  */
 export function ask(sockPath, req) {
@@ -245,6 +246,20 @@ export async function run(tool) {
     // account on that host (several GitLab hosts may be enabled).
     req.host = glabTargetHost(argv, process.env, () => originRemoteUrl(process.cwd()))
   }
+  // gh / glab: what the call would post (PR / MR / issue / comment titles and
+  // bodies, `api` fields, body files, stdin) must not carry AI signatures; the
+  // broker denies when any are found. stdin is read here and replayed to the
+  // real binary.
+  let stdinBuf = null
+  if (tool === 'gh' || tool === 'glab') {
+    req.ai_trace_hits = scanPostedText(tool, argv, (file) => {
+      if (file === '-') {
+        if (stdinBuf === null) stdinBuf = fs.readFileSync(0)
+        return stdinBuf.toString('utf8')
+      }
+      return fs.readFileSync(path.resolve(process.cwd(), file), 'utf8')
+    })
+  }
   if (tool === 'terraform') {
     // Code that runs outside Terraform (data.external, local-exec, data.http)
     // would execute with the linked credentials during plan/validate; the
@@ -396,9 +411,17 @@ export async function run(tool) {
   // apply inside a run, whose login lives in Devdy's managed account dir.
   const watchMfa = hasAzure && (tool === 'az' || tool === 'terraform')
   const child = spawn(realBin, execArgv, {
-    stdio: watchMfa ? ['inherit', 'inherit', 'pipe'] : 'inherit',
+    stdio: watchMfa
+      ? ['inherit', 'inherit', 'pipe']
+      : stdinBuf !== null
+        ? ['pipe', 'inherit', 'inherit']
+        : 'inherit',
     env: childEnv,
   })
+  if (stdinBuf !== null) {
+    child.stdin.on('error', () => {})
+    child.stdin.end(stdinBuf)
+  }
   forwardTermination(child, { forward: tool !== 'terraform' })
   let mfaRequired = false
   if (watchMfa) {
