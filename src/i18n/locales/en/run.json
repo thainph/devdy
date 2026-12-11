@@ -177,6 +177,7 @@
   "startNewSession": "Start a new session",
   "loadingContext": "Loading context…",
   "continueCurrentSession": "Continue on {engine}",
+  "handoffRunningWarning": "The running session will be stopped before switching.",
   "translateSelection": "Translate the selection",
   "translate": "Translate",
   "saveSelectionAsNote": "Note",

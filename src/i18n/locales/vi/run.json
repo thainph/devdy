@@ -177,6 +177,7 @@
   "startNewSession": "Bắt đầu phiên mới",
   "loadingContext": "Đang nạp ngữ cảnh…",
   "continueCurrentSession": "Tiếp tục trên {engine}",
+  "handoffRunningWarning": "Phiên đang chạy sẽ bị dừng trước khi chuyển.",
   "translateSelection": "Dịch đoạn đã chọn",
   "translate": "Dịch",
   "saveSelectionAsNote": "Ghi chú",

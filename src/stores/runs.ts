@@ -622,12 +622,13 @@ export const useRunsStore = defineStore('runs', () => {
   async function createHandoffRun(
     run_id: string,
     target_engine: string,
-    transcript: string,
   ): Promise<HandoffResult> {
+    // The transcript is built server-side from the full run log — the backend
+    // (create_handoff_run_inner) reads the complete .devdy/runs/{id}.log so the
+    // handoff carries the whole conversation history, not just the in-memory window.
     return invoke<HandoffResult>('create_handoff_run', {
       runId: run_id,
       targetEngine: target_engine,
-      transcript,
     })
   }
 

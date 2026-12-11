@@ -7,7 +7,13 @@ import { useI18n } from 'vue-i18n'
 import { Sparkles } from 'lucide-vue-next'
 import AppSelect from '@/components/AppSelect.vue'
 import { Button, Modal } from '@/components/ui'
-import { MODEL_OPTIONS, withCurrentModel } from '@/lib/engineOptions'
+import {
+  combinedModelOptions,
+  engineForModel,
+  MODEL_OPTIONS,
+  withCurrentModel,
+} from '@/lib/engineOptions'
+import type { CombinedOption } from '@/lib/engineOptions'
 import { useAppSettingsStore } from '@/stores/appSettings'
 import { useModelCatalogStore } from '@/stores/modelCatalog'
 import { useRunsStore } from '@/stores/runs'
@@ -27,21 +33,63 @@ const appSettings = useAppSettingsStore()
 const modelCatalog = useModelCatalogStore()
 const runsStore = useRunsStore()
 
-// All workers share the same engine (spawned by the conductor which picks one
-// engine). Take the first worker's engine, default to settings.
-const workersEngine = computed(() =>
-  props.workers[0]?.engine || appSettings.settings?.default_engine || 'claude',
+// Return the common value when every element matches; undefined if the list is
+// empty or heterogeneous.
+function shared<T>(values: T[]): T | undefined {
+  return values.length && values.every((v) => v === values[0]) ? values[0] : undefined
+}
+
+// All distinct engines present among the worker list.
+const uniqueEngines = computed(() => {
+  const seen = new Set<string>()
+  for (const w of props.workers) if (w.engine) seen.add(w.engine)
+  return [...seen]
+})
+
+// When all workers are on the same engine, that engine; else falls back to the
+// settings default (used only for the Default label in the single-engine picker).
+const singleEngine = computed(() =>
+  uniqueEngines.value.length === 1
+    ? uniqueEngines.value[0]
+    : (appSettings.settings?.default_engine || 'claude'),
 )
 
+// true when the worker list spans more than one engine.
+const isMultiEngine = computed(() => uniqueEngines.value.length > 1)
+
+// Combined option list built when workers span multiple engines. Each entry
+// carries an `engine` field that `engineForModel` uses to route the apply loop.
+const combinedOpts = computed<CombinedOption[]>(() => {
+  if (!isMultiEngine.value) return []
+  const cur = shared(props.workers.map(w => w.model_pin ?? ''))
+  let claudeOpts = modelCatalog.withValidation(MODEL_OPTIONS.claude)
+  let codexOpts = modelCatalog.codexOptions(MODEL_OPTIONS.codex)
+  // Keep the shared pinned model selectable even if it left the curated table.
+  if (cur) {
+    if (cur.startsWith('gpt-')) codexOpts = withCurrentModel(codexOpts, cur)
+    else claudeOpts = withCurrentModel(claudeOpts, cur)
+  }
+  return combinedModelOptions({
+    claude: claudeOpts,
+    codex: codexOpts,
+    defaultLabel: t('run.modelDefault'),
+    claudeLabel: 'Claude',
+    codexLabel: 'Codex',
+  })
+})
+
+// Model options presented to the user. Multi-engine: a grouped picker covering
+// all engines present. Single-engine: the per-engine list (with current-model
+// guard) and a localised Default label.
 const modelOptions = computed(() => {
-  const eng = workersEngine.value
+  if (isMultiEngine.value) return combinedOpts.value
+  const eng = singleEngine.value
   const def = settingsModelForEngine(eng, appSettings.settings)
   const defLabel = def ? t('run.modelDefaultWith', { model: def }) : t('run.modelDefault')
   let opts = eng === 'codex'
     ? modelCatalog.codexOptions(MODEL_OPTIONS.codex)
     : modelCatalog.withValidation(MODEL_OPTIONS.claude)
-  // Keep the shared pinned model selectable even if it left the curated table.
-  const cur = shared(props.workers.map((w) => w.model_pin ?? ''))
+  const cur = shared(props.workers.map(w => w.model_pin ?? ''))
   if (cur) opts = withCurrentModel(opts, cur)
   return [
     { value: '', label: defLabel },
@@ -52,9 +100,6 @@ const modelOptions = computed(() => {
 const model = ref('')
 
 // Preselect what the workers already share, so opening + Apply is a no-op.
-function shared<T>(values: T[]): T | undefined {
-  return values.length && values.every((v) => v === values[0]) ? values[0] : undefined
-}
 watch(
   () => props.open,
   (open) => {
@@ -69,7 +114,12 @@ async function apply() {
   if (applying.value) return
   applying.value = true
   const nextPin = model.value || null
-  const eng = workersEngine.value
+  // Which engine does the selected model belong to?
+  //   '' (Default) → apply to all workers regardless of engine
+  //   specific model → apply only to workers on the matching engine
+  const selectedEngine = isMultiEngine.value
+    ? engineForModel(model.value, combinedOpts.value)
+    : (model.value ? singleEngine.value : '')
   let changed = 0
   let skipped = 0
   let wrongEngine = 0
@@ -77,7 +127,7 @@ async function apply() {
   try {
     for (const w of props.workers) {
       // Skip workers on a different engine — the chosen model may not exist there.
-      if (w.engine && w.engine !== eng) {
+      if (selectedEngine && w.engine && w.engine !== selectedEngine) {
         wrongEngine++
         continue
       }
@@ -86,11 +136,8 @@ async function apply() {
         skipped++
         continue
       }
-      // Skip workers that already have the target pin — avoids a redundant backend call.
-      if ((w.model_pin ?? null) === nextPin) {
-        changed++ // counts as applied (already in desired state)
-        continue
-      }
+      // Always call the backend — the command is idempotent and skipping
+      // "already-set" workers would cause an under-count in the summary toast.
       try {
         await runsStore.setRunModelPin(w.worker_id, nextPin)
         changed++

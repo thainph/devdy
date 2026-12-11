@@ -3971,9 +3971,8 @@ pub async fn create_handoff_run(
     db: State<'_, Db>,
     run_id: String,
     target_engine: String,
-    transcript: String,
 ) -> Result<HandoffResult, String> {
-    create_handoff_run_inner(db.inner(), run_id, target_engine, transcript).await
+    create_handoff_run_inner(db.inner(), run_id, target_engine).await
 }
 
 /// Inner implementation callable from outside Tauri command context (e.g. the
@@ -3982,13 +3981,23 @@ pub async fn create_handoff_run_inner(
     db: &Db,
     run_id: String,
     target_engine: String,
-    transcript: String,
 ) -> Result<HandoffResult, String> {
     if target_engine != "claude" && target_engine != "codex" {
         return Err(format!("Unknown engine: {target_engine}"));
     }
 
     let src = load_handoff_source_run(db, &run_id).await?;
+
+    // Build the transcript from the full persisted run log — the same approach
+    // used by the Remote Control handler (`remote/handoff.rs`). The frontend may
+    // only hold a paged window of the conversation; reading from disk always
+    // gives the complete history regardless of how much is loaded in memory.
+    let log_path = crate::remote::forwarder::run_log_path(&src.project_path, &run_id);
+    let transcript = tokio::task::spawn_blocking(move || {
+        crate::remote::handoff::transcript_from_log(&log_path)
+    })
+    .await
+    .unwrap_or_default();
 
     let new_id = Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
@@ -6834,5 +6843,86 @@ mod attach_tests {
             assert_eq!(lines, ["[stderr] 0", "[stderr] 1", "[stderr] 2", "[stderr] 3"]);
             let _ = fs::remove_dir_all(log.parent().unwrap().parent().unwrap().parent().unwrap());
         }
+    }
+}
+
+#[cfg(test)]
+mod handoff_inner_tests {
+    use super::*;
+
+    /// Minimal in-memory DB with just the tables `create_handoff_run_inner` needs.
+    async fn setup_db(project_path: &str) -> (Db, String) {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        for sql in [
+            "CREATE TABLE projects (id TEXT PRIMARY KEY, path TEXT NOT NULL)",
+            "CREATE TABLE runs (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, repo_id TEXT, \
+             type TEXT NOT NULL, ref_number INTEGER, status TEXT NOT NULL, engine TEXT NOT NULL, \
+             model TEXT, model_pin TEXT, input_path TEXT, output_path TEXT, session_id TEXT, \
+             claude_account_id TEXT, started_at TEXT, finished_at TEXT, created_at TEXT NOT NULL, \
+             last_activity_at TEXT, title TEXT, pinned INTEGER NOT NULL DEFAULT 0, \
+             protected INTEGER NOT NULL DEFAULT 0, role TEXT, conductor_run_id TEXT, \
+             worktree_branch TEXT, ref_title TEXT, ref_author TEXT, unread INTEGER NOT NULL DEFAULT 0, \
+             worktree_path TEXT, seen_at TEXT)",
+            "CREATE TABLE todo_runs (todo_id TEXT, run_id TEXT, project_id TEXT, source TEXT, linked_at TEXT)",
+            "CREATE TABLE todos (id TEXT PRIMARY KEY, done INTEGER NOT NULL DEFAULT 0, project_id TEXT)",
+        ] {
+            sqlx::query(sql).execute(&db).await.unwrap();
+        }
+        sqlx::query("INSERT INTO projects (id, path) VALUES ('p1', ?)")
+            .bind(project_path)
+            .execute(&db)
+            .await
+            .unwrap();
+        let run_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO runs (id, project_id, type, status, engine, created_at) \
+             VALUES (?, 'p1', 'session', 'done', 'claude', '2026-01-01')",
+        )
+        .bind(&run_id)
+        .execute(&db)
+        .await
+        .unwrap();
+        (db, run_id)
+    }
+
+    /// `create_handoff_run_inner` must derive the transcript from the run's
+    /// persisted log, not from an argument supplied by the caller.
+    #[tokio::test]
+    async fn transcript_is_read_from_full_log() {
+        let dir = std::env::temp_dir()
+            .join(format!("devdy-handoff-{}", Uuid::new_v4().simple()));
+        let runs_dir = dir.join(".devdy").join("runs");
+        fs::create_dir_all(&runs_dir).unwrap();
+
+        let (db, run_id) = setup_db(&dir.to_string_lossy()).await;
+
+        // Write a run log with one recognisable user turn.
+        let log_path = runs_dir.join(format!("{run_id}.log"));
+        fs::write(
+            &log_path,
+            r#"{"type":"user","message":{"role":"user","content":"hello from the full log"}}"#,
+        )
+        .unwrap();
+
+        let result = create_handoff_run_inner(&db, run_id, "codex".to_string())
+            .await
+            .expect("handoff must succeed");
+
+        let context = fs::read_to_string(&result.context_path)
+            .expect("context file must be written next to the run log");
+        assert!(
+            context.contains("hello from the full log"),
+            "transcript must come from the log on disk: {context:?}"
+        );
+        assert!(
+            context.contains("claude"),
+            "context must name the source engine: {context:?}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

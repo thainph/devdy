@@ -117,7 +117,6 @@ import { IS_SESSION_WINDOW } from '@/lib/windowMode'
 import { FILE_MENTION_EVENT } from '@/lib/fileEvents'
 import { useMarkdown } from '@/lib/markdown'
 import {
-  entriesToPlainText,
   parseStreamLogWindow,
   createStreamState,
   applyStreamEvent,
@@ -532,20 +531,18 @@ const modelOptions = computed(() => {
   ]
 })
 async function onModelSelect(value: string) {
-  const id = currentRun.value?.id
-  if (!id) return // picker is disabled when there's no run; guard anyway
+  const id = currentRunId.value
+  if (!id) return // picker disabled when no run is selected
   try {
     await runsStore.setRunModelPin(id, value || null)
   } catch (e) {
     toast.error(String(e))
   }
 }
-// The model picker should only be active when the current run exists in the store
-// (i.e. createSessionRun has completed). Avoids a race where the user picks a model
-// before the backend has persisted the row.
-const modelPickerDisabled = computed(() =>
-  !currentRun.value || !runsStore.runs.some((r) => r.id === currentRunId.value),
-)
+// Disable the model picker only when no run is selected. setRunModelPin works by
+// run id; there is no need to also check that the run is in the store since the
+// command is idempotent and the backend validates the id itself.
+const modelPickerDisabled = computed(() => !currentRunId.value)
 const permissionMode = ref('')
 
 // ── Run selectors: two levels only — global default, or per-session ────────
@@ -1381,8 +1378,6 @@ function stopResize() {
   window.removeEventListener('mouseup', stopResize)
 }
 
-const sourceText = computed(() => (tHasStream.value ? entriesToPlainText(tEntries.value) : tLegacyText.value))
-
 // Pre-stream logs render as Markdown.
 const legacyHtml = computed(() => (tHasStream.value ? '' : renderText(tLegacyText.value)))
 
@@ -1940,9 +1935,9 @@ watch(currentRunId, (id) => {
   closeRunSettingsMenu()
   clearTranslateTrigger()
   closeTranslate()
-  // Refresh the run's persisted metadata (including model_pin) so the badge and
-  // model picker never show stale data from a previous session or remote change.
-  if (id) void runsStore.refreshMeta(projectId.value)
+  // run:meta events keep model_pin (and other per-run meta) up to date reactively;
+  // a full O(project-size) refresh on every run switch is unnecessary overhead on
+  // large projects, so we rely on the event stream instead.
   // Keep the URL in sync with the selected run. Selecting a run from the History
   // list sets `currentRunId` locally but the route would otherwise stay at
   // `/projects/:projectId` with no runId — so a reload/remount (app backgrounding
@@ -2366,15 +2361,16 @@ async function doHandoff(targetEngine: string) {
   const sourceId = currentRunId.value
   const sourceEngine = currentRun.value?.engine || 'claude'
   try {
-    // Snapshot the transcript before any state reset wipes streamEntries.
-    const transcript = sourceText.value
     // A live session can't be forked — stop it first, then continue on the new engine.
     if (currentStatus.value === 'running') {
       try { await runsStore.cancelRun(sourceId) } catch { /* best effort */ }
     }
     const override = await preflightBudget(targetEngine)
     if (override === null) return // over budget on the target engine — abort handoff start
-    const { run, context_path } = await runsStore.createHandoffRun(sourceId, targetEngine, transcript)
+    // Transcript is built server-side from the full run log (create_handoff_run_inner)
+    // so the complete conversation history is always carried over, not just the
+    // in-memory window the frontend has paged in.
+    const { run, context_path } = await runsStore.createHandoffRun(sourceId, targetEngine)
     await runsStore.fetchRuns(projectId.value) // surface the new run in the sidebar
     const seed = t('run.handoffSeed', { engine: sourceEngine, path: context_path })
     await launchConductor(run.id, seed, [], override)
@@ -4304,6 +4300,9 @@ function handleRefInput(val: string) {
         <ul class="list-disc pl-4 text-subtle-foreground space-y-0.5">
           <li>{{ t('run.handoffContinueBullet', { engine: handoffTarget }) }}</li>
         </ul>
+        <p v-if="currentStatus === 'running'" class="text-warning-foreground font-medium mt-1">
+          {{ t('run.handoffRunningWarning') }}
+        </p>
       </div>
 
       <template #footer>
