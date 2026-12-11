@@ -1,50 +1,26 @@
 import { defineStore } from 'pinia'
-import { reactive, computed, shallowReactive, toRaw } from 'vue'
+import { reactive, computed } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import {
-  applyStreamEvent,
-  extractContextTokens,
-  extractTurnTotalTokens,
-  isCompactBoundary,
-  pushLogLine,
-  scanNewEntries,
-  settlePartials,
-  type StreamEntry,
-  type StreamState,
-  type ImageAttachment,
-} from '@/lib/streamEvents'
 import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
-import { eventsOfBatch, localLineText } from '@/lib/runStream'
+import { localLineText } from '@/lib/runStream'
 import { useRunsStore } from './runs'
 import { useToolPermissionsStore } from './toolPermissions'
 
+export type { RateLimitWindow, RateLimitWindows } from '@/lib/transcriptAttach'
+
 /**
- * In-memory streaming state for a single run. Lives in this store (not in
- * RunView) so it — and the Tauri event listeners that feed it — survive
- * navigating away from the run screen and switching between runs. That lets
- * several runs stream concurrently and keep accumulating output while the user
- * is looking at a different run.
+ * Light live state of a run: whether it is running, what it waits on (its
+ * permission prompts, liveness notices) and its unread mark. Lives in this
+ * store so app-wide surfaces (the dock, the notifier, the Dashboard, the
+ * tray) follow every run, on screen or not, from a few small events.
+ *
+ * The transcript itself is NOT here: only a view showing the run reads its
+ * stream (see `useRunTranscript`), so runs nobody looks at cost no parsing.
  */
 export interface LiveSession {
   runId: string
   projectId: string
-  /**
-   * Shallow-reactive: only slot writes / array ops are tracked, never fields of
-   * an entry. Replace an entry (`entries[i] = {...}`) instead of mutating it.
-   */
-  entries: StreamEntry[]
-  /** Shallow-reactive too: trimmed by swapping in a new array, never per line. */
-  outputLines: { text: string; isStderr: boolean }[]
-  hasStreamEvents: boolean
-  /**
-   * The transcript (`entries` / `outputLines`) was released to save memory —
-   * a finished run nobody has opened since. The metadata (status, unread mark)
-   * stays; opening the run reads its log from disk instead, and a resume
-   * starts the session over (see `ensure`).
-   */
-  entriesDropped: boolean
   status: string
-  sessionId: string | null
   permissionQueue: PermissionRequest[]
   /**
    * Tool names the user chose to auto-allow. Seeded from the project's
@@ -56,16 +32,6 @@ export interface LiveSession {
    * persisted "deny always" list and extended as the user denies more.
    */
   deniedTools: string[]
-  /** Model id from `system.init` — used to resolve the context-window limit. */
-  model: string | null
-  /** Estimated tokens occupying the context window after the latest turn. */
-  contextTokens: number
-  /** True once a per-message `assistant` usage has set contextTokens this run. */
-  sawAssistantUsage: boolean
-  /** Slash commands advertised by the engine on `system.init` (Claude). */
-  slashCommands: string[]
-  /** Real claude.ai subscription rate-limit windows, when reported (Claude). */
-  rateLimit: RateLimitWindows | null
   /**
    * True once the run has finished (run:done) but the user hasn't opened it
    * since. Drives the unread mark on the Dashboard's latest runs; it
@@ -79,14 +45,6 @@ export interface LiveSession {
    * as a banner with a stop action; never acted on automatically.
    */
   attention: RunAttention[]
-  /**
-   * Byte offset where the run's earlier on-disk log ends, for a session this
-   * store first saw on a resume driven from outside RunView (PR Inbox
-   * re-review, Remote Control, a conductor follow-up). Such a session holds only
-   * the new turns, so RunView prepends the older log once (`prependHistory`)
-   * and clears this. Null when there is nothing left to seed.
-   */
-  historyEnd: number | null
 }
 
 /** One liveness notice, keyed so the backend can clear it when it resolves. */
@@ -98,61 +56,9 @@ export interface RunAttention {
   params: { mins?: number; secs?: number; tool?: string }
 }
 
-/** A single rate-limit window: percent used (0-100) and ISO reset time. */
-export interface RateLimitWindow {
-  utilization: number | null
-  resetsAt: string | null
-}
-export interface RateLimitWindows {
-  fiveHour?: RateLimitWindow
-  sevenDay?: RateLimitWindow
-}
-
 const SLASH_CACHE_KEY = 'devdy.slashCommands'
 
-/**
- * Cap on `outputLines` (the raw stdout/stderr view). These are kept in ADDITION
- * to `entries` — the same line is pushed to both — so an uncapped run holds the
- * whole transcript twice in the heap. The raw view is a debugging aid where only
- * the recent tail matters; the full text is always on disk in the run log.
- */
-const MAX_OUTPUT_LINES = 2000
-/** Trim in chunks so a long run doesn't pay an array copy on every single line. */
-const OUTPUT_TRIM_SLACK = 500
-
-/**
- * How many FINISHED sessions to keep in memory. Sessions were never evicted:
- * `discard` is only called on explicit user actions, so every run opened during
- * an app session stayed resident until the app closed. Running sessions are
- * never counted or evicted — see `evictTerminalSessions` for the full guard list.
- */
-const MAX_TERMINAL_SESSIONS = 5
-
 const TERMINAL_STATUSES = new Set(['done', 'failed', 'cancelled'])
-
-/** A `run:output` line waiting in a run's flush buffer, in order with its events. */
-class BufferedOutput {
-  line: string
-  isStderr: boolean
-  level: string | undefined
-  constructor(line: string, isStderr: boolean, level: string | undefined) {
-    this.line = line
-    this.isStderr = isStderr
-    this.level = level
-  }
-}
-
-/**
- * Append a raw output line, trimming the oldest once the cap is exceeded. The
- * trim swaps in a new array: a `splice` from the front would shift (and
- * trigger) every remaining index.
- */
-function pushOutputLine(s: LiveSession, text: string, isStderr: boolean) {
-  s.outputLines.push({ text, isStderr })
-  if (s.outputLines.length > MAX_OUTPUT_LINES + OUTPUT_TRIM_SLACK) {
-    s.outputLines = shallowReactive(s.outputLines.slice(-MAX_OUTPUT_LINES))
-  }
-}
 
 // Built-in slash commands each engine ships with, used to seed the palette on
 // the very first session (before any `system.init` has been observed and
@@ -174,18 +80,15 @@ function loadSlashCache(): Record<string, string[]> {
 }
 
 export const useLiveRunsStore = defineStore('liveRuns', () => {
-  // Reactive registry of streaming sessions, keyed by run id.
+  // Reactive registry of live runs, keyed by run id.
   const sessions = reactive(new Map<string, LiveSession>())
-  // Side tables that don't need to be reactive (and shouldn't be proxied).
-  const toolIndexes = new Map<string, Map<string, number>>()
   const unlisteners = new Map<string, UnlistenFn[]>()
   // App-wide subscribers notified on EVERY run's `run:done` (e.g. the native
   // "session finished" notifier), regardless of which run it is.
   const anyDoneCallbacks = new Set<(runId: string, projectId: string, status: string) => void>()
   // Runs the backend has announced as live (`run:activated`) and that haven't
   // emitted `run:done` since. This is the backend's view, independent of
-  // `s.status`, so a session can never be evicted — and lose its permission
-  // listener — while its sidecar is still running.
+  // `s.status`.
   const activeRunIds = new Set<string>()
   // Permission request ids already handled per run, so a request delivered both
   // live and through `list_pending_permissions` recovery is processed once.
@@ -201,48 +104,9 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
   // App-wide subscribers for "this prompt is still waiting" reminders (native
   // notification re-fire, see PermissionNotifier).
   const reminderCallbacks = new Set<(runId: string, projectId: string, request: PermissionRequest) => void>()
-  // How far each session's entries were scanned for sessionId / model
-  // (see `scanNewEntries`), so a flush only looks at what it appended.
-  const scannedUpTo = new Map<string, number>()
-  // Runs holding lines this store showed itself (a failed permission answer or
-  // RunView's failure output on a run that wasn't live, or whose write to the
-  // log failed): such a session's transcript is never dropped (`dropEntries`).
-  const localLineRuns = new Set<string>()
-
-  // ── Store-wide flush scheduler ──────────────────────────────────────────
-  // Every listened run buffers its incoming events; ONE frame callback drains
-  // all of them, so N streaming runs cost one rAF and one render pass per frame
-  // rather than N. A setTimeout fallback covers a hidden window (rAF is paused
-  // there) so a background run's state still advances.
-  const dirtyRuns = new Map<string, () => void>()
-  let flushQueued = false
-  function flushAllRuns() {
-    flushQueued = false
-    const fns = [...dirtyRuns.values()]
-    dirtyRuns.clear()
-    for (const fn of fns) {
-      try {
-        fn()
-      } catch (e) {
-        console.error('[liveRuns] flush failed', e) // one bad run must not stall the rest
-      }
-    }
-  }
-  function scheduleRunFlush(runId: string, flush: () => void) {
-    dirtyRuns.set(runId, flush)
-    if (flushQueued) return
-    flushQueued = true
-    if (typeof document !== 'undefined' && document.hidden) {
-      setTimeout(flushAllRuns, 48)
-      return
-    }
-    requestAnimationFrame(flushAllRuns)
-    // A frame queued just before the window hides never fires; without this
-    // every run would stall until it's shown again. A late extra flush is a no-op.
-    setTimeout(() => {
-      if (flushQueued) flushAllRuns()
-    }, 250)
-  }
+  // Subscribers told when a line was written to a run's log while it wasn't
+  // live (nothing streams it): a transcript showing the run reads it from disk.
+  const logAppendedCallbacks = new Set<(runId: string) => void>()
 
   // Slash commands advertised by each engine on `system.init`, cached (and
   // persisted) per engine so a brand-new session — which hasn't produced an
@@ -262,112 +126,36 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
     return slashCommandCache[engine] || BUILTIN_SLASH_COMMANDS[engine] || []
   }
 
-  // Last time each session was created or looked at, for LRU eviction. Kept out
-  // of the session object so touching it never triggers a reactive re-render.
-  const lastTouched = new Map<string, number>()
-  function touch(runId: string) {
-    lastTouched.set(runId, Date.now())
-  }
-
-  // Runs a view is showing right now, by the view that shows them. A view only
-  // touches its session when it re-reads it, so while other runs stream and
-  // finish, the one on screen can drift to the back of the LRU order; it must
-  // never be evicted from under the transcript showing it.
-  const shownRuns = new Map<symbol, string>()
+  // Views showing a run, by the token of each (a pane, a pop-out window's
+  // view). How many show it — see `useRunTranscript`, which follows the
+  // transcript of exactly these runs.
+  const shownRuns = reactive(new Map<symbol, string>())
   function setShown(token: symbol, runId: string | null) {
     if (runId) shownRuns.set(token, runId)
     else shownRuns.delete(token)
   }
-
-  /**
-   * Reclaim the least-recently-touched finished sessions once more than
-   * `MAX_TERMINAL_SESSIONS` of them hold a transcript.
-   *
-   * A session is only ever a candidate when ALL of these hold, because each one
-   * means something still depends on the in-memory state:
-   *  1. status is terminal — a running session is still accumulating output;
-   *  2. `permissionQueue` is empty — a pending prompt must survive even if the
-   *     status already went terminal (an abnormal combination, but dropping it
-   *     would strand a prompt the user can never answer);
-   *  3. the backend hasn't reported it live (`activeRunIds`) — a run resumed
-   *     from the backend (e.g. a conductor follow-up) can still carry a stale
-   *     terminal `status`, and evicting it drops the listener that answers its
-   *     permission prompts, hanging the run.
-   *  4. no view is showing it (`setShown`).
-   * An unread one (`notifyDone`: the Dashboard still marks it until the user
-   * opens it) only has its transcript dropped (`dropEntries`) — the session
-   * itself carries that mark — unless it holds lines that aren't in the
-   * on-disk log (`localLineRuns`), then it is kept whole. Others are
-   * discarded outright.
-   */
-  function evictTerminalSessions() {
-    const candidates: { runId: string; touched: number; unread: boolean }[] = []
-    sessions.forEach((s, id) => {
-      if (s.entriesDropped) return
-      if (s.notifyDone && localLineRuns.has(id)) return
-      if (!TERMINAL_STATUSES.has(s.status)) return
-      if (s.permissionQueue.length) return
-      if (activeRunIds.has(id)) return
-      for (const shown of shownRuns.values()) if (shown === id) return
-      candidates.push({ runId: id, touched: lastTouched.get(id) ?? 0, unread: s.notifyDone })
-    })
-    if (candidates.length <= MAX_TERMINAL_SESSIONS) return
-    candidates.sort((a, b) => a.touched - b.touched)
-    for (const c of candidates.slice(0, candidates.length - MAX_TERMINAL_SESSIONS)) {
-      if (c.unread) dropEntries(c.runId)
-      else discard(c.runId)
-    }
-  }
-
-  /** Release a finished session's transcript but keep the session (see `entriesDropped`). */
-  function dropEntries(runId: string) {
-    const s = sessions.get(runId)
-    if (!s) return
-    s.entries = shallowReactive([])
-    s.outputLines = shallowReactive([])
-    s.entriesDropped = true
-    toolIndexes.set(runId, new Map())
-    scannedUpTo.delete(runId)
+  function viewerCount(runId: string): number {
+    let n = 0
+    for (const id of shownRuns.values()) if (id === runId) n++
+    return n
   }
 
   function get(runId: string): LiveSession | undefined {
-    const s = sessions.get(runId)
-    if (s) touch(runId)
-    return s
+    return sessions.get(runId)
   }
 
   function ensure(runId: string, projectId: string): LiveSession {
     let s = sessions.get(runId)
-    // A session whose transcript was dropped can't be continued in place: a
-    // new turn would show without the turns before it. Start it over, as for
-    // a run that was never in memory.
-    if (s?.entriesDropped) {
-      discard(runId)
-      s = undefined
-    }
     if (!s) {
       s = reactive({
         runId,
         projectId,
-        // Shallow: a deep proxy per entry made every stream event pay for
-        // tracking on each field read, across every live run.
-        entries: shallowReactive([] as StreamEntry[]),
-        outputLines: shallowReactive([] as { text: string; isStderr: boolean }[]),
-        hasStreamEvents: false,
-        entriesDropped: false,
         status: 'running',
-        sessionId: null as string | null,
         permissionQueue: [] as PermissionRequest[],
         allowedTools: [] as string[],
         deniedTools: [] as string[],
-        model: null as string | null,
-        contextTokens: 0,
-        sawAssistantUsage: false,
-        slashCommands: [] as string[],
-        rateLimit: null as RateLimitWindows | null,
         notifyDone: false,
         attention: [] as RunAttention[],
-        historyEnd: null,
       }) as LiveSession
       // Seed the per-run allow/deny lists with the standing choices the user
       // made for this project in earlier runs, so they apply again here.
@@ -375,29 +163,8 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
       s.allowedTools = perms.getAllow(projectId)
       s.deniedTools = perms.getDeny(projectId)
       sessions.set(runId, s)
-      toolIndexes.set(runId, new Map())
-      // A new session arriving is the natural moment to reclaim old ones.
-      evictTerminalSessions()
     }
-    touch(runId)
     return s
-  }
-
-  /** Begin a fresh turn: drop any accumulated state and stop old listeners. */
-  function reset(runId: string, projectId: string): LiveSession {
-    discard(runId)
-    return ensure(runId, projectId)
-  }
-
-  function pushUser(
-    runId: string,
-    projectId: string,
-    text: string,
-    images?: ImageAttachment[],
-  ) {
-    const s = ensure(runId, projectId)
-    s.hasStreamEvents = true
-    s.entries.push({ kind: 'user', text, ...(images?.length ? { images } : {}), ts: Date.now() })
   }
 
   function setStatus(runId: string, status: string) {
@@ -409,196 +176,44 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
     return unlisteners.has(runId)
   }
 
-  /** Normalize an epoch (s or ms) or ISO timestamp into an ISO string. */
-  function toIso(v: unknown): string | null {
-    if (typeof v === 'string') return v
-    if (typeof v === 'number') {
-      const ms = v > 1e12 ? v : v * 1000
-      return new Date(ms).toISOString()
-    }
-    return null
-  }
-
-  /** Fold claude.ai rate-limit info from system.init or rate_limit_event. */
-  function captureRateLimit(s: LiveSession, p: Record<string, unknown> | null) {
-    if (!p) return
-    if (p.type === 'system' && p.subtype === 'init' && p.rate_limits && typeof p.rate_limits === 'object') {
-      const rl = p.rate_limits as Record<string, unknown>
-      const win = (k: string): RateLimitWindow | undefined => {
-        const w = rl[k] as Record<string, unknown> | null | undefined
-        if (!w) return undefined
-        return {
-          utilization: typeof w.utilization === 'number' ? w.utilization : null,
-          resetsAt: toIso(w.resets_at),
-        }
-      }
-      s.rateLimit = { fiveHour: win('five_hour'), sevenDay: win('seven_day') }
-    } else if (p.type === 'rate_limit_event' && p.rate_limit_info && typeof p.rate_limit_info === 'object') {
-      const info = p.rate_limit_info as Record<string, unknown>
-      const win: RateLimitWindow = {
-        utilization: typeof info.utilization === 'number' ? info.utilization : null,
-        resetsAt: toIso(info.resetsAt),
-      }
-      const next: RateLimitWindows = { ...(s.rateLimit ?? {}) }
-      if (info.rateLimitType === 'five_hour') next.fiveHour = win
-      else if (typeof info.rateLimitType === 'string' && info.rateLimitType.startsWith('seven_day')) next.sevenDay = win
-      s.rateLimit = next
-    }
-  }
-
   /**
    * The backend announced this run as live (`run:activated`): a fresh start or
    * a resume, possibly driven from outside this window (conductor follow-up,
    * Remote Control). `startListening` is a no-op when listeners survived the
-   * previous turn, so reset the turn state here — otherwise the session keeps
-   * the terminal status from its last `run:done` and becomes evictable while
-   * running.
-   *
-   * `historyEnd` is the backend's log size before a resume (null on a fresh
-   * start). A session created here starts empty, so it remembers where the
-   * earlier log ends for RunView to seed; an existing session already holds it.
+   * previous turn, so reset the turn state here.
    */
-  async function activate(runId: string, projectId: string, historyEnd?: number | null) {
-    // A dropped session starts over (see `ensure`) — discarded here, BEFORE
-    // the run is marked live: `discard` would otherwise clear that mark again
-    // and leave a running session evictable.
-    if (sessions.get(runId)?.entriesDropped) discard(runId)
+  async function activate(runId: string, projectId: string) {
     activeRunIds.add(runId)
-    const isNew = !sessions.has(runId)
     const s = ensure(runId, projectId)
-    if (isNew && historyEnd) s.historyEnd = historyEnd
     s.status = 'running'
     s.notifyDone = false
     await startListening(runId, projectId)
   }
 
   /**
-   * Attach the run's Tauri event listeners. Idempotent — calling it again for
-   * an already-listened run is a no-op, so it's safe to call on every view
-   * (re)load. Listeners stay attached until the run emits `run:done`.
+   * Attach the run's light listeners (finish, permission prompts, liveness).
+   * Idempotent — calling it again for an already-listened run is a no-op.
+   * Listeners stay attached until the run emits `run:done`.
    */
   async function startListening(runId: string, projectId: string) {
     if (unlisteners.has(runId)) return
-    // Start a dropped session over before reserving the listener slot: the
-    // `ensure` below would otherwise discard it — and the slot with it.
-    if (sessions.get(runId)?.entriesDropped) discard(runId)
-    // Reserve the slot SYNCHRONOUSLY before the `await listen(...)` calls below.
-    // Two callers can fire in the same tick (e.g. RunView's `run:activated`
-    // handler and the Conductor workspace's watcher both starting the conductor
-    // run); without this reservation both pass the guard above before either
-    // reaches the final `unlisteners.set`, each registers a full listener set,
-    // and every `run:event` is then processed twice → duplicated chat entries.
-    // The reserved array doubles as this call's ownership token: a discard +
-    // restart while we await below installs a NEW slot, and only the call whose
-    // slot is still in place may keep its listeners.
+    // Reserve the slot SYNCHRONOUSLY before the `await listen(...)` calls below,
+    // so two callers in the same tick can't both register a listener set. The
+    // reserved array doubles as this call's ownership token: a discard +
+    // restart while we await installs a NEW slot, and only the call whose slot
+    // is still in place may keep its listeners.
     const slot: UnlistenFn[] = []
     unlisteners.set(runId, slot)
     const owns = () => unlisteners.get(runId) === slot
     const runsStore = useRunsStore()
     const s = ensure(runId, projectId)
-    const toolIndex = toolIndexes.get(runId)!
     const fns: UnlistenFn[] = []
-
-    // ── Batched stream-event processing ─────────────────────────────────────
-    // Stream events arrive in rapid bursts (tool spam, or the flush released
-    // when a permission is allowed). Applying + re-rendering per event freezes
-    // the main thread. Buffer the raw payloads — and `run:output` lines, in
-    // arrival order, since both land in `entries` — and let the store-wide
-    // scheduler drain them once per frame.
-    let eventBuffer: unknown[] = []
-    function flushEvents() {
-      dirtyRuns.delete(runId)
-      if (!eventBuffer.length) return
-      const batch = eventBuffer
-      eventBuffer = []
-      for (const payload of batch) {
-        if (payload instanceof BufferedOutput) {
-          const { line, isStderr, level } = payload
-          pushOutputLine(s, line, isStderr)
-          if (s.hasStreamEvents) {
-            // Diagnostics fold into runs (`pushLogLine`); stderr lines stay one
-            // entry each — they are the ones a user needs to read.
-            if (level && level !== 'error') pushLogLine(s.entries, level, line)
-            else if (isStderr) s.entries.push({ kind: 'error', text: line })
-          }
-          continue
-        }
-        s.hasStreamEvents = true
-        applyStreamEvent({ entries: s.entries, toolIndex }, payload, Date.now())
-        const p = payload as Record<string, unknown> | null
-        // Capture slash commands advertised on system.init (Claude only).
-        if (p && p.type === 'system' && p.subtype === 'init' && Array.isArray(p.slash_commands)) {
-          s.slashCommands = (p.slash_commands as unknown[]).map((c) => String(c))
-          const engine = runsStore.runs.find((r) => r.id === runId)?.engine
-          cacheSlashCommands(engine, s.slashCommands)
-        }
-        // Capture real claude.ai rate-limit windows (Claude subscription only).
-        captureRateLimit(s, p)
-        // Track context-window occupancy from usage; reset on compaction.
-        // Use the LATEST per-message `assistant` usage (the whole prior history
-        // rides in as cache_read, so the newest message is the true current
-        // window size). A high-water max would pin the meter to an earlier spike
-        // and never fall after a compaction/resume shrinks the window — which is
-        // exactly what Claude's own context indicator reports. The `result`
-        // event's usage is a cumulative per-turn sum that over-counts, so it is
-        // only a fallback for engines that never emit per-message usage.
-        if (isCompactBoundary(payload)) {
-          s.contextTokens = 0
-          s.sawAssistantUsage = false
-        } else {
-          const ctx = extractContextTokens(payload)
-          if (ctx !== null) {
-            s.contextTokens = ctx
-            s.sawAssistantUsage = true
-          } else if (!s.sawAssistantUsage) {
-            const total = extractTurnTotalTokens(payload)
-            if (total !== null) s.contextTokens = total
-          }
-        }
-      }
-      // sessionId/model come from a system entry. Only scan what was appended
-      // since the last flush (incl. entries seeded from history by RunView); a
-      // full walk per flush grew costly on long sessions times many runs.
-      const scan = scanNewEntries(toRaw(s.entries), scannedUpTo.get(runId) ?? 0)
-      scannedUpTo.set(runId, scan.next)
-      if (scan.sessionId) s.sessionId = scan.sessionId
-      if (scan.model) s.model = scan.model
-    }
-    const scheduleFlush = () => scheduleRunFlush(runId, flushEvents)
-
-    // Transcript events carry a `seq` (see `attach_run_log`); not used here yet.
-    fns.push(
-      await listen<{ run_id: string; line: string; is_stderr: boolean; level?: string; seq?: number }>(
-        `run:output:${runId}`,
-        (event) => {
-          // A superseded call (see `owns`) must not buffer — nor claim the
-          // run's flush slot from the call that replaced it.
-          if (!owns()) return
-          const { line, is_stderr, level } = event.payload
-          eventBuffer.push(new BufferedOutput(line, is_stderr, level))
-          scheduleFlush()
-        },
-      ),
-    )
-
-    // The backend coalesces a run's stream events (~40ms) into one batch.
-    fns.push(
-      await listen<unknown>(`run:events:${runId}`, (event) => {
-        if (!owns()) return
-        const batch = eventsOfBatch(event.payload)
-        if (!batch.length) return
-        for (const payload of batch) eventBuffer.push(payload)
-        scheduleFlush()
-      }),
-    )
 
     fns.push(
       await listen<{ run_id: string; status: string }>(`run:done:${runId}`, (event) => {
         // A superseded call's listener (alive only until its awaits finish)
         // must not settle — or stop — the session that replaced it.
         if (!owns()) return
-        flushEvents() // drain any events still buffered this frame before stopping
-        settlePartials(s.entries) // a sidecar that died mid-block sent no `result`
         activeRunIds.delete(runId)
         seenPermissionIds.delete(runId)
         s.status = event.payload.status
@@ -622,8 +237,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
         if (runsStore.loadedProjectId === projectId) {
           runsStore.fetchRuns(projectId).catch(() => {})
         }
-        // Notify `run:done` subscribers AFTER state is settled, so a callback
-        // that reads `entries` sees the fully-drained turn.
+        // Notify `run:done` subscribers AFTER state is settled.
         for (const cb of anyDoneCallbacks) {
           try { cb(runId, projectId, event.payload.status) } catch { /* subscriber error must not break teardown */ }
         }
@@ -737,14 +351,12 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
     // what we just created rather than resurrecting a stale listener set.
     if (!owns()) {
       fns.forEach((f) => f())
-      if (dirtyRuns.get(runId) === flushEvents) dirtyRuns.delete(runId)
       return
     }
     slot.push(...fns)
 
-    // Recover prompts emitted before this listener existed (e.g. the session
-    // was evicted and re-created mid-run). Without this the sidecar stays
-    // blocked on a request no window ever received.
+    // Recover prompts emitted before this listener existed. Without this the
+    // sidecar stays blocked on a request no window ever received.
     try {
       const pending = await runsStore.listPendingPermissions(runId)
       if (owns()) pending.forEach(handlePermissionRequest)
@@ -923,86 +535,46 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
   }
 
   /**
-   * Show a line as an error in the run: in the raw output view (honouring its
-   * cap) and in the transcript, exactly as it reads back from the run's log.
-   */
-  function showLocalLine(runId: string, line: string) {
-    const s = sessions.get(runId)
-    if (!s) return
-    pushOutputLine(s, line, true)
-    localLineRuns.add(runId)
-    if (s.hasStreamEvents) s.entries.push({ kind: 'error', text: line })
-  }
-
-  /**
    * A line the UI produced on its own (a failed permission answer, RunView's
    * failure paths), written to the run's log so a later reader or a resume has
    * it too. A live run streams it back as a `run:output` like its other lines;
-   * otherwise nothing does, so it is shown here. Callers outside the store must
-   * use this rather than pushing to `outputLines` directly, so the cap has no
-   * back door.
+   * otherwise nothing does, and a transcript showing the run reads it from
+   * the log. Only a failed write leaves it to a toast.
    */
-  async function addLocalLine(runId: string, text: string): Promise<void> {
+  async function addLocalLine(runId: string, text: string): Promise<{ shown: boolean; line: string }> {
+    const line = localLineText(text)
     try {
-      const { live, line } = await useRunsStore().appendRunLogLine(runId, 'error', localLineText(text))
-      if (!live) showLocalLine(runId, line)
+      const res = await useRunsStore().appendRunLogLine(runId, 'error', line)
+      if (!res.live) for (const cb of logAppendedCallbacks) {
+        try { cb(runId) } catch { /* one subscriber must not break the rest */ }
+      }
+      return { shown: true, line: res.line }
     } catch (e) {
       console.warn('[liveRuns] could not log a local line', e)
-      showLocalLine(runId, localLineText(text))
+      return { shown: false, line }
+    }
+  }
+
+  /** Subscribe to lines written to a run's log while it isn't live. */
+  function onLogAppended(cb: (runId: string) => void): () => void {
+    logAppendedCallbacks.add(cb)
+    return () => {
+      logAppendedCallbacks.delete(cb)
     }
   }
 
   /** Clear the "run finished" notification once the user has viewed the run. */
   function markSeen(runId: string) {
     const s = sessions.get(runId)
-    // Opened at last: the transcript is read from disk (RunView skips a
-    // dropped session), so all that was left of it can go.
-    if (s?.entriesDropped) {
-      discard(runId)
-      return
-    }
     if (s && s.notifyDone) s.notifyDone = false
-    touch(runId)
-    // Acknowledging the finish clears its unread mark, so this session may now
-    // be discarded rather than only dropped — and seeing it also makes it the
-    // most recent, so this only reclaims OTHER sessions acknowledged earlier.
-    evictTerminalSessions()
   }
 
-  /**
-   * Put earlier turns (parsed from the on-disk log) in front of a live
-   * session's entries, shifting the tool index and the scan cursor so the
-   * entries already streamed keep resolving.
-   */
-  function prependHistory(runId: string, history: StreamState) {
-    const s = sessions.get(runId)
-    const toolIndex = toolIndexes.get(runId)
-    const n = history.entries.length
-    if (!s || !toolIndex || n === 0) return
-    s.entries.unshift(...history.entries)
-    for (const [id, i] of toolIndex) toolIndex.set(id, i + n)
-    for (const [id, i] of history.toolIndex) if (!toolIndex.has(id)) toolIndex.set(id, i)
-    scannedUpTo.set(runId, (scannedUpTo.get(runId) ?? 0) + n)
-    s.hasStreamEvents = true
-    if (!s.model && history.model) s.model = history.model
-    for (const e of history.entries) {
-      if (e.kind !== 'system') continue
-      if (!s.sessionId && e.sessionId) s.sessionId = e.sessionId
-      if (!s.slashCommands.length && e.slashCommands?.length) s.slashCommands = e.slashCommands
-    }
-  }
-
-  /** Drop a run's session entirely (stop listeners + free memory). */
+  /** Drop a run's live state entirely (stop listeners). */
   function discard(runId: string) {
     stopListening(runId)
-    dirtyRuns.delete(runId)
-    scannedUpTo.delete(runId)
     sessions.delete(runId)
-    toolIndexes.delete(runId)
-    lastTouched.delete(runId)
     activeRunIds.delete(runId)
     seenPermissionIds.delete(runId)
-    localLineRuns.delete(runId)
   }
 
   // Sessions shown as running that the backend didn't report live on the last
@@ -1068,13 +640,11 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
     sessions,
     get,
     setShown,
+    viewerCount,
     ensure,
-    reset,
-    pushUser,
     setStatus,
     isListening,
     activate,
-    prependHistory,
     startListening,
     stopListening,
     rememberAllowedTool,
@@ -1085,11 +655,13 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
     resyncPermissions,
     onPermissionReminder,
     onAnyDone,
+    onLogAppended,
     markSeen,
     addLocalLine,
     discard,
     runningIds,
     reconcileRunning,
     cachedSlashCommands,
+    cacheSlashCommands,
   }
 })

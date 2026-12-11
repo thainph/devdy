@@ -1,17 +1,6 @@
 /**
- * Shapes of a run's transcript events (`run:events:<id>` / `run:output:<id>`)
- * and of the lines the UI adds to a run itself.
+ * Lines the UI adds to a run itself. (Its live events: `transcriptAttach.ts`.)
  */
-
-/**
- * The stream events of one `run:events` payload. The backend stamps each
- * payload as `{ seq, events }`; an older one sent the bare array.
- */
-export function eventsOfBatch(payload: unknown): unknown[] {
-  if (Array.isArray(payload)) return payload
-  const events = (payload as { events?: unknown } | null)?.events
-  return Array.isArray(events) ? events : []
-}
 
 /**
  * A line the UI shows on its own (a failed permission answer, a failed send),

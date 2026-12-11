@@ -1,5 +1,5 @@
-// Unit tests for lib/runStream.ts: both `run:events` payload shapes, and local
-// lines reading back from the log the way they are shown live.
+// Unit tests for lib/runStream.ts: local lines reading back from the log the
+// way they are shown live.
 // Run: node --test src/lib/__tests__/runStream.test.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -17,17 +17,8 @@ register(
         }
       }`),
 )
-const { eventsOfBatch, localLineText } = await import('../runStream.ts')
+const { localLineText } = await import('../runStream.ts')
 const { parseStreamLogWindow } = await import('../streamEvents.ts')
-
-test('a run:events payload is read in both shapes', () => {
-  const events = [{ type: 'assistant' }, { type: 'result' }]
-  assert.deepEqual(eventsOfBatch(events), events)
-  assert.deepEqual(eventsOfBatch({ seq: 7, events }), events)
-  assert.deepEqual(eventsOfBatch(JSON.parse('{"seq":8,"events":[{"type":"user"}]}')), [{ type: 'user' }])
-  assert.deepEqual(eventsOfBatch(null), [])
-  assert.deepEqual(eventsOfBatch({ seq: 9 }), [])
-})
 
 test('a local line is one line', () => {
   assert.equal(localLineText('Error: a\nb\r\nc\rd'), 'Error: a b c d')
