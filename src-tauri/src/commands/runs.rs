@@ -1695,7 +1695,7 @@ pub(crate) async fn send_user_message_inner(
             .ok_or_else(|| "run not active".to_string())?;
         handle.log_buf.clone()
     };
-    write_run_stdin(
+    write_run_prompt(
         registry,
         &payload.run_id,
         &send_line,
@@ -1860,15 +1860,42 @@ pub(crate) async fn write_run_stdin(
     line: &str,
     not_accepting: &str,
 ) -> Result<(), String> {
+    write_run_input(registry, run_id, line, not_accepting, false).await
+}
+
+/// [`write_run_stdin`] for a prompt (a turn's user message): counted on the
+/// input under the registry lock, where the drain decides whether a turn's
+/// end is the end of the process's work (see `drain_sidecar`). A run whose
+/// turn is ending has no input any more: the send fails, never vanishes.
+pub(crate) async fn write_run_prompt(
+    registry: &RunRegistry,
+    run_id: &str,
+    line: &str,
+    not_accepting: &str,
+) -> Result<(), String> {
+    write_run_input(registry, run_id, line, not_accepting, true).await
+}
+
+async fn write_run_input(
+    registry: &RunRegistry,
+    run_id: &str,
+    line: &str,
+    not_accepting: &str,
+    prompt: bool,
+) -> Result<(), String> {
     let input = {
         let reg = registry.lock().await;
         let handle = reg
             .get(run_id)
             .ok_or_else(|| "run not active".to_string())?;
-        handle
+        let input = handle
             .stdin
             .clone()
-            .ok_or_else(|| not_accepting.to_string())?
+            .ok_or_else(|| not_accepting.to_string())?;
+        if prompt {
+            input.note_prompt();
+        }
+        input
     };
     input
         .send(line.to_string(), crate::runs::stdin_writer::ACK_TIMEOUT)
@@ -1880,6 +1907,7 @@ pub(crate) async fn write_run_stdin(
 /// a sidecar that doesn't read raises the input-stalled notice instead.
 fn queue_first_prompt(input: Option<&SidecarInput>, first_line: Option<String>) {
     if let (Some(input), Some(line)) = (input, first_line) {
+        input.note_prompt();
         // Only fails when the input is already closed (the sidecar died at
         // startup); the drain reports that run's end. Logged for diagnosis.
         if let Err(e) = input.queue(line) {

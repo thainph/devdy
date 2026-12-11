@@ -13,6 +13,8 @@
 //! * the input closes only explicitly — when every `SidecarInput` handle is
 //!   dropped (end of turn, cancel, stop) — and only after the queue is drained.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
@@ -36,6 +38,8 @@ struct WriteReq {
 #[derive(Clone)]
 pub struct SidecarInput {
     tx: mpsc::UnboundedSender<WriteReq>,
+    /// Prompts handed to this process so far (see `note_prompt`).
+    prompts: Arc<AtomicU64>,
 }
 
 impl SidecarInput {
@@ -87,7 +91,20 @@ impl SidecarInput {
             // Every handle dropped: the queue is drained, close the pipe (EOF).
             drop(pipe);
         });
-        Self { tx }
+        Self { tx, prompts: Arc::new(AtomicU64::new(0)) }
+    }
+
+    /// Count a prompt handed to this process. A prompt that arrives while a
+    /// turn is ending is queued by the sidecar and starts a turn of its own
+    /// after the current one's `result`: the drain must not take that result
+    /// for the end of the process's work (see `drain_sidecar`).
+    pub fn note_prompt(&self) {
+        self.prompts.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Prompts handed to this process so far.
+    pub fn prompts(&self) -> u64 {
+        self.prompts.load(Ordering::SeqCst)
     }
 
     /// Queue `line` without waiting for it to be written (fire-and-forget; a

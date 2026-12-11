@@ -25,6 +25,7 @@ import { IS_MAC, registerMenuAction } from '@/lib/appMenu'
 import { invoke } from '@/lib/tauri'
 import { useScrollJumpDiag } from '@/composables/useScrollJumpDiag'
 import { useRunTranscript, TRANSCRIPT_PAGE_STEP } from '@/composables/useRunTranscript'
+import { deliverAfterTurn, isTurnEndedSend } from '@/lib/deliverAfterTurn'
 import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
@@ -3243,16 +3244,25 @@ async function handleSendFollowUp() {
     tr?.echoUser(prompt, images)
     scrollOutputToBottom() // once, to show the message just sent
 
-    if (!wasRunning) {
+    // A worker with no explicit pick keeps its own model (spawn pick or one set
+    // from the worker panel), like a conductor follow-up does.
+    const model = modelOverride.value || (currentRun.value?.conductor_run_id ? currentRun.value.model : null)
+    const resume = async () => {
       setLocalRunStatus(id, 'running')
       await live.activate(id, projectId.value)
-      // A worker with no explicit pick keeps its own model (spawn pick or one set
-      // from the worker panel), like a conductor follow-up does.
-      const model = modelOverride.value || (currentRun.value?.conductor_run_id ? currentRun.value.model : null)
       await runsStore.resumeRun(id, permissionMode.value || undefined, model || undefined, override)
     }
+    if (!wasRunning) await resume()
 
-    await runsStore.sendUserMessage(id, prompt, images, override)
+    try {
+      await runsStore.sendUserMessage(id, prompt, images, override)
+    } catch (e) {
+      // Sent into a turn that was just ending: the run no longer takes input
+      // for it. The message is meant for this run, so deliver it with a resume
+      // as soon as that turn is over (never drop it).
+      if (!wasRunning || !isTurnEndedSend(e)) throw e
+      await deliverAfterTurn(resume, () => runsStore.sendUserMessage(id, prompt, images, override))
+    }
     followUpInput.value = ''
   } catch (e) {
     // Never sent: take the echo back (the draft stays in the composer); the

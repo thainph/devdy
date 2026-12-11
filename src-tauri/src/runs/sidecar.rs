@@ -961,6 +961,8 @@ pub async fn drain_sidecar(
     let mut heartbeat_declared = false;
     // This turn runs on a process kept warm from the previous one.
     let mut warm_turn = false;
+    // Prompts this process's earlier turns took (see `end_turn_input`).
+    let mut consumed_prompts: u64 = 0;
     // This process's latest `system.init`, tagged `devdy_replayed`, as a line
     // and as a value: replayed at the start of a warm turn that brings none of
     // its own (codex sends one per process), so the transcript and the
@@ -1146,6 +1148,9 @@ pub async fn drain_sidecar(
         let mut events = EventBatch::new();
         // The turn ended and its process is kept warm (see `runs::warm`).
         let mut warm_end = false;
+        // …and its input, held aside meanwhile: no follow-up reaches a process
+        // being parked (a send fails instead), until a resume borrows it.
+        let mut warm_input: Option<crate::runs::stdin_writer::SidecarInput> = None;
         // A warm turn whose first engine event is still to come (see `replay_init`).
         let mut init_pending = warm_turn;
 
@@ -1220,11 +1225,9 @@ pub async fn drain_sidecar(
                     if drain_should_close_stdin(live_bg_tasks, user_turn_ended_once, turn_active) {
                         let mut reg = registry.lock().await;
                         if let Some(handles) = crate::runs::own_handles(&mut reg, &run_id, generation) {
-                            if can_keep_warm(warm_key.is_some() && usage_safe_warm(&engine, cli_version.as_deref()), unresolved_error, handles) {
-                                warm_end = true;
-                            } else {
-                                handles.stdin.take();
-                            }
+                            let warm_ok = can_keep_warm(warm_key.is_some() && usage_safe_warm(&engine, cli_version.as_deref()), unresolved_error, handles);
+                            warm_input = end_turn_input(handles, warm_ok, consumed_prompts);
+                            warm_end = warm_input.is_some();
                         }
                     }
                     if warm_end {
@@ -1623,11 +1626,9 @@ pub async fn drain_sidecar(
                                             // warm for a follow-up when it can be.
                                             let mut reg = registry.lock().await;
                                             if let Some(handles) = crate::runs::own_handles(&mut reg, &run_id, generation) {
-                                                if can_keep_warm(warm_key.is_some() && usage_safe_warm(&engine, cli_version.as_deref()), unresolved_error, handles) {
-                                                    warm_end = true;
-                                                } else {
-                                                    handles.stdin.take();
-                                                }
+                                                let warm_ok = can_keep_warm(warm_key.is_some() && usage_safe_warm(&engine, cli_version.as_deref()), unresolved_error, handles);
+                                                warm_input = end_turn_input(handles, warm_ok, consumed_prompts);
+                                                warm_end = warm_input.is_some();
                                             }
                                         } else if let Some(cst) = app.try_state::<crate::conductor::ConductorState>() {
                                             // A conductor's turn ended but its sidecar stays
@@ -1834,6 +1835,10 @@ pub async fn drain_sidecar(
         // the status write — so a follow-up that sees this turn finished finds it.
         let parked = match (kept, warm_key.clone()) {
             (Some(mut handles), Some(key)) if warm_end => {
+                // Its input goes back with it; what it was handed so far
+                // belonged to the turns that are over.
+                handles.stdin = warm_input.take();
+                consumed_prompts = handles.stdin.as_ref().map_or(consumed_prompts, |i| i.prompts());
                 // Idle, it gets no credentials: whatever the turn left running
                 // in the background must not keep reaching the broker as this
                 // run. A borrower registers it again for the next turn.
@@ -2080,6 +2085,29 @@ fn replayed_init(init: &Value) -> (String, Value) {
 /// kept warm. Codex reports each turn's own usage.
 fn usage_safe_warm(engine: &str, cli_version: Option<&str>) -> bool {
     engine != "claude" || crate::runs::model_usage::carries_over(cli_version)
+}
+
+/// Whether every prompt handed to a process was for the turns that ended:
+/// `written` so far, `consumed` by its earlier turns, and the one this turn
+/// ran. Any more arrived during this turn — the sidecar queued it as a turn of
+/// its own, which starts after this `result`.
+fn prompts_settled(written: u64, consumed: u64) -> bool {
+    written <= consumed + 1
+}
+
+/// A turn ended with nothing left for the process (decided under the registry
+/// lock, where `write_run_prompt` counts prompts): keep it warm when it can
+/// be and no prompt is still queued in it — its input is taken out of the
+/// handles and returned, so no follow-up reaches a process being parked —
+/// else close its input, so the process finishes what it holds (a queued
+/// prompt runs as one more turn, drained like any) and exits.
+fn end_turn_input(
+    handles: &mut crate::runs::RunHandles,
+    warm_ok: bool,
+    consumed: u64,
+) -> Option<crate::runs::stdin_writer::SidecarInput> {
+    let input = handles.stdin.take()?;
+    (warm_ok && prompts_settled(input.prompts(), consumed)).then_some(input)
 }
 
 fn can_keep_warm(has_key: bool, unresolved_error: bool, handles: &crate::runs::RunHandles) -> bool {
@@ -3041,6 +3069,93 @@ pub(crate) async fn insert_usage_from_result(
     .await;
 
     res.is_ok()
+}
+
+#[cfg(test)]
+mod turn_end_input_tests {
+    use super::{end_turn_input, prompts_settled};
+    use crate::runs::stdin_writer::SidecarInput;
+    use crate::runs::RunHandles;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+
+    fn handles(stdin: Option<SidecarInput>) -> RunHandles {
+        RunHandles {
+            generation: crate::runs::next_generation(),
+            pgid: None,
+            child: tokio::process::Command::new("true").kill_on_drop(true).spawn().unwrap(),
+            stdin,
+            session_id: Arc::new(Mutex::new(None)),
+            log_buf: Arc::new(Mutex::new(String::new())),
+            broker_run: None,
+            ssh_access: None,
+            proc: None,
+            ctl: None,
+        }
+    }
+
+    fn input() -> SidecarInput {
+        SidecarInput::spawn(tokio::io::sink(), Box::new(|_| {}))
+    }
+
+    #[test]
+    fn a_turn_settles_with_at_most_its_own_prompt() {
+        assert!(prompts_settled(0, 0), "a turn started without one (a wake)");
+        assert!(prompts_settled(1, 0));
+        assert!(!prompts_settled(2, 0), "a follow-up queued behind it");
+        assert!(prompts_settled(4, 3), "a warm turn after three");
+        assert!(!prompts_settled(5, 3));
+    }
+
+    /// A follow-up sent in the last moments of a turn: the sidecar queues it as
+    /// a turn of its own after this `result`. Parking the process warm then
+    /// would swallow that turn — its input is closed instead, so the process
+    /// runs it (drained to EOF like any turn) and the message isn't lost.
+    #[tokio::test]
+    async fn a_prompt_queued_behind_the_ending_turn_keeps_the_process_draining() {
+        let registry = crate::runs::new_registry();
+        let stdin = input();
+        stdin.note_prompt(); // the turn's own prompt
+        registry.lock().await.insert("r".into(), handles(Some(stdin)));
+        // The follow-up lands before the drain reaches the turn's `result`.
+        crate::commands::runs::write_run_prompt(&registry, "r", "{\"type\":\"prompt\"}\n", "closed")
+            .await
+            .unwrap();
+        let mut reg = registry.lock().await;
+        let h = reg.get_mut("r").unwrap();
+        assert!(end_turn_input(h, true, 0).is_none(), "not kept warm");
+        assert!(h.stdin.is_none(), "its input is closed: the process finishes what it holds");
+    }
+
+    /// The same follow-up a moment later — once the drain decided to keep the
+    /// process warm: it fails loudly (the UI resumes and sends it again)
+    /// instead of reaching a process that is being parked.
+    #[tokio::test]
+    async fn a_prompt_after_the_turn_was_parked_fails_instead_of_vanishing() {
+        let registry = crate::runs::new_registry();
+        let stdin = input();
+        stdin.note_prompt();
+        registry.lock().await.insert("r".into(), handles(Some(stdin)));
+        let held = {
+            let mut reg = registry.lock().await;
+            end_turn_input(reg.get_mut("r").unwrap(), true, 0)
+        };
+        let held = held.expect("kept warm: nothing else was sent");
+        let err = crate::commands::runs::write_run_prompt(&registry, "r", "{}\n", "run does not accept follow-up input")
+            .await
+            .unwrap_err();
+        assert_eq!(err, "run does not accept follow-up input");
+        assert_eq!(held.prompts(), 1, "nothing reached the parked process");
+    }
+
+    #[tokio::test]
+    async fn a_process_that_cannot_be_kept_warm_closes_its_input() {
+        let stdin = input();
+        let mut h = handles(Some(stdin));
+        assert!(end_turn_input(&mut h, false, 0).is_none());
+        assert!(h.stdin.is_none());
+        assert!(end_turn_input(&mut handles(None), true, 0).is_none());
+    }
 }
 
 #[cfg(test)]
