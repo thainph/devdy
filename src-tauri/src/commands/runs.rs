@@ -2130,6 +2130,24 @@ pub struct RunLogRevision {
     /// change made outside Devdy invalidates the fingerprint too.
     pub transcript_size: Option<u64>,
     pub transcript_mtime_ns: Option<i64>,
+    /// Identity of the file at `path` (its inode on unix): a fresh run start
+    /// replaces its log with a new file (temp + rename), so a reader holding
+    /// byte offsets into the old one can tell they no longer apply.
+    pub file_id: Option<u64>,
+}
+
+/// The identity of the file at `path` (see `RunLogRevision::file_id`).
+fn file_id(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(path).ok().map(|m| m.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
 }
 
 /// `(size, mtime_ns)` for a file, or `None` when it doesn't exist.
@@ -2240,6 +2258,7 @@ fn build_revision(row: &RunLogRow, run_id: &str) -> RunLogRevision {
         },
         None => (None, None),
     };
+    let file_id = resolved.as_ref().and_then(|(_, p)| file_id(p));
     RunLogRevision {
         source,
         path,
@@ -2247,6 +2266,7 @@ fn build_revision(row: &RunLogRow, run_id: &str) -> RunLogRevision {
         mtime_ns,
         transcript_size,
         transcript_mtime_ns,
+        file_id,
     }
 }
 
@@ -2716,6 +2736,7 @@ pub async fn attach_run_log(
             revision.path = Some(point.path.to_string_lossy().into_owned());
             revision.size = size;
             revision.mtime_ns = mtime;
+            revision.file_id = file_id(&point.path);
         }
         log_page_before(&point.path, point.end, limit, revision)
     })
@@ -2747,7 +2768,7 @@ fn scrub_credentials(text: &str) -> String {
     static BEARER: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{16,}").expect("valid regex"));
     static TOKEN_WORD: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)\b(token)\s+([A-Za-z0-9_]{20,})\b").expect("valid regex"));
+        LazyLock::new(|| Regex::new(r"(?i)\b(token)\s+([A-Za-z0-9_.-]{20,})").expect("valid regex"));
     static KEYS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_-]{16,}",
@@ -2755,24 +2776,28 @@ fn scrub_credentials(text: &str) -> String {
         ))
         .expect("valid regex")
     });
-    let out = URL_USER_PASS.replace_all(text, "${1}${2}:***@");
-    // A user with no password is a credential only when it looks like a token.
+    // The user part is a credential too when it looks like a token
+    // (`https://<token>@host`, `https://<token>:x-oauth-basic@host`).
+    let token_like = |user: &str| {
+        user.len() >= 20 && user.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    let out = URL_USER_PASS.replace_all(text, |c: &Captures| {
+        let user = if token_like(&c[2]) { "***" } else { &c[2] };
+        format!("{}{}:***@", &c[1], user)
+    });
     let out = URL_USER_ONLY.replace_all(&out, |c: &Captures| {
-        let user = &c[2];
-        if user != "***" && user.len() >= 20 && user.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
-            format!("{}***@", &c[1])
-        } else {
-            c[0].to_string()
-        }
+        if token_like(&c[2]) { format!("{}***@", &c[1]) } else { c[0].to_string() }
     });
     let out = PREFIXED.replace_all(&out, "${1}:***@");
     let out = QUERY.replace_all(&out, "${1}***");
     let out = BEARER.replace_all(&out, "${1} ***");
-    // `token <word>` only when the word mixes letters and digits like a key does.
+    // `token <word>` only when the word mixes letters and digits like a key
+    // does (dots and dashes allowed: JWTs, prefixed keys).
     let out = TOKEN_WORD.replace_all(&out, |c: &Captures| {
-        let w = &c[2];
-        if w.bytes().any(|b| b.is_ascii_digit()) && w.bytes().any(|b| b.is_ascii_alphabetic()) {
-            format!("{} ***", &c[1])
+        // Sentence punctuation after it is not part of it.
+        let w = c[2].trim_end_matches(['.', '-']);
+        if w.len() >= 20 && w.bytes().any(|b| b.is_ascii_digit()) && w.bytes().any(|b| b.is_ascii_alphabetic()) {
+            format!("{} ***{}", &c[1], &c[2][w.len()..])
         } else {
             c[0].to_string()
         }
@@ -5430,6 +5455,22 @@ mod log_page_tests {
             .collect()
     }
 
+    /// A fresh start replaces the log (temp + rename): its identity changes;
+    /// appending keeps it.
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_log_has_a_new_identity() {
+        let p = temp_log("ident", "a\n");
+        let before = file_id(&p).unwrap();
+        fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(b"b\n").unwrap();
+        assert_eq!(file_id(&p), Some(before));
+        let tmp = p.with_extension("tmp");
+        fs::write(&tmp, "fresh\n").unwrap();
+        fs::rename(&tmp, &p).unwrap();
+        assert_ne!(file_id(&p), Some(before));
+        let _ = fs::remove_file(&p);
+    }
+
     #[test]
     fn a_forward_read_stops_at_until() {
         let p = temp_log("until", "a\nb\nc\nd\n");
@@ -6541,6 +6582,12 @@ mod attach_tests {
             ("oauth2:glpat-AbCdEf0123456789xyz@gitlab.com", "oauth2:***@gitlab.com"),
             ("token ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 rejected", "token *** rejected"),
             ("auth token a1B2c3D4e5F6g7H8i9J0k1L2 rejected", "auth token *** rejected"),
+            (
+                "clone https://0123456789abcdef0123456789abcdef01234567:x-oauth-basic@github.com/o/r failed",
+                "clone https://***:***@github.com/o/r failed",
+            ),
+            ("bad token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl", "bad token ***"),
+            ("token sk-proj-AbCd1234efGh5678ijKl. Retry", "token ***. Retry"),
             ("bad PAT github_pat_11ABCDEFG0123456789_abcdefghij", "bad PAT ***"),
             ("glpat-AbCdEf0123456789xyz expired", "*** expired"),
             ("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.e30.abc", "Authorization: Bearer ***"),
