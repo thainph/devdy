@@ -15,7 +15,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useMarkdown } from '@/lib/markdown'
-import { mergeContextModel } from '@/lib/contextLimits'
+import { remoteContextModel } from '@/lib/remoteContextModel'
 import LinkEntryView from './components/LinkEntryView.vue'
 import OtpEntryView from './components/OtpEntryView.vue'
 import SessionView from './components/SessionView.vue'
@@ -103,8 +103,10 @@ import {
   runSeenCmd,
   sendTurnCmd,
   setRunMetaCmd,
+  setRunModelPinCmd,
   type CmdPayload,
   FEATURE_MENTIONS,
+  FEATURE_SETTINGS_DRIVEN_RUNS,
   FEATURE_SLACK,
   type NoteSummary,
   type QuestionAnswers,
@@ -144,7 +146,7 @@ const files = session.fileStore
 provide(FILE_STORE_KEY, files)
 // P17: quota for the pills, the first tab's card and the one quota sheet.
 const quota = session.quotaCtx
-const offQuotaEngine = session.setQuotaEngine(() => (store.state.activeRunId ? engine.value || null : null))
+const offQuotaEngine = session.setQuotaEngine(() => (store.state.activeRunId ? store.state.runMeta.engine || null : null))
 provide(QUOTA_KEY, quota)
 // GitHub Mentions tab (host feature `mentions`).
 const mentions = session.mentionsStore
@@ -636,18 +638,14 @@ watch(
 
 // Composer selectors. These are kept in lock-step with the desktop: the Host
 // pushes its live selection via `run_meta` (mirrored below) and a local edit is
-// pushed straight back with `set_run_meta`. `applyingMeta` suppresses the echo so
-// a mirrored value doesn't bounce back to the Host.
-const engine = ref('')
-const model = ref('')
+// Permission mode is mirrored from the Host. `applyingMeta` suppresses the echo
+// so a mirrored value doesn't bounce back.
 const permissionMode = ref('')
 let applyingMeta = false
 watch(
   () => store.state.runMeta,
   (m) => {
     applyingMeta = true
-    engine.value = m.engine
-    model.value = m.model
     permissionMode.value = m.permissionMode
     void nextTick(() => {
       applyingMeta = false
@@ -661,32 +659,30 @@ function pushMeta(): void {
   if (!id) return
   conn.value?.sendCommand(
     setRunMetaCmd(id, {
-      engine: engine.value,
-      model: model.value,
       permissionMode: permissionMode.value,
     }),
   )
-}
-function onEngine(v: string): void {
-  engine.value = v
-  pushMeta()
-}
-function onModel(v: string): void {
-  model.value = v
-  pushMeta()
 }
 function onPermissionMode(v: string): void {
   permissionMode.value = v
   pushMeta()
 }
-/** Switching account is a Host-side operation with real work behind it
- * (transcript mirroring), so we send it explicitly and let the Host's
- * `run_meta` push decide what actually landed rather than echoing optimistically. */
-function onClaudeAccount(v: string): void {
+
+/** Pin (or unpin) a model for the bound run. Only available on a Host with
+ * `settings_driven_runs`; a refused ack surfaces a notice. */
+function onSelectModelPin(model: string | null): void {
   const id = runId.value
   if (!id) return
-  conn.value?.sendCommand(setRunMetaCmd(id, { claudeAccountId: v }))
+  conn.value?.sendCommand(setRunModelPinCmd(id, model), (accepted, reason) => {
+    if (!accepted) {
+      store.state.notice = reason
+        ? t('controller.app.hostRejectedReason', { reason })
+        : t('controller.app.hostRejected')
+    }
+  })
 }
+
+const hasSettingsDriven = computed(() => hostHas(session.hostFeatures.value, FEATURE_SETTINGS_DRIVEN_RUNS))
 
 // Whether the bound run is currently executing. We flip it optimistically on
 // send and clear it on a `done`.
@@ -1113,7 +1109,7 @@ const offLayout = session.setLayout({
   showTodo,
   composerFor: (id) =>
     id === runId.value
-      ? { engine: engine.value, model: model.value, permissionMode: permissionMode.value, running: running.value }
+      ? { permissionMode: permissionMode.value, running: running.value }
       : null,
   onOutboxStarted(id) {
     if (id === runId.value) running.value = true
@@ -1128,7 +1124,13 @@ const contextTokens = computed(() => runView.value?.contextTokens ?? 0)
 // `system.init` drops the `[1m]` suffix; re-attach it from the mirrored composer
 // selection so 1M runs resolve to the 1M context limit rather than 200K.
 const contextModel = computed(() =>
-  mergeContextModel(runView.value?.model ?? null, store.state.runMeta.model),
+  remoteContextModel(
+    runView.value?.model ?? null,
+    running.value,
+    runInfo.value?.model,
+    store.state.runMeta.modelPin,
+    store.state.runMeta.model,
+  ),
 )
 
 // C5: Background Processes state.
@@ -1287,8 +1289,6 @@ function sendTurnNow(id: string, turn: ComposerTurn): void {
     id,
     {
       text: turn.text,
-      engine: engine.value,
-      model: model.value,
       permissionMode: permissionMode.value,
       mentions: turn.mentions,
       attachments: turn.attachments,
@@ -1340,8 +1340,6 @@ function onCancelOutbox(id: string): void {
 function sendNewSession(projectId: string, turn: ComposerTurn): void {
   const cmd = newSessionCmd(projectId, {
     text: turn.text,
-    engine: engine.value,
-    model: model.value,
     permissionMode: permissionMode.value,
     mentions: turn.mentions,
     attachments: turn.attachments,
@@ -1961,11 +1959,10 @@ watch(shellShown, (shown) => {
     :slash-commands="store.state.slashCommands"
     :saved-prompts="store.state.savedPrompts"
     :project-files="store.state.projectFiles"
+    :model-pin="store.state.runMeta.modelPin"
+    :has-settings-driven="hasSettingsDriven"
+    :effective-engine="store.state.runMeta.engine || 'claude'"
     :discovered-models="store.state.discoveredModels"
-    :claude-account-choices="store.state.claudeAccountChoices"
-    :claude-account-id="store.state.runMeta.claudeAccountId"
-    :engine="engine"
-    :model="model"
     :permission-mode="permissionMode"
     :sending="sending"
     :context-tokens="contextTokens"
@@ -1981,10 +1978,8 @@ watch(shellShown, (shown) => {
     @open-inbox="openInbox"
     @clear-notice="store.clearNotice()"
     @cancel-outbox="onCancelOutbox"
-    @update:engine="onEngine"
-    @update:model="onModel"
     @update:permission-mode="onPermissionMode"
-    @update:claude-account-id="onClaudeAccount"
+    @select-model-pin="onSelectModelPin"
     :has-handoff="hasHandoff"
     @request-files="onRequestFiles"
     @request-saved-prompts="onRequestSavedPrompts"

@@ -40,7 +40,7 @@ use commands::claude_accounts::{
     create_claude_account, delete_claude_account, get_claude_balance, list_claude_accounts,
     cancel_claude_account_login, login_claude_account, rename_claude_account,
     submit_claude_login_code, set_default_claude_account,
-    set_project_claude_account, validate_claude_account, BalanceGuard,
+    validate_claude_account, BalanceGuard,
 };
 use commands::codex_sessions::reconcile_codex_sessions;
 use commands::file_tree_watcher::{
@@ -106,7 +106,7 @@ use commands::rules::{
 use commands::runs::{
     cancel_run, mark_run_seen, create_handoff_run, create_session_run, delete_all_runs, delete_run, end_run_input,
     append_run_log_line, attach_run_log, get_run_log, get_run_log_forward, get_run_log_page, get_run_log_path, get_run_log_revision, get_run_bash_records, get_run_tool_result, get_run_tool_records, get_run_user_records, list_active_runs, list_live_runs, list_pending_permissions, read_run_input, rename_run, rerun_run, respond_permission,
-    resume_run, send_user_message, set_run_claude_account, set_run_engine_model, set_run_pinned, set_run_protected, start_run,
+    resume_run, send_user_message, set_run_model_pin, set_run_pinned, set_run_protected, start_run,
 };
 use commands::sessions::reconcile_claude_sessions;
 use commands::settings::{get_settings, update_setting};
@@ -600,7 +600,6 @@ pub fn run() {
             submit_claude_login_code,
             cancel_claude_account_login,
             validate_claude_account,
-            set_project_claude_account,
             get_claude_balance,
             list_google_calendars,
             list_google_calendar_events,
@@ -737,8 +736,7 @@ pub fn run() {
             delete_run,
             delete_all_runs,
             rename_run,
-            set_run_claude_account,
-            set_run_engine_model,
+            set_run_model_pin,
             set_run_pinned,
             set_run_protected,
             list_project_files,

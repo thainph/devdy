@@ -22,7 +22,7 @@
   "targetBoth": "Cả hai",
   "toastSaved": "Đã lưu",
   "linkedClaudeAccount": "Tài khoản Claude đã liên kết",
-  "claudeAccountHint": "Chọn tài khoản Claude chạy cho project này. Để mặc định để dùng tài khoản mặc định toàn cục. Quản lý tài khoản trong",
+  "claudeAccountHint": "Tài khoản Claude cho project này được cài đặt toàn cục trong",
   "noClaudeAccounts": "Chưa có tài khoản Claude nào.",
   "toastClaudeLinked": "Đã liên kết tài khoản Claude",
   "claudeDefaultOption": "Mặc định ({label})",

@@ -25,6 +25,10 @@
     "permissionSetting": "Quyền",
     "modelSetting": "Model",
     "modelDefault": "Mặc định (theo cài đặt)",
+    "modelPin": "📌 Đã ghim",
+    "modelUnpin": "Bỏ ghim",
+    "modelUnpinTitle": "Xóa model đã ghim — phiên này sẽ theo cài đặt từ lần chạy tiếp theo",
+    "settingsDrivenNote": "Engine & model theo Cài đặt",
     "globalClaudeAccount": "Chung (~/.claude)",
     "claudeAccountDefaultWith": "Mặc định · {account}",
     "settingsLockedRunning": "Không đổi được thiết lập khi run đang chạy",
@@ -246,6 +250,7 @@
     "malformed": "Host từ chối yêu cầu.",
     "overBudget": "Đã vượt ngân sách (gói) của chu kỳ này — host chưa gửi.",
     "inFlight": "Đang gửi — thử lại sau giây lát.",
+    "modelRejected": "Model này không tương thích với engine của phiên.",
     "unknownCode": "{code}",
     "upload_quota": "dung lượng tải lên của dự án này trên máy host đã đầy (200 MB, giữ 7 ngày)"
   },

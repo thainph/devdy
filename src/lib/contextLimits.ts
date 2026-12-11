@@ -57,6 +57,24 @@ export function mergeContextModel(
   return reported || selected || null
 }
 
+/**
+ * Select the model id for the context meter's "selected" parameter.
+ *
+ * A run that has already started uses the model it last ran with (`run.model`),
+ * so changes to the pin or Settings mid-session don't retroactively change the
+ * displayed context ceiling. A fetched (never-started) run follows the pin or
+ * the Settings default.
+ */
+export function selectContextModel(
+  status: string | null | undefined,
+  runModel: string | null | undefined,
+  pin: string | null | undefined,
+  settingsDefault: string | null | undefined,
+): string | null {
+  if (status && status !== 'fetched') return runModel || null
+  return pin || settingsDefault || null
+}
+
 /** Format a token count compactly, e.g. 45200 -> "45.2k". */
 export function formatTokensShort(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`

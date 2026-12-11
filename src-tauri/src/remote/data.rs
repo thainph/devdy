@@ -12,7 +12,7 @@
 //! audited exactly once; writes are answered with a `command_ack`.
 
 use crate::commands::project_git_accounts::{self as git_accounts, Provider};
-use crate::commands::{claude_accounts, mcp, notes, projects, rules, settings, todos, vps_servers};
+use crate::commands::{mcp, notes, projects, rules, settings, todos, vps_servers};
 use crate::commands::focus::to_rfc;
 use crate::db::Db;
 use crate::focus::score::{effective_due, WorkHours};
@@ -23,7 +23,7 @@ use crate::remote::handler::{
     accept, command_ack, command_ack_item, message_claim_as, reject, send_payload, ClaimResult, HandlerCtx,
 };
 use crate::remote::protocol::{
-    AccountToggle, BuiltinToggle, ClaudeAccountToggle, CmdPayload, NoteInfo, NoteSummary, StreamPayload, TodoInfo, ToggleItem,
+    AccountToggle, BuiltinToggle, CmdPayload, NoteInfo, NoteSummary, StreamPayload, TodoInfo, ToggleItem,
     NOTE_PREVIEW_CHARS,
 };
 use serde_json::{Map, Value};
@@ -246,9 +246,6 @@ pub enum ToggleKind {
     GitlabAccount,
     AwsAccount,
     AzureAccount,
-    /// The project's Claude account: on links the project to it, off returns
-    /// the project to the default account.
-    ClaudeAccount,
 }
 
 impl ToggleKind {
@@ -263,7 +260,6 @@ impl ToggleKind {
             Some("gitlab_account") => Ok(ToggleKind::GitlabAccount),
             Some("aws_account") => Ok(ToggleKind::AwsAccount),
             Some("azure_account") => Ok(ToggleKind::AzureAccount),
-            Some("claude_account") => Ok(ToggleKind::ClaudeAccount),
             _ => Err(RejectReason::Malformed),
         }
     }
@@ -371,28 +367,6 @@ async fn account_rows(
         .collect())
 }
 
-/// Every managed Claude account, marking the one `project_id` is linked to.
-async fn claude_account_rows(db: &Db, project_id: &str) -> Result<Vec<ClaudeAccountToggle>, String> {
-    let rows = sqlx::query(
-        "SELECT a.id, a.label, a.is_default, \
-         EXISTS(SELECT 1 FROM projects p WHERE p.id = ? AND p.claude_account_id = a.id) AS enabled \
-         FROM claude_accounts a ORDER BY a.label COLLATE NOCASE, a.created_at",
-    )
-    .bind(project_id)
-    .fetch_all(db)
-    .await
-    .map_err(|e| e.to_string())?;
-    Ok(rows
-        .iter()
-        .map(|r| ClaudeAccountToggle {
-            id: r.get("id"),
-            name: r.get("label"),
-            enabled: r.get::<i64, _>("enabled") != 0,
-            is_default: r.get::<i64, _>("is_default") != 0,
-        })
-        .collect())
-}
-
 /// Every skill / rule / MCP server / VPS server / account with whether it is on
 /// for `project_id`, plus the built-in `devdy` server. Selects ids and names
 /// only — nothing a server or account is configured with (command, URL, env /
@@ -444,7 +418,6 @@ pub async fn project_toggles(db: &Db, project_id: &str) -> Result<StreamPayload,
         gitlab_accounts: account_rows(db, "gitlab_accounts", "project_gitlab_accounts", "gitlab_account_id", project_id).await?,
         aws_accounts: account_rows(db, "aws_accounts", "project_aws_accounts", "aws_account_id", project_id).await?,
         azure_accounts: account_rows(db, "azure_accounts", "project_azure_accounts", "azure_account_id", project_id).await?,
-        claude_accounts: claude_account_rows(db, project_id).await?,
     })
 }
 
@@ -886,21 +859,6 @@ async fn toggle_set(ctx: &HandlerCtx, cmd: &CmdPayload) -> DataResult {
                 _ => git_accounts::set_cloud_enabled(&ctx.app, db, provider, &pid, &id, enabled).await,
             }
         }
-        ToggleKind::ClaudeAccount => {
-            let id = valid_id(cmd.item_id.as_deref())?;
-            if !exists(db, "claude_accounts", &id).await {
-                return Err(RejectReason::NotFound.into());
-            }
-            if enabled {
-                claude_accounts::set_project_account(db, &pid, Some(&id)).await
-            } else if project_claude_account(db, &pid).await.as_deref() == Some(id.as_str()) {
-                // Only the linked account can be switched off; a stale tap on
-                // another one must not unlink the project.
-                claude_accounts::set_project_account(db, &pid, None).await
-            } else {
-                Ok(())
-            }
-        }
     };
     if let Err(e) = outcome {
         // Still push the real state so the phone's switch snaps back.
@@ -908,16 +866,6 @@ async fn toggle_set(ctx: &HandlerCtx, cmd: &CmdPayload) -> DataResult {
         return Err(Failure::Failed(e));
     }
     send_toggles(ctx, &pid).await
-}
-
-async fn project_claude_account(db: &Db, project_id: &str) -> Option<String> {
-    sqlx::query_scalar::<_, Option<String>>("SELECT claude_account_id FROM projects WHERE id = ?")
-        .bind(project_id)
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten()
-        .flatten()
 }
 
 #[cfg(test)]
@@ -1157,7 +1105,8 @@ mod tests {
         assert_eq!(ToggleKind::parse(Some("gitlab_account")), Ok(ToggleKind::GitlabAccount));
         assert_eq!(ToggleKind::parse(Some("aws_account")), Ok(ToggleKind::AwsAccount));
         assert_eq!(ToggleKind::parse(Some("azure_account")), Ok(ToggleKind::AzureAccount));
-        assert_eq!(ToggleKind::parse(Some("claude_account")), Ok(ToggleKind::ClaudeAccount));
+        // The Claude account follows Settings: no per-project switch.
+        assert_eq!(ToggleKind::parse(Some("claude_account")), Err(RejectReason::Malformed));
         for bad in [None, Some(""), Some("account"), Some("MCP")] {
             assert_eq!(ToggleKind::parse(bad), Err(RejectReason::Malformed));
         }
@@ -1310,10 +1259,6 @@ mod tests {
             "UPDATE projects SET github_account_id = 'g1' WHERE id = 'p1'",
             "INSERT INTO aws_accounts (id, label, auth_method, profile_name, region, created_at) \
              VALUES ('aw1', 'aws-dev', 'profile', 'profile-SECRET', 'region-SECRET', 'c')",
-            "INSERT INTO claude_accounts (id, label, config_dir, email, is_default, created_at) \
-             VALUES ('c1', 'main', '/dir-SECRET', 'mail-SECRET', 1, 'c'), \
-                    ('c2', 'alt', '/dir2-SECRET', NULL, 0, 'c')",
-            "UPDATE projects SET claude_account_id = 'c2' WHERE id = 'p1'",
         ] {
             sqlx::query(sql).execute(&db).await.unwrap();
         }
@@ -1334,18 +1279,13 @@ mod tests {
         assert_eq!(v["gitlab_accounts"], json!([]));
         assert_eq!(v["aws_accounts"], json!([{ "id": "aw1", "name": "aws-dev", "enabled": false, "is_default": false }]));
         assert_eq!(v["azure_accounts"], json!([]));
-        // By label, not default-first: the default is only flagged.
-        assert_eq!(v["claude_accounts"], json!([
-            { "id": "c2", "name": "alt", "enabled": true, "is_default": false },
-            { "id": "c1", "name": "main", "enabled": false, "is_default": true },
-        ]));
 
         let mut seen = std::collections::BTreeSet::new();
         keys(&v, &mut seen);
         let allowed = [
             "kind", "project_id", "mcp_servers", "skills", "rules", "builtin_devdy", "id", "name",
             "enabled", "global", "servers", "github_accounts", "gitlab_accounts", "aws_accounts",
-            "azure_accounts", "claude_accounts", "is_default",
+            "azure_accounts", "is_default",
         ];
         for k in &seen {
             assert!(allowed.contains(&k.as_str()), "unexpected field `{k}` in project_toggles");

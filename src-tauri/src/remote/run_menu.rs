@@ -77,7 +77,7 @@ fn run_now(run_id: String, a: &crate::runs::runtime::RunActivity) -> RunNowInfo 
 /// them ([`crate::remote::protocol::FEATURE_RUN_METRICS`]). `usage` is the
 /// per-run process totals of the Host's existing process sampling (no `ps`
 /// here); the context limit is the desktop's: the stream's model with the
-/// run's selected `[1m]` variant, or the user's override.
+/// run's effective (pinned / Settings) `[1m]` variant, or the user's override.
 pub async fn live_metrics(
     registry: &RunRegistry,
     db: &crate::db::Db,
@@ -105,15 +105,39 @@ pub async fn live_metrics(
         .collect()
 }
 
-/// The model each run was started with (`runs.model`, may carry `[1m]`).
+/// Each run's model for its context limit (may carry `[1m]`): a running run's
+/// is the one it spawned with (`runs.model`); an idle one's is what its next
+/// spawn uses — its pin when it belongs to the run's engine, else the
+/// Settings model of that engine.
 async fn selected_models(db: &crate::db::Db, ids: &[String]) -> std::collections::HashMap<String, String> {
     let marks = vec!["?"; ids.len()].join(",");
-    let sql = format!("SELECT id, model FROM runs WHERE id IN ({marks}) AND model IS NOT NULL");
-    let mut q = sqlx::query_as::<_, (String, String)>(&sql);
+    let sql = format!("SELECT id, engine, status, model, model_pin FROM runs WHERE id IN ({marks})");
+    let mut q = sqlx::query_as::<_, (String, String, String, Option<String>, Option<String>)>(&sql);
     for id in ids {
         q = q.bind(id);
     }
-    q.fetch_all(db).await.map(|rows| rows.into_iter().collect()).unwrap_or_default()
+    let rows = q.fetch_all(db).await.unwrap_or_default();
+    let setting = |key: &'static str| async move {
+        sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = ?")
+            .bind(key)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    };
+    let (claude_model, codex_model) = (setting("claude_model").await, setting("codex_model").await);
+    rows.into_iter()
+        .filter_map(|(id, engine, status, model, pin)| {
+            let selected = if status == "running" {
+                model
+            } else {
+                let default = if engine == "codex" { codex_model.clone() } else { claude_model.clone() };
+                crate::commands::runs::resolve_model_for_engine(&engine, pin, default)
+            };
+            selected.map(|m| (id, m))
+        })
+        .collect()
 }
 
 fn run_metrics(
@@ -431,6 +455,34 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("devdy-run-menu-{tag}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[tokio::test]
+    async fn context_model_is_the_spawned_one_while_running_else_the_effective_one() {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        for q in [
+            "CREATE TABLE runs (id TEXT PRIMARY KEY, engine TEXT, status TEXT, model TEXT, model_pin TEXT)",
+            "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)",
+            "INSERT INTO settings VALUES ('claude_model', 'claude-sonnet-4-6'), ('codex_model', '')",
+            // Running: pin / Settings changed since the spawn — keep the spawned model.
+            "INSERT INTO runs VALUES ('live', 'claude', 'running', 'claude-opus-4-8[1m]', 'claude-haiku-4-5')",
+            "INSERT INTO runs VALUES ('pinned', 'claude', 'done', 'claude-opus-4-8', 'claude-opus-4-8[1m]')",
+            "INSERT INTO runs VALUES ('plain', 'claude', 'done', 'claude-opus-4-8', NULL)",
+            "INSERT INTO runs VALUES ('codex', 'codex', 'done', 'gpt-5.5', NULL)",
+        ] {
+            sqlx::query(q).execute(&db).await.unwrap();
+        }
+        let ids: Vec<String> = ["live", "pinned", "plain", "codex"].iter().map(|s| s.to_string()).collect();
+        let got = selected_models(&db, &ids).await;
+        assert_eq!(got.get("live").map(String::as_str), Some("claude-opus-4-8[1m]"));
+        assert_eq!(got.get("pinned").map(String::as_str), Some("claude-opus-4-8[1m]"));
+        assert_eq!(got.get("plain").map(String::as_str), Some("claude-sonnet-4-6"));
+        // Empty Settings model: the engine's own default (no entry).
+        assert_eq!(got.get("codex"), None);
     }
 
     #[test]

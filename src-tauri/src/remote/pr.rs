@@ -494,8 +494,6 @@ async fn start_review(ctx: &HandlerCtx, cmd: &CmdPayload) -> PrResult {
         None,
         None,
         None,
-        None,
-        None,
     )
     .await
     .map_err(failed)?;
@@ -528,7 +526,6 @@ async fn review_again(ctx: &HandlerCtx, cmd: &CmdPayload) -> PrResult {
         ctx.app.state::<crate::runs::RunRegistry>(),
         run_id.clone(),
         None,
-        None,
         Some(false),
     )
     .await
@@ -539,7 +536,6 @@ async fn review_again(ctx: &HandlerCtx, cmd: &CmdPayload) -> PrResult {
         images: Vec::new(),
         override_budget: false,
         resume_permission_mode: None,
-        resume_model: None,
     };
     crate::remote::handler::send_delivered(
         crate::commands::runs::send_user_message_inner(&ctx.app, &ctx.db, &ctx.registry, payload, true).await,

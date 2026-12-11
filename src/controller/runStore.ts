@@ -310,7 +310,7 @@ export interface RunStoreState {
   /** Project file paths for the bound run (`@`-mention autocomplete). */
   projectFiles: string[]
   /** The bound run's live selection, mirrored from the Host (engine/model/mode). */
-  runMeta: { engine: string; model: string; permissionMode: string; claudeAccountId: string }
+  runMeta: { engine: string; model: string; permissionMode: string; claudeAccountId: string; modelPin: string | null }
   /** The same selection per run (`run_meta` names its run), for layouts that
    * show several runs at once (the desktop-browser split). Fields the Host did
    * not report stay absent. */
@@ -380,7 +380,7 @@ export function createRunStore(
     engineModelOptions: [],
     discoveredModels: { codex: [] },
     projectFiles: [],
-    runMeta: { engine: '', model: '', permissionMode: '', claudeAccountId: '' },
+    runMeta: { engine: '', model: '', permissionMode: '', claudeAccountId: '', modelPin: null },
     metaByRun: {},
     filesByRun: {},
     claudeAccountChoices: [],
@@ -602,23 +602,29 @@ export function createRunStore(
         state.filesByRun[payload.run_id] = payload.files
         break
       case 'run_meta':
-        // Mirror the Host's live selection. Only overwrite a field the Host
-        // actually sent (null = "no opinion") so a partial push can't blank the
-        // others.
-        if (payload.engine != null) state.runMeta.engine = payload.engine
-        if (payload.model != null) state.runMeta.model = payload.model
-        if (payload.permission_mode != null) state.runMeta.permissionMode = payload.permission_mode
-        // '' is a real value here (the global ~/.claude), so only `null` — "not
-        // reported" — leaves the current selection alone.
-        if (payload.claude_account_id != null)
-          state.runMeta.claudeAccountId = payload.claude_account_id
+        // Always record per-run metadata so any pane can read it.
         {
           const m = { ...state.metaByRun[payload.run_id] }
           if (payload.engine != null) m.engine = payload.engine
           if (payload.model != null) m.model = payload.model
           if (payload.permission_mode != null) m.permissionMode = payload.permission_mode
+          // '' is a real value here (the global ~/.claude), so only `null` — "not
+          // reported" — leaves the current selection alone.
           if (payload.claude_account_id != null) m.claudeAccountId = payload.claude_account_id
+          // model_pin: '' = no pin; null = Host did not report (leave alone).
+          if (payload.model_pin != null) m.modelPin = payload.model_pin || null
           state.metaByRun[payload.run_id] = m
+        }
+        // Only mirror into the global `runMeta` when this frame is for the
+        // active run (or there is no active run yet); a background-run frame
+        // must never clobber the active run's selection.
+        if (!state.activeRunId || payload.run_id === state.activeRunId) {
+          if (payload.engine != null) state.runMeta.engine = payload.engine
+          if (payload.model != null) state.runMeta.model = payload.model
+          if (payload.permission_mode != null) state.runMeta.permissionMode = payload.permission_mode
+          if (payload.claude_account_id != null)
+            state.runMeta.claudeAccountId = payload.claude_account_id
+          if (payload.model_pin != null) state.runMeta.modelPin = payload.model_pin || null
         }
         break
       case 'plan_usage':
@@ -1125,6 +1131,17 @@ export function createRunStore(
     if (prev !== next && prev !== null) lastLeftRunId = prev
     if (lastLeftRunId === next) lastLeftRunId = null
     state.activeRunId = next
+    // Rehydrate runMeta for the incoming run so the phone composer and context
+    // meter reflect it immediately (before the first run_meta frame arrives).
+    // Reset to blank when no run is active (new-session composer on the phone).
+    const cached = next !== null ? (state.metaByRun[next] ?? null) : null
+    state.runMeta = {
+      engine: cached?.engine ?? '',
+      model: cached?.model ?? '',
+      permissionMode: cached?.permissionMode ?? '',
+      claudeAccountId: cached?.claudeAccountId ?? '',
+      modelPin: cached?.modelPin ?? null,
+    }
     releaseInactiveRuns()
   }
 
@@ -1216,7 +1233,7 @@ export function createRunStore(
     state.engineModelOptions = []
     state.discoveredModels = { codex: [] }
     state.projectFiles = []
-    state.runMeta = { engine: '', model: '', permissionMode: '', claudeAccountId: '' }
+    state.runMeta = { engine: '', model: '', permissionMode: '', claudeAccountId: '', modelPin: null }
     state.metaByRun = {}
     state.filesByRun = {}
     state.claudeAccountChoices = []

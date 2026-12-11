@@ -364,6 +364,7 @@ mod tests {
             engine: "claude".into(),
             model: Some("claude-opus-5-5".into()),
             claude_account_id: Some("acct".into()),
+            model_pin: None,
             project_id: "p1".into(),
             last_activity_at: Some("2026-12-01T00:00:00Z".into()),
         }

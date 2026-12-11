@@ -10,7 +10,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useNow } from '@vueuse/core'
-import { ChevronLeft, ShieldQuestion } from 'lucide-vue-next'
+import { ChevronLeft, Pin, ShieldQuestion } from 'lucide-vue-next'
 import {
   compactSpan,
   formatRunTimestamp,
@@ -213,6 +213,14 @@ function workerTooltip(w: ConductorWorkerItem): string {
               :title="workerModelLabel(w)"
             >
               {{ workerModelLabel(w) }}
+            </span>
+            <span
+              v-if="w.model_pin"
+              class="shrink-0 flex items-center gap-0.5 px-1 py-0.5 rounded bg-primary/10 font-mono text-2xs text-primary"
+              :title="w.model_pin"
+            >
+              <Pin class="h-2.5 w-2.5" :stroke-width="2" />
+              {{ w.model_pin }}
             </span>
             <span class="font-mono">{{ shortId(w.id) }}</span>
           </div>

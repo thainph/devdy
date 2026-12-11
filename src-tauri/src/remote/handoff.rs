@@ -18,7 +18,7 @@ use regex::Regex;
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use crate::remote::command::RejectReason;
-use crate::remote::handler::{accept, command_ack_for, reject, resolve_run_log, HandlerCtx};
+use crate::remote::handler::{accept, command_ack_for, reject, HandlerCtx};
 use crate::remote::protocol::CmdPayload;
 
 /// Dispatch the single handoff action.
@@ -65,15 +65,12 @@ async fn handle_handoff_run(ctx: &HandlerCtx, cmd: &CmdPayload) {
         return refuse(ctx, cmd, Some(run_id), RejectReason::RunActive).await;
     }
 
-    let transcript = match resolve_run_log(&ctx.db, run_id).await {
-        Some(path) => tokio::task::spawn_blocking(move || transcript_from_log(&path)).await.unwrap_or_default(),
-        None => String::new(),
-    };
+    // Transcript building now happens inside create_handoff_run_inner (from the
+    // full run log on disk), so we no longer pre-build it here.
     let res = match crate::commands::runs::create_handoff_run_inner(
         &ctx.db,
         run_id.to_string(),
         engine.to_string(),
-        transcript,
     )
     .await
     {
@@ -95,10 +92,10 @@ async fn handle_handoff_run(ctx: &HandlerCtx, cmd: &CmdPayload) {
         .replace("{path}", &res.context_path);
     let payload = crate::commands::runs::StartRunPayload {
         run_id: new_run_id.clone(),
-        engine_override: Some(engine.to_string()),
+        // The engine is the handed-off run's own (the target); the model
+        // follows Settings for it.
         permission_mode_override: cmd.permission_mode.clone().filter(|s| !s.trim().is_empty()),
         prompt_override: Some(seed),
-        model_override: cmd.model.clone().filter(|s| !s.trim().is_empty()),
         images: Vec::new(),
         // The Controller asked (the desktop's budget confirm on the target engine).
         override_budget: cmd.override_budget == Some(true),

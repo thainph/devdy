@@ -514,20 +514,27 @@ pub enum StreamPayload {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         refreshing: bool,
     },
-    /// The bound run's live engine/model/permission-mode selection. Pushed on
-    /// pairing (initial snapshot) and whenever either surface changes one, so the
-    /// controller's composer mirrors the desktop exactly (realtime, both ways).
+    /// The bound run's engine, the model its next spawn uses, its permission
+    /// mode and model pin. Pushed on pairing (initial snapshot) and whenever
+    /// either surface changes the mode or the pin, so the controller's composer
+    /// mirrors the desktop exactly (realtime, both ways).
     RunMeta {
         run_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         engine: Option<String>,
+        /// The model the run's next spawn uses: its pin, else the Settings
+        /// model for its engine (absent: the engine's own default).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         permission_mode: Option<String>,
-        /// Which managed Claude account the run executes with. `Some("")` means
-        /// the global `~/.claude` (a legacy run), `None` means "not reported" —
-        /// the two differ, so the Controller must not collapse them.
+        /// The run's model pin ([`FEATURE_SETTINGS_DRIVEN_RUNS`]): `Some("")`
+        /// = unpinned (follows Settings), `None` = not reported.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_pin: Option<String>,
+        /// The managed Claude account the run last ran on (display only — every
+        /// spawn uses the default account). `Some("")` means the global
+        /// `~/.claude`, `None` means "not reported".
         #[serde(default, skip_serializing_if = "Option::is_none")]
         claude_account_id: Option<String>,
     },
@@ -616,10 +623,6 @@ pub enum StreamPayload {
         aws_accounts: Vec<AccountToggle>,
         #[serde(default)]
         azure_accounts: Vec<AccountToggle>,
-        /// Managed Claude accounts; at most one is `enabled` (the project's
-        /// link). None enabled means the project follows the default account.
-        #[serde(default)]
-        claude_accounts: Vec<ClaudeAccountToggle>,
     },
     /// The desktop's look (Settings → Appearance) so the Controller renders
     /// with the same palette. Pushed on pairing and again whenever one of
@@ -1630,16 +1633,6 @@ pub struct AccountToggle {
     pub is_default: bool,
 }
 
-/// One managed Claude account as a project switch: `enabled` when the project
-/// is linked to it, `is_default` for the app-wide default it otherwise follows.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ClaudeAccountToggle {
-    pub id: String,
-    pub name: String,
-    pub enabled: bool,
-    pub is_default: bool,
-}
-
 /// The built-in `devdy` MCP server switch. `global` is true while the setting
 /// is app-wide (it is today): flipping it affects every project.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1884,9 +1877,10 @@ pub const FEATURE_RUN_FETCH: &str = "run_fetch";
 /// refresh and settings, Force kill, the editable app settings, the
 /// over-budget override, a session's linked items, file uploads, a tool
 /// call's full output, project administration, Fetch Issue / PR, the
-/// Skills & Rules library, the MCP servers, the Dashboard's worker tree and
-/// a run's whole-session prompt index (with forward history pages).
-pub const HOST_FEATURES: [&str; 43] = [
+/// Skills & Rules library, the MCP servers, the Dashboard's worker tree,
+/// a run's whole-session prompt index (with forward history pages) and
+/// Settings-driven runs (model pin only).
+pub const HOST_FEATURES: [&str; 44] = [
     "data",
     "inbox",
     "remember",
@@ -1930,7 +1924,14 @@ pub const HOST_FEATURES: [&str; 43] = [
     FEATURE_RUN_LIST_WORKERS,
     FEATURE_RUN_METRICS,
     FEATURE_PROMPT_INDEX,
+    FEATURE_SETTINGS_DRIVEN_RUNS,
 ];
+
+/// What this Host advertises when every run follows Settings for its account,
+/// engine and model: no per-run account / engine switch any more, a run may
+/// only pin a model (`set_run_model_pin`), and `RunInfo` / `run_meta` carry
+/// `model` + `model_pin`.
+pub const FEATURE_SETTINGS_DRIVEN_RUNS: &str = "settings_driven_runs";
 
 /// What this Host advertises (under the client's `data` flag) when it serves
 /// the Skills and Rules screens: the library of both kinds, a skill's extra
@@ -2184,6 +2185,14 @@ pub struct RunInfo {
     pub ref_number: Option<i64>,
     pub status: String,
     pub engine: String,
+    /// The model the run's last spawn applied (absent: the engine's default,
+    /// or never started).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The run's model pin ([`FEATURE_SETTINGS_DRIVEN_RUNS`]); absent = it
+    /// follows the Settings model for its engine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_pin: Option<String>,
     pub created_at: String,
     /// Most recent activity timestamp (finished/started/created) for sorting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2272,10 +2281,12 @@ pub struct CmdPayload {
     /// `start_run`: project to create a session run in (when no run_id given).
     #[serde(default)]
     pub project_id: Option<String>,
-    /// Optional engine hint for `start_run` (`claude` | `codex`).
+    /// `handoff_run`: the target engine (`claude` | `codex`). Ignored by
+    /// `start_run`: new runs take the Settings' default engine.
     #[serde(default)]
     pub engine: Option<String>,
-    /// Optional model hint for `start_run` / `send_chat_message`.
+    /// `set_run_model_pin`: the model to pin on the run (blank / "default"
+    /// unpins). Ignored by every other action (`start_run`, `set_run_meta`…).
     #[serde(default)]
     pub model: Option<String>,
     /// `start_run` / `set_run_meta`: the permission mode to apply. Honored for
@@ -2283,11 +2294,6 @@ pub struct CmdPayload {
     /// settings default. Also mirrored to the desktop composer via the meta store.
     #[serde(default)]
     pub permission_mode: Option<String>,
-    /// `set_run_meta`: switch the run's managed Claude account. Empty string
-    /// selects the global `~/.claude`. Absent leaves the account untouched —
-    /// which is why this is an Option and not a plain String.
-    #[serde(default)]
-    pub claude_account_id: Option<String>,
     /// A slash command name the Controller invoked (accepted+ignored in v1).
     #[serde(default)]
     #[allow(dead_code)]
@@ -2578,7 +2584,8 @@ mod tests {
                 "mcp_admin",
                 "run_list_workers",
                 "run_metrics",
-                "prompt_index"
+                "prompt_index",
+                "settings_driven_runs"
             ])
         );
     }

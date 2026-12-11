@@ -17,7 +17,7 @@ import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Loader2, X } from 'lucide-vue-next'
 import { Banner, Button } from '@/components/ui'
-import type { ClaudeAccountToggle, ProjectInfo, ProjectTogglesKind, ToggleItem, ToggleKind } from '../protocol'
+import type { ProjectInfo, ProjectTogglesKind, ToggleItem, ToggleKind } from '../protocol'
 import { TOGGLE_GROUPS, type ToggleGroup } from '../settingsMenu'
 
 const props = defineProps<{
@@ -63,9 +63,7 @@ const current = computed(() => (props.toggles?.project_id === props.projectId ? 
 interface Section {
   kind: ToggleKind
   label: string
-  items: (ToggleItem | ClaudeAccountToggle)[]
-  /** A line above the rows (the Claude section says which account applies). */
-  hint?: string
+  items: ToggleItem[]
 }
 
 const sections = computed<Section[]>(() => {
@@ -76,12 +74,6 @@ const sections = computed<Section[]>(() => {
     { kind: 'skill', label: t('controller.projectToggles.skills'), items: tg.skills },
     { kind: 'rule', label: t('controller.projectToggles.rules'), items: tg.rules },
     { kind: 'server', label: t('controller.projectToggles.servers'), items: tg.servers },
-    {
-      kind: 'claude_account',
-      label: t('controller.projectToggles.claudeAccount'),
-      items: tg.claude_accounts,
-      hint: claudeHint(tg.claude_accounts),
-    },
     { kind: 'github_account', label: t('controller.projectToggles.github'), items: tg.github_accounts },
     { kind: 'gitlab_account', label: t('controller.projectToggles.gitlab'), items: tg.gitlab_accounts },
     { kind: 'aws_account', label: t('controller.projectToggles.aws'), items: tg.aws_accounts },
@@ -91,18 +83,6 @@ const sections = computed<Section[]>(() => {
   // Accounts nobody set up would only add empty boxes.
   return all.filter((s) => kinds.includes(s.kind) && (s.items.length || props.group !== 'account'))
 })
-
-function claudeHint(accounts: ClaudeAccountToggle[]): string | undefined {
-  if (accounts.some((a) => a.enabled)) return undefined
-  const def = accounts.find((a) => a.is_default)
-  return def
-    ? t('controller.projectToggles.claudeFollowDefault', { name: def.name })
-    : t('controller.projectToggles.claudeFollowDefaultNone')
-}
-
-function isDefaultAccount(item: ToggleItem | ClaudeAccountToggle): boolean {
-  return 'is_default' in item && item.is_default
-}
 </script>
 
 <template>
@@ -193,13 +173,6 @@ function isDefaultAccount(item: ToggleItem | ClaudeAccountToggle): boolean {
                 </button>
               </div>
 
-              <p
-                v-if="s.hint"
-                class="px-3 py-2 border-b border-border/60 last:border-b-0 text-meta text-muted-foreground"
-              >
-                {{ s.hint }}
-              </p>
-
               <div
                 v-for="item in s.items"
                 :key="item.id"
@@ -207,9 +180,6 @@ function isDefaultAccount(item: ToggleItem | ClaudeAccountToggle): boolean {
               >
                 <div class="min-w-0 flex-1">
                   <p class="truncate text-sm font-medium">{{ item.name }}</p>
-                  <p v-if="isDefaultAccount(item)" class="truncate text-meta text-muted-foreground">
-                    {{ t('controller.projectToggles.defaultAccount') }}
-                  </p>
                 </div>
                 <button
                   type="button"

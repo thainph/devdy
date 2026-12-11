@@ -434,8 +434,6 @@ async fn check_start(ctx: &HandlerCtx, cmd: &CmdPayload) -> MentionResult {
         None,
         None,
         None,
-        None,
-        None,
     )
     .await
     .map_err(failed)?;

@@ -843,23 +843,20 @@ async fn start_session(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
         .ok_or_else(|| Failure::Failed("need_project".into()))?;
     store::check_project(&ctx.db, &project_id).await.map_err(failed_coded)?;
 
-    let engine = crate::remote::command::engine_hint(cmd.engine.as_deref())?;
     if cmd.draft == Some(true) {
         let target = crate::remote::links::LinkTarget::Slack;
-        let run_id = crate::remote::links::create_linked_draft(ctx, target, id, &project_id, engine)
+        let run_id = crate::remote::links::create_linked_draft(ctx, target, id, &project_id)
             .await
             .map_err(Failure::Failed)?;
         return Ok(Some(run_id));
     }
-    let run_id = crate::remote::handler::create_session_run_for_remote(&ctx.db, &project_id, engine.clone())
+    let run_id = crate::remote::handler::create_session_run_for_remote(&ctx.db, &project_id)
         .await
         .map_err(failed)?;
     let payload = crate::commands::runs::StartRunPayload {
         run_id: run_id.clone(),
-        engine_override: engine,
         permission_mode_override: cmd.permission_mode.clone().filter(|s| !s.trim().is_empty()),
         prompt_override: Some(start_prompt(request, id, &summary.title)),
-        model_override: cmd.model.clone().filter(|s| !s.trim().is_empty()),
         images: Vec::new(),
         override_budget: false,
         append_system_prompt: None,

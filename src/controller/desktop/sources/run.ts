@@ -11,7 +11,7 @@
  */
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { mergeContextModel } from '@/lib/contextLimits'
+import { remoteContextModel } from '@/lib/remoteContextModel'
 import { isUnread } from '@/lib/remoteInbox'
 import { webAllowAlways, wireDecision } from '@/lib/remoteDesktop/runComposer'
 import type { PermissionRequest } from '@/lib/viewTypes'
@@ -27,6 +27,7 @@ import type {
 import type { StreamEntry } from '@/lib/streamEvents'
 import {
   cancelRunCmd,
+  FEATURE_SETTINGS_DRIVEN_RUNS,
   hostHas,
   listProjectFilesCmd,
   newSessionCmd,
@@ -36,6 +37,7 @@ import {
   runSeenCmd,
   sendTurnCmd,
   setRunMetaCmd,
+  setRunModelPinCmd,
 } from '../../protocol'
 import type { PromptIndexKind } from '../../protocol'
 import type { ControllerSession } from '../../session'
@@ -78,7 +80,7 @@ const NO_PROMPTS: PermissionRequest[] = []
 export function createRunSource(
   session: ControllerSession,
   opts: RunSourceOptions,
-): RunSource & WebRunExtras & { markSeen: () => void; dispose: () => void } {
+): RunSource & WebRunExtras & { markSeen: () => void; dispose: () => void; hasSettingsDriven: Readonly<Ref<boolean>> } {
   const { t } = useI18n()
   const store = session.runStore
   const st = store.state
@@ -164,38 +166,49 @@ export function createRunSource(
   }
   watch(() => [info.value, pageVisible.value] as const, markSeen)
 
-  // ── selection (engine / model / permission / account) ──────────────────────
-  // What the user picked here, over what the Host last reported for the run.
+  // ── selection (permission mode; engine/model/account are settings-driven) ──
+  const hasSettingsDriven = computed(() => has(FEATURE_SETTINGS_DRIVEN_RUNS))
+
   const local = ref<Partial<RunSelection>>({})
   watch(runId, () => {
     local.value = {}
+  })
+  const modelPin = computed<string | null>(() => {
+    const id = runId.value
+    const host = id ? (st.metaByRun[id] ?? (st.activeRunId === id ? st.runMeta : {})) : {}
+    return host.modelPin ?? null
   })
   const selection = computed<RunSelection>(() => {
     const id = runId.value
     const host = id ? (st.metaByRun[id] ?? (st.activeRunId === id ? st.runMeta : {})) : {}
     return {
-      engine: local.value.engine ?? host.engine ?? info.value?.engine ?? '',
-      model: local.value.model ?? host.model ?? '',
+      engine: host.engine ?? info.value?.engine ?? '',
+      model: host.model ?? '',
       permissionMode: local.value.permissionMode ?? host.permissionMode ?? '',
-      claudeAccountId: host.claudeAccountId ?? local.value.claudeAccountId ?? '',
+      claudeAccountId: host.claudeAccountId ?? '',
     }
   })
 
   function select(patch: Partial<RunSelection>): void {
     const id = runId.value
-    if ('claudeAccountId' in patch) {
-      // Switching account is real work on the Host (transcript mirroring): send
-      // it and let its `run_meta` decide what landed, as the phone does.
-      if (id) session.send(setRunMetaCmd(id, { claudeAccountId: patch.claudeAccountId ?? '' }))
-      else local.value = { ...local.value, claudeAccountId: patch.claudeAccountId }
+    // Only permissionMode is writable from the web; engine/model/account follow
+    // desktop Settings (or are ignored by older hosts anyway).
+    if ('permissionMode' in patch && patch.permissionMode !== undefined) {
+      local.value = { ...local.value, permissionMode: patch.permissionMode }
+      if (id) session.send(setRunMetaCmd(id, { permissionMode: patch.permissionMode }))
     }
-    const { claudeAccountId: _account, ...rest } = patch
-    if (!Object.keys(rest).length) return
-    local.value = { ...local.value, ...rest }
-    if (id) {
-      const s = selection.value
-      session.send(setRunMetaCmd(id, { engine: s.engine, model: s.model, permissionMode: s.permissionMode }))
-    }
+  }
+
+  function selectModelPin(model: string | null): void {
+    const id = runId.value
+    if (!id) return
+    session.send(setRunModelPinCmd(id, model), (accepted, reason) => {
+      if (!accepted) {
+        st.notice = reason
+          ? session.friendlyNotice(reason)
+          : t('controller.app.hostRejected')
+      }
+    })
   }
 
   // ── sending ─────────────────────────────────────────────────────────────────
@@ -208,8 +221,6 @@ export function createRunSource(
     const s = selection.value
     const input = {
       text: turn.text,
-      engine: s.engine || undefined,
-      model: s.model || undefined,
       permissionMode: s.permissionMode || undefined,
       mentions: turn.mentions,
       attachments: turn.attachments,
@@ -344,7 +355,9 @@ export function createRunSource(
     latestStart: computed(() => view.value?.window?.start ?? null),
     promptIndex: computed(() => (has('prompt_index') ? (view.value?.promptIndex ?? null) : null)),
     contextTokens: computed(() => view.value?.contextTokens ?? 0),
-    contextModel: computed(() => mergeContextModel(view.value?.model ?? null, selection.value.model)),
+    contextModel: computed(() =>
+      remoteContextModel(view.value?.model ?? null, running.value, info.value?.model, modelPin.value, selection.value.model),
+    ),
     rateLimit: computed(() => view.value?.rateLimit ?? null),
     attention: computed(() => (runId.value ? (st.attentionByRun[runId.value] ?? []) : [])),
     slashCommands: computed(() => st.slashCommands.map((c) => c.name)),
@@ -355,6 +368,9 @@ export function createRunSource(
     },
     selection,
     select,
+    modelPin,
+    selectModelPin,
+    hasSettingsDriven,
     accountChoices,
     allowAlways: (req) => webAllowAlways(req, has('remember')),
     send: (turn: RunTurn) => sendTurn({ ...turn, attachments: [] }),

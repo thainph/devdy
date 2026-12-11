@@ -340,11 +340,6 @@ export const useProjectsStore = defineStore('projects', () => {
     await fetchProjects()
   }
 
-  async function setProjectClaudeAccount(project_id: string, account_id: string | null): Promise<void> {
-    await invoke('set_project_claude_account', { projectId: project_id, accountId: account_id })
-    await fetchProjects()
-  }
-
   async function fetchConflicts(): Promise<void> {
     conflicts.value = await invoke<SyncConflict[]>('list_sync_conflicts')
   }
@@ -411,7 +406,7 @@ export const useProjectsStore = defineStore('projects', () => {
     fetchProjects, reorder, detectProjectInfo, addProject, removeProject, updateProject,
     setProjectBoard, listRepos, addRepo, updateRepo, removeRepo,
     getAppliedSkills, applySkill, removeSkillFromProject,
-    setProjectAccount, setProjectGitAccountEnabled, setProjectGitlabAccount, setProjectAwsAccount, setProjectAzureAccount, setProjectCloudAccountEnabled, setProjectClaudeAccount, fetchConflicts, resolveConflict,
+    setProjectAccount, setProjectGitAccountEnabled, setProjectGitlabAccount, setProjectAwsAccount, setProjectAzureAccount, setProjectCloudAccountEnabled, fetchConflicts, resolveConflict,
     openInVscode, openInFolder, openInTerminal,
     getAppliedRules, applyRule, removeRuleFromProject,
     fetchRuleConflicts, resolveRuleConflict, getInstructionWarnings,

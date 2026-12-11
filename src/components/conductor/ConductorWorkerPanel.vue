@@ -86,6 +86,7 @@ const items = computed<ConductorWorkerItem[]>(() =>
       status: w.status,
       engine: w.engine,
       model: w.model,
+      model_pin: w.model_pin ?? null,
       accountLabel: workerAccountLabel(w),
       projectName: projectsStore.projects.find((p) => p.id === w.project_id)?.name ?? '',
       otherProject: !!conductorProjectId.value && w.project_id !== conductorProjectId.value,

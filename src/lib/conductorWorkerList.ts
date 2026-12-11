@@ -12,6 +12,8 @@ export interface ConductorWorkerItem {
   status: string
   engine: string
   model: string | null
+  /** Model pinned for the next turn; null = follow Settings. */
+  model_pin?: string | null
   /** The Claude account's label; '' for none / Codex / not known. */
   accountLabel: string
   /** The project the worker runs in; '' when not known. */
