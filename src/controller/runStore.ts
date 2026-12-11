@@ -1131,6 +1131,17 @@ export function createRunStore(
     if (prev !== next && prev !== null) lastLeftRunId = prev
     if (lastLeftRunId === next) lastLeftRunId = null
     state.activeRunId = next
+    // Rehydrate runMeta for the incoming run so the phone composer and context
+    // meter reflect it immediately (before the first run_meta frame arrives).
+    // Reset to blank when no run is active (new-session composer on the phone).
+    const cached = next !== null ? (state.metaByRun[next] ?? null) : null
+    state.runMeta = {
+      engine: cached?.engine ?? '',
+      model: cached?.model ?? '',
+      permissionMode: cached?.permissionMode ?? '',
+      claudeAccountId: cached?.claudeAccountId ?? '',
+      modelPin: cached?.modelPin ?? null,
+    }
     releaseInactiveRuns()
   }
 

@@ -11,7 +11,7 @@
  */
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { mergeContextModel } from '@/lib/contextLimits'
+import { remoteContextModel } from '@/lib/remoteContextModel'
 import { isUnread } from '@/lib/remoteInbox'
 import { webAllowAlways, wireDecision } from '@/lib/remoteDesktop/runComposer'
 import type { PermissionRequest } from '@/lib/viewTypes'
@@ -355,7 +355,9 @@ export function createRunSource(
     latestStart: computed(() => view.value?.window?.start ?? null),
     promptIndex: computed(() => (has('prompt_index') ? (view.value?.promptIndex ?? null) : null)),
     contextTokens: computed(() => view.value?.contextTokens ?? 0),
-    contextModel: computed(() => mergeContextModel(view.value?.model ?? null, modelPin.value || selection.value.model)),
+    contextModel: computed(() =>
+      remoteContextModel(view.value?.model ?? null, running.value, info.value?.model, modelPin.value, selection.value.model),
+    ),
     rateLimit: computed(() => view.value?.rateLimit ?? null),
     attention: computed(() => (runId.value ? (st.attentionByRun[runId.value] ?? []) : [])),
     slashCommands: computed(() => st.slashCommands.map((c) => c.name)),

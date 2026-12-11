@@ -584,6 +584,7 @@ onUnmounted(() => {
       :running="running"
       :sending="sending"
       :disabled="!isActive"
+      :run-id="runId"
       :draft-key="runKey"
       :outbox-entries="outboxEntries"
       :has-handoff="hasHandoff"

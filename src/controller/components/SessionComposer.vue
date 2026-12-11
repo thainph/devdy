@@ -73,6 +73,10 @@ const props = withDefaults(
     outboxEntries?: OutboxEntry[]
     /** Whether the Host supports cross-engine handoff (FEATURE_HANDOFF). */
     hasHandoff?: boolean
+    /** The run this composer is bound to.  When null (new-session composer
+     * before the Host has created the run) the model-pin picker is hidden:
+     * there is nothing to pin to yet, and a silent no-op is confusing. */
+    runId?: string | null
     /** Where the unsent text is kept on this device (per run), so a page
      * reload does not lose it; null keeps it in memory only. */
     draftKey?: string | null
@@ -96,6 +100,7 @@ const props = withDefaults(
     draftKey: null,
     outboxEntries: () => [],
     hasHandoff: false,
+    runId: null,
     viewportHeight: null,
     keyboardOpen: false,
   },
@@ -1139,8 +1144,8 @@ defineExpose({ insertText })
         :aria-label="t('controller.composer.runSettings')"
         @keydown.esc.stop="settingsOpen = false"
       >
-        <!-- Model pin (settings-driven hosts) -->
-        <div v-if="hasSettingsDriven" class="space-y-1.5">
+        <!-- Model pin (settings-driven hosts, and only while a run is open). -->
+        <div v-if="hasSettingsDriven && runId" class="space-y-1.5">
           <p class="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
             {{ t('controller.composer.modelSetting') }}
           </p>

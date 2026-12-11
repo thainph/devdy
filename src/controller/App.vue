@@ -15,7 +15,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useMarkdown } from '@/lib/markdown'
-import { mergeContextModel } from '@/lib/contextLimits'
+import { remoteContextModel } from '@/lib/remoteContextModel'
 import LinkEntryView from './components/LinkEntryView.vue'
 import OtpEntryView from './components/OtpEntryView.vue'
 import SessionView from './components/SessionView.vue'
@@ -1124,7 +1124,13 @@ const contextTokens = computed(() => runView.value?.contextTokens ?? 0)
 // `system.init` drops the `[1m]` suffix; re-attach it from the mirrored composer
 // selection so 1M runs resolve to the 1M context limit rather than 200K.
 const contextModel = computed(() =>
-  mergeContextModel(runView.value?.model ?? null, store.state.runMeta.modelPin || store.state.runMeta.model),
+  remoteContextModel(
+    runView.value?.model ?? null,
+    running.value,
+    runInfo.value?.model,
+    store.state.runMeta.modelPin,
+    store.state.runMeta.model,
+  ),
 )
 
 // C5: Background Processes state.
