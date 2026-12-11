@@ -1956,6 +1956,7 @@ watch(shellShown, (shown) => {
     :model-pin="store.state.runMeta.modelPin"
     :has-settings-driven="hasSettingsDriven"
     :effective-engine="store.state.runMeta.engine || 'claude'"
+    :discovered-models="store.state.discoveredModels"
     :permission-mode="permissionMode"
     :sending="sending"
     :context-tokens="contextTokens"

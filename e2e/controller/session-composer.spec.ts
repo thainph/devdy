@@ -160,43 +160,47 @@ test.describe('composer: Slack / note / todo picker', () => {
   })
 })
 
-test.describe('composer: engine switch', () => {
+test.describe('composer: model pin (settings-driven)', () => {
   const BETA = RUN.replace('run/run-alpha', 'run/run-beta')
-  async function pickModel(page: Page, run: ReturnType<typeof pane>, model: string): Promise<void> {
+
+  test('model picker on a Codex run shows only Codex models; selecting one pins it', async ({ page }) => {
+    await prepare(page, { token: true })
+    await page.goto(BETA)
+    const run = pane(page)
+    await expect(run.getByText('Pagination is in').first()).toBeVisible()
+    // Open the model picker
     await run.getByRole('button', { name: /Run options/ }).click()
     await page.getByRole('dialog', { name: 'Run options' }).getByRole('button', { name: /gpt-5\.5|Default/ }).first().click()
-    await page.getByRole('option', { name: new RegExp(model.replace(/[.[\]]/g, '\\$&')) }).first().click()
-  }
-
-  test('another engine mid-conversation asks; Continue hands the run over', async ({ page }) => {
-    await prepare(page, { token: true })
-    await page.goto(BETA)
-    const run = pane(page)
-    await expect(run.getByText('Pagination is in').first()).toBeVisible()
-    await pickModel(page, run, 'claude-opus-5-5')
-    const dialog = page.getByRole('dialog').filter({ hasText: 'Switch to' })
-    await expect(dialog).toContainText('claude')
-    await expect(dialog).toContainText('codex')
-    await dialog.getByRole('button', { name: 'Continue the current session' }).click()
+    // Only Codex models in the dropdown — no Claude models
+    await expect(page.getByRole('option', { name: /gpt-5\.3-codex/ })).toBeVisible()
+    await expect(page.getByRole('option', { name: /claude-opus/ })).not.toBeVisible()
+    // Picking a Codex model pins it via set_run_model_pin — no engine-switch dialog
+    await page.getByRole('option', { name: /gpt-5\.3-codex/ }).click()
     await expect
-      .poll(async () => (await sent(page)).find((c) => c.action === 'handoff_run'))
-      .toMatchObject({ run_id: 'run-beta', engine: 'claude', model: 'claude-opus-5-5' })
-    const seed = (await sent(page)).find((c) => c.action === 'handoff_run')?.text as string
-    expect(seed).toContain('{path}')
-    // The new run opens in the pane.
-    await expect(page).toHaveURL(/run-gamma/)
+      .poll(async () => (await sent(page)).find((c) => c.action === 'set_run_model_pin'))
+      .toMatchObject({ run_id: 'run-beta', model: 'gpt-5.3-codex' })
+    await expect(page.getByRole('dialog').filter({ hasText: 'Switch to' })).not.toBeVisible()
   })
 
-  test('Start a new session: a fresh composer on the picked engine', async ({ page }) => {
+  test('model picker on a Claude run shows only Claude models; selecting one pins it', async ({ page }) => {
+    // Use run-beta but emit a run_meta with engine=claude to test the Claude picker.
     await prepare(page, { token: true })
     await page.goto(BETA)
     const run = pane(page)
     await expect(run.getByText('Pagination is in').first()).toBeVisible()
-    await pickModel(page, run, 'claude-opus-5-5')
-    await page.getByRole('dialog').filter({ hasText: 'Switch to' }).getByRole('button', { name: 'Start a new session' }).click()
-    await expect(run.locator('.run-composer textarea')).toBeFocused()
-    await expect(run.getByRole('button', { name: /Run options — using Claude/ })).toBeVisible()
-    expect((await sent(page)).some((c) => c.action === 'handoff_run')).toBe(false)
+    // Push a run_meta that switches the engine to Claude
+    await emit(page, { kind: 'run_meta', run_id: 'run-beta', engine: 'claude', model: 'claude-sonnet-4-6', model_pin: '' })
+    // Open the model picker
+    await run.getByRole('button', { name: /Run options/ }).click()
+    await page.getByRole('dialog', { name: 'Run options' }).getByRole('button', { name: /claude-sonnet-4-6|Default/ }).first().click()
+    // Only Claude models — no Codex models
+    await expect(page.getByRole('option', { name: 'claude-opus-5-5' }).first()).toBeVisible()
+    await expect(page.getByRole('option', { name: 'gpt-5.3-codex' })).not.toBeVisible()
+    // Picking pins it via set_run_model_pin
+    await page.getByRole('option', { name: 'claude-opus-5-5' }).first().click()
+    await expect
+      .poll(async () => (await sent(page)).find((c) => c.action === 'set_run_model_pin'))
+      .toMatchObject({ run_id: 'run-beta', model: 'claude-opus-5-5' })
   })
 })
 

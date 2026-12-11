@@ -21,7 +21,8 @@
     "linked_sessions",
     "run_links",
     "file_upload",
-    "tool_result"
+    "tool_result",
+    "settings_driven_runs"
   ],
   "otp": "123456",
   "onAuth": [
@@ -375,7 +376,8 @@
         "run_id": "run-alpha",
         "engine": "claude",
         "model": "sonnet",
-        "permission_mode": "default"
+        "permission_mode": "default",
+        "model_pin": ""
       },
       {
         "kind": "history",
@@ -471,7 +473,8 @@
         "run_id": "run-beta",
         "engine": "codex",
         "model": "gpt-5.5",
-        "permission_mode": "default"
+        "permission_mode": "default",
+        "model_pin": ""
       },
       {
         "kind": "history",

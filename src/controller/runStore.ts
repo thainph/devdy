@@ -602,26 +602,29 @@ export function createRunStore(
         state.filesByRun[payload.run_id] = payload.files
         break
       case 'run_meta':
-        // Mirror the Host's live selection. Only overwrite a field the Host
-        // actually sent (null = "no opinion") so a partial push can't blank the
-        // others.
-        if (payload.engine != null) state.runMeta.engine = payload.engine
-        if (payload.model != null) state.runMeta.model = payload.model
-        if (payload.permission_mode != null) state.runMeta.permissionMode = payload.permission_mode
-        // '' is a real value here (the global ~/.claude), so only `null` — "not
-        // reported" — leaves the current selection alone.
-        if (payload.claude_account_id != null)
-          state.runMeta.claudeAccountId = payload.claude_account_id
-        // model_pin: '' = no pin; null = Host did not report (leave alone).
-        if (payload.model_pin != null) state.runMeta.modelPin = payload.model_pin || null
+        // Always record per-run metadata so any pane can read it.
         {
           const m = { ...state.metaByRun[payload.run_id] }
           if (payload.engine != null) m.engine = payload.engine
           if (payload.model != null) m.model = payload.model
           if (payload.permission_mode != null) m.permissionMode = payload.permission_mode
+          // '' is a real value here (the global ~/.claude), so only `null` — "not
+          // reported" — leaves the current selection alone.
           if (payload.claude_account_id != null) m.claudeAccountId = payload.claude_account_id
+          // model_pin: '' = no pin; null = Host did not report (leave alone).
           if (payload.model_pin != null) m.modelPin = payload.model_pin || null
           state.metaByRun[payload.run_id] = m
+        }
+        // Only mirror into the global `runMeta` when this frame is for the
+        // active run (or there is no active run yet); a background-run frame
+        // must never clobber the active run's selection.
+        if (!state.activeRunId || payload.run_id === state.activeRunId) {
+          if (payload.engine != null) state.runMeta.engine = payload.engine
+          if (payload.model != null) state.runMeta.model = payload.model
+          if (payload.permission_mode != null) state.runMeta.permissionMode = payload.permission_mode
+          if (payload.claude_account_id != null)
+            state.runMeta.claudeAccountId = payload.claude_account_id
+          if (payload.model_pin != null) state.runMeta.modelPin = payload.model_pin || null
         }
         break
       case 'plan_usage':

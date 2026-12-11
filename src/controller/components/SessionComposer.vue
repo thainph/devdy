@@ -33,6 +33,7 @@ import {
   effectiveModelOptions,
   PERMISSION_MODE_OPTIONS,
 } from '@/lib/engineOptions'
+import type { FetchedModel } from '@/lib/engineOptions'
 import type { CmdAttachment, SavedPromptInfo, SlashCommand } from '../protocol'
 import { promptLabel } from '@/lib/savedPrompts'
 
@@ -58,8 +59,10 @@ const props = withDefaults(
     modelPin?: string | null
     /** Whether the Host supports settings-driven runs (model-pin UI). */
     hasSettingsDriven?: boolean
-    /** The engine the run is currently on (from runMeta), used for handoff direction. */
+    /** The engine the run is currently on (from runMeta), used for model picker and handoff direction. */
     effectiveEngine?: string
+    /** Discovered models pushed by the Host (for the model-pin picker). */
+    discoveredModels?: { codex: FetchedModel[] }
     /** True while the bound run is executing (drives Send vs Run + Cancel). */
     running?: boolean
     /** True while a turn is being sent (disables the primary button). */
@@ -86,6 +89,7 @@ const props = withDefaults(
     modelPin: null,
     hasSettingsDriven: false,
     effectiveEngine: 'claude',
+    discoveredModels: () => ({ codex: [] }),
     running: false,
     sending: false,
     disabled: false,
@@ -173,9 +177,9 @@ onUnmounted(() => { if (attachErrorTimer !== null) clearTimeout(attachErrorTimer
 
 // ── model pin options (settings-driven) ───────────────────────────────────
 // When the host supports settings-driven runs, show a filtered model picker
-// for the pin instead of the full combined list.
+// for the current engine instead of the full combined list.
 const claudeModelOptions = computed(() =>
-  effectiveModelOptions('claude', { codex: [] }),
+  effectiveModelOptions(props.effectiveEngine || 'claude', props.discoveredModels ?? { codex: [] }),
 )
 
 // ── run-settings popover ──────────────────────────────────────────────────
@@ -302,7 +306,7 @@ const settingsBadge = computed(() => {
     : null
   return [
     pinLabel ? `📌 ${pinLabel}` : t('controller.composer.modelDefault'),
-    props.permissionMode ? perm?.label ?? props.permissionMode : null,
+    props.permissionMode ? (perm?.label ?? props.permissionMode) : null,
   ].filter(Boolean).join(' · ')
 })
 

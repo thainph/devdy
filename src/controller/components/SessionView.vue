@@ -22,6 +22,7 @@ import SessionTitle from './SessionTitle.vue'
 import { useConductorWorkers } from '../composables/useConductorWorkers'
 import { sessionStatusKind, sessionSubtitle } from '@/lib/controllerSessionStatus'
 import { effectiveModelOptions } from '@/lib/engineOptions'
+import type { FetchedModel } from '@/lib/engineOptions'
 import ConnectionBadge from './ConnectionBadge.vue'
 import ControllerHeader from './ControllerHeader.vue'
 import ControllerPermissionPrompt from './ControllerPermissionPrompt.vue'
@@ -75,8 +76,10 @@ const props = defineProps<{
   modelPin?: string | null
   /** Whether the Host supports settings-driven runs (model-pin UI). */
   hasSettingsDriven?: boolean
-  /** The engine the run is on (from runMeta), for handoff direction. */
+  /** The engine the run is on (from runMeta), for handoff direction and model lookup. */
   effectiveEngine?: string
+  /** Discovered models pushed by the Host (for the model-pin picker and label). */
+  discoveredModels?: { codex: FetchedModel[] }
   sending: boolean
   /** Context-window occupancy (tokens) for the usage bar. */
   contextTokens: number
@@ -166,7 +169,8 @@ const statusKind = computed(() =>
 const modelLabel = computed(() => {
   const id = props.modelPin || props.contextModel || ''
   if (!id) return ''
-  return effectiveModelOptions('claude', { codex: [] }).find((o) => o.value === id)?.label ?? id
+  const opts = effectiveModelOptions(props.effectiveEngine || 'claude', props.discoveredModels ?? { codex: [] })
+  return opts.find((o) => o.value === id)?.label ?? id
 })
 const subtitle = computed(() =>
   sessionSubtitle(props.runInfo?.id === props.runId ? props.runInfo?.project_name : null, modelLabel.value),
@@ -575,6 +579,7 @@ onUnmounted(() => {
       :model-pin="modelPin"
       :has-settings-driven="hasSettingsDriven"
       :effective-engine="effectiveEngine"
+      :discovered-models="discoveredModels"
       :permission-mode="permissionMode"
       :running="running"
       :sending="sending"
