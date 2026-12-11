@@ -24,6 +24,7 @@ import { useUILayoutStore } from '@/stores/uiLayout'
 import { IS_MAC, registerMenuAction } from '@/lib/appMenu'
 import { invoke } from '@/lib/tauri'
 import { useScrollJumpDiag } from '@/composables/useScrollJumpDiag'
+import { useFollowAfterSend } from '@/composables/useFollowAfterSend'
 import { useRunTranscript, TRANSCRIPT_PAGE_STEP } from '@/composables/useRunTranscript'
 import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -575,6 +576,7 @@ const permissionMode = ref('')
 const convRef = ref<InstanceType<typeof RunConversation> | null>(null)
 const historyRailRef = ref<InstanceType<typeof RunHistoryRail> | null>(null)
 const convEl = computed(() => convRef.value?.el ?? null)
+const follow = useFollowAfterSend(convEl)
 // Temporary: logs the transcript jumping to the top on its own (see the composable).
 useScrollJumpDiag({
   scrollers: () => [convEl.value],
@@ -1401,10 +1403,13 @@ const sourceText = computed(() => (tHasStream.value ? entriesToPlainText(tEntrie
 // Pre-stream logs render as Markdown.
 const legacyHtml = computed(() => (tHasStream.value ? '' : renderText(tLegacyText.value)))
 
-// The output never scrolls on its own: no following the stream, no restoring a
-// reading position, no re-anchoring on resize. Each of those fought the reader
-// one way or another. It moves only when the reader asks (the "latest" button,
-// sending a message, the prompt navigator) and once when a run is opened.
+// Scroll behaviour: the output follows (stays pinned to the bottom) only while
+// the user is in "follow mode" — enabled by sending a message or clicking the
+// jump-to-latest button, disabled the moment the user scrolls up.  Switching
+// to a different run resets follow to off.  A run ending does NOT stop follow,
+// so the last streamed output stays readable without an extra click.
+// Opening a run defaults to off; the user opts in by sending or clicking latest.
+// See useFollowAfterSend (composable) + followScroll.ts (pure state machine).
 const SCROLL_PIN_THRESHOLD = 80 // px from the bottom counted as "at bottom"
 
 function isNearBottom(el: HTMLElement) {
@@ -1571,6 +1576,7 @@ function goToTurn(entryIndex: number, smooth = false) {
 // rapid presses stay snappy.
 async function jumpToSessionTurn(seq: number, smooth = false) {
   if (seq < 0 || seq >= navTurns.value.length) return
+  follow.onUserScrollUp() // navigating to a specific prompt ends follow
 
   // Already in the loaded window → just scroll, no reload.
   const localIfLoaded = seq - loadedTurnOffset.value
@@ -1843,9 +1849,11 @@ async function scrollToLatest() {
     if (currentRunId.value !== runId) return
   }
   scrollOutputToBottom()
+  follow.onLatestClick()
 }
 
 function onConvScroll() {
+  follow.onScroll()
   // The floating translate button is anchored to a viewport rect that scrolling
   // invalidates — hide it (the popover, once open, dismisses on its own).
   clearTranslateTrigger()
@@ -1944,6 +1952,7 @@ watch([currentRunId, transcriptRef], ([id, tr]) => {
   })
 })
 watch(currentRunId, (id) => {
+  follow.onSwitchRun()
   scrollActiveSessionIntoView()
   closeRunSettingsMenu()
   clearTranslateTrigger()
@@ -3241,7 +3250,8 @@ async function handleSendFollowUp() {
     const tr = transcriptRef.value?.runId === id ? transcriptRef.value : null
     if (tr?.hasNewer.value) await tr.openLatest({ quiet: true })
     tr?.echoUser(prompt, images)
-    scrollOutputToBottom() // once, to show the message just sent
+    scrollOutputToBottom() // show the echo immediately
+    follow.onSend() // keep following as the reply streams in
 
     // A worker with no explicit pick keeps its own model (spawn pick or one set
     // from the worker panel), like a conductor follow-up does.
