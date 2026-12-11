@@ -86,8 +86,7 @@ const GAP = 4
 const MORE_W = 52
 /** The split toggle (Button icon-sm, 28px) and the gap before it. */
 const CONTROLS_W = 28 + GAP
-/** A pinned tab, and the divider after the pinned group. */
-const PIN_W = 40
+/** The divider after the pinned group. */
 const PIN_SEP_W = 1
 
 const wrapRef = ref<HTMLElement | null>(null)
@@ -105,34 +104,32 @@ watch(wrapRef, (el, old) => {
   if (el) resize?.observe(el)
 })
 
-/** Pinned tabs (always shown, icon-only) lead the strip; only the rest overflow. */
+/** Pinned tabs (always shown, sized like the rest) lead the strip; only the rest overflow. */
 const pinnedCount = computed(() => props.entries.filter((e) => e.pinned).length)
 
 const layout = computed(() => {
   const all = props.entries
   const np = pinnedCount.value
-  const rest = all.slice(np)
-  // The focused tab first, then the other half's tab in split view.
-  const keep = [rest.findIndex(isActive), ...rest.map((e, i) => (isVisible(e) ? i : -1))].filter((i) => i >= 0)
-  const pinnedW = np ? np * (PIN_W + GAP) + PIN_SEP_W + GAP : 0
-  const l = tabStripLayout(
-    rest.map(() => 1),
-    avail.value > 0 ? Math.max(1, avail.value - CONTROLS_W - pinnedW) : 0,
+  // Pinned tabs are kept first, then the focused tab, then the other half's
+  // tab in split view.
+  const keep = [
+    ...all.slice(0, np).map((_, i) => i),
+    all.findIndex(isActive),
+    ...all.map((e, i) => (isVisible(e) ? i : -1)),
+  ].filter((i) => i >= 0)
+  const sepW = np ? PIN_SEP_W + GAP : 0
+  return tabStripLayout(
+    all.map(() => 1),
+    avail.value > 0 ? Math.max(1, avail.value - CONTROLS_W - sepW) : 0,
     keep,
     { min: TAB_MIN, max: TAB_MAX, gap: GAP, more: MORE_W },
   )
-  return {
-    shown: [...all.slice(0, np).map((_, i) => i), ...l.shown.map((i) => i + np)],
-    hidden: l.hidden.map((i) => i + np),
-    width: l.width,
-  }
 })
 
 const shownTabs = computed(() => layout.value.shown.map((i) => props.entries[i]).filter(Boolean))
 const hiddenCount = computed(() => layout.value.hidden.length)
 
 const tabWidth = computed(() => ({ width: `${layout.value.width}px` }))
-const pinWidth = { width: `${PIN_W}px` }
 
 // --- Drag & drop reorder ---------------------------------------------------
 // The tab strip is a single-row case of the shared sortable; the whole tab is
@@ -177,7 +174,7 @@ function onTabClick(e: TabEntry) {
         :color="colors[tabEntryKey(tab)] ?? null"
         :look="dragFrom === index ? 'active' : lookOf(tab)"
         :class="dragFrom === index ? 'shadow-md !cursor-grabbing' : ''"
-        :style="[tab.pinned ? pinWidth : tabWidth, tabStyle(index)]"
+        :style="[tabWidth, tabStyle(index)]"
         :title="`${labelOf(tab)} — ${t('misc.tabs.dragToReorder')}`"
         @pointerdown="startDrag(index, $event)"
         @click="onTabClick(tab)"

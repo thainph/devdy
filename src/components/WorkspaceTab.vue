@@ -1,11 +1,12 @@
 <script setup lang="ts">
 // One tab of the main window's strip (components/WorkspaceTabs): a project
 // (live status dot + pending-permission count), a page or a surface. Clicks
-// and drags are wired by the strip on this button. A pinned tab is icon-only
-// (the status dot moves to its corner); a coloured one is tinted.
+// and drags are wired by the strip on this button. A pinned tab looks like any
+// other (it only keeps its place) with a pin where the close button would be;
+// a coloured one is tinted.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { FolderOpen, X } from 'lucide-vue-next'
+import { FolderOpen, Pin, X } from 'lucide-vue-next'
 import type { TabColor, TabEntry } from '@/stores/workspaceTabs'
 import { entryIcon, TAB_TINTS } from '@/lib/tabMeta'
 
@@ -47,8 +48,7 @@ function onClose(ev: MouseEvent) {
     :class="[
       // Every tab is a visible chip (faint fill + hairline) so its edges show
       // without hovering; the focused one lifts to a card like a split half.
-      'h-7',
-      pinned ? 'justify-center px-0' : 'pl-3 pr-2',
+      'h-7 pl-3 pr-2',
       look === 'active'
         ? 'bg-background text-foreground shadow-[0_0_0_var(--hairline)_hsl(var(--border)),0_1px_3px_rgb(0_0_0/0.1)]'
         : look === 'visible'
@@ -62,8 +62,8 @@ function onClose(ev: MouseEvent) {
     :style="tint"
   >
     <template v-if="tab.type === 'project'">
-      <!-- status dot: running / awaiting permission (a pinned tab's sits in its corner) -->
-      <span class="flex shrink-0" :class="pinned ? 'absolute right-1 top-1 h-1.5 w-1.5' : 'relative h-2 w-2'">
+      <!-- status dot: running / awaiting permission -->
+      <span class="relative flex h-2 w-2 shrink-0">
         <span
           v-if="running"
           class="absolute inline-flex h-full w-full rounded-full bg-primary opacity-60 animate-ping motion-reduce:animate-none"
@@ -77,17 +77,20 @@ function onClose(ev: MouseEvent) {
     </template>
     <component :is="entryIcon(tab)" v-else class="h-[13px] w-[13px] shrink-0 opacity-70" :stroke-width="1.75" />
 
-    <span v-if="!pinned" class="min-w-0 flex-1 truncate text-left">{{ label }}</span>
+    <span class="min-w-0 flex-1 truncate text-left">{{ label }}</span>
 
     <!-- pending-permission badge (summed across the project's runs) -->
     <span
-      v-if="!pinned && tab.type === 'project' && (pending ?? 0) > 0"
+      v-if="tab.type === 'project' && (pending ?? 0) > 0"
       class="flex h-4 min-w-[16px] items-center justify-center rounded-full bg-warning px-1 text-2xs font-medium text-warning-foreground leading-none shrink-0"
     >{{ pending }}</span>
 
-    <!-- close (a pinned tab closes from its right-click menu) -->
+    <!-- a pinned tab closes from its right-click menu -->
+    <span v-if="pinned" class="flex h-4 w-4 items-center justify-center shrink-0 opacity-50" aria-hidden="true">
+      <Pin class="h-3 w-3" :stroke-width="1.75" />
+    </span>
     <span
-      v-if="!pinned"
+      v-else
       class="flex h-4 w-4 items-center justify-center rounded shrink-0 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 hover:bg-foreground/10 transition-opacity"
       :class="{ 'opacity-60': look === 'active' }"
       role="button"
