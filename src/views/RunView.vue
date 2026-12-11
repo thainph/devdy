@@ -56,7 +56,7 @@ import { findRepoBySlug, parseIssueOrPrUrl, repoSlug } from '@/lib/issueRefUrl'
 import type { RunHistoryRowView } from '@/components/run/types'
 import BudgetBadge from '@/components/BudgetBadge.vue'
 import RunAttentionBanner from '@/components/RunAttentionBanner.vue'
-import { mergeContextModel } from '@/lib/contextLimits'
+import { mergeContextModel, selectContextModel } from '@/lib/contextLimits'
 import { settingsModelForEngine } from '@/lib/runSettings'
 import {
   formatRunTimestamp,
@@ -472,9 +472,6 @@ const fetchError = ref<string | null>(null)
 const needsLinkedIssue = ref(false)
 const linkedIssueInput = ref('')
 
-// Pending model pin: the user picked a model before the run was created.
-// Applied via setRunModelPin immediately after createSessionRun.
-const pendingModelPin = ref<string | null>(null)
 // Engine comes from the loaded run; falls back to the global settings default.
 const effectiveEngine = computed(() =>
   currentRun.value?.engine || appSettings.settings?.default_engine || 'claude',
@@ -533,19 +530,21 @@ const modelOptions = computed(() => {
     ...opts.filter(o => o.value !== ''),
   ]
 })
-const pendingEngineModel = ref<string | null>(null)
-function onModelSelect(value: string) {
-  const pin = value || null
-  if (!currentRun.value) {
-    // No run yet — store the pending pick; it's applied right after createSessionRun.
-    pendingModelPin.value = pin
-    return
-  }
-  const id = currentRun.value.id
-  runsStore.setRunModelPin(id, pin).catch((e: unknown) => {
+async function onModelSelect(value: string) {
+  const id = currentRun.value?.id
+  if (!id) return // picker is disabled when there's no run; guard anyway
+  try {
+    await runsStore.setRunModelPin(id, value || null)
+  } catch (e) {
     toast.error(String(e))
-  })
+  }
 }
+// The model picker should only be active when the current run exists in the store
+// (i.e. createSessionRun has completed). Avoids a race where the user picks a model
+// before the backend has persisted the row.
+const modelPickerDisabled = computed(() =>
+  !currentRun.value || !runsStore.runs.some((r) => r.id === currentRunId.value),
+)
 const permissionMode = ref('')
 
 // ── Run selectors: two levels only — global default, or per-session ────────
@@ -629,18 +628,14 @@ watch(
       const m = e.payload
       applyingRemoteMeta = true
       // Model-pin change: backend sends { engine, model, model_pin }.
+      // Only update model_pin — run.model is set by system.init in the transcript,
+      // not by the meta event (which only reflects the *next* turn's intent).
       if (typeof m.model_pin === 'string') {
         const pin = m.model_pin || null
         const run = runsStore.runs.find(r => r.id === id)
-        if (run) {
-          run.model_pin = pin
-          if (m.model) run.model = m.model
-        }
+        if (run) run.model_pin = pin
         const cached = runsStore.runMeta.get(id)
-        if (cached) {
-          cached.model_pin = pin
-          if (m.model) cached.model = m.model
-        }
+        if (cached) cached.model_pin = pin
       }
       // Permission-mode change: backend sends { permission_mode } only.
       if (typeof m.permission_mode === 'string') permissionMode.value = m.permission_mode
@@ -824,7 +819,7 @@ const contextModel = computed(() =>
   // so 1M-context runs resolve to 1M rather than 200K.
   mergeContextModel(
     tMeta.value?.model ?? currentRun.value?.engine ?? null,
-    pinnedModel.value || globalDefaultModel.value,
+    selectContextModel(currentStatus.value, currentRun.value?.model, pinnedModel.value, globalDefaultModel.value),
   ),
 )
 // Model shown on the composer's run-settings badge: the live model when known,
@@ -1936,6 +1931,9 @@ watch(currentRunId, (id) => {
   closeRunSettingsMenu()
   clearTranslateTrigger()
   closeTranslate()
+  // Refresh the run's persisted metadata (including model_pin) so the badge and
+  // model picker never show stale data from a previous session or remote change.
+  if (id) void runsStore.refreshMeta(projectId.value)
   // Keep the URL in sync with the selected run. Selecting a run from the History
   // list sets `currentRunId` locally but the route would otherwise stay at
   // `/projects/:projectId` with no runId — so a reload/remount (app backgrounding
@@ -2275,11 +2273,6 @@ async function createSessionWithEngine() {
   creatingSession.value = true
   try {
     const run = await runsStore.createSessionRun(projectId.value)
-    // Apply a pending model pin immediately (user picked a model before the run existed).
-    if (pendingModelPin.value) {
-      void runsStore.setRunModelPin(run.id, pendingModelPin.value)
-      pendingModelPin.value = null
-    }
     await runsStore.fetchRuns(projectId.value)
     await loadRunLog(run.id)
     focusComposer()
@@ -2348,17 +2341,18 @@ async function launchConductor(
 // ── Cross-engine handoff (Claude ↔ Codex) ────────────────────────────────
 const handoffTarget = ref<string | null>(null)
 const handingOff = ref(false)
-const startingEngineSession = ref(false)
-const engineSwitchBusy = computed(() => handingOff.value || startingEngineSession.value)
+// The engine to hand off to: shown only when the run has a conversation (started).
+const handoffEngine = computed(() => {
+  if (!currentRun.value || currentStatus.value === 'fetched') return null
+  return currentRun.value.engine === 'codex' ? 'claude' : 'codex'
+})
 
-// Dismiss the handoff prompt without switching (also drops any pending model).
 function closeHandoffDialog() {
   handoffTarget.value = null
-  pendingEngineModel.value = null
 }
 
 async function doHandoff(targetEngine: string) {
-  if (!currentRunId.value || engineSwitchBusy.value) return
+  if (!currentRunId.value || handingOff.value) return
   handingOff.value = true
   const sourceId = currentRunId.value
   const sourceEngine = currentRun.value?.engine || 'claude'
@@ -2373,10 +2367,6 @@ async function doHandoff(targetEngine: string) {
     if (override === null) return // over budget on the target engine — abort handoff start
     const { run, context_path } = await runsStore.createHandoffRun(sourceId, targetEngine, transcript)
     await runsStore.fetchRuns(projectId.value) // surface the new run in the sidebar
-    // Apply a pending model pin on the new engine's run if the user pre-selected one.
-    if (pendingEngineModel.value) {
-      void runsStore.setRunModelPin(run.id, pendingEngineModel.value)
-    }
     const seed = t('run.handoffSeed', { engine: sourceEngine, path: context_path })
     await launchConductor(run.id, seed, [], override)
   } catch (e) {
@@ -2384,19 +2374,6 @@ async function doHandoff(targetEngine: string) {
   } finally {
     handingOff.value = false
     handoffTarget.value = null
-    pendingEngineModel.value = null
-  }
-}
-
-async function startNewEngineSession(_targetEngine: string) {
-  if (engineSwitchBusy.value) return
-  startingEngineSession.value = true
-  try {
-    handoffTarget.value = null
-    await createSessionWithEngine()
-  } finally {
-    startingEngineSession.value = false
-    pendingEngineModel.value = null
   }
 }
 
@@ -3622,7 +3599,6 @@ async function handleToggleProtect(run: RunRecord) {
 function clearActiveRunState() {
   if (currentRunId.value) live.discard(currentRunId.value)
   currentRunId.value = null
-  pendingModelPin.value = null
   inputContent.value = ''
   inputContentRunId.value = null
   inputContentError.value = null
@@ -4209,6 +4185,8 @@ function handleRefInput(val: string) {
           :model="pinnedModel || ''"
           :model-options="modelOptions"
           :model-pinned="!!pinnedModel"
+          :model-disabled="modelPickerDisabled"
+          :other-engine="handoffEngine"
           :show-account-select="false"
           :account="''"
           :account-options="[]"
@@ -4227,6 +4205,7 @@ function handleRefInput(val: string) {
           @close-settings="closeRunSettingsMenu"
           @select-model="onModelSelect"
           @open-settings="openAppSettings()"
+          @switch-engine="handoffTarget = handoffEngine; closeRunSettingsMenu()"
           @cancel="handleCancel"
           @primary="handlePrimaryAction"
         >
@@ -4292,11 +4271,11 @@ function handleRefInput(val: string) {
       @applied="onWorkerSettingsApplied"
     />
 
-    <!-- Engine-switch dialog: new session vs. continue (carry context) -->
+    <!-- Engine-switch dialog: carry context to the other engine -->
     <Modal
       :open="!!handoffTarget"
       size="sm"
-      :closable="!engineSwitchBusy"
+      :closable="!handingOff"
       @close="closeHandoffDialog"
     >
       <template #header>
@@ -4310,22 +4289,20 @@ function handleRefInput(val: string) {
         <p>
           {{ t('run.handoffIntro') }}
           <span class="font-mono">{{ currentRun?.engine || t('run.currentEngine') }}</span>.
-          {{ t('run.handoffQuestion') }}
+          {{ t('run.handoffQuestion', { engine: handoffTarget }) }}
         </p>
         <ul class="list-disc pl-4 text-subtle-foreground space-y-0.5">
           <li>{{ t('run.handoffContinueBullet', { engine: handoffTarget }) }}</li>
-          <li>{{ t('run.handoffNewBullet') }}</li>
         </ul>
       </div>
 
       <template #footer>
-        <Button variant="outline" :disabled="engineSwitchBusy" @click="startNewEngineSession(handoffTarget!)">
-          <RotateCcw v-if="startingEngineSession" class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
-          {{ startingEngineSession ? t('run.creating') : t('run.startNewSession') }}
+        <Button variant="outline" :disabled="handingOff" @click="closeHandoffDialog">
+          {{ t('common.cancel') }}
         </Button>
-        <Button :disabled="engineSwitchBusy" @click="doHandoff(handoffTarget!)">
+        <Button :disabled="handingOff" @click="doHandoff(handoffTarget!)">
           <RotateCcw v-if="handingOff" class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
-          {{ handingOff ? t('run.loadingContext') : t('run.continueCurrentSession') }}
+          {{ handingOff ? t('run.loadingContext') : t('run.continueCurrentSession', { engine: handoffTarget }) }}
         </Button>
       </template>
     </Modal>

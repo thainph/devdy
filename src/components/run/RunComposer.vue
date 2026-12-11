@@ -8,7 +8,7 @@
 import { ref, type Component } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  ChevronDown, FileText, FolderClosed, Maximize2, Minimize2, Paperclip, Pin, Play, Send,
+  ArrowLeftRight, ChevronDown, FileText, FolderClosed, Maximize2, Minimize2, Paperclip, Pin, Play, Send,
   Settings, ShieldQuestion, Sparkles, Square, X,
 } from 'lucide-vue-next'
 import { Button } from '@/components/ui'
@@ -63,6 +63,10 @@ defineProps<{
   accountDisabled?: boolean
   accountTitle?: string
   permissionOptions: RunSelectOption[]
+  /** When set, a "Switch to {engine}" button appears in the settings popover. */
+  otherEngine?: string | null
+  /** Disable the model picker independently of the run status. */
+  modelDisabled?: boolean
   /** The attach button's tooltip (the Remote web adds its size limits);
    * unset: the desktop's. */
   attachTitle?: string
@@ -89,6 +93,7 @@ const emit = defineEmits<{
   'select-model': [value: string]
   'select-account': [value: string]
   'open-settings': []
+  'switch-engine': []
   cancel: []
   primary: []
 }>()
@@ -302,7 +307,7 @@ defineExpose({ textareaEl, settingsRoot })
                       :model-value="model"
                       size="sm"
                       :options="modelOptions"
-                      :disabled="status === 'running'"
+                      :disabled="status === 'running' || modelDisabled"
                       class="w-full"
                       :title="t('run.modelTitle')"
                       @update:model-value="emit('select-model', $event)"
@@ -337,6 +342,15 @@ defineExpose({ textareaEl, settingsRoot })
                   >
                     <Settings class="h-3 w-3 shrink-0" :stroke-width="1.5" />
                     {{ t('run.openSettings') }}
+                  </button>
+                  <button
+                    v-if="otherEngine"
+                    class="flex w-full items-center gap-1 text-2xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer pt-0.5"
+                    :title="t('run.switchToEngine', { engine: otherEngine })"
+                    @click="emit('switch-engine'); emit('close-settings')"
+                  >
+                    <ArrowLeftRight class="h-3 w-3 shrink-0" :stroke-width="1.5" />
+                    {{ t('run.switchToEngine', { engine: otherEngine }) }}
                   </button>
                 </div>
               </div>

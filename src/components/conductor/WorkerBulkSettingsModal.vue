@@ -7,7 +7,7 @@ import { useI18n } from 'vue-i18n'
 import { Sparkles } from 'lucide-vue-next'
 import AppSelect from '@/components/AppSelect.vue'
 import { Button, Modal } from '@/components/ui'
-import { MODEL_OPTIONS } from '@/lib/engineOptions'
+import { MODEL_OPTIONS, withCurrentModel } from '@/lib/engineOptions'
 import { useAppSettingsStore } from '@/stores/appSettings'
 import { useModelCatalogStore } from '@/stores/modelCatalog'
 import { useRunsStore } from '@/stores/runs'
@@ -37,9 +37,12 @@ const modelOptions = computed(() => {
   const eng = workersEngine.value
   const def = settingsModelForEngine(eng, appSettings.settings)
   const defLabel = def ? t('run.modelDefaultWith', { model: def }) : t('run.modelDefault')
-  const opts = eng === 'codex'
+  let opts = eng === 'codex'
     ? modelCatalog.codexOptions(MODEL_OPTIONS.codex)
     : modelCatalog.withValidation(MODEL_OPTIONS.claude)
+  // Keep the shared pinned model selectable even if it left the curated table.
+  const cur = shared(props.workers.map((w) => w.model_pin ?? ''))
+  if (cur) opts = withCurrentModel(opts, cur)
   return [
     { value: '', label: defLabel },
     ...opts.filter(o => o.value !== ''),
@@ -66,14 +69,26 @@ async function apply() {
   if (applying.value) return
   applying.value = true
   const nextPin = model.value || null
+  const eng = workersEngine.value
   let changed = 0
   let skipped = 0
+  let wrongEngine = 0
   const failed: string[] = []
   try {
     for (const w of props.workers) {
+      // Skip workers on a different engine — the chosen model may not exist there.
+      if (w.engine && w.engine !== eng) {
+        wrongEngine++
+        continue
+      }
       // A running worker keeps the sidecar it spawned with; re-apply once idle.
       if (w.status === 'running') {
         skipped++
+        continue
+      }
+      // Skip workers that already have the target pin — avoids a redundant backend call.
+      if ((w.model_pin ?? null) === nextPin) {
+        changed++ // counts as applied (already in desired state)
         continue
       }
       try {
@@ -92,6 +107,7 @@ async function apply() {
     toast.error(`${summary} ${t('conductor.workerSettingsFailed', { n: failed.length, error: failed[0] })}`)
     return
   }
+  if (wrongEngine) toast.info(t('conductor.workerSettingsWrongEngine', { n: wrongEngine }), 4000)
   if (skipped) toast.info(summary, 4000)
   else toast.success(summary)
   emit('close')

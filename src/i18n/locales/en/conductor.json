@@ -10,6 +10,7 @@
   "workerSettingsApply": "Apply",
   "workerSettingsApplied": "{changed} worker(s) updated, {skipped} running worker(s) skipped",
   "workerSettingsFailed": "{n} failed: {error}",
+  "workerSettingsWrongEngine": "{n} worker(s) skipped — engine mismatch",
   "workers": "Workers",
   "noWorkers": "No workers spawned yet.",
   "needsPermission": "Needs permission",
