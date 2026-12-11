@@ -293,6 +293,16 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
     lastTouched.set(runId, Date.now())
   }
 
+  // Runs a view is showing right now, by the view that shows them. A view only
+  // touches its session when it re-reads it, so while other runs stream and
+  // finish, the one on screen can drift to the back of the LRU order; it must
+  // never be evicted from under the transcript showing it.
+  const shownRuns = new Map<symbol, string>()
+  function setShown(token: symbol, runId: string | null) {
+    if (runId) shownRuns.set(token, runId)
+    else shownRuns.delete(token)
+  }
+
   /**
    * Reclaim the least-recently-touched finished sessions once more than
    * `MAX_TERMINAL_SESSIONS` of them hold a transcript.
@@ -309,6 +319,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
    *     from the backend (e.g. a conductor follow-up) can still carry a stale
    *     terminal `status`, and evicting it drops the listener that answers its
    *     permission prompts, hanging the run.
+   *  5. no view is showing it (`setShown`).
    * An unread one (`notifyDone`: the Dashboard still marks it until the user
    * opens it) only has its transcript dropped (`dropEntries`) — the session
    * itself carries that mark — unless it holds lines that aren't in the
@@ -324,6 +335,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
       if (s.permissionQueue.length) return
       if (doneCallbacks.get(id)?.size) return
       if (activeRunIds.has(id)) return
+      for (const shown of shownRuns.values()) if (shown === id) return
       candidates.push({ runId: id, touched: lastTouched.get(id) ?? 0, unread: s.notifyDone })
     })
     if (candidates.length <= MAX_TERMINAL_SESSIONS) return
@@ -1122,6 +1134,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
   return {
     sessions,
     get,
+    setShown,
     ensure,
     reset,
     pushUser,

@@ -1563,8 +1563,36 @@ function onOutputScroll() {
     scrollSettleFrame = 0
     const el = outputEl.value
     outputAwayFromBottom.value = !!el && !isNearBottom(el)
+    notePosition(el)
   })
 }
+
+// The transcript scroller can be re-created while the same run stays on screen
+// (the pane re-rendered by a layout branch, the live / history panes swapping).
+// A new element starts at the top, so put it back where the reader was on the
+// old one. In memory only, for the run on screen: this is not a reading
+// position remembered across runs.
+let lastPosition: { runId: string; top: number; atBottom: boolean } | null = null
+function notePosition(el: HTMLElement | null) {
+  const runId = currentRunId.value
+  if (el && runId && el.scrollHeight > el.clientHeight) {
+    lastPosition = { runId, top: el.scrollTop, atBottom: isNearBottom(el) }
+  }
+}
+watch(
+  () => [outputEl.value, historyEl.value] as const,
+  ([output, history], [prevOutput, prevHistory]) => {
+    const el = output && output !== prevOutput ? output : history && history !== prevHistory ? history : null
+    const pos = lastPosition
+    if (!el || !pos || pos.runId !== currentRunId.value) return
+    requestAnimationFrame(() => {
+      // Already placed (opening a run scrolls to its end), or moved on.
+      if (!el.isConnected || el.scrollTop > 0 || historyLoading.value || currentRunId.value !== pos.runId) return
+      el.scrollTop = pos.atBottom ? el.scrollHeight : pos.top
+    })
+  },
+  { flush: 'post' },
+)
 
 // ── Jump between user prompts ───────────────────────────────────────────────
 // In a long run, scrolling back to "where did I ask for this?" is a long drag
@@ -1956,6 +1984,7 @@ function scheduleHistoryBottomCheck() {
     historyBottomFrame = 0
     const el = historyEl.value
     historyAwayFromBottom.value = !!el && !isNearBottom(el)
+    notePosition(el)
   })
 }
 
@@ -2054,6 +2083,11 @@ function captureSelectionAsTodo() {
   openItemCreate('todo', captureContext(), { content: trigger.text })
   translateTrigger.value = null
 }
+
+// Keep the live store from evicting the session this view is showing.
+const shownToken = Symbol('runView')
+watch(currentRunId, (id) => live.setShown(shownToken, id ?? null), { immediate: true })
+onBeforeUnmount(() => live.setShown(shownToken, null))
 
 // When switching to another run's live output, open it at its latest output.
 watch(currentRunId, (id) => {
