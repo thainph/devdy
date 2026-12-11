@@ -8,8 +8,8 @@
 import { ref, type Component } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  ChevronDown, FileText, FolderClosed, Maximize2, Minimize2, Paperclip, Play, Send,
-  ShieldQuestion, Sparkles, Square, UserCircle, X,
+  ChevronDown, FileText, FolderClosed, Maximize2, Minimize2, Paperclip, Pin, Play, Send,
+  Settings, ShieldQuestion, Sparkles, Square, X,
 } from 'lucide-vue-next'
 import { Button } from '@/components/ui'
 import AppSelect from '@/components/AppSelect.vue'
@@ -47,7 +47,7 @@ defineProps<{
   mentionItems: readonly RunMentionItem[]
   images: readonly RunPendingImage[]
   files: readonly RunPendingFile[]
-  // Run settings menu: model · Claude account · permission mode.
+  // Run settings menu: model · permission mode.
   engineIcon: Component
   engineLabel: string
   modelLabel: string
@@ -55,6 +55,8 @@ defineProps<{
   settingsOpen: boolean
   model: string
   modelOptions: RunSelectOption[]
+  /** True when the model is pinned on this session (shows 📌 badge + unpin button). */
+  modelPinned?: boolean
   showAccountSelect: boolean
   account: string
   accountOptions: RunSelectOption[]
@@ -86,6 +88,7 @@ const emit = defineEmits<{
   'close-settings': []
   'select-model': [value: string]
   'select-account': [value: string]
+  'open-settings': []
   cancel: []
   primary: []
 }>()
@@ -286,6 +289,14 @@ defineExpose({ textareaEl, settingsRoot })
                     <div class="flex items-center gap-1.5 text-2xs font-medium uppercase text-muted-foreground">
                       <Sparkles class="h-3 w-3 shrink-0" :stroke-width="1.5" />
                       <span>{{ t('run.modelSetting') }}</span>
+                      <span v-if="modelPinned" class="ml-auto flex items-center gap-1 text-primary/80">
+                        <Pin class="h-2.5 w-2.5" :stroke-width="2" />
+                        <button
+                          class="text-2xs text-primary hover:underline cursor-pointer"
+                          :title="t('run.modelUnpinTitle')"
+                          @click="emit('select-model', '')"
+                        >{{ t('run.modelUnpin') }}</button>
+                      </span>
                     </div>
                     <AppSelect
                       :model-value="model"
@@ -298,25 +309,6 @@ defineExpose({ textareaEl, settingsRoot })
                     >
                       <template #leading>
                         <Sparkles class="h-3 w-3 text-muted-foreground shrink-0" :stroke-width="1.5" />
-                      </template>
-                    </AppSelect>
-                  </div>
-                  <div v-if="showAccountSelect" class="space-y-1.5">
-                    <div class="flex items-center gap-1.5 text-2xs font-medium uppercase text-muted-foreground">
-                      <UserCircle class="h-3 w-3 shrink-0" :stroke-width="1.5" />
-                      <span>{{ t('run.claudeAccountSetting') }}</span>
-                    </div>
-                    <AppSelect
-                      :model-value="account"
-                      size="sm"
-                      :options="accountOptions"
-                      :disabled="accountDisabled"
-                      class="w-full"
-                      :title="accountTitle"
-                      @update:model-value="emit('select-account', $event)"
-                    >
-                      <template #leading>
-                        <UserCircle class="h-3 w-3 text-muted-foreground shrink-0" :stroke-width="1.5" />
                       </template>
                     </AppSelect>
                   </div>
@@ -338,6 +330,14 @@ defineExpose({ textareaEl, settingsRoot })
                       </template>
                     </AppSelect>
                   </div>
+                  <button
+                    class="flex w-full items-center gap-1 text-2xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer pt-1"
+                    :title="t('run.openSettingsTitle')"
+                    @click="emit('open-settings')"
+                  >
+                    <Settings class="h-3 w-3 shrink-0" :stroke-width="1.5" />
+                    {{ t('run.openSettings') }}
+                  </button>
                 </div>
               </div>
             </transition>

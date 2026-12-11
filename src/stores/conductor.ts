@@ -40,6 +40,7 @@ export interface ConductorWorker {
   status: string
   engine: string
   model: string | null
+  model_pin?: string | null
   claude_account_id: string | null
   /** May differ from the conductor's project (spawned with `project` / `todo_id`). */
   project_id: string
@@ -82,8 +83,6 @@ export const useConductorStore = defineStore('conductor', () => {
     opts: {
       permissionModeOverride: string
       maxWorkers?: number
-      engineOverride?: string
-      modelOverride?: string
       images?: ImageAttachment[]
       overrideBudget?: boolean
     },
@@ -92,8 +91,6 @@ export const useConductorStore = defineStore('conductor', () => {
       runId,
       goal: goal.trim() ? goal : null,
       maxWorkers: opts.maxWorkers ?? null,
-      engineOverride: opts.engineOverride ?? null,
-      modelOverride: opts.modelOverride ?? null,
       permissionModeOverride: opts.permissionModeOverride,
       images: opts.images?.length ? opts.images : null,
       overrideBudget: opts.overrideBudget ?? false,

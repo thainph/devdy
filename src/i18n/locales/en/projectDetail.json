@@ -22,7 +22,7 @@
   "targetBoth": "Both",
   "toastSaved": "Saved",
   "linkedClaudeAccount": "Linked Claude Account",
-  "claudeAccountHint": "Choose which Claude account runs this project. Leave on default to use the global default account. Manage accounts in",
+  "claudeAccountHint": "The Claude account for this project is set globally in",
   "noClaudeAccounts": "No Claude accounts yet.",
   "toastClaudeLinked": "Claude account linked",
   "claudeDefaultOption": "Default ({label})",

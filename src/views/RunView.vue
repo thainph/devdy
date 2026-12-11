@@ -57,6 +57,7 @@ import type { RunHistoryRowView } from '@/components/run/types'
 import BudgetBadge from '@/components/BudgetBadge.vue'
 import RunAttentionBanner from '@/components/RunAttentionBanner.vue'
 import { mergeContextModel } from '@/lib/contextLimits'
+import { settingsModelForEngine } from '@/lib/runSettings'
 import {
   formatRunTimestamp,
   relativeAge,
@@ -122,7 +123,7 @@ import {
   type StreamEntry,
   type ImageAttachment,
 } from '@/lib/streamEvents'
-import { MODEL_OPTIONS, PERMISSION_MODE_OPTIONS, resolvePermissionMode, withCurrentModel, combinedModelOptions, engineForModel } from '@/lib/engineOptions'
+import { MODEL_OPTIONS, PERMISSION_MODE_OPTIONS, resolvePermissionMode, withCurrentModel } from '@/lib/engineOptions'
 import { visibleInterval } from '@/lib/visibleInterval'
 
 const { t } = useI18n()
@@ -471,21 +472,15 @@ const fetchError = ref<string | null>(null)
 const needsLinkedIssue = ref(false)
 const linkedIssueInput = ref('')
 
-const engineOverride = ref('')
-const modelOverride = ref('')
-// Engine that produced the currently loaded conversation. The selector can
-// temporarily hold a not-yet-started override, so keep the persisted run engine
-// explicit for labels, resume, and handoff decisions.
-const loadedRunEngine = ref<string>('')
-function resolveEngineChoice(value: string | null | undefined): string {
-  return value || appSettings.settings?.default_engine || 'claude'
-}
-function syncLoadedRunEngine(engine: string) {
-  engineOverride.value = engine
-  loadedRunEngine.value = engine
-}
-// Effective engine for the next start/handoff (selector value, else default).
-const effectiveEngine = computed(() => resolveEngineChoice(engineOverride.value))
+// Pending model pin: the user picked a model before the run was created.
+// Applied via setRunModelPin immediately after createSessionRun.
+const pendingModelPin = ref<string | null>(null)
+// Engine comes from the loaded run; falls back to the global settings default.
+const effectiveEngine = computed(() =>
+  currentRun.value?.engine || appSettings.settings?.default_engine || 'claude',
+)
+// Model pinned on the current run (null = follow Settings).
+const pinnedModel = computed(() => currentRun.value?.model_pin ?? null)
 const runSettingsOpen = ref(false)
 // The composer (components/run/RunComposer) holds the textarea and the run
 // settings menu; both are read through its ref.
@@ -494,6 +489,9 @@ const runSettingsRoot = computed(() => composerRef.value?.settingsRoot ?? null)
 const engineBadgeLabel = computed(() => effectiveEngine.value === 'codex' ? 'Codex' : 'Claude')
 const engineBadgeIcon = computed(() => effectiveEngine.value === 'codex' ? Terminal : Cpu)
 const runSettingsTitle = computed(() => t('run.runSettingsTitle', { engine: engineBadgeLabel.value }))
+function openAppSettings(section = 'ai') {
+  router.push({ path: '/settings', query: { section } }).catch(() => {})
+}
 function toggleRunSettingsMenu() {
   runSettingsOpen.value = !runSettingsOpen.value
 }
@@ -517,49 +515,36 @@ function onRunSettingsPointerDown(e: MouseEvent) {
 // The model that an empty (Default) pick resolves to, read reactively from the
 // global settings so changing the default in Settings is reflected here at once.
 const globalDefaultModel = computed(() =>
-  (effectiveEngine.value === 'codex'
-    ? appSettings.settings?.codex_model
-    : appSettings.settings?.claude_model) || '',
+  settingsModelForEngine(effectiveEngine.value, appSettings.settings),
 )
 const modelOptions = computed(() => {
-  let claude = modelCatalog.withValidation(MODEL_OPTIONS.claude)
-  let codex = modelCatalog.codexOptions(MODEL_OPTIONS.codex)
-  // Keep an off-table saved pick selectable (a dropped/aliased id) by appending
-  // it to the group matching the loaded run's engine.
-  const cur = modelOverride.value
-  if (cur && !claude.some(o => o.value === cur) && !codex.some(o => o.value === cur)) {
-    const eng = loadedRunEngine.value || currentRun.value?.engine
-    if (eng === 'codex') codex = withCurrentModel(codex, cur)
-    else claude = withCurrentModel(claude, cur)
-  }
+  const eng = effectiveEngine.value
   const def = globalDefaultModel.value
-  return combinedModelOptions({
-    claude,
-    codex,
-    defaultLabel: def ? t('run.modelDefaultWith', { model: def }) : t('run.modelDefault'),
-    claudeLabel: 'Claude',
-    codexLabel: 'Codex',
-  })
+  const defLabel = def ? t('run.modelDefaultWith', { model: def }) : t('run.modelDefault')
+  // Only include models for the current engine — engine switching goes through handoff.
+  let opts = eng === 'codex'
+    ? modelCatalog.codexOptions(MODEL_OPTIONS.codex)
+    : modelCatalog.withValidation(MODEL_OPTIONS.claude)
+  // Keep an off-table pinned id selectable (a dropped/aliased model id).
+  const cur = pinnedModel.value
+  if (cur && !opts.some(o => o.value === cur)) opts = withCurrentModel(opts, cur)
+  return [
+    { value: '', label: defLabel },
+    ...opts.filter(o => o.value !== ''),
+  ]
 })
-// Picking a model drives the engine. Switching engine mid-conversation routes
-// through the handoff flow (which remembers the model to apply after the switch).
 const pendingEngineModel = ref<string | null>(null)
 function onModelSelect(value: string) {
-  const nextEngine = engineForModel(value, modelOptions.value) // '' = Default → global
-  const currentEngine = loadedRunEngine.value || currentRun.value?.engine || effectiveEngine.value
-  const resolvedNext = nextEngine || appSettings.settings?.default_engine || 'claude'
-  const hasConversation =
-    !!currentRunId.value &&
-    currentStatus.value !== 'fetched' &&
-    sourceText.value.trim().length > 0
-  if (hasConversation && resolvedNext !== currentEngine) {
-    pendingEngineModel.value = value
-    closeRunSettingsMenu()
-    handoffTarget.value = resolvedNext
+  const pin = value || null
+  if (!currentRun.value) {
+    // No run yet — store the pending pick; it's applied right after createSessionRun.
+    pendingModelPin.value = pin
     return
   }
-  engineOverride.value = nextEngine
-  modelOverride.value = value
+  const id = currentRun.value.id
+  runsStore.setRunModelPin(id, pin).catch((e: unknown) => {
+    toast.error(String(e))
+  })
 }
 const permissionMode = ref('')
 
@@ -619,12 +604,10 @@ function pushRunMeta(): void {
   if (!id) return
   void invoke('set_run_meta', {
     runId: id,
-    engine: effectiveEngine.value || null,
-    model: modelOverride.value || null,
     permissionMode: permissionMode.value || null,
   })
 }
-watch([engineOverride, modelOverride, permissionMode], () => pushRunMeta())
+watch([permissionMode], () => pushRunMeta())
 watch(
   currentRunId,
   async (id, _prev, onCleanup) => {
@@ -640,12 +623,26 @@ watch(
     const unlisten = await listen<{
       engine?: string | null
       model?: string | null
+      model_pin?: string | null
       permission_mode?: string | null
     }>(`run:meta:${id}`, (e) => {
       const m = e.payload
       applyingRemoteMeta = true
-      if (m.engine) engineOverride.value = m.engine
-      if (typeof m.model === 'string') modelOverride.value = m.model
+      // Model-pin change: backend sends { engine, model, model_pin }.
+      if (typeof m.model_pin === 'string') {
+        const pin = m.model_pin || null
+        const run = runsStore.runs.find(r => r.id === id)
+        if (run) {
+          run.model_pin = pin
+          if (m.model) run.model = m.model
+        }
+        const cached = runsStore.runMeta.get(id)
+        if (cached) {
+          cached.model_pin = pin
+          if (m.model) cached.model = m.model
+        }
+      }
+      // Permission-mode change: backend sends { permission_mode } only.
       if (typeof m.permission_mode === 'string') permissionMode.value = m.permission_mode
       void nextTick(() => {
         applyingRemoteMeta = false
@@ -657,7 +654,7 @@ watch(
     }
     metaUnlisten = unlisten
     // Seed the store with the current selection so a controller pairing right now
-    // lands on the correct engine instead of a blank/default.
+    // lands on the correct permission mode instead of a blank/default.
     pushRunMeta()
   },
   { immediate: true },
@@ -805,12 +802,7 @@ const currentRun = computed(() => runsStore.runs.find(r => r.id === currentRunId
 
 const currentIsSession = computed(() => currentRun.value?.run_type === 'session')
 
-watch(
-  () => [currentRun.value?.id, currentRun.value?.engine] as const,
-  ([id, engine]) => {
-    if (id && id === currentRunId.value && engine) syncLoadedRunEngine(engine)
-  },
-)
+// effectiveEngine is now a computed from currentRun.engine — no extra sync needed.
 
 // The focused run's light live state (status, prompts, unread mark) is owned
 // by the liveRuns store, which follows every run app-wide.
@@ -828,19 +820,18 @@ watch(
 // (its log, then its live events).
 const contextTokens = computed(() => tMeta.value?.contextTokens ?? 0)
 const contextModel = computed(() =>
-  // `system.init` drops the `[1m]` suffix; re-attach it from the composer pick so
-  // 1M runs resolve to the 1M context limit rather than 200K.
+  // `system.init` drops the `[1m]` suffix; re-attach it from the effective model
+  // so 1M-context runs resolve to 1M rather than 200K.
   mergeContextModel(
     tMeta.value?.model ?? currentRun.value?.engine ?? null,
-    modelOverride.value,
+    pinnedModel.value || globalDefaultModel.value,
   ),
 )
-// Model shown on the composer's run-settings badge: the live session's actual
-// model when available, else the run's persisted model, else the pending pick
-// or the resolved global default. Empty only when nothing is known yet.
+// Model shown on the composer's run-settings badge: the live model when known,
+// else the pinned model, else the run's last-used model, else the settings default.
 const composerModelLabel = computed(() =>
   tMeta.value?.model
-  || modelOverride.value
+  || pinnedModel.value
   || currentRun.value?.model
   || globalDefaultModel.value
   || '',
@@ -899,9 +890,6 @@ const conductorWorkers = computed(() =>
 // panel's ⋯ menu opens WorkerBulkSettingsModal, which applies + reports).
 const workerSettingsOpen = ref(false)
 async function onWorkerSettingsApplied() {
-  // A worker open right here drops its composer model pick so its next resume
-  // follows the model just applied (see the worker fallback in handleSendFollowUp).
-  if (conductorWorkers.value.some((w) => w.worker_id === currentRunId.value)) modelOverride.value = ''
   await Promise.all([conductorStore.refreshDetail(), runsStore.refreshMeta(projectId.value)])
 }
 // The conductor's concurrent-worker cap (set at launch, editable live from the
@@ -2256,17 +2244,14 @@ async function startRunOnce(id: string) {
 
   // A fresh start rewrites the run's log: the transcript begins again.
   transcriptRef.value?.restart()
-  syncLoadedRunEngine(engine)
   setLocalRunStatus(id, 'running', engine)
   await live.activate(id, projectId.value)
 
   try {
     await runsStore.startRun(
       id,
-      engine,
       permissionMode.value || undefined,
       undefined,
-      modelOverride.value || undefined,
       undefined,
       override,
     )
@@ -2285,11 +2270,16 @@ async function startRunOnce(id: string) {
 // Create a standalone work session (not tied to a GitHub issue/PR) and focus
 // the composer so the user can type the first instruction right away.
 const creatingSession = ref(false)
-async function createSessionWithEngine(engine?: string) {
+async function createSessionWithEngine() {
   if (creatingSession.value) return
   creatingSession.value = true
   try {
-    const run = await runsStore.createSessionRun(projectId.value, engine)
+    const run = await runsStore.createSessionRun(projectId.value)
+    // Apply a pending model pin immediately (user picked a model before the run existed).
+    if (pendingModelPin.value) {
+      void runsStore.setRunModelPin(run.id, pendingModelPin.value)
+      pendingModelPin.value = null
+    }
     await runsStore.fetchRuns(projectId.value)
     await loadRunLog(run.id)
     focusComposer()
@@ -2304,7 +2294,7 @@ async function createSessionWithEngine(engine?: string) {
 // worker sidebar opens so the cap can be set); its first message becomes the
 // goal and launches it via conductorStore.start (see launchConductor).
 async function handleNewSession() {
-  await createSessionWithEngine(engineOverride.value || undefined)
+  await createSessionWithEngine()
 }
 
 // Launch a fetched run (fresh session, issue/PR or engine handoff) as a
@@ -2317,22 +2307,18 @@ async function launchConductor(
   goal: string,
   images: ImageAttachment[] = [],
   overrideBudget = false,
-  engineChoice?: string,
 ) {
-  const engine = engineChoice || effectiveEngine.value
+  const engine = runsStore.runs.find(r => r.id === runId)?.engine || appSettings.settings?.default_engine || 'claude'
   currentRunId.value = runId
   const tr = transcriptRef.value
   tr?.restart()
   // Shown at once; the run's own record of it replaces it when it comes in.
   if (goal) tr?.echoUser(goal, images)
-  syncLoadedRunEngine(engine)
   setLocalRunStatus(runId, 'running', engine)
   await live.activate(runId, projectId.value)
   try {
     await conductorStore.start(runId, goal, {
       maxWorkers: conductorMaxWorkers.value,
-      engineOverride: engine,
-      modelOverride: modelOverride.value || undefined,
       permissionModeOverride: resolvePermissionMode(
         permissionMode.value,
         appSettings.settings?.default_permission_mode,
@@ -2375,7 +2361,7 @@ async function doHandoff(targetEngine: string) {
   if (!currentRunId.value || engineSwitchBusy.value) return
   handingOff.value = true
   const sourceId = currentRunId.value
-  const sourceEngine = loadedRunEngine.value || currentRun.value?.engine || 'claude'
+  const sourceEngine = currentRun.value?.engine || 'claude'
   try {
     // Snapshot the transcript before any state reset wipes streamEntries.
     const transcript = sourceText.value
@@ -2387,11 +2373,12 @@ async function doHandoff(targetEngine: string) {
     if (override === null) return // over budget on the target engine — abort handoff start
     const { run, context_path } = await runsStore.createHandoffRun(sourceId, targetEngine, transcript)
     await runsStore.fetchRuns(projectId.value) // surface the new run in the sidebar
-    syncLoadedRunEngine(targetEngine)
-    // Carry the model the user picked when they triggered the switch.
-    if (pendingEngineModel.value !== null) modelOverride.value = pendingEngineModel.value
+    // Apply a pending model pin on the new engine's run if the user pre-selected one.
+    if (pendingEngineModel.value) {
+      void runsStore.setRunModelPin(run.id, pendingEngineModel.value)
+    }
     const seed = t('run.handoffSeed', { engine: sourceEngine, path: context_path })
-    await launchConductor(run.id, seed, [], override, targetEngine)
+    await launchConductor(run.id, seed, [], override)
   } catch (e) {
     toast.error(t('run.handoffFailed', { error: String(e) }))
   } finally {
@@ -2401,13 +2388,12 @@ async function doHandoff(targetEngine: string) {
   }
 }
 
-async function startNewEngineSession(targetEngine: string) {
+async function startNewEngineSession(_targetEngine: string) {
   if (engineSwitchBusy.value) return
   startingEngineSession.value = true
   try {
     handoffTarget.value = null
-    if (pendingEngineModel.value !== null) modelOverride.value = pendingEngineModel.value
-    await createSessionWithEngine(targetEngine)
+    await createSessionWithEngine()
   } finally {
     startingEngineSession.value = false
     pendingEngineModel.value = null
@@ -2416,71 +2402,6 @@ async function startNewEngineSession(targetEngine: string) {
 
 const followUpInput = ref('')
 const sendingFollowUp = ref(false)
-const savingClaudeAccount = ref(false)
-
-const defaultClaudeAccount = computed(() =>
-  claudeStore.accounts.find((acc) => acc.is_default) ?? null,
-)
-const effectiveProjectClaudeAccountId = computed(() =>
-  project.value?.claude_account_id || defaultClaudeAccount.value?.id || '',
-)
-const selectedClaudeAccountId = computed(() => {
-  const run = currentRun.value
-  if (!run) return ''
-  // Empty = the Default tier (follows project/global). Only a run-level
-  // override pins a concrete account for this session.
-  return run.claude_account_id || ''
-})
-// Label for the Default account entry: resolves to the project/global default
-// account so the choice is never opaque. Falls back to "Global ~/.claude" only
-// when no default account is configured at all.
-const defaultClaudeAccountLabel = computed(() => {
-  const acc = claudeStore.accounts.find((a) => a.id === effectiveProjectClaudeAccountId.value)
-  return acc ? t('run.claudeAccountDefaultWith', { account: acc.label }) : t('run.globalClaudeAccount')
-})
-const claudeAccountOptions = computed(() => {
-  const opts = claudeStore.accounts.map((acc) => ({
-    value: acc.id,
-    label: `${acc.label}${acc.email ? ` · ${acc.email}` : ''}`,
-  }))
-  const currentId = currentRun.value?.claude_account_id
-  if (currentId && !opts.some((opt) => opt.value === currentId)) {
-    opts.unshift({ value: currentId, label: t('run.missingClaudeAccount') })
-  }
-  // Always offer the Default tier so a per-session pick can be cleared back to
-  // "follow project/global".
-  opts.unshift({ value: '', label: defaultClaudeAccountLabel.value })
-  return opts
-})
-const showClaudeAccountSelect = computed(() =>
-  !!currentRun.value
-  && effectiveEngine.value === 'claude'
-  && (claudeStore.accounts.length > 0 || !!currentRun.value.claude_account_id),
-)
-const claudeAccountSelectDisabled = computed(() =>
-  currentStatus.value === 'running' || sendingFollowUp.value || savingClaudeAccount.value,
-)
-const claudeAccountSelectTitle = computed(() =>
-  currentStatus.value === 'running'
-    ? t('run.claudeAccountRunningTitle')
-    : t('run.claudeAccountTitle'),
-)
-
-async function handleClaudeAccountChange(value: string) {
-  const run = currentRun.value
-  if (!run || currentStatus.value === 'running' || savingClaudeAccount.value) return
-  const next = value.trim() || null
-  if ((run.claude_account_id ?? null) === next) return
-  savingClaudeAccount.value = true
-  try {
-    await runsStore.setRunClaudeAccount(run.id, next)
-    toast.success(t('run.claudeAccountUpdated'))
-  } catch (e) {
-    toast.error(t('run.claudeAccountUpdateFailed', { error: String(e) }))
-  } finally {
-    savingClaudeAccount.value = false
-  }
-}
 
 // ── Pasted / attached images in the composer ──────────────────────────────
 interface PendingImage extends ImageAttachment {
@@ -2673,7 +2594,7 @@ const chatEligible = computed(() => {
   return ['done', 'cancelled', 'failed'].includes(currentStatus.value)
 })
 
-const engineLabel = computed(() => loadedRunEngine.value || currentRun.value?.engine || effectiveEngine.value || t('run.engineFallback'))
+const engineLabel = computed(() => currentRun.value?.engine || effectiveEngine.value || t('run.engineFallback'))
 
 const chatPlaceholder = computed(() => {
   if (currentStatus.value === 'running') {
@@ -3215,8 +3136,7 @@ async function handleSendFollowUp() {
   const id = currentRunId.value
   const isFetched = currentStatus.value === 'fetched'
   const wasRunning = currentStatus.value === 'running'
-  const runEngine =
-    (!isFetched && (loadedRunEngine.value || currentRun.value?.engine)) || effectiveEngine.value
+  const runEngine = effectiveEngine.value
   sendingFollowUp.value = true
   try {
     // Always confirm the budget BEFORE echoing anything into the timeline. On
@@ -3243,14 +3163,11 @@ async function handleSendFollowUp() {
     tr?.echoUser(prompt, images)
     scrollOutputToBottom() // once, to show the message just sent
 
-    // A worker with no explicit pick keeps its own model (spawn pick or one set
-    // from the worker panel), like a conductor follow-up does.
-    const model = modelOverride.value || (currentRun.value?.conductor_run_id ? currentRun.value.model : null)
-    const resumeWith = { permissionMode: permissionMode.value || undefined, model: model || undefined }
+    const resumeWith = { permissionMode: permissionMode.value || undefined }
     if (!wasRunning) {
       setLocalRunStatus(id, 'running')
       await live.activate(id, projectId.value)
-      await runsStore.resumeRun(id, resumeWith.permissionMode, resumeWith.model, override)
+      await runsStore.resumeRun(id, resumeWith.permissionMode, override)
     }
 
     // A turn that ends under this send doesn't lose it: the backend resumes the
@@ -3705,9 +3622,7 @@ async function handleToggleProtect(run: RunRecord) {
 function clearActiveRunState() {
   if (currentRunId.value) live.discard(currentRunId.value)
   currentRunId.value = null
-  // A fresh run starts on the global default (empty = follow settings).
-  engineOverride.value = ''
-  loadedRunEngine.value = ''
+  pendingModelPin.value = null
   inputContent.value = ''
   inputContentRunId.value = null
   inputContentError.value = null
@@ -3773,13 +3688,9 @@ async function handleClearAllRuns() {
 // run on its own — a read of its log, then its live events while it runs.
 async function loadRunLog(runId: string) {
   currentRunId.value = runId
-  // Reflect this run's metadata so the chat composer can decide eligibility.
-  const meta = runsStore.runs.find(r => r.id === runId)
-  if (meta?.engine) {
-    syncLoadedRunEngine(meta.engine)
-  }
   // Kick off loading PR/Issue content in parallel so the Content tab is ready.
   // Standalone sessions have no input markdown — skip.
+  const meta = runsStore.runs.find(r => r.id === runId)
   if (meta?.run_type !== 'session') loadInputContent(runId).catch(() => {})
   await transcriptRef.value?.ready
 }
@@ -4295,13 +4206,12 @@ function handleRefInput(val: string) {
           :model-label="composerModelLabel"
           :settings-title="runSettingsTitle"
           :settings-open="runSettingsOpen"
-          :model="modelOverride"
+          :model="pinnedModel || ''"
           :model-options="modelOptions"
-          :show-account-select="showClaudeAccountSelect"
-          :account="selectedClaudeAccountId"
-          :account-options="claudeAccountOptions"
-          :account-disabled="claudeAccountSelectDisabled"
-          :account-title="claudeAccountSelectTitle"
+          :model-pinned="!!pinnedModel"
+          :show-account-select="false"
+          :account="''"
+          :account-options="[]"
           :permission-options="PERMISSION_MODE_OPTIONS"
           @keydown="onComposerKeydown"
           @input="onComposerInput"
@@ -4316,7 +4226,7 @@ function handleRefInput(val: string) {
           @toggle-settings="toggleRunSettingsMenu"
           @close-settings="closeRunSettingsMenu"
           @select-model="onModelSelect"
-          @select-account="handleClaudeAccountChange"
+          @open-settings="openAppSettings()"
           @cancel="handleCancel"
           @primary="handlePrimaryAction"
         >
@@ -4378,7 +4288,6 @@ function handleRefInput(val: string) {
     <WorkerBulkSettingsModal
       :open="workerSettingsOpen"
       :workers="conductorWorkers"
-      :default-account-label="defaultClaudeAccountLabel"
       @close="workerSettingsOpen = false"
       @applied="onWorkerSettingsApplied"
     />
@@ -4400,7 +4309,7 @@ function handleRefInput(val: string) {
       <div class="px-4 py-3 text-xs text-foreground/80 space-y-1.5">
         <p>
           {{ t('run.handoffIntro') }}
-          <span class="font-mono">{{ loadedRunEngine || t('run.currentEngine') }}</span>.
+          <span class="font-mono">{{ currentRun?.engine || t('run.currentEngine') }}</span>.
           {{ t('run.handoffQuestion') }}
         </p>
         <ul class="list-disc pl-4 text-subtle-foreground space-y-0.5">

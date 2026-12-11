@@ -87,11 +87,15 @@ export interface RunRecord {
   status: 'fetched' | 'running' | 'done' | 'failed' | 'cancelled'
   engine: string
   /**
-   * Model the run executes with, resolved at start/resume (per-run override else
-   * the engine default). Null until the run has started, or when the engine used
-   * its own default. Lets the History list and composer show the applied model.
+   * Model the run last executed with. Null until the run has started, or when the
+   * engine used its own default. Read-only display; use `model_pin` for the next run.
    */
   model: string | null
+  /**
+   * Model pinned for this session's next start/resume. Null = follow Settings.
+   * Set via `set_run_model_pin`; must be a model from the run's own engine.
+   */
+  model_pin?: string | null
   input_path: string | null
   output_path: string | null
   session_id: string | null
@@ -343,20 +347,16 @@ export const useRunsStore = defineStore('runs', () => {
 
   async function startRun(
     run_id: string,
-    engine_override?: string,
     permission_mode_override?: string,
     prompt_override?: string,
-    model_override?: string,
     images?: ImageAttachment[],
     override_budget?: boolean,
   ): Promise<void> {
     await invoke('start_run', {
       payload: {
         run_id,
-        engine_override: engine_override ?? null,
         permission_mode_override: permission_mode_override ?? null,
         prompt_override: prompt_override ?? null,
-        model_override: model_override ?? null,
         images: images ?? [],
         override_budget: override_budget ?? false,
       },
@@ -408,7 +408,7 @@ export const useRunsStore = defineStore('runs', () => {
     content: string,
     images?: ImageAttachment[],
     override_budget?: boolean,
-    resume?: { permissionMode?: string; model?: string },
+    resume?: { permissionMode?: string },
   ): Promise<void> {
     await invoke('send_user_message', {
       payload: {
@@ -417,7 +417,6 @@ export const useRunsStore = defineStore('runs', () => {
         images: images ?? [],
         override_budget: override_budget ?? false,
         resume_permission_mode: resume?.permissionMode ?? null,
-        resume_model: resume?.model ?? null,
       },
     })
     touchRun(run_id)
@@ -552,13 +551,11 @@ export const useRunsStore = defineStore('runs', () => {
   async function resumeRun(
     run_id: string,
     permission_mode_override?: string,
-    model_override?: string,
     override_budget?: boolean,
   ): Promise<void> {
     await invoke('resume_run', {
       runId: run_id,
       permissionModeOverride: permission_mode_override ?? null,
-      modelOverride: model_override ?? null,
       overrideBudget: override_budget ?? false,
     })
     touchRun(run_id)
@@ -606,11 +603,8 @@ export const useRunsStore = defineStore('runs', () => {
     return invoke<string[]>('import_external_entries', { projectPath: project_path, srcPaths: src_paths, destDir: dest_dir })
   }
 
-  async function createSessionRun(project_id: string, engine_override?: string): Promise<RunRecord> {
-    return invoke<RunRecord>('create_session_run', {
-      projectId: project_id,
-      engineOverride: engine_override ?? null,
-    })
+  async function createSessionRun(project_id: string): Promise<RunRecord> {
+    return invoke<RunRecord>('create_session_run', { projectId: project_id })
   }
 
   // Mirror every Claude session for the project's working dir into runs
@@ -710,24 +704,14 @@ export const useRunsStore = defineStore('runs', () => {
     if (cached) cached.protected = protectedFlag
   }
 
-  async function setRunClaudeAccount(run_id: string, account_id: string | null): Promise<void> {
-    await invoke('set_run_claude_account', { runId: run_id, accountId: account_id })
-    const next = account_id?.trim() || null
-    const run = runs.value.find(r => r.id === run_id)
-    if (run) run.claude_account_id = next
-    const cached = runMeta.get(run_id)
-    if (cached) cached.claude_account_id = next
-  }
-
-  // Engine + model for the run's next resume (model null = engine default).
-  async function setRunEngineModel(run_id: string, engine: string, model: string | null): Promise<void> {
-    await invoke('set_run_engine_model', { runId: run_id, engine, model })
+  /** Pin a model for the next start/resume of this run. `null` removes the pin. */
+  async function setRunModelPin(run_id: string, model: string | null): Promise<void> {
+    await invoke('set_run_model_pin', { runId: run_id, model: model ?? null })
     const next = model?.trim() || null
-    for (const r of [runs.value.find(r => r.id === run_id), runMeta.get(run_id)]) {
-      if (!r) continue
-      r.engine = engine
-      r.model = next
-    }
+    const run = runs.value.find(r => r.id === run_id)
+    if (run) run.model_pin = next
+    const cached = runMeta.get(run_id)
+    if (cached) cached.model_pin = next
   }
 
   return {
@@ -740,6 +724,6 @@ export const useRunsStore = defineStore('runs', () => {
     createDir, createFile, renameEntry, deleteEntry, copyEntry, moveEntry, importExternalEntries,
     createHandoffRun, createSessionRun,
     reconcileClaudeSessions, reconcileCodexSessions,
-    deleteRun, deleteAllRuns, renameRun, setRunClaudeAccount, setRunEngineModel, setRunPinned, setRunProtected, touchRun,
+    deleteRun, deleteAllRuns, renameRun, setRunModelPin, setRunPinned, setRunProtected, touchRun,
   }
 })

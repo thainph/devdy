@@ -22,7 +22,7 @@ import {
   GitMerge, CheckCircle2, XCircle, Trash2, Plus, GitBranch, Settings,
   Rocket, ShieldCheck, KanbanSquare, ExternalLink, UserCircle
 } from 'lucide-vue-next'
-import { Button, Input, Card, Badge, AppSelect, ToggleSwitch, PageHeader, Banner } from '@/components/ui'
+import { Button, Input, Card, Badge, ToggleSwitch, PageHeader, Banner } from '@/components/ui'
 import BackToRunButton from '@/components/BackToRunButton.vue'
 import ProjectGroupToggles from '@/components/ProjectGroupToggles.vue'
 import ProjectWorktreeSettings from '@/components/ProjectWorktreeSettings.vue'
@@ -452,32 +452,7 @@ async function handleMakeDefaultCloudAccount(provider: 'aws' | 'azure', account:
   }
 }
 
-// --- Claude account linking (one account per project; falls back to default) ---
-const linkedClaudeAccountId = computed(() => project.value?.claude_account_id ?? null)
-const linkedClaudeAccount = computed(
-  () => claudeStore.accounts.find(a => a.id === linkedClaudeAccountId.value) ?? null,
-)
-const defaultClaudeAccount = computed(
-  () => claudeStore.accounts.find(a => a.is_default) ?? null,
-)
-const claudeAccountOptions = computed(() => [
-  {
-    value: '',
-    label: defaultClaudeAccount.value
-      ? t('projectDetail.claudeDefaultOption', { label: defaultClaudeAccount.value.label })
-      : 'None',
-  },
-  ...claudeStore.accounts.map(a => ({ value: a.id, label: a.label })),
-])
-
-async function handleSelectClaudeAccount(accountId: string) {
-  try {
-    await projectStore.setProjectClaudeAccount(projectId.value, accountId || null)
-    toast.success(t('projectDetail.toastClaudeLinked'))
-  } catch (e) {
-    toast.error(String(e))
-  }
-}
+// Claude account is now managed globally in Settings — project-level picker removed.
 
 const editName = ref('')
 // Guards auto-save so initial population of the edit fields (from `project`
@@ -1374,7 +1349,7 @@ async function handleToggleSkill(skill: { id: string; manual: boolean }) {
           />
         </div>
 
-        <!-- Claude account tab -->
+        <!-- Claude account tab: account is now managed globally in Settings -->
         <div v-if="activeTab === 'claude'" class="max-w-lg space-y-4">
           <Card body-class="p-4 space-y-4">
             <template #header>
@@ -1385,25 +1360,6 @@ async function handleToggleSkill(skill: { id: string; manual: boolean }) {
               {{ t('projectDetail.claudeAccountHint') }}
               <RouterLink to="/settings?section=claude" class="text-primary hover:underline">{{ t('projectDetail.settings') }}</RouterLink>.
             </p>
-
-            <div v-if="claudeStore.accounts.length === 0" class="text-meta text-muted-foreground">
-              {{ t('projectDetail.noClaudeAccounts') }}
-              <RouterLink to="/settings?section=claude" class="text-primary hover:underline">{{ t('projectDetail.addInSettings') }}</RouterLink>
-              {{ t('projectDetail.toLinkHere') }}
-            </div>
-            <AppSelect
-              size="sm"
-              v-else
-              :model-value="linkedClaudeAccountId ?? ''"
-              :options="claudeAccountOptions"
-              :placeholder="t('projectDetail.selectAccountPlaceholder')"
-              @update:model-value="handleSelectClaudeAccount"
-            />
-
-            <div v-if="linkedClaudeAccount" class="text-meta text-muted-foreground">
-              {{ t('settings.claude.status.' + linkedClaudeAccount.status) }}
-              <span v-if="linkedClaudeAccount.email"> · {{ linkedClaudeAccount.email }}</span>
-            </div>
           </Card>
         </div>
 
