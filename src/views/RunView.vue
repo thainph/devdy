@@ -441,6 +441,17 @@ async function openSession(runId: string) {
     await router.replace({ name: 'project-run-detail', params: { projectId: owner, runId } }).catch(() => {})
     return
   }
+  await selectRun(runId)
+}
+
+// Open a run picked from a list. The one already on screen is left as it is:
+// loading it again blanks the transcript and drops the reader at the top.
+async function selectRun(runId: string) {
+  const onScreen =
+    runId === currentRunId.value &&
+    !historyLoading.value &&
+    (isViewingHistory.value ? viewingLogRunId.value === runId : !!live.get(runId))
+  if (onScreen) return
   await loadRunLog(runId)
 }
 // The project a run belongs to, from whatever already knows it: the run list,
@@ -4223,7 +4234,7 @@ function handleRefInput(val: string) {
           :menu-run-id="actionsMenuRunId"
           :renaming-id="renamingRunId"
           :rename-input-ref="setRenameInputRef"
-          @select="(id) => loadRunLog(id)"
+          @select="(id) => selectRun(id)"
           @menu="onHistoryRowMenu"
           @rename-commit="commitRename"
           @rename-cancel="cancelRename()"

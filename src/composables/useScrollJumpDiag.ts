@@ -99,6 +99,19 @@ export function useScrollJumpDiag(o: Options) {
       sets: w.sets.filter((s) => now - s.at < 3000).map((s) => `-${Math.round(now - s.at)}ms ${s.what} :: ${s.stack}`),
     }
     void invoke('log_scroll_diag', { record: JSON.stringify(record) }).catch(() => {})
+    // Where it ended up: a reload passes through the top on its way back down.
+    setTimeout(() => {
+      const after = {
+        kind: 'after',
+        of: record.at,
+        connected: w.el.isConnected,
+        top: Math.round(w.el.scrollTop),
+        scrollHeight: w.el.scrollHeight,
+        clientHeight: w.el.clientHeight,
+        view: o.context(),
+      }
+      void invoke('log_scroll_diag', { record: JSON.stringify(after) }).catch(() => {})
+    }, 2500)
   }
 
   function attach(el: HTMLElement) {
