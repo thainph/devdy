@@ -1626,8 +1626,10 @@ pub struct SendUserMessagePayload {
     #[serde(default)]
     pub override_budget: bool,
     /// Should the run's turn end under this send, it is resumed to take it
-    /// (see `send_user_message_inner`) with this permission mode / model;
-    /// None: the settings default / the run's own model.
+    /// (see `send_user_message_inner`) with this permission mode / model —
+    /// what the caller resumes the run with otherwise; None means the same
+    /// as for `resume_run`: the settings' default mode / the engine's default
+    /// model.
     #[serde(default)]
     pub resume_permission_mode: Option<String>,
     #[serde(default)]
@@ -1676,8 +1678,10 @@ async fn prompt_target(registry: &RunRegistry, run_id: &str) -> PromptTarget {
 /// The input a follow-up for `run_id` goes to. A run that isn't live is an
 /// error, as before. One whose turn ends under the send — it is ending, or
 /// gone by the time it is looked at again — gets it all the same: once that
-/// turn is over (at most `wait`), `resume` takes the run up again (a resume
-/// that lost the race to another one is fine: that turn takes it).
+/// turn is over (at most `wait`), `resume` takes the run up again; a resume
+/// refused as already active means another launch (a conductor wake, the
+/// phone) is taking it up, and the message goes to that one once it is
+/// registered.
 pub(crate) async fn prompt_input<F, Fut>(
     registry: &RunRegistry,
     run_id: &str,
@@ -1690,21 +1694,33 @@ where
 {
     let mut was_live = false;
     let mut resumed = false;
+    let mut deadline = None;
     loop {
-        match prompt_target(registry, run_id).await {
+        let target = prompt_target(registry, run_id).await;
+        let deadline = *deadline.get_or_insert_with(|| tokio::time::Instant::now() + wait);
+        match target {
             PromptTarget::Ready(log_buf, input) => return Ok((log_buf, input)),
             PromptTarget::NotLive if !was_live => return Err("run not active".to_string()),
-            _ if resumed => return Err(TURN_ENDED.to_string()),
+            _ if resumed => {
+                // Another launch is taking the run up: wait for it to register.
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(TURN_ENDED.to_string());
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
             _ => {
                 was_live = true;
-                // The turn ended under this send. Wait for it to be over...
-                let deadline = tokio::time::Instant::now() + wait;
+                // The turn ended under this send. Wait for it to be over: off
+                // the registry, then through the handover gate, under which its
+                // end is written (status, `run:done`) after it unregisters — a
+                // resume before that would still find it running.
                 while registry.lock().await.contains_key(run_id) {
                     if tokio::time::Instant::now() >= deadline {
                         return Err(TURN_ENDED.to_string());
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 }
+                drop(crate::runs::handover_gate().lock().await);
                 // ...then take the run up again for this message.
                 match resume().await {
                     Ok(()) => {}
@@ -1787,12 +1803,6 @@ pub(crate) async fn send_user_message_inner(
             (payload.resume_permission_mode.clone(), payload.resume_model.clone(), payload.override_budget);
         async move {
             use tauri::Manager;
-            // Unless told otherwise, it keeps its own model (like a conductor's
-            // follow-up to a worker).
-            let model = match model {
-                Some(m) => Some(m),
-                None => run_model(&app, &run_id).await,
-            };
             resume_run_with(
                 app.clone(),
                 app.state::<Db>(),
@@ -1811,6 +1821,7 @@ pub(crate) async fn send_user_message_inner(
     // The user's record goes into the log and to the run's viewers once the
     // prompt is written — also when that is only after this call stopped
     // waiting for it (the session isn't reading its input yet).
+    let log_buf_for_failure = log_buf.clone();
     let record = {
         let (app, run_id, log_buf, log_line) = (app.clone(), payload.run_id.clone(), log_buf, log_line);
         move || async move { log_user_turn(&app, &run_id, &log_buf, &log_line).await }
@@ -1820,9 +1831,14 @@ pub(crate) async fn send_user_message_inner(
         Ok(Ok(Err(e))) => return Err(e),
         Ok(Err(_)) => return Err("run is not accepting input".to_string()),
         Err(_) => {
+            // Queued, and written in order once the session reads again: the
+            // run can't answer it before that, so it is logged now, ahead of
+            // its answer. A write that fails after all says so in the log.
+            record().await;
+            let (app, run_id, log_buf) = (app.clone(), payload.run_id.clone(), log_buf_for_failure);
             tauri::async_runtime::spawn(async move {
-                if let Ok(Ok(())) = written.await {
-                    record().await;
+                if let Ok(Err(e)) | Err(e) = written.await.map_err(|_| "input closed".to_string()) {
+                    log_undelivered(&app, &run_id, &log_buf, &e).await;
                 }
             });
             return Err(crate::runs::stdin_writer::INPUT_QUEUED.to_string());
@@ -1856,17 +1872,23 @@ async fn log_user_turn(app: &AppHandle, run_id: &str, log_buf: &Arc<TokioMutex<S
     let _ = app.emit_str(&format!("run:events:{}", run_id), batch);
 }
 
-/// The model a run last ran with (None: the engine default).
-async fn run_model(app: &AppHandle, run_id: &str) -> Option<String> {
-    use tauri::Manager;
-    sqlx::query_scalar::<_, Option<String>>("SELECT model FROM runs WHERE id = ?")
-        .bind(run_id)
-        .fetch_optional(app.state::<Db>().inner())
-        .await
-        .ok()
-        .flatten()
-        .flatten()
-        .filter(|m| !m.is_empty())
+/// A queued prompt the session never took (its input broke): an error line in
+/// the run, after the user's record logged for it.
+async fn log_undelivered(app: &AppHandle, run_id: &str, log_buf: &Arc<TokioMutex<String>>, error: &str) {
+    use tauri::Emitter;
+    let (record, line) = match local_log_record("error", &format!("⚠ The message above was not delivered: {error}")) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    let mut buf = log_buf.lock().await;
+    buf.push_str(&record);
+    let _ = app.emit(
+        &format!("run:output:{}", run_id),
+        serde_json::json!({
+            "run_id": run_id, "line": line, "is_stderr": true, "level": "error",
+            "seq": crate::runs::next_emit_seq(),
+        }),
+    );
 }
 
 #[tauri::command]

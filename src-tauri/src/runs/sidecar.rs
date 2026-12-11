@@ -3194,6 +3194,66 @@ mod turn_end_input_tests {
         assert_eq!(other.prompts(), 1);
     }
 
+    /// The drain unregisters a turn before it writes its end (status,
+    /// `run:done`) under the handover gate: a resume in that window would read
+    /// the run as still running. The send waits the gate out, then resumes.
+    #[tokio::test]
+    async fn a_turn_unregistered_but_still_running_in_the_db_is_waited_out() {
+        let registry = crate::runs::new_registry();
+        registry.lock().await.insert("r".into(), handles(None)); // ending
+        let db_running = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (reg2, running2) = (registry.clone(), db_running.clone());
+        let drain = tokio::spawn(async move {
+            // As the drain, while the send waits: take_turn, then the status
+            // write and `run:done`, under the gate.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let gate = crate::runs::handover_gate().lock().await;
+            reg2.lock().await.remove("r");
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            running2.store(false, std::sync::atomic::Ordering::SeqCst);
+            drop(gate);
+        });
+        let next = input();
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (reg3, running3, next2, attempts2) = (registry.clone(), db_running.clone(), next.clone(), attempts.clone());
+        let resume = move || {
+            let (reg, running, next, attempts) = (reg3.clone(), running3.clone(), next2.clone(), attempts2.clone());
+            async move {
+                attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if running.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(RUN_ALREADY_ACTIVE.to_string()); // resume_run_with's status check
+                }
+                reg.lock().await.insert("r".into(), handles(Some(next)));
+                Ok(())
+            }
+        };
+        prompt_input(&registry, "r", WAIT, resume).await.unwrap();
+        drain.await.unwrap();
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1, "resumed once, after the turn's end was written");
+        assert_eq!(next.prompts(), 1);
+    }
+
+    /// A resume refused because another launch claimed the run but hasn't
+    /// registered it yet: the message goes to that launch once it has.
+    #[tokio::test]
+    async fn a_competing_launch_that_registers_late_still_gets_the_message() {
+        let registry = crate::runs::new_registry();
+        registry.lock().await.insert("r".into(), handles(None)); // ending
+        let reg2 = registry.clone();
+        let other = input();
+        let other2 = other.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            reg2.lock().await.remove("r");
+            // The other launch registers well after our resume was refused.
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            reg2.lock().await.insert("r".into(), handles(Some(other2)));
+        });
+        let resume = || async { Err(format!("{RUN_ALREADY_ACTIVE} (another launch of it is under way)")) };
+        prompt_input(&registry, "r", WAIT, resume).await.unwrap();
+        assert_eq!(other.prompts(), 1);
+    }
+
     #[tokio::test]
     async fn a_turn_that_does_not_end_in_time_or_a_run_not_live_fails_loudly() {
         let registry = crate::runs::new_registry();

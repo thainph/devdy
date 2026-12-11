@@ -954,13 +954,31 @@ fn override_budget(cmd: &CmdPayload) -> bool {
 }
 
 /// Why a turn the run commands refused is rejected: the budget guardrail gets
-/// its own code (the Controller can offer "continue anyway"); anything else
-/// stays `malformed`, its detail in the Host's log only.
+/// its own code (the Controller can offer "continue anyway") — also when it
+/// refused the resume a message that raced its turn's end needed. That race
+/// itself, unresolved in time (`TURN_ENDED` alone), is `in_flight`: the message
+/// was not delivered, and the Controller keeps it and sends it again shortly.
+/// Anything else stays `malformed`, its detail in the Host's log only.
 pub(crate) fn turn_failure_reason(error: &str) -> RejectReason {
-    if error.starts_with("BUDGET_EXCEEDED") {
+    if error.contains("BUDGET_EXCEEDED") {
         RejectReason::OverBudget
+    } else if error == crate::commands::runs::TURN_ENDED {
+        RejectReason::InFlight
+    } else if error.starts_with("TURN_ENDED") {
+        RejectReason::ActionFailed
     } else {
         RejectReason::Malformed
+    }
+}
+
+/// A send's outcome as the Controller should see it: a message still queued
+/// for a session that isn't reading its input yet is delivered (in order) —
+/// acked as such, or a resend with the same `client_msg_id` would deliver it
+/// twice.
+pub(crate) fn send_delivered(result: Result<(), String>) -> Result<(), String> {
+    match result {
+        Err(e) if e.starts_with("INPUT_QUEUED") => Ok(()),
+        other => other,
     }
 }
 
@@ -1099,7 +1117,7 @@ async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
             resume_permission_mode: permission_mode.clone(),
             resume_model: model.clone(),
         };
-        return match crate::commands::runs::send_user_message_inner(&ctx.app, &ctx.db, &ctx.registry, payload, true).await {
+        return match send_delivered(crate::commands::runs::send_user_message_inner(&ctx.app, &ctx.db, &ctx.registry, payload, true).await) {
             Ok(()) => {
                 crate::remote::live_lists::emit_runs_changed(&ctx.app);
                 accept(ctx, action, Some(&run_id), None).await;
@@ -1271,7 +1289,7 @@ async fn handle_send_chat(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
         resume_permission_mode: None,
         resume_model: None,
     };
-    match crate::commands::runs::send_user_message_inner(&ctx.app, &ctx.db, &ctx.registry, payload, true).await {
+    match send_delivered(crate::commands::runs::send_user_message_inner(&ctx.app, &ctx.db, &ctx.registry, payload, true).await) {
         Ok(()) => {
             crate::remote::live_lists::emit_runs_changed(&ctx.app);
             accept(ctx, action, Some(&run_id), None).await;
@@ -1778,6 +1796,18 @@ mod tests {
         assert_eq!(turn_failure_reason(over), RejectReason::OverBudget);
         assert_eq!(RejectReason::OverBudget.as_str(), "over_budget");
         assert_eq!(turn_failure_reason("empty message"), RejectReason::Malformed);
+        // A message that raced its turn's end: retried by the Controller when it
+        // just wasn't resolved in time; a resume refused for the budget is the
+        // budget code; any other failed resume is the Host's.
+        assert_eq!(turn_failure_reason(crate::commands::runs::TURN_ENDED), RejectReason::InFlight);
+        let budget = format!("{} ({over})", crate::commands::runs::TURN_ENDED);
+        assert_eq!(turn_failure_reason(&budget), RejectReason::OverBudget);
+        let other = format!("{} (This run has no captured session id)", crate::commands::runs::TURN_ENDED);
+        assert_eq!(turn_failure_reason(&other), RejectReason::ActionFailed);
+        // Queued for a session not reading yet: delivered, not refused.
+        assert_eq!(send_delivered(Err(crate::runs::stdin_writer::INPUT_QUEUED.to_string())), Ok(()));
+        assert_eq!(send_delivered(Err("run not active".into())), Err("run not active".to_string()));
+        assert_eq!(send_delivered(Ok(())), Ok(()));
     }
 
     #[test]

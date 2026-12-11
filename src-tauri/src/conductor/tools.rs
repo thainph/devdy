@@ -952,6 +952,15 @@ async fn session_send(
 
     // A worker's turn ends by exiting its sidecar, so a follow-up first resumes
     // the session, then delivers the message — mirroring the desktop composer.
+    // Keep the model the worker runs on (its spawn pick, or one set from the
+    // worker panel) instead of falling back to the global default each turn —
+    // also when its turn ends under this send and it is resumed for it.
+    let model: Option<String> = sqlx::query_scalar("SELECT model FROM runs WHERE id = ?")
+        .bind(&worker_id)
+        .fetch_optional(&db)
+        .await
+        .map_err(|e| e.to_string())?
+        .flatten();
     // Resuming makes it running again, so it must fit under the cap too.
     if status != "running" {
         let _start_guard = state.conductor.lock_worker_start().await;
@@ -963,21 +972,13 @@ async fn session_send(
         if count_running_workers(&db, conductor_run_id).await? >= max_workers {
             return Err(cap_reached(max_workers));
         }
-        // Keep the model the worker runs on (its spawn pick, or one set from the
-        // worker panel) instead of falling back to the global default each turn.
-        let model: Option<String> = sqlx::query_scalar("SELECT model FROM runs WHERE id = ?")
-            .bind(&worker_id)
-            .fetch_optional(&db)
-            .await
-            .map_err(|e| e.to_string())?
-            .flatten();
         crate::commands::runs::resume_run_with(
             state.app.clone(),
             state.app.state::<Db>(),
             state.app.state::<RunRegistry>(),
             worker_id.clone(),
             None,
-            model,
+            model.clone(),
             Some(false),
             false,
         )
@@ -994,7 +995,7 @@ async fn session_send(
             images: Vec::new(),
             override_budget: false,
             resume_permission_mode: None,
-            resume_model: None,
+            resume_model: model,
         },
         false,
     )
