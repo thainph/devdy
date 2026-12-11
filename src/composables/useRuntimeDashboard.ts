@@ -18,7 +18,6 @@ import { useLiveRunsStore, type LiveSession } from '@/stores/liveRuns'
 import { useBackgroundProcessesStore } from '@/stores/backgroundProcesses'
 import { useAppSettingsStore } from '@/stores/appSettings'
 import { mergeContextModel, resolveContextLimit } from '@/lib/contextLimits'
-import type { StreamEntry } from '@/lib/streamEvents'
 import type { QuotaView, ResourcesView } from '@/lib/viewTypes'
 import { sumBuckets, weeklyWindow } from '@/lib/runtimeCharts'
 import {
@@ -33,8 +32,6 @@ import {
   classifyState,
   contextPercent,
   isMissingCommandError,
-  lastEvent,
-  noteActivity,
   parseTime,
   pushQuotaSample,
   pushSample,
@@ -101,16 +98,6 @@ interface ClaudeAccountLite {
 // The view types live in @/lib/viewTypes (shared with the web client).
 export type { QuotaView, ResourcesView } from '@/lib/viewTypes'
 
-/** The tool entry still running in the current turn (no result yet). */
-function runningToolEntry(entries: readonly StreamEntry[]): Extract<StreamEntry, { kind: 'tool' }> | null {
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const e = entries[i]
-    if (e.kind === 'result' || e.kind === 'user') return null
-    if (e.kind === 'tool') return e.result === undefined ? e : null
-  }
-  return null
-}
-
 function questionText(input: unknown): string {
   return toolSummary('AskUserQuestion', input)
 }
@@ -176,13 +163,9 @@ export function useRuntimeDashboard() {
     if (r?.currentTool) {
       return { kind: 'tool', tool: r.currentTool.name, detail: r.currentTool.summary, since: parseTime(r.currentTool.startedAt) }
     }
-    const e = s ? runningToolEntry(s.entries) : null
-    if (e) return { kind: 'tool', tool: e.name, detail: toolSummary(e.name, e.input), since: seenAt(e, t0) }
     // Nothing known to be running (Codex reports tools once finished): the
     // latest tool call instead of an empty line.
     if (r?.lastTool) return { kind: 'last', tool: r.lastTool.name, detail: r.lastTool.summary, since: null }
-    const last = s ? lastEvent(s.entries) : null
-    if (last) return { kind: 'last', tool: last.tool, detail: last.text, since: null }
     return { kind: 'none', tool: null, detail: '', since: null }
   }
 
@@ -191,7 +174,7 @@ export function useRuntimeDashboard() {
     const r = snap.get(ar.run_id)
     const listening = !!s && live.isListening(ar.run_id)
     const pending = listening ? s.permissionQueue.length : ar.pending_permissions
-    const track = s ? noteActivity(tracks, ar.run_id, s.entries.length, t0) : tracks.get(ar.run_id)
+    const track = tracks.get(ar.run_id)
     const lastEventAt = r ? parseTime(r.lastEventAt) : track?.lastEventAt ?? null
     const conductor = ar.role === 'conductor'
     const line = nowLine(ar, s, r, pending > 0, t0)
@@ -206,10 +189,10 @@ export function useRuntimeDashboard() {
       now: t0,
     })
     if (state === 'idle') line.kind = 'wait'
-    // The snapshot's 0 means "just compacted"; the live store's 0 means "nothing seen yet".
-    const tokens = r?.contextTokens ?? (s?.contextTokens || null)
+    // The snapshot's 0 means "just compacted".
+    const tokens = r?.contextTokens ?? null
     // `contextWindow` is not filled by the backend: the model decides.
-    const limit = r?.contextWindow ?? resolveContextLimit(mergeContextModel(s?.model, ar.model), contextOverride.value)
+    const limit = r?.contextWindow ?? resolveContextLimit(mergeContextModel(null, ar.model), contextOverride.value)
     const res = r ? { cpu: r.cpuPercent, rss: r.rssKb } : bg.get(ar.run_id)
     return {
       id: ar.run_id,
@@ -373,21 +356,6 @@ export function useRuntimeDashboard() {
   // ── Polling ─────────────────────────────────────────────────────────────
   let inflight: Promise<void> | null = null
 
-  /**
-   * Fallback only (no runtime snapshot from the backend): attach liveRuns
-   * listeners to live runs this window does not follow yet, so their streams
-   * feed the "now" line. With the snapshot the dashboard reads no stream at all
-   * — following every run would make this window parse every session's output
-   * for as long as they run, dashboard open or not. A conductor between turns
-   * is skipped.
-   */
-  function follow(list: ActiveRun[]) {
-    if (hasSnapshot.value) return
-    for (const r of list) {
-      if (r.live !== false && !live.isListening(r.run_id)) live.startListening(r.run_id, r.project_id).catch(() => {})
-    }
-  }
-
   async function poll(): Promise<void> {
     if (inflight) return inflight
     inflight = (async () => {
@@ -425,8 +393,6 @@ export function useRuntimeDashboard() {
         hasSnapshot.value = false
         if (pollTimer) startBgWatch()
       }
-      // After the snapshot settled: only the fallback needs the streams.
-      if (runs.status === 'fulfilled') follow(runs.value)
       loaded.value = true
       rebuild()
     })().finally(() => {

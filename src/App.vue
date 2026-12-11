@@ -997,6 +997,14 @@ onMounted(async () => {
   void listenScaleSettings((v) => {
     if (appSettings.settings) Object.assign(appSettings.settings, v)
   })
+  if (isPopoutWindow || isSessionWindow) {
+    // A project added, removed or renamed from Remote Control or by a run's
+    // devdy tools (the desktop's own changes refetch already; a quiet re-read
+    // costs nothing). Every window keeps its own project list.
+    unlistenProjectsChanged = await listen('projects:list_changed', () => {
+      void projectsStore.refreshQuietly()
+    })
+  }
   if (isPopoutWindow) {
     // Pop-out window: only theme matters; skip the main app's data fetches.
     try {
@@ -1055,15 +1063,16 @@ onMounted(async () => {
   // native notification), not just on the phone. `startListening` is idempotent,
   // so re-announcing a locally-started run is a harmless no-op.
   try {
-    unlistenActivated = await listen<{ run_id: string; project_id: string; history_end?: number | null }>(
+    unlistenActivated = await listen<{ run_id: string; project_id: string }>(
       'run:activated',
       async (e) => {
-        const { run_id, project_id, history_end } = e.payload ?? {}
+        const { run_id, project_id } = e.payload ?? {}
         if (!run_id || !project_id) return
         // `activate` (not just `startListening`): on a backend-driven resume the
         // listeners survived the previous turn, so only this resets the stale
-        // terminal status that would otherwise let the session be evicted.
-        live.activate(run_id, project_id, history_end).catch(() => {})
+        // terminal status. Light listeners only: a view showing the run
+        // follows its transcript itself (useRunTranscript).
+        live.activate(run_id, project_id).catch(() => {})
         // A freshly-spawned run (notably a conductor's worker) lands in
         // live.sessions the instant it activates, but the dock groups workers
         // under their conductor via runMeta[run].conductor_run_id — which only
@@ -1229,8 +1238,8 @@ onMounted(async () => {
   projectsStore.fetchProjects()
   projectsStore.fetchConflicts()
   projectsStore.fetchRuleConflicts()
-  // A project added, removed or renamed from Remote Control (the desktop's own
-  // changes refetch already; a quiet re-read costs nothing).
+  // See the pop-out / session window branch above; the main window also keeps
+  // the conflict lists current.
   unlistenProjectsChanged = await listen('projects:list_changed', () => {
     void projectsStore.refreshQuietly()
     projectsStore.fetchConflicts().catch(() => {})

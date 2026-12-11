@@ -274,7 +274,7 @@ pub async fn start_conductor(
     {
         // Refused because another launch of this run is live or under way: that
         // one owns the session's status, so don't mark it failed.
-        if e == "Run is already active" {
+        if crate::commands::runs::is_already_active(&e) {
             return Err(e);
         }
         let _ = sqlx::query("UPDATE conductor_sessions SET status = 'failed', finished_at = ? WHERE id = ?")

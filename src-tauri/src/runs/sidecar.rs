@@ -549,6 +549,15 @@ impl LogFlusher {
         }
     }
 
+    /// Bytes of the file that hold everything handed to `flush` so far, or an
+    /// error while some of it isn't on disk yet.
+    fn synced_end(&self) -> Result<u64, String> {
+        if self.fresh || self.torn || !self.pending.is_empty() {
+            return Err("log not fully written".to_string());
+        }
+        Ok(self.base + self.written)
+    }
+
     fn replace(&self, bytes: &[u8]) -> std::io::Result<()> {
         let name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let tmp = self.path.with_file_name(format!(".{name}.flush-tmp"));
@@ -565,12 +574,22 @@ impl LogFlusher {
 /// moved into the blocking task and back; if that task panics, that chunk is
 /// lost and a fresh flusher appends the rest, rather than taking the drain
 /// loop down or silently letting `log_buf` grow for the rest of the run.
-async fn flush_log_off_thread(slot: &mut Option<LogFlusher>, log_buf: &Arc<TokioMutex<String>>) {
-    let Some(mut flusher) = slot.take() else { return };
-    let chunk = std::mem::take(&mut *log_buf.lock().await);
+///
+/// Returns the latest emit stamp as of taking the chunk, read under the
+/// buffer's lock: a writer outside the drain that logs and emits under that
+/// lock (see `input_stall_hook`) is then on both sides of it or on neither.
+async fn flush_log_off_thread(slot: &mut Option<LogFlusher>, log_buf: &Arc<TokioMutex<String>>) -> u64 {
+    let (chunk, seq) = {
+        let mut buf = log_buf.lock().await;
+        (std::mem::take(&mut *buf), crate::runs::last_emit_seq())
+    };
+    let Some(mut flusher) = slot.take() else {
+        // Only after a panicked flush; the chunk is lost with it.
+        return seq;
+    };
     if chunk.is_empty() && flusher.pending.is_empty() && !flusher.fresh && !flusher.torn {
         *slot = Some(flusher);
-        return;
+        return seq;
     }
     let path = flusher.path.clone();
     *slot = Some(
@@ -581,10 +600,51 @@ async fn flush_log_off_thread(slot: &mut Option<LogFlusher>, log_buf: &Arc<Tokio
         .await
         .unwrap_or_else(|_| LogFlusher::new(path, true)),
     );
+    seq
+}
+
+/// Once a turn is unregistered (under the handover gate): persist what reached
+/// its log tail since the drain's final flush (a follow-up, a line appended
+/// meanwhile — nothing can find the tail any more), then answer the syncs that
+/// came in after the drain loop stopped polling for them. The run is still
+/// live for them: its `run:done` follows.
+async fn answer_late_syncs(
+    ctl_rx: &mut crate::runs::RunCtlRx,
+    events: &mut EventBatch,
+    app: &impl TranscriptEmitter,
+    run_id: &str,
+    slot: &mut Option<LogFlusher>,
+    log_buf: &Arc<TokioMutex<String>>,
+) {
+    flush_log_off_thread(slot, log_buf).await;
+    while let Ok(crate::runs::RunCtl::Sync(reply)) = ctl_rx.try_recv() {
+        let point = sync_point(events, app, run_id, slot, log_buf).await;
+        let _ = reply.send(point);
+    }
+}
+
+/// Bring the log on disk up to date with what the webview was sent, and say
+/// where both stand (see [`crate::runs::SyncPoint`]). Everything the drain
+/// emitted was appended to `log_buf` before it was queued, so emitting the
+/// queue and then persisting `log_buf` covers it all. Fails while the log
+/// can't be written (a retry may succeed).
+async fn sync_point(
+    events: &mut EventBatch,
+    app: &impl TranscriptEmitter,
+    run_id: &str,
+    slot: &mut Option<LogFlusher>,
+    log_buf: &Arc<TokioMutex<String>>,
+) -> Result<crate::runs::SyncPoint, String> {
+    events.flush(app, run_id);
+    let seq = flush_log_off_thread(slot, log_buf).await;
+    match slot.as_ref() {
+        Some(f) => f.synced_end().map(|end| crate::runs::SyncPoint { seq, end, path: f.path.clone() }),
+        None => Err("log flush failed".to_string()),
+    }
 }
 
 /// Whether the file's last byte is a newline (false when unreadable).
-fn ends_with_newline(path: &Path) -> bool {
+pub(crate) fn ends_with_newline(path: &Path) -> bool {
     use std::io::{Read, Seek, SeekFrom};
     let mut last = [0u8; 1];
     std::fs::File::open(path)
@@ -671,27 +731,56 @@ impl EventBatch {
     }
 
     /// Emit whatever is buffered (no-op when empty) and disarm the window.
-    fn flush(&mut self, app: &AppHandle, run_id: &str) {
+    fn flush(&mut self, out: &impl TranscriptEmitter, run_id: &str) {
         self.deadline = None;
         if self.queued == 0 {
             return;
         }
         self.queued = 0;
-        let output = format!("run:output:{}", run_id);
         for item in self.queue.drain(..) {
             match item {
                 Batched::Events(lines) => {
-                    let _ = app.emit_str(&format!("run:events:{}", run_id), json_array(&lines));
+                    out.emit_events(run_id, events_payload(crate::runs::next_emit_seq(), &lines));
                 }
                 Batched::Output(payload) => {
-                    let _ = app.emit(&output, payload);
+                    out.emit_output(run_id, with_seq(payload, crate::runs::next_emit_seq()));
                 }
             }
         }
         for payload in stderr_payloads(run_id, std::mem::take(&mut self.stderr)) {
-            let _ = app.emit(&output, payload);
+            out.emit_output(run_id, with_seq(payload, crate::runs::next_emit_seq()));
         }
     }
+}
+
+/// Where a run's batched transcript emits go: the webview, or a recorder in tests.
+trait TranscriptEmitter {
+    /// `run:events:<run_id>`, an already serialized payload.
+    fn emit_events(&self, run_id: &str, payload: String);
+    /// `run:output:<run_id>`.
+    fn emit_output(&self, run_id: &str, payload: Value);
+}
+
+impl TranscriptEmitter for AppHandle {
+    fn emit_events(&self, run_id: &str, payload: String) {
+        let _ = self.emit_str(&format!("run:events:{}", run_id), payload);
+    }
+    fn emit_output(&self, run_id: &str, payload: Value) {
+        let _ = self.emit(&format!("run:output:{}", run_id), payload);
+    }
+}
+
+/// A `run:events` payload: `{"seq":n,"events":[…]}`, the events kept verbatim.
+fn events_payload(seq: u64, lines: &[String]) -> String {
+    format!("{{\"seq\":{},\"events\":{}}}", seq, json_array(lines))
+}
+
+/// A `run:output` payload stamped with its `seq`.
+fn with_seq(mut payload: Value, seq: u64) -> Value {
+    if let Some(o) = payload.as_object_mut() {
+        o.insert("seq".to_string(), Value::from(seq));
+    }
+    payload
 }
 
 /// `[a,b,…]` from JSON texts — the same array `serde_json` would write for
@@ -768,6 +857,8 @@ pub async fn drain_sidecar(
     // This spawn's `RunHandles::generation`: the drain only ever touches its own
     // handles, never those of a newer turn of the same run.
     mut generation: u64,
+    // The receiving end of `RunHandles::ctl` (see `runs::RunCtl`).
+    mut ctl_rx: crate::runs::RunCtlRx,
 ) {
     // Raw bytes, decoded lossily per line: one invalid UTF-8 byte must not read
     // as EOF and end the run.
@@ -778,6 +869,9 @@ pub async fn drain_sidecar(
     // stderr reached EOF (or failed): stop polling it, or `select!` would spin
     // on its instant `None` until stdout closes.
     let mut stderr_done = false;
+    // Every `RunHandles::ctl` sender is gone (the handles were dropped): stop
+    // polling the channel, as for stderr.
+    let mut ctl_done = false;
     // The sidecar's process group, kept here: cancel/resume replace the
     // registry entry, but the notices below are about THIS spawn.
     let pgid = crate::runs::own_handles(&mut *registry.lock().await, &run_id, generation)
@@ -855,6 +949,10 @@ pub async fn drain_sidecar(
     // `run:done`/`status='done'` never fire and the run is stuck "running".
     let mut user_turn_ended_once = false;
 
+    // The devdy MCP server writes projects / repos straight into the DB, which
+    // tells nobody: the drain announces the project list as changed instead.
+    let mut project_writes = ProjectWrites::default();
+
     // Warm sidecars (see `runs::warm`): the config this process was spawned
     // with. None (translation and other drains): never kept warm.
     let warm_key = crate::runs::warm::take_spawn_key(generation);
@@ -863,6 +961,8 @@ pub async fn drain_sidecar(
     let mut heartbeat_declared = false;
     // This turn runs on a process kept warm from the previous one.
     let mut warm_turn = false;
+    // Prompts this process's earlier turns took (see `end_turn_input`).
+    let mut consumed_prompts: u64 = 0;
     // This process's latest `system.init`, tagged `devdy_replayed`, as a line
     // and as a value: replayed at the start of a warm turn that brings none of
     // its own (codex sends one per process), so the transcript and the
@@ -879,7 +979,8 @@ pub async fn drain_sidecar(
         msg: &str,
     ) {
         let is_err = level == "error";
-        append_log(buf, &format!("[log:{}] {}\n", level, msg)).await;
+        let tag = if is_err { "[stderr]".to_string() } else { format!("[log:{}]", level) };
+        append_log(buf, &tagged_lines(&tag, msg)).await;
         if let Some(bus) = bus {
             bus.publish_stream(|| crate::remote::RemoteRunEvent::Output {
                 run_id: run_id.to_string(),
@@ -889,7 +990,10 @@ pub async fn drain_sidecar(
         }
         let _ = app.emit(
             &format!("run:output:{}", run_id),
-            serde_json::json!({ "run_id": run_id, "line": msg, "is_stderr": is_err, "level": level }),
+            serde_json::json!({
+                "run_id": run_id, "line": msg, "is_stderr": is_err, "level": level,
+                "seq": crate::runs::next_emit_seq(),
+            }),
         );
     }
 
@@ -1044,6 +1148,9 @@ pub async fn drain_sidecar(
         let mut events = EventBatch::new();
         // The turn ended and its process is kept warm (see `runs::warm`).
         let mut warm_end = false;
+        // …and its input, held aside meanwhile: no follow-up reaches a process
+        // being parked (a send fails instead), until a resume borrows it.
+        let mut warm_input: Option<crate::runs::stdin_writer::SidecarInput> = None;
         // A warm turn whose first engine event is still to come (see `replay_init`).
         let mut init_pending = warm_turn;
 
@@ -1062,6 +1169,13 @@ pub async fn drain_sidecar(
                 _ = flush_tick.tick() => {
                     flush_log_off_thread(&mut log_file, &log_buf).await;
                 }
+                ctl = ctl_rx.recv(), if !ctl_done => match ctl {
+                    Some(crate::runs::RunCtl::Sync(reply)) => {
+                        let point = sync_point(&mut events, &app, &run_id, &mut log_file, &log_buf).await;
+                        let _ = reply.send(point);
+                    }
+                    None => ctl_done = true,
+                },
                 // Watchdog: surface long waits (notices only), and detect the one
                 // definitive hang the drain can see itself — the sidecar process has
                 // exited but stdout never reached EOF (an orphan still holds the pipe).
@@ -1111,11 +1225,9 @@ pub async fn drain_sidecar(
                     if drain_should_close_stdin(live_bg_tasks, user_turn_ended_once, turn_active) {
                         let mut reg = registry.lock().await;
                         if let Some(handles) = crate::runs::own_handles(&mut reg, &run_id, generation) {
-                            if can_keep_warm(warm_key.is_some() && usage_safe_warm(&engine, cli_version.as_deref()), unresolved_error, handles) {
-                                warm_end = true;
-                            } else {
-                                handles.stdin.take();
-                            }
+                            let warm_ok = can_keep_warm(warm_key.is_some() && usage_safe_warm(&engine, cli_version.as_deref()), unresolved_error, handles);
+                            warm_input = end_turn_input(handles, warm_ok, consumed_prompts);
+                            warm_end = warm_input.is_some();
                         }
                     }
                     if warm_end {
@@ -1164,6 +1276,7 @@ pub async fn drain_sidecar(
                                 events.flush(&app, &run_id);
                             }
                             let is_result = kind == "result";
+                            let mut budget_over: Option<crate::commands::stats::BudgetStatus> = None;
                             let mut queue_event = false;
                             let mut tap_remote = false;
                             if is_engine_event && std::mem::take(&mut init_pending) && !is_init_event(parsed.as_ref()) {
@@ -1309,7 +1422,9 @@ pub async fn drain_sidecar(
                                     let text = v.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string();
                                     let level = v.get("level").and_then(|x| x.as_str()).unwrap_or("info").to_string();
                                     let is_err = level == "error";
-                                    append_log(&log_buf, &format!("[log:{}] {}\n", level, text)).await;
+                                    // An error-level line reads back as an error, as it shows live.
+                                    let tag = if is_err { "[stderr]".to_string() } else { format!("[log:{}]", level) };
+                                    append_log(&log_buf, &tagged_lines(&tag, &text)).await;
                                     if let Some(bus) = &remote_bus {
                                         bus.publish_stream(|| crate::remote::RemoteRunEvent::Output {
                                             run_id: run_id.clone(),
@@ -1325,7 +1440,7 @@ pub async fn drain_sidecar(
                                 (Some(v), "_devdy_stderr") | (Some(v), "_devdy_error") => {
                                     let text = v.get("text").or_else(|| v.get("error"))
                                         .and_then(|x| x.as_str()).unwrap_or("").to_string();
-                                    append_log(&log_buf, &format!("[stderr] {}\n", text)).await;
+                                    append_log(&log_buf, &tagged_lines("[stderr]", &text)).await;
                                     if let Some(bus) = &remote_bus {
                                         bus.publish_stream(|| crate::remote::RemoteRunEvent::Output {
                                             run_id: run_id.clone(),
@@ -1466,6 +1581,9 @@ pub async fn drain_sidecar(
                                     if is_main_turn_activity(v) {
                                         turn_active = true;
                                     }
+                                    if project_writes.see(v, kind) {
+                                        crate::commands::projects::emit_projects_changed(&app);
+                                    }
                                     // End the turn: closing stdin makes the sidecar's
                                     // input stream close, the query finish, and the
                                     // process exit so `run:done` can fire. Follow-ups
@@ -1508,11 +1626,9 @@ pub async fn drain_sidecar(
                                             // warm for a follow-up when it can be.
                                             let mut reg = registry.lock().await;
                                             if let Some(handles) = crate::runs::own_handles(&mut reg, &run_id, generation) {
-                                                if can_keep_warm(warm_key.is_some() && usage_safe_warm(&engine, cli_version.as_deref()), unresolved_error, handles) {
-                                                    warm_end = true;
-                                                } else {
-                                                    handles.stdin.take();
-                                                }
+                                                let warm_ok = can_keep_warm(warm_key.is_some() && usage_safe_warm(&engine, cli_version.as_deref()), unresolved_error, handles);
+                                                warm_input = end_turn_input(handles, warm_ok, consumed_prompts);
+                                                warm_end = warm_input.is_some();
                                             }
                                         } else if let Some(cst) = app.try_state::<crate::conductor::ConductorState>() {
                                             // A conductor's turn ended but its sidecar stays
@@ -1533,15 +1649,8 @@ pub async fn drain_sidecar(
                                             crate::commands::stats::budget_status_for(&db_pool, &engine, claude_account_id.as_deref()).await
                                         {
                                             if status.is_over {
-                                                events.flush(&app, &run_id);
-                                                let _ = app.emit(
-                                                    &format!("run:budget_exceeded:{}", run_id),
-                                                    serde_json::json!({
-                                                        "run_id": run_id,
-                                                        "source": status.source,
-                                                        "percent": status.percent,
-                                                    }),
-                                                );
+                                                // Announced below, after the result.
+                                                budget_over = Some(status);
                                             }
                                         }
                                     }
@@ -1580,6 +1689,16 @@ pub async fn drain_sidecar(
                                 if is_result {
                                     events.flush(&app, &run_id);
                                 }
+                            }
+                            // The notice that the turn tipped the budget over joins
+                            // the transcript (log and webview) right after its result.
+                            if let Some(status) = budget_over.take() {
+                                let notice = budget_notice(&status.source, status.percent);
+                                append_log(&log_buf, &format!("[stderr] {}\n", notice)).await;
+                                events.push_output(serde_json::json!({
+                                    "run_id": run_id, "line": notice, "is_stderr": true, "level": "error",
+                                }));
+                                events.flush(&app, &run_id);
                             }
                             if events.is_full() {
                                 events.flush(&app, &run_id);
@@ -1626,6 +1745,11 @@ pub async fn drain_sidecar(
 
         // Whatever is still batched precedes everything below, `run:done` included.
         events.flush(&app, &run_id);
+        // A turn that stopped (cancelled, crashed) after such a tool ran but
+        // before its result came back may still have written the project.
+        if project_writes.take_pending() {
+            crate::commands::projects::emit_projects_changed(&app);
+        }
 
         // Drain any trailing stderr after stdout closed — bounded: a descendant may
         // hold stderr open long after the session ended. (Skipped when we already
@@ -1698,16 +1822,28 @@ pub async fn drain_sidecar(
         // stalls input, cancels or permission answers of every other run.
         let gate = crate::runs::handover_gate().lock().await;
         let (turn_end, kept) = crate::runs::take_turn(&mut *registry.lock().await, &run_id, generation);
+        // Unregistered: nothing can find this turn's log buffer any more. Persist
+        // what reached it since the final flush (a follow-up or a line appended
+        // meanwhile), and answer the syncs that came in after the loop stopped
+        // polling for them — the run is still live until its `run:done` below.
+        answer_late_syncs(&mut ctl_rx, &mut events, &app, &run_id, &mut log_file, &log_buf).await;
+        // Where this turn's log ends: everything it emitted is before it, and
+        // nothing after it is (a next turn registers only after `run:done`).
+        let log_end = log_file.as_ref().and_then(|f| f.synced_end().ok());
         // Only a warm end keeps the handles; any other end drops them here, as
         // before. A kept process is parked right away — under the gate, before
         // the status write — so a follow-up that sees this turn finished finds it.
         let parked = match (kept, warm_key.clone()) {
             (Some(mut handles), Some(key)) if warm_end => {
+                // Its input goes back with it; what it was handed so far
+                // belonged to the turns that are over.
+                handles.stdin = warm_input.take();
+                consumed_prompts = handles.stdin.as_ref().map_or(consumed_prompts, |i| i.prompts());
                 // Idle, it gets no credentials: whatever the turn left running
                 // in the background must not keep reaching the broker as this
                 // run. A borrower registers it again for the next turn.
                 drop(handles.broker_run.take());
-                let (ctl_tx, ctl_rx) = tokio::sync::mpsc::unbounded_channel();
+                let (ctl_tx, warm_ctl_rx) = tokio::sync::mpsc::unbounded_channel();
                 let token = crate::runs::warm::park(
                     &run_id,
                     crate::runs::warm::ParkInfo {
@@ -1717,7 +1853,7 @@ pub async fn drain_sidecar(
                         ctl: ctl_tx,
                     },
                 );
-                Some((handles, token, ctl_rx))
+                Some((handles, token, warm_ctl_rx))
             }
             (kept, _) => {
                 drop(kept);
@@ -1777,7 +1913,7 @@ pub async fn drain_sidecar(
         }
         let _ = app.emit(
             &format!("run:done:{}", run_id),
-            serde_json::json!({ "run_id": run_id, "status": final_status }),
+            serde_json::json!({ "run_id": run_id, "status": final_status, "log_end": log_end }),
         );
         drop(gate);
         // Done, failed or stopped: the outcome waits for the user either way.
@@ -1797,7 +1933,7 @@ pub async fn drain_sidecar(
         // The turn is over and reported. A warm process now waits for a follow-up
         // (a resume with the same config borrows it back for a new turn) and
         // otherwise ends silently: its exit is not a turn event.
-        let Some((handles, token, ctl_rx)) = parked else {
+        let Some((handles, token, warm_ctl_rx)) = parked else {
             return;
         };
         let next = park_warm(
@@ -1806,7 +1942,7 @@ pub async fn drain_sidecar(
             &run_id,
             handles,
             token,
-            ctl_rx,
+            warm_ctl_rx,
             stdout_reader.as_mut().expect("stdout open"),
             &mut stdout_buf,
             stderr_reader.as_mut().expect("stderr open"),
@@ -1821,6 +1957,70 @@ pub async fn drain_sidecar(
         merge_existing_log = true;
         warm_turn = true;
     }
+}
+
+/// `text` as log records under `tag` (`[stderr]`, `[log:<level>]`), one per
+/// line (trailing line breaks dropped): a record never spans lines, or its
+/// continuation would read back as junk (and be dropped) rather than as part
+/// of it. The webview splits a multi-line `run:output` the same way.
+fn tagged_lines(tag: &str, text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + tag.len() + 2);
+    for line in text.trim_end_matches(['\n', '\r']).split('\n') {
+        out.push_str(tag);
+        out.push(' ');
+        out.push_str(line.strip_suffix('\r').unwrap_or(line));
+        out.push('\n');
+    }
+    out
+}
+
+/// Tracks a turn's calls to the devdy MCP tools that write projects / repos,
+/// so the project list is announced as changed once one's result is in.
+#[derive(Default)]
+struct ProjectWrites {
+    pending: bool,
+}
+
+impl ProjectWrites {
+    /// Note an engine event; true when the list should be announced now (the
+    /// result of such a call, or the turn's end, came in).
+    fn see(&mut self, v: &Value, kind: &str) -> bool {
+        if calls_project_write_tool(v) {
+            self.pending = true;
+            false
+        } else if matches!(kind, "user" | "result") {
+            std::mem::take(&mut self.pending)
+        } else {
+            false
+        }
+    }
+
+    /// At a turn's end: true when a call never got its result in.
+    fn take_pending(&mut self) -> bool {
+        std::mem::take(&mut self.pending)
+    }
+}
+
+/// An `assistant` message calling a devdy MCP tool that creates projects or
+/// links / unlinks repos.
+fn calls_project_write_tool(v: &Value) -> bool {
+    v.get("type").and_then(|t| t.as_str()) == Some("assistant")
+        && v.pointer("/message/content").and_then(|c| c.as_array()).is_some_and(|blocks| {
+            blocks.iter().any(|b| {
+                b.get("type").and_then(|t| t.as_str()) == Some("tool_use")
+                    && matches!(
+                        b.get("name").and_then(|n| n.as_str()),
+                        Some("mcp__devdy__projects_create" | "mcp__devdy__repos_add" | "mcp__devdy__repos_remove")
+                    )
+            })
+        })
+}
+
+/// The transcript line for a turn that tipped the global budget over — the
+/// line the transcript shows right after that turn's result.
+fn budget_notice(source: &str, percent: i64) -> String {
+    let what = if source == "plan" { "subscription plan" } else { "token budget" };
+    format!("⚠ Budget reached: {percent}% of the {what} limit. New turns are blocked (override per turn to continue).")
 }
 
 /// Persist a sidecar's structured `/usage` snapshot (`_devdy_usage`): real plan
@@ -1885,6 +2085,29 @@ fn replayed_init(init: &Value) -> (String, Value) {
 /// kept warm. Codex reports each turn's own usage.
 fn usage_safe_warm(engine: &str, cli_version: Option<&str>) -> bool {
     engine != "claude" || crate::runs::model_usage::carries_over(cli_version)
+}
+
+/// Whether every prompt handed to a process was for the turns that ended:
+/// `written` so far, `consumed` by its earlier turns, and the one this turn
+/// ran. Any more arrived during this turn — the sidecar queued it as a turn of
+/// its own, which starts after this `result`.
+fn prompts_settled(written: u64, consumed: u64) -> bool {
+    written <= consumed + 1
+}
+
+/// A turn ended with nothing left for the process (decided under the registry
+/// lock, where `write_run_prompt` counts prompts): keep it warm when it can
+/// be and no prompt is still queued in it — its input is taken out of the
+/// handles and returned, so no follow-up reaches a process being parked —
+/// else close its input, so the process finishes what it holds (a queued
+/// prompt runs as one more turn, drained like any) and exits.
+fn end_turn_input(
+    handles: &mut crate::runs::RunHandles,
+    warm_ok: bool,
+    consumed: u64,
+) -> Option<crate::runs::stdin_writer::SidecarInput> {
+    let input = handles.stdin.take()?;
+    (warm_ok && prompts_settled(input.prompts(), consumed)).then_some(input)
 }
 
 fn can_keep_warm(has_key: bool, unresolved_error: bool, handles: &crate::runs::RunHandles) -> bool {
@@ -2849,8 +3072,233 @@ pub(crate) async fn insert_usage_from_result(
 }
 
 #[cfg(test)]
+mod turn_end_input_tests {
+    use super::{end_turn_input, prompts_settled};
+    use crate::commands::runs::{prompt_input, RUN_ALREADY_ACTIVE, TURN_ENDED};
+    use crate::runs::stdin_writer::SidecarInput;
+    use crate::runs::RunHandles;
+    use std::sync::Arc;
+    use tokio::sync::Mutex;
+
+    fn handles(stdin: Option<SidecarInput>) -> RunHandles {
+        RunHandles {
+            generation: crate::runs::next_generation(),
+            pgid: None,
+            child: tokio::process::Command::new("true").kill_on_drop(true).spawn().unwrap(),
+            stdin,
+            session_id: Arc::new(Mutex::new(None)),
+            log_buf: Arc::new(Mutex::new(String::new())),
+            broker_run: None,
+            ssh_access: None,
+            proc: None,
+            ctl: None,
+        }
+    }
+
+    fn input() -> SidecarInput {
+        SidecarInput::spawn(tokio::io::sink(), Box::new(|_| {}))
+    }
+
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    async fn never_resume() -> Result<(), String> {
+        panic!("not resumed")
+    }
+
+    #[test]
+    fn a_turn_settles_with_at_most_its_own_prompt() {
+        assert!(prompts_settled(0, 0), "a turn started without one (a wake)");
+        assert!(prompts_settled(1, 0));
+        assert!(!prompts_settled(2, 0), "a follow-up queued behind it");
+        assert!(prompts_settled(4, 3), "a warm turn after three");
+        assert!(!prompts_settled(5, 3));
+    }
+
+    /// A follow-up sent in the last moments of a turn: the sidecar queues it as
+    /// a turn of its own after this `result`. Parking the process warm then
+    /// would swallow that turn — its input is closed instead, so the process
+    /// runs it (drained to EOF like any turn) and the message isn't lost.
+    #[tokio::test]
+    async fn a_prompt_queued_behind_the_ending_turn_keeps_the_process_draining() {
+        let registry = crate::runs::new_registry();
+        let stdin = input();
+        stdin.note_prompt(); // the turn's own prompt
+        registry.lock().await.insert("r".into(), handles(Some(stdin)));
+        // The follow-up lands before the drain reaches the turn's `result`.
+        let (_, to) = prompt_input(&registry, "r", WAIT, never_resume).await.unwrap();
+        to.enqueue("{}\n".into()).unwrap();
+        let mut reg = registry.lock().await;
+        let h = reg.get_mut("r").unwrap();
+        assert!(end_turn_input(h, true, 0).is_none(), "not kept warm");
+        assert!(h.stdin.is_none(), "its input is closed: the process finishes what it holds");
+    }
+
+    /// The same follow-up a moment later — once the drain decided to keep the
+    /// process warm: it never reaches the process being parked; once that
+    /// turn is over the run is resumed for it and it goes to the new turn.
+    #[tokio::test]
+    async fn a_prompt_after_the_turn_was_parked_goes_to_a_resumed_turn() {
+        let registry = crate::runs::new_registry();
+        let stdin = input();
+        stdin.note_prompt();
+        registry.lock().await.insert("r".into(), handles(Some(stdin)));
+        let held = {
+            let mut reg = registry.lock().await;
+            end_turn_input(reg.get_mut("r").unwrap(), true, 0)
+        };
+        let held = held.expect("kept warm: nothing else was sent");
+        // The turn finishes (unregistered) a little later.
+        let reg2 = registry.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            reg2.lock().await.remove("r");
+        });
+        let resumed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let next = input();
+        let (reg3, count, next2) = (registry.clone(), resumed.clone(), next.clone());
+        let resume = move || {
+            let (reg, count, next) = (reg3.clone(), count.clone(), next2.clone());
+            async move {
+                assert!(!reg.lock().await.contains_key("r"), "only once that turn is over");
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                reg.lock().await.insert("r".into(), handles(Some(next)));
+                Ok(())
+            }
+        };
+        prompt_input(&registry, "r", WAIT, resume).await.unwrap();
+        assert_eq!(resumed.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(held.prompts(), 1, "nothing reached the parked process");
+        assert_eq!(next.prompts(), 1, "the resumed turn got it");
+    }
+
+    #[tokio::test]
+    async fn a_resume_that_lost_the_race_to_another_still_delivers() {
+        let registry = crate::runs::new_registry();
+        registry.lock().await.insert("r".into(), handles(None)); // ending
+        let reg2 = registry.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            reg2.lock().await.remove("r");
+        });
+        let other = input();
+        let (reg3, other2) = (registry.clone(), other.clone());
+        let resume = move || {
+            let (reg, other) = (reg3.clone(), other2.clone());
+            async move {
+                // Another resume (a conductor wake, the phone) got there first.
+                reg.lock().await.insert("r".into(), handles(Some(other)));
+                Err(format!("{RUN_ALREADY_ACTIVE} (another launch of it is under way)"))
+            }
+        };
+        prompt_input(&registry, "r", WAIT, resume).await.unwrap();
+        assert_eq!(other.prompts(), 1);
+    }
+
+    /// The drain unregisters a turn before it writes its end (status,
+    /// `run:done`) under the handover gate: a resume in that window would read
+    /// the run as still running. The send waits the gate out, then resumes.
+    #[tokio::test]
+    async fn a_turn_unregistered_but_still_running_in_the_db_is_waited_out() {
+        let registry = crate::runs::new_registry();
+        registry.lock().await.insert("r".into(), handles(None)); // ending
+        let db_running = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (reg2, running2) = (registry.clone(), db_running.clone());
+        let drain = tokio::spawn(async move {
+            // As the drain, while the send waits: take_turn, then the status
+            // write and `run:done`, under the gate.
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let gate = crate::runs::handover_gate().lock().await;
+            reg2.lock().await.remove("r");
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            running2.store(false, std::sync::atomic::Ordering::SeqCst);
+            drop(gate);
+        });
+        let next = input();
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (reg3, running3, next2, attempts2) = (registry.clone(), db_running.clone(), next.clone(), attempts.clone());
+        let resume = move || {
+            let (reg, running, next, attempts) = (reg3.clone(), running3.clone(), next2.clone(), attempts2.clone());
+            async move {
+                attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if running.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(RUN_ALREADY_ACTIVE.to_string()); // resume_run_with's status check
+                }
+                reg.lock().await.insert("r".into(), handles(Some(next)));
+                Ok(())
+            }
+        };
+        prompt_input(&registry, "r", WAIT, resume).await.unwrap();
+        drain.await.unwrap();
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1, "resumed once, after the turn's end was written");
+        assert_eq!(next.prompts(), 1);
+    }
+
+    /// A resume refused because another launch claimed the run but hasn't
+    /// registered it yet: the message goes to that launch once it has.
+    #[tokio::test]
+    async fn a_competing_launch_that_registers_late_still_gets_the_message() {
+        let registry = crate::runs::new_registry();
+        registry.lock().await.insert("r".into(), handles(None)); // ending
+        let reg2 = registry.clone();
+        let other = input();
+        let other2 = other.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            reg2.lock().await.remove("r");
+            // The other launch registers well after our resume was refused.
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            reg2.lock().await.insert("r".into(), handles(Some(other2)));
+        });
+        let resume = || async { Err(format!("{RUN_ALREADY_ACTIVE} (another launch of it is under way)")) };
+        prompt_input(&registry, "r", WAIT, resume).await.unwrap();
+        assert_eq!(other.prompts(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_does_not_end_in_time_or_a_run_not_live_fails_loudly() {
+        let registry = crate::runs::new_registry();
+        assert_eq!(
+            prompt_input(&registry, "r", WAIT, never_resume).await.err().unwrap(),
+            "run not active",
+            "not live at all: as before (the caller resumes it)",
+        );
+        registry.lock().await.insert("r".into(), handles(None));
+        let err = prompt_input(&registry, "r", std::time::Duration::from_millis(250), never_resume)
+            .await
+            .err()
+            .unwrap();
+        assert!(err.starts_with(TURN_ENDED), "{err}");
+        // A failed resume says so too.
+        let registry = crate::runs::new_registry();
+        registry.lock().await.insert("r".into(), handles(None));
+        let reg2 = registry.clone();
+        tokio::spawn(async move { reg2.lock().await.remove("r"); });
+        let err = prompt_input(&registry, "r", WAIT, || async { Err("BUDGET_EXCEEDED: no".to_string()) })
+            .await
+            .err()
+            .unwrap();
+        assert!(err.starts_with(TURN_ENDED) && err.contains("BUDGET_EXCEEDED"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_process_that_cannot_be_kept_warm_closes_its_input() {
+        let stdin = input();
+        let mut h = handles(Some(stdin));
+        assert!(end_turn_input(&mut h, false, 0).is_none());
+        assert!(h.stdin.is_none());
+        assert!(end_turn_input(&mut handles(None), true, 0).is_none());
+    }
+}
+
+#[cfg(test)]
 mod log_flusher_tests {
-    use super::{ends_with_newline, LogFlusher};
+    use super::{
+        answer_late_syncs, budget_notice, tagged_lines, calls_project_write_tool, ends_with_newline, events_payload,
+        flush_log_off_thread, sync_point, with_seq, EventBatch, LogFlusher, ProjectWrites, TranscriptEmitter,
+    };
+    use serde_json::{json, Value};
+    use std::sync::{Arc, Mutex as StdMutex};
+    use tokio::sync::Mutex as TokioMutex;
 
     fn tmp(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("devdy-log-flush-{}", uuid::Uuid::new_v4().simple()));
@@ -2944,6 +3392,208 @@ mod log_flusher_tests {
         LogFlusher::new(e.clone(), true);
         assert_eq!(std::fs::read_to_string(&e).unwrap(), "");
         assert!(!ends_with_newline(&tmp("missing.log")));
+    }
+
+    /// What the webview got: each emit's stamp and the lines it carries
+    /// (stream events verbatim, output lines by text).
+    #[derive(Default)]
+    struct Recorder(StdMutex<Vec<(u64, Vec<String>)>>);
+
+    impl TranscriptEmitter for Recorder {
+        fn emit_events(&self, _run_id: &str, payload: String) {
+            let v: Value = serde_json::from_str(&payload).unwrap();
+            let events = v["events"].as_array().unwrap().iter().map(|e| e.to_string()).collect();
+            self.0.lock().unwrap().push((v["seq"].as_u64().unwrap(), events));
+        }
+        fn emit_output(&self, _run_id: &str, payload: Value) {
+            let line = payload["line"].as_str().unwrap().to_string();
+            self.0.lock().unwrap().push((payload["seq"].as_u64().unwrap(), vec![line]));
+        }
+    }
+
+    #[test]
+    fn transcript_emits_carry_their_seq() {
+        let lines = vec![r#"{"type":"assistant","n":1.50}"#.to_string(), r#"{"type":"result"}"#.to_string()];
+        let payload = events_payload(42, &lines);
+        assert_eq!(payload, r#"{"seq":42,"events":[{"type":"assistant","n":1.50},{"type":"result"}]}"#);
+        let v: Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(v, json!({ "seq": 42, "events": [{ "type": "assistant", "n": 1.5 }, { "type": "result" }] }));
+
+        let out = with_seq(json!({ "run_id": "r", "line": "x", "is_stderr": false, "level": "info" }), 43);
+        assert_eq!(out, json!({ "run_id": "r", "line": "x", "is_stderr": false, "level": "info", "seq": 43 }));
+
+        // A flush stamps each emit in order, stream events and output lines alike.
+        let rec = Recorder::default();
+        let mut batch = EventBatch::new();
+        batch.push(r#"{"type":"a"}"#.to_string());
+        batch.push(r#"{"type":"b"}"#.to_string());
+        batch.push_output(json!({ "run_id": "r", "line": "log", "is_stderr": false }));
+        batch.push(r#"{"type":"c"}"#.to_string());
+        batch.push_stderr("err".to_string());
+        batch.flush(&rec, "r");
+        let got = rec.0.lock().unwrap().clone();
+        assert_eq!(got.len(), 4);
+        assert_eq!(got[0].1, vec![r#"{"type":"a"}"#, r#"{"type":"b"}"#]);
+        assert_eq!(got[3].1, vec!["err"]);
+        assert!(got.windows(2).all(|w| w[0].0 < w[1].0), "stamps increase: {got:?}");
+    }
+
+    /// After a sync, every line the webview got stamped `seq` or lower is in
+    /// the log before `end`, and every one stamped higher is not.
+    #[tokio::test]
+    async fn a_sync_puts_everything_emitted_so_far_on_disk_before_end() {
+        let p = tmp("sync.log");
+        std::fs::write(&p, "{\"type\":\"user\",\"turn\":1}\n").unwrap();
+        let mut slot = Some(LogFlusher::new(p.clone(), true));
+        let log_buf = Arc::new(TokioMutex::new(String::new()));
+        let rec = Recorder::default();
+        let mut batch = EventBatch::new();
+        // As the drain does: logged first, then queued. Partial deltas are
+        // queued only.
+        async fn line(buf: &Arc<TokioMutex<String>>, batch: &mut EventBatch, raw: &str, logged: bool) {
+            if logged {
+                buf.lock().await.push_str(&format!("{raw}\n"));
+            }
+            batch.push(raw.to_string());
+        }
+        line(&log_buf, &mut batch, r#"{"type":"system","subtype":"init"}"#, true).await;
+        line(&log_buf, &mut batch, r#"{"type":"stream_event","d":1}"#, false).await;
+        batch.flush(&rec, "r");
+        flush_log_off_thread(&mut slot, &log_buf).await;
+        line(&log_buf, &mut batch, r#"{"type":"assistant","n":1}"#, true).await;
+        log_buf.lock().await.push_str("[log:info] note\n");
+        batch.push_output(json!({ "run_id": "r", "line": "note", "is_stderr": false, "level": "info" }));
+        batch.flush(&rec, "r");
+        // Still queued (not emitted) and still only in the pending tail.
+        line(&log_buf, &mut batch, r#"{"type":"assistant","n":2}"#, true).await;
+        log_buf.lock().await.push_str("[stderr] boom\n");
+        batch.push_stderr("boom".to_string());
+
+        let point = sync_point(&mut batch, &rec, "r", &mut slot, &log_buf).await.unwrap();
+        assert_eq!(point.path, p);
+        line(&log_buf, &mut batch, r#"{"type":"result"}"#, true).await;
+        batch.flush(&rec, "r");
+        flush_log_off_thread(&mut slot, &log_buf).await;
+
+        let disk = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(point.end, disk.find(r#"{"type":"result"}"#).unwrap() as u64);
+        let (before, after) = disk.split_at(point.end as usize);
+        // Stream events by value (the recorder re-serialized them), output lines
+        // by text after their `[…]` tag.
+        let same = |x: &str, l: &str| match (serde_json::from_str::<Value>(x), serde_json::from_str::<Value>(l)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => x.ends_with(&format!("] {l}")),
+        };
+        let in_log = |l: &str, part: &str| part.lines().any(|x| same(x, l));
+        let got = rec.0.lock().unwrap().clone();
+        assert_eq!(got.len(), 6);
+        for (seq, lines) in &got {
+            for l in lines {
+                if l.contains("stream_event") {
+                    assert!(!in_log(l, &disk), "deltas are never logged");
+                } else if *seq <= point.seq {
+                    assert!(in_log(l, before), "{l} (seq {seq}) is before end");
+                } else {
+                    assert!(!in_log(l, before) && in_log(l, after), "{l} (seq {seq}) is after end");
+                }
+            }
+        }
+        assert!(got.iter().filter(|(seq, _)| *seq > point.seq).count() == 1);
+    }
+
+    /// A sync reports no point while part of the log isn't on disk.
+    #[tokio::test]
+    async fn a_sync_fails_while_the_log_cannot_be_written() {
+        let p = tmp("torn.log");
+        std::fs::write(&p, "a\n").unwrap();
+        let mut f = LogFlusher::new(p.clone(), true);
+        f.path = p.with_file_name("no-such-dir/x.log");
+        let mut slot = Some(f);
+        let log_buf = Arc::new(TokioMutex::new("b\n".to_string()));
+        let mut batch = EventBatch::new();
+        assert!(sync_point(&mut batch, &Recorder::default(), "r", &mut slot, &log_buf).await.is_err());
+        slot.as_mut().unwrap().path = p.clone();
+        let point = sync_point(&mut batch, &Recorder::default(), "r", &mut slot, &log_buf).await.unwrap();
+        assert_eq!(point.end, 4);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "a\nb\n");
+    }
+
+    #[test]
+    fn multi_line_text_is_one_tagged_record_per_line() {
+        assert_eq!(tagged_lines("[stderr]", "a\r\nb\n"), "[stderr] a\n[stderr] b\n");
+        assert_eq!(tagged_lines("[stderr]", ""), "[stderr] \n");
+        assert_eq!(tagged_lines("[log:warn]", "one"), "[log:warn] one\n");
+    }
+
+    #[test]
+    fn budget_notice_matches_the_desktop_text() {
+        assert_eq!(
+            budget_notice("plan", 100),
+            "⚠ Budget reached: 100% of the subscription plan limit. New turns are blocked (override per turn to continue)."
+        );
+        assert!(budget_notice("tokens", 104).contains("104% of the token budget limit"));
+    }
+
+    /// Syncs that arrive while a turn ends (after the drain loop, before the
+    /// turn is unregistered) are answered once it is, with the log's whole
+    /// tail on disk — including what reached it after the final flush.
+    #[tokio::test]
+    async fn syncs_left_at_a_turns_end_are_answered_with_everything_on_disk() {
+        let p = tmp("late.log");
+        std::fs::write(&p, "a\n").unwrap();
+        let mut slot = Some(LogFlusher::new(p.clone(), true));
+        let log_buf = Arc::new(TokioMutex::new("b\n".to_string()));
+        flush_log_off_thread(&mut slot, &log_buf).await; // the drain's final flush
+        log_buf.lock().await.push_str("c\n"); // a follow-up appended after it
+        let (tx, mut rx) = crate::runs::control_channel();
+        let (r1, a1) = tokio::sync::oneshot::channel();
+        let (r2, a2) = tokio::sync::oneshot::channel();
+        tx.send(crate::runs::RunCtl::Sync(r1)).unwrap();
+        tx.send(crate::runs::RunCtl::Sync(r2)).unwrap();
+        let mut batch = EventBatch::new();
+        answer_late_syncs(&mut rx, &mut batch, &Recorder::default(), "r", &mut slot, &log_buf).await;
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "a\nb\nc\n");
+        for a in [a1, a2] {
+            let point = a.await.unwrap().unwrap();
+            assert_eq!((point.end, point.path.clone()), (6, p.clone()));
+        }
+        // None left over: nothing blocks, a dropped request is just skipped.
+        drop(tx);
+        answer_late_syncs(&mut rx, &mut batch, &Recorder::default(), "r", &mut slot, &log_buf).await;
+    }
+
+    #[test]
+    fn project_writes_are_announced_on_their_result_or_at_the_turns_end() {
+        let call = json!({ "type": "assistant", "message": { "content": [
+            { "type": "tool_use", "id": "t", "name": "mcp__devdy__projects_create", "input": {} },
+        ]}});
+        let other = json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": "x" }] }});
+        let result = json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": "t" }] }});
+        let mut w = ProjectWrites::default();
+        assert!(!w.see(&result, "user"), "nothing called yet");
+        assert!(!w.see(&call, "assistant"));
+        assert!(!w.see(&other, "assistant"));
+        assert!(w.see(&result, "user"), "the tool's result is in");
+        assert!(!w.see(&result, "user"), "once");
+        assert!(!w.take_pending());
+        // The turn stops (cancelled, crashed) before the result comes back.
+        assert!(!w.see(&call, "assistant"));
+        assert!(w.take_pending());
+        assert!(!w.take_pending());
+    }
+
+    #[test]
+    fn project_write_tools_are_recognised() {
+        let call = |name: &str| {
+            json!({ "type": "assistant", "message": { "content": [
+                { "type": "text", "text": "x" }, { "type": "tool_use", "id": "t", "name": name, "input": {} },
+            ]}})
+        };
+        assert!(calls_project_write_tool(&call("mcp__devdy__projects_create")));
+        assert!(calls_project_write_tool(&call("mcp__devdy__repos_add")));
+        assert!(calls_project_write_tool(&call("mcp__devdy__repos_remove")));
+        assert!(!calls_project_write_tool(&call("mcp__devdy__projects_list")));
+        assert!(!calls_project_write_tool(&json!({ "type": "user", "message": { "content": [] } })));
     }
 }
 

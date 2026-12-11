@@ -5,11 +5,9 @@ import { useRoute, useRouter } from 'vue-router'
 import { useProjectsStore, type Repo } from '@/stores/projects'
 import {
   useRunsStore,
-  sameRunLogRevision,
   runActivityAt,
   type RunRecord,
   type ProjectEntry,
-  type RunLogRevision,
 } from '@/stores/runs'
 import { useLiveRunsStore } from '@/stores/liveRuns'
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
@@ -26,6 +24,7 @@ import { useUILayoutStore } from '@/stores/uiLayout'
 import { IS_MAC, registerMenuAction } from '@/lib/appMenu'
 import { invoke } from '@/lib/tauri'
 import { useScrollJumpDiag } from '@/composables/useScrollJumpDiag'
+import { useRunTranscript, TRANSCRIPT_PAGE_STEP } from '@/composables/useRunTranscript'
 import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
@@ -118,7 +117,6 @@ import { useMarkdown } from '@/lib/markdown'
 import {
   entriesToPlainText,
   parseStreamLogWindow,
-  modelFromPreamble,
   createStreamState,
   applyStreamEvent,
   type StreamEntry,
@@ -447,11 +445,7 @@ async function openSession(runId: string) {
 // Open a run picked from a list. The one already on screen is left as it is:
 // loading it again blanks the transcript and drops the reader at the top.
 async function selectRun(runId: string) {
-  const onScreen =
-    runId === currentRunId.value &&
-    !historyLoading.value &&
-    (isViewingHistory.value ? viewingLogRunId.value === runId : !!live.get(runId))
-  if (onScreen) return
+  if (runId === currentRunId.value && transcriptRef.value?.runId === runId) return
   await loadRunLog(runId)
 }
 // The project a run belongs to, from whatever already knows it: the run list,
@@ -576,25 +570,23 @@ const permissionMode = ref('')
 // (`set_run_meta` / the `run:meta:<id>` listener below), never project-wide, so
 // one run's override never leaks into another session.
 
-// The transcript scrollers and the History list live in shared leaves
+// The transcript scroller and the History list live in shared leaves
 // (components/run); their elements are read through the leaves' refs.
-const liveConvRef = ref<InstanceType<typeof RunConversation> | null>(null)
-const historyConvRef = ref<InstanceType<typeof RunConversation> | null>(null)
+const convRef = ref<InstanceType<typeof RunConversation> | null>(null)
 const historyRailRef = ref<InstanceType<typeof RunHistoryRail> | null>(null)
-const outputEl = computed(() => liveConvRef.value?.el ?? null)
-const historyEl = computed(() => historyConvRef.value?.el ?? null)
+const convEl = computed(() => convRef.value?.el ?? null)
 // Temporary: logs the transcript jumping to the top on its own (see the composable).
 useScrollJumpDiag({
-  scrollers: () => [outputEl.value, historyEl.value],
+  scrollers: () => [convEl.value],
   context: () => ({
     run: currentRunId.value,
-    history: isViewingHistory.value,
+    live: tLive.value,
     status: currentStatus.value,
-    stream: isViewingHistory.value ? historyHasStream.value : liveHasStream.value,
-    loading: historyLoading.value,
-    olderToLoad: historyHasMore.value,
-    newerToLoad: historyHasMoreBelow.value,
-    entries: isViewingHistory.value ? historyEntries.value.length : liveEntries.value.length,
+    stream: tHasStream.value,
+    loading: tLoading.value,
+    olderToLoad: tHasOlder.value,
+    newerToLoad: tHasNewer.value,
+    entries: tEntries.value.length,
     split: isSplit.value,
   }),
 })
@@ -671,109 +663,96 @@ watch(
   { immediate: true },
 )
 
-const viewingLogRunId = ref<string | null>(null)
-const viewingLog = ref<string>('')
-
-// History (on-disk log) view state — only used when viewing a finished run that
-// has no in-memory live session. Kept separate from the live session so a
-// background run can keep streaming into its own buffer.
-// shallowRef: a persisted log is immutable once parsed, so we never mutate an
-// entry in place. Skipping Vue's deep-reactive proxy over the whole (possibly
-// large) array makes parsing/assigning + the first render markedly cheaper.
-const historyEntries = shallowRef<StreamEntry[]>([])
-const historyHasStream = ref(false)
-// True while reading + parsing a persisted log from disk, so the viewer can show
-// a loading animation instead of a blank/"Loading…" flash. Skipped on a focus
-// refresh (we keep the current content on screen and swap it in silently).
-const historyLoading = ref(false)
-const historyToolIndex = new Map<string, number>()
-// Context-window state reconstructed from a persisted log (history view).
-const historyContextTokens = ref(0)
-const historyModel = ref<string | null>(null)
-
-// ── History paging ──────────────────────────────────────────────────────────
-// Opening a run used to read the WHOLE log (up to ~29MB) over IPC and parse all
-// of it, only to render the last 80 entries. Now the backend returns one window
-// of records at a time and `historyEntries` holds exactly what has been loaded —
-// it is no longer a full-log array with a slice on top.
-//
-// `historyCursor` is the byte offset the oldest loaded record starts at; feeding
-// it back as `before` fetches the window just older than it.
-const HISTORY_PAGE_INITIAL = 80
-const HISTORY_PAGE_STEP = 120
-// Records of earlier log put in front of a live session that started without
-// them (see `seedLiveHistory`). The live view has no "show earlier", so this is
-// generous enough to cover a few full turns.
-const LIVE_HISTORY_SEED = 400
-const historyCursor = ref<number | null>(null)
-const historyHasMore = ref(false)
-const historyLoadingMore = ref(false)
-// The window can sit mid-file after a jump (not just the tail), so we also track
-// the BOTTOM edge: `historyBottomCursor` is the byte offset just past the last
-// loaded record, `historyHasMoreBelow` is true when newer content remains on
-// disk below it, and `historyFileSize` is the log's size (to compute the above).
-const historyBottomCursor = ref<number | null>(null)
-const historyHasMoreBelow = ref(false)
-const historyFileSize = ref(0)
-// Session-prompt index of the FIRST loaded turn, tracked only while the window is
-// mid-file (after a jump). At the tail it is derived as a suffix instead — see
-// `loadedTurnOffset`. Lets the navigator map loaded turns back to the full list
-// even when the window isn't anchored to the end.
-const firstLoadedSeq = ref(0)
+// ── Transcript ──────────────────────────────────────────────────────────────
+// ONE model for the run on screen, finished or live (see useRunTranscript): a
+// window of its log, paged older / newer or re-read at a jumped-to prompt,
+// continued by its live events while it runs and the window reaches the end.
+// Only runs on screen follow their stream; a run in a background tab doesn't.
+const transcriptRef = useRunTranscript(currentRunId, {
+  // A never-started run has no log yet; its row may point at its issue / PR input.
+  skipDisk: (id) => runsStore.runs.find((r) => r.id === id)?.status === 'fetched',
+})
+const EMPTY_ENTRIES: StreamEntry[] = []
+const tEntries = computed(() => transcriptRef.value?.entries.value ?? EMPTY_ENTRIES)
+const tHasStream = computed(() => transcriptRef.value?.hasStream.value ?? false)
+const tLegacyText = computed(() => transcriptRef.value?.legacyText.value ?? '')
+const tLoading = computed(() => transcriptRef.value?.loading.value ?? false)
+const tLoadingMore = computed(() => transcriptRef.value?.loadingMore.value ?? false)
+const tHasOlder = computed(() => transcriptRef.value?.hasOlder.value ?? false)
+const tHasNewer = computed(() => transcriptRef.value?.hasNewer.value ?? false)
+const tLive = computed(() => transcriptRef.value?.live.value ?? false)
+const tMeta = computed(() => transcriptRef.value?.meta ?? null)
+const HISTORY_PAGE_STEP = TRANSCRIPT_PAGE_STEP
 // Briefly after a jump, ignore scroll-driven auto-loading: the programmatic
 // scroll-to-top would otherwise instantly trigger a prepend and shove the landing
 // out of view.
 let historyAutoLoadBlockedUntil = 0
-// Model id recovered from the page preamble (the `system.init` record at the top
-// of the log). A tail window cannot contain it, and without it the context-window
-// limit is unknown.
-const historyPreambleModel = ref<string | null>(null)
-// Fingerprint of the log currently on screen, so a refocus can skip the read
-// entirely when nothing changed.
-const historyRevision = ref<RunLogRevision | null>(null)
-// Tool entries covering the WHOLE persisted run (not just the loaded window),
-// used only to build the "files changed" list. shallowRef + a pruned payload
-// keeps this small: the backend strips file bodies and tool output before
-// sending, so this is orders of magnitude smaller than the log it came from.
-const historyToolEntries = shallowRef<StreamEntry[]>([])
+// Tool entries covering the WHOLE run (not just the loaded window), used only
+// to build the "files changed" list. shallowRef + a pruned payload keeps this
+// small: the backend strips file bodies and tool output before sending. Tool
+// calls that came in live since are added from the transcript.
+const toolScanEntries = shallowRef<StreamEntry[]>([])
 
 /**
- * Populate `historyToolEntries` for a persisted run.
+ * Populate `toolScanEntries` for the run on screen.
  *
  * Fire-and-forget on purpose: the run view paints from its own page load, and
  * the "files changed" button simply appears once this resolves. Failing is
  * non-fatal — the button stays hidden rather than blocking the view.
  */
-async function loadHistoryToolEntries(runId: string) {
+async function loadToolScan(runId: string) {
   try {
     const records = await runsStore.getRunToolRecords(runId)
-    if (viewingLogRunId.value !== runId) return
-    historyToolEntries.value = parseStreamLogWindow(records).entries
+    if (currentRunId.value !== runId) return
+    toolScanEntries.value = parseStreamLogWindow(records).entries
   } catch {
-    historyToolEntries.value = []
+    if (currentRunId.value === runId) toolScanEntries.value = []
   }
 }
 
-// Bash / BashOutput entries covering the whole persisted run, WITH their
-// output (capped by the backend) and result timestamps — the Bash commands
-// panel's source for a persisted run. Same fire-and-forget contract as
-// `loadHistoryToolEntries`; a live run reads `liveEntries` instead.
-const historyBashEntries = shallowRef<StreamEntry[]>([])
+// Bash / BashOutput entries covering the whole run, WITH their output (capped
+// by the backend) and result timestamps — the Bash commands panel's source.
+// Same fire-and-forget contract as `loadToolScan`.
+const bashScanEntries = shallowRef<StreamEntry[]>([])
 const historyBashOffsets = new Map<string, number>()
-async function loadHistoryBashEntries(runId: string) {
-  historyBashOffsets.clear()
+async function loadBashScan(runId: string) {
   try {
     const records = await runsStore.getRunBashRecords(runId)
-    if (viewingLogRunId.value !== runId) return
+    if (currentRunId.value !== runId) return
     historyBashOffsets.clear()
     for (const record of records) {
       const parsed = parseStreamLogWindow([record.json])
       for (const entry of parsed.entries) if (entry.kind === 'tool') historyBashOffsets.set(entry.id, record.offset)
     }
-    historyBashEntries.value = parseStreamLogWindow(records.map((r) => r.json)).entries
+    bashScanEntries.value = parseStreamLogWindow(records.map((r) => r.json)).entries
   } catch {
-    if (viewingLogRunId.value === runId) historyBashEntries.value = []
+    if (currentRunId.value === runId) bashScanEntries.value = []
   }
+}
+
+// Whole-run scans per run, refreshed when a turn ends (what came in live is
+// then on disk). A never-started run has nothing to scan.
+watch(
+  [currentRunId, () => transcriptRef.value?.turnsEnded.value ?? 0],
+  ([id], prev) => {
+    if (!prev || id !== prev[0]) {
+      toolScanEntries.value = []
+      bashScanEntries.value = []
+      historyBashOffsets.clear()
+    }
+    if (!id || runsStore.runs.find((r) => r.id === id)?.status === 'fetched') return
+    void loadToolScan(id)
+    void loadBashScan(id)
+  },
+  { immediate: true },
+)
+
+/** Whole-run tool entries: the scan, with the calls that came in live since. */
+function withLiveTools(scan: StreamEntry[]): StreamEntry[] {
+  const live = transcriptRef.value?.liveTools() ?? []
+  if (!live.length) return scan
+  const ids = new Set(live.map((e) => (e.kind === 'tool' ? e.id : '')))
+  return [...scan.filter((e) => e.kind !== 'tool' || !ids.has(e.id)), ...live]
 }
 
 // Load the window just older than what's on screen and prepend it, preserving
@@ -784,89 +763,37 @@ async function loadHistoryBashEntries(runId: string) {
 // the session starts at the top, which kicks off this load) must not be undone.
 // Resolves once the bump has been applied.
 async function showEarlierHistory() {
-  const runId = viewingLogRunId.value
-  if (!runId || !historyHasMore.value || historyLoadingMore.value) return
-  if (historyCursor.value === null) return
-  historyLoadingMore.value = true
-  const el = historyEl.value
-  const beforeHeight = el?.scrollHeight ?? 0
-  try {
-    const page = await runsStore.getRunLogPage(runId, historyCursor.value, HISTORY_PAGE_STEP)
-    // The run may have been switched while this was in flight.
-    if (viewingLogRunId.value !== runId) return
-    const parsed = parseStreamLogWindow(page.records, { seedModel: historyPreambleModel.value })
-    historyCursor.value = page.cursor
-    historyHasMore.value = page.has_more
-    if (parsed.entries.length) {
-      historyEntries.value = [...parsed.entries, ...historyEntries.value]
-      // Older turns now sit before the window's first, so the first-loaded index
-      // moves back by however many prompts we just prepended.
-      const added = parsed.entries.reduce((n, e) => n + (e.kind === 'user' ? 1 : 0), 0)
-      firstLoadedSeq.value = Math.max(0, firstLoadedSeq.value - added)
-    }
-    await nextTick()
-    await new Promise<void>((resolve) => requestAnimationFrame(() => {
-      const e = historyEl.value
-      if (e) e.scrollTop += e.scrollHeight - beforeHeight
-      resolve()
-    }))
-  } catch {
-    /* leave what's already loaded on screen */
-  } finally {
-    historyLoadingMore.value = false
-  }
+  const tr = transcriptRef.value
+  if (!tr || !tr.hasOlder.value || tr.loadingMore.value) return
+  const beforeHeight = convEl.value?.scrollHeight ?? 0
+  const before = tr.entries.value.length
+  await tr.loadOlder()
+  if (transcriptRef.value !== tr || tr.entries.value.length === before) return
+  await nextTick()
+  await new Promise<void>((resolve) => requestAnimationFrame(() => {
+    const e = convEl.value
+    if (e) e.scrollTop += e.scrollHeight - beforeHeight
+    resolve()
+  }))
 }
 
 // Append the next window of newer records below the loaded ones — the mirror of
-// `showEarlierHistory`. Needed once the window can sit mid-file (after a jump),
-// so scrolling down past it keeps reading toward the end. New content lands below
-// the viewport, so no scroll compensation is required.
+// `showEarlierHistory`, once the window sits mid-log (after a jump). New
+// content lands below the viewport, so no scroll compensation is required.
 async function showLaterHistory() {
-  const runId = viewingLogRunId.value
-  if (!runId || !historyHasMoreBelow.value || historyLoadingMore.value) return
-  if (historyBottomCursor.value === null) return
-  historyLoadingMore.value = true
-  try {
-    const page = await runsStore.getRunLogForward(runId, historyBottomCursor.value, HISTORY_PAGE_STEP)
-    if (viewingLogRunId.value !== runId) return
-    const parsed = parseStreamLogWindow(page.records, { seedModel: historyPreambleModel.value })
-    historyBottomCursor.value = page.cursor
-    historyHasMoreBelow.value = page.has_more
-    if (parsed.entries.length) {
-      historyEntries.value = [...historyEntries.value, ...parsed.entries]
-    }
-  } catch {
-    /* leave what's already loaded on screen */
-  } finally {
-    historyLoadingMore.value = false
-  }
+  await transcriptRef.value?.loadNewer()
 }
 
 // Replace the loaded window with a fresh one starting at a byte offset (the start
-// of a prompt record, from the whole-session scan). One forward read instead of
-// paging back from the tail — the heavy part of jumping to an old prompt.
-async function jumpToHistoryOffset(offset: number) {
-  const runId = viewingLogRunId.value
-  if (!runId) return
-  historyLoadingMore.value = true
-  try {
-    const page = await runsStore.getRunLogForward(runId, offset, HISTORY_PAGE_STEP)
-    if (viewingLogRunId.value !== runId) return
-    const parsed = parseStreamLogWindow(page.records, { seedModel: historyPreambleModel.value })
-    historyEntries.value = parsed.entries
-    historyCursor.value = offset
-    historyHasMore.value = offset > 0
-    historyBottomCursor.value = page.cursor
-    historyHasMoreBelow.value = page.has_more
-    historyFileSize.value = page.revision.size
-    // The programmatic scroll that follows sits at the very top → would trip the
-    // scroll-up auto-loader; hold it off briefly.
-    historyAutoLoadBlockedUntil = Date.now() + 500
-  } catch {
-    /* leave what's already loaded on screen */
-  } finally {
-    historyLoadingMore.value = false
-  }
+// of a prompt record, from the whole-session scan): one forward read instead of
+// paging back from the tail. `seq` is that prompt's index in the session.
+async function jumpToHistoryOffset(offset: number, seq = 0) {
+  const tr = transcriptRef.value
+  if (!tr) return
+  await tr.jumpTo(offset, seq)
+  // The programmatic scroll that follows sits at the very top → would trip the
+  // scroll-up auto-loader; hold it off briefly.
+  historyAutoLoadBlockedUntil = Date.now() + 500
 }
 
 const inputContent = ref<string>('')
@@ -885,8 +812,8 @@ watch(
   },
 )
 
-// Live streaming state for the focused run is owned by the liveRuns store so it
-// survives navigation and lets multiple runs stream at once.
+// The focused run's light live state (status, prompts, unread mark) is owned
+// by the liveRuns store, which follows every run app-wide.
 const session = computed(() => currentRunId.value ? live.get(currentRunId.value) : undefined)
 // Viewing a run acknowledges its "run finished" (unread) mark on the Dashboard.
 // Fires when the focused run changes and when it finishes while on screen.
@@ -897,26 +824,14 @@ watch(
   },
   { immediate: true },
 )
-// Safety net: should the store release the transcript of the run on screen
-// (`entriesDropped` — normally only unread runs, which this view never is),
-// show it from disk rather than an empty live pane.
-watch(
-  () => session.value?.entriesDropped,
-  (dropped) => {
-    if (dropped && currentRunId.value && !isViewingHistory.value) void loadRunLog(currentRunId.value)
-  },
-)
-const liveEntries = computed(() => session.value?.entries ?? [])
-const liveOutputLines = computed(() => session.value?.outputLines ?? [])
-const liveHasStream = computed(() => session.value?.hasStreamEvents ?? false)
-// Context-window meter state for the focused run. Prefer the live session; for
-// a past run with no live session, use the figures reconstructed from its log.
-const contextTokens = computed(() => session.value?.contextTokens ?? historyContextTokens.value)
+// Context-window meter state for the focused run, as its transcript knows it
+// (its log, then its live events).
+const contextTokens = computed(() => tMeta.value?.contextTokens ?? 0)
 const contextModel = computed(() =>
   // `system.init` drops the `[1m]` suffix; re-attach it from the composer pick so
   // 1M runs resolve to the 1M context limit rather than 200K.
   mergeContextModel(
-    session.value?.model ?? historyModel.value ?? currentRun.value?.engine ?? null,
+    tMeta.value?.model ?? currentRun.value?.engine ?? null,
     modelOverride.value,
   ),
 )
@@ -924,17 +839,16 @@ const contextModel = computed(() =>
 // model when available, else the run's persisted model, else the pending pick
 // or the resolved global default. Empty only when nothing is known yet.
 const composerModelLabel = computed(() =>
-  session.value?.model
-  || historyModel.value
+  tMeta.value?.model
   || modelOverride.value
   || currentRun.value?.model
   || globalDefaultModel.value
   || '',
 )
-const contextRateLimit = computed(() => session.value?.rateLimit ?? null)
+const contextRateLimit = computed(() => tMeta.value?.rateLimit ?? null)
 // Prefer the live session's status, fall back to the persisted run row.
-const currentStatus = computed(() => session.value?.status ?? currentRun.value?.status ?? 'idle')
-const currentSessionId = computed(() => session.value?.sessionId ?? currentRun.value?.session_id ?? null)
+const currentStatus = computed(() => (currentRunId.value ? live.statusOf(currentRunId.value) : undefined) ?? currentRun.value?.status ?? 'idle')
+const currentSessionId = computed(() => tMeta.value?.sessionId || currentRun.value?.session_id || null)
 
 // A finished run on screen has been seen: the Host's read state clears its
 // unread dot on the Remote Control Inbox (every device). The backend only
@@ -975,9 +889,10 @@ const isConductor = computed(() => !!conductorStore.detail?.session)
 const conductorWorkers = computed(() =>
   (conductorStore.detail?.workers ?? []).map((w) => ({
     ...w,
-    // Prefer the live status (from run:activated/run:done events); fall back to
-    // the DB snapshot for workers liveRuns isn't tracking (e.g. already finished).
-    status: live.get(w.worker_id)?.status ?? w.status,
+    // Prefer the live status (from run:activated/run:done events, or the final
+    // one remembered once its light state was let go); fall back to the
+    // spawn-time snapshot only for workers liveRuns never saw.
+    status: live.statusOf(w.worker_id) ?? w.status,
   })),
 )
 // Bulk engine/model/account for every worker of this conductor (the worker
@@ -1021,7 +936,7 @@ const conductorIdsWithRunningWorker = computed(() => {
   const ids = new Set<string>()
   for (const r of runsStore.runs) {
     if (!r.conductor_run_id) continue
-    const status = live.get(r.id)?.status ?? r.status
+    const status = live.statusOf(r.id) ?? r.status
     if (status === 'running') ids.add(r.conductor_run_id)
   }
   return ids
@@ -1414,41 +1329,27 @@ async function openRunInBrowser(run: RunRecord) {
   if (url) await openUrl(url)
 }
 
-const { renderText, loadMarkdown, mdReady } = useMarkdown()
+const { renderText, loadMarkdown } = useMarkdown()
 
-// `viewingLogRunId` is set only while showing an on-disk log (it's cleared the
-// moment a run goes live), so its presence alone means we're in history view.
-// This also surfaces a partial log recovered from disk for a run left as
-// 'running' by a previous app session that died mid-run.
-const isViewingHistory = computed(() => !!viewingLogRunId.value)
-// Entries currently shown in the AI Result column — drives the "files changed"
-// quick-access list so it matches whatever the user is looking at.
-// Entries the "files changed" list is derived from.
-//
-// It must reflect the WHOLE run, not the window currently on screen — otherwise
-// a long conversation silently under-reports what it changed. For a live session
-// the in-memory entries already are the whole run. For a persisted one they are
-// only a window, so the backend scans the log and returns the (pruned) tool
-// records instead; see `loadHistoryToolEntries`.
-const mentionedFileEntries = computed(() =>
-  isViewingHistory.value ? historyToolEntries.value : liveEntries.value,
-)
+// Entries the "files changed" list is derived from. It must reflect the WHOLE
+// run, not the window currently on screen — otherwise a long conversation
+// silently under-reports what it changed: the backend scans the log and
+// returns the (pruned) tool records, and calls that came in live are added.
+const mentionedFileEntries = computed(() => withLiveTools(toolScanEntries.value))
 // Both derivations only read tool entries: re-run them when one changed, not
 // on every streamed text delta, and hand the side panels the same array
 // (identity) while nothing did.
 const changedFilesOf = memoOnTools(changedFiles)
 const sessionChangedFiles = computed(() => changedFilesOf(mentionedFileEntries.value))
-// The Bash panel's commands: same live-vs-persisted split, but a persisted run
-// reads its own scan, which keeps the output `get_run_tool_records` strips.
+// The Bash panel's commands: the run's own scan, which keeps the output
+// `get_run_tool_records` strips, plus the calls that came in live.
 const bashHistoryOf = memoOnTools((entries: readonly StreamEntry[], live: boolean) => bashHistory(entries, { live }))
 const sessionBashCommands = computed(() =>
-  bashHistoryOf(
-    isViewingHistory.value ? historyBashEntries.value : liveEntries.value,
-    !isViewingHistory.value && currentStatus.value === 'running',
-  ),
+  bashHistoryOf(withLiveTools(bashScanEntries.value), currentStatus.value === 'running'),
 )
-const hasLiveOutput = computed(
-  () => liveOutputLines.value.length > 0 || liveEntries.value.length > 0 || currentStatus.value === 'running'
+// Something to show in the transcript pane (else the empty state).
+const showConversation = computed(
+  () => tHasStream.value || !!tLegacyText.value || tLoading.value || currentStatus.value === 'running',
 )
 // Split-pane state: percentage of the left (Content) column.
 const splitContainerEl = ref<HTMLElement | null>(null)
@@ -1495,43 +1396,10 @@ function stopResize() {
   window.removeEventListener('mouseup', stopResize)
 }
 
-const sourceText = computed(() => {
-  if (isViewingHistory.value) {
-    if (historyHasStream.value) return entriesToPlainText(historyEntries.value)
-    return viewingLog.value
-  }
-  if (liveHasStream.value) return entriesToPlainText(liveEntries.value)
-  return liveOutputLines.value.map(l => l.text).join('\n')
-})
+const sourceText = computed(() => (tHasStream.value ? entriesToPlainText(tEntries.value) : tLegacyText.value))
 
-// Legacy (non-stream) markdown for each view column.
-// The live one re-renders the WHOLE output, so while lines stream in it is
-// re-parsed at most every LEGACY_RENDER_MS rather than once per line, and a
-// running run skips the markdown memo — every intermediate buffer is a new key
-// that would only evict the entries worth caching.
-const LEGACY_RENDER_MS = 150
-const liveLegacyHtml = shallowRef('')
-let legacyRenderTimer: ReturnType<typeof setTimeout> | undefined
-function renderLiveLegacy() {
-  clearTimeout(legacyRenderTimer)
-  legacyRenderTimer = undefined
-  liveLegacyHtml.value = liveHasStream.value ? '' : renderText(
-    liveOutputLines.value.map(l => l.text).join('\n'),
-    session.value?.status === 'running',
-  )
-}
-// Status too: a finished run re-renders at once, with the memo back on.
-watch([session, liveHasStream, mdReady, () => session.value?.status], renderLiveLegacy, { immediate: true })
-// Keyed on the newest line OBJECT, not the length: once the buffer is at its
-// cap, a push and its trim leave the length unchanged.
-watch(
-  () => liveOutputLines.value[liveOutputLines.value.length - 1],
-  () => {
-    legacyRenderTimer ??= setTimeout(renderLiveLegacy, LEGACY_RENDER_MS)
-  },
-)
-onBeforeUnmount(() => clearTimeout(legacyRenderTimer))
-const historyLegacyHtml = computed(() => historyHasStream.value ? '' : renderText(viewingLog.value))
+// Pre-stream logs render as Markdown.
+const legacyHtml = computed(() => (tHasStream.value ? '' : renderText(tLegacyText.value)))
 
 // The output never scrolls on its own: no following the stream, no restoring a
 // reading position, no re-anchoring on resize. Each of those fought the reader
@@ -1545,30 +1413,12 @@ function isNearBottom(el: HTMLElement) {
 
 function scrollOutputToBottom() {
   nextTick(() => {
-    if (outputEl.value) outputEl.value.scrollTop = outputEl.value.scrollHeight
-  })
-}
-
-// Away from the bottom of the live output: shows the "latest" button. Read once
-// per frame — a trackpad fires several scroll events per frame, and each read of
-// `scrollHeight` forces a layout.
-const outputAwayFromBottom = ref(false)
-let scrollSettleFrame = 0
-function onOutputScroll() {
-  // The floating translate button is anchored to a viewport rect that scrolling
-  // invalidates — hide it (the popover, once open, dismisses on its own).
-  clearTranslateTrigger()
-  if (scrollSettleFrame) return
-  scrollSettleFrame = requestAnimationFrame(() => {
-    scrollSettleFrame = 0
-    const el = outputEl.value
-    outputAwayFromBottom.value = !!el && !isNearBottom(el)
-    notePosition(el)
+    if (convEl.value) convEl.value.scrollTop = convEl.value.scrollHeight
   })
 }
 
 // The transcript scroller can be re-created while the same run stays on screen
-// (the pane re-rendered by a layout branch, the live / history panes swapping).
+// (the pane re-rendered by a layout branch).
 // A new element starts at the top, so put it back where the reader was on the
 // old one. In memory only, for the run on screen: this is not a reading
 // position remembered across runs.
@@ -1580,14 +1430,13 @@ function notePosition(el: HTMLElement | null) {
   }
 }
 watch(
-  () => [outputEl.value, historyEl.value] as const,
-  ([output, history], [prevOutput, prevHistory]) => {
-    const el = output && output !== prevOutput ? output : history && history !== prevHistory ? history : null
+  convEl,
+  (el, prev) => {
     const pos = lastPosition
-    if (!el || !pos || pos.runId !== currentRunId.value) return
+    if (!el || el === prev || !pos || pos.runId !== currentRunId.value) return
     requestAnimationFrame(() => {
       // Already placed (opening a run scrolls to its end), or moved on.
-      if (!el.isConnected || el.scrollTop > 0 || historyLoading.value || currentRunId.value !== pos.runId) return
+      if (!el.isConnected || el.scrollTop > 0 || tLoading.value || currentRunId.value !== pos.runId) return
       el.scrollTop = pos.atBottom ? el.scrollHeight : pos.top
     })
   },
@@ -1597,10 +1446,9 @@ watch(
 // ── Jump between user prompts ───────────────────────────────────────────────
 // In a long run, scrolling back to "where did I ask for this?" is a long drag
 // past tool calls and assistant output. The user's own messages are the
-// landmarks worth landing on, so they get their own navigation. It drives
-// whichever pane is showing — the live output or a history log.
-const turnScrollEl = computed(() => (isViewingHistory.value ? historyEl.value : outputEl.value))
-const turnEntries = computed(() => (isViewingHistory.value ? historyEntries.value : liveEntries.value))
+// landmarks worth landing on, so they get their own navigation.
+const turnScrollEl = convEl
+const turnEntries = tEntries
 const {
   turns: promptTurns,
   scrollToTurn,
@@ -1608,7 +1456,7 @@ const {
 } = useTurnNavigator(turnScrollEl, turnEntries)
 
 // The navigator must list EVERY prompt in the session, but the viewer only
-// holds a window (the tail of a history log), so `promptTurns` — derived from
+// holds a window (the tail of the log), so `promptTurns` — derived from
 // what's on screen — under-reports. `sessionTurns` is the whole-session list,
 // scanned from the log in Rust and parsed with the SAME parser (see
 // `loadSessionTurns`); empty until that resolves, when we fall back to the
@@ -1646,8 +1494,8 @@ async function loadSessionTurns(runId: string) {
   }
 }
 
-// Rescan whenever the focused run changes. The scan reads the persisted log that
-// both the live and history panes share, so it covers either mode.
+// Rescan whenever the focused run changes (the persisted log; prompts sent
+// since come in with the transcript, see `navTurns`).
 watch(
   currentRunId,
   (id) => {
@@ -1676,11 +1524,11 @@ const navTurns = computed<{ label: string; offset?: number; ts?: number }[]>((pr
 // Session-prompt index of the loaded window's first turn. While more content
 // remains BELOW (a mid-file window, i.e. after a jump), that index is tracked
 // explicitly in `firstLoadedSeq`. Otherwise the window reaches the end, so the
-// loaded turns are the tail — a plain suffix of the full list — which also stays
-// correct for the live pane.
+// loaded turns are the tail — a plain suffix of the full list — which also holds
+// while the run streams.
 const loadedTurnOffset = computed(() =>
-  historyHasMoreBelow.value
-    ? firstLoadedSeq.value
+  tHasNewer.value
+    ? (transcriptRef.value?.firstLoadedSeq.value ?? 0)
     : Math.max(0, navTurns.value.length - promptTurns.value.length),
 )
 
@@ -1690,7 +1538,7 @@ const showTurnNav = computed(
   () =>
     navTurns.value.length > 1 &&
     !!turnScrollEl.value &&
-    (isViewingHistory.value ? historyHasStream.value : liveHasStream.value),
+    tHasStream.value,
 )
 
 // Which prompt (as an index into the full `navTurns`) the reader is parked on,
@@ -1731,12 +1579,11 @@ async function jumpToSessionTurn(seq: number, smooth = false) {
     return
   }
 
-  // History + we know the prompt's byte offset → load a fresh window right there
-  // in one read, then land on it (now the window's first turn).
+  // We know the prompt's byte offset → load a fresh window right there in one
+  // read, then land on it (now the window's first turn).
   const offset = navTurns.value[seq]?.offset
-  if (isViewingHistory.value && typeof offset === 'number') {
-    firstLoadedSeq.value = seq
-    await jumpToHistoryOffset(offset)
+  if (typeof offset === 'number') {
+    await jumpToHistoryOffset(offset, seq)
     await nextTick()
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
     const turn = promptTurns.value[seq - loadedTurnOffset.value]
@@ -1744,17 +1591,15 @@ async function jumpToSessionTurn(seq: number, smooth = false) {
     return
   }
 
-  // Fallback (live pane, or offset not scanned yet): page backwards until the
-  // target is in, then scroll.
-  if (isViewingHistory.value) {
-    let guard = 0
-    while (seq < loadedTurnOffset.value && historyHasMore.value && !historyLoadingMore.value && guard < 500) {
-      await showEarlierHistory()
-      guard++
-    }
-    await nextTick()
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+  // Fallback (offset not scanned yet): page backwards until the target is in,
+  // then scroll.
+  let guard = 0
+  while (seq < loadedTurnOffset.value && tHasOlder.value && !tLoadingMore.value && guard < 500) {
+    await showEarlierHistory()
+    guard++
   }
+  await nextTick()
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
   const turn = promptTurns.value[seq - loadedTurnOffset.value]
   if (turn) goToTurn(turn.entryIndex, smooth)
 }
@@ -1876,7 +1721,7 @@ const sidePanels = computed<SidePanelDef[]>(() => {
     props: {
       commands: bash,
       runId: currentRunId.value,
-      persisted: isViewingHistory.value,
+      persisted: !tLive.value,
       fetchToolResult: (runId: string, toolId: string) => runsStore.getRunToolResult(runId, toolId),
     },
     on: { openFile: (path: string, line: number) => openFile(path, line), showInChat: (id: string) => void showToolInChat(id) },
@@ -1934,7 +1779,7 @@ async function showToolInChat(toolId: string) {
     turnScrollEl.value?.querySelector<HTMLElement>(`[data-tool-id="${CSS.escape(toolId)}"]`) ?? null
   const runId = currentRunId.value
   let el = find()
-  if (!el && isViewingHistory.value) {
+  if (!el) {
     const offset = historyBashOffsets.get(toolId)
     if (offset !== undefined) {
       await jumpToHistoryOffset(offset)
@@ -1973,51 +1818,50 @@ function clearTranslateTrigger() {
 // records when near the top, newer ones when near the bottom. Held off briefly
 // right after a jump (the programmatic scroll would otherwise instantly prepend).
 const HISTORY_SCROLL_MARGIN = 400
-// Whether the history pane is scrolled up from the end of the log — shows the
-// jump-to-latest button (a reopened session may land mid-way). One layout read
-// per frame, like the live pane's pin.
-const historyAwayFromBottom = ref(false)
-let historyBottomFrame = 0
-function scheduleHistoryBottomCheck() {
-  if (historyBottomFrame) return
-  historyBottomFrame = requestAnimationFrame(() => {
-    historyBottomFrame = 0
-    const el = historyEl.value
-    historyAwayFromBottom.value = !!el && !isNearBottom(el)
+// Whether the transcript is scrolled up from its end — shows the
+// jump-to-latest button. One layout read per frame: a trackpad fires several
+// scroll events per frame, and each read of `scrollHeight` forces a layout.
+const awayFromBottom = ref(false)
+let bottomCheckFrame = 0
+function scheduleBottomCheck() {
+  if (bottomCheckFrame) return
+  bottomCheckFrame = requestAnimationFrame(() => {
+    bottomCheckFrame = 0
+    const el = convEl.value
+    awayFromBottom.value = !!el && !isNearBottom(el)
     notePosition(el)
   })
 }
 
-// Jump-to-latest for the history pane. A window loaded mid-file (after a jump
-// or a restored position) doesn't reach the end, so reload the tail instead.
-function scrollHistoryToLatest() {
-  const id = viewingLogRunId.value
-  if (!id) return
-  if (historyHasMoreBelow.value) {
-    void loadRunLog(id)
-    return
+// Jump-to-latest. A window loaded mid-log (after a jump) doesn't reach the end,
+// so the newest part is read first (and the stream followed again if live).
+async function scrollToLatest() {
+  const tr = transcriptRef.value
+  if (tr && tr.hasNewer.value) {
+    const runId = tr.runId
+    await tr.openLatest()
+    if (currentRunId.value !== runId) return
   }
-  if (historyEl.value) historyEl.value.scrollTop = historyEl.value.scrollHeight
+  scrollOutputToBottom()
 }
 
-function onHistoryScroll() {
+function onConvScroll() {
+  // The floating translate button is anchored to a viewport rect that scrolling
+  // invalidates — hide it (the popover, once open, dismisses on its own).
   clearTranslateTrigger()
-  scheduleHistoryBottomCheck()
-  const el = historyEl.value
-  if (!el || historyLoadingMore.value || Date.now() < historyAutoLoadBlockedUntil) return
-  if (el.scrollTop < HISTORY_SCROLL_MARGIN && historyHasMore.value) {
+  scheduleBottomCheck()
+  const el = convEl.value
+  if (!el || tLoadingMore.value || Date.now() < historyAutoLoadBlockedUntil) return
+  if (el.scrollTop < HISTORY_SCROLL_MARGIN && tHasOlder.value) {
     void showEarlierHistory()
-  } else if (
-    el.scrollHeight - el.scrollTop - el.clientHeight < HISTORY_SCROLL_MARGIN &&
-    historyHasMoreBelow.value
-  ) {
+  } else if (el.scrollHeight - el.scrollTop - el.clientHeight < HISTORY_SCROLL_MARGIN && tHasNewer.value) {
     void showLaterHistory()
   }
 }
 
 function nodeInOutput(node: Node | null): boolean {
   if (!node) return false
-  return !!outputEl.value?.contains(node) || !!historyEl.value?.contains(node)
+  return !!convEl.value?.contains(node)
 }
 
 function onSelectionMouseUp() {
@@ -2084,14 +1928,22 @@ function captureSelectionAsTodo() {
   translateTrigger.value = null
 }
 
-// Keep the live store from evicting the session this view is showing.
-const shownToken = Symbol('runView')
-watch(currentRunId, (id) => live.setShown(shownToken, id ?? null), { immediate: true })
-onBeforeUnmount(() => live.setShown(shownToken, null))
-
-// When switching to another run's live output, open it at its latest output.
+// Opening a run shows its latest output, once (when its first window is in).
+// The same transcript put back on screen (this view returning from a
+// background tab, its pane rebuilt) is not an opening: the reader's place is
+// restored instead (see `notePosition`).
+let lastShown: { runId: string; tr: object } | null = null
+watch([currentRunId, transcriptRef], ([id, tr]) => {
+  if (!id || !tr) return
+  const back = lastShown?.tr === tr && lastShown.runId === id
+  lastShown = { runId: id, tr }
+  if (back) return
+  awayFromBottom.value = false
+  void tr.ready.then(() => {
+    if (transcriptRef.value === tr) scrollOutputToBottom()
+  })
+})
 watch(currentRunId, (id) => {
-  scrollOutputToBottom()
   scrollActiveSessionIntoView()
   closeRunSettingsMenu()
   clearTranslateTrigger()
@@ -2241,17 +2093,11 @@ let sessionsChangedUnlisten: UnlistenFn | null = null
 let dragDropUnlisten: UnlistenFn | null = null
 
 // `force` = the on-disk transcript actually changed (the sessions:changed file
-// watcher fired), so we must re-read even a run we hold live in memory. A plain
-// window refocus passes force=false: it must NOT blank + re-render the viewed
-// run (that was the visible "flash" on every refocus). loadRunLog then keeps a
-// live session on screen as-is, and for a history view re-reads but no-ops when
-// the content is byte-identical.
-async function refreshViewedRunOnFocus(force = false) {
-  const id = currentRunId.value
-  if (!id) return
-  const ls = live.get(id)
-  if (ls && ls.status === 'running') return
-  await loadRunLog(id, { preferDisk: true, force })
+// watcher fired). Either way a live run is left alone (it streams its own
+// updates), and an unchanged log costs a stat.
+async function refreshViewedRunOnFocus(_force = false) {
+  // Never moves what's on screen: changed records are offered below.
+  await transcriptRef.value?.refreshFromDisk()
 }
 
 // Wrapper for the window 'focus' event: the DOM passes an Event as the first
@@ -2265,18 +2111,13 @@ function onAppFocus() {
 
 onUnmounted(() => {
   disposed = true
-  // Run event listeners live in the liveRuns store, so they intentionally
-  // survive this component unmounting — that's what lets runs keep streaming
-  // while the user is on another screen.
+  // The light run listeners live in the liveRuns store and survive this view;
+  // the transcript's are let go with it (see useRunTranscript).
   conductorStore.stopPolling()
   if (isResizing.value) stopResize()
-  if (scrollSettleFrame) {
-    cancelAnimationFrame(scrollSettleFrame)
-    scrollSettleFrame = 0
-  }
-  if (historyBottomFrame) {
-    cancelAnimationFrame(historyBottomFrame)
-    historyBottomFrame = 0
+  if (bottomCheckFrame) {
+    cancelAnimationFrame(bottomCheckFrame)
+    bottomCheckFrame = 0
   }
   window.removeEventListener('focus', onAppFocus)
   document.removeEventListener('mousedown', onRunSettingsPointerDown)
@@ -2309,28 +2150,6 @@ async function loadInputContent(runId: string) {
   }
 }
 
-// Clear the history (on-disk log) view; used when switching to live output.
-function clearHistoryView() {
-  viewingLogRunId.value = null
-  viewingLog.value = ''
-  historyEntries.value = []
-  historyHasStream.value = false
-  historyToolIndex.clear()
-  historyContextTokens.value = 0
-  historyModel.value = null
-  historyCursor.value = null
-  historyHasMore.value = false
-  historyBottomCursor.value = null
-  historyHasMoreBelow.value = false
-  historyFileSize.value = 0
-  firstLoadedSeq.value = 0
-  historyPreambleModel.value = null
-  historyRevision.value = null
-  historyToolEntries.value = []
-  historyBashEntries.value = []
-  historyAwayFromBottom.value = false
-}
-
 async function handleFetch(linkedIssueOverride?: number) {
   const target = detectedRef.value
   if (!target) {
@@ -2350,7 +2169,6 @@ async function handleFetch(linkedIssueOverride?: number) {
     }
     await runsStore.fetchRuns(projectId.value)
     currentRunId.value = run.id
-    clearHistoryView()
     needsLinkedIssue.value = false
     linkedIssueInput.value = ''
     fetchOpen.value = false
@@ -2436,11 +2254,11 @@ async function startRunOnce(id: string) {
     return
   }
 
-  clearHistoryView()
-  live.reset(id, projectId.value)
+  // A fresh start rewrites the run's log: the transcript begins again.
+  transcriptRef.value?.restart()
   syncLoadedRunEngine(engine)
   setLocalRunStatus(id, 'running', engine)
-  await live.startListening(id, projectId.value)
+  await live.activate(id, projectId.value)
 
   try {
     await runsStore.startRun(
@@ -2460,7 +2278,7 @@ async function startRunOnce(id: string) {
     }
     live.setStatus(id, 'failed')
     setLocalRunStatus(id, 'failed')
-    live.appendOutput(id, `Error: ${String(e)}`)
+    void reportLocalLine(id, `Error: ${String(e)}`)
   }
 }
 
@@ -2503,12 +2321,13 @@ async function launchConductor(
 ) {
   const engine = engineChoice || effectiveEngine.value
   currentRunId.value = runId
-  clearHistoryView()
-  live.reset(runId, projectId.value)
-  if (goal) live.pushUser(runId, projectId.value, goal, images)
+  const tr = transcriptRef.value
+  tr?.restart()
+  // Shown at once; the run's own record of it replaces it when it comes in.
+  if (goal) tr?.echoUser(goal, images)
   syncLoadedRunEngine(engine)
   setLocalRunStatus(runId, 'running', engine)
-  await live.startListening(runId, projectId.value)
+  await live.activate(runId, projectId.value)
   try {
     await conductorStore.start(runId, goal, {
       maxWorkers: conductorMaxWorkers.value,
@@ -2525,7 +2344,7 @@ async function launchConductor(
     // The launch never happened, so the DB row is still 'fetched'. Re-sync the
     // local status from the DB (not a guessed 'failed') so the next send takes
     // the launch path again instead of trying to resume a run that never ran.
-    live.appendOutput(runId, `Error: ${String(e)}`)
+    void reportLocalLine(runId, `Error: ${String(e)}`)
     try {
       await runsStore.refreshMeta(projectId.value)
     } catch { /* keep the local row; fall back to 'fetched' below */ }
@@ -3014,12 +2833,8 @@ const MENTION_LIMIT = 50
 // Prefer the live session's list; when viewing a finished run from disk the
 // live session is gone, so fall back to the commands captured in the history.
 const slashCommands = computed(() => {
-  const liveCmds = session.value?.slashCommands
-  if (liveCmds && liveCmds.length) return liveCmds
-  for (let i = historyEntries.value.length - 1; i >= 0; i--) {
-    const e = historyEntries.value[i]
-    if (e.kind === 'system' && e.slashCommands?.length) return e.slashCommands
-  }
+  const cmds = tMeta.value?.slashCommands
+  if (cmds && cmds.length) return cmds
   // Brand-new session (no init event yet): fall back to the last commands this
   // engine advertised in any prior session.
   return live.cachedSlashCommands(effectiveEngine.value)
@@ -3384,6 +3199,13 @@ function onComposerKeydown(e: KeyboardEvent) {
   }
 }
 
+// A failure only the UI saw goes into the run's log (and from there, or live,
+// into its transcript). Only a failed write falls back to a toast.
+async function reportLocalLine(runId: string, text: string) {
+  const { shown, line } = await live.addLocalLine(runId, text)
+  if (!shown) toast.error(line)
+}
+
 async function handleSendFollowUp() {
   mentionOpen.value = false
   const text = followUpInput.value.trim()
@@ -3413,38 +3235,39 @@ async function handleSendFollowUp() {
       return
     }
 
-    // This run becomes the live conversation. If we were viewing its on-disk
-    // history, seed the live session with that transcript so prior context
-    // stays visible, then leave history mode.
-    const s = live.ensure(id, projectId.value)
-    if (s.entries.length === 0 && viewingLogRunId.value === id && historyHasStream.value) {
-      s.entries.push(...historyEntries.value)
-      s.hasStreamEvents = true
-      for (const e of historyEntries.value) {
-        if (e.kind === 'system' && e.sessionId) s.sessionId = e.sessionId
-        if (e.kind === 'system' && e.slashCommands?.length) s.slashCommands = e.slashCommands
-      }
-    }
-    clearHistoryView()
-
-    // Show the user message right away in the timeline (running / resume paths).
-    live.pushUser(id, projectId.value, prompt, images)
+    // Show the user message right away, at the end of the conversation (read
+    // the newest part first if the window sits mid-log). The run's own record
+    // of it — streamed back once sent, or read from its log — replaces it.
+    const tr = transcriptRef.value?.runId === id ? transcriptRef.value : null
+    if (tr?.hasNewer.value) await tr.openLatest({ quiet: true })
+    tr?.echoUser(prompt, images)
     scrollOutputToBottom() // once, to show the message just sent
 
+    // A worker with no explicit pick keeps its own model (spawn pick or one set
+    // from the worker panel), like a conductor follow-up does.
+    const model = modelOverride.value || (currentRun.value?.conductor_run_id ? currentRun.value.model : null)
+    const resumeWith = { permissionMode: permissionMode.value || undefined, model: model || undefined }
     if (!wasRunning) {
-      live.setStatus(id, 'running')
       setLocalRunStatus(id, 'running')
-      await live.startListening(id, projectId.value)
-      // A worker with no explicit pick keeps its own model (spawn pick or one set
-      // from the worker panel), like a conductor follow-up does.
-      const model = modelOverride.value || (currentRun.value?.conductor_run_id ? currentRun.value.model : null)
-      await runsStore.resumeRun(id, permissionMode.value || undefined, model || undefined, override)
+      await live.activate(id, projectId.value)
+      await runsStore.resumeRun(id, resumeWith.permissionMode, resumeWith.model, override)
     }
 
-    await runsStore.sendUserMessage(id, prompt, images, override)
+    // A turn that ends under this send doesn't lose it: the backend resumes the
+    // run for it (with the same settings) once that turn is over.
+    try {
+      await runsStore.sendUserMessage(id, prompt, images, override, resumeWith)
+    } catch (e) {
+      // Not written yet (the session isn't reading its input), but queued and
+      // delivered in order: the echo stays until its record comes in.
+      if (!String(e).startsWith('INPUT_QUEUED')) throw e
+    }
     followUpInput.value = ''
   } catch (e) {
-    live.appendOutput(id, t('run.sendFailed', { error: String(e) }))
+    // Never sent: take the echo back (the draft stays in the composer); the
+    // failure itself goes into the run's log.
+    if (transcriptRef.value?.runId === id) transcriptRef.value.dropEcho()
+    void reportLocalLine(id, t('run.sendFailed', { error: String(e) }))
   } finally {
     sendingFollowUp.value = false
   }
@@ -3885,7 +3708,6 @@ function clearActiveRunState() {
   // A fresh run starts on the global default (empty = follow settings).
   engineOverride.value = ''
   loadedRunEngine.value = ''
-  clearHistoryView()
   inputContent.value = ''
   inputContentRunId.value = null
   inputContentError.value = null
@@ -3902,7 +3724,7 @@ async function handleDeleteRun(runId: string) {
   deletingRunId.value = runId
   try {
     const leftover = await runsStore.deleteRun(runId)
-    if (currentRunId.value === runId || viewingLogRunId.value === runId) {
+    if (currentRunId.value === runId) {
       clearActiveRunState()
     } else {
       live.discard(runId)
@@ -3947,33 +3769,9 @@ async function handleClearAllRuns() {
   }
 }
 
-// A live session first seen on a resume driven from outside this view (PR Inbox
-// re-review, Remote Control, a conductor follow-up) holds only the new turns.
-// Prepend the earlier log once so the conversation it continues stays visible.
-async function seedLiveHistory(runId: string) {
-  const s = live.get(runId)
-  const end = s?.historyEnd
-  if (!s || end == null) return
-  s.historyEnd = null
-  try {
-    const page = await runsStore.getRunLogPage(runId, end, LIVE_HISTORY_SEED)
-    live.prependHistory(runId, parseStreamLogWindow(page.records, { seedModel: modelFromPreamble(page.preamble) }))
-  } catch {
-    s.historyEnd = end
-  }
-}
-
-// The current run's live session can become one to seed while it is on screen
-// (re-reviewed from the PR Inbox while open here).
-watch(
-  () => session.value?.historyEnd,
-  (end) => {
-    const id = currentRunId.value
-    if (end != null && id && !isViewingHistory.value) void seedLiveHistory(id)
-  },
-)
-
-async function loadRunLog(runId: string, opts: { preferDisk?: boolean; force?: boolean } = {}) {
+// Open a run in this view: its transcript (see useRunTranscript) follows the
+// run on its own — a read of its log, then its live events while it runs.
+async function loadRunLog(runId: string) {
   currentRunId.value = runId
   // Reflect this run's metadata so the chat composer can decide eligibility.
   const meta = runsStore.runs.find(r => r.id === runId)
@@ -3983,141 +3781,7 @@ async function loadRunLog(runId: string, opts: { preferDisk?: boolean; force?: b
   // Kick off loading PR/Issue content in parallel so the Content tab is ready.
   // Standalone sessions have no input markdown — skip.
   if (meta?.run_type !== 'session') loadInputContent(runId).catch(() => {})
-
-  // If we still hold a live in-memory session for this run (it's running, or it
-  // finished during this app session), show that live instead of the on-disk
-  // log — and re-attach listeners if it's still streaming.
-  // Only `force` (the transcript actually changed on disk — the sessions:changed
-  // watcher fired) overrides this for a finished session to re-read turns added
-  // outside Devdy. A plain window refocus (preferDisk without force) keeps the
-  // live view untouched so it doesn't blank + re-render (the "flash").
-  const liveSession = live.get(runId)
-  // A finished session whose transcript the store released (unread, see
-  // `entriesDropped`) reads its log from disk like any past run.
-  if (liveSession && !liveSession.entriesDropped && !(opts.force && liveSession.status !== 'running')) {
-    clearHistoryView()
-    if (liveSession.status === 'running' && !live.isListening(runId)) {
-      await live.startListening(runId, projectId.value)
-    }
-    await seedLiveHistory(runId)
-    if (!opts.preferDisk && currentRunId.value === runId) scrollOutputToBottom()
-    return
-  }
-
-  // 'fetched' runs have no AI output yet — show Content first and let the
-  // AI Result tab fall through to the "chưa run" empty state.
-  if (meta?.status === 'fetched') {
-    clearHistoryView()
-    return
-  }
-
-  // On a focus refresh we're re-reading a log the user is already viewing: it
-  // must not move what's on screen.
-  const isFocusRefresh = !!opts.preferDisk && viewingLogRunId.value === runId
-
-  // Fresh open: clear immediately and show the loading animation. Focus refresh:
-  // keep the current content on screen (no clear, no spinner) — we only touch
-  // reactive state below IF the log actually changed, so an unchanged refocus
-  // causes zero re-render (no flash).
-  if (!isFocusRefresh) {
-    historyEntries.value = []
-    historyHasStream.value = false
-    historyToolIndex.clear()
-    historyContextTokens.value = 0
-    historyModel.value = null
-    historyCursor.value = null
-    historyHasMore.value = false
-    historyBottomCursor.value = null
-    historyHasMoreBelow.value = false
-    historyFileSize.value = 0
-    firstLoadedSeq.value = 0
-    historyPreambleModel.value = null
-    historyRevision.value = null
-    historyToolEntries.value = []
-    historyBashEntries.value = []
-    historyAwayFromBottom.value = false
-    viewingLog.value = ''
-    historyLoading.value = true
-  }
-  viewingLogRunId.value = runId
-  try {
-    // A refocus on an unchanged log must cost nothing. The fingerprint is a
-    // couple of stat() calls; before this, every alt-tab back into the app
-    // re-read the entire file, re-encoded it as JSON across IPC and re-parsed
-    // it, just to discover the bytes were identical.
-    if (isFocusRefresh && historyRevision.value) {
-      const prevRev = historyRevision.value
-      const rev = await runsStore.getRunLogRevision(runId)
-      if (sameRunLogRevision(rev, prevRev)) return
-      // The log changed under the reader. Swapping in a fresh tail page would
-      // move what's on screen; leave the window alone and offer the new records
-      // below instead: scrolling down appends them, "latest" reloads the tail.
-      if (historyHasStream.value) {
-        if (viewingLogRunId.value !== runId) return
-        const appended = rev.source === prevRev.source && rev.path === prevRev.path && rev.size >= prevRev.size
-        // A rewritten file has no valid forward offset: only a full reload.
-        if (!appended) historyBottomCursor.value = null
-        historyHasMoreBelow.value = true
-        return
-      }
-    }
-
-    const page = await runsStore.getRunLogPage(runId, undefined, HISTORY_PAGE_INITIAL)
-    // The user may have switched runs while this was in flight.
-    if (viewingLogRunId.value !== runId) return
-    const seedModel = modelFromPreamble(page.preamble)
-    const parsed = parseStreamLogWindow(page.records, { seedModel })
-    if (parsed.entries.length > 0) {
-      historyToolIndex.clear()
-      historyEntries.value = parsed.entries
-      for (const [k, v] of parsed.toolIndex) historyToolIndex.set(k, v)
-      historyHasStream.value = true
-      historyContextTokens.value = parsed.contextTokens
-      historyModel.value = parsed.model
-      historyCursor.value = page.cursor
-      historyHasMore.value = page.has_more
-      // The initial window is the tail, so it already reaches the end of the log.
-      historyBottomCursor.value = page.revision.size
-      historyHasMoreBelow.value = false
-      historyFileSize.value = page.revision.size
-      firstLoadedSeq.value = 0
-      historyPreambleModel.value = seedModel
-      historyRevision.value = page.revision
-      viewingLog.value = ''
-      // Whole-run scans for the changed-files and Bash panels, off the critical path.
-      void loadHistoryToolEntries(runId)
-      void loadHistoryBashEntries(runId)
-      // Opening a run shows its latest output, once.
-      if (!isFocusRefresh) {
-        nextTick(() => {
-          if (historyEl.value && viewingLogRunId.value === runId) {
-            historyEl.value.scrollTop = historyEl.value.scrollHeight
-          }
-        })
-      }
-    } else {
-      // Nothing parsed as stream records. Either the run produced no output, or
-      // this is a legacy/plain-markdown log — the only case that still needs the
-      // whole file, so it's fetched here rather than on the hot path.
-      const content = await runsStore.getRunLog(runId)
-      if (viewingLogRunId.value !== runId) return
-      if (content.trim()) {
-        historyHasStream.value = false
-        historyRevision.value = page.revision
-        viewingLog.value = content
-      } else {
-        viewingLog.value = ''
-        viewingLogRunId.value = null
-      }
-    }
-  } catch (e) {
-    // A failure for a run the user already left must not land on the new one.
-    if (viewingLogRunId.value === runId) viewingLog.value = String(e)
-  } finally {
-    // Leave the spinner to a newer history load that took over; a switch to a
-    // live session (`viewingLogRunId` cleared) still needs it reset here.
-    if (viewingLogRunId.value === runId || viewingLogRunId.value === null) historyLoading.value = false
-  }
+  await transcriptRef.value?.ready
 }
 
 async function handleOpenInVscode() {
@@ -4518,49 +4182,30 @@ function handleRefInput(val: string) {
               @toggle-content="showContent = !showContent"
             />
 
-            <!-- Log viewer (selected history run) -->
+            <!-- The conversation: a window of the run's log, continued live
+                 while it runs (see useRunTranscript). -->
             <RunConversation
-              v-if="isViewingHistory"
-              ref="historyConvRef"
-              :entries="historyEntries"
-              :reset-key="viewingLogRunId"
-              :running="false"
-              :render-text="renderText"
-              :file-matcher="fileMatcher"
-              :can-edit-messages="canEditMessages"
-              :loading="historyLoading"
-              :loading-text="t('run.loadingLog')"
-              :has-stream="historyHasStream"
-              :legacy-html="historyLegacyHtml"
-              :has-older="historyHasMore"
-              :has-newer="historyHasMoreBelow"
-              :loading-more="historyLoadingMore"
-              :older-label="t('run.showEarlier', { count: HISTORY_PAGE_STEP })"
-              :newer-label="t('run.showLater', { count: HISTORY_PAGE_STEP })"
-              @scroll="onHistoryScroll"
-              @older="showEarlierHistory"
-              @newer="showLaterHistory"
-              @open-file="openFile"
-              @edit-message="editAndResend"
-              @open-url="onOpenUrl"
-              @prose-click="onProseClick"
-            />
-
-            <!-- Live output -->
-            <RunConversation
-              v-else-if="hasLiveOutput"
-              ref="liveConvRef"
-              :entries="liveEntries"
+              v-if="showConversation"
+              ref="convRef"
+              :entries="tEntries"
               :reset-key="currentRunId"
               :running="currentStatus === 'running'"
               :awaiting-input="!!(currentRunId && pendingRequest(currentRunId))"
               :render-text="renderText"
               :file-matcher="fileMatcher"
               :can-edit-messages="canEditMessages"
-              :has-stream="liveHasStream"
-              :legacy-html="liveLegacyHtml"
-              :legacy-cursor="currentStatus === 'running'"
-              @scroll="onOutputScroll"
+              :loading="tLoading"
+              :loading-text="t('run.loadingLog')"
+              :has-stream="tHasStream"
+              :legacy-html="legacyHtml"
+              :has-older="tHasOlder"
+              :has-newer="tHasNewer"
+              :loading-more="tLoadingMore"
+              :older-label="t('run.showEarlier', { count: HISTORY_PAGE_STEP })"
+              :newer-label="t('run.showLater', { count: HISTORY_PAGE_STEP })"
+              @scroll="onConvScroll"
+              @older="showEarlierHistory"
+              @newer="showLaterHistory"
               @open-file="openFile"
               @edit-message="editAndResend"
               @open-url="onOpenUrl"
@@ -4585,16 +4230,11 @@ function handleRefInput(val: string) {
               </div>
             </div>
 
-            <!-- Jump-to-latest button: shown when the user has scrolled up
-                 away from the bottom of the live output. The prompt navigator
-                 now lives in the toolbar, so this always sits at the bottom. -->
+            <!-- Jump-to-latest: shown when the reader has scrolled up from the
+                 end, or the window sits mid-log (after a jump). -->
             <RunLatestButton
-              v-if="hasLiveOutput && !isViewingHistory && outputAwayFromBottom"
-              @click="scrollOutputToBottom()"
-            />
-            <RunLatestButton
-              v-else-if="isViewingHistory && historyHasStream && !historyLoading && (historyAwayFromBottom || historyHasMoreBelow)"
-              @click="scrollHistoryToLatest"
+              v-if="showConversation && tHasStream && !tLoading && (awayFromBottom || tHasNewer)"
+              @click="scrollToLatest"
             />
             </div>
 

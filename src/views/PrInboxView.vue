@@ -113,7 +113,7 @@ function runStatus(item: PrInboxItem): string | null {
   if (!item.existing_run_id) return null
   const liveStatus = windowRuns
     ? windowRuns.status(item.existing_run_id)
-    : live.get(item.existing_run_id)?.status
+    : live.statusOf(item.existing_run_id)
   return liveStatus ?? item.existing_run_status
 }
 

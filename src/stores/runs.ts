@@ -21,6 +21,9 @@ export interface RunLogRevision {
   mtime_ns: number
   transcript_size: number | null
   transcript_mtime_ns: number | null
+  /** Identity of the file at `path` (its inode): a fresh run start replaces
+   *  the log with a new file, so offsets into the old one no longer apply. */
+  file_id?: number | null
 }
 
 export interface RunLogPage {
@@ -32,6 +35,30 @@ export interface RunLogPage {
   /** The `system` init record, present when the window doesn't reach the file top. */
   preamble: string | null
   revision: RunLogRevision
+}
+
+/**
+ * Where a viewer picks up a run's transcript (`attach_run_log`). Live: every
+ * `run:events` / `run:output` of the run stamped `seq` or lower is covered by
+ * `page` (the run's own log up to byte `end`); apply only later ones. Not live:
+ * the run is finished — read it from disk, no live event follows.
+ */
+export type RunAttach =
+  | { live: true; seq: number; end: number; page: RunLogPage }
+  | { live: false; seq: null; end: null; page: null }
+
+/** Level of a line written to a run's log by `append_run_log_line`. */
+export type RunLogLineLevel = 'error' | 'warn' | 'info' | 'debug'
+
+/**
+ * What `append_run_log_line` did. `live`: the run is live and the line also
+ * went out as a stamped `run:output`, so its listeners show it from there.
+ * Otherwise nothing streams it: show `line` (as logged — one line, credentials
+ * masked) yourself.
+ */
+export interface AppendedRunLogLine {
+  live: boolean
+  line: string
 }
 
 /** True when two fingerprints describe the same bytes, so a re-read is pointless. */
@@ -46,7 +73,8 @@ export function sameRunLogRevision(
     a.size === b.size &&
     a.mtime_ns === b.mtime_ns &&
     a.transcript_size === b.transcript_size &&
-    a.transcript_mtime_ns === b.transcript_mtime_ns
+    a.transcript_mtime_ns === b.transcript_mtime_ns &&
+    (a.file_id ?? null) === (b.file_id ?? null)
   )
 }
 
@@ -368,14 +396,29 @@ export const useRunsStore = defineStore('runs', () => {
     })
   }
 
+  /**
+   * Send a follow-up to a live run. Should its turn end under the send, the
+   * backend resumes the run for it once that turn is over, with `resume`'s
+   * permission mode / model (default: the settings' mode, the run's model).
+   * Rejects with `INPUT_QUEUED…` when the session isn't reading its input yet:
+   * the message is still delivered, in order.
+   */
   async function sendUserMessage(
     run_id: string,
     content: string,
     images?: ImageAttachment[],
     override_budget?: boolean,
+    resume?: { permissionMode?: string; model?: string },
   ): Promise<void> {
     await invoke('send_user_message', {
-      payload: { run_id, content, images: images ?? [], override_budget: override_budget ?? false },
+      payload: {
+        run_id,
+        content,
+        images: images ?? [],
+        override_budget: override_budget ?? false,
+        resume_permission_mode: resume?.permissionMode ?? null,
+        resume_model: resume?.model ?? null,
+      },
     })
     touchRun(run_id)
   }
@@ -458,9 +501,10 @@ export const useRunsStore = defineStore('runs', () => {
    * One window of records reading FORWARD from `after` (a cursor from a previous
    * read). Pairs with `getRunLogPage` (which reads backward) to append as the
    * reader scrolls down and to load a fresh window at a jumped-to byte offset.
+   * `until` stops at that byte offset (catching up to an `attachRunLog` point).
    */
-  async function getRunLogForward(run_id: string, after: number, limit?: number): Promise<RunLogPage> {
-    return invoke<RunLogPage>('get_run_log_forward', { runId: run_id, after, limit })
+  async function getRunLogForward(run_id: string, after: number, limit?: number, until?: number): Promise<RunLogPage> {
+    return invoke<RunLogPage>('get_run_log_forward', { runId: run_id, after, until, limit })
   }
 
   /**
@@ -473,6 +517,25 @@ export const useRunsStore = defineStore('runs', () => {
     limit?: number,
   ): Promise<RunLogPage> {
     return invoke<RunLogPage>('get_run_log_page', { runId: run_id, before, limit })
+  }
+
+  /**
+   * Start following a run on screen: the backend flushes what the run has
+   * emitted and persisted so far and returns where the live stream continues
+   * (see `RunAttach`). Listen to the run's events BEFORE calling this.
+   */
+  async function attachRunLog(run_id: string, limit?: number): Promise<RunAttach> {
+    return invoke<RunAttach>('attach_run_log', { runId: run_id, limit })
+  }
+
+  /**
+   * Write a line only the UI produced (a failed permission answer, a failed
+   * send) to the run's log, in order with its stream, so reopening the run or a
+   * resume has it too. `error` reads back as an error entry. See
+   * `AppendedRunLogLine` for who shows it.
+   */
+  async function appendRunLogLine(run_id: string, level: RunLogLineLevel, text: string): Promise<AppendedRunLogLine> {
+    return invoke<AppendedRunLogLine>('append_run_log_line', { runId: run_id, level, text })
   }
 
   // Absolute path of the log file backing a run/session (`.devdy/runs/<id>.log`
@@ -671,7 +734,7 @@ export const useRunsStore = defineStore('runs', () => {
     runs, loading, loadedProjectId, runMeta, orderStale,
     fetchRuns, sortRuns, refreshMeta, ensureConductorMeta, fetchIssue, fetchPr,
     startRun, rerunRun, refetchRun, cancelRun, resumeRun,
-    getRunLog, getRunLogRevision, getRunLogPage, getRunLogForward, getRunLogPath, getRunToolRecords, getRunBashRecords, getRunToolResult, getRunUserRecords, readRunInput,
+    getRunLog, getRunLogRevision, getRunLogPage, getRunLogForward, attachRunLog, appendRunLogLine, getRunLogPath, getRunToolRecords, getRunBashRecords, getRunToolResult, getRunUserRecords, readRunInput,
     respondPermission, listPendingPermissions, listLiveRuns, sendUserMessage, endRunInput,
     listProjectFiles, readProjectFile, writeProjectFile, listDir,
     createDir, createFile, renameEntry, deleteEntry, copyEntry, moveEntry, importExternalEntries,
