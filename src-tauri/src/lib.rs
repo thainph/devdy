@@ -515,6 +515,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::diag::log_scroll_diag,
             commands::file_preview::range::index_lines,
             commands::file_preview::range::read_lines,
             commands::file_preview::range::search_file,

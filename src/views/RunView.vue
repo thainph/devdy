@@ -25,6 +25,7 @@ import { useModelCatalogStore } from '@/stores/modelCatalog'
 import { useUILayoutStore } from '@/stores/uiLayout'
 import { IS_MAC, registerMenuAction } from '@/lib/appMenu'
 import { invoke } from '@/lib/tauri'
+import { useScrollJumpDiag } from '@/composables/useScrollJumpDiag'
 import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
@@ -571,6 +572,21 @@ const historyConvRef = ref<InstanceType<typeof RunConversation> | null>(null)
 const historyRailRef = ref<InstanceType<typeof RunHistoryRail> | null>(null)
 const outputEl = computed(() => liveConvRef.value?.el ?? null)
 const historyEl = computed(() => historyConvRef.value?.el ?? null)
+// Temporary: logs the transcript jumping to the top on its own (see the composable).
+useScrollJumpDiag({
+  scrollers: () => [outputEl.value, historyEl.value],
+  context: () => ({
+    run: currentRunId.value,
+    history: isViewingHistory.value,
+    status: currentStatus.value,
+    stream: isViewingHistory.value ? historyHasStream.value : liveHasStream.value,
+    loading: historyLoading.value,
+    olderToLoad: historyHasMore.value,
+    newerToLoad: historyHasMoreBelow.value,
+    entries: isViewingHistory.value ? historyEntries.value.length : liveEntries.value.length,
+    split: isSplit.value,
+  }),
+})
 const sessionListEl = computed(() => historyRailRef.value?.listEl ?? null)
 const currentRunId = ref<string | null>(null)
 

@@ -6,6 +6,7 @@ pub mod aws_sso;
 pub mod azure_accounts;
 pub mod claude_accounts;
 pub mod codex_sessions;
+pub mod diag;
 pub mod file_tree_watcher;
 pub mod file_preview;
 pub mod files;
