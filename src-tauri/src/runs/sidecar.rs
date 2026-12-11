@@ -977,7 +977,8 @@ pub async fn drain_sidecar(
         msg: &str,
     ) {
         let is_err = level == "error";
-        append_log(buf, &format!("[log:{}] {}\n", level, msg)).await;
+        let tag = if is_err { "[stderr]".to_string() } else { format!("[log:{}]", level) };
+        append_log(buf, &tagged_lines(&tag, msg)).await;
         if let Some(bus) = bus {
             bus.publish_stream(|| crate::remote::RemoteRunEvent::Output {
                 run_id: run_id.to_string(),
@@ -1418,7 +1419,9 @@ pub async fn drain_sidecar(
                                     let text = v.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string();
                                     let level = v.get("level").and_then(|x| x.as_str()).unwrap_or("info").to_string();
                                     let is_err = level == "error";
-                                    append_log(&log_buf, &format!("[log:{}] {}\n", level, text)).await;
+                                    // An error-level line reads back as an error, as it shows live.
+                                    let tag = if is_err { "[stderr]".to_string() } else { format!("[log:{}]", level) };
+                                    append_log(&log_buf, &tagged_lines(&tag, &text)).await;
                                     if let Some(bus) = &remote_bus {
                                         bus.publish_stream(|| crate::remote::RemoteRunEvent::Output {
                                             run_id: run_id.clone(),
@@ -1434,7 +1437,7 @@ pub async fn drain_sidecar(
                                 (Some(v), "_devdy_stderr") | (Some(v), "_devdy_error") => {
                                     let text = v.get("text").or_else(|| v.get("error"))
                                         .and_then(|x| x.as_str()).unwrap_or("").to_string();
-                                    append_log(&log_buf, &format!("[stderr] {}\n", text)).await;
+                                    append_log(&log_buf, &tagged_lines("[stderr]", &text)).await;
                                     if let Some(bus) = &remote_bus {
                                         bus.publish_stream(|| crate::remote::RemoteRunEvent::Output {
                                             run_id: run_id.clone(),
@@ -1695,14 +1698,6 @@ pub async fn drain_sidecar(
                                     "run_id": run_id, "line": notice, "is_stderr": true, "level": "error",
                                 }));
                                 events.flush(&app, &run_id);
-                                let _ = app.emit(
-                                    &format!("run:budget_exceeded:{}", run_id),
-                                    serde_json::json!({
-                                        "run_id": run_id,
-                                        "source": status.source,
-                                        "percent": status.percent,
-                                    }),
-                                );
                             }
                             if events.is_full() {
                                 events.flush(&app, &run_id);
@@ -1831,6 +1826,9 @@ pub async fn drain_sidecar(
         // meanwhile), and answer the syncs that came in after the loop stopped
         // polling for them — the run is still live until its `run:done` below.
         answer_late_syncs(&mut ctl_rx, &mut events, &app, &run_id, &mut log_file, &log_buf).await;
+        // Where this turn's log ends: everything it emitted is before it, and
+        // nothing after it is (a next turn registers only after `run:done`).
+        let log_end = log_file.as_ref().and_then(|f| f.synced_end().ok());
         // Only a warm end keeps the handles; any other end drops them here, as
         // before. A kept process is parked right away — under the gate, before
         // the status write — so a follow-up that sees this turn finished finds it.
@@ -1910,7 +1908,7 @@ pub async fn drain_sidecar(
         }
         let _ = app.emit(
             &format!("run:done:{}", run_id),
-            serde_json::json!({ "run_id": run_id, "status": final_status }),
+            serde_json::json!({ "run_id": run_id, "status": final_status, "log_end": log_end }),
         );
         drop(gate);
         // Done, failed or stopped: the outcome waits for the user either way.
@@ -1956,6 +1954,21 @@ pub async fn drain_sidecar(
     }
 }
 
+/// `text` as log records under `tag` (`[stderr]`, `[log:<level>]`), one per
+/// line (trailing line breaks dropped): a record never spans lines, or its
+/// continuation would read back as junk (and be dropped) rather than as part
+/// of it. The webview splits a multi-line `run:output` the same way.
+fn tagged_lines(tag: &str, text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + tag.len() + 2);
+    for line in text.trim_end_matches(['\n', '\r']).split('\n') {
+        out.push_str(tag);
+        out.push(' ');
+        out.push_str(line.strip_suffix('\r').unwrap_or(line));
+        out.push('\n');
+    }
+    out
+}
+
 /// Tracks a turn's calls to the devdy MCP tools that write projects / repos,
 /// so the project list is announced as changed once one's result is in.
 #[derive(Default)]
@@ -1999,7 +2012,7 @@ fn calls_project_write_tool(v: &Value) -> bool {
 }
 
 /// The transcript line for a turn that tipped the global budget over — the
-/// same text the desktop shows when `run:budget_exceeded` arrives.
+/// line the transcript shows right after that turn's result.
 fn budget_notice(source: &str, percent: i64) -> String {
     let what = if source == "plan" { "subscription plan" } else { "token budget" };
     format!("⚠ Budget reached: {percent}% of the {what} limit. New turns are blocked (override per turn to continue).")
@@ -3033,7 +3046,7 @@ pub(crate) async fn insert_usage_from_result(
 #[cfg(test)]
 mod log_flusher_tests {
     use super::{
-        answer_late_syncs, budget_notice, calls_project_write_tool, ends_with_newline, events_payload,
+        answer_late_syncs, budget_notice, tagged_lines, calls_project_write_tool, ends_with_newline, events_payload,
         flush_log_off_thread, sync_point, with_seq, EventBatch, LogFlusher, ProjectWrites, TranscriptEmitter,
     };
     use serde_json::{json, Value};
@@ -3256,6 +3269,13 @@ mod log_flusher_tests {
         let point = sync_point(&mut batch, &Recorder::default(), "r", &mut slot, &log_buf).await.unwrap();
         assert_eq!(point.end, 4);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "a\nb\n");
+    }
+
+    #[test]
+    fn multi_line_text_is_one_tagged_record_per_line() {
+        assert_eq!(tagged_lines("[stderr]", "a\r\nb\n"), "[stderr] a\n[stderr] b\n");
+        assert_eq!(tagged_lines("[stderr]", ""), "[stderr] \n");
+        assert_eq!(tagged_lines("[log:warn]", "one"), "[log:warn] one\n");
     }
 
     #[test]

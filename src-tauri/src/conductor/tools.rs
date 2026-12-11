@@ -985,6 +985,7 @@ async fn session_send(
     }
 
     crate::commands::runs::send_user_message_inner(
+        &state.app,
         &db,
         &reg,
         crate::commands::runs::SendUserMessagePayload {
@@ -1495,6 +1496,7 @@ the human your final summary.";
             .await?;
         }
         crate::commands::runs::send_user_message_inner(
+            app,
             &db,
             &registry_from(app),
             crate::commands::runs::SendUserMessagePayload {

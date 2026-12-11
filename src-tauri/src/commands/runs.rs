@@ -1634,7 +1634,7 @@ pub async fn send_user_message(
     registry: State<'_, RunRegistry>,
     payload: SendUserMessagePayload,
 ) -> Result<(), String> {
-    send_user_message_inner(db.inner(), registry.inner(), payload, true).await?;
+    send_user_message_inner(&app, db.inner(), registry.inner(), payload, true).await?;
     // The turn stamped last_activity_at: the phone's run order follows.
     crate::remote::live_lists::emit_runs_changed(&app);
     Ok(())
@@ -1647,6 +1647,7 @@ pub async fn send_user_message(
 /// run in History. False for agent-sent turns (Conductor follow-ups and wakes),
 /// so sessions don't reshuffle while the user isn't touching them.
 pub(crate) async fn send_user_message_inner(
+    app: &AppHandle,
     db: &sqlx::SqlitePool,
     registry: &RunRegistry,
     payload: SendUserMessagePayload,
@@ -1702,8 +1703,18 @@ pub(crate) async fn send_user_message_inner(
     )
     .await?;
     {
+        // Logged and sent to the run's viewers as one of its stream events,
+        // stamped under the log lock (see `append_log_record`), so a viewer
+        // shows it once: live, or from the log it attached to.
+        use tauri::Emitter;
         let mut buf = log_buf.lock().await;
         buf.push_str(&log_line);
+        let batch = format!(
+            "{{\"seq\":{},\"events\":[{}]}}",
+            crate::runs::next_emit_seq(),
+            log_line.trim_end()
+        );
+        let _ = app.emit_str(&format!("run:events:{}", payload.run_id), batch);
     }
     // The turn is now the run's newest activity. Stamped here rather than only on
     // `run:done` so the History row moves the moment the user hits send, even for
@@ -2423,18 +2434,22 @@ fn read_records_backwards(
 fn read_records_forward(
     path: &Path,
     after: u64,
+    until: Option<u64>,
     max_records: usize,
     max_bytes: u64,
 ) -> std::io::Result<(Vec<String>, u64)> {
     use std::io::{Read, Seek, SeekFrom};
 
     let mut f = fs::File::open(path)?;
-    let len = f.metadata()?.len();
+    // `until` cuts the file short: what follows is read as if not there yet.
+    let file_len = f.metadata()?.len();
+    let len = until.map_or(file_len, |u| u.min(file_len));
     let start = after.min(len);
     if start >= len || max_records == 0 {
         return Ok((Vec::new(), len));
     }
     f.seek(SeekFrom::Start(start))?;
+    let mut f = f.take(len - start);
 
     const CHUNK: usize = 64 * 1024;
     let mut chunk = vec![0u8; CHUNK];
@@ -2534,7 +2549,9 @@ pub async fn get_run_log_page(
 }
 
 /// One window of log records reading FORWARD from `after` (a cursor from an
-/// earlier read), newest last. Backs appending as the reader scrolls down past
+/// earlier read), newest last. With `until`, only records ending by that byte
+/// offset are read (a live viewer catching up to an `attach_run_log` point),
+/// and `has_more` says whether any remain before it. Backs appending as the reader scrolls down past
 /// the loaded window and the "jump to an old prompt" path, which loads a fresh
 /// window starting at the prompt's byte offset instead of paging from the tail.
 #[tauri::command]
@@ -2542,6 +2559,7 @@ pub async fn get_run_log_forward(
     db: State<'_, Db>,
     run_id: String,
     after: u64,
+    until: Option<u64>,
     limit: Option<usize>,
 ) -> Result<RunLogPage, String> {
     const DEFAULT_LIMIT: usize = 120;
@@ -2563,13 +2581,13 @@ pub async fn get_run_log_forward(
         };
 
         let limit = limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
-        let (records, cursor) = read_records_forward(&path, after, limit, MAX_BYTES)
+        let (records, cursor) = read_records_forward(&path, after, until, limit, MAX_BYTES)
             .map_err(|e| format!("read log: {}", e))?;
         // `cursor` is the offset past the last record; anything beyond it is older
         // content still on disk. The preamble (model id) is only needed by a tail
         // window that can't see the top of the file — a forward window above it will
         // already carry `system.init`, and a mid-file jump is seeded by the caller.
-        let has_more = cursor < revision.size;
+        let has_more = cursor < until.map_or(revision.size, |u| u.min(revision.size));
 
         Ok(RunLogPage {
             records,
@@ -2707,24 +2725,59 @@ pub async fn attach_run_log(
 }
 
 /// Mask credentials an error message may carry (a failed clone or push echoes
-/// its remote URL): URL userinfo, `x-access-token:` / `oauth2:` style
-/// prefixes, bearer tokens and GitHub / GitLab token strings.
+/// its remote URL): the password of URL userinfo (and a token-looking user
+/// alone, as in `https://<token>@host`), `x-access-token:` / `oauth2:` style
+/// prefixes, secret query parameters, bearer tokens, and GitHub / GitLab /
+/// Slack / Anthropic / AWS key strings. Plain usernames (`ssh://git@host`),
+/// paths and ordinary words are left alone.
 fn scrub_credentials(text: &str) -> String {
+    use regex::{Captures, Regex};
     use std::sync::LazyLock;
-    static PATTERNS: LazyLock<[(regex::Regex, &str); 4]> = LazyLock::new(|| {
-        let re = |p: &str| regex::Regex::new(p).expect("valid regex");
-        [
-            (re(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]+@"), "${1}***@"),
-            (re(r"(?i)\b(x-access-token|oauth2|gitlab-ci-token|x-token-auth):[^@\s/]+@"), "${1}:***@"),
-            (re(r"(?i)\b(bearer|token)\s+[A-Za-z0-9._~+/=-]{16,}"), "${1} ***"),
-            (re(r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_-]{16,})"), "***"),
-        ]
+    static URL_USER_PASS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@:]+):[^/\s@]+@").expect("valid regex"));
+    static URL_USER_ONLY: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@:]+)@").expect("valid regex"));
+    static PREFIXED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(x-access-token|oauth2|gitlab-ci-token|x-token-auth):[^@\s/]+@").expect("valid regex")
     });
-    let mut out = text.to_string();
-    for (re, with) in PATTERNS.iter() {
-        out = re.replace_all(&out, *with).into_owned();
-    }
-    out
+    static QUERY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)([?&](?:access_token|refresh_token|token|password|passwd|secret|api_key|apikey|key)=)[^&\s#]+")
+            .expect("valid regex")
+    });
+    static BEARER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{16,}").expect("valid regex"));
+    static TOKEN_WORD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\b(token)\s+([A-Za-z0-9_]{20,})\b").expect("valid regex"));
+    static KEYS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_-]{16,}",
+            r"|xox[abposr]-[A-Za-z0-9-]{10,}|sk-ant-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16})\b",
+        ))
+        .expect("valid regex")
+    });
+    let out = URL_USER_PASS.replace_all(text, "${1}${2}:***@");
+    // A user with no password is a credential only when it looks like a token.
+    let out = URL_USER_ONLY.replace_all(&out, |c: &Captures| {
+        let user = &c[2];
+        if user != "***" && user.len() >= 20 && user.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+            format!("{}***@", &c[1])
+        } else {
+            c[0].to_string()
+        }
+    });
+    let out = PREFIXED.replace_all(&out, "${1}:***@");
+    let out = QUERY.replace_all(&out, "${1}***");
+    let out = BEARER.replace_all(&out, "${1} ***");
+    // `token <word>` only when the word mixes letters and digits like a key does.
+    let out = TOKEN_WORD.replace_all(&out, |c: &Captures| {
+        let w = &c[2];
+        if w.bytes().any(|b| b.is_ascii_digit()) && w.bytes().any(|b| b.is_ascii_alphabetic()) {
+            format!("{} ***", &c[1])
+        } else {
+            c[0].to_string()
+        }
+    });
+    KEYS.replace_all(&out, "***").into_owned()
 }
 
 /// A transcript line for something only the UI knew about (a failed
@@ -5378,6 +5431,21 @@ mod log_page_tests {
     }
 
     #[test]
+    fn a_forward_read_stops_at_until() {
+        let p = temp_log("until", "a\nb\nc\nd\n");
+        // Up to byte 4 ("a\nb\n"): c and d are not there yet.
+        let (recs, cursor) = read_records_forward(&p, 0, Some(4), 10, 1 << 20).unwrap();
+        assert_eq!((recs, cursor), (vec!["a".to_string(), "b".to_string()], 4));
+        let (recs, cursor) = read_records_forward(&p, 4, Some(4), 10, 1 << 20).unwrap();
+        assert_eq!((recs.len(), cursor), (0, 4));
+        let (recs, cursor) = read_records_forward(&p, 2, Some(100), 1, 1 << 20).unwrap();
+        assert_eq!((recs, cursor), (vec!["b".to_string()], 4));
+        let (recs, _) = read_records_forward(&p, 4, None, 10, 1 << 20).unwrap();
+        assert_eq!(recs, vec!["c".to_string(), "d".to_string()]);
+        let _ = fs::remove_file(&p);
+    }
+
+    #[test]
     fn reads_the_newest_records_in_order() {
         let p = temp_log("tail", "a\nb\nc\nd\ne\n");
         let (recs, cursor) = read_records_backwards(&p, u64::MAX, 2, 1 << 20).unwrap();
@@ -6462,25 +6530,44 @@ mod attach_tests {
         let cases = [
             (
                 "Error: fatal: could not read from https://alice:s3cr3t@github.com/o/r.git",
-                "Error: fatal: could not read from https://***@github.com/o/r.git",
+                "Error: fatal: could not read from https://alice:***@github.com/o/r.git",
             ),
             (
                 "push to https://x-access-token:ghs_abcdefghijklmnopqrstuvwxyz0123@github.com/o/r failed",
-                "push to https://***@github.com/o/r failed",
+                "push to https://x-access-token:***@github.com/o/r failed",
             ),
+            ("clone https://ghp0123456789abcdefABCDEF@github.com/o/r", "clone https://***@github.com/o/r"),
             ("remote x-access-token:abcdef0123456789@github.com", "remote x-access-token:***@github.com"),
             ("oauth2:glpat-AbCdEf0123456789xyz@gitlab.com", "oauth2:***@gitlab.com"),
             ("token ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 rejected", "token *** rejected"),
+            ("auth token a1B2c3D4e5F6g7H8i9J0k1L2 rejected", "auth token *** rejected"),
             ("bad PAT github_pat_11ABCDEFG0123456789_abcdefghij", "bad PAT ***"),
             ("glpat-AbCdEf0123456789xyz expired", "*** expired"),
             ("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.e30.abc", "Authorization: Bearer ***"),
+            ("slack xoxb-1234567890-abcdefghij failed", "slack *** failed"),
+            ("key sk-ant-api03-AbCdEfGhIjKlMnOp_qr rejected", "key *** rejected"),
+            ("aws AKIAIOSFODNN7EXAMPLE denied", "aws *** denied"),
+            (
+                "GET https://api.x.io/v1?access_token=abc123&page=2&password=hunter2",
+                "GET https://api.x.io/v1?access_token=***&page=2&password=***",
+            ),
+            ("callback ?token=deadbeef#x", "callback ?token=***#x"),
         ];
         for (raw, want) in cases {
             assert_eq!(local_log_record("error", raw).unwrap().1, want, "{raw}");
         }
         // Nothing to mask: unchanged.
-        let plain = "Error: Run is already active (see https://example.com/docs)";
-        assert_eq!(local_log_record("error", plain).unwrap().1, plain);
+        for plain in [
+            "Error: Run is already active (see https://example.com/docs)",
+            "ssh://git@github.com/o/r.git: Permission denied (publickey)",
+            "git@github.com:o/r.git rejected",
+            "unexpected token /usr/local/lib/node_modules/some-package-name in JSON",
+            "invalid token some-hyphenated-identifier-here",
+            "the token counting_function_is_broken failed",
+            "Bearer realm=api",
+        ] {
+            assert_eq!(local_log_record("error", plain).unwrap().1, plain);
+        }
     }
 
     fn temp_log() -> PathBuf {

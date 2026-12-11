@@ -539,7 +539,7 @@ async fn review_again(ctx: &HandlerCtx, cmd: &CmdPayload) -> PrResult {
         images: Vec::new(),
         override_budget: false,
     };
-    crate::commands::runs::send_user_message_inner(&ctx.db, &ctx.registry, payload, true)
+    crate::commands::runs::send_user_message_inner(&ctx.app, &ctx.db, &ctx.registry, payload, true)
         .await
         .map_err(failed)?;
     pr_inbox::link_run(&ctx.app, &key, &run_id);

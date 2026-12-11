@@ -1097,7 +1097,7 @@ async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
             images,
             override_budget: override_budget(cmd),
         };
-        return match crate::commands::runs::send_user_message_inner(&ctx.db, &ctx.registry, payload, true).await {
+        return match crate::commands::runs::send_user_message_inner(&ctx.app, &ctx.db, &ctx.registry, payload, true).await {
             Ok(()) => {
                 crate::remote::live_lists::emit_runs_changed(&ctx.app);
                 accept(ctx, action, Some(&run_id), None).await;
@@ -1267,7 +1267,7 @@ async fn handle_send_chat(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
         images,
         override_budget: override_budget(cmd),
     };
-    match crate::commands::runs::send_user_message_inner(&ctx.db, &ctx.registry, payload, true).await {
+    match crate::commands::runs::send_user_message_inner(&ctx.app, &ctx.db, &ctx.registry, payload, true).await {
         Ok(()) => {
             crate::remote::live_lists::emit_runs_changed(&ctx.app);
             accept(ctx, action, Some(&run_id), None).await;
