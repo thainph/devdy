@@ -31,13 +31,8 @@ import {
 const { t } = useI18n()
 import {
   effectiveModelOptions,
-  combinedModelOptions,
-  engineForModel,
   PERMISSION_MODE_OPTIONS,
-  type FetchedModel,
-  type SelectOption,
 } from '@/lib/engineOptions'
-import type { ClaudeAccountChoice } from '../protocol'
 import type { CmdAttachment, SavedPromptInfo, SlashCommand } from '../protocol'
 import { promptLabel } from '@/lib/savedPrompts'
 
@@ -58,17 +53,13 @@ const props = withDefaults(
     savedPrompts?: SavedPromptInfo[]
     /** Project file paths for `@`-mention autocomplete. */
     projectFiles?: string[]
-    /** Models the Host discovered from the account (merged into the curated
-     * model table, mirroring the desktop composer). */
-    discoveredModels?: { codex: FetchedModel[] }
-    /** Managed Claude accounts a run may be switched to. */
-    claudeAccounts?: ClaudeAccountChoice[]
-    /** The account the run currently executes with; `''` = global `~/.claude`. */
-    claudeAccountId?: string
-    /** Engine selectors (empty = default). */
-    engine?: string
-    model?: string
     permissionMode?: string
+    /** Model pinned for this run; null = no pin (follow Settings). */
+    modelPin?: string | null
+    /** Whether the Host supports settings-driven runs (model-pin UI). */
+    hasSettingsDriven?: boolean
+    /** The engine the run is currently on (from runMeta), used for handoff direction. */
+    effectiveEngine?: string
     /** True while the bound run is executing (drives Send vs Run + Cancel). */
     running?: boolean
     /** True while a turn is being sent (disables the primary button). */
@@ -91,12 +82,10 @@ const props = withDefaults(
     slashCommands: () => [],
     savedPrompts: () => [],
     projectFiles: () => [],
-    discoveredModels: () => ({ codex: [] }),
-    claudeAccounts: () => [],
-    claudeAccountId: '',
-    engine: '',
-    model: '',
     permissionMode: '',
+    modelPin: null,
+    hasSettingsDriven: false,
+    effectiveEngine: 'claude',
     running: false,
     sending: false,
     disabled: false,
@@ -112,10 +101,8 @@ const emit = defineEmits<{
   send: [turn: ComposerTurn]
   cancel: []
   cancelOutbox: [id: string]
-  'update:engine': [value: string]
-  'update:model': [value: string]
   'update:permissionMode': [value: string]
-  'update:claudeAccountId': [value: string]
+  'select-model-pin': [model: string | null]
   /** Ask the parent to (re)fetch the project file list (opened a mention). */
   requestFiles: []
   /** Ask the parent to (re)fetch the saved prompt library. */
@@ -184,23 +171,11 @@ function showAttachError(msg: string): void {
 }
 onUnmounted(() => { if (attachErrorTimer !== null) clearTimeout(attachErrorTimer) })
 
-// ── unified model picker ───────────────────────────────────────────────────
-// One grouped list of Claude + Codex models (the engine is implied by the pick),
-// mirroring the desktop composer so the two never disagree. The leading Default
-// entry follows the Host's settings.
-const modelOptions = computed(() =>
-  combinedModelOptions({
-    claude: effectiveModelOptions('claude', props.discoveredModels),
-    codex: effectiveModelOptions('codex', props.discoveredModels),
-    defaultLabel: t('controller.composer.modelDefault'),
-    claudeLabel: 'Claude',
-    codexLabel: 'Codex',
-  }),
-)
-// Engine implied by the current pick; falls back to the run's engine (from Host
-// meta) when Default is selected, so Claude-only UI still keys off the right one.
-const selectedEngine = computed(
-  () => engineForModel(props.model, modelOptions.value) || props.engine || 'claude',
+// ── model pin options (settings-driven) ───────────────────────────────────
+// When the host supports settings-driven runs, show a filtered model picker
+// for the pin instead of the full combined list.
+const claudeModelOptions = computed(() =>
+  effectiveModelOptions('claude', { codex: [] }),
 )
 
 // ── run-settings popover ──────────────────────────────────────────────────
@@ -319,56 +294,17 @@ onUnmounted(() => {
   if (focused.value) emit('focusChange', false)
 })
 
-/** Accounts are a Claude-only concept, and only worth showing when the Host
- * actually manages some (or the run already points at one). */
-const showAccountSelect = computed(
-  () =>
-    selectedEngine.value === 'claude' &&
-    (props.claudeAccounts.length > 0 || !!props.claudeAccountId),
-)
-
-const accountOptions = computed<SelectOption[]>(() => {
-  const opts: SelectOption[] = props.claudeAccounts.map((a) => ({
-    value: a.id,
-    label: a.label + (a.email ? ` · ${a.email}` : ''),
-  }))
-  // An account the Host no longer lists (revoked/renamed) must still render, or
-  // the selector would silently show someone else's account as selected.
-  if (props.claudeAccountId && !opts.some((o) => o.value === props.claudeAccountId)) {
-    opts.unshift({ value: props.claudeAccountId, label: props.claudeAccountId })
-  }
-  // One Default tier (empty = let the Host follow its settings), surfacing the
-  // configured default account so the choice is never opaque — mirrors desktop.
-  opts.unshift({ value: '', label: defaultAccountLabel.value })
-  return opts
-})
-
-const defaultAccountLabel = computed(() => {
-  const def = props.claudeAccounts.find((a) => a.is_default)
-  return def
-    ? t('controller.composer.claudeAccountDefaultWith', { account: def.label })
-    : t('controller.composer.globalClaudeAccount')
-})
-
-/** Trigger-button label: the engine, or the account when one is chosen — that is
- * the setting most likely to surprise you mid-conversation. */
+/** Trigger-button label: pinned model (or default) + permission mode. */
 const settingsBadge = computed(() => {
-  const acct = props.claudeAccounts.find((a) => a.id === props.claudeAccountId)
-  const model = modelOptions.value.find((o) => !o.header && o.value === props.model)
   const perm = PERMISSION_MODE_OPTIONS.find((o) => o.value === props.permissionMode)
+  const pinLabel = props.modelPin
+    ? (claudeModelOptions.value.find((o) => o.value === props.modelPin)?.label ?? props.modelPin)
+    : null
   return [
-    acct?.label,
-    props.model ? model?.label ?? props.model : t('controllerSession.menu.modelDefault'),
+    pinLabel ? `📌 ${pinLabel}` : t('controller.composer.modelDefault'),
     props.permissionMode ? perm?.label ?? props.permissionMode : null,
   ].filter(Boolean).join(' · ')
 })
-
-// Picking a model drives the engine too: Default (empty) follows the Host's
-// settings, a concrete pick sends its engine alongside.
-function onModelSelect(value: string): void {
-  emit('update:engine', engineForModel(value, modelOptions.value))
-  emit('update:model', value)
-}
 
 // ── attachments (base64 images) + file references ─────────────────────────
 interface PendingImage {
@@ -883,9 +819,9 @@ watch(buttonMode, (mode) => {
 })
 onUnmounted(() => { if (holdHintTimer) clearTimeout(holdHintTimer) })
 
-const handoffTarget = computed(() => (selectedEngine.value === 'codex' ? 'claude' : 'codex'))
+const handoffTarget = computed(() => (props.effectiveEngine === 'codex' ? 'claude' : 'codex'))
 const handoffLabel = computed(() =>
-  selectedEngine.value === 'codex' ? t('controller.handoff.continueInClaude') : t('controller.handoff.continueInCodex'),
+  props.effectiveEngine === 'codex' ? t('controller.handoff.continueInClaude') : t('controller.handoff.continueInCodex'),
 )
 
 /** No safe-area gap above the soft keyboard (the home indicator is under it). */
@@ -1190,8 +1126,7 @@ defineExpose({ insertText })
         </div>
       </div>
 
-      <!-- Run settings (from the menu): engine / account / permission / model,
-           mirroring the desktop run-settings menu. -->
+      <!-- Run settings (from the menu): model pin / permission, settings-driven. -->
       <div
         v-if="settingsOpen"
         ref="settingsRoot"
@@ -1200,35 +1135,34 @@ defineExpose({ insertText })
         :aria-label="t('controller.composer.runSettings')"
         @keydown.esc.stop="settingsOpen = false"
       >
-        <div class="space-y-1.5">
+        <!-- Model pin (settings-driven hosts) -->
+        <div v-if="hasSettingsDriven" class="space-y-1.5">
           <p class="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
             {{ t('controller.composer.modelSetting') }}
           </p>
           <AppSelect
-            :model-value="model"
+            :model-value="modelPin ?? ''"
             size="sm"
-            :options="modelOptions"
+            :options="[{ value: '', label: t('controller.composer.modelDefault') }, ...claudeModelOptions]"
             :disabled="running"
             class="h-8 w-full"
             :title="t('controller.composer.modelTitle')"
-            @update:model-value="onModelSelect"
+            @update:model-value="emit('select-model-pin', $event || null)"
           />
+          <button
+            v-if="modelPin"
+            type="button"
+            class="text-2xs text-primary underline"
+            :title="t('controller.composer.modelUnpinTitle')"
+            @click="emit('select-model-pin', null)"
+          >
+            {{ t('controller.composer.modelUnpin') }}
+          </button>
         </div>
 
-        <!-- Claude-only, and only when the Host actually manages accounts. -->
-        <div v-if="showAccountSelect" class="space-y-1.5">
-          <p class="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
-            {{ t('controller.composer.claudeAccountSetting') }}
-          </p>
-          <AppSelect
-            :model-value="claudeAccountId"
-            size="sm"
-            :options="accountOptions"
-            :disabled="running"
-            :title="running ? t('controller.composer.settingsLockedRunning') : ''"
-            class="h-8 w-full"
-            @update:model-value="emit('update:claudeAccountId', $event)"
-          />
+        <!-- Non-settings-driven hosts: read-only note -->
+        <div v-else class="space-y-1.5">
+          <p class="text-2xs text-muted-foreground">{{ t('controller.composer.settingsDrivenNote') }}</p>
         </div>
 
         <div class="space-y-1.5">
@@ -1248,7 +1182,7 @@ defineExpose({ insertText })
 
         <HandoffButton
           v-if="hasHandoff"
-          :current-engine="selectedEngine"
+          :current-engine="effectiveEngine"
           :running="running"
           @handoff="(engine) => { settingsOpen = false; emit('handoff', engine) }"
         />

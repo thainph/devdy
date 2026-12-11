@@ -37,7 +37,7 @@ import { sheetHeight } from '@/lib/controllerSheet'
 import { useOlderHistory } from '../useOlderHistory'
 import type { ConnStatus } from '../connection'
 import type {
-  ClaudeAccountChoice, FetchedModel, QuestionAnswers,
+  QuestionAnswers,
   RemoteDecision, RunAttentionNotice, RunInfo, SavedPromptInfo, SlashCommand,
 } from '../protocol'
 import type { OutboxEntry } from '../outbox'
@@ -70,15 +70,13 @@ const props = defineProps<{
   /** The Host's saved prompt library (composer picker). */
   savedPrompts: SavedPromptInfo[]
   projectFiles: string[]
-  /** Models the Host discovered from the account (composer model selector). */
-  discoveredModels: { codex: FetchedModel[] }
-  /** Managed Claude accounts a run may be switched to. */
-  claudeAccountChoices: ClaudeAccountChoice[]
-  /** The account the run executes with; `''` = global `~/.claude`. */
-  claudeAccountId: string
-  engine: string
-  model: string
   permissionMode: string
+  /** Model pinned for this run; null = no pin (follow Settings). */
+  modelPin?: string | null
+  /** Whether the Host supports settings-driven runs (model-pin UI). */
+  hasSettingsDriven?: boolean
+  /** The engine the run is on (from runMeta), for handoff direction. */
+  effectiveEngine?: string
   sending: boolean
   /** Context-window occupancy (tokens) for the usage bar. */
   contextTokens: number
@@ -120,10 +118,8 @@ const emit = defineEmits<{
   clearNotice: []
   cancelOutbox: [id: string]
   stopAttention: []
-  'update:engine': [value: string]
-  'update:model': [value: string]
   'update:permissionMode': [value: string]
-  'update:claudeAccountId': [value: string]
+  'select-model-pin': [model: string | null]
   requestFiles: []
   requestSavedPrompts: []
   loadOlder: []
@@ -168,10 +164,9 @@ const statusKind = computed(() =>
   }),
 )
 const modelLabel = computed(() => {
-  const id = props.model || props.contextModel || ''
+  const id = props.modelPin || props.contextModel || ''
   if (!id) return ''
-  const engine = props.engine || 'claude'
-  return effectiveModelOptions(engine, props.discoveredModels).find((o) => o.value === id)?.label ?? id
+  return effectiveModelOptions('claude', { codex: [] }).find((o) => o.value === id)?.label ?? id
 })
 const subtitle = computed(() =>
   sessionSubtitle(props.runInfo?.id === props.runId ? props.runInfo?.project_name : null, modelLabel.value),
@@ -577,11 +572,9 @@ onUnmounted(() => {
       :slash-commands="slashCommands"
       :saved-prompts="savedPrompts"
       :project-files="projectFiles"
-      :discovered-models="discoveredModels"
-      :claude-accounts="claudeAccountChoices"
-      :claude-account-id="claudeAccountId"
-      :engine="engine"
-      :model="model"
+      :model-pin="modelPin"
+      :has-settings-driven="hasSettingsDriven"
+      :effective-engine="effectiveEngine"
       :permission-mode="permissionMode"
       :running="running"
       :sending="sending"
@@ -595,10 +588,8 @@ onUnmounted(() => {
       @send="emit('send', $event)"
       @cancel="emit('cancel')"
       @cancel-outbox="emit('cancelOutbox', $event)"
-      @update:engine="emit('update:engine', $event)"
-      @update:model="emit('update:model', $event)"
       @update:permission-mode="emit('update:permissionMode', $event)"
-      @update:claude-account-id="emit('update:claudeAccountId', $event)"
+      @select-model-pin="emit('select-model-pin', $event)"
       @request-files="emit('requestFiles')"
       @request-saved-prompts="emit('requestSavedPrompts')"
       @handoff="emit('handoff', $event)"
