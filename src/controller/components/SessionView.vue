@@ -170,7 +170,9 @@ const modelLabel = computed(() => {
   const id = props.modelPin || props.contextModel || ''
   if (!id) return ''
   const opts = effectiveModelOptions(props.effectiveEngine || 'claude', props.discoveredModels ?? { codex: [] })
-  return opts.find((o) => o.value === id)?.label ?? id
+  // Fall back to a compact id: strip "claude-" prefix and "[…]" variant suffix
+  // so "claude-sonnet" shows as "sonnet" instead of the full raw id.
+  return opts.find((o) => o.value === id)?.label ?? id.replace(/^claude-/, '').replace(/\[[^\]]*\]$/, '')
 })
 const subtitle = computed(() =>
   sessionSubtitle(props.runInfo?.id === props.runId ? props.runInfo?.project_name : null, modelLabel.value),

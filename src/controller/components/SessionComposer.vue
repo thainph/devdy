@@ -307,7 +307,8 @@ onUnmounted(() => {
 const settingsBadge = computed(() => {
   const perm = PERMISSION_MODE_OPTIONS.find((o) => o.value === props.permissionMode)
   const pinLabel = props.modelPin
-    ? (claudeModelOptions.value.find((o) => o.value === props.modelPin)?.label ?? props.modelPin)
+    ? (claudeModelOptions.value.find((o) => o.value === props.modelPin)?.label
+        ?? props.modelPin.replace(/^claude-/, '').replace(/\[[^\]]*\]$/, ''))
     : null
   return [
     pinLabel ? `📌 ${pinLabel}` : t('controller.composer.modelDefault'),
