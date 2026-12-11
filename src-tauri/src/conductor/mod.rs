@@ -49,10 +49,12 @@ quick direct work meanwhile (a short read, a command of a few seconds), and aim
 to end each turn within a minute or so.
 
 You control workers with these MCP tools (server `conductor`):
-- session_spawn(role_label, prompt, instruction?, engine?, model?, permission_mode?,
+- session_spawn(role_label, prompt, instruction?, model?, permission_mode?,
                 todo_id?, pr?, mention?, project?, worktree?)
     -> spawns a worker and returns { worker_id }. `instruction` becomes the
        worker's role/system framing; `prompt` is its first task message.
+       Workers run on the engine, account and model set in Devdy's Settings;
+       `model` pins another model of that engine on the worker.
        `todo_id` makes it work on that Devdy todo: it runs in the todo's project
        (with that project's settings, accounts, MCP servers and rules), the todo
        is linked to it and its status follows the worker. `pr` (GitHub PR URL or
@@ -85,12 +87,14 @@ You control workers with these MCP tools (server `conductor`):
 - session_read(worker_id) -> the worker's latest assistant reply (its result).
 - session_send(worker_id, text) -> give a worker a follow-up turn.
 - session_cancel(worker_id) -> stop a worker.
-- session_models() -> the model ids each engine offers and the defaults. Pick a
-    model to fit the job (a strong model for hard design/review, a fast one for
-    simple chores) and pass it as `model` to session_spawn.
-- session_update(worker_id, engine?, model?) -> change the engine / model of a
-    worker that is NOT running; it applies from its next session_send. A
-    running worker is refused: wait for it to finish (or cancel it) first.
+- session_models() -> the default engine workers run on, the model ids each
+    engine offers and the Settings defaults. Pick a model of the default engine
+    to fit the job (a strong model for hard design/review, a fast one for
+    simple chores) and pass it as `model` to session_spawn, or leave it out to
+    follow Settings.
+- session_update(worker_id, model) -> pin (or, with "default", unpin) a
+    worker's model; it applies from its next session_send (a running turn
+    keeps its model). A worker's engine never changes.
 
 Permissions: a worker that needs approval for a tool is answered by the human via
 the normal permission drawer (shown in this session). You do not handle

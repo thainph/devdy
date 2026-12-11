@@ -195,8 +195,6 @@ pub async fn start_conductor(
     run_id: String,
     goal: Option<String>,
     max_workers: Option<u32>,
-    engine_override: Option<String>,
-    model_override: Option<String>,
     permission_mode_override: Option<String>,
     images: Option<Vec<ImageAttachment>>,
     override_budget: Option<bool>,
@@ -258,11 +256,9 @@ pub async fn start_conductor(
 
     let payload = StartRunPayload {
         run_id: run_id.clone(),
-        engine_override,
         // None → start_run_inner falls back to the global default mode.
         permission_mode_override: permission_mode_override.filter(|m| !m.trim().is_empty()),
         prompt_override: if goal.is_empty() { None } else { Some(goal) },
-        model_override,
         images: images.unwrap_or_default(),
         override_budget: override_budget.unwrap_or(false),
         append_system_prompt: None,
@@ -414,10 +410,12 @@ pub struct ConductorWorker {
     pub title: Option<String>,
     pub status: String,
     pub engine: String,
-    /// Resolved model / Claude account snapshotted on the worker run at start,
-    /// so the worker panel can show the same badges as the History rows.
+    /// Model / Claude account the worker's last spawn applied, so the worker
+    /// panel can show the same badges as the History rows.
     pub model: Option<String>,
     pub claude_account_id: Option<String>,
+    /// The worker's model pin (None = follows the Settings model).
+    pub model_pin: Option<String>,
     /// Project the worker runs in — may differ from the conductor's when it
     /// was spawned with `project` / `todo_id`.
     pub project_id: String,
@@ -476,7 +474,7 @@ pub(crate) async fn conductor_detail(db: &Db, conductor_run_id: &str) -> Result<
     // Newest activity first, mirroring the History list's sort (list_runs) so the
     // most recently active worker sits at the top instead of forcing a scroll down.
     let wrows = sqlx::query(
-        "SELECT id, title, status, engine, model, claude_account_id, project_id,
+        "SELECT id, title, status, engine, model, claude_account_id, model_pin, project_id,
                 COALESCE(last_activity_at, finished_at, started_at, created_at) AS activity
          FROM runs WHERE conductor_run_id = ?
          ORDER BY activity DESC",
@@ -494,6 +492,7 @@ pub(crate) async fn conductor_detail(db: &Db, conductor_run_id: &str) -> Result<
             engine: r.get("engine"),
             model: r.get("model"),
             claude_account_id: r.get("claude_account_id"),
+            model_pin: r.get("model_pin"),
             project_id: r.get("project_id"),
             last_activity_at: r.get("activity"),
         })

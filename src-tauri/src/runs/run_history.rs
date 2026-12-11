@@ -25,12 +25,11 @@ const UNREAD: &str = "(r.status != 'running' AND r.finished_at IS NOT NULL \
      AND (r.seen_at IS NULL OR r.seen_at < r.finished_at))";
 
 /// Select columns `account_name`, `repo_provider`, `repo_path` for a run `r`
-/// of project `p`, with [`REPO_JOIN`] joined. The account is the run's own
-/// Claude account, else its project's, else the default one (Claude runs only);
+/// of project `p`, with [`REPO_JOIN`] joined. The account is the one the run
+/// last ran on, else the default one its next turn uses (Claude runs only);
 /// the repo is set for an issue / PR run. Shared with `list_active_runs`.
 pub(crate) const ACCOUNT_AND_REPO: &str = "CASE WHEN r.engine = 'claude' THEN COALESCE( \
         (SELECT label FROM claude_accounts WHERE id = r.claude_account_id), \
-        (SELECT label FROM claude_accounts WHERE id = p.claude_account_id), \
         (SELECT label FROM claude_accounts WHERE is_default = 1 LIMIT 1)) END AS account_name, \
     rp.provider AS repo_provider, \
     CASE WHEN rp.provider = 'gitlab' THEN rp.gitlab_project_path \

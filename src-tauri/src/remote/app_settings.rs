@@ -156,7 +156,11 @@ async fn write_settings(db: &crate::db::Db, writes: &[(String, String)]) -> Resu
             .await
             .map_err(|e| e.to_string())?;
     }
-    tx.commit().await.map_err(|e| e.to_string())
+    tx.commit().await.map_err(|e| e.to_string())?;
+    for (key, _) in writes {
+        crate::commands::settings::release_warm_for_run_setting(key);
+    }
+    Ok(())
 }
 
 async fn current_settings(db: &crate::db::Db) -> BTreeMap<String, String> {

@@ -448,7 +448,19 @@ pub async fn set_setting(db: &Db, key: &str, value: &str) -> Result<(), String> 
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
+    release_warm_for_run_setting(key);
     Ok(())
+}
+
+/// Settings every run follows from its next spawn on (engine, models).
+const RUN_SETTING_KEYS: [&str; 3] = ["default_engine", "claude_model", "codex_model"];
+
+/// After one of [`RUN_SETTING_KEYS`] changed: let warm sidecars go, so no
+/// follow-up runs on a process spawned with the old configuration.
+pub fn release_warm_for_run_setting(key: &str) {
+    if RUN_SETTING_KEYS.contains(&key) {
+        crate::runs::warm::release_all();
+    }
 }
 
 #[cfg(test)]

@@ -77,7 +77,7 @@ fn run_now(run_id: String, a: &crate::runs::runtime::RunActivity) -> RunNowInfo 
 /// them ([`crate::remote::protocol::FEATURE_RUN_METRICS`]). `usage` is the
 /// per-run process totals of the Host's existing process sampling (no `ps`
 /// here); the context limit is the desktop's: the stream's model with the
-/// run's selected `[1m]` variant, or the user's override.
+/// run's effective (pinned / Settings) `[1m]` variant, or the user's override.
 pub async fn live_metrics(
     registry: &RunRegistry,
     db: &crate::db::Db,
@@ -105,15 +105,32 @@ pub async fn live_metrics(
         .collect()
 }
 
-/// The model each run was started with (`runs.model`, may carry `[1m]`).
+/// Each run's effective model (may carry `[1m]`): its pin when it belongs to
+/// the run's engine, else the Settings model of that engine.
 async fn selected_models(db: &crate::db::Db, ids: &[String]) -> std::collections::HashMap<String, String> {
     let marks = vec!["?"; ids.len()].join(",");
-    let sql = format!("SELECT id, model FROM runs WHERE id IN ({marks}) AND model IS NOT NULL");
-    let mut q = sqlx::query_as::<_, (String, String)>(&sql);
+    let sql = format!("SELECT id, engine, model_pin FROM runs WHERE id IN ({marks})");
+    let mut q = sqlx::query_as::<_, (String, String, Option<String>)>(&sql);
     for id in ids {
         q = q.bind(id);
     }
-    q.fetch_all(db).await.map(|rows| rows.into_iter().collect()).unwrap_or_default()
+    let rows = q.fetch_all(db).await.unwrap_or_default();
+    let setting = |key: &'static str| async move {
+        sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = ?")
+            .bind(key)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    };
+    let (claude_model, codex_model) = (setting("claude_model").await, setting("codex_model").await);
+    rows.into_iter()
+        .filter_map(|(id, engine, pin)| {
+            let default = if engine == "codex" { codex_model.clone() } else { claude_model.clone() };
+            crate::commands::runs::resolve_model_for_engine(&engine, pin, default).map(|m| (id, m))
+        })
+        .collect()
 }
 
 fn run_metrics(

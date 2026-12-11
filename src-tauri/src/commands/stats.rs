@@ -757,12 +757,8 @@ pub async fn probe_claude_plan_usage(
     }
     // Probe /usage for a specific Claude account when `account_id` is given
     // (per-account badge refresh), else the default account's profile (if any).
-    let claude_account = crate::commands::claude_accounts::resolve_runtime_account(
-        db,
-        None,
-        account_id,
-    )
-    .await?;
+    let claude_account =
+        crate::commands::claude_accounts::resolve_runtime_account(db, account_id).await?;
     // The idle probe runs on the resolved account (requested or default), so its
     // snapshot lands under that account's key (or the global key when none).
     let plan_usage_key = claude_plan_usage_key(claude_account.as_ref().map(|a| a.id.as_str()));
@@ -1423,56 +1419,11 @@ pub async fn get_run_budget(
     run_id: Option<String>,
     project_id: Option<String>,
 ) -> Result<BudgetStatus, String> {
-    // Resolve the same Claude account the run will actually use: an existing
-    // run's explicit selection wins. A resumable Claude run with no selection is
-    // legacy/global `~/.claude`; a not-yet-started run still falls through to the
-    // project's linked account/default. Codex ignores the account.
-    let account_id = resolve_claude_account_for_budget(
-        db.inner(),
-        run_id.as_deref(),
-        project_id.as_deref(),
-    )
-    .await;
+    // Every Claude turn runs on the current default account (Settings), so
+    // that is the account whose budget gates it. Codex ignores the account.
+    let _ = (run_id, project_id);
+    let account_id = crate::commands::claude_accounts::default_account_id(db.inner()).await;
     budget_status_for(db.inner(), &engine, account_id.as_deref()).await
-}
-
-/// Resolve which Claude account a budget check should read: a run's assigned
-/// account first; resumable legacy/global runs stay global; not-yet-started
-/// runs fall back to the project's linked account, then the default.
-async fn resolve_claude_account_for_budget(
-    db: &Db,
-    run_id: Option<&str>,
-    project_id: Option<&str>,
-) -> Option<String> {
-    use sqlx::Row;
-
-    if let Some(run_id) = run_id.filter(|s| !s.trim().is_empty()) {
-        if let Ok(Some(row)) = sqlx::query(
-            "SELECT engine, session_id, claude_account_id FROM runs WHERE id = ?",
-        )
-        .bind(run_id)
-        .fetch_optional(db)
-        .await
-        {
-            let account_id: Option<String> = row.get("claude_account_id");
-            if account_id.as_deref().is_some_and(|id| !id.trim().is_empty()) {
-                return account_id;
-            }
-            let engine: String = row.get("engine");
-            let session_id: Option<String> = row.get("session_id");
-            if engine == "claude"
-                && session_id.as_deref().is_some_and(|sid| !sid.trim().is_empty())
-            {
-                return None;
-            }
-        }
-    }
-    if let Some(project_id) = project_id.filter(|s| !s.trim().is_empty()) {
-        if let Some(id) = crate::commands::claude_accounts::project_account_id(db, project_id).await {
-            return Some(id);
-        }
-    }
-    crate::commands::claude_accounts::default_account_id(db).await
 }
 
 /// Guardrail used at every token-consuming entry point (start / resume /

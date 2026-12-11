@@ -37,14 +37,16 @@ pub enum RemoteRunEvent {
     },
     /// The run finished (was `run:done:<id>`).
     Done { run_id: String, status: String },
-    /// The run's engine/model/permission-mode selection changed (was
-    /// `run:meta:<id>`). Published whenever the desktop composer OR a remote
-    /// controller updates a selector, so both surfaces stay in lock-step.
+    /// The run's permission mode or model pin changed (was `run:meta:<id>`).
+    /// Published whenever the desktop composer OR a remote controller updates
+    /// a selector, so both surfaces stay in lock-step. `model_pin` is
+    /// `Some("")` when the run was unpinned.
     Meta {
         run_id: String,
         engine: Option<String>,
         model: Option<String>,
         permission_mode: Option<String>,
+        model_pin: Option<String>,
     },
     /// A permission request was answered at the desktop (by hand or by a
     /// standing Always choice), so a Controller can drop its copy.

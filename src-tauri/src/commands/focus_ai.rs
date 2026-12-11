@@ -473,7 +473,7 @@ pub async fn start_with_ai_inner(
     } else {
         None
     };
-    let run = match crate::commands::runs::create_session_run_inner(&pool, project_id, None).await {
+    let run = match crate::commands::runs::create_session_run_inner(&pool, project_id).await {
         Ok(run) => run,
         Err(e) => {
             if let Some(wt) = &wt {
@@ -501,10 +501,8 @@ pub async fn start_with_ai_inner(
             .map_err(|e| e.to_string())?;
         let payload = crate::commands::runs::StartRunPayload {
             run_id: run.id.clone(),
-            engine_override: None,
             permission_mode_override: None,
             prompt_override: Some(prompt),
-            model_override: None,
             images: Vec::new(),
             override_budget: false,
             append_system_prompt: None,

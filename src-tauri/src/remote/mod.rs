@@ -56,7 +56,7 @@ pub mod uploads;
 pub mod tool_perms;
 
 pub use bus::{RemoteBus, RemoteRunEvent};
-pub use meta::{apply_run_meta, RunMetaStore};
+pub use meta::{apply_run_meta, publish_model_pin, RunMetaStore};
 
 use crate::db::Db;
 use crate::runs::{BrokerApprovals, RunRegistry};
