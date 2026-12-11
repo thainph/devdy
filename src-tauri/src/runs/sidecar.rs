@@ -855,6 +855,11 @@ pub async fn drain_sidecar(
     // `run:done`/`status='done'` never fire and the run is stuck "running".
     let mut user_turn_ended_once = false;
 
+    // The devdy MCP server writes projects / repos straight into the DB, which
+    // tells nobody: set when the engine calls such a tool, and the project list
+    // is announced as changed once the tool's result (or the turn's end) is in.
+    let mut projects_dirty = false;
+
     // Warm sidecars (see `runs::warm`): the config this process was spawned
     // with. None (translation and other drains): never kept warm.
     let warm_key = crate::runs::warm::take_spawn_key(generation);
@@ -1466,6 +1471,12 @@ pub async fn drain_sidecar(
                                     if is_main_turn_activity(v) {
                                         turn_active = true;
                                     }
+                                    if calls_project_write_tool(v) {
+                                        projects_dirty = true;
+                                    } else if projects_dirty && matches!(kind, "user" | "result") {
+                                        projects_dirty = false;
+                                        crate::commands::projects::emit_projects_changed(&app);
+                                    }
                                     // End the turn: closing stdin makes the sidecar's
                                     // input stream close, the query finish, and the
                                     // process exit so `run:done` can fire. Follow-ups
@@ -1821,6 +1832,21 @@ pub async fn drain_sidecar(
         merge_existing_log = true;
         warm_turn = true;
     }
+}
+
+/// An `assistant` message calling a devdy MCP tool that creates projects or
+/// links / unlinks repos.
+fn calls_project_write_tool(v: &Value) -> bool {
+    v.get("type").and_then(|t| t.as_str()) == Some("assistant")
+        && v.pointer("/message/content").and_then(|c| c.as_array()).is_some_and(|blocks| {
+            blocks.iter().any(|b| {
+                b.get("type").and_then(|t| t.as_str()) == Some("tool_use")
+                    && matches!(
+                        b.get("name").and_then(|n| n.as_str()),
+                        Some("mcp__devdy__projects_create" | "mcp__devdy__repos_add" | "mcp__devdy__repos_remove")
+                    )
+            })
+        })
 }
 
 /// Persist a sidecar's structured `/usage` snapshot (`_devdy_usage`): real plan
@@ -2850,7 +2876,8 @@ pub(crate) async fn insert_usage_from_result(
 
 #[cfg(test)]
 mod log_flusher_tests {
-    use super::{ends_with_newline, LogFlusher};
+    use super::{calls_project_write_tool, ends_with_newline, LogFlusher};
+    use serde_json::json;
 
     fn tmp(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("devdy-log-flush-{}", uuid::Uuid::new_v4().simple()));
@@ -2944,6 +2971,20 @@ mod log_flusher_tests {
         LogFlusher::new(e.clone(), true);
         assert_eq!(std::fs::read_to_string(&e).unwrap(), "");
         assert!(!ends_with_newline(&tmp("missing.log")));
+    }
+
+    #[test]
+    fn project_write_tools_are_recognised() {
+        let call = |name: &str| {
+            json!({ "type": "assistant", "message": { "content": [
+                { "type": "text", "text": "x" }, { "type": "tool_use", "id": "t", "name": name, "input": {} },
+            ]}})
+        };
+        assert!(calls_project_write_tool(&call("mcp__devdy__projects_create")));
+        assert!(calls_project_write_tool(&call("mcp__devdy__repos_add")));
+        assert!(calls_project_write_tool(&call("mcp__devdy__repos_remove")));
+        assert!(!calls_project_write_tool(&call("mcp__devdy__projects_list")));
+        assert!(!calls_project_write_tool(&json!({ "type": "user", "message": { "content": [] } })));
     }
 }
 

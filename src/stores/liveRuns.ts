@@ -16,20 +16,6 @@ import {
 import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
 import { useRunsStore } from './runs'
 import { useToolPermissionsStore } from './toolPermissions'
-import { useProjectsStore } from './projects'
-
-/** An assistant message calling a devdy MCP tool that creates projects / links repos. */
-function usesProjectWriteTool(p: Record<string, unknown> | null): boolean {
-  if (p?.type !== 'assistant') return false
-  const content = (p.message as { content?: unknown } | undefined)?.content
-  return (
-    Array.isArray(content) &&
-    content.some(
-      (b) =>
-        b?.type === 'tool_use' && typeof b.name === 'string' && /^mcp__devdy__(projects_create|repos_add|repos_remove)$/.test(b.name),
-    )
-  )
-}
 
 /**
  * In-memory streaming state for a single run. Lives in this store (not in
@@ -79,8 +65,6 @@ export interface LiveSession {
   slashCommands: string[]
   /** Real claude.ai subscription rate-limit windows, when reported (Claude). */
   rateLimit: RateLimitWindows | null
-  /** Set when a turn just tipped the global budget over — the next turn is blocked. */
-  budgetBlocked: boolean
   /**
    * True once the run has finished (run:done) but the user hasn't opened it
    * since. Drives the unread mark on the Dashboard's latest runs; it
@@ -94,11 +78,6 @@ export interface LiveSession {
    * as a banner with a stop action; never acted on automatically.
    */
   attention: RunAttention[]
-  /**
-   * How many `result` entries (finished turns) the store has applied. A cheap
-   * per-turn key for watchers that would otherwise walk `entries` to find one.
-   */
-  resultCount: number
   /**
    * Byte offset where the run's earlier on-disk log ends, for a session this
    * store first saw on a resume driven from outside RunView (PR Inbox
@@ -199,10 +178,6 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
   // Side tables that don't need to be reactive (and shouldn't be proxied).
   const toolIndexes = new Map<string, Map<string, number>>()
   const unlisteners = new Map<string, UnlistenFn[]>()
-  // Subscribers notified when a run emits `run:done`. Kept across turns on
-  // purpose — a persistent run fires this on EVERY finished turn, and a
-  // subscriber can re-arm its listeners before the next turn.
-  const doneCallbacks = new Map<string, Set<(status: string) => void>>()
   // App-wide subscribers notified on EVERY run's `run:done` (e.g. the native
   // "session finished" notifier), regardless of which run it is.
   const anyDoneCallbacks = new Set<(runId: string, projectId: string, status: string) => void>()
@@ -225,7 +200,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
   // App-wide subscribers for "this prompt is still waiting" reminders (native
   // notification re-fire, see PermissionNotifier).
   const reminderCallbacks = new Set<(runId: string, projectId: string, request: PermissionRequest) => void>()
-  // How far each session's entries were scanned for sessionId / model / results
+  // How far each session's entries were scanned for sessionId / model
   // (see `scanNewEntries`), so a flush only looks at what it appended.
   const scannedUpTo = new Map<string, number>()
   // Runs holding lines this store added itself (budget notice, a failed
@@ -313,13 +288,11 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
    *  2. `permissionQueue` is empty — a pending prompt must survive even if the
    *     status already went terminal (an abnormal combination, but dropping it
    *     would strand a prompt the user can never answer);
-   *  3. no `doneCallbacks` — a subscriber registered these and keeps them across
-   *     turns on purpose; evicting would break its relay mid-conversation;
-   *  4. the backend hasn't reported it live (`activeRunIds`) — a run resumed
+   *  3. the backend hasn't reported it live (`activeRunIds`) — a run resumed
    *     from the backend (e.g. a conductor follow-up) can still carry a stale
    *     terminal `status`, and evicting it drops the listener that answers its
    *     permission prompts, hanging the run.
-   *  5. no view is showing it (`setShown`).
+   *  4. no view is showing it (`setShown`).
    * An unread one (`notifyDone`: the Dashboard still marks it until the user
    * opens it) only has its transcript dropped (`dropEntries`) — the session
    * itself carries that mark — unless it holds lines that aren't in the
@@ -333,7 +306,6 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
       if (s.notifyDone && localLineRuns.has(id)) return
       if (!TERMINAL_STATUSES.has(s.status)) return
       if (s.permissionQueue.length) return
-      if (doneCallbacks.get(id)?.size) return
       if (activeRunIds.has(id)) return
       for (const shown of shownRuns.values()) if (shown === id) return
       candidates.push({ runId: id, touched: lastTouched.get(id) ?? 0, unread: s.notifyDone })
@@ -392,10 +364,8 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
         sawAssistantUsage: false,
         slashCommands: [] as string[],
         rateLimit: null as RateLimitWindows | null,
-        budgetBlocked: false,
         notifyDone: false,
         attention: [] as RunAttention[],
-        resultCount: 0,
         historyEnd: null,
       }) as LiveSession
       // Seed the per-run allow/deny lists with the standing choices the user
@@ -535,9 +505,6 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
     // arrival order, since both land in `entries` — and let the store-wide
     // scheduler drain them once per frame.
     let eventBuffer: unknown[] = []
-    // The devdy MCP sidecar writes projects/repos straight into the DB with no
-    // Tauri event: refetch once the tool's result comes back.
-    let projectsDirty = false
     function flushEvents() {
       dirtyRuns.delete(runId)
       if (!eventBuffer.length) return
@@ -558,11 +525,6 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
         s.hasStreamEvents = true
         applyStreamEvent({ entries: s.entries, toolIndex }, payload, Date.now())
         const p = payload as Record<string, unknown> | null
-        if (usesProjectWriteTool(p)) projectsDirty = true
-        else if (projectsDirty && (p?.type === 'user' || p?.type === 'result')) {
-          projectsDirty = false
-          void useProjectsStore().fetchProjects()
-        }
         // Capture slash commands advertised on system.init (Claude only).
         if (p && p.type === 'system' && p.subtype === 'init' && Array.isArray(p.slash_commands)) {
           s.slashCommands = (p.slash_commands as unknown[]).map((c) => String(c))
@@ -593,15 +555,13 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
           }
         }
       }
-      // sessionId/model come from a system entry and the turn count from result
-      // entries. Only scan what was appended since the last flush (incl. entries
-      // seeded from history by RunView); a full walk per flush grew costly on
-      // long sessions times many runs.
+      // sessionId/model come from a system entry. Only scan what was appended
+      // since the last flush (incl. entries seeded from history by RunView); a
+      // full walk per flush grew costly on long sessions times many runs.
       const scan = scanNewEntries(toRaw(s.entries), scannedUpTo.get(runId) ?? 0)
       scannedUpTo.set(runId, scan.next)
       if (scan.sessionId) s.sessionId = scan.sessionId
       if (scan.model) s.model = scan.model
-      if (scan.results) s.resultCount += scan.results
     }
     const scheduleFlush = () => scheduleRunFlush(runId, flushEvents)
 
@@ -662,10 +622,6 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
         }
         // Notify `run:done` subscribers AFTER state is settled, so a callback
         // that reads `entries` sees the fully-drained turn.
-        const cbs = doneCallbacks.get(runId)
-        if (cbs) for (const cb of cbs) {
-          try { cb(event.payload.status) } catch { /* subscriber error must not break teardown */ }
-        }
         for (const cb of anyDoneCallbacks) {
           try { cb(runId, projectId, event.payload.status) } catch { /* subscriber error must not break teardown */ }
         }
@@ -678,10 +634,9 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
         `run:budget_exceeded:${runId}`,
         (event) => {
           if (!owns()) return
-          // A turn just tipped the global budget over. The backend will refuse
-          // the next turn; flag it so the UI can warn and disable quick-send.
+          // A turn just tipped the global budget over; the backend will refuse
+          // the next turn.
           flushEvents() // keep the notice after the transcript that preceded it
-          s.budgetBlocked = true
           const pct = event.payload.percent
           const what = event.payload.source === 'plan' ? 'subscription plan' : 'token budget'
           const line = `⚠ Budget reached: ${pct}% of the ${what} limit. New turns are blocked (override per turn to continue).`
@@ -975,28 +930,6 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
   }
 
   /**
-   * Subscribe to a run's `run:done` events. Returns an unsubscribe function.
-   * Fires on every completed turn of the run (persistent sessions finish a turn
-   * without discarding the subscription). Safe to register before the run's
-   * listeners are attached.
-   */
-  function onDone(runId: string, cb: (status: string) => void): () => void {
-    let set = doneCallbacks.get(runId)
-    if (!set) {
-      set = new Set()
-      doneCallbacks.set(runId, set)
-    }
-    set.add(cb)
-    return () => {
-      const s = doneCallbacks.get(runId)
-      if (s) {
-        s.delete(cb)
-        if (!s.size) doneCallbacks.delete(runId)
-      }
-    }
-  }
-
-  /**
    * Subscribe to `run:done` of ANY run (every finished turn). Returns an
    * unsubscribe function.
    */
@@ -1030,9 +963,9 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
     }
     if (s && s.notifyDone) s.notifyDone = false
     touch(runId)
-    // Acknowledging the finish clears guard (3), so this session may now be
-    // evictable — and seeing it also makes it the most recent, so this only
-    // reclaims OTHER sessions the user acknowledged earlier.
+    // Acknowledging the finish clears its unread mark, so this session may now
+    // be discarded rather than only dropped — and seeing it also makes it the
+    // most recent, so this only reclaims OTHER sessions acknowledged earlier.
     evictTerminalSessions()
   }
 
@@ -1151,7 +1084,6 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
     respondPermission,
     resyncPermissions,
     onPermissionReminder,
-    onDone,
     onAnyDone,
     markSeen,
     appendOutput,
