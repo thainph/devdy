@@ -2285,8 +2285,8 @@ pub struct CmdPayload {
     /// `start_run`: new runs take the Settings' default engine.
     #[serde(default)]
     pub engine: Option<String>,
-    /// `set_run_model_pin` / `set_run_meta`: the model to pin on the run
-    /// (blank / "default" unpins). Ignored by `start_run` / `send_chat_message`.
+    /// `set_run_model_pin`: the model to pin on the run (blank / "default"
+    /// unpins). Ignored by every other action (`start_run`, `set_run_meta`…).
     #[serde(default)]
     pub model: Option<String>,
     /// `start_run` / `set_run_meta`: the permission mode to apply. Honored for

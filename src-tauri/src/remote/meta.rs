@@ -88,12 +88,18 @@ pub fn apply_run_meta(
     run_id: &str,
     permission_mode: Option<String>,
 ) -> RunMeta {
-    let meta = RunMeta {
-        permission_mode: store.merge(run_id, permission_mode),
-        ..Default::default()
-    };
+    let meta = permission_meta(store, run_id, permission_mode);
     fan_out(app, bus, run_id, &meta);
     meta
+}
+
+/// The meta a permission-mode change publishes: the mode only — never a model
+/// or pin, so a selector change can't touch what the run runs on.
+fn permission_meta(store: &RunMetaStore, run_id: &str, permission_mode: Option<String>) -> RunMeta {
+    RunMeta {
+        permission_mode: store.merge(run_id, permission_mode),
+        ..Default::default()
+    }
 }
 
 /// Tell both surfaces a run's model pin changed (`pin` = None: unpinned), with
@@ -118,25 +124,34 @@ pub async fn publish_model_pin(app: &AppHandle, db: &Db, run_id: &str, pin: Opti
 }
 
 /// Desktop-side command: the composer pushes its permission-mode selection here
-/// so the store stays authoritative and the controller mirrors it. `model`
-/// (sent by an older composer) is taken as the run's model pin — blank or
-/// "default" unpins; `engine` / an account are no longer per-run and ignored.
+/// so the store stays authoritative and the controller mirrors it. An older
+/// composer's `engine` / `model` (it echoes the effective model on every
+/// permission change) are ignored: only `set_run_model_pin` pins a model.
 #[tauri::command]
-pub async fn set_run_meta(
+pub fn set_run_meta(
     app: AppHandle,
-    db: State<'_, Db>,
     store: State<'_, RunMetaStore>,
     bus: State<'_, RemoteBus>,
     run_id: String,
-    model: Option<String>,
     permission_mode: Option<String>,
-) -> Result<(), String> {
+) {
     if permission_mode.as_deref().is_some_and(|m| !m.trim().is_empty()) {
         apply_run_meta(&app, &store, &bus, &run_id, permission_mode);
     }
-    if let Some(model) = model {
-        let pin = crate::commands::runs::set_run_model_pin_inner(db.inner(), &run_id, Some(model)).await?;
-        publish_model_pin(&app, db.inner(), &run_id, pin).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_permission_change_carries_only_the_mode() {
+        let store = RunMetaStore::default();
+        let meta = permission_meta(&store, "r", Some("plan".into()));
+        assert_eq!(serde_json::to_value(&meta).unwrap(), serde_json::json!({ "permission_mode": "plan" }));
+        // Blank = no opinion: the last selection stays.
+        let meta = permission_meta(&store, "r", Some(" ".into()));
+        assert_eq!(meta.permission_mode.as_deref(), Some("plan"));
+        assert_eq!(store.permission_mode("other"), None);
     }
-    Ok(())
 }

@@ -242,19 +242,14 @@ pub(crate) async fn start_run_inner(
         .unwrap_or(default_engine);
 
     // Every Claude spawn runs on the current default account (Settings /
-    // auto-balance). The id is recorded on the run for display and stats only.
+    // auto-balance). The id is recorded on the run (for display and stats
+    // only) when it is marked running — see `mark_start_running`.
     let claude_account = if engine == "claude" {
         crate::commands::claude_accounts::default_runtime_account(db).await?
     } else {
         None
     };
-    if engine == "claude" {
-        let _ = sqlx::query("UPDATE runs SET claude_account_id = ? WHERE id = ?")
-            .bind(claude_account.as_ref().map(|a| a.id.as_str()))
-            .bind(&payload.run_id)
-            .execute(db)
-            .await;
-    }
+    let claude_account_id = claude_account.as_ref().map(|a| a.id.clone());
 
     // Global budget guardrail: refuse to start a new run when over budget
     // (real plan utilization for this engine's resolved account, or the
@@ -552,7 +547,7 @@ pub(crate) async fn start_run_inner(
                 ssh_access,
                 ctl: Some(ctl),
             },
-            mark_start_running(db, &payload.run_id, &engine, &model),
+            mark_start_running(db, &payload.run_id, &engine, &model, &claude_account_id),
         )
         .await?;
         // A new (or restarted) run moves to the top of the phone's run browser too.
@@ -735,7 +730,7 @@ pub(crate) async fn start_run_inner(
             ssh_access,
             ctl: Some(ctl),
         },
-        mark_start_running(db, &payload.run_id, &engine, &model),
+        mark_start_running(db, &payload.run_id, &engine, &model, &claude_account_id),
     )
     .await?;
     crate::remote::live_lists::emit_runs_changed(&app);
@@ -768,21 +763,27 @@ pub(crate) async fn start_run_inner(
 
 /// Mark a fresh start `running` (see `register_spawned` for when). Persists the
 /// resolved model so the History list and composer can show which model the
-/// session actually runs on (NULL means the engine's own default was used).
+/// session actually runs on (NULL means the engine's own default was used),
+/// and — for Claude — the account it runs on (NULL: the global `~/.claude`).
 async fn mark_start_running(
     db: &Db,
     run_id: &str,
     engine: &str,
     model: &Option<String>,
+    claude_account_id: &Option<String>,
 ) -> Result<(), String> {
     let started_at = chrono::Utc::now().to_rfc3339();
     sqlx::query(
         // A fresh start is a fresh Codex thread, re-seeded by its own thread/start
         // developer instructions (the sidecar reports `_devdy_framing_seeded`).
-        "UPDATE runs SET status = 'running', engine = ?, model = ?, started_at = ?, last_activity_at = ?, framing_seeded = 0 WHERE id = ?",
+        "UPDATE runs SET status = 'running', engine = ?, model = ?, \
+         claude_account_id = CASE WHEN ? = 'claude' THEN ? ELSE claude_account_id END, \
+         started_at = ?, last_activity_at = ?, framing_seeded = 0 WHERE id = ?",
     )
     .bind(engine)
     .bind(model)
+    .bind(engine)
+    .bind(claude_account_id)
     .bind(&started_at)
     .bind(&started_at)
     .bind(run_id)
@@ -1740,22 +1741,16 @@ pub(crate) async fn send_user_message_inner(
     payload: SendUserMessagePayload,
     stamp_activity: bool,
 ) -> Result<(), String> {
-    use sqlx::Row;
     // A follow-up turn consumes tokens like any other, so gate it too — against
     // the guardrail for this run's engine and the Claude account the run is on
     // (a live run keeps the account it spawned with; a resume takes the default).
-    let run_meta = sqlx::query("SELECT engine, status, claude_account_id FROM runs WHERE id = ?")
+    let engine: String = sqlx::query_scalar("SELECT engine FROM runs WHERE id = ?")
         .bind(&payload.run_id)
         .fetch_one(db)
         .await
         .map_err(|e| e.to_string())?;
-    let engine: String = run_meta.get("engine");
-    let status: String = run_meta.get("status");
-    let claude_account_id: Option<String> = if status == "running" {
-        run_meta.get("claude_account_id")
-    } else {
-        crate::commands::claude_accounts::default_account_id(db).await
-    };
+    let claude_account_id =
+        crate::commands::stats::turn_claude_account_id(db, Some(&payload.run_id)).await;
     crate::commands::stats::enforce_budget(
         db,
         &engine,
@@ -5968,7 +5963,7 @@ mod launch_cancel_tests {
             .unwrap();
         sqlx::query(
             "CREATE TABLE runs (id TEXT PRIMARY KEY, status TEXT, finished_at TEXT, last_activity_at TEXT, \
-             engine TEXT, model TEXT, started_at TEXT, framing_seeded INTEGER)",
+             engine TEXT, model TEXT, claude_account_id TEXT, started_at TEXT, framing_seeded INTEGER)",
         )
         .execute(&db)
         .await
@@ -6005,7 +6000,7 @@ mod launch_cancel_tests {
                 ssh_access: None,
                 ctl: None,
             },
-            mark_start_running(&db, "lc1", "claude", &None),
+            mark_start_running(&db, "lc1", "claude", &None, &None),
         )
         .await
         .unwrap();
@@ -6023,6 +6018,45 @@ mod launch_cancel_tests {
         );
         // The id is free again for a later start.
         assert!(crate::runs::claim_run(&registry, "lc1").await.is_some());
+    }
+}
+
+#[cfg(test)]
+mod mark_start_running_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn records_the_claude_account_only_for_claude() {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE runs (id TEXT PRIMARY KEY, status TEXT, last_activity_at TEXT, engine TEXT, \
+             model TEXT, claude_account_id TEXT, started_at TEXT, framing_seeded INTEGER)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO runs (id, status, claude_account_id) VALUES ('c', 'fetched', 'old'), ('x', 'fetched', 'old')")
+            .execute(&db)
+            .await
+            .unwrap();
+        mark_start_running(&db, "c", "claude", &None, &Some("acc".into())).await.unwrap();
+        mark_start_running(&db, "x", "codex", &None, &None).await.unwrap();
+        let acct = |id: &'static str| {
+            let db = db.clone();
+            async move {
+                sqlx::query_scalar::<_, Option<String>>("SELECT claude_account_id FROM runs WHERE id = ?")
+                    .bind(id)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(acct("c").await.as_deref(), Some("acc"));
+        assert_eq!(acct("x").await.as_deref(), Some("old"));
     }
 }
 

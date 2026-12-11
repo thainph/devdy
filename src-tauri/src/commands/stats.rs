@@ -1419,11 +1419,31 @@ pub async fn get_run_budget(
     run_id: Option<String>,
     project_id: Option<String>,
 ) -> Result<BudgetStatus, String> {
-    // Every Claude turn runs on the current default account (Settings), so
-    // that is the account whose budget gates it. Codex ignores the account.
-    let _ = (run_id, project_id);
-    let account_id = crate::commands::claude_accounts::default_account_id(db.inner()).await;
+    // The same account `enforce_budget` gates the turn on. Codex ignores it.
+    let _ = project_id;
+    let account_id = turn_claude_account_id(db.inner(), run_id.as_deref()).await;
     budget_status_for(db.inner(), &engine, account_id.as_deref()).await
+}
+
+/// The Claude account a turn of `run_id` runs on: a running run keeps the
+/// account its sidecar spawned with (`runs.claude_account_id`); any other turn
+/// spawns on the current default account (Settings / auto-balance).
+pub async fn turn_claude_account_id(db: &Db, run_id: Option<&str>) -> Option<String> {
+    if let Some(run_id) = run_id.filter(|s| !s.trim().is_empty()) {
+        let row: Option<(String, Option<String>)> =
+            sqlx::query_as("SELECT status, claude_account_id FROM runs WHERE id = ?")
+                .bind(run_id)
+                .fetch_optional(db)
+                .await
+                .ok()
+                .flatten();
+        if let Some((status, account_id)) = row {
+            if status == "running" {
+                return account_id;
+            }
+        }
+    }
+    crate::commands::claude_accounts::default_account_id(db).await
 }
 
 /// Guardrail used at every token-consuming entry point (start / resume /
@@ -1486,6 +1506,19 @@ mod account_stats_tests {
         .execute(db)
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_running_turn_is_gated_on_its_own_account_else_the_default() {
+        let db = db().await;
+        sqlx::query("UPDATE claude_accounts SET is_default = (id = 'a2')").execute(&db).await.unwrap();
+        sqlx::query("UPDATE runs SET status = 'running' WHERE id = 'r1'").execute(&db).await.unwrap();
+        // Running on a1 (spawned before the default moved): a1.
+        assert_eq!(turn_claude_account_id(&db, Some("r1")).await.as_deref(), Some("a1"));
+        // Idle: its next turn spawns on the default, whatever it used before.
+        sqlx::query("UPDATE runs SET status = 'done' WHERE id = 'r1'").execute(&db).await.unwrap();
+        assert_eq!(turn_claude_account_id(&db, Some("r1")).await.as_deref(), Some("a2"));
+        assert_eq!(turn_claude_account_id(&db, None).await.as_deref(), Some("a2"));
     }
 
     #[tokio::test]

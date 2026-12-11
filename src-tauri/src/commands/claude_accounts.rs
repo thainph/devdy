@@ -892,8 +892,6 @@ pub async fn evaluate_and_maybe_swap(app: &AppHandle, db: &Db) -> Result<(), Str
     }
 
     set_default_claude_account_inner(db, &recommended_id).await?;
-    // Warm sidecars still run on the previous default's credentials.
-    crate::runs::warm::release_all();
     let now = chrono::Utc::now().to_rfc3339();
     sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
         .bind(KEY_LAST_SWAP_AT)

@@ -723,7 +723,6 @@ async fn write_item(
                 .execute(db)
                 .await
                 .map_err(|e| e.to_string())?;
-            crate::commands::settings::release_warm_for_run_setting(key);
             Ok(Written::Done(if current.is_some() { Upsert::Updated } else { Upsert::Created }))
         }
         "skills" => {

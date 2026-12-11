@@ -1187,10 +1187,11 @@ fn publish_run_meta(ctx: &HandlerCtx, run_id: &str, permission_mode: Option<Stri
 }
 
 /// Handle a controller `set_run_meta`: mirror its permission-mode change onto
-/// the desktop composer + the shared store (no run (re)start). A `model` (sent
-/// by an older controller) pins the model, as `set_run_model_pin` does; an
-/// engine or account is no longer per-run and is ignored. The wrong-run gate in
-/// [`handle`] already ensured `run_id` is one the Controller may touch.
+/// the desktop composer + the shared store (no run (re)start). An older
+/// controller's `engine` / `model` / `claude_account_id` are ignored — it
+/// echoes the effective model with every permission change, which must not
+/// pin it; only `set_run_model_pin` pins. The wrong-run gate in [`handle`]
+/// already ensured `run_id` is one the Controller may touch.
 async fn handle_set_run_meta(ctx: &HandlerCtx, cmd: &CmdPayload) {
     let action = "set_run_meta";
     let Some(run_id) = cmd.run_id.clone() else {
@@ -1199,9 +1200,6 @@ async fn handle_set_run_meta(ctx: &HandlerCtx, cmd: &CmdPayload) {
     };
     if cmd.permission_mode.as_deref().is_some_and(|m| !m.trim().is_empty()) {
         publish_run_meta(ctx, &run_id, cmd.permission_mode.clone());
-    }
-    if cmd.model.is_some() && !pin_model(ctx, cmd, action, &run_id).await {
-        return;
     }
     accept(ctx, action, Some(&run_id), None).await;
 }
