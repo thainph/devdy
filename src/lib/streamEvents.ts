@@ -788,7 +788,8 @@ export function parseStreamLog(raw: string): StreamState | null {
 }
 
 /**
- * Parse a set of log records into stream state.
+ * Parse a set of log records into stream state. Pass `cursor` to continue the
+ * window later with `applyLogLines`.
  *
  * Unlike `parseStreamLog` this takes records that may be a WINDOW out of the
  * middle/end of a log rather than the whole thing, so it does no "is this really
@@ -803,25 +804,44 @@ export function parseStreamLog(raw: string): StreamState | null {
  * doesn't attach (`applyStreamEvent` ignores an unknown id) — correct here,
  * since the tool call it belongs to isn't being rendered either.
  */
-export function parseStreamLogWindow(
+/**
+ * Where a read of log records stands between calls to `applyLogLines`, so a
+ * window can be continued by the records that follow it (a live viewer
+ * catching up with the log) exactly as if they had been parsed together.
+ */
+export interface LogReadCursor {
+  /** A per-message `assistant` usage set the context tokens (see below). */
+  sawAssistantUsage: boolean
+  /** Latest record timestamp seen. */
+  lastTs?: number
+  /** Typed user messages still waiting for the next timestamp. */
+  pendingUsers: Extract<StreamEntry, { kind: 'user' }>[]
+}
+
+export function newLogCursor(): LogReadCursor {
+  return { sawAssistantUsage: false, pendingUsers: [] }
+}
+
+/**
+ * Fold log records (`[log:*]`, `[stderr]`, stream-json lines) into `state`.
+ * `onRecord` sees every stream-json record applied.
+ */
+export function applyLogLines(
+  state: StreamState,
   lines: string[],
-  opts?: { seedModel?: string | null },
-): StreamState {
-  const state = createStreamState()
-  // Reconstruct context-window occupancy the same way the live store does:
+  cur: LogReadCursor,
+  onRecord?: (record: unknown) => void,
+): void {
+  // Reconstruct context-window occupancy the same way the live view does:
   // the LATEST per-message `assistant` usage (newest message = true current
   // window size), reset on compaction, with the cumulative `result` total only
   // as a fallback for engines that never emit per-message usage. A high-water
   // max would stay pinned to an earlier spike after the window shrinks. See
   // `extractContextTokens`.
-  let sawAssistantUsage = false
   // Timestamps: a record without one (Claude's `result`, older logs' typed user
   // messages) borrows the latest one seen — except a typed user message, which
   // predates its turn's first timestamped record by only seconds, so it waits
-  // for the NEXT one instead (`pendingUsers`, stamped in place: these entries
-  // are fresh, not yet shared with the reactive store).
-  let lastTs: number | undefined
-  let pendingUsers: Extract<StreamEntry, { kind: 'user' }>[] = []
+  // for the NEXT one instead (`pendingUsers`, stamped in place).
   for (const line of lines) {
     const logMatch = line.match(/^\[log:([a-z]+)\]\s?([\s\S]*)$/)
     if (logMatch) {
@@ -836,33 +856,43 @@ export function parseStreamLogWindow(
       const parsed = JSON.parse(line)
       const own = recordTs(parsed)
       const before = state.entries.length
-      applyStreamEvent(state, parsed, parsed?.type === 'user' ? undefined : lastTs)
+      applyStreamEvent(state, parsed, parsed?.type === 'user' ? undefined : cur.lastTs)
       if (own !== undefined) {
-        for (const u of pendingUsers) u.ts = own
-        pendingUsers = []
-        lastTs = own
+        for (const u of cur.pendingUsers) u.ts = own
+        cur.pendingUsers = []
+        cur.lastTs = own
       } else {
         for (let i = Math.min(before, state.entries.length) - 1; i < state.entries.length; i++) {
           const x = state.entries[i]
-          if (x?.kind === 'user' && x.ts === undefined && !pendingUsers.includes(x)) pendingUsers.push(x)
+          if (x?.kind === 'user' && x.ts === undefined && !cur.pendingUsers.includes(x)) cur.pendingUsers.push(x)
         }
       }
       if (isCompactBoundary(parsed)) {
         state.contextTokens = 0
-        sawAssistantUsage = false
+        cur.sawAssistantUsage = false
       } else {
         const ctx = extractContextTokens(parsed)
         if (ctx !== null) {
           state.contextTokens = ctx
-          sawAssistantUsage = true
-        } else if (!sawAssistantUsage) {
+          cur.sawAssistantUsage = true
+        } else if (!cur.sawAssistantUsage) {
           const total = extractTurnTotalTokens(parsed)
           if (total !== null) state.contextTokens = total
         }
       }
+      onRecord?.(parsed)
     } catch {
+      /* not a stream-json record (a raw stdout line): nothing to show */
     }
   }
+}
+
+export function parseStreamLogWindow(
+  lines: string[],
+  opts?: { seedModel?: string | null; cursor?: LogReadCursor; onRecord?: (record: unknown) => void },
+): StreamState {
+  const state = createStreamState()
+  applyLogLines(state, lines, opts?.cursor ?? newLogCursor(), opts?.onRecord)
   // Latest model id seen on a system.init entry — feeds the context limit.
   for (let i = state.entries.length - 1; i >= 0; i--) {
     const e = state.entries[i]

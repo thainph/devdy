@@ -482,9 +482,10 @@ export const useRunsStore = defineStore('runs', () => {
    * One window of records reading FORWARD from `after` (a cursor from a previous
    * read). Pairs with `getRunLogPage` (which reads backward) to append as the
    * reader scrolls down and to load a fresh window at a jumped-to byte offset.
+   * `until` stops at that byte offset (catching up to an `attachRunLog` point).
    */
-  async function getRunLogForward(run_id: string, after: number, limit?: number): Promise<RunLogPage> {
-    return invoke<RunLogPage>('get_run_log_forward', { runId: run_id, after, limit })
+  async function getRunLogForward(run_id: string, after: number, limit?: number, until?: number): Promise<RunLogPage> {
+    return invoke<RunLogPage>('get_run_log_forward', { runId: run_id, after, until, limit })
   }
 
   /**
