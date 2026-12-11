@@ -285,35 +285,6 @@ pub async fn set_default_claude_account_inner(db: &Db, id: &str) -> Result<(), S
     Ok(())
 }
 
-#[tauri::command]
-pub async fn set_project_claude_account(
-    db: State<'_, Db>,
-    project_id: String,
-    account_id: Option<String>,
-) -> Result<(), String> {
-    // Warm sidecars run on the account they started with (see runs::warm).
-    crate::runs::warm::release_all();
-    let _sync = crate::sync_freeze::shared().await?;
-    set_project_account(db.inner(), &project_id, account_id.as_deref()).await
-}
-
-/// Link `project_id` to one managed account, or back to the default with
-/// `None` / a blank id.
-pub async fn set_project_account(
-    db: &Db,
-    project_id: &str,
-    account_id: Option<&str>,
-) -> Result<(), String> {
-    let account_id = account_id.map(str::trim).filter(|v| !v.is_empty());
-    sqlx::query("UPDATE projects SET claude_account_id = ? WHERE id = ?")
-        .bind(account_id)
-        .bind(project_id)
-        .execute(db)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
 /// How long a background `claude auth login` may wait for the browser flow.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
@@ -616,41 +587,22 @@ pub async fn validate_claude_account_inner(
     })
 }
 
-/// Resolve the Claude account that should be used for a runtime operation.
-///
-/// Priority:
-/// 1. explicit account id (used by resume);
-/// 2. project-linked account;
-/// 3. default Claude account;
-/// 4. None, preserving the legacy global `~/.claude` profile behavior.
+/// Resolve the Claude account a runtime operation uses: the explicit id when
+/// given (a per-account usage probe), else the current default account (the
+/// one Settings and auto-balance point at), else None — the legacy global
+/// `~/.claude` profile. Runs always pass None: every start / resume /
+/// follow-up follows the default, whatever account the run used before.
 pub async fn resolve_runtime_account(
     db: &Db,
-    project_id: Option<&str>,
     explicit_account_id: Option<&str>,
 ) -> Result<Option<ClaudeRuntimeAccount>, String> {
-    let explicit = explicit_account_id.and_then(|v| {
-        let v = v.trim();
-        (!v.is_empty()).then_some(v.to_string())
-    });
-
-    let account_id = if let Some(id) = explicit {
-        Some(id)
-    } else if let Some(project_id) = project_id.filter(|v| !v.trim().is_empty()) {
-        sqlx::query_scalar::<_, Option<String>>(
-            "SELECT claude_account_id FROM projects WHERE id = ?",
-        )
-        .bind(project_id)
-        .fetch_optional(db)
-        .await
-        .map_err(|e| e.to_string())?
-        .flatten()
-    } else {
-        None
-    };
-
-    let account_id = match account_id {
-        Some(id) if !id.trim().is_empty() => Some(id),
-        _ => sqlx::query_scalar::<_, String>(
+    let explicit = explicit_account_id
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    let account_id = match explicit {
+        Some(id) => Some(id),
+        None => sqlx::query_scalar::<_, String>(
             "SELECT id FROM claude_accounts WHERE is_default = 1 ORDER BY created_at LIMIT 1",
         )
         .fetch_optional(db)
@@ -669,7 +621,7 @@ pub async fn resolve_runtime_account(
         .map_err(|e| e.to_string())?;
     let Some(row) = row else {
         return if explicit_account_id.is_some() {
-            Err("Claude account saved on this run no longer exists".to_string())
+            Err("Claude account no longer exists".to_string())
         } else {
             Ok(None)
         };
@@ -689,7 +641,7 @@ pub async fn resolve_runtime_account(
 }
 
 pub async fn default_runtime_account(db: &Db) -> Result<Option<ClaudeRuntimeAccount>, String> {
-    resolve_runtime_account(db, None, None).await
+    resolve_runtime_account(db, None).await
 }
 
 /// Id of the current default Claude account, if any. Lightweight (no filesystem
@@ -705,34 +657,12 @@ pub async fn default_account_id(db: &Db) -> Option<String> {
     .flatten()
 }
 
-/// The Claude account id snapshotted on a run (`None` for legacy/global runs).
-pub async fn run_account_id(db: &Db, run_id: &str) -> Option<String> {
-    sqlx::query_scalar::<_, Option<String>>("SELECT claude_account_id FROM runs WHERE id = ?")
-        .bind(run_id)
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten()
-        .flatten()
-}
-
-/// The Claude account id linked to a project (`None` when unlinked).
-pub async fn project_account_id(db: &Db, project_id: &str) -> Option<String> {
-    sqlx::query_scalar::<_, Option<String>>("SELECT claude_account_id FROM projects WHERE id = ?")
-        .bind(project_id)
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten()
-        .flatten()
-}
-
 // ===========================================================================
 // Auto-balance: keep `is_default` pointed at the least-loaded managed account
 // so plan usage spreads across logins instead of hammering one. This only
-// automates the "Set as default" action a user would otherwise click by hand;
-// run resolution (`resolve_runtime_account`) is untouched — pinned/project runs
-// still win, and already-running/resumed runs keep their snapshotted account.
+// automates the "Set as default" action a user would otherwise click by hand.
+// Every run follows the default from its next spawn on (start / resume /
+// follow-up); a sidecar already running keeps the account it started with.
 // ===========================================================================
 
 /// Quiet window (ms) that coalesces a burst of plan-usage updates (e.g. many

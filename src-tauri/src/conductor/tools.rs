@@ -405,20 +405,23 @@ async fn session_spawn(
     let default_role = if pr_ref.is_some() { "reviewer" } else if mention_ref.is_some() { "mention" } else { "worker" };
     let role_label = arg_str(&args, "role_label").unwrap_or_else(|| default_role.to_string());
     let instruction = arg_str(&args, "instruction");
-    // Passed through as the worker's model override. `start_run_inner` resolves it
-    // against the WORKER's engine (which may differ from the conductor's) and drops
-    // it when it belongs to the other engine, so a cross-engine spawn falls back to
-    // that engine's global default instead of leaking the conductor's model.
-    let model = arg_str(&args, "model");
+    // Pinned on the worker (`runs.model_pin`); without one the worker follows
+    // the Settings model of its engine, from every spawn on.
+    let model_pin = crate::commands::runs::normalize_model_pin(arg_str(&args, "model"));
     // No override => worker uses the project's default permission mode, exactly
     // like a normal session; its prompts surface in the standard drawer.
     let permission_mode = arg_str(&args, "permission_mode");
 
     let db = db(state);
-    let engine = match arg_str(&args, "engine") {
-        Some(e) => e,
-        None => crate::commands::settings::resolve_default_engine(&db).await,
-    };
+    // Workers run on the Settings' default engine, like every new session.
+    let engine = crate::commands::settings::resolve_default_engine(&db).await;
+    if let Some(m) = &model_pin {
+        if crate::commands::runs::engine_of_model(m).is_some_and(|e| e != engine) {
+            return Err(format!(
+                "model {m} does not belong to the worker's engine ({engine}, from Settings); see session_models"
+            ));
+        }
+    }
 
     // The worker can work on a todo, in its own worktree. A worker never runs
     // outside its todo's project (see `worker_project`).
@@ -577,10 +580,11 @@ async fn session_spawn(
     let inserted = match &review_run {
         // The fetched run becomes the worker, titled like the inbox titles it.
         Some(id) => sqlx::query(
-            "UPDATE runs SET engine = ?, title = ?, role = 'worker', conductor_run_id = ?, system_instruction = ?, worktree_path = ?
+            "UPDATE runs SET engine = ?, model_pin = ?, title = ?, role = 'worker', conductor_run_id = ?, system_instruction = ?, worktree_path = ?
              WHERE id = ?",
         )
         .bind(&engine)
+        .bind(&model_pin)
         .bind(item.as_ref().map(|i| i.title.as_str()))
         .bind(conductor_run_id)
         .bind(&instruction)
@@ -594,12 +598,13 @@ async fn session_spawn(
             let now = chrono::Utc::now().to_rfc3339();
             let title = truncate(&format!("[{}] {}", role_label, prompt.as_deref().unwrap_or_default()), 80);
             sqlx::query(
-                "INSERT INTO runs (id, project_id, type, status, engine, created_at, title, role, conductor_run_id, system_instruction, worktree_path)
-                 VALUES (?, ?, 'session', 'fetched', ?, ?, ?, 'worker', ?, ?, ?)",
+                "INSERT INTO runs (id, project_id, type, status, engine, model_pin, created_at, title, role, conductor_run_id, system_instruction, worktree_path)
+                 VALUES (?, ?, 'session', 'fetched', ?, ?, ?, ?, 'worker', ?, ?, ?)",
             )
             .bind(&worker_id)
             .bind(&project_id)
             .bind(&engine)
+            .bind(&model_pin)
             .bind(&now)
             .bind(&title)
             .bind(conductor_run_id)
@@ -632,11 +637,9 @@ async fn session_spawn(
 
     let payload = StartRunPayload {
         run_id: worker_id.clone(),
-        engine_override: Some(engine.clone()),
         permission_mode_override: permission_mode,
         // None on a PR worker: the PR Inbox's review prompt.
         prompt_override: prompt.clone(),
-        model_override: model,
         images: Vec::new(),
         override_budget: false,
         append_system_prompt: instruction,
@@ -673,8 +676,7 @@ async fn session_spawn(
         None => {}
     }
 
-    // The model the worker actually runs on: a pick from the other engine was
-    // dropped for that engine's default, and the conductor should see that.
+    // The model the worker actually runs on (its pin, else the Settings model).
     let model: Option<String> = sqlx::query_scalar("SELECT model FROM runs WHERE id = ?")
         .bind(&worker_id)
         .fetch_optional(&db)
@@ -952,15 +954,7 @@ async fn session_send(
 
     // A worker's turn ends by exiting its sidecar, so a follow-up first resumes
     // the session, then delivers the message — mirroring the desktop composer.
-    // Keep the model the worker runs on (its spawn pick, or one set from the
-    // worker panel) instead of falling back to the global default each turn —
-    // also when its turn ends under this send and it is resumed for it.
-    let model: Option<String> = sqlx::query_scalar("SELECT model FROM runs WHERE id = ?")
-        .bind(&worker_id)
-        .fetch_optional(&db)
-        .await
-        .map_err(|e| e.to_string())?
-        .flatten();
+    // The resume takes the worker's model pin, else the Settings model.
     // Resuming makes it running again, so it must fit under the cap too.
     if status != "running" {
         let _start_guard = state.conductor.lock_worker_start().await;
@@ -978,7 +972,6 @@ async fn session_send(
             state.app.state::<RunRegistry>(),
             worker_id.clone(),
             None,
-            model.clone(),
             Some(false),
             false,
         )
@@ -995,7 +988,6 @@ async fn session_send(
             images: Vec::new(),
             override_budget: false,
             resume_permission_mode: None,
-            resume_model: model,
         },
         false,
     )
@@ -1062,8 +1054,8 @@ async fn setting(db: &Db, key: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-/// The models a worker can be given per engine, with the global defaults a
-/// worker gets when no model is picked.
+/// The models a worker can be pinned to per engine, with the Settings defaults
+/// a worker follows when none is pinned.
 async fn session_models(state: &HttpState) -> Result<Value, String> {
     let db = db(state);
     let claude: Vec<Value> = CLAUDE_MODELS
@@ -1085,12 +1077,13 @@ async fn session_models(state: &HttpState) -> Result<Value, String> {
             "claude": { "default_model": setting(&db, "claude_model").await, "models": claude },
             "codex": { "default_model": setting(&db, "codex_model").await, "models": codex },
         },
-        "note": "Pass a model id as `model` to session_spawn / session_update; its engine must match the worker's. A null default_model means the CLI's own default.",
+        "note": "Workers run on default_engine (Settings). Pass a model id of that engine as `model` to session_spawn / session_update to pin it on a worker; otherwise it uses the engine's default_model (null = the CLI's own default), which follows Settings.",
     }))
 }
 
-/// Change the engine / model a worker uses from its next turn on. Only for a
-/// worker that is not running: a live turn keeps the model it started with.
+/// Pin (or unpin) the model a worker uses from its next spawn on. Allowed on
+/// a running worker too: its live turn keeps the model it started with. The
+/// engine follows the worker's run (set from Settings when it was spawned).
 async fn session_update(
     state: &HttpState,
     conductor_run_id: &str,
@@ -1099,65 +1092,38 @@ async fn session_update(
     let worker_id = arg_str(&args, "worker_id")
         .ok_or_else(|| "`worker_id` is required".to_string())?;
     ensure_owned(state, conductor_run_id, &worker_id)?;
-    // `model` present but blank / "default" = back to the engine's global default.
-    let model_arg = args.get("model").map(|v| {
-        v.as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
-            .map(str::to_string)
-    });
-    let engine_arg = arg_str(&args, "engine");
-    if model_arg.is_none() && engine_arg.is_none() {
-        return Err("nothing to update: pass `model` and/or `engine`".to_string());
-    }
+    // `model` present but blank / "default" / null = unpin (follow Settings).
+    let Some(model_arg) = args.get("model") else {
+        return Err("nothing to update: pass `model` (a model id, or \"default\" to unpin)".to_string());
+    };
+    let model_arg = model_arg.as_str().map(str::to_string);
 
     let db = db(state);
-    // Same guard as a resuming session_send, so the worker can't start between
-    // the status check and the update.
-    let _start_guard = state.conductor.lock_worker_start().await;
-    let row = sqlx::query("SELECT status, engine, model FROM runs WHERE id = ?")
-        .bind(&worker_id)
-        .fetch_optional(&db)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("worker {} not found", worker_id))?;
-    let status: String = row.get("status");
-    if status == "running" {
-        return Err(format!(
-            "worker {worker_id} is running — wait for its turn to end (or session_cancel it), then update"
-        ));
-    }
-    let current_engine: String = row.get("engine");
-    let engine = engine_arg.unwrap_or_else(|| current_engine.clone());
-    let engine_changed = engine != current_engine;
-    // Leaving `model` out keeps the current one, unless the engine changes:
-    // the old engine's model can't follow it.
-    let model = match model_arg {
-        Some(m) => m,
-        None if engine_changed => None,
-        None => row.get("model"),
+    let pin = crate::commands::runs::set_run_model_pin_inner(&db, &worker_id, model_arg).await?;
+    crate::remote::publish_model_pin(&state.app, &db, &worker_id, pin.clone()).await;
+    let (engine, model, status) = {
+        let status = worker_status(&db, &worker_id).await?;
+        match crate::commands::runs::effective_run_model(&db, &worker_id).await {
+            Some((engine, model, _)) => (engine, model, status),
+            None => return Err(format!("worker {} not found", worker_id)),
+        }
     };
-
-    crate::commands::runs::set_run_engine_model_inner(&db, &worker_id, &engine, model.clone()).await?;
 
     log_event(
         state,
         conductor_run_id,
         "update",
-        json!({ "worker_id": worker_id, "engine": engine, "model": model }),
+        json!({ "worker_id": worker_id, "model_pin": pin, "model": model }),
     )
     .await;
-    let mut out = json!({
+    Ok(json!({
         "worker_id": worker_id,
         "engine": engine,
+        "model_pin": pin,
         "model": model,
         "status": normalize_status(&status),
-        "note": "Applies from the worker's next turn (session_send).",
-    });
-    if engine_changed {
-        out["note"] = json!("Engine switched: the next turn (session_send) starts a fresh session that can read the earlier turns from the run log, not the old conversation itself.");
-    }
-    Ok(out)
+        "note": "Applies from the worker's next turn (session_send); a running turn keeps its model.",
+    }))
 }
 
 // ---- helpers ---------------------------------------------------------------
@@ -1492,7 +1458,6 @@ the human your final summary.";
                 app.state::<RunRegistry>(),
                 conductor_run_id.to_string(),
                 None,
-                None,
                 Some(false),
                 false,
             )
@@ -1508,7 +1473,6 @@ the human your final summary.";
                 images: Vec::new(),
                 override_budget: false,
                 resume_permission_mode: None,
-                resume_model: None,
             },
             false,
         )

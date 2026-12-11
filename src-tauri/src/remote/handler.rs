@@ -638,6 +638,7 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         "start_run" | "send_chat_message" => handle_turn(ctx, &cmd).await,
         "cancel_run" => handle_cancel_run(ctx, &cmd).await,
         "set_run_meta" => handle_set_run_meta(ctx, &cmd).await,
+        "set_run_model_pin" => handle_set_run_model_pin(ctx, &cmd).await,
         "request_history" => handle_request_history(ctx, &cmd).await,
         "list_runs" => handle_list_runs(ctx).await,
         "list_projects" => handle_list_projects(ctx).await,
@@ -1007,7 +1008,7 @@ async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
                 command_ack(ctx, cmd, false, Some(reason.as_str())).await;
                 return false;
             }
-            match create_session_run_for_remote(&ctx.db, &project_id, cmd.engine.clone()).await {
+            match create_session_run_for_remote(&ctx.db, &project_id).await {
                 Ok(id) => {
                     created = true;
                     // Stream the new run to this Controller from its first event.
@@ -1030,14 +1031,13 @@ async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
         }
     };
 
-    // Engine, model and permission mode hints from the controller are ALL
-    // honored (desktop parity). An omitted/blank permission mode leaves the
-    // override as None so `start_run_inner` falls back to the settings default.
-    // Mirror the resolved selection into the shared meta store both ways.
+    // The permission mode hint is honored (desktop parity); engine, model and
+    // account follow Settings (and the run's model pin), so an older
+    // controller's engine/model hints are ignored. An omitted/blank permission
+    // mode leaves the override as None so `start_run_inner` falls back to the
+    // settings default. Mirror the mode into the shared meta store both ways.
     let permission_mode = cmd.permission_mode.clone().filter(|s| !s.trim().is_empty());
-    let engine = cmd.engine.clone().filter(|s| !s.trim().is_empty());
-    let model = cmd.model.clone().filter(|s| !s.trim().is_empty());
-    publish_run_meta(ctx, &run_id, engine.clone(), model.clone(), permission_mode.clone());
+    publish_run_meta(ctx, &run_id, permission_mode.clone());
 
     // Continue-vs-fresh decision — mirrors the desktop `submitFollowUp`: an
     // existing session that already captured a conversation (`session_id`) must be
@@ -1095,7 +1095,6 @@ async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
                 reg_state,
                 run_id.clone(),
                 permission_mode.clone(),
-                model.clone(),
                 Some(override_budget(cmd)),
             )
             .await
@@ -1115,7 +1114,6 @@ async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
             images,
             override_budget: override_budget(cmd),
             resume_permission_mode: permission_mode.clone(),
-            resume_model: model.clone(),
         };
         return match send_delivered(crate::commands::runs::send_user_message_inner(&ctx.app, &ctx.db, &ctx.registry, payload, true).await) {
             Ok(()) => {
@@ -1137,10 +1135,8 @@ async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
     // Fresh launch: fetched issue/PR first run, or a brand-new session.
     let payload = crate::commands::runs::StartRunPayload {
         run_id: run_id.clone(),
-        engine_override: engine,
         permission_mode_override: permission_mode,
         prompt_override: inline_mentions(cmd.text.as_deref(), &cmd.mentions),
-        model_override: model,
         images: convert_attachments(&cmd.attachments),
         override_budget: override_budget(cmd),
         append_system_prompt: None,
@@ -1177,15 +1173,9 @@ async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
     }
 }
 
-/// Fan a controller's engine/model/permission-mode change out to the shared meta
-/// store → desktop composer + controller (via [`crate::remote::apply_run_meta`]).
-fn publish_run_meta(
-    ctx: &HandlerCtx,
-    run_id: &str,
-    engine: Option<String>,
-    model: Option<String>,
-    permission_mode: Option<String>,
-) {
+/// Fan a controller's permission-mode change out to the shared meta store →
+/// desktop composer + controller (via [`crate::remote::apply_run_meta`]).
+fn publish_run_meta(ctx: &HandlerCtx, run_id: &str, permission_mode: Option<String>) {
     use tauri::Manager;
     let (Some(store), Some(bus)) = (
         ctx.app.try_state::<crate::remote::RunMetaStore>(),
@@ -1193,63 +1183,66 @@ fn publish_run_meta(
     ) else {
         return;
     };
-    crate::remote::apply_run_meta(
-        &ctx.app,
-        &store,
-        &bus,
-        run_id,
-        engine,
-        model,
-        permission_mode,
-    );
+    crate::remote::apply_run_meta(&ctx.app, &store, &bus, run_id, permission_mode);
 }
 
-/// Handle a controller `set_run_meta`: mirror its selector change onto the
-/// desktop composer + the shared store (no run (re)start). The wrong-run gate in
-/// [`handle`] already ensured `run_id` is the bound run.
+/// Handle a controller `set_run_meta`: mirror its permission-mode change onto
+/// the desktop composer + the shared store (no run (re)start). An older
+/// controller's `engine` / `model` / `claude_account_id` are ignored — it
+/// echoes the effective model with every permission change, which must not
+/// pin it; only `set_run_model_pin` pins. The wrong-run gate in [`handle`]
+/// already ensured `run_id` is one the Controller may touch.
 async fn handle_set_run_meta(ctx: &HandlerCtx, cmd: &CmdPayload) {
     let action = "set_run_meta";
     let Some(run_id) = cmd.run_id.clone() else {
         reject(ctx, action, None, RejectReason::Malformed).await;
         return;
     };
-    publish_run_meta(
-        ctx,
-        &run_id,
-        cmd.engine.clone(),
-        cmd.model.clone(),
-        cmd.permission_mode.clone(),
-    );
+    if cmd.permission_mode.as_deref().is_some_and(|m| !m.trim().is_empty()) {
+        publish_run_meta(ctx, &run_id, cmd.permission_mode.clone());
+    }
+    accept(ctx, action, Some(&run_id), None).await;
+}
 
-    // Switching the managed Claude account is NOT a composer selection: it
-    // re-resolves the runtime account and mirrors the run's transcript into that
-    // account's config dir, so it goes through the same code the desktop uses
-    // and can legitimately fail (wrong engine, run already executing).
-    if let Some(account_id) = cmd.claude_account_id.clone() {
-        let next = (!account_id.trim().is_empty()).then_some(account_id);
-        if let Err(e) =
-            crate::commands::runs::set_run_claude_account_inner(&ctx.db, run_id.clone(), next).await
-        {
+/// Handle a controller `set_run_model_pin` (`run_id`, `model`; blank /
+/// "default" / absent unpins). Applies from the run's next spawn.
+async fn handle_set_run_model_pin(ctx: &HandlerCtx, cmd: &CmdPayload) {
+    let action = "set_run_model_pin";
+    let Some(run_id) = cmd.run_id.clone() else {
+        reject(ctx, action, None, RejectReason::Malformed).await;
+        command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
+        return;
+    };
+    if pin_model(ctx, cmd, action, &run_id).await {
+        accept(ctx, action, Some(&run_id), None).await;
+        command_ack(ctx, cmd, true, None).await;
+    }
+}
+
+/// Store `cmd.model` as the run's pin and tell both surfaces. False (refused,
+/// audited and acked) when the model belongs to another engine.
+async fn pin_model(ctx: &HandlerCtx, cmd: &CmdPayload, action: &str, run_id: &str) -> bool {
+    match crate::commands::runs::set_run_model_pin_inner(&ctx.db, run_id, cmd.model.clone()).await {
+        Ok(pin) => {
+            crate::remote::publish_model_pin(&ctx.app, &ctx.db, run_id, pin).await;
+            true
+        }
+        Err(e) => {
+            tracing::debug!(event = "remote_model_pin_rejected", error = %e);
             audit::audit(
                 &ctx.db,
                 None,
                 Some(&ctx.room_id),
-                Some(&run_id),
+                Some(run_id),
                 action,
                 audit::RESULT_REJECTED,
-                Some("claude_account_rejected"),
+                Some("model_rejected"),
             )
             .await;
-            notice(ctx, Some(run_id.clone()), &e).await;
-            command_ack(ctx, cmd, false, Some("claude_account_rejected")).await;
-            return;
+            command_ack(ctx, cmd, false, Some("model_rejected")).await;
+            false
         }
-        // Push the authoritative snapshot back so the controller's selector
-        // reflects what actually landed rather than its optimistic guess.
-        send_run_meta_for(ctx, &run_id).await;
     }
-
-    accept(ctx, action, Some(&run_id), None).await;
 }
 
 async fn handle_cancel_run(ctx: &HandlerCtx, cmd: &CmdPayload) {
@@ -1287,7 +1280,6 @@ async fn handle_send_chat(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
         images,
         override_budget: override_budget(cmd),
         resume_permission_mode: None,
-        resume_model: None,
     };
     match send_delivered(crate::commands::runs::send_user_message_inner(&ctx.app, &ctx.db, &ctx.registry, payload, true).await) {
         Ok(()) => {
@@ -1562,19 +1554,10 @@ async fn handle_list_project_files(ctx: &HandlerCtx, cmd: &CmdPayload) {
     accept(ctx, action, Some(&run_id), None).await;
 }
 
-/// Create a session run remotely (mirrors `create_session_run`), using the given
-/// engine hint or the project's default engine. Returns the new run id.
-pub(super) async fn create_session_run_for_remote(
-    db: &Db,
-    project_id: &str,
-    engine_hint: Option<String>,
-) -> Result<String, String> {
-    let engine = match engine_hint.filter(|s| !s.trim().is_empty()) {
-        // Defensive: callers validate with `command::engine_hint` first.
-        Some(e) if !crate::remote::command::ENGINES.contains(&e.as_str()) => return Err("unknown_engine".into()),
-        Some(e) => e,
-        None => crate::commands::settings::resolve_default_engine(db).await,
-    };
+/// Create a session run remotely (mirrors `create_session_run`) on the
+/// Settings' default engine. Returns the new run id.
+pub(super) async fn create_session_run_for_remote(db: &Db, project_id: &str) -> Result<String, String> {
+    let engine = crate::commands::settings::resolve_default_engine(db).await;
     let new_id = uuid::Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
     sqlx::query(
@@ -1739,10 +1722,8 @@ async fn handle_run_rerun(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str) {
     crate::remote::live_lists::emit_runs_changed(&ctx.app);
     let payload = crate::commands::runs::StartRunPayload {
         run_id: new_id.clone(),
-        engine_override: None,
         permission_mode_override: None,
         prompt_override: None,
-        model_override: None,
         images: Vec::new(),
         override_budget: false,
         append_system_prompt: None,

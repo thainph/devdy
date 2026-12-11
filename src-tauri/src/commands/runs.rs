@@ -30,15 +30,11 @@ pub struct ImageAttachment {
 #[derive(Debug, Deserialize)]
 pub struct StartRunPayload {
     pub run_id: String,
-    pub engine_override: Option<String>,
     /// Per-run override of permission mode. When None we fall back to settings.default_permission_mode.
     pub permission_mode_override: Option<String>,
     /// Custom user prompt to use instead of the default analyze/review template.
     /// The file reference is still appended automatically.
     pub prompt_override: Option<String>,
-    /// Per-run model override. When None/empty we fall back to the per-engine
-    /// default model setting (claude_model / codex_model); empty means engine default.
-    pub model_override: Option<String>,
     /// Images pasted into the composer for the first turn.
     #[serde(default)]
     pub images: Vec<ImageAttachment>,
@@ -136,7 +132,7 @@ pub(crate) async fn start_run_inner(
 
     // Load run + project info
     let run_row = sqlx::query(
-        "SELECT r.id, r.project_id, r.type, r.ref_number, r.input_path, r.output_path, r.engine, r.status, r.claude_account_id,
+        "SELECT r.id, r.project_id, r.type, r.ref_number, r.input_path, r.output_path, r.engine, r.status, r.model_pin,
                 r.system_instruction, p.path as project_path, COALESCE(r.worktree_path, p.path) as run_cwd
          FROM runs r
          JOIN projects p ON p.id = r.project_id
@@ -163,7 +159,7 @@ pub(crate) async fn start_run_inner(
     let claim = crate::runs::claim_run(registry, &payload.run_id)
         .await
         .ok_or_else(|| "Run is already active".to_string())?;
-    let existing_claude_account_id: Option<String> = run_row.get("claude_account_id");
+    let model_pin: Option<String> = run_row.get("model_pin");
     let stored_instruction: Option<String> = run_row.get("system_instruction");
 
     let is_session = run_type == "session";
@@ -236,39 +232,24 @@ pub(crate) async fn start_run_inner(
         }
     }
 
-    // Resolve the engine: an explicit per-run override wins, else the run's OWN
-    // persisted engine, else the global default. Falling back to the run's engine
-    // (not the global default) is critical: a follow-up/restart that omits the
-    // engine — e.g. a remote `start_run` from the controller, whose selector may
-    // be empty — must NOT silently switch engines. Clobbering the engine here
-    // resets a Codex session to the default engine and loses its conversation.
+    // The engine is the run's own (set when it was created — from Settings'
+    // `default_engine`, or the handoff's target), else the Settings default.
+    // Never switched here: a restart on another engine would lose the run's
+    // conversation; switching engine is a handoff to a new run.
     let existing_engine: Option<String> = run_row.get("engine");
-    let engine = payload
-        .engine_override
+    let engine = existing_engine
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| existing_engine.filter(|s| !s.trim().is_empty()))
         .unwrap_or(default_engine);
 
-    // Resolve the Claude account. A run-level selection wins, else project-linked
-    // → default → global. Snapshot the resolved id on the run so resume uses the
-    // same profile unless the user explicitly changes the run account later.
+    // Every Claude spawn runs on the current default account (Settings /
+    // auto-balance). The id is recorded on the run (for display and stats
+    // only) when it is marked running — see `mark_start_running`.
     let claude_account = if engine == "claude" {
-        crate::commands::claude_accounts::resolve_runtime_account(
-            db,
-            Some(&project_id),
-            existing_claude_account_id.as_deref(),
-        )
-        .await?
+        crate::commands::claude_accounts::default_runtime_account(db).await?
     } else {
         None
     };
-    if let Some(acct) = &claude_account {
-        let _ = sqlx::query("UPDATE runs SET claude_account_id = ? WHERE id = ?")
-            .bind(&acct.id)
-            .bind(&payload.run_id)
-            .execute(db)
-            .await;
-    }
+    let claude_account_id = claude_account.as_ref().map(|a| a.id.clone());
 
     // Global budget guardrail: refuse to start a new run when over budget
     // (real plan utilization for this engine's resolved account, or the
@@ -323,14 +304,14 @@ pub(crate) async fn start_run_inner(
     let auto_allow_conductor_tools =
         conductor_token.is_some() && permission_mode != "bypassPermissions";
 
-    // Resolve the model: per-run override wins, else the per-engine default
-    // setting. An empty result means "let the engine pick its default".
+    // Resolve the model: the run's pin (same engine only), else the Settings
+    // model for the engine. An empty result means "let the engine pick its default".
     let engine_default_model = if engine == "codex" {
         codex_model
     } else {
         claude_model
     };
-    let model = resolve_model_for_engine(&engine, payload.model_override, engine_default_model);
+    let model = resolve_model_for_engine(&engine, model_pin, engine_default_model);
 
     let custom_prompt = payload
         .prompt_override
@@ -566,7 +547,7 @@ pub(crate) async fn start_run_inner(
                 ssh_access,
                 ctl: Some(ctl),
             },
-            mark_start_running(db, &payload.run_id, &engine, &model),
+            mark_start_running(db, &payload.run_id, &engine, &model, &claude_account_id),
         )
         .await?;
         // A new (or restarted) run moves to the top of the phone's run browser too.
@@ -749,7 +730,7 @@ pub(crate) async fn start_run_inner(
             ssh_access,
             ctl: Some(ctl),
         },
-        mark_start_running(db, &payload.run_id, &engine, &model),
+        mark_start_running(db, &payload.run_id, &engine, &model, &claude_account_id),
     )
     .await?;
     crate::remote::live_lists::emit_runs_changed(&app);
@@ -782,21 +763,27 @@ pub(crate) async fn start_run_inner(
 
 /// Mark a fresh start `running` (see `register_spawned` for when). Persists the
 /// resolved model so the History list and composer can show which model the
-/// session actually runs on (NULL means the engine's own default was used).
+/// session actually runs on (NULL means the engine's own default was used),
+/// and — for Claude — the account it runs on (NULL: the global `~/.claude`).
 async fn mark_start_running(
     db: &Db,
     run_id: &str,
     engine: &str,
     model: &Option<String>,
+    claude_account_id: &Option<String>,
 ) -> Result<(), String> {
     let started_at = chrono::Utc::now().to_rfc3339();
     sqlx::query(
         // A fresh start is a fresh Codex thread, re-seeded by its own thread/start
         // developer instructions (the sidecar reports `_devdy_framing_seeded`).
-        "UPDATE runs SET status = 'running', engine = ?, model = ?, started_at = ?, last_activity_at = ?, framing_seeded = 0 WHERE id = ?",
+        "UPDATE runs SET status = 'running', engine = ?, model = ?, \
+         claude_account_id = CASE WHEN ? = 'claude' THEN ? ELSE claude_account_id END, \
+         started_at = ?, last_activity_at = ?, framing_seeded = 0 WHERE id = ?",
     )
     .bind(engine)
     .bind(model)
+    .bind(engine)
+    .bind(claude_account_id)
     .bind(&started_at)
     .bind(&started_at)
     .bind(run_id)
@@ -872,14 +859,12 @@ async fn register_spawned(
     }
 }
 
-/// Resolve the effective model from a per-run override and the per-engine
-/// default. Returns None when neither is set (engine picks its own default).
 /// Classify a model id to the engine that serves it, by family prefix.
 ///
 /// Returns `None` for ids we don't recognize (a custom or newly-pinned alias)
 /// so callers do NOT drop them — only a KNOWN cross-engine mismatch (a Claude id
 /// handed to a Codex run, or vice versa) should be rejected.
-fn engine_of_model(model: &str) -> Option<&'static str> {
+pub(crate) fn engine_of_model(model: &str) -> Option<&'static str> {
     let m = model.trim().to_ascii_lowercase();
     if m.starts_with("claude-") || m.starts_with("claude[") || m == "claude" {
         Some("claude")
@@ -891,22 +876,21 @@ fn engine_of_model(model: &str) -> Option<&'static str> {
 }
 
 /// Resolve the model a run of `engine` should use. Single source of truth for
-/// every launch/resume path (desktop sessions, conductor, workers):
+/// every spawn (start / resume / follow-up, desktop, remote, conductor):
 ///
-/// 1. the explicit `override_model` — but only when it belongs to `engine` (an
+/// 1. the run's `model_pin` — but only when it belongs to `engine` (an
 ///    unrecognized id is trusted and kept),
-/// 2. else the engine's global default (`claude_model` / `codex_model`),
+/// 2. else the Settings model for the engine (`claude_model` / `codex_model`),
 /// 3. else `None` so the engine picks its own default.
 ///
-/// Dropping a cross-engine override is what lets a conductor spawn a worker on a
-/// DIFFERENT engine without its own model leaking in: the worker falls back to
-/// its own engine's global default (requirement #3).
-fn resolve_model_for_engine(
+/// A pin that doesn't match the run's engine (e.g. left from before a handoff)
+/// is ignored rather than handed to the wrong CLI.
+pub(crate) fn resolve_model_for_engine(
     engine: &str,
-    override_model: Option<String>,
+    model_pin: Option<String>,
     default_model: String,
 ) -> Option<String> {
-    override_model
+    model_pin
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .filter(|s| match engine_of_model(s) {
@@ -1626,14 +1610,12 @@ pub struct SendUserMessagePayload {
     #[serde(default)]
     pub override_budget: bool,
     /// Should the run's turn end under this send, it is resumed to take it
-    /// (see `send_user_message_inner`) with this permission mode / model —
-    /// what the caller resumes the run with otherwise; None means the same
-    /// as for `resume_run`: the settings' default mode / the engine's default
-    /// model.
+    /// (see `send_user_message_inner`) with this permission mode — what the
+    /// caller resumes the run with otherwise; None means the same as for
+    /// `resume_run`: the settings' default mode. The model always follows the
+    /// run's pin / Settings.
     #[serde(default)]
     pub resume_permission_mode: Option<String>,
-    #[serde(default)]
-    pub resume_model: Option<String>,
 }
 
 /// A launch refused because the run is live, or another launch of it is under
@@ -1759,16 +1741,16 @@ pub(crate) async fn send_user_message_inner(
     payload: SendUserMessagePayload,
     stamp_activity: bool,
 ) -> Result<(), String> {
-    use sqlx::Row;
     // A follow-up turn consumes tokens like any other, so gate it too — against
-    // the guardrail for this run's engine and its assigned Claude account.
-    let run_meta = sqlx::query("SELECT engine, claude_account_id FROM runs WHERE id = ?")
+    // the guardrail for this run's engine and the Claude account the run is on
+    // (a live run keeps the account it spawned with; a resume takes the default).
+    let engine: String = sqlx::query_scalar("SELECT engine FROM runs WHERE id = ?")
         .bind(&payload.run_id)
         .fetch_one(db)
         .await
         .map_err(|e| e.to_string())?;
-    let engine: String = run_meta.get("engine");
-    let claude_account_id: Option<String> = run_meta.get("claude_account_id");
+    let claude_account_id =
+        crate::commands::stats::turn_claude_account_id(db, Some(&payload.run_id)).await;
     crate::commands::stats::enforce_budget(
         db,
         &engine,
@@ -1799,8 +1781,7 @@ pub(crate) async fn send_user_message_inner(
     // resumed for it once that turn is over (see `prompt_input`).
     let resume = || {
         let (app, run_id) = (app.clone(), payload.run_id.clone());
-        let (mode, model, override_budget) =
-            (payload.resume_permission_mode.clone(), payload.resume_model.clone(), payload.override_budget);
+        let (mode, override_budget) = (payload.resume_permission_mode.clone(), payload.override_budget);
         async move {
             use tauri::Manager;
             resume_run_with(
@@ -1809,7 +1790,6 @@ pub(crate) async fn send_user_message_inner(
                 app.state::<RunRegistry>(),
                 run_id,
                 mode,
-                model,
                 Some(override_budget),
                 stamp_activity,
             )
@@ -3741,8 +3721,6 @@ struct ClonableRun {
     ref_number: Option<i64>,
     /// Resolved, existing input markdown path (issue/PR details).
     resolved_input: String,
-    engine: String,
-    claude_account_id: Option<String>,
 }
 
 /// Source-run fields needed for cross-engine handoff. Unlike rerun, a handoff
@@ -3765,7 +3743,7 @@ async fn load_clonable_run(db: &sqlx::SqlitePool, run_id: &str) -> Result<Clonab
     use sqlx::Row;
 
     let row = sqlx::query(
-        "SELECT r.project_id, r.repo_id, r.type, r.ref_number, r.input_path, r.output_path, r.engine, r.status, r.claude_account_id,
+        "SELECT r.project_id, r.repo_id, r.type, r.ref_number, r.input_path, r.output_path, r.status,
                 p.path as project_path
          FROM runs r
          JOIN projects p ON p.id = r.project_id
@@ -3783,8 +3761,6 @@ async fn load_clonable_run(db: &sqlx::SqlitePool, run_id: &str) -> Result<Clonab
     let stored_input: Option<String> = row.get("input_path");
     let stored_output: Option<String> = row.get("output_path");
     let status: String = row.get("status");
-    let engine: String = row.get("engine");
-    let claude_account_id: Option<String> = row.get("claude_account_id");
     let project_path: String = row.get("project_path");
 
     // Resolve input file: prefer stored input_path, else output_path (only valid
@@ -3827,8 +3803,6 @@ async fn load_clonable_run(db: &sqlx::SqlitePool, run_id: &str) -> Result<Clonab
         run_type,
         ref_number,
         resolved_input,
-        engine,
-        claude_account_id,
     })
 }
 
@@ -3926,21 +3900,22 @@ pub async fn rerun_run(db: State<'_, Db>, run_id: String) -> Result<RunRecord, S
 /// The clone behind [`rerun_run`], shared with the Remote Control.
 pub(crate) async fn clone_run_record(db: &Db, run_id: &str) -> Result<RunRecord, String> {
     let src = load_clonable_run(db, run_id).await?;
+    // A rerun is a new run: it takes the Settings' default engine.
+    let engine = crate::commands::settings::resolve_default_engine(db).await;
 
     let new_id = Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
 
     sqlx::query(
-        "INSERT INTO runs (id, project_id, repo_id, type, ref_number, status, engine, claude_account_id, input_path, output_path, created_at)
-         VALUES (?, ?, ?, ?, ?, 'fetched', ?, ?, ?, ?, ?)",
+        "INSERT INTO runs (id, project_id, repo_id, type, ref_number, status, engine, input_path, output_path, created_at)
+         VALUES (?, ?, ?, ?, ?, 'fetched', ?, ?, ?, ?)",
     )
     .bind(&new_id)
     .bind(&src.project_id)
     .bind(&src.repo_id)
     .bind(&src.run_type)
     .bind(src.ref_number)
-    .bind(&src.engine)
-    .bind(&src.claude_account_id)
+    .bind(&engine)
     .bind(&src.resolved_input)
     .bind(&src.resolved_input)
     .bind(&now)
@@ -3955,12 +3930,13 @@ pub(crate) async fn clone_run_record(db: &Db, run_id: &str) -> Result<RunRecord,
         run_type: src.run_type,
         ref_number: src.ref_number,
         status: "fetched".to_string(),
-        engine: src.engine,
+        engine,
         model: None,
+        model_pin: None,
         input_path: Some(src.resolved_input.clone()),
         output_path: Some(src.resolved_input),
         session_id: None,
-        claude_account_id: src.claude_account_id,
+        claude_account_id: None,
         started_at: None,
         finished_at: None,
         created_at: now,
@@ -4076,6 +4052,7 @@ pub async fn create_handoff_run_inner(
             status: "fetched".to_string(),
             engine: target_engine,
             model: None,
+            model_pin: None,
             input_path: src.input_path.clone(),
             output_path: src.input_path,
             session_id: None,
@@ -4098,28 +4075,18 @@ pub async fn create_handoff_run_inner(
     })
 }
 
-/// Create a standalone `session` run not tied to any GitHub issue/PR. Returns a
-/// `fetched` RunRecord; the frontend then drives it via `start_run` with the
-/// user's first message as the prompt (which also sets the run title).
+/// Create a standalone `session` run not tied to any GitHub issue/PR, on the
+/// Settings' `default_engine`. Returns a `fetched` RunRecord; the frontend then
+/// drives it via `start_run` with the user's first message as the prompt
+/// (which also sets the run title).
 #[tauri::command]
-pub async fn create_session_run(
-    db: State<'_, Db>,
-    project_id: String,
-    engine_override: Option<String>,
-) -> Result<RunRecord, String> {
-    create_session_run_inner(db.inner(), project_id, engine_override).await
+pub async fn create_session_run(db: State<'_, Db>, project_id: String) -> Result<RunRecord, String> {
+    create_session_run_inner(db.inner(), project_id).await
 }
 
 /// `create_session_run` for callers holding a plain pool (Focus "Start with AI").
-pub async fn create_session_run_inner(
-    db: &Db,
-    project_id: String,
-    engine_override: Option<String>,
-) -> Result<RunRecord, String> {
-    let default_engine = crate::commands::settings::resolve_default_engine(db).await;
-    let engine = engine_override
-        .filter(|e| !e.trim().is_empty())
-        .unwrap_or(default_engine);
+pub async fn create_session_run_inner(db: &Db, project_id: String) -> Result<RunRecord, String> {
+    let engine = crate::commands::settings::resolve_default_engine(db).await;
 
     let new_id = Uuid::new_v4().to_string();
     let now = chrono::Utc::now().to_rfc3339();
@@ -4145,6 +4112,7 @@ pub async fn create_session_run_inner(
         status: "fetched".to_string(),
         engine,
         model: None,
+        model_pin: None,
         input_path: None,
         output_path: None,
         session_id: None,
@@ -4630,115 +4598,6 @@ fn is_newer_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// The Claude account a run actually executes under. A run-level pick wins;
-/// with none (`claude_account_id = NULL`, shown as "Default" in the UI) the run
-/// follows project → default account, exactly like a fresh start — only when no
-/// managed account exists at all does it fall back to the global `~/.claude`.
-async fn effective_run_claude_account(
-    db: &Db,
-    project_id: &str,
-    run_account_id: Option<&str>,
-) -> Result<Option<crate::commands::claude_accounts::ClaudeRuntimeAccount>, String> {
-    let explicit = run_account_id.map(str::trim).filter(|v| !v.is_empty());
-    crate::commands::claude_accounts::resolve_runtime_account(db, Some(project_id), explicit)
-        .await
-}
-
-/// Change the Claude account assigned to a run/session. Applies to the next
-/// start/resume; an already-running sidecar keeps the environment it spawned
-/// with, so running runs are refused.
-#[tauri::command]
-pub async fn set_run_claude_account(
-    db: State<'_, Db>,
-    run_id: String,
-    account_id: Option<String>,
-) -> Result<(), String> {
-    set_run_claude_account_inner(db.inner(), run_id, account_id).await
-}
-
-/// The body of [`set_run_claude_account`], callable without a Tauri `State`.
-///
-/// Split out so the Remote Control handler can reuse it: switching accounts is
-/// not a plain column write — it re-resolves the runtime account and mirrors the
-/// Claude transcript into that account's config dir — so the remote path must go
-/// through exactly this logic rather than reimplementing it.
-pub async fn set_run_claude_account_inner(
-    db: &Db,
-    run_id: String,
-    account_id: Option<String>,
-) -> Result<(), String> {
-    use sqlx::Row;
-    // A warm process runs on the previous account's credentials.
-    crate::runs::warm::release(&run_id);
-
-    let account_id = account_id.and_then(|v| {
-        let v = v.trim().to_string();
-        (!v.is_empty()).then_some(v)
-    });
-
-    let row = sqlx::query(
-        "SELECT r.engine, r.status, r.session_id, r.transcript_path, r.project_id,
-                COALESCE(r.worktree_path, p.path) as run_cwd
-         FROM runs r JOIN projects p ON p.id = r.project_id
-         WHERE r.id = ?",
-    )
-    .bind(&run_id)
-    .fetch_one(db)
-    .await
-    .map_err(|e| e.to_string())?;
-
-    let engine: String = row.get("engine");
-    if engine != "claude" {
-        return Err("Only Claude runs can use Claude accounts".to_string());
-    }
-
-    let status: String = row.get("status");
-    if status == "running" {
-        return Err("Cannot change Claude account while the run is running".to_string());
-    }
-
-    // `None` = the "Default" tier: mirror into the profile the next resume will
-    // really use (project → default account), not the global `~/.claude`.
-    let project_id: String = row.get("project_id");
-    let account = effective_run_claude_account(db, &project_id, account_id.as_deref()).await?;
-
-    let session_id: Option<String> = row.get("session_id");
-    let transcript_path: Option<String> = row.get("transcript_path");
-    let run_cwd: String = row.get("run_cwd");
-    let mirrored = if let Some(sid) = session_id.as_deref() {
-        mirror_claude_transcript_for_account(
-            db,
-            &run_cwd,
-            sid,
-            transcript_path.as_deref(),
-            account.as_ref().map(|a| a.config_dir.as_str()),
-        )
-        .await?
-    } else {
-        None
-    };
-
-    if let Some(path) = mirrored {
-        sqlx::query(
-            "UPDATE runs SET claude_account_id = ?, transcript_path = ?, transcript_synced_size = NULL WHERE id = ?",
-        )
-        .bind(account_id)
-        .bind(path.to_string_lossy().as_ref())
-        .bind(&run_id)
-        .execute(db)
-        .await
-        .map_err(|e| e.to_string())?;
-    } else {
-        sqlx::query("UPDATE runs SET claude_account_id = ? WHERE id = ?")
-            .bind(account_id)
-            .bind(&run_id)
-            .execute(db)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
 /// Framing appended when a resume has to start a fresh session in an existing run.
 fn fresh_session_context_note(log_path: &str) -> String {
     format!(
@@ -4747,76 +4606,83 @@ The previous turns are recorded as stream-json in {log_path} — read it if you 
     )
 }
 
-/// Change the engine and model a run uses from its next resume on (the worker
-/// panel's bulk "apply to all workers"). `model` = `None`/blank means the
-/// engine's global default. Running runs are refused, like the account switch.
-///
-/// A session can't be resumed on another engine, so switching engine also drops
-/// the transcript pointer: the next resume finds no transcript for the stored
-/// session id on the new engine and starts a fresh session in the SAME run
-/// (`resume_run_with`'s fallback), pointed at the run log for earlier context.
-/// Unlike the composer's handoff this keeps the run id, so a conductor still
-/// owns the worker.
+/// Pin a model on a run (or unpin it with `None` / blank / "default"). The
+/// pin must belong to the run's engine; it applies from the run's next spawn
+/// (start / resume / follow-up), so a running run may be pinned too — the live
+/// sidecar keeps the model it started with. Every window and the controller
+/// hear of it through `run:meta:<run_id>`.
 #[tauri::command]
-pub async fn set_run_engine_model(
+pub async fn set_run_model_pin(
+    app: AppHandle,
     db: State<'_, Db>,
     run_id: String,
-    engine: String,
     model: Option<String>,
 ) -> Result<(), String> {
-    set_run_engine_model_inner(db.inner(), &run_id, &engine, model).await
+    let pin = set_run_model_pin_inner(db.inner(), &run_id, model).await?;
+    crate::remote::publish_model_pin(&app, db.inner(), &run_id, pin).await;
+    Ok(())
 }
 
-pub async fn set_run_engine_model_inner(
+/// Normalize a requested pin: blank and "default" mean "follow Settings".
+pub(crate) fn normalize_model_pin(model: Option<String>) -> Option<String> {
+    model
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("default"))
+}
+
+/// The body of [`set_run_model_pin`] (shared with the conductor and Remote
+/// Control). Returns the stored pin.
+pub async fn set_run_model_pin_inner(
     db: &Db,
     run_id: &str,
-    engine: &str,
     model: Option<String>,
-) -> Result<(), String> {
-    use sqlx::Row;
-
-    if engine != "claude" && engine != "codex" {
-        return Err(format!("Unknown engine: {engine}"));
-    }
-    let model = model
-        .map(|m| m.trim().to_string())
-        .filter(|m| !m.is_empty());
+) -> Result<Option<String>, String> {
+    let model = normalize_model_pin(model);
+    let engine: Option<String> = sqlx::query_scalar("SELECT engine FROM runs WHERE id = ?")
+        .bind(run_id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Run not found".to_string())?;
     if let Some(m) = &model {
+        let engine = engine.as_deref().unwrap_or("");
         if engine_of_model(m).is_some_and(|e| e != engine) {
             return Err(format!("Model {m} does not belong to {engine}"));
         }
     }
-
-    let row = sqlx::query("SELECT engine, status FROM runs WHERE id = ?")
-        .bind(run_id)
-        .fetch_one(db)
-        .await
-        .map_err(|e| e.to_string())?;
-    let status: String = row.get("status");
-    if status == "running" {
-        return Err("Cannot change engine/model while the run is running".to_string());
-    }
-    let current: String = row.get("engine");
-
-    if current == engine {
-        sqlx::query("UPDATE runs SET model = ? WHERE id = ?")
-            .bind(model)
-            .bind(run_id)
-            .execute(db)
-            .await
-            .map_err(|e| e.to_string())?;
-    } else {
-        sqlx::query(
-            "UPDATE runs SET engine = ?, model = ?, transcript_path = NULL, transcript_synced_size = NULL, framing_seeded = 0 WHERE id = ?",
-        )
-        .bind(engine)
-        .bind(model)
+    sqlx::query("UPDATE runs SET model_pin = ? WHERE id = ?")
+        .bind(&model)
         .bind(run_id)
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    Ok(model)
+}
+
+/// A run's engine, the model its next spawn uses (pin, else the Settings model
+/// for its engine; `None` = the engine's own default) and its pin.
+pub async fn effective_run_model(
+    db: &Db,
+    run_id: &str,
+) -> Option<(String, Option<String>, Option<String>)> {
+    use sqlx::Row;
+    let row = sqlx::query("SELECT engine, model_pin FROM runs WHERE id = ?")
+        .bind(run_id)
+        .fetch_optional(db)
+        .await
+        .ok()??;
+    let engine: String = row.get("engine");
+    let pin: Option<String> = row.get("model_pin");
+    let key = if engine == "codex" { "codex_model" } else { "claude_model" };
+    let default_model: String = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(key)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let model = resolve_model_for_engine(&engine, pin.clone(), default_model);
+    Some((engine, model, pin))
 }
 
 /// Pin or unpin a run so it sorts to the top of the History list.
@@ -4934,6 +4800,20 @@ pub async fn read_run_input(db: State<'_, Db>, run_id: String) -> Result<String,
     fs::read_to_string(&path).map_err(|e| format!("read {}: {}", path, e))
 }
 
+/// Bind the account placeholder `resume_run_with`'s `mark_running` has for a
+/// Claude run (none for Codex).
+fn bind_account<'q>(
+    q: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>>,
+    engine: &str,
+    account_id: &'q Option<String>,
+) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>> {
+    if engine == "claude" {
+        q.bind(account_id)
+    } else {
+        q
+    }
+}
+
 /// Resume a previously completed Claude run by spawning `claude --resume <session_id>`.
 /// Only valid for runs where the engine is `claude` and a session id was captured
 /// from the original run's `system.init` event.
@@ -4944,7 +4824,6 @@ pub async fn resume_run(
     registry: State<'_, RunRegistry>,
     run_id: String,
     permission_mode_override: Option<String>,
-    model_override: Option<String>,
     override_budget: Option<bool>,
 ) -> Result<(), String> {
     resume_run_with(
@@ -4953,7 +4832,6 @@ pub async fn resume_run(
         registry,
         run_id,
         permission_mode_override,
-        model_override,
         override_budget,
         true,
     )
@@ -4970,7 +4848,6 @@ pub(crate) async fn resume_run_with(
     registry: State<'_, RunRegistry>,
     run_id: String,
     permission_mode_override: Option<String>,
-    model_override: Option<String>,
     override_budget: Option<bool>,
     stamp_activity: bool,
 ) -> Result<(), String> {
@@ -4981,7 +4858,7 @@ pub(crate) async fn resume_run_with(
     crate::conductor::tools::ensure_worker_in_todo_project(db.inner(), &run_id).await?;
 
     let row = sqlx::query(
-        "SELECT r.engine, r.status, r.session_id, r.transcript_path, r.project_id, r.claude_account_id, p.path as project_path,
+        "SELECT r.engine, r.status, r.session_id, r.transcript_path, r.project_id, r.model_pin, p.path as project_path,
                 COALESCE(r.worktree_path, p.path) as run_cwd
          FROM runs r JOIN projects p ON p.id = r.project_id
          WHERE r.id = ?",
@@ -4996,20 +4873,17 @@ pub(crate) async fn resume_run_with(
     let session_id: Option<String> = row.get("session_id");
     let transcript_path: Option<String> = row.get("transcript_path");
     let project_id: String = row.get("project_id");
-    let claude_account_id: Option<String> = row.get("claude_account_id");
+    let model_pin: Option<String> = row.get("model_pin");
     let project_path: String = row.get("project_path");
     let run_cwd: String = row.get("run_cwd");
     require_worktree(&project_path, &run_cwd)?;
 
-    // Resume uses the run-level account, else (NULL = "Default" in the UI) the
-    // project → default account — the same profile a fresh start would pick and
-    // the one the UI names. Only with no managed account at all does it stay on
-    // the global `~/.claude`. The transcript is mirrored into that profile below,
-    // so switching profiles keeps the conversation. Errors if the assigned
-    // account was deleted.
+    // Resume runs on the current default account (Settings / auto-balance),
+    // whatever account the run used before; only with no managed account at all
+    // does it stay on the global `~/.claude`. The transcript is mirrored into
+    // that profile below, so switching profiles keeps the conversation.
     let claude_account = if engine == "claude" {
-        effective_run_claude_account(db.inner(), &project_id, claude_account_id.as_deref())
-            .await?
+        crate::commands::claude_accounts::default_runtime_account(db.inner()).await?
     } else {
         None
     };
@@ -5086,7 +4960,7 @@ pub(crate) async fn resume_run_with(
     } else {
         claude_model
     };
-    let model = resolve_model_for_engine(&engine, model_override, engine_default_model);
+    let model = resolve_model_for_engine(&engine, model_pin, engine_default_model);
 
     let permission_mode = permission_mode_override
         .filter(|v| is_valid_permission_mode(v))
@@ -5161,17 +5035,20 @@ pub(crate) async fn resume_run_with(
     };
     // Run by `register_spawned` once the sidecar is spawned, as a compare-and-set
     // (a last guard; the launch claim already keeps resumes from racing).
+    // A Claude resume also records the account it runs on (display / stats).
+    let account = if engine == "claude" { ", claude_account_id = ?" } else { "" };
     let mark_running = if transcript_available {
         format!(
-            "UPDATE runs SET status = 'running', model = ?, started_at = ?, finished_at = NULL, last_activity_at = {activity} \
+            "UPDATE runs SET status = 'running', model = ?{account}, started_at = ?, finished_at = NULL, last_activity_at = {activity} \
              WHERE id = ? AND status != 'running'"
         )
     } else {
         format!(
-            "UPDATE runs SET status = 'running', model = ?, started_at = ?, finished_at = NULL, last_activity_at = {activity}, \
+            "UPDATE runs SET status = 'running', model = ?{account}, started_at = ?, finished_at = NULL, last_activity_at = {activity}, \
              transcript_path = NULL, transcript_synced_size = NULL, framing_seeded = 0 WHERE id = ? AND status != 'running'"
         )
     };
+    let account_id = claude_account.as_ref().map(|a| a.id.clone());
 
     let (node_bin, sidecar_script) = if engine == "codex" {
         resolve_codex_sidecar(&app, &node_path, &codex_sidecar_path)?
@@ -5267,8 +5144,7 @@ pub(crate) async fn resume_run_with(
                 },
             ));
             let mark = async {
-                sqlx::query(&mark_running)
-                    .bind(&model)
+                bind_account(sqlx::query(&mark_running).bind(&model), &engine, &account_id)
                     .bind(&started_at)
                     .bind(&started_at)
                     .bind(&run_id)
@@ -5376,8 +5252,8 @@ pub(crate) async fn resume_run_with(
                 serde_json::json!([crate::conductor::CONDUCTOR_TOOLS_ALLOW]).to_string(),
             );
         }
-        // Reuse the original run's Claude account profile (clears inherited auth
-        // env overrides). No-op for legacy runs → keeps the global profile.
+        // Run on the default account's profile (clears inherited auth env
+        // overrides). No-op with no managed account → keeps the global profile.
         apply_claude_config_dir(&mut cmd, claude_account.as_ref().map(|a| a.config_dir.as_str()));
     }
     cmd.stdin(std::process::Stdio::piped())
@@ -5420,8 +5296,7 @@ pub(crate) async fn resume_run_with(
     let generation = crate::runs::next_generation();
     let (ctl, ctl_rx) = crate::runs::control_channel();
     let mark = async {
-        sqlx::query(&mark_running)
-            .bind(&model)
+        bind_account(sqlx::query(&mark_running).bind(&model), &engine, &account_id)
             .bind(&started_at)
             .bind(&started_at)
             .bind(&run_id)
@@ -5552,7 +5427,7 @@ mod model_resolution_tests {
     }
 
     #[test]
-    fn override_of_same_engine_wins() {
+    fn pin_of_same_engine_wins() {
         let m = resolve_model_for_engine(
             "claude",
             Some("claude-opus-4-8[1m]".into()),
@@ -5562,9 +5437,9 @@ mod model_resolution_tests {
     }
 
     #[test]
-    fn cross_engine_override_falls_back_to_global() {
-        // A conductor hands a Claude model to a Codex worker: drop it, use the
-        // Codex global default instead (requirement #3).
+    fn cross_engine_pin_falls_back_to_settings() {
+        // A Claude pin left on a Codex run (e.g. after a handoff): ignore it and
+        // use the Codex Settings model instead.
         let m = resolve_model_for_engine(
             "codex",
             Some("claude-opus-4-8[1m]".into()),
@@ -5574,26 +5449,26 @@ mod model_resolution_tests {
     }
 
     #[test]
-    fn unknown_override_is_trusted() {
+    fn unknown_pin_is_trusted() {
         let m = resolve_model_for_engine("claude", Some("o3-custom".into()), "claude-x".into());
         assert_eq!(m.as_deref(), Some("o3-custom"));
     }
 
     #[test]
-    fn no_override_uses_global() {
+    fn no_pin_uses_settings() {
         let m = resolve_model_for_engine("claude", None, "claude-opus-4-8[1m]".into());
         assert_eq!(m.as_deref(), Some("claude-opus-4-8[1m]"));
     }
 
     #[test]
-    fn empty_override_and_empty_global_is_none() {
+    fn empty_pin_and_empty_settings_is_none() {
         assert_eq!(resolve_model_for_engine("claude", Some("  ".into()), "".into()), None);
         assert_eq!(resolve_model_for_engine("codex", None, "   ".into()), None);
     }
 
     #[test]
-    fn cross_engine_override_with_empty_global_is_none() {
-        // Dropped override + no global default => let the engine pick its own.
+    fn cross_engine_pin_with_empty_settings_is_none() {
+        // Dropped pin + no Settings model => let the engine pick its own.
         let m = resolve_model_for_engine("codex", Some("claude-opus-4-8[1m]".into()), "".into());
         assert_eq!(m, None);
     }
@@ -6088,7 +5963,7 @@ mod launch_cancel_tests {
             .unwrap();
         sqlx::query(
             "CREATE TABLE runs (id TEXT PRIMARY KEY, status TEXT, finished_at TEXT, last_activity_at TEXT, \
-             engine TEXT, model TEXT, started_at TEXT, framing_seeded INTEGER)",
+             engine TEXT, model TEXT, claude_account_id TEXT, started_at TEXT, framing_seeded INTEGER)",
         )
         .execute(&db)
         .await
@@ -6125,7 +6000,7 @@ mod launch_cancel_tests {
                 ssh_access: None,
                 ctl: None,
             },
-            mark_start_running(&db, "lc1", "claude", &None),
+            mark_start_running(&db, "lc1", "claude", &None, &None),
         )
         .await
         .unwrap();
@@ -6143,6 +6018,45 @@ mod launch_cancel_tests {
         );
         // The id is free again for a later start.
         assert!(crate::runs::claim_run(&registry, "lc1").await.is_some());
+    }
+}
+
+#[cfg(test)]
+mod mark_start_running_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn records_the_claude_account_only_for_claude() {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE runs (id TEXT PRIMARY KEY, status TEXT, last_activity_at TEXT, engine TEXT, \
+             model TEXT, claude_account_id TEXT, started_at TEXT, framing_seeded INTEGER)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO runs (id, status, claude_account_id) VALUES ('c', 'fetched', 'old'), ('x', 'fetched', 'old')")
+            .execute(&db)
+            .await
+            .unwrap();
+        mark_start_running(&db, "c", "claude", &None, &Some("acc".into())).await.unwrap();
+        mark_start_running(&db, "x", "codex", &None, &None).await.unwrap();
+        let acct = |id: &'static str| {
+            let db = db.clone();
+            async move {
+                sqlx::query_scalar::<_, Option<String>>("SELECT claude_account_id FROM runs WHERE id = ?")
+                    .bind(id)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(acct("c").await.as_deref(), Some("acc"));
+        assert_eq!(acct("x").await.as_deref(), Some("old"));
     }
 }
 
@@ -6233,15 +6147,36 @@ mod claude_account_resume_tests {
     }
 
     #[tokio::test]
-    async fn default_tier_run_resumes_under_default_account_not_global() {
+    async fn every_run_resolves_to_the_default_account() {
         let dir = temp_dir("claude-default");
         let db = db_with_accounts(dir.to_str().unwrap()).await;
-        // NULL run account ("Default" in the UI) must resolve to the default
-        // profile, so the sidecar gets CLAUDE_CONFIG_DIR instead of ~/.claude.
-        let acct = effective_run_claude_account(&db, "p1", None).await.unwrap();
+        // A project / run that still carries an old account id is ignored: the
+        // runtime account is always the current default (Settings / auto-balance).
+        sqlx::query(
+            "INSERT INTO claude_accounts VALUES ('acc-old', 'Claude 2', ?, 0, '2025-01-01')",
+        )
+        .bind(dir.to_str().unwrap())
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE projects SET claude_account_id = 'acc-old'")
+            .execute(&db)
+            .await
+            .unwrap();
+        let acct = crate::commands::claude_accounts::default_runtime_account(&db).await.unwrap();
         assert_eq!(acct.map(|a| a.id).as_deref(), Some("acc-default"));
-        let acct = effective_run_claude_account(&db, "p1", Some("  ")).await.unwrap();
-        assert_eq!(acct.map(|a| a.id).as_deref(), Some("acc-default"));
+
+        // Auto-balance moves the default: the next spawn follows it.
+        crate::commands::claude_accounts::set_default_claude_account_inner(&db, "acc-old")
+            .await
+            .unwrap();
+        let acct = crate::commands::claude_accounts::default_runtime_account(&db).await.unwrap();
+        assert_eq!(acct.map(|a| a.id).as_deref(), Some("acc-old"));
+
+        // No managed account at all → the global ~/.claude.
+        sqlx::query("DELETE FROM claude_accounts").execute(&db).await.unwrap();
+        let acct = crate::commands::claude_accounts::default_runtime_account(&db).await.unwrap();
+        assert!(acct.is_none());
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -6281,13 +6216,34 @@ mod claude_account_resume_tests {
 }
 
 #[cfg(test)]
-mod run_engine_model_tests {
+mod run_model_pin_tests {
     use super::*;
 
-    type Row = (String, Option<String>, Option<String>, i64);
+    async fn db() -> Db {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE runs (id TEXT PRIMARY KEY, engine TEXT, status TEXT, model_pin TEXT)")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)")
+            .execute(&db)
+            .await
+            .unwrap();
+        for q in [
+            "INSERT INTO runs (id, engine, status) VALUES ('c', 'claude', 'done'), ('x', 'codex', 'running')",
+            "INSERT INTO settings VALUES ('claude_model', 'claude-sonnet-4-6'), ('codex_model', '')",
+        ] {
+            sqlx::query(q).execute(&db).await.unwrap();
+        }
+        db
+    }
 
-    async fn row(db: &Db, id: &str) -> Row {
-        sqlx::query_as("SELECT engine, model, transcript_path, framing_seeded FROM runs WHERE id = ?")
+    async fn pin(db: &Db, id: &str) -> Option<String> {
+        sqlx::query_scalar("SELECT model_pin FROM runs WHERE id = ?")
             .bind(id)
             .fetch_one(db)
             .await
@@ -6295,40 +6251,44 @@ mod run_engine_model_tests {
     }
 
     #[tokio::test]
-    async fn engine_switch_drops_the_transcript_but_a_model_change_keeps_it() {
-        let db = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::query(
-            "CREATE TABLE runs (id TEXT PRIMARY KEY, engine TEXT, model TEXT, status TEXT,
-             transcript_path TEXT, transcript_synced_size INTEGER, framing_seeded INTEGER NOT NULL DEFAULT 0)",
-        )
-        .execute(&db)
-        .await
-        .unwrap();
-        for (id, status) in [("idle", "done"), ("busy", "running")] {
-            sqlx::query("INSERT INTO runs (id, engine, model, status, transcript_path, framing_seeded) VALUES (?, 'claude', 'claude-sonnet-4-6', ?, '/t.jsonl', 1)")
-                .bind(id)
-                .bind(status)
-                .execute(&db)
-                .await
-                .unwrap();
+    async fn pin_must_match_the_run_engine() {
+        let db = db().await;
+        let got = set_run_model_pin_inner(&db, "c", Some(" claude-opus-4-8 ".into())).await.unwrap();
+        assert_eq!(got.as_deref(), Some("claude-opus-4-8"));
+        assert_eq!(pin(&db, "c").await.as_deref(), Some("claude-opus-4-8"));
+
+        // Another engine's model is refused and the pin is left as it was.
+        assert!(set_run_model_pin_inner(&db, "c", Some("gpt-5.5".into())).await.is_err());
+        assert!(set_run_model_pin_inner(&db, "x", Some("claude-opus-4-8".into())).await.is_err());
+        assert_eq!(pin(&db, "c").await.as_deref(), Some("claude-opus-4-8"));
+
+        // Allowed on a running run (applies from its next spawn).
+        set_run_model_pin_inner(&db, "x", Some("gpt-5.5".into())).await.unwrap();
+        assert_eq!(pin(&db, "x").await.as_deref(), Some("gpt-5.5"));
+
+        // Blank / "default" / None unpin.
+        for v in [None, Some("".to_string()), Some(" default ".to_string())] {
+            set_run_model_pin_inner(&db, "x", Some("gpt-5.5".into())).await.unwrap();
+            assert_eq!(set_run_model_pin_inner(&db, "x", v).await.unwrap(), None);
+            assert_eq!(pin(&db, "x").await, None);
         }
+        assert!(set_run_model_pin_inner(&db, "missing", None).await.is_err());
+    }
 
-        set_run_engine_model_inner(&db, "idle", "claude", Some("claude-opus-4-6".into())).await.unwrap();
-        assert_eq!(row(&db, "idle").await, ("claude".into(), Some("claude-opus-4-6".into()), Some("/t.jsonl".into()), 1));
+    #[tokio::test]
+    async fn effective_model_is_the_pin_else_settings() {
+        let db = db().await;
+        let (engine, model, p) = effective_run_model(&db, "c").await.unwrap();
+        assert_eq!((engine.as_str(), model.as_deref(), p), ("claude", Some("claude-sonnet-4-6"), None));
+        // Empty Settings model → the engine's own default.
+        assert_eq!(effective_run_model(&db, "x").await.unwrap().1, None);
 
-        // Blank = the engine's global default.
-        set_run_engine_model_inner(&db, "idle", "codex", Some(" ".into())).await.unwrap();
-        assert_eq!(row(&db, "idle").await, ("codex".into(), None, None, 0));
+        set_run_model_pin_inner(&db, "c", Some("claude-opus-4-8".into())).await.unwrap();
+        assert_eq!(effective_run_model(&db, "c").await.unwrap().1.as_deref(), Some("claude-opus-4-8"));
 
-        // A model of the other engine, an unknown engine, or a running run is refused.
-        assert!(set_run_engine_model_inner(&db, "idle", "codex", Some("claude-opus-4-6".into())).await.is_err());
-        assert!(set_run_engine_model_inner(&db, "idle", "gemini", None).await.is_err());
-        assert!(set_run_engine_model_inner(&db, "busy", "codex", None).await.is_err());
-        assert_eq!(row(&db, "busy").await.0, "claude");
+        // A pin of another engine (left from before a handoff) is ignored.
+        sqlx::query("UPDATE runs SET model_pin = 'gpt-5.5' WHERE id = 'c'").execute(&db).await.unwrap();
+        assert_eq!(effective_run_model(&db, "c").await.unwrap().1.as_deref(), Some("claude-sonnet-4-6"));
     }
 }
 

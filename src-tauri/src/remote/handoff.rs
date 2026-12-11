@@ -95,10 +95,10 @@ async fn handle_handoff_run(ctx: &HandlerCtx, cmd: &CmdPayload) {
         .replace("{path}", &res.context_path);
     let payload = crate::commands::runs::StartRunPayload {
         run_id: new_run_id.clone(),
-        engine_override: Some(engine.to_string()),
+        // The engine is the handed-off run's own (the target); the model
+        // follows Settings for it.
         permission_mode_override: cmd.permission_mode.clone().filter(|s| !s.trim().is_empty()),
         prompt_override: Some(seed),
-        model_override: cmd.model.clone().filter(|s| !s.trim().is_empty()),
         images: Vec::new(),
         // The Controller asked (the desktop's budget confirm on the target engine).
         override_budget: cmd.override_budget == Some(true),

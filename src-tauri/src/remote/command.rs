@@ -23,13 +23,15 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 157] = [
+pub const ALLOW_LIST: [&str; 158] = [
     "respond_permission",
     "start_run",
     "request_history",
     "cancel_run",
     "send_chat_message",
     "set_run_meta",
+    // Pin / unpin a run's model (host feature `settings_driven_runs`).
+    "set_run_model_pin",
     "list_runs",
     "list_projects",
     "list_slash_commands",
@@ -573,20 +575,6 @@ pub fn link_action_permitted(action: &str, link_kind: &str, data: bool, slack: b
     target_ok && multi_run
 }
 
-/// The engines a remote session may be created with.
-pub const ENGINES: [&str; 2] = ["claude", "codex"];
-
-/// An optional engine from the wire: blank means "the project's default";
-/// anything but a known engine is malformed (it would make a run no engine
-/// can drive).
-pub fn engine_hint(raw: Option<&str>) -> Result<Option<String>, RejectReason> {
-    match raw.map(str::trim) {
-        None | Some("") => Ok(None),
-        Some(e) if ENGINES.contains(&e) => Ok(Some(e.to_string())),
-        Some(_) => Err(RejectReason::Malformed),
-    }
-}
-
 /// Whether `action` is in the frozen allow-list (AC-12).
 pub fn is_allowed_action(action: &str) -> bool {
     ALLOW_LIST.contains(&action)
@@ -1011,6 +999,7 @@ mod tests {
             "cancel_run",
             "send_chat_message",
             "set_run_meta",
+            "set_run_model_pin",
             "list_runs",
             "list_projects",
             "list_slash_commands",
@@ -1482,6 +1471,7 @@ mod tests {
             "cancel_run",
             "send_chat_message",
             "set_run_meta",
+            "set_run_model_pin",
         ] {
             assert!(!is_read_only_action(a), "{a} mutates run state");
         }

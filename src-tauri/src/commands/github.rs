@@ -18,11 +18,14 @@ pub struct RunRecord {
     pub ref_number: Option<i64>,
     pub status: String,
     pub engine: String,
-    /// Model the run executes with, resolved at start/resume (per-run override
-    /// else the engine default). `None` until the run has started, or when the
-    /// engine used its own default. Lets History/composer show the applied model.
+    /// Model the run executes with, resolved at every spawn (its pin, else the
+    /// Settings model for its engine). `None` until the run has started, or when
+    /// the engine used its own default. Lets History/composer show the applied model.
     #[serde(default)]
     pub model: Option<String>,
+    /// Model pinned on this run (`set_run_model_pin`); `None` = follows Settings.
+    #[serde(default)]
+    pub model_pin: Option<String>,
     pub input_path: Option<String>,
     pub output_path: Option<String>,
     pub session_id: Option<String>,
@@ -407,6 +410,7 @@ pub async fn fetch_issue_inner(
         status: "fetched".to_string(),
         engine,
         model: None,
+        model_pin: None,
         input_path: Some(file_path_str.clone()),
         output_path: Some(file_path_str),
         session_id: None,
@@ -813,6 +817,7 @@ pub async fn fetch_pr_inner(
         status: "fetched".to_string(),
         engine,
         model: None,
+        model_pin: None,
         input_path: Some(file_path_str.clone()),
         output_path: Some(file_path_str),
         session_id: None,
@@ -848,7 +853,7 @@ pub async fn refetch_run_inner(db: &Db, run_id: String) -> Result<RunRecord, Str
     use sqlx::Row;
 
     let row = sqlx::query(
-        "SELECT id, project_id, repo_id, type, ref_number, status, engine, model, input_path, output_path, session_id, claude_account_id, github_account_id, started_at, finished_at, created_at, last_activity_at, title, pinned, protected FROM runs WHERE id = ?",
+        "SELECT id, project_id, repo_id, type, ref_number, status, engine, model, model_pin, input_path, output_path, session_id, claude_account_id, github_account_id, started_at, finished_at, created_at, last_activity_at, title, pinned, protected FROM runs WHERE id = ?",
     )
     .bind(&run_id)
     .fetch_one(db)
@@ -980,6 +985,7 @@ pub async fn refetch_run_inner(db: &Db, run_id: String) -> Result<RunRecord, Str
         status: row.get("status"),
         engine: row.get("engine"),
         model: row.get("model"),
+        model_pin: row.get("model_pin"),
         input_path: Some(canonical_str),
         output_path,
         session_id: row.get("session_id"),
@@ -1070,7 +1076,7 @@ pub async fn list_runs(
     // reports as `last_activity_at`, so the list and the timestamp the UI prints
     // can never disagree.
     let rows = sqlx::query(
-        "SELECT r.id, r.project_id, r.repo_id, r.type, r.ref_number, r.status, r.engine, r.model, r.input_path, r.output_path, r.session_id, r.claude_account_id, r.started_at, r.finished_at, r.created_at, r.title, r.pinned, r.protected, r.role, r.conductor_run_id, r.ref_title, r.ref_author,
+        "SELECT r.id, r.project_id, r.repo_id, r.type, r.ref_number, r.status, r.engine, r.model, r.model_pin, r.input_path, r.output_path, r.session_id, r.claude_account_id, r.started_at, r.finished_at, r.created_at, r.title, r.pinned, r.protected, r.role, r.conductor_run_id, r.ref_title, r.ref_author,
                 COALESCE(r.last_activity_at, r.finished_at, r.started_at, r.created_at) AS last_activity_at,
                 (r.status != 'running' AND r.finished_at IS NOT NULL
                  AND (r.seen_at IS NULL OR r.seen_at < r.finished_at)) AS unread,
@@ -1094,6 +1100,7 @@ pub async fn list_runs(
         status: row.get("status"),
         engine: row.get("engine"),
         model: row.get("model"),
+        model_pin: row.get("model_pin"),
         input_path: row.get("input_path"),
         output_path: row.get("output_path"),
         session_id: row.get("session_id"),

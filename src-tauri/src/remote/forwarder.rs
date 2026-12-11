@@ -111,13 +111,15 @@ pub(crate) fn to_payload(ev: RemoteRunEvent) -> StreamPayload {
             engine,
             model,
             permission_mode,
+            model_pin,
         } => StreamPayload::RunMeta {
             run_id,
             engine,
             model,
             permission_mode,
-            // The bus carries composer selections only; the account is run state
-            // and rides the DB-backed `send_run_meta` push instead.
+            model_pin,
+            // The account is run state (display only) and rides the DB-backed
+            // `send_run_meta` push instead.
             claude_account_id: None,
         },
         RemoteRunEvent::PermissionResolved { run_id, request_id } => {
@@ -492,7 +494,8 @@ fn run_list_columns() -> String {
     format!(
         "SELECT r.id AS id, r.project_id AS project_id, p.name AS project_name,
                 r.title AS title, r.type AS run_type, r.ref_number AS ref_number,
-                r.status AS status, r.engine AS engine, r.created_at AS created_at,
+                r.status AS status, r.engine AS engine, r.model AS model,
+                r.model_pin AS model_pin, r.created_at AS created_at,
                 {ACTIVITY} AS updated_at, r.finished_at AS finished_at, r.pinned AS pinned,
                 r.seen_at AS seen_at, r.protected AS protected, r.role AS role,
                 r.conductor_run_id AS conductor_run_id,
@@ -530,6 +533,8 @@ fn run_info_from_row(r: &sqlx::sqlite::SqliteRow, live: &HashSet<String>, live_w
         ref_number,
         status,
         engine: r.get("engine"),
+        model: r.get("model"),
+        model_pin: r.get("model_pin"),
         created_at: r.get("created_at"),
         updated_at: r.get("updated_at"),
         finished_at: r.get("finished_at"),
@@ -614,10 +619,9 @@ pub async fn send_run_list(
     }
 }
 
-/// Seal + send the bound run's engine/model/permission-mode snapshot. Prefers the
-/// live in-memory selection (what the desktop composer last pushed); falls back to
-/// the run's persisted engine so a controller that pairs before the composer has
-/// pushed anything still lands on the correct engine (not a blank/default).
+/// Seal + send the bound run's engine / model / permission mode / model pin
+/// snapshot: the permission mode the desktop composer last pushed, the rest
+/// from the run and Settings.
 pub async fn send_run_meta(
     db: &Db,
     store: &crate::remote::RunMetaStore,
@@ -627,20 +631,15 @@ pub async fn send_run_meta(
     seq: &SeqCounter,
     bound_run_id: &str,
 ) {
-    let mut meta = store.get(bound_run_id).unwrap_or_default();
-    if meta.engine.as_deref().unwrap_or("").trim().is_empty() {
-        meta.engine = sqlx::query_scalar::<_, Option<String>>("SELECT engine FROM runs WHERE id = ?")
-            .bind(bound_run_id)
-            .fetch_optional(db)
-            .await
-            .ok()
-            .flatten()
-            .flatten();
-    }
-    // Which managed account the run executes with. Read from the run row rather
-    // than the meta store: the account is run state the desktop writes directly,
-    // not a composer selection the store caches. NULL becomes "" — the global
-    // ~/.claude — which the Controller must be able to tell from "not reported".
+    // Engine, the model the next spawn uses and the pin come from the run row
+    // + Settings; the permission mode is the composer selection the store caches.
+    let (engine, model, pin) = match crate::commands::runs::effective_run_model(db, bound_run_id).await {
+        Some((engine, model, pin)) => (Some(engine), model, Some(pin.unwrap_or_default())),
+        None => (None, None, None),
+    };
+    // The managed account the run last ran on (display only). NULL becomes ""
+    // — the global ~/.claude — which the Controller must be able to tell from
+    // "not reported".
     let claude_account_id = sqlx::query_scalar::<_, Option<String>>(
         "SELECT claude_account_id FROM runs WHERE id = ?",
     )
@@ -652,9 +651,10 @@ pub async fn send_run_meta(
 
     let payload = StreamPayload::RunMeta {
         run_id: bound_run_id.to_string(),
-        engine: meta.engine,
-        model: meta.model,
-        permission_mode: meta.permission_mode,
+        engine,
+        model,
+        permission_mode: store.permission_mode(bound_run_id),
+        model_pin: pin,
         claude_account_id,
     };
     if let Some(env) = seal_stream(session, room_id, &payload, seq.next()) {
@@ -863,15 +863,13 @@ pub async fn send_plan_usage_frame(
     }
 }
 
-/// The `plan_usage` frame for the run `bound_run_id`: the run's own account
+/// The `plan_usage` frame for the run `bound_run_id`: the default account
 /// (legacy fields), every managed account, and Codex — each with both windows.
 pub(crate) async fn plan_usage_payload(db: &Db, bound_run_id: &str, refreshing: bool) -> StreamPayload {
-    // Which account this run actually executes with (its snapshotted account,
-    // else the current default). Used to mark the row that matters right now.
-    let account_id = match crate::commands::claude_accounts::run_account_id(db, bound_run_id).await {
-        Some(id) => Some(id),
-        None => crate::commands::claude_accounts::default_account_id(db).await,
-    };
+    // Every run's next turn executes on the current default account (Settings),
+    // so that is the row that matters right now.
+    let _ = bound_run_id;
+    let account_id = crate::commands::claude_accounts::default_account_id(db).await;
     let claude_key = crate::commands::stats::claude_plan_usage_key(account_id.as_deref());
     let claude = crate::commands::stats::budget_status(db, &claude_key).await;
     let claude_windows = crate::commands::stats::plan_windows_status(db, &claude_key).await;
@@ -2162,6 +2160,8 @@ mod tests {
             ref_number: None,
             status: "fetched".into(),
             engine: "claude".into(),
+            model: None,
+            model_pin: None,
             created_at: "2026-01-01".into(),
             updated_at: None,
             finished_at: None,
