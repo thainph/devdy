@@ -116,6 +116,13 @@ class FakeRun {
     const seq = ++this.seq
     for (const l of this.listeners) l.events({ seq, events: [rec] })
   }
+  /** A `run:output` line, logged like the drain does: `[stderr]` / `[log:<level>]` per line. */
+  output(line, { isStderr = false, level } = {}) {
+    const tag = level && level !== 'error' ? `[log:${level}]` : isStderr ? '[stderr]' : null
+    if (tag) for (const l of line.split('\n')) this.unflushed.push(`${tag} ${l}`)
+    const seq = ++this.seq
+    for (const l of this.listeners) l.output({ line, is_stderr: isStderr, ...(level ? { level } : {}), seq })
+  }
   /** A line only the log gets (the resume marker). */
   logOnly(line) {
     this.unflushed.push(line)
@@ -416,4 +423,26 @@ test('a jump detaches; reading down to the end follows the live run again', asyn
   run.done()
   await settle()
   assert.deepEqual(comparable(t.entries.value), run.expected())
+})
+
+test('output lines show once whether they came live or from the log', async () => {
+  const run = new FakeRun()
+  run.live = true
+  run.emit(user('one'))
+  run.output('trace a\ntrace b', { level: 'info' })
+  run.output('warn: x\nwarn: y', { isStderr: true }) // a folded stderr flush
+  run.flush()
+  // Attached after those: they come from the log.
+  const t = open(run)
+  await settle()
+  assert.equal(t.gateState, 'open')
+  // These come live.
+  run.output('sidecar: boom', { isStderr: true, level: 'error' })
+  run.output('trace c', { level: 'info' })
+  run.emit(said('answer'))
+  run.output('⚠ Budget reached: 100% of the subscription plan limit.', { isStderr: true, level: 'error' })
+  run.done()
+  await settle()
+  assert.deepEqual(comparable(t.entries.value), run.expected())
+  assert.equal(t.entries.value.filter((e) => e.kind === 'error').length, 4)
 })

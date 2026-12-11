@@ -164,7 +164,7 @@ const showAccount = computed(() => new Set(store.items.map(i => i.account_id)).s
 function runStatus(item: MentionItem): string | null {
   const id = item.existing_run_id
   if (!id) return null
-  const liveStatus = windowRuns ? windowRuns.status(id) : live.get(id)?.status
+  const liveStatus = windowRuns ? windowRuns.status(id) : live.statusOf(id)
   return liveStatus ?? item.existing_run_status
 }
 function checkStatus(item: MentionItem) {

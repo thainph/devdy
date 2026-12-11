@@ -847,7 +847,7 @@ const composerModelLabel = computed(() =>
 )
 const contextRateLimit = computed(() => tMeta.value?.rateLimit ?? null)
 // Prefer the live session's status, fall back to the persisted run row.
-const currentStatus = computed(() => session.value?.status ?? currentRun.value?.status ?? 'idle')
+const currentStatus = computed(() => (currentRunId.value ? live.statusOf(currentRunId.value) : undefined) ?? currentRun.value?.status ?? 'idle')
 const currentSessionId = computed(() => tMeta.value?.sessionId || currentRun.value?.session_id || null)
 
 // A finished run on screen has been seen: the Host's read state clears its
@@ -889,9 +889,10 @@ const isConductor = computed(() => !!conductorStore.detail?.session)
 const conductorWorkers = computed(() =>
   (conductorStore.detail?.workers ?? []).map((w) => ({
     ...w,
-    // Prefer the live status (from run:activated/run:done events); fall back to
-    // the DB snapshot for workers liveRuns isn't tracking (e.g. already finished).
-    status: live.get(w.worker_id)?.status ?? w.status,
+    // Prefer the live status (from run:activated/run:done events, or the final
+    // one remembered once its light state was let go); fall back to the
+    // spawn-time snapshot only for workers liveRuns never saw.
+    status: live.statusOf(w.worker_id) ?? w.status,
   })),
 )
 // Bulk engine/model/account for every worker of this conductor (the worker
@@ -935,7 +936,7 @@ const conductorIdsWithRunningWorker = computed(() => {
   const ids = new Set<string>()
   for (const r of runsStore.runs) {
     if (!r.conductor_run_id) continue
-    const status = live.get(r.id)?.status ?? r.status
+    const status = live.statusOf(r.id) ?? r.status
     if (status === 'running') ids.add(r.conductor_run_id)
   }
   return ids

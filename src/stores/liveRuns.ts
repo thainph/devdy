@@ -3,6 +3,7 @@ import { reactive, computed } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
 import { localLineText } from '@/lib/runStream'
+import { TERMINAL_STATUSES, TerminalMemo, initialStatus, pruneDecision } from '@/lib/liveRunsPrune'
 import { useRunsStore } from './runs'
 import { useToolPermissionsStore } from './toolPermissions'
 
@@ -57,8 +58,6 @@ export interface RunAttention {
 }
 
 const SLASH_CACHE_KEY = 'devdy.slashCommands'
-
-const TERMINAL_STATUSES = new Set(['done', 'failed', 'cancelled'])
 
 // Built-in slash commands each engine ships with, used to seed the palette on
 // the very first session (before any `system.init` has been observed and
@@ -144,13 +143,34 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
     return sessions.get(runId)
   }
 
+  // Final statuses of runs whose light state was let go (`pruneSettled`).
+  const pruned = new TerminalMemo(500)
+
+  /**
+   * A run's live status: its light state's, else the final one remembered
+   * when that was let go. Undefined when unknown here — the caller falls back
+   * to its own copy (a run row, a conductor's worker list).
+   */
+  function statusOf(runId: string): string | undefined {
+    const s = sessions.get(runId)
+    if (s && s.status !== 'unknown') return s.status
+    return pruned.get(runId)
+  }
+
   function ensure(runId: string, projectId: string): LiveSession {
     let s = sessions.get(runId)
     if (!s) {
+      const runs = useRunsStore()
       s = reactive({
         runId,
         projectId,
-        status: 'running',
+        // Never `running` on a guess: a run not reported live starts as what
+        // is known of it (`reconcileRunning` settles an unknown one).
+        status: initialStatus({
+          active: activeRunIds.has(runId),
+          remembered: pruned.get(runId),
+          rowStatus: runs.runs.find((r) => r.id === runId)?.status ?? runs.runMeta.get(runId)?.status,
+        }),
         permissionQueue: [] as PermissionRequest[],
         allowedTools: [] as string[],
         deniedTools: [] as string[],
@@ -185,6 +205,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
   async function activate(runId: string, projectId: string) {
     activeRunIds.add(runId)
     finishedAt.delete(runId)
+    pruned.forget(runId)
     const s = ensure(runId, projectId)
     s.status = 'running'
     s.notifyDone = false
@@ -578,22 +599,29 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
 
   /**
    * Let go of runs nothing needs any more: finished a while ago, seen (no
-   * unread mark), no prompt waiting, no view showing them. Everything that
-   * reads their status falls back to the run row, which `run:done` updated.
-   * The grace keeps a just-finished run's status here while other stores
-   * (the conductor's worker list, the run list) catch up.
+   * unread mark), no prompt waiting, no view showing them (`pruneDecision`).
+   * Their final status is remembered (`statusOf`): some copies never learn
+   * it — a conductor's worker list keeps the spawn-time `running`.
    */
   function pruneSettled(now = Date.now()) {
     for (const [id, s] of [...sessions]) {
-      if (!TERMINAL_STATUSES.has(s.status) || s.notifyDone || s.permissionQueue.length) continue
-      if (activeRunIds.has(id) || viewerCount(id) > 0) continue
-      const at = finishedAt.get(id)
-      if (at === undefined) {
-        finishedAt.set(id, now)
-        continue
+      const decision = pruneDecision(
+        {
+          status: s.status,
+          notifyDone: s.notifyDone,
+          pending: s.permissionQueue.length,
+          active: activeRunIds.has(id),
+          viewers: viewerCount(id),
+          settledAt: finishedAt.get(id),
+        },
+        now,
+        SETTLED_KEEP_MS,
+      )
+      if (decision === 'mark') finishedAt.set(id, now)
+      else if (decision === 'prune') {
+        pruned.remember(id, s.status)
+        discard(id)
       }
-      if (now - at < SETTLED_KEEP_MS) continue
-      discard(id)
     }
   }
 
@@ -622,10 +650,12 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
   async function reconcileRunning() {
     pruneSettled()
     const running: string[] = []
+    const unknown: string[] = []
     sessions.forEach((s, id) => {
       if (s.status === 'running') running.push(id)
+      else if (s.status === 'unknown') unknown.push(id)
     })
-    if (!running.length) {
+    if (!running.length && !unknown.length) {
       staleRunning.clear()
       return
     }
@@ -635,6 +665,19 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
       live = new Set(await runsStore.listLiveRuns())
     } catch {
       return // backend unavailable — leave state alone
+    }
+    // Light state created without knowing whether the run is live: the
+    // backend says.
+    for (const id of unknown) {
+      const s = sessions.get(id)
+      if (!s || s.status !== 'unknown') continue
+      if (live.has(id)) {
+        activeRunIds.add(id)
+        s.status = 'running'
+      } else {
+        const dbStatus = runsStore.runs.find((r) => r.id === id)?.status ?? runsStore.runMeta.get(id)?.status
+        s.status = dbStatus && TERMINAL_STATUSES.has(dbStatus) ? dbStatus : 'done'
+      }
     }
     for (const id of [...staleRunning]) {
       if (!running.includes(id) || live.has(id)) staleRunning.delete(id)
@@ -669,6 +712,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
   return {
     sessions,
     get,
+    statusOf,
     setShown,
     viewerCount,
     ensure,
