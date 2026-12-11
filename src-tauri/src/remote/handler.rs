@@ -1096,6 +1096,8 @@ async fn handle_start_run(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
             content,
             images,
             override_budget: override_budget(cmd),
+            resume_permission_mode: permission_mode.clone(),
+            resume_model: model.clone(),
         };
         return match crate::commands::runs::send_user_message_inner(&ctx.app, &ctx.db, &ctx.registry, payload, true).await {
             Ok(()) => {
@@ -1266,6 +1268,8 @@ async fn handle_send_chat(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
         content,
         images,
         override_budget: override_budget(cmd),
+        resume_permission_mode: None,
+        resume_model: None,
     };
     match crate::commands::runs::send_user_message_inner(&ctx.app, &ctx.db, &ctx.registry, payload, true).await {
         Ok(()) => {

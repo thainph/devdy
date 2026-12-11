@@ -25,7 +25,6 @@ import { IS_MAC, registerMenuAction } from '@/lib/appMenu'
 import { invoke } from '@/lib/tauri'
 import { useScrollJumpDiag } from '@/composables/useScrollJumpDiag'
 import { useRunTranscript, TRANSCRIPT_PAGE_STEP } from '@/composables/useRunTranscript'
-import { deliverAfterTurn, isTurnEndedSend } from '@/lib/deliverAfterTurn'
 import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
@@ -3247,21 +3246,21 @@ async function handleSendFollowUp() {
     // A worker with no explicit pick keeps its own model (spawn pick or one set
     // from the worker panel), like a conductor follow-up does.
     const model = modelOverride.value || (currentRun.value?.conductor_run_id ? currentRun.value.model : null)
-    const resume = async () => {
+    const resumeWith = { permissionMode: permissionMode.value || undefined, model: model || undefined }
+    if (!wasRunning) {
       setLocalRunStatus(id, 'running')
       await live.activate(id, projectId.value)
-      await runsStore.resumeRun(id, permissionMode.value || undefined, model || undefined, override)
+      await runsStore.resumeRun(id, resumeWith.permissionMode, resumeWith.model, override)
     }
-    if (!wasRunning) await resume()
 
+    // A turn that ends under this send doesn't lose it: the backend resumes the
+    // run for it (with the same settings) once that turn is over.
     try {
-      await runsStore.sendUserMessage(id, prompt, images, override)
+      await runsStore.sendUserMessage(id, prompt, images, override, resumeWith)
     } catch (e) {
-      // Sent into a turn that was just ending: the run no longer takes input
-      // for it. The message is meant for this run, so deliver it with a resume
-      // as soon as that turn is over (never drop it).
-      if (!wasRunning || !isTurnEndedSend(e)) throw e
-      await deliverAfterTurn(resume, () => runsStore.sendUserMessage(id, prompt, images, override))
+      // Not written yet (the session isn't reading its input), but queued and
+      // delivered in order: the echo stays until its record comes in.
+      if (!String(e).startsWith('INPUT_QUEUED')) throw e
     }
     followUpInput.value = ''
   } catch (e) {

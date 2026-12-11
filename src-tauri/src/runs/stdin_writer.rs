@@ -19,6 +19,10 @@ use std::time::Duration;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 
+/// The error of a write still queued when its caller stopped waiting: it is
+/// delivered later, in order. Starts with a stable code callers match on.
+pub const INPUT_QUEUED: &str = "INPUT_QUEUED: The session is not reading its input right now. This message is queued and will be delivered in order once it does — don't send it again.";
+
 /// How long a caller waits for its line to be written before giving up waiting.
 pub const ACK_TIMEOUT: Duration = Duration::from_secs(30);
 /// A single write blocked this long raises the "not reading its input" notice.
@@ -120,18 +124,22 @@ impl SidecarInput {
     /// Queue `line` and wait (up to `ack_timeout`) until it has been written.
     /// On timeout the line stays queued and will still be delivered in order.
     pub async fn send(&self, line: String, ack_timeout: Duration) -> Result<(), String> {
+        let mut written = self.enqueue(line)?;
+        match tokio::time::timeout(ack_timeout, &mut written).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err("run is not accepting input".to_string()),
+            Err(_) => Err(INPUT_QUEUED.to_string()),
+        }
+    }
+
+    /// Queue `line`; the receiver resolves once it has been written (or the
+    /// write failed). Errors only if the input is already closed.
+    pub fn enqueue(&self, line: String) -> Result<oneshot::Receiver<Result<(), String>>, String> {
         let (ack, done) = oneshot::channel();
         self.tx
             .send(WriteReq { line, ack })
             .map_err(|_| "run is not accepting input".to_string())?;
-        match tokio::time::timeout(ack_timeout, done).await {
-            Ok(Ok(res)) => res,
-            Ok(Err(_)) => Err("run is not accepting input".to_string()),
-            Err(_) => Err(
-                "The session is not reading its input right now. This message is queued and will be delivered in order once it does — don't send it again."
-                    .to_string(),
-            ),
-        }
+        Ok(done)
     }
 }
 

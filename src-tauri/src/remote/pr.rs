@@ -538,6 +538,8 @@ async fn review_again(ctx: &HandlerCtx, cmd: &CmdPayload) -> PrResult {
         content: prompt,
         images: Vec::new(),
         override_budget: false,
+        resume_permission_mode: None,
+        resume_model: None,
     };
     crate::commands::runs::send_user_message_inner(&ctx.app, &ctx.db, &ctx.registry, payload, true)
         .await

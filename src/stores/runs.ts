@@ -396,14 +396,29 @@ export const useRunsStore = defineStore('runs', () => {
     })
   }
 
+  /**
+   * Send a follow-up to a live run. Should its turn end under the send, the
+   * backend resumes the run for it once that turn is over, with `resume`'s
+   * permission mode / model (default: the settings' mode, the run's model).
+   * Rejects with `INPUT_QUEUED…` when the session isn't reading its input yet:
+   * the message is still delivered, in order.
+   */
   async function sendUserMessage(
     run_id: string,
     content: string,
     images?: ImageAttachment[],
     override_budget?: boolean,
+    resume?: { permissionMode?: string; model?: string },
   ): Promise<void> {
     await invoke('send_user_message', {
-      payload: { run_id, content, images: images ?? [], override_budget: override_budget ?? false },
+      payload: {
+        run_id,
+        content,
+        images: images ?? [],
+        override_budget: override_budget ?? false,
+        resume_permission_mode: resume?.permissionMode ?? null,
+        resume_model: resume?.model ?? null,
+      },
     })
     touchRun(run_id)
   }

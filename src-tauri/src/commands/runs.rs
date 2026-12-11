@@ -1625,6 +1625,96 @@ pub struct SendUserMessagePayload {
     /// Proceed even when the global budget is exceeded (user confirmed).
     #[serde(default)]
     pub override_budget: bool,
+    /// Should the run's turn end under this send, it is resumed to take it
+    /// (see `send_user_message_inner`) with this permission mode / model;
+    /// None: the settings default / the run's own model.
+    #[serde(default)]
+    pub resume_permission_mode: Option<String>,
+    #[serde(default)]
+    pub resume_model: Option<String>,
+}
+
+/// A launch refused because the run is live, or another launch of it is under
+/// way: every such error starts with this (callers match the prefix).
+pub const RUN_ALREADY_ACTIVE: &str = "Run is already active";
+
+pub fn is_already_active(e: &str) -> bool {
+    e.starts_with(RUN_ALREADY_ACTIVE)
+}
+
+/// A follow-up whose run's turn ended under it, and could not be handed to the
+/// run once that turn was over (it didn't end in time, or the resume failed).
+pub const TURN_ENDED: &str = "TURN_ENDED: the turn just ended — send again";
+
+/// How long a follow-up waits for the turn that ended under it to be over.
+const TURN_END_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Where a prompt for a run can go right now.
+enum PromptTarget {
+    /// Live and taking input: its log tail and its input (the prompt is
+    /// already counted on it, under the registry lock — see `end_turn_input`).
+    Ready(Arc<TokioMutex<String>>, SidecarInput),
+    /// Live, but its turn is ending: it takes no input any more.
+    Ending,
+    NotLive,
+}
+
+async fn prompt_target(registry: &RunRegistry, run_id: &str) -> PromptTarget {
+    let reg = registry.lock().await;
+    match reg.get(run_id) {
+        None => PromptTarget::NotLive,
+        Some(h) => match &h.stdin {
+            Some(input) => {
+                input.note_prompt();
+                PromptTarget::Ready(h.log_buf.clone(), input.clone())
+            }
+            None => PromptTarget::Ending,
+        },
+    }
+}
+
+/// The input a follow-up for `run_id` goes to. A run that isn't live is an
+/// error, as before. One whose turn ends under the send — it is ending, or
+/// gone by the time it is looked at again — gets it all the same: once that
+/// turn is over (at most `wait`), `resume` takes the run up again (a resume
+/// that lost the race to another one is fine: that turn takes it).
+pub(crate) async fn prompt_input<F, Fut>(
+    registry: &RunRegistry,
+    run_id: &str,
+    wait: std::time::Duration,
+    mut resume: F,
+) -> Result<(Arc<TokioMutex<String>>, SidecarInput), String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    let mut was_live = false;
+    let mut resumed = false;
+    loop {
+        match prompt_target(registry, run_id).await {
+            PromptTarget::Ready(log_buf, input) => return Ok((log_buf, input)),
+            PromptTarget::NotLive if !was_live => return Err("run not active".to_string()),
+            _ if resumed => return Err(TURN_ENDED.to_string()),
+            _ => {
+                was_live = true;
+                // The turn ended under this send. Wait for it to be over...
+                let deadline = tokio::time::Instant::now() + wait;
+                while registry.lock().await.contains_key(run_id) {
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(TURN_ENDED.to_string());
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+                // ...then take the run up again for this message.
+                match resume().await {
+                    Ok(()) => {}
+                    Err(e) if is_already_active(&e) => {}
+                    Err(e) => return Err(format!("{TURN_ENDED} ({e})")),
+                }
+                resumed = true;
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -1688,33 +1778,55 @@ pub(crate) async fn send_user_message_inner(
         log_user_record(log_user_content(text, &payload.images))
     );
 
-    let log_buf = {
-        let reg = registry.lock().await;
-        let handle = reg
-            .get(&payload.run_id)
-            .ok_or_else(|| "run not active".to_string())?;
-        handle.log_buf.clone()
+    // Same for every caller (desktop, Remote Control, the Conductor): a turn
+    // that ends under this send doesn't drop the message — the run is
+    // resumed for it once that turn is over (see `prompt_input`).
+    let resume = || {
+        let (app, run_id) = (app.clone(), payload.run_id.clone());
+        let (mode, model, override_budget) =
+            (payload.resume_permission_mode.clone(), payload.resume_model.clone(), payload.override_budget);
+        async move {
+            use tauri::Manager;
+            // Unless told otherwise, it keeps its own model (like a conductor's
+            // follow-up to a worker).
+            let model = match model {
+                Some(m) => Some(m),
+                None => run_model(&app, &run_id).await,
+            };
+            resume_run_with(
+                app.clone(),
+                app.state::<Db>(),
+                app.state::<RunRegistry>(),
+                run_id,
+                mode,
+                model,
+                Some(override_budget),
+                stamp_activity,
+            )
+            .await
+        }
     };
-    write_run_prompt(
-        registry,
-        &payload.run_id,
-        &send_line,
-        "run does not accept follow-up input",
-    )
-    .await?;
-    {
-        // Logged and sent to the run's viewers as one of its stream events,
-        // stamped under the log lock (see `append_log_record`), so a viewer
-        // shows it once: live, or from the log it attached to.
-        use tauri::Emitter;
-        let mut buf = log_buf.lock().await;
-        buf.push_str(&log_line);
-        let batch = format!(
-            "{{\"seq\":{},\"events\":[{}]}}",
-            crate::runs::next_emit_seq(),
-            log_line.trim_end()
-        );
-        let _ = app.emit_str(&format!("run:events:{}", payload.run_id), batch);
+    let (log_buf, input) = prompt_input(registry, &payload.run_id, TURN_END_WAIT, resume).await?;
+    let mut written = input.enqueue(send_line)?;
+    // The user's record goes into the log and to the run's viewers once the
+    // prompt is written — also when that is only after this call stopped
+    // waiting for it (the session isn't reading its input yet).
+    let record = {
+        let (app, run_id, log_buf, log_line) = (app.clone(), payload.run_id.clone(), log_buf, log_line);
+        move || async move { log_user_turn(&app, &run_id, &log_buf, &log_line).await }
+    };
+    match tokio::time::timeout(crate::runs::stdin_writer::ACK_TIMEOUT, &mut written).await {
+        Ok(Ok(Ok(()))) => record().await,
+        Ok(Ok(Err(e))) => return Err(e),
+        Ok(Err(_)) => return Err("run is not accepting input".to_string()),
+        Err(_) => {
+            tauri::async_runtime::spawn(async move {
+                if let Ok(Ok(())) = written.await {
+                    record().await;
+                }
+            });
+            return Err(crate::runs::stdin_writer::INPUT_QUEUED.to_string());
+        }
     }
     // The turn is now the run's newest activity. Stamped here rather than only on
     // `run:done` so the History row moves the moment the user hits send, even for
@@ -1727,6 +1839,34 @@ pub(crate) async fn send_user_message_inner(
             .await;
     }
     Ok(())
+}
+
+/// Log a user's turn and send it to the run's viewers as one of its stream
+/// events, stamped under the log lock (see `append_log_record`), so a viewer
+/// shows it once: live, or from the log it attached to.
+async fn log_user_turn(app: &AppHandle, run_id: &str, log_buf: &Arc<TokioMutex<String>>, log_line: &str) {
+    use tauri::Emitter;
+    let mut buf = log_buf.lock().await;
+    buf.push_str(log_line);
+    let batch = format!(
+        "{{\"seq\":{},\"events\":[{}]}}",
+        crate::runs::next_emit_seq(),
+        log_line.trim_end()
+    );
+    let _ = app.emit_str(&format!("run:events:{}", run_id), batch);
+}
+
+/// The model a run last ran with (None: the engine default).
+async fn run_model(app: &AppHandle, run_id: &str) -> Option<String> {
+    use tauri::Manager;
+    sqlx::query_scalar::<_, Option<String>>("SELECT model FROM runs WHERE id = ?")
+        .bind(run_id)
+        .fetch_optional(app.state::<Db>().inner())
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+        .filter(|m| !m.is_empty())
 }
 
 #[tauri::command]
@@ -1860,20 +2000,7 @@ pub(crate) async fn write_run_stdin(
     line: &str,
     not_accepting: &str,
 ) -> Result<(), String> {
-    write_run_input(registry, run_id, line, not_accepting, false).await
-}
-
-/// [`write_run_stdin`] for a prompt (a turn's user message): counted on the
-/// input under the registry lock, where the drain decides whether a turn's
-/// end is the end of the process's work (see `drain_sidecar`). A run whose
-/// turn is ending has no input any more: the send fails, never vanishes.
-pub(crate) async fn write_run_prompt(
-    registry: &RunRegistry,
-    run_id: &str,
-    line: &str,
-    not_accepting: &str,
-) -> Result<(), String> {
-    write_run_input(registry, run_id, line, not_accepting, true).await
+    write_run_input(registry, run_id, line, not_accepting).await
 }
 
 async fn write_run_input(
@@ -1881,21 +2008,16 @@ async fn write_run_input(
     run_id: &str,
     line: &str,
     not_accepting: &str,
-    prompt: bool,
 ) -> Result<(), String> {
     let input = {
         let reg = registry.lock().await;
         let handle = reg
             .get(run_id)
             .ok_or_else(|| "run not active".to_string())?;
-        let input = handle
+        handle
             .stdin
             .clone()
-            .ok_or_else(|| not_accepting.to_string())?;
-        if prompt {
-            input.note_prompt();
-        }
-        input
+            .ok_or_else(|| not_accepting.to_string())?
     };
     input
         .send(line.to_string(), crate::runs::stdin_writer::ACK_TIMEOUT)
@@ -4894,7 +5016,7 @@ pub(crate) async fn resume_run_with(
     // per-run resource keyed by its id is set up (see `start_run_inner`).
     let claim = crate::runs::claim_run(registry.inner(), &run_id)
         .await
-        .ok_or_else(|| "Run already has an active subprocess".to_string())?;
+        .ok_or_else(|| format!("{RUN_ALREADY_ACTIVE} (another launch of it is under way)"))?;
 
     // A resumed top-level run is (or becomes) a conductor: re-inject its
     // `conductor` MCP server + framing on BOTH engines — neither the Claude SDK

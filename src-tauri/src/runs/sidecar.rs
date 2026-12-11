@@ -3074,6 +3074,7 @@ pub(crate) async fn insert_usage_from_result(
 #[cfg(test)]
 mod turn_end_input_tests {
     use super::{end_turn_input, prompts_settled};
+    use crate::commands::runs::{prompt_input, RUN_ALREADY_ACTIVE, TURN_ENDED};
     use crate::runs::stdin_writer::SidecarInput;
     use crate::runs::RunHandles;
     use std::sync::Arc;
@@ -3098,6 +3099,12 @@ mod turn_end_input_tests {
         SidecarInput::spawn(tokio::io::sink(), Box::new(|_| {}))
     }
 
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    async fn never_resume() -> Result<(), String> {
+        panic!("not resumed")
+    }
+
     #[test]
     fn a_turn_settles_with_at_most_its_own_prompt() {
         assert!(prompts_settled(0, 0), "a turn started without one (a wake)");
@@ -3118,9 +3125,8 @@ mod turn_end_input_tests {
         stdin.note_prompt(); // the turn's own prompt
         registry.lock().await.insert("r".into(), handles(Some(stdin)));
         // The follow-up lands before the drain reaches the turn's `result`.
-        crate::commands::runs::write_run_prompt(&registry, "r", "{\"type\":\"prompt\"}\n", "closed")
-            .await
-            .unwrap();
+        let (_, to) = prompt_input(&registry, "r", WAIT, never_resume).await.unwrap();
+        to.enqueue("{}\n".into()).unwrap();
         let mut reg = registry.lock().await;
         let h = reg.get_mut("r").unwrap();
         assert!(end_turn_input(h, true, 0).is_none(), "not kept warm");
@@ -3128,10 +3134,10 @@ mod turn_end_input_tests {
     }
 
     /// The same follow-up a moment later — once the drain decided to keep the
-    /// process warm: it fails loudly (the UI resumes and sends it again)
-    /// instead of reaching a process that is being parked.
+    /// process warm: it never reaches the process being parked; once that
+    /// turn is over the run is resumed for it and it goes to the new turn.
     #[tokio::test]
-    async fn a_prompt_after_the_turn_was_parked_fails_instead_of_vanishing() {
+    async fn a_prompt_after_the_turn_was_parked_goes_to_a_resumed_turn() {
         let registry = crate::runs::new_registry();
         let stdin = input();
         stdin.note_prompt();
@@ -3141,11 +3147,77 @@ mod turn_end_input_tests {
             end_turn_input(reg.get_mut("r").unwrap(), true, 0)
         };
         let held = held.expect("kept warm: nothing else was sent");
-        let err = crate::commands::runs::write_run_prompt(&registry, "r", "{}\n", "run does not accept follow-up input")
-            .await
-            .unwrap_err();
-        assert_eq!(err, "run does not accept follow-up input");
+        // The turn finishes (unregistered) a little later.
+        let reg2 = registry.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            reg2.lock().await.remove("r");
+        });
+        let resumed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let next = input();
+        let (reg3, count, next2) = (registry.clone(), resumed.clone(), next.clone());
+        let resume = move || {
+            let (reg, count, next) = (reg3.clone(), count.clone(), next2.clone());
+            async move {
+                assert!(!reg.lock().await.contains_key("r"), "only once that turn is over");
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                reg.lock().await.insert("r".into(), handles(Some(next)));
+                Ok(())
+            }
+        };
+        prompt_input(&registry, "r", WAIT, resume).await.unwrap();
+        assert_eq!(resumed.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(held.prompts(), 1, "nothing reached the parked process");
+        assert_eq!(next.prompts(), 1, "the resumed turn got it");
+    }
+
+    #[tokio::test]
+    async fn a_resume_that_lost_the_race_to_another_still_delivers() {
+        let registry = crate::runs::new_registry();
+        registry.lock().await.insert("r".into(), handles(None)); // ending
+        let reg2 = registry.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            reg2.lock().await.remove("r");
+        });
+        let other = input();
+        let (reg3, other2) = (registry.clone(), other.clone());
+        let resume = move || {
+            let (reg, other) = (reg3.clone(), other2.clone());
+            async move {
+                // Another resume (a conductor wake, the phone) got there first.
+                reg.lock().await.insert("r".into(), handles(Some(other)));
+                Err(format!("{RUN_ALREADY_ACTIVE} (another launch of it is under way)"))
+            }
+        };
+        prompt_input(&registry, "r", WAIT, resume).await.unwrap();
+        assert_eq!(other.prompts(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_does_not_end_in_time_or_a_run_not_live_fails_loudly() {
+        let registry = crate::runs::new_registry();
+        assert_eq!(
+            prompt_input(&registry, "r", WAIT, never_resume).await.err().unwrap(),
+            "run not active",
+            "not live at all: as before (the caller resumes it)",
+        );
+        registry.lock().await.insert("r".into(), handles(None));
+        let err = prompt_input(&registry, "r", std::time::Duration::from_millis(250), never_resume)
+            .await
+            .err()
+            .unwrap();
+        assert!(err.starts_with(TURN_ENDED), "{err}");
+        // A failed resume says so too.
+        let registry = crate::runs::new_registry();
+        registry.lock().await.insert("r".into(), handles(None));
+        let reg2 = registry.clone();
+        tokio::spawn(async move { reg2.lock().await.remove("r"); });
+        let err = prompt_input(&registry, "r", WAIT, || async { Err("BUDGET_EXCEEDED: no".to_string()) })
+            .await
+            .err()
+            .unwrap();
+        assert!(err.starts_with(TURN_ENDED) && err.contains("BUDGET_EXCEEDED"), "{err}");
     }
 
     #[tokio::test]

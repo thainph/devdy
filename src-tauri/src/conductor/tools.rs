@@ -993,6 +993,8 @@ async fn session_send(
             content: text,
             images: Vec::new(),
             override_budget: false,
+            resume_permission_mode: None,
+            resume_model: None,
         },
         false,
     )
@@ -1504,6 +1506,8 @@ the human your final summary.";
                 content: nudge.to_string(),
                 images: Vec::new(),
                 override_budget: false,
+                resume_permission_mode: None,
+                resume_model: None,
             },
             false,
         )
