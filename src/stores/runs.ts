@@ -34,6 +34,19 @@ export interface RunLogPage {
   revision: RunLogRevision
 }
 
+/**
+ * Where a viewer picks up a run's transcript (`attach_run_log`). Live: every
+ * `run:events` / `run:output` of the run stamped `seq` or lower is covered by
+ * `page` (the run's own log up to byte `end`); apply only later ones. Not live:
+ * the run is finished — read it from disk, no live event follows.
+ */
+export type RunAttach =
+  | { live: true; seq: number; end: number; page: RunLogPage }
+  | { live: false; seq: null; end: null; page: null }
+
+/** Level of a line written to a run's log by `append_run_log_line`. */
+export type RunLogLineLevel = 'error' | 'warn' | 'info' | 'debug'
+
 /** True when two fingerprints describe the same bytes, so a re-read is pointless. */
 export function sameRunLogRevision(
   a: RunLogRevision | null,
@@ -475,6 +488,24 @@ export const useRunsStore = defineStore('runs', () => {
     return invoke<RunLogPage>('get_run_log_page', { runId: run_id, before, limit })
   }
 
+  /**
+   * Start following a run on screen: the backend flushes what the run has
+   * emitted and persisted so far and returns where the live stream continues
+   * (see `RunAttach`). Listen to the run's events BEFORE calling this.
+   */
+  async function attachRunLog(run_id: string, limit?: number): Promise<RunAttach> {
+    return invoke<RunAttach>('attach_run_log', { runId: run_id, limit })
+  }
+
+  /**
+   * Write a line only the UI produced (a failed permission answer, a failed
+   * send) to the run's log, in order with its stream, so reopening the run or a
+   * resume has it too. `error` reads back as an error entry.
+   */
+  async function appendRunLogLine(run_id: string, level: RunLogLineLevel, text: string): Promise<void> {
+    await invoke('append_run_log_line', { runId: run_id, level, text })
+  }
+
   // Absolute path of the log file backing a run/session (`.devdy/runs/<id>.log`
   // or the mirrored Claude/Codex transcript). Null when no log file exists yet.
   async function getRunLogPath(run_id: string): Promise<string | null> {
@@ -671,7 +702,7 @@ export const useRunsStore = defineStore('runs', () => {
     runs, loading, loadedProjectId, runMeta, orderStale,
     fetchRuns, sortRuns, refreshMeta, ensureConductorMeta, fetchIssue, fetchPr,
     startRun, rerunRun, refetchRun, cancelRun, resumeRun,
-    getRunLog, getRunLogRevision, getRunLogPage, getRunLogForward, getRunLogPath, getRunToolRecords, getRunBashRecords, getRunToolResult, getRunUserRecords, readRunInput,
+    getRunLog, getRunLogRevision, getRunLogPage, getRunLogForward, attachRunLog, appendRunLogLine, getRunLogPath, getRunToolRecords, getRunBashRecords, getRunToolResult, getRunUserRecords, readRunInput,
     respondPermission, listPendingPermissions, listLiveRuns, sendUserMessage, endRunInput,
     listProjectFiles, readProjectFile, writeProjectFile, listDir,
     createDir, createFile, renameEntry, deleteEntry, copyEntry, moveEntry, importExternalEntries,

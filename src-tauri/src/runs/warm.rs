@@ -571,6 +571,7 @@ mod tests {
                 broker_run: None,
                 ssh_access: None,
                 proc: None,
+                ctl: None,
             };
             let (go, go_rx) = oneshot::channel();
             assert!(reply.send(Lent { handles, go }).is_ok());

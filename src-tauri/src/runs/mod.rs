@@ -67,6 +67,67 @@ pub struct RunHandles {
     /// listed as a leftover until it exits or the user stops it.
     #[allow(dead_code)]
     pub proc: Option<crate::procs::ProcGuard>,
+    /// Requests to the run's drain (see [`RunCtl`]), answered between two
+    /// lines. Kept across warm turns with the rest of the handles, so it keeps
+    /// reaching the same drain. None only where no drain reads it (tests).
+    pub ctl: Option<RunCtlTx>,
+}
+
+/// Sent to a live run's drain.
+pub enum RunCtl {
+    /// Emit everything queued for the webview, persist the log, and report how
+    /// far both got (see [`SyncPoint`]).
+    Sync(oneshot::Sender<Result<SyncPoint, String>>),
+}
+
+/// Where a run's transcript stood at a sync: every `run:events` / `run:output`
+/// of the run stamped `seq` or lower is in the log at `path` before byte `end`,
+/// and nothing stamped higher is. (Partial deltas are emitted but never logged.)
+#[derive(Debug, Clone, PartialEq)]
+pub struct SyncPoint {
+    pub seq: u64,
+    pub end: u64,
+    pub path: std::path::PathBuf,
+}
+
+pub type RunCtlTx = tokio::sync::mpsc::UnboundedSender<RunCtl>;
+pub type RunCtlRx = tokio::sync::mpsc::UnboundedReceiver<RunCtl>;
+
+/// A run's control channel: the sender goes into its `RunHandles`, the
+/// receiver to its drain.
+pub fn control_channel() -> (RunCtlTx, RunCtlRx) {
+    tokio::sync::mpsc::unbounded_channel()
+}
+
+/// One app-wide stamp for every transcript emit (`run:events`, `run:output`),
+/// so a viewer can tell what it got live from what a log read already covers.
+static EMIT_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Stamp the next transcript emit.
+pub fn next_emit_seq() -> u64 {
+    EMIT_SEQ.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+/// The latest stamp handed out (by any run).
+pub fn last_emit_seq() -> u64 {
+    EMIT_SEQ.load(Ordering::SeqCst)
+}
+
+/// Where a line for a run's log goes: the live run's pending tail (its drain
+/// writes it in order), or — with the launch claim held, so no turn can start
+/// and rewrite the file meanwhile — straight onto the file.
+pub enum LogSink {
+    Live(Arc<Mutex<String>>),
+    Idle(RunClaim),
+}
+
+/// [`LogSink`] for `run_id`, or None while a launch of it is under way.
+pub async fn log_sink(registry: &RunRegistry, run_id: &str) -> Option<LogSink> {
+    let reg = registry.lock().await;
+    if let Some(h) = reg.get(run_id) {
+        return Some(LogSink::Live(h.log_buf.clone()));
+    }
+    claim_unless_live(&reg, run_id).map(LogSink::Idle)
 }
 
 pub type RunRegistry = Arc<Mutex<HashMap<String, RunHandles>>>;
@@ -304,6 +365,7 @@ mod generation_tests {
             broker_run: None,
             ssh_access: None,
             proc: None,
+            ctl: None,
         }
     }
 

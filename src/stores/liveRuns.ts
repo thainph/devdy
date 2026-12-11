@@ -14,6 +14,7 @@ import {
   type ImageAttachment,
 } from '@/lib/streamEvents'
 import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
+import { eventsOfBatch, localLineText } from '@/lib/runStream'
 import { useRunsStore } from './runs'
 import { useToolPermissionsStore } from './toolPermissions'
 
@@ -204,8 +205,9 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
   // (see `scanNewEntries`), so a flush only looks at what it appended.
   const scannedUpTo = new Map<string, number>()
   // Runs holding lines this store added itself (budget notice, a failed
-  // permission answer, RunView's failure output): they never reach the on-disk
-  // log, so such a session's transcript is never dropped (`dropEntries`).
+  // permission answer, RunView's failure output). These are written to the
+  // on-disk log too, but only once their (fire-and-forget) write lands, so
+  // such a session's transcript is still never dropped (`dropEntries`).
   const localLineRuns = new Set<string>()
 
   // ── Store-wide flush scheduler ──────────────────────────────────────────
@@ -565,8 +567,9 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
     }
     const scheduleFlush = () => scheduleRunFlush(runId, flushEvents)
 
+    // Transcript events carry a `seq` (see `attach_run_log`); not used here yet.
     fns.push(
-      await listen<{ run_id: string; line: string; is_stderr: boolean; level?: string }>(
+      await listen<{ run_id: string; line: string; is_stderr: boolean; level?: string; seq?: number }>(
         `run:output:${runId}`,
         (event) => {
           // A superseded call (see `owns`) must not buffer — nor claim the
@@ -579,12 +582,12 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
       ),
     )
 
-    // The backend coalesces a run's stream events (~40ms) into one array.
+    // The backend coalesces a run's stream events (~40ms) into one batch.
     fns.push(
-      await listen<unknown[]>(`run:events:${runId}`, (event) => {
+      await listen<unknown>(`run:events:${runId}`, (event) => {
         if (!owns()) return
-        const batch = event.payload
-        if (!Array.isArray(batch) || !batch.length) return
+        const batch = eventsOfBatch(event.payload)
+        if (!batch.length) return
         for (const payload of batch) eventBuffer.push(payload)
         scheduleFlush()
       }),
@@ -635,14 +638,11 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
         (event) => {
           if (!owns()) return
           // A turn just tipped the global budget over; the backend will refuse
-          // the next turn.
+          // the next turn. It has logged this same notice in place.
           flushEvents() // keep the notice after the transcript that preceded it
           const pct = event.payload.percent
           const what = event.payload.source === 'plan' ? 'subscription plan' : 'token budget'
-          const line = `⚠ Budget reached: ${pct}% of the ${what} limit. New turns are blocked (override per turn to continue).`
-          pushOutputLine(s, line, true)
-          localLineRuns.add(runId)
-          if (s.hasStreamEvents) s.entries.push({ kind: 'error', text: line })
+          showLocalLine(s, `⚠ Budget reached: ${pct}% of the ${what} limit. New turns are blocked (override per turn to continue).`)
         },
       ),
     )
@@ -825,12 +825,10 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
     } catch (e) {
       const s = sessions.get(runId)
       if (s && !s.permissionQueue.some((p) => p.request_id === req.request_id)) s.permissionQueue.push(req)
-      const line = `⚠ Couldn't send the permission answer for ${req.tool_name}: ${String(e)}. The request is still open — answer it again to retry, or stop the session.`
-      if (s) {
-        pushOutputLine(s, line, true)
-        localLineRuns.add(runId)
-        if (s.hasStreamEvents) s.entries.push({ kind: 'error', text: line })
-      }
+      addLocalLine(
+        runId,
+        `⚠ Couldn't send the permission answer for ${req.tool_name}: ${String(e)}. The request is still open — answer it again to retry, or stop the session.`,
+      )
       return false
     } finally {
       respondingIds.delete(req.request_id)
@@ -941,15 +939,29 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
   }
 
   /**
-   * Append a line to a run's raw output view, honouring the cap. Callers outside
-   * the store (RunView's failure paths) must use this rather than pushing to
-   * `outputLines` directly, so the cap has no back door.
+   * Show a line the UI produced on its own as an error in the run: in the raw
+   * output view (honouring its cap) and in the transcript, exactly as it reads
+   * back from the run's log.
    */
-  function appendOutput(runId: string, text: string, isStderr = true) {
+  function showLocalLine(s: LiveSession, text: string) {
+    const line = localLineText(text)
+    pushOutputLine(s, line, true)
+    localLineRuns.add(s.runId)
+    if (s.hasStreamEvents) s.entries.push({ kind: 'error', text: line })
+  }
+
+  /**
+   * A line the UI produced on its own (a failed permission answer, RunView's
+   * failure paths): shown in the run, and written to its log so a later reader
+   * or a resume has it too. Callers outside the store must use this rather
+   * than pushing to `outputLines` directly, so the cap has no back door.
+   */
+  function addLocalLine(runId: string, text: string) {
     const s = sessions.get(runId)
-    if (!s) return
-    pushOutputLine(s, text, isStderr)
-    localLineRuns.add(runId)
+    if (s) showLocalLine(s, text)
+    useRunsStore()
+      .appendRunLogLine(runId, 'error', localLineText(text))
+      .catch((e) => console.warn('[liveRuns] could not log a local line', e))
   }
 
   /** Clear the "run finished" notification once the user has viewed the run. */
@@ -1086,7 +1098,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
     onPermissionReminder,
     onAnyDone,
     markSeen,
-    appendOutput,
+    addLocalLine,
     discard,
     runningIds,
     reconcileRunning,

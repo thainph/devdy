@@ -549,6 +549,15 @@ impl LogFlusher {
         }
     }
 
+    /// Bytes of the file that hold everything handed to `flush` so far, or an
+    /// error while some of it isn't on disk yet.
+    fn synced_end(&self) -> Result<u64, String> {
+        if self.fresh || self.torn || !self.pending.is_empty() {
+            return Err("log not fully written".to_string());
+        }
+        Ok(self.base + self.written)
+    }
+
     fn replace(&self, bytes: &[u8]) -> std::io::Result<()> {
         let name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let tmp = self.path.with_file_name(format!(".{name}.flush-tmp"));
@@ -565,12 +574,22 @@ impl LogFlusher {
 /// moved into the blocking task and back; if that task panics, that chunk is
 /// lost and a fresh flusher appends the rest, rather than taking the drain
 /// loop down or silently letting `log_buf` grow for the rest of the run.
-async fn flush_log_off_thread(slot: &mut Option<LogFlusher>, log_buf: &Arc<TokioMutex<String>>) {
-    let Some(mut flusher) = slot.take() else { return };
-    let chunk = std::mem::take(&mut *log_buf.lock().await);
+///
+/// Returns the latest emit stamp as of taking the chunk, read under the
+/// buffer's lock: a writer outside the drain that logs and emits under that
+/// lock (see `input_stall_hook`) is then on both sides of it or on neither.
+async fn flush_log_off_thread(slot: &mut Option<LogFlusher>, log_buf: &Arc<TokioMutex<String>>) -> u64 {
+    let (chunk, seq) = {
+        let mut buf = log_buf.lock().await;
+        (std::mem::take(&mut *buf), crate::runs::last_emit_seq())
+    };
+    let Some(mut flusher) = slot.take() else {
+        // Only after a panicked flush; the chunk is lost with it.
+        return seq;
+    };
     if chunk.is_empty() && flusher.pending.is_empty() && !flusher.fresh && !flusher.torn {
         *slot = Some(flusher);
-        return;
+        return seq;
     }
     let path = flusher.path.clone();
     *slot = Some(
@@ -581,10 +600,31 @@ async fn flush_log_off_thread(slot: &mut Option<LogFlusher>, log_buf: &Arc<Tokio
         .await
         .unwrap_or_else(|_| LogFlusher::new(path, true)),
     );
+    seq
+}
+
+/// Bring the log on disk up to date with what the webview was sent, and say
+/// where both stand (see [`crate::runs::SyncPoint`]). Everything the drain
+/// emitted was appended to `log_buf` before it was queued, so emitting the
+/// queue and then persisting `log_buf` covers it all. Fails while the log
+/// can't be written (a retry may succeed).
+async fn sync_point(
+    events: &mut EventBatch,
+    app: &impl TranscriptEmitter,
+    run_id: &str,
+    slot: &mut Option<LogFlusher>,
+    log_buf: &Arc<TokioMutex<String>>,
+) -> Result<crate::runs::SyncPoint, String> {
+    events.flush(app, run_id);
+    let seq = flush_log_off_thread(slot, log_buf).await;
+    match slot.as_ref() {
+        Some(f) => f.synced_end().map(|end| crate::runs::SyncPoint { seq, end, path: f.path.clone() }),
+        None => Err("log flush failed".to_string()),
+    }
 }
 
 /// Whether the file's last byte is a newline (false when unreadable).
-fn ends_with_newline(path: &Path) -> bool {
+pub(crate) fn ends_with_newline(path: &Path) -> bool {
     use std::io::{Read, Seek, SeekFrom};
     let mut last = [0u8; 1];
     std::fs::File::open(path)
@@ -671,27 +711,56 @@ impl EventBatch {
     }
 
     /// Emit whatever is buffered (no-op when empty) and disarm the window.
-    fn flush(&mut self, app: &AppHandle, run_id: &str) {
+    fn flush(&mut self, out: &impl TranscriptEmitter, run_id: &str) {
         self.deadline = None;
         if self.queued == 0 {
             return;
         }
         self.queued = 0;
-        let output = format!("run:output:{}", run_id);
         for item in self.queue.drain(..) {
             match item {
                 Batched::Events(lines) => {
-                    let _ = app.emit_str(&format!("run:events:{}", run_id), json_array(&lines));
+                    out.emit_events(run_id, events_payload(crate::runs::next_emit_seq(), &lines));
                 }
                 Batched::Output(payload) => {
-                    let _ = app.emit(&output, payload);
+                    out.emit_output(run_id, with_seq(payload, crate::runs::next_emit_seq()));
                 }
             }
         }
         for payload in stderr_payloads(run_id, std::mem::take(&mut self.stderr)) {
-            let _ = app.emit(&output, payload);
+            out.emit_output(run_id, with_seq(payload, crate::runs::next_emit_seq()));
         }
     }
+}
+
+/// Where a run's batched transcript emits go: the webview, or a recorder in tests.
+trait TranscriptEmitter {
+    /// `run:events:<run_id>`, an already serialized payload.
+    fn emit_events(&self, run_id: &str, payload: String);
+    /// `run:output:<run_id>`.
+    fn emit_output(&self, run_id: &str, payload: Value);
+}
+
+impl TranscriptEmitter for AppHandle {
+    fn emit_events(&self, run_id: &str, payload: String) {
+        let _ = self.emit_str(&format!("run:events:{}", run_id), payload);
+    }
+    fn emit_output(&self, run_id: &str, payload: Value) {
+        let _ = self.emit(&format!("run:output:{}", run_id), payload);
+    }
+}
+
+/// A `run:events` payload: `{"seq":n,"events":[…]}`, the events kept verbatim.
+fn events_payload(seq: u64, lines: &[String]) -> String {
+    format!("{{\"seq\":{},\"events\":{}}}", seq, json_array(lines))
+}
+
+/// A `run:output` payload stamped with its `seq`.
+fn with_seq(mut payload: Value, seq: u64) -> Value {
+    if let Some(o) = payload.as_object_mut() {
+        o.insert("seq".to_string(), Value::from(seq));
+    }
+    payload
 }
 
 /// `[a,b,…]` from JSON texts — the same array `serde_json` would write for
@@ -768,6 +837,8 @@ pub async fn drain_sidecar(
     // This spawn's `RunHandles::generation`: the drain only ever touches its own
     // handles, never those of a newer turn of the same run.
     mut generation: u64,
+    // The receiving end of `RunHandles::ctl` (see `runs::RunCtl`).
+    mut ctl_rx: crate::runs::RunCtlRx,
 ) {
     // Raw bytes, decoded lossily per line: one invalid UTF-8 byte must not read
     // as EOF and end the run.
@@ -778,6 +849,9 @@ pub async fn drain_sidecar(
     // stderr reached EOF (or failed): stop polling it, or `select!` would spin
     // on its instant `None` until stdout closes.
     let mut stderr_done = false;
+    // Every `RunHandles::ctl` sender is gone (the handles were dropped): stop
+    // polling the channel, as for stderr.
+    let mut ctl_done = false;
     // The sidecar's process group, kept here: cancel/resume replace the
     // registry entry, but the notices below are about THIS spawn.
     let pgid = crate::runs::own_handles(&mut *registry.lock().await, &run_id, generation)
@@ -894,7 +968,10 @@ pub async fn drain_sidecar(
         }
         let _ = app.emit(
             &format!("run:output:{}", run_id),
-            serde_json::json!({ "run_id": run_id, "line": msg, "is_stderr": is_err, "level": level }),
+            serde_json::json!({
+                "run_id": run_id, "line": msg, "is_stderr": is_err, "level": level,
+                "seq": crate::runs::next_emit_seq(),
+            }),
         );
     }
 
@@ -1067,6 +1144,13 @@ pub async fn drain_sidecar(
                 _ = flush_tick.tick() => {
                     flush_log_off_thread(&mut log_file, &log_buf).await;
                 }
+                ctl = ctl_rx.recv(), if !ctl_done => match ctl {
+                    Some(crate::runs::RunCtl::Sync(reply)) => {
+                        let point = sync_point(&mut events, &app, &run_id, &mut log_file, &log_buf).await;
+                        let _ = reply.send(point);
+                    }
+                    None => ctl_done = true,
+                },
                 // Watchdog: surface long waits (notices only), and detect the one
                 // definitive hang the drain can see itself — the sidecar process has
                 // exited but stdout never reached EOF (an orphan still holds the pipe).
@@ -1544,6 +1628,9 @@ pub async fn drain_sidecar(
                                             crate::commands::stats::budget_status_for(&db_pool, &engine, claude_account_id.as_deref()).await
                                         {
                                             if status.is_over {
+                                                // The notice the UI shows for it, logged
+                                                // in place so a later read has it too.
+                                                append_log(&log_buf, &format!("[stderr] {}\n", budget_notice(&status.source, status.percent))).await;
                                                 events.flush(&app, &run_id);
                                                 let _ = app.emit(
                                                     &format!("run:budget_exceeded:{}", run_id),
@@ -1709,6 +1796,15 @@ pub async fn drain_sidecar(
         // stalls input, cancels or permission answers of every other run.
         let gate = crate::runs::handover_gate().lock().await;
         let (turn_end, kept) = crate::runs::take_turn(&mut *registry.lock().await, &run_id, generation);
+        // Unregistered: nothing can find this turn's log buffer any more. Persist
+        // what reached it since the final flush (a follow-up or a line appended
+        // meanwhile), and answer the syncs that came in after the loop stopped
+        // polling for them — the run is still live until its `run:done` below.
+        flush_log_off_thread(&mut log_file, &log_buf).await;
+        while let Ok(crate::runs::RunCtl::Sync(reply)) = ctl_rx.try_recv() {
+            let point = sync_point(&mut events, &app, &run_id, &mut log_file, &log_buf).await;
+            let _ = reply.send(point);
+        }
         // Only a warm end keeps the handles; any other end drops them here, as
         // before. A kept process is parked right away — under the gate, before
         // the status write — so a follow-up that sees this turn finished finds it.
@@ -1718,7 +1814,7 @@ pub async fn drain_sidecar(
                 // in the background must not keep reaching the broker as this
                 // run. A borrower registers it again for the next turn.
                 drop(handles.broker_run.take());
-                let (ctl_tx, ctl_rx) = tokio::sync::mpsc::unbounded_channel();
+                let (ctl_tx, warm_ctl_rx) = tokio::sync::mpsc::unbounded_channel();
                 let token = crate::runs::warm::park(
                     &run_id,
                     crate::runs::warm::ParkInfo {
@@ -1728,7 +1824,7 @@ pub async fn drain_sidecar(
                         ctl: ctl_tx,
                     },
                 );
-                Some((handles, token, ctl_rx))
+                Some((handles, token, warm_ctl_rx))
             }
             (kept, _) => {
                 drop(kept);
@@ -1808,7 +1904,7 @@ pub async fn drain_sidecar(
         // The turn is over and reported. A warm process now waits for a follow-up
         // (a resume with the same config borrows it back for a new turn) and
         // otherwise ends silently: its exit is not a turn event.
-        let Some((handles, token, ctl_rx)) = parked else {
+        let Some((handles, token, warm_ctl_rx)) = parked else {
             return;
         };
         let next = park_warm(
@@ -1817,7 +1913,7 @@ pub async fn drain_sidecar(
             &run_id,
             handles,
             token,
-            ctl_rx,
+            warm_ctl_rx,
             stdout_reader.as_mut().expect("stdout open"),
             &mut stdout_buf,
             stderr_reader.as_mut().expect("stderr open"),
@@ -1847,6 +1943,13 @@ fn calls_project_write_tool(v: &Value) -> bool {
                     )
             })
         })
+}
+
+/// The transcript line for a turn that tipped the global budget over — the
+/// same text the desktop shows when `run:budget_exceeded` arrives.
+fn budget_notice(source: &str, percent: i64) -> String {
+    let what = if source == "plan" { "subscription plan" } else { "token budget" };
+    format!("⚠ Budget reached: {percent}% of the {what} limit. New turns are blocked (override per turn to continue).")
 }
 
 /// Persist a sidecar's structured `/usage` snapshot (`_devdy_usage`): real plan
@@ -2876,8 +2979,13 @@ pub(crate) async fn insert_usage_from_result(
 
 #[cfg(test)]
 mod log_flusher_tests {
-    use super::{calls_project_write_tool, ends_with_newline, LogFlusher};
-    use serde_json::json;
+    use super::{
+        budget_notice, calls_project_write_tool, ends_with_newline, events_payload, flush_log_off_thread,
+        sync_point, with_seq, EventBatch, LogFlusher, TranscriptEmitter,
+    };
+    use serde_json::{json, Value};
+    use std::sync::{Arc, Mutex as StdMutex};
+    use tokio::sync::Mutex as TokioMutex;
 
     fn tmp(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("devdy-log-flush-{}", uuid::Uuid::new_v4().simple()));
@@ -2971,6 +3079,139 @@ mod log_flusher_tests {
         LogFlusher::new(e.clone(), true);
         assert_eq!(std::fs::read_to_string(&e).unwrap(), "");
         assert!(!ends_with_newline(&tmp("missing.log")));
+    }
+
+    /// What the webview got: each emit's stamp and the lines it carries
+    /// (stream events verbatim, output lines by text).
+    #[derive(Default)]
+    struct Recorder(StdMutex<Vec<(u64, Vec<String>)>>);
+
+    impl TranscriptEmitter for Recorder {
+        fn emit_events(&self, _run_id: &str, payload: String) {
+            let v: Value = serde_json::from_str(&payload).unwrap();
+            let events = v["events"].as_array().unwrap().iter().map(|e| e.to_string()).collect();
+            self.0.lock().unwrap().push((v["seq"].as_u64().unwrap(), events));
+        }
+        fn emit_output(&self, _run_id: &str, payload: Value) {
+            let line = payload["line"].as_str().unwrap().to_string();
+            self.0.lock().unwrap().push((payload["seq"].as_u64().unwrap(), vec![line]));
+        }
+    }
+
+    #[test]
+    fn transcript_emits_carry_their_seq() {
+        let lines = vec![r#"{"type":"assistant","n":1.50}"#.to_string(), r#"{"type":"result"}"#.to_string()];
+        let payload = events_payload(42, &lines);
+        assert_eq!(payload, r#"{"seq":42,"events":[{"type":"assistant","n":1.50},{"type":"result"}]}"#);
+        let v: Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(v, json!({ "seq": 42, "events": [{ "type": "assistant", "n": 1.5 }, { "type": "result" }] }));
+
+        let out = with_seq(json!({ "run_id": "r", "line": "x", "is_stderr": false, "level": "info" }), 43);
+        assert_eq!(out, json!({ "run_id": "r", "line": "x", "is_stderr": false, "level": "info", "seq": 43 }));
+
+        // A flush stamps each emit in order, stream events and output lines alike.
+        let rec = Recorder::default();
+        let mut batch = EventBatch::new();
+        batch.push(r#"{"type":"a"}"#.to_string());
+        batch.push(r#"{"type":"b"}"#.to_string());
+        batch.push_output(json!({ "run_id": "r", "line": "log", "is_stderr": false }));
+        batch.push(r#"{"type":"c"}"#.to_string());
+        batch.push_stderr("err".to_string());
+        batch.flush(&rec, "r");
+        let got = rec.0.lock().unwrap().clone();
+        assert_eq!(got.len(), 4);
+        assert_eq!(got[0].1, vec![r#"{"type":"a"}"#, r#"{"type":"b"}"#]);
+        assert_eq!(got[3].1, vec!["err"]);
+        assert!(got.windows(2).all(|w| w[0].0 < w[1].0), "stamps increase: {got:?}");
+    }
+
+    /// After a sync, every line the webview got stamped `seq` or lower is in
+    /// the log before `end`, and every one stamped higher is not.
+    #[tokio::test]
+    async fn a_sync_puts_everything_emitted_so_far_on_disk_before_end() {
+        let p = tmp("sync.log");
+        std::fs::write(&p, "{\"type\":\"user\",\"turn\":1}\n").unwrap();
+        let mut slot = Some(LogFlusher::new(p.clone(), true));
+        let log_buf = Arc::new(TokioMutex::new(String::new()));
+        let rec = Recorder::default();
+        let mut batch = EventBatch::new();
+        // As the drain does: logged first, then queued. Partial deltas are
+        // queued only.
+        async fn line(buf: &Arc<TokioMutex<String>>, batch: &mut EventBatch, raw: &str, logged: bool) {
+            if logged {
+                buf.lock().await.push_str(&format!("{raw}\n"));
+            }
+            batch.push(raw.to_string());
+        }
+        line(&log_buf, &mut batch, r#"{"type":"system","subtype":"init"}"#, true).await;
+        line(&log_buf, &mut batch, r#"{"type":"stream_event","d":1}"#, false).await;
+        batch.flush(&rec, "r");
+        flush_log_off_thread(&mut slot, &log_buf).await;
+        line(&log_buf, &mut batch, r#"{"type":"assistant","n":1}"#, true).await;
+        log_buf.lock().await.push_str("[log:info] note\n");
+        batch.push_output(json!({ "run_id": "r", "line": "note", "is_stderr": false, "level": "info" }));
+        batch.flush(&rec, "r");
+        // Still queued (not emitted) and still only in the pending tail.
+        line(&log_buf, &mut batch, r#"{"type":"assistant","n":2}"#, true).await;
+        log_buf.lock().await.push_str("[stderr] boom\n");
+        batch.push_stderr("boom".to_string());
+
+        let point = sync_point(&mut batch, &rec, "r", &mut slot, &log_buf).await.unwrap();
+        assert_eq!(point.path, p);
+        line(&log_buf, &mut batch, r#"{"type":"result"}"#, true).await;
+        batch.flush(&rec, "r");
+        flush_log_off_thread(&mut slot, &log_buf).await;
+
+        let disk = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(point.end, disk.find(r#"{"type":"result"}"#).unwrap() as u64);
+        let (before, after) = disk.split_at(point.end as usize);
+        // Stream events by value (the recorder re-serialized them), output lines
+        // by text after their `[…]` tag.
+        let same = |x: &str, l: &str| match (serde_json::from_str::<Value>(x), serde_json::from_str::<Value>(l)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => x.ends_with(&format!("] {l}")),
+        };
+        let in_log = |l: &str, part: &str| part.lines().any(|x| same(x, l));
+        let got = rec.0.lock().unwrap().clone();
+        assert_eq!(got.len(), 6);
+        for (seq, lines) in &got {
+            for l in lines {
+                if l.contains("stream_event") {
+                    assert!(!in_log(l, &disk), "deltas are never logged");
+                } else if *seq <= point.seq {
+                    assert!(in_log(l, before), "{l} (seq {seq}) is before end");
+                } else {
+                    assert!(!in_log(l, before) && in_log(l, after), "{l} (seq {seq}) is after end");
+                }
+            }
+        }
+        assert!(got.iter().filter(|(seq, _)| *seq > point.seq).count() == 1);
+    }
+
+    /// A sync reports no point while part of the log isn't on disk.
+    #[tokio::test]
+    async fn a_sync_fails_while_the_log_cannot_be_written() {
+        let p = tmp("torn.log");
+        std::fs::write(&p, "a\n").unwrap();
+        let mut f = LogFlusher::new(p.clone(), true);
+        f.path = p.with_file_name("no-such-dir/x.log");
+        let mut slot = Some(f);
+        let log_buf = Arc::new(TokioMutex::new("b\n".to_string()));
+        let mut batch = EventBatch::new();
+        assert!(sync_point(&mut batch, &Recorder::default(), "r", &mut slot, &log_buf).await.is_err());
+        slot.as_mut().unwrap().path = p.clone();
+        let point = sync_point(&mut batch, &Recorder::default(), "r", &mut slot, &log_buf).await.unwrap();
+        assert_eq!(point.end, 4);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "a\nb\n");
+    }
+
+    #[test]
+    fn budget_notice_matches_the_desktop_text() {
+        assert_eq!(
+            budget_notice("plan", 100),
+            "⚠ Budget reached: 100% of the subscription plan limit. New turns are blocked (override per turn to continue)."
+        );
+        assert!(budget_notice("tokens", 104).contains("104% of the token budget limit"));
     }
 
     #[test]
