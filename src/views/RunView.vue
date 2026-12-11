@@ -3254,6 +3254,9 @@ async function handleSendFollowUp() {
     await runsStore.sendUserMessage(id, prompt, images, override)
     followUpInput.value = ''
   } catch (e) {
+    // Never sent: take the echo back (the draft stays in the composer); the
+    // failure itself goes into the run's log.
+    if (transcriptRef.value?.runId === id) transcriptRef.value.dropEcho()
     void reportLocalLine(id, t('run.sendFailed', { error: String(e) }))
   } finally {
     sendingFollowUp.value = false

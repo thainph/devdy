@@ -184,6 +184,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
    */
   async function activate(runId: string, projectId: string) {
     activeRunIds.add(runId)
+    finishedAt.delete(runId)
     const s = ensure(runId, projectId)
     s.status = 'running'
     s.notifyDone = false
@@ -216,6 +217,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
         if (!owns()) return
         activeRunIds.delete(runId)
         seenPermissionIds.delete(runId)
+        finishedAt.set(runId, Date.now())
         s.status = event.payload.status
         s.permissionQueue = []
         s.attention = []
@@ -569,8 +571,35 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
     if (s && s.notifyDone) s.notifyDone = false
   }
 
+  // When each run last finished (non-reactive), for `pruneSettled`.
+  const finishedAt = new Map<string, number>()
+  /** How long a settled run's light state is kept after it finished. */
+  const SETTLED_KEEP_MS = 60_000
+
+  /**
+   * Let go of runs nothing needs any more: finished a while ago, seen (no
+   * unread mark), no prompt waiting, no view showing them. Everything that
+   * reads their status falls back to the run row, which `run:done` updated.
+   * The grace keeps a just-finished run's status here while other stores
+   * (the conductor's worker list, the run list) catch up.
+   */
+  function pruneSettled(now = Date.now()) {
+    for (const [id, s] of [...sessions]) {
+      if (!TERMINAL_STATUSES.has(s.status) || s.notifyDone || s.permissionQueue.length) continue
+      if (activeRunIds.has(id) || viewerCount(id) > 0) continue
+      const at = finishedAt.get(id)
+      if (at === undefined) {
+        finishedAt.set(id, now)
+        continue
+      }
+      if (now - at < SETTLED_KEEP_MS) continue
+      discard(id)
+    }
+  }
+
   /** Drop a run's live state entirely (stop listeners). */
   function discard(runId: string) {
+    finishedAt.delete(runId)
     stopListening(runId)
     sessions.delete(runId)
     activeRunIds.delete(runId)
@@ -591,6 +620,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
    * miss it, so a run that is just starting is never touched.
    */
   async function reconcileRunning() {
+    pruneSettled()
     const running: string[] = []
     sessions.forEach((s, id) => {
       if (s.status === 'running') running.push(id)
@@ -661,6 +691,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
     discard,
     runningIds,
     reconcileRunning,
+    pruneSettled,
     cachedSlashCommands,
     cacheSlashCommands,
   }

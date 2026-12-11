@@ -21,6 +21,9 @@ export interface RunLogRevision {
   mtime_ns: number
   transcript_size: number | null
   transcript_mtime_ns: number | null
+  /** Identity of the file at `path` (its inode): a fresh run start replaces
+   *  the log with a new file, so offsets into the old one no longer apply. */
+  file_id?: number | null
 }
 
 export interface RunLogPage {
@@ -70,7 +73,8 @@ export function sameRunLogRevision(
     a.size === b.size &&
     a.mtime_ns === b.mtime_ns &&
     a.transcript_size === b.transcript_size &&
-    a.transcript_mtime_ns === b.transcript_mtime_ns
+    a.transcript_mtime_ns === b.transcript_mtime_ns &&
+    (a.file_id ?? null) === (b.file_id ?? null)
   )
 }
 

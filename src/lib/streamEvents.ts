@@ -788,23 +788,6 @@ export function parseStreamLog(raw: string): StreamState | null {
 }
 
 /**
- * Parse a set of log records into stream state. Pass `cursor` to continue the
- * window later with `applyLogLines`.
- *
- * Unlike `parseStreamLog` this takes records that may be a WINDOW out of the
- * middle/end of a log rather than the whole thing, so it does no "is this really
- * a stream log?" head check and never returns null — the caller already knows.
- *
- * `seedModel` covers what a window structurally cannot see: the model id is
- * announced once in the `system.init` record at the very top of the log, so a
- * tail window has no way to recover it, and without it the context-window limit
- * is unknown. The backend ships that record separately as the page `preamble`.
- *
- * A `tool_result` whose matching `tool_use` fell outside the window simply
- * doesn't attach (`applyStreamEvent` ignores an unknown id) — correct here,
- * since the tool call it belongs to isn't being rendered either.
- */
-/**
  * Where a read of log records stands between calls to `applyLogLines`, so a
  * window can be continued by the records that follow it (a live viewer
  * catching up with the log) exactly as if they had been parsed together.
@@ -887,6 +870,23 @@ export function applyLogLines(
   }
 }
 
+/**
+ * Parse a set of log records into stream state. Pass `cursor` to continue the
+ * window later with `applyLogLines`.
+ *
+ * Unlike `parseStreamLog` this takes records that may be a WINDOW out of the
+ * middle/end of a log rather than the whole thing, so it does no "is this really
+ * a stream log?" head check and never returns null — the caller already knows.
+ *
+ * `seedModel` covers what a window structurally cannot see: the model id is
+ * announced once in the `system.init` record at the very top of the log, so a
+ * tail window has no way to recover it, and without it the context-window limit
+ * is unknown. The backend ships that record separately as the page `preamble`.
+ *
+ * A `tool_result` whose matching `tool_use` fell outside the window simply
+ * doesn't attach (`applyStreamEvent` ignores an unknown id) — correct here,
+ * since the tool call it belongs to isn't being rendered either.
+ */
 export function parseStreamLogWindow(
   lines: string[],
   opts?: { seedModel?: string | null; cursor?: LogReadCursor; onRecord?: (record: unknown) => void },
