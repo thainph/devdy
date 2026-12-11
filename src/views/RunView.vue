@@ -790,6 +790,7 @@ async function showLaterHistory() {
 // of a prompt record, from the whole-session scan): one forward read instead of
 // paging back from the tail. `seq` is that prompt's index in the session.
 async function jumpToHistoryOffset(offset: number, seq = 0) {
+  follow.onUserScrollUp() // navigating to a specific offset ends follow
   const tr = transcriptRef.value
   if (!tr) return
   await tr.jumpTo(offset, seq)
@@ -1781,6 +1782,7 @@ onBeforeUnmount(() => {
 // A persisted run jumps directly to the tool record outside the loaded window.
 const TOOL_FLASH = ['ring-2', 'ring-primary/40', 'rounded-md']
 async function showToolInChat(toolId: string) {
+  follow.onUserScrollUp() // jumping to a specific tool ends follow
   const find = () =>
     turnScrollEl.value?.querySelector<HTMLElement>(`[data-tool-id="${CSS.escape(toolId)}"]`) ?? null
   const runId = currentRunId.value
@@ -1853,7 +1855,6 @@ async function scrollToLatest() {
 }
 
 function onConvScroll() {
-  follow.onScroll()
   // The floating translate button is anchored to a viewport rect that scrolling
   // invalidates — hide it (the popover, once open, dismisses on its own).
   clearTranslateTrigger()
@@ -2267,6 +2268,7 @@ async function startRunOnce(id: string) {
   transcriptRef.value?.restart()
   syncLoadedRunEngine(engine)
   setLocalRunStatus(id, 'running', engine)
+  follow.onSend() // follow the response as it streams in
   await live.activate(id, projectId.value)
 
   try {
@@ -2333,7 +2335,11 @@ async function launchConductor(
   const tr = transcriptRef.value
   tr?.restart()
   // Shown at once; the run's own record of it replaces it when it comes in.
-  if (goal) tr?.echoUser(goal, images)
+  if (goal) {
+    tr?.echoUser(goal, images)
+    scrollOutputToBottom()
+  }
+  follow.onSend() // scroll to bottom and follow the conductor's response
   syncLoadedRunEngine(engine)
   setLocalRunStatus(runId, 'running', engine)
   await live.activate(runId, projectId.value)
