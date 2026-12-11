@@ -57,9 +57,9 @@ defineProps<{
   modelOptions: RunSelectOption[]
   /** True when the model is pinned on this session (shows 📌 badge + unpin button). */
   modelPinned?: boolean
-  showAccountSelect: boolean
-  account: string
-  accountOptions: RunSelectOption[]
+  showAccountSelect?: boolean
+  account?: string
+  accountOptions?: RunSelectOption[]
   accountDisabled?: boolean
   accountTitle?: string
   permissionOptions: RunSelectOption[]

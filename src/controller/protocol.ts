@@ -430,6 +430,8 @@ export interface RunMetaKind {
   /** Which managed Claude account the run executes with. `''` is the global
    * `~/.claude`; `null` means the Host did not report it (so leave ours alone). */
   claude_account_id?: string | null
+  /** Model pinned for this run; `''` = no pin (follow Settings). */
+  model_pin?: string | null
 }
 
 /** One provider's subscription plan-usage verdict (mirror of the desktop
@@ -507,6 +509,12 @@ export interface RunInfo {
   ref_number?: number | null
   status: string
   engine: string
+  /** Effective model the run was (or will be) spawned with (host feature
+   * `settings_driven_runs`; older Host omits it). */
+  model?: string | null
+  /** Model pinned for this run; `''` / `null` = no pin (host feature
+   * `settings_driven_runs`; older Host omits it). */
+  model_pin?: string | null
   created_at: string
   updated_at?: string | null
   /** When the last turn ended (a multi-turn session finishes every turn). */
@@ -2757,6 +2765,7 @@ export type CoreAction =
   | 'cancel_run'
   | 'send_chat_message'
   | 'set_run_meta'
+  | 'set_run_model_pin'
   | 'request_history'
   | 'list_runs'
   | 'list_projects'
@@ -3302,6 +3311,10 @@ export const FEATURE_APP_SETTINGS = 'app_settings'
  * of both kinds, a skill's extra files, import / export and the groups. */
 export const FEATURE_SKILLS_RULES = 'skills_rules'
 
+/** Host only: runs use the desktop Settings for engine/model/account; the web
+ * shows a model-pin picker (`set_run_model_pin`) instead of full selectors. */
+export const FEATURE_SETTINGS_DRIVEN_RUNS = 'settings_driven_runs'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
@@ -3348,6 +3361,7 @@ export type HostFeature =
   | 'run_list_workers'
   | 'run_metrics'
   | 'prompt_index'
+  | 'settings_driven_runs'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -3500,28 +3514,25 @@ export function readItemFileCmd(projectId: string, path: string, requestId: stri
 export function setRunMetaCmd(
   runId: string,
   sel: {
-    engine?: string
-    model?: string
     permissionMode?: string
-    /** Omit to leave the account alone; `''` selects the global `~/.claude`. */
-    claudeAccountId?: string
   },
 ): CmdPayload {
   const cmd: CmdPayload = { kind: 'cmd', action: 'set_run_meta', run_id: runId }
-  if (sel.engine) cmd.engine = sel.engine
-  if (sel.model) cmd.model = sel.model
   if (sel.permissionMode) cmd.permission_mode = sel.permissionMode
-  // Compared against undefined, not truthiness: '' is a real choice (the global
-  // ~/.claude), so a falsy check would make "switch to global" unsendable.
-  if (sel.claudeAccountId !== undefined) cmd.claude_account_id = sel.claudeAccountId
+  return cmd
+}
+
+/** Pin (or unpin) the model for `runId`. Pass `null` / `''` to unpin. The Host
+ * answers with an ack; a refused ack carries reason `model_rejected`. */
+export function setRunModelPinCmd(runId: string, model: string | null): CmdPayload {
+  const cmd: CmdPayload = { kind: 'cmd', action: 'set_run_model_pin', run_id: runId }
+  cmd.model = model ?? ''
   return cmd
 }
 
 /** One turn's worth of composer input. */
 export interface TurnInput {
   text?: string
-  engine?: string
-  model?: string
   permissionMode?: string
   slashCommand?: string
   mentions?: string[]
@@ -3554,8 +3565,6 @@ export function newSessionCmd(projectId: string, input: TurnInput): CmdPayload {
 
 function withTurn(cmd: CmdPayload, input: TurnInput): CmdPayload {
   if (input.text) cmd.text = input.text
-  if (input.engine) cmd.engine = input.engine
-  if (input.model) cmd.model = input.model
   if (input.permissionMode) cmd.permission_mode = input.permissionMode
   if (input.slashCommand) cmd.slash_command = input.slashCommand
   if (input.mentions && input.mentions.length) cmd.mentions = input.mentions

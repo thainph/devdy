@@ -13,7 +13,7 @@ export const TOGGLE_GROUPS: Record<ToggleGroup, readonly ToggleKind[]> = {
   skill: ['skill'],
   rule: ['rule'],
   server: ['server'],
-  account: ['claude_account', 'github_account', 'gitlab_account', 'aws_account', 'azure_account'],
+  account: ['github_account', 'gitlab_account', 'aws_account', 'azure_account'],
 }
 
 export type SettingsPage = ToggleGroup | 'theme' | 'language' | 'push' | 'focus'

@@ -79,6 +79,10 @@ export interface RunSource extends RunDataSource {
   selection: PortValue<RunSelection>
   /** Change the run's selection (pushed to the Host for an existing run). */
   select(patch: Partial<RunSelection>): void
+  /** Model pinned for this run; null = no pin (settings-driven hosts only). */
+  modelPin?: PortValue<string | null>
+  /** Pin (or unpin) a model for this run (settings-driven hosts only). */
+  selectModelPin?(model: string | null): void
   accountChoices: PortValue<readonly RunAccountChoice[]>
   /** "Always" may be offered for this prompt. */
   allowAlways(req: PermissionRequest): boolean

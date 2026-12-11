@@ -96,8 +96,8 @@ export type ShowRunReason =
 
 /** The composer state of a run on screen, for an outbox send. */
 export interface ComposerState {
-  engine: string
-  model: string
+  engine?: string
+  model?: string
   permissionMode: string
   /** The run is executing (a turn goes in as a chat message). */
   running: boolean
@@ -487,8 +487,6 @@ export function createControllerSession(): ControllerSession {
         id,
         {
           text: entry.text,
-          engine: composer?.engine,
-          model: composer?.model,
           permissionMode: composer?.permissionMode,
           mentions: entry.mentions,
           attachments: entry.attachments,

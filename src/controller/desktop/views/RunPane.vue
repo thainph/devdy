@@ -80,7 +80,7 @@ import { matchProjectFile } from '@/lib/fileLinks'
 import { changedFiles } from '@/lib/toolFiles'
 import { bashHistory } from '@/lib/bashHistory'
 import { memoOnTools, stableList } from '@/lib/entryCache'
-import { combinedModelOptions, effectiveModelOptions, engineForModel, PERMISSION_MODE_OPTIONS } from '@/lib/engineOptions'
+import { effectiveModelOptions, PERMISSION_MODE_OPTIONS } from '@/lib/engineOptions'
 import { webProjectRuns, webRunLabel, webRunRow } from '@/lib/remoteDesktop/runRows'
 import { runOverBudget, SENDABLE_IMAGE_TYPES, wireDecision } from '@/lib/remoteDesktop/runComposer'
 import { formatTokensShort, resolveContextLimit } from '@/lib/contextLimits'
@@ -648,35 +648,20 @@ async function send(): Promise<void> {
   }
 }
 
-const modelOptions = computed<RunSelectOption[]>(() =>
-  combinedModelOptions({
-    claude: effectiveModelOptions('claude', st.discoveredModels),
-    codex: effectiveModelOptions('codex', st.discoveredModels),
-    defaultLabel: t('run.modelDefault'),
-    claudeLabel: 'Claude',
-    codexLabel: 'Codex',
-  }),
-)
-const engine = computed(() => engineForModel(source.selection.value.model, modelOptions.value) || source.selection.value.engine || 'claude')
+// Engine comes from the host's run_meta (via source.selection), falling back to
+// the run list entry. Model options are filtered to the current engine so the
+// pin picker only shows models that are valid for this run.
+const engine = computed(() => source.selection.value.engine || 'claude')
 const engineLabel = computed(() => (engine.value === 'codex' ? 'Codex' : 'Claude'))
+const modelOptions = computed<RunSelectOption[]>(() => [
+  { value: '', label: t('run.modelDefault') },
+  ...effectiveModelOptions(engine.value, st.discoveredModels),
+])
+// source.modelPin is optional in the port but always present on the web source.
+const runModelPin = computed(() => source.modelPin?.value ?? null)
 const modelLabel = computed(() => {
-  const m = source.selection.value.model
-  return m ? (modelOptions.value.find((o) => !o.header && o.value === m)?.label ?? m) : ''
-})
-const showAccountSelect = computed(
-  () => engine.value === 'claude' && (source.accountChoices.value.length > 0 || !!source.selection.value.claudeAccountId),
-)
-const accountOptions = computed<RunSelectOption[]>(() => {
-  const choices = source.accountChoices.value
-  const current = source.selection.value.claudeAccountId
-  const opts: RunSelectOption[] = choices.map((a) => ({ value: a.id, label: a.label + (a.email ? ` · ${a.email}` : '') }))
-  if (current && !opts.some((o) => o.value === current)) opts.unshift({ value: current, label: current })
-  const def = choices.find((a) => a.isDefault)
-  opts.unshift({
-    value: '',
-    label: def ? t('controller.composer.claudeAccountDefaultWith', { account: def.label }) : t('controller.composer.globalClaudeAccount'),
-  })
-  return opts
+  const pin = runModelPin.value
+  return pin ? (modelOptions.value.find((o) => o.value === pin)?.label ?? pin) : ''
 })
 const permissionMode = computed({
   get: () => source.selection.value.permissionMode,
@@ -713,28 +698,18 @@ onBeforeUnmount(() => {
   if (active.value) session.quotaCtx.sessionContext.value = null
 })
 
-// Picking a model drives the engine. Switching engine mid-conversation asks
-// first (the desktop's handoff dialog): carry the context over to a new run on
-// the other engine (`handoff_run`), or start a fresh session on it.
+// Cross-engine handoff: triggered by the composer's @handoff event (a dedicated
+// switch-engine button). Model selection now pins the model for this run rather
+// than switching engine.
 const runEngine = computed(() => st.runList.find((r) => r.id === runId.value)?.engine || source.selection.value.engine || '')
 const handoffTarget = ref<string | null>(null)
-const pendingEngineModel = ref<string | null>(null)
 const handingOff = ref(false)
 function onModelSelect(value: string): void {
-  const next = engineForModel(value, modelOptions.value)
-  const hasConversation = !!runId.value && status.value !== 'fetched' && source.entries.value.length > 0
-  if (has('handoff') && hasConversation && next && runEngine.value && next !== runEngine.value) {
-    pendingEngineModel.value = value
-    composer.settingsOpen.value = false
-    handoffTarget.value = next
-    return
-  }
-  source.select({ engine: next, model: value })
+  source.selectModelPin?.(value === '' ? null : value)
 }
 function closeHandoffDialog(): void {
   if (handingOff.value) return
   handoffTarget.value = null
-  pendingEngineModel.value = null
 }
 /** Resolves once the run is no longer running (false after `ms`). */
 function stopped(ms: number): Promise<boolean> {
@@ -771,7 +746,6 @@ async function doHandoff(target: string): Promise<void> {
     // new run with this seed ({engine} / {path} filled in there).
     const seed = t('run.handoffSeed', { engine: '{engine}', path: '{path}' })
     const cmd = handoffRunCmd(id, target, seed, {
-      model: pendingEngineModel.value || undefined,
       permissionMode: source.selection.value.permissionMode || undefined,
       overrideBudget: override,
     })
@@ -791,18 +765,7 @@ async function doHandoff(target: string): Promise<void> {
   } finally {
     handingOff.value = false
     handoffTarget.value = null
-    pendingEngineModel.value = null
   }
-}
-function startNewEngineSession(target: string): void {
-  const model = pendingEngineModel.value ?? ''
-  // Focus first: the dialog then leaves it there instead of handing it back.
-  composerRef.value?.textareaEl?.focus()
-  handoffTarget.value = null
-  pendingEngineModel.value = null
-  show(null)
-  // The new-session composer takes the picked engine / model.
-  void nextTick(() => source.select({ engine: target, model }))
 }
 
 // The saved prompt library (Settings → Prompt Templates on the Host); asked
@@ -1531,14 +1494,11 @@ function newSession(): void {
           :engine-icon="engine === 'codex' ? Terminal : Cpu"
           :engine-label="engineLabel"
           :model-label="modelLabel"
+          :model-pinned="!!runModelPin && source.hasSettingsDriven.value"
           :settings-title="t('run.runSettingsTitle', { engine: engineLabel })"
           :settings-open="composer.settingsOpen.value"
-          :model="source.selection.value.model"
+          :model="runModelPin || ''"
           :model-options="modelOptions"
-          :show-account-select="showAccountSelect"
-          :account="source.selection.value.claudeAccountId"
-          :account-options="accountOptions"
-          :account-disabled="running"
           :permission-options="PERMISSION_MODE_OPTIONS"
           @keydown="onComposerKeydown"
           @input="composer.detect"
@@ -1553,7 +1513,7 @@ function newSession(): void {
           @toggle-settings="composer.settingsOpen.value = !composer.settingsOpen.value"
           @close-settings="composer.settingsOpen.value = false"
           @select-model="onModelSelect"
-          @select-account="(v) => source.select({ claudeAccountId: v })"
+          @open-settings="() => {}"
           @cancel="source.cancel"
           @primary="send"
         >
@@ -1672,8 +1632,8 @@ function newSession(): void {
         </ul>
       </div>
       <template #footer>
-        <Button variant="outline" :disabled="handingOff" @click="startNewEngineSession(handoffTarget!)">
-          {{ t('run.startNewSession') }}
+        <Button variant="outline" :disabled="handingOff" @click="closeHandoffDialog">
+          {{ t('run.cancel') }}
         </Button>
         <Button :disabled="handingOff" @click="doHandoff(handoffTarget!)">
           <RotateCcw v-if="handingOff" class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />

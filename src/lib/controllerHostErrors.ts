@@ -30,6 +30,8 @@ const CODE_MAP: Record<string, string> = {
   // A re-send of a message the Host is still delivering.
   in_flight: 'controller.errors.inFlight',
   over_budget: 'controller.errors.overBudget',
+  // The model the web tried to pin is not compatible with this run's engine.
+  model_rejected: 'controller.errors.modelRejected',
 }
 
 /**
