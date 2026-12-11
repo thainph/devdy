@@ -997,6 +997,14 @@ onMounted(async () => {
   void listenScaleSettings((v) => {
     if (appSettings.settings) Object.assign(appSettings.settings, v)
   })
+  if (isPopoutWindow || isSessionWindow) {
+    // A project added, removed or renamed from Remote Control or by a run's
+    // devdy tools (the desktop's own changes refetch already; a quiet re-read
+    // costs nothing). Every window keeps its own project list.
+    unlistenProjectsChanged = await listen('projects:list_changed', () => {
+      void projectsStore.refreshQuietly()
+    })
+  }
   if (isPopoutWindow) {
     // Pop-out window: only theme matters; skip the main app's data fetches.
     try {
@@ -1229,8 +1237,8 @@ onMounted(async () => {
   projectsStore.fetchProjects()
   projectsStore.fetchConflicts()
   projectsStore.fetchRuleConflicts()
-  // A project added, removed or renamed from Remote Control (the desktop's own
-  // changes refetch already; a quiet re-read costs nothing).
+  // See the pop-out / session window branch above; the main window also keeps
+  // the conflict lists current.
   unlistenProjectsChanged = await listen('projects:list_changed', () => {
     void projectsStore.refreshQuietly()
     projectsStore.fetchConflicts().catch(() => {})

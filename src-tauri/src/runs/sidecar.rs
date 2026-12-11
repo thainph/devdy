@@ -603,6 +603,26 @@ async fn flush_log_off_thread(slot: &mut Option<LogFlusher>, log_buf: &Arc<Tokio
     seq
 }
 
+/// Once a turn is unregistered (under the handover gate): persist what reached
+/// its log tail since the drain's final flush (a follow-up, a line appended
+/// meanwhile — nothing can find the tail any more), then answer the syncs that
+/// came in after the drain loop stopped polling for them. The run is still
+/// live for them: its `run:done` follows.
+async fn answer_late_syncs(
+    ctl_rx: &mut crate::runs::RunCtlRx,
+    events: &mut EventBatch,
+    app: &impl TranscriptEmitter,
+    run_id: &str,
+    slot: &mut Option<LogFlusher>,
+    log_buf: &Arc<TokioMutex<String>>,
+) {
+    flush_log_off_thread(slot, log_buf).await;
+    while let Ok(crate::runs::RunCtl::Sync(reply)) = ctl_rx.try_recv() {
+        let point = sync_point(events, app, run_id, slot, log_buf).await;
+        let _ = reply.send(point);
+    }
+}
+
 /// Bring the log on disk up to date with what the webview was sent, and say
 /// where both stand (see [`crate::runs::SyncPoint`]). Everything the drain
 /// emitted was appended to `log_buf` before it was queued, so emitting the
@@ -930,9 +950,8 @@ pub async fn drain_sidecar(
     let mut user_turn_ended_once = false;
 
     // The devdy MCP server writes projects / repos straight into the DB, which
-    // tells nobody: set when the engine calls such a tool, and the project list
-    // is announced as changed once the tool's result (or the turn's end) is in.
-    let mut projects_dirty = false;
+    // tells nobody: the drain announces the project list as changed instead.
+    let mut project_writes = ProjectWrites::default();
 
     // Warm sidecars (see `runs::warm`): the config this process was spawned
     // with. None (translation and other drains): never kept warm.
@@ -1253,6 +1272,7 @@ pub async fn drain_sidecar(
                                 events.flush(&app, &run_id);
                             }
                             let is_result = kind == "result";
+                            let mut budget_over: Option<crate::commands::stats::BudgetStatus> = None;
                             let mut queue_event = false;
                             let mut tap_remote = false;
                             if is_engine_event && std::mem::take(&mut init_pending) && !is_init_event(parsed.as_ref()) {
@@ -1555,10 +1575,7 @@ pub async fn drain_sidecar(
                                     if is_main_turn_activity(v) {
                                         turn_active = true;
                                     }
-                                    if calls_project_write_tool(v) {
-                                        projects_dirty = true;
-                                    } else if projects_dirty && matches!(kind, "user" | "result") {
-                                        projects_dirty = false;
+                                    if project_writes.see(v, kind) {
                                         crate::commands::projects::emit_projects_changed(&app);
                                     }
                                     // End the turn: closing stdin makes the sidecar's
@@ -1628,18 +1645,8 @@ pub async fn drain_sidecar(
                                             crate::commands::stats::budget_status_for(&db_pool, &engine, claude_account_id.as_deref()).await
                                         {
                                             if status.is_over {
-                                                // The notice the UI shows for it, logged
-                                                // in place so a later read has it too.
-                                                append_log(&log_buf, &format!("[stderr] {}\n", budget_notice(&status.source, status.percent))).await;
-                                                events.flush(&app, &run_id);
-                                                let _ = app.emit(
-                                                    &format!("run:budget_exceeded:{}", run_id),
-                                                    serde_json::json!({
-                                                        "run_id": run_id,
-                                                        "source": status.source,
-                                                        "percent": status.percent,
-                                                    }),
-                                                );
+                                                // Announced below, after the result.
+                                                budget_over = Some(status);
                                             }
                                         }
                                     }
@@ -1678,6 +1685,24 @@ pub async fn drain_sidecar(
                                 if is_result {
                                     events.flush(&app, &run_id);
                                 }
+                            }
+                            // The notice that the turn tipped the budget over joins
+                            // the transcript (log and webview) right after its result.
+                            if let Some(status) = budget_over.take() {
+                                let notice = budget_notice(&status.source, status.percent);
+                                append_log(&log_buf, &format!("[stderr] {}\n", notice)).await;
+                                events.push_output(serde_json::json!({
+                                    "run_id": run_id, "line": notice, "is_stderr": true, "level": "error",
+                                }));
+                                events.flush(&app, &run_id);
+                                let _ = app.emit(
+                                    &format!("run:budget_exceeded:{}", run_id),
+                                    serde_json::json!({
+                                        "run_id": run_id,
+                                        "source": status.source,
+                                        "percent": status.percent,
+                                    }),
+                                );
                             }
                             if events.is_full() {
                                 events.flush(&app, &run_id);
@@ -1724,6 +1749,11 @@ pub async fn drain_sidecar(
 
         // Whatever is still batched precedes everything below, `run:done` included.
         events.flush(&app, &run_id);
+        // A turn that stopped (cancelled, crashed) after such a tool ran but
+        // before its result came back may still have written the project.
+        if project_writes.take_pending() {
+            crate::commands::projects::emit_projects_changed(&app);
+        }
 
         // Drain any trailing stderr after stdout closed — bounded: a descendant may
         // hold stderr open long after the session ended. (Skipped when we already
@@ -1800,11 +1830,7 @@ pub async fn drain_sidecar(
         // what reached it since the final flush (a follow-up or a line appended
         // meanwhile), and answer the syncs that came in after the loop stopped
         // polling for them — the run is still live until its `run:done` below.
-        flush_log_off_thread(&mut log_file, &log_buf).await;
-        while let Ok(crate::runs::RunCtl::Sync(reply)) = ctl_rx.try_recv() {
-            let point = sync_point(&mut events, &app, &run_id, &mut log_file, &log_buf).await;
-            let _ = reply.send(point);
-        }
+        answer_late_syncs(&mut ctl_rx, &mut events, &app, &run_id, &mut log_file, &log_buf).await;
         // Only a warm end keeps the handles; any other end drops them here, as
         // before. A kept process is parked right away — under the gate, before
         // the status write — so a follow-up that sees this turn finished finds it.
@@ -1927,6 +1953,33 @@ pub async fn drain_sidecar(
         generation = next;
         merge_existing_log = true;
         warm_turn = true;
+    }
+}
+
+/// Tracks a turn's calls to the devdy MCP tools that write projects / repos,
+/// so the project list is announced as changed once one's result is in.
+#[derive(Default)]
+struct ProjectWrites {
+    pending: bool,
+}
+
+impl ProjectWrites {
+    /// Note an engine event; true when the list should be announced now (the
+    /// result of such a call, or the turn's end, came in).
+    fn see(&mut self, v: &Value, kind: &str) -> bool {
+        if calls_project_write_tool(v) {
+            self.pending = true;
+            false
+        } else if matches!(kind, "user" | "result") {
+            std::mem::take(&mut self.pending)
+        } else {
+            false
+        }
+    }
+
+    /// At a turn's end: true when a call never got its result in.
+    fn take_pending(&mut self) -> bool {
+        std::mem::take(&mut self.pending)
     }
 }
 
@@ -2980,8 +3033,8 @@ pub(crate) async fn insert_usage_from_result(
 #[cfg(test)]
 mod log_flusher_tests {
     use super::{
-        budget_notice, calls_project_write_tool, ends_with_newline, events_payload, flush_log_off_thread,
-        sync_point, with_seq, EventBatch, LogFlusher, TranscriptEmitter,
+        answer_late_syncs, budget_notice, calls_project_write_tool, ends_with_newline, events_payload,
+        flush_log_off_thread, sync_point, with_seq, EventBatch, LogFlusher, ProjectWrites, TranscriptEmitter,
     };
     use serde_json::{json, Value};
     use std::sync::{Arc, Mutex as StdMutex};
@@ -3212,6 +3265,54 @@ mod log_flusher_tests {
             "⚠ Budget reached: 100% of the subscription plan limit. New turns are blocked (override per turn to continue)."
         );
         assert!(budget_notice("tokens", 104).contains("104% of the token budget limit"));
+    }
+
+    /// Syncs that arrive while a turn ends (after the drain loop, before the
+    /// turn is unregistered) are answered once it is, with the log's whole
+    /// tail on disk — including what reached it after the final flush.
+    #[tokio::test]
+    async fn syncs_left_at_a_turns_end_are_answered_with_everything_on_disk() {
+        let p = tmp("late.log");
+        std::fs::write(&p, "a\n").unwrap();
+        let mut slot = Some(LogFlusher::new(p.clone(), true));
+        let log_buf = Arc::new(TokioMutex::new("b\n".to_string()));
+        flush_log_off_thread(&mut slot, &log_buf).await; // the drain's final flush
+        log_buf.lock().await.push_str("c\n"); // a follow-up appended after it
+        let (tx, mut rx) = crate::runs::control_channel();
+        let (r1, a1) = tokio::sync::oneshot::channel();
+        let (r2, a2) = tokio::sync::oneshot::channel();
+        tx.send(crate::runs::RunCtl::Sync(r1)).unwrap();
+        tx.send(crate::runs::RunCtl::Sync(r2)).unwrap();
+        let mut batch = EventBatch::new();
+        answer_late_syncs(&mut rx, &mut batch, &Recorder::default(), "r", &mut slot, &log_buf).await;
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "a\nb\nc\n");
+        for a in [a1, a2] {
+            let point = a.await.unwrap().unwrap();
+            assert_eq!((point.end, point.path.clone()), (6, p.clone()));
+        }
+        // None left over: nothing blocks, a dropped request is just skipped.
+        drop(tx);
+        answer_late_syncs(&mut rx, &mut batch, &Recorder::default(), "r", &mut slot, &log_buf).await;
+    }
+
+    #[test]
+    fn project_writes_are_announced_on_their_result_or_at_the_turns_end() {
+        let call = json!({ "type": "assistant", "message": { "content": [
+            { "type": "tool_use", "id": "t", "name": "mcp__devdy__projects_create", "input": {} },
+        ]}});
+        let other = json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": "x" }] }});
+        let result = json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": "t" }] }});
+        let mut w = ProjectWrites::default();
+        assert!(!w.see(&result, "user"), "nothing called yet");
+        assert!(!w.see(&call, "assistant"));
+        assert!(!w.see(&other, "assistant"));
+        assert!(w.see(&result, "user"), "the tool's result is in");
+        assert!(!w.see(&result, "user"), "once");
+        assert!(!w.take_pending());
+        // The turn stops (cancelled, crashed) before the result comes back.
+        assert!(!w.see(&call, "assistant"));
+        assert!(w.take_pending());
+        assert!(!w.take_pending());
     }
 
     #[test]

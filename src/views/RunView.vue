@@ -2460,7 +2460,7 @@ async function startRunOnce(id: string) {
     }
     live.setStatus(id, 'failed')
     setLocalRunStatus(id, 'failed')
-    live.addLocalLine(id, `Error: ${String(e)}`)
+    void live.addLocalLine(id, `Error: ${String(e)}`)
   }
 }
 
@@ -2525,7 +2525,7 @@ async function launchConductor(
     // The launch never happened, so the DB row is still 'fetched'. Re-sync the
     // local status from the DB (not a guessed 'failed') so the next send takes
     // the launch path again instead of trying to resume a run that never ran.
-    live.addLocalLine(runId, `Error: ${String(e)}`)
+    void live.addLocalLine(runId, `Error: ${String(e)}`)
     try {
       await runsStore.refreshMeta(projectId.value)
     } catch { /* keep the local row; fall back to 'fetched' below */ }
@@ -3444,7 +3444,7 @@ async function handleSendFollowUp() {
     await runsStore.sendUserMessage(id, prompt, images, override)
     followUpInput.value = ''
   } catch (e) {
-    live.addLocalLine(id, t('run.sendFailed', { error: String(e) }))
+    void live.addLocalLine(id, t('run.sendFailed', { error: String(e) }))
   } finally {
     sendingFollowUp.value = false
   }

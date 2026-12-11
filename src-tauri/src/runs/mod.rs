@@ -113,23 +113,6 @@ pub fn last_emit_seq() -> u64 {
     EMIT_SEQ.load(Ordering::SeqCst)
 }
 
-/// Where a line for a run's log goes: the live run's pending tail (its drain
-/// writes it in order), or — with the launch claim held, so no turn can start
-/// and rewrite the file meanwhile — straight onto the file.
-pub enum LogSink {
-    Live(Arc<Mutex<String>>),
-    Idle(RunClaim),
-}
-
-/// [`LogSink`] for `run_id`, or None while a launch of it is under way.
-pub async fn log_sink(registry: &RunRegistry, run_id: &str) -> Option<LogSink> {
-    let reg = registry.lock().await;
-    if let Some(h) = reg.get(run_id) {
-        return Some(LogSink::Live(h.log_buf.clone()));
-    }
-    claim_unless_live(&reg, run_id).map(LogSink::Idle)
-}
-
 pub type RunRegistry = Arc<Mutex<HashMap<String, RunHandles>>>;
 
 pub fn new_registry() -> RunRegistry {

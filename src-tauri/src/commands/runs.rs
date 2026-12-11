@@ -496,7 +496,7 @@ pub(crate) async fn start_run_inner(
         let input = child
             .stdin
             .take()
-            .map(|w| SidecarInput::spawn(w, input_stall_hook(&app, &payload.run_id, &log_buf)));
+            .map(|w| SidecarInput::spawn(w, input_stall_hook(&app, &payload.run_id, &registry_arc, &log_path)));
 
         // Build the first turn (queued below, once the run is registered).
         let mut first_line: Option<String> = None;
@@ -688,7 +688,7 @@ pub(crate) async fn start_run_inner(
     let input = child
         .stdin
         .take()
-        .map(|w| SidecarInput::spawn(w, input_stall_hook(&app, &payload.run_id, &log_buf)));
+        .map(|w| SidecarInput::spawn(w, input_stall_hook(&app, &payload.run_id, &registry_arc, &log_path)));
 
     // Build the first turn (queued below, once the run is registered).
     let mut first_line: Option<String> = None;
@@ -1882,31 +1882,37 @@ fn queue_first_prompt(input: Option<&SidecarInput>, first_line: Option<String>) 
 fn input_stall_hook(
     app: &AppHandle,
     run_id: &str,
-    log_buf: &Arc<TokioMutex<String>>,
+    registry: &RunRegistry,
+    log_path: &Path,
 ) -> crate::runs::stdin_writer::StallHook {
     use tauri::Emitter;
     let app = app.clone();
     let run_id = run_id.to_string();
-    let log_buf = log_buf.clone();
+    let registry = registry.clone();
+    let log_path = log_path.to_path_buf();
     Box::new(move |stalled| {
         let topic = format!("run:attention:{}", run_id);
         let payload = if stalled {
             let message = "The session is not reading its input (a message to it has been waiting). It may be busy or stuck — stop the session if it doesn't recover.";
             let line = format!("⚠ {}", message);
-            // Logged like the drain's own notices. Stamped and emitted under the
-            // log lock, so a drain sync (which reads the stamp under that lock)
-            // sees the line on both sides of it or on neither.
-            let (out_app, out_run, out_buf) = (app.clone(), run_id.clone(), log_buf.clone());
+            // Logged like the drain's own notices, wherever the run stands by
+            // then (it may have ended, or be parked warm). While it is live the
+            // line also goes out, stamped under the log lock (see
+            // `append_log_record`).
+            let (out_app, out_run, registry, log_path) =
+                (app.clone(), run_id.clone(), registry.clone(), log_path.clone());
             tauri::async_runtime::spawn(async move {
-                let mut buf = out_buf.lock().await;
-                buf.push_str(&format!("[log:warn] {}\n", line));
-                let _ = out_app.emit(
-                    &format!("run:output:{}", out_run),
-                    serde_json::json!({
-                        "run_id": out_run, "line": line, "is_stderr": false, "level": "warn",
-                        "seq": crate::runs::next_emit_seq(),
-                    }),
-                );
+                let record = format!("[log:warn] {}\n", line);
+                let _ = append_log_record(&registry, &out_run, &log_path, &record, || {
+                    let _ = out_app.emit(
+                        &format!("run:output:{}", out_run),
+                        serde_json::json!({
+                            "run_id": out_run, "line": line, "is_stderr": false, "level": "warn",
+                            "seq": crate::runs::next_emit_seq(),
+                        }),
+                    );
+                })
+                .await;
             });
             serde_json::json!({
                 "run_id": run_id, "key": "input_stalled", "kind": "input_stalled",
@@ -2597,39 +2603,61 @@ impl RunAttach {
     }
 }
 
-/// How long the drain may take to answer a sync before it is asked once more.
-const ATTACH_SYNC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long to wait on a drain's answer to a sync before checking the run is
+/// still the same live turn.
+const ATTACH_SYNC_SLICE: std::time::Duration = std::time::Duration::from_secs(2);
+/// Slices a live, unchanged turn may take to answer. The drain answers between
+/// two lines, and handling one may wait on the DB (up to its 5s busy timeout).
+const ATTACH_SYNC_SLICES: u32 = 4;
 
-/// Sync with a live run's drain (see `runs::RunCtl::Sync`): None when the run
-/// isn't live, or its drain didn't answer in two tries. An answer that the log
-/// couldn't be written is an error once the second try fails too.
+/// Sync with a live run's drain (see `runs::RunCtl::Sync`). None only when the
+/// run isn't live: not registered, or its drain is gone (control channel
+/// closed). A drain that is live but slow to answer is an error — the caller
+/// may try again — never "not live". So is a log that can't be written, once
+/// a second sync failed too.
 async fn sync_live_run(
     registry: &RunRegistry,
     run_id: &str,
-    timeout: std::time::Duration,
+    slice: std::time::Duration,
 ) -> Result<Option<crate::runs::SyncPoint>, String> {
-    let mut failure: Option<String> = None;
-    for _ in 0..2 {
-        // Looked up per try: a resume that took over meanwhile has its own drain.
-        let Some(ctl) = registry.lock().await.get(run_id).and_then(|h| h.ctl.clone()) else {
+    let mut write_failed = false;
+    let mut slices = 0;
+    // Each ask follows a turn that ended or was replaced, or a failed write:
+    // bounded so a run flapping between turns can't keep this going.
+    for _ in 0..8 {
+        // Looked up per ask: a resume that took over meanwhile has its own drain.
+        let Some((generation, ctl)) = registry.lock().await.get(run_id).map(|h| (h.generation, h.ctl.clone()))
+        else {
             return Ok(None);
         };
-        let (reply, answer) = tokio::sync::oneshot::channel();
-        if ctl.send(crate::runs::RunCtl::Sync(reply)).is_err() {
-            failure = None;
-            continue;
+        let (reply, mut answer) = tokio::sync::oneshot::channel();
+        if ctl.is_none_or(|ctl| ctl.send(crate::runs::RunCtl::Sync(reply)).is_err()) {
+            return Ok(None);
         }
-        match tokio::time::timeout(timeout, answer).await {
-            Ok(Ok(Ok(point))) => return Ok(Some(point)),
-            Ok(Ok(Err(e))) => failure = Some(e),
-            // The drain went away (the turn ended), or is busy: ask again.
-            Ok(Err(_)) | Err(_) => failure = None,
+        loop {
+            match tokio::time::timeout(slice, &mut answer).await {
+                Ok(Ok(Ok(point))) => return Ok(Some(point)),
+                Ok(Ok(Err(e))) if write_failed => return Err(e),
+                Ok(Ok(Err(_))) => {
+                    write_failed = true;
+                    break;
+                }
+                // Dropped unanswered: that drain is gone. Look again.
+                Ok(Err(_)) => break,
+                Err(_) => {
+                    let same = registry.lock().await.get(run_id).map(|h| h.generation) == Some(generation);
+                    if !same {
+                        break;
+                    }
+                    slices += 1;
+                    if slices >= ATTACH_SYNC_SLICES {
+                        return Err("run is busy; try again".to_string());
+                    }
+                }
+            }
         }
     }
-    match failure {
-        Some(e) => Err(e),
-        None => Ok(None),
-    }
+    Err("run is busy; try again".to_string())
 }
 
 /// A tail page of a log file read before `end`.
@@ -2658,7 +2686,7 @@ pub async fn attach_run_log(
 ) -> Result<RunAttach, String> {
     const DEFAULT_LIMIT: usize = 80;
     const MAX_LIMIT: usize = 500;
-    let Some(point) = sync_live_run(registry.inner(), &run_id, ATTACH_SYNC_TIMEOUT).await? else {
+    let Some(point) = sync_live_run(registry.inner(), &run_id, ATTACH_SYNC_SLICE).await? else {
         return Ok(RunAttach::not_live());
     };
     let row = fetch_run_log_row(db.inner(), &run_id).await?;
@@ -2678,58 +2706,76 @@ pub async fn attach_run_log(
     Ok(RunAttach { live: true, seq: Some(point.seq), end: Some(point.end), page: Some(page) })
 }
 
-/// A transcript record for a line only the UI knew about (a failed permission
-/// answer, a send that failed): `error` reads back as an error entry, like the
-/// drain's `[stderr]` lines; other levels as a diagnostic `[log:<level>]`. One
-/// line, whatever the text holds — a record never spans lines.
-fn local_log_record(level: &str, text: &str) -> Result<String, String> {
-    let text = text.replace("\r\n", " ").replace(['\n', '\r'], " ");
-    match level {
-        "error" => Ok(format!("[stderr] {}\n", text)),
-        "warn" | "info" | "debug" => Ok(format!("[log:{}] {}\n", level, text)),
-        _ => Err(format!("unknown log level: {}", level)),
+/// Mask credentials an error message may carry (a failed clone or push echoes
+/// its remote URL): URL userinfo, `x-access-token:` / `oauth2:` style
+/// prefixes, bearer tokens and GitHub / GitLab token strings.
+fn scrub_credentials(text: &str) -> String {
+    use std::sync::LazyLock;
+    static PATTERNS: LazyLock<[(regex::Regex, &str); 4]> = LazyLock::new(|| {
+        let re = |p: &str| regex::Regex::new(p).expect("valid regex");
+        [
+            (re(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]+@"), "${1}***@"),
+            (re(r"(?i)\b(x-access-token|oauth2|gitlab-ci-token|x-token-auth):[^@\s/]+@"), "${1}:***@"),
+            (re(r"(?i)\b(bearer|token)\s+[A-Za-z0-9._~+/=-]{16,}"), "${1} ***"),
+            (re(r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_-]{16,})"), "***"),
+        ]
+    });
+    let mut out = text.to_string();
+    for (re, with) in PATTERNS.iter() {
+        out = re.replace_all(&out, *with).into_owned();
     }
+    out
 }
 
-/// Write `record` to `run_id`'s log: in order with the drain through its
-/// pending tail while the run is live, else appended to its own log file.
-async fn append_run_log_record(
-    db: &Db,
+/// A transcript line for something only the UI knew about (a failed
+/// permission answer, a send that failed), as `(record, line)`: the record for
+/// the log, and the line as shown live — one line, credentials masked, so both
+/// read the same. `error` reads back as an error entry, like the drain's
+/// `[stderr]` lines; other levels as a diagnostic `[log:<level>]`.
+fn local_log_record(level: &str, text: &str) -> Result<(String, String), String> {
+    let line = scrub_credentials(&text.replace("\r\n", " ").replace(['\n', '\r'], " "));
+    let record = match level {
+        "error" => format!("[stderr] {}\n", line),
+        "warn" | "info" | "debug" => format!("[log:{}] {}\n", level, line),
+        _ => return Err(format!("unknown log level: {}", level)),
+    };
+    Ok((record, line))
+}
+
+/// Write `record` to `run_id`'s log (`log_path`): while the run is live, into
+/// its drain's pending tail — then `on_live` runs with that tail still locked,
+/// so a live emit is stamped on the same side of a drain sync as the line —
+/// else onto the end of the file. Returns whether the run was live.
+///
+/// Under the handover gate: a turn registers (`register_spawned`) and ends
+/// (unregister + the drain's last flush) under it, so the run can't go live or
+/// finish while this decides, and a line for an idle run never lands under a
+/// turn's flusher (whose base is read once it is registered).
+async fn append_log_record(
     registry: &RunRegistry,
     run_id: &str,
+    log_path: &Path,
     record: &str,
-) -> Result<(), String> {
-    // A launch under way holds the claim only briefly (until it registers).
-    let mut sink = None;
-    for _ in 0..20 {
-        sink = crate::runs::log_sink(registry, run_id).await;
-        if sink.is_some() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    on_live: impl FnOnce(),
+) -> Result<bool, String> {
+    let _gate = crate::runs::handover_gate().lock().await;
+    let live = registry.lock().await.get(run_id).map(|h| h.log_buf.clone());
+    if let Some(buf) = live {
+        let mut buf = buf.lock().await;
+        buf.push_str(record);
+        on_live();
+        return Ok(true);
     }
-    match sink.ok_or_else(|| "run is launching".to_string())? {
-        crate::runs::LogSink::Live(buf) => {
-            buf.lock().await.push_str(record);
-            Ok(())
-        }
-        crate::runs::LogSink::Idle(claim) => {
-            let row = fetch_run_log_row(db, run_id).await?;
-            let path = Path::new(&row.project_path)
-                .join(".devdy")
-                .join("runs")
-                .join(format!("{}.log", run_id));
-            let record = record.to_string();
-            tokio::task::spawn_blocking(move || {
-                // Held until the line is on disk: no turn can start (and
-                // rewrite or extend the file) meanwhile.
-                let _claim = claim;
-                append_record_to_file(&path, &record)
-            })
-            .await
-            .map_err(|e| e.to_string())?
-        }
-    }
+    let (path, record) = (log_path.to_path_buf(), record.to_string());
+    tokio::task::spawn_blocking(move || append_record_to_file(&path, &record))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(false)
+}
+
+/// The run's own log (`.devdy/runs/<id>.log` in its project).
+fn conventional_log_path(row: &RunLogRow, run_id: &str) -> PathBuf {
+    Path::new(&row.project_path).join(".devdy").join("runs").join(format!("{}.log", run_id))
 }
 
 /// Append one record to a log file, on a line of its own.
@@ -2749,20 +2795,44 @@ fn append_record_to_file(path: &Path, record: &str) -> Result<(), String> {
     f.write_all(format!("{lead}{record}").as_bytes()).map_err(|e| e.to_string())
 }
 
-/// Record in the run's log a line the UI showed on its own (a failed
+/// What `append_run_log_line` did with the line.
+#[derive(Debug, Serialize)]
+pub struct AppendedLine {
+    /// The run is live: the line went out as a stamped `run:output` too, so
+    /// its viewers show it from there. Otherwise nothing streams it: a viewer
+    /// shows `line` itself.
+    pub live: bool,
+    /// The line as logged (one line, credentials masked).
+    pub line: String,
+}
+
+/// Record in the run's log a line the UI produced on its own (a failed
 /// permission answer, a send that failed), so a later reader — the transcript
 /// reopened, a resume — has it too. `level` is `error`, `warn`, `info` or
 /// `debug`.
 #[tauri::command]
 pub async fn append_run_log_line(
+    app: AppHandle,
     db: State<'_, Db>,
     registry: State<'_, RunRegistry>,
     run_id: String,
     level: String,
     text: String,
-) -> Result<(), String> {
-    let record = local_log_record(&level, &text)?;
-    append_run_log_record(db.inner(), registry.inner(), &run_id, &record).await
+) -> Result<AppendedLine, String> {
+    use tauri::Emitter;
+    let (record, line) = local_log_record(&level, &text)?;
+    let path = conventional_log_path(&fetch_run_log_row(db.inner(), &run_id).await?, &run_id);
+    let live = append_log_record(registry.inner(), &run_id, &path, &record, || {
+        let _ = app.emit(
+            &format!("run:output:{}", run_id),
+            serde_json::json!({
+                "run_id": run_id, "line": line, "is_stderr": level == "error", "level": level,
+                "seq": crate::runs::next_emit_seq(),
+            }),
+        );
+    })
+    .await?;
+    Ok(AppendedLine { live, line })
 }
 
 /// Records the "files changed" list needs, reduced to the fields it reads.
@@ -5129,7 +5199,7 @@ pub(crate) async fn resume_run_with(
             pgid: child.id(),
             child,
             stdin: stdin_handle
-                .map(|w| SidecarInput::spawn(w, input_stall_hook(&app, &run_id, &log_buf))),
+                .map(|w| SidecarInput::spawn(w, input_stall_hook(&app, &run_id, registry.inner(), &log_path))),
             session_id: session_id_state.clone(),
             log_buf: log_buf.clone(),
             broker_run,
@@ -6284,35 +6354,62 @@ mod attach_tests {
         crate::runs::SyncPoint { seq, end: 10, path: PathBuf::from("/x.log") }
     }
 
+    fn buf() -> Arc<TokioMutex<String>> {
+        Arc::new(TokioMutex::new(String::new()))
+    }
+
     #[tokio::test]
     async fn attach_to_a_run_that_is_not_live_reads_from_disk() {
         let registry = crate::runs::new_registry();
         let quick = Duration::from_millis(50);
         assert_eq!(sync_live_run(&registry, "nope", quick).await, Ok(None));
-        let buf = Arc::new(TokioMutex::new(String::new()));
 
-        // Its drain is gone (the turn ended under the request).
+        // Its drain is gone (its control channel is closed).
         let (tx, rx) = crate::runs::control_channel();
         drop(rx);
-        registry.lock().await.insert("gone".into(), handles(Some(tx), buf.clone()));
+        registry.lock().await.insert("gone".into(), handles(Some(tx), buf()));
         assert_eq!(sync_live_run(&registry, "gone", quick).await, Ok(None));
+        registry.lock().await.insert("no-drain".into(), handles(None, buf()));
+        assert_eq!(sync_live_run(&registry, "no-drain", quick).await, Ok(None));
+    }
 
-        // Its drain never answers: asked twice, then given up on.
+    /// A drain that is busy (e.g. on a DB write) is still live: it is waited
+    /// for, and one that never answers is an error to retry — never "not live".
+    #[tokio::test]
+    async fn a_slow_drain_of_a_registered_run_is_waited_for_not_taken_as_finished() {
+        let registry = crate::runs::new_registry();
+        let slice = Duration::from_millis(40);
         let (tx, mut rx) = crate::runs::control_channel();
-        registry.lock().await.insert("stuck".into(), handles(Some(tx), buf.clone()));
+        registry.lock().await.insert("slow".into(), handles(Some(tx), buf()));
+        let drain = tokio::spawn(async move {
+            let Some(crate::runs::RunCtl::Sync(reply)) = rx.recv().await else { panic!() };
+            tokio::time::sleep(slice * 3).await;
+            reply.send(Ok(point(3))).unwrap();
+            rx
+        });
+        assert_eq!(sync_live_run(&registry, "slow", slice).await, Ok(Some(point(3))));
+        let mut rx = drain.await.unwrap();
+        assert!(rx.try_recv().is_err(), "asked once, not again per slice");
+
+        // Never answers: a retryable error once the slices run out.
         let started = std::time::Instant::now();
-        assert_eq!(sync_live_run(&registry, "stuck", quick).await, Ok(None));
-        assert!(started.elapsed() >= quick * 2);
-        assert!(matches!(rx.try_recv(), Ok(crate::runs::RunCtl::Sync(_))));
-        assert!(matches!(rx.try_recv(), Ok(crate::runs::RunCtl::Sync(_))));
+        assert!(sync_live_run(&registry, "slow", slice).await.is_err());
+        assert!(started.elapsed() >= slice * ATTACH_SYNC_SLICES);
+        // …unless the turn ends meanwhile: then it is not live.
+        let reg2 = registry.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(slice * 2).await;
+            reg2.lock().await.remove("slow");
+        });
+        assert_eq!(sync_live_run(&registry, "slow", slice).await, Ok(None));
+        drop(rx);
     }
 
     #[tokio::test]
     async fn attach_gets_the_drains_sync_point_and_retries_a_failed_write_once() {
         let registry = crate::runs::new_registry();
-        let buf = Arc::new(TokioMutex::new(String::new()));
         let (tx, mut rx) = crate::runs::control_channel();
-        registry.lock().await.insert("r".into(), handles(Some(tx), buf));
+        registry.lock().await.insert("r".into(), handles(Some(tx), buf()));
         let drain = tokio::spawn(async move {
             let Some(crate::runs::RunCtl::Sync(reply)) = rx.recv().await else { panic!() };
             reply.send(Err("log not fully written".into())).unwrap();
@@ -6329,70 +6426,147 @@ mod attach_tests {
         drain.await.unwrap();
     }
 
+    /// A warm process's handles carry their control channel into the next
+    /// turn: a sync then still reaches the drain that kept it.
+    #[tokio::test]
+    async fn the_control_channel_follows_the_handles_into_a_warm_turn() {
+        let registry = crate::runs::new_registry();
+        let (tx, mut rx) = crate::runs::control_channel();
+        let first = handles(Some(tx), buf());
+        let g1 = first.generation;
+        registry.lock().await.insert("w".into(), first);
+        let (_, kept) = crate::runs::take_turn(&mut *registry.lock().await, "w", g1);
+        let mut kept = kept.expect("kept warm");
+        assert_eq!(sync_live_run(&registry, "w", Duration::from_millis(20)).await, Ok(None), "parked");
+        kept.generation = crate::runs::next_generation();
+        registry.lock().await.insert("w".into(), kept);
+        let drain = tokio::spawn(async move {
+            let Some(crate::runs::RunCtl::Sync(reply)) = rx.recv().await else { panic!() };
+            reply.send(Ok(point(9))).unwrap();
+        });
+        assert_eq!(sync_live_run(&registry, "w", Duration::from_secs(2)).await, Ok(Some(point(9))));
+        drain.await.unwrap();
+    }
+
     #[test]
     fn local_lines_are_single_records_the_log_parser_reads_back() {
-        assert_eq!(local_log_record("error", "⚠ failed:\nno pipe").unwrap(), "[stderr] ⚠ failed: no pipe\n");
-        assert_eq!(local_log_record("warn", "a\r\nb").unwrap(), "[log:warn] a b\n");
+        let (record, line) = local_log_record("error", "⚠ failed:\nno pipe").unwrap();
+        assert_eq!(record, "[stderr] ⚠ failed: no pipe\n");
+        assert_eq!(line, "⚠ failed: no pipe");
+        assert_eq!(local_log_record("warn", "a\r\nb").unwrap().0, "[log:warn] a b\n");
         assert!(local_log_record("bogus", "x").is_err());
     }
 
-    async fn db_with_project(dir: &Path) -> sqlx::SqlitePool {
+    #[test]
+    fn credentials_never_reach_the_log() {
+        let cases = [
+            (
+                "Error: fatal: could not read from https://alice:s3cr3t@github.com/o/r.git",
+                "Error: fatal: could not read from https://***@github.com/o/r.git",
+            ),
+            (
+                "push to https://x-access-token:ghs_abcdefghijklmnopqrstuvwxyz0123@github.com/o/r failed",
+                "push to https://***@github.com/o/r failed",
+            ),
+            ("remote x-access-token:abcdef0123456789@github.com", "remote x-access-token:***@github.com"),
+            ("oauth2:glpat-AbCdEf0123456789xyz@gitlab.com", "oauth2:***@gitlab.com"),
+            ("token ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 rejected", "token *** rejected"),
+            ("bad PAT github_pat_11ABCDEFG0123456789_abcdefghij", "bad PAT ***"),
+            ("glpat-AbCdEf0123456789xyz expired", "*** expired"),
+            ("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.e30.abc", "Authorization: Bearer ***"),
+        ];
+        for (raw, want) in cases {
+            assert_eq!(local_log_record("error", raw).unwrap().1, want, "{raw}");
+        }
+        // Nothing to mask: unchanged.
+        let plain = "Error: Run is already active (see https://example.com/docs)";
+        assert_eq!(local_log_record("error", plain).unwrap().1, plain);
+    }
+
+    fn temp_log() -> PathBuf {
+        std::env::temp_dir()
+            .join(format!("devdy-append-{}", Uuid::new_v4().simple()))
+            .join(".devdy/runs/r.log")
+    }
+
+    /// A live run's line joins the pending tail between the drain's own lines,
+    /// so it is persisted in the order it happened; its emit happens with the
+    /// tail still locked.
+    #[tokio::test]
+    async fn a_local_line_of_a_live_run_is_logged_in_order_with_the_drain() {
+        let log = temp_log();
+        let registry = crate::runs::new_registry();
+        let tail = buf();
+        registry.lock().await.insert("r".into(), handles(None, tail.clone()));
+        tail.lock().await.push_str("{\"type\":\"assistant\"}\n");
+        let (record, _) = local_log_record("error", "⚠ Couldn't send").unwrap();
+        let mut emitted = false;
+        let live = append_log_record(&registry, "r", &log, &record, || {
+            assert!(tail.try_lock().is_err(), "emitted under the tail's lock");
+            emitted = true;
+        })
+        .await
+        .unwrap();
+        assert!(live && emitted);
+        tail.lock().await.push_str("{\"type\":\"result\"}\n");
+        assert_eq!(
+            *tail.lock().await,
+            "{\"type\":\"assistant\"}\n[stderr] ⚠ Couldn't send\n{\"type\":\"result\"}\n"
+        );
+        // Not written around the drain: the file is the drain's to write.
+        assert!(!log.exists());
+    }
+
+    /// A run that isn't live gets the line at the end of its own log file,
+    /// on a line of its own, without an emit.
+    #[tokio::test]
+    async fn a_local_line_of_an_idle_run_goes_to_the_end_of_its_log() {
+        let log = temp_log();
+        let registry = crate::runs::new_registry();
+        let live = append_log_record(&registry, "r", &log, "[stderr] first\n", || panic!("no emit")).await;
+        assert_eq!(live, Ok(false));
+        assert_eq!(fs::read_to_string(&log).unwrap(), "[stderr] first\n");
+        fs::write(&log, "{\"type\":\"user\"}\n{\"type\":\"assi").unwrap();
+        append_log_record(&registry, "r", &log, "[stderr] second\n", || {}).await.unwrap();
+        assert_eq!(fs::read_to_string(&log).unwrap(), "{\"type\":\"user\"}\n{\"type\":\"assi\n[stderr] second\n");
+        let _ = fs::remove_dir_all(log.parent().unwrap().parent().unwrap().parent().unwrap());
+    }
+
+    /// Idle appends racing a launch never make it fail, and each line lands
+    /// once: on the file before the turn registers, in its tail after.
+    #[tokio::test]
+    async fn an_idle_append_never_fails_a_launch_racing_it() {
         let db = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
             .unwrap();
-        for q in [
-            "CREATE TABLE projects (id TEXT PRIMARY KEY, path TEXT)",
-            "CREATE TABLE runs (id TEXT PRIMARY KEY, project_id TEXT, output_path TEXT, engine TEXT, \
-             session_id TEXT, transcript_path TEXT, worktree_path TEXT)",
-        ] {
-            sqlx::query(q).execute(&db).await.unwrap();
+        for _ in 0..20 {
+            let log = temp_log();
+            let registry = crate::runs::new_registry();
+            let tail = buf();
+            let appends: Vec<_> = (0..4)
+                .map(|i| {
+                    let (registry, log) = (registry.clone(), log.clone());
+                    tokio::spawn(async move {
+                        append_log_record(&registry, "r", &log, &format!("[stderr] {i}\n"), || {}).await.unwrap()
+                    })
+                })
+                .collect();
+            let claim = crate::runs::claim_run(&registry, "r").await.expect("the launch gets its claim");
+            let registered = register_spawned(&db, &registry, claim, "r", handles(None, tail.clone()), async { Ok(()) })
+                .await
+                .expect("the launch succeeds");
+            assert!(registered);
+            for a in appends {
+                a.await.unwrap();
+            }
+            let on_disk = fs::read_to_string(&log).unwrap_or_default();
+            let mut lines: Vec<String> =
+                on_disk.lines().chain(tail.lock().await.lines()).map(str::to_string).collect();
+            lines.sort();
+            assert_eq!(lines, ["[stderr] 0", "[stderr] 1", "[stderr] 2", "[stderr] 3"]);
+            let _ = fs::remove_dir_all(log.parent().unwrap().parent().unwrap().parent().unwrap());
         }
-        sqlx::query("INSERT INTO projects (id, path) VALUES ('p', ?)")
-            .bind(dir.to_string_lossy().as_ref())
-            .execute(&db)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO runs (id, project_id) VALUES ('r', 'p')").execute(&db).await.unwrap();
-        db
-    }
-
-    /// A live run's line joins the pending tail between the drain's own lines,
-    /// so it is persisted in the order it happened.
-    #[tokio::test]
-    async fn a_local_line_of_a_live_run_is_logged_in_order_with_the_drain() {
-        let dir = std::env::temp_dir().join(format!("devdy-append-{}", Uuid::new_v4().simple()));
-        let db = db_with_project(&dir).await;
-        let registry = crate::runs::new_registry();
-        let buf = Arc::new(TokioMutex::new(String::new()));
-        registry.lock().await.insert("r".into(), handles(None, buf.clone()));
-        buf.lock().await.push_str("{\"type\":\"assistant\"}\n");
-        let record = local_log_record("error", "⚠ Couldn't send").unwrap();
-        append_run_log_record(&db, &registry, "r", &record).await.unwrap();
-        buf.lock().await.push_str("{\"type\":\"result\"}\n");
-        assert_eq!(
-            *buf.lock().await,
-            "{\"type\":\"assistant\"}\n[stderr] ⚠ Couldn't send\n{\"type\":\"result\"}\n"
-        );
-        // Not written around the drain: the file is the drain's to write.
-        assert!(!dir.join(".devdy/runs/r.log").exists());
-    }
-
-    /// A run that isn't live gets the line at the end of its own log file,
-    /// on a line of its own, and no launch can start meanwhile.
-    #[tokio::test]
-    async fn a_local_line_of_an_idle_run_goes_to_the_end_of_its_log() {
-        let dir = std::env::temp_dir().join(format!("devdy-append-{}", Uuid::new_v4().simple()));
-        let db = db_with_project(&dir).await;
-        let registry = crate::runs::new_registry();
-        let log = dir.join(".devdy/runs/r.log");
-        append_run_log_record(&db, &registry, "r", "[stderr] first\n").await.unwrap();
-        assert_eq!(fs::read_to_string(&log).unwrap(), "[stderr] first\n");
-        fs::write(&log, "{\"type\":\"user\"}\n{\"type\":\"assi").unwrap();
-        append_run_log_record(&db, &registry, "r", "[stderr] second\n").await.unwrap();
-        assert_eq!(fs::read_to_string(&log).unwrap(), "{\"type\":\"user\"}\n{\"type\":\"assi\n[stderr] second\n");
-        assert!(crate::runs::claim_run(&registry, "r").await.is_some(), "the claim was released");
-        let _ = fs::remove_dir_all(&dir);
     }
 }

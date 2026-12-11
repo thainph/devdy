@@ -47,6 +47,17 @@ export type RunAttach =
 /** Level of a line written to a run's log by `append_run_log_line`. */
 export type RunLogLineLevel = 'error' | 'warn' | 'info' | 'debug'
 
+/**
+ * What `append_run_log_line` did. `live`: the run is live and the line also
+ * went out as a stamped `run:output`, so its listeners show it from there.
+ * Otherwise nothing streams it: show `line` (as logged — one line, credentials
+ * masked) yourself.
+ */
+export interface AppendedRunLogLine {
+  live: boolean
+  line: string
+}
+
 /** True when two fingerprints describe the same bytes, so a re-read is pointless. */
 export function sameRunLogRevision(
   a: RunLogRevision | null,
@@ -500,10 +511,11 @@ export const useRunsStore = defineStore('runs', () => {
   /**
    * Write a line only the UI produced (a failed permission answer, a failed
    * send) to the run's log, in order with its stream, so reopening the run or a
-   * resume has it too. `error` reads back as an error entry.
+   * resume has it too. `error` reads back as an error entry. See
+   * `AppendedRunLogLine` for who shows it.
    */
-  async function appendRunLogLine(run_id: string, level: RunLogLineLevel, text: string): Promise<void> {
-    await invoke('append_run_log_line', { runId: run_id, level, text })
+  async function appendRunLogLine(run_id: string, level: RunLogLineLevel, text: string): Promise<AppendedRunLogLine> {
+    return invoke<AppendedRunLogLine>('append_run_log_line', { runId: run_id, level, text })
   }
 
   // Absolute path of the log file backing a run/session (`.devdy/runs/<id>.log`

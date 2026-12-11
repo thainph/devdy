@@ -204,10 +204,9 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
   // How far each session's entries were scanned for sessionId / model
   // (see `scanNewEntries`), so a flush only looks at what it appended.
   const scannedUpTo = new Map<string, number>()
-  // Runs holding lines this store added itself (budget notice, a failed
-  // permission answer, RunView's failure output). These are written to the
-  // on-disk log too, but only once their (fire-and-forget) write lands, so
-  // such a session's transcript is still never dropped (`dropEntries`).
+  // Runs holding lines this store showed itself (a failed permission answer or
+  // RunView's failure output on a run that wasn't live, or whose write to the
+  // log failed): such a session's transcript is never dropped (`dropEntries`).
   const localLineRuns = new Set<string>()
 
   // ── Store-wide flush scheduler ──────────────────────────────────────────
@@ -633,21 +632,6 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
     )
 
     fns.push(
-      await listen<{ run_id: string; source: string; percent: number }>(
-        `run:budget_exceeded:${runId}`,
-        (event) => {
-          if (!owns()) return
-          // A turn just tipped the global budget over; the backend will refuse
-          // the next turn. It has logged this same notice in place.
-          flushEvents() // keep the notice after the transcript that preceded it
-          const pct = event.payload.percent
-          const what = event.payload.source === 'plan' ? 'subscription plan' : 'token budget'
-          showLocalLine(s, `⚠ Budget reached: ${pct}% of the ${what} limit. New turns are blocked (override per turn to continue).`)
-        },
-      ),
-    )
-
-    fns.push(
       await listen<{
         key: string
         kind?: string
@@ -825,7 +809,7 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
     } catch (e) {
       const s = sessions.get(runId)
       if (s && !s.permissionQueue.some((p) => p.request_id === req.request_id)) s.permissionQueue.push(req)
-      addLocalLine(
+      void addLocalLine(
         runId,
         `⚠ Couldn't send the permission answer for ${req.tool_name}: ${String(e)}. The request is still open — answer it again to retry, or stop the session.`,
       )
@@ -939,29 +923,33 @@ export const useLiveRunsStore = defineStore('liveRuns', () => {
   }
 
   /**
-   * Show a line the UI produced on its own as an error in the run: in the raw
-   * output view (honouring its cap) and in the transcript, exactly as it reads
-   * back from the run's log.
+   * Show a line as an error in the run: in the raw output view (honouring its
+   * cap) and in the transcript, exactly as it reads back from the run's log.
    */
-  function showLocalLine(s: LiveSession, text: string) {
-    const line = localLineText(text)
+  function showLocalLine(runId: string, line: string) {
+    const s = sessions.get(runId)
+    if (!s) return
     pushOutputLine(s, line, true)
-    localLineRuns.add(s.runId)
+    localLineRuns.add(runId)
     if (s.hasStreamEvents) s.entries.push({ kind: 'error', text: line })
   }
 
   /**
    * A line the UI produced on its own (a failed permission answer, RunView's
-   * failure paths): shown in the run, and written to its log so a later reader
-   * or a resume has it too. Callers outside the store must use this rather
-   * than pushing to `outputLines` directly, so the cap has no back door.
+   * failure paths), written to the run's log so a later reader or a resume has
+   * it too. A live run streams it back as a `run:output` like its other lines;
+   * otherwise nothing does, so it is shown here. Callers outside the store must
+   * use this rather than pushing to `outputLines` directly, so the cap has no
+   * back door.
    */
-  function addLocalLine(runId: string, text: string) {
-    const s = sessions.get(runId)
-    if (s) showLocalLine(s, text)
-    useRunsStore()
-      .appendRunLogLine(runId, 'error', localLineText(text))
-      .catch((e) => console.warn('[liveRuns] could not log a local line', e))
+  async function addLocalLine(runId: string, text: string): Promise<void> {
+    try {
+      const { live, line } = await useRunsStore().appendRunLogLine(runId, 'error', localLineText(text))
+      if (!live) showLocalLine(runId, line)
+    } catch (e) {
+      console.warn('[liveRuns] could not log a local line', e)
+      showLocalLine(runId, localLineText(text))
+    }
   }
 
   /** Clear the "run finished" notification once the user has viewed the run. */
