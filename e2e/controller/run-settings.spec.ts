@@ -3,6 +3,7 @@
 // `settings_driven_runs` and `pre_start_engine` host features enabled.
 import { expect, test } from '@playwright/test'
 import { PHONE, prepare } from './helpers'
+import type { Page } from '@playwright/test'
 
 test.describe('run settings panel @ phone', () => {
   test.use({ viewport: PHONE })
@@ -56,5 +57,48 @@ test.describe('run settings panel @ phone', () => {
     await expect(modelGroup).toBeVisible({ timeout: 3000 })
     // Default chip is selected
     await expect(modelGroup.getByRole('radio').first()).toContainText('Default')
+  })
+
+  test('clicking Codex radio sends set_run_engine with engine codex', async ({ page }) => {
+    await openFreshRun(page)
+    const chip = page.locator('[data-testid="settings-chip"]')
+    await chip.click()
+    const engineGroup = page.getByRole('radiogroup', { name: /Engine/i })
+    await expect(engineGroup).toBeVisible({ timeout: 3000 })
+    // Click Codex (a different engine from the current Claude)
+    await engineGroup.getByRole('radio', { name: /Codex/i }).click()
+    // Check the sent command
+    const sent = await page.evaluate(() =>
+      (window as unknown as { __controllerFake?: { sent: Array<{ action: string; engine?: string }> } }).__controllerFake?.sent ?? []
+    )
+    const engineCmd = sent.find((c) => c.action === 'set_run_engine')
+    expect(engineCmd).toBeTruthy()
+    expect(engineCmd?.engine).toBe('codex')
+  })
+
+  async function openRunningRun(page: Page) {
+    await prepare(page, { token: true })
+    await page.goto('/controller.html?fixture=run-settings')
+    await expect(page.getByRole('tablist')).toBeVisible({ timeout: 10000 })
+    await page.getByRole('tab', { name: 'Sessions' }).click()
+    await expect(page.getByText('demo-app').first()).toBeVisible({ timeout: 5000 })
+    await page.getByRole('button', { name: /demo-app/i }).first().click()
+    // Click the running session
+    await expect(page.getByText('Active session').first()).toBeVisible({ timeout: 5000 })
+    await page.getByText('Active session').first().click()
+    await expect(page.locator('[data-testid="settings-chip"]')).toBeVisible({ timeout: 7000 })
+  }
+
+  test('running run: engine segment locked and handoff row visible', async ({ page }) => {
+    await openRunningRun(page)
+    const chip = page.locator('[data-testid="settings-chip"]')
+    await chip.click()
+    const engineGroup = page.getByRole('radiogroup', { name: /Engine/i })
+    await expect(engineGroup).toBeVisible({ timeout: 3000 })
+    // Segment buttons are disabled (run is not fetched)
+    await expect(engineGroup.getByRole('radio', { name: /Claude/i })).toBeDisabled()
+    await expect(engineGroup.getByRole('radio', { name: /Codex/i })).toBeDisabled()
+    // Handoff row is visible (host has handoff feature)
+    await expect(page.getByText(/Chuyển sang|Switch to/)).toBeVisible({ timeout: 3000 })
   })
 })

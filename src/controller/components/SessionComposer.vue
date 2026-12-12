@@ -89,8 +89,9 @@ const props = withDefaults(
     /** Whether the Host supports engine switching before the first message
      * (HOST_FEATURES `pre_start_engine`). Without this, engine segment is disabled. */
     hasPreStartEngine?: boolean
-    /** The effective model from Settings for the current engine (from RunInfo.model
-     * or RunMetaKind.model when no pin is set), shown as the Default chip label. */
+    /** The Settings default engine (`claude`/`codex`); null = older Host (no info). */
+    settingsDefaultEngine?: string | null
+    /** The Settings default model for the current engine; null = unknown/older Host. */
     settingsDefaultModel?: string | null
   }>(),
   {
@@ -113,6 +114,7 @@ const props = withDefaults(
     keyboardOpen: false,
     runStatus: undefined,
     hasPreStartEngine: false,
+    settingsDefaultEngine: null,
     settingsDefaultModel: null,
   },
 )
@@ -323,7 +325,12 @@ const effectiveModelLabel = computed(() => {
 })
 
 /** True when this session's settings differ from Settings defaults. */
-const isCustom = computed(() => !!props.modelPin || !!props.permissionMode)
+const isCustom = computed(() => {
+  if (!!props.modelPin || !!props.permissionMode) return true
+  // When the Host reports a default engine and the run uses a different one, that's a customization.
+  if (props.settingsDefaultEngine && props.effectiveEngine !== props.settingsDefaultEngine) return true
+  return false
+})
 
 /** Can the user switch engines? Only for fetched (pre-start) runs with host support. */
 const canSwitchEngine = computed(() => !!props.hasPreStartEngine && props.runStatus === 'fetched')
@@ -866,6 +873,15 @@ watch(buttonMode, (mode) => {
 })
 onUnmounted(() => { if (holdHintTimer) clearTimeout(holdHintTimer) })
 
+function resetToDefaults(): void {
+  emit('select-model-pin', null)
+  emit('update:permissionMode', '')
+  // Also reset the engine when it differs from the Settings default and the run hasn't started.
+  if (canSwitchEngine.value && props.settingsDefaultEngine && props.effectiveEngine !== props.settingsDefaultEngine) {
+    emit('set-engine', null)
+  }
+}
+
 const handoffTarget = computed(() => (props.effectiveEngine === 'codex' ? 'claude' : 'codex'))
 const handoffLabel = computed(() =>
   props.effectiveEngine === 'codex' ? t('controller.handoff.continueInClaude') : t('controller.handoff.continueInCodex'),
@@ -1205,7 +1221,7 @@ defineExpose({ insertText })
               :class="effectiveEngine === eng
                 ? 'bg-card shadow-sm font-semibold text-foreground'
                 : 'text-muted-foreground hover:text-foreground'"
-              @click="canSwitchEngine && emit('set-engine', eng === effectiveEngine ? null : eng)"
+              @click="canSwitchEngine && eng !== effectiveEngine && emit('set-engine', eng)"
             >
               <span
                 class="h-2 w-2 rounded-full flex-none"
@@ -1248,7 +1264,7 @@ defineExpose({ insertText })
               type="button"
               role="radio"
               :aria-checked="!modelPin"
-              class="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs cursor-pointer transition-colors"
+              class="inline-flex items-center gap-1 min-h-[40px] rounded-full border px-2.5 py-1 text-xs cursor-pointer transition-colors"
               :class="!modelPin ? 'bg-primary border-primary text-primary-foreground' : 'border-border bg-card hover:bg-muted'"
               @click="emit('select-model-pin', null)"
             >
@@ -1264,7 +1280,7 @@ defineExpose({ insertText })
               role="radio"
               :aria-checked="modelPin === opt.value"
               :title="opt.value"
-              class="rounded-full border px-2.5 py-1 text-xs cursor-pointer transition-colors"
+              class="min-h-[40px] rounded-full border px-2.5 py-1 text-xs cursor-pointer transition-colors"
               :class="modelPin === opt.value ? 'bg-primary border-primary text-primary-foreground' : 'border-border bg-card hover:bg-muted'"
               @click="emit('select-model-pin', opt.value)"
             >
@@ -1290,7 +1306,7 @@ defineExpose({ insertText })
               type="button"
               role="radio"
               :aria-checked="permissionMode === chip.value"
-              class="rounded-full border px-2.5 py-1 text-xs cursor-pointer transition-colors"
+              class="min-h-[40px] rounded-full border px-2.5 py-1 text-xs cursor-pointer transition-colors"
               :class="permissionMode === chip.value ? 'bg-primary border-primary text-primary-foreground' : 'border-border bg-card hover:bg-muted'"
               @click="emit('update:permissionMode', chip.value)"
             >
@@ -1300,17 +1316,16 @@ defineExpose({ insertText })
         </div>
 
         <!-- Footer -->
-        <div class="flex items-center justify-between border-t border-border/60 pt-2.5 text-2xs text-muted-foreground">
+        <div class="flex items-center border-t border-border/60 pt-2.5 text-2xs text-muted-foreground">
           <button
             v-if="isCustom"
             type="button"
             class="cursor-pointer hover:text-foreground transition-colors"
-            @click="emit('select-model-pin', null); emit('update:permissionMode', '')"
+            @click="resetToDefaults"
           >
             {{ t('controller.composer.footerReset') }}
           </button>
           <span v-else>{{ t('controller.composer.footerFollowing') }}</span>
-          <span />
         </div>
       </div>
 

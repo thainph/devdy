@@ -432,6 +432,10 @@ export interface RunMetaKind {
   claude_account_id?: string | null
   /** Model pinned for this run; `''` = no pin (follow Settings). */
   model_pin?: string | null
+  /** The Settings default engine (`claude` / `codex`); absent from an older Host. */
+  default_engine?: string | null
+  /** The Settings default model for this engine; `''` = CLI auto-picks; absent from an older Host. */
+  default_model?: string | null
 }
 
 /** One provider's subscription plan-usage verdict (mirror of the desktop
@@ -1769,6 +1773,9 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             permission_mode: typeof o.permission_mode === 'string' ? o.permission_mode : null,
             claude_account_id:
               typeof o.claude_account_id === 'string' ? o.claude_account_id : null,
+            model_pin: typeof o.model_pin === 'string' ? o.model_pin : null,
+            default_engine: typeof o.default_engine === 'string' ? o.default_engine : null,
+            default_model: typeof o.default_model === 'string' ? o.default_model : null,
           }
         : null
     case 'run_list':

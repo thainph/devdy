@@ -677,9 +677,7 @@ function onSelectModelPin(model: string | null): void {
   if (!id) return
   conn.value?.sendCommand(setRunModelPinCmd(id, model), (accepted, reason) => {
     if (!accepted) {
-      store.state.notice = reason
-        ? t('controller.app.hostRejectedReason', { reason })
-        : t('controller.app.hostRejected')
+      store.state.notice = reason ? friendlyNotice(reason) : t('controller.app.hostRejected')
     }
   })
 }
@@ -689,9 +687,7 @@ function onSetEngine(engine: string | null): void {
   if (!id) return
   conn.value?.sendCommand(setRunEngineCmd(id, engine), (accepted, reason) => {
     if (!accepted) {
-      store.state.notice = reason
-        ? t('controller.app.hostRejectedReason', { reason })
-        : t('controller.app.hostRejected')
+      store.state.notice = reason ? friendlyNotice(reason) : t('controller.app.hostRejected')
     }
   })
 }
@@ -1997,7 +1993,8 @@ watch(shellShown, (shown) => {
     @select-model-pin="onSelectModelPin"
     :has-handoff="hasHandoff"
     :has-pre-start-engine="hasPreStartEngine"
-    :settings-default-model="store.state.runMeta.model || null"
+    :settings-default-engine="store.state.runMeta.defaultEngine"
+    :settings-default-model="store.state.runMeta.defaultModel || null"
     @request-files="onRequestFiles"
     @request-saved-prompts="onRequestSavedPrompts"
     @load-older="loadOlder"

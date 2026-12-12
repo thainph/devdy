@@ -111,7 +111,9 @@ const props = defineProps<{
   hasHandoff?: boolean
   /** Whether the Host supports engine switching before the first message. */
   hasPreStartEngine?: boolean
-  /** The effective model from Settings for the current engine (shown as Default chip label). */
+  /** The Settings default engine (`claude`/`codex`); absent from an older Host. */
+  settingsDefaultEngine?: string | null
+  /** The Settings default model for the current engine (shown as Default chip label). */
   settingsDefaultModel?: string | null
 }>()
 
@@ -597,6 +599,7 @@ onUnmounted(() => {
       :outbox-entries="outboxEntries"
       :has-handoff="hasHandoff"
       :has-pre-start-engine="hasPreStartEngine"
+      :settings-default-engine="settingsDefaultEngine ?? null"
       :run-status="runStatus ?? undefined"
       :settings-default-model="settingsDefaultModel ?? (runInfo?.id === runId ? runInfo?.model ?? null : null)"
       :viewport-height="viewportHeight"
