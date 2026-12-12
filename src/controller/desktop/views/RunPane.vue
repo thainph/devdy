@@ -1528,6 +1528,7 @@ function newSession(): void {
               <WebFileTree
                 v-else
                 :paths="source.projectFiles.value as string[]"
+                :dirs="source.projectDirs.value"
                 :statuses="has(FEATURE_FILE_GIT_STATUS) ? source.fileStatuses.value : undefined"
                 :active-path="viewer?.path ?? null"
                 :title="t('run.files')"

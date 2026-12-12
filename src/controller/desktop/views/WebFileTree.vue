@@ -33,6 +33,8 @@ export interface WebFileTreeCtx {
 
 const props = defineProps<{
   paths: string[]
+  /** All directories including empty ones (from `project_file_list.dirs`). */
+  dirs?: string[]
   activePath?: string | null
   title: string
   /** Whether the Host supports reading file content (disables open when false). */
@@ -59,6 +61,16 @@ const treeEl = ref<HTMLElement | null>(null)
 const searchQuery = ref('')
 const expanded = ref(new Set<string>())
 
+// ── Context dir: where new items are created ────────────────────────────────
+// Tracks the last dir the user interacted with. Defaults to '' (root).
+// Updated when a dir is expanded/collapsed or a file is opened.
+const contextDir = ref('')
+
+function parentOf(path: string): string {
+  const i = path.lastIndexOf('/')
+  return i === -1 ? '' : path.slice(0, i)
+}
+
 // ── New-item inline input ───────────────────────────────────────────────────
 const newItemKind = ref<'file' | 'dir' | null>(null)
 const newItemName = ref('')
@@ -74,8 +86,10 @@ function commitNew() {
   const kind = newItemKind.value
   const name = newItemName.value.trim()
   if (kind && name) {
-    if (kind === 'file') emit('create-file', name)
-    else emit('create-dir', name)
+    const prefix = contextDir.value ? contextDir.value + '/' : ''
+    const path = prefix + name
+    if (kind === 'file') emit('create-file', path)
+    else emit('create-dir', path)
   }
   newItemKind.value = null
   newItemName.value = ''
@@ -128,7 +142,7 @@ const filteredPaths = computed(() => {
   return q ? props.paths.filter((p) => p.toLowerCase().includes(q)) : props.paths
 })
 
-const tree = computed(() => buildFileTree(filteredPaths.value))
+const tree = computed(() => buildFileTree(filteredPaths.value, props.dirs ?? []))
 
 // Auto-expand all dirs while a search is active
 watch(searchQuery, (q) => {
@@ -140,6 +154,8 @@ function toggleExpanded(path: string) {
   if (s.has(path)) s.delete(path)
   else s.add(path)
   expanded.value = s
+  // Track this dir as the context for new-item creation.
+  contextDir.value = path
 }
 
 function collapseAll() {
@@ -148,11 +164,18 @@ function collapseAll() {
 
 function openFile(path: string) {
   if (props.canOpenFile !== false) emit('open-file', path)
+  // New items will be created alongside the opened file.
+  contextDir.value = parentOf(path)
 }
 
 const activePath = computed(() => props.activePath ?? null)
 const statuses = computed(() => props.statuses ?? {})
 const canFileOps = computed(() => !!props.canFileOps)
+
+// Sync contextDir when the viewer prop changes externally (e.g. link click).
+watch(() => props.activePath, (p) => {
+  if (p) contextDir.value = parentOf(p)
+})
 
 provide<WebFileTreeCtx>('web-file-tree', {
   expanded,
