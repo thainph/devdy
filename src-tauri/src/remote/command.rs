@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 158] = [
+pub const ALLOW_LIST: [&str; 159] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -32,6 +32,8 @@ pub const ALLOW_LIST: [&str; 158] = [
     "set_run_meta",
     // Pin / unpin a run's model (host feature `settings_driven_runs`).
     "set_run_model_pin",
+    // Switch engine on a not-yet-started run (host feature `pre_start_engine`).
+    "set_run_engine",
     "list_runs",
     "list_projects",
     "list_slash_commands",
