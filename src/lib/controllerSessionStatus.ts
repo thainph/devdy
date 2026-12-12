@@ -43,6 +43,17 @@ export function contextTone(percent: number): 'ok' | 'warn' | 'over' {
   return 'ok'
 }
 
+/**
+ * Context / quota colour for the phone session header row: distinct thresholds
+ * from the shared `contextTone` (which uses 80 % / 100 %) so the header badge
+ * turns amber earlier (≥ 70 %) and red sooner (≥ 85 %).
+ */
+export function phoneContextTone(percent: number): 'ok' | 'warn' | 'hot' {
+  if (percent >= 85) return 'hot'
+  if (percent >= 70) return 'warn'
+  return 'ok'
+}
+
 /** SVG stroke-dasharray drawing `percent` of a ring of radius `r`. */
 export function ringDash(percent: number, r: number): string {
   const c = 2 * Math.PI * r

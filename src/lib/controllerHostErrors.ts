@@ -25,6 +25,8 @@ const CODE_MAP: Record<string, string> = {
   // Run actions (rename / pin / delete / rerun / mark unread).
   protected: 'controller.errors.protected',
   run_active: 'controller.errors.runActive',
+  // File-tree ops on a path the Host keeps read-only (.git, .claude, .devdy …).
+  protected_path: 'controller.errors.protectedPath',
   action_failed: 'controller.errors.actionFailed',
   malformed: 'controller.errors.malformed',
   // A re-send of a message the Host is still delivering.

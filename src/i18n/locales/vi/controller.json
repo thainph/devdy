@@ -56,7 +56,16 @@
       "planOnly": "Chỉ lập kế hoạch",
       "auto": "Tự động",
       "bypass": "Toàn quyền"
-    }
+    },
+    "captureInsert": "Chèn ghi chú, Slack hoặc việc cần làm",
+    "captureNote": "Ghi chú",
+    "captureSlack": "Slack",
+    "captureTodo": "Việc cần làm",
+    "captureSearch": "Tìm kiếm…",
+    "captureEmpty": "Không có mục nào",
+    "placeholderLocked": "Đang chạy… dừng để gõ tiếp",
+    "placeholderStopArmed": "Bấm ■ lần nữa để dừng",
+    "attach": "Đính kèm file"
   },
   "session": {
     "joining": "Đang tham gia…",
@@ -83,7 +92,18 @@
     "attentionInputStalled": "Phiên không đọc đầu vào. Dừng lại nếu không tự phục hồi.",
     "attentionNotStarted": "Phiên chưa khởi động sau {secs} giây. Dừng và thử lại.",
     "attentionPermissionWaiting": "Quyền cho {tool} đang chờ {mins} phút. Phiên tạm dừng cho đến khi được trả lời.",
-    "attentionStop": "Dừng"
+    "attentionStop": "Dừng",
+    "headerDetails": "Chi tiết phiên",
+    "headerRetry": "Thử lại",
+    "headerPendingElsewhereView": "Xem",
+    "headerAttentionStop": "Dừng",
+    "pendingApproval": "Đang chờ phê duyệt của bạn",
+    "ctxLabel": "ctx",
+    "quotaFiveHour": "Hạn mức 5 giờ",
+    "quotaWeek": "Hạn mức 7 ngày",
+    "quotaOpenFull": "Chi tiết đầy đủ",
+    "attentionCount": "{count} vấn đề | {count} vấn đề",
+    "decodeErrors": "{count} lỗi giải mã | {count} lỗi giải mã"
   },
   "strip": {
     "toggleDetails": "Hiện/ẩn thông tin kết nối",
@@ -262,6 +282,7 @@
     "authFailed": "Xác thực thất bại.",
     "roomNotFound": "Session này không còn khả dụng.",
     "protected": "Session này (hoặc một worker của nó) đang được bảo vệ — bỏ bảo vệ trên desktop trước.",
+    "protectedPath": "Đường dẫn này được bảo vệ — Devdy không sửa cấu hình repo, engine hay Devdy từ web.",
     "runActive": "Hãy dừng session (và các worker) trước khi xóa.",
     "actionFailed": "Host không thực hiện được — kiểm tra trên desktop.",
     "malformed": "Host từ chối yêu cầu.",

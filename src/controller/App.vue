@@ -41,6 +41,8 @@ import QuotaCompactCard from './components/QuotaCompactCard.vue'
 import QuotaSheet from './components/QuotaSheet.vue'
 import { SHEET_NAV_KEY } from './sheetNav'
 import { QUOTA_KEY } from './quotaContext'
+import { CAPTURE_KEY } from './captureContext'
+import { createCaptureSource } from './desktop/sources/capture'
 import HeaderButton from './components/HeaderButton.vue'
 import ConnectionBadge from './components/ConnectionBadge.vue'
 import SettingsMenuView from './components/SettingsMenuView.vue'
@@ -749,6 +751,34 @@ const offReset = session.onReset((reason) => {
 const runId = computed(() => store.state.activeRunId)
 const runView = computed(() => (runId.value ? store.state.runs[runId.value] ?? null : null))
 const pending = computed(() => store.pendingFor(runId.value))
+
+// ── phone capture context (phone session composer's capture sheet) ────────────
+// createCaptureSource requires runId (defined just above), so this lives here.
+const captureSource = createCaptureSource(session, { runId })
+provide(CAPTURE_KEY, {
+  available: captureSource.available,
+  threads: computed(() =>
+    captureSource.threads.value.map((t) => ({
+      id: t.id,
+      title: t.title || t.channel || 'Thread',
+      preview: t.preview ?? undefined,
+    })),
+  ),
+  notes: computed(() =>
+    captureSource.notes.value.map((n) => ({
+      id: n.id,
+      title: n.title || '(untitled)',
+      preview: n.content?.split('\n').find((l) => l.trim()) ?? undefined,
+    })),
+  ),
+  todos: computed(() =>
+    captureSource.todos.value
+      .filter((t) => !t.done)
+      .map((t) => ({ id: t.id, title: t.text })),
+  ),
+  refresh: captureSource.refresh,
+  link: captureSource.link,
+})
 const pendingElsewhere = computed(() => store.pendingElsewhere(runId.value))
 
 // Which project the run browser is showing. Lives here (not inside the browser)
@@ -1199,14 +1229,14 @@ function cleanupLeftovers(ids: string[]): void {
   })
 }
 
-// Clear the running flag when the run reports a terminal status.
+// Clear the running flag when the run reports a terminal status or the status is unknown.
+// 'null' covers: switching to a run not yet in the store (status watcher fires, s=null →
+// unlock the input immediately; the optimistic flag after send re-locks it once accepted).
 watch(
   () => (runId.value ? store.state.runs[runId.value]?.status : null),
   (s) => {
     if (s === 'running') running.value = true
-    else if (s && ['done', 'cancelled', 'failed', 'completed', 'error', 'fetched'].includes(s)) {
-      running.value = false
-    }
+    else running.value = false
     sending.value = false
   },
   { immediate: true },
@@ -1272,6 +1302,7 @@ provide(CONNECTION_KEY, {
   downSince: computed(() => conn.value?.state.downSince.value ?? null),
   connectedSince: computed(() => conn.value?.state.connectedSince.value ?? null),
   disconnect,
+  nudge: () => conn.value?.nudge(),
 })
 
 // ── composer / permission wiring ────────────────────────────────────────────
@@ -1962,7 +1993,7 @@ watch(shellShown, (shown) => {
     :entries="entries"
     :has-older="runView?.hasOlder ?? false"
     :loading-older="runView?.loadingOlder ?? false"
-    :running="running"
+    :running="running && live"
     :pending="pending"
     :pending-elsewhere="pendingElsewhere"
     :attention="activeRunAttention"
@@ -2006,10 +2037,6 @@ watch(shellShown, (shown) => {
     @handoff="onHandoff"
     @set-engine="onSetEngine"
   >
-    <!-- P2: the quota mini pill on the status line (not in the session header). -->
-    <template v-if="quota.hasData.value" #quota>
-      <QuotaIndicator variant="strip" />
-    </template>
   </SessionView>
 
   <!-- P17b: the one quota sheet, opened from any quota pill or card. -->

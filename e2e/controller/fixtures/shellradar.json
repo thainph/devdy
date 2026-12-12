@@ -12,7 +12,8 @@
     "processes_v2",
     "radar_actions",
     "process_force",
-    "app_settings"
+    "app_settings",
+    "settings_mirror"
   ],
   "otp": "123456",
   "onAuth": [
@@ -622,6 +623,33 @@
             "morning": false
           }
         }
+      }
+    ],
+    "settings_snapshot": [
+      {
+        "kind": "settings_snapshot",
+        "github_accounts": [
+          { "id": "gh-1", "label": "Personal", "detail": "alice-dev", "is_default": false },
+          { "id": "gh-2", "label": "Work", "detail": "alice-work", "is_default": false }
+        ],
+        "gitlab_accounts": [
+          { "id": "gl-1", "label": "GitLab SaaS", "detail": "alice@gitlab.com", "is_default": false }
+        ],
+        "aws_accounts": [],
+        "azure_accounts": [],
+        "google_accounts": [
+          { "id": "go-1", "label": "Google Workspace", "is_default": true }
+        ],
+        "claude_accounts": [
+          { "id": "cl-1", "label": "Personal Pro", "is_default": true, "usage_pct": 42 },
+          { "id": "cl-2", "label": "Team Max", "is_default": false, "usage_pct": 7 }
+        ],
+        "claude_auto_balance": true,
+        "default_engine": "claude",
+        "claude_model": "claude-opus-4-5",
+        "codex_model": "",
+        "inbox": { "enabled": true },
+        "slack_customers": { "count": 3 }
       }
     ]
   },

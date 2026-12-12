@@ -26,7 +26,26 @@
     "filterLabel": "Filter project files",
     "empty": "No files listed for this session yet.",
     "noRun": "Open a session to browse its project's files.",
-    "limited": "The Host lists at most {n} files."
+    "limited": "The Host lists at most {n} files.",
+    "collapseAll": "Collapse all",
+    "reload": "Reload",
+    "noMatch": "No files match the filter.",
+    "newFile": "New file",
+    "newFilePlaceholder": "file-name.txt",
+    "newFolder": "New folder",
+    "newFolderPlaceholder": "folder-name",
+    "rename": "Rename",
+    "deleteTitle": "Delete",
+    "deleteConfirm": "Delete",
+    "deleteConfirmFile": "Delete file '{name}'?",
+    "deleteConfirmDir": "Delete folder '{name}' and everything inside it?",
+    "errors": {
+      "path_outside_project": "That path is outside the project root.",
+      "protected_path": "Devdy keeps this path read-only from the web (.git, .claude, .devdy, .mcp.json, editor and hook config).",
+      "exists": "A file or folder with that name already exists.",
+      "not_found": "File or folder not found — it may have been moved or deleted.",
+      "io_error": "Could not complete the operation — check the Host for details."
+    }
   },
   "viewer": {
     "loading": "Loading {path}…",
@@ -40,6 +59,12 @@
     "notImage": "{name} is not an image: only PNG, JPEG, GIF or WebP can be attached.",
     "label": "Attach files",
     "limits": "Attach files (up to {image} MB per image, {file} MB per other file)"
+  },
+  "accountChip": {
+    "github": "GitHub account: {label}",
+    "gitlab": "GitLab account: {label}",
+    "aws": "AWS: {label}",
+    "azure": "Azure: {label}"
   },
   "fetchError": {
     "no_account": "No GitHub / GitLab account with a token is linked to this project on the desktop — link one in its project settings.",

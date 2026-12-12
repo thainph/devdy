@@ -74,6 +74,11 @@ export interface RunSource extends RunDataSource {
   slashCommands: PortValue<readonly string[]>
   /** Project file paths (`@` palette, file links). */
   projectFiles: PortValue<readonly string[]>
+  /** All directories including empty ones (from `project_file_list.dirs`);
+   * empty array when the Host did not send this field. */
+  projectDirs: PortValue<string[]>
+  /** git status per path when host has `file_git_status`; empty otherwise. */
+  fileStatuses: PortValue<Record<string, string>>
   /** Ask for the project files again (the `@` palette opened). */
   requestFiles(): void
   selection: PortValue<RunSelection>

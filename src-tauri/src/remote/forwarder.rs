@@ -1070,29 +1070,42 @@ pub async fn send_project_file_list(
     .await
     .ok()
     .flatten();
-    let files = match project_path {
-        Some(root) => list_project_files(&root),
-        None => Vec::new(),
+    let (files, dirs, file_git_status) = match project_path {
+        Some(root) => {
+            // The walk is blocking I/O; git runs as a child with a deadline.
+            let walk_root = root.clone();
+            let (files, dirs) = tokio::task::spawn_blocking(move || list_project_entries(&walk_root))
+                .await
+                .unwrap_or_default();
+            let status = git_status(&root).await;
+            (files, dirs, status)
+        }
+        None => (Vec::new(), Vec::new(), None),
     };
     let payload = StreamPayload::ProjectFileList {
         run_id: bound_run_id.to_string(),
         files,
+        dirs,
+        file_git_status,
     };
     if let Some(env) = seal_stream(session, room_id, &payload, seq.next()) {
         let _ = out.send(env);
     }
 }
 
-/// Walk `root` breadth-first, returning up to [`PROJECT_FILES_MAX`] relative file
-/// paths. Dot-directories are skipped. Best-effort — I/O errors yield fewer/no
-/// entries rather than failing.
-fn list_project_files(root: &str) -> Vec<String> {
+/// Walk `root` breadth-first, returning up to [`PROJECT_FILES_MAX`] relative
+/// file paths and up to [`PROJECT_FILES_MAX`] relative directory paths (every
+/// directory reached, empty ones too, so the web tree can show and target
+/// them). Dot-entries are skipped for both. Best-effort — I/O errors yield
+/// fewer/no entries rather than failing.
+fn list_project_entries(root: &str) -> (Vec<String>, Vec<String>) {
     let root_path = PathBuf::from(root);
-    let mut out: Vec<String> = Vec::new();
+    let mut files: Vec<String> = Vec::new();
+    let mut dirs: Vec<String> = Vec::new();
     let mut queue: std::collections::VecDeque<PathBuf> =
         std::collections::VecDeque::from([root_path.clone()]);
     while let Some(dir) = queue.pop_front() {
-        if out.len() >= PROJECT_FILES_MAX {
+        if files.len() >= PROJECT_FILES_MAX {
             break;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -1106,19 +1119,101 @@ fn list_project_files(root: &str) -> Vec<String> {
                 continue; // skip .git / .devdy / dotfiles
             }
             let Ok(ft) = entry.file_type() else { continue };
+            let Ok(rel) = path.strip_prefix(&root_path) else { continue };
+            let rel = rel.to_string_lossy().to_string();
             if ft.is_dir() {
+                if dirs.len() < PROJECT_FILES_MAX {
+                    dirs.push(rel);
+                }
                 queue.push_back(path);
             } else if ft.is_file() {
-                if let Ok(rel) = path.strip_prefix(&root_path) {
-                    out.push(rel.to_string_lossy().to_string());
-                    if out.len() >= PROJECT_FILES_MAX {
-                        break;
-                    }
+                files.push(rel);
+                if files.len() >= PROJECT_FILES_MAX {
+                    break;
                 }
             }
         }
     }
-    out
+    (files, dirs)
+}
+
+/// How long the file list waits for `git` before it goes out without status.
+const GIT_STATUS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A `git` command for a read-only probe of `root`: no credential helper, no
+/// fsmonitor, no prompt, no optional locks. Killed after `timeout` (`None`).
+async fn git_probe(root: &str, args: &[&str], timeout: std::time::Duration) -> Option<String> {
+    let child = tokio::process::Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .env("GIT_CONFIG_COUNT", "2")
+        .env("GIT_CONFIG_KEY_0", "credential.helper")
+        .env("GIT_CONFIG_VALUE_0", "")
+        .env("GIT_CONFIG_KEY_1", "core.fsmonitor")
+        .env("GIT_CONFIG_VALUE_1", "false")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    // On timeout the future (and with it the child) is dropped: killed.
+    let out = tokio::time::timeout(timeout, child.wait_with_output()).await.ok()?.ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Run `git status --porcelain` in `root` and return a path → status-char map
+/// (`M`/`A`/`D`/`R`/`?`), keyed like [`list_project_files`] (relative to
+/// `root`, which may sit below the repository top). Best-effort: `None` if git
+/// is unavailable, the directory is not a repository, nothing changed, or the
+/// two probes together take longer than [`GIT_STATUS_TIMEOUT`].
+async fn git_status(root: &str) -> Option<std::collections::HashMap<String, String>> {
+    let deadline = tokio::time::Instant::now() + GIT_STATUS_TIMEOUT;
+    let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
+    let prefix = git_probe(root, &["rev-parse", "--show-prefix"], left()).await?;
+    let args = ["status", "--porcelain", "-z", "--untracked-files=normal", "--", "."];
+    let stdout = git_probe(root, &args, left()).await?;
+    let map = parse_porcelain_z(&stdout, prefix.trim_end_matches(['\n', '\r']));
+    if map.is_empty() { None } else { Some(map) }
+}
+
+/// Parse `git status --porcelain -z` output. Entries are NUL-separated
+/// `XY PATH`; a rename / copy is `XY NEW\0OLD`. Paths come relative to the
+/// repository top, so `prefix` (`git rev-parse --show-prefix`, e.g. `app/`) is
+/// stripped and anything outside it dropped. Untracked directories keep
+/// git's trailing `/`.
+fn parse_porcelain_z(stdout: &str, prefix: &str) -> std::collections::HashMap<String, String> {
+    let mut map = std::collections::HashMap::new();
+    let mut entries = stdout.split('\0');
+    while let Some(entry) = entries.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        let mut chars = entry.chars();
+        let x = chars.next().unwrap_or(' ');
+        let y = chars.next().unwrap_or(' ');
+        if x == 'R' || x == 'C' {
+            // Skip the old path that follows a rename / copy.
+            entries.next();
+        }
+        let Some(path) = entry[3..].strip_prefix(prefix) else { continue };
+        if !path.is_empty() {
+            map.insert(path.to_string(), status_code(x, y).to_string());
+        }
+    }
+    map
+}
+
+/// Collapse the two-character `git status --porcelain` XY code into a single
+/// display character: `D`elete > `R`ename > `A`dd > `M`odify > `?` untracked.
+fn status_code(x: char, y: char) -> char {
+    if x == 'D' || y == 'D' { return 'D'; }
+    if x == 'R' || x == 'C' { return 'R'; }
+    if x == 'A' { return 'A'; }
+    if x == 'M' || y == 'M' { return 'M'; }
+    '?'
 }
 
 /// Build the project list the Controller can create a new run in (Phase 2).
@@ -1897,6 +1992,69 @@ pub async fn replay_history_page(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn porcelain_z_maps_paths_relative_to_the_project() {
+        let out = " M app/src/a.ts\0A  app/b.ts\0R  app/new.ts\0app/old.ts\0?? app/tmp/\0 D other/c.ts\0";
+        let map = super::parse_porcelain_z(out, "app/");
+        let mut got: Vec<_> = map.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        got.sort();
+        assert_eq!(got, vec![("b.ts", "A"), ("new.ts", "R"), ("src/a.ts", "M"), ("tmp/", "?")]);
+        // At the repository top nothing is stripped.
+        assert_eq!(super::parse_porcelain_z(" D other/c.ts\0", "").get("other/c.ts").map(String::as_str), Some("D"));
+    }
+
+    /// The exact `project_file_list` frame the web parses; the same JSON is
+    /// pinned in `src/lib/__tests__/remoteWireContracts.test.mjs`.
+    #[test]
+    fn project_file_list_wire_shape() {
+        use crate::remote::protocol::StreamPayload;
+        let payload = StreamPayload::ProjectFileList {
+            run_id: "r1".into(),
+            files: vec!["src/a.ts".into(), "README.md".into()],
+            dirs: vec!["src".into(), "empty".into()],
+            file_git_status: Some([("src/a.ts".to_string(), "M".to_string())].into_iter().collect()),
+        };
+        assert_eq!(
+            serde_json::to_value(&payload).unwrap(),
+            serde_json::json!({
+                "kind": "project_file_list",
+                "run_id": "r1",
+                "files": ["src/a.ts", "README.md"],
+                "dirs": ["src", "empty"],
+                "file_git_status": { "src/a.ts": "M" }
+            })
+        );
+        // A clean tree (or an older Host) leaves the map out entirely.
+        let clean = StreamPayload::ProjectFileList { run_id: "r1".into(), files: vec![], dirs: vec![], file_git_status: None };
+        assert!(serde_json::to_value(&clean).unwrap().get("file_git_status").is_none());
+    }
+
+    #[test]
+    fn project_walk_lists_dirs_including_empty_ones() {
+        let base = std::env::temp_dir().join(format!("devdy-walk-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(base.join("src/deep")).unwrap();
+        std::fs::create_dir_all(base.join("empty")).unwrap();
+        std::fs::create_dir_all(base.join(".git/objects")).unwrap();
+        std::fs::write(base.join("src/deep/a.rs"), "").unwrap();
+        std::fs::write(base.join("README.md"), "").unwrap();
+        let (mut files, mut dirs) = super::list_project_entries(base.to_str().unwrap());
+        files.sort();
+        dirs.sort();
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(files, vec!["README.md".to_string(), "src/deep/a.rs".to_string()]);
+        assert_eq!(dirs, vec!["empty".to_string(), "src".to_string(), "src/deep".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn git_probe_gives_up_at_the_deadline() {
+        let dir = std::env::temp_dir();
+        let started = std::time::Instant::now();
+        // `git --version` answers at once; a zero deadline still gives up.
+        assert_eq!(super::git_probe(dir.to_str().unwrap(), &["--version"], std::time::Duration::ZERO).await, None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(super::git_probe(dir.to_str().unwrap(), &["--version"], std::time::Duration::from_secs(5)).await.is_some());
+    }
+
     #[test]
     fn only_questions_skip_the_settle_wait() {
         assert!(!super::settles_first("AskUserQuestion"));

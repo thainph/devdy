@@ -87,17 +87,18 @@ const translateStyleOptions = computed(() => [
         <Cpu class="h-3 w-3" :stroke-width="1.75" />
         <span class="text-meta font-semibold uppercase tracking-wider">{{ t('settings.ai.runDefaults') }}</span>
       </div>
+      <p class="text-meta text-muted-foreground leading-relaxed">{{ t('settings.ai.runDefaultsNote') }}</p>
       <div class="space-y-1.5">
         <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.ai.defaultEngine') }}</label>
         <AppSelect size="sm" :model-value="s.default_engine" :options="ENGINE_OPTIONS" data-setting="default_engine" @update:model-value="(v: string) => set('default_engine', v)" />
       </div>
       <div class="space-y-1.5">
         <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.ai.defaultClaudeModel') }}</label>
-        <AppSelect size="sm" :model-value="s.claude_model" :options="claudeModelOptions" @update:model-value="(v: string) => set('claude_model', v)" />
+        <AppSelect size="sm" :model-value="s.claude_model" :options="claudeModelOptions" data-setting="claude_model" @update:model-value="(v: string) => set('claude_model', v)" />
       </div>
       <div class="space-y-1.5">
         <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.ai.defaultCodexModel') }}</label>
-        <AppSelect size="sm" :model-value="s.codex_model" :options="codexModelOptions" @update:model-value="(v: string) => set('codex_model', v)" />
+        <AppSelect size="sm" :model-value="s.codex_model" :options="codexModelOptions" data-setting="codex_model" @update:model-value="(v: string) => set('codex_model', v)" />
       </div>
       <div class="space-y-1.5">
         <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">

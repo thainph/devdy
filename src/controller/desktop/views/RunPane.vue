@@ -19,9 +19,10 @@
  */
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowUpDown, Cpu, FilePen, FileText, GitPullRequest, MessageSquare, Network, RotateCcw, Search, SquareTerminal, Trash2 } from 'lucide-vue-next'
+import { ArrowUpDown, Cpu, FilePen, Github, Gitlab, GitPullRequest, MessageSquare, Network, RotateCcw, SquareTerminal, Trash2 } from 'lucide-vue-next'
 import { Button, DropdownItem, DropdownSeparator, Modal } from '@/components/ui'
 import RunHeader from '@/components/run/RunHeader.vue'
+import RunAccountsMenu from '@/components/run/RunAccountsMenu.vue'
 import RunHistoryRail from '@/components/run/RunHistoryRail.vue'
 import RunTitlebar from '@/components/run/RunTitlebar.vue'
 import RunConversation from '@/components/run/RunConversation.vue'
@@ -89,10 +90,11 @@ import { formatTokensShort, mergeContextModel, resolveContextLimit, selectContex
 import { contextPercent, contextTone } from '@/lib/controllerSessionStatus'
 import { useConfirm } from '@/composables/useConfirm'
 import WebBudgetChip from '../WebBudgetChip.vue'
-import type { RunHistoryDensity } from '@/lib/runViewTypes'
+import type { RunAccountBadge, RunAwsChip, RunAzureChip, RunHistoryDensity, RunServerChip, RunServerTone } from '@/lib/runViewTypes'
+import { serverChipTitle } from '@/lib/projectCards'
 import type { PermissionRequest } from '@/lib/viewTypes'
 import type { StreamEntry } from '@/lib/streamEvents'
-import { FEATURE_PRE_START_ENGINE, handoffRunCmd, hostHas, listSavedPromptsCmd, runToolResultCmd, runUploadFileCmd } from '../../protocol'
+import { FEATURE_FILE_GIT_STATUS, FEATURE_FILE_OPS, FEATURE_PRE_START_ENGINE, fsCreateDirCmd, fsCreateFileCmd, fsDeleteCmd, fsRenameCmd, handoffRunCmd, hostHas, listProjectFilesCmd, listSavedPromptsCmd, runToolResultCmd, runUploadFileCmd } from '../../protocol'
 import { useControllerSession } from '../../session'
 import type { PaneEmits, PaneProps } from '../panes'
 import { registerRunPane, runPaneRunIds } from '../runPanes'
@@ -102,6 +104,7 @@ import { createWorkerSource } from '../sources/workers'
 import { useSurfaceRouter } from '../surfaceRouter'
 import { MAX_ATTACHMENT_BYTES, MAX_UPLOAD_BYTES, useWebComposer } from '../useWebComposer'
 import WebFileViewer from '../WebFileViewer.vue'
+import WebFileTree from './WebFileTree.vue'
 import WebTodoCaptureModal from '../WebTodoCaptureModal.vue'
 import WebWorkerSidePanel from './WebWorkerSidePanel.vue'
 import WebSessionMenu from '../WebSessionMenu.vue'
@@ -292,16 +295,60 @@ const runFetch = useRunFetch(session, rail.api, {
 })
 const anyWaiting = computed(() => waitingCount.value > 0)
 
-// Files tab: the project's files as the Host lists them.
-const fileFilter = ref('')
-const shownFiles = computed(() => {
-  const q = fileFilter.value.trim().toLowerCase()
-  const all = source.projectFiles.value
-  return (q ? all.filter((p) => p.toLowerCase().includes(q)) : all).slice(0, 500)
-})
+// Files tab: the project's files as the Host lists them (flat → tree in WebFileTree).
+const filesReloading = ref(false)
 watch(leftTab, (tab) => {
   if (tab === 'files') source.requestFiles()
 })
+async function reloadFiles() {
+  filesReloading.value = true
+  source.requestFiles()
+  // The Host replies asynchronously; unset the spinner after a short grace period.
+  setTimeout(() => { filesReloading.value = false }, 1200)
+}
+
+/** One id per file operation: a re-send after a lost ack is applied once. */
+let fileOpSeq = 0
+function fileOpId(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `fs-${Date.now()}-${fileOpSeq++}`
+}
+
+function fileOpAck(ok: boolean, reason?: string | null) {
+  if (!ok) {
+    const code = reason ?? 'io_error'
+    st.notice = t(`remoteRun.files.errors.${code}`, t('remoteRun.files.errors.io_error'))
+    return
+  }
+  // Reload the file list so the tree reflects the change.
+  const id = runId.value
+  if (id) session.send(listProjectFilesCmd(id))
+}
+
+function onFileCreate(path: string) {
+  const pid = projectId.value
+  if (!pid) return
+  session.send(fsCreateFileCmd(pid, path, fileOpId()), fileOpAck)
+}
+
+function onDirCreate(path: string) {
+  const pid = projectId.value
+  if (!pid) return
+  session.send(fsCreateDirCmd(pid, path, fileOpId()), fileOpAck)
+}
+
+function onFileRename(from: string, to: string) {
+  const pid = projectId.value
+  if (!pid) return
+  session.send(fsRenameCmd(pid, from, to, fileOpId()), fileOpAck)
+}
+
+function onFileDelete(path: string) {
+  const pid = projectId.value
+  if (!pid) return
+  session.send(fsDeleteCmd(pid, path, fileOpId()), fileOpAck)
+}
 
 // ── conversation ─────────────────────────────────────────────────────────────
 const title = computed(() => {
@@ -355,6 +402,75 @@ function newLinkedNote(): void {
 function openLinked(kind: 'slack' | 'todos' | 'notes', id: string): void {
   router.openSurface(kind, { id })
 }
+/** Settings button: open the project's settings view on the web. */
+function openProjectSettings(): void {
+  if (!projectId.value) return
+  router.openSurface('projects', { settings: projectId.value })
+}
+
+// ── account / server chips for the RunHeader #accounts slot ─────────────────
+// Built from the ProjectLinksWire sent in the project_list frame; labels only,
+// no tokens, host names or regions (the wire never carries them).
+const webAccounts = computed<RunAccountBadge[]>(() => {
+  const links = project.value?.links
+  if (!links) return []
+  const badges: RunAccountBadge[] = []
+  if (links.github) {
+    const label = links.github.label ?? null
+    if (label) {
+      badges.push({
+        key: 'github',
+        icon: markRaw(Github),
+        tone: 'info',
+        username: label.startsWith('@') ? label : `@${label}`,
+        title: t('remoteRun.accountChip.github', { label }),
+        count: links.github.count,
+        tag: links.github.count > 1 ? `+${links.github.count - 1}` : undefined,
+      })
+    }
+  }
+  if (links.gitlab) {
+    const label = links.gitlab.label ?? null
+    if (label) {
+      badges.push({
+        key: 'gitlab',
+        icon: markRaw(Gitlab),
+        tone: 'warning',
+        username: label.startsWith('@') ? label : `@${label}`,
+        title: t('remoteRun.accountChip.gitlab', { label }),
+        count: links.gitlab.count,
+        tag: links.gitlab.count > 1 ? `+${links.gitlab.count - 1}` : undefined,
+      })
+    }
+  }
+  return badges
+})
+const webServers = computed<RunServerChip[]>(() => {
+  const servers = project.value?.links?.servers ?? []
+  return servers.map((s) => {
+    const tone: RunServerTone = s.status === 'online' ? 'success' : s.status === 'offline' ? 'error' : 'neutral'
+    return { key: `${s.id}-${s.role}`, label: s.label, tone, title: serverChipTitle(s.role, s.status ?? null), host: '' }
+  })
+})
+const webServersTone = computed<RunServerTone>(() => {
+  const chips = webServers.value
+  if (chips.some((c) => c.tone === 'error')) return 'error'
+  return chips.length && chips.every((c) => c.tone === 'success') ? 'success' : 'neutral'
+})
+const webServersTitle = computed(() => webServers.value.map((c) => `${c.label} — ${c.title}`).join('\n'))
+const webAws = computed<RunAwsChip | null>(() => {
+  const a = project.value?.links?.aws
+  if (!a?.label) return null
+  return { label: a.label, region: '', title: t('remoteRun.accountChip.aws', { label: a.label }), count: a.count, tag: a.count > 1 ? `+${a.count - 1}` : undefined }
+})
+const webAzure = computed<RunAzureChip | null>(() => {
+  const a = project.value?.links?.azure
+  if (!a?.label) return null
+  return { label: a.label, subscription: '', title: t('remoteRun.accountChip.azure', { label: a.label }), count: a.count, tag: a.count > 1 ? `+${a.count - 1}` : undefined }
+})
+const webHasAccounts = computed(
+  () => webAccounts.value.length > 0 || webServers.value.length > 0 || !!webAws.value || !!webAzure.value,
+)
 
 // The store's own (shallow-reactive) array: StreamLog follows it as it grows.
 // Taken over in the pre-render flush rather than read through: a run switch
@@ -1232,12 +1348,24 @@ function newSession(): void {
     <RunHeader
       :project-name="projectName"
       :can-open-in="false"
-      :show-settings="false"
+      :show-settings="!!projectId"
+      :has-accounts="webHasAccounts"
       :focus-mode="uiLayout.focusMode"
       @toggle-focus="uiLayout.toggleFocus()"
+      @settings="openProjectSettings"
     >
       <template #leading>
         <ListPaneButtons v-if="!bodyNarrow && projectId" mode="show" />
+      </template>
+      <template v-if="webHasAccounts" #accounts>
+        <RunAccountsMenu
+          :accounts="webAccounts"
+          :servers="webServers"
+          :servers-tone="webServersTone"
+          :servers-title="webServersTitle"
+          :aws="webAws"
+          :azure="webAzure"
+        />
       </template>
       <template v-if="runId && (capture.canLink.value || issueTodo)" #linked>
         <!-- What this session is linked to (Slack threads only when there are
@@ -1404,32 +1532,24 @@ function newSession(): void {
           </template>
           <template #files>
             <div v-show="leftTab === 'files'" class="flex min-h-0 flex-1 flex-col">
-              <label class="m-2.5 flex h-8 items-center gap-2 rounded-md border border-border bg-background px-2.5 text-xs focus-within:ring-1 focus-within:ring-ring">
-                <Search class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-                <input
-                  v-model="fileFilter"
-                  type="search"
-                  class="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
-                  :placeholder="t('remoteRun.files.filter')"
-                  :aria-label="t('remoteRun.files.filterLabel')"
-                />
-              </label>
               <p v-if="!runId" class="px-4 py-6 text-center text-xs text-muted-foreground">{{ t('remoteRun.files.noRun') }}</p>
-              <p v-else-if="!shownFiles.length" class="px-4 py-6 text-center text-xs text-muted-foreground">{{ t('remoteRun.files.empty') }}</p>
-              <ul v-else class="min-h-0 flex-1 overflow-auto pb-2 text-xs">
-                <li v-for="path in shownFiles" :key="path">
-                  <button
-                    type="button"
-                    class="flex w-full min-w-0 items-center gap-2 px-3 py-1 text-left font-mono hover:bg-accent/40 disabled:cursor-default"
-                    :disabled="!has('file_read')"
-                    :title="path"
-                    @click="openFile(path)"
-                  >
-                    <FileText class="h-3.5 w-3.5 shrink-0 opacity-60" :stroke-width="1.75" />
-                    <span class="truncate">{{ path }}</span>
-                  </button>
-                </li>
-              </ul>
+              <WebFileTree
+                v-else
+                :paths="source.projectFiles.value as string[]"
+                :dirs="source.projectDirs.value"
+                :statuses="has(FEATURE_FILE_GIT_STATUS) ? source.fileStatuses.value : undefined"
+                :active-path="viewer?.path ?? null"
+                :title="t('run.files')"
+                :can-open-file="has('file_read')"
+                :can-file-ops="has(FEATURE_FILE_OPS)"
+                :reloading="filesReloading"
+                @open-file="openFile"
+                @reload="reloadFiles"
+                @create-file="onFileCreate"
+                @create-dir="onDirCreate"
+                @rename="onFileRename"
+                @delete="onFileDelete"
+              />
             </div>
           </template>
         </RunHistoryRail>

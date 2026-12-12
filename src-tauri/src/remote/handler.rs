@@ -18,10 +18,11 @@ use crate::remote::agent::{now_unix, IdleClock, IDLE_TTL_SECS};
 use crate::remote::audit;
 use crate::remote::command::{
     data_action_permitted, focus_action_permitted, handoff_action_permitted, is_allowed_action,
-    is_conductor_action, is_data_action, is_focus_action, is_handoff_action, is_mention_action, is_pr_action,
-    is_process_action, is_push_action, is_radar_action, is_run_action, is_slack_action, map_remote_decision,
-    mention_action_permitted, pr_action_permitted, process_action_permitted, push_action_permitted,
-    radar_action_permitted, run_action_permitted, slack_action_permitted, CommandRateLimiter, IdempotencyGuard,
+    is_conductor_action, is_data_action, is_file_ops_action, is_focus_action, is_handoff_action,
+    is_mention_action, is_pr_action, is_process_action, is_push_action, is_radar_action,
+    is_run_action, is_slack_action, map_remote_decision, mention_action_permitted,
+    pr_action_permitted, process_action_permitted, push_action_permitted, radar_action_permitted,
+    run_action_permitted, slack_action_permitted, CommandRateLimiter, IdempotencyGuard,
     MessageClaim, RejectReason,
 };
 use crate::remote::forwarder::{
@@ -446,6 +447,10 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         || !crate::remote::app_settings::permitted(action, ctx.data, ctx.multi_run)
         || !crate::remote::library::permitted(action, ctx.data, ctx.multi_run)
         || !crate::remote::mcp_admin::permitted(action, ctx.data, ctx.multi_run)
+        // File-tree mutations: data + multi_run (same gate as project admin).
+        || (is_file_ops_action(action) && (!ctx.data || !ctx.multi_run))
+        // Settings mirror: data + multi_run (host-wide, not run-scoped).
+        || !crate::remote::settings_mirror::permitted(action, ctx.data, ctx.multi_run)
     {
         reject(ctx, action, None, RejectReason::NotAllowed).await;
         command_ack(ctx, &cmd, false, Some(RejectReason::NotAllowed.as_str())).await;
@@ -546,7 +551,8 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         || crate::remote::library::is_action(action)
         || crate::remote::app_settings::is_action(action)
         || crate::remote::mcp_admin::is_action(action)
-        || crate::remote::command::is_link_action(action);
+        || crate::remote::command::is_link_action(action)
+        || crate::remote::settings_mirror::is_action(action);
     let _sync = if writes_synced {
         match crate::sync_freeze::shared().await {
             Ok(g) => Some(g),
@@ -627,9 +633,17 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         crate::remote::mcp_admin::handle(ctx, &cmd).await;
         return;
     }
+    if crate::remote::settings_mirror::is_action(action) {
+        crate::remote::settings_mirror::handle(ctx, &cmd).await;
+        return;
+    }
     // Gated per target (`link_kind`) inside, once the payload is parsed.
     if crate::remote::command::is_link_action(action) {
         crate::remote::links::handle(ctx, &cmd).await;
+        return;
+    }
+    if is_file_ops_action(action) {
+        crate::remote::file_ops::handle(ctx, &cmd).await;
         return;
     }
 
@@ -1222,9 +1236,15 @@ async fn handle_set_run_model_pin(ctx: &HandlerCtx, cmd: &CmdPayload) {
 }
 
 /// Store `cmd.model` as the run's pin and tell both surfaces. False (refused,
-/// audited and acked) when the model belongs to another engine.
+/// audited and acked) when it is not a model id ([`crate::remote::is_model_id`])
+/// or belongs to another engine.
 async fn pin_model(ctx: &HandlerCtx, cmd: &CmdPayload, action: &str, run_id: &str) -> bool {
-    match crate::commands::runs::set_run_model_pin_inner(&ctx.db, run_id, cmd.model.clone()).await {
+    let pin = if cmd.model.as_deref().is_some_and(|m| !crate::remote::is_model_id(m.trim())) {
+        Err("not a model id".to_string())
+    } else {
+        crate::commands::runs::set_run_model_pin_inner(&ctx.db, run_id, cmd.model.clone()).await
+    };
+    match pin {
         Ok(pin) => {
             crate::remote::publish_model_pin(&ctx.app, &ctx.db, run_id, pin).await;
             true

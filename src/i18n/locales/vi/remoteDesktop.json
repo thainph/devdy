@@ -39,7 +39,6 @@
     "allowOnDesktop": "Cho phép hẳn một tool chỉ làm được trong ứng dụng Devdy trên máy tính. Ở đây bạn có thể chặn hoặc thu hồi."
   },
   "settings": {
-    "thisBrowser": "Cài đặt của trình duyệt này và Remote Control trên máy host",
     "device": "Thiết bị này",
     "relay": "Relay",
     "host": "Vân tay máy host",
@@ -57,7 +56,17 @@
     "devicesLastOk": "gửi được lần cuối {at}",
     "devicesNever": "chưa có",
     "bypassOnDesktop": "Chế độ bỏ qua quyền (bypass) chỉ chọn được trong ứng dụng Devdy trên máy tính.",
-    "strictMcpOffOnDesktop": "Chỉ tắt được trong ứng dụng Devdy trên máy tính."
+    "strictMcpOffOnDesktop": "Chỉ tắt được trong ứng dụng Devdy trên máy tính.",
+    "sectionOnDesktop": "Mục này chỉ có trong ứng dụng Devdy trên máy tính.",
+    "statusOn": "Đang bật",
+    "statusOff": "Đang tắt",
+    "backupOnDesktop": "Sao lưu xuất / nhập toàn bộ cấu hình Devdy thành một tệp, nên chỉ làm được trong ứng dụng Devdy trên máy tính.",
+    "inboxOnDesktop": "Cài đặt hộp thư đến chỉ thay đổi được trong ứng dụng Devdy trên máy tính.",
+    "slackCustomersCount": "Khách hàng",
+    "slackCustomersOnDesktop": "Cài đặt Slack khách hàng chỉ thay đổi được trong ứng dụng Devdy trên máy tính.",
+    "accountsOnDesktop": "Thêm, kiểm tra, đổi tên và xoá tài khoản cần token hoặc đăng nhập trên máy host, nên làm trong ứng dụng Devdy trên máy tính.",
+    "claudeUsage": "Đã dùng {percent}% gói",
+    "desktopOnlyValue": "Xem và đổi trong ứng dụng Devdy trên máy tính"
   },
   "file": {
     "noRun": "Mở một session trước để xem file dự án."

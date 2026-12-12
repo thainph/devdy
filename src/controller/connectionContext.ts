@@ -22,6 +22,8 @@ export interface ConnectionContext {
   connectedSince: Readonly<Ref<number | null>>
   /** Forget this device's pairing and go back to link entry. */
   disconnect: () => void
+  /** Prod the reconnect loop (safe to call even while connected). */
+  nudge: () => void
 }
 
 export const CONNECTION_KEY: InjectionKey<ConnectionContext> = Symbol('controller-connection')

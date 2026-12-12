@@ -83,11 +83,6 @@ fn default_of(key: &str) -> &'static str {
     }
 }
 
-/// A model id as the selects produce it ('' = the engine's default).
-fn is_model_id(v: &str) -> bool {
-    v.len() <= 64 && v.chars().all(|c| c.is_ascii_alphanumeric() || "._-[]:/".contains(c))
-}
-
 /// '' (off / none) or a whole number in `lo..=hi`.
 fn is_optional_int(v: &str, lo: u64, hi: u64) -> bool {
     v.is_empty() || v.parse::<u64>().is_ok_and(|n| (lo..=hi).contains(&n))
@@ -97,7 +92,7 @@ fn is_optional_int(v: &str, lo: u64, hi: u64) -> bool {
 pub(crate) fn valid_value(key: &str, value: &str) -> bool {
     match key {
         "default_engine" | "translate_engine" => ENGINES.contains(&value),
-        "claude_model" | "codex_model" | "translate_model" => is_model_id(value),
+        "claude_model" | "codex_model" | "translate_model" => crate::remote::is_model_id(value),
         "default_permission_mode" => PERMISSION_MODES.contains(&value),
         "mcp_strict_config" => value == "true" || value == "false",
         "translate_target_lang" => TRANSLATE_TARGETS.contains(&value),

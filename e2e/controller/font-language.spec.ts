@@ -8,6 +8,12 @@ const RUN = `${DESKTOP}#/p/proj-demo/run/run-alpha`
 const SAMPLE = 'Tiếng Việt: ặ ữ ỡ ẳ ỗ ự ợ'
 
 const settingsPane = (page: Page) => page.locator('[data-pane="left"] [data-pane-key="settings"]')
+/** The desktop layout's language select (Settings → General), like the desktop's. */
+const languageSelect = (page: Page) => settingsPane(page).locator('[data-setting="language"]')
+async function pickLanguage(page: Page, name: string | RegExp): Promise<void> {
+  await languageSelect(page).click()
+  await page.getByRole('option', { name }).click()
+}
 /** `<html lang>` (set once the language's messages are in); retried. */
 const expectLang = (page: Page, lang: string) => expect(page.locator('html')).toHaveAttribute('lang', lang)
 
@@ -17,9 +23,8 @@ test.describe('language', () => {
     await page.goto(`${DESKTOP}#/settings`)
     await expect(settingsPane(page)).toBeVisible()
     await expectLang(page, 'en')
-    await settingsPane(page).locator('[data-settings-section="language"]').click()
-    await expect(page.locator('[data-language-option="host"]')).toHaveAttribute('aria-checked', 'true')
-    await expect(page.locator('[data-language-option="host"]')).toHaveText('Same as desktop')
+    await settingsPane(page).locator('[data-settings-section="general"]').click()
+    await expect(languageSelect(page)).toHaveText(/Same as desktop/)
   })
 
   test('follows the desktop language the Host sends', async ({ page }) => {
@@ -27,25 +32,25 @@ test.describe('language', () => {
     await page.goto(`${DESKTOP}&hostLocale=vi#/settings`)
     await expect(settingsPane(page).getByRole('heading', { name: 'Cài đặt' })).toBeVisible()
     await expectLang(page, 'vi')
-    await settingsPane(page).locator('[data-settings-section="language"]').click()
-    await expect(page.locator('[data-language-option="host"]')).toHaveText('Giống máy tính (Tiếng Việt)')
+    await settingsPane(page).locator('[data-settings-section="general"]').click()
+    await expect(languageSelect(page)).toHaveText(/Giống máy tính \(Tiếng Việt\)/)
   })
 
   test('picking a language here wins over the desktop and is kept on this device', async ({ page }) => {
     await prepare(page, { token: true })
     await page.goto(`${DESKTOP}&hostLocale=vi#/settings`)
     await expect(settingsPane(page).getByRole('heading', { name: 'Cài đặt' })).toBeVisible()
-    await settingsPane(page).locator('[data-settings-section="language"]').click()
-    await page.locator('[data-language-option="en"]').click()
+    await settingsPane(page).locator('[data-settings-section="general"]').click()
+    await pickLanguage(page, 'English')
     await expect(settingsPane(page).getByRole('heading', { name: 'Settings' })).toBeVisible()
     await expectLang(page, 'en')
 
     await page.reload()
     await expect(settingsPane(page).getByRole('heading', { name: 'Settings' })).toBeVisible()
-    await settingsPane(page).locator('[data-settings-section="language"]').click()
-    await expect(page.locator('[data-language-option="en"]')).toHaveAttribute('aria-checked', 'true')
+    await settingsPane(page).locator('[data-settings-section="general"]').click()
+    await expect(languageSelect(page)).toHaveText(/English/)
 
-    await page.locator('[data-language-option="host"]').click()
+    await pickLanguage(page, /Same as desktop/)
     await expect(settingsPane(page).getByRole('heading', { name: 'Cài đặt' })).toBeVisible()
   })
 

@@ -14,6 +14,14 @@ async function openInbox(page: Page): Promise<void> {
   await expect(page.getByText('Add pagination to the orders API').first()).toBeVisible()
 }
 
+/** Same as openInbox but with the phone-tests fixture (includes respond_permission replies). */
+async function openInboxPhoneTests(page: Page): Promise<void> {
+  await prepare(page, { token: true })
+  await page.goto('/controller.html?fixture=phone-tests')
+  await expect(page.getByText('npm test -- --watch=false').first()).toBeVisible()
+  await expect(page.getByText('Add pagination to the orders API').first()).toBeVisible()
+}
+
 for (const [name, viewport] of Object.entries(VIEWPORTS)) {
   test.describe(`phone layout @ ${name}`, () => {
     test.use({ viewport })
@@ -58,6 +66,41 @@ for (const [name, viewport] of Object.entries(VIEWPORTS)) {
       await page.getByText('Fix the login redirect').first().click()
       await expect(page.getByText('I found the problem').first()).toBeVisible()
       await expect(page).toHaveScreenshot(`${name}-session.png`)
+    })
+
+    test('running session: input is locked', async ({ page }) => {
+      await openInboxPhoneTests(page)
+      await page.getByText('Fix the login redirect').first().click()
+      await expect(page.getByText('I found the problem').first()).toBeVisible()
+      // Dismiss the pending permission so the composer becomes visible
+      await page.getByRole('button', { name: 'Deny' }).first().click()
+      // run-alpha has status:"running" — textarea must be disabled while the run executes
+      await expect(page.locator('textarea').first()).toBeDisabled()
+    })
+
+    test('stop button: single tap arms', async ({ page }) => {
+      await openInboxPhoneTests(page)
+      await page.getByText('Fix the login redirect').first().click()
+      await expect(page.getByText('I found the problem').first()).toBeVisible()
+      // Dismiss the pending permission so the composer becomes visible
+      await page.getByRole('button', { name: 'Deny' }).first().click()
+      // Initial state: stop button present and unarmed
+      const stopBtn = page.getByRole('button', { name: 'Stop run' })
+      await expect(stopBtn).toBeVisible()
+      await stopBtn.click()
+      // After one tap the button is armed (aria-pressed=true, label changes)
+      await expect(page.getByRole('button', { name: 'Tap again to stop' })).toHaveAttribute('aria-pressed', 'true')
+    })
+
+    test('toolbar has attach/capture/expand buttons', async ({ page }) => {
+      await openInboxPhoneTests(page)
+      await page.getByText('Fix the login redirect').first().click()
+      await expect(page.getByText('I found the problem').first()).toBeVisible()
+      // Dismiss the pending permission so the composer becomes visible
+      await page.getByRole('button', { name: 'Deny' }).first().click()
+      await expect(page.getByRole('button', { name: 'Attach file' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Insert note, Slack or todo' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Expand' })).toBeVisible()
     })
 
     test('PR tab', async ({ page }) => {

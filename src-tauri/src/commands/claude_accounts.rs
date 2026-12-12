@@ -253,10 +253,16 @@ pub async fn delete_claude_account_inner(db: &Db, id: &str) -> Result<(), String
 
 #[tauri::command]
 pub async fn set_default_claude_account(db: State<'_, Db>, id: String) -> Result<(), String> {
-    // Warm sidecars run on the account they started with (see runs::warm).
-    crate::runs::warm::release_all();
     let _sync = crate::sync_freeze::shared().await?;
-    set_default_claude_account_inner(db.inner(), &id).await
+    switch_default_claude_account(db.inner(), &id).await
+}
+
+/// Make `id` the default account, as the desktop Settings and Remote Control
+/// both do: warm sidecars run on the account they started with (see
+/// `runs::warm`), so they are released first. The caller holds the sync freeze.
+pub async fn switch_default_claude_account(db: &Db, id: &str) -> Result<(), String> {
+    crate::runs::warm::release_all();
+    set_default_claude_account_inner(db, id).await
 }
 
 /// Point `is_default` at `id` in a single transaction (resets the flag on every
@@ -965,5 +971,46 @@ mod login_url_tests {
         );
         assert_eq!(parse_login_url("Opening browser to sign in…"), None);
         assert_eq!(parse_login_url("visit: javascript:alert(1)"), None);
+    }
+}
+
+#[cfg(test)]
+mod switch_default_tests {
+    use crate::runs::warm::{self, Ctl, ParkInfo, WarmKey};
+    use tokio::sync::mpsc;
+
+    /// Switching the default (desktop Settings or Remote Control) releases
+    /// the warm sidecars: they run on the account they started with.
+    #[tokio::test]
+    async fn switching_the_default_releases_warm_sidecars() {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE claude_accounts (id TEXT PRIMARY KEY, is_default INTEGER)")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO claude_accounts VALUES ('a1', 1), ('a2', 0)")
+            .execute(&db)
+            .await
+            .unwrap();
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let run_id = format!("switch-default-{}", uuid::Uuid::new_v4());
+        warm::park(&run_id, ParkInfo { key: WarmKey::new(), session_id: Some("s".into()), pgid: None, ctl: tx });
+
+        super::switch_default_claude_account(&db, "a2").await.unwrap();
+        assert!(matches!(rx.try_recv(), Ok(Ctl::Release(None))), "the warm process is released");
+        assert!(!warm::release(&run_id), "nothing is left parked");
+        let default: String = sqlx::query_scalar("SELECT id FROM claude_accounts WHERE is_default = 1")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(default, "a2");
+
+        let missing = super::switch_default_claude_account(&db, "nope").await.unwrap_err();
+        assert!(missing.contains("not found"), "the remote handler maps this to `not_found`: {missing}");
     }
 }

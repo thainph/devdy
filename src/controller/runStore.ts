@@ -317,6 +317,10 @@ export interface RunStoreState {
   metaByRun: Record<string, Partial<RunStoreState['runMeta']>>
   /** Project files per run (`project_file_list` names its run), same reason. */
   filesByRun: Record<string, string[]>
+  /** All directories per run (including empty ones), from `project_file_list.dirs`. */
+  dirsByRun: Record<string, string[]>
+  /** Git status per path per run (host feature `file_git_status`). */
+  fileStatusByRun: Record<string, Record<string, string>>
   /** Managed Claude accounts the run may be switched to (run-settings menu). */
   claudeAccountChoices: ClaudeAccountChoice[]
   /** Subscription plan-usage badges, mirrored from the desktop `BudgetBadge`. */
@@ -383,6 +387,8 @@ export function createRunStore(
     runMeta: { engine: '', model: '', permissionMode: '', claudeAccountId: '', modelPin: null, defaultEngine: null, defaultModel: null, allowedTools: null },
     metaByRun: {},
     filesByRun: {},
+    dirsByRun: {},
+    fileStatusByRun: {},
     claudeAccountChoices: [],
     claudeBudget: null,
     codexBudget: null,
@@ -600,6 +606,10 @@ export function createRunStore(
       case 'project_file_list':
         state.projectFiles = payload.files
         state.filesByRun[payload.run_id] = payload.files
+        if (payload.dirs) state.dirsByRun[payload.run_id] = payload.dirs
+        else delete state.dirsByRun[payload.run_id]
+        if (payload.file_git_status) state.fileStatusByRun[payload.run_id] = payload.file_git_status
+        else delete state.fileStatusByRun[payload.run_id]
         break
       case 'run_meta':
         // Always record per-run metadata so any pane can read it.
@@ -1112,7 +1122,11 @@ export function createRunStore(
     const keep = retained()
     // Only the runs still shown keep their file lists (the phone: active + last left).
     for (const id of Object.keys(state.filesByRun)) {
-      if (id !== state.activeRunId && id !== lastLeftRunId && !keep.has(id)) delete state.filesByRun[id]
+      if (id !== state.activeRunId && id !== lastLeftRunId && !keep.has(id)) {
+        delete state.filesByRun[id]
+        delete state.dirsByRun[id]
+        delete state.fileStatusByRun[id]
+      }
     }
     for (const id of state.runIds) {
       if (id === state.activeRunId || id === lastLeftRunId || keep.has(id)) continue
@@ -1245,6 +1259,8 @@ export function createRunStore(
     state.runMeta = { engine: '', model: '', permissionMode: '', claudeAccountId: '', modelPin: null, defaultEngine: null, defaultModel: null, allowedTools: null }
     state.metaByRun = {}
     state.filesByRun = {}
+    state.dirsByRun = {}
+    state.fileStatusByRun = {}
     state.claudeAccountChoices = []
     state.claudeAccounts = []
     state.claudeWindows = null

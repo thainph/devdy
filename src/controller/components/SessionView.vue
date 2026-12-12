@@ -7,31 +7,25 @@
  * Backend-agnostic: state comes in as props; user intent goes out as events. The
  * parent (`App.vue`) wires events to the {@link ControllerConnection}.
  */
-import { computed, inject, nextTick, onMounted, onUnmounted, ref, useSlots, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  ArrowDown, ChevronLeft, MoreHorizontal, WifiOff,
+  ArrowDown, WifiOff,
 } from 'lucide-vue-next'
 import StreamLog from '@/components/StreamLog.vue'
 import type { StreamEntry } from '@/lib/streamEvents'
 import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
-import WorkerParentLink from './WorkerParentLink.vue'
 import WorkersChip from './WorkersChip.vue'
 import WorkersSheet from './WorkersSheet.vue'
-import SessionTitle from './SessionTitle.vue'
 import { useConductorWorkers } from '../composables/useConductorWorkers'
-import { sessionStatusKind, sessionSubtitle } from '@/lib/controllerSessionStatus'
-import { effectiveModelOptions } from '@/lib/engineOptions'
+import { sessionStatusKind } from '@/lib/controllerSessionStatus'
 import type { FetchedModel } from '@/lib/engineOptions'
-import ConnectionBadge from './ConnectionBadge.vue'
-import ControllerHeader from './ControllerHeader.vue'
 import ControllerPermissionPrompt from './ControllerPermissionPrompt.vue'
-import HeaderButton from './HeaderButton.vue'
 import RunActionSheet from './RunActionSheet.vue'
-import RunAttentionBanner from './RunAttentionBanner.vue'
 import SessionComposer, { type ComposerTurn } from './SessionComposer.vue'
-import SessionStatusStrip from './SessionStatusStrip.vue'
 import SessionFoldedChips from './SessionFoldedChips.vue'
+import PhoneSessionHeader from './PhoneSessionHeader.vue'
+import PhoneDetailsSheet from './PhoneDetailsSheet.vue'
 import { foldedChips, foldedStatusTone, type FoldedChip } from '@/lib/controllerComposer'
 import { useViewport } from '../composables/useViewport'
 import { sheetHeight } from '@/lib/controllerSheet'
@@ -174,26 +168,11 @@ const statusKind = computed(() =>
     runStatus: runStatus.value,
   }),
 )
-const modelLabel = computed(() => {
-  const id = props.modelPin || props.contextModel || ''
-  if (!id) return ''
-  const opts = effectiveModelOptions(props.effectiveEngine || 'claude', props.discoveredModels ?? { codex: [] })
-  // Fall back to a compact id: strip "claude-" prefix and "[…]" variant suffix
-  // so "claude-sonnet" shows as "sonnet" instead of the full raw id.
-  return opts.find((o) => o.value === id)?.label ?? id.replace(/^claude-/, '').replace(/\[[^\]]*\]$/, '')
-})
-const subtitle = computed(() =>
-  sessionSubtitle(props.runInfo?.id === props.runId ? props.runInfo?.project_name : null, modelLabel.value),
-)
-
 // ── P2: conductor workers (chip on the status line → bottom sheet) ──────────
 const workers = useConductorWorkers()
 const workersOpen = ref(false)
-watch(() => props.runKey, () => { workersOpen.value = false })
-
-// The quota mini pill is plugged in by the app through the #quota slot.
-const slots = useSlots()
-const hasQuota = computed(() => !!slots.quota)
+const detailsOpen = ref(false)
+watch(() => props.runKey, () => { workersOpen.value = false; detailsOpen.value = false })
 
 // ── P1: while typing, fold the strips above the stream into one chip row ────
 const isTouch = typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches
@@ -225,25 +204,6 @@ const fileMatcher = computed(() => (files?.enabled() ? lineAwareMatcher(props.pr
 function openUrl(url: string): void {
   window.open(url, '_blank', 'noopener,noreferrer')
 }
-
-const statusLabel = computed(() => {
-  switch (props.status) {
-    case 'joining':
-      return t('controller.session.joining')
-    case 'handshaking':
-      return t('controller.session.securing')
-    case 'connected':
-      return props.live ? t('controller.session.connected') : t('controller.session.connectedWaiting')
-    case 'reconnecting':
-      return t('controller.session.reconnecting')
-    case 'error':
-      return t('controller.session.error')
-    case 'disconnected':
-      return t('controller.session.disconnected')
-    default:
-      return t('controller.session.idle')
-  }
-})
 
 // ── action sheet + composer prefill ─────────────────────────────────────────
 const showMenu = ref(false)
@@ -422,22 +382,34 @@ onUnmounted(() => {
     class="app-shell relative flex min-h-0 flex-col bg-background text-foreground"
     :style="[{ height: shellStyle?.height ?? '100dvh' }, shellStyle ?? {}]"
   >
-    <ControllerHeader :title="title">
-      <template #title>
-        <SessionTitle :title="title" :status="statusKind" :subtitle="subtitle" />
-      </template>
-      <template #leading>
-        <HeaderButton class="-ml-1.5" :label="t('controller.browser.backToRuns')" @click="emit('back')">
-          <ChevronLeft class="h-4 w-4" :stroke-width="2" />
-        </HeaderButton>
-      </template>
-      <template #badge>
-        <ConnectionBadge :status="status" :live="live" :status-label="statusLabel" :host-fingerprint="hostFingerprint" />
-      </template>
-      <HeaderButton v-if="hasRunActions && runId" :label="t('controller.session.moreActions')" @click="showMenu = true">
-        <MoreHorizontal class="h-4 w-4" :stroke-width="2" />
-      </HeaderButton>
-    </ControllerHeader>
+    <!-- Phone session header: replaces ControllerHeader + SessionTitle + ConnectionBadge
+         + WorkerParentLink + SessionStatusStrip + RunAttentionBanner -->
+    <PhoneSessionHeader
+      :title="title"
+      :status-kind="statusKind"
+      :project-name="runInfo?.id === runId ? (runInfo?.project_name ?? null) : null"
+      :parent-title="workers.parentTitle.value || undefined"
+      :parent-id="workers.parentId.value ?? null"
+      :context-tokens="contextTokens"
+      :context-model="contextModel"
+      :pending-elsewhere="pendingElsewhere"
+      :notice="notice"
+      :decode-errors="decodeErrors"
+      :attention="attention"
+      :pending="!!pending"
+      :workers="{ show: workers.show.value, running: workers.summary.value.running, total: workers.summary.value.total }"
+      :running="running"
+      :has-run-actions="hasRunActions && !!runId"
+      :folded="folded"
+      @back="emit('back')"
+      @more="showMenu = true"
+      @open-details="detailsOpen = true"
+      @open-workers="workersOpen = true"
+      @open-inbox="emit('openInbox')"
+      @clear-notice="emit('clearNotice')"
+      @stop-attention="emit('stopAttention')"
+      @open-conductor="workers.parentId.value ? workers.open(workers.parentId.value) : undefined"
+    />
 
     <!-- Run action sheet for the ⋯ button -->
     <RunActionSheet
@@ -452,7 +424,7 @@ onUnmounted(() => {
       @delete="() => { if (runId) emit('run-delete', runId); showMenu = false }"
     />
 
-    <!-- While typing: everything below folds into one chip row. -->
+    <!-- While typing: fold strips into one chip row. Workers chip stays here when folded. -->
     <SessionFoldedChips v-if="folded && (chips.length || workers.show.value)" :chips="chips" @select="onChip">
       <template #leading>
         <WorkersChip
@@ -463,39 +435,18 @@ onUnmounted(() => {
       </template>
     </SessionFoldedChips>
 
-    <!-- A conductor worker's own session: the way back to its conductor. -->
-    <WorkerParentLink
-      v-if="workers.enabled.value && workers.parentId.value"
-      v-show="!folded"
-      :name="workers.parentTitle.value"
-      @open="workers.parentId.value && workers.open(workers.parentId.value)"
-    />
-
-    <!-- P2: status line — workers · context | quota · details. -->
-    <SessionStatusStrip
-      v-show="!folded"
-      :decode-errors="decodeErrors"
-      :notice="notice"
-      :pending-elsewhere="pendingElsewhere"
-      :context-tokens="contextTokens"
-      :context-model="contextModel"
-      :show-workers="workers.show.value"
-      :show-quota="hasQuota"
-      @clear-notice="emit('clearNotice')"
-      @open-inbox="emit('openInbox')"
-    >
-      <template #workers>
-        <WorkersChip v-if="workers.show.value" v-bind="workers.summary.value" @open="workersOpen = true" />
-      </template>
-      <template #quota>
-        <slot name="quota" />
-      </template>
-    </SessionStatusStrip>
-
     <WorkersSheet v-if="workersOpen && workers.show.value" :workers="workers" @close="workersOpen = false" />
 
-    <!-- B2: liveness attention (watchdog notices) right under the status strip. -->
-    <RunAttentionBanner v-show="!folded" :notices="attention" @stop="emit('stopAttention')" />
+    <!-- Details sheet (opened from row 3 of PhoneSessionHeader) -->
+    <PhoneDetailsSheet
+      v-if="detailsOpen"
+      :title="title"
+      :context-tokens="contextTokens"
+      :context-model="contextModel"
+      :workers-count="workers.show.value ? `${workers.summary.value.running}/${workers.summary.value.total}` : null"
+      @close="detailsOpen = false"
+      @open-workers="workersOpen = true; detailsOpen = false"
+    />
 
     <!-- Stream -->
     <div class="relative flex-1 min-h-0 flex flex-col">

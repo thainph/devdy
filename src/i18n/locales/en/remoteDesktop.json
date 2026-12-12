@@ -39,7 +39,6 @@
     "allowOnDesktop": "Allowing a tool for good can only be done in the Devdy desktop app. Here you can deny or revoke."
   },
   "settings": {
-    "thisBrowser": "This browser and the Host's Remote Control settings",
     "device": "This device",
     "relay": "Relay",
     "host": "Host fingerprint",
@@ -57,7 +56,17 @@
     "devicesLastOk": "last delivered {at}",
     "devicesNever": "never",
     "bypassOnDesktop": "Bypass permissions can only be chosen in the Devdy desktop app.",
-    "strictMcpOffOnDesktop": "Turning this off is only possible in the Devdy desktop app."
+    "strictMcpOffOnDesktop": "Turning this off is only possible in the Devdy desktop app.",
+    "sectionOnDesktop": "This section is only available in the Devdy desktop app.",
+    "statusOn": "Enabled",
+    "statusOff": "Disabled",
+    "backupOnDesktop": "Backup exports or imports the whole Devdy configuration as a file, so it is only available in the Devdy desktop app.",
+    "inboxOnDesktop": "Inbox settings can only be changed in the Devdy desktop app.",
+    "slackCustomersCount": "Customers",
+    "slackCustomersOnDesktop": "Slack customer settings can only be changed in the Devdy desktop app.",
+    "accountsOnDesktop": "Adding, validating, renaming and removing accounts uses tokens or a login on the Host, so it is done in the Devdy desktop app.",
+    "claudeUsage": "{percent}% of plan used",
+    "desktopOnlyValue": "Shown and changed in the Devdy desktop app"
   },
   "file": {
     "noRun": "Open a session first to view project files."

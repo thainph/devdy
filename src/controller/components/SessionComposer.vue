@@ -10,22 +10,23 @@
  * base64 (no Tauri fs); `@`-mention paths come from the `projectFiles` prop and
  * are inserted as backticked paths (mirroring the desktop's literal-path style).
  */
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  ArrowLeftRight, ArrowUp, BookMarked, ChevronDown, ChevronRight, Clock, Cpu, FileText, Maximize2, Minimize2, MoreHorizontal,
-  Paperclip, Play, Search, Square, X,
+  ArrowUp, BookMarked, ChevronDown, Clock, FileText, Maximize2, MessageSquare, Minimize2,
+  Paperclip, Search, Square, X,
 } from 'lucide-vue-next'
 import { Button } from '@/components/ui'
 import ControllerConfirmDialog from './ControllerConfirmDialog.vue'
 import type { OutboxEntry } from '../outbox'
 import {
-  composerButtonMode,
   composerHeights,
-  createLongPressGuard,
   createTapConfirm,
   editNeedsConfirm,
+  PHONE_STOP_CONFIRM_MS,
 } from '@/lib/controllerComposer'
+import { CAPTURE_KEY, type PhoneCaptureItem } from '../captureContext'
+import { linkReference } from '@/lib/linkReference'
 
 const { t } = useI18n()
 import {
@@ -285,18 +286,55 @@ watch(promptQuery, () => {
   promptIndex.value = 0
 })
 
-// One outside-tap handler for the three popovers (menu, saved prompts, run
-// settings): a tap on the action button or inside the open popover keeps it.
+// ── capture sheet ─────────────────────────────────────────────────────────
+const capture = inject(CAPTURE_KEY, null)
+const capOpen = ref(false)
+const capTab = ref<'note' | 'slack' | 'todo'>('note')
+const capQuery = ref('')
+
+const captureItems = computed((): PhoneCaptureItem[] => {
+  const q = capQuery.value.trim().toLowerCase()
+  const src = capTab.value === 'note' ? capture?.notes.value
+    : capTab.value === 'slack' ? capture?.threads.value
+    : capture?.todos.value
+  if (!src) return []
+  if (!q) return src.slice(0, 50)
+  return src.filter((i) => i.title.toLowerCase().includes(q) || i.preview?.toLowerCase().includes(q)).slice(0, 50)
+})
+
+function pickCapture(item: PhoneCaptureItem): void {
+  const kind = capTab.value === 'note' ? 'note' : capTab.value === 'slack' ? 'slack' : 'todo'
+  const ref_ = linkReference(kind, item.id, kind !== 'todo' ? item.title : undefined)
+  const cur = text.value
+  const caret = Math.min(lastCaret ?? cur.length, cur.length)
+  const before = cur.slice(0, caret)
+  const after = cur.slice(caret)
+  const sep = before.length && !/\n$/.test(before) ? '\n' : ''
+  text.value = before + sep + ref_ + '\n' + after
+  capOpen.value = false
+  void capture?.link(kind, item.id)
+  nextTick(() => { autoResize(); composerEl.value?.focus() })
+}
+
+function onToggleCapture(): void {
+  if (!capOpen.value) capture?.refresh()
+  capOpen.value = !capOpen.value
+  if (capOpen.value) { settingsOpen.value = false; promptsOpen.value = false }
+}
+
+// One outside-tap handler for the popovers (saved prompts, run settings, capture):
+// a tap inside any open popover keeps it open.
 function onDocPointerDown(e: PointerEvent): void {
   const target = e.target as HTMLElement | null
   if (!target) return
-  if (actionRoot.value?.contains(target)) return
   // The select's dropdown teleports outside our root, so clicking an option
-  // would otherwise close the whole menu before the choice registers.
+  // would otherwise close the whole panel before the choice registers.
   if (target.closest('[data-app-select-dropdown]')) return
-  if (menuOpen.value && !menuRoot.value?.contains(target)) closeMenu()
   if (promptsOpen.value && !promptsRoot.value?.contains(target)) promptsOpen.value = false
   if (settingsOpen.value && !settingsRoot.value?.contains(target)) settingsOpen.value = false
+  // capOpen: close when tapping outside the capture sheet container. The capture
+  // sheet itself has @pointerdown.stop, so tapping inside the sheet never reaches here.
+  if (capOpen.value) capOpen.value = false
 }
 onMounted(() => document.addEventListener('pointerdown', onDocPointerDown))
 onUnmounted(() => document.removeEventListener('pointerdown', onDocPointerDown))
@@ -353,11 +391,6 @@ const permChips = computed(() => [
 const badgeLabel = computed(() => {
   if (effectiveModelLabel.value) return `${engineName.value} · ${effectiveModelLabel.value}`
   return engineName.value
-})
-
-/** Label used in the ⋯ menu's "Run settings" row. */
-const settingsBadge = computed(() => {
-  return isCustom.value ? `${badgeLabel.value} ●` : badgeLabel.value
 })
 
 // ── attachments (base64 images) + file references ─────────────────────────
@@ -633,23 +666,10 @@ const hasContent = computed(
   () => text.value.trim().length > 0 || pendingImages.value.length > 0 || pendingFiles.value.length > 0,
 )
 
-const buttonMode = computed(() => composerButtonMode({ hasContent: hasContent.value }))
-
-const sendKind = computed<'sending' | 'send' | 'run'>(() => {
-  if (props.sending) return 'sending'
-  if (props.running) return 'send'
-  return 'run'
-})
-
 const sendLabel = computed(() => {
-  switch (sendKind.value) {
-    case 'sending':
-      return t('controller.composer.sending')
-    case 'send':
-      return t('controller.composer.send')
-    default:
-      return t('controller.composer.run')
-  }
+  if (props.sending) return t('controller.composer.sending')
+  if (props.running) return t('controller.composer.send')
+  return t('controller.composer.run')
 })
 
 const primaryDisabled = computed(() => {
@@ -769,109 +789,22 @@ function onKeydown(e: KeyboardEvent): void {
   }
 }
 
-// ── the one action button: Send with content, "⋯" (menu) without ──────────
-const menuOpen = ref(false)
-const menuRoot = ref<HTMLElement | null>(null)
-const actionRoot = ref<HTMLElement | null>(null)
+// ── action button: Send or Stop ───────────────────────────────────────────
 const stopArmed = ref(false)
+// Prevents a second cancel event when the user taps very quickly after confirm.
+const stopping = ref(false)
 const stopConfirm = createTapConfirm({
-  onConfirm: () => {
-    closeMenu()
-    emit('cancel')
-  },
+  onConfirm: () => { if (stopping.value) return; stopping.value = true; emit('cancel') },
   onChange: (armed) => { stopArmed.value = armed },
+  ms: PHONE_STOP_CONFIRM_MS,
 })
 onUnmounted(() => stopConfirm.reset())
-watch(() => props.running, (running) => { if (!running) stopConfirm.reset() })
-
-function openMenu(): void {
-  promptsOpen.value = false
-  settingsOpen.value = false
-  menuOpen.value = true
-}
-function closeMenu(): void {
-  menuOpen.value = false
-  stopConfirm.reset()
-}
-
-const LONG_PRESS_MS = 450
-let pressTimer: ReturnType<typeof setTimeout> | null = null
-const longPress = createLongPressGuard()
-function clearPress(): void {
-  if (pressTimer) clearTimeout(pressTimer)
-  pressTimer = null
-}
-function onActionPressStart(): void {
-  longPress.reset()
-  clearPress()
-  if (buttonMode.value !== 'send') return
-  pressTimer = setTimeout(() => {
-    longPress.fired()
-    markHoldHintSeen()
-    openMenu()
-  }, LONG_PRESS_MS)
-}
-/** The Send button's pointer went up or left it. */
-function onActionRelease(): void {
-  clearPress()
-  longPress.released(Date.now())
-}
-/** The press was cancelled (scroll, system gesture): no click follows. */
-function onActionCancel(): void {
-  clearPress()
-  longPress.reset()
-}
-function onActionClick(): void {
-  clearPress()
-  // The long-press already opened the menu; its release is not a tap.
-  if (longPress.takeClick(Date.now())) return
-  if (buttonMode.value === 'send') {
-    closeMenu()
-    submit()
-  } else if (menuOpen.value) {
-    closeMenu()
-  } else {
-    openMenu()
-  }
-}
-onUnmounted(clearPress)
-
-function menuAction(fn: () => void): void {
-  closeMenu()
-  fn()
-}
-function menuSubmit(): void {
-  closeMenu()
-  submit()
-}
-
-// One-time hint that the Send button also holds the menu.
-const HOLD_HINT_KEY = 'devdy.controller.composerHoldHintSeen'
-const holdHint = ref(false)
-let holdHintTimer: ReturnType<typeof setTimeout> | null = null
-function holdHintSeen(): boolean {
-  try {
-    return localStorage.getItem(HOLD_HINT_KEY) === '1'
-  } catch {
-    return true
-  }
-}
-function markHoldHintSeen(): void {
-  holdHint.value = false
-  if (holdHintTimer) clearTimeout(holdHintTimer)
-  holdHintTimer = null
-  try {
-    localStorage.setItem(HOLD_HINT_KEY, '1')
-  } catch {
-    // Storage unavailable: the hint may show again next visit.
-  }
-}
-watch(buttonMode, (mode) => {
-  if (mode !== 'send' || !isTouchDevice || holdHint.value || holdHintSeen()) return
-  holdHint.value = true
-  holdHintTimer = setTimeout(markHoldHintSeen, 4000)
+// Reset confirm state when the run changes (e.g. user navigated to a different run).
+watch(() => props.runId, () => stopConfirm.reset())
+watch(() => props.running, (running) => {
+  if (!running) { stopConfirm.reset(); stopping.value = false }
+  if (running) capOpen.value = false
 })
-onUnmounted(() => { if (holdHintTimer) clearTimeout(holdHintTimer) })
 
 function resetToDefaults(): void {
   if (props.modelPin) emit('select-model-pin', null)
@@ -883,9 +816,6 @@ function resetToDefaults(): void {
 }
 
 const handoffTarget = computed(() => (props.effectiveEngine === 'codex' ? 'claude' : 'codex'))
-const handoffLabel = computed(() =>
-  props.effectiveEngine === 'codex' ? t('controller.handoff.continueInClaude') : t('controller.handoff.continueInCodex'),
-)
 
 /** No safe-area gap above the soft keyboard (the home indicator is under it). */
 const keyboardUp = computed(() => props.keyboardOpen || (focused.value && isTouchDevice))
@@ -1047,98 +977,54 @@ defineExpose({ insertText })
       <!-- Inline attachment error (replaces alert()) -->
       <p v-if="attachError" class="mb-1.5 px-1 text-xs text-destructive">{{ attachError }}</p>
 
-      <!-- Composer menu ("⋯", or a long-press on Send). -->
+      <!-- Capture sheet: notes / Slack threads / todos (above the composer). -->
       <div
-        v-if="menuOpen"
-        ref="menuRoot"
-        role="menu"
-        class="absolute bottom-full right-0 z-30 mb-2 w-80 max-w-full rounded-xl border border-border bg-popover p-1.5 shadow-lg shadow-black/20"
-        :aria-label="t('controllerSession.menu.title')"
-        @pointerdown.prevent
+        v-if="capOpen"
+        class="absolute bottom-full left-0 right-0 mb-1 rounded-xl border border-border bg-popover shadow-lg z-30 flex flex-col overflow-hidden"
+        style="max-height: 320px"
+        @pointerdown.stop
       >
-        <div class="grid grid-flow-col auto-cols-fr gap-1">
+        <!-- Tab bar -->
+        <div class="grid grid-cols-3 gap-0.5 bg-muted p-1 rounded-t-xl shrink-0">
           <button
+            v-for="tab in (['note', 'slack', 'todo'] as const)"
+            :key="tab"
             type="button"
-            role="menuitem"
-            class="flex min-h-14 flex-col items-center justify-center gap-1 rounded-lg px-1 text-2xs text-popover-foreground hover:bg-accent active:bg-accent cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            :disabled="sending"
-            @click="menuAction(() => fileInputEl?.click())"
+            class="rounded-lg py-2 text-xs font-medium transition-colors cursor-pointer"
+            :class="capTab === tab ? 'bg-card shadow-sm font-semibold text-foreground' : 'text-muted-foreground hover:text-foreground'"
+            @click="capTab = tab; capQuery = ''"
           >
-            <Paperclip class="h-5 w-5 text-muted-foreground" :stroke-width="1.75" />
-            <span class="truncate max-w-full">{{ t('controllerSession.menu.attach') }}</span>
-          </button>
-          <button
-            v-if="savedPrompts.length"
-            type="button"
-            role="menuitem"
-            class="flex min-h-14 flex-col items-center justify-center gap-1 rounded-lg px-1 text-2xs text-popover-foreground hover:bg-accent active:bg-accent cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            :disabled="sending"
-            @click="menuAction(togglePrompts)"
-          >
-            <BookMarked class="h-5 w-5 text-muted-foreground" :stroke-width="1.75" />
-            <span class="truncate max-w-full">{{ t('controllerSession.menu.savedPrompts') }}</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            class="flex min-h-14 flex-col items-center justify-center gap-1 rounded-lg px-1 text-2xs text-popover-foreground hover:bg-accent active:bg-accent cursor-pointer"
-            @click="menuAction(toggleExpand)"
-          >
-            <component :is="composerExpanded ? Minimize2 : Maximize2" class="h-5 w-5 text-muted-foreground" :stroke-width="1.75" />
-            <span class="truncate max-w-full">{{ composerExpanded ? t('controllerSession.menu.collapse') : t('controllerSession.menu.expand') }}</span>
-          </button>
-          <button
-            v-if="hasHandoff"
-            type="button"
-            role="menuitem"
-            class="flex min-h-14 flex-col items-center justify-center gap-1 rounded-lg px-1 text-2xs text-popover-foreground hover:bg-accent active:bg-accent cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            :disabled="running"
-            :title="running ? t('controller.handoff.disabledRunning') : handoffLabel"
-            @click="menuAction(() => emit('handoff', handoffTarget))"
-          >
-            <ArrowLeftRight class="h-5 w-5 text-muted-foreground" :stroke-width="1.75" />
-            <span class="truncate max-w-full">{{ t('controllerSession.menu.handoff') }}</span>
+            {{ t(`controller.composer.capture${tab.charAt(0).toUpperCase() + tab.slice(1)}`) }}
           </button>
         </div>
-
-        <div class="mt-1 border-t border-border/60 pt-1 space-y-0.5">
-          <button
-            type="button"
-            role="menuitem"
-            class="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-sm text-popover-foreground hover:bg-accent active:bg-accent cursor-pointer"
-            @click="menuAction(() => { settingsOpen = true })"
-          >
-            <Cpu class="h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-            <span class="shrink-0">{{ t('controller.composer.runSettings') }}</span>
-            <span class="min-w-0 flex-1 truncate text-right text-meta text-muted-foreground">{{ settingsBadge }}</span>
-            <ChevronRight class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="2" />
-          </button>
-          <button
-            v-if="running"
-            type="button"
-            role="menuitem"
-            class="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-sm cursor-pointer transition-colors"
-            :class="stopArmed ? 'bg-destructive text-destructive-foreground' : 'text-destructive hover:bg-destructive/10 active:bg-destructive/10'"
-            @click="stopConfirm.tap()"
-          >
-            <Square class="h-3.5 w-3.5 shrink-0" :stroke-width="2" fill="currentColor" />
-            <span class="flex-1 truncate">{{ stopArmed ? t('controllerSession.menu.stopConfirm') : t('controllerSession.menu.stop') }}</span>
-          </button>
-          <button
-            v-if="hasContent || !running"
-            type="button"
-            role="menuitem"
-            class="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-sm font-medium text-primary hover:bg-primary/10 active:bg-primary/10 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            :disabled="primaryDisabled"
-            @click="menuSubmit"
-          >
-            <component :is="sendKind === 'run' && !hasContent ? Play : ArrowUp" class="h-4 w-4 shrink-0" :stroke-width="2" />
-            <span class="flex-1 truncate">{{ sendKind === 'run' && !hasContent ? t('controller.composer.run') : t('controller.composer.send') }}</span>
-          </button>
+        <!-- Search -->
+        <div class="px-2 pt-1.5 pb-1 shrink-0">
+          <input
+            v-model="capQuery"
+            type="text"
+            class="w-full h-8 rounded-md border border-border bg-background px-2.5 text-xs placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+            :placeholder="t('controller.composer.captureSearch')"
+          />
+        </div>
+        <!-- Items list -->
+        <div class="overflow-y-auto flex-1">
+          <template v-if="captureItems.length">
+            <button
+              v-for="item in captureItems"
+              :key="item.id"
+              type="button"
+              class="flex flex-col gap-0.5 w-full text-left px-3 py-2 hover:bg-muted/60 min-h-[44px] cursor-pointer"
+              @click="pickCapture(item)"
+            >
+              <span class="text-[12.5px] font-semibold truncate text-foreground">{{ item.title }}</span>
+              <span v-if="item.preview" class="text-[11px] text-muted-foreground truncate">{{ item.preview }}</span>
+            </button>
+          </template>
+          <p v-else class="text-xs text-muted-foreground text-center py-4">{{ t('controller.composer.captureEmpty') }}</p>
         </div>
       </div>
 
-      <!-- Saved prompt picker (from the menu). -->
+      <!-- Saved prompt picker. -->
       <div
         v-if="promptsOpen"
         ref="promptsRoot"
@@ -1329,15 +1215,21 @@ defineExpose({ insertText })
         </div>
       </div>
 
-      <!-- Prompt field: text from the left edge, ONE 44px button on the right. -->
-      <div class="ui-field relative flex items-end gap-1 rounded-2xl border border-input-border bg-background pr-0.5 focus-within:ring-1 focus-within:ring-ring transition-colors">
+      <!-- Prompt field: text from the left edge, action button on the right. -->
+      <div
+        class="ui-field relative flex items-end gap-1 rounded-2xl border border-input-border pr-0.5 focus-within:ring-1 focus-within:ring-ring transition-colors"
+        :class="running ? 'bg-muted' : 'bg-background'"
+      >
         <textarea
           ref="composerEl"
           v-model="text"
           rows="1"
-          :placeholder="placeholder"
-          class="block min-w-0 flex-1 resize-none bg-transparent py-[11px] pl-3.5 pr-1 text-xs leading-5 font-mono focus:outline-none placeholder:overflow-hidden placeholder:text-ellipsis placeholder:whitespace-nowrap"
-          :disabled="sending"
+          :placeholder="running
+            ? (stopArmed ? t('controller.composer.placeholderStopArmed') : t('controller.composer.placeholderLocked'))
+            : placeholder"
+          class="block min-w-0 flex-1 resize-none py-[11px] pl-3.5 pr-1 text-xs leading-5 font-mono focus:outline-none placeholder:overflow-hidden placeholder:text-ellipsis placeholder:whitespace-nowrap"
+          :class="running ? 'bg-transparent text-muted-foreground placeholder:italic cursor-not-allowed' : 'bg-transparent'"
+          :disabled="running || sending"
           @keydown="onKeydown"
           @input="onInput"
           @click="onInput"
@@ -1347,86 +1239,140 @@ defineExpose({ insertText })
           @blur="onComposerBlur"
         />
 
-        <div ref="actionRoot" class="relative shrink-0 self-end pb-px">
-          <!-- One-time hint: Send also holds the menu. -->
-          <p
-            v-if="holdHint"
-            class="pointer-events-none absolute bottom-full right-0 mb-2 whitespace-nowrap rounded-md border border-border bg-popover px-2.5 py-1.5 text-meta text-popover-foreground shadow-md"
-            role="status"
-          >
-            {{ t('controllerSession.menu.holdHint') }}
-          </p>
-          <!-- pointerdown.prevent keeps the prompt focused (and the keyboard up). -->
+        <!-- Action button: Send (when not running) or Stop (when running) -->
+        <div class="relative shrink-0 self-end pb-px">
+          <!-- Send button (not running) -->
           <Button
-            v-if="buttonMode === 'send'"
+            v-if="!running"
             size="icon"
             class="composer-action h-11 w-11 rounded-full"
             :disabled="primaryDisabled"
             :title="sendLabel"
             :aria-label="sendLabel"
-            aria-haspopup="menu"
-            @pointerdown.prevent="onActionPressStart"
-            @pointerup="onActionRelease"
-            @pointercancel="onActionCancel"
-            @pointerleave="onActionRelease"
-            @contextmenu.prevent
-            @click="onActionClick"
+            @pointerdown.prevent
+            @click="submit()"
           >
             <ArrowUp class="h-5 w-5" :stroke-width="2.25" />
           </Button>
-          <Button
+          <!-- Stop button (running) — spinning ring + square icon, tap-twice confirm -->
+          <button
             v-else
-            size="icon"
-            variant="ghost"
-            class="composer-action relative h-11 w-11 rounded-full"
-            :title="t('controllerSession.menu.title')"
-            :aria-label="t('controllerSession.menu.title')"
-            aria-haspopup="menu"
-            :aria-expanded="menuOpen"
-            @pointerdown.prevent="longPress.reset()"
-            @click="onActionClick"
+            type="button"
+            class="relative h-11 w-11 rounded-full bg-transparent flex items-center justify-center cursor-pointer"
+            :aria-label="stopArmed ? t('controllerSession.menu.stopConfirm') : t('controllerSession.menu.stop')"
+            :aria-pressed="stopArmed"
+            @pointerdown.prevent
+            @click="stopConfirm.tap()"
           >
-            <!-- Running: a spinning ring around "⋯". -->
             <span
-              v-if="running"
-              class="pointer-events-none absolute inset-1 rounded-full border-2 border-primary/25 border-t-primary animate-spin"
+              v-if="!stopArmed"
+              class="pointer-events-none absolute inset-1 rounded-full border-2 border-destructive/30 border-t-destructive animate-spin"
               aria-hidden="true"
             />
-            <MoreHorizontal class="h-5 w-5" :stroke-width="2" />
-          </Button>
+            <span
+              v-else
+              class="pointer-events-none absolute inset-1 rounded-full bg-destructive/20"
+              aria-hidden="true"
+            />
+            <Square
+              class="relative h-3.5 w-3.5 flex-none"
+              :class="stopArmed ? 'text-destructive' : 'text-destructive'"
+              fill="currentColor"
+              :stroke-width="0"
+            />
+          </button>
         </div>
       </div>
 
-      <!-- Settings trigger chip: tap to open run settings panel. -->
-      <div
-        v-if="hasSettingsDriven || hasPreStartEngine"
-        class="flex items-center gap-2 mt-1.5"
-      >
+      <!-- Toolbar row: model chip · spacer · attach · prompts · capture · expand -->
+      <div class="flex items-center gap-1 mt-1.5">
+        <!-- Model / engine chip (opens run-settings panel) -->
         <button
+          v-if="hasSettingsDriven || hasPreStartEngine"
           type="button"
           data-testid="settings-chip"
-          class="inline-flex items-center gap-1.5 h-9 min-h-[40px] rounded-full border border-border bg-card/80 px-3 text-xs font-medium hover:bg-muted cursor-pointer transition-colors"
+          class="inline-flex items-center gap-1.5 h-9 min-h-[40px] rounded-full border border-border bg-card/80 px-2.5 text-xs font-medium hover:bg-muted cursor-pointer transition-colors min-w-0 flex-shrink truncate"
           :aria-expanded="settingsOpen"
           :aria-haspopup="'dialog'"
           @pointerdown.prevent
-          @click="settingsOpen = !settingsOpen; if (settingsOpen) { promptsOpen = false; menuOpen = false }"
+          @click="settingsOpen = !settingsOpen; if (settingsOpen) { promptsOpen = false; capOpen = false }"
         >
           <span
             class="h-2 w-2 rounded-full flex-none"
             :class="effectiveEngine === 'codex' ? 'bg-green-500' : 'bg-primary'"
           />
-          <span>{{ badgeLabel }}</span>
+          <span class="truncate">{{ badgeLabel }}</span>
           <span
             v-if="isCustom"
             class="h-1.5 w-1.5 rounded-full bg-primary flex-none"
             :title="'Custom settings'"
           />
           <ChevronDown
-            class="h-3 w-3 text-muted-foreground ml-0.5"
+            class="h-3 w-3 text-muted-foreground ml-0.5 flex-none"
             :stroke-width="2.5"
             :class="settingsOpen ? 'rotate-180' : ''"
             style="transition: transform 0.15s"
           />
+        </button>
+
+        <!-- Spacer -->
+        <span class="flex-1" />
+
+        <!-- Attach -->
+        <span class="relative">
+          <button
+            type="button"
+            :disabled="running || sending"
+            class="h-10 w-10 rounded-xl border-0 bg-transparent flex items-center justify-center cursor-pointer text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-35 disabled:cursor-not-allowed"
+            :aria-label="t('controller.composer.attach')"
+            @click="fileInputEl?.click()"
+          >
+            <Paperclip class="h-5 w-5" :stroke-width="1.75" />
+          </button>
+          <span
+            v-if="pendingImages.length + pendingFiles.length > 0"
+            class="pointer-events-none absolute top-0.5 right-0.5 min-w-[14px] h-[14px] rounded-full bg-primary text-primary-foreground text-[9px] font-bold grid place-items-center px-0.5"
+          >
+            {{ pendingImages.length + pendingFiles.length }}
+          </span>
+        </span>
+
+        <!-- Saved prompts -->
+        <button
+          v-if="savedPrompts.length"
+          type="button"
+          :disabled="running || sending"
+          class="h-10 w-10 rounded-xl border-0 bg-transparent flex items-center justify-center cursor-pointer text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-35 disabled:cursor-not-allowed"
+          :aria-label="t('controller.composer.savedPrompts')"
+          @click="togglePrompts"
+        >
+          <BookMarked class="h-5 w-5" :stroke-width="1.75" />
+        </button>
+
+        <!-- Capture (notes / Slack / todos) -->
+        <button
+          v-if="capture?.available.value"
+          type="button"
+          :disabled="running || sending"
+          class="h-10 w-10 rounded-xl border-0 bg-transparent flex items-center justify-center cursor-pointer text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-35 disabled:cursor-not-allowed"
+          :aria-pressed="capOpen"
+          :class="capOpen ? 'bg-muted text-foreground' : ''"
+          :aria-label="t('controller.composer.captureInsert')"
+          @click="onToggleCapture"
+        >
+          <MessageSquare class="h-5 w-5" :stroke-width="1.75" />
+        </button>
+
+        <!-- Expand / Collapse -->
+        <button
+          type="button"
+          :disabled="running || sending"
+          class="h-10 w-10 rounded-xl border-0 bg-transparent flex items-center justify-center cursor-pointer text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-35 disabled:cursor-not-allowed"
+          :aria-pressed="composerExpanded"
+          :aria-label="composerExpanded ? t('controllerSession.menu.collapse') : t('controllerSession.menu.expand')"
+          @click="toggleExpand"
+        >
+          <component :is="composerExpanded ? Minimize2 : Maximize2" class="h-5 w-5" :stroke-width="1.75" />
         </button>
       </div>
     </div>

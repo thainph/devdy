@@ -170,6 +170,10 @@ class FakeConnection {
     this.state.status.value = 'disconnected'
   }
 
+  nudge(): void {
+    // No-op in the fake: the fake is always connected if not explicitly closed.
+  }
+
   openRun(runId: string, history?: HistoryCursor | null): boolean {
     return this.sendCommand(openRunCmd(runId, history))
   }
