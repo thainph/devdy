@@ -19,7 +19,7 @@
  */
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowUpDown, Cpu, FilePen, FileText, Github, Gitlab, GitPullRequest, MessageSquare, Network, RotateCcw, Search, SquareTerminal, Trash2 } from 'lucide-vue-next'
+import { ArrowUpDown, Cpu, FilePen, Github, Gitlab, GitPullRequest, MessageSquare, Network, RotateCcw, SquareTerminal, Trash2 } from 'lucide-vue-next'
 import { Button, DropdownItem, DropdownSeparator, Modal } from '@/components/ui'
 import RunHeader from '@/components/run/RunHeader.vue'
 import RunAccountsMenu from '@/components/run/RunAccountsMenu.vue'
@@ -94,7 +94,7 @@ import type { RunAccountBadge, RunAwsChip, RunAzureChip, RunHistoryDensity, RunS
 import { serverChipTitle } from '@/lib/projectCards'
 import type { PermissionRequest } from '@/lib/viewTypes'
 import type { StreamEntry } from '@/lib/streamEvents'
-import { FEATURE_PRE_START_ENGINE, handoffRunCmd, hostHas, listSavedPromptsCmd, runToolResultCmd, runUploadFileCmd } from '../../protocol'
+import { FEATURE_FILE_GIT_STATUS, FEATURE_FILE_OPS, FEATURE_PRE_START_ENGINE, fsCreateDirCmd, fsCreateFileCmd, fsDeleteCmd, fsRenameCmd, handoffRunCmd, hostHas, listProjectFilesCmd, listSavedPromptsCmd, runToolResultCmd, runUploadFileCmd } from '../../protocol'
 import { useControllerSession } from '../../session'
 import type { PaneEmits, PaneProps } from '../panes'
 import { registerRunPane, runPaneRunIds } from '../runPanes'
@@ -104,6 +104,7 @@ import { createWorkerSource } from '../sources/workers'
 import { useSurfaceRouter } from '../surfaceRouter'
 import { MAX_ATTACHMENT_BYTES, MAX_UPLOAD_BYTES, useWebComposer } from '../useWebComposer'
 import WebFileViewer from '../WebFileViewer.vue'
+import WebFileTree from './WebFileTree.vue'
 import WebTodoCaptureModal from '../WebTodoCaptureModal.vue'
 import WebWorkerSidePanel from './WebWorkerSidePanel.vue'
 import WebSessionMenu from '../WebSessionMenu.vue'
@@ -294,16 +295,52 @@ const runFetch = useRunFetch(session, rail.api, {
 })
 const anyWaiting = computed(() => waitingCount.value > 0)
 
-// Files tab: the project's files as the Host lists them.
-const fileFilter = ref('')
-const shownFiles = computed(() => {
-  const q = fileFilter.value.trim().toLowerCase()
-  const all = source.projectFiles.value
-  return (q ? all.filter((p) => p.toLowerCase().includes(q)) : all).slice(0, 500)
-})
+// Files tab: the project's files as the Host lists them (flat → tree in WebFileTree).
+const filesReloading = ref(false)
 watch(leftTab, (tab) => {
   if (tab === 'files') source.requestFiles()
 })
+async function reloadFiles() {
+  filesReloading.value = true
+  source.requestFiles()
+  // The Host replies asynchronously; unset the spinner after a short grace period.
+  setTimeout(() => { filesReloading.value = false }, 1200)
+}
+
+function fileOpAck(ok: boolean, reason?: string | null) {
+  if (!ok) {
+    const code = reason ?? 'io_error'
+    st.notice = t(`remoteRun.files.errors.${code}`, t('remoteRun.files.errors.io_error'))
+    return
+  }
+  // Reload the file list so the tree reflects the change.
+  const id = runId.value
+  if (id) session.send(listProjectFilesCmd(id))
+}
+
+function onFileCreate(path: string) {
+  const pid = projectId.value
+  if (!pid) return
+  session.send(fsCreateFileCmd(pid, path), fileOpAck)
+}
+
+function onDirCreate(path: string) {
+  const pid = projectId.value
+  if (!pid) return
+  session.send(fsCreateDirCmd(pid, path), fileOpAck)
+}
+
+function onFileRename(from: string, to: string) {
+  const pid = projectId.value
+  if (!pid) return
+  session.send(fsRenameCmd(pid, from, to), fileOpAck)
+}
+
+function onFileDelete(path: string) {
+  const pid = projectId.value
+  if (!pid) return
+  session.send(fsDeleteCmd(pid, path), fileOpAck)
+}
 
 // ── conversation ─────────────────────────────────────────────────────────────
 const title = computed(() => {
@@ -1487,32 +1524,23 @@ function newSession(): void {
           </template>
           <template #files>
             <div v-show="leftTab === 'files'" class="flex min-h-0 flex-1 flex-col">
-              <label class="m-2.5 flex h-8 items-center gap-2 rounded-md border border-border bg-background px-2.5 text-xs focus-within:ring-1 focus-within:ring-ring">
-                <Search class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-                <input
-                  v-model="fileFilter"
-                  type="search"
-                  class="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
-                  :placeholder="t('remoteRun.files.filter')"
-                  :aria-label="t('remoteRun.files.filterLabel')"
-                />
-              </label>
               <p v-if="!runId" class="px-4 py-6 text-center text-xs text-muted-foreground">{{ t('remoteRun.files.noRun') }}</p>
-              <p v-else-if="!shownFiles.length" class="px-4 py-6 text-center text-xs text-muted-foreground">{{ t('remoteRun.files.empty') }}</p>
-              <ul v-else class="min-h-0 flex-1 overflow-auto pb-2 text-xs">
-                <li v-for="path in shownFiles" :key="path">
-                  <button
-                    type="button"
-                    class="flex w-full min-w-0 items-center gap-2 px-3 py-1 text-left font-mono hover:bg-accent/40 disabled:cursor-default"
-                    :disabled="!has('file_read')"
-                    :title="path"
-                    @click="openFile(path)"
-                  >
-                    <FileText class="h-3.5 w-3.5 shrink-0 opacity-60" :stroke-width="1.75" />
-                    <span class="truncate">{{ path }}</span>
-                  </button>
-                </li>
-              </ul>
+              <WebFileTree
+                v-else
+                :paths="source.projectFiles.value as string[]"
+                :statuses="has(FEATURE_FILE_GIT_STATUS) ? source.fileStatuses.value : undefined"
+                :active-path="viewer?.path ?? null"
+                :title="t('run.files')"
+                :can-open-file="has('file_read')"
+                :can-file-ops="has(FEATURE_FILE_OPS)"
+                :reloading="filesReloading"
+                @open-file="openFile"
+                @reload="reloadFiles"
+                @create-file="onFileCreate"
+                @create-dir="onDirCreate"
+                @rename="onFileRename"
+                @delete="onFileDelete"
+              />
             </div>
           </template>
         </RunHistoryRail>

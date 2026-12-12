@@ -352,6 +352,12 @@ export function createRunSource(
     return st.filesByRun[id] ?? (st.activeRunId === id ? st.projectFiles : [])
   })
 
+  const fileStatuses = computed<Record<string, string>>(() => {
+    const id = runId.value
+    if (!id) return {}
+    return st.fileStatusByRun[id] ?? {}
+  })
+
   const accountChoices = computed<RunAccountChoice[]>(() =>
     st.claudeAccountChoices.map((a) => ({ id: a.id, label: a.label, email: a.email ?? null, isDefault: !!a.is_default })),
   )
@@ -391,6 +397,7 @@ export function createRunSource(
     attention: computed(() => (runId.value ? (st.attentionByRun[runId.value] ?? []) : [])),
     slashCommands: computed(() => st.slashCommands.map((c) => c.name)),
     projectFiles,
+    fileStatuses,
     requestFiles() {
       const id = runId.value
       if (id) session.send(listProjectFilesCmd(id))

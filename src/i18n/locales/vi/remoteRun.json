@@ -26,7 +26,25 @@
     "filterLabel": "Lọc file của dự án",
     "empty": "Session này chưa có danh sách file.",
     "noRun": "Mở một session để xem file của dự án.",
-    "limited": "Máy host chỉ liệt kê tối đa {n} file."
+    "limited": "Máy host chỉ liệt kê tối đa {n} file.",
+    "collapseAll": "Thu gọn tất cả",
+    "reload": "Tải lại",
+    "noMatch": "Không tìm thấy file nào khớp.",
+    "newFile": "Tạo file mới",
+    "newFilePlaceholder": "ten-file.txt",
+    "newFolder": "Tạo thư mục mới",
+    "newFolderPlaceholder": "ten-thu-muc",
+    "rename": "Đổi tên",
+    "deleteTitle": "Xoá",
+    "deleteConfirm": "Xoá",
+    "deleteConfirmFile": "Xoá file '{name}'?",
+    "deleteConfirmDir": "Xoá thư mục '{name}' và toàn bộ nội dung bên trong?",
+    "errors": {
+      "path_outside_project": "Đường dẫn nằm ngoài thư mục gốc của dự án.",
+      "exists": "Đã tồn tại file hoặc thư mục có tên này.",
+      "not_found": "Không tìm thấy file hoặc thư mục — có thể đã bị di chuyển hoặc xoá.",
+      "io_error": "Không thể hoàn tất thao tác — kiểm tra Host để biết thêm chi tiết."
+    }
   },
   "viewer": {
     "loading": "Đang mở {path}…",
