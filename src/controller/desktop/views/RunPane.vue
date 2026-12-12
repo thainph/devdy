@@ -85,7 +85,7 @@ import { shortModelLabel } from '@/lib/modelShortLabel'
 import { useFollowAfterSend } from '@/composables/useFollowAfterSend'
 import { webProjectRuns, webRunLabel, webRunRow } from '@/lib/remoteDesktop/runRows'
 import { runOverBudget, SENDABLE_IMAGE_TYPES, wireDecision } from '@/lib/remoteDesktop/runComposer'
-import { formatTokensShort, mergeContextModel, resolveContextLimit } from '@/lib/contextLimits'
+import { formatTokensShort, mergeContextModel, resolveContextLimit, selectContextModel } from '@/lib/contextLimits'
 import { contextPercent, contextTone } from '@/lib/controllerSessionStatus'
 import { useConfirm } from '@/composables/useConfirm'
 import WebBudgetChip from '../WebBudgetChip.vue'
@@ -383,7 +383,10 @@ function openFile(path: string, line?: number | null): void {
 
 const convRef = ref<InstanceType<typeof RunConversation> | null>(null)
 const scroller = computed(() => convRef.value?.el ?? null)
-const follow = useFollowAfterSend(scroller)
+// Suppress reached-bottom re-follow while in a jump window or when newer pages
+// exist — the bottom of the current view is not the actual end of the conversation.
+const followBlocked = computed(() => source.jumped.value || source.hasNewer.value)
+const follow = useFollowAfterSend(scroller, followBlocked)
 // Older entries landing above: keep the reader where they were.
 let anchor: { height: number; top: number } | null = null
 
@@ -676,13 +679,16 @@ function onModelSelect(value: string): void {
   source.selectModelPin?.(value === '' ? null : value)
 }
 // Short label shown in the trigger button: live model when no pin, else pin's
-// short label. Apply mergeContextModel so 1M-context models show "… 1M".
+// short label. Use selectContextModel (like RunView) so a running session shows
+// its live model, not the Settings default; apply mergeContextModel so 1M-context
+// models show "… 1M" even when the transcript hasn't dropped the [1m] suffix.
 const composerModelShortLabel = computed(() => {
   const pin = runModelPin.value
   if (pin) return shortModelLabel(pin) || pin
   const reported = source.selection.value.model
-  const dm = source.defaultModel?.value
-  const merged = mergeContextModel(reported, dm || reported)
+  const dm = source.defaultModel?.value ?? null
+  const sel = selectContextModel(status.value, reported, null, dm)
+  const merged = mergeContextModel(reported, sel)
   return shortModelLabel(merged ?? '') || merged || ''
 })
 // Short label of the Settings default for this engine (shown inside the Default chip).
