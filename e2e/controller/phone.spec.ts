@@ -60,6 +60,41 @@ for (const [name, viewport] of Object.entries(VIEWPORTS)) {
       await expect(page).toHaveScreenshot(`${name}-session.png`)
     })
 
+    test('running session: input is locked', async ({ page }) => {
+      await openInbox(page)
+      await page.getByText('Fix the login redirect').first().click()
+      await expect(page.getByText('I found the problem').first()).toBeVisible()
+      // Dismiss the pending permission so the composer becomes visible
+      await page.getByRole('button', { name: 'Deny' }).first().click()
+      // run-alpha has status:"running" — textarea must be disabled while the run executes
+      await expect(page.locator('textarea').first()).toBeDisabled()
+    })
+
+    test('stop button: single tap arms', async ({ page }) => {
+      await openInbox(page)
+      await page.getByText('Fix the login redirect').first().click()
+      await expect(page.getByText('I found the problem').first()).toBeVisible()
+      // Dismiss the pending permission so the composer becomes visible
+      await page.getByRole('button', { name: 'Deny' }).first().click()
+      // Initial state: stop button present and unarmed
+      const stopBtn = page.getByRole('button', { name: 'Stop run' })
+      await expect(stopBtn).toBeVisible()
+      await stopBtn.click()
+      // After one tap the button is armed (aria-pressed=true, label changes)
+      await expect(page.getByRole('button', { name: 'Tap again to stop' })).toHaveAttribute('aria-pressed', 'true')
+    })
+
+    test('toolbar has attach/capture/expand buttons', async ({ page }) => {
+      await openInbox(page)
+      await page.getByText('Fix the login redirect').first().click()
+      await expect(page.getByText('I found the problem').first()).toBeVisible()
+      // Dismiss the pending permission so the composer becomes visible
+      await page.getByRole('button', { name: 'Deny' }).first().click()
+      await expect(page.getByRole('button', { name: 'Attach file' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Insert note, Slack or todo' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Expand' })).toBeVisible()
+    })
+
     test('PR tab', async ({ page }) => {
       await openInbox(page)
       await page.getByRole('tab', { name: 'PRs' }).click()

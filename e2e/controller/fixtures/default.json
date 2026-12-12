@@ -320,6 +320,14 @@
         "entries": []
       }
     ],
+    "respond_permission:run-alpha": [
+      {
+        "kind": "permission_resolved",
+        "run_id": "run-alpha",
+        "request_id": "req-1",
+        "accepted": true
+      }
+    ],
     "open_run:run-alpha": [
       {
         "kind": "run_meta",

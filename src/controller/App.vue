@@ -41,6 +41,8 @@ import QuotaCompactCard from './components/QuotaCompactCard.vue'
 import QuotaSheet from './components/QuotaSheet.vue'
 import { SHEET_NAV_KEY } from './sheetNav'
 import { QUOTA_KEY } from './quotaContext'
+import { CAPTURE_KEY } from './captureContext'
+import { createCaptureSource } from './desktop/sources/capture'
 import HeaderButton from './components/HeaderButton.vue'
 import ConnectionBadge from './components/ConnectionBadge.vue'
 import SettingsMenuView from './components/SettingsMenuView.vue'
@@ -749,6 +751,34 @@ const offReset = session.onReset((reason) => {
 const runId = computed(() => store.state.activeRunId)
 const runView = computed(() => (runId.value ? store.state.runs[runId.value] ?? null : null))
 const pending = computed(() => store.pendingFor(runId.value))
+
+// ── phone capture context (phone session composer's capture sheet) ────────────
+// createCaptureSource requires runId (defined just above), so this lives here.
+const captureSource = createCaptureSource(session, { runId })
+provide(CAPTURE_KEY, {
+  available: captureSource.available,
+  threads: computed(() =>
+    captureSource.threads.value.map((t) => ({
+      id: t.id,
+      title: t.title || t.channel || 'Thread',
+      preview: t.preview ?? undefined,
+    })),
+  ),
+  notes: computed(() =>
+    captureSource.notes.value.map((n) => ({
+      id: n.id,
+      title: n.title || '(untitled)',
+      preview: n.content?.split('\n').find((l) => l.trim()) ?? undefined,
+    })),
+  ),
+  todos: computed(() =>
+    captureSource.todos.value
+      .filter((t) => !t.done)
+      .map((t) => ({ id: t.id, title: t.text })),
+  ),
+  refresh: captureSource.refresh,
+  link: captureSource.link,
+})
 const pendingElsewhere = computed(() => store.pendingElsewhere(runId.value))
 
 // Which project the run browser is showing. Lives here (not inside the browser)

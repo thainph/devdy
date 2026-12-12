@@ -56,7 +56,16 @@
       "planOnly": "Chỉ lập kế hoạch",
       "auto": "Tự động",
       "bypass": "Toàn quyền"
-    }
+    },
+    "captureInsert": "Chèn ghi chú, Slack hoặc việc cần làm",
+    "captureNote": "Ghi chú",
+    "captureSlack": "Slack",
+    "captureTodo": "Việc cần làm",
+    "captureSearch": "Tìm kiếm…",
+    "captureEmpty": "Không có mục nào",
+    "placeholderLocked": "Đang chạy… dừng để gõ tiếp",
+    "placeholderStopArmed": "Bấm ■ lần nữa để dừng",
+    "attach": "Đính kèm file"
   },
   "session": {
     "joining": "Đang tham gia…",
@@ -83,7 +92,11 @@
     "attentionInputStalled": "Phiên không đọc đầu vào. Dừng lại nếu không tự phục hồi.",
     "attentionNotStarted": "Phiên chưa khởi động sau {secs} giây. Dừng và thử lại.",
     "attentionPermissionWaiting": "Quyền cho {tool} đang chờ {mins} phút. Phiên tạm dừng cho đến khi được trả lời.",
-    "attentionStop": "Dừng"
+    "attentionStop": "Dừng",
+    "headerDetails": "Chi tiết phiên",
+    "headerRetry": "Thử lại",
+    "headerPendingElsewhereView": "Xem",
+    "headerAttentionStop": "Dừng"
   },
   "strip": {
     "toggleDetails": "Hiện/ẩn thông tin kết nối",
