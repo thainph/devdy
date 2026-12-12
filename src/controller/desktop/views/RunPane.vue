@@ -684,10 +684,9 @@ function onModelSelect(value: string): void {
 // models show "… 1M" even when the transcript hasn't dropped the [1m] suffix.
 const composerModelShortLabel = computed(() => {
   const pin = runModelPin.value
-  if (pin) return shortModelLabel(pin) || pin
   const reported = source.selection.value.model
   const dm = source.defaultModel?.value ?? null
-  const sel = selectContextModel(status.value, reported, null, dm)
+  const sel = selectContextModel(status.value, reported, pin, dm)
   const merged = mergeContextModel(reported, sel)
   return shortModelLabel(merged ?? '') || merged || ''
 })
