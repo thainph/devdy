@@ -3,10 +3,11 @@
 // keyboard behaviour but reads state from a flat path list (the Host's
 // list_project_files response) instead of Tauri's list_dir + FS watcher.
 // Tree is built in-memory from the flat paths; expand/collapse is local state.
-// Read-only: no create / rename / delete (require new Host actions).
+// When Host has file_git_status, `statuses` carries path → letter colour codes.
+// When Host has file_ops, New File / New Folder / Rename / Delete are shown.
 import { computed, nextTick, onMounted, onUpdated, provide, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ListCollapse, RotateCw, Search } from 'lucide-vue-next'
+import { FilePlus, FolderPlus, ListCollapse, RotateCw, Search } from 'lucide-vue-next'
 import { Button } from '@/components/ui'
 import ListSidebarHeader from '@/components/listDetail/ListSidebarHeader.vue'
 import WebFileTreeNode from './WebFileTreeNode.vue'
@@ -17,6 +18,16 @@ export interface WebFileTreeCtx {
   activePath: Ref<string | null>
   toggleExpanded: (path: string) => void
   openFile: (path: string) => void
+  /** git status letter per path (empty when flag absent). */
+  statuses: Ref<Record<string, string>>
+  /** Whether file-ops UI is shown (host flag `file_ops`). */
+  canFileOps: Ref<boolean>
+  /** Path currently being renamed; null when no rename in progress. */
+  renaming: Ref<string | null>
+  startRename: (path: string) => void
+  commitRename: (path: string, newName: string) => void
+  cancelRename: () => void
+  confirmDelete: (path: string, isDir: boolean) => void
 }
 
 const props = defineProps<{
@@ -26,11 +37,19 @@ const props = defineProps<{
   /** Whether the Host supports reading file content (disables open when false). */
   canOpenFile?: boolean
   reloading?: boolean
+  /** git status letter per path (host feature `file_git_status`). */
+  statuses?: Record<string, string>
+  /** Whether the Host supports file mutations (host feature `file_ops`). */
+  canFileOps?: boolean
 }>()
 
 const emit = defineEmits<{
   'open-file': [path: string]
   reload: []
+  'create-file': [path: string]
+  'create-dir': [path: string]
+  rename: [from: string, to: string]
+  delete: [path: string]
 }>()
 
 const { t } = useI18n()
@@ -38,6 +57,65 @@ const treeEl = ref<HTMLElement | null>(null)
 const searchQuery = ref('')
 const expanded = ref(new Set<string>())
 
+// ── New-item inline input ───────────────────────────────────────────────────
+const newItemKind = ref<'file' | 'dir' | null>(null)
+const newItemName = ref('')
+const newItemInputEl = ref<HTMLInputElement | null>(null)
+
+function startNew(kind: 'file' | 'dir') {
+  newItemKind.value = kind
+  newItemName.value = ''
+  nextTick(() => newItemInputEl.value?.focus())
+}
+
+function commitNew() {
+  const kind = newItemKind.value
+  const name = newItemName.value.trim()
+  if (kind && name) {
+    if (kind === 'file') emit('create-file', name)
+    else emit('create-dir', name)
+  }
+  newItemKind.value = null
+  newItemName.value = ''
+}
+
+function cancelNew() {
+  newItemKind.value = null
+  newItemName.value = ''
+}
+
+// ── Inline rename ───────────────────────────────────────────────────────────
+const renaming = ref<string | null>(null)
+
+function startRename(path: string) {
+  renaming.value = path
+}
+
+function commitRename(path: string, newName: string) {
+  const name = newName.trim()
+  if (name && name !== path.split('/').pop()) {
+    const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/') + 1) : ''
+    emit('rename', path, dir + name)
+  }
+  renaming.value = null
+}
+
+function cancelRename() {
+  renaming.value = null
+}
+
+// ── Delete ──────────────────────────────────────────────────────────────────
+function confirmDelete(path: string, isDir: boolean) {
+  const name = path.split('/').pop() ?? path
+  const msg = isDir
+    ? t('remoteRun.files.deleteConfirmDir', { name })
+    : t('remoteRun.files.deleteConfirmFile', { name })
+  if (window.confirm(msg)) emit('delete', path)
+}
+
+// ── Error notice ────────────────────────────────────────────────────────────
+
+// ── Filter + tree ───────────────────────────────────────────────────────────
 const filteredPaths = computed(() => {
   const q = searchQuery.value.trim().toLowerCase()
   return q ? props.paths.filter((p) => p.toLowerCase().includes(q)) : props.paths
@@ -66,11 +144,21 @@ function openFile(path: string) {
 }
 
 const activePath = computed(() => props.activePath ?? null)
+const statuses = computed(() => props.statuses ?? {})
+const canFileOps = computed(() => !!props.canFileOps)
+
 provide<WebFileTreeCtx>('web-file-tree', {
   expanded,
   activePath,
   toggleExpanded,
   openFile,
+  statuses,
+  canFileOps,
+  renaming,
+  startRename,
+  commitRename,
+  cancelRename,
+  confirmDelete,
 })
 
 // ── Keyboard nav (WAI-ARIA tree) — mirrors FileTree.vue ────────────────────
@@ -144,6 +232,26 @@ function onTreeKeydown(e: KeyboardEvent) {
     <div class="run-history-head shrink-0 border-b border-border/40">
       <ListSidebarHeader :title="title">
         <template #actions>
+          <template v-if="canFileOps">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              :title="t('remoteRun.files.newFile')"
+              :aria-label="t('remoteRun.files.newFile')"
+              @click="startNew('file')"
+            >
+              <FilePlus class="h-3.5 w-3.5" :stroke-width="1.75" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              :title="t('remoteRun.files.newFolder')"
+              :aria-label="t('remoteRun.files.newFolder')"
+              @click="startNew('dir')"
+            >
+              <FolderPlus class="h-3.5 w-3.5" :stroke-width="1.75" />
+            </Button>
+          </template>
           <Button
             variant="ghost"
             size="icon-sm"
@@ -179,6 +287,21 @@ function onTreeKeydown(e: KeyboardEvent) {
           :aria-label="t('remoteRun.files.filterLabel')"
         />
       </label>
+    </div>
+
+    <!-- New-item inline input (shown at the top of the tree) -->
+    <div v-if="newItemKind" class="shrink-0 flex items-center gap-1.5 px-2.5 py-1">
+      <input
+        ref="newItemInputEl"
+        v-model="newItemName"
+        type="text"
+        class="flex-1 h-6 rounded border border-ring bg-background px-1.5 text-xs outline-none focus:ring-1 focus:ring-ring"
+        :placeholder="newItemKind === 'file' ? t('remoteRun.files.newFilePlaceholder') : t('remoteRun.files.newFolderPlaceholder')"
+        :aria-label="newItemKind === 'file' ? t('remoteRun.files.newFile') : t('remoteRun.files.newFolder')"
+        @keydown.enter.prevent="commitNew"
+        @keydown.escape.prevent="cancelNew"
+        @blur="cancelNew"
+      />
     </div>
 
     <!-- Tree body -->

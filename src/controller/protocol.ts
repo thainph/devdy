@@ -393,11 +393,17 @@ export interface ClaudeAccountChoice {
   is_default: boolean
   email?: string | null
 }
+/** Git working-tree status letter (host feature `file_git_status`). */
+export type GitStatus = 'M' | 'A' | 'D' | 'R' | '?'
+
 /** The project file list for the bound run (@mention autocomplete). */
 export interface ProjectFileListKind {
   kind: 'project_file_list'
   run_id: string
+  /** Flat list of project-relative paths. */
   files: string[]
+  /** Present when the Host has `file_git_status`; maps path → status letter. */
+  statusByPath?: Record<string, GitStatus>
 }
 /** One file a `read_project_file` asked for (host feature `file_read`),
  * matched by `request_id`. Exactly one of `content` / `data_base64` / `error`
@@ -1761,14 +1767,30 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
         claude_accounts: accounts,
       }
     }
-    case 'project_file_list':
-      return typeof o.run_id === 'string' && Array.isArray(o.files)
-        ? {
-            kind: 'project_file_list',
-            run_id: o.run_id,
-            files: (o.files as unknown[]).map(String),
+    case 'project_file_list': {
+      if (typeof o.run_id !== 'string' || !Array.isArray(o.files)) return null
+      const rawFiles = o.files as unknown[]
+      const files: string[] = []
+      const statusByPath: Record<string, GitStatus> = {}
+      let hasStatus = false
+      for (const f of rawFiles) {
+        if (typeof f === 'string') {
+          files.push(f)
+        } else if (f && typeof f === 'object') {
+          const e = f as { path?: unknown; status?: unknown }
+          if (typeof e.path === 'string') {
+            files.push(e.path)
+            if (typeof e.status === 'string' && /^[MADR?]$/.test(e.status)) {
+              statusByPath[e.path] = e.status as GitStatus
+              hasStatus = true
+            }
           }
-        : null
+        }
+      }
+      const result: ProjectFileListKind = { kind: 'project_file_list', run_id: o.run_id, files }
+      if (hasStatus) result.statusByPath = statusByPath
+      return result
+    }
     case 'run_meta':
       return typeof o.run_id === 'string'
         ? {
@@ -2847,6 +2869,9 @@ export type ConductorAction = 'conductor_workers_list' | 'conductor_worker_cance
 /** Read-only file viewer (host feature `file_read`). */
 export type FileAction = 'read_project_file' | 'run_upload_file' | 'run_tool_result' | 'run_prompt_index'
 
+/** File-system mutations inside the project root (host feature `file_ops`). */
+export type FileOpsAction = 'fs_create_file' | 'fs_create_dir' | 'fs_rename' | 'fs_delete'
+
 /** Run lifecycle (a Controller that advertised FEATURE_RUN_ACTIONS). */
 export type RunLifecycleAction = 'run_rename' | 'run_set_pinned' | 'run_delete' | 'run_rerun' | 'run_mark_unread'
 
@@ -2965,6 +2990,7 @@ export type CmdAction =
   | PrAction
   | ConductorAction
   | FileAction
+  | FileOpsAction
   | RunLifecycleAction
   | RunMenuAction
   | HandoffAction
@@ -3126,9 +3152,13 @@ export interface CmdPayload {
   force?: boolean
   /** `conductor_set_max_workers`: the new worker cap (the Host clamps it). */
   max_workers?: number
-  /** `read_project_file`: the file to open (relative to the run's working
-   * directory, or absolute inside it). */
+  /** `read_project_file` / `fs_create_file` / `fs_create_dir` / `fs_delete`:
+   * target path (relative to the project root). `fs_rename`: the destination. */
   path?: string
+  /** `fs_rename`: the source path (the current name). */
+  from?: string
+  /** `fs_rename`: alias for `path` (the new name) — either form accepted. */
+  to?: string
   // ---- History paging (host feature `history_paging`) ----
   /** `request_history` / `open_run`: page the log instead of the full tail. */
   history?: HistoryCursor
@@ -3336,6 +3366,15 @@ export const FEATURE_SETTINGS_DRIVEN_RUNS = 'settings_driven_runs'
  * Without this flag the engine segmented control stays disabled. */
 export const FEATURE_PRE_START_ENGINE = 'pre_start_engine'
 
+/** Host only: `list_project_files` entries carry `status` (M/A/D/R/?) so the
+ * web file tree can show git-status colours like the desktop `FileTree`. */
+export const FEATURE_FILE_GIT_STATUS = 'file_git_status'
+
+/** Host only: file-system mutations inside the project root —
+ * `fs_create_file`, `fs_create_dir`, `fs_rename`, `fs_delete`.
+ * Error reasons: `path_outside_project`, `exists`, `not_found`, `io_error`. */
+export const FEATURE_FILE_OPS = 'file_ops'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
@@ -3384,6 +3423,8 @@ export type HostFeature =
   | 'prompt_index'
   | 'settings_driven_runs'
   | 'pre_start_engine'
+  | 'file_git_status'
+  | 'file_ops'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -3526,6 +3567,32 @@ export function readProjectFileCmd(runId: string, path: string, requestId: strin
  * relative link; host feature `items_v2`). */
 export function readItemFileCmd(projectId: string, path: string, requestId: string): CmdPayload {
   return { kind: 'cmd', action: 'read_project_file', project_id: projectId, path, request_id: requestId }
+}
+
+/** `fs_create_file` — create an empty file at `path` inside the project root
+ * (host feature `file_ops`). Acked with `CommandAckKind`; on failure `reason`
+ * is one of `path_outside_project`, `exists`, `io_error`. */
+export function fsCreateFileCmd(projectId: string, path: string): CmdPayload {
+  return { kind: 'cmd', action: 'fs_create_file', project_id: projectId, path }
+}
+
+/** `fs_create_dir` — create a directory at `path` inside the project root
+ * (host feature `file_ops`). Same error codes as {@link fsCreateFileCmd}. */
+export function fsCreateDirCmd(projectId: string, path: string): CmdPayload {
+  return { kind: 'cmd', action: 'fs_create_dir', project_id: projectId, path }
+}
+
+/** `fs_rename` — move / rename a file or directory inside the project root
+ * (host feature `file_ops`). `from` is the current path, `path` the new one.
+ * Additional error code: `not_found` when `from` is gone. */
+export function fsRenameCmd(projectId: string, from: string, to: string): CmdPayload {
+  return { kind: 'cmd', action: 'fs_rename', project_id: projectId, from, path: to }
+}
+
+/** `fs_delete` — delete a file or empty directory at `path` inside the project
+ * root (host feature `file_ops`). Error code `not_found` or `io_error`. */
+export function fsDeleteCmd(projectId: string, path: string): CmdPayload {
+  return { kind: 'cmd', action: 'fs_delete', project_id: projectId, path }
 }
 
 /**

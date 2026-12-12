@@ -92,7 +92,7 @@ import WebBudgetChip from '../WebBudgetChip.vue'
 import type { RunHistoryDensity } from '@/lib/runViewTypes'
 import type { PermissionRequest } from '@/lib/viewTypes'
 import type { StreamEntry } from '@/lib/streamEvents'
-import { FEATURE_PRE_START_ENGINE, handoffRunCmd, hostHas, listSavedPromptsCmd, runToolResultCmd, runUploadFileCmd } from '../../protocol'
+import { FEATURE_FILE_GIT_STATUS, FEATURE_FILE_OPS, FEATURE_PRE_START_ENGINE, fsCreateDirCmd, fsCreateFileCmd, fsDeleteCmd, fsRenameCmd, handoffRunCmd, hostHas, listProjectFilesCmd, listSavedPromptsCmd, runToolResultCmd, runUploadFileCmd } from '../../protocol'
 import { useControllerSession } from '../../session'
 import type { PaneEmits, PaneProps } from '../panes'
 import { registerRunPane, runPaneRunIds } from '../runPanes'
@@ -303,6 +303,41 @@ async function reloadFiles() {
   source.requestFiles()
   // The Host replies asynchronously; unset the spinner after a short grace period.
   setTimeout(() => { filesReloading.value = false }, 1200)
+}
+
+function fileOpAck(ok: boolean, reason?: string | null) {
+  if (!ok) {
+    const code = reason ?? 'io_error'
+    st.notice = t(`remoteRun.files.errors.${code}`, t('remoteRun.files.errors.io_error'))
+    return
+  }
+  // Reload the file list so the tree reflects the change.
+  const id = runId.value
+  if (id) session.send(listProjectFilesCmd(id))
+}
+
+function onFileCreate(path: string) {
+  const pid = projectId.value
+  if (!pid) return
+  session.send(fsCreateFileCmd(pid, path), fileOpAck)
+}
+
+function onDirCreate(path: string) {
+  const pid = projectId.value
+  if (!pid) return
+  session.send(fsCreateDirCmd(pid, path), fileOpAck)
+}
+
+function onFileRename(from: string, to: string) {
+  const pid = projectId.value
+  if (!pid) return
+  session.send(fsRenameCmd(pid, from, to), fileOpAck)
+}
+
+function onFileDelete(path: string) {
+  const pid = projectId.value
+  if (!pid) return
+  session.send(fsDeleteCmd(pid, path), fileOpAck)
 }
 
 // ── conversation ─────────────────────────────────────────────────────────────
@@ -1410,12 +1445,18 @@ function newSession(): void {
               <WebFileTree
                 v-else
                 :paths="source.projectFiles.value as string[]"
+                :statuses="has(FEATURE_FILE_GIT_STATUS) ? source.fileStatuses.value : undefined"
                 :active-path="viewer?.path ?? null"
                 :title="t('run.files')"
                 :can-open-file="has('file_read')"
+                :can-file-ops="has(FEATURE_FILE_OPS)"
                 :reloading="filesReloading"
                 @open-file="openFile"
                 @reload="reloadFiles"
+                @create-file="onFileCreate"
+                @create-dir="onDirCreate"
+                @rename="onFileRename"
+                @delete="onFileDelete"
               />
             </div>
           </template>

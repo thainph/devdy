@@ -29,7 +29,20 @@
     "limited": "The Host lists at most {n} files.",
     "collapseAll": "Collapse all",
     "reload": "Reload",
-    "noMatch": "No files match the filter."
+    "noMatch": "No files match the filter.",
+    "newFile": "New file",
+    "newFilePlaceholder": "file-name.txt",
+    "newFolder": "New folder",
+    "newFolderPlaceholder": "folder-name",
+    "rename": "Rename",
+    "deleteConfirmFile": "Delete file '{name}'?",
+    "deleteConfirmDir": "Delete folder '{name}' and everything inside it?",
+    "errors": {
+      "path_outside_project": "That path is outside the project root.",
+      "exists": "A file or folder with that name already exists.",
+      "not_found": "File or folder not found — it may have been moved or deleted.",
+      "io_error": "Could not complete the operation — check the Host for details."
+    }
   },
   "viewer": {
     "loading": "Loading {path}…",

@@ -1,0 +1,161 @@
+{
+  "hostFeatures": [
+    "data",
+    "run_actions",
+    "file_read",
+    "file_git_status",
+    "file_ops"
+  ],
+  "otp": "123456",
+  "onAuth": [
+    {
+      "kind": "plan_usage",
+      "claude": null,
+      "codex": null,
+      "claude_account": "acct-1",
+      "claude_accounts": [
+        {
+          "id": "acct-1",
+          "label": "Personal",
+          "active": true,
+          "budget": null,
+          "windows": {
+            "five_hour": {
+              "percent": 20,
+              "is_warning": false,
+              "is_over": false,
+              "reset": "2026-06-01T12:00:00Z",
+              "captured_at": "2026-06-01T09:55:00Z"
+            },
+            "week": {
+              "percent": 30,
+              "is_warning": false,
+              "is_over": false,
+              "reset": "2026-06-04T00:00:00Z",
+              "captured_at": "2026-06-01T09:55:00Z"
+            },
+            "plan": "max"
+          }
+        }
+      ],
+      "claude_windows": {
+        "five_hour": {
+          "percent": 20,
+          "is_warning": false,
+          "is_over": false,
+          "reset": "2026-06-01T12:00:00Z",
+          "captured_at": "2026-06-01T09:55:00Z"
+        },
+        "week": {
+          "percent": 30,
+          "is_warning": false,
+          "is_over": false,
+          "reset": "2026-06-04T00:00:00Z",
+          "captured_at": "2026-06-01T09:55:00Z"
+        },
+        "plan": "max"
+      },
+      "codex_windows": null
+    },
+    {
+      "kind": "run_list",
+      "runs": [
+        {
+          "id": "run-alpha",
+          "project_id": "proj-demo",
+          "project_name": "demo-app",
+          "title": "Fix the login redirect",
+          "type": "session",
+          "status": "done",
+          "engine": "claude",
+          "created_at": "2026-06-01T09:10:00Z",
+          "updated_at": "2026-06-01T09:58:00Z",
+          "finished_at": "2026-06-01T09:58:00Z",
+          "seen_at": "2026-06-01T09:58:00Z"
+        }
+      ]
+    },
+    {
+      "kind": "project_list",
+      "projects": [
+        {
+          "id": "proj-demo",
+          "name": "demo-app",
+          "path": "/work/demo-app",
+          "pinned": false
+        }
+      ]
+    }
+  ],
+  "replies": {
+    "list_runs": [
+      {
+        "kind": "run_list",
+        "runs": [
+          {
+            "id": "run-alpha",
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "title": "Fix the login redirect",
+            "type": "session",
+            "status": "done",
+            "engine": "claude",
+            "created_at": "2026-06-01T09:10:00Z",
+            "updated_at": "2026-06-01T09:58:00Z",
+            "finished_at": "2026-06-01T09:58:00Z",
+            "seen_at": "2026-06-01T09:58:00Z"
+          }
+        ]
+      }
+    ],
+    "open_run:run-alpha": [
+      {
+        "kind": "run_meta",
+        "run_id": "run-alpha",
+        "engine": "claude",
+        "model": "sonnet",
+        "permission_mode": "default"
+      },
+      {
+        "kind": "history",
+        "run_id": "run-alpha",
+        "lines": [
+          "{\"type\": \"system\", \"subtype\": \"init\", \"session_id\": \"s-1\", \"model\": \"claude-sonnet\", \"cwd\": \"/work/demo-app\", \"tools\": []}",
+          "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Fix the login redirect bug.\"}}",
+          "{\"type\": \"assistant\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"text\", \"text\": \"Done.\"}]}}"
+        ],
+        "done": true
+      },
+      {
+        "kind": "project_file_list",
+        "run_id": "run-alpha",
+        "files": [
+          { "path": "src/auth/login.ts", "status": "M" },
+          { "path": "src/auth/session.ts", "status": "A" },
+          { "path": "src/auth/logout.ts", "status": "D" },
+          { "path": "src/components/Header.vue" },
+          { "path": "package.json", "status": "?" },
+          { "path": "README.md" }
+        ]
+      }
+    ],
+    "list_project_files:run-alpha": [
+      {
+        "kind": "project_file_list",
+        "run_id": "run-alpha",
+        "files": [
+          { "path": "src/auth/login.ts", "status": "M" },
+          { "path": "src/auth/session.ts", "status": "A" },
+          { "path": "src/auth/logout.ts", "status": "D" },
+          { "path": "src/components/Header.vue" },
+          { "path": "package.json", "status": "?" },
+          { "path": "README.md" }
+        ]
+      }
+    ],
+    "fs_create_file": [],
+    "fs_create_dir": [],
+    "fs_rename": [],
+    "fs_delete": []
+  }
+}
