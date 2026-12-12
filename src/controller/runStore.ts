@@ -615,7 +615,7 @@ export function createRunStore(
           if (payload.model_pin != null) m.modelPin = payload.model_pin || null
           if (payload.default_engine != null) m.defaultEngine = payload.default_engine || null
           if (payload.default_model != null) m.defaultModel = payload.default_model || null
-          if (payload.allowed_tools != null) m.allowedTools = payload.allowed_tools.length ? payload.allowed_tools : null
+          if (payload.allowed_tools != null) m.allowedTools = payload.allowed_tools
           state.metaByRun[payload.run_id] = m
         }
         // Only mirror into the global `runMeta` when this frame is for the
@@ -630,7 +630,7 @@ export function createRunStore(
           if (payload.model_pin != null) state.runMeta.modelPin = payload.model_pin || null
           if (payload.default_engine != null) state.runMeta.defaultEngine = payload.default_engine || null
           if (payload.default_model != null) state.runMeta.defaultModel = payload.default_model || null
-          if (payload.allowed_tools != null) state.runMeta.allowedTools = payload.allowed_tools.length ? payload.allowed_tools : null
+          if (payload.allowed_tools != null) state.runMeta.allowedTools = payload.allowed_tools
         }
         break
       case 'plan_usage':

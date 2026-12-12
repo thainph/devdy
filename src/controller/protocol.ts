@@ -438,8 +438,9 @@ export interface RunMetaKind {
   /** Default model from Host Settings for this run's engine (shown in the
    * Default chip label; the user picks a specific model against this). */
   default_model?: string | null
-  /** Tools the run currently allows without prompting (the allowed-tools badge
-   * in the docked permission prompt). `null` = Host did not report (leave alone). */
+  /** Tools the run currently allows without prompting (the allowed-tools badge in
+   * the docked permission prompt). Absent from older Hosts; sent as a partial
+   * frame (only this field) when tool_perm_set fires. */
   allowed_tools?: string[] | null
 }
 
@@ -1778,6 +1779,12 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             permission_mode: typeof o.permission_mode === 'string' ? o.permission_mode : null,
             claude_account_id:
               typeof o.claude_account_id === 'string' ? o.claude_account_id : null,
+            model_pin: typeof o.model_pin === 'string' ? o.model_pin : null,
+            default_engine: typeof o.default_engine === 'string' ? o.default_engine : null,
+            default_model: typeof o.default_model === 'string' ? o.default_model : null,
+            allowed_tools: Array.isArray(o.allowed_tools)
+              ? (o.allowed_tools as unknown[]).filter((t) => typeof t === 'string') as string[]
+              : null,
           }
         : null
     case 'run_list':
