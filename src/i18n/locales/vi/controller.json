@@ -275,6 +275,7 @@
     "authFailed": "Xác thực thất bại.",
     "roomNotFound": "Session này không còn khả dụng.",
     "protected": "Session này (hoặc một worker của nó) đang được bảo vệ — bỏ bảo vệ trên desktop trước.",
+    "protectedPath": "Đường dẫn này được bảo vệ — Devdy không sửa cấu hình repo, engine hay Devdy từ web.",
     "runActive": "Hãy dừng session (và các worker) trước khi xóa.",
     "actionFailed": "Host không thực hiện được — kiểm tra trên desktop.",
     "malformed": "Host từ chối yêu cầu.",

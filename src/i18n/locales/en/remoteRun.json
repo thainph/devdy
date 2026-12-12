@@ -41,6 +41,7 @@
     "deleteConfirmDir": "Delete folder '{name}' and everything inside it?",
     "errors": {
       "path_outside_project": "That path is outside the project root.",
+      "protected_path": "Devdy keeps this path read-only from the web (.git, .claude, .devdy, .mcp.json, editor and hook config).",
       "exists": "A file or folder with that name already exists.",
       "not_found": "File or folder not found — it may have been moved or deleted.",
       "io_error": "Could not complete the operation — check the Host for details."

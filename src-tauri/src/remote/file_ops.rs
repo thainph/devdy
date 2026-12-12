@@ -18,8 +18,11 @@
 //! - Every accepted or rejected command writes one audit row.
 //! - All four operations are charged to the mutating rate-limit budget.
 //!
-//! Error codes on the wire: `path_outside_project | exists | not_found |
-//! io_error`.
+//! - Besides `.git`, every [`PROTECTED_NAMES`] entry (engine / Devdy config
+//!   and state, hook and editor directories) is off-limits the same way.
+//!
+//! Error codes on the wire: `path_outside_project | protected_path | exists |
+//! not_found | io_error`.
 
 use crate::remote::audit;
 use crate::remote::command::{MessageClaim, RejectReason};
@@ -33,6 +36,8 @@ const ERR_OUTSIDE: &str = "path_outside_project";
 const ERR_EXISTS: &str = "exists";
 const ERR_NOT_FOUND: &str = "not_found";
 const ERR_IO: &str = "io_error";
+/// A [`PROTECTED_NAMES`] path (`.git`, `.claude`, `.devdy` …).
+const ERR_PROTECTED: &str = "protected_path";
 
 // ── Path confinement helpers ─────────────────────────────────────────────────
 
@@ -43,44 +48,69 @@ fn project_root(project_path: &str) -> Result<PathBuf, &'static str> {
         .map_err(|_| ERR_NOT_FOUND)
 }
 
-/// Whether one path component names the repository directory. Compared like
-/// a case-insensitive volume would (APFS / HFS+ default), ignoring the
-/// zero-width code points HFS+ drops and trailing dots / spaces, as git's own
-/// `is_hfs_dotgit` / `is_ntfs_dotgit` checks do.
-fn is_dot_git(name: &std::ffi::OsStr) -> bool {
-    let Some(name) = name.to_str() else { return false };
+/// Names the web may never create, rename (from or to), delete, or reach
+/// through, at any depth: the repository and its hook / filter config, the
+/// engines' and Devdy's own config and state (MCP servers, skills, run logs,
+/// worktrees, uploads — those come in through `run_upload_file`), and the
+/// directories editors / direnv / husky execute from. `.gitignore` stays
+/// editable. Compared with [`fold_name`].
+const PROTECTED_NAMES: [&str; 11] = [
+    ".git",
+    ".gitmodules",
+    ".gitattributes",
+    ".claude",
+    ".mcp.json",
+    ".codex",
+    ".devdy",
+    ".husky",
+    ".vscode",
+    ".idea",
+    ".envrc",
+];
+
+/// One path component as a case-insensitive volume compares it (APFS / HFS+
+/// default): ASCII-lowercased, without the zero-width code points HFS+ drops
+/// and without trailing dots / spaces (git's `is_hfs_dotgit` /
+/// `is_ntfs_dotgit` normalisation).
+fn fold_name(name: &std::ffi::OsStr) -> Option<String> {
+    let name = name.to_str()?;
     let folded: String = name
         .chars()
         .filter(|c| !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2063}' | '\u{FEFF}'))
         .collect();
-    folded.trim_end_matches(['.', ' ']).eq_ignore_ascii_case(".git")
+    Some(folded.trim_end_matches(['.', ' ']).to_ascii_lowercase())
 }
 
-/// `path` (inside `root`) has a `.git` component below `root`.
-fn under_dot_git(root: &Path, path: &Path) -> bool {
+/// Whether one path component is a [`PROTECTED_NAMES`] entry.
+fn is_protected_name(name: &std::ffi::OsStr) -> bool {
+    fold_name(name).is_some_and(|n| PROTECTED_NAMES.contains(&n.as_str()))
+}
+
+/// `path` (inside `root`) has a protected component below `root`.
+fn under_protected(root: &Path, path: &Path) -> bool {
     match path.strip_prefix(root) {
-        Ok(rel) => rel.components().any(|c| matches!(c, Component::Normal(n) if is_dot_git(n))),
+        Ok(rel) => rel.components().any(|c| matches!(c, Component::Normal(n) if is_protected_name(n))),
         Err(_) => true,
     }
 }
 
 /// Resolve the project-relative `rel` WITHOUT following its last component:
 /// the parent is canonicalized and must exist inside `root`, the final name is
-/// appended as is. Refuses absolute paths, `..`, and `.git` anywhere — both
-/// as written and after resolution (a symlinked directory pointing into
-/// `.git`). Returns the path the operation must act on.
+/// appended as is. Refuses absolute paths and `..` ([`ERR_OUTSIDE`]) and a
+/// [`PROTECTED_NAMES`] component anywhere — both as written and after
+/// resolution, e.g. a symlinked directory pointing into `.git`
+/// ([`ERR_PROTECTED`]). Returns the path the operation must act on.
 fn resolve_entry(root: &Path, rel: &str) -> Result<PathBuf, &'static str> {
     if rel.trim().is_empty() {
         return Err(ERR_OUTSIDE);
     }
     let rel_path = Path::new(rel);
-    let lexically_ok = rel_path.components().all(|c| match c {
-        Component::Normal(n) => !is_dot_git(n),
-        Component::CurDir => true,
-        _ => false, // `..`, `/`, a Windows prefix
-    });
-    if !lexically_ok {
-        return Err(ERR_OUTSIDE);
+    for c in rel_path.components() {
+        match c {
+            Component::Normal(n) if is_protected_name(n) => return Err(ERR_PROTECTED),
+            Component::Normal(_) | Component::CurDir => {}
+            _ => return Err(ERR_OUTSIDE), // `..`, `/`, a Windows prefix
+        }
     }
     let joined = root.join(rel_path);
     let name = joined.file_name().ok_or(ERR_OUTSIDE)?.to_owned();
@@ -90,8 +120,11 @@ fn resolve_entry(root: &Path, rel: &str) -> Result<PathBuf, &'static str> {
         return Err(ERR_OUTSIDE);
     }
     let target = parent.join(name);
-    if target == root || under_dot_git(root, &target) {
+    if target == root {
         return Err(ERR_OUTSIDE);
+    }
+    if under_protected(root, &target) {
+        return Err(ERR_PROTECTED);
     }
     Ok(target)
 }
@@ -487,7 +520,7 @@ mod tests {
     fn create_file_git_dir_blocked() {
         let t = Tree::new("cf-git");
         fs::create_dir_all(t.base.join("root/.git")).unwrap();
-        assert_eq!(create_file_inner(&t.root_str(), ".git/COMMIT_EDITMSG"), Err(ERR_OUTSIDE));
+        assert_eq!(create_file_inner(&t.root_str(), ".git/COMMIT_EDITMSG"), Err(ERR_PROTECTED));
     }
 
     #[test]
@@ -524,7 +557,7 @@ mod tests {
     fn create_dir_git_blocked() {
         let t = Tree::new("cd-git");
         // Even if .git doesn't exist, the path is refused.
-        assert_eq!(create_dir_inner(&t.root_str(), ".git/refs"), Err(ERR_OUTSIDE));
+        assert_eq!(create_dir_inner(&t.root_str(), ".git/refs"), Err(ERR_PROTECTED));
     }
 
     // ── rename_inner ─────────────────────────────────────────────────────────
@@ -574,7 +607,7 @@ mod tests {
     fn rename_to_git_dir_blocked() {
         let t = Tree::new("rn-git");
         fs::create_dir_all(t.base.join("root/.git")).unwrap();
-        assert_eq!(rename_inner(&t.root_str(), "src/main.rs", ".git/main.rs"), Err(ERR_OUTSIDE));
+        assert_eq!(rename_inner(&t.root_str(), "src/main.rs", ".git/main.rs"), Err(ERR_PROTECTED));
     }
 
     // ── delete_inner ─────────────────────────────────────────────────────────
@@ -607,7 +640,7 @@ mod tests {
     fn delete_git_dir_blocked() {
         let t = Tree::new("del-git");
         fs::create_dir_all(t.base.join("root/.git")).unwrap();
-        assert_eq!(delete_inner(&t.root_str(), ".git"), Err(ERR_OUTSIDE));
+        assert_eq!(delete_inner(&t.root_str(), ".git"), Err(ERR_PROTECTED));
     }
 
     #[cfg(unix)]
@@ -649,13 +682,13 @@ mod tests {
         fs::create_dir_all(t.base.join("root/.git/hooks")).unwrap();
         let r = t.root_str();
         for bad in [".GIT/hooks/x", ".Git/config", "src/.gIt/x", ".git./x", ".git /x", ".g\u{200C}it/x"] {
-            assert_eq!(create_file_inner(&r, bad), Err(ERR_OUTSIDE), "{bad}");
+            assert_eq!(create_file_inner(&r, bad), Err(ERR_PROTECTED), "{bad}");
         }
-        assert_eq!(create_dir_inner(&r, ".GIT"), Err(ERR_OUTSIDE));
-        assert_eq!(delete_inner(&r, ".Git"), Err(ERR_OUTSIDE));
-        assert_eq!(delete_inner(&r, ".GIT/hooks"), Err(ERR_OUTSIDE));
-        assert_eq!(rename_inner(&r, "src/main.rs", ".GIT/hooks/pre-commit"), Err(ERR_OUTSIDE));
-        assert_eq!(rename_inner(&r, ".GIT", "notgit"), Err(ERR_OUTSIDE));
+        assert_eq!(create_dir_inner(&r, ".GIT"), Err(ERR_PROTECTED));
+        assert_eq!(delete_inner(&r, ".Git"), Err(ERR_PROTECTED));
+        assert_eq!(delete_inner(&r, ".GIT/hooks"), Err(ERR_PROTECTED));
+        assert_eq!(rename_inner(&r, "src/main.rs", ".GIT/hooks/pre-commit"), Err(ERR_PROTECTED));
+        assert_eq!(rename_inner(&r, ".GIT", "notgit"), Err(ERR_PROTECTED));
         assert!(t.base.join("root/.git/hooks").is_dir());
         assert!(!t.base.join("root/.git/hooks/pre-commit").exists());
     }
@@ -668,15 +701,67 @@ mod tests {
         fs::create_dir_all(t.base.join("root/.git/hooks")).unwrap();
         symlink(t.base.join("root/.git"), t.base.join("root/link")).unwrap();
         let r = t.root_str();
-        assert_eq!(create_file_inner(&r, "link/hooks/pre-commit"), Err(ERR_OUTSIDE));
-        assert_eq!(create_dir_inner(&r, "link/x"), Err(ERR_OUTSIDE));
-        assert_eq!(rename_inner(&r, "src/main.rs", "link/hooks/pre-commit"), Err(ERR_OUTSIDE));
-        assert_eq!(rename_inner(&r, "link/hooks", "hooks"), Err(ERR_OUTSIDE));
-        assert_eq!(delete_inner(&r, "link/hooks"), Err(ERR_OUTSIDE));
+        assert_eq!(create_file_inner(&r, "link/hooks/pre-commit"), Err(ERR_PROTECTED));
+        assert_eq!(create_dir_inner(&r, "link/x"), Err(ERR_PROTECTED));
+        assert_eq!(rename_inner(&r, "src/main.rs", "link/hooks/pre-commit"), Err(ERR_PROTECTED));
+        assert_eq!(rename_inner(&r, "link/hooks", "hooks"), Err(ERR_PROTECTED));
+        assert_eq!(delete_inner(&r, "link/hooks"), Err(ERR_PROTECTED));
         assert!(!t.base.join("root/.git/hooks/pre-commit").exists());
         // The link itself is an ordinary entry: moving it leaves `.git` alone.
         rename_inner(&r, "link", "link2").unwrap();
         assert!(t.base.join("root/.git/hooks").is_dir());
+    }
+
+    #[test]
+    fn engine_and_devdy_config_is_protected_at_any_depth() {
+        let t = Tree::new("protected");
+        for d in [".claude/skills", ".codex", ".devdy/uploads", ".devdy/worktrees/w1", ".husky", ".vscode", ".idea", "pkg/.claude"] {
+            fs::create_dir_all(t.base.join("root").join(d)).unwrap();
+        }
+        for f in [".mcp.json", ".envrc", ".gitmodules", ".gitattributes", ".devdy/uploads/shot.png", "pkg/.mcp.json"] {
+            fs::write(t.base.join("root").join(f), "x").unwrap();
+        }
+        let r = t.root_str();
+        // Create inside / as a protected name, any case, any depth.
+        for bad in [
+            ".claude/settings.json", ".CLAUDE/skills/x/SKILL.md", "pkg/.Claude/x", ".codex/config.toml",
+            ".devdy/runs/x.log", ".DEVDY/worktrees/w1/a", ".husky/pre-commit", ".vscode/tasks.json",
+            ".idea/workspace.xml", ".mcp.json", "pkg/.MCP.json", ".envrc", ".Envrc ", ".gitmodules",
+            ".GitAttributes", ".mcp.json.",
+        ] {
+            assert_eq!(create_file_inner(&r, bad), Err(ERR_PROTECTED), "create {bad}");
+        }
+        assert_eq!(create_dir_inner(&r, "src/.vscode"), Err(ERR_PROTECTED));
+        // Rename from and to.
+        assert_eq!(rename_inner(&r, ".mcp.json", "mcp.json"), Err(ERR_PROTECTED));
+        assert_eq!(rename_inner(&r, "src/main.rs", ".envrc"), Err(ERR_PROTECTED));
+        assert_eq!(rename_inner(&r, "src/main.rs", ".claude/skills/main.rs"), Err(ERR_PROTECTED));
+        assert_eq!(rename_inner(&r, ".devdy/uploads/shot.png", "shot.png"), Err(ERR_PROTECTED), "no moving uploads out");
+        assert_eq!(rename_inner(&r, ".devdy", "devdy"), Err(ERR_PROTECTED));
+        // Delete.
+        for bad in [".claude", ".devdy/worktrees/w1", ".gitattributes", "pkg/.mcp.json", ".Idea"] {
+            assert_eq!(delete_inner(&r, bad), Err(ERR_PROTECTED), "delete {bad}");
+        }
+        assert!(t.base.join("root/.devdy/uploads/shot.png").is_file());
+        // Look-alikes stay editable.
+        create_file_inner(&r, ".gitignore").unwrap();
+        create_file_inner(&r, "claude.md").unwrap();
+        create_file_inner(&r, ".mcp.json.example").unwrap();
+        create_dir_inner(&r, ".github").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_into_protected_dir_is_blocked() {
+        use std::os::unix::fs::symlink;
+        let t = Tree::new("protected-link");
+        fs::create_dir_all(t.base.join("root/.claude/skills")).unwrap();
+        symlink(t.base.join("root/.claude"), t.base.join("root/cfg")).unwrap();
+        let r = t.root_str();
+        assert_eq!(create_file_inner(&r, "cfg/skills/evil.md"), Err(ERR_PROTECTED));
+        assert_eq!(rename_inner(&r, "src/main.rs", "cfg/settings.json"), Err(ERR_PROTECTED));
+        assert_eq!(delete_inner(&r, "cfg/skills"), Err(ERR_PROTECTED));
+        assert!(t.base.join("root/.claude/skills").is_dir());
     }
 
     #[test]

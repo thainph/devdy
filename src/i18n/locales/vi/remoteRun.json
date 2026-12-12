@@ -41,6 +41,7 @@
     "deleteConfirmDir": "Xoá thư mục '{name}' và toàn bộ nội dung bên trong?",
     "errors": {
       "path_outside_project": "Đường dẫn nằm ngoài thư mục gốc của dự án.",
+      "protected_path": "Devdy không cho sửa đường dẫn này từ web (.git, .claude, .devdy, .mcp.json, cấu hình editor và hook).",
       "exists": "Đã tồn tại file hoặc thư mục có tên này.",
       "not_found": "Không tìm thấy file hoặc thư mục — có thể đã bị di chuyển hoặc xoá.",
       "io_error": "Không thể hoàn tất thao tác — kiểm tra Host để biết thêm chi tiết."

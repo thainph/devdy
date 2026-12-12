@@ -275,6 +275,7 @@
     "authFailed": "Authentication failed.",
     "roomNotFound": "The session is no longer available.",
     "protected": "This session (or one of its workers) is protected — unprotect it on the desktop first.",
+    "protectedPath": "That path is protected — Devdy does not change repository, engine or Devdy config from the web.",
     "runActive": "Stop the session (and its workers) before deleting it.",
     "actionFailed": "The host could not do that — check the desktop.",
     "malformed": "The host refused the request.",

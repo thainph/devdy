@@ -7,6 +7,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { hostErrorKey } from '../controllerHostErrors.ts'
 import {
   fsCreateDirCmd,
   fsCreateFileCmd,
@@ -95,7 +96,9 @@ test('fs_* commands carry a client_msg_id when given (the Host claims it once)',
 
 test('fs_* ack error codes have a message in both locales', () => {
   const codes = read('src-tauri/src/remote/file_ops.rs').match(/const ERR_\w+: &str = "([a-z_]+)"/g).map((l) => l.match(/"(.+)"/)[1])
-  assert.deepEqual(codes.sort(), ['exists', 'io_error', 'not_found', 'path_outside_project'])
+  assert.deepEqual(codes.sort(), ['exists', 'io_error', 'not_found', 'path_outside_project', 'protected_path'])
+  // The generic error mapper knows the new code too.
+  assert.equal(hostErrorKey('protected_path'), 'controller.errors.protectedPath')
   for (const lang of ['en', 'vi']) {
     const errors = JSON.parse(read(`src/i18n/locales/${lang}/remoteRun.json`)).files.errors
     for (const c of codes) assert.ok(errors[c], `${lang}: remoteRun.files.errors.${c}`)
