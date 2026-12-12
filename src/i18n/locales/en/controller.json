@@ -56,7 +56,16 @@
       "planOnly": "Plan only",
       "auto": "Auto",
       "bypass": "Bypass all"
-    }
+    },
+    "captureInsert": "Insert note, Slack or todo",
+    "captureNote": "Notes",
+    "captureSlack": "Slack",
+    "captureTodo": "Todo",
+    "captureSearch": "Search…",
+    "captureEmpty": "Nothing here",
+    "placeholderLocked": "Running… stop to type",
+    "placeholderStopArmed": "Tap ■ again to stop",
+    "attach": "Attach file"
   },
   "session": {
     "joining": "Joining…",
@@ -83,7 +92,11 @@
     "attentionInputStalled": "Session not reading input. Stop if it doesn't recover.",
     "attentionNotStarted": "Session hasn't started after {secs}s. Stop and retry.",
     "attentionPermissionWaiting": "Permission for {tool} waiting {mins} min. Session paused until answered.",
-    "attentionStop": "Stop"
+    "attentionStop": "Stop",
+    "headerDetails": "Session details",
+    "headerRetry": "Try now",
+    "headerPendingElsewhereView": "View",
+    "headerAttentionStop": "Stop"
   },
   "strip": {
     "toggleDetails": "Toggle connection details",

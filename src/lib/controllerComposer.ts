@@ -50,6 +50,9 @@ export function isKeyboardOpen(layoutHeight: number, viewportHeight: number | nu
 /** How long a first tap on a destructive action stays armed. */
 export const TAP_CONFIRM_MS = 3000
 
+/** Shorter armed window for the phone Stop button (single visible button — fewer misfire risk). */
+export const PHONE_STOP_CONFIRM_MS = 2500
+
 export interface TapConfirmTimers {
   setTimeout: (fn: () => void, ms: number) => unknown
   clearTimeout: (handle: unknown) => void
