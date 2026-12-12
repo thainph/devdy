@@ -1,0 +1,194 @@
+{
+  "hostFeatures": [
+    "settings_driven_runs",
+    "pre_start_engine",
+    "run_actions",
+    "handoff"
+  ],
+  "otp": "123456",
+  "onAuth": [
+    {
+      "kind": "plan_usage",
+      "claude": null,
+      "codex": null,
+      "claude_account": "acct-1",
+      "claude_accounts": [
+        {
+          "id": "acct-1",
+          "label": "Personal",
+          "active": true,
+          "budget": null,
+          "windows": {
+            "five_hour": {
+              "percent": 20,
+              "is_warning": false,
+              "is_over": false,
+              "reset": "2026-12-12T12:00:00Z",
+              "captured_at": "2026-12-12T10:00:00Z"
+            },
+            "week": {
+              "percent": 30,
+              "is_warning": false,
+              "is_over": false,
+              "reset": "2026-12-14T00:00:00Z",
+              "captured_at": "2026-12-12T10:00:00Z"
+            },
+            "plan": "max"
+          }
+        }
+      ],
+      "claude_windows": {
+        "five_hour": {
+          "percent": 20,
+          "is_warning": false,
+          "is_over": false,
+          "reset": "2026-12-12T12:00:00Z",
+          "captured_at": "2026-12-12T10:00:00Z"
+        },
+        "week": {
+          "percent": 30,
+          "is_warning": false,
+          "is_over": false,
+          "reset": "2026-12-14T00:00:00Z",
+          "captured_at": "2026-12-12T10:00:00Z"
+        },
+        "plan": "max"
+      },
+      "codex_windows": null
+    }
+  ],
+  "replies": {
+    "list_runs": [
+      {
+        "kind": "run_list",
+        "runs": [
+          {
+            "id": "run-fresh",
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "title": "New feature work",
+            "type": "session",
+            "status": "fetched",
+            "engine": "claude",
+            "model": "claude-opus-5-5[1m]",
+            "created_at": "2026-12-12T10:00:00Z"
+          },
+          {
+            "id": "run-alpha",
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "title": "Previous session",
+            "type": "session",
+            "status": "done",
+            "engine": "claude",
+            "created_at": "2026-12-11T10:00:00Z",
+            "finished_at": "2026-12-11T11:00:00Z",
+            "seen_at": "2026-12-11T12:00:00Z"
+          }
+        ]
+      }
+    ],
+    "list_projects": [
+      {
+        "kind": "project_list",
+        "projects": [
+          {
+            "id": "proj-demo",
+            "name": "demo-app",
+            "path": "/work/demo-app"
+          }
+        ]
+      }
+    ],
+    "list_pending": [],
+    "list_plan_usage": [
+      {
+        "kind": "plan_usage",
+        "claude": null,
+        "codex": null,
+        "claude_account": "acct-1",
+        "claude_accounts": [
+          {
+            "id": "acct-1",
+            "label": "Personal",
+            "active": true,
+            "budget": null,
+            "windows": {
+              "five_hour": {
+                "percent": 20,
+                "is_warning": false,
+                "is_over": false,
+                "reset": "2026-12-12T12:00:00Z",
+                "captured_at": "2026-12-12T10:00:00Z"
+              },
+              "week": {
+                "percent": 30,
+                "is_warning": false,
+                "is_over": false,
+                "reset": "2026-12-14T00:00:00Z",
+                "captured_at": "2026-12-12T10:00:00Z"
+              },
+              "plan": "max"
+            }
+          }
+        ],
+        "claude_windows": {
+          "five_hour": {
+            "percent": 20,
+            "is_warning": false,
+            "is_over": false,
+            "reset": "2026-12-12T12:00:00Z",
+            "captured_at": "2026-12-12T10:00:00Z"
+          },
+          "week": {
+            "percent": 30,
+            "is_warning": false,
+            "is_over": false,
+            "reset": "2026-12-14T00:00:00Z",
+            "captured_at": "2026-12-12T10:00:00Z"
+          },
+          "plan": "max"
+        },
+        "codex_windows": null
+      }
+    ],
+    "open_run:run-alpha": [
+      {
+        "kind": "run_meta",
+        "run_id": "run-alpha",
+        "engine": "claude",
+        "model": "claude-opus-5-5",
+        "model_pin": null,
+        "permission_mode": ""
+      },
+      {
+        "kind": "history",
+        "run_id": "run-alpha",
+        "lines": [],
+        "done": true
+      }
+    ],
+    "open_run:run-fresh": [
+      {
+        "kind": "run_meta",
+        "run_id": "run-fresh",
+        "engine": "claude",
+        "model": "claude-opus-5-5[1m]",
+        "model_pin": null,
+        "permission_mode": ""
+      },
+      {
+        "kind": "history",
+        "run_id": "run-fresh",
+        "lines": [],
+        "done": true
+      }
+    ],
+    "list_saved_prompts": [
+      {
+        "kind": "saved_prompt_list",
+        "prompts": []
+      }
+    ]
+  }
+}

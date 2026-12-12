@@ -2766,6 +2766,7 @@ export type CoreAction =
   | 'send_chat_message'
   | 'set_run_meta'
   | 'set_run_model_pin'
+  | 'set_run_engine'
   | 'request_history'
   | 'list_runs'
   | 'list_projects'
@@ -3315,6 +3316,10 @@ export const FEATURE_SKILLS_RULES = 'skills_rules'
  * shows a model-pin picker (`set_run_model_pin`) instead of full selectors. */
 export const FEATURE_SETTINGS_DRIVEN_RUNS = 'settings_driven_runs'
 
+/** Host supports changing engine before the first message (`set_run_engine`).
+ * Without this flag the engine segmented control stays disabled. */
+export const FEATURE_PRE_START_ENGINE = 'pre_start_engine'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
@@ -3362,6 +3367,7 @@ export type HostFeature =
   | 'run_metrics'
   | 'prompt_index'
   | 'settings_driven_runs'
+  | 'pre_start_engine'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -3527,6 +3533,15 @@ export function setRunMetaCmd(
 export function setRunModelPinCmd(runId: string, model: string | null): CmdPayload {
   const cmd: CmdPayload = { kind: 'cmd', action: 'set_run_model_pin', run_id: runId }
   cmd.model = model ?? ''
+  return cmd
+}
+
+/** Change the engine for `runId`. Pass `null` to follow Settings.
+ * The Host answers with an ack; refused acks carry reason `engine_locked`
+ * or `invalid_engine`. The Host clears `model_pin` and re-emits `run_meta`. */
+export function setRunEngineCmd(runId: string, engine: string | null): CmdPayload {
+  const cmd: CmdPayload = { kind: 'cmd', action: 'set_run_engine', run_id: runId }
+  cmd.engine = engine ?? ''
   return cmd
 }
 

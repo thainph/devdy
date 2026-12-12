@@ -109,6 +109,10 @@ const props = defineProps<{
   attention: RunAttentionNotice[]
   /** Whether the Host supports cross-engine handoff (FEATURE_HANDOFF). */
   hasHandoff?: boolean
+  /** Whether the Host supports engine switching before the first message. */
+  hasPreStartEngine?: boolean
+  /** The effective model from Settings for the current engine (shown as Default chip label). */
+  settingsDefaultModel?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -132,6 +136,7 @@ const emit = defineEmits<{
   'run-rerun': [runId: string]
   'run-delete': [runId: string]
   handoff: [targetEngine: string]
+  'set-engine': [engine: string | null]
 }>()
 
 const { t } = useI18n()
@@ -158,12 +163,13 @@ const CHIP_ROOM = '3rem'
 const files = inject(FILE_STORE_KEY, null)
 
 // ── P4: header status chip + "project · model" ──────────────────────────────
+const runStatus = computed(() => (props.runInfo?.id === props.runId ? props.runInfo?.status ?? null : null))
 const statusKind = computed(() =>
   sessionStatusKind({
     hasRun: !!props.runId,
     running: props.running,
     pending: !!props.pending,
-    runStatus: props.runInfo?.id === props.runId ? props.runInfo?.status : null,
+    runStatus: runStatus.value,
   }),
 )
 const modelLabel = computed(() => {
@@ -590,6 +596,9 @@ onUnmounted(() => {
       :draft-key="runKey"
       :outbox-entries="outboxEntries"
       :has-handoff="hasHandoff"
+      :has-pre-start-engine="hasPreStartEngine"
+      :run-status="runStatus ?? undefined"
+      :settings-default-model="settingsDefaultModel ?? (runInfo?.id === runId ? runInfo?.model ?? null : null)"
       :viewport-height="viewportHeight"
       :keyboard-open="keyboardOpen"
       @focus-change="composerFocused = $event"
@@ -601,6 +610,7 @@ onUnmounted(() => {
       @request-files="emit('requestFiles')"
       @request-saved-prompts="emit('requestSavedPrompts')"
       @handoff="emit('handoff', $event)"
+      @set-engine="emit('set-engine', $event)"
     />
   </div>
 </template>

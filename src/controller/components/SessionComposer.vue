@@ -13,13 +13,12 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  ArrowLeftRight, ArrowUp, BookMarked, ChevronRight, Clock, Cpu, FileText, Maximize2, Minimize2, MoreHorizontal,
+  ArrowLeftRight, ArrowUp, BookMarked, ChevronDown, ChevronRight, Clock, Cpu, FileText, Maximize2, Minimize2, MoreHorizontal,
   Paperclip, Play, Search, Square, X,
 } from 'lucide-vue-next'
-import { Button, AppSelect } from '@/components/ui'
+import { Button } from '@/components/ui'
 import ControllerConfirmDialog from './ControllerConfirmDialog.vue'
 import type { OutboxEntry } from '../outbox'
-import HandoffButton from './HandoffButton.vue'
 import {
   composerButtonMode,
   composerHeights,
@@ -31,9 +30,9 @@ import {
 const { t } = useI18n()
 import {
   effectiveModelOptions,
-  PERMISSION_MODE_OPTIONS,
 } from '@/lib/engineOptions'
 import type { FetchedModel } from '@/lib/engineOptions'
+import { shortModelLabel } from '@/lib/modelShortLabel'
 import type { CmdAttachment, SavedPromptInfo, SlashCommand } from '../protocol'
 import { promptLabel } from '@/lib/savedPrompts'
 
@@ -84,6 +83,15 @@ const props = withDefaults(
     viewportHeight?: number | null
     /** The soft keyboard is up: no safe-area padding under the field. */
     keyboardOpen?: boolean
+    /** The run's current status ('fetched', 'running', 'done', etc.);
+     * 'fetched' = no message sent yet, engine switch allowed. */
+    runStatus?: string
+    /** Whether the Host supports engine switching before the first message
+     * (HOST_FEATURES `pre_start_engine`). Without this, engine segment is disabled. */
+    hasPreStartEngine?: boolean
+    /** The effective model from Settings for the current engine (from RunInfo.model
+     * or RunMetaKind.model when no pin is set), shown as the Default chip label. */
+    settingsDefaultModel?: string | null
   }>(),
   {
     slashCommands: () => [],
@@ -103,6 +111,9 @@ const props = withDefaults(
     runId: null,
     viewportHeight: null,
     keyboardOpen: false,
+    runStatus: undefined,
+    hasPreStartEngine: false,
+    settingsDefaultModel: null,
   },
 )
 
@@ -120,6 +131,7 @@ const emit = defineEmits<{
   handoff: [targetEngine: string]
   /** The prompt field gained / lost focus (the session folds its strips meanwhile). */
   focusChange: [focused: boolean]
+  'set-engine': [engine: string | null]
 }>()
 
 const MENTION_LIMIT = 50
@@ -303,17 +315,42 @@ onUnmounted(() => {
   if (focused.value) emit('focusChange', false)
 })
 
-/** Trigger-button label: pinned model (or default) + permission mode. */
+const engineName = computed(() => (props.effectiveEngine === 'codex' ? 'Codex' : 'Claude'))
+
+const effectiveModelLabel = computed(() => {
+  const model = props.modelPin || props.settingsDefaultModel || ''
+  return model ? shortModelLabel(model) : ''
+})
+
+/** True when this session's settings differ from Settings defaults. */
+const isCustom = computed(() => !!props.modelPin || !!props.permissionMode)
+
+/** Can the user switch engines? Only for fetched (pre-start) runs with host support. */
+const canSwitchEngine = computed(() => !!props.hasPreStartEngine && props.runStatus === 'fetched')
+
+/** Model options for chips (excludes the Default '' entry — that's a separate chip). */
+const modelChipOptions = computed(() =>
+  claudeModelOptions.value.filter((o) => o.value !== ''),
+)
+
+/** Short permission labels for chips (computed so t() is in scope). */
+const permChips = computed(() => [
+  { value: '', label: t('controller.composer.permChips.default') },
+  { value: 'default', label: t('controller.composer.permChips.ask') },
+  { value: 'acceptEdits', label: t('controller.composer.permChips.editFiles') },
+  { value: 'plan', label: t('controller.composer.permChips.planOnly') },
+  { value: 'auto', label: t('controller.composer.permChips.auto') },
+  { value: 'bypassPermissions', label: t('controller.composer.permChips.bypass') },
+])
+
+const badgeLabel = computed(() => {
+  if (effectiveModelLabel.value) return `${engineName.value} · ${effectiveModelLabel.value}`
+  return engineName.value
+})
+
+/** Label used in the ⋯ menu's "Run settings" row. */
 const settingsBadge = computed(() => {
-  const perm = PERMISSION_MODE_OPTIONS.find((o) => o.value === props.permissionMode)
-  const pinLabel = props.modelPin
-    ? (claudeModelOptions.value.find((o) => o.value === props.modelPin)?.label
-        ?? props.modelPin.replace(/^claude-/, '').replace(/\[[^\]]*\]$/, ''))
-    : null
-  return [
-    pinLabel ? `📌 ${pinLabel}` : t('controller.composer.modelDefault'),
-    props.permissionMode ? (perm?.label ?? props.permissionMode) : null,
-  ].filter(Boolean).join(' · ')
+  return isCustom.value ? `${badgeLabel.value} ●` : badgeLabel.value
 })
 
 // ── attachments (base64 images) + file references ─────────────────────────
@@ -1136,66 +1173,145 @@ defineExpose({ insertText })
         </div>
       </div>
 
-      <!-- Run settings (from the menu): model pin / permission, settings-driven. -->
+      <!-- Run settings panel: engine / model / permission. -->
       <div
         v-if="settingsOpen"
         ref="settingsRoot"
         role="dialog"
-        class="absolute bottom-full right-0 z-30 mb-2 w-72 max-w-full rounded-md border border-border bg-popover p-3 shadow-lg shadow-black/20 space-y-3"
+        class="absolute bottom-full left-0 z-30 mb-2 w-80 max-w-full rounded-xl border border-border bg-popover p-3.5 shadow-xl shadow-black/20 flex flex-col gap-3.5"
         :aria-label="t('controller.composer.runSettings')"
         @keydown.esc.stop="settingsOpen = false"
+        @pointerdown.stop
       >
-        <!-- Model pin (settings-driven hosts, and only while a run is open). -->
-        <div v-if="hasSettingsDriven && runId" class="space-y-1.5">
-          <p class="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
-            {{ t('controller.composer.modelSetting') }}
+        <!-- Engine segment -->
+        <div v-if="hasPreStartEngine || hasHandoff" class="flex flex-col gap-2">
+          <p class="text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
+            {{ t('controller.composer.engineSection') }}
           </p>
-          <AppSelect
-            :model-value="modelPin ?? ''"
-            size="sm"
-            :options="[{ value: '', label: t('controller.composer.modelDefault') }, ...claudeModelOptions]"
-            :disabled="running"
-            class="h-8 w-full"
-            :title="t('controller.composer.modelTitle')"
-            @update:model-value="emit('select-model-pin', $event || null)"
-          />
-          <button
-            v-if="modelPin"
-            type="button"
-            class="text-2xs text-primary underline"
-            :title="t('controller.composer.modelUnpinTitle')"
-            @click="emit('select-model-pin', null)"
+          <div
+            v-if="hasPreStartEngine"
+            role="radiogroup"
+            :aria-label="t('controller.composer.engineSection')"
+            class="grid grid-cols-2 gap-1 rounded-xl bg-muted p-0.5"
           >
-            {{ t('controller.composer.modelUnpin') }}
-          </button>
-        </div>
-
-        <!-- Non-settings-driven hosts: read-only note -->
-        <div v-else class="space-y-1.5">
-          <p class="text-2xs text-muted-foreground">{{ t('controller.composer.settingsDrivenNote') }}</p>
-        </div>
-
-        <div class="space-y-1.5">
-          <p class="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
-            {{ t('controller.composer.permissionSetting') }}
+            <button
+              v-for="eng in ['claude', 'codex']"
+              :key="eng"
+              type="button"
+              role="radio"
+              :aria-checked="effectiveEngine === eng"
+              :disabled="!canSwitchEngine"
+              class="flex items-center justify-center gap-1.5 rounded-[9px] px-3 py-2 text-xs font-medium transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+              :class="effectiveEngine === eng
+                ? 'bg-card shadow-sm font-semibold text-foreground'
+                : 'text-muted-foreground hover:text-foreground'"
+              @click="canSwitchEngine && emit('set-engine', eng === effectiveEngine ? null : eng)"
+            >
+              <span
+                class="h-2 w-2 rounded-full flex-none"
+                :class="eng === 'codex' ? 'bg-green-500' : 'bg-primary'"
+              />
+              {{ eng === 'codex' ? 'Codex' : 'Claude' }}
+            </button>
+          </div>
+          <p v-if="canSwitchEngine" class="text-2xs text-muted-foreground leading-snug">
+            {{ t('controller.composer.engineHint') }}
           </p>
-          <AppSelect
-            :model-value="permissionMode"
-            size="sm"
-            :options="PERMISSION_MODE_OPTIONS"
-            :disabled="running"
-            class="h-8 w-full"
-            :title="t('controller.composer.permTitle')"
-            @update:model-value="emit('update:permissionMode', $event)"
-          />
+          <div
+            v-else-if="hasHandoff"
+            class="flex items-center justify-between gap-2 rounded-lg border border-dashed border-border px-3 py-2 text-xs"
+          >
+            <span class="text-muted-foreground">
+              {{ t('controller.composer.engineHandoffRow', { engine: effectiveEngine === 'codex' ? 'Claude' : 'Codex' }) }}
+            </span>
+            <button
+              type="button"
+              class="text-primary font-semibold cursor-pointer whitespace-nowrap"
+              :disabled="running"
+              @click="settingsOpen = false; emit('handoff', handoffTarget)"
+            >
+              {{ t('controller.composer.engineHandoffLink', { engine: effectiveEngine === 'codex' ? 'Claude' : 'Codex' }) }}
+            </button>
+          </div>
         </div>
 
-        <HandoffButton
-          v-if="hasHandoff"
-          :current-engine="effectiveEngine"
-          :running="running"
-          @handoff="(engine) => { settingsOpen = false; emit('handoff', engine) }"
-        />
+        <!-- Model chips -->
+        <div v-if="hasSettingsDriven && runId" class="flex flex-col gap-2">
+          <div class="flex items-baseline gap-2">
+            <p class="text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
+              {{ t('controller.composer.modelSection') }}
+            </p>
+            <span class="text-2xs text-muted-foreground">{{ t('controller.composer.modelNote') }}</span>
+          </div>
+          <div role="radiogroup" :aria-label="t('controller.composer.modelSection')" class="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              role="radio"
+              :aria-checked="!modelPin"
+              class="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs cursor-pointer transition-colors"
+              :class="!modelPin ? 'bg-primary border-primary text-primary-foreground' : 'border-border bg-card hover:bg-muted'"
+              @click="emit('select-model-pin', null)"
+            >
+              {{ t('controller.composer.modelDefault').split(' (')[0] }}
+              <span v-if="settingsDefaultModel" class="opacity-70">
+                {{ shortModelLabel(settingsDefaultModel) }}
+              </span>
+            </button>
+            <button
+              v-for="opt in modelChipOptions"
+              :key="opt.value"
+              type="button"
+              role="radio"
+              :aria-checked="modelPin === opt.value"
+              :title="opt.value"
+              class="rounded-full border px-2.5 py-1 text-xs cursor-pointer transition-colors"
+              :class="modelPin === opt.value ? 'bg-primary border-primary text-primary-foreground' : 'border-border bg-card hover:bg-muted'"
+              @click="emit('select-model-pin', opt.value)"
+            >
+              {{ shortModelLabel(opt.value) }}
+            </button>
+          </div>
+        </div>
+
+        <!-- Non-settings-driven: read-only note -->
+        <div v-else-if="!hasSettingsDriven" class="text-2xs text-muted-foreground">
+          {{ t('controller.composer.settingsDrivenNote') }}
+        </div>
+
+        <!-- Permission chips -->
+        <div class="flex flex-col gap-2">
+          <p class="text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
+            {{ t('controller.composer.permissionSection') }}
+          </p>
+          <div role="radiogroup" :aria-label="t('controller.composer.permissionSection')" class="flex flex-wrap gap-1.5">
+            <button
+              v-for="chip in permChips"
+              :key="chip.value"
+              type="button"
+              role="radio"
+              :aria-checked="permissionMode === chip.value"
+              class="rounded-full border px-2.5 py-1 text-xs cursor-pointer transition-colors"
+              :class="permissionMode === chip.value ? 'bg-primary border-primary text-primary-foreground' : 'border-border bg-card hover:bg-muted'"
+              @click="emit('update:permissionMode', chip.value)"
+            >
+              {{ chip.label }}
+            </button>
+          </div>
+        </div>
+
+        <!-- Footer -->
+        <div class="flex items-center justify-between border-t border-border/60 pt-2.5 text-2xs text-muted-foreground">
+          <button
+            v-if="isCustom"
+            type="button"
+            class="cursor-pointer hover:text-foreground transition-colors"
+            @click="emit('select-model-pin', null); emit('update:permissionMode', '')"
+          >
+            {{ t('controller.composer.footerReset') }}
+          </button>
+          <span v-else>{{ t('controller.composer.footerFollowing') }}</span>
+          <span />
+        </div>
       </div>
 
       <!-- Prompt field: text from the left edge, ONE 44px button on the right. -->
@@ -1264,6 +1380,39 @@ defineExpose({ insertText })
             <MoreHorizontal class="h-5 w-5" :stroke-width="2" />
           </Button>
         </div>
+      </div>
+
+      <!-- Settings trigger chip: tap to open run settings panel. -->
+      <div
+        v-if="hasSettingsDriven || hasPreStartEngine"
+        class="flex items-center gap-2 mt-1.5"
+      >
+        <button
+          type="button"
+          data-testid="settings-chip"
+          class="inline-flex items-center gap-1.5 h-9 min-h-[40px] rounded-full border border-border bg-card/80 px-3 text-xs font-medium hover:bg-muted cursor-pointer transition-colors"
+          :aria-expanded="settingsOpen"
+          :aria-haspopup="'dialog'"
+          @pointerdown.prevent
+          @click="settingsOpen = !settingsOpen; if (settingsOpen) { promptsOpen = false; menuOpen = false }"
+        >
+          <span
+            class="h-2 w-2 rounded-full flex-none"
+            :class="effectiveEngine === 'codex' ? 'bg-green-500' : 'bg-primary'"
+          />
+          <span>{{ badgeLabel }}</span>
+          <span
+            v-if="isCustom"
+            class="h-1.5 w-1.5 rounded-full bg-primary flex-none"
+            :title="'Custom settings'"
+          />
+          <ChevronDown
+            class="h-3 w-3 text-muted-foreground ml-0.5"
+            :stroke-width="2.5"
+            :class="settingsOpen ? 'rotate-180' : ''"
+            style="transition: transform 0.15s"
+          />
+        </button>
       </div>
     </div>
 
