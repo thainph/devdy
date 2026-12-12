@@ -332,9 +332,9 @@ function onDocPointerDown(e: PointerEvent): void {
   if (target.closest('[data-app-select-dropdown]')) return
   if (promptsOpen.value && !promptsRoot.value?.contains(target)) promptsOpen.value = false
   if (settingsOpen.value && !settingsRoot.value?.contains(target)) settingsOpen.value = false
-  // capOpen: close when tapping outside the capture sheet container. The container
-  // has no ref here — if the pointer landed on the capture tab/list it will not
-  // reach this check because those elements call stopPropagation via @pointerdown.stop.
+  // capOpen: close when tapping outside the capture sheet container. The capture
+  // sheet itself has @pointerdown.stop, so tapping inside the sheet never reaches here.
+  if (capOpen.value) capOpen.value = false
 }
 onMounted(() => document.addEventListener('pointerdown', onDocPointerDown))
 onUnmounted(() => document.removeEventListener('pointerdown', onDocPointerDown))
@@ -791,13 +791,20 @@ function onKeydown(e: KeyboardEvent): void {
 
 // ── action button: Send or Stop ───────────────────────────────────────────
 const stopArmed = ref(false)
+// Prevents a second cancel event when the user taps very quickly after confirm.
+const stopping = ref(false)
 const stopConfirm = createTapConfirm({
-  onConfirm: () => { emit('cancel') },
+  onConfirm: () => { if (stopping.value) return; stopping.value = true; emit('cancel') },
   onChange: (armed) => { stopArmed.value = armed },
   ms: PHONE_STOP_CONFIRM_MS,
 })
 onUnmounted(() => stopConfirm.reset())
-watch(() => props.running, (running) => { if (!running) stopConfirm.reset() })
+// Reset confirm state when the run changes (e.g. user navigated to a different run).
+watch(() => props.runId, () => stopConfirm.reset())
+watch(() => props.running, (running) => {
+  if (!running) { stopConfirm.reset(); stopping.value = false }
+  if (running) capOpen.value = false
+})
 
 function resetToDefaults(): void {
   if (props.modelPin) emit('select-model-pin', null)

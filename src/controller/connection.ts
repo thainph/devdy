@@ -367,6 +367,9 @@ export class ControllerConnection {
     }
   }
 
+  /** Prod the reconnect loop without a full force-reconnect; safe to call at any time. */
+  nudge(): void { this.wakeReconnect() }
+
   /** Close permanently (no reconnect). Idempotent. */
   close(): void {
     this.closedByUser = true

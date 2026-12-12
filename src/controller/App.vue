@@ -1229,14 +1229,14 @@ function cleanupLeftovers(ids: string[]): void {
   })
 }
 
-// Clear the running flag when the run reports a terminal status.
+// Clear the running flag when the run reports a terminal status or the status is unknown.
+// 'null' covers: switching to a run not yet in the store (status watcher fires, s=null →
+// unlock the input immediately; the optimistic flag after send re-locks it once accepted).
 watch(
   () => (runId.value ? store.state.runs[runId.value]?.status : null),
   (s) => {
     if (s === 'running') running.value = true
-    else if (s && ['done', 'cancelled', 'failed', 'completed', 'error', 'fetched'].includes(s)) {
-      running.value = false
-    }
+    else running.value = false
     sending.value = false
   },
   { immediate: true },
@@ -1302,6 +1302,7 @@ provide(CONNECTION_KEY, {
   downSince: computed(() => conn.value?.state.downSince.value ?? null),
   connectedSince: computed(() => conn.value?.state.connectedSince.value ?? null),
   disconnect,
+  nudge: () => conn.value?.nudge(),
 })
 
 // ── composer / permission wiring ────────────────────────────────────────────
@@ -1992,7 +1993,7 @@ watch(shellShown, (shown) => {
     :entries="entries"
     :has-older="runView?.hasOlder ?? false"
     :loading-older="runView?.loadingOlder ?? false"
-    :running="running"
+    :running="running && live"
     :pending="pending"
     :pending-elsewhere="pendingElsewhere"
     :attention="activeRunAttention"
@@ -2036,10 +2037,6 @@ watch(shellShown, (shown) => {
     @handoff="onHandoff"
     @set-engine="onSetEngine"
   >
-    <!-- P2: the quota mini pill on the status line (not in the session header). -->
-    <template v-if="quota.hasData.value" #quota>
-      <QuotaIndicator variant="strip" />
-    </template>
   </SessionView>
 
   <!-- P17b: the one quota sheet, opened from any quota pill or card. -->
