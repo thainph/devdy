@@ -27,6 +27,8 @@
 @source "../components/processes";
 @source "../components/sidePanels";
 @source "../components/projects";
+/* The Sessions link menus in the item / Slack / run headers. */
+@source "../components/sessions";
 @source "../components/PermissionPrompt.vue";
 @source "../components/WorkspaceTab.vue";
 @source "../components/SavedPromptPicker.vue";
