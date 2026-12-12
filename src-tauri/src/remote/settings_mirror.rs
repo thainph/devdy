@@ -61,6 +61,15 @@ pub struct CountSummary {
     pub count: i64,
 }
 
+/// The Inbox API (Chrome extension endpoint) switch. The bearer token and the
+/// listening port stay on the Host.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InboxSummary {
+    pub enabled: bool,
+}
+
+/// Settings → Backup is a desktop-only file export / import, so it has no
+/// state in the snapshot; the web section only points at the desktop.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SettingsSnapshot {
     pub github_accounts: Vec<AccountInfo>,
@@ -73,8 +82,7 @@ pub struct SettingsSnapshot {
     pub default_engine: String,
     pub claude_model: String,
     pub codex_model: String,
-    pub backup: CountSummary,
-    pub inbox: CountSummary,
+    pub inbox: InboxSummary,
     pub slack_customers: CountSummary,
 }
 
@@ -212,21 +220,7 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
     let codex_model = setting("codex_model").await;
     let claude_auto_balance = setting("claude_auto_balance").await.trim() != "false";
 
-    // Backup: count of portable settings that have been saved.
-    let backup_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM settings WHERE key IN ('default_engine','claude_model','codex_model','claude_auto_balance')",
-    )
-    .fetch_one(db)
-    .await
-    .unwrap_or(0);
-
-    // PR inbox: count of active review runs.
-    let inbox_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM runs WHERE type IN ('analyze_pr','review_pr') AND status NOT IN ('done','cancelled','error')",
-    )
-    .fetch_one(db)
-    .await
-    .unwrap_or(0);
+    let inbox_enabled = crate::inbox_api::load_enabled(db).await;
 
     // Slack customers: count of configured customers.
     let slack_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM slack_customers")
@@ -245,8 +239,7 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
         default_engine,
         claude_model,
         codex_model,
-        backup: CountSummary { count: backup_count },
-        inbox: CountSummary { count: inbox_count },
+        inbox: InboxSummary { enabled: inbox_enabled },
         slack_customers: CountSummary { count: slack_count },
     })
 }
@@ -441,8 +434,7 @@ mod tests {
             default_engine: "claude".into(),
             claude_model: "claude-sonnet-5-5".into(),
             codex_model: "".into(),
-            backup: CountSummary { count: 2 },
-            inbox: CountSummary { count: 0 },
+            inbox: InboxSummary { enabled: false },
             slack_customers: CountSummary { count: 1 },
         };
         let json = serde_json::to_string(&snap).unwrap();
@@ -503,12 +495,62 @@ mod tests {
             default_engine: "codex".into(),
             claude_model: "".into(),
             codex_model: "gpt-5-codex".into(),
-            backup: CountSummary { count: 0 },
-            inbox: CountSummary { count: 3 },
+            inbox: InboxSummary { enabled: true },
             slack_customers: CountSummary { count: 7 },
         };
         let json = serde_json::to_string(&original).unwrap();
         let decoded: SettingsSnapshot = serde_json::from_str(&json).unwrap();
         assert_eq!(original, decoded);
+    }
+
+    /// The exact frame the web parses (`src/controller/protocol.ts`
+    /// `parseSettingsSnapshot`); the same JSON is pinned in
+    /// `src/lib/__tests__/remoteWireContracts.test.mjs`.
+    #[test]
+    fn snapshot_stream_payload_wire_shape() {
+        let payload = StreamPayload::SettingsSnapshot(Box::new(SettingsSnapshot {
+            github_accounts: vec![AccountInfo {
+                id: "gh1".into(),
+                label: "Work".into(),
+                detail: Some("octocat".into()),
+                is_default: false,
+            }],
+            gitlab_accounts: vec![],
+            aws_accounts: vec![AccountInfo { id: "a1".into(), label: "prod".into(), detail: None, is_default: false }],
+            azure_accounts: vec![],
+            google_accounts: vec![],
+            claude_accounts: vec![
+                ClaudeAccountInfo { id: "c1".into(), label: "Personal".into(), is_default: true, usage_pct: Some(42.5) },
+                ClaudeAccountInfo { id: "c2".into(), label: "Team".into(), is_default: false, usage_pct: None },
+            ],
+            claude_auto_balance: true,
+            default_engine: "codex".into(),
+            claude_model: "".into(),
+            codex_model: "gpt-5-codex".into(),
+            inbox: InboxSummary { enabled: true },
+            slack_customers: CountSummary { count: 3 },
+        }));
+        let v = serde_json::to_value(&payload).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "kind": "settings_snapshot",
+                "github_accounts": [{ "id": "gh1", "label": "Work", "detail": "octocat", "is_default": false }],
+                "gitlab_accounts": [],
+                "aws_accounts": [{ "id": "a1", "label": "prod", "is_default": false }],
+                "azure_accounts": [],
+                "google_accounts": [],
+                "claude_accounts": [
+                    { "id": "c1", "label": "Personal", "is_default": true, "usage_pct": 42.5 },
+                    { "id": "c2", "label": "Team", "is_default": false }
+                ],
+                "claude_auto_balance": true,
+                "default_engine": "codex",
+                "claude_model": "",
+                "codex_model": "gpt-5-codex",
+                "inbox": { "enabled": true },
+                "slack_customers": { "count": 3 }
+            })
+        );
     }
 }

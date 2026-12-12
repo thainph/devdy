@@ -57,7 +57,23 @@
     "devicesLastOk": "gửi được lần cuối {at}",
     "devicesNever": "chưa có",
     "bypassOnDesktop": "Chế độ bỏ qua quyền (bypass) chỉ chọn được trong ứng dụng Devdy trên máy tính.",
-    "strictMcpOffOnDesktop": "Chỉ tắt được trong ứng dụng Devdy trên máy tính."
+    "strictMcpOffOnDesktop": "Chỉ tắt được trong ứng dụng Devdy trên máy tính.",
+    "sectionOnDesktop": "Mục này chỉ có trong ứng dụng Devdy trên máy tính.",
+    "accountDefault": "Mặc định",
+    "accountConnected": "Đã kết nối",
+    "accountsNone": "Chưa có tài khoản nào.",
+    "claudeAccounts": "Tài khoản",
+    "claudeDefaultAccount": "Tài khoản mặc định",
+    "claudeAutoBalance": "Tự cân bằng",
+    "claudeAutoBalanceHint": "Tự động luân phiên giữa các tài khoản để tránh giới hạn tốc độ.",
+    "enginePathsOnDesktop": "Đường dẫn CLI và tham số bổ sung chỉ thay đổi được trong ứng dụng Devdy trên máy tính.",
+    "statusOn": "Đang bật",
+    "statusOff": "Đang tắt",
+    "backupOnDesktop": "Sao lưu xuất / nhập toàn bộ cấu hình Devdy thành một tệp, nên chỉ làm được trong ứng dụng Devdy trên máy tính.",
+    "inboxEnabled": "Inbox API (tiện ích Chrome)",
+    "inboxOnDesktop": "Cài đặt hộp thư đến chỉ thay đổi được trong ứng dụng Devdy trên máy tính.",
+    "slackCustomersCount": "Khách hàng",
+    "slackCustomersOnDesktop": "Cài đặt Slack khách hàng chỉ thay đổi được trong ứng dụng Devdy trên máy tính."
   },
   "file": {
     "noRun": "Mở một session trước để xem file dự án."

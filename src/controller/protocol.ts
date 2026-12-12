@@ -368,6 +368,12 @@ export interface SettingsCountSummary {
   count: number
 }
 
+/** Inbox API state in a {@link SettingsSnapshotKind} (the desktop toggle;
+ * the bearer token and port never leave the Host). */
+export interface SettingsInboxSummary {
+  enabled: boolean
+}
+
 /** Account lists + run-default settings for the web Settings screen
  * ({@link FEATURE_SETTINGS_MIRROR}). Labels / counts only — no tokens. */
 export interface SettingsSnapshotKind {
@@ -382,8 +388,7 @@ export interface SettingsSnapshotKind {
   default_engine: string
   claude_model: string
   codex_model: string
-  backup: SettingsCountSummary
-  inbox: SettingsCountSummary
+  inbox: SettingsInboxSummary
   slack_customers: SettingsCountSummary
 }
 
@@ -3045,6 +3050,7 @@ export type CmdAction =
   | LinkAction
   | RuntimeAction
   | AppSettingsAction
+  | SettingsMirrorAction
   | ProjectAdminAction
   | LibraryAction
   | McpAdminAction
@@ -3537,8 +3543,7 @@ function parseSettingsSnapshot(o: Record<string, unknown>): SettingsSnapshotKind
     default_engine: typeof o.default_engine === 'string' ? o.default_engine : 'claude',
     claude_model: typeof o.claude_model === 'string' ? o.claude_model : '',
     codex_model: typeof o.codex_model === 'string' ? o.codex_model : '',
-    backup: asCountSummary(o.backup),
-    inbox: asCountSummary(o.inbox),
+    inbox: { enabled: !!o.inbox && typeof o.inbox === 'object' && (o.inbox as Record<string, unknown>).enabled === true },
     slack_customers: asCountSummary(o.slack_customers),
   }
 }
