@@ -12,8 +12,9 @@
 //!   repository. It is checked on the RESOLVED path relative to the root,
 //!   case-insensitively (`.GIT/hooks/x` on a case-insensitive volume, or a
 //!   `link -> .git` directory symlink, are refused too).
-//! - `client_msg_id` is honoured for all four operations: a re-send of a
-//!   delivered message gets the same ack without re-applying the operation.
+//! - A `client_msg_id`, when the Controller sends one, is honoured for all
+//!   four operations ([`handle`]): a re-send of an applied command is acked as
+//!   a duplicate without re-applying it; one still running gets `in_flight`.
 //! - Every accepted or rejected command writes one audit row.
 //! - All four operations are charged to the mutating rate-limit budget.
 //!
@@ -21,8 +22,8 @@
 //! io_error`.
 
 use crate::remote::audit;
-use crate::remote::command::RejectReason;
-use crate::remote::handler::{accept, command_ack, reject, HandlerCtx};
+use crate::remote::command::{MessageClaim, RejectReason};
+use crate::remote::handler::{accept, command_ack, message_claim, reject, HandlerCtx};
 use crate::remote::protocol::CmdPayload;
 use std::path::{Component, Path, PathBuf};
 
@@ -194,6 +195,40 @@ async fn parse_project_id_path<'c>(
     Ok((project_path, project_id))
 }
 
+// ── Dispatch ─────────────────────────────────────────────────────────────────
+
+/// The idempotency key of a file-op command (its own namespace, so it can
+/// never collide with a chat message's `client_msg_id`).
+fn claim_key(cmd: &CmdPayload) -> Option<String> {
+    cmd.client_msg_id.as_deref().filter(|id| !id.is_empty()).map(|id| format!("fs:{id}"))
+}
+
+/// Run one of the [`crate::remote::command::FILE_OPS_ACTIONS`]. A command
+/// carrying a `client_msg_id` is applied once: a re-send after a lost ack is
+/// acked again as a duplicate, one still running is answered `in_flight`.
+pub async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
+    let key = claim_key(cmd);
+    if let Some(key) = &key {
+        if message_claim(ctx, cmd, key).await != MessageClaim::Fresh {
+            return;
+        }
+    }
+    let applied = match cmd.action.as_str() {
+        "fs_create_file" => handle_create_file(ctx, cmd).await,
+        "fs_create_dir" => handle_create_dir(ctx, cmd).await,
+        "fs_rename" => handle_rename(ctx, cmd).await,
+        "fs_delete" => handle_delete(ctx, cmd).await,
+        other => {
+            reject(ctx, other, None, RejectReason::NotAllowed).await;
+            command_ack(ctx, cmd, false, Some(RejectReason::NotAllowed.as_str())).await;
+            false
+        }
+    };
+    if let Some(key) = &key {
+        ctx.idem.lock().await.finish_message(key, applied);
+    }
+}
+
 /// Report a file-op result (success or error code) and write the audit row.
 async fn finish_file_op(
     ctx: &HandlerCtx,
@@ -201,7 +236,7 @@ async fn finish_file_op(
     action: &str,
     project_id: &str,
     result: Result<(), &'static str>,
-) {
+) -> bool {
     let _ = project_id; // used for future telemetry; not on the wire
     if let Some(code) = result.err() {
         audit::audit(
@@ -215,33 +250,35 @@ async fn finish_file_op(
         )
         .await;
         command_ack(ctx, cmd, false, Some(code)).await;
+        false
     } else {
         accept(ctx, action, None, None).await;
         command_ack(ctx, cmd, true, None).await;
+        true
     }
 }
 
 // ── fs_create_file ───────────────────────────────────────────────────────────
 
-pub async fn handle_create_file(ctx: &HandlerCtx, cmd: &CmdPayload) {
+async fn handle_create_file(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
     let action = "fs_create_file";
     let (project_path, project_id) = match parse_project_id_path(ctx, cmd, action).await {
         Ok(r) => r,
-        Err(()) => return,
+        Err(()) => return false,
     };
     let path = match cmd.path.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(p) => p.to_string(),
         None => {
             reject(ctx, action, None, RejectReason::Malformed).await;
             command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
-            return;
+            return false;
         }
     };
     let project_id = project_id.to_string();
     let result = tokio::task::spawn_blocking(move || create_file_inner(&project_path, &path))
         .await
         .unwrap_or(Err(ERR_IO));
-    finish_file_op(ctx, cmd, action, &project_id, result).await;
+    finish_file_op(ctx, cmd, action, &project_id, result).await
 }
 
 fn create_file_inner(project_path: &str, rel: &str) -> Result<(), &'static str> {
@@ -267,25 +304,25 @@ fn create_file_inner(project_path: &str, rel: &str) -> Result<(), &'static str> 
 
 // ── fs_create_dir ────────────────────────────────────────────────────────────
 
-pub async fn handle_create_dir(ctx: &HandlerCtx, cmd: &CmdPayload) {
+async fn handle_create_dir(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
     let action = "fs_create_dir";
     let (project_path, project_id) = match parse_project_id_path(ctx, cmd, action).await {
         Ok(r) => r,
-        Err(()) => return,
+        Err(()) => return false,
     };
     let path = match cmd.path.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(p) => p.to_string(),
         None => {
             reject(ctx, action, None, RejectReason::Malformed).await;
             command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
-            return;
+            return false;
         }
     };
     let project_id = project_id.to_string();
     let result = tokio::task::spawn_blocking(move || create_dir_inner(&project_path, &path))
         .await
         .unwrap_or(Err(ERR_IO));
-    finish_file_op(ctx, cmd, action, &project_id, result).await;
+    finish_file_op(ctx, cmd, action, &project_id, result).await
 }
 
 fn create_dir_inner(project_path: &str, rel: &str) -> Result<(), &'static str> {
@@ -305,18 +342,18 @@ fn create_dir_inner(project_path: &str, rel: &str) -> Result<(), &'static str> {
 
 // ── fs_rename ────────────────────────────────────────────────────────────────
 
-pub async fn handle_rename(ctx: &HandlerCtx, cmd: &CmdPayload) {
+async fn handle_rename(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
     let action = "fs_rename";
     let (project_path, project_id) = match parse_project_id_path(ctx, cmd, action).await {
         Ok(r) => r,
-        Err(()) => return,
+        Err(()) => return false,
     };
     let from = match cmd.from.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(f) => f.to_string(),
         None => {
             reject(ctx, action, None, RejectReason::Malformed).await;
             command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
-            return;
+            return false;
         }
     };
     let to = match cmd.to.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -324,14 +361,14 @@ pub async fn handle_rename(ctx: &HandlerCtx, cmd: &CmdPayload) {
         None => {
             reject(ctx, action, None, RejectReason::Malformed).await;
             command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
-            return;
+            return false;
         }
     };
     let project_id = project_id.to_string();
     let result = tokio::task::spawn_blocking(move || rename_inner(&project_path, &from, &to))
         .await
         .unwrap_or(Err(ERR_IO));
-    finish_file_op(ctx, cmd, action, &project_id, result).await;
+    finish_file_op(ctx, cmd, action, &project_id, result).await
 }
 
 fn rename_inner(project_path: &str, from: &str, to: &str) -> Result<(), &'static str> {
@@ -356,25 +393,25 @@ fn rename_inner(project_path: &str, from: &str, to: &str) -> Result<(), &'static
 
 // ── fs_delete ────────────────────────────────────────────────────────────────
 
-pub async fn handle_delete(ctx: &HandlerCtx, cmd: &CmdPayload) {
+async fn handle_delete(ctx: &HandlerCtx, cmd: &CmdPayload) -> bool {
     let action = "fs_delete";
     let (project_path, project_id) = match parse_project_id_path(ctx, cmd, action).await {
         Ok(r) => r,
-        Err(()) => return,
+        Err(()) => return false,
     };
     let path = match cmd.path.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(p) => p.to_string(),
         None => {
             reject(ctx, action, None, RejectReason::Malformed).await;
             command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
-            return;
+            return false;
         }
     };
     let project_id = project_id.to_string();
     let result = tokio::task::spawn_blocking(move || delete_inner(&project_path, &path))
         .await
         .unwrap_or(Err(ERR_IO));
-    finish_file_op(ctx, cmd, action, &project_id, result).await;
+    finish_file_op(ctx, cmd, action, &project_id, result).await
 }
 
 fn delete_inner(project_path: &str, rel: &str) -> Result<(), &'static str> {
@@ -677,5 +714,32 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(create.path.as_deref(), Some("src/new.ts"));
+    }
+
+    /// A re-sent `fs_*` (lost ack) with the same `client_msg_id` is not applied
+    /// twice; a failed one may be retried.
+    #[test]
+    fn client_msg_id_claims_once() {
+        use crate::remote::command::IdempotencyGuard;
+        let cmd = |id: &str| -> CmdPayload {
+            serde_json::from_value(serde_json::json!({
+                "kind": "cmd", "action": "fs_delete", "project_id": "p1", "path": "a", "client_msg_id": id
+            }))
+            .unwrap()
+        };
+        assert_eq!(claim_key(&cmd("m1")).as_deref(), Some("fs:m1"));
+        assert_eq!(claim_key(&cmd("")), None);
+
+        let mut idem = IdempotencyGuard::new();
+        let key = claim_key(&cmd("m1")).unwrap();
+        assert_eq!(idem.begin_message(&key), MessageClaim::Fresh);
+        assert_eq!(idem.begin_message(&key), MessageClaim::InFlight, "a re-send while running");
+        idem.finish_message(&key, true);
+        assert_eq!(idem.begin_message(&key), MessageClaim::Delivered, "applied once, acked as duplicate");
+
+        let failed = claim_key(&cmd("m2")).unwrap();
+        assert_eq!(idem.begin_message(&failed), MessageClaim::Fresh);
+        idem.finish_message(&failed, false);
+        assert_eq!(idem.begin_message(&failed), MessageClaim::Fresh, "a refused op can be retried");
     }
 }

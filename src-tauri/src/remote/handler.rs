@@ -643,13 +643,7 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         return;
     }
     if is_file_ops_action(action) {
-        match action {
-            "fs_create_file" => crate::remote::file_ops::handle_create_file(ctx, &cmd).await,
-            "fs_create_dir" => crate::remote::file_ops::handle_create_dir(ctx, &cmd).await,
-            "fs_rename" => crate::remote::file_ops::handle_rename(ctx, &cmd).await,
-            "fs_delete" => crate::remote::file_ops::handle_delete(ctx, &cmd).await,
-            _ => reject(ctx, action, None, RejectReason::NotAllowed).await,
-        }
+        crate::remote::file_ops::handle(ctx, &cmd).await;
         return;
     }
 
