@@ -104,9 +104,11 @@ import {
   sendTurnCmd,
   setRunMetaCmd,
   setRunModelPinCmd,
+  setRunEngineCmd,
   type CmdPayload,
   FEATURE_MENTIONS,
   FEATURE_SETTINGS_DRIVEN_RUNS,
+  FEATURE_PRE_START_ENGINE,
   FEATURE_SLACK,
   type NoteSummary,
   type QuestionAnswers,
@@ -675,14 +677,23 @@ function onSelectModelPin(model: string | null): void {
   if (!id) return
   conn.value?.sendCommand(setRunModelPinCmd(id, model), (accepted, reason) => {
     if (!accepted) {
-      store.state.notice = reason
-        ? t('controller.app.hostRejectedReason', { reason })
-        : t('controller.app.hostRejected')
+      store.state.notice = reason ? friendlyNotice(reason) : t('controller.app.hostRejected')
+    }
+  })
+}
+
+function onSetEngine(engine: string | null): void {
+  const id = runId.value
+  if (!id) return
+  conn.value?.sendCommand(setRunEngineCmd(id, engine), (accepted, reason) => {
+    if (!accepted) {
+      store.state.notice = reason ? friendlyNotice(reason) : t('controller.app.hostRejected')
     }
   })
 }
 
 const hasSettingsDriven = computed(() => hostHas(session.hostFeatures.value, FEATURE_SETTINGS_DRIVEN_RUNS))
+const hasPreStartEngine = computed(() => hostHas(session.hostFeatures.value, FEATURE_PRE_START_ENGINE))
 
 // Whether the bound run is currently executing. We flip it optimistically on
 // send and clear it on a `done`.
@@ -1981,6 +1992,9 @@ watch(shellShown, (shown) => {
     @update:permission-mode="onPermissionMode"
     @select-model-pin="onSelectModelPin"
     :has-handoff="hasHandoff"
+    :has-pre-start-engine="hasPreStartEngine"
+    :settings-default-engine="store.state.runMeta.defaultEngine"
+    :settings-default-model="store.state.runMeta.defaultModel || null"
     @request-files="onRequestFiles"
     @request-saved-prompts="onRequestSavedPrompts"
     @load-older="loadOlder"
@@ -1990,6 +2004,7 @@ watch(shellShown, (shown) => {
     @run-rerun="onRunRerun"
     @run-delete="onRunDelete"
     @handoff="onHandoff"
+    @set-engine="onSetEngine"
   >
     <!-- P2: the quota mini pill on the status line (not in the session header). -->
     <template v-if="quota.hasData.value" #quota>

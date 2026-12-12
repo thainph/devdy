@@ -17,25 +17,48 @@
 //     • wheel: deltaY < 0 fires immediately, before scrollTop moves.
 //     • touchmove: downward finger movement (content moves up) fires before
 //       the browser scrolls.
-//     • scroll event fallback: compare scrollTop to its last-known value inside
-//       a rAF (one layout read per frame, not per event). If scrollTop DECREASED
-//       while scrollHeight did NOT shrink, the user scrolled up. This covers
-//       scrollbar drag and keyboard (PageUp / ArrowUp / Home / etc.) without
-//       needing a keydown listener that depends on focus heuristics.
+//     • scroll event fallback: read layout once per rAF (not per event).
+//       Dispatches 'user-scroll-up' only when BOTH conditions hold:
+//         (1) scrollTop decreased since the last baseline, AND
+//         (2) the absolute distance to the bottom
+//             (scrollHeight − scrollTop − clientHeight) is more than 2 px.
+//       Using absolute distance (not a per-frame delta) means slow upward
+//       scrolling (e.g. 1 px per frame via trackpad) accumulates across frames
+//       instead of being swallowed by a threshold that resets every rAF tick.
+//       After scrollToBottom the distance is ≈ 0, so any genuine user scroll
+//       that opens a gap > 2 px is caught reliably.
+//       The two-condition guard prevents false positives:
+//         • Composer shrink: scrollTop is clamped down but clientHeight grows by
+//           the same amount, so distance stays ≈ 0 — condition (2) fails.
+//         • Content growth: scrollTop doesn't change — condition (1) fails.
+//         • Window / pane resize: scrollTop doesn't decrease — condition (1) fails.
+//       Covers scrollbar drag and keyboard (PageUp / ArrowUp / Home / etc.)
+//       without needing a keydown listener that depends on focus heuristics.
 //     • Explicit call: jumpToHistoryOffset, showToolInChat, and the prompt
 //       navigator call onUserScrollUp() directly so follow ends even when the
 //       destination is near the bottom.
 //
-//   Programmatic follow scrolls (scrollTop = scrollHeight) always INCREASE
-//   scrollTop (they scroll DOWN), so they never trigger the decrease check.
+//   Programmatic follow scrolls update the baseline (lastMetrics) immediately
+//   after setting scrollTop so the next check sees no spurious change.
 
 import { ref, computed, watch, onUnmounted, type Ref, type ComputedRef } from 'vue'
-import { transition, type FollowState } from '@/lib/followScroll'
+import { transition, isUserScrollUp, type FollowState, type ScrollMetrics } from '@/lib/followScroll'
 
 export function useFollowAfterSend(
   scrollEl: Ref<HTMLElement | null> | ComputedRef<HTMLElement | null>,
+  /** When true, the `reached-bottom` re-follow is suppressed. Pass a computed
+   * ref that is true while a jump window is active or newer pages exist, so
+   * reaching the bottom of an intermediate page does not re-engage follow. */
+  blocked?: Ref<boolean> | ComputedRef<boolean>,
 ) {
   const state = ref<FollowState>('off')
+  /** True when the scroll container is more than NEAR_BOTTOM_PX from the end.
+   * Drives the jump-to-latest button visibility (mirrors the desktop check). */
+  const awayFromBottom = ref(false)
+  const NEAR_BOTTOM_PX = 80
+  /** Tighter threshold for the user deliberately scrolling BACK to the bottom:
+   * must be within 4 px so we do not re-engage during a light upward flick. */
+  const REACH_BOTTOM_PX = 4
 
   // rAF handle for the follow scroll itself
   let followFrame = 0
@@ -44,13 +67,17 @@ export function useFollowAfterSend(
   let ro: ResizeObserver | null = null
   let mo: MutationObserver | null = null
 
-  // Scroll-decrease fallback state (read once per rAF, not per event)
-  let lastScrollTop = 0
-  let lastScrollHeight = 0
+  // Scroll-metrics baseline (read once per rAF, not per event)
+  let lastMetrics: ScrollMetrics = { scrollTop: 0, scrollHeight: 0, clientHeight: 0 }
   let scrollCheckFrame = 0
 
   // Touch tracking
   let lastTouchY = 0
+
+  // Suppress the reached-bottom re-follow after a programmatic jump (or when
+  // the user scrolled up). Cleared only by an explicit downward user action
+  // (wheel down or upward finger swipe).
+  let suppressReachBottom = false
 
   // ── Core scroll ────────────────────────────────────────────────────────────
 
@@ -58,9 +85,8 @@ export function useFollowAfterSend(
     const el = scrollEl.value
     if (!el) return
     el.scrollTop = el.scrollHeight
-    // Keep the baseline in sync so the next check doesn't see a spurious decrease.
-    lastScrollTop = el.scrollTop   // already clamped by the browser
-    lastScrollHeight = el.scrollHeight
+    // Keep the baseline in sync so the next check doesn't see a spurious change.
+    lastMetrics = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }
   }
 
   function scheduleFollowScroll() {
@@ -84,15 +110,20 @@ export function useFollowAfterSend(
 
     if (!container) return
 
-    lastScrollTop = container.scrollTop
-    lastScrollHeight = container.scrollHeight
+    lastMetrics = { scrollTop: container.scrollTop, scrollHeight: container.scrollHeight, clientHeight: container.clientHeight }
+    suppressReachBottom = false
 
     addListeners(container)
 
     // Observe the container itself (catches viewport resize) and its direct
     // children (StreamLog grows as content streams in; images / code blocks
     // render asynchronously and also resize the child).
-    ro = new ResizeObserver(scheduleFollowScroll)
+    ro = new ResizeObserver(() => {
+      scheduleFollowScroll()
+      // Content grew: recalculate awayFromBottom so the Latest button appears
+      // even when no scroll event fires (state === 'off', user at the bottom).
+      scheduleScrollCheck()
+    })
     ro.observe(container)
     for (const child of container.children) ro.observe(child)
 
@@ -108,6 +139,7 @@ export function useFollowAfterSend(
         }
       }
       scheduleFollowScroll()
+      scheduleScrollCheck()
     })
     mo.observe(container, { childList: true })
   }
@@ -129,25 +161,31 @@ export function useFollowAfterSend(
 
   // ── Intent detection ───────────────────────────────────────────────────────
 
-  // Fallback: detect scrollTop decrease inside a rAF (one layout read per
-  // animation frame, not per scroll event).
+  // Fallback: detect user-initiated upward scroll inside a rAF (one layout
+  // read per animation frame, not per scroll event).
   function scheduleScrollCheck() {
     if (scrollCheckFrame) return
     scrollCheckFrame = requestAnimationFrame(() => {
       scrollCheckFrame = 0
       const el = scrollEl.value
       if (!el) return
-      const newTop = el.scrollTop
-      const newHeight = el.scrollHeight
-      if (
-        state.value === 'following' &&
-        newTop < lastScrollTop &&
-        newHeight >= lastScrollHeight // scrollHeight shrinking means content was removed, not user scroll
-      ) {
+      const next: ScrollMetrics = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }
+      const distFromBottom = next.scrollHeight - next.scrollTop - next.clientHeight
+      if (state.value === 'following' && isUserScrollUp(lastMetrics, next)) {
         dispatch('user-scroll-up')
+      } else if (
+        state.value === 'off' &&
+        !suppressReachBottom &&
+        !(blocked?.value) &&
+        next.scrollTop > lastMetrics.scrollTop &&   // user is scrolling DOWN (not content growth, not code jump)
+        distFromBottom <= REACH_BOTTOM_PX   // actually reached the bottom (4 px tolerance)
+      ) {
+        // User scrolled all the way back to the bottom — restore follow so
+        // streaming content stays pinned without requiring a Latest click.
+        dispatch('reached-bottom')
       }
-      lastScrollTop = newTop
-      lastScrollHeight = newHeight
+      lastMetrics = next
+      awayFromBottom.value = distFromBottom > NEAR_BOTTOM_PX
     })
   }
 
@@ -155,6 +193,9 @@ export function useFollowAfterSend(
     // deltaY < 0: wheel rolling up → content scrolls up → user is reading up.
     // Fires before scrollTop moves, giving instant cancellation.
     if (state.value === 'following' && e.deltaY < 0) dispatch('user-scroll-up')
+    // deltaY > 0: wheel rolling down → user is intentionally scrolling towards
+    // the bottom. Clear the programmatic-jump suppress so they can re-engage follow.
+    if (e.deltaY > 0) suppressReachBottom = false
   }
 
   function handleTouchStart(e: TouchEvent) {
@@ -162,10 +203,15 @@ export function useFollowAfterSend(
   }
 
   function handleTouchMove(e: TouchEvent) {
-    if (state.value !== 'following') return
     const y = e.touches[0]?.clientY ?? 0
     // Finger moving DOWN means the content moves UP → scrolling up.
-    if (y > lastTouchY) dispatch('user-scroll-up')
+    if (y > lastTouchY) {
+      if (state.value === 'following') dispatch('user-scroll-up')
+    } else if (y < lastTouchY) {
+      // Finger moving UP means content moves DOWN (scrolling towards bottom).
+      // Clear the suppress so a deliberate scroll-to-bottom re-engages follow.
+      suppressReachBottom = false
+    }
     lastTouchY = y
   }
 
@@ -214,19 +260,28 @@ export function useFollowAfterSend(
    * Programmatic jump to a specific position (prompt navigator, "Show in chat",
    * jumpToHistoryOffset).  Explicitly cancels follow even if the destination
    * is near the bottom, where the scroll-decrease check would miss it.
+   * Also sets `suppressReachBottom` so that reaching the jump destination's
+   * bottom does not accidentally re-engage follow; only an explicit downward
+   * scroll gesture clears the suppress.
    */
   function onUserScrollUp() {
+    suppressReachBottom = true
     dispatch('user-scroll-up')
   }
 
   /** The viewed run changed; resets follow to off for the new run. */
   function onSwitchRun() {
+    suppressReachBottom = false
+    awayFromBottom.value = false
     dispatch('switch-run')
   }
 
   return {
     /** Whether the transcript is currently in follow mode. */
     following: computed(() => state.value === 'following'),
+    /** Whether the scroll container is scrolled more than 80px above its end.
+     * When true the jump-to-latest button should be shown. */
+    awayFromBottom,
     onSend,
     onLatestClick,
     onUserScrollUp,

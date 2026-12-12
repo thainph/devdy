@@ -537,6 +537,21 @@ pub enum StreamPayload {
         /// `~/.claude`, `None` means "not reported".
         #[serde(default, skip_serializing_if = "Option::is_none")]
         claude_account_id: Option<String>,
+        /// Settings' `default_engine` (feature `pre_start_engine`): the engine
+        /// Settings prefers for new runs. The web uses it to highlight the
+        /// default side of the engine toggle.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default_engine: Option<String>,
+        /// Settings model for the run's engine (feature `pre_start_engine`):
+        /// `claude_model` or `codex_model` from Settings. `""` = let the CLI
+        /// pick its own default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default_model: Option<String>,
+        /// Tools allowed for the run's project — the same list the desktop's
+        /// `toolPermissions` store exposes as `allowedTools`. Read-only on
+        /// the web (`ToolPermOp::Allow` is `desktop_only`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allowed_tools: Option<Vec<String>>,
     },
     // ---- MCP servers ([`FEATURE_MCP_ADMIN`]) ----
     /// The MCP screen: user servers (env / header key names and whether a
@@ -1880,7 +1895,7 @@ pub const FEATURE_RUN_FETCH: &str = "run_fetch";
 /// Skills & Rules library, the MCP servers, the Dashboard's worker tree,
 /// a run's whole-session prompt index (with forward history pages) and
 /// Settings-driven runs (model pin only).
-pub const HOST_FEATURES: [&str; 44] = [
+pub const HOST_FEATURES: [&str; 45] = [
     "data",
     "inbox",
     "remember",
@@ -1925,7 +1940,13 @@ pub const HOST_FEATURES: [&str; 44] = [
     FEATURE_RUN_METRICS,
     FEATURE_PROMPT_INDEX,
     FEATURE_SETTINGS_DRIVEN_RUNS,
+    FEATURE_PRE_START_ENGINE,
 ];
+
+/// What this Host advertises when the Controller may switch the engine of a
+/// not-yet-started run via `set_run_engine` (only while status = 'fetched'
+/// and the run has no session_id).
+pub const FEATURE_PRE_START_ENGINE: &str = "pre_start_engine";
 
 /// What this Host advertises when every run follows Settings for its account,
 /// engine and model: no per-run account / engine switch any more, a run may
@@ -2585,7 +2606,8 @@ mod tests {
                 "run_list_workers",
                 "run_metrics",
                 "prompt_index",
-                "settings_driven_runs"
+                "settings_driven_runs",
+                "pre_start_engine"
             ])
         );
     }

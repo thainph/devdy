@@ -28,6 +28,7 @@ import { useGithubBoardsStore } from '@/stores/githubBoards'
 import { useProjectsStore } from '@/stores/projects'
 import { useGitlabAccountsStore, type GitlabPatValidation } from '@/stores/gitlabAccounts'
 import { useAwsAccountsStore, isSsoLoginRequired, type AwsAccountPayload, type AwsProfileInfo, type AwsValidation } from '@/stores/awsAccounts'
+import AwsProfileBulkAdd from '@/components/AwsProfileBulkAdd.vue'
 import AwsProfilePicker from '@/components/AwsProfilePicker.vue'
 import AzureAccountsSettings from '@/components/AzureAccountsSettings.vue'
 import AppearanceSettings from '@/components/settings/AppearanceSettings.vue'
@@ -598,16 +599,15 @@ const awsSsoLoggingIn = ref<string | null>(null) // account whose browser SSO fl
 // Local ~/.aws profiles available to add, one click each.
 const awsProfiles = ref<AwsProfileInfo[]>([])
 const awsProfilesLoading = ref(false)
-const awsAddError = ref<string | null>(null)
-const awsAddingProfile = ref<string | null>(null) // profile name currently being added
-const awsSsoLoginProfile = ref<string | null>(null) // profile whose token needs a refresh
+const awsProfilesError = ref<string | null>(null)
 
 async function loadAwsProfiles() {
   awsProfilesLoading.value = true
+  awsProfilesError.value = null
   try {
     awsProfiles.value = await awsStore.listProfiles()
   } catch (e) {
-    awsAddError.value = String(e)
+    awsProfilesError.value = String(e)
   } finally {
     awsProfilesLoading.value = false
   }
@@ -626,50 +626,6 @@ function awsCanSsoLogin(acc: { id: string; profile_name: string | null }): boole
   if (!acc.profile_name) return false
   const p = awsProfiles.value.find((x) => x.name === acc.profile_name)
   return p ? p.isSso : true
-}
-
-function awsProfileCaption(p: AwsProfileInfo): string {
-  const parts: string[] = []
-  if (p.isSso) {
-    parts.push(p.ssoRoleName ?? 'SSO')
-    if (p.ssoAccountId) parts.push(p.ssoAccountId)
-  } else {
-    parts.push(t('settings.aws.profileNonSso'))
-  }
-  if (p.region) parts.push(p.region)
-  return parts.join(' · ')
-}
-
-async function handleQuickAddProfile(p: AwsProfileInfo) {
-  awsAddingProfile.value = p.name
-  awsAddError.value = null
-  awsSsoLoginProfile.value = null
-  try {
-    await awsStore.create({ label: p.name, region: p.region ?? undefined, profileName: p.name })
-    toast.success(t('settings.github.accountAdded'))
-  } catch (e) {
-    if (isSsoLoginRequired(e)) awsSsoLoginProfile.value = p.name
-    else awsAddError.value = String(e)
-  } finally {
-    awsAddingProfile.value = null
-  }
-}
-
-// The profile's SSO token expired → run `aws sso login`, then retry the add.
-async function handleQuickAddSsoLogin(p: AwsProfileInfo) {
-  awsAddingProfile.value = p.name
-  awsAddError.value = null
-  try {
-    await awsStore.ssoLoginProfile(p.name)
-    awsSsoLoginProfile.value = null
-    await awsStore.create({ label: p.name, region: p.region ?? undefined, profileName: p.name })
-    toast.success(t('settings.github.accountAdded'))
-  } catch (e) {
-    if (isSsoLoginRequired(e)) awsSsoLoginProfile.value = p.name
-    else awsAddError.value = String(e)
-  } finally {
-    awsAddingProfile.value = null
-  }
 }
 
 function awsPayloadForEdit(id: string): AwsAccountPayload {
@@ -1761,9 +1717,10 @@ watch(() => settings.value.language, (v) => {
                   <div class="flex items-center justify-between gap-2">
                     <div class="min-w-0">
                       <div class="text-sm font-medium truncate">{{ acc.label }}</div>
-                      <div class="text-meta text-muted-foreground truncate">
-                        <span v-if="acc.profile_name" class="font-mono">{{ acc.profile_name }}</span>
-                        <span> · {{ acc.region }}</span>
+                      <div class="text-meta text-muted-foreground break-words">
+                        <!-- Profile name only when it differs from the label (usually identical). -->
+                        <span v-if="acc.profile_name && acc.profile_name !== acc.label" class="font-mono">{{ acc.profile_name }} · </span>
+                        <span>{{ acc.region }}</span>
                         <span v-if="acc.account_id"> · {{ acc.account_id }}</span>
                       </div>
                     </div>
@@ -1845,47 +1802,13 @@ watch(() => settings.value.language, (v) => {
               </div>
             </div>
 
-            <!-- Add account: one-click from the local ~/.aws profiles -->
-            <div class="border-t border-border/60 pt-3 space-y-2">
-              <div class="flex items-center justify-between">
-                <div class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.aws.addFromProfile') }}</div>
-                <Button variant="ghost" size="icon-sm" :title="t('common.refresh')" :aria-label="t('common.refresh')" :disabled="awsProfilesLoading" @click="loadAwsProfiles">
-                  <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': awsProfilesLoading }" :stroke-width="1.75" />
-                </Button>
-              </div>
-              <p v-if="awsProfilesLoading" class="text-meta text-muted-foreground">{{ t('common.loading') }}</p>
-              <p v-else-if="!addableAwsProfiles.length" class="text-meta text-muted-foreground">{{ t('settings.aws.profileAllAdded') }}</p>
-              <div
-                v-for="p in addableAwsProfiles"
-                :key="p.name"
-                class="flex items-center justify-between gap-2 border border-border rounded-md p-2"
-              >
-                <div class="min-w-0">
-                  <div class="text-sm font-medium truncate font-mono">{{ p.name }}</div>
-                  <div class="text-meta text-muted-foreground truncate">{{ awsProfileCaption(p) }}</div>
-                </div>
-                <Button
-                  v-if="awsSsoLoginProfile === p.name"
-                  size="xs"
-                  variant="outline"
-                  :disabled="awsAddingProfile === p.name"
-                  @click="handleQuickAddSsoLogin(p)"
-                >
-                  <LogIn class="h-3 w-3" :stroke-width="1.75" />
-                  {{ awsAddingProfile === p.name ? t('settings.aws.ssoLoggingIn') : t('settings.aws.ssoLogin') }}
-                </Button>
-                <Button
-                  v-else
-                  size="xs"
-                  :disabled="awsAddingProfile === p.name"
-                  @click="handleQuickAddProfile(p)"
-                >
-                  <Plus class="h-3 w-3" :stroke-width="2" />
-                  {{ awsAddingProfile === p.name ? t('settings.aws.adding') : t('common.add') }}
-                </Button>
-              </div>
-              <p v-if="awsAddError" class="text-meta text-destructive">{{ awsAddError }}</p>
-            </div>
+            <!-- Add accounts: pick any number of local ~/.aws profiles -->
+            <AwsProfileBulkAdd
+              :profiles="addableAwsProfiles"
+              :loading="awsProfilesLoading"
+              :load-error="awsProfilesError"
+              @refresh="loadAwsProfiles"
+            />
         </Card>
 
         <!-- Azure Accounts section -->

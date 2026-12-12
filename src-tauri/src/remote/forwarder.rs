@@ -12,6 +12,7 @@
 use crate::db::Db;
 use crate::remote::bus::{RemoteBus, RemoteRunEvent};
 use crate::remote::outbound::OutboundTx;
+use tauri::AppHandle;
 use crate::remote::protocol::{
     ClaudeAccountChoice, ClaudeAccountUsage, DiscoveredModel, EngineOption, Envelope, FrameType,
     ModelOption,
@@ -112,6 +113,9 @@ pub(crate) fn to_payload(ev: RemoteRunEvent) -> StreamPayload {
             model,
             permission_mode,
             model_pin,
+            default_engine,
+            default_model,
+            allowed_tools,
         } => StreamPayload::RunMeta {
             run_id,
             engine,
@@ -121,6 +125,9 @@ pub(crate) fn to_payload(ev: RemoteRunEvent) -> StreamPayload {
             // The account is run state (display only) and rides the DB-backed
             // `send_run_meta` push instead.
             claude_account_id: None,
+            default_engine,
+            default_model,
+            allowed_tools,
         },
         RemoteRunEvent::PermissionResolved { run_id, request_id } => {
             StreamPayload::PermissionResolved {
@@ -619,10 +626,11 @@ pub async fn send_run_list(
     }
 }
 
-/// Seal + send the bound run's engine / model / permission mode / model pin
-/// snapshot: the permission mode the desktop composer last pushed, the rest
-/// from the run and Settings.
+/// Seal + send the bound run's engine / model / permission mode / model pin /
+/// allowed tools snapshot: the permission mode the desktop composer last
+/// pushed, the rest from the run, Settings and the tool-perms bridge.
 pub async fn send_run_meta(
+    app: &AppHandle,
     db: &Db,
     store: &crate::remote::RunMetaStore,
     session: &Session,
@@ -637,6 +645,22 @@ pub async fn send_run_meta(
         Some((engine, model, pin)) => (Some(engine), model, Some(pin.unwrap_or_default())),
         None => (None, None, None),
     };
+    // Settings defaults for the run's engine (feature `pre_start_engine`).
+    let (default_engine, default_model) = {
+        let de = crate::commands::settings::resolve_default_engine(db).await;
+        let key = engine.as_deref().map(|e| if e == "codex" { "codex_model" } else { "claude_model" });
+        let dm: String = match key {
+            Some(k) => sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+                .bind(k)
+                .fetch_optional(db)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            None => String::new(),
+        };
+        (Some(de), Some(dm))
+    };
     // The managed account the run last ran on (display only). NULL becomes ""
     // — the global ~/.claude — which the Controller must be able to tell from
     // "not reported".
@@ -649,6 +673,31 @@ pub async fn send_run_meta(
     .ok()
     .map(|row| row.flatten().unwrap_or_default());
 
+    // allowed_tools: ask the main window for the project's current tool perms.
+    // Best-effort — if the bridge times out or the window is unavailable the
+    // field is simply omitted from this frame.
+    let allowed_tools = {
+        let project_id: Option<String> = sqlx::query_scalar(
+            "SELECT project_id FROM runs WHERE id = ?",
+        )
+        .bind(bound_run_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+        match project_id {
+            Some(pid) => crate::remote::tool_perms::request(
+                app,
+                &pid,
+                crate::remote::tool_perms::ToolPermOp::Get,
+            )
+            .await
+            .ok()
+            .map(|p| p.allow),
+            None => None,
+        }
+    };
+
     let payload = StreamPayload::RunMeta {
         run_id: bound_run_id.to_string(),
         engine,
@@ -656,6 +705,9 @@ pub async fn send_run_meta(
         permission_mode: store.permission_mode(bound_run_id),
         model_pin: pin,
         claude_account_id,
+        default_engine,
+        default_model,
+        allowed_tools,
     };
     if let Some(env) = seal_stream(session, room_id, &payload, seq.next()) {
         let _ = out.send(env);

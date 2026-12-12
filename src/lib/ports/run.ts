@@ -83,6 +83,19 @@ export interface RunSource extends RunDataSource {
   modelPin?: PortValue<string | null>
   /** Pin (or unpin) a model for this run (settings-driven hosts only). */
   selectModelPin?(model: string | null): void
+  /** Set the engine for this run before its first message (host feature
+   * `pre_start_engine`); null resets to the Settings default. */
+  selectEngine?(engine: string | null): void
+  /** Default engine from Host Settings (the "isCustom" baseline). Absent when
+   * the Host did not send it; fall back to 'claude' in that case. */
+  defaultEngine?: PortValue<string | null>
+  /** Default model from Host Settings for this run's engine (the Default chip
+   * label). Absent when the Host did not send it; fall back to the live model. */
+  defaultModel?: PortValue<string | null>
+  /** Tools this run allows without prompting (from `run_meta.allowed_tools`).
+   * Null when the Host has not reported any; absent means the port does not
+   * support it and the caller should hide the allowed-tools badge. */
+  allowedTools?: PortValue<string[] | null>
   accountChoices: PortValue<readonly RunAccountChoice[]>
   /** "Always" may be offered for this prompt. */
   allowAlways(req: PermissionRequest): boolean

@@ -432,6 +432,16 @@ export interface RunMetaKind {
   claude_account_id?: string | null
   /** Model pinned for this run; `''` = no pin (follow Settings). */
   model_pin?: string | null
+  /** Default engine from Host Settings (the segmented control shows this as the
+   * unpin baseline when deciding whether the run is "custom"). */
+  default_engine?: string | null
+  /** Default model from Host Settings for this run's engine (shown in the
+   * Default chip label; the user picks a specific model against this). */
+  default_model?: string | null
+  /** Tools the run currently allows without prompting (the allowed-tools badge in
+   * the docked permission prompt). Absent from older Hosts; sent as a partial
+   * frame (only this field) when tool_perm_set fires. */
+  allowed_tools?: string[] | null
 }
 
 /** One provider's subscription plan-usage verdict (mirror of the desktop
@@ -1769,6 +1779,12 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             permission_mode: typeof o.permission_mode === 'string' ? o.permission_mode : null,
             claude_account_id:
               typeof o.claude_account_id === 'string' ? o.claude_account_id : null,
+            model_pin: typeof o.model_pin === 'string' ? o.model_pin : null,
+            default_engine: typeof o.default_engine === 'string' ? o.default_engine : null,
+            default_model: typeof o.default_model === 'string' ? o.default_model : null,
+            allowed_tools: Array.isArray(o.allowed_tools)
+              ? (o.allowed_tools as unknown[]).filter((t) => typeof t === 'string') as string[]
+              : null,
           }
         : null
     case 'run_list':
@@ -2766,6 +2782,7 @@ export type CoreAction =
   | 'send_chat_message'
   | 'set_run_meta'
   | 'set_run_model_pin'
+  | 'set_run_engine'
   | 'request_history'
   | 'list_runs'
   | 'list_projects'
@@ -3315,6 +3332,10 @@ export const FEATURE_SKILLS_RULES = 'skills_rules'
  * shows a model-pin picker (`set_run_model_pin`) instead of full selectors. */
 export const FEATURE_SETTINGS_DRIVEN_RUNS = 'settings_driven_runs'
 
+/** Host supports changing engine before the first message (`set_run_engine`).
+ * Without this flag the engine segmented control stays disabled. */
+export const FEATURE_PRE_START_ENGINE = 'pre_start_engine'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
@@ -3362,6 +3383,7 @@ export type HostFeature =
   | 'run_metrics'
   | 'prompt_index'
   | 'settings_driven_runs'
+  | 'pre_start_engine'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -3518,7 +3540,7 @@ export function setRunMetaCmd(
   },
 ): CmdPayload {
   const cmd: CmdPayload = { kind: 'cmd', action: 'set_run_meta', run_id: runId }
-  if (sel.permissionMode) cmd.permission_mode = sel.permissionMode
+  if (sel.permissionMode !== undefined) cmd.permission_mode = sel.permissionMode
   return cmd
 }
 
@@ -3527,6 +3549,15 @@ export function setRunMetaCmd(
 export function setRunModelPinCmd(runId: string, model: string | null): CmdPayload {
   const cmd: CmdPayload = { kind: 'cmd', action: 'set_run_model_pin', run_id: runId }
   cmd.model = model ?? ''
+  return cmd
+}
+
+/** Set (or reset) the engine for `runId` before its first message. Pass `null`
+ * to follow the Settings default. The Host answers with an ack; a refused ack
+ * carries reason `engine_locked` (run already started) or `invalid_engine`. */
+export function setRunEngineCmd(runId: string, engine: string | null): CmdPayload {
+  const cmd: CmdPayload = { kind: 'cmd', action: 'set_run_engine', run_id: runId }
+  if (engine !== null) cmd.engine = engine
   return cmd
 }
 

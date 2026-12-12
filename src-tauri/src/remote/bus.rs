@@ -47,6 +47,13 @@ pub enum RemoteRunEvent {
         model: Option<String>,
         permission_mode: Option<String>,
         model_pin: Option<String>,
+        /// Settings' `default_engine` (feature `pre_start_engine`).
+        default_engine: Option<String>,
+        /// Settings model for the run's engine (feature `pre_start_engine`; `""` = CLI default).
+        default_model: Option<String>,
+        /// Tools allowed for the run's project (same list as the desktop
+        /// `toolPermissions` store's `allowedTools`). Read-only on the web.
+        allowed_tools: Option<Vec<String>>,
     },
     /// A permission request was answered at the desktop (by hand or by a
     /// standing Always choice), so a Controller can drop its copy.

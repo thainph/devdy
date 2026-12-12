@@ -39,7 +39,24 @@
     "outboxNotSent": "Not sent",
     "outboxSending": "Sending…",
     "outboxOrphaned": "{n} queued message was not sent: its session is gone | {n} queued messages were not sent: their session is gone",
-    "cancelOutbox": "Cancel queued message"
+    "cancelOutbox": "Cancel queued message",
+    "engineSection": "Engine",
+    "engineHint": "Can be changed until the first message is sent.",
+    "engineHandoffRow": "Want to continue with {engine}?",
+    "engineHandoffLink": "Switch to {engine}…",
+    "modelSection": "Model",
+    "modelNote": "applies from the next turn",
+    "permissionSection": "Permission",
+    "footerFollowing": "Following Settings",
+    "footerReset": "↺ Reset to defaults",
+    "permChips": {
+      "default": "Default",
+      "ask": "Ask when needed",
+      "editFiles": "Auto-edit files",
+      "planOnly": "Plan only",
+      "auto": "Auto",
+      "bypass": "Bypass all"
+    }
   },
   "session": {
     "joining": "Joining…",
@@ -251,8 +268,12 @@
     "overBudget": "The plan budget for this cycle is used up — the host did not send it.",
     "inFlight": "Still sending — try again in a moment.",
     "modelRejected": "Model is not compatible with this session's engine.",
+    "engineLocked": "The session has already started — engine cannot be changed.",
+    "invalidEngine": "Invalid engine. Choose 'claude' or 'codex'.",
     "unknownCode": "{code}",
-    "upload_quota": "this project's uploads on the Host are full (200 MB, kept 7 days)"
+    "upload_quota": "this project's uploads on the Host are full (200 MB, kept 7 days)",
+    "engineLocked": "Engine is locked — the first message has already been sent.",
+    "invalidEngine": "Invalid engine."
   },
   "more": {
     "title": "More",

@@ -13,7 +13,7 @@
 // so the decrease check never fires for them.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { transition } from '../followScroll.ts'
+import { transition, isUserScrollUp } from '../followScroll.ts'
 
 // ── send ──────────────────────────────────────────────────────────────────────
 
@@ -63,6 +63,97 @@ test('round-trip: send → user-scroll-up → latest-click → switch-run', () =
   s = transition(s, 'user-scroll-up'); assert.equal(s, 'off')
   s = transition(s, 'latest-click');   assert.equal(s, 'following')
   s = transition(s, 'switch-run');     assert.equal(s, 'off')
+})
+
+// ── isUserScrollUp ────────────────────────────────────────────────────────────
+// dist = scrollHeight - scrollTop - clientHeight (distance to the bottom).
+// After a programmatic scrollToBottom() the distance is ≈ 0, so the threshold
+// is compared against the ABSOLUTE current distance, not a per-frame delta.
+// This lets slow scrolling (e.g. 1 px per frame) accumulate across frames.
+
+test('isUserScrollUp: composer shrinks while at bottom → false (the main bug)', () => {
+  // Before send: at bottom. dist = 600 - 500 - 100 = 0.
+  const prev = { scrollTop: 500, scrollHeight: 600, clientHeight: 100 }
+  // Composer textarea cleared → clientHeight of scroll container grows by 50.
+  // Browser clamps scrollTop: max = scrollHeight - clientHeight = 600 - 150 = 450.
+  // dist = 600 - 450 - 150 = 0 (unchanged).
+  const next = { scrollTop: 450, scrollHeight: 600, clientHeight: 150 }
+  assert.equal(isUserScrollUp(prev, next), false)
+})
+
+test('isUserScrollUp: content grows while following (baseline already at new bottom) → false', () => {
+  // scrollToBottom() updated lastMetrics to the new bottom after content grew.
+  // The scroll check then sees the same-bottom metrics.
+  const prev = { scrollTop: 600, scrollHeight: 700, clientHeight: 100 } // dist = 0
+  const next = { scrollTop: 600, scrollHeight: 700, clientHeight: 100 } // dist = 0
+  assert.equal(isUserScrollUp(prev, next), false)
+})
+
+test('isUserScrollUp: user drags scrollbar up 30 px → true', () => {
+  const prev = { scrollTop: 500, scrollHeight: 600, clientHeight: 100 } // dist = 0
+  const next = { scrollTop: 470, scrollHeight: 600, clientHeight: 100 } // dist = 30
+  assert.equal(isUserScrollUp(prev, next), true)
+})
+
+test('isUserScrollUp: content collapses (scrollHeight shrinks, scrollTop clamped) → false', () => {
+  // A card closes: scrollHeight drops from 600 to 400.
+  // Browser clamps scrollTop to max = 400 - 100 = 300. dist = 0.
+  const prev = { scrollTop: 500, scrollHeight: 600, clientHeight: 100 } // dist = 0
+  const next = { scrollTop: 300, scrollHeight: 400, clientHeight: 100 } // dist = 0
+  assert.equal(isUserScrollUp(prev, next), false)
+})
+
+test('isUserScrollUp: window/pane shrinks (clientHeight decreases) while at bottom → false', () => {
+  // clientHeight shrinks from 100 to 50 (viewport got smaller).
+  // scrollTop doesn't decrease (max scrollTop increased), so condition 1 fails.
+  const prev = { scrollTop: 500, scrollHeight: 600, clientHeight: 100 } // dist = 0
+  const next = { scrollTop: 500, scrollHeight: 600, clientHeight: 50 }  // dist = 50
+  assert.equal(isUserScrollUp(prev, next), false)
+})
+
+test('isUserScrollUp: absolute dist ≤ 2 px → false (noise floor)', () => {
+  // Even if scrollTop decreased, a dist of only 2 px is treated as noise.
+  const prev = { scrollTop: 500, scrollHeight: 600, clientHeight: 100 } // dist = 0 (at bottom)
+  const next = { scrollTop: 498, scrollHeight: 600, clientHeight: 100 } // dist = 2 (strict >, so false)
+  assert.equal(isUserScrollUp(prev, next), false)
+})
+
+test('isUserScrollUp: absolute dist > 2 px → true (genuine scroll)', () => {
+  const prev = { scrollTop: 500, scrollHeight: 600, clientHeight: 100 } // dist = 0
+  const next = { scrollTop: 497, scrollHeight: 600, clientHeight: 100 } // dist = 3
+  assert.equal(isUserScrollUp(prev, next), true)
+})
+
+test('isUserScrollUp: slow scroll 1 px/frame × 10 frames → fires before frame 10', () => {
+  // Simulates the composable updating lastMetrics after each rAF.
+  // The old delta-based check would swallow each 1 px increment;
+  // the absolute-dist check accumulates: frame 3 opens dist = 3 > 2 → dispatch.
+  let metrics = { scrollTop: 500, scrollHeight: 600, clientHeight: 100 } // at bottom, dist = 0
+  let firedAt = -1
+  for (let frame = 0; frame < 10; frame++) {
+    const next = { ...metrics, scrollTop: metrics.scrollTop - 1 }
+    if (isUserScrollUp(metrics, next)) { firedAt = frame; break }
+    metrics = next
+  }
+  assert.ok(firedAt >= 0, 'should have fired before 10 frames')
+  assert.ok(firedAt < 10, `fired at frame ${firedAt}`)
+})
+
+// ── reached-bottom ────────────────────────────────────────────────────────────
+
+test('reached-bottom: off → following (restores sticky after user scrolls back)', () => {
+  assert.equal(transition('off', 'reached-bottom'), 'following')
+})
+
+test('reached-bottom: following → following (idempotent)', () => {
+  assert.equal(transition('following', 'reached-bottom'), 'following')
+})
+
+test('round-trip: send → user-scroll-up → reached-bottom (sticky restored)', () => {
+  let s = 'off'
+  s = transition(s, 'send');           assert.equal(s, 'following')
+  s = transition(s, 'user-scroll-up'); assert.equal(s, 'off')
+  s = transition(s, 'reached-bottom'); assert.equal(s, 'following')
 })
 
 // ── no run-ended event ────────────────────────────────────────────────────────

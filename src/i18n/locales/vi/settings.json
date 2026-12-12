@@ -194,7 +194,22 @@
     "saving": "Đang lưu…",
     "adding": "Đang thêm…",
     "deleteTitle": "Xóa tài khoản AWS",
-    "deleteMessage": "Xóa tài khoản AWS này? Các dự án liên kết với nó sẽ bị hủy liên kết."
+    "deleteMessage": "Xóa tài khoản AWS này? Các dự án liên kết với nó sẽ bị hủy liên kết.",
+    "bulkSelected": "Đã chọn {selected} / {total}",
+    "bulkAdd": "Thêm {n} tài khoản | Thêm {n} tài khoản | Thêm {n} tài khoản",
+    "bulkAdding": "Đang thêm… {done}/{total}",
+    "bulkAdded": "Đã thêm {n} tài khoản | Đã thêm {n} tài khoản | Đã thêm {n} tài khoản",
+    "bulkGroupStatic": "Key tĩnh",
+    "bulkGroupSso": "SSO · {session}",
+    "bulkLoginOpen": "Trình duyệt đã mở để đăng nhập phiên SSO \"{session}\". Cho phép truy cập ở đó; các profile còn lại của nhóm sẽ được thêm ngay sau.",
+    "bulkPartial": "Đã thêm {added}, lỗi {failed}. Các profile lỗi vẫn được tích: xử lý nguyên nhân rồi thêm lại.",
+    "bulkStatus": {
+      "queued": "Đang chờ",
+      "login": "Đăng nhập SSO",
+      "adding": "Đang thêm…",
+      "added": "Đã thêm",
+      "failed": "Lỗi"
+    }
   },
   "claude": {
     "title": "Tài khoản Claude",

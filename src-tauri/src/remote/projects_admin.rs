@@ -881,11 +881,37 @@ pub fn remote_tool_perm_op(cmd: &CmdPayload) -> Result<ToolPermOp, Refusal> {
 async fn tool_perm_set(ctx: &HandlerCtx, cmd: &CmdPayload) -> AdminResult {
     let pid = require_project(ctx, cmd).await?;
     let op = remote_tool_perm_op(cmd)?;
-    tool_perms::request(&ctx.app, &pid, op).await.map_err(|e| {
+    let perms = tool_perms::request(&ctx.app, &pid, op).await.map_err(|e| {
         tracing::debug!(event = "remote_tool_perms_unavailable", error = %e);
         DESKTOP_UNAVAILABLE
     })?;
+    // Push an `allowed_tools` meta update to every controller watching a run
+    // in this project so the web run-settings badge reflects the change.
+    push_allowed_tools_for_project(&ctx.app, &ctx.db, &perms.allow, &pid).await;
     send_settings(ctx, &pid).await
+}
+
+/// Publish an `allowed_tools` partial `run_meta` to both surfaces (desktop
+/// `run:meta` event + controller bus) for every run that belongs to `project_id`.
+async fn push_allowed_tools_for_project(
+    app: &tauri::AppHandle,
+    db: &Db,
+    tools: &[String],
+    project_id: &str,
+) {
+    use tauri::Manager;
+    let Some(bus) = app.try_state::<crate::remote::RemoteBus>() else {
+        return;
+    };
+    let run_ids: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM runs WHERE project_id = ?")
+            .bind(project_id)
+            .fetch_all(db)
+            .await
+            .unwrap_or_default();
+    for run_id in run_ids {
+        crate::remote::publish_allowed_tools(app, &bus, &run_id, tools.to_vec());
+    }
 }
 
 #[cfg(test)]
