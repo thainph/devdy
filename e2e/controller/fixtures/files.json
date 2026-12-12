@@ -137,6 +137,12 @@
           "package.json",
           "README.md"
         ],
+        "dirs": [
+          "src",
+          "src/auth",
+          "src/components",
+          "src/empty-dir"
+        ],
         "file_git_status": {
           "src/auth/login.ts": "M",
           "src/auth/session.ts": "A",
@@ -156,6 +162,12 @@
           "src/components/Header.vue",
           "package.json",
           "README.md"
+        ],
+        "dirs": [
+          "src",
+          "src/auth",
+          "src/components",
+          "src/empty-dir"
         ],
         "file_git_status": {
           "src/auth/login.ts": "M",

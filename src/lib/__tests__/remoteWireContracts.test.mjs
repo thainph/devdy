@@ -48,6 +48,32 @@ test('project_file_list: a clean tree / older Host has no map; unknown letters a
   assert.deepEqual(odd.file_git_status, { 'tmp/': '?' })
 })
 
+test('project_file_list: dirs field carries empty dirs; absent on older Hosts', () => {
+  // Older Host — no dirs field
+  const old = parseStreamPayload({ kind: 'project_file_list', run_id: 'r1', files: ['src/a.ts'] })
+  assert.equal(old.dirs, undefined)
+
+  // New Host — includes empty dir
+  const p = parseStreamPayload({
+    kind: 'project_file_list',
+    run_id: 'r1',
+    files: ['src/auth/login.ts'],
+    dirs: ['src', 'src/auth', 'src/empty-dir'],
+  })
+  assert.deepEqual(p.dirs, ['src', 'src/auth', 'src/empty-dir'])
+
+  // Non-string entries are filtered out
+  const messy = parseStreamPayload({
+    kind: 'project_file_list', run_id: 'r1', files: [],
+    dirs: ['good-dir', 42, null, 'another'],
+  })
+  assert.deepEqual(messy.dirs, ['good-dir', 'another'])
+
+  // Empty dirs array → field absent (no empty arrays in the parsed type)
+  const empty = parseStreamPayload({ kind: 'project_file_list', run_id: 'r1', files: [], dirs: [] })
+  assert.equal(empty.dirs, undefined)
+})
+
 test('fs_* commands carry project_id + path, rename from/to (CmdPayload fields)', () => {
   assert.deepEqual(fsCreateFileCmd('p1', 'src/new.ts'), { kind: 'cmd', action: 'fs_create_file', project_id: 'p1', path: 'src/new.ts' })
   assert.deepEqual(fsCreateDirCmd('p1', 'src/dir'), { kind: 'cmd', action: 'fs_create_dir', project_id: 'p1', path: 'src/dir' })

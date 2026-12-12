@@ -191,3 +191,33 @@ test('delete: dismissed confirm sends no command', async ({ page }) => {
   const cmds = await sent(page)
   expect(cmds.some((c) => c.action === 'fs_delete')).toBe(false)
 })
+
+test('dirs: empty directory from dirs field appears in tree', async ({ page }) => {
+  await prepare(page, { token: true })
+  await page.goto(RUN)
+  await openFilesTab(page)
+
+  // Expand src to reach src/empty-dir
+  await page.click('[role="treeitem"][aria-label="src"]')
+
+  // The empty dir must be visible (it has no files, only exists via dirs field)
+  await expect(page.locator('[role="treeitem"][data-tree-path="src/empty-dir"]')).toBeVisible()
+})
+
+test('new file: created inside selected dir when a dir is expanded', async ({ page }) => {
+  await prepare(page, { token: true })
+  await page.goto(RUN)
+  await openFilesTab(page)
+
+  // Click on src/auth dir to select it as context
+  await page.click('[role="treeitem"][aria-label="src"]')
+  await page.click('[role="treeitem"][aria-label="auth"]')
+
+  // Now create a new file — it should go inside src/auth/
+  await page.getByRole('button', { name: 'New file' }).click()
+  await page.getByPlaceholder('file-name.txt').fill('types.ts')
+  await page.getByPlaceholder('file-name.txt').press('Enter')
+
+  const cmds = await sent(page)
+  expect(cmds.some((c) => c.action === 'fs_create_file' && c.path === 'src/auth/types.ts')).toBe(true)
+})

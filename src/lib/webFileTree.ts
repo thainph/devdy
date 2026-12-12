@@ -19,16 +19,30 @@ function nameOf(path: string): string {
 /**
  * Build a sorted directory tree from a flat list of relative file paths.
  * Directories are inferred from path segments — only files appear in `paths`.
+ * Pass `dirs` (from the Host's `project_file_list.dirs`) to surface empty or
+ * newly-created directories that have no files yet.
  * Each level is sorted: directories first, then files, both alphabetically.
  */
-export function buildFileTree(paths: string[]): WebFileNode[] {
-  if (!paths.length) return []
+export function buildFileTree(paths: string[], dirs: string[] = []): WebFileNode[] {
+  if (!paths.length && !dirs.length) return []
 
   const dirSet = new Set<string>()
   const fileSet = new Set<string>(paths)
 
+  // Seed with any explicitly provided dirs (may be empty dirs not inferable from files).
+  for (const d of dirs) if (d) dirSet.add(d)
+
+  // Also infer parent dirs from file paths.
   for (const p of paths) {
     const parts = p.split('/')
+    for (let i = 1; i < parts.length; i++) {
+      dirSet.add(parts.slice(0, i).join('/'))
+    }
+  }
+
+  // Also infer ancestor dirs of explicitly-provided dirs.
+  for (const d of dirs) {
+    const parts = d.split('/')
     for (let i = 1; i < parts.length; i++) {
       dirSet.add(parts.slice(0, i).join('/'))
     }

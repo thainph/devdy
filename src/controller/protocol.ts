@@ -448,6 +448,10 @@ export interface ProjectFileListKind {
   run_id: string
   /** Flat list of project-relative paths. */
   files: string[]
+  /** All directories in the project (including empty ones), project-relative.
+   * Present only on Hosts that support `file_ops`; absence means dirs must be
+   * inferred from `files` as before. */
+  dirs?: string[]
   /** Git working-tree status per path (`M`/`A`/`D`/`R`/`?`), the Host's
    * `file_git_status` map. Present only when the Host advertises
    * `file_git_status` and the project is in a git repo; absent paths are
@@ -1825,6 +1829,11 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
         kind: 'project_file_list',
         run_id: o.run_id,
         files: (o.files as unknown[]).filter((f): f is string => typeof f === 'string'),
+      }
+      // `dirs`: all directories including empty ones (new Hosts only).
+      if (Array.isArray(o.dirs)) {
+        const dirs = (o.dirs as unknown[]).filter((d): d is string => typeof d === 'string')
+        if (dirs.length > 0) result.dirs = dirs
       }
       // Wire: `file_git_status` is a path → letter map (Rust `HashMap<String, String>`).
       const raw = o.file_git_status
@@ -3711,8 +3720,9 @@ export function fsRenameCmd(projectId: string, from: string, to: string): CmdPay
   return { kind: 'cmd', action: 'fs_rename', project_id: projectId, from, to }
 }
 
-/** `fs_delete` — delete a file or empty directory at `path` inside the project
- * root (host feature `file_ops`). Error code `not_found` or `io_error`. */
+/** `fs_delete` — delete a file or directory tree at `path` inside the project
+ * root into the system Trash (host feature `file_ops`). Error code `not_found`
+ * or `io_error`. */
 export function fsDeleteCmd(projectId: string, path: string): CmdPayload {
   return { kind: 'cmd', action: 'fs_delete', project_id: projectId, path }
 }
