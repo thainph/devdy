@@ -58,7 +58,27 @@
     "devicesNever": "never",
     "bypassOnDesktop": "Bypass permissions can only be chosen in the Devdy desktop app.",
     "strictMcpOffOnDesktop": "Turning this off is only possible in the Devdy desktop app.",
-    "sectionOnDesktop": "This section is only available in the Devdy desktop app."
+    "sectionOnDesktop": "This section is only available in the Devdy desktop app.",
+    "accountDefault": "Default",
+    "accountConnected": "Connected",
+    "accountsNone": "No accounts linked.",
+    "claudeAccounts": "Accounts",
+    "claudeDefaultAccount": "Default account",
+    "claudeAutoBalance": "Auto-balance",
+    "claudeAutoBalanceHint": "Automatically rotate between accounts to stay within rate limits.",
+    "enginePathsOnDesktop": "CLI paths and extra arguments can only be changed in the Devdy desktop app.",
+    "backupEnabled": "Backup",
+    "backupOn": "Enabled",
+    "backupOff": "Disabled",
+    "backupPath": "Backup path",
+    "backupLast": "Last backup",
+    "backupOnDesktop": "Backup settings can only be changed in the Devdy desktop app.",
+    "inboxEnabled": "Inbox",
+    "inboxEmail": "Email address",
+    "inboxOnDesktop": "Inbox settings can only be changed in the Devdy desktop app.",
+    "slackCustomersCount": "Workspaces",
+    "slackWorkspace": "Primary workspace",
+    "slackCustomersOnDesktop": "Slack customer settings can only be changed in the Devdy desktop app."
   },
   "file": {
     "noRun": "Open a session first to view project files."

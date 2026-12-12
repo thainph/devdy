@@ -1,14 +1,15 @@
 <script setup lang="ts">
 /**
  * Settings (web desktop): all 16 desktop sections in the same order and with
- * the same names as src/views/SettingsView.vue. Desktop-only sections (account
- * management, engine paths, secrets) show a lock note; available sections serve
- * this browser or the Host's settings via AppSettingsSource.
+ * the same names as src/views/SettingsView.vue. Sections with mirrored data
+ * show real read-only content (account lists, engine settings) when the Host
+ * advertises `settings_mirror`; engine/model/claude-account/auto-balance are
+ * web-editable. Without `settings_mirror` a lock note is shown instead.
  */
 import { computed, inject, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  ArchiveRestore, Bell, Cloud, CloudCog, Cpu, FileText, Gauge, Github, Gitlab,
+  ArchiveRestore, Cloud, CloudCog, Cpu, FileText, Gauge, Github, Gitlab,
   HardDrive, Inbox, Layout, Lock, LogOut, Palette, Radio, Settings, Sparkles,
   Target, UserCheck, UserCircle, type LucideIcon,
 } from 'lucide-vue-next'
@@ -22,10 +23,17 @@ import { hostHas } from '../../protocol'
 import { useControllerSession } from '../../session'
 import type { PaneEmits, PaneProps } from '../panes'
 import { createAppSettingsSource } from '../sources/appSettings'
+import { createSettingsSnapshotSource } from '../sources/settingsSnapshot'
+import WebAccountsSection from './settings/WebAccountsSection.vue'
 import WebAiSettings from './settings/WebAiSettings.vue'
+import WebBackupSection from './settings/WebBackupSection.vue'
+import WebClaudeAccountsSection from './settings/WebClaudeAccountsSection.vue'
 import WebDevicesList from './settings/WebDevicesList.vue'
+import WebEngineSection from './settings/WebEngineSection.vue'
 import WebGeneralSettings from './settings/WebGeneralSettings.vue'
+import WebInboxSection from './settings/WebInboxSection.vue'
 import WebPromptSettings from './settings/WebPromptSettings.vue'
+import WebSlackCustomersSection from './settings/WebSlackCustomersSection.vue'
 import WebUsageSettings from './settings/WebUsageSettings.vue'
 
 defineProps<PaneProps>()
@@ -50,30 +58,32 @@ interface SectionDef {
   id: Section
   labelKey: string
   icon: LucideIcon
-  desktopOnly?: true
+  /** Sections that require `settings_mirror` for meaningful content. */
+  mirrorSection?: true
 }
 
 /** Same order and icons as src/views/SettingsView.vue SECTIONS. */
 const SECTIONS: SectionDef[] = [
   { id: 'general',         labelKey: 'settings.sections.general',         icon: Palette },
   { id: 'focus',           labelKey: 'settings.sections.focus',           icon: Target },
-  { id: 'github',          labelKey: 'settings.sections.github',          icon: Github,       desktopOnly: true },
-  { id: 'gitlab',          labelKey: 'settings.sections.gitlab',          icon: Gitlab,       desktopOnly: true },
-  { id: 'aws',             labelKey: 'settings.sections.aws',             icon: Cloud,        desktopOnly: true },
-  { id: 'azure',           labelKey: 'settings.sections.azure',           icon: CloudCog,     desktopOnly: true },
-  { id: 'claude',          labelKey: 'settings.sections.claude',          icon: UserCircle,   desktopOnly: true },
-  { id: 'engine',          labelKey: 'settings.sections.engine',          icon: Cpu,          desktopOnly: true },
+  { id: 'github',          labelKey: 'settings.sections.github',          icon: Github,       mirrorSection: true },
+  { id: 'gitlab',          labelKey: 'settings.sections.gitlab',          icon: Gitlab,       mirrorSection: true },
+  { id: 'aws',             labelKey: 'settings.sections.aws',             icon: Cloud,        mirrorSection: true },
+  { id: 'azure',           labelKey: 'settings.sections.azure',           icon: CloudCog,     mirrorSection: true },
+  { id: 'claude',          labelKey: 'settings.sections.claude',          icon: UserCircle,   mirrorSection: true },
+  { id: 'engine',          labelKey: 'settings.sections.engine',          icon: Cpu,          mirrorSection: true },
   { id: 'ai',              labelKey: 'settings.sections.ai',              icon: Sparkles },
-  { id: 'google',          labelKey: 'settings.sections.google',          icon: HardDrive,    desktopOnly: true },
+  { id: 'google',          labelKey: 'settings.sections.google',          icon: HardDrive,    mirrorSection: true },
   { id: 'usage',           labelKey: 'settings.sections.usage',           icon: Gauge },
   { id: 'devices',         labelKey: 'settings.sections.devices',         icon: Radio },
-  { id: 'backup',          labelKey: 'settings.sections.backup',          icon: ArchiveRestore, desktopOnly: true },
-  { id: 'inbox',           labelKey: 'settings.sections.inbox',           icon: Inbox,        desktopOnly: true },
-  { id: 'slackCustomers',  labelKey: 'settings.sections.slackCustomers',  icon: UserCheck,    desktopOnly: true },
+  { id: 'backup',          labelKey: 'settings.sections.backup',          icon: ArchiveRestore, mirrorSection: true },
+  { id: 'inbox',           labelKey: 'settings.sections.inbox',           icon: Inbox,        mirrorSection: true },
+  { id: 'slackCustomers',  labelKey: 'settings.sections.slackCustomers',  icon: UserCheck,    mirrorSection: true },
   { id: 'prompts',         labelKey: 'settings.sections.prompts',         icon: FileText },
   { id: 'layout',          labelKey: 'remoteDesktop.settings.layout',     icon: Layout },
 ]
 
+// App settings source (engine defaults, models, prompts, devices)
 const app = createAppSettingsSource()
 onMounted(() => app.load())
 // A deep link may land before the session token (and its features) arrived.
@@ -82,16 +92,20 @@ watch(app.available, (on) => {
 })
 const hasApp = computed(() => app.available.value && !!app.settings.value)
 
+// Settings mirror source (account lists, engine/model, claude account, etc.)
+const mirror = createSettingsSnapshotSource()
+onMounted(() => mirror.load())
+watch(mirror.available, (on) => {
+  if (on && !mirror.snapshot.value) mirror.load()
+})
+const hasMirror = computed(() => mirror.available.value && !!mirror.snapshot.value)
+
 const hasPush = computed(() => hostHas(session.hostFeatures.value, 'push'))
-const hasFocus = computed(
-  () => hostHas(session.hostFeatures.value, 'focus') && hostHas(session.hostFeatures.value, 'data'),
-)
 
 const picked = ref<Section>('general')
 const section = computed<Section>(() =>
   SECTIONS.some((s) => s.id === picked.value) ? picked.value : 'general',
 )
-const activeSection = computed(() => SECTIONS.find((s) => s.id === section.value))
 
 const dataBusy = computed(() => dataStore.state.pending > 0)
 
@@ -148,7 +162,8 @@ const LAYOUT_OPTIONS: { value: LayoutChoice; labelKey: string; descKey: string }
         >
           <component :is="s.icon" class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
           <span class="min-w-0 flex-1 truncate">{{ t(s.labelKey) }}</span>
-          <Lock v-if="s.desktopOnly" class="h-2.5 w-2.5 shrink-0 opacity-40" :stroke-width="1.75" />
+          <!-- Lock shown only when settings_mirror is unavailable for sections that need it -->
+          <Lock v-if="s.mirrorSection && !mirror.available.value" class="h-2.5 w-2.5 shrink-0 opacity-40" :stroke-width="1.75" />
         </button>
       </nav>
 
@@ -175,13 +190,124 @@ const LAYOUT_OPTIONS: { value: LayoutChoice; labelKey: string; descKey: string }
             @clear-error="dataStore.clearError()"
           />
 
-          <!-- Desktop-only sections (accounts, engine paths, secrets) -->
-          <div v-else-if="activeSection?.desktopOnly" class="p-6">
-            <div class="flex items-start gap-3 rounded-xl border border-border bg-card p-4 text-sm">
+          <!-- Mirror sections: account lists + engine settings -->
+          <!-- GitHub accounts -->
+          <div v-else-if="section === 'github'" class="p-6">
+            <WebAccountsSection
+              v-if="hasMirror"
+              :icon="Github"
+              title-key="settings.sections.github"
+              :accounts="mirror.snapshot.value!.github_accounts"
+              card-attr="github"
+            />
+            <div v-else class="flex items-start gap-3 rounded-xl border border-border bg-card p-4 text-sm">
               <Lock class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="1.5" />
-              <p class="leading-relaxed text-muted-foreground">
-                {{ t('remoteDesktop.settings.sectionOnDesktop') }}
-              </p>
+              <p class="leading-relaxed text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
+            </div>
+          </div>
+
+          <!-- GitLab accounts -->
+          <div v-else-if="section === 'gitlab'" class="p-6">
+            <WebAccountsSection
+              v-if="hasMirror"
+              :icon="Gitlab"
+              title-key="settings.sections.gitlab"
+              :accounts="mirror.snapshot.value!.gitlab_accounts"
+              card-attr="gitlab"
+            />
+            <div v-else class="flex items-start gap-3 rounded-xl border border-border bg-card p-4 text-sm">
+              <Lock class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="1.5" />
+              <p class="leading-relaxed text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
+            </div>
+          </div>
+
+          <!-- AWS accounts -->
+          <div v-else-if="section === 'aws'" class="p-6">
+            <WebAccountsSection
+              v-if="hasMirror"
+              :icon="Cloud"
+              title-key="settings.sections.aws"
+              :accounts="mirror.snapshot.value!.aws_accounts"
+              card-attr="aws"
+            />
+            <div v-else class="flex items-start gap-3 rounded-xl border border-border bg-card p-4 text-sm">
+              <Lock class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="1.5" />
+              <p class="leading-relaxed text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
+            </div>
+          </div>
+
+          <!-- Azure accounts -->
+          <div v-else-if="section === 'azure'" class="p-6">
+            <WebAccountsSection
+              v-if="hasMirror"
+              :icon="CloudCog"
+              title-key="settings.sections.azure"
+              :accounts="mirror.snapshot.value!.azure_accounts"
+              card-attr="azure"
+            />
+            <div v-else class="flex items-start gap-3 rounded-xl border border-border bg-card p-4 text-sm">
+              <Lock class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="1.5" />
+              <p class="leading-relaxed text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
+            </div>
+          </div>
+
+          <!-- Claude accounts + auto-balance -->
+          <div v-else-if="section === 'claude'" class="p-6">
+            <WebClaudeAccountsSection v-if="hasMirror" :source="mirror" />
+            <div v-else class="flex items-start gap-3 rounded-xl border border-border bg-card p-4 text-sm">
+              <Lock class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="1.5" />
+              <p class="leading-relaxed text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
+            </div>
+          </div>
+
+          <!-- Engine: defaults editable on web; paths desktop-only -->
+          <div v-else-if="section === 'engine'" class="p-6">
+            <WebEngineSection v-if="hasMirror" :source="mirror" />
+            <div v-else class="flex items-start gap-3 rounded-xl border border-border bg-card p-4 text-sm">
+              <Lock class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="1.5" />
+              <p class="leading-relaxed text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
+            </div>
+          </div>
+
+          <!-- Google accounts -->
+          <div v-else-if="section === 'google'" class="p-6">
+            <WebAccountsSection
+              v-if="hasMirror"
+              :icon="HardDrive"
+              title-key="settings.sections.google"
+              :accounts="mirror.snapshot.value!.google_accounts"
+              card-attr="google"
+            />
+            <div v-else class="flex items-start gap-3 rounded-xl border border-border bg-card p-4 text-sm">
+              <Lock class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="1.5" />
+              <p class="leading-relaxed text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
+            </div>
+          </div>
+
+          <!-- Backup summary -->
+          <div v-else-if="section === 'backup'" class="p-6">
+            <WebBackupSection v-if="hasMirror" :source="mirror" />
+            <div v-else class="flex items-start gap-3 rounded-xl border border-border bg-card p-4 text-sm">
+              <Lock class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="1.5" />
+              <p class="leading-relaxed text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
+            </div>
+          </div>
+
+          <!-- Inbox summary -->
+          <div v-else-if="section === 'inbox'" class="p-6">
+            <WebInboxSection v-if="hasMirror" :source="mirror" />
+            <div v-else class="flex items-start gap-3 rounded-xl border border-border bg-card p-4 text-sm">
+              <Lock class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="1.5" />
+              <p class="leading-relaxed text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
+            </div>
+          </div>
+
+          <!-- Slack customers summary -->
+          <div v-else-if="section === 'slackCustomers'" class="p-6">
+            <WebSlackCustomersSection v-if="hasMirror" :source="mirror" />
+            <div v-else class="flex items-start gap-3 rounded-xl border border-border bg-card p-4 text-sm">
+              <Lock class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="1.5" />
+              <p class="leading-relaxed text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
             </div>
           </div>
 

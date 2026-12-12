@@ -257,4 +257,61 @@ test.describe('settings', () => {
     await expect(page.locator('[data-settings-card="ai"]')).toHaveCount(0)
     expect(await sentActions(page)).not.toContain('app_settings_get')
   })
+
+  test('Settings mirror: GitHub shows account list with default badge', async ({ page }) => {
+    await section(page, 'github')
+    const card = page.locator('[data-settings-card="github"]')
+    await expect(card).toBeVisible()
+    await expect(card).toContainText('Personal')
+    await expect(card).toContainText('alice-dev')
+    await expect(card).toContainText('Work')
+    expect(await sentActions(page)).toContain('settings_snapshot')
+  })
+
+  test('Settings mirror: Claude accounts list with usage bar and auto-balance toggle', async ({ page }) => {
+    await section(page, 'claude')
+    const card = page.locator('[data-settings-card="claude"]')
+    await expect(card).toBeVisible()
+    await expect(card).toContainText('Personal Pro')
+    await expect(card).toContainText('Team Max')
+    // Auto-balance toggle should be on (fixture has claude_auto_balance: true)
+    const toggle = card.locator('[data-setting="claude_auto_balance"]')
+    await expect(toggle).toBeVisible()
+  })
+
+  test('Settings mirror: Claude auto-balance toggle sends the right action', async ({ page }) => {
+    await section(page, 'claude')
+    const card = page.locator('[data-settings-card="claude"]')
+    await card.locator('[data-setting="claude_auto_balance"]').click()
+    await expect.poll(async () => (await sent(page, 'settings_set_claude_auto_balance')).length).toBe(1)
+    const [cmd] = await sent(page, 'settings_set_claude_auto_balance')
+    expect(cmd.enabled).toBe(false)
+  })
+
+  test('Settings mirror: Engine section has editable engine selector', async ({ page }) => {
+    await section(page, 'engine')
+    const card = page.locator('[data-settings-card="engine"]')
+    await expect(card).toBeVisible()
+    await card.locator('[data-setting="engine_default_engine"]').click()
+    await page.getByRole('option', { name: 'codex' }).click()
+    await expect.poll(async () => (await sent(page, 'settings_set_default_engine')).length).toBe(1)
+    const [cmd] = await sent(page, 'settings_set_default_engine')
+    expect(cmd.engine).toBe('codex')
+  })
+
+  test('Settings mirror: without settings_mirror, mirror sections show lock card', async ({ page }) => {
+    await open(page, '/settings', '&dropFeatures=settings_mirror')
+    await page.locator('[data-settings-section="github"]').click()
+    // Lock card shown, no data card
+    await expect(page.locator('[data-settings-card="github"]')).toHaveCount(0)
+    expect(await sentActions(page)).not.toContain('settings_snapshot')
+  })
+
+  test('Settings mirror: Backup summary shows enabled status and path', async ({ page }) => {
+    await section(page, 'backup')
+    const card = page.locator('[data-settings-card="backup"]')
+    await expect(card).toBeVisible()
+    await expect(card.getByText('Enabled')).toBeVisible()
+    await expect(card.getByText('~/.devdy/backups')).toBeVisible()
+  })
 })

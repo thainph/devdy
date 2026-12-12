@@ -393,6 +393,62 @@ export interface ClaudeAccountChoice {
   is_default: boolean
   email?: string | null
 }
+/** One account entry in the settings mirror snapshot (labels only, no secrets). */
+export interface SettingsAccountEntry {
+  id: string
+  label: string
+  /** Username, host URL, or other non-secret identifier shown below the label. */
+  detail: string
+  is_default: boolean
+}
+
+/** One managed Claude account in the settings mirror snapshot. */
+export interface SettingsClaudeAccountEntry {
+  id: string
+  label: string
+  is_default: boolean
+  /** 0–100; omitted when usage data is unavailable. */
+  usage_pct?: number | null
+}
+
+/** Backup summary in the settings mirror snapshot. */
+export interface SettingsBackupInfo {
+  enabled: boolean
+  path?: string | null
+  last_backup?: string | null
+}
+
+/** Inbox summary in the settings mirror snapshot. */
+export interface SettingsInboxInfo {
+  enabled: boolean
+  email?: string | null
+}
+
+/** Slack customers summary in the settings mirror snapshot. */
+export interface SettingsSlackCustomersInfo {
+  count: number
+  workspace?: string | null
+}
+
+/** A read-only snapshot of the Host's account and engine settings
+ * ({@link FEATURE_SETTINGS_MIRROR}). Labels and status only — no secrets. */
+export interface SettingsSnapshotKind {
+  kind: 'settings_snapshot'
+  github_accounts: SettingsAccountEntry[]
+  gitlab_accounts: SettingsAccountEntry[]
+  aws_accounts: SettingsAccountEntry[]
+  azure_accounts: SettingsAccountEntry[]
+  google_accounts: SettingsAccountEntry[]
+  claude_accounts: SettingsClaudeAccountEntry[]
+  claude_auto_balance: boolean
+  default_engine: string
+  claude_model: string
+  codex_model: string
+  backup?: SettingsBackupInfo | null
+  inbox?: SettingsInboxInfo | null
+  slack_customers?: SettingsSlackCustomersInfo | null
+}
+
 /** The project file list for the bound run (@mention autocomplete). */
 export interface ProjectFileListKind {
   kind: 'project_file_list'
@@ -1558,6 +1614,7 @@ export type StreamPayload =
   | LibraryGroupMembersKind
   | McpServersKind
   | McpTestResultKind
+  | SettingsSnapshotKind
 
 /**
  * Narrow a decoded stream payload. Returns `null` for anything with an
@@ -2376,6 +2433,55 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             truncated: o.truncated === true,
           }
         : null
+    case 'settings_snapshot': {
+      const parseAccts = (arr: unknown): SettingsAccountEntry[] =>
+        Array.isArray(arr)
+          ? (arr as unknown[]).flatMap((a) => {
+              const r = a as Record<string, unknown>
+              if (!r || typeof r.id !== 'string' || typeof r.label !== 'string') return []
+              return [{ id: r.id, label: r.label, detail: typeof r.detail === 'string' ? r.detail : '', is_default: r.is_default === true }]
+            })
+          : []
+      const parseClaudeAccts = (arr: unknown): SettingsClaudeAccountEntry[] =>
+        Array.isArray(arr)
+          ? (arr as unknown[]).flatMap((a) => {
+              const r = a as Record<string, unknown>
+              if (!r || typeof r.id !== 'string' || typeof r.label !== 'string') return []
+              return [{ id: r.id, label: r.label, is_default: r.is_default === true, usage_pct: typeof r.usage_pct === 'number' ? r.usage_pct : null }]
+            })
+          : []
+      const parseBackup = (v: unknown): SettingsBackupInfo | null => {
+        if (!v || typeof v !== 'object') return null
+        const r = v as Record<string, unknown>
+        return { enabled: r.enabled === true, path: typeof r.path === 'string' ? r.path : null, last_backup: typeof r.last_backup === 'string' ? r.last_backup : null }
+      }
+      const parseInbox = (v: unknown): SettingsInboxInfo | null => {
+        if (!v || typeof v !== 'object') return null
+        const r = v as Record<string, unknown>
+        return { enabled: r.enabled === true, email: typeof r.email === 'string' ? r.email : null }
+      }
+      const parseSlack = (v: unknown): SettingsSlackCustomersInfo | null => {
+        if (!v || typeof v !== 'object') return null
+        const r = v as Record<string, unknown>
+        return { count: typeof r.count === 'number' ? r.count : 0, workspace: typeof r.workspace === 'string' ? r.workspace : null }
+      }
+      return {
+        kind: 'settings_snapshot',
+        github_accounts: parseAccts(o.github_accounts),
+        gitlab_accounts: parseAccts(o.gitlab_accounts),
+        aws_accounts: parseAccts(o.aws_accounts),
+        azure_accounts: parseAccts(o.azure_accounts),
+        google_accounts: parseAccts(o.google_accounts),
+        claude_accounts: parseClaudeAccts(o.claude_accounts),
+        claude_auto_balance: o.claude_auto_balance === true,
+        default_engine: typeof o.default_engine === 'string' ? o.default_engine : 'claude',
+        claude_model: typeof o.claude_model === 'string' ? o.claude_model : '',
+        codex_model: typeof o.codex_model === 'string' ? o.codex_model : '',
+        backup: parseBackup(o.backup),
+        inbox: parseInbox(o.inbox),
+        slack_customers: parseSlack(o.slack_customers),
+      }
+    }
     default:
       return null
   }
@@ -2974,6 +3080,7 @@ export type CmdAction =
   | LinkAction
   | RuntimeAction
   | AppSettingsAction
+  | SettingsMirrorAction
   | ProjectAdminAction
   | LibraryAction
   | McpAdminAction
@@ -2988,6 +3095,15 @@ export type McpAdminAction =
   | 'mcp_server_set_enabled'
   | 'mcp_builtin_set_enabled'
   | 'mcp_server_test'
+
+/** Account and engine settings mirror (host feature {@link FEATURE_SETTINGS_MIRROR}):
+ * snapshot read and the four write actions the web is allowed to perform. */
+export type SettingsMirrorAction =
+  | 'settings_snapshot'
+  | 'settings_set_default_engine'
+  | 'settings_set_engine_model'
+  | 'settings_set_default_claude_account'
+  | 'settings_set_claude_auto_balance'
 
 /** The desktop settings a browser may edit, the prompt library and the paired
  * devices (host feature {@link FEATURE_APP_SETTINGS}). */
@@ -3336,6 +3452,11 @@ export const FEATURE_SETTINGS_DRIVEN_RUNS = 'settings_driven_runs'
  * Without this flag the engine segmented control stays disabled. */
 export const FEATURE_PRE_START_ENGINE = 'pre_start_engine'
 
+/** Host only: a read-only snapshot of account and engine settings
+ * ({@link SettingsSnapshotKind}), plus write actions for engine / model /
+ * Claude account / auto-balance. Secret values are never sent to the web. */
+export const FEATURE_SETTINGS_MIRROR = 'settings_mirror'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
@@ -3384,6 +3505,7 @@ export type HostFeature =
   | 'prompt_index'
   | 'settings_driven_runs'
   | 'pre_start_engine'
+  | 'settings_mirror'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -4506,4 +4628,29 @@ export function savedPromptsReorderCmd(ids: string[]): CmdPayload {
 /** `devices_list` — a {@link DevicesKind} frame. */
 export function devicesListCmd(): CmdPayload {
   return { kind: 'cmd', action: 'devices_list' }
+}
+
+/** `settings_snapshot` — a {@link SettingsSnapshotKind} frame ({@link FEATURE_SETTINGS_MIRROR}). */
+export function settingsSnapshotCmd(): CmdPayload {
+  return { kind: 'cmd', action: 'settings_snapshot' }
+}
+
+/** `settings_set_default_engine` — switch the global default engine. */
+export function settingsSetDefaultEngineCmd(engine: string): CmdPayload {
+  return { kind: 'cmd', action: 'settings_set_default_engine', engine }
+}
+
+/** `settings_set_engine_model` — set the default model for one engine. */
+export function settingsSetEngineModelCmd(engine: string, model: string): CmdPayload {
+  return { kind: 'cmd', action: 'settings_set_engine_model', engine, model }
+}
+
+/** `settings_set_default_claude_account` — switch the default managed Claude account. */
+export function settingsSetDefaultClaudeAccountCmd(accountId: string): CmdPayload {
+  return { kind: 'cmd', action: 'settings_set_default_claude_account', claude_account_id: accountId }
+}
+
+/** `settings_set_claude_auto_balance` — toggle the auto-balance (auto-rotate) feature. */
+export function settingsSetClaudeAutoBalanceCmd(enabled: boolean): CmdPayload {
+  return { kind: 'cmd', action: 'settings_set_claude_auto_balance', enabled }
 }
