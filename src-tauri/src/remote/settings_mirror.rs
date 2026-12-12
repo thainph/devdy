@@ -1,0 +1,514 @@
+//! Settings Mirror (host feature [`FEATURE_SETTINGS_MIRROR`]):
+//! read the desktop's account list and core run-defaults, and let the web
+//! settings screen change the four switches that do not need local context.
+//!
+//! Security invariants:
+//! - Absolutely no tokens, PATs, refresh tokens, OAuth secrets or Keychain
+//!   values are included. Only labels / display names / is_default flags.
+//! - All write actions are gated on `data && multi_run` (same as project admin).
+//! - Every accepted write is audited and charged to the mutating rate budget.
+//!
+//! [`FEATURE_SETTINGS_MIRROR`]: crate::remote::protocol::FEATURE_SETTINGS_MIRROR
+
+use serde::{Deserialize, Serialize};
+use sqlx::Row;
+
+use crate::remote::command::RejectReason;
+use crate::remote::handler::{accept, command_ack, reject, send_payload, HandlerCtx};
+use crate::remote::protocol::{CmdPayload, StreamPayload};
+
+/// The five actions exposed by this module.
+pub const ACTIONS: [&str; 5] = [
+    "settings_snapshot",
+    "settings_set_default_engine",
+    "settings_set_engine_model",
+    "settings_set_default_claude_account",
+    "settings_set_claude_auto_balance",
+];
+
+pub fn is_action(action: &str) -> bool {
+    ACTIONS.contains(&action)
+}
+
+/// All settings-mirror actions need `data && multi_run`: they are Host-wide,
+/// never scoped to one run.
+pub fn permitted(action: &str, data: bool, multi_run: bool) -> bool {
+    !is_action(action) || (data && multi_run)
+}
+
+// ---- Wire types (labels / counts only — no secrets) ------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AccountInfo {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ClaudeAccountInfo {
+    pub id: String,
+    pub label: String,
+    pub is_default: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_pct: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CountSummary {
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SettingsSnapshot {
+    pub github_accounts: Vec<AccountInfo>,
+    pub gitlab_accounts: Vec<AccountInfo>,
+    pub aws_accounts: Vec<AccountInfo>,
+    pub azure_accounts: Vec<AccountInfo>,
+    pub google_accounts: Vec<AccountInfo>,
+    pub claude_accounts: Vec<ClaudeAccountInfo>,
+    pub claude_auto_balance: bool,
+    pub default_engine: String,
+    pub claude_model: String,
+    pub codex_model: String,
+    pub backup: CountSummary,
+    pub inbox: CountSummary,
+    pub slack_customers: CountSummary,
+}
+
+// ---- Snapshot builder -------------------------------------------------------
+
+async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
+    let db = &ctx.db;
+
+    // GitHub accounts — no global default, no PAT exposed.
+    let github_accounts = sqlx::query(
+        "SELECT id, label, username FROM github_accounts ORDER BY label",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?
+    .into_iter()
+    .map(|r| AccountInfo {
+        id: r.get("id"),
+        label: r.get("label"),
+        detail: r.get::<Option<String>, _>("username").filter(|v| !v.is_empty()),
+        is_default: false,
+    })
+    .collect();
+
+    // GitLab accounts — no global default, no PAT exposed.
+    let gitlab_accounts = sqlx::query(
+        "SELECT id, label, username, host FROM gitlab_accounts ORDER BY label",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?
+    .into_iter()
+    .map(|r| {
+        let username: Option<String> = r.get("username");
+        let host: Option<String> = r.get("host");
+        let detail = match (username.filter(|v| !v.is_empty()), host.filter(|v| !v.is_empty())) {
+            (Some(u), Some(h)) => Some(format!("{u}@{h}")),
+            (Some(u), None) => Some(u),
+            (None, Some(h)) => Some(h),
+            (None, None) => None,
+        };
+        AccountInfo {
+            id: r.get("id"),
+            label: r.get("label"),
+            detail,
+            is_default: false,
+        }
+    })
+    .collect();
+
+    // AWS accounts — no credentials exposed.
+    let aws_accounts = sqlx::query("SELECT id, label FROM aws_accounts ORDER BY label")
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|r| AccountInfo {
+            id: r.get("id"),
+            label: r.get("label"),
+            detail: None,
+            is_default: false,
+        })
+        .collect();
+
+    // Azure accounts — no credentials exposed; `is_default` from the row.
+    let azure_accounts = sqlx::query(
+        "SELECT id, label, is_default FROM azure_accounts ORDER BY label",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?
+    .into_iter()
+    .map(|r| AccountInfo {
+        id: r.get("id"),
+        label: r.get("label"),
+        detail: None,
+        is_default: r.get::<i64, _>("is_default") != 0,
+    })
+    .collect();
+
+    // Google accounts — email is the display label; no OAuth token exposed.
+    let google_accounts = sqlx::query(
+        "SELECT id, label, email, is_default FROM google_accounts ORDER BY label",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?
+    .into_iter()
+    .map(|r| {
+        let email: String = r.get("email");
+        AccountInfo {
+            id: r.get("id"),
+            label: r.get("label"),
+            detail: (!email.is_empty()).then_some(email),
+            is_default: r.get::<i64, _>("is_default") != 0,
+        }
+    })
+    .collect();
+
+    // Claude accounts — no config dir, no auth token; usage_pct from stats.
+    let claude_rows = sqlx::query(
+        "SELECT id, label, is_default FROM claude_accounts ORDER BY label",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut claude_accounts = Vec::with_capacity(claude_rows.len());
+    for row in claude_rows {
+        let id: String = row.get("id");
+        let usage_pct = crate::commands::stats::claude_display_percent(db, &id).await;
+        claude_accounts.push(ClaudeAccountInfo {
+            id,
+            label: row.get("label"),
+            is_default: row.get::<i64, _>("is_default") != 0,
+            usage_pct,
+        });
+    }
+
+    // Core run-default settings.
+    let setting = |key: &'static str| {
+        let db = db.clone();
+        async move {
+            crate::remote::get_setting(&db, key)
+                .await
+                .unwrap_or_default()
+        }
+    };
+
+    let default_engine = {
+        let v = setting("default_engine").await;
+        if v.trim().is_empty() { "claude".to_string() } else { v }
+    };
+    let claude_model = setting("claude_model").await;
+    let codex_model = setting("codex_model").await;
+    let claude_auto_balance = setting("claude_auto_balance").await.trim() != "false";
+
+    // Backup: count of portable settings that have been saved.
+    let backup_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM settings WHERE key IN ('default_engine','claude_model','codex_model','claude_auto_balance')",
+    )
+    .fetch_one(db)
+    .await
+    .unwrap_or(0);
+
+    // PR inbox: count of active review runs.
+    let inbox_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM runs WHERE type IN ('analyze_pr','review_pr') AND status NOT IN ('done','cancelled','error')",
+    )
+    .fetch_one(db)
+    .await
+    .unwrap_or(0);
+
+    // Slack customers: count of configured customers.
+    let slack_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM slack_customers")
+        .fetch_one(db)
+        .await
+        .unwrap_or(0);
+
+    Ok(SettingsSnapshot {
+        github_accounts,
+        gitlab_accounts,
+        aws_accounts,
+        azure_accounts,
+        google_accounts,
+        claude_accounts,
+        claude_auto_balance,
+        default_engine,
+        claude_model,
+        codex_model,
+        backup: CountSummary { count: backup_count },
+        inbox: CountSummary { count: inbox_count },
+        slack_customers: CountSummary { count: slack_count },
+    })
+}
+
+// ---- Handlers ---------------------------------------------------------------
+
+pub async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
+    match cmd.action.as_str() {
+        "settings_snapshot" => handle_snapshot(ctx, cmd).await,
+        "settings_set_default_engine" => handle_set_default_engine(ctx, cmd).await,
+        "settings_set_engine_model" => handle_set_engine_model(ctx, cmd).await,
+        "settings_set_default_claude_account" => handle_set_default_claude_account(ctx, cmd).await,
+        "settings_set_claude_auto_balance" => handle_set_claude_auto_balance(ctx, cmd).await,
+        _ => reject(ctx, &cmd.action, None, RejectReason::NotAllowed).await,
+    }
+}
+
+async fn handle_snapshot(ctx: &HandlerCtx, cmd: &CmdPayload) {
+    let action = "settings_snapshot";
+    match build_snapshot(ctx).await {
+        Ok(snapshot) => {
+            accept(ctx, action, None, None).await;
+            send_payload(ctx, StreamPayload::SettingsSnapshot(Box::new(snapshot))).await;
+            command_ack(ctx, cmd, true, None).await;
+        }
+        Err(e) => {
+            tracing::debug!(event = "remote_settings_snapshot_failed", error = %e);
+            reject(ctx, action, None, RejectReason::Malformed).await;
+            command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
+        }
+    }
+}
+
+const ENGINES: [&str; 2] = ["claude", "codex"];
+
+async fn handle_set_default_engine(ctx: &HandlerCtx, cmd: &CmdPayload) {
+    let action = "settings_set_default_engine";
+    let engine = cmd.engine.as_deref().unwrap_or("").trim();
+    if !ENGINES.contains(&engine) {
+        reject(ctx, action, None, RejectReason::Malformed).await;
+        command_ack(ctx, cmd, false, Some("invalid_engine")).await;
+        return;
+    }
+    match crate::commands::settings::set_setting(&ctx.db, "default_engine", engine).await {
+        Ok(()) => {
+            crate::remote::live_lists::emit_setting_changed(&ctx.app, "default_engine");
+            accept(ctx, action, None, None).await;
+            command_ack(ctx, cmd, true, None).await;
+        }
+        Err(e) => {
+            tracing::debug!(event = "remote_set_default_engine_failed", error = %e);
+            reject(ctx, action, None, RejectReason::Malformed).await;
+            command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
+        }
+    }
+}
+
+fn is_model_id(v: &str) -> bool {
+    v.len() <= 64 && v.chars().all(|c| c.is_ascii_alphanumeric() || "._-[]:/".contains(c))
+}
+
+async fn handle_set_engine_model(ctx: &HandlerCtx, cmd: &CmdPayload) {
+    let action = "settings_set_engine_model";
+    let engine = cmd.engine.as_deref().unwrap_or("").trim();
+    if !ENGINES.contains(&engine) {
+        reject(ctx, action, None, RejectReason::Malformed).await;
+        command_ack(ctx, cmd, false, Some("invalid_engine")).await;
+        return;
+    }
+    let model = cmd.model.as_deref().unwrap_or("").trim();
+    if !model.is_empty() && !is_model_id(model) {
+        reject(ctx, action, None, RejectReason::Malformed).await;
+        command_ack(ctx, cmd, false, Some("model_rejected")).await;
+        return;
+    }
+    let key = if engine == "codex" { "codex_model" } else { "claude_model" };
+    match crate::commands::settings::set_setting(&ctx.db, key, model).await {
+        Ok(()) => {
+            crate::remote::live_lists::emit_setting_changed(&ctx.app, key);
+            accept(ctx, action, None, None).await;
+            command_ack(ctx, cmd, true, None).await;
+        }
+        Err(e) => {
+            tracing::debug!(event = "remote_set_engine_model_failed", error = %e);
+            reject(ctx, action, None, RejectReason::Malformed).await;
+            command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
+        }
+    }
+}
+
+async fn handle_set_default_claude_account(ctx: &HandlerCtx, cmd: &CmdPayload) {
+    let action = "settings_set_default_claude_account";
+    let Some(account_id) = cmd.item_id.as_deref().filter(|s| !s.trim().is_empty()) else {
+        reject(ctx, action, None, RejectReason::Malformed).await;
+        command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
+        return;
+    };
+    match crate::commands::claude_accounts::set_default_claude_account_inner(
+        &ctx.db,
+        account_id,
+    )
+    .await
+    {
+        Ok(()) => {
+            crate::remote::live_lists::emit_runs_changed(&ctx.app);
+            accept(ctx, action, None, None).await;
+            command_ack(ctx, cmd, true, None).await;
+        }
+        Err(e) => {
+            tracing::debug!(event = "remote_set_default_claude_account_failed", error = %e);
+            let code = if e.contains("not found") || e.contains("no rows") {
+                "not_found"
+            } else {
+                RejectReason::Malformed.as_str()
+            };
+            reject(ctx, action, None, RejectReason::Malformed).await;
+            command_ack(ctx, cmd, false, Some(code)).await;
+        }
+    }
+}
+
+async fn handle_set_claude_auto_balance(ctx: &HandlerCtx, cmd: &CmdPayload) {
+    let action = "settings_set_claude_auto_balance";
+    let Some(enabled) = cmd.enabled else {
+        reject(ctx, action, None, RejectReason::Malformed).await;
+        command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
+        return;
+    };
+    let value = if enabled { "true" } else { "false" };
+    match crate::commands::settings::set_setting(&ctx.db, "claude_auto_balance", value).await {
+        Ok(()) => {
+            crate::remote::live_lists::emit_setting_changed(&ctx.app, "claude_auto_balance");
+            accept(ctx, action, None, None).await;
+            command_ack(ctx, cmd, true, None).await;
+        }
+        Err(e) => {
+            tracing::debug!(event = "remote_set_claude_auto_balance_failed", error = %e);
+            reject(ctx, action, None, RejectReason::Malformed).await;
+            command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
+        }
+    }
+}
+
+// ---- Tests ------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_actions_in_the_const() {
+        for a in ACTIONS {
+            assert!(is_action(a), "{a} must be in ACTIONS");
+        }
+    }
+
+    #[test]
+    fn permitted_requires_data_and_multi_run() {
+        for a in ACTIONS {
+            assert!(!permitted(a, false, true), "{a}: data=false must deny");
+            assert!(!permitted(a, true, false), "{a}: multi_run=false must deny");
+            assert!(!permitted(a, false, false), "{a}: both false must deny");
+            assert!(permitted(a, true, true), "{a}: both true must pass");
+        }
+        // Non-settings-mirror actions are always permitted.
+        assert!(permitted("start_run", false, false));
+        assert!(permitted("list_runs", false, false));
+    }
+
+    #[test]
+    fn snapshot_contains_no_secret_field_names() {
+        // Serialize a bare snapshot and check that none of the forbidden key
+        // names appear anywhere in the JSON.
+        let snap = SettingsSnapshot {
+            github_accounts: vec![AccountInfo {
+                id: "g1".into(),
+                label: "GitHub".into(),
+                detail: Some("user".into()),
+                is_default: false,
+            }],
+            gitlab_accounts: vec![],
+            aws_accounts: vec![],
+            azure_accounts: vec![],
+            google_accounts: vec![],
+            claude_accounts: vec![ClaudeAccountInfo {
+                id: "c1".into(),
+                label: "Claude".into(),
+                is_default: true,
+                usage_pct: Some(42.0),
+            }],
+            claude_auto_balance: true,
+            default_engine: "claude".into(),
+            claude_model: "claude-sonnet-5-5".into(),
+            codex_model: "".into(),
+            backup: CountSummary { count: 2 },
+            inbox: CountSummary { count: 0 },
+            slack_customers: CountSummary { count: 1 },
+        };
+        let json = serde_json::to_string(&snap).unwrap();
+        // None of the secret-adjacent field names should appear.
+        for forbidden in [
+            "token",
+            "secret",
+            "pat",
+            "refresh",
+            "access_key",
+            "config_dir",
+            "auth_method",
+            "api_provider",
+            "keychain",
+            "password",
+            "credential",
+            "private_key",
+        ] {
+            assert!(
+                !json.to_lowercase().contains(forbidden),
+                "snapshot JSON must not contain '{forbidden}'"
+            );
+        }
+    }
+
+    #[test]
+    fn engine_validation() {
+        // is_model_id: empty allowed (engine default), valid characters pass.
+        assert!(is_model_id(""), "empty = engine default");
+        assert!(is_model_id("claude-sonnet-5-5"));
+        assert!(is_model_id("gpt-5-codex"));
+        // Reject shell-special characters (space, semicolon, ampersand, etc.).
+        assert!(!is_model_id("model;rm -rf"));
+        assert!(!is_model_id("model&evil"));
+        assert!(!is_model_id(&"x".repeat(65)));
+    }
+
+    #[test]
+    fn snapshot_wire_round_trip() {
+        let original = SettingsSnapshot {
+            github_accounts: vec![],
+            gitlab_accounts: vec![],
+            aws_accounts: vec![AccountInfo {
+                id: "a1".into(),
+                label: "prod".into(),
+                detail: None,
+                is_default: false,
+            }],
+            azure_accounts: vec![],
+            google_accounts: vec![AccountInfo {
+                id: "go1".into(),
+                label: "Work".into(),
+                detail: Some("work@example.com".into()),
+                is_default: true,
+            }],
+            claude_accounts: vec![],
+            claude_auto_balance: false,
+            default_engine: "codex".into(),
+            claude_model: "".into(),
+            codex_model: "gpt-5-codex".into(),
+            backup: CountSummary { count: 0 },
+            inbox: CountSummary { count: 3 },
+            slack_customers: CountSummary { count: 7 },
+        };
+        let json = serde_json::to_string(&original).unwrap();
+        let decoded: SettingsSnapshot = serde_json::from_str(&json).unwrap();
+        assert_eq!(original, decoded);
+    }
+}

@@ -449,6 +449,8 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         || !crate::remote::mcp_admin::permitted(action, ctx.data, ctx.multi_run)
         // File-tree mutations: data + multi_run (same gate as project admin).
         || (is_file_ops_action(action) && (!ctx.data || !ctx.multi_run))
+        // Settings mirror: data + multi_run (host-wide, not run-scoped).
+        || !crate::remote::settings_mirror::permitted(action, ctx.data, ctx.multi_run)
     {
         reject(ctx, action, None, RejectReason::NotAllowed).await;
         command_ack(ctx, &cmd, false, Some(RejectReason::NotAllowed.as_str())).await;
@@ -549,7 +551,8 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         || crate::remote::library::is_action(action)
         || crate::remote::app_settings::is_action(action)
         || crate::remote::mcp_admin::is_action(action)
-        || crate::remote::command::is_link_action(action);
+        || crate::remote::command::is_link_action(action)
+        || crate::remote::settings_mirror::is_action(action);
     let _sync = if writes_synced {
         match crate::sync_freeze::shared().await {
             Ok(g) => Some(g),
@@ -628,6 +631,10 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
     }
     if crate::remote::mcp_admin::is_action(action) {
         crate::remote::mcp_admin::handle(ctx, &cmd).await;
+        return;
+    }
+    if crate::remote::settings_mirror::is_action(action) {
+        crate::remote::settings_mirror::handle(ctx, &cmd).await;
         return;
     }
     // Gated per target (`link_kind`) inside, once the payload is parsed.

@@ -421,6 +421,10 @@ pub enum StreamPayload {
     /// run defaults, AI & translation, usage & budget), key → stored value.
     /// Never a path, argument, account or secret.
     AppSettings { settings: std::collections::BTreeMap<String, String> },
+    /// Account lists + run-default settings for the web Settings screen
+    /// ([`FEATURE_SETTINGS_MIRROR`]). Contains labels / counts only — no
+    /// tokens, PATs or secrets of any kind.
+    SettingsSnapshot(Box<crate::remote::settings_mirror::SettingsSnapshot>),
     /// The devices that receive this Host's notifications (Web Push), as the
     /// desktop's Devices list shows them — never an endpoint or its keys.
     Devices { devices: Vec<PushDeviceWire> },
@@ -1906,7 +1910,7 @@ pub const FEATURE_RUN_FETCH: &str = "run_fetch";
 /// Skills & Rules library, the MCP servers, the Dashboard's worker tree,
 /// a run's whole-session prompt index (with forward history pages) and
 /// Settings-driven runs (model pin only).
-pub const HOST_FEATURES: [&str; 47] = [
+pub const HOST_FEATURES: [&str; 48] = [
     "data",
     "inbox",
     "remember",
@@ -1954,6 +1958,7 @@ pub const HOST_FEATURES: [&str; 47] = [
     FEATURE_PRE_START_ENGINE,
     FEATURE_FILE_GIT_STATUS,
     FEATURE_FILE_OPS,
+    FEATURE_SETTINGS_MIRROR,
 ];
 
 /// What this Host advertises when the Controller may switch the engine of a
@@ -1975,6 +1980,12 @@ pub const FEATURE_FILE_GIT_STATUS: &str = "file_git_status";
 /// `fs_rename` and `fs_delete` commands (confined to the project directory,
 /// with audit and rate-limiting).
 pub const FEATURE_FILE_OPS: &str = "file_ops";
+
+/// What this Host advertises when it serves `settings_snapshot` (read-only)
+/// and the four write actions: `settings_set_default_engine`,
+/// `settings_set_engine_model`, `settings_set_default_claude_account`,
+/// `settings_set_claude_auto_balance`.
+pub const FEATURE_SETTINGS_MIRROR: &str = "settings_mirror";
 
 /// What this Host advertises (under the client's `data` flag) when it serves
 /// the Skills and Rules screens: the library of both kinds, a skill's extra
@@ -2638,7 +2649,8 @@ mod tests {
                 "settings_driven_runs",
                 "pre_start_engine",
                 "file_git_status",
-                "file_ops"
+                "file_ops",
+                "settings_mirror"
             ])
         );
     }
