@@ -19,7 +19,7 @@
  */
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowUpDown, Cpu, FilePen, FileText, GitPullRequest, MessageSquare, Network, RotateCcw, Search, SquareTerminal, Trash2 } from 'lucide-vue-next'
+import { ArrowUpDown, Cpu, FilePen, GitPullRequest, MessageSquare, Network, RotateCcw, SquareTerminal, Trash2 } from 'lucide-vue-next'
 import { Button, DropdownItem, DropdownSeparator, Modal } from '@/components/ui'
 import RunHeader from '@/components/run/RunHeader.vue'
 import RunHistoryRail from '@/components/run/RunHistoryRail.vue'
@@ -102,6 +102,7 @@ import { createWorkerSource } from '../sources/workers'
 import { useSurfaceRouter } from '../surfaceRouter'
 import { MAX_ATTACHMENT_BYTES, MAX_UPLOAD_BYTES, useWebComposer } from '../useWebComposer'
 import WebFileViewer from '../WebFileViewer.vue'
+import WebFileTree from './WebFileTree.vue'
 import WebTodoCaptureModal from '../WebTodoCaptureModal.vue'
 import WebWorkerSidePanel from './WebWorkerSidePanel.vue'
 import WebSessionMenu from '../WebSessionMenu.vue'
@@ -292,16 +293,17 @@ const runFetch = useRunFetch(session, rail.api, {
 })
 const anyWaiting = computed(() => waitingCount.value > 0)
 
-// Files tab: the project's files as the Host lists them.
-const fileFilter = ref('')
-const shownFiles = computed(() => {
-  const q = fileFilter.value.trim().toLowerCase()
-  const all = source.projectFiles.value
-  return (q ? all.filter((p) => p.toLowerCase().includes(q)) : all).slice(0, 500)
-})
+// Files tab: the project's files as the Host lists them (flat → tree in WebFileTree).
+const filesReloading = ref(false)
 watch(leftTab, (tab) => {
   if (tab === 'files') source.requestFiles()
 })
+async function reloadFiles() {
+  filesReloading.value = true
+  source.requestFiles()
+  // The Host replies asynchronously; unset the spinner after a short grace period.
+  setTimeout(() => { filesReloading.value = false }, 1200)
+}
 
 // ── conversation ─────────────────────────────────────────────────────────────
 const title = computed(() => {
@@ -1404,32 +1406,17 @@ function newSession(): void {
           </template>
           <template #files>
             <div v-show="leftTab === 'files'" class="flex min-h-0 flex-1 flex-col">
-              <label class="m-2.5 flex h-8 items-center gap-2 rounded-md border border-border bg-background px-2.5 text-xs focus-within:ring-1 focus-within:ring-ring">
-                <Search class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-                <input
-                  v-model="fileFilter"
-                  type="search"
-                  class="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground"
-                  :placeholder="t('remoteRun.files.filter')"
-                  :aria-label="t('remoteRun.files.filterLabel')"
-                />
-              </label>
               <p v-if="!runId" class="px-4 py-6 text-center text-xs text-muted-foreground">{{ t('remoteRun.files.noRun') }}</p>
-              <p v-else-if="!shownFiles.length" class="px-4 py-6 text-center text-xs text-muted-foreground">{{ t('remoteRun.files.empty') }}</p>
-              <ul v-else class="min-h-0 flex-1 overflow-auto pb-2 text-xs">
-                <li v-for="path in shownFiles" :key="path">
-                  <button
-                    type="button"
-                    class="flex w-full min-w-0 items-center gap-2 px-3 py-1 text-left font-mono hover:bg-accent/40 disabled:cursor-default"
-                    :disabled="!has('file_read')"
-                    :title="path"
-                    @click="openFile(path)"
-                  >
-                    <FileText class="h-3.5 w-3.5 shrink-0 opacity-60" :stroke-width="1.75" />
-                    <span class="truncate">{{ path }}</span>
-                  </button>
-                </li>
-              </ul>
+              <WebFileTree
+                v-else
+                :paths="source.projectFiles.value as string[]"
+                :active-path="viewer?.path ?? null"
+                :title="t('run.files')"
+                :can-open-file="has('file_read')"
+                :reloading="filesReloading"
+                @open-file="openFile"
+                @reload="reloadFiles"
+              />
             </div>
           </template>
         </RunHistoryRail>
