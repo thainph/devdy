@@ -14,6 +14,14 @@ async function openInbox(page: Page): Promise<void> {
   await expect(page.getByText('Add pagination to the orders API').first()).toBeVisible()
 }
 
+/** Same as openInbox but with the phone-tests fixture (includes respond_permission replies). */
+async function openInboxPhoneTests(page: Page): Promise<void> {
+  await prepare(page, { token: true })
+  await page.goto('/controller.html?fixture=phone-tests')
+  await expect(page.getByText('npm test -- --watch=false').first()).toBeVisible()
+  await expect(page.getByText('Add pagination to the orders API').first()).toBeVisible()
+}
+
 for (const [name, viewport] of Object.entries(VIEWPORTS)) {
   test.describe(`phone layout @ ${name}`, () => {
     test.use({ viewport })
@@ -61,7 +69,7 @@ for (const [name, viewport] of Object.entries(VIEWPORTS)) {
     })
 
     test('running session: input is locked', async ({ page }) => {
-      await openInbox(page)
+      await openInboxPhoneTests(page)
       await page.getByText('Fix the login redirect').first().click()
       await expect(page.getByText('I found the problem').first()).toBeVisible()
       // Dismiss the pending permission so the composer becomes visible
@@ -71,7 +79,7 @@ for (const [name, viewport] of Object.entries(VIEWPORTS)) {
     })
 
     test('stop button: single tap arms', async ({ page }) => {
-      await openInbox(page)
+      await openInboxPhoneTests(page)
       await page.getByText('Fix the login redirect').first().click()
       await expect(page.getByText('I found the problem').first()).toBeVisible()
       // Dismiss the pending permission so the composer becomes visible
@@ -85,7 +93,7 @@ for (const [name, viewport] of Object.entries(VIEWPORTS)) {
     })
 
     test('toolbar has attach/capture/expand buttons', async ({ page }) => {
-      await openInbox(page)
+      await openInboxPhoneTests(page)
       await page.getByText('Fix the login redirect').first().click()
       await expect(page.getByText('I found the problem').first()).toBeVisible()
       // Dismiss the pending permission so the composer becomes visible

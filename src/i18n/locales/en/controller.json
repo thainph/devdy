@@ -96,7 +96,14 @@
     "headerDetails": "Session details",
     "headerRetry": "Try now",
     "headerPendingElsewhereView": "View",
-    "headerAttentionStop": "Stop"
+    "headerAttentionStop": "Stop",
+    "pendingApproval": "Awaiting your approval",
+    "ctxLabel": "ctx",
+    "quotaFiveHour": "5-hour quota",
+    "quotaWeek": "7-day quota",
+    "quotaOpenFull": "Full details",
+    "attentionCount": "{count} issue | {count} issues",
+    "decodeErrors": "{count} decode error | {count} decode errors"
   },
   "strip": {
     "toggleDetails": "Toggle connection details",

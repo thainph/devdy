@@ -43,23 +43,23 @@ function toneColor(tone: 'ok' | 'warn' | 'hot'): string {
 // ── Quota ─────────────────────────────────────────────────────────────────────
 
 const accounts = computed(() => quota?.accounts.value ?? [])
-const mainAccount = computed(() => accounts.value.find((a) => a.five) ?? accounts.value[0] ?? null)
+// Prefer the account that is active for this run; fall back to first with 5h data, then any account.
+const mainAccount = computed(
+  () => accounts.value.find((a) => a.active) ?? accounts.value.find((a) => a.five) ?? accounts.value[0] ?? null,
+)
 
 const q5pct = computed(() => mainAccount.value?.five?.percent ?? null)
 const q5tone = computed(() => (q5pct.value !== null ? phoneContextTone(q5pct.value) : 'ok'))
 
-// 7-day window uses the account's `.seven` property (if present, following QuotaAccountView shape).
-// Fall back to q5pct if seven is unavailable.
-const q7pct = computed((): number | null => {
-  const a = mainAccount.value as (typeof mainAccount.value & { seven?: { percent: number } | null }) | null
-  return a?.seven?.percent ?? null
-})
+// 7-day window — QuotaAccountView.week (rolling week), not .seven.
+const q7pct = computed((): number | null => mainAccount.value?.week?.percent ?? null)
 const q7tone = computed(() => (q7pct.value !== null ? phoneContextTone(q7pct.value) : 'ok'))
 
 // ── Connection ────────────────────────────────────────────────────────────────
 
 const connStatus = computed(() => conn?.status.value ?? 'disconnected')
-const isConnected = computed(() => connStatus.value === 'connected')
+// A connected status alone is not enough — the Host must also be live (handshake complete).
+const isConnected = computed(() => connStatus.value === 'connected' && (conn?.live.value ?? false))
 const statusLabel = computed(() => {
   switch (connStatus.value) {
     case 'joining': return t('controller.session.joining')
@@ -114,7 +114,7 @@ const statusLabel = computed(() => {
       <!-- Quota 5h -->
       <div v-if="q5pct !== null" class="space-y-1.5">
         <div class="flex items-baseline justify-between text-xs">
-          <span class="font-semibold text-foreground">Quota 5 h</span>
+          <span class="font-semibold text-foreground">{{ t('controller.session.quotaFiveHour') }}</span>
           <span
             class="tabular-nums font-semibold text-sm"
             :class="q5tone === 'hot' ? 'text-destructive' : q5tone === 'warn' ? 'text-warning' : 'text-foreground'"
@@ -131,7 +131,7 @@ const statusLabel = computed(() => {
       <!-- Quota 7d -->
       <div v-if="q7pct !== null" class="space-y-1.5">
         <div class="flex items-baseline justify-between text-xs">
-          <span class="font-semibold text-foreground">Quota 7 d</span>
+          <span class="font-semibold text-foreground">{{ t('controller.session.quotaWeek') }}</span>
           <span
             class="tabular-nums font-semibold text-sm"
             :class="q7tone === 'hot' ? 'text-destructive' : q7tone === 'warn' ? 'text-warning' : 'text-foreground'"
@@ -144,6 +144,16 @@ const statusLabel = computed(() => {
           />
         </div>
       </div>
+
+      <!-- Open full quota details -->
+      <button
+        v-if="q5pct !== null || q7pct !== null"
+        type="button"
+        class="text-xs text-primary hover:underline cursor-pointer self-start"
+        @click="quota && (quota.sheetOpen.value = true); emit('close')"
+      >
+        {{ t('controller.session.quotaOpenFull') }}
+      </button>
 
       <!-- Workers row -->
       <button

@@ -96,7 +96,14 @@
     "headerDetails": "Chi tiết phiên",
     "headerRetry": "Thử lại",
     "headerPendingElsewhereView": "Xem",
-    "headerAttentionStop": "Dừng"
+    "headerAttentionStop": "Dừng",
+    "pendingApproval": "Đang chờ phê duyệt của bạn",
+    "ctxLabel": "ctx",
+    "quotaFiveHour": "Hạn mức 5 giờ",
+    "quotaWeek": "Hạn mức 7 ngày",
+    "quotaOpenFull": "Chi tiết đầy đủ",
+    "attentionCount": "{count} vấn đề | {count} vấn đề",
+    "decodeErrors": "{count} lỗi giải mã | {count} lỗi giải mã"
   },
   "strip": {
     "toggleDetails": "Hiện/ẩn thông tin kết nối",

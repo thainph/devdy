@@ -409,7 +409,6 @@ onUnmounted(() => {
       @clear-notice="emit('clearNotice')"
       @stop-attention="emit('stopAttention')"
       @open-conductor="workers.parentId.value ? workers.open(workers.parentId.value) : undefined"
-      @retry-connect="undefined"
     />
 
     <!-- Run action sheet for the ⋯ button -->

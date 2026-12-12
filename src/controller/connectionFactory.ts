@@ -21,6 +21,7 @@ export type ControllerConnectionLike = Pick<
   | 'closeRun'
   | 'connect'
   | 'close'
+  | 'nudge'
   | 'sendCommand'
   | 'submitOtp'
 >
