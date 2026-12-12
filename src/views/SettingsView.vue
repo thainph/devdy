@@ -1761,9 +1761,10 @@ watch(() => settings.value.language, (v) => {
                   <div class="flex items-center justify-between gap-2">
                     <div class="min-w-0">
                       <div class="text-sm font-medium truncate">{{ acc.label }}</div>
-                      <div class="text-meta text-muted-foreground truncate">
-                        <span v-if="acc.profile_name" class="font-mono">{{ acc.profile_name }}</span>
-                        <span> · {{ acc.region }}</span>
+                      <div class="text-meta text-muted-foreground break-words">
+                        <!-- Profile name only when it differs from the label (usually identical). -->
+                        <span v-if="acc.profile_name && acc.profile_name !== acc.label" class="font-mono">{{ acc.profile_name }} · </span>
+                        <span>{{ acc.region }}</span>
                         <span v-if="acc.account_id"> · {{ acc.account_id }}</span>
                       </div>
                     </div>
