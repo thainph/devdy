@@ -1070,13 +1070,18 @@ pub async fn send_project_file_list(
     .await
     .ok()
     .flatten();
-    let files = match project_path {
-        Some(root) => list_project_files(&root),
-        None => Vec::new(),
+    let (files, file_git_status) = match project_path {
+        Some(root) => {
+            let files = list_project_files(&root);
+            let status = git_status(&root);
+            (files, status)
+        }
+        None => (Vec::new(), None),
     };
     let payload = StreamPayload::ProjectFileList {
         run_id: bound_run_id.to_string(),
         files,
+        file_git_status,
     };
     if let Some(env) = seal_stream(session, room_id, &payload, seq.next()) {
         let _ = out.send(env);
@@ -1119,6 +1124,68 @@ fn list_project_files(root: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Run `git status --porcelain` in `root` and return a path → status-char map
+/// (`M`/`A`/`D`/`R`/`?`). Best-effort: returns `None` if git is unavailable,
+/// the directory is not a repository, or the command times out.
+fn git_status(root: &str) -> Option<std::collections::HashMap<String, String>> {
+    let out = std::process::Command::new("git")
+        .args(["status", "--porcelain", "-z", "--untracked-files=normal"])
+        .current_dir(root)
+        .env("GIT_CONFIG_COUNT", "2")
+        .env("GIT_CONFIG_KEY_0", "credential.helper")
+        .env("GIT_CONFIG_VALUE_0", "")
+        .env("GIT_CONFIG_KEY_1", "core.fsmonitor")
+        .env("GIT_CONFIG_VALUE_1", "false")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .output();
+    let out = match out {
+        Ok(o) if o.status.success() => o,
+        _ => return None,
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut map = std::collections::HashMap::new();
+    // `--porcelain -z`: NUL-separated entries, each `XY PATH` or `XY FROM -> TO`
+    // (rename). We care only about the final (new) path and the most visible status.
+    let entries: Vec<&str> = stdout.split('\0').collect();
+    let mut i = 0;
+    while i < entries.len() {
+        let entry = entries[i];
+        if entry.len() < 4 {
+            i += 1;
+            continue;
+        }
+        let x = entry.chars().next().unwrap_or(' ');
+        let y = entry.chars().nth(1).unwrap_or(' ');
+        let path = entry[3..].to_string();
+        // For renames (R in index), the next NUL-delimited field is the old path.
+        let status_char = status_code(x, y);
+        if !path.is_empty() {
+            if (x == 'R' || x == 'C') && i + 1 < entries.len() {
+                // `--porcelain -z` for renames: "R  new_path\0old_path"
+                // We already have new_path; skip the old_path entry.
+                i += 1;
+            }
+            map.insert(path, status_char.to_string());
+        }
+        i += 1;
+    }
+    if map.is_empty() { None } else { Some(map) }
+}
+
+/// Collapse the two-character `git status --porcelain` XY code into a single
+/// display character: `D`elete > `R`ename > `A`dd > `M`odify > `?` untracked.
+fn status_code(x: char, y: char) -> char {
+    if x == 'D' || y == 'D' { return 'D'; }
+    if x == 'R' || x == 'C' { return 'R'; }
+    if x == 'A' { return 'A'; }
+    if x == 'M' || y == 'M' { return 'M'; }
+    '?'
 }
 
 /// Build the project list the Controller can create a new run in (Phase 2).

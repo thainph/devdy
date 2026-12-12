@@ -346,6 +346,47 @@ export interface SavedPromptListKind {
   kind: 'saved_prompt_list'
   prompts: SavedPromptInfo[]
 }
+/** An account entry in a {@link SettingsSnapshotKind} (labels / id / default
+ * flag only — no tokens or secrets). */
+export interface SettingsAccountInfo {
+  id: string
+  label: string
+  detail?: string | null
+  is_default: boolean
+}
+
+/** A Claude account entry in a {@link SettingsSnapshotKind}. */
+export interface SettingsClaudeAccountInfo {
+  id: string
+  label: string
+  is_default: boolean
+  usage_pct?: number | null
+}
+
+/** A simple count summary in a {@link SettingsSnapshotKind}. */
+export interface SettingsCountSummary {
+  count: number
+}
+
+/** Account lists + run-default settings for the web Settings screen
+ * ({@link FEATURE_SETTINGS_MIRROR}). Labels / counts only — no tokens. */
+export interface SettingsSnapshotKind {
+  kind: 'settings_snapshot'
+  github_accounts: SettingsAccountInfo[]
+  gitlab_accounts: SettingsAccountInfo[]
+  aws_accounts: SettingsAccountInfo[]
+  azure_accounts: SettingsAccountInfo[]
+  google_accounts: SettingsAccountInfo[]
+  claude_accounts: SettingsClaudeAccountInfo[]
+  claude_auto_balance: boolean
+  default_engine: string
+  claude_model: string
+  codex_model: string
+  backup: SettingsCountSummary
+  inbox: SettingsCountSummary
+  slack_customers: SettingsCountSummary
+}
+
 /** The desktop settings this browser may edit ({@link FEATURE_APP_SETTINGS}),
  * key → stored value (run defaults, AI & translation, usage & budget). */
 export interface AppSettingsKind {
@@ -398,6 +439,9 @@ export interface ProjectFileListKind {
   kind: 'project_file_list'
   run_id: string
   files: string[]
+  /** Git working-tree status per path (`M`/`A`/`D`/`R`/`?`). Present only
+   * when the Host advertises `file_git_status`. Absent paths are unmodified. */
+  file_git_status?: Record<string, string>
 }
 /** One file a `read_project_file` asked for (host feature `file_read`),
  * matched by `request_id`. Exactly one of `content` / `data_base64` / `error`
@@ -696,6 +740,8 @@ export interface ProjectTogglesKind {
   skills: ToggleItem[]
   rules: ToggleItem[]
   builtin_devdy: BuiltinToggle
+  /** Absent from an older Host. */
+  builtin_google?: BuiltinToggle
   servers: ToggleItem[]
   github_accounts: ToggleItem[]
   gitlab_accounts: ToggleItem[]
@@ -1558,6 +1604,7 @@ export type StreamPayload =
   | LibraryGroupMembersKind
   | McpServersKind
   | McpTestResultKind
+  | SettingsSnapshotKind
 
 /**
  * Narrow a decoded stream payload. Returns `null` for anything with an
@@ -1767,6 +1814,9 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             kind: 'project_file_list',
             run_id: o.run_id,
             files: (o.files as unknown[]).map(String),
+            ...(o.file_git_status && typeof o.file_git_status === 'object' && !Array.isArray(o.file_git_status)
+              ? { file_git_status: o.file_git_status as Record<string, string> }
+              : {}),
           }
         : null
     case 'run_meta':
@@ -1815,6 +1865,8 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
       return parseMcpServers(o)
     case 'mcp_test_result':
       return parseMcpTestResult(o)
+    case 'settings_snapshot':
+      return parseSettingsSnapshot(o)
     case 'project_list':
       return Array.isArray(o.projects)
         ? { kind: 'project_list', projects: (o.projects as unknown[]).filter(isProjectInfo).map(projectRow) }
@@ -1944,6 +1996,7 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
           enabled: i.enabled,
         }))
       const b = (o.builtin_devdy ?? {}) as Record<string, unknown>
+      const bg = o.builtin_google && typeof o.builtin_google === 'object' ? o.builtin_google as Record<string, unknown> : null
       const defaultId = (v: unknown): string | undefined =>
         (Array.isArray(v) ? v : []).filter(isToggleItem).find((i) => (i as unknown as Record<string, unknown>).is_default === true)?.id
       const default_account_ids: DefaultAccountIds = {}
@@ -1958,6 +2011,7 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
         skills: items(o.skills),
         rules: items(o.rules),
         builtin_devdy: { enabled: b.enabled !== false, global: b.global !== false },
+        ...(bg ? { builtin_google: { enabled: bg.enabled !== false, global: bg.global !== false } } : {}),
         servers: items(o.servers),
         github_accounts: items(o.github_accounts),
         gitlab_accounts: items(o.gitlab_accounts),
@@ -2977,6 +3031,7 @@ export type CmdAction =
   | ProjectAdminAction
   | LibraryAction
   | McpAdminAction
+  | SettingsMirrorAction
 
 /** The MCP servers screen (host feature `mcp_admin`, needs FEATURE_DATA and
  * FEATURE_MULTI_RUN). */
@@ -2988,6 +3043,16 @@ export type McpAdminAction =
   | 'mcp_server_set_enabled'
   | 'mcp_builtin_set_enabled'
   | 'mcp_server_test'
+
+/** Account lists + run-default settings for the web Settings screen
+ * (host feature {@link FEATURE_SETTINGS_MIRROR}, needs FEATURE_DATA and
+ * FEATURE_MULTI_RUN). */
+export type SettingsMirrorAction =
+  | 'settings_snapshot'
+  | 'settings_set_default_engine'
+  | 'settings_set_engine_model'
+  | 'settings_set_default_claude_account'
+  | 'settings_set_claude_auto_balance'
 
 /** The desktop settings a browser may edit, the prompt library and the paired
  * devices (host feature {@link FEATURE_APP_SETTINGS}). */
@@ -3189,12 +3254,13 @@ export interface NotePatchWire {
   project_id?: string | null
 }
 
-/** `project_toggle_set` kinds; `builtin_mcp` is the app-wide `devdy` server. */
+/** `project_toggle_set` kinds; `builtin_mcp` / `builtin_mcp_google` are the app-wide built-in servers. */
 export type ToggleKind =
   | 'skill'
   | 'rule'
   | 'mcp'
   | 'builtin_mcp'
+  | 'builtin_mcp_google'
   | 'server'
   | 'github_account'
   | 'gitlab_account'
@@ -3336,6 +3402,17 @@ export const FEATURE_SETTINGS_DRIVEN_RUNS = 'settings_driven_runs'
  * Without this flag the engine segmented control stays disabled. */
 export const FEATURE_PRE_START_ENGINE = 'pre_start_engine'
 
+/** Host includes `file_git_status` in `project_file_list` responses. */
+export const FEATURE_FILE_GIT_STATUS = 'file_git_status'
+
+/** Host accepts `fs_create_file`, `fs_create_dir`, `fs_rename`, `fs_delete`. */
+export const FEATURE_FILE_OPS = 'file_ops'
+
+/** Host serves `settings_snapshot` and the four settings write actions
+ * (set_default_engine, set_engine_model, set_default_claude_account,
+ * set_claude_auto_balance). */
+export const FEATURE_SETTINGS_MIRROR = 'settings_mirror'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
@@ -3384,6 +3461,64 @@ export type HostFeature =
   | 'prompt_index'
   | 'settings_driven_runs'
   | 'pre_start_engine'
+  | 'file_git_status'
+  | 'file_ops'
+  | 'settings_mirror'
+
+function asAccountInfo(a: unknown): SettingsAccountInfo | null {
+  if (!a || typeof a !== 'object') return null
+  const r = a as Record<string, unknown>
+  if (typeof r.id !== 'string' || typeof r.label !== 'string') return null
+  return {
+    id: r.id,
+    label: r.label,
+    detail: typeof r.detail === 'string' ? r.detail : null,
+    is_default: r.is_default === true,
+  }
+}
+
+function asClaudeAccountInfo(a: unknown): SettingsClaudeAccountInfo | null {
+  if (!a || typeof a !== 'object') return null
+  const r = a as Record<string, unknown>
+  if (typeof r.id !== 'string' || typeof r.label !== 'string') return null
+  return {
+    id: r.id,
+    label: r.label,
+    is_default: r.is_default === true,
+    usage_pct: typeof r.usage_pct === 'number' ? r.usage_pct : null,
+  }
+}
+
+function asCountSummary(v: unknown): SettingsCountSummary {
+  if (!v || typeof v !== 'object') return { count: 0 }
+  const r = v as Record<string, unknown>
+  return { count: typeof r.count === 'number' ? r.count : 0 }
+}
+
+function parseSettingsSnapshot(o: Record<string, unknown>): SettingsSnapshotKind | null {
+  const accounts = (arr: unknown): SettingsAccountInfo[] =>
+    Array.isArray(arr) ? (arr as unknown[]).flatMap((a) => (asAccountInfo(a) ? [asAccountInfo(a)!] : [])) : []
+  const claudeAccounts = (arr: unknown): SettingsClaudeAccountInfo[] =>
+    Array.isArray(arr)
+      ? (arr as unknown[]).flatMap((a) => (asClaudeAccountInfo(a) ? [asClaudeAccountInfo(a)!] : []))
+      : []
+  return {
+    kind: 'settings_snapshot',
+    github_accounts: accounts(o.github_accounts),
+    gitlab_accounts: accounts(o.gitlab_accounts),
+    aws_accounts: accounts(o.aws_accounts),
+    azure_accounts: accounts(o.azure_accounts),
+    google_accounts: accounts(o.google_accounts),
+    claude_accounts: claudeAccounts(o.claude_accounts),
+    claude_auto_balance: o.claude_auto_balance === true,
+    default_engine: typeof o.default_engine === 'string' ? o.default_engine : 'claude',
+    claude_model: typeof o.claude_model === 'string' ? o.claude_model : '',
+    codex_model: typeof o.codex_model === 'string' ? o.codex_model : '',
+    backup: asCountSummary(o.backup),
+    inbox: asCountSummary(o.inbox),
+    slack_customers: asCountSummary(o.slack_customers),
+  }
+}
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -3742,7 +3877,7 @@ export function projectTogglesGetCmd(projectId: string): CmdPayload {
 }
 
 /** `project_toggle_set` — flip one switch; the Host pushes the real state back.
- * `itemId` is ignored for `builtin_mcp`. */
+ * `itemId` is ignored for built-in server toggles. */
 export function projectToggleSetCmd(
   projectId: string,
   toggleKind: ToggleKind,
@@ -3756,7 +3891,7 @@ export function projectToggleSetCmd(
     toggle_kind: toggleKind,
     enabled,
   }
-  if (itemId && toggleKind !== 'builtin_mcp') cmd.item_id = itemId
+  if (itemId && toggleKind !== 'builtin_mcp' && toggleKind !== 'builtin_mcp_google') cmd.item_id = itemId
   return cmd
 }
 
@@ -4506,4 +4641,31 @@ export function savedPromptsReorderCmd(ids: string[]): CmdPayload {
 /** `devices_list` — a {@link DevicesKind} frame. */
 export function devicesListCmd(): CmdPayload {
   return { kind: 'cmd', action: 'devices_list' }
+}
+
+// ---- Settings mirror commands ({@link FEATURE_SETTINGS_MIRROR}) -------------
+
+/** `settings_snapshot` — a {@link SettingsSnapshotKind} frame. */
+export function settingsSnapshotCmd(): CmdPayload {
+  return { kind: 'cmd', action: 'settings_snapshot' }
+}
+
+/** `settings_set_default_engine` — `claude` | `codex`. */
+export function settingsSetDefaultEngineCmd(engine: string): CmdPayload {
+  return { kind: 'cmd', action: 'settings_set_default_engine', engine }
+}
+
+/** `settings_set_engine_model` — `''` = engine default. */
+export function settingsSetEngineModelCmd(engine: string, model: string): CmdPayload {
+  return { kind: 'cmd', action: 'settings_set_engine_model', engine, model }
+}
+
+/** `settings_set_default_claude_account` — switches the global default. */
+export function settingsSetDefaultClaudeAccountCmd(accountId: string): CmdPayload {
+  return { kind: 'cmd', action: 'settings_set_default_claude_account', item_id: accountId }
+}
+
+/** `settings_set_claude_auto_balance` — enable / disable the balancer. */
+export function settingsSetClaudeAutoBalanceCmd(enabled: boolean): CmdPayload {
+  return { kind: 'cmd', action: 'settings_set_claude_auto_balance', enabled }
 }

@@ -24,6 +24,7 @@ pub mod bus;
 pub mod command;
 pub mod commands;
 pub mod data;
+pub mod file_ops;
 pub mod files;
 pub mod focus;
 pub mod forwarder;
@@ -53,6 +54,7 @@ pub mod run_menu;
 pub mod session;
 pub mod tool_result;
 pub mod uploads;
+pub mod settings_mirror;
 pub mod tool_perms;
 
 pub use bus::{RemoteBus, RemoteRunEvent};

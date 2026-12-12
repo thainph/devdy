@@ -19,9 +19,10 @@
  */
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowUpDown, Cpu, FilePen, FileText, GitPullRequest, MessageSquare, Network, RotateCcw, Search, SquareTerminal, Trash2 } from 'lucide-vue-next'
+import { ArrowUpDown, Cpu, FilePen, FileText, Github, Gitlab, GitPullRequest, MessageSquare, Network, RotateCcw, Search, SquareTerminal, Trash2 } from 'lucide-vue-next'
 import { Button, DropdownItem, DropdownSeparator, Modal } from '@/components/ui'
 import RunHeader from '@/components/run/RunHeader.vue'
+import RunAccountsMenu from '@/components/run/RunAccountsMenu.vue'
 import RunHistoryRail from '@/components/run/RunHistoryRail.vue'
 import RunTitlebar from '@/components/run/RunTitlebar.vue'
 import RunConversation from '@/components/run/RunConversation.vue'
@@ -89,7 +90,8 @@ import { formatTokensShort, mergeContextModel, resolveContextLimit, selectContex
 import { contextPercent, contextTone } from '@/lib/controllerSessionStatus'
 import { useConfirm } from '@/composables/useConfirm'
 import WebBudgetChip from '../WebBudgetChip.vue'
-import type { RunHistoryDensity } from '@/lib/runViewTypes'
+import type { RunAccountBadge, RunAwsChip, RunAzureChip, RunHistoryDensity, RunServerChip, RunServerTone } from '@/lib/runViewTypes'
+import { serverChipTitle } from '@/lib/projectCards'
 import type { PermissionRequest } from '@/lib/viewTypes'
 import type { StreamEntry } from '@/lib/streamEvents'
 import { FEATURE_PRE_START_ENGINE, handoffRunCmd, hostHas, listSavedPromptsCmd, runToolResultCmd, runUploadFileCmd } from '../../protocol'
@@ -355,6 +357,75 @@ function newLinkedNote(): void {
 function openLinked(kind: 'slack' | 'todos' | 'notes', id: string): void {
   router.openSurface(kind, { id })
 }
+/** Settings button: open the project's settings view on the web. */
+function openProjectSettings(): void {
+  if (!projectId.value) return
+  router.openSurface('projects', { settings: projectId.value })
+}
+
+// ── account / server chips for the RunHeader #accounts slot ─────────────────
+// Built from the ProjectLinksWire sent in the project_list frame; labels only,
+// no tokens, host names or regions (the wire never carries them).
+const webAccounts = computed<RunAccountBadge[]>(() => {
+  const links = project.value?.links
+  if (!links) return []
+  const badges: RunAccountBadge[] = []
+  if (links.github) {
+    const label = links.github.label ?? null
+    if (label) {
+      badges.push({
+        key: 'github',
+        icon: markRaw(Github),
+        tone: 'info',
+        username: label.startsWith('@') ? label : `@${label}`,
+        title: `GitHub account: ${label}`,
+        count: links.github.count,
+        tag: links.github.count > 1 ? `+${links.github.count - 1}` : undefined,
+      })
+    }
+  }
+  if (links.gitlab) {
+    const label = links.gitlab.label ?? null
+    if (label) {
+      badges.push({
+        key: 'gitlab',
+        icon: markRaw(Gitlab),
+        tone: 'warning',
+        username: label.startsWith('@') ? label : `@${label}`,
+        title: `GitLab account: ${label}`,
+        count: links.gitlab.count,
+        tag: links.gitlab.count > 1 ? `+${links.gitlab.count - 1}` : undefined,
+      })
+    }
+  }
+  return badges
+})
+const webServers = computed<RunServerChip[]>(() => {
+  const servers = project.value?.links?.servers ?? []
+  return servers.map((s) => {
+    const tone: RunServerTone = s.status === 'online' ? 'success' : s.status === 'offline' ? 'error' : 'neutral'
+    return { key: `${s.id}-${s.role}`, label: s.label, tone, title: serverChipTitle(s.role, s.status ?? null), host: '' }
+  })
+})
+const webServersTone = computed<RunServerTone>(() => {
+  const chips = webServers.value
+  if (chips.some((c) => c.tone === 'error')) return 'error'
+  return chips.length && chips.every((c) => c.tone === 'success') ? 'success' : 'neutral'
+})
+const webServersTitle = computed(() => webServers.value.map((c) => `${c.label} — ${c.title}`).join('\n'))
+const webAws = computed<RunAwsChip | null>(() => {
+  const a = project.value?.links?.aws
+  if (!a?.label) return null
+  return { label: a.label, region: '', title: `AWS: ${a.label}`, count: a.count, tag: a.count > 1 ? `+${a.count - 1}` : undefined }
+})
+const webAzure = computed<RunAzureChip | null>(() => {
+  const a = project.value?.links?.azure
+  if (!a?.label) return null
+  return { label: a.label, subscription: '', title: `Azure: ${a.label}`, count: a.count, tag: a.count > 1 ? `+${a.count - 1}` : undefined }
+})
+const webHasAccounts = computed(
+  () => webAccounts.value.length > 0 || webServers.value.length > 0 || !!webAws.value || !!webAzure.value,
+)
 
 // The store's own (shallow-reactive) array: StreamLog follows it as it grows.
 // Taken over in the pre-render flush rather than read through: a run switch
@@ -1232,12 +1303,24 @@ function newSession(): void {
     <RunHeader
       :project-name="projectName"
       :can-open-in="false"
-      :show-settings="false"
+      :show-settings="!!projectId"
+      :has-accounts="webHasAccounts"
       :focus-mode="uiLayout.focusMode"
       @toggle-focus="uiLayout.toggleFocus()"
+      @settings="openProjectSettings"
     >
       <template #leading>
         <ListPaneButtons v-if="!bodyNarrow && projectId" mode="show" />
+      </template>
+      <template v-if="webHasAccounts" #accounts>
+        <RunAccountsMenu
+          :accounts="webAccounts"
+          :servers="webServers"
+          :servers-tone="webServersTone"
+          :servers-title="webServersTitle"
+          :aws="webAws"
+          :azure="webAzure"
+        />
       </template>
       <template v-if="runId && (capture.canLink.value || issueTodo)" #linked>
         <!-- What this session is linked to (Slack threads only when there are

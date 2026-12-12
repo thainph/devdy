@@ -64,6 +64,8 @@ pub const NOTE_PATCH_KEYS: [&str; 3] = ["title", "content", "project_id"];
 
 /// The settings key behind the built-in `devdy` MCP switch (app-wide).
 const BUILTIN_DEVDY_KEY: &str = "mcp_builtin_devdy_enabled";
+/// The settings key behind the built-in `google` MCP switch (app-wide).
+const BUILTIN_GOOGLE_KEY: &str = "mcp_builtin_google_enabled";
 
 // ---- Pure validation ---------------------------------------------------------
 
@@ -240,6 +242,8 @@ pub enum ToggleKind {
     Mcp,
     /// The built-in `devdy` MCP server (an app-wide setting today).
     BuiltinMcp,
+    /// The built-in `google` MCP server (an app-wide setting).
+    BuiltinMcpGoogle,
     /// A VPS server.
     Server,
     GithubAccount,
@@ -255,6 +259,7 @@ impl ToggleKind {
             Some("rule") => Ok(ToggleKind::Rule),
             Some("mcp") => Ok(ToggleKind::Mcp),
             Some("builtin_mcp") => Ok(ToggleKind::BuiltinMcp),
+            Some("builtin_mcp_google") => Ok(ToggleKind::BuiltinMcpGoogle),
             Some("server") => Ok(ToggleKind::Server),
             Some("github_account") => Ok(ToggleKind::GithubAccount),
             Some("gitlab_account") => Ok(ToggleKind::GitlabAccount),
@@ -413,6 +418,10 @@ pub async fn project_toggles(db: &Db, project_id: &str) -> Result<StreamPayload,
             enabled: mcp::builtin_devdy_enabled(db).await,
             global: true,
         },
+        builtin_google: Some(BuiltinToggle {
+            enabled: mcp::builtin_mcp_globally_enabled(db, "google").await,
+            global: true,
+        }),
         servers,
         github_accounts: account_rows(db, "github_accounts", "project_github_accounts", "github_account_id", project_id).await?,
         gitlab_accounts: account_rows(db, "gitlab_accounts", "project_gitlab_accounts", "gitlab_account_id", project_id).await?,
@@ -813,6 +822,9 @@ async fn toggle_set(ctx: &HandlerCtx, cmd: &CmdPayload) -> DataResult {
         ToggleKind::BuiltinMcp => {
             settings::set_setting(db, BUILTIN_DEVDY_KEY, if enabled { "true" } else { "false" }).await
         }
+        ToggleKind::BuiltinMcpGoogle => {
+            settings::set_setting(db, BUILTIN_GOOGLE_KEY, if enabled { "true" } else { "false" }).await
+        }
         ToggleKind::Skill | ToggleKind::Rule | ToggleKind::Mcp => {
             let id = valid_id(cmd.item_id.as_deref())?;
             let table = match kind {
@@ -1100,6 +1112,7 @@ mod tests {
         assert_eq!(ToggleKind::parse(Some("rule")), Ok(ToggleKind::Rule));
         assert_eq!(ToggleKind::parse(Some("mcp")), Ok(ToggleKind::Mcp));
         assert_eq!(ToggleKind::parse(Some("builtin_mcp")), Ok(ToggleKind::BuiltinMcp));
+        assert_eq!(ToggleKind::parse(Some("builtin_mcp_google")), Ok(ToggleKind::BuiltinMcpGoogle));
         assert_eq!(ToggleKind::parse(Some("server")), Ok(ToggleKind::Server));
         assert_eq!(ToggleKind::parse(Some("github_account")), Ok(ToggleKind::GithubAccount));
         assert_eq!(ToggleKind::parse(Some("gitlab_account")), Ok(ToggleKind::GitlabAccount));
@@ -1283,9 +1296,9 @@ mod tests {
         let mut seen = std::collections::BTreeSet::new();
         keys(&v, &mut seen);
         let allowed = [
-            "kind", "project_id", "mcp_servers", "skills", "rules", "builtin_devdy", "id", "name",
-            "enabled", "global", "servers", "github_accounts", "gitlab_accounts", "aws_accounts",
-            "azure_accounts", "is_default",
+            "kind", "project_id", "mcp_servers", "skills", "rules", "builtin_devdy", "builtin_google",
+            "id", "name", "enabled", "global", "servers", "github_accounts", "gitlab_accounts",
+            "aws_accounts", "azure_accounts", "is_default",
         ];
         for k in &seen {
             assert!(allowed.contains(&k.as_str()), "unexpected field `{k}` in project_toggles");

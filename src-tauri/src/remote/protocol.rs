@@ -421,6 +421,10 @@ pub enum StreamPayload {
     /// run defaults, AI & translation, usage & budget), key → stored value.
     /// Never a path, argument, account or secret.
     AppSettings { settings: std::collections::BTreeMap<String, String> },
+    /// Account lists + run-default settings for the web Settings screen
+    /// ([`FEATURE_SETTINGS_MIRROR`]). Contains labels / counts only — no
+    /// tokens, PATs or secrets of any kind.
+    SettingsSnapshot(Box<crate::remote::settings_mirror::SettingsSnapshot>),
     /// The devices that receive this Host's notifications (Web Push), as the
     /// desktop's Devices list shows them — never an endpoint or its keys.
     Devices { devices: Vec<PushDeviceWire> },
@@ -448,7 +452,15 @@ pub enum StreamPayload {
     },
     /// A bounded listing of files under the bound run's project path (for
     /// @mention completion in the controller composer).
-    ProjectFileList { run_id: String, files: Vec<String> },
+    ProjectFileList {
+        run_id: String,
+        files: Vec<String>,
+        /// Git working-tree status per path (`M`/`A`/`D`/`R`/`?`). Present
+        /// only when the Host advertises [`FEATURE_FILE_GIT_STATUS`] and the
+        /// project is inside a git repository. Absent paths are unmodified.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file_git_status: Option<std::collections::HashMap<String, String>>,
+    },
     /// One file a `read_project_file` asked for (host feature `file_read`),
     /// matched to it by `request_id`. Exactly one of `content` (text),
     /// `data_base64` (image) or `error` (a short code) is set; a `binary` file
@@ -627,6 +639,9 @@ pub enum StreamPayload {
         skills: Vec<ToggleItem>,
         rules: Vec<ToggleItem>,
         builtin_devdy: BuiltinToggle,
+        /// Built-in `google` MCP server switch; absent from an older Host.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        builtin_google: Option<BuiltinToggle>,
         /// VPS servers (by label).
         #[serde(default)]
         servers: Vec<ToggleItem>,
@@ -1895,7 +1910,7 @@ pub const FEATURE_RUN_FETCH: &str = "run_fetch";
 /// Skills & Rules library, the MCP servers, the Dashboard's worker tree,
 /// a run's whole-session prompt index (with forward history pages) and
 /// Settings-driven runs (model pin only).
-pub const HOST_FEATURES: [&str; 45] = [
+pub const HOST_FEATURES: [&str; 48] = [
     "data",
     "inbox",
     "remember",
@@ -1941,6 +1956,9 @@ pub const HOST_FEATURES: [&str; 45] = [
     FEATURE_PROMPT_INDEX,
     FEATURE_SETTINGS_DRIVEN_RUNS,
     FEATURE_PRE_START_ENGINE,
+    FEATURE_FILE_GIT_STATUS,
+    FEATURE_FILE_OPS,
+    FEATURE_SETTINGS_MIRROR,
 ];
 
 /// What this Host advertises when the Controller may switch the engine of a
@@ -1953,6 +1971,21 @@ pub const FEATURE_PRE_START_ENGINE: &str = "pre_start_engine";
 /// only pin a model (`set_run_model_pin`), and `RunInfo` / `run_meta` carry
 /// `model` + `model_pin`.
 pub const FEATURE_SETTINGS_DRIVEN_RUNS: &str = "settings_driven_runs";
+
+/// What this Host advertises when `project_file_list` responses include a
+/// `file_git_status` map (`path → M|A|D|R|?`).
+pub const FEATURE_FILE_GIT_STATUS: &str = "file_git_status";
+
+/// What this Host advertises when it accepts `fs_create_file`, `fs_create_dir`,
+/// `fs_rename` and `fs_delete` commands (confined to the project directory,
+/// with audit and rate-limiting).
+pub const FEATURE_FILE_OPS: &str = "file_ops";
+
+/// What this Host advertises when it serves `settings_snapshot` (read-only)
+/// and the four write actions: `settings_set_default_engine`,
+/// `settings_set_engine_model`, `settings_set_default_claude_account`,
+/// `settings_set_claude_auto_balance`.
+pub const FEATURE_SETTINGS_MIRROR: &str = "settings_mirror";
 
 /// What this Host advertises (under the client's `data` flag) when it serves
 /// the Skills and Rules screens: the library of both kinds, a skill's extra
@@ -2512,6 +2545,13 @@ pub struct CmdPayload {
     /// values in it are write-only and hidden from `Debug`.
     #[serde(default)]
     pub mcp: Option<crate::remote::mcp_admin::McpCmdWire>,
+    // ---- File-tree mutations ([`FEATURE_FILE_OPS`]) ----
+    /// `fs_rename`: the existing relative path to rename/move.
+    #[serde(default)]
+    pub from: Option<String>,
+    /// `fs_rename`: the new relative path (parent must exist).
+    #[serde(default)]
+    pub to: Option<String>,
 }
 
 /// The E2E handshake exchange (spec §3). Ephemeral public keys are NOT secret,
@@ -2607,7 +2647,10 @@ mod tests {
                 "run_metrics",
                 "prompt_index",
                 "settings_driven_runs",
-                "pre_start_engine"
+                "pre_start_engine",
+                "file_git_status",
+                "file_ops",
+                "settings_mirror"
             ])
         );
     }
