@@ -13,7 +13,7 @@
 // so the decrease check never fires for them.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { transition } from '../followScroll.ts'
+import { transition, isUserScrollUp } from '../followScroll.ts'
 
 // ── send ──────────────────────────────────────────────────────────────────────
 
@@ -63,6 +63,69 @@ test('round-trip: send → user-scroll-up → latest-click → switch-run', () =
   s = transition(s, 'user-scroll-up'); assert.equal(s, 'off')
   s = transition(s, 'latest-click');   assert.equal(s, 'following')
   s = transition(s, 'switch-run');     assert.equal(s, 'off')
+})
+
+// ── isUserScrollUp ────────────────────────────────────────────────────────────
+// Helper: build a ScrollMetrics object from named parts.
+// dist = scrollHeight - scrollTop - clientHeight (distance to the bottom).
+// "at bottom" means dist = 0 (scrollTop = scrollHeight - clientHeight).
+
+test('isUserScrollUp: composer shrinks while at bottom → false (the main bug)', () => {
+  // Before send: at bottom. dist = 600 - 500 - 100 = 0.
+  const prev = { scrollTop: 500, scrollHeight: 600, clientHeight: 100 }
+  // Composer textarea cleared → clientHeight of scroll container grows by 50.
+  // Browser clamps scrollTop: max = scrollHeight - clientHeight = 600 - 150 = 450.
+  // dist = 600 - 450 - 150 = 0 (unchanged).
+  const next = { scrollTop: 450, scrollHeight: 600, clientHeight: 150 }
+  assert.equal(isUserScrollUp(prev, next), false)
+})
+
+test('isUserScrollUp: content grows while following (baseline already at new bottom) → false', () => {
+  // scrollToBottom() updated lastMetrics to the new bottom after content grew.
+  // The scroll check then sees the same-bottom metrics.
+  const prev = { scrollTop: 600, scrollHeight: 700, clientHeight: 100 } // dist = 0
+  const next = { scrollTop: 600, scrollHeight: 700, clientHeight: 100 } // dist = 0
+  assert.equal(isUserScrollUp(prev, next), false)
+})
+
+test('isUserScrollUp: user drags scrollbar up 30 px → true', () => {
+  const prev = { scrollTop: 500, scrollHeight: 600, clientHeight: 100 } // dist = 0
+  const next = { scrollTop: 470, scrollHeight: 600, clientHeight: 100 } // dist = 30
+  assert.equal(isUserScrollUp(prev, next), true)
+})
+
+test('isUserScrollUp: content collapses (scrollHeight shrinks, scrollTop clamped) → false', () => {
+  // A card closes: scrollHeight drops from 600 to 400.
+  // Browser clamps scrollTop to max = 400 - 100 = 300. dist = 0.
+  const prev = { scrollTop: 500, scrollHeight: 600, clientHeight: 100 } // dist = 0
+  const next = { scrollTop: 300, scrollHeight: 400, clientHeight: 100 } // dist = 0
+  assert.equal(isUserScrollUp(prev, next), false)
+})
+
+test('isUserScrollUp: window/pane shrinks (clientHeight decreases) while at bottom → false', () => {
+  // clientHeight shrinks from 100 to 50 (viewport got smaller).
+  // scrollTop doesn't decrease (max scrollTop increased), so condition 1 fails.
+  const prev = { scrollTop: 500, scrollHeight: 600, clientHeight: 100 } // dist = 0
+  const next = { scrollTop: 500, scrollHeight: 600, clientHeight: 50 }  // dist = 50
+  assert.equal(isUserScrollUp(prev, next), false)
+})
+
+test('isUserScrollUp: tiny scroll noise (≤ 2 px distance change) → false', () => {
+  const prev = { scrollTop: 500, scrollHeight: 601, clientHeight: 100 } // dist = 1
+  const next = { scrollTop: 499, scrollHeight: 601, clientHeight: 100 } // dist = 2 → Δ=1
+  assert.equal(isUserScrollUp(prev, next), false)
+})
+
+test('isUserScrollUp: exactly at threshold boundary (Δdist = 2 px) → false', () => {
+  const prev = { scrollTop: 500, scrollHeight: 600, clientHeight: 100 } // dist = 0
+  const next = { scrollTop: 498, scrollHeight: 600, clientHeight: 100 } // dist = 2 → Δ=2
+  assert.equal(isUserScrollUp(prev, next), false)
+})
+
+test('isUserScrollUp: just above threshold (Δdist = 3 px) → true', () => {
+  const prev = { scrollTop: 500, scrollHeight: 600, clientHeight: 100 } // dist = 0
+  const next = { scrollTop: 497, scrollHeight: 600, clientHeight: 100 } // dist = 3 → Δ=3
+  assert.equal(isUserScrollUp(prev, next), true)
 })
 
 // ── no run-ended event ────────────────────────────────────────────────────────

@@ -11,6 +11,30 @@
 
 export type FollowState = 'off' | 'following'
 
+export type ScrollMetrics = {
+  scrollTop: number
+  scrollHeight: number
+  clientHeight: number
+}
+
+/**
+ * Returns true when the change in scroll position indicates the user
+ * intentionally scrolled up — both scrollTop decreased AND the distance to
+ * the bottom grew by more than 2 px.
+ *
+ * The two-condition guard prevents false positives:
+ *   • Composer shrinks: browser clamps scrollTop down (scrollTop decreases)
+ *     but clientHeight grows by the same amount, so distance stays ≈ 0.
+ *   • Content grows without a programmatic scroll: scrollTop stays the same
+ *     (first condition fails), so this never fires.
+ *   • Window / pane resize: scrollTop doesn't decrease, so this never fires.
+ */
+export function isUserScrollUp(prev: ScrollMetrics, next: ScrollMetrics): boolean {
+  const prevDist = prev.scrollHeight - prev.scrollTop - prev.clientHeight
+  const nextDist = next.scrollHeight - next.scrollTop - next.clientHeight
+  return next.scrollTop < prev.scrollTop && nextDist > prevDist + 2
+}
+
 export type FollowEvent =
   /** User sent a message (Enter / send button). */
   | 'send'

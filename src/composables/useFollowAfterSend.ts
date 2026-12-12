@@ -17,20 +17,28 @@
 //     • wheel: deltaY < 0 fires immediately, before scrollTop moves.
 //     • touchmove: downward finger movement (content moves up) fires before
 //       the browser scrolls.
-//     • scroll event fallback: compare scrollTop to its last-known value inside
-//       a rAF (one layout read per frame, not per event). If scrollTop DECREASED
-//       while scrollHeight did NOT shrink, the user scrolled up. This covers
-//       scrollbar drag and keyboard (PageUp / ArrowUp / Home / etc.) without
-//       needing a keydown listener that depends on focus heuristics.
+//     • scroll event fallback: read layout once per rAF (not per event).
+//       Dispatches 'user-scroll-up' only when BOTH conditions hold:
+//         (1) scrollTop decreased since the last baseline, AND
+//         (2) the distance to the bottom (scrollHeight − scrollTop − clientHeight)
+//             grew by more than 2 px.
+//       The two-condition guard prevents false positives:
+//         • Composer shrink: scrollTop is clamped down but clientHeight grows by
+//           the same amount, so the distance-to-bottom stays ≈ 0 — condition (2)
+//           fails and follow is preserved.
+//         • Content growth: scrollTop doesn't change — condition (1) fails.
+//         • Window / pane resize: scrollTop doesn't decrease — condition (1) fails.
+//       Covers scrollbar drag and keyboard (PageUp / ArrowUp / Home / etc.)
+//       without needing a keydown listener that depends on focus heuristics.
 //     • Explicit call: jumpToHistoryOffset, showToolInChat, and the prompt
 //       navigator call onUserScrollUp() directly so follow ends even when the
 //       destination is near the bottom.
 //
-//   Programmatic follow scrolls (scrollTop = scrollHeight) always INCREASE
-//   scrollTop (they scroll DOWN), so they never trigger the decrease check.
+//   Programmatic follow scrolls update the baseline (lastMetrics) immediately
+//   after setting scrollTop so the next check sees no spurious change.
 
 import { ref, computed, watch, onUnmounted, type Ref, type ComputedRef } from 'vue'
-import { transition, type FollowState } from '@/lib/followScroll'
+import { transition, isUserScrollUp, type FollowState, type ScrollMetrics } from '@/lib/followScroll'
 
 export function useFollowAfterSend(
   scrollEl: Ref<HTMLElement | null> | ComputedRef<HTMLElement | null>,
@@ -44,9 +52,8 @@ export function useFollowAfterSend(
   let ro: ResizeObserver | null = null
   let mo: MutationObserver | null = null
 
-  // Scroll-decrease fallback state (read once per rAF, not per event)
-  let lastScrollTop = 0
-  let lastScrollHeight = 0
+  // Scroll-metrics baseline (read once per rAF, not per event)
+  let lastMetrics: ScrollMetrics = { scrollTop: 0, scrollHeight: 0, clientHeight: 0 }
   let scrollCheckFrame = 0
 
   // Touch tracking
@@ -58,9 +65,8 @@ export function useFollowAfterSend(
     const el = scrollEl.value
     if (!el) return
     el.scrollTop = el.scrollHeight
-    // Keep the baseline in sync so the next check doesn't see a spurious decrease.
-    lastScrollTop = el.scrollTop   // already clamped by the browser
-    lastScrollHeight = el.scrollHeight
+    // Keep the baseline in sync so the next check doesn't see a spurious change.
+    lastMetrics = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }
   }
 
   function scheduleFollowScroll() {
@@ -84,8 +90,7 @@ export function useFollowAfterSend(
 
     if (!container) return
 
-    lastScrollTop = container.scrollTop
-    lastScrollHeight = container.scrollHeight
+    lastMetrics = { scrollTop: container.scrollTop, scrollHeight: container.scrollHeight, clientHeight: container.clientHeight }
 
     addListeners(container)
 
@@ -129,25 +134,19 @@ export function useFollowAfterSend(
 
   // ── Intent detection ───────────────────────────────────────────────────────
 
-  // Fallback: detect scrollTop decrease inside a rAF (one layout read per
-  // animation frame, not per scroll event).
+  // Fallback: detect user-initiated upward scroll inside a rAF (one layout
+  // read per animation frame, not per scroll event).
   function scheduleScrollCheck() {
     if (scrollCheckFrame) return
     scrollCheckFrame = requestAnimationFrame(() => {
       scrollCheckFrame = 0
       const el = scrollEl.value
       if (!el) return
-      const newTop = el.scrollTop
-      const newHeight = el.scrollHeight
-      if (
-        state.value === 'following' &&
-        newTop < lastScrollTop &&
-        newHeight >= lastScrollHeight // scrollHeight shrinking means content was removed, not user scroll
-      ) {
+      const next: ScrollMetrics = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }
+      if (state.value === 'following' && isUserScrollUp(lastMetrics, next)) {
         dispatch('user-scroll-up')
       }
-      lastScrollTop = newTop
-      lastScrollHeight = newHeight
+      lastMetrics = next
     })
   }
 
