@@ -1,14 +1,15 @@
 <script setup lang="ts">
 // One project on the Projects page — the desktop's (views/ProjectsView.vue)
 // and the Remote Control web layout's (controller/desktop/views/ProjectsPane.vue).
-// Props only: the name, the path, the footer chips (lib/projectCards) and the
+// Props only: the name, the path, the footer chips (ProjectCardChips) and the
 // hover toolbar's buttons (`actions` slot: each app passes what it can do).
 // A click anywhere opens the project (`open`); the grip, shown only when
 // `reorderable`, starts a drag the parent runs (`grip`).
 import { useI18n } from 'vue-i18n'
-import { Cloud, CloudCog, FolderOpen, Github, Gitlab, GripVertical, HardDrive } from 'lucide-vue-next'
-import { Badge, Card } from '@/components/ui'
-import type { ProjectCardChip, ProjectChipKind } from '@/lib/projectCards'
+import { FolderOpen, GripVertical } from 'lucide-vue-next'
+import { Card } from '@/components/ui'
+import type { ProjectCardChip } from '@/lib/projectCards'
+import ProjectCardChips from './ProjectCardChips.vue'
 
 withDefaults(defineProps<{
   name: string
@@ -34,14 +35,6 @@ defineSlots<{
 }>()
 
 const { t } = useI18n()
-
-const ICONS: Record<ProjectChipKind, typeof Github> = {
-  github: Github,
-  gitlab: Gitlab,
-  server: HardDrive,
-  aws: Cloud,
-  azure: CloudCog,
-}
 </script>
 
 <template>
@@ -86,29 +79,7 @@ const ICONS: Record<ProjectChipKind, typeof Github> = {
 
     <!-- Footer -->
     <div class="flex items-start justify-between gap-2 pt-2.5 border-t border-border/60 mt-auto">
-      <div class="flex items-center gap-1.5 flex-wrap min-w-0">
-        <template v-for="chip in chips" :key="chip.key">
-          <!-- Servers past the first few, folded into one "+N". -->
-          <Badge
-            v-if="chip.kind === 'server-overflow'"
-            tone="neutral"
-            :title="chip.title"
-          >
-            <HardDrive class="h-2.5 w-2.5" :stroke-width="2" />
-            +{{ chip.count }}
-          </Badge>
-          <Badge
-            v-else
-            :tone="chip.tone"
-            :title="chip.title"
-            class="max-w-[9rem]"
-          >
-            <component :is="ICONS[chip.kind]" class="h-2.5 w-2.5 shrink-0" :stroke-width="2" />
-            <span class="truncate">{{ chip.label }}</span>
-            <span v-if="chip.extra > 0" class="shrink-0 opacity-70">+{{ chip.extra }}</span>
-          </Badge>
-        </template>
-      </div>
+      <ProjectCardChips :chips="chips" />
       <!-- Actions on hover: grouped into a segmented toolbar for a crisper, cohesive look -->
       <div
         v-if="$slots.actions"
