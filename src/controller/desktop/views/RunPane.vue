@@ -85,7 +85,7 @@ import { shortModelLabel } from '@/lib/modelShortLabel'
 import { useFollowAfterSend } from '@/composables/useFollowAfterSend'
 import { webProjectRuns, webRunLabel, webRunRow } from '@/lib/remoteDesktop/runRows'
 import { runOverBudget, SENDABLE_IMAGE_TYPES, wireDecision } from '@/lib/remoteDesktop/runComposer'
-import { formatTokensShort, resolveContextLimit } from '@/lib/contextLimits'
+import { formatTokensShort, mergeContextModel, resolveContextLimit } from '@/lib/contextLimits'
 import { contextPercent, contextTone } from '@/lib/controllerSessionStatus'
 import { useConfirm } from '@/composables/useConfirm'
 import WebBudgetChip from '../WebBudgetChip.vue'
@@ -407,6 +407,7 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(scrollFrame)
 })
 function loadOlder(): void {
+  if (!source.hasOlder.value || source.loadingOlder.value) return
   const el = scroller.value
   if (el) anchor = { height: el.scrollHeight, top: el.scrollTop }
   source.loadOlder()
@@ -674,12 +675,16 @@ const handingOff = ref(false)
 function onModelSelect(value: string): void {
   source.selectModelPin?.(value === '' ? null : value)
 }
-// Short label shown in the trigger button: live model when no pin, else pin's short label.
-const composerModelShortLabel = computed(() =>
-  runModelPin.value
-    ? (shortModelLabel(runModelPin.value) || runModelPin.value)
-    : shortModelLabel(source.selection.value.model),
-)
+// Short label shown in the trigger button: live model when no pin, else pin's
+// short label. Apply mergeContextModel so 1M-context models show "… 1M".
+const composerModelShortLabel = computed(() => {
+  const pin = runModelPin.value
+  if (pin) return shortModelLabel(pin) || pin
+  const reported = source.selection.value.model
+  const dm = source.defaultModel?.value
+  const merged = mergeContextModel(reported, dm || reported)
+  return shortModelLabel(merged ?? '') || merged || ''
+})
 // Short label of the Settings default for this engine (shown inside the Default chip).
 // Use the Host-supplied default_model when available; otherwise approximate with
 // the last-known model (only when there is no pin active).
@@ -694,10 +699,13 @@ const modelOptionsForChips = computed<RunSelectOption[]>(() =>
     .filter((o) => o.value !== '')
     .map((o) => ({ value: o.value, label: shortModelLabel(o.value) || o.label })),
 )
-// Engine is locked once the run has started (fetched = ready to send first msg).
-const engineLocked = computed(() => status.value !== 'fetched')
+// Engine is locked when the Host doesn't support pre_start_engine, or once the
+// run has started (fetched = ready to send first message).
+const engineLocked = computed(() => !has(FEATURE_PRE_START_ENGINE) || status.value !== 'fetched')
 const isCustom = computed(() => {
   if (runModelPin.value) return true
+  if (source.selection.value.permissionMode) return true
+  if (engineLocked.value) return false // engine can't change once locked
   if (!source.hasSettingsDriven.value) return false
   const selEngine = source.selection.value.engine
   if (!selEngine) return false
@@ -718,9 +726,12 @@ function onSelectEngine(eng: string): void {
   source.selectEngine?.(eng || null)
 }
 function onResetSettings(): void {
-  source.selectModelPin?.(null)
-  source.select({ permissionMode: '' })
-  if (has(FEATURE_PRE_START_ENGINE)) source.selectEngine?.(null)
+  if (runModelPin.value) source.selectModelPin?.(null)
+  if (source.selection.value.permissionMode) source.select({ permissionMode: '' })
+  if (!engineLocked.value) {
+    const baseline = source.defaultEngine?.value ?? 'claude'
+    if (source.selection.value.engine !== baseline) source.selectEngine?.(null)
+  }
 }
 function closeHandoffDialog(): void {
   if (handingOff.value) return
@@ -1466,7 +1477,7 @@ function newSession(): void {
             </div>
           </div>
           <RunLatestButton
-            v-if="runId && (source.jumped.value || !follow.following.value) && source.entries.value.length"
+            v-if="runId && (source.jumped.value || follow.awayFromBottom.value || source.hasNewer.value) && source.entries.value.length"
             @click="toLatest"
           />
         </div>
@@ -1475,6 +1486,7 @@ function newSession(): void {
           v-if="docked"
           ref="dockRef"
           :request="docked"
+          :allowed-tools="source.allowedTools?.value ?? []"
           :render-text="renderText"
           :allow-always="source.allowAlways(docked)"
           @decide="onDockDecide"
@@ -1531,7 +1543,7 @@ function newSession(): void {
           @select-model="onModelSelect"
           @select-engine="onSelectEngine"
           @reset-settings="onResetSettings"
-          @open-settings="() => {}"
+          @open-settings="() => router.openSurface('settings')"
           @switch-engine="handoffTarget = engine === 'codex' ? 'claude' : 'codex'; composer.settingsOpen.value = false"
           @cancel="source.cancel"
           @primary="send"

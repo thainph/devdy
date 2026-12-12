@@ -65,6 +65,23 @@ test('round-trip: send → user-scroll-up → latest-click → switch-run', () =
   s = transition(s, 'switch-run');     assert.equal(s, 'off')
 })
 
+// ── reached-bottom ────────────────────────────────────────────────────────────
+
+test('reached-bottom: off → following (restores sticky after user scrolls back)', () => {
+  assert.equal(transition('off', 'reached-bottom'), 'following')
+})
+
+test('reached-bottom: following → following (idempotent)', () => {
+  assert.equal(transition('following', 'reached-bottom'), 'following')
+})
+
+test('round-trip: send → user-scroll-up → reached-bottom (sticky restored)', () => {
+  let s = 'off'
+  s = transition(s, 'send');           assert.equal(s, 'following')
+  s = transition(s, 'user-scroll-up'); assert.equal(s, 'off')
+  s = transition(s, 'reached-bottom'); assert.equal(s, 'following')
+})
+
 // ── no run-ended event ────────────────────────────────────────────────────────
 // Follow persists through run completion; the user stops it by scrolling up.
 test('run ending does not change follow state (no run-ended event exists)', () => {

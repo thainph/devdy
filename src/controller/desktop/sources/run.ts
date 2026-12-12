@@ -190,6 +190,11 @@ export function createRunSource(
     const host = id ? (st.metaByRun[id] ?? (st.activeRunId === id ? st.runMeta : {})) : {}
     return host.defaultModel ?? null
   })
+  const allowedTools = computed<string[] | null>(() => {
+    const id = runId.value
+    const host = id ? (st.metaByRun[id] ?? (st.activeRunId === id ? st.runMeta : {})) : {}
+    return host.allowedTools ?? null
+  })
   const selection = computed<RunSelection>(() => {
     const id = runId.value
     const host = id ? (st.metaByRun[id] ?? (st.activeRunId === id ? st.runMeta : {})) : {}
@@ -397,6 +402,7 @@ export function createRunSource(
     selectEngine,
     defaultEngine,
     defaultModel,
+    allowedTools,
     hasSettingsDriven,
     accountChoices,
     allowAlways: (req) => webAllowAlways(req, has('remember')),

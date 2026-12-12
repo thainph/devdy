@@ -32,7 +32,7 @@ const PERM_I18N: Record<string, string> = {
   'bypassPermissions': 'permModeBypass',
 }
 
-defineProps<{
+const props = defineProps<{
   placeholder: string
   /** A turn is being sent: the input and pickers are disabled. */
   sending: boolean
@@ -118,6 +118,16 @@ defineExpose({ textareaEl, settingsRoot })
 function permChipLabel(opt: RunSelectOption): string {
   const key = PERM_I18N[opt.value]
   return key ? t(`run.${key}`) : opt.label
+}
+
+function onEngineKey(e: KeyboardEvent): void {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+  if (props.engineLocked) return
+  e.preventDefault()
+  const engines = ['claude', 'codex']
+  const idx = engines.indexOf(props.engine)
+  const next = engines[(idx + (e.key === 'ArrowRight' ? 1 : -1) + engines.length) % engines.length]
+  if (next !== props.engine) emit('select-engine', next)
 }
 </script>
 
@@ -275,7 +285,7 @@ function permChipLabel(opt: RunSelectOption): string {
               size="sm"
               class="px-2.5 text-foreground/70 gap-1.5"
               :title="settingsTitle"
-              :aria-label="settingsTitle"
+              :aria-label="isCustom ? settingsTitle + ' (' + t('run.sessionCustomized') + ')' : settingsTitle"
               aria-haspopup="dialog"
               :aria-expanded="settingsOpen"
               @click.stop="emit('toggle-settings')"
@@ -283,7 +293,7 @@ function permChipLabel(opt: RunSelectOption): string {
               <!-- Engine color dot -->
               <span
                 class="inline-block w-2 h-2 rounded-full shrink-0"
-                :class="engine === 'codex' ? 'bg-emerald-600 dark:bg-emerald-500' : 'bg-primary'"
+                :class="engine === 'codex' ? 'engine-dot--codex' : 'bg-primary'"
               />
               <span class="text-xs font-semibold shrink-0">{{ engineLabel }}</span>
               <span v-if="modelLabel" class="shrink-0 text-xs text-muted-foreground">· {{ modelLabel }}</span>
@@ -325,12 +335,14 @@ function permChipLabel(opt: RunSelectOption): string {
                       role="radiogroup"
                       :aria-label="t('run.engineSetting')"
                       class="grid grid-cols-2 bg-muted rounded-lg p-0.5 gap-0.5"
+                      @keydown="onEngineKey($event)"
                     >
                       <button
                         v-for="eng in ['claude', 'codex']"
                         :key="eng"
                         role="radio"
                         :aria-checked="engine === eng"
+                        :tabindex="engine === eng ? 0 : -1"
                         :disabled="engineLocked && engine !== eng"
                         class="flex items-center justify-center gap-1.5 rounded-md py-1.5 px-2 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-1 cursor-pointer disabled:opacity-40 disabled:cursor-default"
                         :class="engine === eng
@@ -340,7 +352,7 @@ function permChipLabel(opt: RunSelectOption): string {
                       >
                         <span
                           class="inline-block w-1.5 h-1.5 rounded-full shrink-0"
-                          :class="eng === 'codex' ? 'bg-emerald-600 dark:bg-emerald-500' : 'bg-primary'"
+                          :class="eng === 'codex' ? 'engine-dot--codex' : 'bg-primary'"
                         />
                         {{ eng === 'codex' ? 'Codex' : 'Claude' }}
                       </button>
@@ -424,11 +436,13 @@ function permChipLabel(opt: RunSelectOption): string {
                         :key="opt.value"
                         role="radio"
                         :aria-checked="permissionMode === opt.value"
-                        class="rounded-full border px-2.5 py-1 text-2xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-1"
+                        :tabindex="permissionMode === opt.value ? 0 : -1"
+                        :disabled="sending || status === 'running'"
+                        class="rounded-full border px-2.5 py-1 text-2xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-1 disabled:opacity-40 disabled:cursor-default"
                         :class="permissionMode === opt.value
                           ? 'bg-primary border-primary text-primary-foreground'
                           : 'border-border bg-card text-foreground hover:bg-muted'"
-                        @click="permissionMode = opt.value"
+                        @click="!sending && status !== 'running' && (permissionMode = opt.value)"
                       >
                         {{ permChipLabel(opt) }}
                       </button>
@@ -492,3 +506,14 @@ function permChipLabel(opt: RunSelectOption): string {
     </div>
   </div>
 </template>
+
+<style scoped>
+/* Codex engine color — a semantic token so "emerald" isn't scattered across the
+ * template. Matches Tailwind's emerald-600 (light) / emerald-500 (dark). */
+.engine-dot--codex {
+  background-color: oklch(0.596 0.145 163.225);
+}
+:global(.dark) .engine-dot--codex {
+  background-color: oklch(0.696 0.17 162.48);
+}
+</style>

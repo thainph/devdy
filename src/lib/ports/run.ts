@@ -92,6 +92,10 @@ export interface RunSource extends RunDataSource {
   /** Default model from Host Settings for this run's engine (the Default chip
    * label). Absent when the Host did not send it; fall back to the live model. */
   defaultModel?: PortValue<string | null>
+  /** Tools this run allows without prompting (from `run_meta.allowed_tools`).
+   * Null when the Host has not reported any; absent means the port does not
+   * support it and the caller should hide the allowed-tools badge. */
+  allowedTools?: PortValue<string[] | null>
   accountChoices: PortValue<readonly RunAccountChoice[]>
   /** "Always" may be offered for this prompt. */
   allowAlways(req: PermissionRequest): boolean

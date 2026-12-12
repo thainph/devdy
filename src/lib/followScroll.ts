@@ -20,11 +20,15 @@ export type FollowEvent =
   | 'user-scroll-up'
   /** The viewed run changed (a different run is now on screen). */
   | 'switch-run'
+  /** User scrolled back to near the bottom while follow was off — restores
+   * follow so a streaming run stays pinned without requiring a Latest click. */
+  | 'reached-bottom'
 
 export function transition(_state: FollowState, event: FollowEvent): FollowState {
   switch (event) {
     case 'send':
     case 'latest-click':
+    case 'reached-bottom':
       return 'following'
     case 'user-scroll-up':
     case 'switch-run':

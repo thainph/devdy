@@ -438,6 +438,9 @@ export interface RunMetaKind {
   /** Default model from Host Settings for this run's engine (shown in the
    * Default chip label; the user picks a specific model against this). */
   default_model?: string | null
+  /** Tools the run currently allows without prompting (the allowed-tools badge
+   * in the docked permission prompt). `null` = Host did not report (leave alone). */
+  allowed_tools?: string[] | null
 }
 
 /** One provider's subscription plan-usage verdict (mirror of the desktop
@@ -3526,7 +3529,7 @@ export function setRunMetaCmd(
   },
 ): CmdPayload {
   const cmd: CmdPayload = { kind: 'cmd', action: 'set_run_meta', run_id: runId }
-  if (sel.permissionMode) cmd.permission_mode = sel.permissionMode
+  if (sel.permissionMode !== undefined) cmd.permission_mode = sel.permissionMode
   return cmd
 }
 

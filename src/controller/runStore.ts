@@ -310,7 +310,7 @@ export interface RunStoreState {
   /** Project file paths for the bound run (`@`-mention autocomplete). */
   projectFiles: string[]
   /** The bound run's live selection, mirrored from the Host (engine/model/mode). */
-  runMeta: { engine: string; model: string; permissionMode: string; claudeAccountId: string; modelPin: string | null; defaultEngine: string | null; defaultModel: string | null }
+  runMeta: { engine: string; model: string; permissionMode: string; claudeAccountId: string; modelPin: string | null; defaultEngine: string | null; defaultModel: string | null; allowedTools: string[] | null }
   /** The same selection per run (`run_meta` names its run), for layouts that
    * show several runs at once (the desktop-browser split). Fields the Host did
    * not report stay absent. */
@@ -380,7 +380,7 @@ export function createRunStore(
     engineModelOptions: [],
     discoveredModels: { codex: [] },
     projectFiles: [],
-    runMeta: { engine: '', model: '', permissionMode: '', claudeAccountId: '', modelPin: null, defaultEngine: null, defaultModel: null },
+    runMeta: { engine: '', model: '', permissionMode: '', claudeAccountId: '', modelPin: null, defaultEngine: null, defaultModel: null, allowedTools: null },
     metaByRun: {},
     filesByRun: {},
     claudeAccountChoices: [],
@@ -615,6 +615,7 @@ export function createRunStore(
           if (payload.model_pin != null) m.modelPin = payload.model_pin || null
           if (payload.default_engine != null) m.defaultEngine = payload.default_engine || null
           if (payload.default_model != null) m.defaultModel = payload.default_model || null
+          if (payload.allowed_tools != null) m.allowedTools = payload.allowed_tools.length ? payload.allowed_tools : null
           state.metaByRun[payload.run_id] = m
         }
         // Only mirror into the global `runMeta` when this frame is for the
@@ -629,6 +630,7 @@ export function createRunStore(
           if (payload.model_pin != null) state.runMeta.modelPin = payload.model_pin || null
           if (payload.default_engine != null) state.runMeta.defaultEngine = payload.default_engine || null
           if (payload.default_model != null) state.runMeta.defaultModel = payload.default_model || null
+          if (payload.allowed_tools != null) state.runMeta.allowedTools = payload.allowed_tools.length ? payload.allowed_tools : null
         }
         break
       case 'plan_usage':
@@ -1147,6 +1149,7 @@ export function createRunStore(
       modelPin: cached?.modelPin ?? null,
       defaultEngine: cached?.defaultEngine ?? null,
       defaultModel: cached?.defaultModel ?? null,
+      allowedTools: cached?.allowedTools ?? null,
     }
     releaseInactiveRuns()
   }
@@ -1239,7 +1242,7 @@ export function createRunStore(
     state.engineModelOptions = []
     state.discoveredModels = { codex: [] }
     state.projectFiles = []
-    state.runMeta = { engine: '', model: '', permissionMode: '', claudeAccountId: '', modelPin: null, defaultEngine: null, defaultModel: null }
+    state.runMeta = { engine: '', model: '', permissionMode: '', claudeAccountId: '', modelPin: null, defaultEngine: null, defaultModel: null, allowedTools: null }
     state.metaByRun = {}
     state.filesByRun = {}
     state.claudeAccountChoices = []

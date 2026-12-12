@@ -542,10 +542,12 @@ const composerModelShortLabel = computed(() => shortModelLabel(composerModelLabe
 const defaultModelShortLabel = computed(() => shortModelLabel(globalDefaultModel.value))
 // Engine is locked once the run has started (fetched = ready to send first msg).
 const engineLocked = computed(() => currentStatus.value !== 'fetched')
-const isCustom = computed(() =>
-  !!pinnedModel.value
-  || effectiveEngine.value !== (appSettings.settings?.default_engine || 'claude'),
-)
+const isCustom = computed(() => {
+  if (pinnedModel.value) return true
+  if (permissionMode.value) return true
+  if (engineLocked.value) return false // engine can't change once locked
+  return effectiveEngine.value !== (appSettings.settings?.default_engine || 'claude')
+})
 async function onModelSelect(value: string) {
   const id = currentRunId.value
   if (!id) return // picker disabled when no run is selected
@@ -577,7 +579,8 @@ async function onResetSettings() {
   if (!id) return
   permissionMode.value = ''
   const defaultEngine = appSettings.settings?.default_engine || 'claude'
-  const tasks: Promise<unknown>[] = [runsStore.setRunModelPin(id, null)]
+  const tasks: Promise<unknown>[] = []
+  if (pinnedModel.value) tasks.push(runsStore.setRunModelPin(id, null))
   if (!engineLocked.value && effectiveEngine.value !== defaultEngine) {
     tasks.push(invoke('set_run_engine', { runId: id, engine: null }))
   }
@@ -646,7 +649,7 @@ function pushRunMeta(): void {
   if (!id) return
   void invoke('set_run_meta', {
     runId: id,
-    permissionMode: permissionMode.value || null,
+    permissionMode: permissionMode.value,
   })
 }
 watch([permissionMode], () => pushRunMeta())
@@ -667,9 +670,16 @@ watch(
       model?: string | null
       model_pin?: string | null
       permission_mode?: string | null
+      default_engine?: string | null
+      default_model?: string | null
     }>(`run:meta:${id}`, (e) => {
       const m = e.payload
       applyingRemoteMeta = true
+      // Engine change: set_run_engine sends back the confirmed engine.
+      if (typeof m.engine === 'string' && m.engine) {
+        const run = runsStore.runs.find(r => r.id === id)
+        if (run) run.engine = m.engine
+      }
       // Model-pin change: backend sends { engine, model, model_pin }.
       // Only update model_pin — run.model is set by system.init in the transcript,
       // not by the meta event (which only reflects the *next* turn's intent).
@@ -868,13 +878,12 @@ const contextModel = computed(() =>
 )
 // Model shown on the composer's run-settings badge: the live model when known,
 // else the pinned model, else the run's last-used model, else the settings default.
-const composerModelLabel = computed(() =>
-  tMeta.value?.model
-  || pinnedModel.value
-  || currentRun.value?.model
-  || globalDefaultModel.value
-  || '',
-)
+// Apply mergeContextModel so a 1M-context run shows "… 1M" instead of the base name.
+const composerModelLabel = computed(() => {
+  const reported = tMeta.value?.model || pinnedModel.value || currentRun.value?.model || globalDefaultModel.value || null
+  const selected = selectContextModel(currentStatus.value, currentRun.value?.model, pinnedModel.value, globalDefaultModel.value)
+  return mergeContextModel(reported, selected) || ''
+})
 const contextRateLimit = computed(() => tMeta.value?.rateLimit ?? null)
 // Prefer the live session's status, fall back to the persisted run row.
 const currentStatus = computed(() => (currentRunId.value ? live.statusOf(currentRunId.value) : undefined) ?? currentRun.value?.status ?? 'idle')
