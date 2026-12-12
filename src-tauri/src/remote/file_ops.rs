@@ -270,25 +270,39 @@ async fn finish_file_op(
     project_id: &str,
     result: Result<(), &'static str>,
 ) -> bool {
-    let _ = project_id; // used for future telemetry; not on the wire
-    if let Some(code) = result.err() {
-        audit::audit(
-            &ctx.db,
-            None,
-            Some(&ctx.room_id),
-            None,
-            action,
-            audit::RESULT_REJECTED,
-            Some(code),
-        )
-        .await;
-        command_ack(ctx, cmd, false, Some(code)).await;
-        false
-    } else {
-        accept(ctx, action, None, None).await;
-        command_ack(ctx, cmd, true, None).await;
-        true
+    // The audit row names what was touched (`project_id:path`, a rename as
+    // `from→to`); a refusal is prefixed with its code. No controller device
+    // id is known at this layer (the room is), as for every remote audit row.
+    let target = audit_target(project_id, cmd);
+    match result {
+        Err(code) => {
+            let reason = format!("{code} {target}");
+            audit::audit(&ctx.db, None, Some(&ctx.room_id), None, action, audit::RESULT_REJECTED, Some(&reason)).await;
+            command_ack(ctx, cmd, false, Some(code)).await;
+            false
+        }
+        Ok(()) => {
+            accept(ctx, action, None, Some(&target)).await;
+            command_ack(ctx, cmd, true, None).await;
+            true
+        }
     }
+}
+
+/// Longest path text an audit row keeps (the rest is cut, marked `…`).
+const AUDIT_PATH_MAX: usize = 400;
+
+/// `project_id:rel` for an audit row, `project_id:from→to` for a rename.
+fn audit_target(project_id: &str, cmd: &CmdPayload) -> String {
+    let path = match (cmd.action.as_str(), cmd.from.as_deref(), cmd.to.as_deref()) {
+        ("fs_rename", Some(from), Some(to)) => format!("{from}→{to}"),
+        _ => cmd.path.clone().unwrap_or_default(),
+    };
+    let mut path: String = path.chars().filter(|c| !c.is_control()).collect();
+    if path.chars().count() > AUDIT_PATH_MAX {
+        path = path.chars().take(AUDIT_PATH_MAX).collect::<String>() + "…";
+    }
+    format!("{project_id}:{path}")
 }
 
 // ── fs_create_file ───────────────────────────────────────────────────────────
@@ -799,6 +813,18 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(create.path.as_deref(), Some("src/new.ts"));
+    }
+
+    #[test]
+    fn audit_names_the_project_and_paths() {
+        let cmd = |v: serde_json::Value| -> CmdPayload { serde_json::from_value(v).unwrap() };
+        let rename = cmd(serde_json::json!({ "kind": "cmd", "action": "fs_rename", "project_id": "p1", "from": "a.ts", "to": "src/b.ts" }));
+        assert_eq!(audit_target("p1", &rename), "p1:a.ts→src/b.ts");
+        let delete = cmd(serde_json::json!({ "kind": "cmd", "action": "fs_delete", "project_id": "p1", "path": "old\nlog.txt" }));
+        assert_eq!(audit_target("p1", &delete), "p1:oldlog.txt", "control characters dropped");
+        let long = cmd(serde_json::json!({ "kind": "cmd", "action": "fs_create_file", "project_id": "p1", "path": "x".repeat(1000) }));
+        let t = audit_target("p1", &long);
+        assert!(t.ends_with('…') && t.chars().count() == "p1:".len() + AUDIT_PATH_MAX + 1);
     }
 
     /// A re-sent `fs_*` (lost ack) with the same `client_msg_id` is not applied
