@@ -46,12 +46,19 @@ import { transition, isUserScrollUp, type FollowState, type ScrollMetrics } from
 
 export function useFollowAfterSend(
   scrollEl: Ref<HTMLElement | null> | ComputedRef<HTMLElement | null>,
+  /** When true, the `reached-bottom` re-follow is suppressed. Pass a computed
+   * ref that is true while a jump window is active or newer pages exist, so
+   * reaching the bottom of an intermediate page does not re-engage follow. */
+  blocked?: Ref<boolean> | ComputedRef<boolean>,
 ) {
   const state = ref<FollowState>('off')
   /** True when the scroll container is more than NEAR_BOTTOM_PX from the end.
    * Drives the jump-to-latest button visibility (mirrors the desktop check). */
   const awayFromBottom = ref(false)
   const NEAR_BOTTOM_PX = 80
+  /** Tighter threshold for the user deliberately scrolling BACK to the bottom:
+   * must be within 4 px so we do not re-engage during a light upward flick. */
+  const REACH_BOTTOM_PX = 4
 
   // rAF handle for the follow scroll itself
   let followFrame = 0
@@ -66,6 +73,11 @@ export function useFollowAfterSend(
 
   // Touch tracking
   let lastTouchY = 0
+
+  // Suppress the reached-bottom re-follow after a programmatic jump (or when
+  // the user scrolled up). Cleared only by an explicit downward user action
+  // (wheel down or upward finger swipe).
+  let suppressReachBottom = false
 
   // ── Core scroll ────────────────────────────────────────────────────────────
 
@@ -99,13 +111,19 @@ export function useFollowAfterSend(
     if (!container) return
 
     lastMetrics = { scrollTop: container.scrollTop, scrollHeight: container.scrollHeight, clientHeight: container.clientHeight }
+    suppressReachBottom = false
 
     addListeners(container)
 
     // Observe the container itself (catches viewport resize) and its direct
     // children (StreamLog grows as content streams in; images / code blocks
     // render asynchronously and also resize the child).
-    ro = new ResizeObserver(scheduleFollowScroll)
+    ro = new ResizeObserver(() => {
+      scheduleFollowScroll()
+      // Content grew: recalculate awayFromBottom so the Latest button appears
+      // even when no scroll event fires (state === 'off', user at the bottom).
+      scheduleScrollCheck()
+    })
     ro.observe(container)
     for (const child of container.children) ro.observe(child)
 
@@ -121,6 +139,7 @@ export function useFollowAfterSend(
         }
       }
       scheduleFollowScroll()
+      scheduleScrollCheck()
     })
     mo.observe(container, { childList: true })
   }
@@ -154,9 +173,15 @@ export function useFollowAfterSend(
       const distFromBottom = next.scrollHeight - next.scrollTop - next.clientHeight
       if (state.value === 'following' && isUserScrollUp(lastMetrics, next)) {
         dispatch('user-scroll-up')
-      } else if (state.value === 'off' && distFromBottom <= NEAR_BOTTOM_PX) {
-        // User scrolled back near the bottom — restore follow so streaming
-        // content stays pinned without requiring a Latest button click.
+      } else if (
+        state.value === 'off' &&
+        !suppressReachBottom &&
+        !(blocked?.value) &&
+        next.scrollTop > lastMetrics.scrollTop &&   // user is scrolling DOWN (not content growth, not code jump)
+        distFromBottom <= REACH_BOTTOM_PX   // actually reached the bottom (4 px tolerance)
+      ) {
+        // User scrolled all the way back to the bottom — restore follow so
+        // streaming content stays pinned without requiring a Latest click.
         dispatch('reached-bottom')
       }
       lastMetrics = next
@@ -168,6 +193,9 @@ export function useFollowAfterSend(
     // deltaY < 0: wheel rolling up → content scrolls up → user is reading up.
     // Fires before scrollTop moves, giving instant cancellation.
     if (state.value === 'following' && e.deltaY < 0) dispatch('user-scroll-up')
+    // deltaY > 0: wheel rolling down → user is intentionally scrolling towards
+    // the bottom. Clear the programmatic-jump suppress so they can re-engage follow.
+    if (e.deltaY > 0) suppressReachBottom = false
   }
 
   function handleTouchStart(e: TouchEvent) {
@@ -175,10 +203,15 @@ export function useFollowAfterSend(
   }
 
   function handleTouchMove(e: TouchEvent) {
-    if (state.value !== 'following') return
     const y = e.touches[0]?.clientY ?? 0
     // Finger moving DOWN means the content moves UP → scrolling up.
-    if (y > lastTouchY) dispatch('user-scroll-up')
+    if (y > lastTouchY) {
+      if (state.value === 'following') dispatch('user-scroll-up')
+    } else if (y < lastTouchY) {
+      // Finger moving UP means content moves DOWN (scrolling towards bottom).
+      // Clear the suppress so a deliberate scroll-to-bottom re-engages follow.
+      suppressReachBottom = false
+    }
     lastTouchY = y
   }
 
@@ -227,13 +260,19 @@ export function useFollowAfterSend(
    * Programmatic jump to a specific position (prompt navigator, "Show in chat",
    * jumpToHistoryOffset).  Explicitly cancels follow even if the destination
    * is near the bottom, where the scroll-decrease check would miss it.
+   * Also sets `suppressReachBottom` so that reaching the jump destination's
+   * bottom does not accidentally re-engage follow; only an explicit downward
+   * scroll gesture clears the suppress.
    */
   function onUserScrollUp() {
+    suppressReachBottom = true
     dispatch('user-scroll-up')
   }
 
   /** The viewed run changed; resets follow to off for the new run. */
   function onSwitchRun() {
+    suppressReachBottom = false
+    awayFromBottom.value = false
     dispatch('switch-run')
   }
 

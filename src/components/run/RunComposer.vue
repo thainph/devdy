@@ -5,7 +5,7 @@
 //   banner — liveness notices above the input (desktop: RunAttentionBanner);
 //   usage  — the context / plan-usage row (ContextMeter, BudgetBadge / quota);
 //   tools  — extra footer pickers after the attach button (saved prompts, …).
-import { ref } from 'vue'
+import { ref, nextTick, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   ChevronDown, FileText, FolderClosed, Maximize2, Minimize2, Paperclip, Play, Send,
@@ -113,6 +113,8 @@ const { t } = useI18n()
 
 const textareaEl = ref<HTMLTextAreaElement | null>(null)
 const settingsRoot = ref<HTMLElement | null>(null)
+const engineGroupEl = ref<HTMLDivElement | null>(null)
+const permGroupEl = ref<HTMLDivElement | null>(null)
 defineExpose({ textareaEl, settingsRoot })
 
 function permChipLabel(opt: RunSelectOption): string {
@@ -120,14 +122,45 @@ function permChipLabel(opt: RunSelectOption): string {
   return key ? t(`run.${key}`) : opt.label
 }
 
+/** Index of the active permission chip (−1 when no option matches the current
+ * value — e.g. a custom mode string). Used for roving tabindex fallback. */
+const activePermIdx = computed(() =>
+  props.permissionOptions.findIndex(o => o.value === permissionMode.value),
+)
+
 function onEngineKey(e: KeyboardEvent): void {
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
   if (props.engineLocked) return
   e.preventDefault()
   const engines = ['claude', 'codex']
   const idx = engines.indexOf(props.engine)
-  const next = engines[(idx + (e.key === 'ArrowRight' ? 1 : -1) + engines.length) % engines.length]
-  if (next !== props.engine) emit('select-engine', next)
+  const nextIdx = (idx + (e.key === 'ArrowRight' ? 1 : -1) + engines.length) % engines.length
+  const next = engines[nextIdx]
+  if (next !== props.engine) {
+    emit('select-engine', next)
+    // Move keyboard focus to the newly selected button once the prop updates.
+    nextTick(() => {
+      const btns = engineGroupEl.value?.querySelectorAll<HTMLElement>('[role="radio"]')
+      btns?.[nextIdx]?.focus()
+    })
+  }
+}
+
+function onPermKey(e: KeyboardEvent): void {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+  if (props.sending || props.status === 'running') return
+  e.preventDefault()
+  const opts = props.permissionOptions
+  if (!opts.length) return
+  const cur = activePermIdx.value
+  const baseIdx = cur < 0 ? 0 : cur
+  const nextIdx = (baseIdx + (e.key === 'ArrowRight' ? 1 : -1) + opts.length) % opts.length
+  permissionMode.value = opts[nextIdx].value
+  // Move keyboard focus to the newly selected button once Vue re-renders.
+  nextTick(() => {
+    const btns = permGroupEl.value?.querySelectorAll<HTMLElement>('[role="radio"]')
+    btns?.[nextIdx]?.focus()
+  })
 }
 </script>
 
@@ -332,6 +365,7 @@ function onEngineKey(e: KeyboardEvent): void {
                     </div>
                     <!-- Segmented control -->
                     <div
+                      ref="engineGroupEl"
                       role="radiogroup"
                       :aria-label="t('run.engineSetting')"
                       class="grid grid-cols-2 bg-muted rounded-lg p-0.5 gap-0.5"
@@ -427,16 +461,18 @@ function onEngineKey(e: KeyboardEvent): void {
                       {{ t('run.permissionSetting') }}
                     </div>
                     <div
+                      ref="permGroupEl"
                       role="radiogroup"
                       :aria-label="t('run.permissionSetting')"
                       class="flex flex-wrap gap-1.5"
+                      @keydown="onPermKey($event)"
                     >
                       <button
-                        v-for="opt in permissionOptions"
+                        v-for="(opt, i) in permissionOptions"
                         :key="opt.value"
                         role="radio"
                         :aria-checked="permissionMode === opt.value"
-                        :tabindex="permissionMode === opt.value ? 0 : -1"
+                        :tabindex="i === activePermIdx || (activePermIdx < 0 && i === 0) ? 0 : -1"
                         :disabled="sending || status === 'running'"
                         class="rounded-full border px-2.5 py-1 text-2xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-1 disabled:opacity-40 disabled:cursor-default"
                         :class="permissionMode === opt.value
