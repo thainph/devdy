@@ -18,10 +18,11 @@ use crate::remote::agent::{now_unix, IdleClock, IDLE_TTL_SECS};
 use crate::remote::audit;
 use crate::remote::command::{
     data_action_permitted, focus_action_permitted, handoff_action_permitted, is_allowed_action,
-    is_conductor_action, is_data_action, is_focus_action, is_handoff_action, is_mention_action, is_pr_action,
-    is_process_action, is_push_action, is_radar_action, is_run_action, is_slack_action, map_remote_decision,
-    mention_action_permitted, pr_action_permitted, process_action_permitted, push_action_permitted,
-    radar_action_permitted, run_action_permitted, slack_action_permitted, CommandRateLimiter, IdempotencyGuard,
+    is_conductor_action, is_data_action, is_file_ops_action, is_focus_action, is_handoff_action,
+    is_mention_action, is_pr_action, is_process_action, is_push_action, is_radar_action,
+    is_run_action, is_slack_action, map_remote_decision, mention_action_permitted,
+    pr_action_permitted, process_action_permitted, push_action_permitted, radar_action_permitted,
+    run_action_permitted, slack_action_permitted, CommandRateLimiter, IdempotencyGuard,
     MessageClaim, RejectReason,
 };
 use crate::remote::forwarder::{
@@ -446,6 +447,8 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         || !crate::remote::app_settings::permitted(action, ctx.data, ctx.multi_run)
         || !crate::remote::library::permitted(action, ctx.data, ctx.multi_run)
         || !crate::remote::mcp_admin::permitted(action, ctx.data, ctx.multi_run)
+        // File-tree mutations: data + multi_run (same gate as project admin).
+        || (is_file_ops_action(action) && (!ctx.data || !ctx.multi_run))
     {
         reject(ctx, action, None, RejectReason::NotAllowed).await;
         command_ack(ctx, &cmd, false, Some(RejectReason::NotAllowed.as_str())).await;
@@ -630,6 +633,16 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
     // Gated per target (`link_kind`) inside, once the payload is parsed.
     if crate::remote::command::is_link_action(action) {
         crate::remote::links::handle(ctx, &cmd).await;
+        return;
+    }
+    if is_file_ops_action(action) {
+        match action {
+            "fs_create_file" => crate::remote::file_ops::handle_create_file(ctx, &cmd).await,
+            "fs_create_dir" => crate::remote::file_ops::handle_create_dir(ctx, &cmd).await,
+            "fs_rename" => crate::remote::file_ops::handle_rename(ctx, &cmd).await,
+            "fs_delete" => crate::remote::file_ops::handle_delete(ctx, &cmd).await,
+            _ => reject(ctx, action, None, RejectReason::NotAllowed).await,
+        }
         return;
     }
 

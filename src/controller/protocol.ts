@@ -398,6 +398,9 @@ export interface ProjectFileListKind {
   kind: 'project_file_list'
   run_id: string
   files: string[]
+  /** Git working-tree status per path (`M`/`A`/`D`/`R`/`?`). Present only
+   * when the Host advertises `file_git_status`. Absent paths are unmodified. */
+  file_git_status?: Record<string, string>
 }
 /** One file a `read_project_file` asked for (host feature `file_read`),
  * matched by `request_id`. Exactly one of `content` / `data_base64` / `error`
@@ -1769,6 +1772,9 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             kind: 'project_file_list',
             run_id: o.run_id,
             files: (o.files as unknown[]).map(String),
+            ...(o.file_git_status && typeof o.file_git_status === 'object' && !Array.isArray(o.file_git_status)
+              ? { file_git_status: o.file_git_status as Record<string, string> }
+              : {}),
           }
         : null
     case 'run_meta':
@@ -3341,6 +3347,12 @@ export const FEATURE_SETTINGS_DRIVEN_RUNS = 'settings_driven_runs'
  * Without this flag the engine segmented control stays disabled. */
 export const FEATURE_PRE_START_ENGINE = 'pre_start_engine'
 
+/** Host includes `file_git_status` in `project_file_list` responses. */
+export const FEATURE_FILE_GIT_STATUS = 'file_git_status'
+
+/** Host accepts `fs_create_file`, `fs_create_dir`, `fs_rename`, `fs_delete`. */
+export const FEATURE_FILE_OPS = 'file_ops'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
@@ -3389,6 +3401,8 @@ export type HostFeature =
   | 'prompt_index'
   | 'settings_driven_runs'
   | 'pre_start_engine'
+  | 'file_git_status'
+  | 'file_ops'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {

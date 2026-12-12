@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 159] = [
+pub const ALLOW_LIST: [&str; 163] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -242,7 +242,28 @@ pub const ALLOW_LIST: [&str; 159] = [
     "mcp_server_set_enabled",
     "mcp_builtin_set_enabled",
     "mcp_server_test",
+    // File-tree mutations (host feature `file_ops`, see FILE_OPS_ACTIONS);
+    // confined to the project directory, with audit and rate-limiting.
+    "fs_create_file",
+    "fs_create_dir",
+    "fs_rename",
+    "fs_delete",
 ];
+
+/// The file-tree mutation actions (host feature
+/// [`crate::remote::protocol::FEATURE_FILE_OPS`]). They need the client's
+/// `data` flag and `multi_run` (project-scoped, not pinned to one run).
+pub const FILE_OPS_ACTIONS: [&str; 4] = [
+    "fs_create_file",
+    "fs_create_dir",
+    "fs_rename",
+    "fs_delete",
+];
+
+/// Whether `action` is one of the [`FILE_OPS_ACTIONS`].
+pub fn is_file_ops_action(action: &str) -> bool {
+    FILE_OPS_ACTIONS.contains(&action)
+}
 
 /// The project administration actions (host feature
 /// [`crate::remote::protocol::FEATURE_PROJECT_ADMIN`]): add / remove a project

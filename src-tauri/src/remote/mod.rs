@@ -24,6 +24,7 @@ pub mod bus;
 pub mod command;
 pub mod commands;
 pub mod data;
+pub mod file_ops;
 pub mod files;
 pub mod focus;
 pub mod forwarder;
