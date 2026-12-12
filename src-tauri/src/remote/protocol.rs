@@ -537,6 +537,16 @@ pub enum StreamPayload {
         /// `~/.claude`, `None` means "not reported".
         #[serde(default, skip_serializing_if = "Option::is_none")]
         claude_account_id: Option<String>,
+        /// Settings' `default_engine` (feature `pre_start_engine`): the engine
+        /// Settings prefers for new runs. The web uses it to highlight the
+        /// default side of the engine toggle.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default_engine: Option<String>,
+        /// Settings model for the run's engine (feature `pre_start_engine`):
+        /// `claude_model` or `codex_model` from Settings. `""` = let the CLI
+        /// pick its own default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default_model: Option<String>,
     },
     // ---- MCP servers ([`FEATURE_MCP_ADMIN`]) ----
     /// The MCP screen: user servers (env / header key names and whether a

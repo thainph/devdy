@@ -4669,25 +4669,40 @@ pub async fn set_run_model_pin_inner(
 }
 
 /// The body of [`set_run_engine`] (shared with Remote Control). Returns the
-/// new engine string.
+/// resulting `model_pin` after the operation (None when the engine changed and
+/// the pin was cleared; the original pin when the engine is unchanged).
 ///
-/// Returns `"engine_locked"` when the run has already started (status ≠
-/// 'fetched' or session_id is set), and `"invalid_engine"` for any engine
-/// string other than `"claude"` or `"codex"`. `None`/`""` → the Settings
-/// default engine.
-pub async fn set_run_engine_inner(db: &Db, run_id: &str, engine: Option<String>) -> Result<String, String> {
+/// - `"engine_locked"`: run is not 'fetched', has a session_id, has a
+///   conductor_run_id (worker), or is currently being launched.
+/// - `"invalid_engine"`: engine is not `"claude"` or `"codex"`.
+/// - `None`/`""` → the Settings `default_engine`.
+pub async fn set_run_engine_inner(db: &Db, run_id: &str, engine: Option<String>) -> Result<Option<String>, String> {
     use sqlx::Row;
-    let row = sqlx::query("SELECT engine, status, session_id FROM runs WHERE id = ?")
-        .bind(run_id)
-        .fetch_optional(db)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "Run not found".to_string())?;
-    let status: String = row.get("status");
-    let session_id: Option<String> = row.get("session_id");
-    if status != "fetched" || session_id.is_some() {
+
+    // Fast-path guard: a launch has claimed the run but hasn't yet flipped
+    // status to 'running'. The conditional UPDATE below is the definitive gate.
+    if crate::runs::is_launching(run_id) {
         return Err("engine_locked".to_string());
     }
+
+    let row = sqlx::query(
+        "SELECT engine, status, session_id, conductor_run_id, model_pin FROM runs WHERE id = ?",
+    )
+    .bind(run_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| "Run not found".to_string())?;
+
+    let status: String = row.get("status");
+    let session_id: Option<String> = row.get("session_id");
+    let conductor_run_id: Option<String> = row.get("conductor_run_id");
+
+    // Workers are owned by their conductor; engine switching is locked for them.
+    if status != "fetched" || session_id.is_some() || conductor_run_id.is_some() {
+        return Err("engine_locked".to_string());
+    }
+
     let target_engine = match engine {
         None => crate::commands::settings::resolve_default_engine(db).await,
         Some(ref e) if e.trim().is_empty() => crate::commands::settings::resolve_default_engine(db).await,
@@ -4699,16 +4714,30 @@ pub async fn set_run_engine_inner(db: &Db, run_id: &str, engine: Option<String>)
             e
         }
     };
+
     let current_engine: String = row.get("engine");
+    let current_pin: Option<String> = row.get("model_pin");
+
     if target_engine != current_engine {
-        sqlx::query("UPDATE runs SET engine = ?, model_pin = NULL WHERE id = ?")
-            .bind(&target_engine)
-            .bind(run_id)
-            .execute(db)
-            .await
-            .map_err(|e| e.to_string())?;
+        // Atomically guard against the race with start_run_inner: status must
+        // still be 'fetched', there must be no session, and the run must not be
+        // a worker. rows_affected == 0 means a concurrent launch won the race.
+        let res = sqlx::query(
+            "UPDATE runs SET engine = ?, model_pin = NULL \
+             WHERE id = ? AND status = 'fetched' AND session_id IS NULL AND conductor_run_id IS NULL",
+        )
+        .bind(&target_engine)
+        .bind(run_id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+        if res.rows_affected() == 0 {
+            return Err("engine_locked".to_string());
+        }
+        Ok(None) // pin cleared
+    } else {
+        Ok(current_pin) // pin preserved; no DB write needed
     }
-    Ok(target_engine)
 }
 
 /// Switch the engine of a not-yet-started session run. Only allowed when the
@@ -4722,8 +4751,8 @@ pub async fn set_run_engine(
     run_id: String,
     engine: Option<String>,
 ) -> Result<(), String> {
-    set_run_engine_inner(db.inner(), &run_id, engine).await?;
-    crate::remote::publish_model_pin(&app, db.inner(), &run_id, None).await;
+    let pin = set_run_engine_inner(db.inner(), &run_id, engine).await?;
+    crate::remote::publish_model_pin(&app, db.inner(), &run_id, pin).await;
     Ok(())
 }
 
@@ -6998,7 +7027,7 @@ mod run_engine_tests {
             .unwrap();
         sqlx::query(
             "CREATE TABLE runs (id TEXT PRIMARY KEY, engine TEXT NOT NULL DEFAULT 'claude',
-             status TEXT NOT NULL, session_id TEXT, model_pin TEXT)",
+             status TEXT NOT NULL, session_id TEXT, model_pin TEXT, conductor_run_id TEXT)",
         )
         .execute(&db)
         .await
@@ -7021,6 +7050,13 @@ mod run_engine_tests {
         .unwrap();
         sqlx::query(
             "INSERT INTO runs (id, engine, status, session_id) VALUES ('s', 'claude', 'fetched', 'sid1')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        // Worker run: fetched but owned by a conductor.
+        sqlx::query(
+            "INSERT INTO runs (id, engine, status, conductor_run_id) VALUES ('w', 'claude', 'fetched', 'conductor1')",
         )
         .execute(&db)
         .await
@@ -7051,7 +7087,8 @@ mod run_engine_tests {
             .execute(&db)
             .await
             .unwrap();
-        set_run_engine_inner(&db, "f", Some("codex".into())).await.unwrap();
+        let pin = set_run_engine_inner(&db, "f", Some("codex".into())).await.unwrap();
+        assert_eq!(pin, None, "returned pin must be None after engine change");
         assert_eq!(engine_col(&db, "f").await, "codex");
         assert_eq!(pin_col(&db, "f").await, None);
     }
@@ -7063,7 +7100,8 @@ mod run_engine_tests {
             .execute(&db)
             .await
             .unwrap();
-        set_run_engine_inner(&db, "f", Some("claude".into())).await.unwrap();
+        let pin = set_run_engine_inner(&db, "f", Some("claude".into())).await.unwrap();
+        assert_eq!(pin.as_deref(), Some("claude-sonnet-4-6"), "returned pin must be the preserved pin");
         assert_eq!(engine_col(&db, "f").await, "claude");
         assert_eq!(pin_col(&db, "f").await.as_deref(), Some("claude-sonnet-4-6"));
     }
@@ -7082,6 +7120,32 @@ mod run_engine_tests {
         let db = db().await;
         assert_eq!(
             set_run_engine_inner(&db, "s", Some("codex".into())).await.unwrap_err(),
+            "engine_locked"
+        );
+    }
+
+    #[tokio::test]
+    async fn conductor_worker_is_locked() {
+        let db = db().await;
+        assert_eq!(
+            set_run_engine_inner(&db, "w", Some("codex".into())).await.unwrap_err(),
+            "engine_locked",
+            "a worker run (conductor_run_id IS NOT NULL) must be locked"
+        );
+    }
+
+    #[tokio::test]
+    async fn conditional_update_guards_against_concurrent_start() {
+        let db = db().await;
+        // Simulate the state mid-launch: status has just been set to 'running'
+        // (mark_start_running ran) but set_run_engine_inner hasn't checked yet.
+        sqlx::query("UPDATE runs SET status = 'running' WHERE id = 'f'")
+            .execute(&db)
+            .await
+            .unwrap();
+        // The conditional WHERE must catch this.
+        assert_eq!(
+            set_run_engine_inner(&db, "f", Some("codex".into())).await.unwrap_err(),
             "engine_locked"
         );
     }

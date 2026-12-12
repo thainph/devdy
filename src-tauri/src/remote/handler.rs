@@ -1199,7 +1199,8 @@ async fn handle_set_run_meta(ctx: &HandlerCtx, cmd: &CmdPayload) {
         reject(ctx, action, None, RejectReason::Malformed).await;
         return;
     };
-    if cmd.permission_mode.as_deref().is_some_and(|m| !m.trim().is_empty()) {
+    // `Some("")` clears the per-run override; non-blank sets it; None/whitespace = no-op.
+    if cmd.permission_mode.as_deref().is_some_and(|m| m.is_empty() || !m.trim().is_empty()) {
         publish_run_meta(ctx, &run_id, cmd.permission_mode.clone());
     }
     accept(ctx, action, Some(&run_id), None).await;
@@ -1257,8 +1258,8 @@ async fn handle_set_run_engine(ctx: &HandlerCtx, cmd: &CmdPayload) {
         return;
     };
     match crate::commands::runs::set_run_engine_inner(&ctx.db, &run_id, cmd.engine.clone()).await {
-        Ok(_) => {
-            crate::remote::publish_model_pin(&ctx.app, &ctx.db, &run_id, None).await;
+        Ok(pin) => {
+            crate::remote::publish_model_pin(&ctx.app, &ctx.db, &run_id, pin).await;
             accept(ctx, action, Some(&run_id), None).await;
             command_ack(ctx, cmd, true, None).await;
         }

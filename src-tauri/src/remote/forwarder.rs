@@ -112,6 +112,8 @@ pub(crate) fn to_payload(ev: RemoteRunEvent) -> StreamPayload {
             model,
             permission_mode,
             model_pin,
+            default_engine,
+            default_model,
         } => StreamPayload::RunMeta {
             run_id,
             engine,
@@ -121,6 +123,8 @@ pub(crate) fn to_payload(ev: RemoteRunEvent) -> StreamPayload {
             // The account is run state (display only) and rides the DB-backed
             // `send_run_meta` push instead.
             claude_account_id: None,
+            default_engine,
+            default_model,
         },
         RemoteRunEvent::PermissionResolved { run_id, request_id } => {
             StreamPayload::PermissionResolved {
@@ -637,6 +641,22 @@ pub async fn send_run_meta(
         Some((engine, model, pin)) => (Some(engine), model, Some(pin.unwrap_or_default())),
         None => (None, None, None),
     };
+    // Settings defaults for the run's engine (feature `pre_start_engine`).
+    let (default_engine, default_model) = {
+        let de = crate::commands::settings::resolve_default_engine(db).await;
+        let key = engine.as_deref().map(|e| if e == "codex" { "codex_model" } else { "claude_model" });
+        let dm: String = match key {
+            Some(k) => sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+                .bind(k)
+                .fetch_optional(db)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            None => String::new(),
+        };
+        (Some(de), Some(dm))
+    };
     // The managed account the run last ran on (display only). NULL becomes ""
     // — the global ~/.claude — which the Controller must be able to tell from
     // "not reported".
@@ -656,6 +676,8 @@ pub async fn send_run_meta(
         permission_mode: store.permission_mode(bound_run_id),
         model_pin: pin,
         claude_account_id,
+        default_engine,
+        default_model,
     };
     if let Some(env) = seal_stream(session, room_id, &payload, seq.next()) {
         let _ = out.send(env);
