@@ -337,11 +337,8 @@ async fn handle_set_default_claude_account(ctx: &HandlerCtx, cmd: &CmdPayload) {
         command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
         return;
     };
-    match crate::commands::claude_accounts::set_default_claude_account_inner(
-        &ctx.db,
-        account_id,
-    )
-    .await
+    // The same path as the desktop command (it releases warm sidecars).
+    match crate::commands::claude_accounts::switch_default_claude_account(&ctx.db, account_id).await
     {
         Ok(()) => {
             crate::remote::live_lists::emit_runs_changed(&ctx.app);
