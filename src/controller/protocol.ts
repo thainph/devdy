@@ -432,12 +432,15 @@ export interface RunMetaKind {
   claude_account_id?: string | null
   /** Model pinned for this run; `''` = no pin (follow Settings). */
   model_pin?: string | null
-  /** The Settings default engine (`claude` / `codex`); absent from an older Host. */
+  /** Default engine from Host Settings (the segmented control shows this as the
+   * unpin baseline when deciding whether the run is "custom"). */
   default_engine?: string | null
-  /** The Settings default model for this engine; `''` = CLI auto-picks; absent from an older Host. */
+  /** Default model from Host Settings for this run's engine (shown in the
+   * Default chip label; the user picks a specific model against this). */
   default_model?: string | null
-  /** Tools currently allowed for the run's project. Absent from older Hosts.
-   * Sent as a partial frame (only this field) when tool_perm_set fires. */
+  /** Tools the run currently allows without prompting (the allowed-tools badge in
+   * the docked permission prompt). Absent from older Hosts; sent as a partial
+   * frame (only this field) when tool_perm_set fires. */
   allowed_tools?: string[] | null
 }
 
@@ -3549,12 +3552,12 @@ export function setRunModelPinCmd(runId: string, model: string | null): CmdPaylo
   return cmd
 }
 
-/** Change the engine for `runId`. Pass `null` to follow Settings.
- * The Host answers with an ack; refused acks carry reason `engine_locked`
- * or `invalid_engine`. The Host clears `model_pin` and re-emits `run_meta`. */
+/** Set (or reset) the engine for `runId` before its first message. Pass `null`
+ * to follow the Settings default. The Host answers with an ack; a refused ack
+ * carries reason `engine_locked` (run already started) or `invalid_engine`. */
 export function setRunEngineCmd(runId: string, engine: string | null): CmdPayload {
   const cmd: CmdPayload = { kind: 'cmd', action: 'set_run_engine', run_id: runId }
-  cmd.engine = engine ?? ''
+  if (engine !== null) cmd.engine = engine
   return cmd
 }
 

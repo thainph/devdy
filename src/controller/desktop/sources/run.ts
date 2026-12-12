@@ -27,6 +27,7 @@ import type {
 import type { StreamEntry } from '@/lib/streamEvents'
 import {
   cancelRunCmd,
+  FEATURE_PRE_START_ENGINE,
   FEATURE_SETTINGS_DRIVEN_RUNS,
   hostHas,
   listProjectFilesCmd,
@@ -36,6 +37,7 @@ import {
   runPromptIndexCmd,
   runSeenCmd,
   sendTurnCmd,
+  setRunEngineCmd,
   setRunMetaCmd,
   setRunModelPinCmd,
 } from '../../protocol'
@@ -178,6 +180,21 @@ export function createRunSource(
     const host = id ? (st.metaByRun[id] ?? (st.activeRunId === id ? st.runMeta : {})) : {}
     return host.modelPin ?? null
   })
+  const defaultEngine = computed<string | null>(() => {
+    const id = runId.value
+    const host = id ? (st.metaByRun[id] ?? (st.activeRunId === id ? st.runMeta : {})) : {}
+    return host.defaultEngine ?? null
+  })
+  const defaultModel = computed<string | null>(() => {
+    const id = runId.value
+    const host = id ? (st.metaByRun[id] ?? (st.activeRunId === id ? st.runMeta : {})) : {}
+    return host.defaultModel ?? null
+  })
+  const allowedTools = computed<string[] | null>(() => {
+    const id = runId.value
+    const host = id ? (st.metaByRun[id] ?? (st.activeRunId === id ? st.runMeta : {})) : {}
+    return host.allowedTools ?? null
+  })
   const selection = computed<RunSelection>(() => {
     const id = runId.value
     const host = id ? (st.metaByRun[id] ?? (st.activeRunId === id ? st.runMeta : {})) : {}
@@ -203,6 +220,18 @@ export function createRunSource(
     const id = runId.value
     if (!id) return
     session.send(setRunModelPinCmd(id, model), (accepted, reason) => {
+      if (!accepted) {
+        st.notice = reason
+          ? session.friendlyNotice(reason)
+          : t('controller.app.hostRejected')
+      }
+    })
+  }
+
+  function selectEngine(engine: string | null): void {
+    const id = runId.value
+    if (!id || !has(FEATURE_PRE_START_ENGINE)) return
+    session.send(setRunEngineCmd(id, engine), (accepted, reason) => {
       if (!accepted) {
         st.notice = reason
           ? session.friendlyNotice(reason)
@@ -370,6 +399,10 @@ export function createRunSource(
     select,
     modelPin,
     selectModelPin,
+    selectEngine,
+    defaultEngine,
+    defaultModel,
+    allowedTools,
     hasSettingsDriven,
     accountChoices,
     allowAlways: (req) => webAllowAlways(req, has('remember')),

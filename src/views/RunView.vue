@@ -124,6 +124,8 @@ import {
   type ImageAttachment,
 } from '@/lib/streamEvents'
 import { MODEL_OPTIONS, PERMISSION_MODE_OPTIONS, resolvePermissionMode, withCurrentModel } from '@/lib/engineOptions'
+import { shortModelLabel } from '@/lib/modelShortLabel'
+import { insertAtCaret } from '@/lib/insertAtCaret'
 import { visibleInterval } from '@/lib/visibleInterval'
 
 const { t } = useI18n()
@@ -484,7 +486,6 @@ const runSettingsOpen = ref(false)
 const composerRef = ref<InstanceType<typeof RunComposer> | null>(null)
 const runSettingsRoot = computed(() => composerRef.value?.settingsRoot ?? null)
 const engineBadgeLabel = computed(() => effectiveEngine.value === 'codex' ? 'Codex' : 'Claude')
-const engineBadgeIcon = computed(() => effectiveEngine.value === 'codex' ? Terminal : Cpu)
 const runSettingsTitle = computed(() => t('run.runSettingsTitle', { engine: engineBadgeLabel.value }))
 function openAppSettings(section = 'ai') {
   router.push({ path: '/settings', query: { section } }).catch(() => {})
@@ -530,6 +531,23 @@ const modelOptions = computed(() => {
     ...opts.filter(o => o.value !== ''),
   ]
 })
+// Chip-style model options for the new popover: exclude the Default entry
+// (always shown as a separate chip) and map labels to short names.
+const modelOptionsForChips = computed(() =>
+  modelOptions.value
+    .filter(o => o.value !== '')
+    .map(o => ({ value: o.value, label: shortModelLabel(o.value) || o.label })),
+)
+const composerModelShortLabel = computed(() => shortModelLabel(composerModelLabel.value))
+const defaultModelShortLabel = computed(() => shortModelLabel(globalDefaultModel.value))
+// Engine is locked once the run has started (fetched = ready to send first msg).
+const engineLocked = computed(() => currentStatus.value !== 'fetched')
+const isCustom = computed(() => {
+  if (pinnedModel.value) return true
+  if (permissionMode.value) return true
+  if (engineLocked.value) return false // engine can't change once locked
+  return effectiveEngine.value !== (appSettings.settings?.default_engine || 'claude')
+})
 async function onModelSelect(value: string) {
   const id = currentRunId.value
   if (!id) return // picker disabled when no run is selected
@@ -539,10 +557,39 @@ async function onModelSelect(value: string) {
     toast.error(String(e))
   }
 }
-// Disable the model picker only when no run is selected. setRunModelPin works by
-// run id; there is no need to also check that the run is in the store since the
-// command is idempotent and the backend validates the id itself.
-const modelPickerDisabled = computed(() => !currentRunId.value)
+function friendlyEngineError(e: unknown): string {
+  const msg = String(e)
+  if (msg.includes('engine_locked')) return t('run.engineLocked')
+  if (msg.includes('invalid_engine')) return t('run.invalidEngine')
+  if (msg.includes('model_rejected')) return t('run.modelRejected')
+  return msg
+}
+async function onSelectEngine(newEngine: string) {
+  const id = currentRunId.value
+  if (!id || engineLocked.value) return
+  if (newEngine === effectiveEngine.value) return // no-op when already selected
+  try {
+    await invoke('set_run_engine', { runId: id, engine: newEngine })
+  } catch (e) {
+    toast.error(friendlyEngineError(e))
+  }
+}
+async function onResetSettings() {
+  const id = currentRunId.value
+  if (!id) return
+  permissionMode.value = ''
+  const defaultEngine = appSettings.settings?.default_engine || 'claude'
+  const tasks: Promise<unknown>[] = []
+  if (pinnedModel.value) tasks.push(runsStore.setRunModelPin(id, null))
+  if (!engineLocked.value && effectiveEngine.value !== defaultEngine) {
+    tasks.push(invoke('set_run_engine', { runId: id, engine: null }))
+  }
+  try {
+    await Promise.all(tasks)
+  } catch (e) {
+    toast.error(friendlyEngineError(e))
+  }
+}
 const permissionMode = ref('')
 
 // ── Run selectors: two levels only — global default, or per-session ────────
@@ -602,7 +649,7 @@ function pushRunMeta(): void {
   if (!id) return
   void invoke('set_run_meta', {
     runId: id,
-    permissionMode: permissionMode.value || null,
+    permissionMode: permissionMode.value,
   })
 }
 watch([permissionMode], () => pushRunMeta())
@@ -623,9 +670,16 @@ watch(
       model?: string | null
       model_pin?: string | null
       permission_mode?: string | null
+      default_engine?: string | null
+      default_model?: string | null
     }>(`run:meta:${id}`, (e) => {
       const m = e.payload
       applyingRemoteMeta = true
+      // Engine change: set_run_engine sends back the confirmed engine.
+      if (typeof m.engine === 'string' && m.engine) {
+        const run = runsStore.runs.find(r => r.id === id)
+        if (run) run.engine = m.engine
+      }
       // Model-pin change: backend sends { engine, model, model_pin }.
       // Only update model_pin — run.model is set by system.init in the transcript,
       // not by the meta event (which only reflects the *next* turn's intent).
@@ -824,13 +878,12 @@ const contextModel = computed(() =>
 )
 // Model shown on the composer's run-settings badge: the live model when known,
 // else the pinned model, else the run's last-used model, else the settings default.
-const composerModelLabel = computed(() =>
-  tMeta.value?.model
-  || pinnedModel.value
-  || currentRun.value?.model
-  || globalDefaultModel.value
-  || '',
-)
+// Apply mergeContextModel so a 1M-context run shows "… 1M" instead of the base name.
+const composerModelLabel = computed(() => {
+  const reported = tMeta.value?.model || pinnedModel.value || currentRun.value?.model || globalDefaultModel.value || null
+  const selected = selectContextModel(currentStatus.value, currentRun.value?.model, pinnedModel.value, globalDefaultModel.value)
+  return mergeContextModel(reported, selected) || ''
+})
 const contextRateLimit = computed(() => tMeta.value?.rateLimit ?? null)
 // Prefer the live session's status, fall back to the persisted run row.
 const currentStatus = computed(() => (currentRunId.value ? live.statusOf(currentRunId.value) : undefined) ?? currentRun.value?.status ?? 'idle')
@@ -3026,14 +3079,9 @@ function insertSavedPrompt(p: SavedPrompt) {
   const cur = followUpInput.value
   const focused = el && document.activeElement === el
   const caret = focused ? (el!.selectionStart ?? cur.length) : cur.length
-  const before = cur.slice(0, caret)
-  const after = cur.slice(caret)
-  // Keep an existing draft readable by dropping the prompt onto its own line.
-  const sep = before.length && !/\n$/.test(before) ? '\n' : ''
-  const insert = `${sep}${p.body}`
-  followUpInput.value = before + insert + after
+  const { value, caret: pos } = insertAtCaret(cur, caret, p.body)
+  followUpInput.value = value
   nextTick(() => {
-    const pos = (before + insert).length
     if (el) { el.focus(); el.setSelectionRange(pos, pos) }
   })
 }
@@ -4190,19 +4238,17 @@ function handleRefInput(val: string) {
           :mention-items="mentionItems"
           :images="pendingImages"
           :files="pendingFiles"
-          :engine-icon="engineBadgeIcon"
+          :engine="effectiveEngine"
           :engine-label="engineBadgeLabel"
-          :model-label="composerModelLabel"
+          :model-label="composerModelShortLabel"
           :settings-title="runSettingsTitle"
           :settings-open="runSettingsOpen"
-          :model="pinnedModel || ''"
-          :model-options="modelOptions"
-          :model-pinned="!!pinnedModel"
-          :model-disabled="modelPickerDisabled"
+          :model-pin="pinnedModel"
+          :model-options="modelOptionsForChips"
+          :default-model-label="defaultModelShortLabel"
+          :is-custom="isCustom"
+          :engine-locked="engineLocked"
           :other-engine="handoffEngine"
-          :show-account-select="false"
-          :account="''"
-          :account-options="[]"
           :permission-options="PERMISSION_MODE_OPTIONS"
           @keydown="onComposerKeydown"
           @input="onComposerInput"
@@ -4217,6 +4263,8 @@ function handleRefInput(val: string) {
           @toggle-settings="toggleRunSettingsMenu"
           @close-settings="closeRunSettingsMenu"
           @select-model="onModelSelect"
+          @select-engine="onSelectEngine"
+          @reset-settings="onResetSettings"
           @open-settings="openAppSettings()"
           @switch-engine="handoffTarget = handoffEngine; closeRunSettingsMenu()"
           @cancel="handleCancel"

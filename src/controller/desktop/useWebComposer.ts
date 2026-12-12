@@ -23,6 +23,7 @@ import {
   slashQuery,
   turnMentions,
 } from '@/lib/remoteDesktop/runComposer'
+import { insertAtCaret } from '@/lib/insertAtCaret'
 import type { RunMentionItem, RunPendingFile, RunPendingImage } from '@/lib/runViewTypes'
 import type { RunAttachment, RunSource } from '@/lib/ports/run'
 
@@ -238,12 +239,9 @@ export function useWebComposer(opts: {
     const cur = text.value
     const focused = !!el && document.activeElement === el
     const caret = focused ? (el.selectionStart ?? cur.length) : cur.length
-    const before = cur.slice(0, caret)
-    const after = cur.slice(caret)
-    const sep = before.length && !/\n$/.test(before) ? '\n' : ''
-    const insert = `${sep}${body}`
-    text.value = before + insert + after
-    placeCaret((before + insert).length)
+    const { value, caret: pos } = insertAtCaret(cur, caret, body)
+    text.value = value
+    placeCaret(pos)
   }
 
   /** Put text in, replacing the draft's text. */
@@ -276,8 +274,8 @@ export function useWebComposer(opts: {
   const hasContent = computed(() => !!text.value.trim() || images.value.length > 0 || files.value.length > 0)
 
   /** Send the draft. `overrideBudget`: the user chose to go on past the
-   * over-budget warning. */
-  async function submit(extra: { overrideBudget?: boolean } = {}): Promise<void> {
+   * over-budget warning. Returns true when the turn was accepted by the Host. */
+  async function submit(extra: { overrideBudget?: boolean } = {}): Promise<boolean> {
     const attachments: RunAttachment[] = images.value.map((i) => ({ name: i.id, mime: i.mime, data_base64: i.data }))
     const key = opts.draftKey.value
     const sentImages = images.value
@@ -289,7 +287,7 @@ export function useWebComposer(opts: {
       attachments,
       overrideBudget: extra.overrideBudget,
     })
-    if (!ok) return
+    if (!ok) return false
     if (opts.draftKey.value === key) {
       text.value = ''
       images.value = images.value.filter((i) => !sentImages.includes(i))
@@ -297,6 +295,7 @@ export function useWebComposer(opts: {
     }
     drafts.clear(key)
     closePalettes()
+    return true
   }
 
   /** Arrow keys / Enter / Tab / Esc in the palettes; Enter sends. Returns

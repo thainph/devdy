@@ -48,6 +48,10 @@ export function useFollowAfterSend(
   scrollEl: Ref<HTMLElement | null> | ComputedRef<HTMLElement | null>,
 ) {
   const state = ref<FollowState>('off')
+  /** True when the scroll container is more than NEAR_BOTTOM_PX from the end.
+   * Drives the jump-to-latest button visibility (mirrors the desktop check). */
+  const awayFromBottom = ref(false)
+  const NEAR_BOTTOM_PX = 80
 
   // rAF handle for the follow scroll itself
   let followFrame = 0
@@ -147,10 +151,16 @@ export function useFollowAfterSend(
       const el = scrollEl.value
       if (!el) return
       const next: ScrollMetrics = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }
+      const distFromBottom = next.scrollHeight - next.scrollTop - next.clientHeight
       if (state.value === 'following' && isUserScrollUp(lastMetrics, next)) {
         dispatch('user-scroll-up')
+      } else if (state.value === 'off' && distFromBottom <= NEAR_BOTTOM_PX) {
+        // User scrolled back near the bottom — restore follow so streaming
+        // content stays pinned without requiring a Latest button click.
+        dispatch('reached-bottom')
       }
       lastMetrics = next
+      awayFromBottom.value = distFromBottom > NEAR_BOTTOM_PX
     })
   }
 
@@ -230,6 +240,9 @@ export function useFollowAfterSend(
   return {
     /** Whether the transcript is currently in follow mode. */
     following: computed(() => state.value === 'following'),
+    /** Whether the scroll container is scrolled more than 80px above its end.
+     * When true the jump-to-latest button should be shown. */
+    awayFromBottom,
     onSend,
     onLatestClick,
     onUserScrollUp,
