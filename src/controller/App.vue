@@ -36,7 +36,6 @@ import NoteEditorView from './components/NoteEditorView.vue'
 import NoteDetailView from './components/NoteDetailView.vue'
 import ProjectTogglesView from './components/ProjectTogglesView.vue'
 import ControllerHeader from './components/ControllerHeader.vue'
-import QuotaIndicator from './components/QuotaIndicator.vue'
 import QuotaCompactCard from './components/QuotaCompactCard.vue'
 import QuotaSheet from './components/QuotaSheet.vue'
 import { SHEET_NAV_KEY } from './sheetNav'
@@ -44,7 +43,6 @@ import { QUOTA_KEY } from './quotaContext'
 import { CAPTURE_KEY } from './captureContext'
 import { createCaptureSource } from './desktop/sources/capture'
 import HeaderButton from './components/HeaderButton.vue'
-import ConnectionBadge from './components/ConnectionBadge.vue'
 import SettingsMenuView from './components/SettingsMenuView.vue'
 import PushSettingsView from './components/PushSettingsView.vue'
 import ThemeSettingsView from './components/ThemeSettingsView.vue'
@@ -1745,11 +1743,6 @@ watch(shellShown, (shown) => {
           :stroke-width="2"
         />
       </HeaderButton>
-      <!-- P17a: list tabs only (the first tab has its card, a session its status line). -->
-      <QuotaIndicator v-if="tab !== 'inbox' && tab !== 'project'" />
-      <template #badge>
-        <ConnectionBadge :status="status" :live="live" :status-label="browserStatusLabel" :host-fingerprint="hostFp" />
-      </template>
     </ControllerHeader>
     <div ref="shellBody" class="relative flex-1 min-h-0">
       <!-- P17c: the compact quota card leads the first tab. -->
