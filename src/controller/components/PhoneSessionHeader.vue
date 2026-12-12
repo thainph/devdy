@@ -5,9 +5,8 @@
  * RunAttentionBanner in the phone (<1024px) layout.
  *
  * Layout (top → bottom):
- *   Row 1 — project crumb + optional "↖ Worker of X" link
- *   Row 2 — back button · truncated title · optional ⋯ more button
- *   Row 3 — 4-cell status bar: status badge · context% · quota 5h% · workers  (hidden when folded)
+ *   Row 1 — back button · title over the project crumb / "↖ Worker of X" link · optional ⋯ more button
+ *   Row 2 — 4-cell status bar: status badge · context% · quota 5h% · workers  (hidden when folded)
  *   Alert — below the header, hidden when `folded`
  */
 import { computed, inject } from 'vue'
@@ -40,7 +39,7 @@ const props = defineProps<{
   workers: { show: boolean; running?: number; total?: number }
   running?: boolean
   hasRunActions?: boolean
-  /** When folded (keyboard open), hide row 3 and the alert card. */
+  /** When folded (keyboard open), hide row 2 and the alert card. */
   folded?: boolean
 }>()
 
@@ -61,7 +60,7 @@ const { t } = useI18n()
 const quota = inject(QUOTA_KEY, null)
 const conn = inject(CONNECTION_KEY, null)
 
-// ── Row 3 cells ──────────────────────────────────────────────────────────────
+// ── Row 2 cells ──────────────────────────────────────────────────────────────
 
 const contextLimit = computed(() => resolveContextLimit(props.contextModel, null))
 const contextPct = computed(() => contextPercent(props.contextTokens, contextLimit.value))
@@ -153,31 +152,9 @@ function onRetry(): void {
 <template>
   <!-- ctl-standalone-top: the Home Screen app's status-bar strip, in the header's colour. -->
   <div class="ctl-standalone-top shrink-0 bg-card border-b border-border">
-    <!-- Row 1: project crumb + optional "↖ Worker of X". Empty, it keeps its height
-         (no jump when the run info lands) except while typing, where room counts. -->
-    <div
-      v-if="projectName || parentTitle || !folded"
-      class="flex items-center gap-1 px-4 pt-1.5 pb-0 min-h-[22px]"
-    >
-      <span
-        v-if="projectName"
-        class="text-[11px] text-muted-foreground truncate"
-      >📁 {{ projectName }}</span>
-      <button
-        v-if="parentTitle && parentId"
-        type="button"
-        class="inline-flex items-center gap-0.5 text-[11px] text-primary/80 hover:text-primary cursor-pointer min-w-0 max-w-full min-h-[44px]"
-        :title="t('controller.conductor.workerOf', { name: parentTitle })"
-        @click="emit('openConductor')"
-      >
-        <ChevronRight v-if="projectName" class="h-3 w-3 shrink-0" :stroke-width="2" />
-        <span class="truncate">↖ {{ parentTitle }}</span>
-      </button>
-      <span v-if="!projectName && !parentTitle" class="text-[11px] text-transparent select-none" aria-hidden="true">·</span>
-    </div>
-
-    <!-- Row 2: back | title | more (no badge — badge is in row 3) -->
-    <div class="flex items-center h-11 px-1 gap-0.5">
+    <!-- Row 1: back | title + crumb | more (no badge — badge is in row 2). The crumb
+         sits under the title instead of a row of its own, keeping the header short. -->
+    <div class="flex items-center min-h-11 px-1 gap-0.5">
       <!-- Back button -->
       <button
         type="button"
@@ -189,9 +166,27 @@ function onRetry(): void {
       </button>
 
       <!-- Title -->
-      <h1 class="flex-1 min-w-0 truncate text-[15px] font-semibold leading-tight px-1">
-        {{ title }}
-      </h1>
+      <div class="flex-1 min-w-0 px-1">
+        <h1 class="truncate text-[15px] font-semibold leading-tight">
+          {{ title }}
+        </h1>
+        <div v-if="projectName || parentTitle" class="flex min-w-0 items-center gap-1 leading-tight">
+          <span
+            v-if="projectName"
+            class="shrink-0 max-w-[45%] truncate text-[11px] text-muted-foreground"
+          >📁 {{ projectName }}</span>
+          <button
+            v-if="parentTitle && parentId"
+            type="button"
+            class="inline-flex min-w-0 items-center gap-0.5 text-[11px] text-primary/80 hover:text-primary cursor-pointer"
+            :title="t('controller.conductor.workerOf', { name: parentTitle })"
+            @click="emit('openConductor')"
+          >
+            <ChevronRight v-if="projectName" class="h-3 w-3 shrink-0" :stroke-width="2" />
+            <span class="truncate">↖ {{ parentTitle }}</span>
+          </button>
+        </div>
+      </div>
 
       <!-- More actions -->
       <button
@@ -207,7 +202,7 @@ function onRetry(): void {
       <span v-else class="flex-none w-10" aria-hidden="true" />
     </div>
 
-    <!-- Row 3: status bar (4 cells, always present) — hidden when folded -->
+    <!-- Row 2: status bar (4 cells, always present) — hidden when folded -->
     <button
       v-if="!folded"
       type="button"

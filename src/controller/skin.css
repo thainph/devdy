@@ -110,7 +110,10 @@
 /* iOS 26 Home Screen apps draw a soft scroll-edge blur over the first ~24pt
  * under the (opaque) status bar, smearing whatever sits there — the header
  * titles. Keep a strip of plain shell background above the header so no text
- * lands in it. Standalone only: a Safari tab has its own toolbar edge. */
+ * lands in it. Tried on device and still blurring the title: a thinner strip,
+ * a translucent status bar, and an opaque fixed strip at the top edge (the
+ * WebKit heuristic some PWAs rely on). Standalone only: a Safari tab has its
+ * own toolbar edge. */
 @media (display-mode: standalone) {
   @layer base {
     .app-shell {
