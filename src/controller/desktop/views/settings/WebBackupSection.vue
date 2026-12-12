@@ -1,22 +1,28 @@
 <script setup lang="ts">
-/** Settings mirror: Backup. A file export / import on the desktop, so the
- * snapshot carries no state for it — the card only points at the desktop. */
+/**
+ * Settings → Backup on the web, laid out like the desktop's SettingsBackup:
+ * the same header and help text. Export / import read and write a file on the
+ * Host's disk (with an optional secrets password), so they stay on the desktop.
+ */
 import { useI18n } from 'vue-i18n'
-import { ArchiveRestore } from 'lucide-vue-next'
+import { ArchiveRestore, Lock } from 'lucide-vue-next'
 import { Card } from '@/components/ui'
 
 const { t } = useI18n()
 </script>
 
 <template>
-  <Card body-class="p-4" data-settings-card="backup">
+  <Card body-class="p-4 space-y-5" data-settings-card="backup">
     <template #header>
-      <ArchiveRestore class="h-3.5 w-3.5 text-muted-foreground" :stroke-width="1.5" />
-      <span class="text-xs font-semibold">{{ t('settings.sections.backup') }}</span>
+      <ArchiveRestore class="h-4 w-4 text-primary" :stroke-width="1.75" />
+      <h3 class="text-sm font-semibold flex-1">{{ t('settings.backup.title') }}</h3>
     </template>
 
-    <p class="text-meta leading-relaxed text-muted-foreground">
-      {{ t('remoteDesktop.settings.backupOnDesktop') }}
+    <p class="text-meta text-muted-foreground">{{ t('settings.backup.help') }}</p>
+
+    <p class="flex items-start gap-1.5 text-meta text-muted-foreground leading-relaxed">
+      <Lock class="mt-0.5 h-3 w-3 shrink-0" :stroke-width="1.75" />
+      <span>{{ t('remoteDesktop.settings.backupOnDesktop') }}</span>
     </p>
   </Card>
 </template>

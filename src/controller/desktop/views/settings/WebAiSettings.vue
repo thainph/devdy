@@ -11,7 +11,6 @@ import { useI18n } from 'vue-i18n'
 import { Cpu, ShieldAlert, Sparkles } from 'lucide-vue-next'
 import { AppSelect, Card, ToggleSwitch } from '@/components/ui'
 import { codexOptions, MODEL_OPTIONS, withCurrentModel } from '@/lib/engineOptions'
-import { FEATURE_SETTINGS_MIRROR, hostHas } from '../../../protocol'
 import { useControllerSession } from '../../../session'
 import type { AppSettingsSource } from '../../sources/appSettings'
 
@@ -48,9 +47,6 @@ const ENGINE_OPTIONS = [
   { value: 'claude', label: 'claude' },
   { value: 'codex', label: 'codex' },
 ]
-/** Engine section (settings_mirror) is the canonical editor for engine/model when available. */
-const hasMirror = computed(() => hostHas(session.hostFeatures.value, FEATURE_SETTINGS_MIRROR))
-
 const settingsBypass = computed(() => props.source.settings.value?.default_permission_mode === 'bypassPermissions')
 /** Strict MCP config on the Host: can be turned on here, only off on the desktop. */
 const strictLocked = computed(() => props.source.settings.value?.mcp_strict_config === 'true')
@@ -91,21 +87,19 @@ const translateStyleOptions = computed(() => [
         <Cpu class="h-3 w-3" :stroke-width="1.75" />
         <span class="text-meta font-semibold uppercase tracking-wider">{{ t('settings.ai.runDefaults') }}</span>
       </div>
-      <!-- Engine / model selects are owned by the Engine section when settings_mirror is on. -->
-      <template v-if="!hasMirror">
-        <div class="space-y-1.5">
-          <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.ai.defaultEngine') }}</label>
-          <AppSelect size="sm" :model-value="s.default_engine" :options="ENGINE_OPTIONS" data-setting="default_engine" @update:model-value="(v: string) => set('default_engine', v)" />
-        </div>
-        <div class="space-y-1.5">
-          <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.ai.defaultClaudeModel') }}</label>
-          <AppSelect size="sm" :model-value="s.claude_model" :options="claudeModelOptions" @update:model-value="(v: string) => set('claude_model', v)" />
-        </div>
-        <div class="space-y-1.5">
-          <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.ai.defaultCodexModel') }}</label>
-          <AppSelect size="sm" :model-value="s.codex_model" :options="codexModelOptions" @update:model-value="(v: string) => set('codex_model', v)" />
-        </div>
-      </template>
+      <p class="text-meta text-muted-foreground leading-relaxed">{{ t('settings.ai.runDefaultsNote') }}</p>
+      <div class="space-y-1.5">
+        <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.ai.defaultEngine') }}</label>
+        <AppSelect size="sm" :model-value="s.default_engine" :options="ENGINE_OPTIONS" data-setting="default_engine" @update:model-value="(v: string) => set('default_engine', v)" />
+      </div>
+      <div class="space-y-1.5">
+        <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.ai.defaultClaudeModel') }}</label>
+        <AppSelect size="sm" :model-value="s.claude_model" :options="claudeModelOptions" data-setting="claude_model" @update:model-value="(v: string) => set('claude_model', v)" />
+      </div>
+      <div class="space-y-1.5">
+        <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.ai.defaultCodexModel') }}</label>
+        <AppSelect size="sm" :model-value="s.codex_model" :options="codexModelOptions" data-setting="codex_model" @update:model-value="(v: string) => set('codex_model', v)" />
+      </div>
       <div class="space-y-1.5">
         <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider flex items-center gap-1.5">
           <ShieldAlert class="h-3 w-3" :stroke-width="1.75" />{{ t('settings.ai.defaultPermissionMode') }}

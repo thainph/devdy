@@ -33,6 +33,8 @@
 @source "../components/WorkspaceTab.vue";
 @source "../components/SavedPromptPicker.vue";
 @source "../components/CapturePickerMenu.vue";
+/* Settings cards shared with the desktop Settings (FocusSettingsCard). */
+@source "../components/settings";
 @import "../assets/base.css";
 /* Same as the desktop: 1x screens (a desktop browser on an external monitor),
  * then Reduce transparency / Increase contrast / forced colors (data-reduce-

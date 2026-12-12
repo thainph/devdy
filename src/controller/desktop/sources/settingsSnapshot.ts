@@ -1,7 +1,9 @@
 /**
  * Settings mirror source (host feature `settings_mirror`): loads the Host's
  * account and engine settings as a read-only snapshot, and exposes write
- * actions for the four fields the web is allowed to change.
+ * actions for the Claude default account and auto-balance. The default engine
+ * and models are edited in AI & Models over app_settings (one source, as on
+ * the desktop).
  */
 import { computed, onBeforeUnmount, ref, type ComputedRef, type Ref } from 'vue'
 import { useToast } from '@/composables/useToast'
@@ -10,8 +12,6 @@ import {
   hostHas,
   settingsSetClaudeAutoBalanceCmd,
   settingsSetDefaultClaudeAccountCmd,
-  settingsSetDefaultEngineCmd,
-  settingsSetEngineModelCmd,
   settingsSnapshotCmd,
   type CmdPayload,
   type SettingsSnapshotKind,
@@ -26,8 +26,6 @@ export interface SettingsSnapshotSource {
   snapshot: Ref<SettingsSnapshotKind | null>
   /** Request the snapshot from the Host. */
   load(): void
-  setDefaultEngine(engine: string): Promise<boolean>
-  setEngineModel(engine: string, model: string): Promise<boolean>
   setDefaultClaudeAccount(accountId: string): Promise<boolean>
   setClaudeAutoBalance(enabled: boolean): Promise<boolean>
 }
@@ -64,8 +62,6 @@ export function createSettingsSnapshotSource(): SettingsSnapshotSource {
     load() {
       if (available.value) session.send(settingsSnapshotCmd())
     },
-    setDefaultEngine: (engine) => write(settingsSetDefaultEngineCmd(engine)),
-    setEngineModel: (engine, model) => write(settingsSetEngineModelCmd(engine, model)),
     setDefaultClaudeAccount: (id) => write(settingsSetDefaultClaudeAccountCmd(id)),
     setClaudeAutoBalance: (enabled) => write(settingsSetClaudeAutoBalanceCmd(enabled)),
   }

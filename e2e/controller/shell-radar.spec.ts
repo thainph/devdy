@@ -203,17 +203,16 @@ test.describe('settings', () => {
     await page.locator(`[data-settings-section="${id}"]`).click()
   }
 
-  test('AI & Models: engine/model selects absent when settings_mirror is on; permission mode is still editable', async ({ page }) => {
+  test('AI & Models: a changed run default is written to the Host (the desktop keeps them here)', async ({ page }) => {
     await section(page, 'ai')
     const card = page.locator('[data-settings-card="ai"]')
-    // Engine / model selects are managed by the Engine section when settings_mirror is active.
-    await expect(card.locator('[data-setting="default_engine"]')).toHaveCount(0)
-    // Permission mode is still editable from the AI section.
-    await card.locator('[data-setting="default_permission_mode"]').click()
-    await page.getByRole('option', { name: 'Plan' }).click()
+    await card.locator('[data-setting="default_engine"]').click()
+    await page.getByRole('option', { name: 'codex' }).click()
     await expect.poll(async () => (await sent(page, 'app_settings_set')).length).toBe(1)
     const [cmd] = await sent(page, 'app_settings_set')
-    expect(cmd.settings).toEqual({ default_permission_mode: 'plan' })
+    expect(cmd.settings).toEqual({ default_engine: 'codex' })
+    // One editor only: the mirror's engine writes are never used.
+    expect(await sentActions(page)).not.toContain('settings_set_default_engine')
   })
 
   test('Usage & Budget: the budget is written to the Host', async ({ page }) => {
@@ -291,25 +290,41 @@ test.describe('settings', () => {
     expect(cmd.enabled).toBe(false)
   })
 
-  test('Settings mirror: default Claude account is sent as item_id', async ({ page }) => {
+  test('Settings mirror: the Star on a row makes it the default Claude account (item_id)', async ({ page }) => {
     await section(page, 'claude')
     const card = page.locator('[data-settings-card="claude"]')
-    await card.locator('[data-setting="default_claude_account"]').click()
-    await page.getByRole('option', { name: 'Team Max' }).click()
+    // Like the desktop: no Star on the default row, one on the others.
+    await expect(card.locator('[data-claude-account="cl-1"] [data-set-default]')).toHaveCount(0)
+    await card.locator('[data-claude-account="cl-2"] [data-set-default]').click()
     await expect.poll(async () => (await sent(page, 'settings_set_default_claude_account')).length).toBe(1)
     const [cmd] = await sent(page, 'settings_set_default_claude_account')
     expect(cmd.item_id).toBe('cl-2')
   })
 
-  test('Settings mirror: Engine section has editable engine selector', async ({ page }) => {
+  test('Engine Paths: the desktop card, values left to the desktop', async ({ page }) => {
     await section(page, 'engine')
     const card = page.locator('[data-settings-card="engine"]')
+    await expect(card).toContainText('Claude binary path')
+    await expect(card.locator('input, [data-setting]')).toHaveCount(0)
+  })
+
+  test('Working hours: the desktop card (no phone back button), saved to the Host', async ({ page }) => {
+    await section(page, 'focus')
+    const card = page.locator('[data-settings-card="focus"]')
     await expect(card).toBeVisible()
-    await card.locator('[data-setting="engine_default_engine"]').click()
-    await page.getByRole('option', { name: 'codex' }).click()
-    await expect.poll(async () => (await sent(page, 'settings_set_default_engine')).length).toBe(1)
-    const [cmd] = await sent(page, 'settings_set_default_engine')
-    expect(cmd.engine).toBe('codex')
+    await expect(page.locator('[data-pane-key="settings"]').getByRole('button', { name: 'Back', exact: true })).toHaveCount(0)
+    const save = card.getByRole('button', { name: 'Save' })
+    await expect(save).toBeDisabled()
+    await card.getByRole('button', { name: 'Sat' }).click()
+    await save.click()
+    await expect.poll(async () => (await sent(page, 'focus_settings_set')).length).toBe(1)
+    expect(((await sent(page, 'focus_settings_set'))[0].settings as { work_days: number[] }).work_days).toEqual([1, 2, 3, 4, 5, 6])
+  })
+
+  test('Devices: this browser and the notified devices are desktop-style cards', async ({ page }) => {
+    await section(page, 'devices')
+    await expect(page.locator('[data-settings-card="device"]')).toContainText('relay.example.test')
+    await expect(page.locator('[data-settings-card="notifications"] [data-devices-list]')).toContainText('Pixel 9')
   })
 
   test('Settings mirror: without settings_mirror, mirror sections show lock card', async ({ page }) => {
