@@ -436,6 +436,9 @@ export interface RunMetaKind {
   default_engine?: string | null
   /** The Settings default model for this engine; `''` = CLI auto-picks; absent from an older Host. */
   default_model?: string | null
+  /** Tools currently allowed for the run's project. Absent from older Hosts.
+   * Sent as a partial frame (only this field) when tool_perm_set fires. */
+  allowed_tools?: string[] | null
 }
 
 /** One provider's subscription plan-usage verdict (mirror of the desktop
@@ -1776,6 +1779,9 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
             model_pin: typeof o.model_pin === 'string' ? o.model_pin : null,
             default_engine: typeof o.default_engine === 'string' ? o.default_engine : null,
             default_model: typeof o.default_model === 'string' ? o.default_model : null,
+            allowed_tools: Array.isArray(o.allowed_tools)
+              ? (o.allowed_tools as unknown[]).filter((t) => typeof t === 'string') as string[]
+              : null,
           }
         : null
     case 'run_list':
