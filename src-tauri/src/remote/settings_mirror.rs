@@ -163,24 +163,18 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
     })
     .collect();
 
-    // Google accounts — email is the display label; no OAuth token exposed.
-    let google_accounts = sqlx::query(
+    // Google accounts — no OAuth token exposed; the email only where the
+    // labels alone cannot tell two accounts apart (see `google_details`).
+    let google_rows: Vec<(String, String, String, bool)> = sqlx::query(
         "SELECT id, label, email, is_default FROM google_accounts ORDER BY label",
     )
     .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?
     .into_iter()
-    .map(|r| {
-        let email: String = r.get("email");
-        AccountInfo {
-            id: r.get("id"),
-            label: r.get("label"),
-            detail: (!email.is_empty()).then_some(email),
-            is_default: r.get::<i64, _>("is_default") != 0,
-        }
-    })
+    .map(|r| (r.get("id"), r.get("label"), r.get("email"), r.get::<i64, _>("is_default") != 0))
     .collect();
+    let google_accounts = google_details(google_rows);
 
     // Claude accounts — no config dir, no auth token; usage_pct from stats.
     let claude_rows = sqlx::query(
@@ -242,6 +236,27 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
         inbox: InboxSummary { enabled: inbox_enabled },
         slack_customers: CountSummary { count: slack_count },
     })
+}
+
+/// Google rows (`id`, `label`, `email`, `is_default`) as snapshot entries.
+/// GitHub / GitLab keep their username / host as `detail` (that is how the
+/// same label on two hosts is told apart, and it is public anyway); a Google
+/// email is personal, so it goes out only when another Google account has the
+/// same label (compared case-insensitively) and it says something the label
+/// does not.
+fn google_details(rows: Vec<(String, String, String, bool)>) -> Vec<AccountInfo> {
+    let label_key = |l: &str| l.trim().to_lowercase();
+    let mut seen = std::collections::HashMap::<String, usize>::new();
+    for (_, label, _, _) in &rows {
+        *seen.entry(label_key(label)).or_default() += 1;
+    }
+    rows.into_iter()
+        .map(|(id, label, email, is_default)| {
+            let ambiguous = seen.get(&label_key(&label)).copied().unwrap_or(0) > 1;
+            let says_more = !email.trim().is_empty() && label_key(&email) != label_key(&label);
+            AccountInfo { id, detail: (ambiguous && says_more).then_some(email), label, is_default }
+        })
+        .collect()
 }
 
 // ---- Handlers ---------------------------------------------------------------
@@ -544,6 +559,27 @@ mod tests {
                 "inbox": { "enabled": true },
                 "slack_customers": { "count": 3 }
             })
+        );
+    }
+
+    #[test]
+    fn google_email_only_when_labels_collide() {
+        let row = |id: &str, label: &str, email: &str| (id.to_string(), label.to_string(), email.to_string(), false);
+        let got = google_details(vec![
+            row("g1", "Work", "me@corp.example"),
+            row("g2", "Personal", "me@gmail.example"),
+            row("g3", "work", "other@corp.example"),
+            row("g4", "x@y.example", "x@y.example"),
+        ]);
+        let details: Vec<_> = got.iter().map(|a| (a.id.as_str(), a.detail.as_deref())).collect();
+        assert_eq!(
+            details,
+            vec![
+                ("g1", Some("me@corp.example")),
+                ("g2", None),
+                ("g3", Some("other@corp.example")),
+                ("g4", None),
+            ]
         );
     }
 }
