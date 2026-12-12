@@ -29,6 +29,8 @@ test('project_file_list: file_git_status map as the Host serializes it', () => {
     kind: 'project_file_list',
     run_id: 'r1',
     files: ['src/a.ts', 'README.md'],
+    // Not parsed by this client yet (the web file tree will read it).
+    dirs: ['src', 'empty'],
     file_git_status: { 'src/a.ts': 'M' },
   })
   assert.deepEqual(p, {

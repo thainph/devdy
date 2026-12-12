@@ -455,6 +455,10 @@ pub enum StreamPayload {
     ProjectFileList {
         run_id: String,
         files: Vec<String>,
+        /// Every directory reached by the same walk (empty ones too), relative
+        /// to the project root. Absent from an older Host.
+        #[serde(default)]
+        dirs: Vec<String>,
         /// Git working-tree status per path (`M`/`A`/`D`/`R`/`?`). Present
         /// only when the Host advertises [`FEATURE_FILE_GIT_STATUS`] and the
         /// project is inside a git repository. Absent paths are unmodified.
