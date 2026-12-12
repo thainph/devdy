@@ -194,7 +194,22 @@
     "saving": "Saving…",
     "adding": "Adding…",
     "deleteTitle": "Delete AWS account",
-    "deleteMessage": "Delete this AWS account? Projects linked to it will be unlinked."
+    "deleteMessage": "Delete this AWS account? Projects linked to it will be unlinked.",
+    "bulkSelected": "{selected} / {total} selected",
+    "bulkAdd": "Add {n} account | Add {n} account | Add {n} accounts",
+    "bulkAdding": "Adding… {done}/{total}",
+    "bulkAdded": "Added {n} account | Added {n} account | Added {n} accounts",
+    "bulkGroupStatic": "Static keys",
+    "bulkGroupSso": "SSO · {session}",
+    "bulkLoginOpen": "A browser window opened to sign in to SSO session \"{session}\". Allow access there; the rest of the group is added right after.",
+    "bulkPartial": "Added {added}, {failed} failed. Failed profiles stay ticked: fix the cause, then add again.",
+    "bulkStatus": {
+      "queued": "Waiting",
+      "login": "SSO login",
+      "adding": "Adding…",
+      "added": "Added",
+      "failed": "Failed"
+    }
   },
   "claude": {
     "title": "Claude Accounts",
