@@ -32,7 +32,8 @@ CI does not run it yet.
 
 ## Specs
 
-- `phone.spec.ts` — phone screenshots (link, OTP, inbox, sessions, session, PRs, more, todo).
+- `phone.spec.ts` — phone screenshots (link, OTP, inbox, projects, a project's sessions, session, PRs, setting, todo).
+- `phone-tabbar.spec.ts` — the scrolling tab bar, Project → Sessions / Setting and Back, the Setting tab.
 - `layout.spec.ts` — the 1024px switch keeps one connection; deep links; Back layers.
 - `pairing.spec.ts` — pairing links at ≥1024px, reconnect re-pulls in both layouts.
 

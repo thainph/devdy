@@ -143,10 +143,8 @@
     "deviceInvalid": "Tên thiết bị chỉ gồm chữ thường, số và '-' (tối đa 32 ký tự)."
   },
   "browser": {
-    "title": "Sessions",
     "backToRuns": "Tất cả run",
     "openRun": "Mở run",
-    "empty": "Chưa có run nào.",
     "loading": "Đang tải danh sách run…",
     "refresh": "Tải lại",
     "needsApproval": "Đang chờ bạn duyệt",
@@ -159,9 +157,6 @@
     "searchPlaceholder": "Tìm run…",
     "clearSearch": "Xoá tìm kiếm",
     "noResults": "Không có run nào khớp.",
-    "noRuns": "Dự án này chưa có run nào.",
-    "runCount": "{count} run",
-    "pendingInInbox": "Run đang chờ quyền nằm ở tab Cần xử lý.",
     "disconnectedRetrying": "Mất kết nối — đang thử lại…",
     "status": {
       "running": "Đang chạy",
@@ -194,13 +189,15 @@
   },
   "tabs": {
     "inbox": "Cần xử lý",
-    "runs": "Sessions",
+    "project": "Project",
+    "pr": "PR",
+    "mentions": "Mention",
     "todo": "Todo",
     "note": "Note",
-    "project": "Setting",
-    "pr": "PR",
-    "more": "Thêm",
-    "mentions": "Mention"
+    "slack": "Slack",
+    "radar": "Radar",
+    "processes": "Tiến trình",
+    "settings": "Setting"
   },
   "conductor": {
     "workers": "Worker",
@@ -296,17 +293,24 @@
     "engineLocked": "Engine đã khoá — đã gửi tin đầu tiên.",
     "invalidEngine": "Engine không hợp lệ."
   },
-  "more": {
-    "title": "Thêm",
-    "notes": "Note",
+  "projects": {
+    "running": "{count} đang chạy",
+    "sessions": "Sessions",
     "settings": "Setting",
-    "slack": "Slack Threads",
-    "groups": {
-      "work": "Làm việc",
-      "track": "Theo dõi"
-    },
-    "settingsHint": "Thiết bị · project",
-    "todo": "Todo"
+    "noSessions": "Chưa có session nào. Bấm + để bắt đầu.",
+    "builtin": "tích hợp sẵn",
+    "desktopOnly": "Tổng quan, GitHub board, nhóm skill / rule và quyền tool được sửa trong app Devdy trên máy tính.",
+    "sections": {
+      "skill": "Skill",
+      "rule": "Rule",
+      "mcp": "MCP",
+      "server": "Máy chủ",
+      "github": "Tài khoản GitHub",
+      "gitlab": "Tài khoản GitLab",
+      "aws": "Tài khoản AWS",
+      "azure": "Tài khoản Azure",
+      "claude": "Tài khoản Claude"
+    }
   },
   "confirm": {
     "disconnect": "Ngắt kết nối?",
@@ -401,35 +405,23 @@
     "deleteBody": "“{title}” sẽ bị xoá trên mọi thiết bị."
   },
   "projectToggles": {
-    "accounts": "Tài khoản",
     "noAccounts": "Chưa có tài khoản nào.",
     "connection": "Kết nối",
     "title": "Setting",
     "noProjects": "Host chưa có project nào.",
-    "mcp": "MCP server",
-    "skills": "Skill",
-    "rules": "Rule",
-    "builtin": "devdy (built-in)",
     "builtinHint": "Notes, todos, sessions…",
     "builtinGlobal": "Áp dụng cho mọi project",
     "none": "Chưa cài mục nào.",
     "footer": "Env, token và thông tin đăng nhập chỉ sửa trên máy tính.",
     "enable": "Bật {name}",
     "disable": "Tắt {name}",
-    "servers": "Server",
     "claudeAccount": "Account Claude",
-    "github": "Account GitHub",
-    "gitlab": "Account GitLab",
-    "aws": "Account AWS",
-    "azure": "Account Azure",
     "defaultAccount": "Account mặc định",
     "claudeFollowDefault": "Đang dùng account mặc định ({name}).",
     "claudeFollowDefaultNone": "Đang dùng cấu hình Claude mặc định."
   },
   "settingsMenu": {
-    "project": "Dự án",
     "device": "Thiết bị này",
-    "projectRow": "Project",
     "layoutUseAuto": "Dùng bố cục tự động",
     "layoutPhone": "Điện thoại"
   },
@@ -687,7 +679,6 @@
   },
   "radar": {
     "title": "Delivery Radar",
-    "moreLabel": "Delivery Radar",
     "loading": "Đang tải radar…",
     "empty": "Không tìm thấy milestone nào.",
     "emptyBody": "Thêm milestone vào project GitHub / GitLab để xem tình trạng tiến độ ở đây.",
