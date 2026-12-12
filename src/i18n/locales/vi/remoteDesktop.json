@@ -57,7 +57,8 @@
     "devicesLastOk": "gửi được lần cuối {at}",
     "devicesNever": "chưa có",
     "bypassOnDesktop": "Chế độ bỏ qua quyền (bypass) chỉ chọn được trong ứng dụng Devdy trên máy tính.",
-    "strictMcpOffOnDesktop": "Chỉ tắt được trong ứng dụng Devdy trên máy tính."
+    "strictMcpOffOnDesktop": "Chỉ tắt được trong ứng dụng Devdy trên máy tính.",
+    "sectionOnDesktop": "Mục này chỉ có trong ứng dụng Devdy trên máy tính."
   },
   "file": {
     "noRun": "Mở một session trước để xem file dự án."

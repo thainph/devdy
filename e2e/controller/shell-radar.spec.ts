@@ -238,7 +238,7 @@ test.describe('settings', () => {
   })
 
   test('Device: the devices that get notifications are listed', async ({ page }) => {
-    await section(page, 'device')
+    await section(page, 'devices')
     await expect(page.locator('[data-devices-list]')).toContainText('Pixel 9')
     expect(await sentActions(page)).toContain('devices_list')
   })
@@ -248,10 +248,13 @@ test.describe('settings', () => {
     await expect(page.locator('[data-morning-time]')).toBeDisabled()
   })
 
-  test('an older Host keeps only the browser sections', async ({ page }) => {
+  test('an older Host: all sections visible, app-dependent ones show a note instead of controls', async ({ page }) => {
     await open(page, '/settings', '&dropFeatures=app_settings')
-    await expect(page.locator('[data-settings-section="appearance"]')).toBeVisible()
-    await expect(page.locator('[data-settings-section="ai"]')).toHaveCount(0)
+    // All sections are always shown in the nav (parity with the desktop).
+    await expect(page.locator('[data-settings-section="general"]')).toBeVisible()
+    await expect(page.locator('[data-settings-section="ai"]')).toBeVisible()
+    // Without app_settings the AI card is not rendered and no get was sent.
+    await expect(page.locator('[data-settings-card="ai"]')).toHaveCount(0)
     expect(await sentActions(page)).not.toContain('app_settings_get')
   })
 })

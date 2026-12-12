@@ -57,7 +57,8 @@
     "devicesLastOk": "last delivered {at}",
     "devicesNever": "never",
     "bypassOnDesktop": "Bypass permissions can only be chosen in the Devdy desktop app.",
-    "strictMcpOffOnDesktop": "Turning this off is only possible in the Devdy desktop app."
+    "strictMcpOffOnDesktop": "Turning this off is only possible in the Devdy desktop app.",
+    "sectionOnDesktop": "This section is only available in the Devdy desktop app."
   },
   "file": {
     "noRun": "Open a session first to view project files."

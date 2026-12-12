@@ -1,23 +1,22 @@
 <script setup lang="ts">
 /**
- * Settings (web): what belongs to this browser or the Remote Control protocol
- * serves — the look (Appearance), the language, push notifications, the Host's
- * working hours & reminders (a Focus Host), the desktop's AI & Models, Usage &
- * Budget and Prompt Templates sections (an `app_settings` Host), and this
- * device's connection (Disconnect) with the devices that get notifications.
- * The phone's Setting screens, in a desktop-styled settings surface. Engine
- * paths, accounts and secrets stay on the desktop.
+ * Settings (web desktop): all 16 desktop sections in the same order and with
+ * the same names as src/views/SettingsView.vue. Desktop-only sections (account
+ * management, engine paths, secrets) show a lock note; available sections serve
+ * this browser or the Host's settings via AppSettingsSource.
  */
 import { computed, inject, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Bell, FileText, Gauge, Languages, Layout, LogOut, Palette, Plug, Settings, Sparkles, Target, type LucideIcon } from 'lucide-vue-next'
+import {
+  ArchiveRestore, Bell, Cloud, CloudCog, Cpu, FileText, Gauge, Github, Gitlab,
+  HardDrive, Inbox, Layout, Lock, LogOut, Palette, Radio, Settings, Sparkles,
+  Target, UserCheck, UserCircle, type LucideIcon,
+} from 'lucide-vue-next'
 import { Button } from '@/components/ui'
 import { useConfirm } from '@/composables/useConfirm'
 import { relayHost, shortFingerprint } from '@/lib/controllerConnectionInfo'
 import FocusSettingsView from '../../components/FocusSettingsView.vue'
-import LanguageSettingsView from '../../components/LanguageSettingsView.vue'
 import PushSettingsView from '../../components/PushSettingsView.vue'
-import ThemeSettingsView from '../../components/ThemeSettingsView.vue'
 import { LAYOUT_CHOICE_KEY, type LayoutChoice } from '../../layoutPreference'
 import { hostHas } from '../../protocol'
 import { useControllerSession } from '../../session'
@@ -25,6 +24,7 @@ import type { PaneEmits, PaneProps } from '../panes'
 import { createAppSettingsSource } from '../sources/appSettings'
 import WebAiSettings from './settings/WebAiSettings.vue'
 import WebDevicesList from './settings/WebDevicesList.vue'
+import WebGeneralSettings from './settings/WebGeneralSettings.vue'
 import WebPromptSettings from './settings/WebPromptSettings.vue'
 import WebUsageSettings from './settings/WebUsageSettings.vue'
 
@@ -41,7 +41,38 @@ function setLayout(c: LayoutChoice): void {
   if (layoutChoice) layoutChoice.value = c
 }
 
-type Section = 'appearance' | 'language' | 'push' | 'focus' | 'ai' | 'usage' | 'prompts' | 'layout' | 'device'
+type Section =
+  | 'general' | 'focus' | 'github' | 'gitlab' | 'aws' | 'azure' | 'claude' | 'engine'
+  | 'ai' | 'google' | 'usage' | 'devices' | 'backup' | 'inbox' | 'slackCustomers' | 'prompts'
+  | 'layout'
+
+interface SectionDef {
+  id: Section
+  labelKey: string
+  icon: LucideIcon
+  desktopOnly?: true
+}
+
+/** Same order and icons as src/views/SettingsView.vue SECTIONS. */
+const SECTIONS: SectionDef[] = [
+  { id: 'general',         labelKey: 'settings.sections.general',         icon: Palette },
+  { id: 'focus',           labelKey: 'settings.sections.focus',           icon: Target },
+  { id: 'github',          labelKey: 'settings.sections.github',          icon: Github,       desktopOnly: true },
+  { id: 'gitlab',          labelKey: 'settings.sections.gitlab',          icon: Gitlab,       desktopOnly: true },
+  { id: 'aws',             labelKey: 'settings.sections.aws',             icon: Cloud,        desktopOnly: true },
+  { id: 'azure',           labelKey: 'settings.sections.azure',           icon: CloudCog,     desktopOnly: true },
+  { id: 'claude',          labelKey: 'settings.sections.claude',          icon: UserCircle,   desktopOnly: true },
+  { id: 'engine',          labelKey: 'settings.sections.engine',          icon: Cpu,          desktopOnly: true },
+  { id: 'ai',              labelKey: 'settings.sections.ai',              icon: Sparkles },
+  { id: 'google',          labelKey: 'settings.sections.google',          icon: HardDrive,    desktopOnly: true },
+  { id: 'usage',           labelKey: 'settings.sections.usage',           icon: Gauge },
+  { id: 'devices',         labelKey: 'settings.sections.devices',         icon: Radio },
+  { id: 'backup',          labelKey: 'settings.sections.backup',          icon: ArchiveRestore, desktopOnly: true },
+  { id: 'inbox',           labelKey: 'settings.sections.inbox',           icon: Inbox,        desktopOnly: true },
+  { id: 'slackCustomers',  labelKey: 'settings.sections.slackCustomers',  icon: UserCheck,    desktopOnly: true },
+  { id: 'prompts',         labelKey: 'settings.sections.prompts',         icon: FileText },
+  { id: 'layout',          labelKey: 'remoteDesktop.settings.layout',     icon: Layout },
+]
 
 const app = createAppSettingsSource()
 onMounted(() => app.load())
@@ -56,39 +87,18 @@ const hasFocus = computed(
   () => hostHas(session.hostFeatures.value, 'focus') && hostHas(session.hostFeatures.value, 'data'),
 )
 
-const sections = computed(() => {
-  const out: { id: Section; label: string; icon: LucideIcon }[] = [
-    { id: 'appearance', label: t('controller.theme.title'), icon: Palette },
-    { id: 'language', label: t('settings.language'), icon: Languages },
-  ]
-  if (hasPush.value) out.push({ id: 'push', label: t('controller.push.title'), icon: Bell })
-  if (hasFocus.value) out.push({ id: 'focus', label: t('controller.focus.settings.title'), icon: Target })
-  if (hasApp.value) {
-    out.push({ id: 'ai', label: t('settings.sections.ai'), icon: Sparkles })
-    out.push({ id: 'usage', label: t('settings.sections.usage'), icon: Gauge })
-  }
-  out.push({ id: 'layout', label: t('remoteDesktop.settings.layout'), icon: Layout })
-  out.push({ id: 'device', label: t('remoteDesktop.settings.device'), icon: Plug })
-  if (hasApp.value) out.push({ id: 'prompts', label: t('settings.sections.prompts'), icon: FileText })
-  return out
-})
-
-const LAYOUT_OPTIONS: { value: LayoutChoice; labelKey: string; descKey: string }[] = [
-  { value: 'auto', labelKey: 'remoteDesktop.settings.layoutAuto', descKey: 'remoteDesktop.settings.layoutAutoDesc' },
-  { value: 'phone', labelKey: 'remoteDesktop.settings.layoutPhone', descKey: 'remoteDesktop.settings.layoutPhoneDesc' },
-  { value: 'desktop', labelKey: 'remoteDesktop.settings.layoutDesktop', descKey: 'remoteDesktop.settings.layoutDesktopDesc' },
-]
-
-const picked = ref<Section>('appearance')
-/** The picked section, while this Host has it. */
+const picked = ref<Section>('general')
 const section = computed<Section>(() =>
-  sections.value.some((s) => s.id === picked.value) ? picked.value : 'appearance',
+  SECTIONS.some((s) => s.id === picked.value) ? picked.value : 'general',
 )
+const activeSection = computed(() => SECTIONS.find((s) => s.id === section.value))
 
 const dataBusy = computed(() => dataStore.state.pending > 0)
 
 const link = computed(() => session.state.link.value)
-const fingerprint = computed(() => session.conn.value?.state.hostFingerprint.value ?? link.value?.host_fingerprint ?? '')
+const fingerprint = computed(
+  () => session.conn.value?.state.hostFingerprint.value ?? link.value?.host_fingerprint ?? '',
+)
 
 async function disconnect(): Promise<void> {
   const ok = await confirm({
@@ -98,6 +108,12 @@ async function disconnect(): Promise<void> {
   })
   if (ok) session.disconnect()
 }
+
+const LAYOUT_OPTIONS: { value: LayoutChoice; labelKey: string; descKey: string }[] = [
+  { value: 'auto',    labelKey: 'remoteDesktop.settings.layoutAuto',     descKey: 'remoteDesktop.settings.layoutAutoDesc' },
+  { value: 'phone',   labelKey: 'remoteDesktop.settings.layoutPhone',    descKey: 'remoteDesktop.settings.layoutPhoneDesc' },
+  { value: 'desktop', labelKey: 'remoteDesktop.settings.layoutDesktop',  descKey: 'remoteDesktop.settings.layoutDesktopDesc' },
+]
 </script>
 
 <template>
@@ -109,27 +125,43 @@ async function disconnect(): Promise<void> {
     </header>
 
     <div class="flex min-h-0 flex-1">
-      <nav class="flex w-[220px] shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-border/50 p-2" :aria-label="t('nav.settings')">
+      <!-- Section nav: same style as desktop (bg-accent active, h-3.5 icon, px-2.5 py-2 rows) -->
+      <nav
+        class="flex w-[220px] shrink-0 flex-col overflow-y-auto border-r border-border/50 p-3"
+        :aria-label="t('nav.settings')"
+      >
         <button
-          v-for="s in sections"
+          v-for="s in SECTIONS"
           :key="s.id"
           type="button"
-          class="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-[7px] text-left text-sm"
-          :class="section === s.id ? 'bg-primary/15 font-medium text-foreground' : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'"
+          class="mb-0.5 flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-xs transition-colors"
+          :class="
+            section === s.id
+              ? 'bg-accent font-medium text-foreground'
+              : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
+          "
+          :title="t(s.labelKey)"
+          :aria-label="t(s.labelKey)"
           :aria-current="section === s.id ? 'page' : undefined"
           :data-settings-section="s.id"
           @click="picked = s.id"
         >
-          <component :is="s.icon" class="h-4 w-4 shrink-0" :stroke-width="1.75" />
-          <span class="truncate">{{ s.label }}</span>
+          <component :is="s.icon" class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+          <span class="min-w-0 flex-1 truncate">{{ t(s.labelKey) }}</span>
+          <Lock v-if="s.desktopOnly" class="h-2.5 w-2.5 shrink-0 opacity-40" :stroke-width="1.75" />
         </button>
       </nav>
 
+      <!-- Active section panel: max-w-lg matches the desktop settings panel -->
       <div class="min-w-0 flex-1 overflow-auto">
-        <div class="mx-auto flex h-full w-full max-w-2xl flex-col">
-          <ThemeSettingsView v-if="section === 'appearance'" />
-          <LanguageSettingsView v-else-if="section === 'language'" />
-          <PushSettingsView v-else-if="section === 'push'" :push="pushStore" />
+        <div class="mx-auto flex h-full w-full max-w-lg flex-col">
+
+          <!-- General: appearance mode + language -->
+          <div v-if="section === 'general'" class="p-6">
+            <WebGeneralSettings />
+          </div>
+
+          <!-- Focus / Working hours & reminders -->
           <FocusSettingsView
             v-else-if="section === 'focus'"
             class="h-full"
@@ -139,14 +171,67 @@ async function disconnect(): Promise<void> {
             :error="dataStore.state.error"
             :save="dataStore.saveSettings"
             @load="dataStore.loadSettings()"
-            @back="picked = 'appearance'"
+            @back="picked = 'general'"
             @clear-error="dataStore.clearError()"
           />
-          <div v-else-if="section === 'ai'" class="px-3 py-3"><WebAiSettings :source="app" /></div>
-          <div v-else-if="section === 'usage'" class="px-3 py-3"><WebUsageSettings :source="app" /></div>
-          <div v-else-if="section === 'prompts'" class="px-3 py-3"><WebPromptSettings :source="app" /></div>
-          <div v-else-if="section === 'layout'" class="flex flex-col gap-3 px-3 py-3">
-            <fieldset class="divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-card text-sm">
+
+          <!-- Desktop-only sections (accounts, engine paths, secrets) -->
+          <div v-else-if="activeSection?.desktopOnly" class="p-6">
+            <div class="flex items-start gap-3 rounded-xl border border-border bg-card p-4 text-sm">
+              <Lock class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="1.5" />
+              <p class="leading-relaxed text-muted-foreground">
+                {{ t('remoteDesktop.settings.sectionOnDesktop') }}
+              </p>
+            </div>
+          </div>
+
+          <!-- AI & Models -->
+          <div v-else-if="section === 'ai'" class="p-6">
+            <WebAiSettings v-if="hasApp" :source="app" />
+            <p v-else class="text-meta text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
+          </div>
+
+          <!-- Usage & Budget -->
+          <div v-else-if="section === 'usage'" class="p-6">
+            <WebUsageSettings v-if="hasApp" :source="app" />
+            <p v-else class="text-meta text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
+          </div>
+
+          <!-- Devices: relay info, disconnect, push notifications, registered devices -->
+          <div v-else-if="section === 'devices'" class="flex flex-col">
+            <div class="flex flex-col gap-4 p-6">
+              <dl class="divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-card text-sm">
+                <div class="flex items-center gap-3 px-3 py-2.5">
+                  <dt class="flex-1 text-muted-foreground">{{ t('remoteDesktop.settings.relay') }}</dt>
+                  <dd class="font-mono text-meta">{{ link ? relayHost(link.relay_url) : '—' }}</dd>
+                </div>
+                <div class="flex items-center gap-3 px-3 py-2.5">
+                  <dt class="flex-1 text-muted-foreground">{{ t('remoteDesktop.settings.host') }}</dt>
+                  <dd class="font-mono text-meta">{{ fingerprint ? shortFingerprint(fingerprint) : '—' }}</dd>
+                </div>
+              </dl>
+              <Button variant="outline" class="self-start text-destructive" data-disconnect @click="disconnect">
+                <LogOut class="h-4 w-4" :stroke-width="1.75" />
+                {{ t('controller.session.disconnect') }}
+              </Button>
+            </div>
+            <!-- Push notifications for this browser (phone-style, kept as-is) -->
+            <PushSettingsView v-if="hasPush" :push="pushStore" />
+            <!-- Registered push devices (read-only list) -->
+            <WebDevicesList v-if="app.available.value" class="!px-0" :source="app" />
+          </div>
+
+          <!-- Prompt Templates -->
+          <div v-else-if="section === 'prompts'" class="p-6">
+            <WebPromptSettings v-if="hasApp" :source="app" />
+            <p v-else class="text-meta text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
+          </div>
+
+          <!-- Layout picker (web-only section) -->
+          <div v-else-if="section === 'layout'" class="flex flex-col gap-3 p-6">
+            <fieldset
+              class="divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-card text-sm"
+            >
               <label
                 v-for="opt in LAYOUT_OPTIONS"
                 :key="opt.value"
@@ -168,23 +253,7 @@ async function disconnect(): Promise<void> {
               </label>
             </fieldset>
           </div>
-          <div v-else class="flex flex-col gap-4 px-3 py-3">
-            <dl class="divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-card text-sm">
-              <div class="flex items-center gap-3 px-3 py-2.5">
-                <dt class="flex-1 text-muted-foreground">{{ t('remoteDesktop.settings.relay') }}</dt>
-                <dd class="font-mono text-meta">{{ link ? relayHost(link.relay_url) : '—' }}</dd>
-              </div>
-              <div class="flex items-center gap-3 px-3 py-2.5">
-                <dt class="flex-1 text-muted-foreground">{{ t('remoteDesktop.settings.host') }}</dt>
-                <dd class="font-mono text-meta">{{ fingerprint ? shortFingerprint(fingerprint) : '—' }}</dd>
-              </div>
-            </dl>
-            <Button variant="outline" class="self-start text-destructive" data-disconnect @click="disconnect">
-              <LogOut class="h-4 w-4" :stroke-width="1.75" />
-              {{ t('controller.session.disconnect') }}
-            </Button>
-            <WebDevicesList v-if="app.available.value" class="!px-0" :source="app" />
-          </div>
+
         </div>
       </div>
     </div>
