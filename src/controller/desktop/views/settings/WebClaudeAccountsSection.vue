@@ -37,14 +37,20 @@ const accountOptions = computed(() =>
 )
 
 async function onDefaultChange(id: string): Promise<void> {
+  const prev = defaultId.value
   defaultId.value = id
-  await props.source.setDefaultClaudeAccount(id)
+  const ok = await props.source.setDefaultClaudeAccount(id)
+  if (!ok) defaultId.value = prev
+  else props.source.load()
 }
 
 async function onAutoBalanceToggle(): Promise<void> {
-  const next = !autoBalance.value
+  const prev = autoBalance.value
+  const next = !prev
   autoBalance.value = next
-  await props.source.setClaudeAutoBalance(next)
+  const ok = await props.source.setClaudeAutoBalance(next)
+  if (!ok) autoBalance.value = prev
+  else props.source.load()
 }
 </script>
 

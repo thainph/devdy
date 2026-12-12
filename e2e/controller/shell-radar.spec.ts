@@ -203,14 +203,17 @@ test.describe('settings', () => {
     await page.locator(`[data-settings-section="${id}"]`).click()
   }
 
-  test('AI & Models: a changed default is written to the Host', async ({ page }) => {
+  test('AI & Models: engine/model selects absent when settings_mirror is on; permission mode is still editable', async ({ page }) => {
     await section(page, 'ai')
     const card = page.locator('[data-settings-card="ai"]')
-    await card.locator('[data-setting="default_engine"]').click()
-    await page.getByRole('option', { name: 'codex' }).click()
+    // Engine / model selects are managed by the Engine section when settings_mirror is active.
+    await expect(card.locator('[data-setting="default_engine"]')).toHaveCount(0)
+    // Permission mode is still editable from the AI section.
+    await card.locator('[data-setting="default_permission_mode"]').click()
+    await page.getByRole('option', { name: 'Plan' }).click()
     await expect.poll(async () => (await sent(page, 'app_settings_set')).length).toBe(1)
     const [cmd] = await sent(page, 'app_settings_set')
-    expect(cmd.settings).toEqual({ default_engine: 'codex' })
+    expect(cmd.settings).toEqual({ default_permission_mode: 'plan' })
   })
 
   test('Usage & Budget: the budget is written to the Host', async ({ page }) => {
