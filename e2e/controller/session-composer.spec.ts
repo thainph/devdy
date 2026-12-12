@@ -168,18 +168,19 @@ test.describe('composer: model pin (settings-driven)', () => {
     await page.goto(BETA)
     const run = pane(page)
     await expect(run.getByText('Pagination is in').first()).toBeVisible()
-    // Open the model picker
+    // Open the settings popover (chip-based model section is immediately visible)
     await run.getByRole('button', { name: /Run options/ }).click()
-    await page.getByRole('dialog', { name: 'Run options' }).getByRole('button', { name: /gpt-5\.5|Default/ }).first().click()
-    // Only Codex models in the dropdown — no Claude models
-    await expect(page.getByRole('option', { name: /gpt-5\.3-codex/ })).toBeVisible()
-    await expect(page.getByRole('option', { name: /claude-opus/ })).not.toBeVisible()
-    // Picking a Codex model pins it via set_run_model_pin — no engine-switch dialog
-    await page.getByRole('option', { name: /gpt-5\.3-codex/ }).click()
+    const dialog = page.getByRole('dialog', { name: 'Run options' })
+    // Only Codex model chips — no Claude model chips
+    await expect(dialog.getByRole('radio', { name: /Codex 5\.3/ })).toBeVisible()
+    await expect(dialog.getByRole('radio', { name: /Opus/ })).not.toBeVisible()
+    // Picking a Codex model chip pins it via set_run_model_pin — no engine-switch modal
+    await dialog.getByRole('radio', { name: /Codex 5\.3/ }).click()
     await expect
       .poll(async () => (await sent(page)).find((c) => c.action === 'set_run_model_pin'))
       .toMatchObject({ run_id: 'run-beta', model: 'gpt-5.3-codex' })
-    await expect(page.getByRole('dialog').filter({ hasText: 'Switch to' })).not.toBeVisible()
+    // The handoff modal (run.switchTo + run.handoffIntro) must not appear.
+    await expect(page.getByRole('dialog').filter({ hasText: /Would you like to continue/ })).not.toBeVisible()
   })
 
   test('model picker on a Claude run shows only Claude models; selecting one pins it', async ({ page }) => {
@@ -190,14 +191,14 @@ test.describe('composer: model pin (settings-driven)', () => {
     await expect(run.getByText('Pagination is in').first()).toBeVisible()
     // Push a run_meta that switches the engine to Claude
     await emit(page, { kind: 'run_meta', run_id: 'run-beta', engine: 'claude', model: 'claude-sonnet-4-6', model_pin: '' })
-    // Open the model picker
+    // Open the settings popover
     await run.getByRole('button', { name: /Run options/ }).click()
-    await page.getByRole('dialog', { name: 'Run options' }).getByRole('button', { name: /claude-sonnet-4-6|Default/ }).first().click()
-    // Only Claude models — no Codex models
-    await expect(page.getByRole('option', { name: 'claude-opus-5-5' }).first()).toBeVisible()
-    await expect(page.getByRole('option', { name: 'gpt-5.3-codex' })).not.toBeVisible()
-    // Picking pins it via set_run_model_pin
-    await page.getByRole('option', { name: 'claude-opus-5-5' }).first().click()
+    const dialog = page.getByRole('dialog', { name: 'Run options' })
+    // Only Claude model chips — no Codex model chips
+    await expect(dialog.getByRole('radio', { name: /Opus 5\.5/ }).first()).toBeVisible()
+    await expect(dialog.getByRole('radio', { name: /Codex 5\.3/ })).not.toBeVisible()
+    // Picking an Opus chip pins it via set_run_model_pin
+    await dialog.getByRole('radio', { name: /Opus 5\.5/ }).first().click()
     await expect
       .poll(async () => (await sent(page)).find((c) => c.action === 'set_run_model_pin'))
       .toMatchObject({ run_id: 'run-beta', model: 'claude-opus-5-5' })

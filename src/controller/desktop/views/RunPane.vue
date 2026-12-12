@@ -19,7 +19,7 @@
  */
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowUpDown, Cpu, FilePen, FileText, GitPullRequest, MessageSquare, Network, RotateCcw, Search, SquareTerminal, Terminal, Trash2 } from 'lucide-vue-next'
+import { ArrowUpDown, Cpu, FilePen, FileText, GitPullRequest, MessageSquare, Network, RotateCcw, Search, SquareTerminal, Trash2 } from 'lucide-vue-next'
 import { Button, DropdownItem, DropdownSeparator, Modal } from '@/components/ui'
 import RunHeader from '@/components/run/RunHeader.vue'
 import RunHistoryRail from '@/components/run/RunHistoryRail.vue'
@@ -81,6 +81,8 @@ import { changedFiles } from '@/lib/toolFiles'
 import { bashHistory } from '@/lib/bashHistory'
 import { memoOnTools, stableList } from '@/lib/entryCache'
 import { effectiveModelOptions, PERMISSION_MODE_OPTIONS } from '@/lib/engineOptions'
+import { shortModelLabel } from '@/lib/modelShortLabel'
+import { useFollowAfterSend } from '@/composables/useFollowAfterSend'
 import { webProjectRuns, webRunLabel, webRunRow } from '@/lib/remoteDesktop/runRows'
 import { runOverBudget, SENDABLE_IMAGE_TYPES, wireDecision } from '@/lib/remoteDesktop/runComposer'
 import { formatTokensShort, resolveContextLimit } from '@/lib/contextLimits'
@@ -90,7 +92,7 @@ import WebBudgetChip from '../WebBudgetChip.vue'
 import type { RunHistoryDensity } from '@/lib/runViewTypes'
 import type { PermissionRequest } from '@/lib/viewTypes'
 import type { StreamEntry } from '@/lib/streamEvents'
-import { handoffRunCmd, hostHas, listSavedPromptsCmd, runToolResultCmd, runUploadFileCmd } from '../../protocol'
+import { FEATURE_PRE_START_ENGINE, handoffRunCmd, hostHas, listSavedPromptsCmd, runToolResultCmd, runUploadFileCmd } from '../../protocol'
 import { useControllerSession } from '../../session'
 import type { PaneEmits, PaneProps } from '../panes'
 import { registerRunPane, runPaneRunIds } from '../runPanes'
@@ -381,40 +383,23 @@ function openFile(path: string, line?: number | null): void {
 
 const convRef = ref<InstanceType<typeof RunConversation> | null>(null)
 const scroller = computed(() => convRef.value?.el ?? null)
-const stickToBottom = ref(true)
+const follow = useFollowAfterSend(scroller)
 // Older entries landing above: keep the reader where they were.
 let anchor: { height: number; top: number } | null = null
 
-function scrollToBottom(): void {
-  const el = scroller.value
-  if (el) el.scrollTop = el.scrollHeight
-}
-// Several scroll events land per frame; the bottom-pin check reads layout
-// (`scrollHeight`), so it runs once per frame, like the desktop's.
+// Several scroll events land per frame; the scroll memory read reads layout,
+// so it runs once per frame, like the desktop's.
 let scrollFrame = 0
 function onScroll(): void {
   selectionTrigger.value = null
   if (scrollFrame) return
   scrollFrame = requestAnimationFrame(() => {
     scrollFrame = 0
-    const el = scroller.value
-    if (!el) return
-    stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 80
     scrollMemory.schedule()
-  })
-}
-// Follow new output at most once per frame (several entries can land in one).
-let bottomFrame = 0
-function scheduleScrollToBottom(): void {
-  if (bottomFrame) return
-  bottomFrame = requestAnimationFrame(() => {
-    bottomFrame = 0
-    if (stickToBottom.value && !source.jumped.value) scrollToBottom()
   })
 }
 onBeforeUnmount(() => {
   cancelAnimationFrame(scrollFrame)
-  cancelAnimationFrame(bottomFrame)
 })
 function loadOlder(): void {
   const el = scroller.value
@@ -422,20 +407,16 @@ function loadOlder(): void {
   source.loadOlder()
 }
 // Newer entries land below the reader (or the window joins the latest one):
-// the view stays where it is, whatever the bottom pin said.
+// the view stays where it is.
 let keepPosition = false
 function loadNewer(): void {
   if (!source.hasNewer.value || source.loadingNewer.value) return
-  stickToBottom.value = false
+  follow.onUserScrollUp()
   keepPosition = true
   source.loadNewer()
 }
 function pinToBottom(): void {
-  stickToBottom.value = true
-  void nextTick(() => {
-    scrollToBottom()
-    requestAnimationFrame(scrollToBottom)
-  })
+  follow.onLatestClick()
 }
 watch(
   () => source.entries.value.length,
@@ -453,8 +434,7 @@ watch(
     }
     // A window opened mid-log never follows the bottom.
     if (source.jumped.value) return
-    if (len > (prev ?? 0) && source.entries.value[len - 1]?.kind === 'user') return pinToBottom()
-    if (stickToBottom.value) scheduleScrollToBottom()
+    if (len > (prev ?? 0) && source.entries.value[len - 1]?.kind === 'user') pinToBottom()
   },
 )
 // Per-run reading position (the desktop's scroll memory): the run the memory
@@ -465,6 +445,7 @@ watch(
   runId,
   (id) => {
     scrollMemory.flush()
+    follow.onSwitchRun()
     memRunId.value = id
   },
   { flush: 'sync' },
@@ -473,7 +454,7 @@ watch(
 async function land(): Promise<void> {
   const id = memRunId.value
   if (id && source.entries.value.length && (await scrollMemory.restore(id))) {
-    stickToBottom.value = false
+    follow.onUserScrollUp()
     return
   }
   pinToBottom()
@@ -485,18 +466,6 @@ watch(
     if (!prev?.length && next.length) void land()
   },
 )
-let contentRO: ResizeObserver | null = null
-watch(scroller, (el) => {
-  contentRO?.disconnect()
-  contentRO = null
-  if (!el || typeof ResizeObserver === 'undefined') return
-  contentRO = new ResizeObserver(() => {
-    if (stickToBottom.value && !source.jumped.value) scrollToBottom()
-  })
-  for (const child of Array.from(el.children)) contentRO.observe(child)
-  contentRO.observe(el)
-})
-onBeforeUnmount(() => contentRO?.disconnect())
 
 // ── a text selection in the transcript ──────────────────────────────────────
 // Drag-selecting text in the conversation floats the desktop's selection bar:
@@ -642,7 +611,8 @@ async function send(): Promise<void> {
   try {
     const override = await preflightBudget()
     if (override === null) return
-    await composer.submit({ overrideBudget: override })
+    const sent = await composer.submit({ overrideBudget: override })
+    if (sent) follow.onSend()
   } finally {
     submitting = false
   }
@@ -653,16 +623,8 @@ async function send(): Promise<void> {
 // pin picker only shows models that are valid for this run.
 const engine = computed(() => source.selection.value.engine || 'claude')
 const engineLabel = computed(() => (engine.value === 'codex' ? 'Codex' : 'Claude'))
-const modelOptions = computed<RunSelectOption[]>(() => [
-  { value: '', label: t('run.modelDefault') },
-  ...effectiveModelOptions(engine.value, st.discoveredModels),
-])
 // source.modelPin is optional in the port but always present on the web source.
 const runModelPin = computed(() => source.modelPin?.value ?? null)
-const modelLabel = computed(() => {
-  const pin = runModelPin.value
-  return pin ? (modelOptions.value.find((o) => o.value === pin)?.label ?? pin) : ''
-})
 const permissionMode = computed({
   get: () => source.selection.value.permissionMode,
   set: (v: string) => source.select({ permissionMode: v }),
@@ -706,6 +668,45 @@ const handoffTarget = ref<string | null>(null)
 const handingOff = ref(false)
 function onModelSelect(value: string): void {
   source.selectModelPin?.(value === '' ? null : value)
+}
+// Short label shown in the trigger button: live model when no pin, else pin's short label.
+const composerModelShortLabel = computed(() =>
+  runModelPin.value
+    ? (shortModelLabel(runModelPin.value) || runModelPin.value)
+    : shortModelLabel(source.selection.value.model),
+)
+// Short label of the Settings default for this engine (shown inside the Default chip).
+// On the web we don't have Settings; approximate with the last-known model when no pin.
+const defaultModelShortLabel = computed(() =>
+  runModelPin.value ? '' : shortModelLabel(source.selection.value.model),
+)
+// Per-engine chips without the Default entry.
+const modelOptionsForChips = computed<RunSelectOption[]>(() =>
+  effectiveModelOptions(engine.value, st.discoveredModels)
+    .filter((o) => o.value !== '')
+    .map((o) => ({ value: o.value, label: shortModelLabel(o.value) || o.label })),
+)
+// Engine is locked once the run has started (fetched = ready to send first msg).
+const engineLocked = computed(() => status.value !== 'fetched')
+const isCustom = computed(() =>
+  !!runModelPin.value
+  || (source.hasSettingsDriven.value
+    && source.selection.value.engine !== ''
+    && source.selection.value.engine !== 'claude'),
+)
+// Offer a handoff to the other engine once the run is locked (and Host supports it).
+const handoffEngineLabel = computed(() =>
+  engineLocked.value && has('handoff')
+    ? (engine.value === 'codex' ? 'Claude' : 'Codex')
+    : null,
+)
+function onSelectEngine(eng: string): void {
+  if (!has(FEATURE_PRE_START_ENGINE)) return
+  source.selectEngine?.(eng || null)
+}
+function onResetSettings(): void {
+  source.selectModelPin?.(null)
+  if (has(FEATURE_PRE_START_ENGINE)) source.selectEngine?.(null)
 }
 function closeHandoffDialog(): void {
   if (handingOff.value) return
@@ -938,8 +939,7 @@ function scrollToLoaded(local: number, smooth: boolean): boolean {
   if (!turn) return false
   scrollToTurn(turn.entryIndex, smooth)
   // Off the bottom now: the next streamed chunk must not pull the reader back.
-  const el = scroller.value
-  if (el) stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+  follow.onUserScrollUp()
   return true
 }
 async function settle(): Promise<void> {
@@ -955,7 +955,7 @@ async function jumpToTurn(seq: number, smooth = false): Promise<void> {
     if (scrollToLoaded(target.local, smooth)) activeTurnSeq.value = seq
     return
   }
-  stickToBottom.value = false
+  follow.onUserScrollUp()
   if (target.kind === 'latest') source.leaveJump()
   else if (!(await source.jumpTo(target.offset))) return
   await settle()
@@ -975,7 +975,7 @@ function nextTurn(): void {
 /** Latest: back to the live tail (leaving a window opened mid-log). */
 function toLatest(): void {
   if (source.jumped.value) source.leaveJump()
-  pinToBottom()
+  follow.onLatestClick()
 }
 // ⌘/Ctrl+⌥+↑/↓ steps between prompts, as on the desktop.
 function onTurnNavKey(e: KeyboardEvent): void {
@@ -1012,8 +1012,7 @@ function showToolInChat(toolId: string): void {
   }
   const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
   el.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' })
-  const sc = scroller.value
-  if (sc) stickToBottom.value = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 80
+  follow.onUserScrollUp()
   el.classList.add(...TOOL_FLASH)
   setTimeout(() => el.classList.remove(...TOOL_FLASH), 1200)
 }
@@ -1453,7 +1452,7 @@ function newSession(): void {
             </div>
           </div>
           <RunLatestButton
-            v-if="runId && (source.jumped.value || !stickToBottom) && source.entries.value.length"
+            v-if="runId && (source.jumped.value || !follow.following.value) && source.entries.value.length"
             @click="toLatest"
           />
         </div>
@@ -1491,14 +1490,17 @@ function newSession(): void {
           :mention-items="composer.mentionItems.value"
           :images="composer.images.value"
           :files="composer.files.value"
-          :engine-icon="engine === 'codex' ? Terminal : Cpu"
+          :engine="engine"
           :engine-label="engineLabel"
-          :model-label="modelLabel"
-          :model-pinned="!!runModelPin && source.hasSettingsDriven.value"
+          :model-label="composerModelShortLabel"
+          :model-pin="runModelPin"
+          :model-options="modelOptionsForChips"
+          :default-model-label="defaultModelShortLabel"
+          :is-custom="isCustom"
+          :engine-locked="engineLocked"
+          :other-engine="handoffEngineLabel"
           :settings-title="t('run.runSettingsTitle', { engine: engineLabel })"
           :settings-open="composer.settingsOpen.value"
-          :model="runModelPin || ''"
-          :model-options="modelOptions"
           :permission-options="PERMISSION_MODE_OPTIONS"
           @keydown="onComposerKeydown"
           @input="composer.detect"
@@ -1513,7 +1515,10 @@ function newSession(): void {
           @toggle-settings="composer.settingsOpen.value = !composer.settingsOpen.value"
           @close-settings="composer.settingsOpen.value = false"
           @select-model="onModelSelect"
+          @select-engine="onSelectEngine"
+          @reset-settings="onResetSettings"
           @open-settings="() => {}"
+          @switch-engine="handoffTarget = engine === 'codex' ? 'claude' : 'codex'; composer.settingsOpen.value = false"
           @cancel="source.cancel"
           @primary="send"
         >
@@ -1528,7 +1533,7 @@ function newSession(): void {
             <SavedPromptPicker
               v-if="st.savedPrompts.length"
               :prompts="st.savedPrompts"
-              :disabled="source.sending.value"
+              :disabled="source.sending.value || composer.uploading.value > 0"
               @insert="(p) => composer.insertBlock(p.body)"
             />
             <CapturePickerMenu

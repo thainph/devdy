@@ -2766,6 +2766,7 @@ export type CoreAction =
   | 'send_chat_message'
   | 'set_run_meta'
   | 'set_run_model_pin'
+  | 'set_run_engine'
   | 'request_history'
   | 'list_runs'
   | 'list_projects'
@@ -3362,6 +3363,7 @@ export type HostFeature =
   | 'run_metrics'
   | 'prompt_index'
   | 'settings_driven_runs'
+  | 'pre_start_engine'
 
 /** Whether the Host advertised `feature`. */
 export function hostHas(features: readonly string[] | null | undefined, feature: HostFeature): boolean {
@@ -3527,6 +3529,20 @@ export function setRunMetaCmd(
 export function setRunModelPinCmd(runId: string, model: string | null): CmdPayload {
   const cmd: CmdPayload = { kind: 'cmd', action: 'set_run_model_pin', run_id: runId }
   cmd.model = model ?? ''
+  return cmd
+}
+
+/** Host feature flag: the Host supports `set_run_engine` before the first
+ * message. Gate the engine segmented control behind this flag; without it,
+ * the segmented control is always disabled (the existing handoff flow applies). */
+export const FEATURE_PRE_START_ENGINE = 'pre_start_engine'
+
+/** Set (or reset) the engine for `runId` before its first message. Pass `null`
+ * to follow the Settings default. The Host answers with an ack; a refused ack
+ * carries reason `engine_locked` (run already started) or `invalid_engine`. */
+export function setRunEngineCmd(runId: string, engine: string | null): CmdPayload {
+  const cmd: CmdPayload = { kind: 'cmd', action: 'set_run_engine', run_id: runId }
+  if (engine !== null) cmd.engine = engine
   return cmd
 }
 

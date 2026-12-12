@@ -5,22 +5,31 @@
 //   banner — liveness notices above the input (desktop: RunAttentionBanner);
 //   usage  — the context / plan-usage row (ContextMeter, BudgetBadge / quota);
 //   tools  — extra footer pickers after the attach button (saved prompts, …).
-import { ref, type Component } from 'vue'
+import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  ArrowLeftRight, ChevronDown, FileText, FolderClosed, Maximize2, Minimize2, Paperclip, Pin, Play, Send,
-  Settings, ShieldQuestion, Sparkles, Square, X,
+  ChevronDown, FileText, FolderClosed, Maximize2, Minimize2, Paperclip, Play, Send,
+  Square, X,
 } from 'lucide-vue-next'
 import { Button } from '@/components/ui'
-import AppSelect from '@/components/AppSelect.vue'
 import type { RunMentionItem, RunPendingFile, RunPendingImage } from './types'
 
-/** An AppSelect option. */
+/** An AppSelect / chip option. */
 export interface RunSelectOption {
   value: string
   label: string
   description?: string
   header?: boolean
+}
+
+// Map permission-mode values to their i18n chip label key suffixes.
+const PERM_I18N: Record<string, string> = {
+  '': 'permModeDefault',
+  'default': 'permModeAsk',
+  'acceptEdits': 'permModeAcceptEdits',
+  'plan': 'permModePlan',
+  'auto': 'permModeAuto',
+  'bypassPermissions': 'permModeBypass',
 }
 
 defineProps<{
@@ -47,28 +56,29 @@ defineProps<{
   mentionItems: readonly RunMentionItem[]
   images: readonly RunPendingImage[]
   files: readonly RunPendingFile[]
-  // Run settings menu: model · permission mode.
-  engineIcon: Component
+  // Run settings: engine, model and permission mode.
+  /** Effective engine: 'claude' | 'codex'. Used for dot color and segmented state. */
+  engine: string
+  /** Display name of the effective engine ('Claude' | 'Codex'). */
   engineLabel: string
+  /** Short label of the effective model — shown in the trigger button (e.g. "Opus 5.5 1M"). */
   modelLabel: string
   settingsTitle: string
   settingsOpen: boolean
-  model: string
+  /** Currently pinned model id; null = following the Settings default. */
+  modelPin: string | null
+  /** Per-engine model chips (without the Default entry), label = short label. */
   modelOptions: RunSelectOption[]
-  /** True when the model is pinned on this session (shows 📌 badge + unpin button). */
-  modelPinned?: boolean
-  showAccountSelect?: boolean
-  account?: string
-  accountOptions?: RunSelectOption[]
-  accountDisabled?: boolean
-  accountTitle?: string
-  permissionOptions: RunSelectOption[]
-  /** When set, a "Switch to {engine}" button appears in the settings popover. */
+  /** Short label of the Settings default model for this engine (shown inside the Default chip). */
+  defaultModelLabel: string
+  /** True when the run's engine or model differs from Settings defaults. */
+  isCustom: boolean
+  /** True when the engine cannot be changed (run has started). */
+  engineLocked: boolean
+  /** When set, shows a dashed handoff hint for this engine inside the popover. */
   otherEngine?: string | null
-  /** Disable the model picker independently of the run status. */
-  modelDisabled?: boolean
-  /** The attach button's tooltip (the Remote web adds its size limits);
-   * unset: the desktop's. */
+  permissionOptions: RunSelectOption[]
+  /** The attach button's tooltip (the Remote web adds its size limits). */
   attachTitle?: string
 }>()
 
@@ -91,7 +101,8 @@ const emit = defineEmits<{
   'toggle-settings': []
   'close-settings': []
   'select-model': [value: string]
-  'select-account': [value: string]
+  'select-engine': [engine: string]
+  'reset-settings': []
   'open-settings': []
   'switch-engine': []
   cancel: []
@@ -103,6 +114,11 @@ const { t } = useI18n()
 const textareaEl = ref<HTMLTextAreaElement | null>(null)
 const settingsRoot = ref<HTMLElement | null>(null)
 defineExpose({ textareaEl, settingsRoot })
+
+function permChipLabel(opt: RunSelectOption): string {
+  const key = PERM_I18N[opt.value]
+  return key ? t(`run.${key}`) : opt.label
+}
 </script>
 
 <template>
@@ -191,17 +207,14 @@ defineExpose({ textareaEl, settingsRoot })
         </div>
       </div>
 
-      <!-- Usage row: this run's context window on the left, the account
-           plan-usage chips filling the width that used to sit empty.
-           Both parts self-hide, so the row collapses when there is
-           nothing to report. -->
+      <!-- Usage row -->
       <div class="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 pb-1.5 min-w-0">
         <slot name="usage" />
       </div>
 
       <!-- Prompt input card: textarea on top, controls toolbar below -->
       <div class="run-composer-input relative rounded-lg border border-border bg-background focus-within:ring-1 focus-within:ring-ring transition-colors">
-        <!-- Drag-and-drop hint: shown while an OS file is dragged over the window -->
+        <!-- Drag-and-drop hint -->
         <div
           v-if="dragging"
           class="absolute inset-0 z-10 flex items-center justify-center gap-2 rounded-lg border-2 border-dashed border-primary bg-primary/10 text-xs font-medium text-primary pointer-events-none"
@@ -224,7 +237,7 @@ defineExpose({ textareaEl, settingsRoot })
           @blur="emit('blur')"
         />
 
-        <!-- Footer toolbar: attachments/actions plus compact run settings menu -->
+        <!-- Footer toolbar -->
         <div class="flex flex-wrap items-center gap-1.5 px-1.5 pb-1.5">
           <Button
             v-if="canAttach"
@@ -249,34 +262,45 @@ defineExpose({ textareaEl, settingsRoot })
           >
             <component :is="expanded ? Minimize2 : Maximize2" class="h-3.5 w-3.5" :stroke-width="1.75" />
           </Button>
+
+          <!-- Run settings trigger + popover -->
           <div
             ref="settingsRoot"
             class="relative inline-flex shrink-0"
             @keydown.esc.stop="emit('close-settings')"
           >
+            <!-- Trigger button: colored dot · Engine · Model ▾ [custom dot] -->
             <Button
               variant="ghost"
               size="sm"
-              class="px-2.5 text-foreground/70"
+              class="px-2.5 text-foreground/70 gap-1.5"
               :title="settingsTitle"
               :aria-label="settingsTitle"
               aria-haspopup="dialog"
               :aria-expanded="settingsOpen"
               @click.stop="emit('toggle-settings')"
             >
-              <component :is="engineIcon" class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
-              <span class="text-xs font-medium shrink-0">{{ engineLabel }}</span>
+              <!-- Engine color dot -->
               <span
-                v-if="modelLabel"
-                class="max-w-[9rem] truncate font-mono text-2xs text-muted-foreground"
-                :title="modelLabel"
-              >· {{ modelLabel }}</span>
+                class="inline-block w-2 h-2 rounded-full shrink-0"
+                :class="engine === 'codex' ? 'bg-emerald-600 dark:bg-emerald-500' : 'bg-primary'"
+              />
+              <span class="text-xs font-semibold shrink-0">{{ engineLabel }}</span>
+              <span v-if="modelLabel" class="shrink-0 text-xs text-muted-foreground">· {{ modelLabel }}</span>
+              <!-- Customized indicator -->
+              <span
+                v-if="isCustom"
+                class="inline-block w-1.5 h-1.5 rounded-full shrink-0 bg-primary"
+                :title="t('run.sessionCustomized')"
+              />
               <ChevronDown
                 class="h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-200"
                 :class="{ 'rotate-180': settingsOpen }"
                 :stroke-width="2"
               />
             </Button>
+
+            <!-- Settings popover -->
             <transition
               enter-active-class="transition duration-150 ease-out"
               enter-from-class="opacity-0 translate-y-1"
@@ -286,72 +310,150 @@ defineExpose({ textareaEl, settingsRoot })
               <div
                 v-if="settingsOpen"
                 role="dialog"
-                class="absolute bottom-full left-0 z-30 mb-2 w-72 max-w-[calc(100vw-2rem)] rounded-md border border-border bg-popover p-3 shadow-lg shadow-black/20 @[30rem]/run:left-1/2 @[30rem]/run:-translate-x-1/2"
+                class="absolute bottom-full left-0 z-30 mb-2 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-popover p-3.5 shadow-lg shadow-black/20 @[30rem]/run:left-1/2 @[30rem]/run:-translate-x-1/2"
                 :aria-label="t('run.runSettingsMenu')"
               >
-                <div class="space-y-3">
-                  <div class="space-y-1.5">
-                    <div class="flex items-center gap-1.5 text-2xs font-medium uppercase text-muted-foreground">
-                      <Sparkles class="h-3 w-3 shrink-0" :stroke-width="1.5" />
-                      <span>{{ t('run.modelSetting') }}</span>
-                      <span v-if="modelPinned" class="ml-auto flex items-center gap-1 text-primary/80">
-                        <Pin class="h-2.5 w-2.5" :stroke-width="2" />
-                        <button
-                          class="text-2xs text-primary hover:underline cursor-pointer"
-                          :title="t('run.modelUnpinTitle')"
-                          @click="emit('select-model', '')"
-                        >{{ t('run.modelUnpin') }}</button>
+                <div class="space-y-3.5">
+
+                  <!-- Engine section -->
+                  <div class="space-y-2">
+                    <div class="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      {{ t('run.engineSetting') }}
+                    </div>
+                    <!-- Segmented control -->
+                    <div
+                      role="radiogroup"
+                      :aria-label="t('run.engineSetting')"
+                      class="grid grid-cols-2 bg-muted rounded-lg p-0.5 gap-0.5"
+                    >
+                      <button
+                        v-for="eng in ['claude', 'codex']"
+                        :key="eng"
+                        role="radio"
+                        :aria-checked="engine === eng"
+                        :disabled="engineLocked && engine !== eng"
+                        class="flex items-center justify-center gap-1.5 rounded-md py-1.5 px-2 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-1 cursor-pointer disabled:opacity-40 disabled:cursor-default"
+                        :class="engine === eng
+                          ? 'bg-card shadow-sm font-semibold text-foreground'
+                          : 'text-muted-foreground hover:text-foreground'"
+                        @click="!engineLocked && emit('select-engine', eng)"
+                      >
+                        <span
+                          class="inline-block w-1.5 h-1.5 rounded-full shrink-0"
+                          :class="eng === 'codex' ? 'bg-emerald-600 dark:bg-emerald-500' : 'bg-primary'"
+                        />
+                        {{ eng === 'codex' ? 'Codex' : 'Claude' }}
+                      </button>
+                    </div>
+                    <!-- Engine hint or handoff box -->
+                    <p v-if="!engineLocked" class="text-2xs text-muted-foreground leading-snug">
+                      {{ t('run.engineChangeHint') }}
+                    </p>
+                    <div
+                      v-else-if="otherEngine"
+                      class="flex items-center justify-between gap-2 rounded-lg border border-dashed border-border px-2.5 py-2 text-2xs"
+                    >
+                      <span class="text-muted-foreground">{{ t('run.engineHandoffHint', { engine: otherEngine }) }}</span>
+                      <button
+                        class="shrink-0 font-semibold text-primary hover:underline cursor-pointer"
+                        @click="emit('switch-engine'); emit('close-settings')"
+                      >
+                        {{ t('run.switchToEngine', { engine: otherEngine }) }}
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- Model section -->
+                  <div class="space-y-2">
+                    <div class="flex items-baseline gap-2">
+                      <span class="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        {{ t('run.modelSetting') }}
                       </span>
+                      <span class="text-2xs text-muted-foreground/70">{{ t('run.modelAppliesNext') }}</span>
                     </div>
-                    <AppSelect
-                      :model-value="model"
-                      size="sm"
-                      :options="modelOptions"
-                      :disabled="status === 'running' || modelDisabled"
-                      class="w-full"
-                      :title="t('run.modelTitle')"
-                      @update:model-value="emit('select-model', $event)"
+                    <div
+                      role="radiogroup"
+                      :aria-label="t('run.modelSetting')"
+                      class="flex flex-wrap gap-1.5"
                     >
-                      <template #leading>
-                        <Sparkles class="h-3 w-3 text-muted-foreground shrink-0" :stroke-width="1.5" />
-                      </template>
-                    </AppSelect>
-                  </div>
-                  <div class="space-y-1.5">
-                    <div class="flex items-center gap-1.5 text-2xs font-medium uppercase text-muted-foreground">
-                      <ShieldQuestion class="h-3 w-3 shrink-0" :stroke-width="1.5" />
-                      <span>{{ t('run.permissionSetting') }}</span>
+                      <!-- Default chip -->
+                      <button
+                        role="radio"
+                        :aria-checked="modelPin === null"
+                        class="rounded-full border px-2.5 py-1 text-2xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-1"
+                        :class="modelPin === null
+                          ? 'bg-primary border-primary text-primary-foreground'
+                          : 'border-border bg-card text-foreground hover:bg-muted'"
+                        @click="emit('select-model', '')"
+                      >
+                        {{ t('run.modelChipDefault') }}<span
+                          v-if="defaultModelLabel"
+                          class="ml-1 opacity-75 text-[10px]"
+                        >{{ defaultModelLabel }}</span>
+                      </button>
+                      <!-- Per-engine model chips -->
+                      <button
+                        v-for="opt in modelOptions"
+                        :key="opt.value"
+                        role="radio"
+                        :aria-checked="modelPin === opt.value"
+                        :title="opt.value"
+                        class="rounded-full border px-2.5 py-1 text-2xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-1"
+                        :class="modelPin === opt.value
+                          ? 'bg-primary border-primary text-primary-foreground'
+                          : 'border-border bg-card text-foreground hover:bg-muted'"
+                        @click="emit('select-model', opt.value)"
+                      >
+                        {{ opt.label }}
+                      </button>
                     </div>
-                    <AppSelect
-                      v-model="permissionMode"
-                      size="sm"
-                      :options="permissionOptions"
-                      :disabled="status === 'running'"
-                      class="w-full"
-                      :title="t('run.permissionModeTitle')"
-                    >
-                      <template #leading>
-                        <span class="text-2xs font-mono text-muted-foreground shrink-0">{{ t('run.perm') }}</span>
-                      </template>
-                    </AppSelect>
                   </div>
-                  <button
-                    class="flex w-full items-center gap-1 text-2xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer pt-1"
-                    :title="t('run.openSettingsTitle')"
-                    @click="emit('open-settings')"
-                  >
-                    <Settings class="h-3 w-3 shrink-0" :stroke-width="1.5" />
-                    {{ t('run.openSettings') }}
-                  </button>
-                  <button
-                    v-if="otherEngine"
-                    class="flex w-full items-center gap-1 text-2xs text-muted-foreground hover:text-foreground transition-colors cursor-pointer pt-0.5"
-                    :title="t('run.switchToEngine', { engine: otherEngine })"
-                    @click="emit('switch-engine'); emit('close-settings')"
-                  >
-                    <ArrowLeftRight class="h-3 w-3 shrink-0" :stroke-width="1.5" />
-                    {{ t('run.switchToEngine', { engine: otherEngine }) }}
-                  </button>
+
+                  <!-- Permission section -->
+                  <div class="space-y-2">
+                    <div class="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      {{ t('run.permissionSetting') }}
+                    </div>
+                    <div
+                      role="radiogroup"
+                      :aria-label="t('run.permissionSetting')"
+                      class="flex flex-wrap gap-1.5"
+                    >
+                      <button
+                        v-for="opt in permissionOptions"
+                        :key="opt.value"
+                        role="radio"
+                        :aria-checked="permissionMode === opt.value"
+                        class="rounded-full border px-2.5 py-1 text-2xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-1"
+                        :class="permissionMode === opt.value
+                          ? 'bg-primary border-primary text-primary-foreground'
+                          : 'border-border bg-card text-foreground hover:bg-muted'"
+                        @click="permissionMode = opt.value"
+                      >
+                        {{ permChipLabel(opt) }}
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- Footer -->
+                  <div class="flex items-center justify-between border-t border-border pt-2.5 text-2xs">
+                    <button
+                      v-if="isCustom"
+                      class="text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                      :title="t('run.resetToDefault')"
+                      @click="emit('reset-settings')"
+                    >
+                      ↺ {{ t('run.resetToDefault') }}
+                    </button>
+                    <span v-else class="text-muted-foreground/60">{{ t('run.followingSettings') }}</span>
+                    <button
+                      class="text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                      :title="t('run.openSettingsTitle')"
+                      @click="emit('open-settings')"
+                    >
+                      {{ t('run.openSettingsArrow') }}
+                    </button>
+                  </div>
                 </div>
               </div>
             </transition>
@@ -368,8 +470,6 @@ defineExpose({ textareaEl, settingsRoot })
               <Square class="h-3.5 w-3.5" :stroke-width="2" fill="currentColor" />
               {{ t('run.cancel') }}
             </Button>
-            <!-- While running, Cancel is the only action unless there is a
-                 follow-up typed — a disabled Send next to it is just noise. -->
             <Button
               v-if="status !== 'running' || !primaryDisabled"
               class="shrink-0"

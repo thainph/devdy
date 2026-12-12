@@ -124,6 +124,7 @@ import {
   type ImageAttachment,
 } from '@/lib/streamEvents'
 import { MODEL_OPTIONS, PERMISSION_MODE_OPTIONS, resolvePermissionMode, withCurrentModel } from '@/lib/engineOptions'
+import { shortModelLabel } from '@/lib/modelShortLabel'
 import { visibleInterval } from '@/lib/visibleInterval'
 
 const { t } = useI18n()
@@ -484,7 +485,6 @@ const runSettingsOpen = ref(false)
 const composerRef = ref<InstanceType<typeof RunComposer> | null>(null)
 const runSettingsRoot = computed(() => composerRef.value?.settingsRoot ?? null)
 const engineBadgeLabel = computed(() => effectiveEngine.value === 'codex' ? 'Codex' : 'Claude')
-const engineBadgeIcon = computed(() => effectiveEngine.value === 'codex' ? Terminal : Cpu)
 const runSettingsTitle = computed(() => t('run.runSettingsTitle', { engine: engineBadgeLabel.value }))
 function openAppSettings(section = 'ai') {
   router.push({ path: '/settings', query: { section } }).catch(() => {})
@@ -530,6 +530,21 @@ const modelOptions = computed(() => {
     ...opts.filter(o => o.value !== ''),
   ]
 })
+// Chip-style model options for the new popover: exclude the Default entry
+// (always shown as a separate chip) and map labels to short names.
+const modelOptionsForChips = computed(() =>
+  modelOptions.value
+    .filter(o => o.value !== '')
+    .map(o => ({ value: o.value, label: shortModelLabel(o.value) || o.label })),
+)
+const composerModelShortLabel = computed(() => shortModelLabel(composerModelLabel.value))
+const defaultModelShortLabel = computed(() => shortModelLabel(globalDefaultModel.value))
+// Engine is locked once the run has started (fetched = ready to send first msg).
+const engineLocked = computed(() => currentStatus.value !== 'fetched')
+const isCustom = computed(() =>
+  !!pinnedModel.value
+  || effectiveEngine.value !== (appSettings.settings?.default_engine || 'claude'),
+)
 async function onModelSelect(value: string) {
   const id = currentRunId.value
   if (!id) return // picker disabled when no run is selected
@@ -539,10 +554,27 @@ async function onModelSelect(value: string) {
     toast.error(String(e))
   }
 }
-// Disable the model picker only when no run is selected. setRunModelPin works by
-// run id; there is no need to also check that the run is in the store since the
-// command is idempotent and the backend validates the id itself.
-const modelPickerDisabled = computed(() => !currentRunId.value)
+async function onSelectEngine(engine: string) {
+  const id = currentRunId.value
+  if (!id || engineLocked.value) return
+  try {
+    await invoke('set_run_engine', { runId: id, engine })
+  } catch (e) {
+    toast.error(String(e))
+  }
+}
+async function onResetSettings() {
+  const id = currentRunId.value
+  if (!id) return
+  try {
+    await Promise.all([
+      runsStore.setRunModelPin(id, null),
+      invoke('set_run_engine', { runId: id, engine: null }),
+    ])
+  } catch (e) {
+    toast.error(String(e))
+  }
+}
 const permissionMode = ref('')
 
 // ── Run selectors: two levels only — global default, or per-session ────────
@@ -4190,19 +4222,17 @@ function handleRefInput(val: string) {
           :mention-items="mentionItems"
           :images="pendingImages"
           :files="pendingFiles"
-          :engine-icon="engineBadgeIcon"
+          :engine="effectiveEngine"
           :engine-label="engineBadgeLabel"
-          :model-label="composerModelLabel"
+          :model-label="composerModelShortLabel"
           :settings-title="runSettingsTitle"
           :settings-open="runSettingsOpen"
-          :model="pinnedModel || ''"
-          :model-options="modelOptions"
-          :model-pinned="!!pinnedModel"
-          :model-disabled="modelPickerDisabled"
+          :model-pin="pinnedModel"
+          :model-options="modelOptionsForChips"
+          :default-model-label="defaultModelShortLabel"
+          :is-custom="isCustom"
+          :engine-locked="engineLocked"
           :other-engine="handoffEngine"
-          :show-account-select="false"
-          :account="''"
-          :account-options="[]"
           :permission-options="PERMISSION_MODE_OPTIONS"
           @keydown="onComposerKeydown"
           @input="onComposerInput"
@@ -4217,6 +4247,8 @@ function handleRefInput(val: string) {
           @toggle-settings="toggleRunSettingsMenu"
           @close-settings="closeRunSettingsMenu"
           @select-model="onModelSelect"
+          @select-engine="onSelectEngine"
+          @reset-settings="onResetSettings"
           @open-settings="openAppSettings()"
           @switch-engine="handoffTarget = handoffEngine; closeRunSettingsMenu()"
           @cancel="handleCancel"

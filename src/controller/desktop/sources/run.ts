@@ -27,6 +27,7 @@ import type {
 import type { StreamEntry } from '@/lib/streamEvents'
 import {
   cancelRunCmd,
+  FEATURE_PRE_START_ENGINE,
   FEATURE_SETTINGS_DRIVEN_RUNS,
   hostHas,
   listProjectFilesCmd,
@@ -36,6 +37,7 @@ import {
   runPromptIndexCmd,
   runSeenCmd,
   sendTurnCmd,
+  setRunEngineCmd,
   setRunMetaCmd,
   setRunModelPinCmd,
 } from '../../protocol'
@@ -211,6 +213,18 @@ export function createRunSource(
     })
   }
 
+  function selectEngine(engine: string | null): void {
+    const id = runId.value
+    if (!id || !has(FEATURE_PRE_START_ENGINE)) return
+    session.send(setRunEngineCmd(id, engine), (accepted, reason) => {
+      if (!accepted) {
+        st.notice = reason
+          ? session.friendlyNotice(reason)
+          : t('controller.app.hostRejected')
+      }
+    })
+  }
+
   // ── sending ─────────────────────────────────────────────────────────────────
   const sending = ref(false)
   const status = computed(() => view.value?.status ?? info.value?.status ?? null)
@@ -370,6 +384,7 @@ export function createRunSource(
     select,
     modelPin,
     selectModelPin,
+    selectEngine,
     hasSettingsDriven,
     accountChoices,
     allowAlways: (req) => webAllowAlways(req, has('remember')),

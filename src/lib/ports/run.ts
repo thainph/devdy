@@ -83,6 +83,9 @@ export interface RunSource extends RunDataSource {
   modelPin?: PortValue<string | null>
   /** Pin (or unpin) a model for this run (settings-driven hosts only). */
   selectModelPin?(model: string | null): void
+  /** Set the engine for this run before its first message (host feature
+   * `pre_start_engine`); null resets to the Settings default. */
+  selectEngine?(engine: string | null): void
   accountChoices: PortValue<readonly RunAccountChoice[]>
   /** "Always" may be offered for this prompt. */
   allowAlways(req: PermissionRequest): boolean
