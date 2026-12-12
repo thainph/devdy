@@ -180,6 +180,16 @@ export function createRunSource(
     const host = id ? (st.metaByRun[id] ?? (st.activeRunId === id ? st.runMeta : {})) : {}
     return host.modelPin ?? null
   })
+  const defaultEngine = computed<string | null>(() => {
+    const id = runId.value
+    const host = id ? (st.metaByRun[id] ?? (st.activeRunId === id ? st.runMeta : {})) : {}
+    return host.defaultEngine ?? null
+  })
+  const defaultModel = computed<string | null>(() => {
+    const id = runId.value
+    const host = id ? (st.metaByRun[id] ?? (st.activeRunId === id ? st.runMeta : {})) : {}
+    return host.defaultModel ?? null
+  })
   const selection = computed<RunSelection>(() => {
     const id = runId.value
     const host = id ? (st.metaByRun[id] ?? (st.activeRunId === id ? st.runMeta : {})) : {}
@@ -385,6 +395,8 @@ export function createRunSource(
     modelPin,
     selectModelPin,
     selectEngine,
+    defaultEngine,
+    defaultModel,
     hasSettingsDriven,
     accountChoices,
     allowAlways: (req) => webAllowAlways(req, has('remember')),

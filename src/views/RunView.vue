@@ -125,6 +125,7 @@ import {
 } from '@/lib/streamEvents'
 import { MODEL_OPTIONS, PERMISSION_MODE_OPTIONS, resolvePermissionMode, withCurrentModel } from '@/lib/engineOptions'
 import { shortModelLabel } from '@/lib/modelShortLabel'
+import { insertAtCaret } from '@/lib/insertAtCaret'
 import { visibleInterval } from '@/lib/visibleInterval'
 
 const { t } = useI18n()
@@ -554,25 +555,36 @@ async function onModelSelect(value: string) {
     toast.error(String(e))
   }
 }
-async function onSelectEngine(engine: string) {
+function friendlyEngineError(e: unknown): string {
+  const msg = String(e)
+  if (msg.includes('engine_locked')) return t('run.engineLocked')
+  if (msg.includes('invalid_engine')) return t('run.invalidEngine')
+  if (msg.includes('model_rejected')) return t('run.modelRejected')
+  return msg
+}
+async function onSelectEngine(newEngine: string) {
   const id = currentRunId.value
   if (!id || engineLocked.value) return
+  if (newEngine === effectiveEngine.value) return // no-op when already selected
   try {
-    await invoke('set_run_engine', { runId: id, engine })
+    await invoke('set_run_engine', { runId: id, engine: newEngine })
   } catch (e) {
-    toast.error(String(e))
+    toast.error(friendlyEngineError(e))
   }
 }
 async function onResetSettings() {
   const id = currentRunId.value
   if (!id) return
+  permissionMode.value = ''
+  const defaultEngine = appSettings.settings?.default_engine || 'claude'
+  const tasks: Promise<unknown>[] = [runsStore.setRunModelPin(id, null)]
+  if (!engineLocked.value && effectiveEngine.value !== defaultEngine) {
+    tasks.push(invoke('set_run_engine', { runId: id, engine: null }))
+  }
   try {
-    await Promise.all([
-      runsStore.setRunModelPin(id, null),
-      invoke('set_run_engine', { runId: id, engine: null }),
-    ])
+    await Promise.all(tasks)
   } catch (e) {
-    toast.error(String(e))
+    toast.error(friendlyEngineError(e))
   }
 }
 const permissionMode = ref('')
@@ -3058,14 +3070,9 @@ function insertSavedPrompt(p: SavedPrompt) {
   const cur = followUpInput.value
   const focused = el && document.activeElement === el
   const caret = focused ? (el!.selectionStart ?? cur.length) : cur.length
-  const before = cur.slice(0, caret)
-  const after = cur.slice(caret)
-  // Keep an existing draft readable by dropping the prompt onto its own line.
-  const sep = before.length && !/\n$/.test(before) ? '\n' : ''
-  const insert = `${sep}${p.body}`
-  followUpInput.value = before + insert + after
+  const { value, caret: pos } = insertAtCaret(cur, caret, p.body)
+  followUpInput.value = value
   nextTick(() => {
-    const pos = (before + insert).length
     if (el) { el.focus(); el.setSelectionRange(pos, pos) }
   })
 }

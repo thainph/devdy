@@ -86,6 +86,12 @@ export interface RunSource extends RunDataSource {
   /** Set the engine for this run before its first message (host feature
    * `pre_start_engine`); null resets to the Settings default. */
   selectEngine?(engine: string | null): void
+  /** Default engine from Host Settings (the "isCustom" baseline). Absent when
+   * the Host did not send it; fall back to 'claude' in that case. */
+  defaultEngine?: PortValue<string | null>
+  /** Default model from Host Settings for this run's engine (the Default chip
+   * label). Absent when the Host did not send it; fall back to the live model. */
+  defaultModel?: PortValue<string | null>
   accountChoices: PortValue<readonly RunAccountChoice[]>
   /** "Always" may be offered for this prompt. */
   allowAlways(req: PermissionRequest): boolean

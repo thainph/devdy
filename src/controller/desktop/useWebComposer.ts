@@ -23,6 +23,7 @@ import {
   slashQuery,
   turnMentions,
 } from '@/lib/remoteDesktop/runComposer'
+import { insertAtCaret } from '@/lib/insertAtCaret'
 import type { RunMentionItem, RunPendingFile, RunPendingImage } from '@/lib/runViewTypes'
 import type { RunAttachment, RunSource } from '@/lib/ports/run'
 
@@ -238,12 +239,9 @@ export function useWebComposer(opts: {
     const cur = text.value
     const focused = !!el && document.activeElement === el
     const caret = focused ? (el.selectionStart ?? cur.length) : cur.length
-    const before = cur.slice(0, caret)
-    const after = cur.slice(caret)
-    const sep = before.length && !/\n$/.test(before) ? '\n' : ''
-    const insert = `${sep}${body}`
-    text.value = before + insert + after
-    placeCaret((before + insert).length)
+    const { value, caret: pos } = insertAtCaret(cur, caret, body)
+    text.value = value
+    placeCaret(pos)
   }
 
   /** Put text in, replacing the draft's text. */

@@ -389,6 +389,7 @@ let anchor: { height: number; top: number } | null = null
 
 // Several scroll events land per frame; the scroll memory read reads layout,
 // so it runs once per frame, like the desktop's.
+const HISTORY_SCROLL_MARGIN = 400
 let scrollFrame = 0
 function onScroll(): void {
   selectionTrigger.value = null
@@ -396,6 +397,10 @@ function onScroll(): void {
   scrollFrame = requestAnimationFrame(() => {
     scrollFrame = 0
     scrollMemory.schedule()
+    const el = scroller.value
+    if (!el) return
+    if (source.hasOlder.value && el.scrollTop < HISTORY_SCROLL_MARGIN) loadOlder()
+    if (source.hasNewer.value && el.scrollHeight - el.scrollTop - el.clientHeight < HISTORY_SCROLL_MARGIN) loadNewer()
   })
 }
 onBeforeUnmount(() => {
@@ -676,10 +681,13 @@ const composerModelShortLabel = computed(() =>
     : shortModelLabel(source.selection.value.model),
 )
 // Short label of the Settings default for this engine (shown inside the Default chip).
-// On the web we don't have Settings; approximate with the last-known model when no pin.
-const defaultModelShortLabel = computed(() =>
-  runModelPin.value ? '' : shortModelLabel(source.selection.value.model),
-)
+// Use the Host-supplied default_model when available; otherwise approximate with
+// the last-known model (only when there is no pin active).
+const defaultModelShortLabel = computed(() => {
+  const dm = source.defaultModel?.value
+  if (dm) return shortModelLabel(dm) || dm
+  return runModelPin.value ? '' : shortModelLabel(source.selection.value.model)
+})
 // Per-engine chips without the Default entry.
 const modelOptionsForChips = computed<RunSelectOption[]>(() =>
   effectiveModelOptions(engine.value, st.discoveredModels)
@@ -688,12 +696,16 @@ const modelOptionsForChips = computed<RunSelectOption[]>(() =>
 )
 // Engine is locked once the run has started (fetched = ready to send first msg).
 const engineLocked = computed(() => status.value !== 'fetched')
-const isCustom = computed(() =>
-  !!runModelPin.value
-  || (source.hasSettingsDriven.value
-    && source.selection.value.engine !== ''
-    && source.selection.value.engine !== 'claude'),
-)
+const isCustom = computed(() => {
+  if (runModelPin.value) return true
+  if (!source.hasSettingsDriven.value) return false
+  const selEngine = source.selection.value.engine
+  if (!selEngine) return false
+  // Use the Host-supplied default_engine as the baseline when available,
+  // otherwise fall back to 'claude' (the common default).
+  const baseline = source.defaultEngine?.value ?? 'claude'
+  return selEngine !== baseline
+})
 // Offer a handoff to the other engine once the run is locked (and Host supports it).
 const handoffEngineLabel = computed(() =>
   engineLocked.value && has('handoff')
@@ -702,10 +714,12 @@ const handoffEngineLabel = computed(() =>
 )
 function onSelectEngine(eng: string): void {
   if (!has(FEATURE_PRE_START_ENGINE)) return
+  if (eng === engine.value) return // no-op when already selected
   source.selectEngine?.(eng || null)
 }
 function onResetSettings(): void {
   source.selectModelPin?.(null)
+  source.select({ permissionMode: '' })
   if (has(FEATURE_PRE_START_ENGINE)) source.selectEngine?.(null)
 }
 function closeHandoffDialog(): void {

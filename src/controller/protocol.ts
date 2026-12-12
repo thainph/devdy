@@ -432,6 +432,12 @@ export interface RunMetaKind {
   claude_account_id?: string | null
   /** Model pinned for this run; `''` = no pin (follow Settings). */
   model_pin?: string | null
+  /** Default engine from Host Settings (the segmented control shows this as the
+   * unpin baseline when deciding whether the run is "custom"). */
+  default_engine?: string | null
+  /** Default model from Host Settings for this run's engine (shown in the
+   * Default chip label; the user picks a specific model against this). */
+  default_model?: string | null
 }
 
 /** One provider's subscription plan-usage verdict (mirror of the desktop

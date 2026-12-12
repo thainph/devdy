@@ -336,7 +336,7 @@ function permChipLabel(opt: RunSelectOption): string {
                         :class="engine === eng
                           ? 'bg-card shadow-sm font-semibold text-foreground'
                           : 'text-muted-foreground hover:text-foreground'"
-                        @click="!engineLocked && emit('select-engine', eng)"
+                        @click="!engineLocked && engine !== eng && emit('select-engine', eng)"
                       >
                         <span
                           class="inline-block w-1.5 h-1.5 rounded-full shrink-0"

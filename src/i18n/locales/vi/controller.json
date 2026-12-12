@@ -251,6 +251,8 @@
     "overBudget": "Đã vượt ngân sách (gói) của chu kỳ này — host chưa gửi.",
     "inFlight": "Đang gửi — thử lại sau giây lát.",
     "modelRejected": "Model này không tương thích với engine của phiên.",
+    "engineLocked": "Phiên đã bắt đầu — không thể thay đổi engine.",
+    "invalidEngine": "Engine không hợp lệ. Chọn 'claude' hoặc 'codex'.",
     "unknownCode": "{code}",
     "upload_quota": "dung lượng tải lên của dự án này trên máy host đã đầy (200 MB, giữ 7 ngày)"
   },

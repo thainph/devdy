@@ -221,5 +221,8 @@
   "historyToggle": "Hiện danh sách session",
   "historyToggleWaiting": "Hiện danh sách session — có session đang chờ bạn",
   "dockedPromptLabel": "Yêu cầu đang chờ của session này",
-  "popOutPrompt": "Tách ra cửa sổ riêng"
+  "popOutPrompt": "Tách ra cửa sổ riêng",
+  "engineLocked": "Phiên đã bắt đầu — không thể thay đổi engine.",
+  "invalidEngine": "Engine không hợp lệ. Chọn 'claude' hoặc 'codex'.",
+  "modelRejected": "Model này không tương thích với engine của phiên."
 }

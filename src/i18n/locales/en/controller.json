@@ -251,6 +251,8 @@
     "overBudget": "The plan budget for this cycle is used up — the host did not send it.",
     "inFlight": "Still sending — try again in a moment.",
     "modelRejected": "Model is not compatible with this session's engine.",
+    "engineLocked": "The session has already started — engine cannot be changed.",
+    "invalidEngine": "Invalid engine. Choose 'claude' or 'codex'.",
     "unknownCode": "{code}",
     "upload_quota": "this project's uploads on the Host are full (200 MB, kept 7 days)"
   },

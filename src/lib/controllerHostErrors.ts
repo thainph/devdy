@@ -32,6 +32,9 @@ const CODE_MAP: Record<string, string> = {
   over_budget: 'controller.errors.overBudget',
   // The model the web tried to pin is not compatible with this run's engine.
   model_rejected: 'controller.errors.modelRejected',
+  // Engine selection (pre_start_engine feature).
+  engine_locked: 'controller.errors.engineLocked',
+  invalid_engine: 'controller.errors.invalidEngine',
 }
 
 /**
