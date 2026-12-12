@@ -24,12 +24,11 @@ import {
 const root = new URL('../../../', import.meta.url)
 const read = (p) => readFileSync(new URL(p, root), 'utf8')
 
-test('project_file_list: file_git_status map as the Host serializes it', () => {
+test('project_file_list: dirs + file_git_status as the Host serializes them', () => {
   const p = parseStreamPayload({
     kind: 'project_file_list',
     run_id: 'r1',
     files: ['src/a.ts', 'README.md'],
-    // Not parsed by this client yet (the web file tree will read it).
     dirs: ['src', 'empty'],
     file_git_status: { 'src/a.ts': 'M' },
   })
@@ -37,6 +36,7 @@ test('project_file_list: file_git_status map as the Host serializes it', () => {
     kind: 'project_file_list',
     run_id: 'r1',
     files: ['src/a.ts', 'README.md'],
+    dirs: ['src', 'empty'],
     file_git_status: { 'src/a.ts': 'M' },
   })
 })
@@ -81,6 +81,16 @@ test('fs_* commands carry project_id + path, rename from/to (CmdPayload fields)'
   assert.deepEqual(fsCreateDirCmd('p1', 'src/dir'), { kind: 'cmd', action: 'fs_create_dir', project_id: 'p1', path: 'src/dir' })
   assert.deepEqual(fsRenameCmd('p1', 'src/a.ts', 'src/b.ts'), { kind: 'cmd', action: 'fs_rename', project_id: 'p1', from: 'src/a.ts', to: 'src/b.ts' })
   assert.deepEqual(fsDeleteCmd('p1', 'src/a.ts'), { kind: 'cmd', action: 'fs_delete', project_id: 'p1', path: 'src/a.ts' })
+})
+
+test('fs_* commands carry a client_msg_id when given (the Host claims it once)', () => {
+  assert.equal(fsCreateFileCmd('p1', 'a', 'm1').client_msg_id, 'm1')
+  assert.equal(fsCreateDirCmd('p1', 'a', 'm2').client_msg_id, 'm2')
+  assert.equal(fsRenameCmd('p1', 'a', 'b', 'm3').client_msg_id, 'm3')
+  assert.equal(fsDeleteCmd('p1', 'a', 'm4').client_msg_id, 'm4')
+  assert.equal('client_msg_id' in fsDeleteCmd('p1', 'a', ''), false)
+  // The Host's claim (remote/file_ops.rs `claim_key`) reads exactly this field.
+  assert.match(read('src-tauri/src/remote/file_ops.rs'), /cmd\.client_msg_id\.as_deref\(\)/)
 })
 
 test('fs_* ack error codes have a message in both locales', () => {

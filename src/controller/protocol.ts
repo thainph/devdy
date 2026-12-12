@@ -448,9 +448,9 @@ export interface ProjectFileListKind {
   run_id: string
   /** Flat list of project-relative paths. */
   files: string[]
-  /** All directories in the project (including empty ones), project-relative.
-   * Present only on Hosts that support `file_ops`; absence means dirs must be
-   * inferred from `files` as before. */
+  /** Every directory the Host's walk reached (empty ones too), project-
+   * relative. Absent from an older Host (and when the project has none):
+   * directories are then inferred from `files`. */
   dirs?: string[]
   /** Git working-tree status per path (`M`/`A`/`D`/`R`/`?`), the Host's
    * `file_git_status` map. Present only when the Host advertises
@@ -3700,31 +3700,41 @@ export function readItemFileCmd(projectId: string, path: string, requestId: stri
   return { kind: 'cmd', action: 'read_project_file', project_id: projectId, path, request_id: requestId }
 }
 
+/** A stable `client_msg_id` on an `fs_*` command: a re-send after a lost ack
+ * is applied once (the Host acks it as `duplicate_request`); the Host claims
+ * it since `file_ops` shipped, so no separate feature flag. */
+function withFsClaim(cmd: CmdPayload, clientMsgId?: string): CmdPayload {
+  if (clientMsgId) cmd.client_msg_id = clientMsgId
+  return cmd
+}
+
 /** `fs_create_file` — create an empty file at `path` inside the project root
  * (host feature `file_ops`). Acked with `CommandAckKind`; on failure `reason`
- * is one of `path_outside_project`, `exists`, `io_error`. */
-export function fsCreateFileCmd(projectId: string, path: string): CmdPayload {
-  return { kind: 'cmd', action: 'fs_create_file', project_id: projectId, path }
+ * is one of `path_outside_project`, `exists`, `not_found` (no parent),
+ * `io_error`. */
+export function fsCreateFileCmd(projectId: string, path: string, clientMsgId?: string): CmdPayload {
+  return withFsClaim({ kind: 'cmd', action: 'fs_create_file', project_id: projectId, path }, clientMsgId)
 }
 
 /** `fs_create_dir` — create a directory at `path` inside the project root
  * (host feature `file_ops`). Same error codes as {@link fsCreateFileCmd}. */
-export function fsCreateDirCmd(projectId: string, path: string): CmdPayload {
-  return { kind: 'cmd', action: 'fs_create_dir', project_id: projectId, path }
+export function fsCreateDirCmd(projectId: string, path: string, clientMsgId?: string): CmdPayload {
+  return withFsClaim({ kind: 'cmd', action: 'fs_create_dir', project_id: projectId, path }, clientMsgId)
 }
 
 /** `fs_rename` — move / rename a file or directory inside the project root
- * (host feature `file_ops`). `from` is the current path, `to` the new path.
- * Additional error code: `not_found` when `from` is gone. */
-export function fsRenameCmd(projectId: string, from: string, to: string): CmdPayload {
-  return { kind: 'cmd', action: 'fs_rename', project_id: projectId, from, to }
+ * (host feature `file_ops`). `from` is the current path, `to` the new path
+ * (a case-only rename is allowed). Additional error code: `not_found` when
+ * `from` is gone. A symlink is moved itself, never its target. */
+export function fsRenameCmd(projectId: string, from: string, to: string, clientMsgId?: string): CmdPayload {
+  return withFsClaim({ kind: 'cmd', action: 'fs_rename', project_id: projectId, from, to }, clientMsgId)
 }
 
-/** `fs_delete` — delete a file or directory tree at `path` inside the project
- * root into the system Trash (host feature `file_ops`). Error code `not_found`
- * or `io_error`. */
-export function fsDeleteCmd(projectId: string, path: string): CmdPayload {
-  return { kind: 'cmd', action: 'fs_delete', project_id: projectId, path }
+/** `fs_delete` — move a file or directory tree at `path` inside the project
+ * root to the system Trash (a symlink itself, never its target; host feature
+ * `file_ops`). Error code `not_found` or `io_error`. */
+export function fsDeleteCmd(projectId: string, path: string, clientMsgId?: string): CmdPayload {
+  return withFsClaim({ kind: 'cmd', action: 'fs_delete', project_id: projectId, path }, clientMsgId)
 }
 
 /**

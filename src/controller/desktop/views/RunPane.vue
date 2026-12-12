@@ -307,6 +307,14 @@ async function reloadFiles() {
   setTimeout(() => { filesReloading.value = false }, 1200)
 }
 
+/** One id per file operation: a re-send after a lost ack is applied once. */
+let fileOpSeq = 0
+function fileOpId(): string {
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `fs-${Date.now()}-${fileOpSeq++}`
+}
+
 function fileOpAck(ok: boolean, reason?: string | null) {
   if (!ok) {
     const code = reason ?? 'io_error'
@@ -321,25 +329,25 @@ function fileOpAck(ok: boolean, reason?: string | null) {
 function onFileCreate(path: string) {
   const pid = projectId.value
   if (!pid) return
-  session.send(fsCreateFileCmd(pid, path), fileOpAck)
+  session.send(fsCreateFileCmd(pid, path, fileOpId()), fileOpAck)
 }
 
 function onDirCreate(path: string) {
   const pid = projectId.value
   if (!pid) return
-  session.send(fsCreateDirCmd(pid, path), fileOpAck)
+  session.send(fsCreateDirCmd(pid, path, fileOpId()), fileOpAck)
 }
 
 function onFileRename(from: string, to: string) {
   const pid = projectId.value
   if (!pid) return
-  session.send(fsRenameCmd(pid, from, to), fileOpAck)
+  session.send(fsRenameCmd(pid, from, to, fileOpId()), fileOpAck)
 }
 
 function onFileDelete(path: string) {
   const pid = projectId.value
   if (!pid) return
-  session.send(fsDeleteCmd(pid, path), fileOpAck)
+  session.send(fsDeleteCmd(pid, path, fileOpId()), fileOpAck)
 }
 
 // ── conversation ─────────────────────────────────────────────────────────────

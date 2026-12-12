@@ -102,6 +102,9 @@ test('new file: input appears, Enter sends fs_create_file', async ({ page }) => 
 
   const cmds = await sent(page)
   expect(cmds.some((c) => c.action === 'fs_create_file' && c.path === 'new-feature.ts')).toBe(true)
+  // Each operation carries its own client_msg_id (applied once on a re-send).
+  const created = cmds.find((c) => c.action === 'fs_create_file')
+  expect(typeof created?.client_msg_id === 'string' && created.client_msg_id.length > 0).toBe(true)
 })
 
 test('new folder: input appears, Enter sends fs_create_dir', async ({ page }) => {
