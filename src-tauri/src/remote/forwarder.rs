@@ -1126,12 +1126,11 @@ fn list_project_files(root: &str) -> Vec<String> {
     out
 }
 
-/// Run `git status --porcelain` in `root` and return a path → status-char map
-/// (`M`/`A`/`D`/`R`/`?`). Best-effort: returns `None` if git is unavailable,
-/// the directory is not a repository, or the command times out.
-fn git_status(root: &str) -> Option<std::collections::HashMap<String, String>> {
+/// A `git` command for a read-only probe of `root`: no credential helper, no
+/// fsmonitor, no prompt, no optional locks.
+fn git_probe(root: &str, args: &[&str]) -> Option<String> {
     let out = std::process::Command::new("git")
-        .args(["status", "--porcelain", "-z", "--untracked-files=normal"])
+        .args(args)
         .current_dir(root)
         .env("GIT_CONFIG_COUNT", "2")
         .env("GIT_CONFIG_KEY_0", "credential.helper")
@@ -1143,39 +1142,47 @@ fn git_status(root: &str) -> Option<std::collections::HashMap<String, String>> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .output();
-    let out = match out {
-        Ok(o) if o.status.success() => o,
-        _ => return None,
-    };
-    let stdout = String::from_utf8_lossy(&out.stdout);
+        .output()
+        .ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Run `git status --porcelain` in `root` and return a path → status-char map
+/// (`M`/`A`/`D`/`R`/`?`), keyed like [`list_project_files`] (relative to
+/// `root`, which may sit below the repository top). Best-effort: `None` if git
+/// is unavailable, the directory is not a repository, or nothing changed.
+fn git_status(root: &str) -> Option<std::collections::HashMap<String, String>> {
+    let prefix = git_probe(root, &["rev-parse", "--show-prefix"])?;
+    let stdout = git_probe(root, &["status", "--porcelain", "-z", "--untracked-files=normal", "--", "."])?;
+    let map = parse_porcelain_z(&stdout, prefix.trim_end_matches(['\n', '\r']));
+    if map.is_empty() { None } else { Some(map) }
+}
+
+/// Parse `git status --porcelain -z` output. Entries are NUL-separated
+/// `XY PATH`; a rename / copy is `XY NEW\0OLD`. Paths come relative to the
+/// repository top, so `prefix` (`git rev-parse --show-prefix`, e.g. `app/`) is
+/// stripped and anything outside it dropped. Untracked directories keep
+/// git's trailing `/`.
+fn parse_porcelain_z(stdout: &str, prefix: &str) -> std::collections::HashMap<String, String> {
     let mut map = std::collections::HashMap::new();
-    // `--porcelain -z`: NUL-separated entries, each `XY PATH` or `XY FROM -> TO`
-    // (rename). We care only about the final (new) path and the most visible status.
-    let entries: Vec<&str> = stdout.split('\0').collect();
-    let mut i = 0;
-    while i < entries.len() {
-        let entry = entries[i];
+    let mut entries = stdout.split('\0');
+    while let Some(entry) = entries.next() {
         if entry.len() < 4 {
-            i += 1;
             continue;
         }
-        let x = entry.chars().next().unwrap_or(' ');
-        let y = entry.chars().nth(1).unwrap_or(' ');
-        let path = entry[3..].to_string();
-        // For renames (R in index), the next NUL-delimited field is the old path.
-        let status_char = status_code(x, y);
-        if !path.is_empty() {
-            if (x == 'R' || x == 'C') && i + 1 < entries.len() {
-                // `--porcelain -z` for renames: "R  new_path\0old_path"
-                // We already have new_path; skip the old_path entry.
-                i += 1;
-            }
-            map.insert(path, status_char.to_string());
+        let mut chars = entry.chars();
+        let x = chars.next().unwrap_or(' ');
+        let y = chars.next().unwrap_or(' ');
+        if x == 'R' || x == 'C' {
+            // Skip the old path that follows a rename / copy.
+            entries.next();
         }
-        i += 1;
+        let Some(path) = entry[3..].strip_prefix(prefix) else { continue };
+        if !path.is_empty() {
+            map.insert(path.to_string(), status_code(x, y).to_string());
+        }
     }
-    if map.is_empty() { None } else { Some(map) }
+    map
 }
 
 /// Collapse the two-character `git status --porcelain` XY code into a single
@@ -1964,6 +1971,41 @@ pub async fn replay_history_page(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn porcelain_z_maps_paths_relative_to_the_project() {
+        let out = " M app/src/a.ts\0A  app/b.ts\0R  app/new.ts\0app/old.ts\0?? app/tmp/\0 D other/c.ts\0";
+        let map = super::parse_porcelain_z(out, "app/");
+        let mut got: Vec<_> = map.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        got.sort();
+        assert_eq!(got, vec![("b.ts", "A"), ("new.ts", "R"), ("src/a.ts", "M"), ("tmp/", "?")]);
+        // At the repository top nothing is stripped.
+        assert_eq!(super::parse_porcelain_z(" D other/c.ts\0", "").get("other/c.ts").map(String::as_str), Some("D"));
+    }
+
+    /// The exact `project_file_list` frame the web parses; the same JSON is
+    /// pinned in `src/lib/__tests__/remoteWireContracts.test.mjs`.
+    #[test]
+    fn project_file_list_wire_shape() {
+        use crate::remote::protocol::StreamPayload;
+        let payload = StreamPayload::ProjectFileList {
+            run_id: "r1".into(),
+            files: vec!["src/a.ts".into(), "README.md".into()],
+            file_git_status: Some([("src/a.ts".to_string(), "M".to_string())].into_iter().collect()),
+        };
+        assert_eq!(
+            serde_json::to_value(&payload).unwrap(),
+            serde_json::json!({
+                "kind": "project_file_list",
+                "run_id": "r1",
+                "files": ["src/a.ts", "README.md"],
+                "file_git_status": { "src/a.ts": "M" }
+            })
+        );
+        // A clean tree (or an older Host) leaves the map out entirely.
+        let clean = StreamPayload::ProjectFileList { run_id: "r1".into(), files: vec![], file_git_status: None };
+        assert!(serde_json::to_value(&clean).unwrap().get("file_git_status").is_none());
+    }
+
     #[test]
     fn only_questions_skip_the_settle_wait() {
         assert!(!super::settles_first("AskUserQuestion"));

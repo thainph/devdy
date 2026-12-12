@@ -521,4 +521,22 @@ mod tests {
         // The symlink points outside; `confine_existing` canonicalizes and checks.
         assert_eq!(delete_inner(&t.root_str(), "escape"), Err(ERR_OUTSIDE));
     }
+
+    /// The command frames the web builds (`fsRenameCmd` etc. in
+    /// `src/controller/protocol.ts`) decode into the fields the handlers read.
+    #[test]
+    fn web_command_frames_decode() {
+        let rename: CmdPayload = serde_json::from_value(serde_json::json!({
+            "kind": "cmd", "action": "fs_rename", "project_id": "p1", "from": "src/a.ts", "to": "src/b.ts"
+        }))
+        .unwrap();
+        assert_eq!(rename.project_id.as_deref(), Some("p1"));
+        assert_eq!(rename.from.as_deref(), Some("src/a.ts"));
+        assert_eq!(rename.to.as_deref(), Some("src/b.ts"));
+        let create: CmdPayload = serde_json::from_value(serde_json::json!({
+            "kind": "cmd", "action": "fs_create_file", "project_id": "p1", "path": "src/new.ts"
+        }))
+        .unwrap();
+        assert_eq!(create.path.as_deref(), Some("src/new.ts"));
+    }
 }
