@@ -43,6 +43,10 @@ pub struct RunMeta {
     /// Settings model for the run's engine (feature `pre_start_engine`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
+    /// Tools allowed for the run's project (same source as desktop `allowedTools`).
+    /// Read-only on the web.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed_tools: Option<Vec<String>>,
 }
 
 /// Tauri-managed store of the latest permission-mode selection per run id.
@@ -94,6 +98,7 @@ fn fan_out(app: &AppHandle, bus: &RemoteBus, run_id: &str, meta: &RunMeta) {
         model_pin: meta.model_pin.clone(),
         default_engine: meta.default_engine.clone(),
         default_model: meta.default_model.clone(),
+        allowed_tools: meta.allowed_tools.clone(),
     });
 }
 
@@ -110,6 +115,19 @@ pub fn apply_run_meta(
     let meta = permission_meta(store, run_id, permission_mode);
     fan_out(app, bus, run_id, &meta);
     meta
+}
+
+/// Push an `allowed_tools` update for `run_id` to both surfaces (desktop
+/// `run:meta:<run_id>` event + controller bus). Called after a `tool_perm_set`
+/// so the web run-settings badge mirrors the desktop without a full refresh.
+/// Only the `allowed_tools` field is set; all others remain `None` so this
+/// partial update cannot clobber engine / model / pin.
+pub fn publish_allowed_tools(app: &AppHandle, bus: &RemoteBus, run_id: &str, tools: Vec<String>) {
+    let meta = RunMeta {
+        allowed_tools: Some(tools),
+        ..Default::default()
+    };
+    fan_out(app, bus, run_id, &meta);
 }
 
 /// The meta a permission-mode change publishes: the mode only — never a model
@@ -143,6 +161,7 @@ pub async fn publish_model_pin(app: &AppHandle, db: &Db, run_id: &str, pin: Opti
         model_pin: Some(pin.unwrap_or_default()),
         default_engine: Some(default_engine),
         default_model: Some(default_model),
+        allowed_tools: None,
     };
     match app.try_state::<RemoteBus>() {
         Some(bus) => fan_out(app, &bus, run_id, &meta),

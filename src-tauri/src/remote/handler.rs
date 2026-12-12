@@ -1509,11 +1509,12 @@ async fn handle_close_run(ctx: &HandlerCtx, cmd: &CmdPayload) {
     accept(ctx, action, Some(&run_id), None).await;
 }
 
-/// Push the engine/model/permission-mode snapshot for one run.
+/// Push the engine/model/permission-mode/allowed-tools snapshot for one run.
 async fn send_run_meta_for(ctx: &HandlerCtx, run_id: &str) {
     use tauri::Manager;
     if let Some(store) = ctx.app.try_state::<crate::remote::RunMetaStore>() {
         crate::remote::forwarder::send_run_meta(
+            &ctx.app,
             &ctx.db,
             &store,
             &ctx.session,

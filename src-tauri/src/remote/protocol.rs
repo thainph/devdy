@@ -547,6 +547,11 @@ pub enum StreamPayload {
         /// pick its own default.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         default_model: Option<String>,
+        /// Tools allowed for the run's project — the same list the desktop's
+        /// `toolPermissions` store exposes as `allowedTools`. Read-only on
+        /// the web (`ToolPermOp::Allow` is `desktop_only`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allowed_tools: Option<Vec<String>>,
     },
     // ---- MCP servers ([`FEATURE_MCP_ADMIN`]) ----
     /// The MCP screen: user servers (env / header key names and whether a

@@ -1401,7 +1401,7 @@ async fn try_authenticate_first_frame(
         use tauri::Manager;
         if let Some(store) = deps.app.try_state::<crate::remote::RunMetaStore>() {
             crate::remote::forwarder::send_run_meta(
-                &deps.db, &store, &session, &room_id, out_tx, seq, &run_id,
+                &deps.app, &deps.db, &store, &session, &room_id, out_tx, seq, &run_id,
             )
             .await;
         }
