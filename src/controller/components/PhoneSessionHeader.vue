@@ -151,9 +151,14 @@ function onRetry(): void {
 </script>
 
 <template>
-  <div class="shrink-0 bg-card border-b border-border">
-    <!-- Row 1: project crumb + optional "↖ Worker of X" -->
-    <div class="flex items-center gap-1 px-4 pt-1.5 pb-0 min-h-[22px]">
+  <!-- ctl-standalone-top: the Home Screen app's status-bar strip, in the header's colour. -->
+  <div class="ctl-standalone-top shrink-0 bg-card border-b border-border">
+    <!-- Row 1: project crumb + optional "↖ Worker of X". Empty, it keeps its height
+         (no jump when the run info lands) except while typing, where room counts. -->
+    <div
+      v-if="projectName || parentTitle || !folded"
+      class="flex items-center gap-1 px-4 pt-1.5 pb-0 min-h-[22px]"
+    >
       <span
         v-if="projectName"
         class="text-[11px] text-muted-foreground truncate"

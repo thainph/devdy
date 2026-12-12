@@ -379,7 +379,7 @@ onUnmounted(() => {
   <!-- A1: shellStyle binds visualViewport.height (and offsetTop) on iOS so the layout adapts to
        the soft keyboard without relying on dvh alone (buggy on older WebKit). -->
   <div
-    class="app-shell relative flex min-h-0 flex-col bg-background text-foreground"
+    class="app-shell ctl-shell-flush relative flex min-h-0 flex-col bg-background text-foreground"
     :style="[{ height: shellStyle?.height ?? '100dvh' }, shellStyle ?? {}]"
   >
     <!-- Phone session header: replaces ControllerHeader + SessionTitle + ConnectionBadge

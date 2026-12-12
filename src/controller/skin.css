@@ -116,6 +116,11 @@
     .app-shell {
       padding-top: 1.5rem;
     }
+    /* The session screen puts the strip inside its header instead, so it takes
+     * the header's colour rather than showing as a separate band. */
+    .app-shell.ctl-shell-flush {
+      padding-top: 0;
+    }
   }
   /* Full-screen overlays outside the shell (file viewer). */
   .ctl-standalone-top {
