@@ -147,7 +147,6 @@
     "openRun": "Open run",
     "loading": "Loading runs…",
     "refresh": "Refresh",
-    "needsApproval": "Needs your approval",
     "pendingElsewhere": "{count} run needs your approval | {count} runs need your approval",
     "ungrouped": "Other",
     "pinned": "Pinned",
@@ -158,19 +157,6 @@
     "clearSearch": "Clear search",
     "noResults": "No run matches that.",
     "disconnectedRetrying": "Disconnected — retrying…",
-    "status": {
-      "running": "Running",
-      "failed": "Failed",
-      "cancelled": "Cancelled",
-      "idle": "Idle"
-    },
-    "filter": {
-      "all": "All",
-      "running": "Running ({count})",
-      "awaiting": "Awaiting ({count})",
-      "failed": "Failed ({count})",
-      "pinned": "Pinned ({count})"
-    },
     "runMenu": {
       "rename": "Rename",
       "renamePlaceholder": "Session name…",
@@ -293,7 +279,24 @@
     "engineLocked": "Engine is locked — the first message has already been sent.",
     "invalidEngine": "Invalid engine."
   },
+  "groups": {
+    "noProject": "No project",
+    "unmapped": "Not in devdy",
+    "bots": "Bots",
+    "toDo": "{n} to do",
+    "overdue": "{n} overdue",
+    "newMessages": "{n} new",
+    "late": "{n} late"
+  },
   "projects": {
+    "runStatus": {
+      "running": "Running",
+      "awaiting": "Awaiting approval",
+      "failed": "Failed",
+      "cancelled": "Stopped",
+      "idle": "Done"
+    },
+    "unread": "Unread",
     "running": "{count} running",
     "sessions": "Sessions",
     "settings": "Setting",
@@ -488,8 +491,7 @@
     "clear": "Clear",
     "recent": "Recent",
     "others": "Other projects",
-    "empty": "No matching project.",
-    "open": "Project: {name} — change"
+    "empty": "No matching project."
   },
   "focus": {
     "settings": {
@@ -695,14 +697,9 @@
     "open": "open",
     "closed": "closed",
     "noMilestone": "No milestone",
-    "unassigned": "Unassigned",
     "mode": {
       "milestone": "Milestone",
       "issue": "Issue"
-    },
-    "group": {
-      "byPerson": "By person",
-      "byProject": "By project"
     },
     "status": {
       "overdue": "Overdue",

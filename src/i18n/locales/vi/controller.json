@@ -147,7 +147,6 @@
     "openRun": "Mở run",
     "loading": "Đang tải danh sách run…",
     "refresh": "Tải lại",
-    "needsApproval": "Đang chờ bạn duyệt",
     "pendingElsewhere": "{count} run đang chờ bạn duyệt",
     "ungrouped": "Khác",
     "pinned": "Đã ghim",
@@ -158,19 +157,6 @@
     "clearSearch": "Xoá tìm kiếm",
     "noResults": "Không có run nào khớp.",
     "disconnectedRetrying": "Mất kết nối — đang thử lại…",
-    "status": {
-      "running": "Đang chạy",
-      "failed": "Lỗi",
-      "cancelled": "Đã hủy",
-      "idle": "Đang chờ"
-    },
-    "filter": {
-      "all": "Tất cả",
-      "running": "Đang chạy ({count})",
-      "awaiting": "Chờ duyệt ({count})",
-      "failed": "Lỗi ({count})",
-      "pinned": "Đã ghim ({count})"
-    },
     "runMenu": {
       "rename": "Đổi tên",
       "renamePlaceholder": "Tên phiên…",
@@ -293,7 +279,24 @@
     "engineLocked": "Engine đã khoá — đã gửi tin đầu tiên.",
     "invalidEngine": "Engine không hợp lệ."
   },
+  "groups": {
+    "noProject": "Không thuộc project",
+    "unmapped": "Chưa có trong devdy",
+    "bots": "Bot",
+    "toDo": "{n} cần xử lý",
+    "overdue": "{n} quá hạn",
+    "newMessages": "{n} tin mới",
+    "late": "{n} trễ"
+  },
   "projects": {
+    "runStatus": {
+      "running": "Đang chạy",
+      "awaiting": "Chờ duyệt",
+      "failed": "Lỗi",
+      "cancelled": "Đã dừng",
+      "idle": "Xong"
+    },
+    "unread": "Chưa đọc",
     "running": "{count} đang chạy",
     "sessions": "Sessions",
     "settings": "Setting",
@@ -488,8 +491,7 @@
     "clear": "Xoá",
     "recent": "Gần đây",
     "others": "Project khác",
-    "empty": "Không có project phù hợp.",
-    "open": "Project: {name} — đổi"
+    "empty": "Không có project phù hợp."
   },
   "focus": {
     "settings": {
@@ -695,14 +697,9 @@
     "open": "mở",
     "closed": "đã đóng",
     "noMilestone": "Không có milestone",
-    "unassigned": "Chưa giao",
     "mode": {
       "milestone": "Milestone",
       "issue": "Issue"
-    },
-    "group": {
-      "byPerson": "Theo người",
-      "byProject": "Theo project"
     },
     "status": {
       "overdue": "Trễ hạn",

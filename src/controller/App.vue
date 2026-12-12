@@ -55,7 +55,7 @@ import LanguageSettingsView from './components/LanguageSettingsView.vue'
 import { ChevronLeft, Plus, RefreshCw } from 'lucide-vue-next'
 import { toggleGroupTitle, type SettingsPage, type ToggleGroup } from './settingsMenu'
 import ProjectPickerSheet from './components/ProjectPickerSheet.vue'
-import { rememberProject, validScope } from '@/lib/controllerProjectScope'
+import { rememberProject } from '@/lib/controllerProjectScope'
 import { CONDUCTOR_STRIP_KEY } from './conductorStore'
 import { FILE_STORE_KEY } from './fileStore'
 import BottomTabBar, { type ControllerTab } from './components/BottomTabBar.vue'
@@ -170,11 +170,10 @@ const todoDetail = computed(() =>
 )
 // "Mark done" on the detail, handed to the list's undo toast.
 const todoTick = ref<PendingDone | null>(null)
-// ── shared project scope ─────────────────────────────────────────────────────
-// One project (null = all) that PR, Todo, Notes and Slack follow, picked from
-// the header title, kept on this device with the recently used ones
-// (`@/lib/controllerProjectScope`).
-const SCOPE_KEY = 'devdy.controller.projectScope'
+// ── projects picked for something new ───────────────────────────────────────
+// The lists show every project at once (grouped by project); a new todo, note
+// or Slack thread asks for its project first. The recently used projects lead
+// the picker, kept on this device (`@/lib/controllerProjectScope`).
 const RECENT_KEY = 'devdy.controller.recentProjects'
 function readStored(key: string): unknown {
   try {
@@ -188,19 +187,46 @@ function writeStored(key: string, value: unknown): void {
   try {
     localStorage.setItem(key, JSON.stringify(value))
   } catch {
-    // Storage unavailable: the scope lasts for this visit only.
+    // Storage unavailable: the recent projects last for this visit only.
   }
 }
-const storedScope = ref<string | null>(((v) => (typeof v === 'string' ? v : null))(readStored(SCOPE_KEY)))
 const recentProjects = ref<string[]>(
   ((v) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []))(readStored(RECENT_KEY)),
 )
-const projectScope = computed(() => validScope(store.state.projectList, storedScope.value))
-const pickerOpen = ref(false)
+function rememberRecent(id: string | null): void {
+  if (!id) return
+  recentProjects.value = rememberProject(recentProjects.value, id)
+  writeStored(RECENT_KEY, recentProjects.value)
+}
 
-function openPicker(): void {
-  pickerOpen.value = true
+// Todo / Notes / Slack "+": the project ("No project" allowed), then its editor.
+type CreateKind = 'todo' | 'note' | 'slack'
+const createFor = ref<CreateKind | null>(null)
+/** The project the new todo / note / thread goes into (null: none). */
+const createProjectId = ref<string | null>(null)
+const createProjectName = computed(
+  () => store.state.projectList.find((p) => p.id === createProjectId.value)?.name ?? null,
+)
+
+function openCreatePicker(kind: CreateKind): void {
+  createFor.value = kind
   navPush('project-picker')
+}
+
+function onPickCreateProject(id: string | null): void {
+  const kind = createFor.value
+  createFor.value = null
+  createProjectId.value = id
+  rememberRecent(id)
+  // After the picker's history entry is consumed (a watcher, this tick).
+  void nextTick(() => {
+    if (kind === 'todo') openTodoEditor(null)
+    else if (kind === 'note') openNoteEditor(true)
+    else if (kind === 'slack') {
+      slack.clearError()
+      slackAddOpen.value = true
+    }
+  })
 }
 
 // The Inbox's "+": pick the project, then the usual new-session draft.
@@ -213,15 +239,12 @@ function openNewSessionPicker(): void {
 
 function onPickNewSessionProject(id: string | null): void {
   newSessionPickerOpen.value = false
+  rememberRecent(id)
   if (id) startNewSession(id)
 }
 
 // The Todo tab's search and filter, kept across the detail and the editor (the
-// filter on this device too); its project is the shared scope ('' = all).
-const todoProjectId = computed<string>({
-  get: () => projectScope.value ?? '',
-  set: (id) => setScope(id || null),
-})
+// filter on this device too).
 const todoFilter = useStoredChoice<TodoFilter>('devdy.controller.todoFilter', TODO_FILTERS, 'today')
 const todoQuery = ref('')
 const toggleProjectId = ref<string | null>(null)
@@ -526,7 +549,7 @@ function onPopState(): void {
       projectNav.value = null
       break
     case 'project-picker':
-      pickerOpen.value = false
+      createFor.value = null
       newSessionPickerOpen.value = false
       break
     case 'changed-files':
@@ -580,7 +603,7 @@ function navLayerOpen(layer: NavLayer): boolean {
     case 'project-section':
       return !!projectNav.value?.section
     case 'project-picker':
-      return pickerOpen.value || newSessionPickerOpen.value
+      return createFor.value !== null || newSessionPickerOpen.value
     case 'changed-files':
       return files.state.changesOpen
     case 'file-viewer':
@@ -1028,7 +1051,7 @@ watch(
 )
 
 function onTab(next: ControllerTab): void {
-  pickerOpen.value = false
+  createFor.value = null
   newSessionPickerOpen.value = false
   if (next !== tab.value) {
     data.clearError()
@@ -1063,10 +1086,9 @@ function onTab(next: ControllerTab): void {
 }
 
 // ── tab header ──────────────────────────────────────────────────────────────
-// One header for every tab: title and connection state; on PR / Slack / Todo /
-// Notes the title also names the project and opens the project picker. A
-// Setting screen adds Back to its menu; a Project screen Back one level and
-// its project's name ("Sessions · devdy").
+// One header for every tab: title and connection state. The lists show every
+// project at once, so no header picks one. A Setting screen adds Back to its
+// menu; a Project screen Back one level and its project's name ("Sessions · devdy").
 const TAB_TITLES: Record<ControllerTab, string> = {
   inbox: 'controller.inbox.title',
   project: 'projects.title',
@@ -1097,30 +1119,6 @@ function openSettingsPage(page: SettingsPage): void {
   settingsPage.value = page
   navPush('settings-page')
 }
-
-/** Pick the shared project (null = all) and apply it to the open tab. */
-function setScope(id: string | null): void {
-  storedScope.value = id
-  writeStored(SCOPE_KEY, id)
-  if (id) {
-    recentProjects.value = rememberProject(recentProjects.value, id)
-    writeStored(RECENT_KEY, recentProjects.value)
-  }
-  if (tab.value === 'note' && hasData.value) data.loadNotes(id, data.state.noteFilter.query)
-}
-function onPickProject(id: string | null): void {
-  pickerOpen.value = false
-  setScope(id)
-}
-
-/** The header's project label, or undefined where the screen has no project. */
-const headerScope = computed<string | undefined>(() => {
-  // These screens are not filtered by the shared project: no picker.
-  if (['inbox', 'project', 'settings', 'mentions', 'processes', 'radar'].includes(tab.value)) return undefined
-  if (tab.value !== 'pr' && tab.value !== 'slack' && !hasData.value) return undefined
-  const id = projectScope.value
-  return (id && store.state.projectList.find((p) => p.id === id)?.name) || t('controller.data.allProjects')
-})
 
 /** Setting → Refresh: re-fetch everything every tab shows. */
 function refreshAll(): void {
@@ -1657,7 +1655,7 @@ watch(shellShown, (shown) => {
     :note-id="data.state.noteId"
     :failed="data.state.failed.note"
     :projects="store.state.projectList"
-    :default-project-id="data.state.noteFilter.projectId ?? ''"
+    :default-project-id="createProjectId ?? ''"
     :busy="dataBusy"
     :error="data.state.error"
     :save="data.saveNote"
@@ -1692,7 +1690,7 @@ watch(shellShown, (shown) => {
     v-else-if="!runId && !draftProjectId && tab === 'todo' && todoEditor"
     :todo="todoEditor.todo"
     :projects="store.state.projectList"
-    :default-project-id="todoProjectId"
+    :default-project-id="createProjectId ?? ''"
     :today="todoEditor.today"
     :busy="dataBusy"
     :error="data.state.error"
@@ -1739,14 +1737,14 @@ watch(shellShown, (shown) => {
     :slack="slack"
     :projects="store.state.projectList"
     :recent-projects="recentProjects"
-    :scope-project-id="projectScope"
+    :scope-project-id="null"
     :can-act="hasSlackActions"
     @back="slack.back()"
     @open-run="onSlackOpenRun"
   />
 
   <div v-else-if="!runId && !draftProjectId" class="app-shell flex h-dvh min-h-0 flex-col bg-background text-foreground">
-    <ControllerHeader :title="tabTitle" :scope="headerScope" @pick-scope="openPicker">
+    <ControllerHeader :title="tabTitle">
       <template v-if="onSettingsPage || onProjectPage" #leading>
         <HeaderButton
           class="-ml-1.5"
@@ -1774,7 +1772,7 @@ watch(shellShown, (shown) => {
       <HeaderButton
         v-if="tab === 'slack' && hasSlackActions"
         :label="t('controller.slack.add.button')"
-        @click="slack.clearError(); slackAddOpen = true"
+        @click="openCreatePicker('slack')"
       >
         <Plus class="h-5 w-5" :stroke-width="2" />
       </HeaderButton>
@@ -1827,6 +1825,7 @@ watch(shellShown, (shown) => {
         :runs="store.state.runList"
         :pending-run-ids="Object.keys(store.state.pendingByRun)"
         :attention-run-ids="attentionRunIds"
+        :has-seen-state="hasSeen"
         :project-id="projectNav.id"
         :has-run-actions="hasRunActions"
         @open="openRun"
@@ -1858,7 +1857,6 @@ watch(shellShown, (shown) => {
         v-else-if="tab === 'pr'"
         :items="prs.state.items"
         :runs="store.state.runList"
-        :project-id="projectScope"
         :refreshing="prs.state.refreshing"
         :fetched-at="prs.state.fetchedAt"
         :failed-accounts="prs.state.failedAccounts"
@@ -1891,7 +1889,7 @@ watch(shellShown, (shown) => {
       <SlackThreadsView
         v-else-if="tab === 'slack'"
         :threads="slack.state.threads"
-        :project-id="projectScope"
+        :projects="store.state.projectList"
         :failed="slack.state.loadFailed"
         :error="slackAddOpen ? null : slack.state.error"
         @open="(id) => slack.get(id)"
@@ -1900,7 +1898,6 @@ watch(shellShown, (shown) => {
       />
       <TodoView
         v-else-if="tab === 'todo'"
-        v-model:project-id="todoProjectId"
         v-model:filter="todoFilter"
         v-model:query="todoQuery"
         :todos="data.state.todos"
@@ -1909,7 +1906,7 @@ watch(shellShown, (shown) => {
         :failed="data.state.failed.todos"
         :tick-request="todoTick"
         @open="openTodoDetail"
-        @create="openTodoEditor(null)"
+        @create="openCreatePicker('todo')"
         @tick-taken="todoTick = null"
         @toggle="data.toggleTodo"
         @complete="data.completeTodo"
@@ -1920,13 +1917,12 @@ watch(shellShown, (shown) => {
         v-else-if="tab === 'note'"
         :notes="data.state.notes"
         :projects="store.state.projectList"
-        :project-id="projectScope"
         :query="data.state.noteFilter.query"
         :error="data.state.error"
         :failed="data.state.failed.notes"
-        @filter="(p, q) => data.loadNotes(p, q)"
+        @filter="(q) => data.loadNotes(null, q)"
         @open="openNoteDetail"
-        @new="openNoteEditor(true)"
+        @new="openCreatePicker('note')"
         @clear-error="data.clearError()"
       />
       <ProcessesView
@@ -1975,19 +1971,20 @@ watch(shellShown, (shown) => {
       <SlackAddThreadSheet
         v-if="slackAddOpen && tab === 'slack'"
         :slack="slack"
-        :project-id="projectScope"
-        :project-name="store.state.projectList.find((p) => p.id === projectScope)?.name ?? null"
+        :project-id="createProjectId"
+        :project-name="createProjectName"
         @added="onSlackAdded"
         @close="slackAddOpen = false"
       />
       <ProjectPickerSheet
-        v-if="pickerOpen"
+        v-if="createFor"
         :projects="store.state.projectList"
-        :selected="projectScope"
+        selected=""
         allow-all
+        :all-label="t('controller.groups.noProject')"
         :recent="recentProjects"
-        @pick="onPickProject"
-        @close="pickerOpen = false"
+        @pick="onPickCreateProject"
+        @close="createFor = null"
       />
       <ProjectPickerSheet
         v-if="newSessionPickerOpen"

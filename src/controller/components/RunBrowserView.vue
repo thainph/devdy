@@ -8,9 +8,11 @@
  *
  * Order is the desktop's, exactly: the Host sends runs pinned-first, then by
  * last activity, and nothing here re-sorts. Runs awaiting a decision live in
- * the Inbox tab (every prompt, answerable in place); here they only keep a
- * badge. Search and the filter chips narrow the project's runs; a new session
- * starts from the header's "+".
+ * the Inbox tab (every prompt, answerable in place); here a row only says so.
+ * Each row has its status glyph (shape and colour) with a short label when it
+ * is not idle (running, awaiting approval, failed, stopped), the unread dot and
+ * a pin. Search narrows the project's runs; a new session starts from the
+ * header's "+".
  *
  * Backend-agnostic like the other controller views: state in via props, intent
  * out via events. The project lives in the PARENT so it survives opening a run
@@ -18,15 +20,15 @@
  */
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AlertTriangle, ChevronRight, GitBranch, Pin } from 'lucide-vue-next'
+import { ChevronRight, CircleAlert, CircleCheck, CircleSlash, CircleX, GitBranch, Loader2, Pin } from 'lucide-vue-next'
 import RunActionSheet from './RunActionSheet.vue'
 import SearchField from './SearchField.vue'
 import type { ConnStatus } from '../connection'
 import type { RunInfo } from '../protocol'
 import { exceedsTapSlop } from '@/lib/controllerRunBrowser'
-import { filterRuns, filterCounts, isRunRunning, type RunFilter } from '@/lib/controllerRunFilter'
+import { isRunRunning } from '@/lib/controllerRunFilter'
+import { isUnread } from '@/lib/remoteInbox'
 import { listedRunTitle } from '@/lib/remoteDashboard'
-import { runStatusIcon } from '@/lib/runDisplay'
 import { relativeAge } from '@/lib/itemText'
 
 const props = defineProps<{
@@ -38,6 +40,8 @@ const props = defineProps<{
   attentionRunIds?: Set<string>
   /** The project whose runs show. Owned by the parent. */
   projectId: string
+  /** The Host keeps runs' read state: the unread dot. */
+  hasSeenState?: boolean
   /** Whether the Host has negotiated FEATURE_RUN_ACTIONS. */
   hasRunActions?: boolean
 }>()
@@ -62,7 +66,7 @@ function runTitle(run: RunInfo): string {
   return listedRunTitle(run) ?? t('controller.browser.untitled', { id: run.id.slice(0, 8) })
 }
 
-/** The project's runs, narrowed by the search. */
+/** The project's runs in the Host's (the desktop's) order, narrowed by the search. */
 const visibleRuns = computed(() => {
   const own = props.runs.filter((r) => r.project_id === props.projectId)
   if (!searching.value) return own
@@ -70,9 +74,6 @@ const visibleRuns = computed(() => {
   return own.filter((r) => runTitle(r).toLowerCase().includes(q) || r.id.toLowerCase().includes(q))
 })
 
-const activeFilter = ref<RunFilter>('all')
-const filteredRuns = computed(() => filterRuns(visibleRuns.value, activeFilter.value, pending.value))
-const counts = computed(() => filterCounts(visibleRuns.value, pending.value))
 
 // Long-press to open the action sheet. A row opens only from its click (one
 // tap = one open; a scroll never clicks); touches just arm the long-press.
@@ -117,19 +118,30 @@ function onRowClick(run: RunInfo) {
 
 const FAILED_STATUSES = new Set(['failed', 'error', 'cancelled'])
 
-/** Coarse status of a row: drives its glyph (shape, not just colour) and spoken label. */
-function statusKind(run: RunInfo): 'running' | 'failed' | 'cancelled' | 'idle' {
+type StatusKind = 'running' | 'awaiting' | 'failed' | 'cancelled' | 'idle'
+
+/** Coarse status of a row: drives its glyph (shape, not just colour) and label. */
+function statusKind(run: RunInfo): StatusKind {
+  if (pending.value.has(run.id)) return 'awaiting'
   if (isRunRunning(run)) return 'running'
   if (run.status === 'cancelled') return 'cancelled'
   if (FAILED_STATUSES.has(run.status)) return 'failed'
   return 'idle'
 }
-const STATUS_TONE = {
-  running: 'text-success animate-pulse',
-  failed: 'text-destructive',
-  cancelled: 'text-destructive',
-  idle: 'text-subtle-foreground',
+const STATUS = {
+  running: { icon: Loader2, tone: 'text-primary motion-safe:animate-spin' },
+  awaiting: { icon: CircleAlert, tone: 'text-warning' },
+  failed: { icon: CircleX, tone: 'text-destructive' },
+  cancelled: { icon: CircleSlash, tone: 'text-muted-foreground' },
+  idle: { icon: CircleCheck, tone: 'text-subtle-foreground' },
 } as const
+const LABEL_TONE: Record<StatusKind, string> = {
+  running: 'text-primary',
+  awaiting: 'text-warning',
+  failed: 'text-destructive',
+  cancelled: 'text-muted-foreground',
+  idle: '',
+}
 
 </script>
 
@@ -141,31 +153,15 @@ const STATUS_TONE = {
       :clear-label="t('controller.browser.clearSearch')"
     />
 
-    <div class="flex gap-1.5 overflow-x-auto px-3 py-2 scrollbar-none shrink-0">
-      <button
-        v-for="f in (['all', 'running', 'awaiting', 'failed', 'pinned'] as RunFilter[])"
-        :key="f"
-        class="shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition-colors"
-        :class="activeFilter === f
-          ? 'border-primary bg-primary text-primary-foreground'
-          : 'border-border bg-background text-foreground active:bg-muted/60'"
-        @click="activeFilter = f"
-      >
-        {{ f === 'all'
-          ? t('controller.browser.filter.all')
-          : t(`controller.browser.filter.${f}`, { count: counts[f] }) }}
-      </button>
-    </div>
-
     <main class="flex-1 min-h-0 overflow-auto">
-      <p v-if="!filteredRuns.length" class="px-3 py-8 text-center text-sm text-subtle-foreground">
+      <p v-if="!visibleRuns.length" class="px-3 py-8 text-center text-sm text-subtle-foreground">
         <template v-if="searching">{{ t('controller.browser.noResults') }}</template>
         <template v-else-if="status === 'connected' || runs.length">{{ t('controller.projects.noSessions') }}</template>
         <template v-else-if="status === 'reconnecting'">{{ t('controller.browser.disconnectedRetrying') }}</template>
         <template v-else>{{ t('controller.browser.loading') }}</template>
       </p>
       <button
-        v-for="run in filteredRuns"
+        v-for="run in visibleRuns"
         :key="run.id"
         class="w-full flex items-center gap-2.5 px-3 py-2.5 text-left border-b border-border/40 active:bg-accent transition-colors cursor-pointer select-none"
         :title="t('controller.browser.openRun')"
@@ -176,13 +172,13 @@ const STATUS_TONE = {
         @touchcancel.passive="cancelLongPress"
       >
         <component
-          :is="runStatusIcon(statusKind(run) === 'idle' ? '' : statusKind(run))"
-          class="shrink-0 h-3 w-3"
-          :class="STATUS_TONE[statusKind(run)]"
-          :stroke-width="2.25"
-          aria-hidden="true"
+          :is="STATUS[statusKind(run)].icon"
+          class="shrink-0 h-4.5 w-4.5"
+          :class="STATUS[statusKind(run)].tone"
+          :stroke-width="2"
+          :aria-label="statusKind(run) === 'idle' ? t('controller.projects.runStatus.idle') : undefined"
+          :aria-hidden="statusKind(run) === 'idle' ? undefined : 'true'"
         />
-        <span class="sr-only">{{ t(`controller.browser.status.${statusKind(run)}`) }}</span>
         <span class="min-w-0 flex-1">
           <span class="block text-sm truncate">{{ runTitle(run) }}</span>
           <span class="flex items-center gap-1 text-2xs text-subtle-foreground truncate">
@@ -199,15 +195,21 @@ const STATUS_TONE = {
           </span>
         </span>
         <span
-          v-if="pending.has(run.id)"
-          class="shrink-0 inline-flex items-center gap-1 rounded-md bg-warning/15 px-1.5 py-0.5 text-2xs font-medium text-warning"
-          :title="t('controller.browser.needsApproval')"
-        >
-          <AlertTriangle class="h-3 w-3" :stroke-width="2" />
-        </span>
+          v-if="statusKind(run) !== 'idle'"
+          class="shrink-0 text-2xs font-semibold"
+          :class="LABEL_TONE[statusKind(run)]"
+          data-run-status
+        >{{ t(`controller.projects.runStatus.${statusKind(run)}`) }}</span>
         <span
-          v-else-if="attentionRunIds?.has(run.id)"
+          v-if="attentionRunIds?.has(run.id) && statusKind(run) !== 'awaiting'"
           class="shrink-0 h-2 w-2 rounded-full bg-warning"
+        />
+        <span
+          v-if="isUnread(run, !!hasSeenState)"
+          class="shrink-0 h-2 w-2 rounded-full bg-primary"
+          role="img"
+          :aria-label="t('controller.projects.unread')"
+          data-unread
         />
         <Pin
           v-if="run.pinned"

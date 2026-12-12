@@ -4,7 +4,10 @@
  * Today (overdue first, then due today) · Next (later or no due date) · Done,
  * with counts and kept on this device by the parent; a search; and a circle
  * that ticks a todo done. Tapping a row asks the parent to open its read-only
- * detail; the floating + opens the editor on a new todo.
+ * detail; the floating + asks the parent for a new todo (it picks the project
+ * first). Every project at once, one collapsible group per project (overdue
+ * count in its pill), the todos of no project last; collapsed groups are kept
+ * on this device.
  *
  * Ticking an open todo done is held back for a few seconds (P14): the row stays,
  * dimmed and struck through, and a "Done · Undo" toast floats over the list;
@@ -23,7 +26,6 @@ import { Check, ChevronRight, FileText } from 'lucide-vue-next'
 import { daysUntil, localYmd } from '@/lib/todoDue'
 import {
   TODO_FILTERS,
-  filterByProject,
   searchTodos,
   splitTodoText,
   todoFilterCounts,
@@ -32,7 +34,10 @@ import {
   type TodoFilter,
 } from '@/lib/remoteTodos'
 import { createDoneQueue, type PendingDone } from '@/lib/remoteTodoUndo'
+import { groupByProject } from '@/lib/remoteProjectGroups'
 import ControllerErrorBanner from './ControllerErrorBanner.vue'
+import ProjectGroupSection from './ProjectGroupSection.vue'
+import { useCollapsedGroups } from '../composables/useCollapsedGroups'
 import CountFilter, { type CountFilterOption } from './CountFilter.vue'
 import FabButton from './FabButton.vue'
 import GlobalToast from './GlobalToast.vue'
@@ -69,8 +74,6 @@ const emit = defineEmits<{
 
 const { t, locale } = useI18n()
 
-/** Project filter ('' = every project), picked in the tab header. */
-const projectFilter = defineModel<string>('projectId', { required: true })
 const filter = defineModel<TodoFilter>('filter', { required: true })
 const query = defineModel<string>('query', { required: true })
 // The phone's local calendar date. Re-read every minute and whenever the app
@@ -141,13 +144,18 @@ onBeforeUnmount(() => {
   window.removeEventListener('pagehide', onPageHide)
 })
 
-const projectNames = computed(() => new Map(props.projects.map((p) => [p.id, p.name])))
-
 const searching = computed(() => query.value.trim().length > 0)
-const scoped = computed(() =>
-  searchTodos(filterByProject(props.todos ?? [], projectFilter.value || null), query.value),
-)
+const scoped = computed(() => searchTodos(props.todos ?? [], query.value))
 const rows = computed(() => todosIn(scoped.value, filter.value, today.value))
+
+const collapsed = useCollapsedGroups('devdy.controller.todo.collapsed')
+const groups = computed(() =>
+  groupByProject(rows.value, (todo) => todo.project_id, props.projects).map((g) => ({
+    ...g,
+    name: g.kind === 'none' ? t('controller.groups.noProject') : g.label,
+    overdue: g.items.filter(late).length,
+  })),
+)
 
 const filterOptions = computed<CountFilterOption<TodoFilter>[]>(() => {
   const counts = props.todos ? todoFilterCounts(scoped.value, today.value) : null
@@ -174,7 +182,7 @@ function late(todo: TodoInfo): boolean {
   return !todo.done && todoGroup(todo, today.value) === 'overdue'
 }
 
-/** "Overdue 1 day · devdy" / "Today 15:00" / "Monday 08/12" / "No due date" / "Done 01/12". */
+/** "Overdue 1 day" / "Today 15:00" / "Monday 08/12" / "No due date" / "Done 01/12". */
 function sub(todo: TodoInfo): string {
   const parts: string[] = []
   if (todo.done) {
@@ -187,8 +195,6 @@ function sub(todo: TodoInfo): string {
     else if (days === 0) parts.push(todo.due_time ? `${t('controller.todo.dueToday')} ${todo.due_time.slice(0, 5)}` : t('controller.todo.dueToday'))
     else parts.push(formatDay(todo.due_date, true))
   }
-  const project = todo.project_id ? projectNames.value.get(todo.project_id) : undefined
-  if (project) parts.push(project)
   return parts.join(' · ')
 }
 
@@ -211,7 +217,7 @@ const emptyText = computed(() => {
       :clear-label="t('controller.todo.clearSearch')"
     />
 
-    <main class="flex-1 min-h-0 overflow-auto px-3 pt-3 pb-24">
+    <main class="flex-1 min-h-0 overflow-auto px-3 pt-1 pb-24">
       <ListState
         :failed="todos === null && failed"
         :loading="todos === null"
@@ -219,65 +225,77 @@ const emptyText = computed(() => {
         :empty-text="emptyText"
         @retry="emit('refresh')"
       >
-        <div class="ui-card overflow-hidden rounded-xl border border-border bg-card divide-y divide-border/60">
-          <div
-            v-for="todo in rows"
-            :key="todo.id"
-            class="flex min-h-14 items-start gap-2.5 px-3 py-2.5 cursor-pointer transition-opacity hover:bg-accent/50 active:bg-accent"
-            :class="pendingDone?.id === todo.id && 'opacity-50'"
-            @click="openTodo(todo)"
-          >
-            <!-- ::before pads the 22px circle to a 44px touch target. -->
-            <button
-              v-if="todo.done"
-              type="button"
-              class="relative mt-px grid h-[22px] w-[22px] shrink-0 place-items-center rounded-full border-2 border-success bg-success text-success-foreground cursor-pointer before:absolute before:-inset-3"
-              :title="t('controller.todo.markOpen')"
-              :aria-label="t('controller.todo.markOpen')"
-              @click.stop="emit('toggle', todo.id)"
-            >
-              <Check class="h-3 w-3" :stroke-width="3" />
-            </button>
-            <button
-              v-else
-              type="button"
-              class="relative mt-px grid h-[22px] w-[22px] shrink-0 place-items-center rounded-full border-2 transition-colors cursor-pointer before:absolute before:-inset-3"
-              :class="
-                pendingDone?.id === todo.id
-                  ? 'border-success bg-success text-success-foreground'
-                  : 'border-foreground/30 hover:border-success'
-              "
-              :title="pendingDone?.id === todo.id ? t('controller.todo.undo') : t('controller.todo.markDone')"
-              :aria-label="pendingDone?.id === todo.id ? t('controller.todo.undo') : t('controller.todo.markDone')"
-              :aria-pressed="pendingDone?.id === todo.id"
-              @click.stop="tickOpen(todo)"
-            >
-              <Check v-if="pendingDone?.id === todo.id" class="h-3 w-3" :stroke-width="3" />
-            </button>
+        <ProjectGroupSection
+          v-for="g in groups"
+          :key="g.key"
+          :group-key="g.key"
+          :label="g.name"
+          :count="g.items.length"
+          :pill="g.overdue ? t('controller.groups.overdue', { n: g.overdue }) : null"
+          :special="g.kind !== 'project'"
+          :collapsed="collapsed.isCollapsed(g.key)"
+          @toggle="collapsed.toggle(g.key)"
+        >
+          <div class="ui-card overflow-hidden rounded-xl border border-border bg-card divide-y divide-border/60">
             <div
-              class="min-w-0 flex-1 rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              role="button"
-              tabindex="0"
-              @keydown.enter.prevent="openTodo(todo)"
-              @keydown.space.prevent="openTodo(todo)"
+              v-for="todo in g.items"
+              :key="todo.id"
+              class="flex min-h-14 items-start gap-2.5 px-3 py-2.5 cursor-pointer transition-opacity hover:bg-accent/50 active:bg-accent"
+              :class="pendingDone?.id === todo.id && 'opacity-50'"
+              @click="openTodo(todo)"
             >
-              <p
-                class="text-sm font-medium break-words"
-                :class="(todo.done || pendingDone?.id === todo.id) && 'line-through text-muted-foreground'"
-              >{{ splitTodoText(todo.text).title }}</p>
-              <p class="mt-0.5 flex min-w-0 items-center gap-1 text-xs" :class="late(todo) ? 'text-destructive' : 'text-muted-foreground'">
-                <span class="truncate">{{ sub(todo) }}</span>
-                <FileText
-                  v-if="splitTodoText(todo.text).note"
-                  class="h-3 w-3 shrink-0"
-                  :stroke-width="2"
-                  :aria-label="t('controller.todo.hasNote')"
-                />
-              </p>
+              <!-- ::before pads the 22px circle to a 44px touch target. -->
+              <button
+                v-if="todo.done"
+                type="button"
+                class="relative mt-px grid h-[22px] w-[22px] shrink-0 place-items-center rounded-full border-2 border-success bg-success text-success-foreground cursor-pointer before:absolute before:-inset-3"
+                :title="t('controller.todo.markOpen')"
+                :aria-label="t('controller.todo.markOpen')"
+                @click.stop="emit('toggle', todo.id)"
+              >
+                <Check class="h-3 w-3" :stroke-width="3" />
+              </button>
+              <button
+                v-else
+                type="button"
+                class="relative mt-px grid h-[22px] w-[22px] shrink-0 place-items-center rounded-full border-2 transition-colors cursor-pointer before:absolute before:-inset-3"
+                :class="
+                  pendingDone?.id === todo.id
+                    ? 'border-success bg-success text-success-foreground'
+                    : 'border-foreground/30 hover:border-success'
+                "
+                :title="pendingDone?.id === todo.id ? t('controller.todo.undo') : t('controller.todo.markDone')"
+                :aria-label="pendingDone?.id === todo.id ? t('controller.todo.undo') : t('controller.todo.markDone')"
+                :aria-pressed="pendingDone?.id === todo.id"
+                @click.stop="tickOpen(todo)"
+              >
+                <Check v-if="pendingDone?.id === todo.id" class="h-3 w-3" :stroke-width="3" />
+              </button>
+              <div
+                class="min-w-0 flex-1 rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                role="button"
+                tabindex="0"
+                @keydown.enter.prevent="openTodo(todo)"
+                @keydown.space.prevent="openTodo(todo)"
+              >
+                <p
+                  class="text-sm font-medium break-words"
+                  :class="(todo.done || pendingDone?.id === todo.id) && 'line-through text-muted-foreground'"
+                >{{ splitTodoText(todo.text).title }}</p>
+                <p class="mt-0.5 flex min-w-0 items-center gap-1 text-xs" :class="late(todo) ? 'text-destructive' : 'text-muted-foreground'">
+                  <span class="truncate">{{ sub(todo) }}</span>
+                  <FileText
+                    v-if="splitTodoText(todo.text).note"
+                    class="h-3 w-3 shrink-0"
+                    :stroke-width="2"
+                    :aria-label="t('controller.todo.hasNote')"
+                  />
+                </p>
+              </div>
+              <ChevronRight class="mt-0.5 h-4 w-4 shrink-0 text-subtle-foreground" :stroke-width="2" />
             </div>
-            <ChevronRight class="mt-0.5 h-4 w-4 shrink-0 text-subtle-foreground" :stroke-width="2" />
           </div>
-        </div>
+        </ProjectGroupSection>
       </ListState>
     </main>
 

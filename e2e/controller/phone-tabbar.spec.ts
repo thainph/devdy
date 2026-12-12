@@ -135,3 +135,101 @@ test('the Setting tab holds the global settings only', async ({ page }) => {
   await page.goBack()
   await expect(page.getByText('This device', { exact: true })).toBeVisible()
 })
+
+const group = (page: Page, key: string) => page.locator(`[data-group="${key}"]`)
+const groupHeader = (page: Page, key: string) => group(page, key).getByRole('button').first()
+
+test('Project → Sessions: no filter chips; status labels, unread dot and pin in the Host order', async ({ page }) => {
+  await open(page)
+  await page.getByRole('tab', { name: 'Project' }).click()
+  await card(page, 'website').getByRole('button', { name: 'Sessions' }).click()
+  await expect(page.getByRole('button', { name: /^All/ })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /^Running \(/ })).toHaveCount(0)
+  await expect(page.getByRole('searchbox')).toBeVisible()
+
+  const rows = page.getByRole('main').locator('button[title="Open run"]')
+  // The desktop's order as the Host sends it (pinned first), never re-sorted.
+  await expect(rows).toHaveCount(2)
+  await expect(rows.nth(0)).toContainText('Review PR #42')
+  await expect(rows.nth(0).getByLabel('Pinned')).toBeVisible()
+  await expect(rows.nth(0).locator('[data-run-status]')).toHaveCount(0)
+  await expect(rows.nth(1)).toContainText('Upgrade the build toolchain')
+  await expect(rows.nth(1).locator('[data-run-status]')).toHaveText('Failed')
+  await expect(rows.nth(1).locator('[data-unread]')).toBeVisible()
+
+  await header(page).getByRole('button', { name: 'Back' }).click()
+  await card(page, 'demo-app').getByRole('button', { name: 'Sessions' }).click()
+  await expect(page.getByRole('main').locator('[data-run-status]').first()).toHaveText('Awaiting approval')
+})
+
+test('PR: every project at once, grouped like the desktop, collapsed groups kept on the device', async ({ page }) => {
+  await open(page)
+  await page.getByRole('tab', { name: 'PRs' }).click()
+  // No project picker in the header.
+  await expect(header(page).getByRole('button')).toHaveCount(1) // Refresh only
+  await expect(group(page, 'project:proj-demo')).toBeVisible()
+  await expect(groupHeader(page, 'project:proj-demo')).toContainText('demo-app')
+  await expect(groupHeader(page, 'project:proj-demo')).toContainText('1 to do')
+  await expect(groupHeader(page, 'project:__unmapped__')).toContainText('Not in devdy')
+  const keys = await page.locator('[data-group]').evaluateAll((els) => els.map((e) => e.getAttribute('data-group')))
+  expect(keys.at(-1)).toBe('project:__unmapped__')
+
+  // Collapse demo-app: its rows hide, and stay hidden after a reload.
+  await expect(page.getByText('Fix flaky login test')).toBeVisible()
+  await groupHeader(page, 'project:proj-demo').click()
+  await expect(groupHeader(page, 'project:proj-demo')).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.getByText('Fix flaky login test')).toBeHidden()
+  await page.reload()
+  await expect(page.getByText('Add pagination to the orders API').first()).toBeVisible()
+  await page.getByRole('tab', { name: 'PRs' }).click()
+  await expect(groupHeader(page, 'project:proj-demo')).toHaveAttribute('aria-expanded', 'false')
+  await groupHeader(page, 'project:proj-demo').click()
+  await expect(page.getByText('Fix flaky login test')).toBeVisible()
+
+  // Bots get their own group (collapsed until opened) once they are shown.
+  await page.getByText(/Hide bots/).click()
+  await expect(groupHeader(page, 'project:__bots__')).toContainText('Bots')
+  await expect(groupHeader(page, 'project:__bots__')).toHaveAttribute('aria-expanded', 'false')
+})
+
+test('Todo: grouped by project with the overdue pill, no project last; "+" asks for the project', async ({ page }) => {
+  await open(page)
+  await page.getByRole('tab', { name: 'Todo' }).click()
+  await expect(page.getByText('Write release notes')).toBeVisible()
+  const keys = await page.locator('[data-group]').evaluateAll((els) => els.map((e) => e.getAttribute('data-group')))
+  expect(keys).toEqual(['project:proj-demo', 'project:__none__'])
+  await expect(groupHeader(page, 'project:proj-demo')).toContainText('1 overdue')
+  await expect(groupHeader(page, 'project:__none__')).toContainText('No project')
+  await expect(groupHeader(page, 'project:__none__')).not.toContainText('overdue')
+
+  await groupHeader(page, 'project:proj-demo').click()
+  await expect(page.getByText('Write release notes')).toBeHidden()
+  await expect(page.getByText('Plan the next sprint')).toBeVisible()
+
+  // The Today / Upcoming / Done filter stays.
+  await expect(page.getByRole('group', { name: 'Filter todos' }).or(page.locator('.ui-segmented')).first()).toBeVisible()
+
+  await page.getByRole('button', { name: 'New todo' }).click()
+  const picker = page.getByRole('dialog')
+  await expect(picker.getByRole('button', { name: 'No project' })).toBeVisible()
+  await picker.getByRole('button', { name: /website/ }).click()
+  await expect(page.getByRole('tablist')).toHaveCount(0)
+  await expect(page.getByText('website').first()).toBeVisible()
+})
+
+test('Radar: projects group the milestones and the issues; no by-person switch', async ({ page }) => {
+  await open(page)
+  await page.getByRole('tab', { name: 'Radar' }).click()
+  await expect(page.getByRole('button', { name: 'By person' })).toHaveCount(0)
+  await expect(groupHeader(page, 'milestone:project:proj-demo')).toContainText('demo-app')
+  await expect(groupHeader(page, 'milestone:project:proj-site')).toContainText('1 late')
+  // A milestone still opens into its issues.
+  await group(page, 'milestone:project:proj-site').getByRole('button', { name: /Launch/ }).click()
+  await expect(page.getByText('Migrate the contact form')).toBeVisible()
+
+  await page.getByRole('button', { name: 'Issue', exact: true }).click()
+  await expect(groupHeader(page, 'issue:project:proj-site')).toContainText('1 late')
+  await expect(group(page, 'issue:project:proj-demo')).toContainText('Replace JWT with session tokens')
+  await groupHeader(page, 'issue:project:proj-demo').click()
+  await expect(page.getByText('Replace JWT with session tokens')).toBeHidden()
+})

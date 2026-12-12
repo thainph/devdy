@@ -20,6 +20,8 @@ const props = defineProps<{
   selected: string | null
   /** Offer "All projects" (not on screens that need one project). */
   allowAll: boolean
+  /** That row's label when it means something else ("No project"). */
+  allLabel?: string
   recent: string[]
   /** Register with the phone's Back itself (a picker App does not layer). */
   ownBack?: boolean
@@ -66,7 +68,7 @@ const row =
       <div v-if="allowAll && !query.trim()" class="ui-card overflow-hidden rounded-xl border border-border bg-card">
         <button type="button" :class="row" @click="emit('pick', null)">
           <Layers class="h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="2" />
-          <span class="min-w-0 flex-1 truncate">{{ t('controller.data.allProjects') }}</span>
+          <span class="min-w-0 flex-1 truncate">{{ allLabel ?? t('controller.data.allProjects') }}</span>
           <Check v-if="selected === null" class="h-4 w-4 shrink-0 text-primary" :stroke-width="2.5" />
         </button>
       </div>
