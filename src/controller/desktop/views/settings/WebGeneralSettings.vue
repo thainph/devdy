@@ -1,11 +1,12 @@
 <script setup lang="ts">
-// Settings → General on the web: this browser's appearance mode and language,
-// styled as a desktop Card to match the desktop's General section.
+// Settings → General on the web: this browser's language and appearance mode,
+// in the desktop's General card order (language select, then the segmented
+// mode picker).
 // Tone / softness / contrast / schedule are Host settings; they appear there only.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Check, Languages, Palette } from 'lucide-vue-next'
-import { AppSelect, Card } from '@/components/ui'
+import { Palette } from 'lucide-vue-next'
+import { AppSelect, Card, SegmentedControl } from '@/components/ui'
 import { SUPPORTED_LOCALES } from '@/i18n/core'
 import { FOLLOW_HOST, THEME_MODES, type AppearanceOverride } from '@/lib/controllerAppearance'
 import { appearanceOverride, hostAppearance, setAppearanceOverride } from '../../../appearance'
@@ -25,15 +26,16 @@ function modeLabel(mode: string): string {
 const modeOptions = computed(() => [
   {
     value: FOLLOW_HOST,
-    label: hostAppearance.value?.theme
+    label: t('controller.theme.followHost'),
+    title: hostAppearance.value?.theme
       ? t('controller.theme.followHostValue', { value: modeLabel(hostAppearance.value.theme) })
-      : t('controller.theme.followHost'),
+      : undefined,
   },
   ...THEME_MODES.map((m) => ({ value: m, label: modeLabel(m) })),
 ])
 
-const currentMode = computed(() => appearanceOverride.value.theme)
-function setMode(v: string): void {
+const currentMode = computed<string>(() => appearanceOverride.value.theme)
+function setMode(v: string | number): void {
   setAppearanceOverride({ theme: v as AppearanceOverride['theme'] })
 }
 
@@ -51,58 +53,30 @@ const languageOptions = computed(() => [
 </script>
 
 <template>
-  <Card body-class="p-4 space-y-5">
+  <Card body-class="p-4 space-y-4" data-settings-card="general">
     <template #header>
       <Palette class="h-3.5 w-3.5 text-muted-foreground" :stroke-width="1.5" />
       <span class="text-xs font-semibold">{{ t('settings.sections.general') }}</span>
     </template>
 
-    <!-- Appearance mode (browser-local) -->
+    <!-- Language (this browser) — first, as on the desktop -->
     <div class="space-y-1.5">
-      <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">
-        {{ t('settings.general.theme') }}
-      </label>
+      <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.language') }}</label>
       <AppSelect
         size="sm"
-        :model-value="currentMode"
-        :options="modeOptions"
-        @update:model-value="setMode"
+        :model-value="languageChoice"
+        :options="languageOptions"
+        data-setting="language"
+        @update:model-value="(v: string) => setLanguageChoice(v as LanguageChoice)"
       />
-      <p class="text-meta text-muted-foreground">{{ t('controller.theme.hint') }}</p>
+      <p class="text-meta text-muted-foreground">{{ t('controller.language.hint') }}</p>
     </div>
 
-    <div class="h-px bg-border" />
-
-    <!-- Language: radio list keeps data-language-option for e2e tests -->
-    <div class="space-y-2">
-      <div class="flex items-center gap-1.5 text-muted-foreground">
-        <Languages class="h-3 w-3" :stroke-width="1.75" />
-        <span class="text-meta font-semibold uppercase tracking-wider">{{ t('settings.language') }}</span>
-      </div>
-      <div
-        class="divide-y divide-border/60 overflow-hidden rounded-lg border border-border"
-        role="radiogroup"
-        :aria-label="t('settings.language')"
-      >
-        <button
-          v-for="o in languageOptions"
-          :key="o.value"
-          type="button"
-          role="radio"
-          :aria-checked="languageChoice === o.value"
-          :data-language-option="o.value"
-          class="flex w-full cursor-pointer items-center gap-2.5 px-3 py-2 text-left text-xs"
-          @click="setLanguageChoice(o.value)"
-        >
-          <span class="min-w-0 flex-1 truncate">{{ o.label }}</span>
-          <Check
-            v-if="languageChoice === o.value"
-            class="h-3.5 w-3.5 shrink-0 text-primary"
-            :stroke-width="2.5"
-          />
-        </button>
-      </div>
-      <p class="text-meta text-muted-foreground">{{ t('controller.language.hint') }}</p>
+    <!-- Appearance mode (this browser): the desktop's segmented mode picker -->
+    <div class="space-y-1.5">
+      <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.general.theme') }}</label>
+      <SegmentedControl :model-value="currentMode" :options="modeOptions" data-setting="theme" @update:model-value="setMode" />
+      <p class="text-meta text-muted-foreground">{{ t('controller.theme.hint') }}</p>
     </div>
   </Card>
 </template>

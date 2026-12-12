@@ -1,49 +1,59 @@
 <script setup lang="ts">
-/**
- * Settings → "Working hours & reminders" on the web desktop.
- * Card layout mirrors src/components/FocusSettings.vue; data comes from the
- * web DataStore via props (the host's focus_settings_get / focus_settings_set
- * actions) instead of the Pinia store that uses Tauri.
- */
-import { computed, onMounted, ref, watch } from 'vue'
+// Settings → "Working hours & reminders" (docs/focus-board-spec.md §5.2):
+// working hours (deadlines without a time fall due at the end of the working
+// day, BR-03) and reminders (§3.4: master switch, per-kind switches, morning
+// summary time).
+//
+// Props-only view shared by the desktop (FocusSettings.vue, over the focus
+// store) and the web Settings (over the Host's focus_settings_* actions): the
+// caller hands in the stored settings and a save function.
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Bell, Target } from 'lucide-vue-next'
 import { Button, Card, Input, ToggleSwitch } from '@/components/ui'
 import { useToast } from '@/composables/useToast'
 import { DEFAULT_FOCUS_SETTINGS, NOTIFY_KINDS, notifyKindsOf, type FocusSettings } from '@/lib/focus'
-import type { WriteOutcome } from '../../../dataStore'
 
 const props = defineProps<{
-  /** The Host's current settings; null while loading. */
+  /** The stored settings; null while they load. */
   settings: FocusSettings | null
-  failed: boolean
-  busy: boolean
-  /** The last write-refused message, translated. */
-  error: string | null
-  save: (settings: FocusSettings) => Promise<WriteOutcome>
+  /** Persists the form; resolves false when it was refused (the caller reports why). */
+  save: (settings: FocusSettings) => Promise<boolean>
+  /** A load / save error to show under the form. */
+  error?: string | null
 }>()
-
-const emit = defineEmits<{ load: []; 'clear-error': [] }>()
 
 const { t } = useI18n()
 const { toast } = useToast()
 
 const form = ref<FocusSettings>({ ...DEFAULT_FOCUS_SETTINGS })
 const saving = ref(false)
+const loading = computed(() => props.settings === null)
 
 const DAYS = [1, 2, 3, 4, 5, 6, 7]
 
+/** A detached copy with every reminder kind present. */
 function normalised(s: FocusSettings): FocusSettings {
-  return { ...s, work_days: [...s.work_days], notify_kinds: notifyKindsOf(s.notify_kinds) }
+  return {
+    ...s,
+    work_days: [...s.work_days],
+    notify_kinds: notifyKindsOf(s.notify_kinds),
+  }
 }
 
-onMounted(() => emit('load'))
+const dirty = computed(
+  () => !!props.settings && JSON.stringify(normalised(props.settings)) !== JSON.stringify(normalised(form.value)),
+)
 
-// Sync from host whenever the host copy changes (or first arrives), but not
-// while a save is in flight (we're waiting for the ack to overwrite the form).
+// The stored copy arrives (or changes elsewhere): take it unless mid-edit.
 watch(
   () => props.settings,
-  (s) => { if (s && !saving.value) form.value = normalised(s) },
+  (s, prev) => {
+    if (!s) return
+    if (!prev || saving.value || JSON.stringify(normalised(prev)) === JSON.stringify(normalised(form.value))) {
+      form.value = normalised(s)
+    }
+  },
   { immediate: true },
 )
 
@@ -55,7 +65,7 @@ function toggleDay(d: number) {
 }
 
 const HM = /^\d{2}:\d{2}$/
-const formError = computed(() => {
+const invalid = computed(() => {
   const { work_start: s, work_end: e, morning_time: m } = form.value
   if (!HM.test(s) || !HM.test(e) || e <= s) return t('focus.settings.invalidHours')
   if (form.value.work_days.length === 0) return t('focus.settings.noDays')
@@ -63,21 +73,14 @@ const formError = computed(() => {
   return null
 })
 
-const loading = computed(() => props.settings === null && !props.failed)
-
-const dirty = computed(
-  () => !!props.settings &&
-    JSON.stringify(normalised(props.settings)) !== JSON.stringify(normalised(form.value)),
-)
-
 async function onSave() {
-  if (formError.value || saving.value) return
+  if (invalid.value || saving.value) return
   saving.value = true
   try {
-    const outcome = await props.save(normalised(form.value))
-    if (outcome.ok) toast.success(t('focus.settings.saved'))
-  } catch (e) {
-    toast.error(String(e))
+    if (await props.save(normalised(form.value))) {
+      if (props.settings) form.value = normalised(props.settings)
+      toast.success(t('focus.settings.saved'))
+    }
   } finally {
     saving.value = false
   }
@@ -85,7 +88,7 @@ async function onSave() {
 </script>
 
 <template>
-  <Card body-class="p-4 space-y-5">
+  <Card body-class="p-4 space-y-5" data-settings-card="focus">
     <div class="flex items-center gap-2">
       <Target class="h-4 w-4 text-muted-foreground" :stroke-width="1.75" />
       <span class="text-xs font-semibold">{{ t('focus.settings.title') }}</span>
@@ -166,13 +169,11 @@ async function onSave() {
       </div>
     </div>
 
-    <p v-if="failed" class="text-meta text-destructive">{{ t('focus.settings.invalidHours') }}</p>
-    <p v-else-if="formError" class="text-meta text-destructive">{{ formError }}</p>
+    <p v-if="invalid" class="text-meta text-destructive">{{ invalid }}</p>
+    <p v-else-if="error" class="text-meta text-destructive">{{ error }}</p>
 
     <div class="flex justify-end">
-      <Button size="sm" :disabled="loading || !dirty || !!formError || saving" @click="onSave">
-        {{ t('focus.settings.save') }}
-      </Button>
+      <Button size="sm" :disabled="loading || !dirty || !!invalid || saving" @click="onSave">{{ t('focus.settings.save') }}</Button>
     </div>
   </Card>
 </template>
