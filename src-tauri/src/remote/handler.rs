@@ -639,6 +639,7 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         "cancel_run" => handle_cancel_run(ctx, &cmd).await,
         "set_run_meta" => handle_set_run_meta(ctx, &cmd).await,
         "set_run_model_pin" => handle_set_run_model_pin(ctx, &cmd).await,
+        "set_run_engine" => handle_set_run_engine(ctx, &cmd).await,
         "request_history" => handle_request_history(ctx, &cmd).await,
         "list_runs" => handle_list_runs(ctx).await,
         "list_projects" => handle_list_projects(ctx).await,
@@ -1241,6 +1242,40 @@ async fn pin_model(ctx: &HandlerCtx, cmd: &CmdPayload, action: &str, run_id: &st
             .await;
             command_ack(ctx, cmd, false, Some("model_rejected")).await;
             false
+        }
+    }
+}
+
+/// Handle a controller `set_run_engine` (`run_id`, `engine`; blank / absent =
+/// Settings default). Only allowed while the run is 'fetched' with no
+/// session_id. Acks `engine_locked` / `invalid_engine` on refusal.
+async fn handle_set_run_engine(ctx: &HandlerCtx, cmd: &CmdPayload) {
+    let action = "set_run_engine";
+    let Some(run_id) = cmd.run_id.clone() else {
+        reject(ctx, action, None, RejectReason::Malformed).await;
+        command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
+        return;
+    };
+    match crate::commands::runs::set_run_engine_inner(&ctx.db, &run_id, cmd.engine.clone()).await {
+        Ok(_) => {
+            crate::remote::publish_model_pin(&ctx.app, &ctx.db, &run_id, None).await;
+            accept(ctx, action, Some(&run_id), None).await;
+            command_ack(ctx, cmd, true, None).await;
+        }
+        Err(e) => {
+            let code = e.as_str();
+            tracing::debug!(event = "remote_set_engine_rejected", run_id = %run_id, error = %e);
+            audit::audit(
+                &ctx.db,
+                None,
+                Some(&ctx.room_id),
+                Some(&run_id),
+                action,
+                audit::RESULT_REJECTED,
+                Some(code),
+            )
+            .await;
+            command_ack(ctx, cmd, false, Some(code)).await;
         }
     }
 }
