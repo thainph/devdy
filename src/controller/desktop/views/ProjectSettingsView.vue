@@ -763,23 +763,41 @@ const settingsLoading = computed(() => hasAdmin.value && !settings.value)
                 </div>
 
                 <div v-else :class="hasHint ? 'mt-2 divide-y divide-border/50 border-t border-border/50' : 'divide-y divide-border/50'">
-                  <!-- The built-in devdy server heads the MCP list (an app-wide switch). -->
-                  <div v-if="section.id === 'mcp'" class="flex items-center gap-3 px-4 py-3">
-                    <div class="flex-1 min-w-0">
-                      <div class="flex items-center gap-1.5 flex-wrap">
-                        <p class="text-xs font-medium font-mono truncate">devdy</p>
-                        <Badge tone="neutral" size="xs" class="shrink-0">{{ t('projectDetail.builtinMcp') }}</Badge>
+                  <!-- The built-in devdy and google servers head the MCP list (app-wide switches). -->
+                  <template v-if="section.id === 'mcp'">
+                    <div class="flex items-center gap-3 px-4 py-3">
+                      <div class="flex-1 min-w-0">
+                        <div class="flex items-center gap-1.5 flex-wrap">
+                          <p class="text-xs font-medium font-mono truncate">devdy</p>
+                          <Badge tone="neutral" size="xs" class="shrink-0">{{ t('projectDetail.builtinMcp') }}</Badge>
+                        </div>
+                        <p class="text-2xs text-muted-foreground truncate mt-0.5">
+                          {{ toggles.builtin_devdy.global ? t('controller.projectToggles.builtinGlobal') : t('controller.projectToggles.builtinHint') }}
+                        </p>
                       </div>
-                      <p class="text-2xs text-muted-foreground truncate mt-0.5">
-                        {{ toggles.builtin_devdy.global ? t('controller.projectToggles.builtinGlobal') : t('controller.projectToggles.builtinHint') }}
-                      </p>
+                      <ToggleSwitch
+                        :checked="toggles.builtin_devdy.enabled"
+                        :label="toggles.builtin_devdy.enabled ? t('projectDetail.disableForProject') : t('projectDetail.enableForProject')"
+                        @toggle="dataStore.setToggle('builtin_mcp', null, !toggles.builtin_devdy.enabled)"
+                      />
                     </div>
-                    <ToggleSwitch
-                      :checked="toggles.builtin_devdy.enabled"
-                      :label="toggles.builtin_devdy.enabled ? t('projectDetail.disableForProject') : t('projectDetail.enableForProject')"
-                      @toggle="dataStore.setToggle('builtin_mcp', null, !toggles.builtin_devdy.enabled)"
-                    />
-                  </div>
+                    <div v-if="toggles.builtin_google" class="flex items-center gap-3 px-4 py-3">
+                      <div class="flex-1 min-w-0">
+                        <div class="flex items-center gap-1.5 flex-wrap">
+                          <p class="text-xs font-medium font-mono truncate">google</p>
+                          <Badge tone="neutral" size="xs" class="shrink-0">{{ t('projectDetail.builtinMcp') }}</Badge>
+                        </div>
+                        <p class="text-2xs text-muted-foreground truncate mt-0.5">
+                          {{ toggles.builtin_google.global ? t('controller.projectToggles.builtinGlobal') : t('controller.projectToggles.builtinHint') }}
+                        </p>
+                      </div>
+                      <ToggleSwitch
+                        :checked="toggles.builtin_google.enabled"
+                        :label="toggles.builtin_google.enabled ? t('projectDetail.disableForProject') : t('projectDetail.enableForProject')"
+                        @toggle="dataStore.setToggle('builtin_mcp_google', null, !toggles.builtin_google.enabled)"
+                      />
+                    </div>
+                  </template>
 
                   <div v-for="row in rows" :key="row.id" class="flex items-center gap-3 px-4 py-3" data-toggle-row>
                     <div class="flex-1 min-w-0">

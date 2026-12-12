@@ -696,6 +696,8 @@ export interface ProjectTogglesKind {
   skills: ToggleItem[]
   rules: ToggleItem[]
   builtin_devdy: BuiltinToggle
+  /** Absent from an older Host. */
+  builtin_google?: BuiltinToggle
   servers: ToggleItem[]
   github_accounts: ToggleItem[]
   gitlab_accounts: ToggleItem[]
@@ -1944,6 +1946,7 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
           enabled: i.enabled,
         }))
       const b = (o.builtin_devdy ?? {}) as Record<string, unknown>
+      const bg = o.builtin_google && typeof o.builtin_google === 'object' ? o.builtin_google as Record<string, unknown> : null
       const defaultId = (v: unknown): string | undefined =>
         (Array.isArray(v) ? v : []).filter(isToggleItem).find((i) => (i as unknown as Record<string, unknown>).is_default === true)?.id
       const default_account_ids: DefaultAccountIds = {}
@@ -1958,6 +1961,7 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
         skills: items(o.skills),
         rules: items(o.rules),
         builtin_devdy: { enabled: b.enabled !== false, global: b.global !== false },
+        ...(bg ? { builtin_google: { enabled: bg.enabled !== false, global: bg.global !== false } } : {}),
         servers: items(o.servers),
         github_accounts: items(o.github_accounts),
         gitlab_accounts: items(o.gitlab_accounts),
@@ -3189,12 +3193,13 @@ export interface NotePatchWire {
   project_id?: string | null
 }
 
-/** `project_toggle_set` kinds; `builtin_mcp` is the app-wide `devdy` server. */
+/** `project_toggle_set` kinds; `builtin_mcp` / `builtin_mcp_google` are the app-wide built-in servers. */
 export type ToggleKind =
   | 'skill'
   | 'rule'
   | 'mcp'
   | 'builtin_mcp'
+  | 'builtin_mcp_google'
   | 'server'
   | 'github_account'
   | 'gitlab_account'
@@ -3742,7 +3747,7 @@ export function projectTogglesGetCmd(projectId: string): CmdPayload {
 }
 
 /** `project_toggle_set` — flip one switch; the Host pushes the real state back.
- * `itemId` is ignored for `builtin_mcp`. */
+ * `itemId` is ignored for built-in server toggles. */
 export function projectToggleSetCmd(
   projectId: string,
   toggleKind: ToggleKind,
@@ -3756,7 +3761,7 @@ export function projectToggleSetCmd(
     toggle_kind: toggleKind,
     enabled,
   }
-  if (itemId && toggleKind !== 'builtin_mcp') cmd.item_id = itemId
+  if (itemId && toggleKind !== 'builtin_mcp' && toggleKind !== 'builtin_mcp_google') cmd.item_id = itemId
   return cmd
 }
 

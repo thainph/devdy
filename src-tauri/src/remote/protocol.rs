@@ -627,6 +627,9 @@ pub enum StreamPayload {
         skills: Vec<ToggleItem>,
         rules: Vec<ToggleItem>,
         builtin_devdy: BuiltinToggle,
+        /// Built-in `google` MCP server switch; absent from an older Host.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        builtin_google: Option<BuiltinToggle>,
         /// VPS servers (by label).
         #[serde(default)]
         servers: Vec<ToggleItem>,
