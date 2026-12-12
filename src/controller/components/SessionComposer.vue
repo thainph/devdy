@@ -874,9 +874,9 @@ watch(buttonMode, (mode) => {
 onUnmounted(() => { if (holdHintTimer) clearTimeout(holdHintTimer) })
 
 function resetToDefaults(): void {
-  emit('select-model-pin', null)
-  emit('update:permissionMode', '')
-  // Also reset the engine when it differs from the Settings default and the run hasn't started.
+  if (props.modelPin) emit('select-model-pin', null)
+  if (props.permissionMode !== '') emit('update:permissionMode', '')
+  // Reset engine only when the run hasn't started and it actually differs from the Settings default.
   if (canSwitchEngine.value && props.settingsDefaultEngine && props.effectiveEngine !== props.settingsDefaultEngine) {
     emit('set-engine', null)
   }

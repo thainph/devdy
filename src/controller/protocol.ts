@@ -3531,7 +3531,7 @@ export function setRunMetaCmd(
   },
 ): CmdPayload {
   const cmd: CmdPayload = { kind: 'cmd', action: 'set_run_meta', run_id: runId }
-  if (sel.permissionMode) cmd.permission_mode = sel.permissionMode
+  if (sel.permissionMode !== undefined) cmd.permission_mode = sel.permissionMode
   return cmd
 }
 

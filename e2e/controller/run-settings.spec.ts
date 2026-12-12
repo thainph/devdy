@@ -101,4 +101,40 @@ test.describe('run settings panel @ phone', () => {
     // Handoff row is visible (host has handoff feature)
     await expect(page.getByText(/Chuyển sang|Switch to/)).toBeVisible({ timeout: 3000 })
   })
+
+  test('reset to defaults sends permission_mode="" and no spurious commands', async ({ page }) => {
+    await openFreshRun(page)
+    await page.locator('[data-testid="settings-chip"]').click()
+
+    // Select a non-default permission mode (Auto)
+    const permGroup = page.getByRole('radiogroup', { name: /Permission/i })
+    await expect(permGroup).toBeVisible({ timeout: 3000 })
+    await permGroup.getByRole('radio', { name: 'Auto', exact: true }).click()
+
+    // Reset button should appear in the footer
+    const resetBtn = page.getByRole('button', { name: /Reset|Về mặc định/i })
+    await expect(resetBtn).toBeVisible({ timeout: 3000 })
+
+    // Record how many commands were sent before reset
+    const beforeCount = await page.evaluate(() =>
+      ((window as unknown as { __controllerFake?: { sent: unknown[] } }).__controllerFake?.sent ?? []).length
+    )
+
+    await resetBtn.click()
+
+    // Check only the commands sent AFTER the permission selection
+    const sentAfter = await page.evaluate((before: number) =>
+      ((window as unknown as { __controllerFake?: { sent: Array<{ action: string; permission_mode?: string; model?: string; engine?: string }> } }).__controllerFake?.sent ?? []).slice(before),
+      beforeCount
+    )
+
+    // Should have exactly one command: set_run_meta with permission_mode: ''
+    const metaCmd = sentAfter.find((c) => c.action === 'set_run_meta')
+    expect(metaCmd).toBeTruthy()
+    expect(metaCmd?.permission_mode).toBe('')
+
+    // No spurious set_run_model_pin (no pin was set) or set_run_engine (engine matches default)
+    expect(sentAfter.some((c) => c.action === 'set_run_model_pin')).toBe(false)
+    expect(sentAfter.some((c) => c.action === 'set_run_engine')).toBe(false)
+  })
 })
