@@ -59,6 +59,12 @@
     "label": "Đính kèm file",
     "limits": "Đính kèm tệp (tối đa {image} MB mỗi ảnh, {file} MB mỗi tệp khác)"
   },
+  "accountChip": {
+    "github": "Account GitHub: {label}",
+    "gitlab": "Account GitLab: {label}",
+    "aws": "AWS: {label}",
+    "azure": "Azure: {label}"
+  },
   "fetchError": {
     "no_account": "Dự án này chưa link tài khoản GitHub / GitLab (có token) trên desktop — hãy link trong cài đặt dự án.",
     "fetch_not_found": "Không tìm thấy issue / PR, hoặc tài khoản của dự án không có quyền truy cập.",

@@ -59,6 +59,12 @@
     "label": "Attach files",
     "limits": "Attach files (up to {image} MB per image, {file} MB per other file)"
   },
+  "accountChip": {
+    "github": "GitHub account: {label}",
+    "gitlab": "GitLab account: {label}",
+    "aws": "AWS: {label}",
+    "azure": "Azure: {label}"
+  },
   "fetchError": {
     "no_account": "No GitHub / GitLab account with a token is linked to this project on the desktop — link one in its project settings.",
     "fetch_not_found": "Issue / PR not found, or the project's account has no access to it.",

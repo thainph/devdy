@@ -415,7 +415,7 @@ const webAccounts = computed<RunAccountBadge[]>(() => {
         icon: markRaw(Github),
         tone: 'info',
         username: label.startsWith('@') ? label : `@${label}`,
-        title: `GitHub account: ${label}`,
+        title: t('remoteRun.accountChip.github', { label }),
         count: links.github.count,
         tag: links.github.count > 1 ? `+${links.github.count - 1}` : undefined,
       })
@@ -429,7 +429,7 @@ const webAccounts = computed<RunAccountBadge[]>(() => {
         icon: markRaw(Gitlab),
         tone: 'warning',
         username: label.startsWith('@') ? label : `@${label}`,
-        title: `GitLab account: ${label}`,
+        title: t('remoteRun.accountChip.gitlab', { label }),
         count: links.gitlab.count,
         tag: links.gitlab.count > 1 ? `+${links.gitlab.count - 1}` : undefined,
       })
@@ -453,12 +453,12 @@ const webServersTitle = computed(() => webServers.value.map((c) => `${c.label} â
 const webAws = computed<RunAwsChip | null>(() => {
   const a = project.value?.links?.aws
   if (!a?.label) return null
-  return { label: a.label, region: '', title: `AWS: ${a.label}`, count: a.count, tag: a.count > 1 ? `+${a.count - 1}` : undefined }
+  return { label: a.label, region: '', title: t('remoteRun.accountChip.aws', { label: a.label }), count: a.count, tag: a.count > 1 ? `+${a.count - 1}` : undefined }
 })
 const webAzure = computed<RunAzureChip | null>(() => {
   const a = project.value?.links?.azure
   if (!a?.label) return null
-  return { label: a.label, subscription: '', title: `Azure: ${a.label}`, count: a.count, tag: a.count > 1 ? `+${a.count - 1}` : undefined }
+  return { label: a.label, subscription: '', title: t('remoteRun.accountChip.azure', { label: a.label }), count: a.count, tag: a.count > 1 ? `+${a.count - 1}` : undefined }
 })
 const webHasAccounts = computed(
   () => webAccounts.value.length > 0 || webServers.value.length > 0 || !!webAws.value || !!webAzure.value,

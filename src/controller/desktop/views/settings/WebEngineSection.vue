@@ -53,18 +53,27 @@ const codexModelOptions = computed(() =>
 )
 
 async function onEngineChange(engine: string): Promise<void> {
+  const prev = defaultEngine.value
   defaultEngine.value = engine
-  await props.source.setDefaultEngine(engine)
+  const ok = await props.source.setDefaultEngine(engine)
+  if (!ok) defaultEngine.value = prev
+  else props.source.load()
 }
 
 async function onClaudeModelChange(model: string): Promise<void> {
+  const prev = claudeModel.value
   claudeModel.value = model
-  await props.source.setEngineModel('claude', model)
+  const ok = await props.source.setEngineModel('claude', model)
+  if (!ok) claudeModel.value = prev
+  else props.source.load()
 }
 
 async function onCodexModelChange(model: string): Promise<void> {
+  const prev = codexModel.value
   codexModel.value = model
-  await props.source.setEngineModel('codex', model)
+  const ok = await props.source.setEngineModel('codex', model)
+  if (!ok) codexModel.value = prev
+  else props.source.load()
 }
 </script>
 
