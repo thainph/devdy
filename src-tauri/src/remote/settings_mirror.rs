@@ -297,10 +297,6 @@ async fn handle_set_default_engine(ctx: &HandlerCtx, cmd: &CmdPayload) {
     }
 }
 
-fn is_model_id(v: &str) -> bool {
-    v.len() <= 64 && v.chars().all(|c| c.is_ascii_alphanumeric() || "._-[]:/".contains(c))
-}
-
 async fn handle_set_engine_model(ctx: &HandlerCtx, cmd: &CmdPayload) {
     let action = "settings_set_engine_model";
     let engine = cmd.engine.as_deref().unwrap_or("").trim();
@@ -310,7 +306,7 @@ async fn handle_set_engine_model(ctx: &HandlerCtx, cmd: &CmdPayload) {
         return;
     }
     let model = cmd.model.as_deref().unwrap_or("").trim();
-    if !model.is_empty() && !is_model_id(model) {
+    if !model.is_empty() && !crate::remote::is_model_id(model) {
         reject(ctx, action, None, RejectReason::Malformed).await;
         command_ack(ctx, cmd, false, Some("model_rejected")).await;
         return;
@@ -460,13 +456,13 @@ mod tests {
     #[test]
     fn engine_validation() {
         // is_model_id: empty allowed (engine default), valid characters pass.
-        assert!(is_model_id(""), "empty = engine default");
-        assert!(is_model_id("claude-sonnet-5-5"));
-        assert!(is_model_id("gpt-5-codex"));
+        assert!(crate::remote::is_model_id(""), "empty = engine default");
+        assert!(crate::remote::is_model_id("claude-sonnet-5-5"));
+        assert!(crate::remote::is_model_id("gpt-5-codex"));
         // Reject shell-special characters (space, semicolon, ampersand, etc.).
-        assert!(!is_model_id("model;rm -rf"));
-        assert!(!is_model_id("model&evil"));
-        assert!(!is_model_id(&"x".repeat(65)));
+        assert!(!crate::remote::is_model_id("model;rm -rf"));
+        assert!(!crate::remote::is_model_id("model&evil"));
+        assert!(!crate::remote::is_model_id(&"x".repeat(65)));
     }
 
     #[test]

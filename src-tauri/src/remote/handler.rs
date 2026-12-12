@@ -1236,9 +1236,15 @@ async fn handle_set_run_model_pin(ctx: &HandlerCtx, cmd: &CmdPayload) {
 }
 
 /// Store `cmd.model` as the run's pin and tell both surfaces. False (refused,
-/// audited and acked) when the model belongs to another engine.
+/// audited and acked) when it is not a model id ([`crate::remote::is_model_id`])
+/// or belongs to another engine.
 async fn pin_model(ctx: &HandlerCtx, cmd: &CmdPayload, action: &str, run_id: &str) -> bool {
-    match crate::commands::runs::set_run_model_pin_inner(&ctx.db, run_id, cmd.model.clone()).await {
+    let pin = if cmd.model.as_deref().is_some_and(|m| !crate::remote::is_model_id(m.trim())) {
+        Err("not a model id".to_string())
+    } else {
+        crate::commands::runs::set_run_model_pin_inner(&ctx.db, run_id, cmd.model.clone()).await
+    };
+    match pin {
         Ok(pin) => {
             crate::remote::publish_model_pin(&ctx.app, &ctx.db, run_id, pin).await;
             true

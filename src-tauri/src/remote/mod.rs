@@ -75,6 +75,30 @@ use tokio::sync::Mutex as TokioMutex;
 /// on (a 10 MiB image turn is ~18 MiB sealed), so it is set explicitly.
 pub const MAX_WS_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 
+/// A model id a Controller may set or pin ('' = the engine's default): the
+/// characters the model selects produce, at most 64 of them, and never a
+/// leading `-` — the value ends up after `--model` on an engine command line,
+/// where it must not read as another flag. Shared by every remote write of a
+/// model (app settings, settings mirror, run model pin).
+pub fn is_model_id(v: &str) -> bool {
+    v.len() <= 64
+        && !v.starts_with('-')
+        && v.chars().all(|c| c.is_ascii_alphanumeric() || "._-[]:/".contains(c))
+}
+
+#[cfg(test)]
+mod model_id_tests {
+    #[test]
+    fn model_ids() {
+        for ok in ["", "claude-sonnet-5-5", "gpt-5-codex", "opus[1m]", "us.anthropic.claude:0", "openai/gpt-5"] {
+            assert!(super::is_model_id(ok), "{ok}");
+        }
+        for bad in ["-x", "--dangerously-skip-permissions", "--model=x", "model;rm -rf", "model&evil", "a b", &"x".repeat(65)] {
+            assert!(!super::is_model_id(bad), "{bad}");
+        }
+    }
+}
+
 /// The Host's WebSocket limits, matching the relay's.
 pub fn ws_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
     tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
