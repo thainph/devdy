@@ -66,9 +66,10 @@ test('round-trip: send → user-scroll-up → latest-click → switch-run', () =
 })
 
 // ── isUserScrollUp ────────────────────────────────────────────────────────────
-// Helper: build a ScrollMetrics object from named parts.
 // dist = scrollHeight - scrollTop - clientHeight (distance to the bottom).
-// "at bottom" means dist = 0 (scrollTop = scrollHeight - clientHeight).
+// After a programmatic scrollToBottom() the distance is ≈ 0, so the threshold
+// is compared against the ABSOLUTE current distance, not a per-frame delta.
+// This lets slow scrolling (e.g. 1 px per frame) accumulate across frames.
 
 test('isUserScrollUp: composer shrinks while at bottom → false (the main bug)', () => {
   // Before send: at bottom. dist = 600 - 500 - 100 = 0.
@@ -110,22 +111,32 @@ test('isUserScrollUp: window/pane shrinks (clientHeight decreases) while at bott
   assert.equal(isUserScrollUp(prev, next), false)
 })
 
-test('isUserScrollUp: tiny scroll noise (≤ 2 px distance change) → false', () => {
-  const prev = { scrollTop: 500, scrollHeight: 601, clientHeight: 100 } // dist = 1
-  const next = { scrollTop: 499, scrollHeight: 601, clientHeight: 100 } // dist = 2 → Δ=1
+test('isUserScrollUp: absolute dist ≤ 2 px → false (noise floor)', () => {
+  // Even if scrollTop decreased, a dist of only 2 px is treated as noise.
+  const prev = { scrollTop: 500, scrollHeight: 600, clientHeight: 100 } // dist = 0 (at bottom)
+  const next = { scrollTop: 498, scrollHeight: 600, clientHeight: 100 } // dist = 2 (strict >, so false)
   assert.equal(isUserScrollUp(prev, next), false)
 })
 
-test('isUserScrollUp: exactly at threshold boundary (Δdist = 2 px) → false', () => {
+test('isUserScrollUp: absolute dist > 2 px → true (genuine scroll)', () => {
   const prev = { scrollTop: 500, scrollHeight: 600, clientHeight: 100 } // dist = 0
-  const next = { scrollTop: 498, scrollHeight: 600, clientHeight: 100 } // dist = 2 → Δ=2
-  assert.equal(isUserScrollUp(prev, next), false)
-})
-
-test('isUserScrollUp: just above threshold (Δdist = 3 px) → true', () => {
-  const prev = { scrollTop: 500, scrollHeight: 600, clientHeight: 100 } // dist = 0
-  const next = { scrollTop: 497, scrollHeight: 600, clientHeight: 100 } // dist = 3 → Δ=3
+  const next = { scrollTop: 497, scrollHeight: 600, clientHeight: 100 } // dist = 3
   assert.equal(isUserScrollUp(prev, next), true)
+})
+
+test('isUserScrollUp: slow scroll 1 px/frame × 10 frames → fires before frame 10', () => {
+  // Simulates the composable updating lastMetrics after each rAF.
+  // The old delta-based check would swallow each 1 px increment;
+  // the absolute-dist check accumulates: frame 3 opens dist = 3 > 2 → dispatch.
+  let metrics = { scrollTop: 500, scrollHeight: 600, clientHeight: 100 } // at bottom, dist = 0
+  let firedAt = -1
+  for (let frame = 0; frame < 10; frame++) {
+    const next = { ...metrics, scrollTop: metrics.scrollTop - 1 }
+    if (isUserScrollUp(metrics, next)) { firedAt = frame; break }
+    metrics = next
+  }
+  assert.ok(firedAt >= 0, 'should have fired before 10 frames')
+  assert.ok(firedAt < 10, `fired at frame ${firedAt}`)
 })
 
 // ── no run-ended event ────────────────────────────────────────────────────────

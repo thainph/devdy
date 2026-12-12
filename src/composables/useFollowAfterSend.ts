@@ -20,12 +20,16 @@
 //     • scroll event fallback: read layout once per rAF (not per event).
 //       Dispatches 'user-scroll-up' only when BOTH conditions hold:
 //         (1) scrollTop decreased since the last baseline, AND
-//         (2) the distance to the bottom (scrollHeight − scrollTop − clientHeight)
-//             grew by more than 2 px.
+//         (2) the absolute distance to the bottom
+//             (scrollHeight − scrollTop − clientHeight) is more than 2 px.
+//       Using absolute distance (not a per-frame delta) means slow upward
+//       scrolling (e.g. 1 px per frame via trackpad) accumulates across frames
+//       instead of being swallowed by a threshold that resets every rAF tick.
+//       After scrollToBottom the distance is ≈ 0, so any genuine user scroll
+//       that opens a gap > 2 px is caught reliably.
 //       The two-condition guard prevents false positives:
 //         • Composer shrink: scrollTop is clamped down but clientHeight grows by
-//           the same amount, so the distance-to-bottom stays ≈ 0 — condition (2)
-//           fails and follow is preserved.
+//           the same amount, so distance stays ≈ 0 — condition (2) fails.
 //         • Content growth: scrollTop doesn't change — condition (1) fails.
 //         • Window / pane resize: scrollTop doesn't decrease — condition (1) fails.
 //       Covers scrollbar drag and keyboard (PageUp / ArrowUp / Home / etc.)

@@ -19,8 +19,14 @@ export type ScrollMetrics = {
 
 /**
  * Returns true when the change in scroll position indicates the user
- * intentionally scrolled up — both scrollTop decreased AND the distance to
- * the bottom grew by more than 2 px.
+ * intentionally scrolled up — both scrollTop decreased AND the absolute
+ * distance to the bottom is more than 2 px.
+ *
+ * Using absolute distance (not delta from baseline) means slow scrolling
+ * (e.g. 1 px per frame) accumulates across frames instead of being swallowed
+ * by a per-frame delta threshold that resets on every rAF tick.
+ * After a programmatic scrollToBottom the distance is clamped to ≈ 0, so any
+ * user scroll that opens a gap of > 2 px is caught reliably.
  *
  * The two-condition guard prevents false positives:
  *   • Composer shrinks: browser clamps scrollTop down (scrollTop decreases)
@@ -30,9 +36,8 @@ export type ScrollMetrics = {
  *   • Window / pane resize: scrollTop doesn't decrease, so this never fires.
  */
 export function isUserScrollUp(prev: ScrollMetrics, next: ScrollMetrics): boolean {
-  const prevDist = prev.scrollHeight - prev.scrollTop - prev.clientHeight
   const nextDist = next.scrollHeight - next.scrollTop - next.clientHeight
-  return next.scrollTop < prev.scrollTop && nextDist > prevDist + 2
+  return next.scrollTop < prev.scrollTop && nextDist > 2
 }
 
 export type FollowEvent =
