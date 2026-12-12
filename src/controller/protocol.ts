@@ -3153,11 +3153,11 @@ export interface CmdPayload {
   /** `conductor_set_max_workers`: the new worker cap (the Host clamps it). */
   max_workers?: number
   /** `read_project_file` / `fs_create_file` / `fs_create_dir` / `fs_delete`:
-   * target path (relative to the project root). `fs_rename`: the destination. */
+   * target path (relative to the project root). */
   path?: string
   /** `fs_rename`: the source path (the current name). */
   from?: string
-  /** `fs_rename`: alias for `path` (the new name) — either form accepted. */
+  /** `fs_rename`: the destination path (the new name). */
   to?: string
   // ---- History paging (host feature `history_paging`) ----
   /** `request_history` / `open_run`: page the log instead of the full tail. */
@@ -3583,10 +3583,10 @@ export function fsCreateDirCmd(projectId: string, path: string): CmdPayload {
 }
 
 /** `fs_rename` — move / rename a file or directory inside the project root
- * (host feature `file_ops`). `from` is the current path, `path` the new one.
+ * (host feature `file_ops`). `from` is the current path, `to` the new path.
  * Additional error code: `not_found` when `from` is gone. */
 export function fsRenameCmd(projectId: string, from: string, to: string): CmdPayload {
-  return { kind: 'cmd', action: 'fs_rename', project_id: projectId, from, path: to }
+  return { kind: 'cmd', action: 'fs_rename', project_id: projectId, from, to }
 }
 
 /** `fs_delete` — delete a file or empty directory at `path` inside the project

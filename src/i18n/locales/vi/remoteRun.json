@@ -35,6 +35,8 @@
     "newFolder": "Tạo thư mục mới",
     "newFolderPlaceholder": "ten-thu-muc",
     "rename": "Đổi tên",
+    "deleteTitle": "Xoá",
+    "deleteConfirm": "Xoá",
     "deleteConfirmFile": "Xoá file '{name}'?",
     "deleteConfirmDir": "Xoá thư mục '{name}' và toàn bộ nội dung bên trong?",
     "errors": {

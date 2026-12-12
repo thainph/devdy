@@ -35,6 +35,8 @@
     "newFolder": "New folder",
     "newFolderPlaceholder": "folder-name",
     "rename": "Rename",
+    "deleteTitle": "Delete",
+    "deleteConfirm": "Delete",
     "deleteConfirmFile": "Delete file '{name}'?",
     "deleteConfirmDir": "Delete folder '{name}' and everything inside it?",
     "errors": {

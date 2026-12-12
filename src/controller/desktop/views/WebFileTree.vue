@@ -12,6 +12,7 @@ import { Button } from '@/components/ui'
 import ListSidebarHeader from '@/components/listDetail/ListSidebarHeader.vue'
 import WebFileTreeNode from './WebFileTreeNode.vue'
 import { allDirPaths, buildFileTree } from '@/lib/webFileTree'
+import { useConfirm } from '@/composables/useConfirm'
 
 export interface WebFileTreeCtx {
   expanded: Ref<Set<string>>
@@ -53,6 +54,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const { confirm: showConfirm } = useConfirm()
 const treeEl = ref<HTMLElement | null>(null)
 const searchQuery = ref('')
 const expanded = ref(new Set<string>())
@@ -105,12 +107,17 @@ function cancelRename() {
 }
 
 // ── Delete ──────────────────────────────────────────────────────────────────
-function confirmDelete(path: string, isDir: boolean) {
+async function confirmDelete(path: string, isDir: boolean) {
   const name = path.split('/').pop() ?? path
-  const msg = isDir
-    ? t('remoteRun.files.deleteConfirmDir', { name })
-    : t('remoteRun.files.deleteConfirmFile', { name })
-  if (window.confirm(msg)) emit('delete', path)
+  const ok = await showConfirm({
+    title: t('remoteRun.files.deleteTitle'),
+    message: isDir
+      ? t('remoteRun.files.deleteConfirmDir', { name })
+      : t('remoteRun.files.deleteConfirmFile', { name }),
+    confirmLabel: t('remoteRun.files.deleteConfirm'),
+    variant: 'destructive',
+  })
+  if (ok) emit('delete', path)
 }
 
 // ── Error notice ────────────────────────────────────────────────────────────

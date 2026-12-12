@@ -14,13 +14,13 @@ async function openFilesTab(page: Page) {
 }
 
 /** Sent commands captured by the fake connection. */
-async function sent(page: Page): Promise<{ action: string; path?: string; from?: string }[]> {
+async function sent(page: Page): Promise<{ action: string; path?: string; from?: string; to?: string }[]> {
   return page.evaluate(
     () =>
       (
         (
           window as unknown as {
-            __controllerFake?: { sent: { action: string; path?: string; from?: string }[] }
+            __controllerFake?: { sent: { action: string; path?: string; from?: string; to?: string }[] }
           }
         ).__controllerFake?.sent ?? []
       ),
@@ -157,7 +157,7 @@ test('rename: Pencil button sends fs_rename', async ({ page }) => {
   await renameInput.press('Enter')
 
   const cmds = await sent(page)
-  expect(cmds.some((c) => c.action === 'fs_rename' && c.from === 'README.md' && c.path === 'CONTRIBUTING.md')).toBe(true)
+  expect(cmds.some((c) => c.action === 'fs_rename' && c.from === 'README.md' && c.to === 'CONTRIBUTING.md')).toBe(true)
 })
 
 test('delete: Trash button sends fs_delete after confirm', async ({ page }) => {
@@ -165,12 +165,12 @@ test('delete: Trash button sends fs_delete after confirm', async ({ page }) => {
   await page.goto(RUN)
   await openFilesTab(page)
 
-  // Handle the browser confirm dialog
-  page.once('dialog', (dialog) => dialog.accept())
-
   const readmeRow = page.locator('[role="treeitem"][data-tree-path="README.md"]')
   await readmeRow.hover()
   await readmeRow.getByRole('button', { name: 'Delete README.md' }).click()
+
+  // ConfirmModal should appear — click the destructive confirm button
+  await page.getByRole('button', { name: 'Delete' }).last().click()
 
   const cmds = await sent(page)
   expect(cmds.some((c) => c.action === 'fs_delete' && c.path === 'README.md')).toBe(true)
@@ -181,11 +181,12 @@ test('delete: dismissed confirm sends no command', async ({ page }) => {
   await page.goto(RUN)
   await openFilesTab(page)
 
-  page.once('dialog', (dialog) => dialog.dismiss())
-
   const readmeRow = page.locator('[role="treeitem"][data-tree-path="README.md"]')
   await readmeRow.hover()
   await readmeRow.getByRole('button', { name: 'Delete README.md' }).click()
+
+  // ConfirmModal should appear — click Cancel to dismiss
+  await page.getByRole('button', { name: 'Cancel' }).click()
 
   const cmds = await sent(page)
   expect(cmds.some((c) => c.action === 'fs_delete')).toBe(false)
