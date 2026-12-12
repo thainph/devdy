@@ -4,9 +4,14 @@
 //! Security invariants (tighter than the desktop file-tree because the caller
 //! is not necessarily the owner of the machine):
 //!
-//! - The project root is canonicalized; every resolved target must start with
-//!   it, so `..` and symlink escapes are blocked.
-//! - `.git/` is off-limits: a mutation there could corrupt the repository.
+//! - The project root is canonicalized. A target's PARENT is canonicalized and
+//!   must stay inside it (so `..` and symlinked directories cannot escape);
+//!   the last component is never followed, so a delete / rename acts on a
+//!   symlink itself, not on what it points to.
+//! - `.git` is off-limits at any depth: a mutation there could corrupt the
+//!   repository. It is checked on the RESOLVED path relative to the root,
+//!   case-insensitively (`.GIT/hooks/x` on a case-insensitive volume, or a
+//!   `link -> .git` directory symlink, are refused too).
 //! - `client_msg_id` is honoured for all four operations: a re-send of a
 //!   delivered message gets the same ack without re-applying the operation.
 //! - Every accepted or rejected command writes one audit row.
@@ -37,61 +42,111 @@ fn project_root(project_path: &str) -> Result<PathBuf, &'static str> {
         .map_err(|_| ERR_NOT_FOUND)
 }
 
-/// Reject `..` components before touching the filesystem (lexical guard).
-fn has_parent_dir(p: &Path) -> bool {
-    p.components().any(|c| matches!(c, Component::ParentDir))
+/// Whether one path component names the repository directory. Compared like
+/// a case-insensitive volume would (APFS / HFS+ default), ignoring the
+/// zero-width code points HFS+ drops and trailing dots / spaces, as git's own
+/// `is_hfs_dotgit` / `is_ntfs_dotgit` checks do.
+fn is_dot_git(name: &std::ffi::OsStr) -> bool {
+    let Some(name) = name.to_str() else { return false };
+    let folded: String = name
+        .chars()
+        .filter(|c| !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2063}' | '\u{FEFF}'))
+        .collect();
+    folded.trim_end_matches(['.', ' ']).eq_ignore_ascii_case(".git")
 }
 
-/// True when `path` or any ancestor component is named `.git` (case-sensitive,
-/// as git itself uses).
-fn touches_dot_git(p: &Path) -> bool {
-    p.components().any(|c| match c {
-        Component::Normal(n) => n == ".git",
-        _ => false,
-    })
+/// `path` (inside `root`) has a `.git` component below `root`.
+fn under_dot_git(root: &Path, path: &Path) -> bool {
+    match path.strip_prefix(root) {
+        Ok(rel) => rel.components().any(|c| matches!(c, Component::Normal(n) if is_dot_git(n))),
+        Err(_) => true,
+    }
 }
 
-/// Canonicalize `root.join(rel)` and verify it stays inside `root`. `rel` must
-/// name an EXISTING path (canonicalize requires this). Returns the canonical path.
-fn confine_existing(root: &Path, rel: &str) -> Result<PathBuf, &'static str> {
-    if rel.is_empty() {
-        return Err(ERR_NOT_FOUND);
-    }
-    let rel_path = Path::new(rel);
-    if has_parent_dir(rel_path) || touches_dot_git(rel_path) {
-        return Err(ERR_OUTSIDE);
-    }
-    let canonical = root
-        .join(rel_path)
-        .canonicalize()
-        .map_err(|_| ERR_NOT_FOUND)?;
-    if !canonical.starts_with(root) {
-        return Err(ERR_OUTSIDE);
-    }
-    Ok(canonical)
-}
-
-/// Resolve `root.join(rel)` for a NEW path: the PARENT must exist and be inside
-/// `root`; the final component must not yet exist (unless the caller checks).
-/// `rel` is a relative path with an optional last name segment.
-fn confine_new(root: &Path, rel: &str) -> Result<PathBuf, &'static str> {
-    if rel.is_empty() {
+/// Resolve the project-relative `rel` WITHOUT following its last component:
+/// the parent is canonicalized and must exist inside `root`, the final name is
+/// appended as is. Refuses absolute paths, `..`, and `.git` anywhere — both
+/// as written and after resolution (a symlinked directory pointing into
+/// `.git`). Returns the path the operation must act on.
+fn resolve_entry(root: &Path, rel: &str) -> Result<PathBuf, &'static str> {
+    if rel.trim().is_empty() {
         return Err(ERR_OUTSIDE);
     }
     let rel_path = Path::new(rel);
-    if rel_path.is_absolute() || has_parent_dir(rel_path) || touches_dot_git(rel_path) {
+    let lexically_ok = rel_path.components().all(|c| match c {
+        Component::Normal(n) => !is_dot_git(n),
+        Component::CurDir => true,
+        _ => false, // `..`, `/`, a Windows prefix
+    });
+    if !lexically_ok {
         return Err(ERR_OUTSIDE);
     }
-    // The parent of the requested path must already exist and be inside root.
     let joined = root.join(rel_path);
+    let name = joined.file_name().ok_or(ERR_OUTSIDE)?.to_owned();
     let parent = joined.parent().ok_or(ERR_OUTSIDE)?;
-    let parent_canon = parent.canonicalize().map_err(|_| ERR_NOT_FOUND)?;
-    if !parent_canon.starts_with(root) {
+    let parent = parent.canonicalize().map_err(|_| ERR_NOT_FOUND)?;
+    if !parent.starts_with(root) {
         return Err(ERR_OUTSIDE);
     }
-    // Reconstruct target as canonical parent + final name.
-    let name = joined.file_name().ok_or(ERR_OUTSIDE)?;
-    Ok(parent_canon.join(name))
+    let target = parent.join(name);
+    if target == root || under_dot_git(root, &target) {
+        return Err(ERR_OUTSIDE);
+    }
+    Ok(target)
+}
+
+/// [`resolve_entry`] for a path that must already exist (as an entry — a
+/// dangling symlink counts).
+fn resolve_existing(root: &Path, rel: &str) -> Result<(PathBuf, std::fs::Metadata), &'static str> {
+    let target = resolve_entry(root, rel)?;
+    let meta = std::fs::symlink_metadata(&target).map_err(|_| ERR_NOT_FOUND)?;
+    Ok((target, meta))
+}
+
+/// `a` and `b` are the same directory entry spelled differently — a
+/// case-only rename on a case-insensitive volume (`readme.md` → `README.md`).
+#[cfg(unix)]
+fn same_entry_other_case(a: &Path, a_meta: &std::fs::Metadata, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(b_meta) = std::fs::symlink_metadata(b) else { return false };
+    let same_inode = a_meta.dev() == b_meta.dev() && a_meta.ino() == b_meta.ino();
+    let same_name = match (a.file_name().and_then(|n| n.to_str()), b.file_name().and_then(|n| n.to_str())) {
+        (Some(x), Some(y)) => x.to_lowercase() == y.to_lowercase(),
+        _ => false,
+    };
+    same_inode && same_name && a.parent() == b.parent()
+}
+
+#[cfg(not(unix))]
+fn same_entry_other_case(_: &Path, _: &std::fs::Metadata, _: &Path) -> bool {
+    false
+}
+
+/// Rename `src` to `dest`, refusing to replace an existing `dest` atomically
+/// where the platform can (macOS `RENAME_EXCL`); elsewhere the caller's
+/// existence check just before is the guard.
+fn rename_no_replace(src: &Path, dest: &Path, allow_existing: bool) -> Result<(), &'static str> {
+    #[cfg(target_os = "macos")]
+    if !allow_existing {
+        use std::os::unix::ffi::OsStrExt;
+        let from = std::ffi::CString::new(src.as_os_str().as_bytes()).map_err(|_| ERR_IO)?;
+        let to = std::ffi::CString::new(dest.as_os_str().as_bytes()).map_err(|_| ERR_IO)?;
+        // SAFETY: both are valid NUL-terminated paths that outlive the call.
+        let rc = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+        if rc == 0 {
+            return Ok(());
+        }
+        return Err(match std::io::Error::last_os_error().kind() {
+            std::io::ErrorKind::AlreadyExists => ERR_EXISTS,
+            std::io::ErrorKind::NotFound => ERR_NOT_FOUND,
+            _ => ERR_IO,
+        });
+    }
+    let _ = allow_existing;
+    std::fs::rename(src, dest).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => ERR_NOT_FOUND,
+        _ => ERR_IO,
+    })
 }
 
 // ── Project path lookup ──────────────────────────────────────────────────────
@@ -191,10 +246,11 @@ pub async fn handle_create_file(ctx: &HandlerCtx, cmd: &CmdPayload) {
 
 fn create_file_inner(project_path: &str, rel: &str) -> Result<(), &'static str> {
     let root = project_root(project_path)?;
-    let target = confine_new(&root, rel)?;
-    if target.exists() {
+    let target = resolve_entry(&root, rel)?;
+    if std::fs::symlink_metadata(&target).is_ok() {
         return Err(ERR_EXISTS);
     }
+    // `create_new` (O_EXCL) also refuses a symlink planted in between.
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -234,8 +290,8 @@ pub async fn handle_create_dir(ctx: &HandlerCtx, cmd: &CmdPayload) {
 
 fn create_dir_inner(project_path: &str, rel: &str) -> Result<(), &'static str> {
     let root = project_root(project_path)?;
-    let target = confine_new(&root, rel)?;
-    if target.exists() {
+    let target = resolve_entry(&root, rel)?;
+    if std::fs::symlink_metadata(&target).is_ok() {
         return Err(ERR_EXISTS);
     }
     std::fs::create_dir(&target).map_err(|e| {
@@ -280,16 +336,22 @@ pub async fn handle_rename(ctx: &HandlerCtx, cmd: &CmdPayload) {
 
 fn rename_inner(project_path: &str, from: &str, to: &str) -> Result<(), &'static str> {
     let root = project_root(project_path)?;
-    let src = confine_existing(&root, from)?;
-    // `to` is the new relative path; its parent must exist.
-    let dest = confine_new(&root, to)?;
+    // Both ends resolved without following their last component: a symlink
+    // is moved itself, and neither end may be (or lead into) `.git`.
+    let (src, src_meta) = resolve_existing(&root, from)?;
+    let dest = resolve_entry(&root, to)?;
     if dest == src {
         return Ok(()); // already at the target path
     }
-    if dest.exists() {
+    // A directory cannot move into itself.
+    if src_meta.is_dir() && dest.starts_with(&src) {
+        return Err(ERR_OUTSIDE);
+    }
+    let case_only = same_entry_other_case(&src, &src_meta, &dest);
+    if !case_only && std::fs::symlink_metadata(&dest).is_ok() {
         return Err(ERR_EXISTS);
     }
-    std::fs::rename(&src, &dest).map_err(|_| ERR_IO)
+    rename_no_replace(&src, &dest, case_only)
 }
 
 // ── fs_delete ────────────────────────────────────────────────────────────────
@@ -317,10 +379,9 @@ pub async fn handle_delete(ctx: &HandlerCtx, cmd: &CmdPayload) {
 
 fn delete_inner(project_path: &str, rel: &str) -> Result<(), &'static str> {
     let root = project_root(project_path)?;
-    let target = confine_existing(&root, rel)?;
-    if target == root {
-        return Err(ERR_OUTSIDE); // cannot delete the project root itself
-    }
+    // The entry itself (a symlink is trashed, never its target); `trash`
+    // likewise canonicalizes only the parent.
+    let (target, _) = resolve_existing(&root, rel)?;
     trash::delete(&target).map_err(|_| ERR_IO)
 }
 
@@ -514,12 +575,90 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn delete_symlink_escape_blocked() {
+    fn symlink_out_of_project_is_not_followed() {
         use std::os::unix::fs::symlink;
-        let t = Tree::new("del-sym");
+        let t = Tree::new("sym-out");
         symlink(t.base.join("outside"), t.base.join("root/escape")).unwrap();
-        // The symlink points outside; `confine_existing` canonicalizes and checks.
-        assert_eq!(delete_inner(&t.root_str(), "escape"), Err(ERR_OUTSIDE));
+        // Through the link: the parent resolves outside the project.
+        assert_eq!(create_file_inner(&t.root_str(), "escape/evil.txt"), Err(ERR_OUTSIDE));
+        assert_eq!(rename_inner(&t.root_str(), "src/main.rs", "escape/main.rs"), Err(ERR_OUTSIDE));
+        // The link itself is the entry a delete / rename acts on.
+        let root = project_root(&t.root_str()).unwrap();
+        let (entry, meta) = resolve_existing(&root, "escape").unwrap();
+        assert!(meta.file_type().is_symlink());
+        assert_eq!(entry, root.join("escape"));
+        rename_inner(&t.root_str(), "escape", "moved").unwrap();
+        assert!(fs::symlink_metadata(t.base.join("root/moved")).unwrap().file_type().is_symlink());
+        assert!(t.base.join("outside").is_dir(), "the target directory is untouched");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rename_of_a_file_symlink_moves_the_link() {
+        use std::os::unix::fs::symlink;
+        let t = Tree::new("sym-file");
+        symlink(t.base.join("root/src/main.rs"), t.base.join("root/alias")).unwrap();
+        rename_inner(&t.root_str(), "alias", "alias2").unwrap();
+        assert!(fs::symlink_metadata(t.base.join("root/alias2")).unwrap().file_type().is_symlink());
+        assert!(t.base.join("root/src/main.rs").is_file());
+        // A dangling link is still an entry.
+        symlink(t.base.join("root/nowhere"), t.base.join("root/dangling")).unwrap();
+        rename_inner(&t.root_str(), "dangling", "dangling2").unwrap();
+    }
+
+    #[test]
+    fn dot_git_in_any_case_or_disguise_is_blocked() {
+        let t = Tree::new("git-case");
+        fs::create_dir_all(t.base.join("root/.git/hooks")).unwrap();
+        let r = t.root_str();
+        for bad in [".GIT/hooks/x", ".Git/config", "src/.gIt/x", ".git./x", ".git /x", ".g\u{200C}it/x"] {
+            assert_eq!(create_file_inner(&r, bad), Err(ERR_OUTSIDE), "{bad}");
+        }
+        assert_eq!(create_dir_inner(&r, ".GIT"), Err(ERR_OUTSIDE));
+        assert_eq!(delete_inner(&r, ".Git"), Err(ERR_OUTSIDE));
+        assert_eq!(delete_inner(&r, ".GIT/hooks"), Err(ERR_OUTSIDE));
+        assert_eq!(rename_inner(&r, "src/main.rs", ".GIT/hooks/pre-commit"), Err(ERR_OUTSIDE));
+        assert_eq!(rename_inner(&r, ".GIT", "notgit"), Err(ERR_OUTSIDE));
+        assert!(t.base.join("root/.git/hooks").is_dir());
+        assert!(!t.base.join("root/.git/hooks/pre-commit").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_into_dot_git_is_blocked() {
+        use std::os::unix::fs::symlink;
+        let t = Tree::new("git-link");
+        fs::create_dir_all(t.base.join("root/.git/hooks")).unwrap();
+        symlink(t.base.join("root/.git"), t.base.join("root/link")).unwrap();
+        let r = t.root_str();
+        assert_eq!(create_file_inner(&r, "link/hooks/pre-commit"), Err(ERR_OUTSIDE));
+        assert_eq!(create_dir_inner(&r, "link/x"), Err(ERR_OUTSIDE));
+        assert_eq!(rename_inner(&r, "src/main.rs", "link/hooks/pre-commit"), Err(ERR_OUTSIDE));
+        assert_eq!(rename_inner(&r, "link/hooks", "hooks"), Err(ERR_OUTSIDE));
+        assert_eq!(delete_inner(&r, "link/hooks"), Err(ERR_OUTSIDE));
+        assert!(!t.base.join("root/.git/hooks/pre-commit").exists());
+        // The link itself is an ordinary entry: moving it leaves `.git` alone.
+        rename_inner(&r, "link", "link2").unwrap();
+        assert!(t.base.join("root/.git/hooks").is_dir());
+    }
+
+    #[test]
+    fn rename_directory_into_itself_blocked() {
+        let t = Tree::new("mv-self");
+        assert_eq!(rename_inner(&t.root_str(), "src", "src/inner"), Err(ERR_OUTSIDE));
+    }
+
+    #[test]
+    fn case_only_rename() {
+        let t = Tree::new("mv-case");
+        let case_insensitive = t.base.join("root/SRC/MAIN.RS").exists();
+        let result = rename_inner(&t.root_str(), "src/main.rs", "src/Main.rs");
+        assert_eq!(result, Ok(()));
+        let names: Vec<String> = fs::read_dir(t.base.join("root/src"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["Main.rs".to_string()], "case-insensitive volume: {case_insensitive}");
     }
 
     /// The command frames the web builds (`fsRenameCmd` etc. in
