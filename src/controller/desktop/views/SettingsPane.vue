@@ -16,7 +16,6 @@ import {
 import { Button } from '@/components/ui'
 import { useConfirm } from '@/composables/useConfirm'
 import { relayHost, shortFingerprint } from '@/lib/controllerConnectionInfo'
-import FocusSettingsView from '../../components/FocusSettingsView.vue'
 import PushSettingsView from '../../components/PushSettingsView.vue'
 import { LAYOUT_CHOICE_KEY, type LayoutChoice } from '../../layoutPreference'
 import { hostHas } from '../../protocol'
@@ -30,6 +29,7 @@ import WebBackupSection from './settings/WebBackupSection.vue'
 import WebClaudeAccountsSection from './settings/WebClaudeAccountsSection.vue'
 import WebDevicesList from './settings/WebDevicesList.vue'
 import WebEngineSection from './settings/WebEngineSection.vue'
+import WebFocusSection from './settings/WebFocusSection.vue'
 import WebGeneralSettings from './settings/WebGeneralSettings.vue'
 import WebInboxSection from './settings/WebInboxSection.vue'
 import WebPromptSettings from './settings/WebPromptSettings.vue'
@@ -139,9 +139,9 @@ const LAYOUT_OPTIONS: { value: LayoutChoice; labelKey: string; descKey: string }
     </header>
 
     <div class="flex min-h-0 flex-1">
-      <!-- Section nav: same style as desktop (bg-accent active, h-3.5 icon, px-2.5 py-2 rows) -->
+      <!-- Section nav: same style as desktop (w-48, bg-accent active, h-3.5 icon, px-2.5 py-2 rows) -->
       <nav
-        class="flex w-[220px] shrink-0 flex-col overflow-y-auto border-r border-border/50 p-3"
+        class="flex w-48 shrink-0 flex-col overflow-y-auto border-r border-border/60 p-3"
         :aria-label="t('nav.settings')"
       >
         <button
@@ -167,32 +167,36 @@ const LAYOUT_OPTIONS: { value: LayoutChoice; labelKey: string; descKey: string }
         </button>
       </nav>
 
-      <!-- Active section panel: max-w-lg matches the desktop settings panel -->
-      <div class="min-w-0 flex-1 overflow-auto">
-        <div class="mx-auto flex h-full w-full max-w-lg flex-col">
+      <!-- Active section panel: @container/panel for child @[size]/panel: queries;
+           content left-aligned in max-w-* (no mx-auto), matching the desktop. -->
+      <div class="@container/panel min-w-0 flex-1 overflow-auto">
 
-          <!-- General: appearance mode + language -->
-          <div v-if="section === 'general'" class="p-6">
+        <!-- General: appearance mode + language -->
+        <div v-if="section === 'general'" class="p-6">
+          <div class="max-w-lg">
             <WebGeneralSettings />
           </div>
+        </div>
 
-          <!-- Focus / Working hours & reminders -->
-          <FocusSettingsView
-            v-else-if="section === 'focus'"
-            class="h-full"
-            :settings="dataStore.state.settings"
-            :failed="dataStore.state.failed.settings"
-            :busy="dataBusy"
-            :error="dataStore.state.error"
-            :save="dataStore.saveSettings"
-            @load="dataStore.loadSettings()"
-            @back="picked = 'general'"
-            @clear-error="dataStore.clearError()"
-          />
+        <!-- Focus / Working hours & reminders — card layout matching the desktop -->
+        <div v-else-if="section === 'focus'" class="p-6">
+          <div class="max-w-lg">
+            <WebFocusSection
+              :settings="dataStore.state.settings"
+              :failed="dataStore.state.failed.settings"
+              :busy="dataBusy"
+              :error="dataStore.state.error"
+              :save="dataStore.saveSettings"
+              @load="dataStore.loadSettings()"
+              @clear-error="dataStore.clearError()"
+            />
+          </div>
+        </div>
 
-          <!-- Mirror sections: account lists + engine settings -->
-          <!-- GitHub accounts -->
-          <div v-else-if="section === 'github'" class="p-6">
+        <!-- Mirror sections: account lists + engine settings -->
+        <!-- GitHub accounts -->
+        <div v-else-if="section === 'github'" class="p-6">
+          <div class="max-w-lg">
             <WebAccountsSection
               v-if="hasMirror"
               :icon="Github"
@@ -205,9 +209,11 @@ const LAYOUT_OPTIONS: { value: LayoutChoice; labelKey: string; descKey: string }
               <p class="leading-relaxed text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
             </div>
           </div>
+        </div>
 
-          <!-- GitLab accounts -->
-          <div v-else-if="section === 'gitlab'" class="p-6">
+        <!-- GitLab accounts -->
+        <div v-else-if="section === 'gitlab'" class="p-6">
+          <div class="max-w-lg">
             <WebAccountsSection
               v-if="hasMirror"
               :icon="Gitlab"
@@ -220,9 +226,11 @@ const LAYOUT_OPTIONS: { value: LayoutChoice; labelKey: string; descKey: string }
               <p class="leading-relaxed text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
             </div>
           </div>
+        </div>
 
-          <!-- AWS accounts -->
-          <div v-else-if="section === 'aws'" class="p-6">
+        <!-- AWS accounts -->
+        <div v-else-if="section === 'aws'" class="p-6">
+          <div class="max-w-lg">
             <WebAccountsSection
               v-if="hasMirror"
               :icon="Cloud"
@@ -235,9 +243,11 @@ const LAYOUT_OPTIONS: { value: LayoutChoice; labelKey: string; descKey: string }
               <p class="leading-relaxed text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
             </div>
           </div>
+        </div>
 
-          <!-- Azure accounts -->
-          <div v-else-if="section === 'azure'" class="p-6">
+        <!-- Azure accounts -->
+        <div v-else-if="section === 'azure'" class="p-6">
+          <div class="max-w-lg">
             <WebAccountsSection
               v-if="hasMirror"
               :icon="CloudCog"
@@ -250,27 +260,41 @@ const LAYOUT_OPTIONS: { value: LayoutChoice; labelKey: string; descKey: string }
               <p class="leading-relaxed text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
             </div>
           </div>
+        </div>
 
-          <!-- Claude accounts + auto-balance -->
-          <div v-else-if="section === 'claude'" class="p-6">
+        <!-- Claude accounts + auto-balance -->
+        <div v-else-if="section === 'claude'" class="p-6">
+          <div class="max-w-lg">
             <WebClaudeAccountsSection v-if="hasMirror" :source="mirror" />
             <div v-else class="flex items-start gap-3 rounded-xl border border-border bg-card p-4 text-sm">
               <Lock class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="1.5" />
               <p class="leading-relaxed text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
             </div>
           </div>
+        </div>
 
-          <!-- Engine: defaults editable on web; paths desktop-only -->
-          <div v-else-if="section === 'engine'" class="p-6">
+        <!-- Engine: defaults editable on web; CLI paths desktop-only -->
+        <div v-else-if="section === 'engine'" class="p-6">
+          <div class="max-w-lg">
             <WebEngineSection v-if="hasMirror" :source="mirror" />
             <div v-else class="flex items-start gap-3 rounded-xl border border-border bg-card p-4 text-sm">
               <Lock class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="1.5" />
               <p class="leading-relaxed text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
             </div>
           </div>
+        </div>
 
-          <!-- Google accounts -->
-          <div v-else-if="section === 'google'" class="p-6">
+        <!-- AI & Models -->
+        <div v-else-if="section === 'ai'" class="p-6">
+          <div class="max-w-lg">
+            <WebAiSettings v-if="hasApp" :source="app" />
+            <p v-else class="text-meta text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
+          </div>
+        </div>
+
+        <!-- Google accounts -->
+        <div v-else-if="section === 'google'" class="p-6">
+          <div class="max-w-lg">
             <WebAccountsSection
               v-if="hasMirror"
               :icon="HardDrive"
@@ -283,74 +307,83 @@ const LAYOUT_OPTIONS: { value: LayoutChoice; labelKey: string; descKey: string }
               <p class="leading-relaxed text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
             </div>
           </div>
+        </div>
 
-          <!-- Backup: a desktop file export / import, nothing mirrored -->
-          <div v-else-if="section === 'backup'" class="p-6">
+        <!-- Usage & Budget -->
+        <div v-else-if="section === 'usage'" class="p-6">
+          <div class="max-w-lg">
+            <WebUsageSettings v-if="hasApp" :source="app" />
+            <p v-else class="text-meta text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
+          </div>
+        </div>
+
+        <!-- Devices: relay info, disconnect, push notifications, registered devices
+             (max-w-3xl matches the desktop DevicesSettings width) -->
+        <div v-else-if="section === 'devices'" class="p-6">
+          <div class="max-w-3xl space-y-4">
+            <dl class="divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-card text-sm">
+              <div class="flex items-center gap-3 px-3 py-2.5">
+                <dt class="flex-1 text-muted-foreground">{{ t('remoteDesktop.settings.relay') }}</dt>
+                <dd class="font-mono text-meta">{{ link ? relayHost(link.relay_url) : '—' }}</dd>
+              </div>
+              <div class="flex items-center gap-3 px-3 py-2.5">
+                <dt class="flex-1 text-muted-foreground">{{ t('remoteDesktop.settings.host') }}</dt>
+                <dd class="font-mono text-meta">{{ fingerprint ? shortFingerprint(fingerprint) : '—' }}</dd>
+              </div>
+            </dl>
+            <Button variant="outline" class="self-start text-destructive" data-disconnect @click="disconnect">
+              <LogOut class="h-4 w-4" :stroke-width="1.75" />
+              {{ t('controller.session.disconnect') }}
+            </Button>
+            <!-- Push notifications for this browser -->
+            <PushSettingsView v-if="hasPush" :push="pushStore" />
+            <!-- Registered push devices (read-only list) -->
+            <WebDevicesList v-if="app.available.value" class="!px-0" :source="app" />
+          </div>
+        </div>
+
+        <!-- Backup: a desktop file export / import — nothing mirrored, just a note
+             (max-w-3xl matches the desktop SettingsBackup width) -->
+        <div v-else-if="section === 'backup'" class="p-6">
+          <div class="max-w-3xl">
             <WebBackupSection />
           </div>
+        </div>
 
-          <!-- Inbox summary -->
-          <div v-else-if="section === 'inbox'" class="p-6">
+        <!-- Inbox summary -->
+        <div v-else-if="section === 'inbox'" class="p-6">
+          <div class="max-w-lg">
             <WebInboxSection v-if="hasMirror" :source="mirror" />
             <div v-else class="flex items-start gap-3 rounded-xl border border-border bg-card p-4 text-sm">
               <Lock class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="1.5" />
               <p class="leading-relaxed text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
             </div>
           </div>
+        </div>
 
-          <!-- Slack customers summary -->
-          <div v-else-if="section === 'slackCustomers'" class="p-6">
+        <!-- Slack customers summary
+             (max-w-2xl matches the desktop SlackCustomersSettings width) -->
+        <div v-else-if="section === 'slackCustomers'" class="p-6">
+          <div class="max-w-2xl">
             <WebSlackCustomersSection v-if="hasMirror" :source="mirror" />
             <div v-else class="flex items-start gap-3 rounded-xl border border-border bg-card p-4 text-sm">
               <Lock class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="1.5" />
               <p class="leading-relaxed text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
             </div>
           </div>
+        </div>
 
-          <!-- AI & Models -->
-          <div v-else-if="section === 'ai'" class="p-6">
-            <WebAiSettings v-if="hasApp" :source="app" />
-            <p v-else class="text-meta text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
-          </div>
-
-          <!-- Usage & Budget -->
-          <div v-else-if="section === 'usage'" class="p-6">
-            <WebUsageSettings v-if="hasApp" :source="app" />
-            <p v-else class="text-meta text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
-          </div>
-
-          <!-- Devices: relay info, disconnect, push notifications, registered devices -->
-          <div v-else-if="section === 'devices'" class="flex flex-col">
-            <div class="flex flex-col gap-4 p-6">
-              <dl class="divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-card text-sm">
-                <div class="flex items-center gap-3 px-3 py-2.5">
-                  <dt class="flex-1 text-muted-foreground">{{ t('remoteDesktop.settings.relay') }}</dt>
-                  <dd class="font-mono text-meta">{{ link ? relayHost(link.relay_url) : '—' }}</dd>
-                </div>
-                <div class="flex items-center gap-3 px-3 py-2.5">
-                  <dt class="flex-1 text-muted-foreground">{{ t('remoteDesktop.settings.host') }}</dt>
-                  <dd class="font-mono text-meta">{{ fingerprint ? shortFingerprint(fingerprint) : '—' }}</dd>
-                </div>
-              </dl>
-              <Button variant="outline" class="self-start text-destructive" data-disconnect @click="disconnect">
-                <LogOut class="h-4 w-4" :stroke-width="1.75" />
-                {{ t('controller.session.disconnect') }}
-              </Button>
-            </div>
-            <!-- Push notifications for this browser (phone-style, kept as-is) -->
-            <PushSettingsView v-if="hasPush" :push="pushStore" />
-            <!-- Registered push devices (read-only list) -->
-            <WebDevicesList v-if="app.available.value" class="!px-0" :source="app" />
-          </div>
-
-          <!-- Prompt Templates -->
-          <div v-else-if="section === 'prompts'" class="p-6">
+        <!-- Prompt Templates -->
+        <div v-else-if="section === 'prompts'" class="p-6">
+          <div class="max-w-lg">
             <WebPromptSettings v-if="hasApp" :source="app" />
             <p v-else class="text-meta text-muted-foreground">{{ t('remoteDesktop.settings.sectionOnDesktop') }}</p>
           </div>
+        </div>
 
-          <!-- Layout picker (web-only section) -->
-          <div v-else-if="section === 'layout'" class="flex flex-col gap-3 p-6">
+        <!-- Layout picker (web-only section) -->
+        <div v-else-if="section === 'layout'" class="p-6">
+          <div class="max-w-lg">
             <fieldset
               class="divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-card text-sm"
             >
@@ -375,8 +408,8 @@ const LAYOUT_OPTIONS: { value: LayoutChoice; labelKey: string; descKey: string }
               </label>
             </fieldset>
           </div>
-
         </div>
+
       </div>
     </div>
   </section>
