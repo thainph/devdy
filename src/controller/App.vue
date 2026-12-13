@@ -1088,21 +1088,38 @@ function onTab(next: ControllerTab): void {
 }
 
 // ── tab header ──────────────────────────────────────────────────────────────
-// One header for every tab: title and connection state. The lists show every
-// project at once, so no header picks one. A Setting screen adds Back to its
+// One header for every tab: the tab's label as its title, then its actions on
+// the right ("+" for something new, refresh). The lists show every project at
+// once, so no header picks one. A Setting screen adds Back to its
 // menu; a Project screen Back one level and its project's name ("Sessions · devdy").
 const TAB_TITLES: Record<ControllerTab, string> = {
   inbox: 'controller.inbox.title',
   project: 'projects.title',
-  pr: 'controller.prs.title',
+  pr: 'controller.tabs.pr',
   todo: 'controller.todo.title',
   note: 'controller.notes.title',
-  radar: 'controller.radar.title',
-  mentions: 'controller.mentions.title',
+  radar: 'controller.tabs.radar',
+  mentions: 'controller.tabs.mentions',
   slack: 'controller.slack.title',
   processes: 'controllerC3C5.processes.title',
   settings: 'controller.projectToggles.title',
 }
+/** The tab header's refresh (spinning, and disabled, while one is in flight). */
+const headerRefresh = computed<{ label: string; busy: boolean; run: () => void } | null>(() => {
+  switch (tab.value) {
+    case 'pr':
+      return { label: t('controller.prs.refresh'), busy: prs.state.refreshing, run: () => prs.refresh() }
+    case 'mentions':
+      return { label: t('controller.mentions.refresh'), busy: mentions.state.refreshing, run: () => mentions.refresh() }
+    case 'radar':
+      return { label: t('controller.radar.refresh'), busy: radarLoading.value, run: loadRadar }
+    case 'processes':
+      return { label: t('controllerC3C5.processes.refresh'), busy: processesRefreshing.value, run: loadProcesses }
+    default:
+      return null
+  }
+})
+
 const SETTINGS_TITLES: Record<SettingsPage, string> = {
   theme: 'controller.theme.title',
   language: 'settings.language',
@@ -1204,9 +1221,21 @@ const killingPids = ref<Set<number>>(new Set())
 const killError = ref<string | null>(null)
 const cleaningUp = ref(false)
 
+// A list request in flight: the header's refresh spins and waits.
+const processesRefreshing = ref(false)
 function loadProcesses(): void {
-  conn.value?.sendCommand(listProcessesCmd())
+  if (processesRefreshing.value) return
+  processesRefreshing.value = true
+  const sent = conn.value?.sendCommand(listProcessesCmd(), () => {
+    processesRefreshing.value = false
+  })
+  if (!sent) processesRefreshing.value = false
 }
+// The list itself also ends it (it may land before the ack).
+watch(
+  () => store.state.processList,
+  () => (processesRefreshing.value = false),
+)
 
 /** A refused stop / cleanup, worded for the banner (never a raw code). */
 function procError(action: 'kill' | 'killPid' | 'cleanup', reason: string | null | undefined): string {
@@ -1779,16 +1808,27 @@ watch(shellShown, (shown) => {
         <Plus class="h-5 w-5" :stroke-width="2" />
       </HeaderButton>
       <HeaderButton
-        v-if="tab === 'pr' || tab === 'mentions'"
-        :label="t(tab === 'pr' ? 'controller.prs.refresh' : 'controller.mentions.refresh')"
-        :disabled="tab === 'pr' ? prs.state.refreshing : mentions.state.refreshing"
-        @click="tab === 'pr' ? prs.refresh() : mentions.refresh()"
+        v-if="tab === 'inbox'"
+        :label="t('controller.browser.newSession')"
+        :disabled="status !== 'connected' || !store.state.projectList.length"
+        @click="openNewSessionPicker"
       >
-        <RefreshCw
-          class="h-4 w-4"
-          :class="(tab === 'pr' ? prs.state.refreshing : mentions.state.refreshing) && 'animate-spin'"
-          :stroke-width="2"
-        />
+        <Plus class="h-5 w-5" :stroke-width="2" />
+      </HeaderButton>
+      <HeaderButton
+        v-if="(tab === 'todo' || tab === 'note') && hasData"
+        :label="t(tab === 'todo' ? 'controller.todo.add' : 'controller.notes.add')"
+        @click="openCreatePicker(tab === 'todo' ? 'todo' : 'note')"
+      >
+        <Plus class="h-5 w-5" :stroke-width="2" />
+      </HeaderButton>
+      <HeaderButton
+        v-if="headerRefresh"
+        :label="headerRefresh.label"
+        :disabled="headerRefresh.busy"
+        @click="headerRefresh.run()"
+      >
+        <RefreshCw class="h-4 w-4" :class="headerRefresh.busy && 'animate-spin'" :stroke-width="2" />
       </HeaderButton>
     </ControllerHeader>
     <div ref="shellBody" class="relative flex-1 min-h-0">
@@ -1805,7 +1845,6 @@ watch(shellShown, (shown) => {
         :attention-run-ids="attentionRunIds"
         :error="data.state.error"
         @open="openRun"
-        @new-session="openNewSessionPicker"
         @clear-error="data.clearError()"
       >
         <template v-if="quota.hasData.value" #quota>
@@ -1908,7 +1947,6 @@ watch(shellShown, (shown) => {
         :failed="data.state.failed.todos"
         :tick-request="todoTick"
         @open="openTodoDetail"
-        @create="openCreatePicker('todo')"
         @tick-taken="todoTick = null"
         @toggle="data.toggleTodo"
         @complete="data.completeTodo"
@@ -1924,7 +1962,6 @@ watch(shellShown, (shown) => {
         :failed="data.state.failed.notes"
         @filter="(q) => data.loadNotes(null, q)"
         @open="openNoteDetail"
-        @new="openCreatePicker('note')"
         @clear-error="data.clearError()"
       />
       <ProcessesView
@@ -1937,7 +1974,6 @@ watch(shellShown, (shown) => {
         :killing-pids="killingPids"
         :kill-error="killError"
         :cleaning-up="cleaningUp"
-        @refresh="loadProcesses()"
         @kill="killProcess"
         @kill-pid="killPid"
         :can-manage="hasProcessesV2"
@@ -1954,7 +1990,6 @@ watch(shellShown, (shown) => {
         :projects="store.state.projectList"
         :done-rules="store.state.radarDoneRules"
         :thresholds="store.state.radarThresholds"
-        @refresh="loadRadar"
         @retry="loadRadar"
         @create-todo="radarCreateTodo"
       />

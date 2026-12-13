@@ -141,7 +141,6 @@
   "browser": {
     "backToRuns": "Tất cả run",
     "openRun": "Mở run",
-    "loading": "Đang tải danh sách run…",
     "refresh": "Tải lại",
     "pendingElsewhere": "{count} run đang chờ bạn duyệt",
     "ungrouped": "Khác",
@@ -505,7 +504,6 @@
     }
   },
   "mentions": {
-    "title": "Mention GitHub",
     "searchPlaceholder": "Tìm mention",
     "clearSearch": "Xoá tìm kiếm",
     "refresh": "Lấy từ GitHub",
@@ -536,6 +534,9 @@
     }
   },
   "slack": {
+    "searchPlaceholder": "Tìm thread theo tiêu đề hoặc kênh",
+    "clearSearch": "Xoá tìm kiếm",
+    "noResults": "Không có thread nào khớp.",
     "title": "Slack",
     "empty": "Không có Slack thread nào.",
     "refresh": "Làm mới thread",
@@ -615,7 +616,6 @@
     }
   },
   "prs": {
-    "title": "Review PR",
     "searchPlaceholder": "Tìm PR (số, repo, tiêu đề, tác giả)",
     "clearSearch": "Xoá tìm kiếm",
     "refresh": "Lấy lại từ GitHub",
@@ -666,7 +666,7 @@
     "failed": "Đổi engine thất bại — thử lại."
   },
   "radar": {
-    "title": "Delivery Radar",
+    "modeLabel": "Chế độ xem",
     "loading": "Đang tải radar…",
     "empty": "Không tìm thấy milestone nào.",
     "emptyBody": "Thêm milestone vào project GitHub / GitLab để xem tình trạng tiến độ ở đây.",

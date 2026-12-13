@@ -253,3 +253,58 @@ test('Radar: projects group the milestones and the issues; no by-person switch',
   await groupHeader(page, 'issue:project:proj-demo').click()
   await expect(page.getByText('Replace JWT with session tokens')).toBeHidden()
 })
+
+test('"+" sits in the header on every list that has one; no floating button', async ({ page }) => {
+  await open(page)
+  await expect(header(page).getByRole('button', { name: 'New session' })).toBeVisible()
+  await expect(page.locator('main').getByRole('button', { name: 'New session' })).toHaveCount(0)
+  for (const [tab, label] of [['Todo', 'New todo'], ['Notes', 'New note']] as const) {
+    await page.getByRole('tab', { name: tab }).click()
+    await expect(header(page).getByRole('button', { name: label })).toBeVisible()
+    await expect(page.getByRole('button', { name: label })).toHaveCount(1)
+  }
+  // Inbox "+": the project picker, then a new session draft.
+  await page.getByRole('tab', { name: 'Inbox' }).click()
+  await header(page).getByRole('button', { name: 'New session' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: /website/ }).click()
+  await expect(page.getByRole('tablist')).toHaveCount(0)
+})
+
+test('Radar and Processes refresh from the header; the titles are the tab labels', async ({ page }) => {
+  await open(page)
+  await page.getByRole('tab', { name: 'Radar' }).click()
+  await expect(header(page)).toHaveText(/^Radar/)
+  const radarRefresh = header(page).getByRole('button', { name: 'Refresh' })
+  await expect(radarRefresh).toBeEnabled()
+  const before = (await sentActions(page)).filter((a) => a === 'radar_list').length
+  await radarRefresh.click()
+  await expect.poll(async () => (await sentActions(page)).filter((a) => a === 'radar_list').length).toBe(before + 1)
+  await expect(radarRefresh).toBeEnabled()
+  // The mode switch is the shared segmented control.
+  await expect(page.locator('.ui-segmented').getByRole('button', { name: 'Issue' })).toBeVisible()
+
+  await page.getByRole('tab', { name: 'Processes' }).click()
+  await expect(page.locator('main').getByRole('button', { name: 'Refresh' })).toHaveCount(0)
+  const procRefresh = header(page).getByRole('button', { name: 'Refresh' })
+  await procRefresh.click()
+  await expect.poll(async () => (await sentActions(page)).filter((a) => a === 'list_processes').length).toBeGreaterThan(1)
+  await expect(procRefresh).toBeEnabled()
+
+  await page.getByRole('tab', { name: 'PRs' }).click()
+  await expect(header(page)).toHaveText(/^PRs/)
+  await page.getByRole('tab', { name: 'Mentions' }).click()
+  await expect(header(page)).toHaveText(/^Mentions/)
+})
+
+test('Slack search narrows the threads by title or channel', async ({ page }) => {
+  await open(page)
+  await page.getByRole('tab', { name: 'Slack' }).click()
+  await expect(page.getByText('Orders API timeout')).toBeVisible()
+  await page.getByRole('searchbox').fill('holiday')
+  await expect(page.getByText('Holiday schedule')).toBeVisible()
+  await expect(page.getByText('Orders API timeout')).toHaveCount(0)
+  await page.getByRole('searchbox').fill('eng-incidents')
+  await expect(page.locator('[data-group]')).toHaveCount(2)
+  await page.getByRole('searchbox').fill('nothing like this')
+  await expect(page.getByText('No thread matches that.')).toBeVisible()
+})

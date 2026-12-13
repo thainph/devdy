@@ -2,7 +2,6 @@
   "processes": {
     "title": "Tiến trình",
     "empty": "Không có tiến trình nền nào đang chạy.",
-    "loading": "Đang tải…",
     "refresh": "Làm mới",
     "pid": "PID {pid}",
     "state": {

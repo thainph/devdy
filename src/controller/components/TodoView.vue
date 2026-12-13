@@ -4,8 +4,8 @@
  * Today (overdue first, then due today) · Next (later or no due date) · Done,
  * with counts and kept on this device by the parent; a search; and a circle
  * that ticks a todo done. Tapping a row asks the parent to open its read-only
- * detail; the floating + asks the parent for a new todo (it picks the project
- * first). Every project at once, one collapsible group per project (overdue
+ * detail; a new todo starts from the tab header's "+" (App asks for its
+ * project first). Every project at once, one collapsible group per project (overdue
  * count in its pill), the todos of no project last; collapsed groups are kept
  * on this device.
  *
@@ -39,7 +39,6 @@ import ControllerErrorBanner from './ControllerErrorBanner.vue'
 import ProjectGroupSection from './ProjectGroupSection.vue'
 import { useCollapsedGroups } from '../composables/useCollapsedGroups'
 import CountFilter, { type CountFilterOption } from './CountFilter.vue'
-import FabButton from './FabButton.vue'
 import GlobalToast from './GlobalToast.vue'
 import ListState from './ListState.vue'
 import SearchField from './SearchField.vue'
@@ -65,8 +64,6 @@ const emit = defineEmits<{
   refresh: []
   /** Open this todo's detail. */
   open: [todo: TodoInfo]
-  /** Open the editor on a new todo. */
-  create: []
   /** `tickRequest` was taken. */
   'tick-taken': []
   'clear-error': []
@@ -120,10 +117,6 @@ function tickOpen(todo: TodoInfo): void {
 function openTodo(todo: TodoInfo): void {
   doneQueue.flush()
   emit('open', todo)
-}
-function createTodo(): void {
-  doneQueue.flush()
-  emit('create')
 }
 
 // "Mark done" from the detail: the same undoable tick, here on the list.
@@ -217,7 +210,7 @@ const emptyText = computed(() => {
       :clear-label="t('controller.todo.clearSearch')"
     />
 
-    <main class="flex-1 min-h-0 overflow-auto px-3 pt-1 pb-24">
+    <main class="flex-1 min-h-0 overflow-auto px-3 pt-1 pb-6">
       <ListState
         :failed="todos === null && failed"
         :loading="todos === null"
@@ -299,18 +292,13 @@ const emptyText = computed(() => {
       </ListState>
     </main>
 
-    <!-- The toast floats over the list itself; the FAB steps aside meanwhile. -->
+    <!-- The toast floats over the list itself. -->
     <GlobalToast
       :notice="doneToast"
       :action-label="t('controller.todo.undo')"
       persistent
       @action="doneQueue.undo()"
       @clear="doneQueue.flush()"
-    />
-    <FabButton
-      v-if="!pendingDone"
-      :label="t('controller.todo.add')"
-      @click="createTodo"
     />
   </div>
 </template>

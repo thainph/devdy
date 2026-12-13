@@ -8,17 +8,18 @@
  * each project's issues, its pill counting the overdue ones, a status-chip row
  * filtering them.  Tapping an issue opens a bottom sheet with deadline,
  * project, milestone, board status, assignee, updated, sub-issue progress and
- * three actions.
+ * three actions. Refresh sits in the tab header (App); the "updated" line sits
+ * under the mode switch (and the chips), like the PR and Mentions screens.
  *
  * Uses deliveryRadar.ts functions via radarPhone.ts; no reimplementation.
  */
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  RefreshCw, Loader2, ChevronDown, ChevronRight, ExternalLink, Copy, Check, Plus,
+  Loader2, ChevronDown, ChevronRight, ExternalLink, Copy, Check, Plus,
 } from 'lucide-vue-next'
-import { Button } from '@/components/ui'
 import { groupByProject } from '@/lib/remoteProjectGroups'
+import CountFilter, { type CountFilterOption } from './CountFilter.vue'
 import ListState from './ListState.vue'
 import ProjectGroupSection from './ProjectGroupSection.vue'
 import { useCollapsedGroups } from '../composables/useCollapsedGroups'
@@ -51,7 +52,6 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  refresh: []
   retry: []
   'create-todo': [payload: { text: string; sourceUrl?: string; projectId: string }]
 }>()
@@ -72,6 +72,14 @@ function savePref(key: string, v: string): void {
 const viewMode = ref<ViewMode>(loadPref('radar.viewMode', 'milestone'))
 
 watch(viewMode, (v) => savePref('radar.viewMode', v))
+
+const modeOptions = computed<CountFilterOption<ViewMode>[]>(() =>
+  (['milestone', 'issue'] as const).map((value) => ({
+    value,
+    label: t(`controller.radar.mode.${value}`),
+    count: null,
+  })),
+)
 
 // ── Classification ───────────────────────────────────────────────────────────
 
@@ -226,42 +234,37 @@ function healthClass(h: string): string {
 <template>
   <div class="flex h-full min-h-0 flex-col text-foreground">
 
-    <!-- Toolbar -->
-    <div class="flex shrink-0 items-center gap-2 border-b border-border/40 px-3 py-1.5 text-meta text-muted-foreground">
-      <span class="flex-1 truncate">
-        <span v-if="loading" class="flex items-center gap-1">
-          <Loader2 class="h-3 w-3 animate-spin" :stroke-width="2" />
-          {{ t('controller.radar.loading') }}
-        </span>
-        <span v-else-if="fetchedAt">
-          {{ t('controller.radar.fetchedAt', { time: relativeTime(fetchedAt) }) }}
-        </span>
-      </span>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        class="relative before:absolute before:-inset-2"
-        :disabled="loading"
-        :title="t('controller.radar.refresh')"
-        :aria-label="t('controller.radar.refresh')"
-        @click="emit('refresh')"
+    <!-- Mode switch (Milestone | Issue) -->
+    <CountFilter v-model="viewMode" :options="modeOptions" :label="t('controller.radar.modeLabel')" />
+
+    <!-- Status chip row (issue mode) -->
+    <div
+      v-if="viewMode === 'issue' && snapshots.length"
+      class="flex shrink-0 gap-1.5 overflow-x-auto px-3 pt-2 no-scrollbar"
+    >
+      <button
+        v-for="s in RADAR_STATUSES.filter((st) => counts[st] > 0)"
+        :key="s"
+        type="button"
+        class="shrink-0 rounded-full border px-2.5 py-1 text-2xs font-medium transition-colors"
+        :class="chipClass(s)"
+        :aria-pressed="activeStatus === s"
+        @click="toggleStatus(s)"
       >
-        <RefreshCw class="h-3.5 w-3.5" :class="loading && 'animate-spin'" :stroke-width="2" />
-      </Button>
+        {{ t(`controller.radar.status.${s}`) }}
+        <span class="ml-1 opacity-70">{{ counts[s] }}</span>
+      </button>
     </div>
 
-    <!-- Mode switch (Milestone | Issue) -->
-    <div class="flex shrink-0 gap-1 border-b border-border/40 px-3 py-2">
-      <button
-        v-for="m in (['milestone', 'issue'] as ViewMode[])"
-        :key="m"
-        type="button"
-        class="flex-1 rounded-lg py-1.5 text-xs font-medium transition-colors"
-        :class="viewMode === m ? 'bg-accent text-foreground' : 'text-muted-foreground hover:text-foreground'"
-        @click="viewMode = m"
-      >
-        {{ t(`controller.radar.mode.${m}`) }}
-      </button>
+    <!-- When the snapshots were fetched -->
+    <div class="mt-2 flex shrink-0 items-center gap-2 border-y border-border/40 px-3 py-1.5 text-meta text-muted-foreground">
+      <span v-if="loading" class="flex min-w-0 flex-1 items-center gap-1 truncate">
+        <Loader2 class="h-3 w-3 animate-spin" :stroke-width="2" />
+        {{ t('controller.radar.loading') }}
+      </span>
+      <span v-else class="min-w-0 flex-1 truncate">
+        {{ fetchedAt ? t('controller.radar.fetchedAt', { time: relativeTime(fetchedAt) }) : '' }}
+      </span>
     </div>
 
     <main class="flex min-h-0 flex-1 flex-col">
@@ -274,7 +277,7 @@ function healthClass(h: string): string {
         @retry="emit('retry')"
       >
         <template #empty>
-          <div class="py-10 text-center space-y-2">
+          <div class="px-3 py-10 text-center space-y-2">
             <p class="text-sm text-subtle-foreground">{{ t('controller.radar.empty') }}</p>
             <p class="text-xs text-muted-foreground">{{ t('controller.radar.emptyBody') }}</p>
           </div>
@@ -297,7 +300,7 @@ function healthClass(h: string): string {
                 <div
                   v-for="mv in g.items"
                   :key="mv.key"
-                  class="rounded-xl border border-border bg-card overflow-hidden"
+                  class="ui-card rounded-xl border border-border bg-card overflow-hidden"
                   :data-milestone="mv.key"
                 >
                   <!-- Milestone header -->
@@ -360,7 +363,7 @@ function healthClass(h: string): string {
                         class="mt-0.5 h-2 w-2 shrink-0 rounded-full"
                         :class="statusDotClass(row.issue.statusColor)"
                       />
-                      <span class="min-w-0 flex-1 text-xs leading-relaxed">{{ row.issue.title }}</span>
+                      <span class="min-w-0 flex-1 text-sm font-medium leading-snug">{{ row.issue.title }}</span>
                       <span
                         v-if="row.issue.radar === 'overdue'"
                         class="shrink-0 text-2xs font-medium text-destructive"
@@ -387,21 +390,6 @@ function healthClass(h: string): string {
 
         <!-- ── Issue mode ── -->
         <template v-else>
-          <!-- Status chip row -->
-          <div class="flex shrink-0 gap-1.5 overflow-x-auto px-3 py-2 border-b border-border/40 no-scrollbar">
-            <button
-              v-for="s in RADAR_STATUSES.filter((st) => counts[st] > 0)"
-              :key="s"
-              type="button"
-              class="shrink-0 rounded-full border px-2.5 py-1 text-2xs font-medium transition-colors"
-              :class="chipClass(s)"
-              @click="toggleStatus(s)"
-            >
-              {{ t(`controller.radar.status.${s}`) }}
-              <span class="ml-1 opacity-70">{{ counts[s] }}</span>
-            </button>
-          </div>
-
           <!-- Project groups -->
           <div class="flex-1 overflow-auto px-3 pt-1 pb-6">
             <ProjectGroupSection
@@ -414,7 +402,7 @@ function healthClass(h: string): string {
               :collapsed="collapsed.isCollapsed(g.key)"
               @toggle="collapsed.toggle(g.key)"
             >
-              <div class="rounded-xl border border-border bg-card overflow-hidden">
+              <div class="ui-card rounded-xl border border-border bg-card overflow-hidden">
                 <button
                   v-for="row in nestIssues(g.items).filter((r) => r.depth === 0)"
                   :key="row.issue.key"
@@ -426,7 +414,7 @@ function healthClass(h: string): string {
                     class="mt-1 h-2 w-2 shrink-0 rounded-full"
                     :class="statusDotClass(row.issue.statusColor)"
                   />
-                  <span class="min-w-0 flex-1 text-xs leading-relaxed">{{ row.issue.title }}</span>
+                  <span class="min-w-0 flex-1 text-sm font-medium leading-snug">{{ row.issue.title }}</span>
                   <span
                     v-if="row.issue.radar === 'overdue' && row.issue.daysLeft !== null"
                     class="shrink-0 text-2xs font-medium text-destructive"

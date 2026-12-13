@@ -2,7 +2,6 @@
   "processes": {
     "title": "Processes",
     "empty": "No background processes are running.",
-    "loading": "Loading…",
     "refresh": "Refresh",
     "pid": "PID {pid}",
     "state": {

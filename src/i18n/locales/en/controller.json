@@ -141,7 +141,6 @@
   "browser": {
     "backToRuns": "All runs",
     "openRun": "Open run",
-    "loading": "Loading runs…",
     "refresh": "Refresh",
     "pendingElsewhere": "{count} run needs your approval | {count} runs need your approval",
     "ungrouped": "Other",
@@ -505,7 +504,6 @@
     }
   },
   "mentions": {
-    "title": "GitHub Mentions",
     "searchPlaceholder": "Search mentions",
     "clearSearch": "Clear search",
     "refresh": "Fetch from GitHub",
@@ -536,6 +534,9 @@
     }
   },
   "slack": {
+    "searchPlaceholder": "Search threads by title or channel",
+    "clearSearch": "Clear search",
+    "noResults": "No thread matches that.",
     "title": "Slack",
     "empty": "No Slack threads.",
     "refresh": "Refresh thread",
@@ -615,7 +616,6 @@
     }
   },
   "prs": {
-    "title": "PR reviews",
     "searchPlaceholder": "Search PRs (number, repo, title, author)",
     "clearSearch": "Clear search",
     "refresh": "Fetch from GitHub",
@@ -666,7 +666,7 @@
     "failed": "Engine switch failed — try again."
   },
   "radar": {
-    "title": "Delivery Radar",
+    "modeLabel": "View",
     "loading": "Loading radar…",
     "empty": "No milestones found.",
     "emptyBody": "Add milestones to your GitHub / GitLab projects to see delivery health here.",

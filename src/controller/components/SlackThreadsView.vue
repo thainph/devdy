@@ -3,12 +3,13 @@
  * Slack tab of the phone Controller (P23): the tracked threads of every
  * project, one collapsible group per project (new-message count in its pill,
  * the threads of no project last, collapsed groups kept on this device), every
- * thread shown, the newest update first in each group. A row shows who is talking (up to three
+ * thread shown, the newest update first in each group, narrowed by a search on
+ * the title and the channel. A row shows who is talking (up to three
  * avatars), channel · workspace, the title (bold while it has new messages),
  * the last message with its author and the red new-count badge. A tap opens
  * the thread full screen (App).
  */
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { relativeAge } from '@/lib/itemText'
 import { parseHostTime } from '@/lib/remoteInbox'
@@ -18,6 +19,7 @@ import ControllerErrorBanner from './ControllerErrorBanner.vue'
 import ProjectGroupSection from './ProjectGroupSection.vue'
 import { useCollapsedGroups } from '../composables/useCollapsedGroups'
 import ListState from './ListState.vue'
+import SearchField from './SearchField.vue'
 import SlackAvatarImg from './SlackAvatarImg.vue'
 import type { ProjectInfo, SlackThreadSummaryInfo } from '../protocol'
 
@@ -44,8 +46,17 @@ function lastActivity(thread: SlackThreadSummaryInfo): number {
   return parseHostTime(thread.last_reply_at ?? thread.updated_at) ?? 0
 }
 
+const query = ref('')
+/** Threads whose title or channel holds the search. */
+const searched = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  const all = props.threads ?? []
+  if (!q) return all
+  return all.filter((th) => th.title.toLowerCase().includes(q) || (th.channel ?? '').toLowerCase().includes(q))
+})
+
 const rows = computed(() =>
-  [...(props.threads ?? [])].sort((a, b) => lastActivity(b) - lastActivity(a)).map((thread) => ({
+  [...searched.value].sort((a, b) => lastActivity(b) - lastActivity(a)).map((thread) => ({
     thread,
     last: slackLastLine(thread, t('controller.slack.you')),
     place: [thread.channel ? `#${thread.channel.replace(/^#/, '')}` : null, thread.workspace].filter(Boolean).join(' · '),
@@ -68,12 +79,18 @@ const groups = computed(() =>
   <div class="relative flex h-full min-h-0 flex-col text-foreground">
     <ControllerErrorBanner v-if="error" :message="error" @dismiss="emit('clear-error')" />
 
+    <SearchField
+      v-model="query"
+      :placeholder="t('controller.slack.searchPlaceholder')"
+      :clear-label="t('controller.slack.clearSearch')"
+    />
+
     <main class="flex-1 min-h-0 overflow-auto px-3 pt-1 pb-6">
       <ListState
         :failed="threads === null && failed"
         :loading="threads === null"
         :empty="!rows.length"
-        :empty-text="t('controller.slack.empty')"
+        :empty-text="query.trim() ? t('controller.slack.noResults') : t('controller.slack.empty')"
         @retry="emit('retry')"
       >
         <ProjectGroupSection

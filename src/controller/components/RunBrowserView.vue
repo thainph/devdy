@@ -22,6 +22,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronRight, CircleAlert, CircleCheck, CircleSlash, CircleX, GitBranch, Loader2, Pin } from 'lucide-vue-next'
 import RunActionSheet from './RunActionSheet.vue'
+import ListState from './ListState.vue'
 import SearchField from './SearchField.vue'
 import type { ConnStatus } from '../connection'
 import type { RunInfo } from '../protocol'
@@ -65,6 +66,14 @@ const searching = computed(() => query.value.trim().length > 0)
 function runTitle(run: RunInfo): string {
   return listedRunTitle(run) ?? t('controller.browser.untitled', { id: run.id.slice(0, 8) })
 }
+
+/** No run list yet (still connecting): the spinner. */
+const firstLoad = computed(() => !props.runs.length && props.status !== 'connected' && props.status !== 'reconnecting')
+const emptyText = computed(() => {
+  if (searching.value) return t('controller.browser.noResults')
+  if (!props.runs.length && props.status === 'reconnecting') return t('controller.browser.disconnectedRetrying')
+  return t('controller.projects.noSessions')
+})
 
 /** The project's runs in the Host's (the desktop's) order, narrowed by the search. */
 const visibleRuns = computed(() => {
@@ -153,72 +162,70 @@ const LABEL_TONE: Record<StatusKind, string> = {
       :clear-label="t('controller.browser.clearSearch')"
     />
 
-    <main class="flex-1 min-h-0 overflow-auto">
-      <p v-if="!visibleRuns.length" class="px-3 py-8 text-center text-sm text-subtle-foreground">
-        <template v-if="searching">{{ t('controller.browser.noResults') }}</template>
-        <template v-else-if="status === 'connected' || runs.length">{{ t('controller.projects.noSessions') }}</template>
-        <template v-else-if="status === 'reconnecting'">{{ t('controller.browser.disconnectedRetrying') }}</template>
-        <template v-else>{{ t('controller.browser.loading') }}</template>
-      </p>
-      <button
-        v-for="run in visibleRuns"
-        :key="run.id"
-        class="w-full flex items-center gap-2.5 px-3 py-2.5 text-left border-b border-border/40 active:bg-accent transition-colors cursor-pointer select-none"
-        :title="t('controller.browser.openRun')"
-        @click="onRowClick(run)"
-        @touchstart.passive="onTouchStart(run, $event)"
-        @touchmove.passive="onTouchMove"
-        @touchend.passive="cancelLongPress"
-        @touchcancel.passive="cancelLongPress"
-      >
-        <component
-          :is="STATUS[statusKind(run)].icon"
-          class="shrink-0 h-4.5 w-4.5"
-          :class="STATUS[statusKind(run)].tone"
-          :stroke-width="2"
-          :aria-label="statusKind(run) === 'idle' ? t('controller.projects.runStatus.idle') : undefined"
-          :aria-hidden="statusKind(run) === 'idle' ? undefined : 'true'"
-        />
-        <span class="min-w-0 flex-1">
-          <span class="block text-sm truncate">{{ runTitle(run) }}</span>
-          <span class="flex items-center gap-1 text-2xs text-subtle-foreground truncate">
-            <span>{{ run.engine || run.type }}</span>
-            <template v-if="run.worktree_branch">
-              <span>·</span>
-              <GitBranch class="h-2.5 w-2.5 shrink-0" :stroke-width="2" />
-              <span class="truncate">{{ run.worktree_branch }}</span>
-            </template>
-            <template v-if="run.updated_at">
-              <span>·</span>
-              <span>{{ relativeAge(run.updated_at) }}</span>
-            </template>
-          </span>
-        </span>
-        <span
-          v-if="statusKind(run) !== 'idle'"
-          class="shrink-0 text-2xs font-semibold"
-          :class="LABEL_TONE[statusKind(run)]"
-          data-run-status
-        >{{ t(`controller.projects.runStatus.${statusKind(run)}`) }}</span>
-        <span
-          v-if="attentionRunIds?.has(run.id) && statusKind(run) !== 'awaiting'"
-          class="shrink-0 h-2 w-2 rounded-full bg-warning"
-        />
-        <span
-          v-if="isUnread(run, !!hasSeenState)"
-          class="shrink-0 h-2 w-2 rounded-full bg-primary"
-          role="img"
-          :aria-label="t('controller.projects.unread')"
-          data-unread
-        />
-        <Pin
-          v-if="run.pinned"
-          class="shrink-0 h-3.5 w-3.5 text-subtle-foreground"
-          :stroke-width="2"
-          :aria-label="t('controller.browser.pinned')"
-        />
-        <ChevronRight class="shrink-0 h-4 w-4 text-subtle-foreground" :stroke-width="2" />
-      </button>
+    <main class="flex-1 min-h-0 overflow-auto px-3 pt-3 pb-6">
+      <ListState :loading="firstLoad" :empty="!visibleRuns.length" :empty-text="emptyText">
+        <div class="ui-card overflow-hidden rounded-xl border border-border bg-card divide-y divide-border/60">
+          <button
+            v-for="run in visibleRuns"
+            :key="run.id"
+            class="w-full flex items-center gap-2.5 px-3 py-2.5 text-left hover:bg-accent/50 active:bg-accent transition-colors cursor-pointer select-none"
+            :title="t('controller.browser.openRun')"
+            @click="onRowClick(run)"
+            @touchstart.passive="onTouchStart(run, $event)"
+            @touchmove.passive="onTouchMove"
+            @touchend.passive="cancelLongPress"
+            @touchcancel.passive="cancelLongPress"
+          >
+            <component
+              :is="STATUS[statusKind(run)].icon"
+              class="shrink-0 h-4.5 w-4.5"
+              :class="STATUS[statusKind(run)].tone"
+              :stroke-width="2"
+              :aria-label="statusKind(run) === 'idle' ? t('controller.projects.runStatus.idle') : undefined"
+              :aria-hidden="statusKind(run) === 'idle' ? undefined : 'true'"
+            />
+            <span class="min-w-0 flex-1">
+              <span class="block text-sm font-medium truncate">{{ runTitle(run) }}</span>
+              <span class="flex items-center gap-1 text-2xs text-subtle-foreground truncate">
+                <span>{{ run.engine || run.type }}</span>
+                <template v-if="run.worktree_branch">
+                  <span>·</span>
+                  <GitBranch class="h-2.5 w-2.5 shrink-0" :stroke-width="2" />
+                  <span class="truncate">{{ run.worktree_branch }}</span>
+                </template>
+                <template v-if="run.updated_at">
+                  <span>·</span>
+                  <span>{{ relativeAge(run.updated_at) }}</span>
+                </template>
+              </span>
+            </span>
+            <span
+              v-if="statusKind(run) !== 'idle'"
+              class="shrink-0 text-2xs font-semibold"
+              :class="LABEL_TONE[statusKind(run)]"
+              data-run-status
+            >{{ t(`controller.projects.runStatus.${statusKind(run)}`) }}</span>
+            <span
+              v-if="attentionRunIds?.has(run.id) && statusKind(run) !== 'awaiting'"
+              class="shrink-0 h-2 w-2 rounded-full bg-warning"
+            />
+            <span
+              v-if="isUnread(run, !!hasSeenState)"
+              class="shrink-0 h-2 w-2 rounded-full bg-primary"
+              role="img"
+              :aria-label="t('controller.projects.unread')"
+              data-unread
+            />
+            <Pin
+              v-if="run.pinned"
+              class="shrink-0 h-3.5 w-3.5 text-subtle-foreground"
+              :stroke-width="2"
+              :aria-label="t('controller.browser.pinned')"
+            />
+            <ChevronRight class="shrink-0 h-4 w-4 text-subtle-foreground" :stroke-width="2" />
+          </button>
+        </div>
+      </ListState>
     </main>
 
     <!-- Run action sheet (long-press from the run list) -->

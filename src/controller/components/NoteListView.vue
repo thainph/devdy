@@ -2,8 +2,8 @@
 /**
  * Note list of the phone Controller (spec §2.B2, mockup P22): a filter by last
  * edit (7 days · 30 days · all, with counts, kept on this device), search, a
- * plain-text preview per note and a floating + for a new one (the parent asks
- * for its project first). A tap opens the note's read-only detail. Every
+ * plain-text preview per note; a new one starts from the tab header's "+" (App
+ * asks for its project first). A tap opens the note's read-only detail. Every
  * project at once, one collapsible group per project, the notes of no project
  * last; collapsed groups are kept on this device.
  *
@@ -23,7 +23,6 @@ import ProjectGroupSection from './ProjectGroupSection.vue'
 import { useCollapsedGroups } from '../composables/useCollapsedGroups'
 import CountFilter, { type CountFilterOption } from './CountFilter.vue'
 import { useStoredChoice } from '../composables/useStoredChoice'
-import FabButton from './FabButton.vue'
 import ListState from './ListState.vue'
 import SearchField from './SearchField.vue'
 import type { NoteSummary, ProjectInfo } from '../protocol'
@@ -43,7 +42,6 @@ const emit = defineEmits<{
   /** Ask the Host for the notes (of every project) matching this search. */
   filter: [query: string]
   open: [note: NoteSummary]
-  new: []
   'clear-error': []
 }>()
 
@@ -113,7 +111,7 @@ const emptyText = computed(() => {
       :clear-label="t('controller.notes.clearSearch')"
     />
 
-    <main class="flex-1 min-h-0 overflow-auto px-3 pt-1 pb-24">
+    <main class="flex-1 min-h-0 overflow-auto px-3 pt-1 pb-6">
       <ListState
         :failed="notes === null && failed"
         :loading="notes === null"
@@ -154,10 +152,5 @@ const emptyText = computed(() => {
         </ProjectGroupSection>
       </ListState>
     </main>
-
-    <FabButton
-      :label="t('controller.notes.add')"
-      @click="emit('new')"
-    />
   </div>
 </template>

@@ -200,7 +200,7 @@ const emptyText = computed(() => {
     />
 
     <div class="flex shrink-0 items-center gap-2 border-b border-border/40 px-3 py-1.5 text-meta text-muted-foreground">
-      <span class="ml-auto truncate">
+      <span class="min-w-0 flex-1 truncate">
         {{
           refreshing
             ? t('controller.prs.refreshing')
