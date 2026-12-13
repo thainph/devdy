@@ -1,0 +1,690 @@
+//! Engine Manager — the shared contract for the managed `claude`, `codex` and
+//! `node` binaries Devdy downloads into `~/.devdy/engines` (see
+//! `docs/engine-manager.md`).
+//!
+//! Devdy never uses a CLI or node installed on the machine: every spawn of an
+//! engine goes through [`resolve`], which hands back an [`EngineLease`] for the
+//! exact version pinned in `src-tauri/engines.json` ([`manifest`]).
+//!
+//! Ownership (spec §14): this file's types are the frozen contract (U1).
+//! `resolve`/`status` bodies, the lease registry and GC belong to U3
+//! (`lease.rs`), install to U2 (`install.rs`), outdated/background update to U9
+//! (`update.rs`). Change a public signature here only in coordination.
+
+// Most of this contract has no caller until the call-site migration (U4) and
+// the engines commands (U7) land; drop this once they do.
+#![allow(dead_code)]
+
+pub mod manifest;
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize, Serializer};
+
+#[allow(unused_imports)] // re-exported for U2/U3/U7; unused until they land
+pub use manifest::{manifest, EngineSpec, Manifest, Source};
+
+/// The only supported platform key (manifest `platform`). Apple Silicon only.
+pub const PLATFORM: &str = "darwin-arm64";
+
+/// Tauri event carrying [`InstallProgress`] payloads during an install.
+pub const PROGRESS_EVENT: &str = "engine://progress";
+
+/// Per-engine install lock file, under `<engines_root>/<engine>/` (`flock`).
+pub const LOCK_FILE: &str = ".lock";
+/// Prefix of in-progress download/extract dirs under `<engines_root>/<engine>/`;
+/// orphans are removed at startup.
+pub const TMP_PREFIX: &str = ".tmp-";
+/// Inter-process lease directory inside a version dir; one file per lease
+/// named `<app-pid>-<id>`.
+pub const LEASES_DIR: &str = ".leases";
+/// Timestamp file inside a version dir, touched on install and on each
+/// resolve; GC only removes versions whose `last-used` is older than
+/// [`GC_MIN_AGE_DAYS`].
+pub const LAST_USED_FILE: &str = "last-used";
+/// Minimum idle age before GC may delete a non-pinned, unleased version.
+pub const GC_MIN_AGE_DAYS: u64 = 14;
+
+// ----------------------------------------------------------------- Engine --
+
+/// A managed engine. Serialized lowercase (`"claude"`, `"codex"`, `"node"`),
+/// which is also its directory name under [`engines_root`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    Claude,
+    Codex,
+    Node,
+}
+
+impl Engine {
+    pub const ALL: [Engine; 3] = [Engine::Claude, Engine::Codex, Engine::Node];
+
+    /// Stable lowercase id (`claude` / `codex` / `node`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Engine::Claude => "claude",
+            Engine::Codex => "codex",
+            Engine::Node => "node",
+        }
+    }
+
+    /// Inverse of [`Engine::as_str`].
+    pub fn parse(s: &str) -> Option<Engine> {
+        Engine::ALL.into_iter().find(|e| e.as_str() == s)
+    }
+
+    /// Debug-build override env var: `DEVDY_ENGINE_OVERRIDE_{CLAUDE,CODEX,NODE}`.
+    pub fn override_env_var(self) -> &'static str {
+        match self {
+            Engine::Claude => "DEVDY_ENGINE_OVERRIDE_CLAUDE",
+            Engine::Codex => "DEVDY_ENGINE_OVERRIDE_CODEX",
+            Engine::Node => "DEVDY_ENGINE_OVERRIDE_NODE",
+        }
+    }
+}
+
+impl fmt::Display for Engine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+// ------------------------------------------------------------------ Error --
+
+/// Engine failure. [`EngineError::code`] is the stable short code that the
+/// desktop UI, Remote Control and the Conductor key on; `Display` is a human
+/// message for logs/tooltips and never contains secrets (no env, no tokens).
+///
+/// Serializes as `{ "code": "...", "engine": "claude" | null, "message": "..." }`.
+/// Remote sends only `code` + `engine` (never `message`).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EngineError {
+    // --- public codes (spec §6.1) -------------------------------------------
+    /// The pinned version is not installed. UI offers "Install".
+    #[error("{engine} {version} is not installed")]
+    Missing { engine: Engine, version: String },
+    /// Installed but unusable (bin missing / not executable / fails a check).
+    /// UI offers "Reinstall".
+    #[error("{engine} {version} is broken: {reason}")]
+    Broken {
+        engine: Engine,
+        version: String,
+        reason: String,
+    },
+    /// An install of the pinned version is in progress; retry when it ends.
+    #[error("{engine} {version} is being installed")]
+    Installing { engine: Engine, version: String },
+    /// Only an older version is present; the pinned one must be downloaded
+    /// (U9 starts it in the background).
+    #[error("{engine} {installed} is outdated (need {required})")]
+    Outdated {
+        engine: Engine,
+        installed: String,
+        required: String,
+    },
+    /// Not macOS on Apple Silicon.
+    #[error("engines are only supported on macOS Apple Silicon (this is {os}-{arch})")]
+    UnsupportedPlatform { os: String, arch: String },
+
+    // --- install / verify failures (U2) -------------------------------------
+    #[error("{engine}: download failed: {reason}")]
+    Download { engine: Engine, reason: String },
+    #[error("{engine}: archive hash does not match the manifest")]
+    IntegrityMismatch { engine: Engine },
+    #[error("{engine}: code signature check failed: {reason}")]
+    Codesign { engine: Engine, reason: String },
+    #[error("{engine}: reports version {actual}, expected {expected}")]
+    VersionMismatch {
+        engine: Engine,
+        expected: String,
+        actual: String,
+    },
+    #[error("{engine}: archive rejected: {reason}")]
+    UnsafeArchive { engine: Engine, reason: String },
+    #[error("{engine}: install cancelled")]
+    Cancelled { engine: Engine },
+    #[error("{engine}: {reason}")]
+    Io { engine: Engine, reason: String },
+    /// `$HOME` unset, so the store location is unknown (code `engine_io`).
+    #[error("HOME is not set")]
+    NoHome,
+    /// Embedded manifest invalid (should be impossible in a shipped build).
+    #[error("{0}")]
+    Manifest(String),
+}
+
+impl EngineError {
+    /// Stable short code; never rename an existing one.
+    pub fn code(&self) -> &'static str {
+        match self {
+            EngineError::Missing { .. } => "engine_missing",
+            EngineError::Broken { .. } => "engine_broken",
+            EngineError::Installing { .. } => "engine_installing",
+            EngineError::Outdated { .. } => "engine_outdated",
+            EngineError::UnsupportedPlatform { .. } => "engine_unsupported_platform",
+            EngineError::Download { .. } => "engine_download_failed",
+            EngineError::IntegrityMismatch { .. } => "engine_integrity_mismatch",
+            EngineError::Codesign { .. } => "engine_codesign_failed",
+            EngineError::VersionMismatch { .. } => "engine_version_mismatch",
+            EngineError::UnsafeArchive { .. } => "engine_unsafe_archive",
+            EngineError::Cancelled { .. } => "engine_cancelled",
+            EngineError::Io { .. } | EngineError::NoHome => "engine_io",
+            EngineError::Manifest(_) => "engine_manifest_invalid",
+        }
+    }
+
+    /// The engine concerned, if any.
+    pub fn engine(&self) -> Option<Engine> {
+        match self {
+            EngineError::Missing { engine, .. }
+            | EngineError::Broken { engine, .. }
+            | EngineError::Installing { engine, .. }
+            | EngineError::Outdated { engine, .. }
+            | EngineError::Download { engine, .. }
+            | EngineError::IntegrityMismatch { engine }
+            | EngineError::Codesign { engine, .. }
+            | EngineError::VersionMismatch { engine, .. }
+            | EngineError::UnsafeArchive { engine, .. }
+            | EngineError::Cancelled { engine }
+            | EngineError::Io { engine, .. } => Some(*engine),
+            EngineError::UnsupportedPlatform { .. }
+            | EngineError::NoHome
+            | EngineError::Manifest(_) => None,
+        }
+    }
+
+    /// `true` for failures of an install attempt (as opposed to "engine not
+    /// ready" states). Callers outside the installer see these as `engine_broken`
+    /// semantics: offer Retry / Reinstall.
+    pub fn is_install_failure(&self) -> bool {
+        matches!(
+            self,
+            EngineError::Download { .. }
+                | EngineError::IntegrityMismatch { .. }
+                | EngineError::Codesign { .. }
+                | EngineError::VersionMismatch { .. }
+                | EngineError::UnsafeArchive { .. }
+                | EngineError::Cancelled { .. }
+                | EngineError::Io { .. }
+        )
+    }
+}
+
+impl Serialize for EngineError {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut st = s.serialize_struct("EngineError", 3)?;
+        st.serialize_field("code", self.code())?;
+        st.serialize_field("engine", &self.engine())?;
+        st.serialize_field("message", &self.to_string())?;
+        st.end()
+    }
+}
+
+// ----------------------------------------------------------------- Status --
+
+/// Coarse engine state for the UI (serialized lowercase).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EngineState {
+    /// Not determined yet (initial UI state while `status` runs).
+    Checking,
+    /// Pinned version installed and usable.
+    Ok,
+    /// Nothing usable installed.
+    Missing,
+    /// Only an older version installed.
+    Outdated,
+    /// Install of the pinned version in progress (see `progress`).
+    Installing,
+    /// Pinned version present but unusable.
+    Broken,
+    /// Anything else (unsupported platform, last install failed…); see `error`.
+    Error,
+}
+
+/// Install phase reported in [`InstallProgress`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InstallPhase {
+    Downloading,
+    Verifying,
+    Extracting,
+    Finalizing,
+}
+
+/// Progress payload; emitted on [`PROGRESS_EVENT`] and embedded in
+/// [`EngineStatus::progress`] while installing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallProgress {
+    pub engine: Engine,
+    pub version: String,
+    pub phase: InstallPhase,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+}
+
+/// Snapshot for Settings → Engines, EngineSetup and Remote `engines.status`.
+/// Serialized camelCase.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineStatus {
+    pub engine: Engine,
+    /// Version pinned by this build's manifest.
+    pub required_version: String,
+    /// Best installed version (the pinned one if present, else the newest).
+    pub installed_version: Option<String>,
+    /// Absolute path of the usable binary (only when `state == Ok`).
+    /// Desktop only — Remote must not forward it.
+    pub path: Option<PathBuf>,
+    pub state: EngineState,
+    pub progress: Option<InstallProgress>,
+    /// [`EngineError::code`] when `state` is `Broken` or `Error`.
+    pub error: Option<String>,
+}
+
+impl EngineStatus {
+    fn base(engine: Engine, state: EngineState) -> Self {
+        EngineStatus {
+            engine,
+            required_version: manifest::spec(engine).version.clone(),
+            installed_version: None,
+            path: None,
+            state,
+            progress: None,
+            error: None,
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Lease --
+
+/// Keeps a version pinned while held; releasing happens in its `Drop`.
+///
+/// U3 implements this (in-process refcount + `<version>/.leases/<pid>-<id>`
+/// file). The object must stay alive for as long as **any process spawned
+/// from the lease** runs — runs, parked warm sidecars (until real exit),
+/// login, translate, model/usage probes.
+pub trait LeaseGuard: Send + Sync + fmt::Debug {}
+
+/// A resolved engine: absolute paths for one exact version, plus a guard that
+/// keeps GC from deleting that version until every clone is dropped.
+///
+/// Cheap to clone (the guard is shared). Hold it next to the child process
+/// handle and drop it only after the process has exited.
+#[derive(Debug, Clone)]
+pub struct EngineLease {
+    pub engine: Engine,
+    /// Exact version (directory name), or [`DEV_OVERRIDE_VERSION`].
+    pub version: String,
+    /// Version directory (`~/.devdy/engines/<engine>/<version>`), or the
+    /// override binary's parent dir.
+    pub root: PathBuf,
+    /// Absolute path of the executable.
+    pub bin: PathBuf,
+    /// Absolute dirs to prepend to the engine's `PATH` (codex: `rg`). Never
+    /// add node's dir to a run's `PATH` (spec §6.2).
+    pub extra_path: Vec<PathBuf>,
+    guard: Option<Arc<dyn LeaseGuard>>,
+}
+
+/// `version` reported by a lease built from `DEVDY_ENGINE_OVERRIDE_*`.
+pub const DEV_OVERRIDE_VERSION: &str = "dev-override";
+
+impl EngineLease {
+    /// Build a lease for an installed version from manifest paths. `guard`
+    /// is `None` only until U3 lands, or for tests.
+    pub fn from_spec(
+        engine: Engine,
+        spec: &EngineSpec,
+        version_dir: PathBuf,
+        guard: Option<Arc<dyn LeaseGuard>>,
+    ) -> Self {
+        EngineLease {
+            engine,
+            version: spec.version.clone(),
+            bin: version_dir.join(spec.bin_rel()),
+            extra_path: spec
+                .extra_path_rel()
+                .into_iter()
+                .map(|p| version_dir.join(p))
+                .collect(),
+            root: version_dir,
+            guard,
+        }
+    }
+
+    /// `true` when this lease came from a debug override (no GC protection).
+    pub fn is_dev_override(&self) -> bool {
+        self.version == DEV_OVERRIDE_VERSION
+    }
+
+    /// Whether a guard is attached (false for overrides and the U1 stub).
+    pub fn is_guarded(&self) -> bool {
+        self.guard.is_some()
+    }
+}
+
+// ------------------------------------------------------------------ Paths --
+
+/// `~/.devdy/engines` — the store shared by every Devdy build (dev and release
+/// resolve their own pinned versions, so they never step on each other).
+/// Created by the installer with mode 0700.
+pub fn engines_root() -> Result<PathBuf, EngineError> {
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .ok_or(EngineError::NoHome)?;
+    Ok(engines_root_in(Path::new(&home)))
+}
+
+/// [`engines_root`] under an explicit home (tests).
+pub fn engines_root_in(home: &Path) -> PathBuf {
+    home.join(".devdy").join("engines")
+}
+
+/// `<root>/<engine>` — holds version dirs, [`LOCK_FILE`] and `.tmp-*`.
+pub fn engine_dir_in(root: &Path, engine: Engine) -> PathBuf {
+    root.join(engine.as_str())
+}
+
+/// `<root>/<engine>/<version>`. A version dir exists **only** after a fully
+/// verified install was atomically renamed into place, so existence means
+/// "complete" (but still check the bin — see `Broken`).
+pub fn version_dir_in(root: &Path, engine: Engine, version: &str) -> PathBuf {
+    engine_dir_in(root, engine).join(version)
+}
+
+/// [`version_dir_in`] under [`engines_root`].
+pub fn version_dir(engine: Engine, version: &str) -> Result<PathBuf, EngineError> {
+    Ok(version_dir_in(&engines_root()?, engine, version))
+}
+
+// --------------------------------------------------------------- Platform --
+
+/// `Ok` only on macOS + aarch64; otherwise `engine_unsupported_platform`.
+pub fn check_platform() -> Result<(), EngineError> {
+    platform_check(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn platform_check(os: &str, arch: &str) -> Result<(), EngineError> {
+    if os == "macos" && arch == "aarch64" {
+        Ok(())
+    } else {
+        Err(EngineError::UnsupportedPlatform {
+            os: os.into(),
+            arch: arch.into(),
+        })
+    }
+}
+
+// ------------------------------------------------------------- Dev override --
+
+/// Debug builds only: absolute binary from `DEVDY_ENGINE_OVERRIDE_<ENGINE>`.
+/// Always `None` in release builds.
+pub fn dev_override(engine: Engine) -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    {
+        let v = std::env::var_os(engine.override_env_var())?;
+        let p = PathBuf::from(v);
+        if p.is_absolute() {
+            return Some(p);
+        }
+        tracing::warn!(
+            var = engine.override_env_var(),
+            "engine override must be absolute; ignored"
+        );
+        None
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = engine;
+        None
+    }
+}
+
+fn override_lease(engine: Engine, bin: PathBuf) -> EngineLease {
+    EngineLease {
+        engine,
+        version: DEV_OVERRIDE_VERSION.into(),
+        root: bin.parent().map(Path::to_path_buf).unwrap_or_default(),
+        bin,
+        extra_path: Vec::new(),
+        guard: None,
+    }
+}
+
+// ------------------------------------------------------------ resolve/status --
+
+/// Resolve the engine pinned by this build's manifest into a lease.
+///
+/// Order: [`check_platform`] → debug [`dev_override`] → the pinned version dir.
+///
+/// Contract for the final implementation (U3, with U2/U9 state):
+/// - only ever returns the **exact** manifest version, never another one and
+///   never a system binary;
+/// - `engine_installing` while an install of that version holds the lock;
+/// - `engine_outdated` when only older versions exist, `engine_missing` when
+///   none; `engine_broken` when the version dir exists but `bin` is missing
+///   or not executable;
+/// - on success: registers an in-process + on-disk lease (guard attached),
+///   touches [`LAST_USED_FILE`];
+/// - synchronous and cheap (a few `stat`s) — never downloads.
+///
+/// U1 stub: same checks without lease registration, install tracking or the
+/// outdated scan (returns `Missing` instead of `Outdated`).
+pub fn resolve(engine: Engine) -> Result<EngineLease, EngineError> {
+    check_platform()?;
+    if let Some(bin) = dev_override(engine) {
+        return Ok(override_lease(engine, bin));
+    }
+    resolve_in(&engines_root()?, engine)
+}
+
+/// [`resolve`] against an explicit store root (no platform/override checks).
+pub fn resolve_in(root: &Path, engine: Engine) -> Result<EngineLease, EngineError> {
+    let spec = manifest::spec(engine);
+    let dir = version_dir_in(root, engine, &spec.version);
+    if !dir.is_dir() {
+        return Err(EngineError::Missing {
+            engine,
+            version: spec.version.clone(),
+        });
+    }
+    let lease = EngineLease::from_spec(engine, spec, dir, None);
+    if !is_executable(&lease.bin) {
+        return Err(EngineError::Broken {
+            engine,
+            version: spec.version.clone(),
+            reason: "binary missing or not executable".into(),
+        });
+    }
+    Ok(lease)
+}
+
+/// Current status of one engine (never fails; problems become `state`).
+///
+/// Final behaviour (U3 + U2 + U9): `installing` with `progress` while the
+/// installer runs; `outdated` with `installed_version` = newest older version;
+/// `error` with the last install failure code; otherwise as [`resolve`] but
+/// without taking a lease. U1 stub maps [`resolve`]'s checks.
+pub fn status(engine: Engine) -> EngineStatus {
+    if let Err(e) = check_platform() {
+        let mut st = EngineStatus::base(engine, EngineState::Error);
+        st.error = Some(e.code().into());
+        return st;
+    }
+    if let Some(bin) = dev_override(engine) {
+        let mut st = EngineStatus::base(engine, EngineState::Ok);
+        st.installed_version = Some(DEV_OVERRIDE_VERSION.into());
+        st.path = Some(bin);
+        return st;
+    }
+    match engines_root() {
+        Ok(root) => status_in(&root, engine),
+        Err(e) => {
+            let mut st = EngineStatus::base(engine, EngineState::Error);
+            st.error = Some(e.code().into());
+            st
+        }
+    }
+}
+
+/// [`status`] against an explicit store root (no platform/override checks).
+pub fn status_in(root: &Path, engine: Engine) -> EngineStatus {
+    match resolve_in(root, engine) {
+        Ok(lease) => {
+            let mut st = EngineStatus::base(engine, EngineState::Ok);
+            st.installed_version = Some(lease.version);
+            st.path = Some(lease.bin);
+            st
+        }
+        Err(e) => {
+            let state = match &e {
+                EngineError::Missing { .. } => EngineState::Missing,
+                EngineError::Broken { .. } => EngineState::Broken,
+                EngineError::Installing { .. } => EngineState::Installing,
+                EngineError::Outdated { .. } => EngineState::Outdated,
+                _ => EngineState::Error,
+            };
+            let mut st = EngineStatus::base(engine, state);
+            if let EngineError::Broken { version, .. } = &e {
+                st.installed_version = Some(version.clone());
+            }
+            if matches!(state, EngineState::Broken | EngineState::Error) {
+                st.error = Some(e.code().into());
+            }
+            st
+        }
+    }
+}
+
+fn is_executable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p)
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn tmp_root(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("devdy-engines-{tag}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn engine_ids_roundtrip() {
+        for e in Engine::ALL {
+            assert_eq!(Engine::parse(e.as_str()), Some(e));
+            assert_eq!(serde_json::to_value(e).unwrap(), e.as_str());
+        }
+        assert_eq!(Engine::parse("gemini"), None);
+        assert_eq!(
+            Engine::Codex.override_env_var(),
+            "DEVDY_ENGINE_OVERRIDE_CODEX"
+        );
+    }
+
+    #[test]
+    fn error_codes_and_serialization() {
+        let e = EngineError::Missing {
+            engine: Engine::Claude,
+            version: "1.0.0".into(),
+        };
+        assert_eq!(e.code(), "engine_missing");
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["code"], "engine_missing");
+        assert_eq!(v["engine"], "claude");
+        assert!(v["message"].as_str().unwrap().contains("not installed"));
+
+        let p = EngineError::UnsupportedPlatform {
+            os: "macos".into(),
+            arch: "x86_64".into(),
+        };
+        assert_eq!(p.code(), "engine_unsupported_platform");
+        assert_eq!(
+            serde_json::to_value(&p).unwrap()["engine"],
+            serde_json::Value::Null
+        );
+        assert!(!p.is_install_failure());
+        assert!(EngineError::IntegrityMismatch {
+            engine: Engine::Node
+        }
+        .is_install_failure());
+    }
+
+    #[test]
+    fn platform_gate() {
+        assert!(platform_check("macos", "aarch64").is_ok());
+        for (os, arch) in [
+            ("macos", "x86_64"),
+            ("linux", "aarch64"),
+            ("windows", "x86_64"),
+        ] {
+            assert_eq!(
+                platform_check(os, arch).unwrap_err().code(),
+                "engine_unsupported_platform"
+            );
+        }
+    }
+
+    #[test]
+    fn store_layout() {
+        let root = engines_root_in(Path::new("/Users/x"));
+        assert_eq!(root, PathBuf::from("/Users/x/.devdy/engines"));
+        assert_eq!(
+            version_dir_in(&root, Engine::Codex, "0.177.4"),
+            PathBuf::from("/Users/x/.devdy/engines/codex/0.177.4")
+        );
+    }
+
+    #[test]
+    fn resolve_missing_broken_ok() {
+        let root = tmp_root("resolve");
+        let spec = manifest::spec(Engine::Codex);
+        assert_eq!(
+            resolve_in(&root, Engine::Codex).unwrap_err().code(),
+            "engine_missing"
+        );
+        assert_eq!(status_in(&root, Engine::Codex).state, EngineState::Missing);
+
+        let dir = version_dir_in(&root, Engine::Codex, &spec.version);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(
+            resolve_in(&root, Engine::Codex).unwrap_err().code(),
+            "engine_broken"
+        );
+        let st = status_in(&root, Engine::Codex);
+        assert_eq!(
+            (st.state, st.error.as_deref()),
+            (EngineState::Broken, Some("engine_broken"))
+        );
+
+        let bin = dir.join("bin/codex");
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let lease = resolve_in(&root, Engine::Codex).unwrap();
+        assert_eq!(lease.bin, bin);
+        assert_eq!(lease.root, dir);
+        assert_eq!(lease.extra_path, vec![dir.join("codex-path")]);
+        assert_eq!(lease.version, spec.version);
+        assert!(!lease.is_guarded() && !lease.is_dev_override());
+        let st = status_in(&root, Engine::Codex);
+        assert_eq!(st.state, EngineState::Ok);
+        assert_eq!(st.path, Some(bin));
+
+        let v = serde_json::to_value(&st).unwrap();
+        assert_eq!(v["requiredVersion"], spec.version.as_str());
+        assert_eq!(v["state"], "ok");
+        std::fs::remove_dir_all(root).ok();
+    }
+}

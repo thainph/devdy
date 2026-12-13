@@ -1,0 +1,161 @@
+# Engine Manager — shared contract
+
+Devdy downloads and runs its own `claude`, `codex` and `node` binaries, pinned per app
+build. It never uses a CLI or node installed on the machine. Apple Silicon macOS only.
+
+This page is the contract the engine work units build on. Code: `src-tauri/src/engines/`
+(`mod.rs` types + API, `manifest.rs` pins). Change a public signature only in coordination.
+
+## Types (`crate::engines`)
+
+```rust
+pub enum Engine { Claude, Codex, Node }           // serde: "claude" | "codex" | "node"
+Engine::ALL, as_str(), parse(&str), override_env_var()
+
+pub fn resolve(engine: Engine) -> Result<EngineLease, EngineError>;
+pub fn status(engine: Engine) -> EngineStatus;    // never fails; problems become `state`
+pub fn check_platform() -> Result<(), EngineError>;
+pub fn dev_override(engine: Engine) -> Option<PathBuf>;  // debug builds only
+
+pub fn manifest() -> &'static Manifest;           // embedded src-tauri/engines.json
+Manifest::get(engine) -> &EngineSpec
+EngineSpec { version, source: Source, root, bin, extra_path, team_id }
+EngineSpec::bin_rel(), extra_path_rel(), strip_root(archive_rel)
+Source::Npm { spec, integrity } | Source::Url { url, sha256 }
+Source::npm_name(), npm_version(), expected_digest()
+
+pub fn engines_root() -> Result<PathBuf, EngineError>;   // ~/.devdy/engines
+pub fn version_dir(engine, version) -> Result<PathBuf, EngineError>;
+engines_root_in(home), engine_dir_in(root, e), version_dir_in(root, e, v)  // for tests
+resolve_in(root, e), status_in(root, e)                                    // no platform/override
+```
+
+### `EngineStatus` (serde camelCase)
+
+`{ engine, requiredVersion, installedVersion?, path?, state, progress?, error? }`
+
+- `state`: `checking | ok | missing | outdated | installing | broken | error`.
+- `error`: an `EngineError::code()` when `state` is `broken` or `error`.
+- `path` is desktop-only; Remote must not forward it.
+- `progress`: `InstallProgress { engine, version, phase, downloadedBytes, totalBytes? }`,
+  `phase` ∈ `downloading | verifying | extracting | finalizing`. Also emitted on the Tauri
+  event `engine://progress` (`PROGRESS_EVENT`).
+
+### `EngineError`
+
+Serializes as `{ code, engine | null, message }`. UI, Remote and Conductor key on `code`
+only; Remote sends `code` + `engine`, never `message`. Messages never contain secrets.
+
+| Code | Meaning | UI action |
+|---|---|---|
+| `engine_missing` | pinned version not installed | Install |
+| `engine_broken` | version dir present, bin missing / not executable | Reinstall |
+| `engine_installing` | install of pinned version running | wait / Cancel |
+| `engine_outdated` | only an older version installed | auto download (U9) |
+| `engine_unsupported_platform` | not macOS + aarch64 | "Apple Silicon only" |
+| `engine_download_failed` | network / HTTP | Retry |
+| `engine_integrity_mismatch` | hash ≠ manifest | Retry |
+| `engine_codesign_failed` | `codesign --verify --strict` or Team ID failed | Retry / report |
+| `engine_version_mismatch` | `--version` ≠ manifest | Retry / report |
+| `engine_unsafe_archive` | archive entry violates the extraction contract | report |
+| `engine_cancelled` | user cancelled install | — |
+| `engine_io` | filesystem error, `$HOME` unset | Retry |
+| `engine_manifest_invalid` | embedded manifest bad (cannot ship: tests guard it) | — |
+
+`EngineError::is_install_failure()` is true for the install/verify group (download…io).
+
+## Lease semantics
+
+`EngineLease { engine, version, root, bin, extra_path, guard }` — all paths absolute.
+
+- `resolve` returns the **exact** manifest version or an error; never another version,
+  never a system binary; it never downloads and is cheap (a few `stat`s).
+- The lease keeps its version from GC until every clone is dropped (it is `Clone`; the
+  guard is a shared `Arc<dyn LeaseGuard>`, released in its `Drop`). Hold it for the whole
+  process tree: runs, parked warm sidecars (until real exit), login, translate, model /
+  usage probes.
+- `extra_path` (codex: the `rg` dir) is prepended to the codex process `PATH`. Node's dir
+  is **never** added to a run's `PATH`; sidecars/MCP use `lease.bin` as an absolute path
+  and shims get it via `DEVDY_NODE_BIN`.
+- Dev override: `DEVDY_ENGINE_OVERRIDE_{CLAUDE,CODEX,NODE}` = absolute binary path, debug
+  builds only. Gives `version = "dev-override"`, no guard, empty `extra_path`.
+- U3 implements the guard: in-process refcount + file `<version>/.leases/<app-pid>-<id>`,
+  dead pids ignored by GC; touches `last-used` on resolve. Until then the stub returns
+  unguarded leases (`is_guarded() == false`) and reports `Missing` instead of `Outdated`.
+
+## Store layout
+
+```
+~/.devdy/engines/                 (0700)
+  <engine>/
+    .lock                         flock for installs (LOCK_FILE)
+    .tmp-<rand>/                  in-progress download/extract (TMP_PREFIX), orphans removed at start
+    <version>/                    exists only after a verified install was renamed into place
+      .leases/<pid>-<id>          inter-process leases (LEASES_DIR)
+      last-used                   GC age reference (LAST_USED_FILE)
+      …                           the manifest `root` subtree of the archive
+```
+
+No global `current` pointer: each build resolves its own pinned version, so dev
+(`vn.papay.devdy.dev`) and release share the store safely. GC deletes a version only if it
+is not this build's pin, has no live lease, and `last-used` is older than 14 days
+(`GC_MIN_AGE_DAYS`).
+
+## Manifest (`src-tauri/engines.json`)
+
+```json
+{
+  "platform": "darwin-arm64",
+  "claude": { "version", "npm", "integrity", "root", "bin", "teamId" },
+  "codex":  { "version", "npm", "integrity", "root", "bin", "extraPath", "teamId" },
+  "node":   { "version", "url", "sha256", "root", "bin", "teamId" }
+}
+```
+
+- Source: exactly one of `npm` + `integrity` (SRI `sha512-…` of the `.tgz`) or `url`
+  (https) + `sha256` (lowercase hex).
+- `root`, `bin`, `extraPath` are **archive-relative** (as in `tar tzf`). The installer
+  extracts only the `root` subtree into `<version>/`, so a path lives at
+  `<version>/<path minus root>` — use `bin_rel()` / `extra_path_rel()`.
+- `version` is what `--version` reports (node without the leading `v`) and names the
+  version dir. For claude the npm version is the SDK version (0.3.346 → CLI 2.1.346).
+- `teamId` is the Apple Developer Team ID (`codesign -dv` → `TeamIdentifier`); required for
+  claude and codex, optional (`null`) for node.
+
+Current pins (verified 2026-12-14 against the real archives):
+
+| Engine | Version | Binary in archive | Team ID |
+|---|---|---|---|
+| claude | 2.1.346 (SDK 0.3.346) | `package/claude` | `Q6L2SF6YDW` (Anthropic PBC) |
+| codex | 0.177.4 | `package/vendor/aarch64-apple-darwin/bin/codex`, `rg` in `…/codex-path` | `2DC432GLL2` (OpenAI OpCo) |
+| node | 26.15.0 | `node-v26.15.0-darwin-arm64/bin/node` | `HX7739G8FX` (Node.js Foundation) |
+
+### `scripts/engines-manifest.mjs`
+
+- `update [--claude <sdkVersion> | --claude-from-sdk] [--codex <v>] [--node <v|major>]`:
+  pulls integrity from the npm registry and verifies its ECDSA registry signature, checks
+  the provenance attestation subject against the integrity when one is published, reads
+  node's `SHASUMS256.txt` (GPG-verified when `gpg` is installed, otherwise warns), and
+  rewrites the manifest in canonical key order. It keeps `root`/`bin`/`extraPath`/`teamId`
+  for npm engines — re-check them against the new tarball when a layout changes.
+- `verify` (offline, build + CI): format rules (mirrors `manifest.rs`) plus
+  `claude.version == claudeCodeVersion` and `claude.npm` version == installed SDK version
+  of `sidecar/node_modules/@anthropic-ai/claude-agent-sdk` (skipped with a notice when
+  not installed). Exit 1 on error, 2 on usage.
+- Tests: `node --test scripts/engines-manifest.test.mjs`, `cargo test engines`.
+
+## File ownership (spec §14)
+
+| Unit | Owns |
+|---|---|
+| U1 | `engines/mod.rs` types + API signatures, `engines/manifest.rs`, `engines.json`, `scripts/engines-manifest.mjs`, this doc |
+| U2 | `engines/install.rs`, `src-tauri/Cargo.toml` (only U2 edits it) |
+| U3 | `engines/lease.rs`, bodies of `resolve`/`status` in `engines/mod.rs`, GC, `runs/warm.rs` |
+| U4 | call sites (`runs.rs` — only U4 edits it, `sidecar.rs`, `mcp.rs`, `models.rs`, `stats.rs`, `translate.rs`, `claude_accounts.rs`, `conductor/tools.rs`, `sidecar*/main.mjs`) |
+| U5 | `sidecar-proxy/` shims → `/bin/sh` wrappers using `DEVDY_NODE_BIN` |
+| U6 | migration dropping `*_path` settings, `settings.rs`, `appSettings.ts`, field removal in `SettingsView.vue`, `WebEngineSection.vue` |
+| U7 | `commands/engines.rs`, `lib.rs` handler registration, EngineSetup / Settings → Engines UI, i18n |
+| U8 | `ensure-sidecar-deps.mjs`, `check-sidecar-resources.test.mjs`, `release.yml`, `ci.yml`, `test-mocked.mjs` |
+| U9 | `engines/update.rs`, `lib.rs` (add lines) |
+| U10 | `remote/{command,handler,protocol}.rs` (`engines.status`), Conductor error codes |
+| U11 | `.github/workflows/engines-upstream.yml`, `scripts/engines-upstream.mjs` |
