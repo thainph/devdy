@@ -413,15 +413,27 @@ async fn session_spawn(
     let permission_mode = arg_str(&args, "permission_mode");
 
     let db = db(state);
-    // Workers run on the Settings' default engine, like every new session.
-    let engine = crate::commands::settings::resolve_default_engine(&db).await;
-    if let Some(m) = &model_pin {
-        if crate::commands::runs::engine_of_model(m).is_some_and(|e| e != engine) {
+    // The worker's engine: an explicit `engine`, else the engine of the pinned
+    // model, else the Settings' default engine like every new session.
+    let explicit_engine = match arg_str(&args, "engine") {
+        Some(e) if e == "claude" || e == "codex" => Some(e),
+        Some(e) => return Err(format!("invalid engine {e}: use \"claude\" or \"codex\"")),
+        None => None,
+    };
+    let model_engine = model_pin
+        .as_deref()
+        .and_then(crate::commands::runs::engine_of_model)
+        .map(str::to_string);
+    let engine = match (explicit_engine, model_engine) {
+        (Some(e), Some(m)) if e != m => {
             return Err(format!(
-                "model {m} does not belong to the worker's engine ({engine}, from Settings); see session_models"
+                "model {} does not belong to engine {e}; see session_models",
+                model_pin.as_deref().unwrap_or_default()
             ));
         }
-    }
+        (Some(e), _) | (None, Some(e)) => e,
+        (None, None) => crate::commands::settings::resolve_default_engine(&db).await,
+    };
 
     // The worker can work on a todo, in its own worktree. A worker never runs
     // outside its todo's project (see `worker_project`).
@@ -1077,7 +1089,7 @@ async fn session_models(state: &HttpState) -> Result<Value, String> {
             "claude": { "default_model": setting(&db, "claude_model").await, "models": claude },
             "codex": { "default_model": setting(&db, "codex_model").await, "models": codex },
         },
-        "note": "Workers run on default_engine (Settings). Pass a model id of that engine as `model` to session_spawn / session_update to pin it on a worker; otherwise it uses the engine's default_model (null = the CLI's own default), which follows Settings.",
+        "note": "Workers run on default_engine (Settings) unless session_spawn gets `engine` (or a `model` of the other engine). Pass a model id of the worker's engine as `model` to session_spawn / session_update to pin it; otherwise it uses the engine's default_model (null = the CLI's own default), which follows Settings. A worker's engine never changes after spawn.",
     }))
 }
 
