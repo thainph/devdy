@@ -59,6 +59,12 @@ process.stdin.on('data', (chunk) => {
         id: message.id,
         result: { thread: { id: 'fixture-thread' }, model: 'fixture' },
       })
+    } else if (message.method === 'thread/resume') {
+      send({
+        jsonrpc: '2.0',
+        id: message.id,
+        result: { thread: { id: message.params?.threadId || 'fixture-thread' }, model: 'fixture' },
+      })
     } else if (message.method === 'account/rateLimits/read') {
       send({ jsonrpc: '2.0', id: message.id, result: {} })
     } else if (message.method === 'turn/start') {
