@@ -2,9 +2,10 @@
 /**
  * Note list of the phone Controller (spec §2.B2, mockup P22): a filter by last
  * edit (7 days · 30 days · all, with counts, kept on this device), search, a
- * plain-text preview per note and a floating + for a new one. A tap opens the
- * note's read-only detail. The project filter is the tab header's dropdown
- * (the `projectId` prop).
+ * plain-text preview per note; a new one starts from the tab header's "+" (App
+ * asks for its project first). A tap opens the note's read-only detail. Every
+ * project at once, one collapsible group per project, the notes of no project
+ * last; collapsed groups are kept on this device.
  *
  * Search runs on the Host (title + content), so the filter goes out as a
  * debounced `filter` event and the matching notes come back in via `notes`.
@@ -16,10 +17,12 @@ import { ChevronRight } from 'lucide-vue-next'
 import { relativeAge } from '@/lib/itemText'
 import { NOTE_AGES, noteAgeCounts, notesIn, type NoteAge } from '@/lib/remoteNotes'
 import { noteDisplayTitle, noteListPreview } from '@/lib/remoteTodos'
+import { groupByProject } from '@/lib/remoteProjectGroups'
 import ControllerErrorBanner from './ControllerErrorBanner.vue'
+import ProjectGroupSection from './ProjectGroupSection.vue'
+import { useCollapsedGroups } from '../composables/useCollapsedGroups'
 import CountFilter, { type CountFilterOption } from './CountFilter.vue'
 import { useStoredChoice } from '../composables/useStoredChoice'
-import FabButton from './FabButton.vue'
 import ListState from './ListState.vue'
 import SearchField from './SearchField.vue'
 import type { NoteSummary, ProjectInfo } from '../protocol'
@@ -30,17 +33,15 @@ const props = defineProps<{
   /** The last list request failed (refused / no answer). */
   failed?: boolean
   projects: ProjectInfo[]
-  /** The filter last asked for. */
-  projectId: string | null
+  /** The search last asked for. */
   query: string
   error: string | null
 }>()
 
 const emit = defineEmits<{
-  /** Ask the Host for notes matching this filter. */
-  filter: [projectId: string | null, query: string]
+  /** Ask the Host for the notes (of every project) matching this search. */
+  filter: [query: string]
   open: [note: NoteSummary]
-  new: []
   'clear-error': []
 }>()
 
@@ -64,30 +65,31 @@ watch(
   () => (now.value = Date.now()),
 )
 
-onMounted(() => emit('filter', props.projectId, search.value))
+onMounted(() => emit('filter', search.value))
 
 // Typing is debounced so a word costs one round trip, not one per keystroke.
 let timer: ReturnType<typeof setTimeout> | null = null
 watch(search, (q) => {
   if (timer) clearTimeout(timer)
-  timer = setTimeout(() => emit('filter', props.projectId, q), 300)
+  timer = setTimeout(() => emit('filter', q), 300)
 })
 onBeforeUnmount(() => {
   if (timer) clearTimeout(timer)
 })
 
-const projectNames = computed(() => new Map(props.projects.map((p) => [p.id, p.name])))
+const collapsed = useCollapsedGroups('devdy.controller.notes.collapsed')
+const groups = computed(() =>
+  groupByProject(shown.value, (note) => note.project_id, props.projects).map((g) => ({
+    ...g,
+    name: g.kind === 'none' ? t('controller.groups.noProject') : g.label,
+  })),
+)
 const searching = computed(() => search.value.trim().length > 0)
 /** The Host sends the start of the body; flatten it for one or two lines. */
 function previewOf(note: NoteSummary): string {
   return noteListPreview({ title: note.title, content: note.preview })
 }
 
-/** "devdy · 2h". */
-function metaOf(note: NoteSummary): string {
-  const project = note.project_id ? projectNames.value.get(note.project_id) : undefined
-  return [project, relativeAge(note.updated_at)].filter(Boolean).join(' · ')
-}
 
 const emptyText = computed(() => {
   if (searching.value) return t('controller.notes.noResults')
@@ -109,40 +111,46 @@ const emptyText = computed(() => {
       :clear-label="t('controller.notes.clearSearch')"
     />
 
-    <main class="flex-1 min-h-0 overflow-auto px-3 pt-3 pb-24">
+    <main class="flex-1 min-h-0 overflow-auto px-3 pt-1 pb-6">
       <ListState
         :failed="notes === null && failed"
         :loading="notes === null"
         :empty="!shown.length"
         :empty-text="emptyText"
-        @retry="emit('filter', projectId, search)"
+        @retry="emit('filter', search)"
       >
-        <div class="ui-card overflow-hidden rounded-xl border border-border bg-card divide-y divide-border/60">
-          <button
-            v-for="note in shown"
-            :key="note.id"
-            type="button"
-            class="flex min-h-14 w-full items-center gap-2 px-3 py-2.5 text-left hover:bg-accent/50 active:bg-accent transition-colors cursor-pointer"
-            @click="emit('open', note)"
-          >
-            <span class="min-w-0 flex-1">
-              <span class="block truncate text-sm font-medium">
-                {{ noteDisplayTitle({ title: note.title, content: note.preview }) || t('controller.notes.untitled') }}
+        <ProjectGroupSection
+          v-for="g in groups"
+          :key="g.key"
+          :group-key="g.key"
+          :label="g.name"
+          :count="g.items.length"
+          :special="g.kind !== 'project'"
+          :collapsed="collapsed.isCollapsed(g.key)"
+          @toggle="collapsed.toggle(g.key)"
+        >
+          <div class="ui-card overflow-hidden rounded-xl border border-border bg-card divide-y divide-border/60">
+            <button
+              v-for="note in g.items"
+              :key="note.id"
+              type="button"
+              class="flex min-h-14 w-full items-center gap-2 px-3 py-2.5 text-left hover:bg-accent/50 active:bg-accent transition-colors cursor-pointer"
+              @click="emit('open', note)"
+            >
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-sm font-medium">
+                  {{ noteDisplayTitle({ title: note.title, content: note.preview }) || t('controller.notes.untitled') }}
+                </span>
+                <span v-if="previewOf(note)" class="mt-0.5 block line-clamp-2 text-xs text-muted-foreground">
+                  {{ previewOf(note) }}
+                </span>
+                <span class="mt-0.5 block truncate text-xs text-subtle-foreground">{{ relativeAge(note.updated_at) }}</span>
               </span>
-              <span v-if="previewOf(note)" class="mt-0.5 block line-clamp-2 text-xs text-muted-foreground">
-                {{ previewOf(note) }}
-              </span>
-              <span class="mt-0.5 block truncate text-xs text-subtle-foreground">{{ metaOf(note) }}</span>
-            </span>
-            <ChevronRight class="h-4 w-4 shrink-0 text-subtle-foreground" :stroke-width="2" />
-          </button>
-        </div>
+              <ChevronRight class="h-4 w-4 shrink-0 text-subtle-foreground" :stroke-width="2" />
+            </button>
+          </div>
+        </ProjectGroupSection>
       </ListState>
     </main>
-
-    <FabButton
-      :label="t('controller.notes.add')"
-      @click="emit('new')"
-    />
   </div>
 </template>

@@ -2,38 +2,42 @@
 /**
  * C7 — Delivery Radar (redesign P24).
  *
- * Three modes: Milestone (grouped by milestone health) | Issue › By person |
- * Issue › By project.  A status-chip row filters the issue views.  Tapping an
- * issue opens a bottom sheet with deadline, project, milestone, board status,
- * assignee, updated, sub-issue progress and three actions.
+ * Two modes, both grouped by project (one collapsible group each, collapsed
+ * groups kept on this device): Milestone — each project's milestones, its pill
+ * counting their late issues, a milestone expanding into its issues | Issue —
+ * each project's issues, its pill counting the overdue ones, a status-chip row
+ * filtering them.  Tapping an issue opens a bottom sheet with deadline,
+ * project, milestone, board status, assignee, updated, sub-issue progress and
+ * three actions. Refresh sits in the tab header (App); the "updated" line sits
+ * under the mode switch (and the chips), like the PR and Mentions screens.
  *
  * Uses deliveryRadar.ts functions via radarPhone.ts; no reimplementation.
  */
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  RefreshCw, Loader2, ChevronDown, ChevronRight, ExternalLink, Copy, Check, Plus,
+  Loader2, ChevronDown, ChevronRight, ExternalLink, Copy, Check, Plus,
 } from 'lucide-vue-next'
-import { Button } from '@/components/ui'
+import { groupByProject } from '@/lib/remoteProjectGroups'
+import CountFilter, { type CountFilterOption } from './CountFilter.vue'
 import ListState from './ListState.vue'
+import ProjectGroupSection from './ProjectGroupSection.vue'
+import { useCollapsedGroups } from '../composables/useCollapsedGroups'
 import ControllerSheet from './ControllerSheet.vue'
 import type { ProjectInfo, RadarSnapshotWire } from '../protocol'
 import {
   parseDoneRules,
   parsePhoneThresholds,
   classifySnapshots,
-  buildGroups,
   buildAllMilestoneViews,
   countByStatus,
 } from '@/lib/radarPhone'
 import {
   RADAR_STATUSES,
-  swatchClass,
   statusDotClass,
   nestIssues,
   type ClassifiedIssue,
   type MilestoneView,
-  type RadarGroup,
   type RadarStatus,
 } from '@/lib/deliveryRadar'
 
@@ -48,7 +52,6 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  refresh: []
   retry: []
   'create-todo': [payload: { text: string; sourceUrl?: string; projectId: string }]
 }>()
@@ -58,7 +61,6 @@ const { t } = useI18n()
 // ── Persistent mode (per device) ─────────────────────────────────────────────
 
 type ViewMode = 'milestone' | 'issue'
-type GroupMode = 'person' | 'project'
 
 function loadPref<T extends string>(key: string, def: T): T {
   try { return (localStorage.getItem(key) as T | null) ?? def } catch { return def }
@@ -68,10 +70,16 @@ function savePref(key: string, v: string): void {
 }
 
 const viewMode = ref<ViewMode>(loadPref('radar.viewMode', 'milestone'))
-const groupMode = ref<GroupMode>(loadPref('radar.groupMode', 'person'))
 
 watch(viewMode, (v) => savePref('radar.viewMode', v))
-watch(groupMode, (v) => savePref('radar.groupMode', v))
+
+const modeOptions = computed<CountFilterOption<ViewMode>[]>(() =>
+  (['milestone', 'issue'] as const).map((value) => ({
+    value,
+    label: t(`controller.radar.mode.${value}`),
+    count: null,
+  })),
+)
 
 // ── Classification ───────────────────────────────────────────────────────────
 
@@ -105,23 +113,30 @@ function toggleStatus(s: RadarStatus): void {
   activeStatus.value = activeStatus.value === s ? null : s
 }
 
-// ── Issue groups (mode B) ─────────────────────────────────────────────────────
+// ── Project groups (both modes) ───────────────────────────────────────────────
 
-const groups = computed<RadarGroup[]>(() =>
-  buildGroups(filteredIssues.value, groupMode.value),
+const collapsed = useCollapsedGroups('devdy.controller.radar.collapsed')
+
+const issueGroups = computed(() =>
+  groupByProject(filteredIssues.value, (i) => i.projectId, props.projects ?? [], (i) => i.projectName).map((g) => ({
+    ...g,
+    key: `issue:${g.key}`,
+    overdue: g.items.filter((i) => i.radar === 'overdue').length,
+  })),
 )
-
-const expandedGroups = ref<Set<string>>(new Set())
-function toggleGroup(key: string): void {
-  if (expandedGroups.value.has(key)) expandedGroups.value.delete(key)
-  else expandedGroups.value.add(key)
-  expandedGroups.value = new Set(expandedGroups.value)
-}
 
 // ── Milestone views (mode A) ──────────────────────────────────────────────────
 
 const milestoneViews = computed<MilestoneView[]>(() =>
   buildAllMilestoneViews(props.snapshots, projectNames.value, NOW.value, th.value, rules.value),
+)
+
+const milestoneGroups = computed(() =>
+  groupByProject(milestoneViews.value, (mv) => mv.projectId, props.projects ?? [], (mv) => mv.projectName).map((g) => ({
+    ...g,
+    key: `milestone:${g.key}`,
+    late: g.items.reduce((n, mv) => n + mv.lateIssues, 0),
+  })),
 )
 
 const expandedMilestones = ref<Set<string>>(new Set())
@@ -214,51 +229,42 @@ function healthClass(h: string): string {
   return HEALTH_CLASS[h] ?? 'bg-secondary text-muted-foreground'
 }
 
-function avatarLetters(name: string): string {
-  return name.slice(0, 2).toUpperCase()
-}
-
 </script>
 
 <template>
   <div class="flex h-full min-h-0 flex-col text-foreground">
 
-    <!-- Toolbar -->
-    <div class="flex shrink-0 items-center gap-2 border-b border-border/40 px-3 py-1.5 text-meta text-muted-foreground">
-      <span class="flex-1 truncate">
-        <span v-if="loading" class="flex items-center gap-1">
-          <Loader2 class="h-3 w-3 animate-spin" :stroke-width="2" />
-          {{ t('controller.radar.loading') }}
-        </span>
-        <span v-else-if="fetchedAt">
-          {{ t('controller.radar.fetchedAt', { time: relativeTime(fetchedAt) }) }}
-        </span>
-      </span>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        class="relative before:absolute before:-inset-2"
-        :disabled="loading"
-        :title="t('controller.radar.refresh')"
-        :aria-label="t('controller.radar.refresh')"
-        @click="emit('refresh')"
+    <!-- Mode switch (Milestone | Issue) -->
+    <CountFilter v-model="viewMode" :options="modeOptions" :label="t('controller.radar.modeLabel')" />
+
+    <!-- Status chip row (issue mode) -->
+    <div
+      v-if="viewMode === 'issue' && snapshots.length"
+      class="flex shrink-0 gap-1.5 overflow-x-auto px-3 pt-2 no-scrollbar"
+    >
+      <button
+        v-for="s in RADAR_STATUSES.filter((st) => counts[st] > 0)"
+        :key="s"
+        type="button"
+        class="shrink-0 rounded-full border px-2.5 py-1 text-2xs font-medium transition-colors"
+        :class="chipClass(s)"
+        :aria-pressed="activeStatus === s"
+        @click="toggleStatus(s)"
       >
-        <RefreshCw class="h-3.5 w-3.5" :class="loading && 'animate-spin'" :stroke-width="2" />
-      </Button>
+        {{ t(`controller.radar.status.${s}`) }}
+        <span class="ml-1 opacity-70">{{ counts[s] }}</span>
+      </button>
     </div>
 
-    <!-- Mode switch (Milestone | Issue) -->
-    <div class="flex shrink-0 gap-1 border-b border-border/40 px-3 py-2">
-      <button
-        v-for="m in (['milestone', 'issue'] as ViewMode[])"
-        :key="m"
-        type="button"
-        class="flex-1 rounded-lg py-1.5 text-xs font-medium transition-colors"
-        :class="viewMode === m ? 'bg-accent text-foreground' : 'text-muted-foreground hover:text-foreground'"
-        @click="viewMode = m"
-      >
-        {{ t(`controller.radar.mode.${m}`) }}
-      </button>
+    <!-- When the snapshots were fetched -->
+    <div class="mt-2 flex shrink-0 items-center gap-2 border-y border-border/40 px-3 py-1.5 text-meta text-muted-foreground">
+      <span v-if="loading" class="flex min-w-0 flex-1 items-center gap-1 truncate">
+        <Loader2 class="h-3 w-3 animate-spin" :stroke-width="2" />
+        {{ t('controller.radar.loading') }}
+      </span>
+      <span v-else class="min-w-0 flex-1 truncate">
+        {{ fetchedAt ? t('controller.radar.fetchedAt', { time: relativeTime(fetchedAt) }) : '' }}
+      </span>
     </div>
 
     <main class="flex min-h-0 flex-1 flex-col">
@@ -271,7 +277,7 @@ function avatarLetters(name: string): string {
         @retry="emit('retry')"
       >
         <template #empty>
-          <div class="py-10 text-center space-y-2">
+          <div class="px-3 py-10 text-center space-y-2">
             <p class="text-sm text-subtle-foreground">{{ t('controller.radar.empty') }}</p>
             <p class="text-xs text-muted-foreground">{{ t('controller.radar.emptyBody') }}</p>
           </div>
@@ -279,93 +285,104 @@ function avatarLetters(name: string): string {
 
         <!-- ── Milestone mode ── -->
         <template v-if="viewMode === 'milestone'">
-          <div class="flex-1 overflow-auto px-3 pt-3 pb-6 space-y-3">
-            <div
-              v-for="mv in milestoneViews"
-              :key="mv.key"
-              class="rounded-xl border border-border bg-card overflow-hidden"
+          <div class="flex-1 overflow-auto px-3 pt-1 pb-6">
+            <ProjectGroupSection
+              v-for="g in milestoneGroups"
+              :key="g.key"
+              :group-key="g.key"
+              :label="g.label"
+              :count="g.items.length"
+              :pill="g.late ? t('controller.groups.late', { n: g.late }) : null"
+              :collapsed="collapsed.isCollapsed(g.key)"
+              @toggle="collapsed.toggle(g.key)"
             >
-              <!-- Milestone header -->
-              <button
-                type="button"
-                class="flex w-full items-start gap-2 px-3 py-2.5 text-left hover:bg-accent/40 transition-colors"
-                :aria-expanded="expandedMilestones.has(mv.key)"
-                @click="toggleMilestone(mv.key)"
-              >
-                <component
-                  :is="expandedMilestones.has(mv.key) ? ChevronDown : ChevronRight"
-                  class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground"
-                  :stroke-width="2"
-                />
-                <div class="min-w-0 flex-1 space-y-1">
-                  <div class="flex items-center gap-2 flex-wrap">
-                    <!-- Health chip -->
-                    <span class="rounded-full px-2 py-0.5 text-2xs font-medium" :class="healthClass(mv.health)">
-                      {{ t(`controller.radar.milestoneHealth.${mv.health}`) }}
-                    </span>
-                    <!-- Milestone title -->
-                    <span class="text-sm font-medium truncate">
-                      {{ mv.noMilestone ? t('controller.radar.noMilestone') : mv.title }}
-                    </span>
-                  </div>
-                  <!-- Project + due date -->
-                  <div class="flex items-center gap-2 text-xs text-muted-foreground">
-                    <span class="truncate">{{ mv.projectName }}</span>
-                    <span v-if="mv.dueOn" class="shrink-0">· {{ formatDate(mv.dueOn) }}</span>
-                  </div>
-                  <!-- Progress bar -->
-                  <div v-if="!mv.noMilestone && mv.closedPct !== null" class="relative h-1 w-full overflow-hidden rounded-full bg-muted mt-1">
-                    <div
-                      class="h-full rounded-full transition-all"
-                      :class="mv.health === 'done' ? 'bg-success' : mv.health === 'overdue' || mv.health === 'lag' ? 'bg-destructive' : 'bg-primary'"
-                      :style="{ width: `${mv.closedPct}%` }"
+              <div class="space-y-2">
+                <div
+                  v-for="mv in g.items"
+                  :key="mv.key"
+                  class="ui-card rounded-xl border border-border bg-card overflow-hidden"
+                  :data-milestone="mv.key"
+                >
+                  <!-- Milestone header -->
+                  <button
+                    type="button"
+                    class="flex w-full items-start gap-2 px-3 py-2.5 text-left hover:bg-accent/40 transition-colors"
+                    :aria-expanded="expandedMilestones.has(mv.key)"
+                    @click="toggleMilestone(mv.key)"
+                  >
+                    <component
+                      :is="expandedMilestones.has(mv.key) ? ChevronDown : ChevronRight"
+                      class="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground"
+                      :stroke-width="2"
                     />
-                    <!-- Elapsed time marker -->
-                    <div
-                      v-if="mv.elapsedPct !== null"
-                      class="absolute top-0 h-full w-0.5 bg-foreground/30"
-                      :style="{ left: `${mv.elapsedPct}%` }"
-                    />
-                  </div>
-                  <!-- x/y done + late count -->
-                  <div class="flex items-center gap-3 text-xs text-muted-foreground">
-                    <span>{{ t('controller.radar.xOfY', { x: mv.closedCount, y: mv.openCount + mv.closedCount }) }} {{ t('controller.radar.closed') }}</span>
-                    <span v-if="mv.lateIssues > 0" class="text-destructive">{{ t('controller.radar.lateIssues', { n: mv.lateIssues }) }}</span>
+                    <div class="min-w-0 flex-1 space-y-1">
+                      <div class="flex items-center gap-2 flex-wrap">
+                        <!-- Health chip -->
+                        <span class="rounded-full px-2 py-0.5 text-2xs font-medium" :class="healthClass(mv.health)">
+                          {{ t(`controller.radar.milestoneHealth.${mv.health}`) }}
+                        </span>
+                        <!-- Milestone title -->
+                        <span class="text-sm font-medium truncate">
+                          {{ mv.noMilestone ? t('controller.radar.noMilestone') : mv.title }}
+                        </span>
+                      </div>
+                      <!-- Due date (the group names the project) -->
+                      <div v-if="mv.dueOn" class="text-xs text-muted-foreground">{{ formatDate(mv.dueOn) }}</div>
+                      <!-- Progress bar -->
+                      <div v-if="!mv.noMilestone && mv.closedPct !== null" class="relative h-1 w-full overflow-hidden rounded-full bg-muted mt-1">
+                        <div
+                          class="h-full rounded-full transition-all"
+                          :class="mv.health === 'done' ? 'bg-success' : mv.health === 'overdue' || mv.health === 'lag' ? 'bg-destructive' : 'bg-primary'"
+                          :style="{ width: `${mv.closedPct}%` }"
+                        />
+                        <!-- Elapsed time marker -->
+                        <div
+                          v-if="mv.elapsedPct !== null"
+                          class="absolute top-0 h-full w-0.5 bg-foreground/30"
+                          :style="{ left: `${mv.elapsedPct}%` }"
+                        />
+                      </div>
+                      <!-- x/y done + late count -->
+                      <div class="flex items-center gap-3 text-xs text-muted-foreground">
+                        <span>{{ t('controller.radar.xOfY', { x: mv.closedCount, y: mv.openCount + mv.closedCount }) }} {{ t('controller.radar.closed') }}</span>
+                        <span v-if="mv.lateIssues > 0" class="text-destructive">{{ t('controller.radar.lateIssues', { n: mv.lateIssues }) }}</span>
+                      </div>
+                    </div>
+                  </button>
+
+                  <!-- Issue rows (expanded) -->
+                  <div v-if="expandedMilestones.has(mv.key)" class="bg-muted/30">
+                    <button
+                      v-for="row in nestIssues(mv.issues).filter((r) => r.depth === 0)"
+                      :key="row.issue.key"
+                      type="button"
+                      class="flex w-full items-start gap-2 border-t border-border/30 px-3 py-2 text-left hover:bg-accent/40 transition-colors"
+                      @click="openSheet(row.issue)"
+                    >
+                      <span
+                        class="mt-0.5 h-2 w-2 shrink-0 rounded-full"
+                        :class="statusDotClass(row.issue.statusColor)"
+                      />
+                      <span class="min-w-0 flex-1 text-sm font-medium leading-snug">{{ row.issue.title }}</span>
+                      <span
+                        v-if="row.issue.radar === 'overdue'"
+                        class="shrink-0 text-2xs font-medium text-destructive"
+                      >
+                        {{ row.issue.daysLeft !== null ? `${-row.issue.daysLeft}d` : '' }}
+                      </span>
+                    </button>
+                    <p
+                      v-if="!mv.issues.length"
+                      class="border-t border-border/30 px-3 py-2 text-center text-xs text-muted-foreground"
+                    >
+                      {{ t('controller.radar.noIssues') }}
+                    </p>
                   </div>
                 </div>
-              </button>
-
-              <!-- Issue rows (expanded) -->
-              <div v-if="expandedMilestones.has(mv.key)" class="bg-muted/30">
-                <button
-                  v-for="row in nestIssues(mv.issues).filter((r) => r.depth === 0)"
-                  :key="row.issue.key"
-                  type="button"
-                  class="flex w-full items-start gap-2 border-t border-border/30 px-3 py-2 text-left hover:bg-accent/40 transition-colors"
-                  @click="openSheet(row.issue)"
-                >
-                  <span
-                    class="mt-0.5 h-2 w-2 shrink-0 rounded-full"
-                    :class="statusDotClass(row.issue.statusColor)"
-                  />
-                  <span class="min-w-0 flex-1 text-xs leading-relaxed">{{ row.issue.title }}</span>
-                  <span
-                    v-if="row.issue.radar === 'overdue'"
-                    class="shrink-0 text-2xs font-medium text-destructive"
-                  >
-                    {{ row.issue.daysLeft !== null ? `${-row.issue.daysLeft}d` : '' }}
-                  </span>
-                </button>
-                <p
-                  v-if="!mv.issues.length"
-                  class="border-t border-border/30 px-3 py-2 text-center text-xs text-muted-foreground"
-                >
-                  {{ t('controller.radar.noIssues') }}
-                </p>
               </div>
-            </div>
+            </ProjectGroupSection>
 
-            <p v-if="!milestoneViews.length && !loading" class="py-6 text-center text-xs text-muted-foreground">
+            <p v-if="!milestoneGroups.length && !loading" class="py-6 text-center text-xs text-muted-foreground">
               {{ t('controller.radar.empty') }}
             </p>
           </div>
@@ -373,103 +390,31 @@ function avatarLetters(name: string): string {
 
         <!-- ── Issue mode ── -->
         <template v-else>
-          <!-- Status chip row -->
-          <div class="flex shrink-0 gap-1.5 overflow-x-auto px-3 py-2 border-b border-border/40 no-scrollbar">
-            <button
-              v-for="s in RADAR_STATUSES.filter((st) => counts[st] > 0)"
-              :key="s"
-              type="button"
-              class="shrink-0 rounded-full border px-2.5 py-1 text-2xs font-medium transition-colors"
-              :class="chipClass(s)"
-              @click="toggleStatus(s)"
+          <!-- Project groups -->
+          <div class="flex-1 overflow-auto px-3 pt-1 pb-6">
+            <ProjectGroupSection
+              v-for="g in issueGroups"
+              :key="g.key"
+              :group-key="g.key"
+              :label="g.label"
+              :count="g.items.length"
+              :pill="g.overdue ? t('controller.groups.late', { n: g.overdue }) : null"
+              :collapsed="collapsed.isCollapsed(g.key)"
+              @toggle="collapsed.toggle(g.key)"
             >
-              {{ t(`controller.radar.status.${s}`) }}
-              <span class="ml-1 opacity-70">{{ counts[s] }}</span>
-            </button>
-          </div>
-
-          <!-- Group switch (by person | by project) -->
-          <div class="flex shrink-0 gap-1 border-b border-border/40 px-3 py-2">
-            <button
-              v-for="g in (['person', 'project'] as GroupMode[])"
-              :key="g"
-              type="button"
-              class="flex-1 rounded-lg py-1.5 text-xs font-medium transition-colors"
-              :class="groupMode === g ? 'bg-accent text-foreground' : 'text-muted-foreground hover:text-foreground'"
-              @click="groupMode = g"
-            >
-              {{ t(`controller.radar.group.${g === 'person' ? 'byPerson' : 'byProject'}`) }}
-            </button>
-          </div>
-
-          <!-- Group cards -->
-          <div class="flex-1 overflow-auto px-3 pt-3 pb-6 space-y-3">
-            <!-- Unassigned / no-group bucket first (name is empty string) -->
-            <div
-              v-for="group in groups"
-              :key="group.key ?? ''"
-              class="rounded-xl border border-border bg-card overflow-hidden"
-            >
-              <!-- Group header -->
-              <button
-                type="button"
-                class="flex w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-accent/40 transition-colors"
-                :aria-expanded="expandedGroups.has(group.key ?? '')"
-                @click="toggleGroup(group.key ?? '')"
-              >
-                <!-- Avatar -->
-                <div
-                  class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white"
-                  :class="group.key ? swatchClass(group.key) : 'bg-muted-foreground/40'"
-                >
-                  {{ group.key ? avatarLetters(group.label) : '?' }}
-                </div>
-                <div class="min-w-0 flex-1 space-y-0.5">
-                  <div class="flex items-center gap-2">
-                    <span class="truncate text-sm font-medium">
-                      {{ group.label || t('controller.radar.unassigned') }}
-                    </span>
-                    <component
-                      :is="expandedGroups.has(group.key ?? '') ? ChevronDown : ChevronRight"
-                      class="h-3.5 w-3.5 shrink-0 text-muted-foreground"
-                      :stroke-width="2"
-                    />
-                  </div>
-                  <!-- Status pill row -->
-                  <div class="flex flex-wrap gap-1">
-                    <span
-                      v-for="s in RADAR_STATUSES.filter((st) => group.counts[st] > 0)"
-                      :key="s"
-                      class="rounded-full px-1.5 py-0.5 text-2xs font-medium"
-                      :class="STATUS_CHIP_CLASS[s].base + ' bg-transparent border'"
-                    >
-                      {{ group.counts[s] }}
-                    </span>
-                  </div>
-                </div>
-                <!-- Worst late days badge -->
-                <span
-                  v-if="group.worstLateDays !== null && group.worstLateDays > 0"
-                  class="shrink-0 rounded-full bg-destructive/15 px-2 py-0.5 text-2xs font-medium text-destructive"
-                >
-                  {{ group.worstLateDays }}d
-                </span>
-              </button>
-
-              <!-- Issue rows (expanded) -->
-              <div v-if="expandedGroups.has(group.key ?? '')" class="bg-muted/30">
+              <div class="ui-card rounded-xl border border-border bg-card overflow-hidden">
                 <button
-                  v-for="row in nestIssues(group.issues).filter((r) => r.depth === 0)"
+                  v-for="row in nestIssues(g.items).filter((r) => r.depth === 0)"
                   :key="row.issue.key"
                   type="button"
-                  class="flex w-full items-start gap-2 border-t border-border/30 px-3 py-2 text-left hover:bg-accent/40 transition-colors"
+                  class="flex w-full items-start gap-2 border-t border-border/30 first:border-t-0 px-3 py-2.5 text-left hover:bg-accent/40 transition-colors"
                   @click="openSheet(row.issue)"
                 >
                   <span
-                    class="mt-0.5 h-2 w-2 shrink-0 rounded-full"
+                    class="mt-1 h-2 w-2 shrink-0 rounded-full"
                     :class="statusDotClass(row.issue.statusColor)"
                   />
-                  <span class="min-w-0 flex-1 text-xs leading-relaxed">{{ row.issue.title }}</span>
+                  <span class="min-w-0 flex-1 text-sm font-medium leading-snug">{{ row.issue.title }}</span>
                   <span
                     v-if="row.issue.radar === 'overdue' && row.issue.daysLeft !== null"
                     class="shrink-0 text-2xs font-medium text-destructive"
@@ -479,9 +424,9 @@ function avatarLetters(name: string): string {
                   <ChevronRight class="mt-0.5 h-3 w-3 shrink-0 text-muted-foreground" :stroke-width="2" />
                 </button>
               </div>
-            </div>
+            </ProjectGroupSection>
 
-            <p v-if="!groups.length && !loading" class="py-6 text-center text-xs text-muted-foreground">
+            <p v-if="!issueGroups.length && !loading" class="py-6 text-center text-xs text-muted-foreground">
               {{ activeStatus ? t('controller.radar.noIssues') : t('controller.radar.empty') }}
             </p>
           </div>

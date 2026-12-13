@@ -7,10 +7,13 @@
  *      OtpEntryView → on success (session_token) → the link's run.
  *
  * Once paired, the device can drive EVERY run on the Host (SRS BR-005 v1.1).
- * Behind the session screen sit bottom tabs — Inbox (quota, running sessions
- * with those asking for the user first, unread results) · Runs · PR ·
- * Mentions · More (Todo, Notes, Slack, Radar, Processes, Setting). A fresh link pairing lands on the link's run; re-opening the
- * app lands on the Inbox.
+ * Behind the session screen sits one sideways-scrolling tab bar — Inbox (quota,
+ * running sessions with those asking for the user first, unread results) ·
+ * Project (the projects, each opening its Sessions or its Setting) · PR ·
+ * Mentions · Todo · Notes · Slack · Radar · Processes · Setting (Focus, this
+ * device, the connection). A fresh link pairing lands on the link's run;
+ * re-opening the app lands on the Inbox. A run opened from outside the tabs
+ * (pairing, a notification) goes back to its project's Sessions.
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -35,6 +38,8 @@ import RadarView from './components/RadarView.vue'
 import NoteEditorView from './components/NoteEditorView.vue'
 import NoteDetailView from './components/NoteDetailView.vue'
 import ProjectTogglesView from './components/ProjectTogglesView.vue'
+import ProjectListView from './components/ProjectListView.vue'
+import ProjectSettingsMenuView from './components/ProjectSettingsMenuView.vue'
 import ControllerHeader from './components/ControllerHeader.vue'
 import QuotaCompactCard from './components/QuotaCompactCard.vue'
 import QuotaSheet from './components/QuotaSheet.vue'
@@ -47,15 +52,14 @@ import SettingsMenuView from './components/SettingsMenuView.vue'
 import PushSettingsView from './components/PushSettingsView.vue'
 import ThemeSettingsView from './components/ThemeSettingsView.vue'
 import LanguageSettingsView from './components/LanguageSettingsView.vue'
-import { Activity, BarChart2, ChevronLeft, MessageSquareDashed, Plus, RefreshCw } from 'lucide-vue-next'
-import { isToggleGroup, type SettingsPage } from './settingsMenu'
+import { ChevronLeft, Plus, RefreshCw } from 'lucide-vue-next'
+import { toggleGroupTitle, type SettingsPage, type ToggleGroup } from './settingsMenu'
 import ProjectPickerSheet from './components/ProjectPickerSheet.vue'
-import { concreteProject, rememberProject, validScope } from '@/lib/controllerProjectScope'
+import { rememberProject } from '@/lib/controllerProjectScope'
 import { CONDUCTOR_STRIP_KEY } from './conductorStore'
 import { FILE_STORE_KEY } from './fileStore'
 import BottomTabBar, { type ControllerTab } from './components/BottomTabBar.vue'
 import GlobalToast from './components/GlobalToast.vue'
-import MoreSheet, { type MoreEntry } from './components/MoreSheet.vue'
 import ProcessesView from './components/ProcessesView.vue'
 import {
   createNavDriver,
@@ -120,6 +124,7 @@ import {
 import { localYmd } from '@/lib/todoDue'
 import { listedRunTitle, prNeedsReview } from '@/lib/remoteDashboard'
 import { mentionsToReply } from '@/lib/remoteMentions'
+import { isBotPr } from '@/lib/remoteProjectGroups'
 import { procErrorKind } from '@/lib/remoteProcs'
 import { TODO_FILTERS, splitTodoText, type TodoFilter } from '@/lib/remoteTodos'
 import type { PendingDone } from '@/lib/remoteTodoUndo'
@@ -166,11 +171,10 @@ const todoDetail = computed(() =>
 )
 // "Mark done" on the detail, handed to the list's undo toast.
 const todoTick = ref<PendingDone | null>(null)
-// ── shared project scope ─────────────────────────────────────────────────────
-// One project (null = all) that Sessions, Todo, Notes and Setting follow,
-// picked from the header title or Setting's Project row, kept on this device
-// with the recently used ones (`@/lib/controllerProjectScope`).
-const SCOPE_KEY = 'devdy.controller.projectScope'
+// ── projects picked for something new ───────────────────────────────────────
+// The lists show every project at once (grouped by project); a new todo, note
+// or Slack thread asks for its project first. The recently used projects lead
+// the picker, kept on this device (`@/lib/controllerProjectScope`).
 const RECENT_KEY = 'devdy.controller.recentProjects'
 function readStored(key: string): unknown {
   try {
@@ -184,23 +188,46 @@ function writeStored(key: string, value: unknown): void {
   try {
     localStorage.setItem(key, JSON.stringify(value))
   } catch {
-    // Storage unavailable: the scope lasts for this visit only.
+    // Storage unavailable: the recent projects last for this visit only.
   }
 }
-const storedScope = ref<string | null>(((v) => (typeof v === 'string' ? v : null))(readStored(SCOPE_KEY)))
 const recentProjects = ref<string[]>(
   ((v) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []))(readStored(RECENT_KEY)),
 )
-const projectScope = computed(() => validScope(store.state.projectList, storedScope.value))
-/** The project the Setting switches work on (they need one, never "all"). */
-const settingsProjectId = computed(() =>
-  concreteProject(store.state.projectList, projectScope.value, recentProjects.value),
-)
-const pickerOpen = ref(false)
+function rememberRecent(id: string | null): void {
+  if (!id) return
+  recentProjects.value = rememberProject(recentProjects.value, id)
+  writeStored(RECENT_KEY, recentProjects.value)
+}
 
-function openPicker(): void {
-  pickerOpen.value = true
+// Todo / Notes / Slack "+": the project ("No project" allowed), then its editor.
+type CreateKind = 'todo' | 'note' | 'slack'
+const createFor = ref<CreateKind | null>(null)
+/** The project the new todo / note / thread goes into (null: none). */
+const createProjectId = ref<string | null>(null)
+const createProjectName = computed(
+  () => store.state.projectList.find((p) => p.id === createProjectId.value)?.name ?? null,
+)
+
+function openCreatePicker(kind: CreateKind): void {
+  createFor.value = kind
   navPush('project-picker')
+}
+
+function onPickCreateProject(id: string | null): void {
+  const kind = createFor.value
+  createFor.value = null
+  createProjectId.value = id
+  rememberRecent(id)
+  // After the picker's history entry is consumed (a watcher, this tick).
+  void nextTick(() => {
+    if (kind === 'todo') openTodoEditor(null)
+    else if (kind === 'note') openNoteEditor(true)
+    else if (kind === 'slack') {
+      slack.clearError()
+      slackAddOpen.value = true
+    }
+  })
 }
 
 // The Inbox's "+": pick the project, then the usual new-session draft.
@@ -213,28 +240,12 @@ function openNewSessionPicker(): void {
 
 function onPickNewSessionProject(id: string | null): void {
   newSessionPickerOpen.value = false
+  rememberRecent(id)
   if (id) startNewSession(id)
 }
 
-function openMoreSheet(): void {
-  moreOpen.value = true
-  navPush('more-sheet')
-}
-
-function closeMoreSheet(): void {
-  moreOpen.value = false
-}
-
-function onMoreNavigate(next: ControllerTab): void {
-  onTab(next)
-}
-
 // The Todo tab's search and filter, kept across the detail and the editor (the
-// filter on this device too); its project is the shared scope ('' = all).
-const todoProjectId = computed<string>({
-  get: () => projectScope.value ?? '',
-  set: (id) => setScope(id || null),
-})
+// filter on this device too).
 const todoFilter = useStoredChoice<TodoFilter>('devdy.controller.todoFilter', TODO_FILTERS, 'today')
 const todoQuery = ref('')
 const toggleProjectId = ref<string | null>(null)
@@ -271,34 +282,21 @@ const hasProcesses = computed(() => hostHas(hostFeatures.value, 'processes'))
 const hasProcessesV2 = computed(() => hostHas(hostFeatures.value, 'processes_v2'))
 // The Host renames, re-files, re-translates, adds and starts sessions from Slack threads (P23).
 const hasSlackActions = computed(() => hostHas(hostFeatures.value, 'slack_actions'))
-// Extra More-sheet entries for gated features, each hidden without its host
-// feature (Todo, Notes and Settings are the sheet's own). Work first, then Monitor.
-const moreExtraEntries = computed<MoreEntry[]>(() => {
-  const entries: MoreEntry[] = []
-  if (hasSlack.value) {
-    entries.push({ id: 'slack', icon: MessageSquareDashed, label: t('controller.more.slack'), tab: 'slack', group: 'work' })
-  }
-  if (hasRadar.value) {
-    entries.push({ id: 'radar', icon: BarChart2, label: t('controller.radar.moreLabel'), tab: 'radar', group: 'track' })
-  }
-  if (hasProcesses.value) {
-    entries.push({ id: 'processes', icon: Activity, label: t('controllerC3C5.processes.title'), tab: 'processes', group: 'track' })
-  }
-  return entries
-})
-
-// Setting stays: it also holds this phone's look, notifications and Disconnect.
-const DATA_TABS: ControllerTab[] = ['todo']
-// Tabs the Host cannot serve (the primary ones leave the tab bar; landing on
-// one goes back to the Inbox). Unknown until the token arrives: show the
-// long-standing tabs rather than flicker.
+// Inbox, Project and Setting always show (Setting also holds this phone's look,
+// notifications and Disconnect).
+const DATA_TABS: ControllerTab[] = ['todo', 'note']
+// Tabs the Host cannot serve leave the tab bar; landing on one goes back to the
+// Inbox. Unknown until the token arrives: show the long-standing data tabs
+// rather than flicker.
 const hiddenTabs = computed<ControllerTab[]>(() => {
   // A tab that is new to the Host stays hidden until it says it has it.
   const hidden: ControllerTab[] = []
   if (!hasPr.value) hidden.push('pr')
   if (!hasMentions.value) hidden.push('mentions')
   if (hostFeatures.value !== null && !hasData.value) hidden.push(...DATA_TABS)
-  if (hostFeatures.value !== null && !hasProcesses.value) hidden.push('processes')
+  if (!hasSlack.value) hidden.push('slack')
+  if (!hasRadar.value) hidden.push('radar')
+  if (!hasProcesses.value) hidden.push('processes')
   return hidden
 })
 watch(hiddenTabs, (hidden) => {
@@ -392,8 +390,80 @@ const tab = ref<ControllerTab>('inbox')
 // true for a link just scanned (that run is what the QR was for); false when
 // re-opening the app on a stored token, which should land on the Inbox instead.
 
-// ── More sheet (C1) ──────────────────────────────────────────────────────────
-const moreOpen = ref(false)
+// ── Project tab: the list, then one project's Sessions or Setting ───────────
+// `section`: a Setting screen open over that project's Setting menu. Each level
+// has its own Back layer; a tab switch (or tapping Project again) pops to the list.
+interface ProjectNav {
+  id: string
+  view: 'sessions' | 'settings'
+  section: ToggleGroup | null
+}
+const projectNav = ref<ProjectNav | null>(null)
+
+function openProjectPage(id: string, view: ProjectNav['view'], pushLayer = true): void {
+  data.clearError()
+  projectNav.value = { id, view, section: null }
+  if (pushLayer) navPush('project-page')
+}
+function openProjectSection(section: ToggleGroup): void {
+  if (!projectNav.value) return
+  data.clearError()
+  projectNav.value = { ...projectNav.value, section }
+  navPush('project-section')
+}
+/** The header's Back: one level up (a section to its menu, a project to the list). */
+function projectBack(): void {
+  const nav = projectNav.value
+  if (!nav) return
+  projectNav.value = nav.section ? { ...nav, section: null } : null
+}
+
+// A run opened from outside the tabs (pairing, a notification, a reload on it)
+// goes back to its project's Sessions; while the run list has not named its
+// project yet, to the project list until it does.
+let awaitRunProject: string | null = null
+function runProjectId(id: string): string | null {
+  return store.state.runList.find((r) => r.id === id)?.project_id ?? null
+}
+function showUnderProject(id: string, pushLayer: boolean): void {
+  if (tab.value !== 'project') onTab('project')
+  const pid = runProjectId(id)
+  awaitRunProject = pid ? null : id
+  if (!pid) return
+  const had = projectNav.value !== null
+  projectNav.value = { id: pid, view: 'sessions', section: null }
+  if (!had && pushLayer) navPush('project-page')
+}
+watch(
+  () => store.state.runList,
+  () => {
+    const id = awaitRunProject
+    if (!id) return
+    const pid = runProjectId(id)
+    if (!pid) return
+    awaitRunProject = null
+    // Still on that run (or back from it) without having browsed elsewhere.
+    if (tab.value === 'project' && !projectNav.value) openProjectPage(pid, 'sessions', false)
+  },
+)
+
+/** The project the Project tab's screen is on: its name for the header. */
+const navProjectName = computed(() => {
+  const id = projectNav.value?.id
+  if (!id) return ''
+  return (
+    store.state.projectList.find((p) => p.id === id)?.name ??
+    store.state.runList.find((r) => r.project_id === id)?.project_name ??
+    ''
+  )
+})
+const onProjectPage = computed(() => tab.value === 'project' && projectNav.value !== null)
+const projectPageTitle = computed(() => {
+  const nav = projectNav.value
+  if (!nav) return ''
+  if (nav.section) return t(toggleGroupTitle(nav.section))
+  return t(nav.view === 'sessions' ? 'controller.projects.sessions' : 'controller.projects.settings')
+})
 
 // ── Other bottom sheets: each open ControllerSheet gets its own Back layer ────
 const openSheets = ref<{ handle: number; close: () => void }[]>([])
@@ -452,8 +522,9 @@ function onPopState(): void {
   if (sheet !== null) return sheetBack(sheet)
   switch (layer) {
     case 'run':
-      // A worker goes back to its conductor (B1), anything else to the browser.
-      if (runId.value) onSessionBack(false)
+      // A worker goes back to its conductor (B1), anything else (a new
+      // session's draft too) to the tab it was opened from.
+      if (runId.value || draftProjectId.value) onSessionBack(false)
       break
     case 'note-editor':
       editorBack(noteEditorRef.value, layer, closeNoteEditor, () => noteEditorOpen.value)
@@ -472,11 +543,14 @@ function onPopState(): void {
         editorBack(focusSettingsRef.value, layer, closeSettingsPage, () => settingsPage.value !== null)
       else closeSettingsPage()
       break
-    case 'more-sheet':
-      moreOpen.value = false
+    case 'project-section':
+      if (projectNav.value) projectNav.value = { ...projectNav.value, section: null }
+      break
+    case 'project-page':
+      projectNav.value = null
       break
     case 'project-picker':
-      pickerOpen.value = false
+      createFor.value = null
       newSessionPickerOpen.value = false
       break
     case 'changed-files':
@@ -525,10 +599,12 @@ function navLayerOpen(layer: NavLayer): boolean {
       return todoDetailId.value !== null
     case 'settings-page':
       return settingsPage.value !== null
-    case 'more-sheet':
-      return moreOpen.value
+    case 'project-page':
+      return projectNav.value !== null
+    case 'project-section':
+      return !!projectNav.value?.section
     case 'project-picker':
-      return pickerOpen.value || newSessionPickerOpen.value
+      return createFor.value !== null || newSessionPickerOpen.value
     case 'changed-files':
       return files.state.changesOpen
     case 'file-viewer':
@@ -552,7 +628,7 @@ watch(
   },
 )
 
-// A Slack thread opened from the More sheet's Slack list is full screen: Back
+// A Slack thread opened from the Slack tab's list is full screen: Back
 // returns to the list. Only while that tab shows it (a tab switch closes it).
 const slackThreadOpen = computed(() => tab.value === 'slack' && slack.state.detailId !== null)
 watch(slackThreadOpen, (open) => {
@@ -577,13 +653,14 @@ watch(
 const prBadgeCount = computed(() => {
   const items = prs.state.items
   if (!items) return 0
-  return items.filter(prNeedsReview).length
+  // Bot PRs never show on the PR screen, so they are not counted either.
+  return items.filter((pr) => prNeedsReview(pr) && !isBotPr(pr)).length
 })
 
 // ── Mention badge: mentions waiting for a reply (P18) ────────────────────────
 const mentionBadgeCount = computed(() => mentionsToReply(mentions.state.items))
 
-// ── Todo overdue badge count (More sheet's Todo entry) ───────────────────────
+// ── Todo overdue badge count (the Todo tab) ──────────────────────────────────
 const overdueBadgeCount = computed(() => {
   const todos = data.state.todos
   if (!todos) return 0
@@ -779,10 +856,6 @@ provide(CAPTURE_KEY, {
 })
 const pendingElsewhere = computed(() => store.pendingElsewhere(runId.value))
 
-// Which project the run browser is showing. Lives here (not inside the browser)
-// so it survives opening a run and coming back — returning to the top-level
-// project list every time would make moving between two runs tedious.
-const browserProjectId = ref<string | null>(null)
 
 // A new session being composed: the project it will be created in. Its run only
 // exists once the Host accepts the first turn (the ack carries the new run id).
@@ -790,7 +863,6 @@ const draftProjectId = ref<string | null>(null)
 
 function startNewSession(projectId: string): void {
   const wasOpen = !!runId.value || !!draftProjectId.value
-  browserProjectId.value = projectId
   draftProjectId.value = projectId
   running.value = false
   if (!wasOpen) navPush('run')
@@ -798,9 +870,6 @@ function startNewSession(projectId: string): void {
 
 /** Open a run: tell the Host to stream it, then show it. */
 function openRun(id: string, pushLayer = true): void {
-  // Remember where this run lives so Back lands on its project, not the root.
-  const info = store.state.runList.find((r) => r.id === id)
-  if (info) browserProjectId.value = info.project_id
   // Opening it marks it seen on the Host (`open_run`), for every device.
   draftProjectId.value = null
   store.setActiveRun(id)
@@ -926,8 +995,8 @@ function loadHome(): void {
   syncInbox()
   loadBadges()
 }
-/** The lists the tab bar and More sheet badges count (PRs to review, mentions
- * to reply to, overdue todos) — each only when the Host serves it. */
+/** The lists the tab bar badges count (PRs to review, mentions to reply to,
+ * overdue todos) — each only when the Host serves it. */
 const loadBadges = session.loadBadges
 
 const inboxPending = computed(() =>
@@ -984,8 +1053,7 @@ watch(
 )
 
 function onTab(next: ControllerTab): void {
-  moreOpen.value = false
-  pickerOpen.value = false
+  createFor.value = null
   newSessionPickerOpen.value = false
   if (next !== tab.value) {
     data.clearError()
@@ -993,17 +1061,17 @@ function onTab(next: ControllerTab): void {
     mentions.clearError()
     slack.clearError()
   }
-  // Leaving the tab, or tapping Setting again, lands back on its menu.
+  // Leaving the tab, or tapping Setting / Project again, lands back on its
+  // menu / project list.
   settingsPage.value = null
+  projectNav.value = null
+  awaitRunProject = null
   tab.value = next
-  // The run browser keeps its own project while a run is open; a tab switch
-  // brings it back to the shared scope.
-  if (next === 'runs') browserProjectId.value = projectScope.value
   noteEditorOpen.value = false
   closeNoteDetail()
   closeTodoDetail()
   if (next === 'inbox') loadHome()
-  else if (next === 'runs') refreshRuns()
+  else if (next === 'project') refreshRuns()
   else if (next === 'pr') {
     // Live statuses of the review sessions come from the run list.
     refreshRuns()
@@ -1020,27 +1088,39 @@ function onTab(next: ControllerTab): void {
 }
 
 // ── tab header ──────────────────────────────────────────────────────────────
-// One header for every tab: title and connection state; on Sessions / Todo /
-// Notes and the Setting project screens the title also names the project and
-// opens the project picker. A Setting screen adds Back to its menu.
+// One header for every tab: the tab's label as its title, then its actions on
+// the right ("+" for something new, refresh). The lists show every project at
+// once, so no header picks one. A Setting screen adds Back to its
+// menu; a Project screen Back one level and its project's name ("Sessions · devdy").
 const TAB_TITLES: Record<ControllerTab, string> = {
   inbox: 'controller.inbox.title',
-  runs: 'controller.browser.title',
-  pr: 'controller.prs.title',
+  project: 'projects.title',
+  pr: 'controller.tabs.pr',
   todo: 'controller.todo.title',
   note: 'controller.notes.title',
-  project: 'controller.projectToggles.title',
-  radar: 'controller.radar.title',
-  mentions: 'controller.mentions.title',
+  radar: 'controller.tabs.radar',
+  mentions: 'controller.tabs.mentions',
   slack: 'controller.slack.title',
   processes: 'controllerC3C5.processes.title',
+  settings: 'controller.projectToggles.title',
 }
+/** The tab header's refresh (spinning, and disabled, while one is in flight). */
+const headerRefresh = computed<{ label: string; busy: boolean; run: () => void } | null>(() => {
+  switch (tab.value) {
+    case 'pr':
+      return { label: t('controller.prs.refresh'), busy: prs.state.refreshing, run: () => prs.refresh() }
+    case 'mentions':
+      return { label: t('controller.mentions.refresh'), busy: mentions.state.refreshing, run: () => mentions.refresh() }
+    case 'radar':
+      return { label: t('controller.radar.refresh'), busy: radarLoading.value, run: loadRadar }
+    case 'processes':
+      return { label: t('controllerC3C5.processes.refresh'), busy: processesRefreshing.value, run: loadProcesses }
+    default:
+      return null
+  }
+})
+
 const SETTINGS_TITLES: Record<SettingsPage, string> = {
-  mcp: 'controller.projectToggles.mcp',
-  skill: 'controller.projectToggles.skills',
-  rule: 'controller.projectToggles.rules',
-  server: 'controller.projectToggles.servers',
-  account: 'controller.projectToggles.accounts',
   theme: 'controller.theme.title',
   language: 'settings.language',
   push: 'controller.push.title',
@@ -1049,7 +1129,7 @@ const SETTINGS_TITLES: Record<SettingsPage, string> = {
 
 /** The Setting screen open over its menu (null = the menu). */
 const settingsPage = ref<SettingsPage | null>(null)
-const onSettingsPage = computed(() => tab.value === 'project' && settingsPage.value !== null)
+const onSettingsPage = computed(() => tab.value === 'settings' && settingsPage.value !== null)
 const tabTitle = computed(() =>
   t(onSettingsPage.value ? SETTINGS_TITLES[settingsPage.value!] : TAB_TITLES[tab.value]),
 )
@@ -1058,50 +1138,6 @@ function openSettingsPage(page: SettingsPage): void {
   settingsPage.value = page
   navPush('settings-page')
 }
-
-// The Setting screens follow the shared scope (or, on "all", the most
-// recently used project): fetch its switches when they are not in.
-watch(
-  () => [tab.value === 'project' && hasData.value, settingsProjectId.value] as const,
-  ([on, pid]) => {
-    if (!on || !pid) return
-    if (toggleProjectId.value !== pid || data.state.toggles?.project_id !== pid) selectToggleProject(pid)
-  },
-  { immediate: true },
-)
-
-/** Pick the shared project (null = all) and apply it to the open tab. */
-function setScope(id: string | null): void {
-  storedScope.value = id
-  writeStored(SCOPE_KEY, id)
-  if (id) {
-    recentProjects.value = rememberProject(recentProjects.value, id)
-    writeStored(RECENT_KEY, recentProjects.value)
-  }
-  if (tab.value === 'runs') browserProjectId.value = id
-  else if (tab.value === 'note' && hasData.value) data.loadNotes(id, data.state.noteFilter.query)
-}
-function onPickProject(id: string | null): void {
-  pickerOpen.value = false
-  setScope(id)
-}
-
-/** The project the header names (each tab's own view of the scope). */
-const headerProjectId = computed<string | null>(() => {
-  if (tab.value === 'runs') return browserProjectId.value
-  if (tab.value === 'project') return settingsProjectId.value
-  return projectScope.value
-})
-/** The header's project label, or undefined where the screen has no project. */
-const headerScope = computed<string | undefined>(() => {
-  if (tab.value === 'inbox') return undefined
-  // These screens are not filtered by project: no picker.
-  if (['mentions', 'processes', 'radar'].includes(tab.value)) return undefined
-  if (tab.value !== 'runs' && tab.value !== 'pr' && tab.value !== 'slack' && !hasData.value) return undefined
-  if (tab.value === 'project' && !isToggleGroup(settingsPage.value)) return undefined
-  const id = headerProjectId.value
-  return (id && store.state.projectList.find((p) => p.id === id)?.name) || t('controller.data.allProjects')
-})
 
 /** Setting → Refresh: re-fetch everything every tab shows. */
 function refreshAll(): void {
@@ -1139,6 +1175,10 @@ function openInbox(): void {
 const offLayout = session.setLayout({
   openRunIds: () => (store.state.activeRunId ? [store.state.activeRunId] : []),
   showRun(id, reason) {
+    // Back from it lands on its project's Sessions (beneath an open run: no
+    // layer of its own, Back there keeps returning to that run).
+    const open = !!runId.value || !!draftProjectId.value
+    if (reason !== 'tap' || runId.value !== id) showUnderProject(id, reason !== 'land' && !open)
     // The first landing shows the link's run in place; a notification opens it
     // as a tap in the list would (a Back layer, paged history).
     if (reason === 'land') store.setActiveRun(id)
@@ -1181,9 +1221,21 @@ const killingPids = ref<Set<number>>(new Set())
 const killError = ref<string | null>(null)
 const cleaningUp = ref(false)
 
+// A list request in flight: the header's refresh spins and waits.
+const processesRefreshing = ref(false)
 function loadProcesses(): void {
-  conn.value?.sendCommand(listProcessesCmd())
+  if (processesRefreshing.value) return
+  processesRefreshing.value = true
+  const sent = conn.value?.sendCommand(listProcessesCmd(), () => {
+    processesRefreshing.value = false
+  })
+  if (!sent) processesRefreshing.value = false
 }
+// The list itself also ends it (it may land before the ack).
+watch(
+  () => store.state.processList,
+  () => (processesRefreshing.value = false),
+)
 
 /** A refused stop / cleanup, worded for the banner (never a raw code). */
 function procError(action: 'kill' | 'killPid' | 'cleanup', reason: string | null | undefined): string {
@@ -1582,7 +1634,12 @@ const shellShown = computed(
     !(tab.value === 'todo' && (todoEditor.value !== null || todoDetail.value !== null)) &&
     !slackThreadOpen.value,
 )
-let savedScroll: { tab: ControllerTab; tops: [number, number][] } | null = null
+// Which screen the shell shows: a Project tab level counts as its own.
+const screenKey = computed(() => {
+  const nav = projectNav.value
+  return nav ? `${tab.value}|${nav.id}|${nav.view}|${nav.section ?? ''}` : tab.value
+})
+let savedScroll: { screen: string; tops: [number, number][] } | null = null
 watch(shellShown, (shown) => {
   if (!shown) {
     // Before the shell unmounts (a pre-flush watcher): its DOM is still here.
@@ -1592,12 +1649,12 @@ watch(shellShown, (shown) => {
     root.querySelectorAll<HTMLElement>('*').forEach((el, i) => {
       if (el.scrollTop > 0) tops.push([i, el.scrollTop])
     })
-    savedScroll = { tab: tab.value, tops }
+    savedScroll = { screen: screenKey.value, tops }
     return
   }
   const saved = savedScroll
   savedScroll = null
-  if (!saved || saved.tab !== tab.value || !saved.tops.length) return
+  if (!saved || saved.screen !== screenKey.value || !saved.tops.length) return
   void nextTick(() => {
     const els = shellBody.value?.querySelectorAll<HTMLElement>('*')
     if (!els) return
@@ -1629,7 +1686,7 @@ watch(shellShown, (shown) => {
     :note-id="data.state.noteId"
     :failed="data.state.failed.note"
     :projects="store.state.projectList"
-    :default-project-id="data.state.noteFilter.projectId ?? ''"
+    :default-project-id="createProjectId ?? ''"
     :busy="dataBusy"
     :error="data.state.error"
     :save="data.saveNote"
@@ -1664,7 +1721,7 @@ watch(shellShown, (shown) => {
     v-else-if="!runId && !draftProjectId && tab === 'todo' && todoEditor"
     :todo="todoEditor.todo"
     :projects="store.state.projectList"
-    :default-project-id="todoProjectId"
+    :default-project-id="createProjectId ?? ''"
     :today="todoEditor.today"
     :busy="dataBusy"
     :error="data.state.error"
@@ -1694,7 +1751,7 @@ watch(shellShown, (shown) => {
   <!-- Focus settings too: full height, Save in its header (P8). -->
   <FocusSettingsView
     ref="focusSettingsRef"
-    v-else-if="!runId && !draftProjectId && tab === 'project' && settingsPage === 'focus'"
+    v-else-if="!runId && !draftProjectId && tab === 'settings' && settingsPage === 'focus'"
     :settings="data.state.settings"
     :failed="data.state.failed.settings"
     :busy="dataBusy"
@@ -1711,37 +1768,67 @@ watch(shellShown, (shown) => {
     :slack="slack"
     :projects="store.state.projectList"
     :recent-projects="recentProjects"
-    :scope-project-id="projectScope"
+    :scope-project-id="null"
     :can-act="hasSlackActions"
     @back="slack.back()"
     @open-run="onSlackOpenRun"
   />
 
   <div v-else-if="!runId && !draftProjectId" class="app-shell flex h-dvh min-h-0 flex-col bg-background text-foreground">
-    <ControllerHeader :title="tabTitle" :scope="headerScope" @pick-scope="openPicker">
-      <template v-if="onSettingsPage" #leading>
-        <HeaderButton class="-ml-1.5" :label="t('controller.data.back')" @click="settingsPage = null">
+    <ControllerHeader :title="tabTitle">
+      <template v-if="onSettingsPage || onProjectPage" #leading>
+        <HeaderButton
+          class="-ml-1.5"
+          :label="t('controller.data.back')"
+          @click="onSettingsPage ? (settingsPage = null) : projectBack()"
+        >
           <ChevronLeft class="h-4 w-4" :stroke-width="2" />
         </HeaderButton>
       </template>
+      <!-- A project's screen names it: "Sessions · devdy". -->
+      <template v-if="onProjectPage" #title>
+        <div class="flex min-w-0 shrink items-center gap-1">
+          <h1 class="shrink-0 text-base font-semibold">{{ projectPageTitle }}</h1>
+          <span class="min-w-0 truncate text-base font-normal text-muted-foreground">· {{ navProjectName }}</span>
+        </div>
+      </template>
       <HeaderButton
-        v-if="tab === 'slack' && hasSlackActions"
-        :label="t('controller.slack.add.button')"
-        @click="slack.clearError(); slackAddOpen = true"
+        v-if="onProjectPage && projectNav?.view === 'sessions'"
+        :label="t('controller.browser.newSession')"
+        :disabled="status !== 'connected'"
+        @click="startNewSession(projectNav.id)"
       >
         <Plus class="h-5 w-5" :stroke-width="2" />
       </HeaderButton>
       <HeaderButton
-        v-if="tab === 'pr' || tab === 'mentions'"
-        :label="t(tab === 'pr' ? 'controller.prs.refresh' : 'controller.mentions.refresh')"
-        :disabled="tab === 'pr' ? prs.state.refreshing : mentions.state.refreshing"
-        @click="tab === 'pr' ? prs.refresh() : mentions.refresh()"
+        v-if="tab === 'slack' && hasSlackActions"
+        :label="t('controller.slack.add.button')"
+        @click="openCreatePicker('slack')"
       >
-        <RefreshCw
-          class="h-4 w-4"
-          :class="(tab === 'pr' ? prs.state.refreshing : mentions.state.refreshing) && 'animate-spin'"
-          :stroke-width="2"
-        />
+        <Plus class="h-5 w-5" :stroke-width="2" />
+      </HeaderButton>
+      <HeaderButton
+        v-if="tab === 'inbox'"
+        :label="t('controller.browser.newSession')"
+        :disabled="status !== 'connected' || !store.state.projectList.length"
+        @click="openNewSessionPicker"
+      >
+        <Plus class="h-5 w-5" :stroke-width="2" />
+      </HeaderButton>
+      <HeaderButton
+        v-if="(tab === 'todo' || tab === 'note') && hasData"
+        :label="t(tab === 'todo' ? 'controller.todo.add' : 'controller.notes.add')"
+        @click="openCreatePicker(tab === 'todo' ? 'todo' : 'note')"
+      >
+        <Plus class="h-5 w-5" :stroke-width="2" />
+      </HeaderButton>
+      <HeaderButton
+        v-if="headerRefresh"
+        :label="headerRefresh.label"
+        :disabled="headerRefresh.busy"
+        @click="headerRefresh.run()"
+      >
+        <RefreshCw class="h-4 w-4" :class="headerRefresh.busy && 'animate-spin'" :stroke-width="2" />
       </HeaderButton>
     </ControllerHeader>
     <div ref="shellBody" class="relative flex-1 min-h-0">
@@ -1758,36 +1845,59 @@ watch(shellShown, (shown) => {
         :attention-run-ids="attentionRunIds"
         :error="data.state.error"
         @open="openRun"
-        @new-session="openNewSessionPicker"
         @clear-error="data.clearError()"
       >
         <template v-if="quota.hasData.value" #quota>
           <QuotaCompactCard :accounts="quota.accounts.value" @open="quota.sheetOpen.value = true" />
         </template>
       </HomeDashboardView>
+      <ProjectListView
+        v-else-if="tab === 'project' && !projectNav"
+        :status="status"
+        :projects="store.state.projectList"
+        :runs="store.state.runList"
+        :has-settings="hasData"
+        @sessions="(id) => openProjectPage(id, 'sessions')"
+        @settings="(id) => openProjectPage(id, 'settings')"
+      />
       <RunBrowserView
-        v-else-if="tab === 'runs'"
+        v-else-if="tab === 'project' && projectNav?.view === 'sessions'"
         :status="status"
         :runs="store.state.runList"
-        :projects="store.state.projectList"
         :pending-run-ids="Object.keys(store.state.pendingByRun)"
         :attention-run-ids="attentionRunIds"
-        :selected-project-id="browserProjectId"
-        @update:selected-project-id="setScope"
+        :has-seen-state="hasSeen"
+        :project-id="projectNav.id"
         :has-run-actions="hasRunActions"
         @open="openRun"
-        @new-session="startNewSession"
         @run-rename="onRunRename"
         @run-toggle-pin="onRunTogglePin"
         @run-mark-unread="onRunMarkUnread"
         @run-rerun="onRunRerun"
         @run-delete="onRunDelete"
       />
+      <ProjectSettingsMenuView
+        v-else-if="tab === 'project' && projectNav && !projectNav.section"
+        :project-id="projectNav.id"
+        :toggles="data.state.toggles"
+        @open="openProjectSection"
+        @select="selectToggleProject"
+      />
+      <ProjectTogglesView
+        v-else-if="tab === 'project' && projectNav?.section"
+        :group="projectNav.section"
+        :toggles="data.state.toggles"
+        :project-id="projectNav.id"
+        :error="data.state.error"
+        :failed="data.state.failed.toggles"
+        @select="selectToggleProject"
+        @set="data.setToggle"
+        @clear-error="data.clearError()"
+      />
       <PrInboxView
         v-else-if="tab === 'pr'"
         :items="prs.state.items"
         :runs="store.state.runList"
-        :project-id="projectScope"
         :refreshing="prs.state.refreshing"
         :fetched-at="prs.state.fetchedAt"
         :failed-accounts="prs.state.failedAccounts"
@@ -1820,7 +1930,7 @@ watch(shellShown, (shown) => {
       <SlackThreadsView
         v-else-if="tab === 'slack'"
         :threads="slack.state.threads"
-        :project-id="projectScope"
+        :projects="store.state.projectList"
         :failed="slack.state.loadFailed"
         :error="slackAddOpen ? null : slack.state.error"
         @open="(id) => slack.get(id)"
@@ -1829,7 +1939,6 @@ watch(shellShown, (shown) => {
       />
       <TodoView
         v-else-if="tab === 'todo'"
-        v-model:project-id="todoProjectId"
         v-model:filter="todoFilter"
         v-model:query="todoQuery"
         :todos="data.state.todos"
@@ -1838,7 +1947,6 @@ watch(shellShown, (shown) => {
         :failed="data.state.failed.todos"
         :tick-request="todoTick"
         @open="openTodoDetail"
-        @create="openTodoEditor(null)"
         @tick-taken="todoTick = null"
         @toggle="data.toggleTodo"
         @complete="data.completeTodo"
@@ -1849,13 +1957,11 @@ watch(shellShown, (shown) => {
         v-else-if="tab === 'note'"
         :notes="data.state.notes"
         :projects="store.state.projectList"
-        :project-id="projectScope"
         :query="data.state.noteFilter.query"
         :error="data.state.error"
         :failed="data.state.failed.notes"
-        @filter="(p, q) => data.loadNotes(p, q)"
+        @filter="(q) => data.loadNotes(null, q)"
         @open="openNoteDetail"
-        @new="openNoteEditor(true)"
         @clear-error="data.clearError()"
       />
       <ProcessesView
@@ -1868,7 +1974,6 @@ watch(shellShown, (shown) => {
         :killing-pids="killingPids"
         :kill-error="killError"
         :cleaning-up="cleaningUp"
-        @refresh="loadProcesses()"
         @kill="killProcess"
         @kill-pid="killPid"
         :can-manage="hasProcessesV2"
@@ -1885,54 +1990,38 @@ watch(shellShown, (shown) => {
         :projects="store.state.projectList"
         :done-rules="store.state.radarDoneRules"
         :thresholds="store.state.radarThresholds"
-        @refresh="loadRadar"
         @retry="loadRadar"
         @create-todo="radarCreateTodo"
       />
       <SettingsMenuView
-        v-else-if="settingsPage === null"
-        :projects="hasData ? store.state.projectList : []"
-        :project-id="settingsProjectId"
-        :toggles="data.state.toggles"
+        v-else-if="tab === 'settings' && settingsPage === null"
         :push-on="hasPush ? pushOn : null"
         :focus="hasFocus && hasData"
         @open="openSettingsPage"
-        @pick-project="openPicker"
         @refresh="refreshAll"
         @disconnect="disconnect"
       />
-      <ThemeSettingsView v-else-if="settingsPage === 'theme'" />
-      <LanguageSettingsView v-else-if="settingsPage === 'language'" />
-      <PushSettingsView v-else-if="settingsPage === 'push'" :push="push" />
       <!-- 'focus' is its own full-height screen (above). -->
-      <ProjectTogglesView
-        v-else-if="settingsPage !== 'focus'"
-        :group="settingsPage"
-        :projects="store.state.projectList"
-        :toggles="data.state.toggles"
-        :project-id="toggleProjectId"
-        :error="data.state.error"
-        :failed="data.state.failed.toggles"
-        @select="selectToggleProject"
-        @set="data.setToggle"
-        @clear-error="data.clearError()"
-      />
+      <ThemeSettingsView v-else-if="tab === 'settings' && settingsPage === 'theme'" />
+      <LanguageSettingsView v-else-if="tab === 'settings' && settingsPage === 'language'" />
+      <PushSettingsView v-else-if="tab === 'settings' && settingsPage === 'push'" :push="push" />
       <SlackAddThreadSheet
         v-if="slackAddOpen && tab === 'slack'"
         :slack="slack"
-        :project-id="projectScope"
-        :project-name="store.state.projectList.find((p) => p.id === projectScope)?.name ?? null"
+        :project-id="createProjectId"
+        :project-name="createProjectName"
         @added="onSlackAdded"
         @close="slackAddOpen = false"
       />
       <ProjectPickerSheet
-        v-if="pickerOpen"
+        v-if="createFor"
         :projects="store.state.projectList"
-        :selected="headerProjectId"
-        :allow-all="tab !== 'project'"
+        selected=""
+        allow-all
+        :all-label="t('controller.groups.noProject')"
         :recent="recentProjects"
-        @pick="onPickProject"
-        @close="pickerOpen = false"
+        @pick="onPickCreateProject"
+        @close="createFor = null"
       />
       <ProjectPickerSheet
         v-if="newSessionPickerOpen"
@@ -1943,15 +2032,6 @@ watch(shellShown, (shown) => {
         @pick="onPickNewSessionProject"
         @close="newSessionPickerOpen = false"
       />
-      <!-- C1: More sheet -->
-      <MoreSheet
-        v-if="moreOpen"
-        :has-data="hasData"
-        :overdue-count="overdueBadgeCount"
-        :extra-entries="moreExtraEntries.length ? moreExtraEntries : undefined"
-        @navigate="onMoreNavigate"
-        @close="closeMoreSheet"
-      />
       <!-- A2: Global toast host (every tab), floating above the tab bar -->
       <GlobalToast :notice="store.state.notice" @clear="store.clearNotice()" />
     </div>
@@ -1959,11 +2039,10 @@ watch(shellShown, (shown) => {
       :tab="tab"
       :inbox-count="inboxCount"
       :hidden="hiddenTabs"
-      :more-open="moreOpen"
       :pr-count="prBadgeCount"
       :mention-count="mentionBadgeCount"
+      :overdue-count="overdueBadgeCount"
       @update:tab="onTab"
-      @open-more="openMoreSheet"
     />
   </div>
 

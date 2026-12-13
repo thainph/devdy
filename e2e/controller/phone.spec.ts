@@ -51,14 +51,14 @@ for (const [name, viewport] of Object.entries(VIEWPORTS)) {
       await expect(page).toHaveScreenshot(`${name}-inbox.png`)
     })
 
-    test('sessions tab', async ({ page }) => {
+    test('project tab', async ({ page }) => {
       await openInbox(page)
-      await page.getByRole('tab', { name: 'Sessions' }).click()
+      await page.getByRole('tab', { name: 'Project' }).click()
       await expect(page.getByText('website').first()).toBeVisible()
-      await expect(page).toHaveScreenshot(`${name}-sessions.png`)
-      await page.getByRole('button', { name: /^website/ }).click()
+      await expect(page).toHaveScreenshot(`${name}-projects.png`)
+      await page.locator('[data-project-card]').filter({ hasText: 'website' }).getByRole('button', { name: 'Sessions' }).click()
       await expect(page.getByText('Upgrade the build toolchain').first()).toBeVisible()
-      await expect(page).toHaveScreenshot(`${name}-sessions-project.png`)
+      await expect(page).toHaveScreenshot(`${name}-project-sessions.png`)
     })
 
     test('open session', async ({ page }) => {
@@ -68,14 +68,42 @@ for (const [name, viewport] of Object.entries(VIEWPORTS)) {
       await expect(page).toHaveScreenshot(`${name}-session.png`)
     })
 
-    test('running session: input is locked', async ({ page }) => {
+    test('running session: the draft stays editable, sending waits for the run to end', async ({ page }) => {
       await openInboxPhoneTests(page)
       await page.getByText('Fix the login redirect').first().click()
       await expect(page.getByText('I found the problem').first()).toBeVisible()
       // Dismiss the pending permission so the composer becomes visible
       await page.getByRole('button', { name: 'Deny' }).first().click()
-      // run-alpha has status:"running" — textarea must be disabled while the run executes
-      await expect(page.locator('textarea').first()).toBeDisabled()
+      // run-alpha has status:"running": typing works, the action slot is Stop.
+      const box = page.locator('textarea').first()
+      await expect(box).toBeEnabled()
+      await box.fill('Also cover the logout redirect')
+      await expect(page.getByRole('button', { name: 'Stop run' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Run', exact: true })).toHaveCount(0)
+      // Enter neither sends nor queues anything.
+      const before = (await sentActions(page)).length
+      await box.press('Enter')
+      await expect(box).toHaveValue('Also cover the logout redirect')
+      const after = await sentActions(page)
+      expect(after.slice(before).filter((a) => a === 'send_chat_message' || a === 'start_run')).toEqual([])
+      // The bottom buttons work while running.
+      await expect(page.getByRole('button', { name: 'Attach file' })).toBeEnabled()
+      await expect(page.getByRole('button', { name: 'Expand' })).toBeEnabled()
+      await expect(page).toHaveScreenshot(`${name}-session-running-draft.png`)
+
+      // The run ends: Send is back, the draft intact.
+      await page.evaluate(() =>
+        (window as unknown as { __controllerFake: { emit: (f: unknown) => void } }).__controllerFake.emit({
+          kind: 'done',
+          run_id: 'run-alpha',
+          status: 'done',
+        }),
+      )
+      const send = page.getByRole('button', { name: 'Run', exact: true })
+      await expect(send).toBeEnabled()
+      await expect(box).toHaveValue('Also cover the logout redirect')
+      await send.click()
+      await expect.poll(async () => (await sentActions(page)).slice(before)).toContain('start_run')
     })
 
     test('stop button: single tap arms', async ({ page }) => {
@@ -110,17 +138,16 @@ for (const [name, viewport] of Object.entries(VIEWPORTS)) {
       await expect(page).toHaveScreenshot(`${name}-prs.png`)
     })
 
-    test('more sheet', async ({ page }) => {
+    test('setting tab', async ({ page }) => {
       await openInbox(page)
-      await page.getByRole('tab', { name: 'More' }).click()
-      await expect(page.getByRole('dialog').first()).toBeVisible()
-      await expect(page).toHaveScreenshot(`${name}-more.png`)
+      await page.getByRole('tab', { name: 'Setting' }).click()
+      await expect(page.getByText('This device', { exact: true })).toBeVisible()
+      await expect(page).toHaveScreenshot(`${name}-settings.png`)
     })
 
     test('todo tab', async ({ page }) => {
       await openInbox(page)
-      await page.getByRole('tab', { name: 'More' }).click()
-      await page.getByRole('dialog').getByText('Todo').first().click()
+      await page.getByRole('tab', { name: 'Todo' }).click()
       await expect(page.getByText('Plan the next sprint').first()).toBeVisible()
       await expect(page).toHaveScreenshot(`${name}-todo.png`)
     })

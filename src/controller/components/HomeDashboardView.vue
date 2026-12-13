@@ -20,7 +20,6 @@ import type { PermissionRequest } from '@/components/PermissionPrompt.vue'
 import { agoParts, finishedAt, finishedKind, parseHostTime } from '@/lib/remoteInbox'
 import { homeSections, listedRunTitle, type RunningRow } from '@/lib/remoteDashboard'
 import ControllerErrorBanner from './ControllerErrorBanner.vue'
-import FabButton from './FabButton.vue'
 import type { ConnStatus } from '../connection'
 import type { ProjectInfo, RunInfo } from '../protocol'
 
@@ -44,8 +43,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   open: [runId: string]
-  /** Start a new session (the parent asks which project first). */
-  'new-session': []
   'clear-error': []
 }>()
 
@@ -148,7 +145,7 @@ const ROW = 'flex min-h-14 w-full items-center gap-2.5 px-3 py-2 text-left trans
   <div class="relative flex h-full min-h-0 flex-col text-foreground">
     <ControllerErrorBanner v-if="error" :message="error" @dismiss="emit('clear-error')" />
 
-    <main class="flex-1 min-h-0 overflow-auto px-3 pt-3 pb-24 space-y-3">
+    <main class="flex-1 min-h-0 overflow-auto px-3 pt-3 pb-6 space-y-3">
       <slot name="quota" />
 
       <!-- ── Running (asking first) ───────────────────────────────────── -->
@@ -241,12 +238,6 @@ const ROW = 'flex min-h-14 w-full items-center gap-2.5 px-3 py-2 text-left trans
         </div>
       </section>
     </main>
-
-    <FabButton
-      :label="t('controller.browser.newSession')"
-      :disabled="status !== 'connected' || !projects.length"
-      @click="emit('new-session')"
-    />
   </div>
 </template>
 

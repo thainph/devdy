@@ -9,10 +9,7 @@
     "imageTooLarge": "Image is too large (max {size}MB).",
     "fileTooLarge": "File is too large (max {size}MB).",
     "sending": "Sending…",
-    "send": "Send",
     "run": "Run",
-    "placeholderRunning": "Send a follow-up — Enter to send, Shift+Enter for newline",
-    "placeholderRunningTouch": "Send a follow-up — tap Send",
     "placeholderIdle": "Type a prompt — Enter to run (mention files with {'@'})",
     "placeholderIdleTouch": "Type a prompt — tap Run (mention files with {'@'})",
     "removeImage": "Remove image",
@@ -63,7 +60,6 @@
     "captureTodo": "Todo",
     "captureSearch": "Search…",
     "captureEmpty": "Nothing here",
-    "placeholderLocked": "Running… stop to type",
     "placeholderStopArmed": "Tap ■ again to stop",
     "attach": "Attach file"
   },
@@ -143,13 +139,9 @@
     "deviceInvalid": "Device names use only lowercase letters, digits and '-' (up to 32)."
   },
   "browser": {
-    "title": "Sessions",
     "backToRuns": "All runs",
     "openRun": "Open run",
-    "empty": "No runs yet.",
-    "loading": "Loading runs…",
     "refresh": "Refresh",
-    "needsApproval": "Needs your approval",
     "pendingElsewhere": "{count} run needs your approval | {count} runs need your approval",
     "ungrouped": "Other",
     "pinned": "Pinned",
@@ -159,23 +151,7 @@
     "searchPlaceholder": "Search runs…",
     "clearSearch": "Clear search",
     "noResults": "No run matches that.",
-    "noRuns": "No runs in this project yet.",
-    "runCount": "{count} run | {count} runs",
-    "pendingInInbox": "Runs waiting for a decision are in the Inbox tab.",
     "disconnectedRetrying": "Disconnected — retrying…",
-    "status": {
-      "running": "Running",
-      "failed": "Failed",
-      "cancelled": "Cancelled",
-      "idle": "Idle"
-    },
-    "filter": {
-      "all": "All",
-      "running": "Running ({count})",
-      "awaiting": "Awaiting ({count})",
-      "failed": "Failed ({count})",
-      "pinned": "Pinned ({count})"
-    },
     "runMenu": {
       "rename": "Rename",
       "renamePlaceholder": "Session name…",
@@ -194,13 +170,15 @@
   },
   "tabs": {
     "inbox": "Inbox",
-    "runs": "Sessions",
+    "project": "Project",
+    "pr": "PRs",
+    "mentions": "Mentions",
     "todo": "Todo",
     "note": "Notes",
-    "project": "Setting",
-    "pr": "PRs",
-    "more": "More",
-    "mentions": "Mentions"
+    "slack": "Slack",
+    "radar": "Radar",
+    "processes": "Processes",
+    "settings": "Setting"
   },
   "conductor": {
     "workers": "Workers",
@@ -296,17 +274,40 @@
     "engineLocked": "Engine is locked — the first message has already been sent.",
     "invalidEngine": "Invalid engine."
   },
-  "more": {
-    "title": "More",
-    "notes": "Notes",
-    "settings": "Settings",
-    "slack": "Slack Threads",
-    "groups": {
-      "work": "Work",
-      "track": "Monitor"
+  "groups": {
+    "noProject": "No project",
+    "unmapped": "Not in devdy",
+    "toDo": "{n} to do",
+    "overdue": "{n} overdue",
+    "newMessages": "{n} new",
+    "late": "{n} late"
+  },
+  "projects": {
+    "runStatus": {
+      "running": "Running",
+      "awaiting": "Awaiting approval",
+      "failed": "Failed",
+      "cancelled": "Stopped",
+      "idle": "Done"
     },
-    "settingsHint": "Device · project",
-    "todo": "Todo"
+    "unread": "Unread",
+    "running": "{count} running",
+    "sessions": "Sessions",
+    "settings": "Setting",
+    "noSessions": "No sessions yet. Tap + to start one.",
+    "builtin": "built-in",
+    "desktopOnly": "Overview, the GitHub board, skill / rule groups and tool permissions are edited in the Devdy desktop app.",
+    "sections": {
+      "skill": "Skills",
+      "rule": "Rules",
+      "mcp": "MCP",
+      "server": "Servers",
+      "github": "GitHub accounts",
+      "gitlab": "GitLab accounts",
+      "aws": "AWS accounts",
+      "azure": "Azure accounts",
+      "claude": "Claude account"
+    }
   },
   "confirm": {
     "disconnect": "Disconnect?",
@@ -401,35 +402,23 @@
     "deleteBody": "“{title}” will be deleted on every device."
   },
   "projectToggles": {
-    "accounts": "Accounts",
     "noAccounts": "No accounts set up.",
     "connection": "Connection",
     "title": "Setting",
     "noProjects": "No projects on the host.",
-    "mcp": "MCP server",
-    "skills": "Skill",
-    "rules": "Rule",
-    "builtin": "devdy (built-in)",
     "builtinHint": "Notes, todos, sessions…",
     "builtinGlobal": "Applies to every project",
     "none": "None installed.",
     "footer": "Env, tokens and login details can only be changed on the desktop.",
     "enable": "Turn on {name}",
     "disable": "Turn off {name}",
-    "servers": "Servers",
     "claudeAccount": "Claude account",
-    "github": "GitHub account",
-    "gitlab": "GitLab account",
-    "aws": "AWS account",
-    "azure": "Azure account",
     "defaultAccount": "Default account",
     "claudeFollowDefault": "Using the default account ({name}).",
     "claudeFollowDefaultNone": "Using the default Claude setup."
   },
   "settingsMenu": {
-    "project": "Project",
     "device": "This device",
-    "projectRow": "Project",
     "layoutUseAuto": "Use the automatic layout",
     "layoutPhone": "Phone"
   },
@@ -496,8 +485,7 @@
     "clear": "Clear",
     "recent": "Recent",
     "others": "Other projects",
-    "empty": "No matching project.",
-    "open": "Project: {name} — change"
+    "empty": "No matching project."
   },
   "focus": {
     "settings": {
@@ -516,7 +504,6 @@
     }
   },
   "mentions": {
-    "title": "GitHub Mentions",
     "searchPlaceholder": "Search mentions",
     "clearSearch": "Clear search",
     "refresh": "Fetch from GitHub",
@@ -547,6 +534,9 @@
     }
   },
   "slack": {
+    "searchPlaceholder": "Search threads by title or channel",
+    "clearSearch": "Clear search",
+    "noResults": "No thread matches that.",
     "title": "Slack",
     "empty": "No Slack threads.",
     "refresh": "Refresh thread",
@@ -568,14 +558,6 @@
       "legacy_no_url": "This old snapshot has no Slack link to fetch.",
       "not_configured": "Slack threads are not set up on the desktop."
     },
-    "filter": {
-      "label": "Show threads",
-      "new": "New",
-      "waiting": "Waiting on you",
-      "all": "All"
-    },
-    "emptyNew": "No threads with new messages.",
-    "emptyWaiting": "No thread is waiting on you.",
     "you": "You",
     "youName": "{name} (you)",
     "people": "{count} people",
@@ -634,10 +616,8 @@
     }
   },
   "prs": {
-    "title": "PR reviews",
     "searchPlaceholder": "Search PRs (number, repo, title, author)",
     "clearSearch": "Clear search",
-    "hideBots": "Hide bots ({count})",
     "refresh": "Fetch from GitHub",
     "refreshing": "Fetching…",
     "fetchedAt": "Updated {age}",
@@ -686,8 +666,7 @@
     "failed": "Engine switch failed — try again."
   },
   "radar": {
-    "title": "Delivery Radar",
-    "moreLabel": "Delivery Radar",
+    "modeLabel": "View",
     "loading": "Loading radar…",
     "empty": "No milestones found.",
     "emptyBody": "Add milestones to your GitHub / GitLab projects to see delivery health here.",
@@ -704,14 +683,9 @@
     "open": "open",
     "closed": "closed",
     "noMilestone": "No milestone",
-    "unassigned": "Unassigned",
     "mode": {
       "milestone": "Milestone",
       "issue": "Issue"
-    },
-    "group": {
-      "byPerson": "By person",
-      "byProject": "By project"
     },
     "status": {
       "overdue": "Overdue",

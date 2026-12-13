@@ -1,41 +1,39 @@
 <script setup lang="ts">
 /**
- * Per-project switches on the phone Controller (spec §2.B3), one Setting
- * screen per `group` (MCP servers, skills, rules, VPS servers, or the git /
- * cloud / Claude accounts): turn them on or off for the project picked in
- * the header. Switches only — the Host sends ids and names,
- * never env / header values, hosts, logins or tokens, and those stay editable
- * on the desktop alone.
+ * Per-project switches on the phone Controller (spec §2.B3), one screen per
+ * `group` of the project's Setting (skills, rules, MCP servers, deploy targets,
+ * or one kind of git / cloud / Claude account), for the project the parent
+ * opened. Switches only — the Host sends ids and names, never env / header
+ * values, hosts, logins or tokens, and those stay editable on the desktop alone.
  *
  * A project uses at most one Claude account: switching one on moves the link
  * there, switching it off returns the project to the default account.
  *
- * The built-in `devdy` MCP server is an app-wide setting today; while the Host
- * reports it `global`, its row says so, since flipping it changes every project.
+ * The built-in `devdy` / `google` MCP servers are app-wide settings today; while
+ * the Host reports one `global`, its row says so, since flipping it changes
+ * every project.
  */
 import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Loader2, X } from 'lucide-vue-next'
-import { Banner, Button } from '@/components/ui'
-import type { ProjectInfo, ProjectTogglesKind, ToggleItem, ToggleKind } from '../protocol'
-import { TOGGLE_GROUPS, type ToggleGroup } from '../settingsMenu'
+import { Badge, Banner, Button } from '@/components/ui'
+import type { ProjectTogglesKind, ToggleKind } from '../protocol'
+import { toggleRows, type ToggleGroup } from '../settingsMenu'
 
 const props = defineProps<{
-  /** Which screen: one kind, or every account kind together. */
+  /** Which screen. */
   group: ToggleGroup
-  projects: ProjectInfo[]
-  /** Switches of the selected project; null while loading. */
+  /** Switches of the loaded project; null while loading. */
   toggles: ProjectTogglesKind | null
-  /** The project shown, picked in the tab header; owned by the parent so it
-   * survives leaving the screen. */
-  projectId: string | null
+  /** The project shown; owned by the parent. */
+  projectId: string
   /** Loading the switches failed (refused / no answer). */
   failed?: boolean
   error: string | null
 }>()
 
 const emit = defineEmits<{
-  /** Show (and fetch) this project's switches. */
+  /** Fetch this project's switches. */
   select: [projectId: string]
   set: [kind: ToggleKind, itemId: string | null, enabled: boolean]
   'clear-error': []
@@ -43,45 +41,29 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-// Land on the first project when none is chosen yet, and fetch the chosen
-// one's switches (also when coming back to this screen).
+// Fetch the project's switches when they are not in (also on coming back).
 watch(
-  () => [props.projects, props.projectId] as const,
-  ([projects, pid], prev) => {
-    if (!pid) {
-      if (projects.length) emit('select', projects[0].id)
-    } else if (!prev) {
-      emit('select', pid)
-    }
+  () => props.projectId,
+  (pid) => {
+    if (props.toggles?.project_id !== pid) emit('select', pid)
   },
   { immediate: true },
 )
 
-/** Only show switches that belong to the selected project. */
+/** Only show switches that belong to the project. */
 const current = computed(() => (props.toggles?.project_id === props.projectId ? props.toggles : null))
+const rows = computed(() => (current.value ? toggleRows(current.value, props.group) : []))
 
-interface Section {
-  kind: ToggleKind
-  label: string
-  items: ToggleItem[]
-}
+const isAccount = computed(() => ['github', 'gitlab', 'aws', 'azure'].includes(props.group))
 
-const sections = computed<Section[]>(() => {
+/** Claude: which account applies while none is linked. */
+const claudeHint = computed(() => {
   const tg = current.value
-  if (!tg) return []
-  const all: Section[] = [
-    { kind: 'mcp', label: t('controller.projectToggles.mcp'), items: tg.mcp_servers },
-    { kind: 'skill', label: t('controller.projectToggles.skills'), items: tg.skills },
-    { kind: 'rule', label: t('controller.projectToggles.rules'), items: tg.rules },
-    { kind: 'server', label: t('controller.projectToggles.servers'), items: tg.servers },
-    { kind: 'github_account', label: t('controller.projectToggles.github'), items: tg.github_accounts },
-    { kind: 'gitlab_account', label: t('controller.projectToggles.gitlab'), items: tg.gitlab_accounts },
-    { kind: 'aws_account', label: t('controller.projectToggles.aws'), items: tg.aws_accounts },
-    { kind: 'azure_account', label: t('controller.projectToggles.azure'), items: tg.azure_accounts },
-  ]
-  const kinds: readonly ToggleKind[] = TOGGLE_GROUPS[props.group]
-  // Accounts nobody set up would only add empty boxes.
-  return all.filter((s) => kinds.includes(s.kind) && (s.items.length || props.group !== 'account'))
+  if (props.group !== 'claude' || !tg || tg.claude_accounts.some((a) => a.enabled)) return null
+  const def = tg.claude_accounts.find((a) => a.is_default)
+  return def
+    ? t('controller.projectToggles.claudeFollowDefault', { name: def.name })
+    : t('controller.projectToggles.claudeFollowDefaultNone')
 })
 </script>
 
@@ -108,108 +90,59 @@ const sections = computed<Section[]>(() => {
     </Banner>
 
     <main class="flex-1 min-h-0 overflow-auto px-3 py-3">
-      <p v-if="!projects.length" class="py-10 text-center text-sm text-subtle-foreground">
-        {{ t('controller.projectToggles.noProjects') }}
+      <div v-if="!current && failed" class="flex flex-col items-center gap-3 py-10 text-sm text-subtle-foreground">
+        {{ t('controller.data.loadFailed') }}
+        <Button variant="outline" @click="emit('select', projectId)">
+          {{ t('controller.data.retry') }}
+        </Button>
+      </div>
+      <p v-else-if="!current" class="flex items-center justify-center gap-2 py-10 text-sm text-subtle-foreground">
+        <Loader2 class="h-4 w-4 animate-spin" :stroke-width="2" /> {{ t('controller.data.loading') }}
       </p>
+
       <template v-else>
-        <div v-if="!current && failed" class="flex flex-col items-center gap-3 py-10 text-sm text-subtle-foreground">
-          {{ t('controller.data.loadFailed') }}
-          <Button
-            variant="outline"
-            @click="projectId && emit('select', projectId)"
-          >
-            {{ t('controller.data.retry') }}
-          </Button>
-        </div>
-        <p v-else-if="!current" class="flex items-center justify-center gap-2 py-10 text-sm text-subtle-foreground">
-          <Loader2 class="h-4 w-4 animate-spin" :stroke-width="2" /> {{ t('controller.data.loading') }}
+        <p v-if="claudeHint" class="mb-2 px-0.5 text-xs text-muted-foreground">{{ claudeHint }}</p>
+        <p v-if="!rows.length" class="py-10 text-center text-sm text-subtle-foreground">
+          {{ isAccount || group === 'claude' ? t('controller.projectToggles.noAccounts') : t('controller.projectToggles.none') }}
         </p>
-
-        <template v-else>
-          <p v-if="!sections.length" class="py-10 text-center text-sm text-subtle-foreground">
-            {{ group === 'account' ? t('controller.projectToggles.noAccounts') : t('controller.projectToggles.none') }}
-          </p>
-          <section v-for="s in sections" :key="s.kind" class="mb-4">
-            <!-- One kind per screen: the header already names it. -->
-            <h2
-              v-if="group === 'account'"
-              class="mt-4 mb-1.5 px-0.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground first:mt-0"
-            >
-              {{ s.label }}
-            </h2>
-            <div class="ui-card overflow-hidden rounded-xl border border-border bg-card">
-              <!-- The built-in server heads the MCP section. -->
-              <div
-                v-if="s.kind === 'mcp'"
-                class="relative flex min-h-13 items-center gap-2.5 px-3 py-2 border-b border-border/60 last:border-b-0 active:bg-accent/50"
-              >
-                <div class="min-w-0 flex-1">
-                  <p class="truncate text-sm font-medium">{{ t('controller.projectToggles.builtin') }}</p>
-                  <p class="truncate text-meta text-muted-foreground">
-                    {{
-                      current.builtin_devdy.global
-                        ? t('controller.projectToggles.builtinGlobal')
-                        : t('controller.projectToggles.builtinHint')
-                    }}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  :aria-checked="current.builtin_devdy.enabled"
-                  :aria-label="
-                    current.builtin_devdy.enabled
-                      ? t('controller.projectToggles.disable', { name: t('controller.projectToggles.builtin') })
-                      : t('controller.projectToggles.enable', { name: t('controller.projectToggles.builtin') })
-                  "
-                  class="ui-switch inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 before:absolute before:inset-0"
-                  :class="current.builtin_devdy.enabled ? 'bg-success' : 'bg-muted'"
-                  @click="emit('set', 'builtin_mcp', null, !current.builtin_devdy.enabled)"
-                >
-                  <span
-                    class="ui-switch-knob inline-block h-5 w-5 rounded-full bg-white shadow transition-transform"
-                    :class="current.builtin_devdy.enabled ? 'translate-x-[22px]' : 'translate-x-0.5'"
-                  />
-                </button>
+        <div v-else class="ui-card overflow-hidden rounded-xl border border-border bg-card">
+          <div
+            v-for="row in rows"
+            :key="`${row.kind}:${row.id ?? ''}`"
+            class="relative flex min-h-13 items-center gap-2.5 px-3 py-2 border-b border-border/60 last:border-b-0 active:bg-accent/50"
+          >
+            <div class="min-w-0 flex-1">
+              <div class="flex min-w-0 items-center gap-1.5">
+                <p class="truncate text-sm font-medium" :class="row.builtin && 'font-mono'">{{ row.name }}</p>
+                <Badge v-if="row.builtin" tone="neutral" size="xs" class="shrink-0">{{ t('controller.projects.builtin') }}</Badge>
+                <Badge v-if="row.isDefault" tone="primary" size="xs" class="shrink-0">
+                  {{ t('controller.projectToggles.defaultAccount') }}
+                </Badge>
               </div>
-
-              <div
-                v-for="item in s.items"
-                :key="item.id"
-                class="relative flex min-h-13 items-center gap-2.5 px-3 py-2 border-b border-border/60 last:border-b-0 active:bg-accent/50"
-              >
-                <div class="min-w-0 flex-1">
-                  <p class="truncate text-sm font-medium">{{ item.name }}</p>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  :aria-checked="item.enabled"
-                  :aria-label="
-                    item.enabled
-                      ? t('controller.projectToggles.disable', { name: item.name })
-                      : t('controller.projectToggles.enable', { name: item.name })
-                  "
-                  class="ui-switch inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 before:absolute before:inset-0"
-                  :class="item.enabled ? 'bg-success' : 'bg-muted'"
-                  @click="emit('set', s.kind, item.id, !item.enabled)"
-                >
-                  <span
-                    class="ui-switch-knob inline-block h-5 w-5 rounded-full bg-white shadow transition-transform"
-                    :class="item.enabled ? 'translate-x-[22px]' : 'translate-x-0.5'"
-                  />
-                </button>
-              </div>
-
-              <p
-                v-if="!s.items.length && s.kind !== 'mcp'"
-                class="px-3 py-2.5 text-xs text-muted-foreground"
-              >
-                {{ t('controller.projectToggles.none') }}
+              <p v-if="row.builtin" class="truncate text-meta text-muted-foreground">
+                {{ row.builtin.global ? t('controller.projectToggles.builtinGlobal') : t('controller.projectToggles.builtinHint') }}
               </p>
             </div>
-          </section>
-        </template>
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="row.enabled"
+              :aria-label="
+                row.enabled
+                  ? t('controller.projectToggles.disable', { name: row.name })
+                  : t('controller.projectToggles.enable', { name: row.name })
+              "
+              class="ui-switch inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 before:absolute before:inset-0"
+              :class="row.enabled ? 'bg-success' : 'bg-muted'"
+              @click="emit('set', row.kind, row.id, !row.enabled)"
+            >
+              <span
+                class="ui-switch-knob inline-block h-5 w-5 rounded-full bg-white shadow transition-transform"
+                :class="row.enabled ? 'translate-x-[22px]' : 'translate-x-0.5'"
+              />
+            </button>
+          </div>
+        </div>
       </template>
 
       <p class="mt-5 mb-2 text-center text-xs text-muted-foreground">{{ t('controller.projectToggles.footer') }}</p>

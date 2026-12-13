@@ -1,23 +1,69 @@
 /**
- * The Controller's Setting tab is a menu; each entry opens its own screen.
- * Project switch screens are a {@link ToggleGroup}; `focus` is the Host's
- * Focus settings; the rest belong to this phone (look, language, notifications).
+ * The Controller's settings menus; each entry opens its own screen.
+ * A project's Setting (Project tab → a card's Setting) lists its switch screens,
+ * each a {@link ToggleGroup} in the desktop project settings' order; the Setting
+ * tab's {@link SettingsPage}s are `focus` (the Host's Focus settings) and this
+ * phone's look, language and notifications.
  */
-import type { ToggleKind } from './protocol'
+import type { ProjectTogglesKind, ToggleItem, ToggleKind } from './protocol'
 
-export type ToggleGroup = 'mcp' | 'skill' | 'rule' | 'server' | 'account'
+export type ToggleGroup = 'skill' | 'rule' | 'mcp' | 'server' | 'github' | 'gitlab' | 'aws' | 'azure' | 'claude'
 
-/** The switch kinds each project screen shows. */
+/** The switch kinds each project screen shows, in the desktop's section order. */
 export const TOGGLE_GROUPS: Record<ToggleGroup, readonly ToggleKind[]> = {
-  mcp: ['mcp', 'builtin_mcp'],
   skill: ['skill'],
   rule: ['rule'],
+  mcp: ['mcp', 'builtin_mcp', 'builtin_mcp_google'],
   server: ['server'],
-  account: ['github_account', 'gitlab_account', 'aws_account', 'azure_account'],
+  github: ['github_account'],
+  gitlab: ['gitlab_account'],
+  aws: ['aws_account'],
+  azure: ['azure_account'],
+  claude: ['claude_account'],
 }
 
-export type SettingsPage = ToggleGroup | 'theme' | 'language' | 'push' | 'focus'
-
-export function isToggleGroup(page: SettingsPage | null): page is ToggleGroup {
-  return page !== null && page in TOGGLE_GROUPS
+/** Each screen's title, as the desktop project settings name its section. */
+export function toggleGroupTitle(group: ToggleGroup): string {
+  return `controller.projects.sections.${group}`
 }
+
+/** One switch on a project screen. `builtin` rows are the app-wide servers
+ * (devdy, google) heading the MCP screen; `isDefault` marks the project's
+ * default git / cloud account, or the app-wide Claude account. */
+export interface ToggleRow {
+  kind: ToggleKind
+  id: string | null
+  name: string
+  enabled: boolean
+  isDefault: boolean
+  builtin?: { global: boolean }
+}
+
+/** A project screen's switches, as the desktop lists them. */
+export function toggleRows(tg: ProjectTogglesKind, group: ToggleGroup): ToggleRow[] {
+  const defaults = tg.default_account_ids ?? {}
+  const rows = (kind: ToggleKind, items: ToggleItem[], defaultId?: string): ToggleRow[] =>
+    items.map((i) => ({ kind, id: i.id, name: i.name, enabled: i.enabled, isDefault: !!defaultId && i.id === defaultId }))
+  switch (group) {
+    case 'skill': return rows('skill', tg.skills)
+    case 'rule': return rows('rule', tg.rules)
+    case 'mcp': {
+      const out: ToggleRow[] = [
+        { kind: 'builtin_mcp', id: null, name: 'devdy', enabled: tg.builtin_devdy.enabled, isDefault: false, builtin: { global: tg.builtin_devdy.global } },
+      ]
+      if (tg.builtin_google) {
+        out.push({ kind: 'builtin_mcp_google', id: null, name: 'google', enabled: tg.builtin_google.enabled, isDefault: false, builtin: { global: tg.builtin_google.global } })
+      }
+      return [...out, ...rows('mcp', tg.mcp_servers)]
+    }
+    case 'server': return rows('server', tg.servers)
+    case 'github': return rows('github_account', tg.github_accounts, defaults.github)
+    case 'gitlab': return rows('gitlab_account', tg.gitlab_accounts, defaults.gitlab)
+    case 'aws': return rows('aws_account', tg.aws_accounts, defaults.aws)
+    case 'azure': return rows('azure_account', tg.azure_accounts, defaults.azure)
+    case 'claude':
+      return tg.claude_accounts.map((a) => ({ kind: 'claude_account', id: a.id, name: a.name, enabled: a.enabled, isDefault: a.is_default }))
+  }
+}
+
+export type SettingsPage = 'theme' | 'language' | 'push' | 'focus'

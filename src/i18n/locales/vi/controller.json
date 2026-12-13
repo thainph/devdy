@@ -9,10 +9,7 @@
     "imageTooLarge": "Ảnh quá lớn (tối đa {size}MB).",
     "fileTooLarge": "File quá lớn (tối đa {size}MB).",
     "sending": "Đang gửi…",
-    "send": "Gửi",
     "run": "Chạy",
-    "placeholderRunning": "Gửi tin nhắn tiếp theo — Enter để gửi, Shift+Enter để xuống dòng",
-    "placeholderRunningTouch": "Gửi tin nhắn tiếp theo — nhấn Gửi",
     "placeholderIdle": "Nhập prompt — Enter để chạy (nhắc file bằng {'@'})",
     "placeholderIdleTouch": "Nhập prompt — nhấn Chạy (nhắc file bằng {'@'})",
     "removeImage": "Xóa ảnh",
@@ -63,7 +60,6 @@
     "captureTodo": "Việc cần làm",
     "captureSearch": "Tìm kiếm…",
     "captureEmpty": "Không có mục nào",
-    "placeholderLocked": "Đang chạy… dừng để gõ tiếp",
     "placeholderStopArmed": "Bấm ■ lần nữa để dừng",
     "attach": "Đính kèm file"
   },
@@ -143,13 +139,9 @@
     "deviceInvalid": "Tên thiết bị chỉ gồm chữ thường, số và '-' (tối đa 32 ký tự)."
   },
   "browser": {
-    "title": "Sessions",
     "backToRuns": "Tất cả run",
     "openRun": "Mở run",
-    "empty": "Chưa có run nào.",
-    "loading": "Đang tải danh sách run…",
     "refresh": "Tải lại",
-    "needsApproval": "Đang chờ bạn duyệt",
     "pendingElsewhere": "{count} run đang chờ bạn duyệt",
     "ungrouped": "Khác",
     "pinned": "Đã ghim",
@@ -159,23 +151,7 @@
     "searchPlaceholder": "Tìm run…",
     "clearSearch": "Xoá tìm kiếm",
     "noResults": "Không có run nào khớp.",
-    "noRuns": "Dự án này chưa có run nào.",
-    "runCount": "{count} run",
-    "pendingInInbox": "Run đang chờ quyền nằm ở tab Cần xử lý.",
     "disconnectedRetrying": "Mất kết nối — đang thử lại…",
-    "status": {
-      "running": "Đang chạy",
-      "failed": "Lỗi",
-      "cancelled": "Đã hủy",
-      "idle": "Đang chờ"
-    },
-    "filter": {
-      "all": "Tất cả",
-      "running": "Đang chạy ({count})",
-      "awaiting": "Chờ duyệt ({count})",
-      "failed": "Lỗi ({count})",
-      "pinned": "Đã ghim ({count})"
-    },
     "runMenu": {
       "rename": "Đổi tên",
       "renamePlaceholder": "Tên phiên…",
@@ -194,13 +170,15 @@
   },
   "tabs": {
     "inbox": "Cần xử lý",
-    "runs": "Sessions",
+    "project": "Project",
+    "pr": "PR",
+    "mentions": "Mention",
     "todo": "Todo",
     "note": "Note",
-    "project": "Setting",
-    "pr": "PR",
-    "more": "Thêm",
-    "mentions": "Mention"
+    "slack": "Slack",
+    "radar": "Radar",
+    "processes": "Tiến trình",
+    "settings": "Setting"
   },
   "conductor": {
     "workers": "Worker",
@@ -296,17 +274,40 @@
     "engineLocked": "Engine đã khoá — đã gửi tin đầu tiên.",
     "invalidEngine": "Engine không hợp lệ."
   },
-  "more": {
-    "title": "Thêm",
-    "notes": "Note",
-    "settings": "Setting",
-    "slack": "Slack Threads",
-    "groups": {
-      "work": "Làm việc",
-      "track": "Theo dõi"
+  "groups": {
+    "noProject": "Không thuộc project",
+    "unmapped": "Chưa có trong devdy",
+    "toDo": "{n} cần xử lý",
+    "overdue": "{n} quá hạn",
+    "newMessages": "{n} tin mới",
+    "late": "{n} trễ"
+  },
+  "projects": {
+    "runStatus": {
+      "running": "Đang chạy",
+      "awaiting": "Chờ duyệt",
+      "failed": "Lỗi",
+      "cancelled": "Đã dừng",
+      "idle": "Xong"
     },
-    "settingsHint": "Thiết bị · project",
-    "todo": "Todo"
+    "unread": "Chưa đọc",
+    "running": "{count} đang chạy",
+    "sessions": "Sessions",
+    "settings": "Setting",
+    "noSessions": "Chưa có session nào. Bấm + để bắt đầu.",
+    "builtin": "tích hợp sẵn",
+    "desktopOnly": "Tổng quan, GitHub board, nhóm skill / rule và quyền tool được sửa trong app Devdy trên máy tính.",
+    "sections": {
+      "skill": "Skill",
+      "rule": "Rule",
+      "mcp": "MCP",
+      "server": "Máy chủ",
+      "github": "Tài khoản GitHub",
+      "gitlab": "Tài khoản GitLab",
+      "aws": "Tài khoản AWS",
+      "azure": "Tài khoản Azure",
+      "claude": "Tài khoản Claude"
+    }
   },
   "confirm": {
     "disconnect": "Ngắt kết nối?",
@@ -401,35 +402,23 @@
     "deleteBody": "“{title}” sẽ bị xoá trên mọi thiết bị."
   },
   "projectToggles": {
-    "accounts": "Tài khoản",
     "noAccounts": "Chưa có tài khoản nào.",
     "connection": "Kết nối",
     "title": "Setting",
     "noProjects": "Host chưa có project nào.",
-    "mcp": "MCP server",
-    "skills": "Skill",
-    "rules": "Rule",
-    "builtin": "devdy (built-in)",
     "builtinHint": "Notes, todos, sessions…",
     "builtinGlobal": "Áp dụng cho mọi project",
     "none": "Chưa cài mục nào.",
     "footer": "Env, token và thông tin đăng nhập chỉ sửa trên máy tính.",
     "enable": "Bật {name}",
     "disable": "Tắt {name}",
-    "servers": "Server",
     "claudeAccount": "Account Claude",
-    "github": "Account GitHub",
-    "gitlab": "Account GitLab",
-    "aws": "Account AWS",
-    "azure": "Account Azure",
     "defaultAccount": "Account mặc định",
     "claudeFollowDefault": "Đang dùng account mặc định ({name}).",
     "claudeFollowDefaultNone": "Đang dùng cấu hình Claude mặc định."
   },
   "settingsMenu": {
-    "project": "Dự án",
     "device": "Thiết bị này",
-    "projectRow": "Project",
     "layoutUseAuto": "Dùng bố cục tự động",
     "layoutPhone": "Điện thoại"
   },
@@ -496,8 +485,7 @@
     "clear": "Xoá",
     "recent": "Gần đây",
     "others": "Project khác",
-    "empty": "Không có project phù hợp.",
-    "open": "Project: {name} — đổi"
+    "empty": "Không có project phù hợp."
   },
   "focus": {
     "settings": {
@@ -516,7 +504,6 @@
     }
   },
   "mentions": {
-    "title": "Mention GitHub",
     "searchPlaceholder": "Tìm mention",
     "clearSearch": "Xoá tìm kiếm",
     "refresh": "Lấy từ GitHub",
@@ -547,6 +534,9 @@
     }
   },
   "slack": {
+    "searchPlaceholder": "Tìm thread theo tiêu đề hoặc kênh",
+    "clearSearch": "Xoá tìm kiếm",
+    "noResults": "Không có thread nào khớp.",
     "title": "Slack",
     "empty": "Không có Slack thread nào.",
     "refresh": "Làm mới thread",
@@ -568,14 +558,6 @@
       "legacy_no_url": "Bản lưu cũ này không có link Slack để tải lại.",
       "not_configured": "Desktop chưa bật Slack threads."
     },
-    "filter": {
-      "label": "Hiện thread",
-      "new": "Tin mới",
-      "waiting": "Chờ bạn",
-      "all": "Tất cả"
-    },
-    "emptyNew": "Không có thread nào có tin mới.",
-    "emptyWaiting": "Không có thread nào đang chờ bạn.",
     "you": "Bạn",
     "youName": "{name} (bạn)",
     "people": "{count} người",
@@ -634,10 +616,8 @@
     }
   },
   "prs": {
-    "title": "Review PR",
     "searchPlaceholder": "Tìm PR (số, repo, tiêu đề, tác giả)",
     "clearSearch": "Xoá tìm kiếm",
-    "hideBots": "Ẩn bot ({count})",
     "refresh": "Lấy lại từ GitHub",
     "refreshing": "Đang lấy…",
     "fetchedAt": "Cập nhật {age}",
@@ -686,8 +666,7 @@
     "failed": "Đổi engine thất bại — thử lại."
   },
   "radar": {
-    "title": "Delivery Radar",
-    "moreLabel": "Delivery Radar",
+    "modeLabel": "Chế độ xem",
     "loading": "Đang tải radar…",
     "empty": "Không tìm thấy milestone nào.",
     "emptyBody": "Thêm milestone vào project GitHub / GitLab để xem tình trạng tiến độ ở đây.",
@@ -704,14 +683,9 @@
     "open": "mở",
     "closed": "đã đóng",
     "noMilestone": "Không có milestone",
-    "unassigned": "Chưa giao",
     "mode": {
       "milestone": "Milestone",
       "issue": "Issue"
-    },
-    "group": {
-      "byPerson": "Theo người",
-      "byProject": "Theo project"
     },
     "status": {
       "overdue": "Trễ hạn",

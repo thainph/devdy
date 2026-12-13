@@ -203,12 +203,11 @@ desktop `xs`/`icon-sm` sizes here.
 | Piece | Size | Use |
 |---|---|---|
 | `ControllerHeader` | h-12, px-3, title `text-base font-semibold` | header of every tab/editor |
-| `HeaderButton` | 32px, icon `h-4 w-4` | back / refresh / disconnect, plain icon buttons in the composer |
-| `FabButton` | 56px round, bottom-right | "+ new" on list tabs |
+| `HeaderButton` | 32px, icon `h-4 w-4` (`+`: `h-5 w-5`) | back / refresh (spins while refreshing, disabled meanwhile) / "+ new" / disconnect, plain icon buttons in the composer |
 | `BottomTabBar` | icon `h-5`, label `text-2xs` | tab navigation |
 | `SearchField` | full width | top of list tabs |
 | Sheets (`ThemeSheet`, `PushSheet`) | scrim `bg-black/50`, `rounded-t-xl` panel | secondary settings |
-| List rows | `px-3 py-2.5`, whole row tappable, `border-b border-border/40` | inbox / runs / notes |
+| Lists | one `ui-card rounded-xl` per group, rows `px-3 py-2.5` with `divide-y`, whole row tappable; `ListState` for loading / empty / failed | inbox / sessions / notes |
 
 Touch targets: ≥ 32px in dense toolbars, ≥ 36px (`Button size="md"`) for decision
 buttons, ≥ 44px for a standalone primary action.

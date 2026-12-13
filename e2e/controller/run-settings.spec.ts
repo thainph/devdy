@@ -13,11 +13,10 @@ test.describe('run settings panel @ phone', () => {
     await page.goto('/controller.html?fixture=run-settings')
     // Wait for connection (tab bar appears)
     await expect(page.getByRole('tablist')).toBeVisible({ timeout: 10000 })
-    // Navigate to Sessions tab (the inbox is empty in this fixture)
-    await page.getByRole('tab', { name: 'Sessions' }).click()
-    // The sessions list groups by project — click demo-app to expand
+    // Navigate to the project's sessions (the inbox is empty in this fixture)
+    await page.getByRole('tab', { name: 'Project' }).click()
     await expect(page.getByText('demo-app').first()).toBeVisible({ timeout: 5000 })
-    await page.getByRole('button', { name: /demo-app/i }).first().click()
+    await page.locator('[data-project-card]').filter({ hasText: 'demo-app' }).getByRole('button', { name: 'Sessions' }).click()
     // Click the fetched run
     await expect(page.getByText('New feature work').first()).toBeVisible({ timeout: 5000 })
     await page.getByText('New feature work').first().click()
@@ -80,9 +79,9 @@ test.describe('run settings panel @ phone', () => {
     await prepare(page, { token: true })
     await page.goto('/controller.html?fixture=run-settings')
     await expect(page.getByRole('tablist')).toBeVisible({ timeout: 10000 })
-    await page.getByRole('tab', { name: 'Sessions' }).click()
+    await page.getByRole('tab', { name: 'Project' }).click()
     await expect(page.getByText('demo-app').first()).toBeVisible({ timeout: 5000 })
-    await page.getByRole('button', { name: /demo-app/i }).first().click()
+    await page.locator('[data-project-card]').filter({ hasText: 'demo-app' }).getByRole('button', { name: 'Sessions' }).click()
     // Click the running session
     await expect(page.getByText('Active session').first()).toBeVisible({ timeout: 5000 })
     await page.getByText('Active session').first().click()

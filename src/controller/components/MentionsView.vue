@@ -7,6 +7,11 @@
  * A row tap always opens the mention on GitHub. Only the AI button on the
  * right reaches a session: "AI" starts a Check with AI, "View session" opens
  * the one there is (a green AI chip while it runs).
+ *
+ * Every project at once, one collapsible group per project like the desktop's
+ * group-by-project mode (lib/remoteProjectGroups): the group's pill counts the
+ * mentions waiting for a reply; repos not in Devdy come last. Collapsed groups
+ * are kept on this device.
  */
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -22,7 +27,10 @@ import {
   type MentionCategory,
 } from '@/lib/remoteMentions'
 import { rowTap } from '@/lib/remoteRowTap'
+import { groupMentionsByProject } from '@/lib/remoteProjectGroups'
 import ControllerErrorBanner from './ControllerErrorBanner.vue'
+import ProjectGroupSection from './ProjectGroupSection.vue'
+import { useCollapsedGroups } from '../composables/useCollapsedGroups'
 import CountFilter, { type CountFilterOption } from './CountFilter.vue'
 import ListState from './ListState.vue'
 import SearchField from './SearchField.vue'
@@ -108,6 +116,17 @@ const rows = computed<Row[]>(() =>
   }),
 )
 
+const collapsed = useCollapsedGroups('devdy.controller.mentions.collapsed')
+const groups = computed(() => {
+  const byKey = new Map(rows.value.map((row) => [row.m.key, row]))
+  return groupMentionsByProject(rows.value.map((row) => row.m)).map((g) => ({
+    ...g,
+    rows: g.items.map((m) => byKey.get(m.key)!),
+    name: g.kind === 'unmapped' ? t('controller.groups.unmapped') : g.label || g.projectId || '',
+    toReply: mentionCounts(g.items).reply,
+  }))
+})
+
 const ACTION_LABELS: Record<MentionAction, string> = {
   starting: 'controller.mentions.starting',
   view: 'controller.mentions.viewSession',
@@ -164,70 +183,82 @@ const ROW_TEXT = 'min-w-0 flex-1 py-2.5 pl-3'
       </span>
     </div>
 
-    <main class="flex-1 min-h-0 overflow-auto px-3 pt-3 pb-6">
+    <main class="flex-1 min-h-0 overflow-auto px-3 pt-1 pb-6">
       <ListState
         :failed="items === null && failed"
         :loading="items === null || (!items.length && refreshing && !fetchedAt)"
-        :empty="!rows.length"
+        :empty="!groups.length"
         :empty-text="emptyText"
         @retry="emit('retry')"
       >
-        <div class="ui-card overflow-hidden rounded-xl border border-border bg-card divide-y divide-border/60">
-          <div
-            v-for="row in rows"
-            :key="row.m.key"
-            class="flex items-center transition-colors"
-            :class="row.url && 'hover:bg-accent/50 active:bg-accent'"
-          >
-            <component
-              :is="row.url ? 'a' : 'div'"
-              :href="row.url ?? undefined"
-              :target="row.url ? '_blank' : undefined"
-              :rel="row.url ? 'noopener noreferrer' : undefined"
-              :class="[ROW_TEXT, !row.url && 'pr-3']"
-              class="block rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        <ProjectGroupSection
+          v-for="g in groups"
+          :key="g.key"
+          :group-key="g.key"
+          :label="g.name"
+          :count="g.rows.length"
+          :pill="g.toReply ? t('controller.groups.toDo', { n: g.toReply }) : null"
+          :special="g.kind !== 'project'"
+          :collapsed="collapsed.isCollapsed(g.key)"
+          @toggle="collapsed.toggle(g.key)"
+        >
+          <div class="ui-card overflow-hidden rounded-xl border border-border bg-card divide-y divide-border/60">
+            <div
+              v-for="row in g.rows"
+              :key="row.m.key"
+              class="flex items-center transition-colors"
+              :class="row.url && 'hover:bg-accent/50 active:bg-accent'"
             >
-              <span class="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <span class="min-w-0 flex-1 truncate" :title="`${row.m.owner}/${row.m.repo}`">
-                  {{ row.m.repo }}<template v-if="row.m.number !== null">#{{ row.m.number }}</template><template
-                    v-if="row.m.author_login"
-                  > · @{{ row.m.author_login }}</template>
-                </span>
-                <span class="shrink-0 tabular-nums">{{ relativeAge(row.m.updated_at) }}</span>
-              </span>
-              <span class="mt-0.5 line-clamp-2 text-sm font-medium break-words">{{ row.m.title }}</span>
-              <span v-if="row.m.snippet" class="mt-0.5 line-clamp-1 text-xs text-muted-foreground italic">
-                {{ row.m.snippet }}
-              </span>
-              <span v-if="row.url" class="mt-1 inline-flex items-center gap-1 text-2xs text-subtle-foreground">
-                <ExternalLink class="h-3 w-3" :stroke-width="2" />
-                {{ t('controller.mentions.tapToOpen') }}
-              </span>
-            </component>
-
-            <!-- The only way into a session. 36px tall, ::before pads it to 44px. -->
-            <button
-              type="button"
-              class="relative mx-3 inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-default before:absolute before:inset-x-0 before:-inset-y-1"
-              :class="row.action === 'view'
-                ? 'ctl-glass-fill border-border bg-card/70 text-foreground hover:bg-accent'
-                : 'border-primary/45 bg-primary/10 text-primary hover:bg-primary/15'"
-              :disabled="row.action === 'starting'"
-              @click="onAction(row)"
-            >
-              <Loader2 v-if="row.action === 'starting'" class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
-              <span
-                v-else-if="row.action === 'view' && row.running"
-                class="inline-flex h-4 items-center gap-1 rounded-full bg-success/15 px-1.5 text-2xs font-semibold text-success"
+              <component
+                :is="row.url ? 'a' : 'div'"
+                :href="row.url ?? undefined"
+                :target="row.url ? '_blank' : undefined"
+                :rel="row.url ? 'noopener noreferrer' : undefined"
+                :class="[ROW_TEXT, !row.url && 'pr-3']"
+                class="block rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <span class="h-1.5 w-1.5 rounded-full bg-success motion-safe:animate-pulse" />
-                AI
-              </span>
-              <Sparkles v-else class="h-3.5 w-3.5" :stroke-width="2" />
-              {{ t(ACTION_LABELS[row.action]) }}
-            </button>
+                <span class="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <span class="min-w-0 flex-1 truncate" :title="`${row.m.owner}/${row.m.repo}`">
+                    {{ row.m.repo }}<template v-if="row.m.number !== null">#{{ row.m.number }}</template><template
+                      v-if="row.m.author_login"
+                    > · @{{ row.m.author_login }}</template>
+                  </span>
+                  <span class="shrink-0 tabular-nums">{{ relativeAge(row.m.updated_at) }}</span>
+                </span>
+                <span class="mt-0.5 line-clamp-2 text-sm font-medium break-words">{{ row.m.title }}</span>
+                <span v-if="row.m.snippet" class="mt-0.5 line-clamp-1 text-xs text-muted-foreground italic">
+                  {{ row.m.snippet }}
+                </span>
+                <span v-if="row.url" class="mt-1 inline-flex items-center gap-1 text-2xs text-subtle-foreground">
+                  <ExternalLink class="h-3 w-3" :stroke-width="2" />
+                  {{ t('controller.mentions.tapToOpen') }}
+                </span>
+              </component>
+
+              <!-- The only way into a session. 36px tall, ::before pads it to 44px. -->
+              <button
+                type="button"
+                class="relative mx-3 inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-default before:absolute before:inset-x-0 before:-inset-y-1"
+                :class="row.action === 'view'
+                  ? 'ctl-glass-fill border-border bg-card/70 text-foreground hover:bg-accent'
+                  : 'border-primary/45 bg-primary/10 text-primary hover:bg-primary/15'"
+                :disabled="row.action === 'starting'"
+                @click="onAction(row)"
+              >
+                <Loader2 v-if="row.action === 'starting'" class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
+                <span
+                  v-else-if="row.action === 'view' && row.running"
+                  class="inline-flex h-4 items-center gap-1 rounded-full bg-success/15 px-1.5 text-2xs font-semibold text-success"
+                >
+                  <span class="h-1.5 w-1.5 rounded-full bg-success motion-safe:animate-pulse" />
+                  AI
+                </span>
+                <Sparkles v-else class="h-3.5 w-3.5" :stroke-width="2" />
+                {{ t(ACTION_LABELS[row.action]) }}
+              </button>
+            </div>
           </div>
-        </div>
+        </ProjectGroupSection>
       </ListState>
     </main>
   </div>

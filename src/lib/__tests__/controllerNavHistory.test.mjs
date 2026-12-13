@@ -32,8 +32,8 @@ describe('pushNav', () => {
 
   it('stacks multiple layers', () => {
     let s = pushNav(emptyNav(), 'run')
-    s = pushNav(s, 'more-sheet')
-    assert.deepEqual(s.stack, ['run', 'more-sheet'])
+    s = pushNav(s, 'project-page')
+    assert.deepEqual(s.stack, ['run', 'project-page'])
   })
 
   it('does not mutate the input state', () => {
@@ -79,9 +79,9 @@ describe('topNav', () => {
 
 describe('hasNavLayer', () => {
   it('returns true when the layer is in the stack', () => {
-    const s = pushNav(pushNav(emptyNav(), 'run'), 'more-sheet')
+    const s = pushNav(pushNav(emptyNav(), 'run'), 'project-page')
     assert.ok(hasNavLayer(s, 'run'))
-    assert.ok(hasNavLayer(s, 'more-sheet'))
+    assert.ok(hasNavLayer(s, 'project-page'))
   })
 
   it('returns false when the layer is not in the stack', () => {
@@ -92,8 +92,8 @@ describe('hasNavLayer', () => {
 
 describe('removeNav', () => {
   it('removes all occurrences of a layer', () => {
-    let s = pushNav(pushNav(pushNav(emptyNav(), 'run'), 'more-sheet'), 'more-sheet')
-    s = removeNav(s, 'more-sheet')
+    let s = pushNav(pushNav(pushNav(emptyNav(), 'run'), 'project-page'), 'project-page')
+    s = removeNav(s, 'project-page')
     assert.deepEqual(s.stack, ['run'])
   })
 
@@ -129,7 +129,7 @@ describe('popClosed', () => {
   })
 
   it('pops every stale layer on top at once (a tab switch closing several)', () => {
-    const s = pushNav(pushNav(pushNav(emptyNav(), 'settings-page'), 'more-sheet'), 'project-picker')
+    const s = pushNav(pushNav(pushNav(emptyNav(), 'settings-page'), 'project-page'), 'project-picker')
     const r = popClosed(s, openSet())
     assert.equal(r.popped, 3)
     assert.deepEqual(r.state.stack, [])
@@ -142,10 +142,10 @@ describe('popClosed', () => {
   })
 
   it('consumes a Slack thread closed by its own back button', () => {
-    const s = pushNav(pushNav(emptyNav(), 'more-sheet'), 'slack-thread')
-    const r = popClosed(s, openSet('more-sheet'))
+    const s = pushNav(pushNav(emptyNav(), 'project-page'), 'slack-thread')
+    const r = popClosed(s, openSet('project-page'))
     assert.equal(r.popped, 1)
-    assert.deepEqual(r.state.stack, ['more-sheet'])
+    assert.deepEqual(r.state.stack, ['project-page'])
   })
 
   it('stops at the first open layer', () => {
@@ -222,7 +222,7 @@ describe('sheet layers', () => {
   it('round-trips a handle and rejects other layers', () => {
     assert.equal(sheetHandleOf(sheetLayer(7)), 7)
     assert.equal(sheetHandleOf('run'), null)
-    assert.equal(sheetHandleOf('more-sheet'), null)
+    assert.equal(sheetHandleOf('project-page'), null)
   })
 })
 

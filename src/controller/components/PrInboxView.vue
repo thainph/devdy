@@ -2,8 +2,8 @@
 /**
  * PR tab of the phone Controller (mockup P20): the desktop PR Inbox — the PRs
  * waiting for the user's review — filtered To review · Reviewing · Reviewed
- * (with counts; the choice is kept on this device), with a search and a
- * "hide bots" switch.
+ * (with counts; the choice is kept on this device), with a search. Bot PRs
+ * never show and are never counted (`isBotPr`, as in the tab badge).
  *
  * A row tap always opens the PR on GitHub. Only the AI button on the right
  * reaches a session: AI review starts one, Review again re-reviews after new
@@ -11,12 +11,16 @@
  * know gets none. A short note line says what stands out (draft, new commits,
  * being reviewed, reviewed when).
  *
+ * Every project at once, one collapsible group per project like the desktop's
+ * group-by-project mode (lib/remoteProjectGroups): the group's pill counts the
+ * PRs still to review; repos not in Devdy come last. Collapsed
+ * groups are kept on this device.
+ *
  * Backend-agnostic like the other controller views: the list comes in as a
  * prop (the review run's live status from the run list); actions go out as
- * events. The project filter is the tab header's dropdown (`projectId`); its
- * Refresh button sits in the tab header too.
+ * events. Its Refresh button sits in the tab header.
  */
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ExternalLink, Loader2, RefreshCw, Sparkles } from 'lucide-vue-next'
 import { Banner } from '@/components/ui'
@@ -25,7 +29,6 @@ import { parseHostTime } from '@/lib/remoteInbox'
 import { rowTap } from '@/lib/remoteRowTap'
 import {
   PR_FILTERS,
-  botCount,
   filterPrs,
   prAction,
   prCounts,
@@ -38,7 +41,10 @@ import {
   type PrNote,
   type PrReviewState,
 } from '@/lib/remotePrInbox'
+import { groupPrsByProject, isBotPr } from '@/lib/remoteProjectGroups'
 import ControllerErrorBanner from './ControllerErrorBanner.vue'
+import ProjectGroupSection from './ProjectGroupSection.vue'
+import { useCollapsedGroups } from '../composables/useCollapsedGroups'
 import CountFilter, { type CountFilterOption } from './CountFilter.vue'
 import ListState from './ListState.vue'
 import SearchField from './SearchField.vue'
@@ -50,8 +56,6 @@ const props = defineProps<{
   items: PrInboxInfo[] | null
   /** The run list: the review sessions' live status. */
   runs: RunInfo[]
-  /** The shared project scope (null = all). */
-  projectId: string | null
   refreshing: boolean
   fetchedAt: string | null
   failedAccounts: string[]
@@ -79,29 +83,8 @@ const { t } = useI18n()
 const filter = useStoredChoice<PrFilterTab>('devdy.controller.prFilter', PR_FILTERS, 'need')
 const query = ref('')
 
-// Hiding bots is a reading choice of this phone, like the desktop's.
-const HIDE_BOTS_KEY = 'devdy.controller.prInbox.hideBots'
-function loadHideBots(): boolean {
-  try {
-    return localStorage.getItem(HIDE_BOTS_KEY) !== '0'
-  } catch {
-    return true
-  }
-}
-const hideBots = ref(loadHideBots())
-watch(hideBots, (on) => {
-  try {
-    localStorage.setItem(HIDE_BOTS_KEY, on ? '1' : '0')
-  } catch {
-    // Storage unavailable: the choice lasts for this visit only.
-  }
-})
-
 const shown = computed(() =>
-  filterPrs(props.items ?? [], { query: query.value, hideBots: hideBots.value, projectId: props.projectId }),
-)
-const bots = computed(() =>
-  botCount((props.items ?? []).filter((pr) => props.projectId === null || pr.project_id === props.projectId)),
+  filterPrs((props.items ?? []).filter((pr) => !isBotPr(pr)), { query: query.value, hideBots: false, projectId: null }),
 )
 const searching = computed(() => query.value.trim().length > 0)
 
@@ -128,6 +111,17 @@ const allRows = computed<Row[]>(() =>
   }),
 )
 const rows = computed(() => allRows.value.filter((row) => prFilterOf(row.state) === filter.value))
+
+const collapsed = useCollapsedGroups('devdy.controller.prInbox.collapsed')
+const groups = computed(() => {
+  const byKey = new Map(rows.value.map((row) => [row.pr.key, row]))
+  return groupPrsByProject(rows.value.map((row) => row.pr)).map((g) => ({
+    ...g,
+    rows: g.items.map((pr) => byKey.get(pr.key)!),
+    name:
+      g.kind === 'unmapped' ? t('controller.groups.unmapped') : g.label,
+  }))
+})
 
 const filterOptions = computed<CountFilterOption<PrFilterTab>[]>(() => {
   const counts = props.items ? prCounts(allRows.value.map((row) => row.state)) : null
@@ -206,11 +200,7 @@ const emptyText = computed(() => {
     />
 
     <div class="flex shrink-0 items-center gap-2 border-b border-border/40 px-3 py-1.5 text-meta text-muted-foreground">
-      <label class="flex cursor-pointer items-center gap-1.5">
-        <input v-model="hideBots" type="checkbox" class="h-3.5 w-3.5 accent-primary">
-        {{ t('controller.prs.hideBots', { count: bots }) }}
-      </label>
-      <span class="ml-auto truncate">
+      <span class="min-w-0 flex-1 truncate">
         {{
           refreshing
             ? t('controller.prs.refreshing')
@@ -221,71 +211,83 @@ const emptyText = computed(() => {
       </span>
     </div>
 
-    <main class="flex-1 min-h-0 overflow-auto px-3 pt-3 pb-6">
+    <main class="flex-1 min-h-0 overflow-auto px-3 pt-1 pb-6">
       <ListState
         :failed="items === null && failed"
         :loading="items === null || (!items.length && refreshing && !fetchedAt)"
-        :empty="!rows.length"
+        :empty="!groups.length"
         :empty-text="emptyText"
         @retry="emit('retry')"
       >
-        <div class="ui-card overflow-hidden rounded-xl border border-border bg-card divide-y divide-border/60">
-          <div
-            v-for="row in rows"
-            :key="row.pr.key"
-            class="flex items-center transition-colors"
-            :class="row.url && 'hover:bg-accent/50 active:bg-accent'"
-          >
-            <component
-              :is="row.url ? 'a' : 'div'"
-              :href="row.url ?? undefined"
-              :target="row.url ? '_blank' : undefined"
-              :rel="row.url ? 'noopener noreferrer' : undefined"
-              class="block min-w-0 flex-1 rounded-sm py-2.5 pl-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              :class="row.action === 'none' && 'pr-3'"
+        <ProjectGroupSection
+          v-for="g in groups"
+          :key="g.key"
+          :group-key="g.key"
+          :label="g.name"
+          :count="g.rows.length"
+          :pill="g.unreviewedCount ? t('controller.groups.toDo', { n: g.unreviewedCount }) : null"
+          :special="g.kind !== 'project'"
+          :collapsed="collapsed.isCollapsed(g.key)"
+          @toggle="collapsed.toggle(g.key)"
+        >
+          <div class="ui-card overflow-hidden rounded-xl border border-border bg-card divide-y divide-border/60">
+            <div
+              v-for="row in g.rows"
+              :key="row.pr.key"
+              class="flex items-center transition-colors"
+              :class="row.url && 'hover:bg-accent/50 active:bg-accent'"
             >
-              <span class="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <span class="min-w-0 flex-1 truncate" :title="`${row.pr.owner}/${row.pr.repo} #${row.pr.number}`">
-                  {{ row.pr.repo }} #{{ row.pr.number }} · @{{ row.pr.author_login }}<template v-if="row.pr.author_is_bot"> · bot</template>
+              <component
+                :is="row.url ? 'a' : 'div'"
+                :href="row.url ?? undefined"
+                :target="row.url ? '_blank' : undefined"
+                :rel="row.url ? 'noopener noreferrer' : undefined"
+                class="block min-w-0 flex-1 rounded-sm py-2.5 pl-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                :class="row.action === 'none' && 'pr-3'"
+              >
+                <span class="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <span class="min-w-0 flex-1 truncate" :title="`${row.pr.owner}/${row.pr.repo} #${row.pr.number}`">
+                    {{ row.pr.repo }} #{{ row.pr.number }} · @{{ row.pr.author_login }}<template v-if="row.pr.author_is_bot"> · bot</template>
+                  </span>
+                  <span class="shrink-0 tabular-nums">{{ relativeAge(row.pr.updated_at) }}</span>
                 </span>
-                <span class="shrink-0 tabular-nums">{{ relativeAge(row.pr.updated_at) }}</span>
-              </span>
-              <span class="mt-0.5 line-clamp-2 text-sm font-medium break-words">{{ row.pr.title }}</span>
-              <span
-                class="mt-1 flex min-w-0 items-center gap-1 text-2xs"
-                :class="(row.note && NOTE_TONES[row.note]) || 'text-subtle-foreground'"
-              >
-                <RefreshCw v-if="row.note === 'updated'" class="h-3 w-3 shrink-0" :stroke-width="2" />
-                <ExternalLink v-else-if="row.url" class="h-3 w-3 shrink-0" :stroke-width="2" />
-                <span class="truncate">{{ noteText(row) }}</span>
-              </span>
-            </component>
+                <span class="mt-0.5 line-clamp-2 text-sm font-medium break-words">{{ row.pr.title }}</span>
+                <span
+                  class="mt-1 flex min-w-0 items-center gap-1 text-2xs"
+                  :class="(row.note && NOTE_TONES[row.note]) || 'text-subtle-foreground'"
+                >
+                  <RefreshCw v-if="row.note === 'updated'" class="h-3 w-3 shrink-0" :stroke-width="2" />
+                  <ExternalLink v-else-if="row.url" class="h-3 w-3 shrink-0" :stroke-width="2" />
+                  <span class="truncate">{{ noteText(row) }}</span>
+                </span>
+              </component>
 
-            <!-- The only way into a session. 36px tall, ::before pads it to 44px. -->
-            <button
-              v-if="row.action !== 'none'"
-              type="button"
-              class="relative mx-3 inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-default before:absolute before:inset-x-0 before:-inset-y-1"
-              :class="row.action === 'view'
-                ? 'ctl-glass-fill border-border bg-card/70 text-foreground hover:bg-accent'
-                : 'border-primary/45 bg-primary/10 text-primary hover:bg-primary/15'"
-              :disabled="row.action === 'starting'"
-              @click="onAction(row)"
-            >
-              <Loader2 v-if="row.action === 'starting'" class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
-              <span
-                v-else-if="row.action === 'view' && row.state === 'running'"
-                class="inline-flex h-4 items-center gap-1 rounded-full bg-success/15 px-1.5 text-2xs font-semibold text-success"
+              <!-- The only way into a session. 36px tall, ::before pads it to 44px. -->
+              <button
+                v-if="row.action !== 'none'"
+                type="button"
+                class="relative mx-3 inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-default before:absolute before:inset-x-0 before:-inset-y-1"
+                :class="row.action === 'view'
+                  ? 'ctl-glass-fill border-border bg-card/70 text-foreground hover:bg-accent'
+                  : 'border-primary/45 bg-primary/10 text-primary hover:bg-primary/15'"
+                :disabled="row.action === 'starting'"
+                @click="onAction(row)"
               >
-                <span class="h-1.5 w-1.5 rounded-full bg-success motion-safe:animate-pulse" />
-                AI
-              </span>
-              <RefreshCw v-else-if="row.action === 'review_again'" class="h-3.5 w-3.5" :stroke-width="2" />
-              <Sparkles v-else class="h-3.5 w-3.5" :stroke-width="2" />
-              {{ t(`controller.prs.action.${row.action}`) }}
-            </button>
+                <Loader2 v-if="row.action === 'starting'" class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
+                <span
+                  v-else-if="row.action === 'view' && row.state === 'running'"
+                  class="inline-flex h-4 items-center gap-1 rounded-full bg-success/15 px-1.5 text-2xs font-semibold text-success"
+                >
+                  <span class="h-1.5 w-1.5 rounded-full bg-success motion-safe:animate-pulse" />
+                  AI
+                </span>
+                <RefreshCw v-else-if="row.action === 'review_again'" class="h-3.5 w-3.5" :stroke-width="2" />
+                <Sparkles v-else class="h-3.5 w-3.5" :stroke-width="2" />
+                {{ t(`controller.prs.action.${row.action}`) }}
+              </button>
+            </div>
           </div>
-        </div>
+        </ProjectGroupSection>
         <p class="pt-3 text-center text-xs text-subtle-foreground">{{ t('controller.prs.tapHint') }}</p>
       </ListState>
     </main>

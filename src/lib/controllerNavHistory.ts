@@ -24,7 +24,10 @@ export type NavLayer =
   | 'todo-detail'
   | 'todo-editor'
   | 'settings-page'
-  | 'more-sheet'
+  /** The Project tab's project screen (its Sessions or Setting), and a
+   * Setting section over it. */
+  | 'project-page'
+  | 'project-section'
   | 'project-picker'
   | 'changed-files'
   | 'file-viewer'
