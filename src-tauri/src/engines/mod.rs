@@ -18,6 +18,7 @@
 pub mod install;
 pub mod lease;
 pub mod manifest;
+pub mod update;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -35,6 +36,9 @@ pub const PLATFORM: &str = "darwin-arm64";
 
 /// Tauri event carrying [`InstallProgress`] payloads during an install.
 pub const PROGRESS_EVENT: &str = "engine://progress";
+
+/// Tauri event carrying [`EngineStatus`] payloads when an engine's state changes.
+pub const STATUS_EVENT: &str = "engine://status";
 
 /// Per-engine install lock file, under `<engines_root>/<engine>/` (`flock`).
 pub const LOCK_FILE: &str = ".lock";
@@ -408,6 +412,14 @@ pub fn version_dir(engine: Engine, version: &str) -> Result<PathBuf, EngineError
 }
 
 // --------------------------------------------------------------- Platform --
+
+/// Whether `p` is a regular, executable file (Unix execute bit set).
+pub(crate) fn is_executable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p)
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
 
 /// `Ok` only on macOS + aarch64; otherwise `engine_unsupported_platform`.
 pub fn check_platform() -> Result<(), EngineError> {

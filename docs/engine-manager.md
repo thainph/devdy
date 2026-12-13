@@ -162,6 +162,51 @@ Current pins (verified 2026-12-14 against the real archives):
   not installed). Exit 1 on error, 2 on usage.
 - Tests: `node --test scripts/engines-manifest.test.mjs`, `cargo test engines`.
 
+## Install API (U2 — `engines/install.rs`)
+
+```rust
+pub async fn install(engine, cancel: CancellationToken, progress: impl Fn(InstallProgress))
+    -> Result<PathBuf, EngineError>
+pub fn is_installing(engine) -> bool          // delegates to lease::lock_held
+pub fn cleanup_orphan_tmp()                   // call once at startup
+pub(crate) async fn install_in(root, engine, spec, opts, cancel, progress) -> Result<PathBuf, EngineError>
+```
+
+- Acquires exclusive `flock` on `<engine>/.lock`; waits cancellably (polls every 150 ms).
+- Returns immediately if the target version is already installed and usable.
+- Writes `last-used` and sets `0700` on the extracted dir before the atomic rename.
+
+## Lease / GC API (U3 — `engines/lease.rs`)
+
+```rust
+pub fn lock_held(root, engine) -> bool        // shared flock probe; true = install running
+pub fn try_lock_engine(root, engine) -> io::Result<Option<EngineLock>>
+pub fn touch_last_used(version_dir)
+pub fn is_leased(version_dir) -> bool
+pub fn gc(engine) -> Result<u64, EngineError>
+pub fn gc_all(force_age: bool) -> Result<u64, EngineError>
+pub fn disk_usage() -> Result<Vec<EngineUsage>, EngineError>
+```
+
+- `lock_held` is the canonical "install in progress" probe used by both `inspect` (U3)
+  and `is_installing_in` (U2). Both delegates avoid a duplicate LOCK_EX probe.
+
+## Background updater (U9 — `engines/update.rs`)
+
+```rust
+pub fn startup(app: tauri::AppHandle)   // spawn once from lib.rs; second calls are no-ops
+pub fn ensure_ready(engine) -> Result<(), EngineError>  // non-blocking readiness check
+```
+
+Auto-install policy when `outdated`:
+- `claude` / `node`: always.
+- `codex`: only when `installed_version` is `Some` (never-installed → EngineSetup).
+- `missing`: never auto-installs (EngineSetup handles first-time install).
+
+Retries up to 3 times with exponential backoff (2 s / 4 s) on retryable errors
+(`engine_download_failed`, `engine_io`, `engine_integrity_mismatch`). Emits
+`engine://progress` during install and `engine://status` on each state change.
+
 ## File ownership (spec §14)
 
 | Unit | Owns |
