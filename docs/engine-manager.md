@@ -79,9 +79,27 @@ only; Remote sends `code` + `engine`, never `message`. Messages never contain se
   and shims get it via `DEVDY_NODE_BIN`.
 - Dev override: `DEVDY_ENGINE_OVERRIDE_{CLAUDE,CODEX,NODE}` = absolute binary path, debug
   builds only. Gives `version = "dev-override"`, no guard, empty `extra_path`.
-- U3 implements the guard: in-process refcount + file `<version>/.leases/<app-pid>-<id>`,
-  dead pids ignored by GC; touches `last-used` on resolve. Until then the stub returns
-  unguarded leases (`is_guarded() == false`) and reports `Missing` instead of `Outdated`.
+- Guard (`engines/lease.rs`): in-process refcount per version dir + file
+  `<version>/.leases/<app-pid>-<id>`, removed when the last clone drops; a file whose pid
+  fails `kill(pid, 0)` is expired. `resolve` touches `last-used` (unix secs).
+- `engine_installing` = the engine `.lock` is held (shared `flock` probe) **and** the
+  pinned version is not usable; a usable pinned version always resolves.
+- `engine_outdated` only for an installed version *older* than the pin; a newer one
+  (another build's pin) leaves the state `missing`.
+- Spawners hand leases to the drain with `runs::warm::set_spawn_leases(generation, …)`
+  right before the spawn; the drain holds them until it returns, i.e. after the process
+  exited, across warm turns (a parked entry keeps a clone in `ParkInfo::leases`).
+
+### GC / disk usage (`engines::{gc, gc_all, disk_usage}`)
+
+- `gc(engine)` (age rule), `gc_all(force_age)` (`true` = "Clean up old versions"); both
+  return bytes freed. A version goes only if it is not this build's pin, has no live lease
+  (in-process or file) and `last-used` is older than `GC_MIN_AGE_DAYS` (unless forced).
+- Holds the engine `.lock` (non-blocking: skipped while an install holds it); renames the
+  version to `.tmp-gc-*` before a last lease check so a racing `resolve` either shows up
+  (renamed back) or finds it gone (`engine_missing`).
+- `disk_usage()` → per engine `{ engine, inUseBytes, oldBytes, versions: [{ version, bytes,
+  pinned, leased, lastUsed }] }`; "in use" = pinned or leased.
 
 ## Store layout
 

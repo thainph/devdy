@@ -6,8 +6,6 @@ use tauri::State;
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct AppSettings {
     pub default_engine: String,
-    pub claude_path: String,
-    pub codex_path: String,
     /// Default model for Claude runs (SDK alias: ""=engine default, opus, sonnet, haiku).
     pub claude_model: String,
     /// Default model for Codex runs ("" = engine default, e.g. gpt-5-codex, gpt-5).
@@ -111,9 +109,9 @@ pub struct AppSettings {
     pub appearance_schedule: String,
 }
 
-/// `AppSettings` keys carried by a settings backup. `claude_path` / `codex_path` are left out:
-/// they are machine-specific binary paths. Internal bookkeeping keys (usage snapshots, balancer
-/// state, Inbox API token…) are never exported.
+/// `AppSettings` keys carried by a settings backup. Engine paths (`claude_path`, `codex_path`,
+/// `node_path`) are removed settings — not present in `AppSettings`. Internal bookkeeping keys
+/// (usage snapshots, balancer state, Inbox API token…) are never exported.
 pub const PORTABLE_SETTING_KEYS: &[&str] = &[
     "default_engine",
     "claude_model",
@@ -299,8 +297,6 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
 
     let mut settings = AppSettings {
         default_engine: "claude".to_string(),
-        claude_path: "claude".to_string(),
-        codex_path: "codex".to_string(),
         claude_model: "".to_string(),
         codex_model: "".to_string(),
         extra_args: "".to_string(),
@@ -345,8 +341,6 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
         let value: String = row.get("value");
         match key.as_str() {
             "default_engine" => settings.default_engine = value,
-            "claude_path" => settings.claude_path = value,
-            "codex_path" => settings.codex_path = value,
             "claude_model" => settings.claude_model = value,
             "codex_model" => settings.codex_model = value,
             "extra_args" => settings.extra_args = value,
@@ -428,6 +422,8 @@ pub async fn resolve_default_engine_model(db: &Db) -> (String, String) {
     (engine, model)
 }
 
+const REMOVED_SETTING_KEYS: &[&str] = &["claude_path", "codex_path", "node_path"];
+
 #[tauri::command]
 pub async fn update_setting(
     app: tauri::AppHandle,
@@ -435,6 +431,9 @@ pub async fn update_setting(
     key: String,
     value: String,
 ) -> Result<(), String> {
+    if REMOVED_SETTING_KEYS.contains(&key.as_str()) {
+        return Err("setting_removed".to_string());
+    }
     let _sync = crate::sync_freeze::shared().await?;
     set_setting(db.inner(), &key, &value).await?;
     crate::remote::live_lists::emit_setting_changed(&app, &key);

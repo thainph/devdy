@@ -10,8 +10,6 @@ import { invoke } from '@/lib/tauri'
  */
 export interface AppSettings {
   default_engine: string
-  claude_path: string
-  codex_path: string
   claude_model: string
   codex_model: string
   extra_args: string

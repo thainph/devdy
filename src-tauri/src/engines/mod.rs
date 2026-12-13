@@ -15,6 +15,8 @@
 // the engines commands (U7) land; drop this once they do.
 #![allow(dead_code)]
 
+pub mod install;
+pub mod lease;
 pub mod manifest;
 
 use std::fmt;
@@ -25,6 +27,8 @@ use serde::{Deserialize, Serialize, Serializer};
 
 #[allow(unused_imports)] // re-exported for U2/U3/U7; unused until they land
 pub use manifest::{manifest, EngineSpec, Manifest, Source};
+#[allow(unused_imports)] // for U7 (Settings → Engines) and startup GC
+pub use lease::{disk_usage, gc, gc_all, EngineUsage, VersionUsage};
 
 /// The only supported platform key (manifest `platform`). Apple Silicon only.
 pub const PLATFORM: &str = "darwin-arm64";
@@ -337,7 +341,7 @@ pub const DEV_OVERRIDE_VERSION: &str = "dev-override";
 
 impl EngineLease {
     /// Build a lease for an installed version from manifest paths. `guard`
-    /// is `None` only until U3 lands, or for tests.
+    /// is `None` only for unguarded views (`status`) and tests.
     pub fn from_spec(
         engine: Engine,
         spec: &EngineSpec,
@@ -363,7 +367,7 @@ impl EngineLease {
         self.version == DEV_OVERRIDE_VERSION
     }
 
-    /// Whether a guard is attached (false for overrides and the U1 stub).
+    /// Whether a guard is attached (false for overrides and `status` views).
     pub fn is_guarded(&self) -> bool {
         self.guard.is_some()
     }
@@ -463,19 +467,16 @@ fn override_lease(engine: Engine, bin: PathBuf) -> EngineLease {
 ///
 /// Order: [`check_platform`] → debug [`dev_override`] → the pinned version dir.
 ///
-/// Contract for the final implementation (U3, with U2/U9 state):
 /// - only ever returns the **exact** manifest version, never another one and
 ///   never a system binary;
-/// - `engine_installing` while an install of that version holds the lock;
+/// - `engine_installing` while an install holds the engine lock and the pinned
+///   version is not usable yet;
 /// - `engine_outdated` when only older versions exist, `engine_missing` when
 ///   none; `engine_broken` when the version dir exists but `bin` is missing
 ///   or not executable;
 /// - on success: registers an in-process + on-disk lease (guard attached),
 ///   touches [`LAST_USED_FILE`];
 /// - synchronous and cheap (a few `stat`s) — never downloads.
-///
-/// U1 stub: same checks without lease registration, install tracking or the
-/// outdated scan (returns `Missing` instead of `Outdated`).
 pub fn resolve(engine: Engine) -> Result<EngineLease, EngineError> {
     check_platform()?;
     if let Some(bin) = dev_override(engine) {
@@ -486,31 +487,15 @@ pub fn resolve(engine: Engine) -> Result<EngineLease, EngineError> {
 
 /// [`resolve`] against an explicit store root (no platform/override checks).
 pub fn resolve_in(root: &Path, engine: Engine) -> Result<EngineLease, EngineError> {
-    let spec = manifest::spec(engine);
-    let dir = version_dir_in(root, engine, &spec.version);
-    if !dir.is_dir() {
-        return Err(EngineError::Missing {
-            engine,
-            version: spec.version.clone(),
-        });
-    }
-    let lease = EngineLease::from_spec(engine, spec, dir, None);
-    if !is_executable(&lease.bin) {
-        return Err(EngineError::Broken {
-            engine,
-            version: spec.version.clone(),
-            reason: "binary missing or not executable".into(),
-        });
-    }
-    Ok(lease)
+    lease::resolve_spec_in(root, engine, manifest::spec(engine))
 }
 
 /// Current status of one engine (never fails; problems become `state`).
 ///
-/// Final behaviour (U3 + U2 + U9): `installing` with `progress` while the
-/// installer runs; `outdated` with `installed_version` = newest older version;
-/// `error` with the last install failure code; otherwise as [`resolve`] but
-/// without taking a lease. U1 stub maps [`resolve`]'s checks.
+/// The checks of [`resolve`] without taking a lease: `installing` while an
+/// install holds the lock, `outdated` with `installed_version` = newest older
+/// version, `broken` / `error` with `error` = the code. `progress` and the
+/// last install failure are filled by the installer side (U2 / U9).
 pub fn status(engine: Engine) -> EngineStatus {
     if let Err(e) = check_platform() {
         let mut st = EngineStatus::base(engine, EngineState::Error);
@@ -535,7 +520,7 @@ pub fn status(engine: Engine) -> EngineStatus {
 
 /// [`status`] against an explicit store root (no platform/override checks).
 pub fn status_in(root: &Path, engine: Engine) -> EngineStatus {
-    match resolve_in(root, engine) {
+    match lease::inspect(root, engine, manifest::spec(engine)) {
         Ok(lease) => {
             let mut st = EngineStatus::base(engine, EngineState::Ok);
             st.installed_version = Some(lease.version);
@@ -551,8 +536,12 @@ pub fn status_in(root: &Path, engine: Engine) -> EngineStatus {
                 _ => EngineState::Error,
             };
             let mut st = EngineStatus::base(engine, state);
-            if let EngineError::Broken { version, .. } = &e {
-                st.installed_version = Some(version.clone());
+            match &e {
+                EngineError::Broken { version, .. } => st.installed_version = Some(version.clone()),
+                EngineError::Outdated { installed, .. } => {
+                    st.installed_version = Some(installed.clone())
+                }
+                _ => {}
             }
             if matches!(state, EngineState::Broken | EngineState::Error) {
                 st.error = Some(e.code().into());
@@ -560,13 +549,6 @@ pub fn status_in(root: &Path, engine: Engine) -> EngineStatus {
             st
         }
     }
-}
-
-fn is_executable(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p)
-        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -677,7 +659,7 @@ mod tests {
         assert_eq!(lease.root, dir);
         assert_eq!(lease.extra_path, vec![dir.join("codex-path")]);
         assert_eq!(lease.version, spec.version);
-        assert!(!lease.is_guarded() && !lease.is_dev_override());
+        assert!(lease.is_guarded() && !lease.is_dev_override());
         let st = status_in(&root, Engine::Codex);
         assert_eq!(st.state, EngineState::Ok);
         assert_eq!(st.path, Some(bin));
@@ -685,6 +667,7 @@ mod tests {
         let v = serde_json::to_value(&st).unwrap();
         assert_eq!(v["requiredVersion"], spec.version.as_str());
         assert_eq!(v["state"], "ok");
+        drop(lease);
         std::fs::remove_dir_all(root).ok();
     }
 }

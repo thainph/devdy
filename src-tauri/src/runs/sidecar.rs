@@ -956,6 +956,9 @@ pub async fn drain_sidecar(
     // Warm sidecars (see `runs::warm`): the config this process was spawned
     // with. None (translation and other drains): never kept warm.
     let warm_key = crate::runs::warm::take_spawn_key(generation);
+    // Engine versions this process runs on: held until the drain returns,
+    // i.e. after the process exited (or was killed) — across warm turns too.
+    let engine_leases = crate::runs::warm::take_spawn_leases(generation);
     // The sidecar declared (or proved) its heartbeat: carried into warm turns,
     // whose `_devdy_ready` came long before.
     let mut heartbeat_declared = false;
@@ -1851,6 +1854,7 @@ pub async fn drain_sidecar(
                         session_id: session_id_arc.lock().await.clone(),
                         pgid: handles.pgid,
                         ctl: ctl_tx,
+                        leases: engine_leases.clone(),
                     },
                 );
                 Some((handles, token, warm_ctl_rx))
