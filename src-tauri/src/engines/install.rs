@@ -127,6 +127,7 @@ pub async fn install(
 }
 
 /// `true` while some process holds the install lock of `engine`.
+#[allow(dead_code)] // contract API (docs/engine-manager.md), not called yet
 pub fn is_installing(engine: Engine) -> bool {
     engines_root()
         .map(|r| is_installing_in(&r, engine))
@@ -134,6 +135,7 @@ pub fn is_installing(engine: Engine) -> bool {
 }
 
 /// [`is_installing`] against an explicit store root.
+#[allow(dead_code)] // contract API (docs/engine-manager.md), not called yet
 pub fn is_installing_in(root: &Path, engine: Engine) -> bool {
     super::lease::lock_held(root, engine)
 }
@@ -148,7 +150,8 @@ pub fn cleanup_orphan_tmp() {
 }
 
 /// [`cleanup_orphan_tmp`] against an explicit store root; returns how many
-/// dirs were removed.
+/// dirs were removed. A `.tmp-gc-<version>-*` dir a GC left behind while it
+/// was still leased (its rename back failed) is put back as `<version>`.
 pub fn cleanup_orphan_tmp_in(root: &Path) -> usize {
     let mut removed = 0;
     for engine in Engine::ALL {
@@ -159,8 +162,20 @@ pub fn cleanup_orphan_tmp_in(root: &Path) -> usize {
         let Ok(maybe_lock) = super::lease::try_lock_engine(root, engine) else { continue };
         let Some(_lock) = maybe_lock else { continue };
         for e in entries.flatten() {
-            if e.file_name().to_string_lossy().starts_with(TMP_PREFIX) {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with(TMP_PREFIX) {
                 let p = e.path();
+                if let Some(version) = super::lease::gc_tmp_version(&name) {
+                    if super::lease::is_leased(&p) {
+                        let back = version_dir_in(root, engine, version);
+                        if back.exists() || back.is_symlink() {
+                            tracing::warn!(%engine, version, "leased gc leftover kept: version dir exists");
+                        } else if let Err(err) = fs::rename(&p, &back) {
+                            tracing::warn!(%engine, version, "leased gc leftover not restored: {err}");
+                        }
+                        continue;
+                    }
+                }
                 let res = if p.is_dir() && !p.is_symlink() {
                     fs::remove_dir_all(&p)
                 } else {
@@ -210,8 +225,17 @@ pub(crate) async fn install_in(
 
     let tmp = TmpDir::create(&engine_dir).map_err(|e| io_err("create tmp dir", e))?;
     if target.exists() || target.is_symlink() {
-        // Present but unusable (bin missing / not executable): nothing can be
-        // running it, so move it aside and let `tmp` delete it.
+        // Present but unusable (bin missing / not executable). Something may
+        // still run from it (a process started before the bin went bad), so
+        // only an unleased one is moved aside for `tmp` to delete.
+        if super::lease::is_leased(&target) {
+            return Err(EngineError::Broken {
+                engine,
+                version: spec.version.clone(),
+                reason: "broken version is still in use; stop the sessions using it and retry"
+                    .into(),
+            });
+        }
         fs::rename(&target, tmp.path.join("stale"))
             .map_err(|e| io_err("move broken version", e))?;
     }

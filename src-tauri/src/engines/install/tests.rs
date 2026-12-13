@@ -524,6 +524,24 @@ async fn broken_version_dir_is_replaced() {
 }
 
 #[tokio::test]
+async fn leased_broken_version_dir_is_kept() {
+    let root = tmp_root("brokenleased");
+    let archive = good_archive();
+    let spec = url_spec(&archive);
+    let stale = version_dir_in(&root, Engine::Node, "1.2.3");
+    fs::create_dir_all(stale.join(crate::engines::LEASES_DIR)).unwrap();
+    // A pid-only lease of launchd (always alive): something still runs it.
+    fs::write(stale.join(crate::engines::LEASES_DIR).join("1-1"), "").unwrap();
+    fs::write(stale.join("junk"), "x").unwrap();
+    let (url, hits) = serve(archive, None).await;
+    let err = run_install(&root, &spec, &test_opts(url)).await.0.unwrap_err();
+    assert_eq!(err.code(), "engine_broken");
+    assert!(stale.join("junk").exists(), "a leased dir is never deleted");
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    fs::remove_dir_all(root).ok();
+}
+
+#[tokio::test]
 async fn version_probe_must_match() {
     let root = tmp_root("version");
     let archive = tgz(&[
@@ -709,6 +727,23 @@ fn cleanup_removes_orphans_unless_locked() {
     assert_eq!(cleanup_orphan_tmp_in(&root), 2);
     assert!(!edir.join(".tmp-abc").exists() && !edir.join(".tmp-file").exists());
     assert!(edir.join("2.1.346").is_dir(), "versions untouched");
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn cleanup_restores_a_leased_gc_leftover() {
+    let root = tmp_root("cleanupgc");
+    let edir = engine_dir_in(&root, Engine::Codex);
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let leased = edir.join(format!(".tmp-gc-1.0.0-{id}"));
+    fs::create_dir_all(leased.join(crate::engines::LEASES_DIR)).unwrap();
+    fs::write(leased.join(crate::engines::LEASES_DIR).join("1-1"), "").unwrap();
+    let unleased = edir.join(format!(".tmp-gc-0.9.0-{id}"));
+    fs::create_dir_all(&unleased).unwrap();
+
+    assert_eq!(cleanup_orphan_tmp_in(&root), 1, "only the unleased leftover goes");
+    assert!(!unleased.exists() && !leased.exists());
+    assert!(edir.join("1.0.0").join(crate::engines::LEASES_DIR).join("1-1").exists());
     fs::remove_dir_all(root).ok();
 }
 

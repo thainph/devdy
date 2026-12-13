@@ -4,12 +4,25 @@
 //! A lease pins one `<engines_root>/<engine>/<version>` dir in two ways:
 //! - in this process: [`REGISTRY`] counts live guards per version dir;
 //! - across processes (dev and release builds share the store): a file
-//!   `<version>/.leases/<pid>-<id>`, created when the guard is made and removed
-//!   when its last clone drops. A file whose pid is no longer alive is expired.
+//!   `<version>/.leases/<pid>-<id>.flock` that the guard keeps open with a
+//!   shared `flock` for its whole life, removed when its last clone drops. A
+//!   lease is live while some fd holds that lock: probes try `LOCK_EX|LOCK_NB`
+//!   and only a failure counts. The kernel drops the lock when the app dies, so
+//!   a crash never leaves a lease alive and pid reuse cannot resurrect one.
+//!   Files without the `.flock` suffix (older builds) fall back to the pid check.
+//!
+//!   The fd is `O_CLOEXEC`, so children never inherit it: the lease lives as
+//!   long as the app process (more precisely, the guard in it). The trade-off:
+//!   after a `kill -9` of the app its sidecars lose stdin and end, taking their
+//!   `claude` / `codex` with them, but until they do their version counts as
+//!   unleased. GC only takes versions unused for [`GC_MIN_AGE_DAYS`] (forced:
+//!   [`FORCE_MIN_AGE_SECS`]) and `resolve` touches `last-used`, so such an
+//!   orphan's version is not collectable anyway unless it ran for a day.
 //!
 //! GC deletes a version only when it is not this build's pin, has no live lease
-//! and its `last-used` is older than [`GC_MIN_AGE_DAYS`] (age skipped by
-//! "Clean up old versions", leases never). It holds the engine's `.lock` while
+//! and its `last-used` is older than [`GC_MIN_AGE_DAYS`] ("Clean up old
+//! versions": [`FORCE_MIN_AGE_SECS`], so the other build's recent pin stays;
+//! leases always hold). It holds the engine's `.lock` while
 //! it works and renames a version out of place before checking its leases one
 //! last time, so a resolve racing it either lands its lease file before the
 //! rename (GC sees it and puts the version back) or fails to (the version is
@@ -49,12 +62,14 @@ pub fn live_in_process(version_dir: &Path) -> usize {
     registry().get(version_dir).copied().unwrap_or(0)
 }
 
-/// The guard behind an [`EngineLease`]: one registry slot + one lease file,
-/// both released when the last clone of the lease drops.
+/// The guard behind an [`EngineLease`]: one registry slot + one lease file
+/// held open under a shared `flock`, all released when the last clone drops.
 #[derive(Debug)]
 struct FileLease {
     version_dir: PathBuf,
     file: PathBuf,
+    /// Holds the `LOCK_SH` that makes the lease live; closing it releases it.
+    _fd: File,
 }
 
 impl LeaseGuard for FileLease {}
@@ -75,8 +90,12 @@ impl Drop for FileLease {
                 tracing::warn!(file = %self.file.display(), error = %e, "engine lease file not removed");
             }
         }
+        // `_fd` closes after this, dropping the lock.
     }
 }
+
+/// Suffix of lease files held by `flock` (older ones are pid-only).
+const FLOCK_SUFFIX: &str = ".flock";
 
 /// Take a lease on an existing version dir. Fails (`NotFound`) when the dir
 /// is gone — never recreates it.
@@ -88,12 +107,21 @@ fn acquire(version_dir: &Path) -> io::Result<Arc<FileLease>> {
         Err(e) => return Err(e),
     }
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let file = leases.join(format!("{}-{id}", std::process::id()));
-    OpenOptions::new().write(true).create(true).truncate(true).open(&file)?;
+    let file = leases.join(format!("{}-{id}{FLOCK_SUFFIX}", std::process::id()));
+    // std opens with O_CLOEXEC: children never inherit the lock (see module doc).
+    let fd = OpenOptions::new().write(true).create(true).truncate(true).open(&file)?;
+    // Blocking: a probe holds LOCK_EX only for an instant.
+    // SAFETY: `fd` owns a valid descriptor for the duration of the call.
+    if unsafe { libc::flock(fd.as_raw_fd(), libc::LOCK_SH) } != 0 {
+        let e = io::Error::last_os_error();
+        let _ = fs::remove_file(&file);
+        return Err(e);
+    }
     *registry().entry(version_dir.to_path_buf()).or_insert(0) += 1;
     Ok(Arc::new(FileLease {
         version_dir: version_dir.to_path_buf(),
         file,
+        _fd: fd,
     }))
 }
 
@@ -114,7 +142,22 @@ fn lease_pid(name: &str) -> Option<u32> {
     name.split_once('-')?.0.parse().ok()
 }
 
-/// Lease files in `version_dir` whose owner process is alive.
+/// Whether the lease file at `path` (named `name`) is held: for a `.flock`
+/// file, some fd holds a lock on it (our `LOCK_EX|LOCK_NB` probe fails); for
+/// an older pid-only file, its pid is alive.
+fn lease_file_live(path: &Path, name: &str) -> bool {
+    if !name.ends_with(FLOCK_SUFFIX) {
+        return lease_pid(name).is_some_and(pid_alive);
+    }
+    let Ok(file) = File::open(path) else {
+        return false; // removed meanwhile: released
+    };
+    // An error other than "would block" is not proof of life.
+    matches!(flock(&file, libc::LOCK_EX), Ok(false))
+    // `file` closes here, dropping the probe lock if we got it.
+}
+
+/// Lease files in `version_dir` that are still held.
 pub fn live_lease_files(version_dir: &Path) -> Vec<PathBuf> {
     let Ok(rd) = fs::read_dir(version_dir.join(LEASES_DIR)) else {
         return Vec::new();
@@ -123,11 +166,18 @@ pub fn live_lease_files(version_dir: &Path) -> Vec<PathBuf> {
         .filter(|e| {
             e.file_name()
                 .to_str()
-                .and_then(lease_pid)
-                .is_some_and(pid_alive)
+                .is_some_and(|name| lease_file_live(&e.path(), name))
         })
         .map(|e| e.path())
         .collect()
+}
+
+/// The version a GC rename (`.tmp-gc-<version>-<uuid>`) took out of place.
+pub fn gc_tmp_version(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix(TMP_PREFIX)?.strip_prefix("gc-")?;
+    let (version, id) = rest.rsplit_once('-')?;
+    let is_uuid = id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
+    (is_uuid && !version.is_empty() && !version.starts_with('.')).then_some(version)
 }
 
 /// In-process guards or a live lease file from any process.
@@ -267,8 +317,7 @@ pub fn inspect(root: &Path, engine: Engine, spec: &EngineSpec) -> Result<EngineL
     }
     let older = installed_versions(root, engine)
         .into_iter()
-        .filter(|v| cmp_versions(v, &spec.version).is_lt())
-        .next_back();
+        .rfind(|v| cmp_versions(v, &spec.version).is_lt());
     Err(match older {
         Some(installed) => EngineError::Outdated {
             engine,
@@ -282,25 +331,36 @@ pub fn inspect(root: &Path, engine: Engine, spec: &EngineSpec) -> Result<EngineL
     })
 }
 
+/// Attempts of [`resolve_spec_in`] when the version dir vanishes between the
+/// check and the lease (a GC renaming it out and back).
+const ACQUIRE_ATTEMPTS: usize = 3;
+
 /// `resolve` for `spec` in `root`: [`inspect`], then a guarded lease (file +
 /// registry) and a `last-used` touch. The bin is checked again once the lease
 /// file exists, so a version another process's GC removed meanwhile is never
-/// handed out.
+/// handed out. Never returns an unguarded lease.
 pub fn resolve_spec_in(
     root: &Path,
     engine: Engine,
     spec: &EngineSpec,
 ) -> Result<EngineLease, EngineError> {
-    let unguarded = inspect(root, engine, spec)?;
-    let guard = match acquire(&unguarded.root) {
-        Ok(g) => g,
-        // Removed between the check and the lease.
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return inspect(root, engine, spec),
-        Err(e) => {
-            return Err(EngineError::Io {
-                engine,
-                reason: format!("cannot take a lease: {e}"),
-            })
+    let mut attempt = 0;
+    let (unguarded, guard) = loop {
+        let unguarded = inspect(root, engine, spec)?;
+        match acquire(&unguarded.root) {
+            Ok(g) => break (unguarded, g),
+            // Removed (or renamed out by a GC) between the check and the lease:
+            // check again — it may be back, or now reports why it is unusable.
+            Err(e) if e.kind() == io::ErrorKind::NotFound && attempt + 1 < ACQUIRE_ATTEMPTS => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                return Err(EngineError::Io {
+                    engine,
+                    reason: format!("cannot take a lease: {e}"),
+                })
+            }
         }
     };
     if !is_executable(&unguarded.bin) {
@@ -399,11 +459,16 @@ pub fn disk_usage() -> Result<Vec<EngineUsage>, EngineError> {
         .collect())
 }
 
+/// Minimum `last-used` age for a forced GC ("Clean up old versions"). The
+/// other build's (dev ↔ release) pin isn't known here, so this keeps any
+/// version used in the last day — that build's current pin in practice.
+pub const FORCE_MIN_AGE_SECS: u64 = 24 * 60 * 60;
+
 /// GC knobs.
 #[derive(Debug, Clone, Copy)]
 pub struct GcOptions {
-    /// Skip the `last-used` age rule ("Clean up old versions"); leases and the
-    /// pin are still respected.
+    /// Shorten the `last-used` age rule to [`FORCE_MIN_AGE_SECS`] ("Clean up
+    /// old versions"); leases and the pin are still respected.
     pub force_age: bool,
     /// Reference time for the age rule.
     pub now: SystemTime,
@@ -419,11 +484,12 @@ impl GcOptions {
 }
 
 fn old_enough(dir: &Path, opts: &GcOptions) -> bool {
-    if opts.force_age {
-        return true;
-    }
-    let min_age = Duration::from_secs(GC_MIN_AGE_DAYS * 24 * 60 * 60);
-    let cutoff = unix_secs(opts.now).saturating_sub(min_age.as_secs());
+    let min_age = if opts.force_age {
+        FORCE_MIN_AGE_SECS
+    } else {
+        GC_MIN_AGE_DAYS * 24 * 60 * 60
+    };
+    let cutoff = unix_secs(opts.now).saturating_sub(min_age);
     last_used(dir).is_none_or(|t| t < cutoff)
 }
 
@@ -466,8 +532,12 @@ pub fn gc_in(
             continue;
         }
         if is_leased(&doomed) || live_in_process(&dir) > 0 {
-            // We hold the lock, so nothing can have recreated `dir`.
-            fs::rename(&doomed, &dir).map_err(io_err)?;
+            // We hold the lock, so nothing can have recreated `dir`. Should the
+            // rename back fail, the next orphan cleanup puts it back (it skips
+            // a leased `.tmp-gc-*`); the other versions still get their turn.
+            if let Err(e) = fs::rename(&doomed, &dir) {
+                tracing::warn!(%engine, version, error = %e, "engine gc: restore failed");
+            }
             continue;
         }
         let bytes = tree_size(&doomed);
@@ -482,7 +552,54 @@ pub fn gc_in(
     Ok(freed)
 }
 
+/// Remove `version` of `engine` from `root` now (uninstall), unless it is
+/// leased or an install/GC holds the engine lock. Same dance as [`gc_in`]:
+/// under the lock, renamed out of place before a last lease check, put back
+/// when a lease showed up. `Ok(false)` when it was not installed.
+pub fn remove_version_in(root: &Path, engine: Engine, version: &str) -> Result<bool, EngineError> {
+    let in_use = || EngineError::Io {
+        engine,
+        reason: "engine is currently in use by a running session".into(),
+    };
+    let dir = version_dir_in(root, engine, version);
+    if !dir.exists() {
+        return Ok(false);
+    }
+    if is_leased(&dir) {
+        return Err(in_use());
+    }
+    let io_err = |e: io::Error| EngineError::Io {
+        engine,
+        reason: format!("uninstall: {e}"),
+    };
+    let Some(_lock) = try_lock_engine(root, engine).map_err(io_err)? else {
+        return Err(EngineError::Installing {
+            engine,
+            version: version.into(),
+        });
+    };
+    if !dir.exists() {
+        return Ok(false);
+    }
+    let doomed = engine_dir_in(root, engine).join(format!(
+        "{TMP_PREFIX}gc-{version}-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::rename(&dir, &doomed).map_err(io_err)?;
+    if is_leased(&doomed) || live_in_process(&dir) > 0 {
+        if let Err(e) = fs::rename(&doomed, &dir) {
+            tracing::warn!(%engine, version, error = %e, "engine uninstall: restore failed");
+        }
+        return Err(in_use());
+    }
+    // A leftover (remove failed half way) is unleased, so the startup cleanup
+    // deletes it.
+    fs::remove_dir_all(&doomed).map_err(io_err)?;
+    Ok(true)
+}
+
 /// GC one engine of the real store (age rule applies). Bytes freed.
+#[allow(dead_code)] // contract API (docs/engine-manager.md), not called yet
 pub fn gc(engine: Engine) -> Result<u64, EngineError> {
     gc_in(
         &engines_root()?,
@@ -578,6 +695,7 @@ mod tests {
         assert_eq!(lease_files(&dir).len(), 1);
         let name = lease_files(&dir)[0].file_name().unwrap().to_string_lossy().into_owned();
         assert!(name.starts_with(&format!("{}-", std::process::id())));
+        assert!(name.ends_with(FLOCK_SUFFIX));
         assert!(last_used(&dir).is_some(), "last-used touched");
 
         let b = resolve_spec_in(&root, Engine::Codex, &spec).unwrap();
@@ -615,6 +733,52 @@ mod tests {
     }
 
     #[test]
+    fn flock_leases_live_only_while_the_lock_is_held() {
+        let root = tmp_root("flock");
+        let dir = install(&root, &spec_v("1.0.0"));
+        fs::create_dir_all(dir.join(LEASES_DIR)).unwrap();
+        // Our own (alive) pid but nobody holds the lock: a crashed holder.
+        let stale = dir.join(LEASES_DIR).join(format!("{}-7{FLOCK_SUFFIX}", std::process::id()));
+        write(&stale, "");
+        assert!(!is_leased(&dir), "an unlocked .flock file is expired, whatever its pid");
+        // A holder through another open file description.
+        let held = File::open(&stale).unwrap();
+        assert!(flock(&held, libc::LOCK_SH).unwrap());
+        assert!(is_leased(&dir));
+        // A dead pid in the name does not matter while the lock is held.
+        let dead = dir.join(LEASES_DIR).join(format!("{}-8{FLOCK_SUFFIX}", dead_pid()));
+        fs::rename(&stale, &dead).unwrap();
+        assert!(is_leased(&dir));
+        drop(held);
+        retry(|| (!is_leased(&dir)).then_some(()));
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn resolve_never_hands_out_an_unguarded_lease() {
+        let root = tmp_root("noguard");
+        let spec = spec_v("1.0.0");
+        let dir = install(&root, &spec);
+        // `.leases` dangling: every lease file create fails with NotFound
+        // while the version itself still looks usable.
+        std::os::unix::fs::symlink(root.join("nowhere"), dir.join(LEASES_DIR)).unwrap();
+        let err = resolve_spec_in(&root, Engine::Codex, &spec).unwrap_err();
+        assert_eq!(err.code(), "engine_io");
+        assert_eq!(live_in_process(&dir), 0);
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn gc_tmp_names_map_back_to_their_version() {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        assert_eq!(gc_tmp_version(&format!(".tmp-gc-1.2.3-{id}")), Some("1.2.3"));
+        assert_eq!(gc_tmp_version(&format!(".tmp-gc-1.0.0-beta-{id}")), Some("1.0.0-beta"));
+        assert_eq!(gc_tmp_version(&format!(".tmp-{id}")), None);
+        assert_eq!(gc_tmp_version(".tmp-gc-1.2.3-xyz"), None);
+        assert_eq!(gc_tmp_version(&format!(".tmp-gc--{id}")), None);
+    }
+
+    #[test]
     fn gc_respects_pin_leases_and_age() {
         let root = tmp_root("gc");
         let pinned = spec_v("3.0.0");
@@ -623,7 +787,10 @@ mod tests {
         let old = install(&root, &spec_v("1.0.0"));
         set_age_days(&old, 30);
         let recent = install(&root, &spec_v("2.0.0"));
-        set_age_days(&recent, 1);
+        set_age_days(&recent, 2);
+        // Used today (e.g. the other build's pin): even a forced GC keeps it.
+        let today = install(&root, &spec_v("2.5.0"));
+        set_age_days(&today, 0);
         let leased_spec = spec_v("1.5.0");
         let leased_dir = install(&root, &leased_spec);
         let lease = resolve_spec_in(&root, Engine::Codex, &leased_spec).unwrap();
@@ -643,10 +810,10 @@ mod tests {
         assert!(!old.exists(), "old, unleased, not pinned → removed");
         assert!(pinned_dir.exists() && recent.exists() && leased_dir.exists() && other.exists());
 
-        // force_age: recent goes, leases still hold.
+        // force_age: recent goes, leases and today's use still hold.
         retry(|| (gc_in(&root, Engine::Codex, "3.0.0", GcOptions::new(true)).unwrap() > 0).then_some(()));
         assert!(!recent.exists());
-        assert!(pinned_dir.exists() && leased_dir.exists() && other.exists());
+        assert!(pinned_dir.exists() && leased_dir.exists() && other.exists() && today.exists());
 
         drop(lease);
         retry(|| (gc_in(&root, Engine::Codex, "3.0.0", GcOptions::new(true)).unwrap() > 0).then_some(()));
@@ -660,9 +827,36 @@ mod tests {
     }
 
     #[test]
+    fn remove_version_respects_leases_and_the_lock() {
+        let root = tmp_root("remove");
+        let spec = spec_v("1.0.0");
+        let dir = install(&root, &spec);
+        assert!(!remove_version_in(&root, Engine::Codex, "0.1.0").unwrap(), "not installed");
+
+        let lease = resolve_spec_in(&root, Engine::Codex, &spec).unwrap();
+        assert_eq!(remove_version_in(&root, Engine::Codex, "1.0.0").unwrap_err().code(), "engine_io");
+        assert!(dir.exists());
+        drop(lease);
+
+        let lock = retry(|| try_lock_engine(&root, Engine::Codex).unwrap());
+        assert_eq!(
+            remove_version_in(&root, Engine::Codex, "1.0.0").unwrap_err().code(),
+            "engine_installing"
+        );
+        drop(lock);
+        assert!(retry(|| remove_version_in(&root, Engine::Codex, "1.0.0").ok()));
+        assert!(!dir.exists());
+        assert!(!fs::read_dir(engine_dir_in(&root, Engine::Codex))
+            .unwrap()
+            .any(|e| e.unwrap().file_name().to_string_lossy().starts_with(TMP_PREFIX)));
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
     fn gc_skips_while_the_engine_lock_is_held() {
         let root = tmp_root("gclock");
         let old = install(&root, &spec_v("1.0.0"));
+        set_age_days(&old, 30);
         let lock = retry(|| try_lock_engine(&root, Engine::Codex).unwrap());
         assert!(try_lock_engine(&root, Engine::Codex).unwrap().is_none());
         assert_eq!(gc_in(&root, Engine::Codex, "9.0.0", GcOptions::new(true)).unwrap(), 0);
