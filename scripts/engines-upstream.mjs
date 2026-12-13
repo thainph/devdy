@@ -165,14 +165,65 @@ function resolveRef(def, root) {
   return findSchemaDefinition(root, name) ?? def
 }
 
+/** Collect immediate $ref names from a schema node (not transitive). */
+function extractRefs(node) {
+  const refs = new Set()
+  function walk(n) {
+    if (!n || typeof n !== 'object') return
+    if (Array.isArray(n)) { for (const item of n) walk(item); return }
+    if (typeof n.$ref === 'string') {
+      refs.add(n.$ref.replace(/^#\/\$defs\/|^#\/definitions\//, ''))
+      // Don't recurse into the $ref node itself — the closure loop handles transitivity.
+      return
+    }
+    for (const v of Object.values(n)) walk(v)
+  }
+  walk(node)
+  return refs
+}
+
+/**
+ * Compute the full transitive closure of $ref-referenced definitions reachable
+ * from typeNames within schema. Returns a merged $defs map containing the tracked
+ * types plus all their dependencies so diffJsonSchema can resolve every $ref.
+ */
+export function collectRefClosure(schema, typeNames) {
+  const allDefs = { ...(schema.$defs ?? {}), ...(schema.definitions ?? {}) }
+  const visited = new Set(typeNames)
+  const toVisit = [...typeNames]
+  while (toVisit.length > 0) {
+    const name = toVisit.pop()
+    const def = allDefs[name]
+    if (!def) continue
+    for (const ref of extractRefs(def)) {
+      if (!visited.has(ref)) { visited.add(ref); toVisit.push(ref) }
+    }
+  }
+  const result = {}
+  for (const name of visited) {
+    if (allDefs[name]) result[name] = allDefs[name]
+  }
+  return result
+}
+
 /**
  * Recursively diff two field schemas and return an array of human-readable
  * change strings. Checks: enum value removal, type change, const change,
  * nested anyOf/oneOf variants (by content fingerprint), nested properties,
  * and array items. $refs are followed one level using the root schemas.
  */
-export function diffFieldSchema(oldDef, newDef, path, oldRoot, newRoot) {
+export function diffFieldSchema(oldDef, newDef, path, oldRoot, newRoot, _visitedRefs = new Set()) {
   if (!oldDef || !newDef) return []
+  // Cycle detection: track (oldRef, newRef) pairs to avoid infinite recursion on
+  // self-referential schemas (e.g. Node.children items: { $ref: '#/$defs/Node' }).
+  const oldRef = typeof oldDef === 'object' && !Array.isArray(oldDef) ? oldDef.$ref : undefined
+  const newRef = typeof newDef === 'object' && !Array.isArray(newDef) ? newDef.$ref : undefined
+  if (oldRef !== undefined || newRef !== undefined) {
+    const pairKey = `${oldRef ?? ''}::${newRef ?? ''}`
+    if (_visitedRefs.has(pairKey)) return []
+    _visitedRefs = new Set(_visitedRefs)
+    _visitedRefs.add(pairKey)
+  }
   const od = resolveRef(oldDef, oldRoot)
   const nd = resolveRef(newDef, newRoot)
   if (!od || !nd) return []
@@ -210,12 +261,12 @@ export function diffFieldSchema(oldDef, newDef, path, oldRoot, newRoot) {
   const op = getProps(od)
   const np = getProps(nd)
   for (const f of Object.keys(op)) {
-    if (f in np) changes.push(...diffFieldSchema(op[f], np[f], `${path}.${f}`, oldRoot, newRoot))
+    if (f in np) changes.push(...diffFieldSchema(op[f], np[f], `${path}.${f}`, oldRoot, newRoot, _visitedRefs))
   }
 
   // array items
   if (od.items && nd.items)
-    changes.push(...diffFieldSchema(od.items, nd.items, `${path}[items]`, oldRoot, newRoot))
+    changes.push(...diffFieldSchema(od.items, nd.items, `${path}[items]`, oldRoot, newRoot, _visitedRefs))
 
   return changes
 }
@@ -503,19 +554,19 @@ async function analyzeCodexBinaries(oldVersion, newVersion, artifactDir) {
     if (schemas.old._error || schemas.new._error) {
       schemaDiff = { error: `schema generation failed: ${schemas.old._error ?? schemas.new._error}` }
     } else {
-      const findDef = (label, name) => {
+      // Build a flat $defs map from all schema files for each label, then compute
+      // the full transitive closure so $refs to secondary types are resolved correctly.
+      const buildAllDefs = (label) => {
+        const all = {}
         for (const schema of Object.values(schemas[label])) {
-          const d = findSchemaDefinition(schema, name)
-          if (d) return d
+          if (schema._error) continue
+          Object.assign(all, schema.$defs ?? schema.definitions ?? {})
         }
-        return null
+        return all
       }
-      const oldMerged = {}; const newMerged = {}
-      for (const name of CODEX_SCHEMA_TYPES) {
-        const od = findDef('old', name); if (od) oldMerged[name] = od
-        const nd = findDef('new', name); if (nd) newMerged[name] = nd
-      }
-      schemaDiff = { diffs: diffJsonSchema({ $defs: oldMerged }, { $defs: newMerged }, CODEX_SCHEMA_TYPES) }
+      const oldClosure = collectRefClosure({ $defs: buildAllDefs('old') }, CODEX_SCHEMA_TYPES)
+      const newClosure = collectRefClosure({ $defs: buildAllDefs('new') }, CODEX_SCHEMA_TYPES)
+      schemaDiff = { diffs: diffJsonSchema({ $defs: oldClosure }, { $defs: newClosure }, CODEX_SCHEMA_TYPES) }
     }
 
     // -c probe on new binary

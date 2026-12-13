@@ -48,8 +48,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
-          cache: npm
-          cache-dependency-path: sidecar/package-lock.json
+          # No npm cache: this job runs upstream code (npm install of new SDK versions)
+          # which could poison a shared cache consumed by ci.yml on the default branch.
 
       - name: Install sidecar dependencies
         working-directory: sidecar
@@ -170,8 +170,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
-          cache: npm
-          cache-dependency-path: sidecar/package-lock.json
+          # No npm cache: this job downloads and runs upstream codex binaries which
+          # could poison a shared cache consumed by ci.yml on the default branch.
 
       - name: Install sidecar dependencies
         working-directory: sidecar
