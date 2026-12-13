@@ -17,6 +17,7 @@
 //   - The helper never invokes real git and never reads `credential.helper`
 //     recursively.
 
+import { pathToFileURL } from 'node:url'
 import { ask, gitAccountSelector } from './shim.mjs'
 
 /**
@@ -134,4 +135,8 @@ export async function run(action) {
       password: resp.token,
     }),
   )
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  run(process.argv[2]).finally(() => process.exit(0))
 }

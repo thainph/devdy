@@ -36,10 +36,11 @@ function runShim(dir, sock, args, input) {
   fs.mkdirSync(bin, { recursive: true })
   fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\nprintf 'stdin=%s' "$(cat)"\n`, { mode: 0o755 })
   return new Promise((resolve) => {
-    const p = spawn(process.execPath, [GH_SHIM, ...args], {
+    const p = spawn('/bin/sh', [GH_SHIM, ...args], {
       cwd: dir,
       env: {
         PATH: `${bin}:/usr/bin:/bin`,
+        DEVDY_NODE_BIN: process.execPath,
         DEVDY_BROKER_SOCK: sock,
         DEVDY_PROJECT_ID: 'p1',
         DEVDY_RUN_ID: 'r1',
