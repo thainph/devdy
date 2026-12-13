@@ -155,10 +155,10 @@ export const useEnginesStore = defineStore('engines', () => {
     setupStep.value = 2
   }
 
-  /** Call once at app startup; keeps listening for progress events. */
+  /** Call once at app startup; keeps listening for progress and status events. */
   async function init() {
     await fetchStatus()
-    // Listen for install progress events from the backend.
+    // Progress updates during install (emitted by engines_install command).
     await listen<InstallProgress>('engine://progress', (event) => {
       const prog = event.payload
       const idx = statuses.value.findIndex(s => s.engine === prog.engine)
@@ -170,6 +170,11 @@ export const useEnginesStore = defineStore('engines', () => {
           error: null,
         }
       }
+    })
+    // U9 background-update unit emits this when an engine finishes installing
+    // or transitions state at startup. Re-fetch the full status on receipt.
+    await listen('engine://status', () => {
+      fetchStatus().catch(() => {})
     })
   }
 
