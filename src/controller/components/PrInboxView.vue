@@ -2,8 +2,8 @@
 /**
  * PR tab of the phone Controller (mockup P20): the desktop PR Inbox — the PRs
  * waiting for the user's review — filtered To review · Reviewing · Reviewed
- * (with counts; the choice is kept on this device), with a search and a
- * "hide bots" switch.
+ * (with counts; the choice is kept on this device), with a search. Bot PRs
+ * never show and are never counted (`isBotPr`, as in the tab badge).
  *
  * A row tap always opens the PR on GitHub. Only the AI button on the right
  * reaches a session: AI review starts one, Review again re-reviews after new
@@ -13,14 +13,14 @@
  *
  * Every project at once, one collapsible group per project like the desktop's
  * group-by-project mode (lib/remoteProjectGroups): the group's pill counts the
- * PRs still to review; repos not in Devdy, then the bots, come last. Collapsed
+ * PRs still to review; repos not in Devdy come last. Collapsed
  * groups are kept on this device.
  *
  * Backend-agnostic like the other controller views: the list comes in as a
  * prop (the review run's live status from the run list); actions go out as
  * events. Its Refresh button sits in the tab header.
  */
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ExternalLink, Loader2, RefreshCw, Sparkles } from 'lucide-vue-next'
 import { Banner } from '@/components/ui'
@@ -29,7 +29,6 @@ import { parseHostTime } from '@/lib/remoteInbox'
 import { rowTap } from '@/lib/remoteRowTap'
 import {
   PR_FILTERS,
-  botCount,
   filterPrs,
   prAction,
   prCounts,
@@ -42,7 +41,7 @@ import {
   type PrNote,
   type PrReviewState,
 } from '@/lib/remotePrInbox'
-import { groupPrsByProject } from '@/lib/remoteProjectGroups'
+import { groupPrsByProject, isBotPr } from '@/lib/remoteProjectGroups'
 import ControllerErrorBanner from './ControllerErrorBanner.vue'
 import ProjectGroupSection from './ProjectGroupSection.vue'
 import { useCollapsedGroups } from '../composables/useCollapsedGroups'
@@ -84,27 +83,9 @@ const { t } = useI18n()
 const filter = useStoredChoice<PrFilterTab>('devdy.controller.prFilter', PR_FILTERS, 'need')
 const query = ref('')
 
-// Hiding bots is a reading choice of this phone, like the desktop's.
-const HIDE_BOTS_KEY = 'devdy.controller.prInbox.hideBots'
-function loadHideBots(): boolean {
-  try {
-    return localStorage.getItem(HIDE_BOTS_KEY) !== '0'
-  } catch {
-    return true
-  }
-}
-const hideBots = ref(loadHideBots())
-watch(hideBots, (on) => {
-  try {
-    localStorage.setItem(HIDE_BOTS_KEY, on ? '1' : '0')
-  } catch {
-    // Storage unavailable: the choice lasts for this visit only.
-  }
-})
-
-// Bots stay in the list for their own group; "hide bots" drops it.
-const shown = computed(() => filterPrs(props.items ?? [], { query: query.value, hideBots: false, projectId: null }))
-const bots = computed(() => botCount(props.items ?? []))
+const shown = computed(() =>
+  filterPrs((props.items ?? []).filter((pr) => !isBotPr(pr)), { query: query.value, hideBots: false, projectId: null }),
+)
 const searching = computed(() => query.value.trim().length > 0)
 
 const runsById = computed(() => new Map(props.runs.map((r) => [r.id, r])))
@@ -134,22 +115,16 @@ const rows = computed(() => allRows.value.filter((row) => prFilterOf(row.state) 
 const collapsed = useCollapsedGroups('devdy.controller.prInbox.collapsed')
 const groups = computed(() => {
   const byKey = new Map(rows.value.map((row) => [row.pr.key, row]))
-  return groupPrsByProject(rows.value.map((row) => row.pr), hideBots.value).map((g) => ({
+  return groupPrsByProject(rows.value.map((row) => row.pr)).map((g) => ({
     ...g,
     rows: g.items.map((pr) => byKey.get(pr.key)!),
     name:
-      g.kind === 'unmapped'
-        ? t('controller.groups.unmapped')
-        : g.kind === 'bots'
-          ? t('controller.groups.bots')
-          : g.label,
+      g.kind === 'unmapped' ? t('controller.groups.unmapped') : g.label,
   }))
 })
 
 const filterOptions = computed<CountFilterOption<PrFilterTab>[]>(() => {
-  // Hidden bots are not counted (their group is left out).
-  const counted = allRows.value.filter((row) => !(hideBots.value && row.pr.author_is_bot))
-  const counts = props.items ? prCounts(counted.map((row) => row.state)) : null
+  const counts = props.items ? prCounts(allRows.value.map((row) => row.state)) : null
   return PR_FILTERS.map((value) => ({
     value,
     label: t(`controller.prs.filter.${value}`),
@@ -225,10 +200,6 @@ const emptyText = computed(() => {
     />
 
     <div class="flex shrink-0 items-center gap-2 border-b border-border/40 px-3 py-1.5 text-meta text-muted-foreground">
-      <label class="flex cursor-pointer items-center gap-1.5">
-        <input v-model="hideBots" type="checkbox" class="h-3.5 w-3.5 accent-primary">
-        {{ t('controller.prs.hideBots', { count: bots }) }}
-      </label>
       <span class="ml-auto truncate">
         {{
           refreshing
@@ -256,8 +227,8 @@ const emptyText = computed(() => {
           :count="g.rows.length"
           :pill="g.unreviewedCount ? t('controller.groups.toDo', { n: g.unreviewedCount }) : null"
           :special="g.kind !== 'project'"
-          :collapsed="collapsed.isCollapsed(g.key, g.collapsedByDefault)"
-          @toggle="collapsed.toggle(g.key, g.collapsedByDefault)"
+          :collapsed="collapsed.isCollapsed(g.key)"
+          @toggle="collapsed.toggle(g.key)"
         >
           <div class="ui-card overflow-hidden rounded-xl border border-border bg-card divide-y divide-border/60">
             <div

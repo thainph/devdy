@@ -7,6 +7,7 @@ import {
   groupByProject,
   groupMentionsByProject,
   groupPrsByProject,
+  isBotPr,
 } from '../remoteProjectGroups.ts'
 
 const PROJECTS = [
@@ -50,7 +51,7 @@ function pr(extra) {
   }
 }
 
-test('PRs: the desktop project grouping, then repos not in devdy, then Bots (collapsed)', () => {
+test('PRs: the desktop project grouping, repos not in devdy last, bots left out', () => {
   const groups = groupPrsByProject(
     [
       pr({ key: 1, updated_at: '2026-10-01T00:00:00Z' }),
@@ -59,15 +60,14 @@ test('PRs: the desktop project grouping, then repos not in devdy, then Bots (col
       pr({ key: 4, author_is_bot: true }),
       pr({ key: 5, updated_at: '2026-10-02T00:00:00Z' }),
     ],
-    false,
   )
-  assert.deepEqual(groups.map((g) => g.kind), ['project', 'project', 'unmapped', 'bots'])
-  assert.deepEqual(groups.map((g) => g.projectId), ['b', 'a', null, null])
+  assert.deepEqual(groups.map((g) => g.kind), ['project', 'project', 'unmapped'])
+  assert.deepEqual(groups.map((g) => g.projectId), ['b', 'a', null])
   assert.deepEqual(groups[1].items.map((i) => i.key), [5, 1])
   // Reviewed (a session exists) PRs are not counted as to do.
-  assert.deepEqual(groups.map((g) => g.unreviewedCount), [0, 2, 0, 1])
-  assert.deepEqual(groups.map((g) => g.collapsedByDefault), [false, false, false, true])
-  assert.equal(groupPrsByProject([pr({ author_is_bot: true })], true).length, 0)
+  assert.deepEqual(groups.map((g) => g.unreviewedCount), [0, 2, 0])
+  assert.equal(groupPrsByProject([pr({ author_is_bot: true })]).length, 0)
+  assert.equal(isBotPr(pr({ author_is_bot: true })), true)
 })
 
 test('mentions: by project, repos not in devdy last', () => {

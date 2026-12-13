@@ -186,10 +186,30 @@ test('PR: every project at once, grouped like the desktop, collapsed groups kept
   await groupHeader(page, 'project:proj-demo').click()
   await expect(page.getByText('Fix flaky login test')).toBeVisible()
 
-  // Bots get their own group (collapsed until opened) once they are shown.
-  await page.getByText(/Hide bots/).click()
-  await expect(groupHeader(page, 'project:__bots__')).toContainText('Bots')
-  await expect(groupHeader(page, 'project:__bots__')).toHaveAttribute('aria-expanded', 'false')
+  // Bot PRs never show: no switch, no Bots group, not in the counts nor the tab badge.
+  await expect(page.getByText(/Hide bots/)).toHaveCount(0)
+  await expect(group(page, 'project:__bots__')).toHaveCount(0)
+  await expect(page.getByText('Bump dependencies')).toHaveCount(0)
+  // To review: #42 (new commits), #9 and the unmapped landing#3 — the bot's #7 is not one.
+  await expect(page.getByRole('button', { name: /^To review/ })).toContainText('3')
+  // The badge counts the mapped ones still to review (#42, #9), bots left out.
+  await expect(page.getByRole('tab', { name: 'PRs' })).toContainText('2')
+})
+
+test('Slack: no filter; every thread grouped by project, newest first, no project last', async ({ page }) => {
+  await open(page)
+  await page.getByRole('tab', { name: 'Slack' }).click()
+  await expect(groupHeader(page, 'project:proj-demo')).toContainText('3 new')
+  await expect(page.locator('.ui-segmented')).toHaveCount(0)
+  await expect(page.locator('[data-group]')).toHaveCount(2)
+  const keys = await page.locator('[data-group]').evaluateAll((els) => els.map((e) => e.getAttribute('data-group')))
+  expect(keys).toEqual(['project:proj-demo', 'project:__none__'])
+  // Read threads show too, the newest update first.
+  const titles = group(page, 'project:proj-demo').locator('button.min-h-16')
+  await expect(titles).toHaveCount(2)
+  await expect(titles.nth(0)).toContainText('Orders API timeout')
+  await expect(titles.nth(1)).toContainText('Release checklist')
+  await expect(group(page, 'project:__none__')).toContainText('Holiday schedule')
 })
 
 test('Todo: grouped by project with the overdue pill, no project last; "+" asks for the project', async ({ page }) => {

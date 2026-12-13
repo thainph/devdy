@@ -124,6 +124,7 @@ import {
 import { localYmd } from '@/lib/todoDue'
 import { listedRunTitle, prNeedsReview } from '@/lib/remoteDashboard'
 import { mentionsToReply } from '@/lib/remoteMentions'
+import { isBotPr } from '@/lib/remoteProjectGroups'
 import { procErrorKind } from '@/lib/remoteProcs'
 import { TODO_FILTERS, splitTodoText, type TodoFilter } from '@/lib/remoteTodos'
 import type { PendingDone } from '@/lib/remoteTodoUndo'
@@ -652,7 +653,8 @@ watch(
 const prBadgeCount = computed(() => {
   const items = prs.state.items
   if (!items) return 0
-  return items.filter(prNeedsReview).length
+  // Bot PRs never show on the PR screen, so they are not counted either.
+  return items.filter((pr) => prNeedsReview(pr) && !isBotPr(pr)).length
 })
 
 // ── Mention badge: mentions waiting for a reply (P18) ────────────────────────

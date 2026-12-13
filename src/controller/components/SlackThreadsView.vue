@@ -2,8 +2,8 @@
 /**
  * Slack tab of the phone Controller (P23): the tracked threads of every
  * project, one collapsible group per project (new-message count in its pill,
- * the threads of no project last, collapsed groups kept on this device),
- * filtered New (default) · Waiting on you · All — the choice kept on this device. A row shows who is talking (up to three
+ * the threads of no project last, collapsed groups kept on this device), every
+ * thread shown, the newest update first in each group. A row shows who is talking (up to three
  * avatars), channel · workspace, the title (bold while it has new messages),
  * the last message with its author and the red new-count badge. A tap opens
  * the thread full screen (App).
@@ -11,21 +11,14 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { relativeAge } from '@/lib/itemText'
-import {
-  SLACK_FILTERS,
-  filterSlackThreads,
-  slackFilterCounts,
-  slackLastLine,
-  type SlackFilter,
-} from '@/lib/remoteSlackThread'
+import { parseHostTime } from '@/lib/remoteInbox'
+import { slackLastLine } from '@/lib/remoteSlackThread'
 import { groupByProject } from '@/lib/remoteProjectGroups'
 import ControllerErrorBanner from './ControllerErrorBanner.vue'
 import ProjectGroupSection from './ProjectGroupSection.vue'
 import { useCollapsedGroups } from '../composables/useCollapsedGroups'
-import CountFilter, { type CountFilterOption } from './CountFilter.vue'
 import ListState from './ListState.vue'
 import SlackAvatarImg from './SlackAvatarImg.vue'
-import { useStoredChoice } from '../composables/useStoredChoice'
 import type { ProjectInfo, SlackThreadSummaryInfo } from '../protocol'
 
 const props = defineProps<{
@@ -46,20 +39,13 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-const filter = useStoredChoice<SlackFilter>('devdy.controller.slackFilter', SLACK_FILTERS, 'new')
-
-const counts = computed(() => slackFilterCounts(props.threads ?? [], null))
-const filterOptions = computed<CountFilterOption<SlackFilter>[]>(() => {
-  const known = props.threads !== null
-  return [
-    { value: 'new', label: t('controller.slack.filter.new'), count: known ? counts.value.new : null, tone: 'warning' },
-    { value: 'waiting', label: t('controller.slack.filter.waiting'), count: known ? counts.value.waiting : null },
-    { value: 'all', label: t('controller.slack.filter.all'), count: known ? counts.value.all : null },
-  ]
-})
+/** A thread's last activity (its last reply, else its last update), in ms. */
+function lastActivity(thread: SlackThreadSummaryInfo): number {
+  return parseHostTime(thread.last_reply_at ?? thread.updated_at) ?? 0
+}
 
 const rows = computed(() =>
-  filterSlackThreads(props.threads ?? [], filter.value, null).map((thread) => ({
+  [...(props.threads ?? [])].sort((a, b) => lastActivity(b) - lastActivity(a)).map((thread) => ({
     thread,
     last: slackLastLine(thread, t('controller.slack.you')),
     place: [thread.channel ? `#${thread.channel.replace(/^#/, '')}` : null, thread.workspace].filter(Boolean).join(' · '),
@@ -76,26 +62,18 @@ const groups = computed(() =>
   })),
 )
 
-const emptyText = computed(() =>
-  filter.value === 'new'
-    ? t('controller.slack.emptyNew')
-    : filter.value === 'waiting'
-      ? t('controller.slack.emptyWaiting')
-      : t('controller.slack.empty'),
-)
 </script>
 
 <template>
   <div class="relative flex h-full min-h-0 flex-col text-foreground">
     <ControllerErrorBanner v-if="error" :message="error" @dismiss="emit('clear-error')" />
-    <CountFilter v-model="filter" :options="filterOptions" :label="t('controller.slack.filter.label')" />
 
     <main class="flex-1 min-h-0 overflow-auto px-3 pt-1 pb-6">
       <ListState
         :failed="threads === null && failed"
         :loading="threads === null"
         :empty="!rows.length"
-        :empty-text="emptyText"
+        :empty-text="t('controller.slack.empty')"
         @retry="emit('retry')"
       >
         <ProjectGroupSection

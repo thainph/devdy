@@ -282,7 +282,6 @@
   "groups": {
     "noProject": "Không thuộc project",
     "unmapped": "Chưa có trong devdy",
-    "bots": "Bot",
     "toDo": "{n} cần xử lý",
     "overdue": "{n} quá hạn",
     "newMessages": "{n} tin mới",
@@ -562,14 +561,6 @@
       "legacy_no_url": "Bản lưu cũ này không có link Slack để tải lại.",
       "not_configured": "Desktop chưa bật Slack threads."
     },
-    "filter": {
-      "label": "Hiện thread",
-      "new": "Tin mới",
-      "waiting": "Chờ bạn",
-      "all": "Tất cả"
-    },
-    "emptyNew": "Không có thread nào có tin mới.",
-    "emptyWaiting": "Không có thread nào đang chờ bạn.",
     "you": "Bạn",
     "youName": "{name} (bạn)",
     "people": "{count} người",
@@ -631,7 +622,6 @@
     "title": "Review PR",
     "searchPlaceholder": "Tìm PR (số, repo, tiêu đề, tác giả)",
     "clearSearch": "Xoá tìm kiếm",
-    "hideBots": "Ẩn bot ({count})",
     "refresh": "Lấy lại từ GitHub",
     "refreshing": "Đang lấy…",
     "fetchedAt": "Cập nhật {age}",

@@ -346,7 +346,77 @@
     "slack_threads_list": [
       {
         "kind": "slack_thread_list",
-        "threads": []
+        "threads": [
+          {
+            "id": "th-old",
+            "title": "Release checklist",
+            "title_custom": false,
+            "project_id": "proj-demo",
+            "workspace": "Acme",
+            "workspace_domain": "acme.slack.com",
+            "team_id": "T1",
+            "channel": "eng-incidents",
+            "fetch_status": "ready",
+            "new_count": 0,
+            "reply_count": 2,
+            "updated_at": "2026-05-29T08:00:00Z",
+            "fetched_at": "2026-05-29T08:00:00Z",
+            "thread_url": "https://acme.slack.com/archives/C01/p1234567",
+            "last_reply_at": "2026-05-29T08:00:00Z",
+            "preview": "We are seeing 5xx errors on /orders",
+            "participant_count": 2,
+            "last_author": "bob",
+            "last_text": "I will roll back now",
+            "last_by_me": false,
+            "linked_run_count": 2
+          },
+          {
+            "id": "th-new",
+            "title": "Orders API timeout",
+            "title_custom": false,
+            "project_id": "proj-demo",
+            "workspace": "Acme",
+            "workspace_domain": "acme.slack.com",
+            "team_id": "T1",
+            "channel": "eng-incidents",
+            "fetch_status": "ready",
+            "new_count": 3,
+            "reply_count": 2,
+            "updated_at": "2026-05-31T09:00:00Z",
+            "fetched_at": "2026-05-31T09:00:00Z",
+            "thread_url": "https://acme.slack.com/archives/C01/p1234567",
+            "last_reply_at": "2026-05-31T09:00:00Z",
+            "preview": "We are seeing 5xx errors on /orders",
+            "participant_count": 2,
+            "last_author": "bob",
+            "last_text": "I will roll back now",
+            "last_by_me": false,
+            "linked_run_count": 2
+          },
+          {
+            "id": "th-none",
+            "title": "Holiday schedule",
+            "title_custom": false,
+            "project_id": null,
+            "workspace": "Acme",
+            "workspace_domain": "acme.slack.com",
+            "team_id": "T1",
+            "channel": "eng-incidents",
+            "fetch_status": "ready",
+            "new_count": 0,
+            "reply_count": 2,
+            "updated_at": "2026-05-30T08:00:00Z",
+            "fetched_at": "2026-05-30T08:00:00Z",
+            "thread_url": "https://acme.slack.com/archives/C01/p1234567",
+            "last_reply_at": "2026-05-30T08:00:00Z",
+            "preview": "We are seeing 5xx errors on /orders",
+            "participant_count": 2,
+            "last_author": "bob",
+            "last_text": "I will roll back now",
+            "last_by_me": false,
+            "linked_run_count": 2
+          }
+        ]
       }
     ],
     "radar_list": [

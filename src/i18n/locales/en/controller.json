@@ -282,7 +282,6 @@
   "groups": {
     "noProject": "No project",
     "unmapped": "Not in devdy",
-    "bots": "Bots",
     "toDo": "{n} to do",
     "overdue": "{n} overdue",
     "newMessages": "{n} new",
@@ -562,14 +561,6 @@
       "legacy_no_url": "This old snapshot has no Slack link to fetch.",
       "not_configured": "Slack threads are not set up on the desktop."
     },
-    "filter": {
-      "label": "Show threads",
-      "new": "New",
-      "waiting": "Waiting on you",
-      "all": "All"
-    },
-    "emptyNew": "No threads with new messages.",
-    "emptyWaiting": "No thread is waiting on you.",
     "you": "You",
     "youName": "{name} (you)",
     "people": "{count} people",
@@ -631,7 +622,6 @@
     "title": "PR reviews",
     "searchPlaceholder": "Search PRs (number, repo, title, author)",
     "clearSearch": "Clear search",
-    "hideBots": "Hide bots ({count})",
     "refresh": "Fetch from GitHub",
     "refreshing": "Fetching…",
     "fetchedAt": "Updated {age}",

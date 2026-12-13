@@ -7,16 +7,15 @@
 // Pure logic only — no Vue / Tauri imports — so it is unit-tested directly
 // (src/lib/__tests__/remoteProjectGroups.test.mjs).
 import type { PrInboxItem } from '@/stores/prInbox'
-import { groupPrInbox, isGroupCollapsedByDefault, type PrGroupKind } from './prInboxGrouping.ts'
+import { groupPrInbox, type PrGroupKind } from './prInboxGrouping.ts'
 import { groupMentions, type MentionItem } from './mentionGroups.ts'
 
 /**
  * - `project`:  one Devdy project
  * - `none`:     items without a project (Todo, Notes, Slack)
  * - `unmapped`: PRs / mentions of repos no Devdy project tracks
- * - `bots`:     bot-authored PRs
  */
-export type ProjectGroupKind = 'project' | 'none' | 'unmapped' | 'bots'
+export type ProjectGroupKind = 'project' | 'none' | 'unmapped'
 
 export interface ProjectGroup<T> {
   /** Stable — also the collapsed state's key. */
@@ -78,24 +77,25 @@ export type PrProjectFields = Pick<
 export interface PrProjectGroup<T> extends ProjectGroup<T> {
   /** Mapped PRs without a review session — the "to do" pill. */
   unreviewedCount: number
-  /** Collapsed until the user opens it (the Bots group). */
-  collapsedByDefault: boolean
 }
 
-const PR_KINDS: Record<PrGroupKind, ProjectGroupKind> = { all: 'project', normal: 'project', unmapped: 'unmapped', bots: 'bots' }
+const PR_KINDS: Record<Exclude<PrGroupKind, 'bots'>, ProjectGroupKind> = { all: 'project', normal: 'project', unmapped: 'unmapped' }
+
+/** A bot-authored PR: the phone never shows nor counts one (list, groups, tab badge). */
+export function isBotPr(pr: Pick<PrInboxItem, 'author_is_bot'>): boolean {
+  return pr.author_is_bot
+}
 
 /**
  * PRs by project with the desktop's grouping (groupPrInbox, project mode):
- * newest group first, repos not in Devdy then Bots last (Bots only while bots
- * are not hidden). The project mode reads only {@link PrProjectFields}, which
- * the phone's PR rows carry as well.
+ * newest group first, repos not in Devdy last; bot PRs ({@link isBotPr}) are
+ * left out. The project mode reads only {@link PrProjectFields}, which the
+ * phone's PR rows carry as well.
  */
-export function groupPrsByProject<T extends PrProjectFields>(
-  items: readonly T[],
-  hideBots: boolean,
-): PrProjectGroup<T>[] {
-  const grouped = groupPrInbox(items as unknown as PrInboxItem[], { groupBy: 'project', hideBots })
-  return grouped.groups.map((g) => {
+export function groupPrsByProject<T extends PrProjectFields>(items: readonly T[]): PrProjectGroup<T>[] {
+  const grouped = groupPrInbox(items as unknown as PrInboxItem[], { groupBy: 'project', hideBots: true, isBot: isBotPr })
+  return grouped.groups.flatMap((g) => {
+    if (g.kind === 'bots') return []
     const first = g.items[0] as unknown as T | undefined
     return {
       key: g.key,
@@ -104,7 +104,6 @@ export function groupPrsByProject<T extends PrProjectFields>(
       label: g.label,
       items: g.items as unknown as T[],
       unreviewedCount: g.unreviewedCount,
-      collapsedByDefault: isGroupCollapsedByDefault(g),
     }
   })
 }
