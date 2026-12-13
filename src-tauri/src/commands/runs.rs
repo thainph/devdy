@@ -943,6 +943,8 @@ fn resolve_shim_dir(app: &AppHandle) -> Result<PathBuf, String> {
 /// Prepend the shim dir to the command's PATH so brokered tools resolve to the
 /// Devdy shims first. Must be called AFTER `augment_command_path` so the shim
 /// dir ends up ABSOLUTELY first, ahead of the real binaries in the login PATH.
+/// `DEVDY_SHIM_BIN_DIR` names that exact entry, so the Codex sidecar puts the
+/// engine's own dirs right behind it (never ahead of a shim).
 fn prepend_shim_path(cmd: &mut Command, shim_dir: &Path) {
     // Read the PATH already set on the command (by augment_command_path); fall
     // back to the process PATH if it was somehow not set.
@@ -959,7 +961,11 @@ fn prepend_shim_path(cmd: &mut Command, shim_dir: &Path) {
         format!("{}:{}", shim_dir.display(), current)
     };
     cmd.env("PATH", joined);
+    cmd.env(SHIM_BIN_DIR_ENV, shim_dir.display().to_string());
 }
+
+/// Env var carrying the shim dir's exact `PATH` entry (see [`prepend_shim_path`]).
+const SHIM_BIN_DIR_ENV: &str = "DEVDY_SHIM_BIN_DIR";
 
 /// The MCP map for a run on `engine` ("claude" | "codex"): the project's
 /// enabled servers plus the built-ins — `devdy` and `google` unless switched off,
@@ -6612,6 +6618,28 @@ mod warm_key_tests {
         assert_eq!(env_fingerprint(&a), "A=1\nB=2\nGH_TOKEN");
         b.env("B", "3");
         assert_ne!(env_fingerprint(&a), env_fingerprint(&b));
+    }
+}
+
+#[cfg(test)]
+mod shim_path_tests {
+    use super::{prepend_shim_path, SHIM_BIN_DIR_ENV};
+    use std::path::Path;
+
+    #[test]
+    fn shim_dir_leads_path_and_is_named_exactly() {
+        let mut cmd = tokio::process::Command::new("true");
+        cmd.env("PATH", "/usr/bin:/bin");
+        prepend_shim_path(&mut cmd, Path::new("/Apps/Devdy.app/sidecar-proxy"));
+        let env = |k: &str| {
+            cmd.as_std()
+                .get_envs()
+                .find(|(n, _)| *n == std::ffi::OsStr::new(k))
+                .and_then(|(_, v)| v)
+                .map(|v| v.to_string_lossy().into_owned())
+        };
+        assert_eq!(env("PATH").as_deref(), Some("/Apps/Devdy.app/sidecar-proxy:/usr/bin:/bin"));
+        assert_eq!(env(SHIM_BIN_DIR_ENV).as_deref(), Some("/Apps/Devdy.app/sidecar-proxy"));
     }
 }
 

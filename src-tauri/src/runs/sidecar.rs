@@ -112,6 +112,7 @@ impl SidecarLaunch {
         apply_login_path(&mut cmd, login);
         apply_node_env(&mut cmd, &self.node);
         apply_engine_env(&mut cmd, &self.engine);
+        inherit_lease_fds(&mut cmd, &[&self.node, &self.engine]);
         cmd
     }
 }
@@ -141,6 +142,57 @@ pub fn resolve_engine(engine: Engine) -> Result<EngineLease, String> {
 /// put on PATH, so `node` / `npm` in the agent's shell stay the user's.
 pub fn apply_node_env(cmd: &mut tokio::process::Command, node: &EngineLease) {
     cmd.env("DEVDY_NODE_BIN", &node.bin);
+}
+
+/// Env var listing the lease descriptors a spawned process inherited
+/// (comma-separated fd numbers), see [`inherit_lease_fds`].
+pub const LEASE_FDS_ENV: &str = "DEVDY_ENGINE_LEASE_FDS";
+
+/// Let the process `cmd` spawns hold `leases` too: each lease's `flock`
+/// descriptor is duplicated (the copy shares the lock) and kept open across the
+/// `exec`, and the numbers go in [`LEASE_FDS_ENV`] so a sidecar can hand them
+/// on to the engine it starts (libuv's spawn closes every other descriptor).
+/// The lock then lasts until the last holder exits, so the version stays
+/// leased against another build's GC / uninstall even if the app is killed
+/// while the tree still runs (`engines::lease` module doc). The copies are
+/// owned by `cmd` (closed with it); leases without a lock fd are skipped.
+pub fn inherit_lease_fds(cmd: &mut tokio::process::Command, leases: &[&EngineLease]) {
+    #[cfg(unix)]
+    {
+        use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
+        let fds: Vec<OwnedFd> = leases
+            .iter()
+            .filter_map(|l| l.lock_fd())
+            .filter_map(|fd| {
+                // SAFETY: the lease is alive for this call, so `fd` is open.
+                let fd = unsafe { BorrowedFd::borrow_raw(fd) };
+                fd.try_clone_to_owned()
+                    .inspect_err(|e| tracing::warn!(error = %e, "engine lease fd not duplicated"))
+                    .ok()
+            })
+            .collect();
+        if fds.is_empty() {
+            return;
+        }
+        let list = fds.iter().map(|f| f.as_raw_fd().to_string()).collect::<Vec<_>>().join(",");
+        cmd.env(LEASE_FDS_ENV, list);
+        // SAFETY: only `fcntl` runs in the child between fork and exec, which is
+        // async-signal-safe; the copies stay open as long as `cmd` holds them.
+        unsafe {
+            cmd.pre_exec(move || {
+                for fd in &fds {
+                    if libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, 0) == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (cmd, leases);
+    }
 }
 
 /// Point a sidecar at its managed engine binary: `DEVDY_CLAUDE_PATH` (auto
@@ -545,17 +597,110 @@ pub fn kill_process_group(pid: u32) -> bool {
     }
 }
 
-/// Let a finished turn's handles go. When the sidecar has not exited yet
-/// (stdout closed but it lingers), its whole process group is killed first:
-/// dropping the handles alone kills only node, leaving the `claude` / `codex`
-/// it started running after the drain released their engine leases.
-fn drop_turn_handles(kept: Option<crate::runs::RunHandles>, exited: bool) {
+/// Let a finished turn's handles go, before the drain releases `leases`. When
+/// the sidecar has not exited yet (stdout closed but it lingers), its whole
+/// process group is killed first: dropping the handles alone kills only node.
+/// When it has exited (a crash, say) but its group lives on, the processes in
+/// the group that run a leased engine version (`claude`, `codex`, its `rg`,
+/// MCP servers on the managed node) are killed and waited for: a crashed
+/// sidecar leaves them running, and they must not outlive their leases. Other
+/// members (a dev server a tool started) are left alone, as the background
+/// process view expects.
+async fn drop_turn_handles(
+    kept: Option<crate::runs::RunHandles>,
+    exited: bool,
+    leases: &[EngineLease],
+) {
     if let Some(pgid) = kept.as_ref().and_then(|h| h.pgid) {
         if !exited {
             kill_process_group(pgid);
+        } else if process_group_alive(pgid) {
+            let roots: Vec<PathBuf> = leases
+                .iter()
+                .filter(|l| l.is_guarded())
+                .map(|l| l.root.canonicalize().unwrap_or_else(|_| l.root.clone()))
+                .collect();
+            let killed = kill_group_members_under(pgid, &roots);
+            wait_pids_gone(&killed, std::time::Duration::from_secs(2)).await;
         }
     }
     drop(kept);
+}
+
+/// SIGKILL the members of process group `pgid` whose executable lies under one
+/// of `roots`. Returns the pids signalled.
+fn kill_group_members_under(pgid: u32, roots: &[PathBuf]) -> Vec<u32> {
+    if roots.is_empty() {
+        return Vec::new();
+    }
+    let mut killed = Vec::new();
+    for pid in process_group_pids(pgid) {
+        let Some(exe) = pid_executable(pid) else { continue };
+        if roots.iter().any(|r| exe.starts_with(r)) {
+            // SAFETY: plain signal delivery to a pid we just listed.
+            if unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) } == 0 {
+                killed.push(pid);
+            }
+        }
+    }
+    killed
+}
+
+/// Wait (bounded) until none of `pids` exists any more.
+async fn wait_pids_gone(pids: &[u32], limit: std::time::Duration) {
+    let deadline = tokio::time::Instant::now() + limit;
+    while pids.iter().any(|p| engines::lease::pid_alive(*p)) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// Pids of the members of process group `pgid` (macOS `proc_listpids`).
+#[cfg(target_os = "macos")]
+fn process_group_pids(pgid: u32) -> Vec<u32> {
+    const PROC_PGRP_ONLY: u32 = 2;
+    const PID: usize = std::mem::size_of::<libc::pid_t>();
+    // SAFETY: a null buffer only asks for the size needed.
+    let bytes = unsafe { libc::proc_listpids(PROC_PGRP_ONLY, pgid, std::ptr::null_mut(), 0) };
+    if bytes <= 0 {
+        return Vec::new();
+    }
+    // Room for members that appear between the two calls.
+    let mut buf = vec![0 as libc::pid_t; bytes as usize / PID + 32];
+    // SAFETY: `buf` is valid for `buf.len() * PID` bytes.
+    let bytes = unsafe {
+        libc::proc_listpids(
+            PROC_PGRP_ONLY,
+            pgid,
+            buf.as_mut_ptr().cast(),
+            (buf.len() * PID) as libc::c_int,
+        )
+    };
+    buf.truncate(bytes.max(0) as usize / PID);
+    buf.into_iter().filter(|p| *p > 0).map(|p| p as u32).collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn process_group_pids(_pgid: u32) -> Vec<u32> {
+    Vec::new()
+}
+
+/// Absolute path of `pid`'s executable (macOS `proc_pidpath`).
+#[cfg(target_os = "macos")]
+fn pid_executable(pid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: `buf` is valid for its length.
+    let n = unsafe { libc::proc_pidpath(pid as libc::c_int, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if n <= 0 {
+        return None;
+    }
+    buf.truncate(n as usize);
+    Some(PathBuf::from(std::ffi::OsString::from_vec(buf)))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn pid_executable(_pid: u32) -> Option<PathBuf> {
+    None
 }
 
 /// Drain the sidecar's stdout/stderr until EOF, bridging events to the frontend
@@ -1949,7 +2094,7 @@ pub async fn drain_sidecar(
                 Some((handles, token, warm_ctl_rx))
             }
             (kept, _) => {
-                drop_turn_handles(kept, exit_status.is_some());
+                drop_turn_handles(kept, exit_status.is_some(), &engine_leases).await;
                 None
             }
         };
@@ -3900,7 +4045,7 @@ mod turn_end_tests {
         };
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert!(process_group_alive(pgid));
-        drop_turn_handles(Some(handles), false);
+        drop_turn_handles(Some(handles), false, &[]).await;
         let mut gone = false;
         for _ in 0..50 {
             if !process_group_alive(pgid) {
@@ -3910,6 +4055,97 @@ mod turn_end_tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         assert!(gone, "the grandchild `sleep` was killed too");
+    }
+
+    // The spawned process inherits a copy of each lease's lock fd (named in
+    // DEVDY_ENGINE_LEASE_FDS): the same open file, so the same `flock`.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn spawned_processes_inherit_the_lease_lock_fds() {
+        use crate::engines::{lease, manifest, version_dir_in};
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let root = std::env::temp_dir().join(format!("devdy-lease-fds-{}", uuid::Uuid::new_v4()));
+        let mut spec = manifest::spec(Engine::Codex).clone();
+        spec.version = "9.9.8".into();
+        let dir = version_dir_in(&root, Engine::Codex, &spec.version);
+        let bin = dir.join(spec.bin_rel());
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let held = lease::resolve_spec_in(&root, Engine::Codex, &spec).unwrap();
+        let unguarded = fake_lease(Engine::Node, "/e/node", &[]);
+
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg("-c")
+            .arg(format!("for f in $(echo ${LEASE_FDS_ENV} | tr , ' '); do stat -L -f %i /dev/fd/$f; done"))
+            .stdout(std::process::Stdio::piped());
+        inherit_lease_fds(&mut cmd, &[&held, &unguarded]);
+        let out = cmd.output().await.unwrap();
+        let inodes: Vec<u64> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| l.trim().parse().unwrap())
+            .collect();
+        let file = std::fs::read_dir(dir.join(crate::engines::LEASES_DIR))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(inodes, vec![std::fs::metadata(&file).unwrap().ino()], "one fd: the guarded lease's");
+        drop(held);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    // A sidecar that crashed while its group lives on: the leased engine
+    // process in the group is killed (and gone) before the leases go; another
+    // member (a background tool process) is left running.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn exited_sidecar_takes_its_engine_processes_down_but_not_the_rest() {
+        use crate::engines::{lease, manifest, version_dir_in};
+        let root = std::env::temp_dir().join(format!("devdy-turn-engine-{}", uuid::Uuid::new_v4()));
+        let mut spec = manifest::spec(Engine::Codex).clone();
+        spec.version = "9.9.9".into();
+        let bin = version_dir_in(&root, Engine::Codex, &spec.version).join(spec.bin_rel());
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        // A real executable living in the version dir stands in for `codex`.
+        std::fs::copy("/bin/sleep", &bin).unwrap();
+        let lease = lease::resolve_spec_in(&root, Engine::Codex, &spec).unwrap();
+
+        let pids_file = root.join("pids");
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg("-c").arg(format!(
+            "'{}' 30 & e=$!; sleep 30 & echo \"$e $!\" > '{}'; exit 3",
+            bin.display(),
+            pids_file.display()
+        ));
+        detach_process_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let pgid = child.id().unwrap();
+        assert!(!child.wait().await.unwrap().success(), "the sidecar \"crashed\"");
+        let pids = std::fs::read_to_string(&pids_file).unwrap();
+        let (engine_pid, other_pid) = pids.trim().split_once(' ').unwrap();
+        let (engine_pid, other_pid): (u32, u32) = (engine_pid.parse().unwrap(), other_pid.parse().unwrap());
+        assert!(process_group_alive(pgid));
+
+        let handles = crate::runs::RunHandles {
+            generation: crate::runs::next_generation(),
+            pgid: Some(pgid),
+            child,
+            stdin: None,
+            session_id: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+            log_buf: std::sync::Arc::new(tokio::sync::Mutex::new(String::new())),
+            broker_run: None,
+            ssh_access: None,
+            proc: None,
+            ctl: None,
+        };
+        drop_turn_handles(Some(handles), true, std::slice::from_ref(&lease)).await;
+        assert!(!lease::pid_alive(engine_pid), "the engine process is gone before the leases go");
+        assert!(lease::pid_alive(other_pid), "a non-engine member is left running");
+        kill_process_group(pgid);
+        drop(lease);
+        std::fs::remove_dir_all(&root).ok();
     }
 
     // Regression: the sidecar exits (and is reaped, so `child.id()` is None) while

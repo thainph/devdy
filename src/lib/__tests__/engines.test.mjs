@@ -14,6 +14,9 @@ import {
   isRequired,
   progressPercent,
   blockReasonForEngine,
+  engineErrorCode,
+  engineErrorMessageKey,
+  shouldApplyProgress,
 } from '../engines.ts'
 
 test('formatBytes formats zero', () => {
@@ -137,4 +140,26 @@ test('blockReasonForEngine returns needsEngine when claude not ready', () => {
 test('blockReasonForEngine returns needsCodex when codex not ready', () => {
   const store = { canRunClaude: true, canRunCodex: false, nodeReady: true }
   assert.equal(blockReasonForEngine('codex', store), 'engines.tooltip.needsCodex')
+})
+
+test('engineErrorCode reads objects and JSON strings, ignores other errors', () => {
+  assert.equal(engineErrorCode({ code: 'engine_in_use', engine: 'codex', message: 'x' }), 'engine_in_use')
+  assert.equal(engineErrorCode('{"code":"engine_io","engine":"codex","message":"x"}'), 'engine_io')
+  assert.equal(engineErrorCode('boom'), null)
+  assert.equal(engineErrorCode({ code: 'other' }), null)
+  assert.equal(engineErrorCode(null), null)
+})
+
+test('engineErrorMessageKey maps engine_in_use to its own message, the rest to generic', () => {
+  assert.equal(engineErrorMessageKey({ code: 'engine_in_use' }), 'engines.errors.engine_in_use')
+  assert.equal(engineErrorMessageKey({ code: 'engine_installing' }), 'engines.errors.engine_installing')
+  assert.equal(engineErrorMessageKey({ code: 'engine_io', message: 'raw provider text' }), 'engines.errors.generic')
+  assert.equal(engineErrorMessageKey(new Error('x')), 'engines.errors.generic')
+})
+
+test('shouldApplyProgress starts showing an install begun elsewhere, but not a cancelled one', () => {
+  assert.equal(shouldApplyProgress('installing', false), true)
+  assert.equal(shouldApplyProgress('installing', true), true)
+  assert.equal(shouldApplyProgress('outdated', false), true, 'updater-started job')
+  assert.equal(shouldApplyProgress('missing', true), false, 'late event of a cancelled job')
 })

@@ -53,6 +53,39 @@ export function errorCodeToBannerKey(
   return 'error'
 }
 
+/** Engine error codes with their own message under `engines.errors.*`. */
+const ENGINE_ERROR_MESSAGE_CODES = new Set(['engine_in_use', 'engine_installing'])
+
+/**
+ * The `code` of a failed engine command: Tauri rejects with the serialized
+ * `{ code, engine, message }` (an object, or its JSON as a string). Null when
+ * the error is not an engine error.
+ */
+export function engineErrorCode(e: unknown): string | null {
+  let v: unknown = e
+  if (typeof e === 'string') {
+    try { v = JSON.parse(e) } catch { return null }
+  }
+  const code = (v as { code?: unknown } | null)?.code
+  return typeof code === 'string' && code.startsWith('engine_') ? code : null
+}
+
+/** i18n key of the message for a failed engine action (never the raw text). */
+export function engineErrorMessageKey(e: unknown): string {
+  const code = engineErrorCode(e)
+  return code && ENGINE_ERROR_MESSAGE_CODES.has(code) ? `engines.errors.${code}` : 'engines.errors.generic'
+}
+
+/**
+ * Whether an `engine://progress` event applies to an engine in `state`: always
+ * while it shows `installing`; otherwise too (an install the background updater
+ * started, before the UI saw it begin) unless the user just cancelled that
+ * engine's install — a late event of the cancelled job must not revive it.
+ */
+export function shouldApplyProgress(state: EngineState, cancelled: boolean): boolean {
+  return state === 'installing' || !cancelled
+}
+
 /** Maps an engine state to its badge tone for StatusBadge / Badge. */
 export function stateToBadgeTone(
   state: EngineState,

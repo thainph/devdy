@@ -1,6 +1,6 @@
 use crate::db::Db;
 use crate::engines::{Engine, EngineLease};
-use crate::runs::sidecar::{apply_claude_config_dir, augment_command_path, resolve_engine};
+use crate::runs::sidecar::{apply_claude_config_dir, augment_command_path, inherit_lease_fds, resolve_engine};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::Row;
@@ -89,10 +89,11 @@ fn account_config_dir(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
 
 /// `claude <args>` on the managed binary — the same one runs use — with the
 /// auto updater off (the version is pinned by the app). Keep the lease until
-/// the process has exited.
+/// the process has exited; the process holds it too (`inherit_lease_fds`).
 fn claude_command(claude: &EngineLease) -> Command {
     let mut cmd = Command::new(&claude.bin);
     cmd.env("DISABLE_AUTOUPDATER", "1");
+    inherit_lease_fds(&mut cmd, &[claude]);
     cmd
 }
 

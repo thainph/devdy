@@ -108,5 +108,10 @@
     "inUse": "{size} in use",
     "old": "{size} old",
     "desktopOnly": "Install, reinstall and cleanup are only available in the Devdy desktop app."
+  },
+  "errors": {
+    "engine_in_use": "This engine version is in use by a running session. Stop those sessions and try again.",
+    "engine_installing": "This engine is being installed or cleaned up. Try again when that finishes.",
+    "generic": "The engine action failed. Try again."
   }
 }

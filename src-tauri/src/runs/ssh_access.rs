@@ -470,6 +470,7 @@ fn ssh_add_command(
 ) -> Command {
     let mut cmd = Command::new("ssh-add");
     crate::runs::sidecar::apply_node_env(&mut cmd, node);
+    crate::runs::sidecar::inherit_lease_fds(&mut cmd, &[node]);
     cmd.arg(key_path)
         .env("SSH_AUTH_SOCK", sock_path)
         .env("SSH_ASKPASS", askpass)

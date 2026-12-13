@@ -353,6 +353,7 @@ async fn discover_codex_models(codex: &EngineLease) -> Result<Vec<ModelOption>, 
     cmd.arg("debug").arg("models");
     augment_command_path(&mut cmd);
     prepend_extra_path(&mut cmd, codex);
+    crate::runs::sidecar::inherit_lease_fds(&mut cmd, &[codex]);
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());

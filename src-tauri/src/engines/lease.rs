@@ -11,13 +11,14 @@
 //!   a crash never leaves a lease alive and pid reuse cannot resurrect one.
 //!   Files without the `.flock` suffix (older builds) fall back to the pid check.
 //!
-//!   The fd is `O_CLOEXEC`, so children never inherit it: the lease lives as
-//!   long as the app process (more precisely, the guard in it). The trade-off:
-//!   after a `kill -9` of the app its sidecars lose stdin and end, taking their
-//!   `claude` / `codex` with them, but until they do their version counts as
-//!   unleased. GC only takes versions unused for [`GC_MIN_AGE_DAYS`] (forced:
-//!   [`FORCE_MIN_AGE_SECS`]) and `resolve` touches `last-used`, so such an
-//!   orphan's version is not collectable anyway unless it ran for a day.
+//!   The fd is `O_CLOEXEC`, but spawners hand it to the processes that run the
+//!   version (`EngineLease::lock_fd`, `runs::sidecar::inherit_lease_fds`): the
+//!   lock belongs to the open file description, so it is held until the last
+//!   copy closes. A `kill -9` of the app therefore leaves the version leased
+//!   while its sidecar (and the `codex` it was handed the fd on to) still run,
+//!   even stopped ones. The guard's `Drop` removes the file only when no such
+//!   copy holds the lock any more; otherwise the file stays (and counts) until
+//!   they exit, and is left behind as a dead file the probes ignore.
 //!
 //! GC deletes a version only when it is not this build's pin, has no live lease
 //! and its `last-used` is older than [`GC_MIN_AGE_DAYS`] ("Clean up old
@@ -68,11 +69,16 @@ pub fn live_in_process(version_dir: &Path) -> usize {
 struct FileLease {
     version_dir: PathBuf,
     file: PathBuf,
-    /// Holds the `LOCK_SH` that makes the lease live; closing it releases it.
-    _fd: File,
+    /// Holds the `LOCK_SH` that makes the lease live; closing it (and every
+    /// copy a child inherited) releases it. `None` only inside `drop`.
+    fd: Option<File>,
 }
 
-impl LeaseGuard for FileLease {}
+impl LeaseGuard for FileLease {
+    fn lock_fd(&self) -> Option<std::os::fd::RawFd> {
+        self.fd.as_ref().map(|f| f.as_raw_fd())
+    }
+}
 
 impl Drop for FileLease {
     fn drop(&mut self) {
@@ -85,12 +91,27 @@ impl Drop for FileLease {
                 }
             }
         }
+        // Our copy goes first; a child that inherited one keeps the lock (and
+        // so the lease) alive, and then the file must stay for probes to see it.
+        drop(self.fd.take());
+        if !released(&self.file) {
+            tracing::debug!(file = %self.file.display(), "engine lease still held by a child process");
+            return;
+        }
         if let Err(e) = fs::remove_file(&self.file) {
             if e.kind() != io::ErrorKind::NotFound {
                 tracing::warn!(file = %self.file.display(), error = %e, "engine lease file not removed");
             }
         }
-        // `_fd` closes after this, dropping the lock.
+    }
+}
+
+/// Whether nobody holds the lock on lease file `path` any more (a missing file
+/// counts as released). Only a "would block" answer means it is still held.
+fn released(path: &Path) -> bool {
+    match File::open(path) {
+        Ok(f) => !matches!(flock(&f, libc::LOCK_EX), Ok(false)),
+        Err(_) => true,
     }
 }
 
@@ -108,7 +129,8 @@ fn acquire(version_dir: &Path) -> io::Result<Arc<FileLease>> {
     }
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let file = leases.join(format!("{}-{id}{FLOCK_SUFFIX}", std::process::id()));
-    // std opens with O_CLOEXEC: children never inherit the lock (see module doc).
+    // std opens with O_CLOEXEC: only spawners that pass it on hand it to a
+    // child (see module doc).
     let fd = OpenOptions::new().write(true).create(true).truncate(true).open(&file)?;
     // Blocking: a probe holds LOCK_EX only for an instant.
     // SAFETY: `fd` owns a valid descriptor for the duration of the call.
@@ -121,7 +143,7 @@ fn acquire(version_dir: &Path) -> io::Result<Arc<FileLease>> {
     Ok(Arc::new(FileLease {
         version_dir: version_dir.to_path_buf(),
         file,
-        _fd: fd,
+        fd: Some(fd),
     }))
 }
 
@@ -557,9 +579,9 @@ pub fn gc_in(
 /// under the lock, renamed out of place before a last lease check, put back
 /// when a lease showed up. `Ok(false)` when it was not installed.
 pub fn remove_version_in(root: &Path, engine: Engine, version: &str) -> Result<bool, EngineError> {
-    let in_use = || EngineError::Io {
+    let in_use = || EngineError::InUse {
         engine,
-        reason: "engine is currently in use by a running session".into(),
+        version: version.into(),
     };
     let dir = version_dir_in(root, engine, version);
     if !dir.exists() {
@@ -754,6 +776,53 @@ mod tests {
         fs::remove_dir_all(root).ok();
     }
 
+    // The app hands its lease fd to a child (as spawners do) and then lets go
+    // of the lease — or dies: the child still holds the lock, so the file stays
+    // and the version stays leased against GC and uninstall until it exits.
+    #[test]
+    fn a_child_holding_the_lease_fd_keeps_the_version_leased() {
+        use std::os::fd::{AsRawFd, BorrowedFd};
+        use std::os::unix::process::CommandExt;
+        let root = tmp_root("child");
+        let spec = spec_v("1.0.0");
+        let dir = install(&root, &spec);
+        set_age_days(&dir, 30);
+        let lease = resolve_spec_in(&root, Engine::Codex, &spec).unwrap();
+        let fd = lease.lock_fd().expect("a guarded lease has a lock fd");
+        // What `runs::sidecar::inherit_lease_fds` does: a copy kept across exec.
+        // SAFETY: the lease is alive, so `fd` is open.
+        let copy = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned().unwrap();
+        let copy_fd = copy.as_raw_fd();
+        let mut cmd = std::process::Command::new("/bin/sleep");
+        cmd.arg("30");
+        // SAFETY: only `fcntl` between fork and exec.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::fcntl(copy_fd, libc::F_SETFD, 0) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = cmd.spawn().unwrap();
+        drop(cmd);
+        drop(copy);
+        drop(lease);
+        assert_eq!(live_in_process(&dir), 0, "the app no longer holds it");
+        assert_eq!(lease_files(&dir).len(), 1, "the file stays while the child holds the lock");
+        assert!(is_leased(&dir));
+        assert_eq!(remove_version_in(&root, Engine::Codex, "1.0.0").unwrap_err().code(), "engine_in_use");
+        assert_eq!(gc_in(&root, Engine::Codex, "3.0.0", GcOptions::new(true)).unwrap(), 0);
+        assert!(dir.exists());
+
+        child.kill().unwrap();
+        child.wait().unwrap();
+        retry(|| (!is_leased(&dir)).then_some(()));
+        assert!(retry(|| remove_version_in(&root, Engine::Codex, "1.0.0").ok()));
+        assert!(!dir.exists());
+        fs::remove_dir_all(root).ok();
+    }
+
     #[test]
     fn resolve_never_hands_out_an_unguarded_lease() {
         let root = tmp_root("noguard");
@@ -834,7 +903,7 @@ mod tests {
         assert!(!remove_version_in(&root, Engine::Codex, "0.1.0").unwrap(), "not installed");
 
         let lease = resolve_spec_in(&root, Engine::Codex, &spec).unwrap();
-        assert_eq!(remove_version_in(&root, Engine::Codex, "1.0.0").unwrap_err().code(), "engine_io");
+        assert_eq!(remove_version_in(&root, Engine::Codex, "1.0.0").unwrap_err().code(), "engine_in_use");
         assert!(dir.exists());
         drop(lease);
 

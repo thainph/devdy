@@ -83,6 +83,7 @@ impl Engine {
     }
 
     /// Debug-build override env var: `DEVDY_ENGINE_OVERRIDE_{CLAUDE,CODEX,NODE}`.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))] // read by debug builds only
     pub fn override_env_var(self) -> &'static str {
         match self {
             Engine::Claude => "DEVDY_ENGINE_OVERRIDE_CLAUDE",
@@ -134,6 +135,10 @@ pub enum EngineError {
     /// Not macOS on Apple Silicon.
     #[error("engines are only supported on macOS Apple Silicon (this is {os}-{arch})")]
     UnsupportedPlatform { os: String, arch: String },
+    /// Uninstall refused: a session (this app's or another build's) still holds
+    /// a lease on the version. UI: stop the sessions, then retry.
+    #[error("{engine} {version} is in use by a running session")]
+    InUse { engine: Engine, version: String },
 
     // --- install / verify failures (U2) -------------------------------------
     #[error("{engine}: download failed: {reason}")]
@@ -172,6 +177,7 @@ impl EngineError {
             EngineError::Installing { .. } => "engine_installing",
             EngineError::Outdated { .. } => "engine_outdated",
             EngineError::UnsupportedPlatform { .. } => "engine_unsupported_platform",
+            EngineError::InUse { .. } => "engine_in_use",
             EngineError::Download { .. } => "engine_download_failed",
             EngineError::IntegrityMismatch { .. } => "engine_integrity_mismatch",
             EngineError::Codesign { .. } => "engine_codesign_failed",
@@ -190,6 +196,7 @@ impl EngineError {
             | EngineError::Broken { engine, .. }
             | EngineError::Installing { engine, .. }
             | EngineError::Outdated { engine, .. }
+            | EngineError::InUse { engine, .. }
             | EngineError::Download { engine, .. }
             | EngineError::IntegrityMismatch { engine }
             | EngineError::Codesign { engine, .. }
@@ -317,7 +324,13 @@ impl EngineStatus {
 /// file). The object must stay alive for as long as **any process spawned
 /// from the lease** runs — runs, parked warm sidecars (until real exit),
 /// login, translate, model/usage probes.
-pub trait LeaseGuard: Send + Sync + fmt::Debug {}
+pub trait LeaseGuard: Send + Sync + fmt::Debug {
+    /// The descriptor holding the lease's shared `flock`, which a spawned
+    /// process inherits (see [`EngineLease::lock_fd`]). `None`: nothing to pass.
+    fn lock_fd(&self) -> Option<std::os::fd::RawFd> {
+        None
+    }
+}
 
 /// A resolved engine: absolute paths for one exact version, plus a guard that
 /// keeps GC from deleting that version until every clone is dropped.
@@ -378,6 +391,15 @@ impl EngineLease {
     #[allow(dead_code)] // contract API (docs/engine-manager.md), not called yet
     pub fn is_guarded(&self) -> bool {
         self.guard.is_some()
+    }
+
+    /// The `O_CLOEXEC` descriptor that holds this lease's shared `flock`, for a
+    /// spawner to hand to its child (`runs::sidecar::inherit_lease_fds`): the
+    /// lock lives on the open file description, so it stays held while any
+    /// process keeps a copy — the app can die and the version stays leased
+    /// until the process tree that runs it is gone. Valid only while `self` is.
+    pub fn lock_fd(&self) -> Option<std::os::fd::RawFd> {
+        self.guard.as_ref().and_then(|g| g.lock_fd())
     }
 }
 

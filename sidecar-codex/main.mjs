@@ -25,7 +25,7 @@
 
 import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
+import { fstatSync, mkdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -90,18 +90,33 @@ if (!CODEX_BIN) {
   process.exit(1)
 }
 // Dirs of the managed codex install (e.g. its `rg`) put on the app-server's
-// PATH right behind Devdy's credential shim dir (sidecar-proxy, recognised by
-// its `git-credential-devdy`), so codex finds its own tools but a same-named
-// binary there can never shadow a shim. Without a shim dir on PATH they lead.
+// PATH right behind Devdy's credential shim dir, named exactly by Rust in
+// DEVDY_SHIM_BIN_DIR, so codex finds its own tools but a same-named binary
+// there can never shadow a shim. Without that entry on PATH they go last:
+// codex still finds them, and they shadow nothing.
 const CODEX_EXTRA_PATH = process.env.DEVDY_CODEX_EXTRA_PATH || ''
-const isShimDir = (dir) => dir !== '' && existsSync(join(dir, 'git-credential-devdy'))
-const withCodexExtraPath = (env) => {
-  if (!CODEX_EXTRA_PATH) return env
-  const parts = env.PATH ? env.PATH.split(':') : []
-  let at = 0
-  for (let i = 0; i < parts.length; i++) if (isShimDir(parts[i])) at = i + 1
-  parts.splice(at, 0, CODEX_EXTRA_PATH)
-  return { ...env, PATH: parts.join(':') }
+const placeExtraPath = (path, extra, shimDir) => {
+  if (!extra) return path
+  const parts = path ? path.split(':') : []
+  const shim = shimDir ? parts.indexOf(shimDir) : -1
+  parts.splice(shim >= 0 ? shim + 1 : parts.length, 0, extra)
+  return parts.join(':')
+}
+// Engine lease descriptors Devdy let us inherit (`runs::sidecar::inherit_lease_fds`):
+// each holds a shared `flock` that keeps our node / codex version from being
+// uninstalled or collected. Handed on to the app-server (as its fds 3, 4, …)
+// so the versions stay leased as long as codex runs, even if Devdy and this
+// sidecar are gone. The numbers mean nothing to codex: the variable is dropped.
+const LEASE_FDS = (process.env.DEVDY_ENGINE_LEASE_FDS || '')
+  .split(',')
+  .filter((s) => /^\d+$/.test(s))
+  .map(Number)
+  .filter((fd) => { try { fstatSync(fd); return fd > 2 } catch { return false } })
+const codexEnv = (env) => {
+  const out = { ...env, PATH: placeExtraPath(env.PATH || '', CODEX_EXTRA_PATH, process.env.DEVDY_SHIM_BIN_DIR || '') }
+  if (!out.PATH) delete out.PATH
+  delete out.DEVDY_ENGINE_LEASE_FDS
+  return out
 }
 const RESUME_THREAD = process.env.DEVDY_RESUME_SESSION || null
 const PERMISSION_MODE = process.env.DEVDY_PERMISSION_MODE || 'default'
@@ -497,7 +512,7 @@ ensureKeychainRules(mcpConfig.env || process.env)
 // (`aws: NoCredentials`). A non-login shell keeps the PATH Rust handed us.
 const SHELL_ARGS = ['-c', 'allow_login_shell=false']
 
-const codex = spawn(CODEX_BIN, [...mcpConfig.args, ...SHELL_ARGS, 'app-server'], { cwd: CWD, stdio: ['pipe', 'pipe', 'pipe'], env: withCodexExtraPath(mcpConfig.env) })
+const codex = spawn(CODEX_BIN, [...mcpConfig.args, ...SHELL_ARGS, 'app-server'], { cwd: CWD, stdio: ['pipe', 'pipe', 'pipe', ...LEASE_FDS], env: codexEnv(mcpConfig.env) })
 // A write after codex died fails with EPIPE; its 'exit' handler reports that.
 codex.stdin.on('error', () => {})
 let codexExited = false

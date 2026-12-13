@@ -108,5 +108,10 @@
     "inUse": "{size} đang dùng",
     "old": "{size} cũ",
     "desktopOnly": "Cài, cài lại và dọn bản cũ chỉ làm được trong ứng dụng Devdy trên máy tính."
+  },
+  "errors": {
+    "engine_in_use": "Phiên bản engine này đang được một phiên đang chạy sử dụng. Hãy dừng các phiên đó rồi thử lại.",
+    "engine_installing": "Engine này đang được cài đặt hoặc dọn dẹp. Hãy thử lại khi việc đó xong.",
+    "generic": "Thao tác với engine không thành công. Hãy thử lại."
   }
 }

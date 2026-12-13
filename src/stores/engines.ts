@@ -2,6 +2,9 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { listen } from '@tauri-apps/api/event'
 import { invoke } from '@/lib/tauri'
+import { i18n } from '@/i18n'
+import { useToast } from '@/composables/useToast'
+import { engineErrorMessageKey, shouldApplyProgress } from '@/lib/engines'
 
 export type EngineId = 'claude' | 'codex' | 'node'
 export type EngineState = 'checking' | 'ok' | 'missing' | 'outdated' | 'installing' | 'broken' | 'error'
@@ -108,7 +111,12 @@ export const useEnginesStore = defineStore('engines', () => {
     }
   }
 
+  // Engines whose install the user cancelled: progress events still in flight
+  // from that job are ignored until a new install of the engine starts.
+  const cancelled = new Set<EngineId>()
+
   async function install(engine: EngineId): Promise<void> {
+    cancelled.delete(engine)
     // Optimistically set to installing so the UI reacts immediately.
     const idx = statuses.value.findIndex(s => s.engine === engine)
     if (idx >= 0) {
@@ -133,6 +141,7 @@ export const useEnginesStore = defineStore('engines', () => {
   }
 
   async function cancelInstall(engine: EngineId): Promise<void> {
+    cancelled.add(engine)
     await invoke('engines_cancel_install', { engine }).catch(() => {})
     await fetchStatus()
   }
@@ -142,9 +151,14 @@ export const useEnginesStore = defineStore('engines', () => {
     await fetchDiskUsage()
   }
 
+  /** Never throws: a refusal (e.g. `engine_in_use`) shows as a toast. */
   async function uninstall(engine: EngineId): Promise<void> {
-    await invoke('engines_uninstall', { engine })
-    await fetchStatus()
+    try {
+      await invoke('engines_uninstall', { engine })
+    } catch (e) {
+      useToast().toast.error(i18n.global.t(engineErrorMessageKey(e)))
+    }
+    await fetchStatus().catch(() => {})
   }
 
   async function openDir(): Promise<void> {
@@ -176,15 +190,24 @@ export const useEnginesStore = defineStore('engines', () => {
     const unlistenProgress = await listen<InstallProgress>('engine://progress', (event) => {
       const prog = event.payload
       const idx = statuses.value.findIndex(s => s.engine === prog.engine)
-      // Don't apply progress if the engine is no longer in installing state (e.g., after cancel)
-      if (idx >= 0 && statuses.value[idx].state === 'installing') {
+      // Also starts showing an install begun elsewhere (the background updater),
+      // but never revives one the user just cancelled.
+      if (idx >= 0 && shouldApplyProgress(statuses.value[idx].state, cancelled.has(prog.engine))) {
         statuses.value[idx] = { ...statuses.value[idx], state: 'installing', progress: prog, error: null }
       }
     })
 
-    // U9 background-update unit emits this when an engine finishes installing
-    // or transitions state at startup. Re-fetch the full status on receipt.
-    const unlistenStatus = await listen('engine://status', () => {
+    // Emitted when an install starts (state `installing`, whoever started it)
+    // and ends, and on other state changes. A start is applied as is: a fetch
+    // right now could still miss it (the job has not taken its lock yet).
+    const unlistenStatus = await listen<EngineStatus | null>('engine://status', (event) => {
+      const st = event.payload
+      const idx = st ? statuses.value.findIndex(s => s.engine === st.engine) : -1
+      if (st && idx >= 0 && st.state === 'installing') {
+        cancelled.delete(st.engine)
+        statuses.value[idx] = { ...st, progress: st.progress ?? statuses.value[idx].progress }
+        return
+      }
       fetchStatus().catch(() => {})
     })
 
