@@ -65,7 +65,7 @@ jobs:
             echo "frontend=$(grep -Ev '^(src-tauri/|sidecar[^/]*/|relay/|remote-e2e/|docs/)|\.md$' <<<"$files" | grep -q . && echo true || echo false)"
             echo "rust=$(has '^(src-tauri/|remote-e2e/)')"
             # sidecar-mcp tests apply the app's SQLite migrations.
-            echo "sidecar=$(has '^(sidecar[^/]*/|src-tauri/migrations/)')"
+            echo "sidecar=$(has '^(sidecar[^/]*/|src-tauri/migrations/|src-tauri/engines\.json|scripts/engines-)')"
             echo "crates=$(has '^(relay/|remote-e2e/)')"
             echo "release-cache=$(has '^(src-tauri/Cargo\.(toml|lock)|remote-e2e/Cargo\.toml)$')"
           } >> "$GITHUB_OUTPUT"
@@ -132,13 +132,13 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
           cache-dependency-path: sidecar/package-lock.json
 
       - name: Install sidecar dependencies
         working-directory: sidecar
-        run: npm ci
+        run: npm ci --omit=optional
 
       # Deterministic tests only. Left out because they make real model turns
       # and need a logged-in CLI: test-smoke.mjs, sidecar/test-input-closed.mjs,
@@ -147,6 +147,7 @@ jobs:
         run: |
           set -euo pipefail
           node --test sidecar-proxy/*.test.mjs
+          node --test scripts/engines-manifest.test.mjs
           run() { echo "::group::$1/$2"; (cd "$1" && node "$2"); echo "::endgroup::"; }
           run sidecar test-mocked.mjs
           for t in always-allow deny exit-signal framing-seed keychain-rules mcp-permission-key \
