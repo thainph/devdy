@@ -13,7 +13,7 @@
 // so the decrease check never fires for them.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { transition, isUserScrollUp, isUserDrivenScroll, USER_INPUT_WINDOW_MS } from '../followScroll.ts'
+import { transition, isUserScrollUp, isUserDrivenScroll, isScrollKey, USER_INPUT_WINDOW_MS } from '../followScroll.ts'
 
 // ── send ──────────────────────────────────────────────────────────────────────
 
@@ -178,4 +178,20 @@ test('isUserDrivenScroll: no input lately is the layout (turn end settling), not
 
 test('isUserDrivenScroll: a held pointer (scrollbar drag) is the user however long', () => {
   assert.equal(isUserDrivenScroll(0, 50_000, true), true)
+})
+
+// ── isScrollKey ───────────────────────────────────────────────────────────────
+
+test('isScrollKey: Enter sending a message is not scrolling', () => {
+  assert.equal(isScrollKey('Enter', true), false)
+  assert.equal(isScrollKey('Enter', false), false)
+})
+
+test('isScrollKey: scroll keys outside a text field scroll', () => {
+  for (const k of ['PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'Home', 'End', ' ']) assert.equal(isScrollKey(k, false), true)
+})
+
+test('isScrollKey: arrows / space typed in the composer are not scrolling', () => {
+  assert.equal(isScrollKey('ArrowUp', true), false)
+  assert.equal(isScrollKey(' ', true), false)
 })

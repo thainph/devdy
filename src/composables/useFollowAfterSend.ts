@@ -38,17 +38,28 @@
 //       navigator call onUserScrollUp() directly so follow ends even when the
 //       destination is near the bottom.
 //
-//       Even so, a turn ending re-renders its streamed text: the content can
-//       shrink for a frame (scrollTop clamped down) and grow back before the
-//       check runs, passing both conditions. So a drop only counts while the
-//       user is giving input (wheel / touch / key within USER_INPUT_WINDOW_MS,
-//       or the pointer held on the scrollbar); otherwise follow re-pins.
+//       Even so, the layout can pass both conditions on its own: right after
+//       a send the composer shrinks (the viewport grows, scrollTop is clamped
+//       down) in the same frame as the echoed message grows the content, so
+//       the end sits ~100 px below a lowered scrollTop; a turn's streamed
+//       text re-rendering as it settles does the same. So a drop only counts while the
+//       user is giving input (wheel / touch / a scroll key outside a text
+//       field within USER_INPUT_WINDOW_MS, or the pointer held on the
+//       scrollbar); otherwise follow re-pins. Enter sending a message is not
+//       scrolling: the layout settling right after a send must not end follow.
 //
 //   Programmatic follow scrolls update the baseline (lastMetrics) immediately
 //   after setting scrollTop so the next check sees no spurious change.
 
 import { ref, computed, watch, onUnmounted, type Ref, type ComputedRef } from 'vue'
-import { transition, isUserScrollUp, isUserDrivenScroll, type FollowState, type ScrollMetrics } from '@/lib/followScroll'
+import {
+  transition,
+  isUserScrollUp,
+  isUserDrivenScroll,
+  isScrollKey,
+  type FollowState,
+  type ScrollMetrics,
+} from '@/lib/followScroll'
 
 export function useFollowAfterSend(
   scrollEl: Ref<HTMLElement | null> | ComputedRef<HTMLElement | null>,
@@ -86,6 +97,12 @@ export function useFollowAfterSend(
   let lastUserInputAt = 0
   let pointerDown = false
   const noteUserInput = () => { lastUserInputAt = performance.now() }
+
+  function handleKeyDown(e: KeyboardEvent) {
+    const t = e.target as HTMLElement | null
+    const inEditable = !!t && (t.isContentEditable || t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')
+    if (isScrollKey(e.key, inEditable)) noteUserInput()
+  }
 
   // Suppress the reached-bottom re-follow after a programmatic jump (or when
   // the user scrolled up). Cleared only by an explicit downward user action
@@ -166,7 +183,7 @@ export function useFollowAfterSend(
   onUnmounted(() => {
     const el = scrollEl.value
     if (el) removeListeners(el)
-    window.removeEventListener('keydown', noteUserInput)
+    window.removeEventListener('keydown', handleKeyDown)
     window.removeEventListener('pointerup', handlePointerUp)
     window.removeEventListener('pointercancel', handlePointerUp)
     ro?.disconnect()
@@ -248,8 +265,10 @@ export function useFollowAfterSend(
     scheduleScrollCheck()
   }
 
-  // Scrollbar drag: held from pointerdown in the container until released anywhere.
-  function handlePointerDown() {
+  // Scrollbar drag: held from a pointerdown on the container itself (its
+  // scrollbar — a click on the content targets a child) until released anywhere.
+  function handlePointerDown(e: PointerEvent) {
+    if (e.target !== e.currentTarget) return
     noteUserInput()
     pointerDown = true
   }
@@ -278,7 +297,7 @@ export function useFollowAfterSend(
 
   // Keyboard scrolling (PageUp / ArrowUp / Home / Space) and releasing a drag
   // outside the container are seen on the window.
-  window.addEventListener('keydown', noteUserInput, { passive: true })
+  window.addEventListener('keydown', handleKeyDown, { passive: true })
   window.addEventListener('pointerup', handlePointerUp, { passive: true })
   window.addEventListener('pointercancel', handlePointerUp, { passive: true })
 

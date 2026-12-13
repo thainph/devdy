@@ -56,6 +56,17 @@ export function isUserDrivenScroll(lastInputAt: number, now: number, pointerDown
   return pointerDown || now - lastInputAt <= USER_INPUT_WINDOW_MS
 }
 
+const SCROLL_KEYS = new Set(['PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', 'Home', 'End', ' '])
+
+/**
+ * Whether a keydown can scroll the transcript: a scroll key pressed outside a
+ * text field. Typing — above all Enter sending a message — is not scrolling,
+ * and counting it would blame the layout settling right after a send on the user.
+ */
+export function isScrollKey(key: string, inEditable: boolean): boolean {
+  return !inEditable && SCROLL_KEYS.has(key)
+}
+
 export type FollowEvent =
   /** User sent a message (Enter / send button). */
   | 'send'
