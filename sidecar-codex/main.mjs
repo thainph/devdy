@@ -80,7 +80,20 @@ process.stdout.on('error', (err) => {
 // that collision (P0: remote Deny had no effect after the first turn).
 const PROC_NONCE = randomUUID().slice(0, 8)
 
-const CODEX_BIN = process.env.DEVDY_CODEX_PATH || 'codex'
+// The managed codex binary Devdy resolved for this run (never one on PATH).
+const CODEX_BIN = process.env.DEVDY_CODEX_PATH
+if (!CODEX_BIN) {
+  writeSync(1, JSON.stringify({
+    type: '_devdy_error',
+    error: 'DEVDY_CODEX_PATH is not set: Devdy must pass the managed codex binary',
+  }) + '\n')
+  process.exit(1)
+}
+// Dirs of the managed codex install (e.g. its `rg`) put in front of the
+// app-server's PATH, so codex finds its own tools.
+const CODEX_EXTRA_PATH = process.env.DEVDY_CODEX_EXTRA_PATH || ''
+const withCodexExtraPath = (env) =>
+  CODEX_EXTRA_PATH ? { ...env, PATH: env.PATH ? `${CODEX_EXTRA_PATH}:${env.PATH}` : CODEX_EXTRA_PATH } : env
 const RESUME_THREAD = process.env.DEVDY_RESUME_SESSION || null
 const PERMISSION_MODE = process.env.DEVDY_PERMISSION_MODE || 'default'
 const MODEL = process.env.DEVDY_CODEX_MODEL || null
@@ -475,7 +488,7 @@ ensureKeychainRules(mcpConfig.env || process.env)
 // (`aws: NoCredentials`). A non-login shell keeps the PATH Rust handed us.
 const SHELL_ARGS = ['-c', 'allow_login_shell=false']
 
-const codex = spawn(CODEX_BIN, [...mcpConfig.args, ...SHELL_ARGS, 'app-server'], { cwd: CWD, stdio: ['pipe', 'pipe', 'pipe'], env: mcpConfig.env })
+const codex = spawn(CODEX_BIN, [...mcpConfig.args, ...SHELL_ARGS, 'app-server'], { cwd: CWD, stdio: ['pipe', 'pipe', 'pipe'], env: withCodexExtraPath(mcpConfig.env) })
 // A write after codex died fails with EPIPE; its 'exit' handler reports that.
 codex.stdin.on('error', () => {})
 let codexExited = false
