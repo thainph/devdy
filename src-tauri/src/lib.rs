@@ -6,6 +6,7 @@ mod commands;
 mod conductor;
 mod db;
 mod device_sync;
+mod engines;
 mod focus;
 mod github;
 mod github_mentions;
