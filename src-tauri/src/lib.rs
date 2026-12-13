@@ -158,6 +158,10 @@ use commands::vps_servers::{
     create_vps_server, delete_vps_server, list_project_servers, list_vps_servers,
     map_server_to_project, test_vps_connection, unmap_server, update_vps_server,
 };
+use commands::engines::{
+    engines_cancel_install, engines_disk_usage, engines_gc, engines_install,
+    engines_open_dir, engines_status, engines_uninstall, EngineInstallState,
+};
 use commands::models::{get_model_caches, refresh_codex_models, validate_claude_models};
 use commands::translate::{cancel_translate, prewarm_translate, translate_text, TranslateState};
 use remote::commands::{
@@ -211,6 +215,7 @@ pub fn run() {
         // The menu itself is installed by the frontend (see `set_app_menu`), so
         // its labels follow the app language; this only routes clicks back.
         .on_menu_event(commands::app_menu::on_menu_event)
+        .manage(EngineInstallState::default())
         .manage(commands::file_preview::range::LargeFileCache::default())
         .manage(preview_server::PreviewServer::default())
         .manage(commands::app_menu::AppMenuState::default())
@@ -520,6 +525,13 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            engines_status,
+            engines_disk_usage,
+            engines_gc,
+            engines_install,
+            engines_cancel_install,
+            engines_uninstall,
+            engines_open_dir,
             commands::diag::log_scroll_diag,
             commands::file_preview::range::index_lines,
             commands::file_preview::range::read_lines,

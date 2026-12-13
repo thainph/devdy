@@ -8,6 +8,7 @@ import {
   CheckCircle2, AlertTriangle, Trash2, Plus, Pencil, Gauge, Radio,
   RefreshCw, Loader2, BadgeCheck, HardDrive, UserCircle,
   LogIn, Star, ChevronDown, ArrowRightLeft, Inbox, GripVertical, Target, ArchiveRestore, UserCheck,
+  FolderOpen, Download,
 } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
@@ -37,6 +38,8 @@ import { APPEARANCE_DEFAULTS, READING_SIZES, UI_SCALE_STEPS } from '@/lib/uiScal
 import { broadcastScaleSettings, listenScaleSettings } from '@/lib/uiScaleRuntime'
 import { useAzureAccountsStore } from '@/stores/azureAccounts'
 import { useClaudeAccountsStore, type ClaudeValidation } from '@/stores/claudeAccounts'
+import { useEnginesStore } from '@/stores/engines'
+import { engineDisplayName, formatBytes } from '@/lib/engines'
 import { useAppSettingsStore } from '@/stores/appSettings'
 import { useBudgetStore } from '@/stores/budget'
 import { useModelCatalogStore } from '@/stores/modelCatalog'
@@ -51,6 +54,7 @@ const budget = useBudgetStore()
 const modelCatalog = useModelCatalogStore()
 const { confirm } = useConfirm()
 const { toast } = useToast()
+const enginesStore = useEnginesStore()
 
 // The detailed subscription plan-usage breakdown now lives in the Stats view.
 // Settings keeps the `plan_usage_updated` listener only to keep the budget badge
@@ -928,6 +932,9 @@ onMounted(async () => {
     })
     // Hydrate the persisted model caches (no discovery — refresh is manual).
     modelCatalog.ensureLoaded().catch(() => {})
+    // Load engine status and disk usage for the Engines settings section.
+    await enginesStore.fetchStatus()
+    enginesStore.fetchDiskUsage().catch(() => {})
   } finally {
     loading.value = false
   }
@@ -2060,42 +2067,186 @@ watch(() => settings.value.language, (v) => {
             </div>
         </Card>
 
-        <!-- Engine Paths section -->
+        <!-- Engines section (replaces Engine Paths; path fields removed per spec §6.3) -->
         <Card v-show="activeSection === 'engine'" body-class="p-4 space-y-4">
           <template #header>
             <Cpu class="h-3.5 w-3.5 text-muted-foreground" :stroke-width="1.5" />
-            <span class="text-xs font-semibold">{{ t('settings.engine.title') }}</span>
+            <span class="text-xs font-semibold">{{ t('engines.settings.title') }}</span>
           </template>
-            <div class="space-y-1.5">
-              <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.engine.claudePath') }}</label>
-              <Input
-                v-model="settings.claude_path"
-                size="sm"
-                placeholder="/usr/local/bin/claude"
-                class="font-mono"
-              />
+
+          <!-- header actions -->
+          <div class="flex items-center justify-between gap-2">
+            <span />
+            <div class="flex gap-2">
+              <Button size="xs" variant="outline" :disabled="enginesStore.loading" @click="enginesStore.fetchStatus()">
+                <RefreshCw class="h-3 w-3" :class="enginesStore.loading && 'animate-spin'" :stroke-width="2" />
+                {{ t('engines.settings.recheck') }}
+              </Button>
+              <Button size="xs" variant="outline" @click="enginesStore.openDir()">
+                <FolderOpen class="h-3 w-3" :stroke-width="2" />
+              </Button>
             </div>
-            <div class="space-y-1.5">
-              <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.engine.codexPath') }}</label>
-              <Input
-                v-model="settings.codex_path"
-                size="sm"
-                placeholder="/usr/local/bin/codex"
-                class="font-mono"
-              />
+          </div>
+
+          <!-- engine table -->
+          <div class="rounded-lg border border-border overflow-hidden" role="table">
+            <!-- header row -->
+            <div class="grid grid-cols-[minmax(120px,1.2fr)_minmax(90px,.8fr)_minmax(110px,1fr)_auto] gap-3 items-center bg-muted px-3.5 py-1.5">
+              <span class="text-2xs font-semibold uppercase tracking-wider text-muted-foreground">{{ t('engines.settings.table.engine') }}</span>
+              <span class="text-2xs font-semibold uppercase tracking-wider text-muted-foreground">{{ t('engines.settings.table.version') }}</span>
+              <span class="text-2xs font-semibold uppercase tracking-wider text-muted-foreground">{{ t('engines.settings.table.status') }}</span>
+              <span />
             </div>
-            <div class="space-y-1.5">
-              <label class="text-meta font-medium text-muted-foreground uppercase tracking-wider">
-                {{ t('settings.engine.extraArgs') }}
-                <span class="normal-case font-normal text-muted-foreground ml-1">{{ t('settings.engine.extraArgsHint') }}</span>
-              </label>
-              <Input
-                v-model="settings.extra_args"
-                size="sm"
-                placeholder="--no-cache"
-                class="font-mono"
-              />
+
+            <!-- engine rows -->
+            <template v-for="st in enginesStore.statuses" :key="st.engine">
+              <div
+                class="grid grid-cols-[minmax(120px,1.2fr)_minmax(90px,.8fr)_minmax(110px,1fr)_auto] gap-3 items-center border-t border-border bg-card px-3.5 py-2.5"
+                role="row"
+              >
+                <!-- name -->
+                <div>
+                  <span class="font-semibold">{{ engineDisplayName(st.engine) }}</span>
+                  <span class="ml-1.5 text-2xs text-muted-foreground">
+                    {{ st.engine === 'codex' ? t('engines.settings.optional') : t('engines.settings.required') }}
+                  </span>
+                </div>
+
+                <!-- version -->
+                <span class="font-mono text-xs text-muted-foreground">
+                  <template v-if="st.state === 'outdated' && st.installedVersion">
+                    {{ st.installedVersion }} → {{ st.requiredVersion }}
+                  </template>
+                  <template v-else>
+                    {{ st.requiredVersion }}
+                  </template>
+                </span>
+
+                <!-- status badge + progress -->
+                <div class="grid gap-1">
+                  <span
+                    class="inline-flex items-center gap-1 self-start rounded border px-1.5 py-0.5 text-2xs font-semibold"
+                    :class="{
+                      'bg-success text-success-foreground border-success': st.state === 'ok',
+                      'bg-info text-info-foreground border-info': st.state === 'installing' || st.state === 'outdated',
+                      'bg-warning text-warning-foreground border-warning': st.state === 'broken',
+                      'bg-destructive text-destructive-foreground border-destructive': st.state === 'error',
+                      'bg-muted-foreground text-background border-muted-foreground': st.state === 'missing' || st.state === 'checking',
+                    }"
+                  >
+                    {{ t(`engines.state.${st.state}`) }}
+                  </span>
+                  <!-- progress bar for installing -->
+                  <div
+                    v-if="st.state === 'installing' && st.progress"
+                    class="h-1 overflow-hidden rounded-full bg-muted"
+                    role="progressbar"
+                    :aria-valuenow="st.progress.totalBytes ? Math.round(st.progress.downloadedBytes / st.progress.totalBytes * 100) : 0"
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                  >
+                    <div
+                      class="h-full rounded-full bg-info transition-all"
+                      :style="{ width: st.progress.totalBytes ? `${Math.round(st.progress.downloadedBytes / st.progress.totalBytes * 100)}%` : '50%' }"
+                    />
+                  </div>
+                </div>
+
+                <!-- actions -->
+                <div class="flex items-center justify-end gap-1.5">
+                  <Button
+                    v-if="st.state === 'installing'"
+                    size="xs"
+                    variant="ghost"
+                    @click="enginesStore.cancelInstall(st.engine)"
+                  >
+                    {{ t('engines.settings.actions.cancel') }}
+                  </Button>
+                  <Button
+                    v-else-if="st.state === 'missing'"
+                    size="xs"
+                    @click="enginesStore.install(st.engine)"
+                  >
+                    <Download class="h-3 w-3" :stroke-width="2" />
+                    {{ t('engines.settings.actions.install', { size: st.engine === 'codex' ? '~60 MB' : '~75 MB' }) }}
+                  </Button>
+                  <template v-else-if="st.state === 'ok' || st.state === 'broken' || st.state === 'error'">
+                    <Button size="xs" variant="outline" @click="enginesStore.install(st.engine)">
+                      {{ t('engines.settings.actions.reinstall') }}
+                    </Button>
+                    <Button
+                      v-if="st.engine === 'codex'"
+                      size="xs"
+                      variant="ghost"
+                      class="text-destructive hover:text-destructive"
+                      @click="enginesStore.uninstall(st.engine)"
+                    >
+                      {{ t('engines.settings.actions.uninstall') }}
+                    </Button>
+                  </template>
+                </div>
+              </div>
+            </template>
+          </div>
+
+          <!-- disk usage -->
+          <div
+            v-if="enginesStore.diskUsage"
+            class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-3.5 py-3"
+          >
+            <div class="grid flex-1 gap-1.5 min-w-[220px]">
+              <div class="flex justify-between gap-2">
+                <span class="font-semibold text-sm">{{ t('engines.settings.disk.title') }}</span>
+                <span class="text-xs text-muted-foreground">
+                  {{ formatBytes(enginesStore.diskUsage.totalBytes) }}
+                  {{ t('engines.settings.disk.path', { path: '~/.devdy/engines' }) }}
+                </span>
+              </div>
+              <!-- segmented bar -->
+              <div class="flex h-2 overflow-hidden rounded-full bg-muted">
+                <template v-for="entry in enginesStore.diskUsage.engines" :key="entry.engine">
+                  <div
+                    v-if="entry.currentBytes > 0"
+                    class="h-full"
+                    :class="entry.engine === 'node' ? 'bg-info' : 'bg-primary'"
+                    :style="{ width: `${Math.round(entry.currentBytes / enginesStore.diskUsage!.totalBytes * 100)}%` }"
+                  />
+                </template>
+                <div
+                  v-if="enginesStore.diskUsage.reclaimableBytes > 0"
+                  class="h-full bg-muted-foreground/40"
+                  :style="{ width: `${Math.round(enginesStore.diskUsage.reclaimableBytes / enginesStore.diskUsage.totalBytes * 100)}%` }"
+                />
+              </div>
+              <div class="flex flex-wrap gap-3 text-xs text-muted-foreground">
+                <template v-for="entry in enginesStore.diskUsage.engines" :key="`legend-${entry.engine}`">
+                  <span v-if="entry.currentBytes > 0" class="flex items-center gap-1.5">
+                    <span class="inline-block h-2 w-2 rounded-sm" :class="entry.engine === 'node' ? 'bg-info' : 'bg-primary'" />
+                    <template v-if="entry.engine === 'node'">
+                      {{ t('engines.settings.disk.legend.node', { size: formatBytes(entry.currentBytes) }) }}
+                    </template>
+                    <template v-else>
+                      {{ t('engines.settings.disk.legend.current', { size: formatBytes(entry.currentBytes) }) }}
+                    </template>
+                  </span>
+                </template>
+                <span v-if="enginesStore.diskUsage.reclaimableBytes > 0" class="flex items-center gap-1.5">
+                  <span class="inline-block h-2 w-2 rounded-sm bg-muted-foreground/40" />
+                  {{ t('engines.settings.disk.legend.old', { size: formatBytes(enginesStore.diskUsage.reclaimableBytes) }) }}
+                </span>
+              </div>
             </div>
+            <Button
+              v-if="enginesStore.diskUsage.reclaimableBytes > 0"
+              size="xs"
+              variant="outline"
+              @click="enginesStore.gc()"
+            >
+              {{ t('engines.settings.disk.cleanBtn', { size: formatBytes(enginesStore.diskUsage.reclaimableBytes) }) }}
+            </Button>
+          </div>
+
+          <p class="text-xs text-muted-foreground">{{ t('engines.settings.note') }}</p>
         </Card>
 
         <!-- AI & Models section — run defaults + translation, grouped together -->

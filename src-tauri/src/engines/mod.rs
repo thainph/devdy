@@ -411,6 +411,14 @@ pub fn version_dir(engine: Engine, version: &str) -> Result<PathBuf, EngineError
     Ok(version_dir_in(&engines_root()?, engine, version))
 }
 
+/// Returns `true` if `path` has the executable bit set (owner).
+pub fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .map(|m| m.permissions().mode() & 0o100 != 0)
+        .unwrap_or(false)
+}
+
 // --------------------------------------------------------------- Platform --
 
 /// Whether `p` is a regular, executable file (Unix execute bit set).
