@@ -9,10 +9,7 @@
     "imageTooLarge": "Ảnh quá lớn (tối đa {size}MB).",
     "fileTooLarge": "File quá lớn (tối đa {size}MB).",
     "sending": "Đang gửi…",
-    "send": "Gửi",
     "run": "Chạy",
-    "placeholderRunning": "Gửi tin nhắn tiếp theo — Enter để gửi, Shift+Enter để xuống dòng",
-    "placeholderRunningTouch": "Gửi tin nhắn tiếp theo — nhấn Gửi",
     "placeholderIdle": "Nhập prompt — Enter để chạy (nhắc file bằng {'@'})",
     "placeholderIdleTouch": "Nhập prompt — nhấn Chạy (nhắc file bằng {'@'})",
     "removeImage": "Xóa ảnh",
@@ -63,7 +60,6 @@
     "captureTodo": "Việc cần làm",
     "captureSearch": "Tìm kiếm…",
     "captureEmpty": "Không có mục nào",
-    "placeholderLocked": "Đang chạy… dừng để gõ tiếp",
     "placeholderStopArmed": "Bấm ■ lần nữa để dừng",
     "attach": "Đính kèm file"
   },

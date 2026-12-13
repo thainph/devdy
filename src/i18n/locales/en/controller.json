@@ -9,10 +9,7 @@
     "imageTooLarge": "Image is too large (max {size}MB).",
     "fileTooLarge": "File is too large (max {size}MB).",
     "sending": "Sending…",
-    "send": "Send",
     "run": "Run",
-    "placeholderRunning": "Send a follow-up — Enter to send, Shift+Enter for newline",
-    "placeholderRunningTouch": "Send a follow-up — tap Send",
     "placeholderIdle": "Type a prompt — Enter to run (mention files with {'@'})",
     "placeholderIdleTouch": "Type a prompt — tap Run (mention files with {'@'})",
     "removeImage": "Remove image",
@@ -63,7 +60,6 @@
     "captureTodo": "Todo",
     "captureSearch": "Search…",
     "captureEmpty": "Nothing here",
-    "placeholderLocked": "Running… stop to type",
     "placeholderStopArmed": "Tap ■ again to stop",
     "attach": "Attach file"
   },

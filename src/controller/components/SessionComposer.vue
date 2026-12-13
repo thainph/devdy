@@ -9,6 +9,11 @@
  * Tauri-free: attachments are read via the browser {@link FileReader} into
  * base64 (no Tauri fs); `@`-mention paths come from the `projectFiles` prop and
  * are inserted as backticked paths (mirroring the desktop's literal-path style).
+ *
+ * While the run is running the draft stays editable (and the attach, saved
+ * prompts, capture, expand and run-settings controls work: what they add lands
+ * in the draft), but nothing is sent or queued: the action slot is Stop, Enter
+ * does not send, and Send comes back with the draft once the run ends.
  */
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -63,7 +68,7 @@ const props = withDefaults(
     effectiveEngine?: string
     /** Discovered models pushed by the Host (for the model-pin picker). */
     discoveredModels?: { codex: FetchedModel[] }
-    /** True while the bound run is executing (drives Send vs Run + Cancel). */
+    /** True while the bound run is executing: Stop instead of Send, sending held until it ends. */
     running?: boolean
     /** True while a turn is being sent (disables the primary button). */
     sending?: boolean
@@ -662,32 +667,22 @@ function onInput(): void {
 }
 
 // ── primary action / labels ────────────────────────────────────────────────
-const hasContent = computed(
-  () => text.value.trim().length > 0 || pendingImages.value.length > 0 || pendingFiles.value.length > 0,
+const sendLabel = computed(() =>
+  props.sending ? t('controller.composer.sending') : t('controller.composer.run'),
 )
-
-const sendLabel = computed(() => {
-  if (props.sending) return t('controller.composer.sending')
-  if (props.running) return t('controller.composer.send')
-  return t('controller.composer.run')
-})
 
 const primaryDisabled = computed(() => {
   // B6: `disabled` (disconnected) no longer blocks the button — the message
   // goes to the outbox and is sent on reconnect. Only `sending` (ack in flight)
   // disables the button, since a double-send is worse than a brief block.
-  if (props.sending) return true
-  // A "Run" with no content still triggers the default prompt on the host.
-  if (!props.running) return false
-  return !hasContent.value
+  // While the run is running nothing is sent (Enter included) or queued: the
+  // draft waits for the run to end. A "Run" with no content still triggers the
+  // default prompt on the host.
+  return props.sending || props.running
 })
 
 const placeholder = computed(() => {
-  if (props.running) {
-    return isTouchDevice
-      ? t('controller.composer.placeholderRunningTouch')
-      : t('controller.composer.placeholderRunning')
-  }
+  if (stopArmed.value) return t('controller.composer.placeholderStopArmed')
   return isTouchDevice
     ? t('controller.composer.placeholderIdleTouch')
     : t('controller.composer.placeholderIdle')
@@ -803,7 +798,6 @@ onUnmounted(() => stopConfirm.reset())
 watch(() => props.runId, () => stopConfirm.reset())
 watch(() => props.running, (running) => {
   if (!running) { stopConfirm.reset(); stopping.value = false }
-  if (running) capOpen.value = false
 })
 
 function resetToDefaults(): void {
@@ -1217,19 +1211,15 @@ defineExpose({ insertText })
 
       <!-- Prompt field: text from the left edge, action button on the right. -->
       <div
-        class="ui-field relative flex items-end gap-1 rounded-2xl border border-input-border pr-0.5 focus-within:ring-1 focus-within:ring-ring transition-colors"
-        :class="running ? 'bg-muted' : 'bg-background'"
+        class="ui-field relative flex items-end gap-1 rounded-2xl border border-input-border bg-background pr-0.5 focus-within:ring-1 focus-within:ring-ring transition-colors"
       >
         <textarea
           ref="composerEl"
           v-model="text"
           rows="1"
-          :placeholder="running
-            ? (stopArmed ? t('controller.composer.placeholderStopArmed') : t('controller.composer.placeholderLocked'))
-            : placeholder"
-          class="block min-w-0 flex-1 resize-none py-[11px] pl-3.5 pr-1 text-xs leading-5 font-mono focus:outline-none placeholder:overflow-hidden placeholder:text-ellipsis placeholder:whitespace-nowrap"
-          :class="running ? 'bg-transparent text-muted-foreground placeholder:italic cursor-not-allowed' : 'bg-transparent'"
-          :disabled="running || sending"
+          :placeholder="placeholder"
+          class="block min-w-0 flex-1 resize-none bg-transparent py-[11px] pl-3.5 pr-1 text-xs leading-5 font-mono focus:outline-none placeholder:overflow-hidden placeholder:text-ellipsis placeholder:whitespace-nowrap"
+          :disabled="sending"
           @keydown="onKeydown"
           @input="onInput"
           @click="onInput"
@@ -1322,7 +1312,7 @@ defineExpose({ insertText })
         <span class="relative">
           <button
             type="button"
-            :disabled="running || sending"
+            :disabled="sending"
             class="h-10 w-10 rounded-xl border-0 bg-transparent flex items-center justify-center cursor-pointer text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-35 disabled:cursor-not-allowed"
             :aria-label="t('controller.composer.attach')"
             @click="fileInputEl?.click()"
@@ -1341,7 +1331,7 @@ defineExpose({ insertText })
         <button
           v-if="savedPrompts.length"
           type="button"
-          :disabled="running || sending"
+          :disabled="sending"
           class="h-10 w-10 rounded-xl border-0 bg-transparent flex items-center justify-center cursor-pointer text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-35 disabled:cursor-not-allowed"
           :aria-label="t('controller.composer.savedPrompts')"
           @click="togglePrompts"
@@ -1353,7 +1343,7 @@ defineExpose({ insertText })
         <button
           v-if="capture?.available.value"
           type="button"
-          :disabled="running || sending"
+          :disabled="sending"
           class="h-10 w-10 rounded-xl border-0 bg-transparent flex items-center justify-center cursor-pointer text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-35 disabled:cursor-not-allowed"
           :aria-pressed="capOpen"
           :class="capOpen ? 'bg-muted text-foreground' : ''"
@@ -1366,7 +1356,7 @@ defineExpose({ insertText })
         <!-- Expand / Collapse -->
         <button
           type="button"
-          :disabled="running || sending"
+          :disabled="sending"
           class="h-10 w-10 rounded-xl border-0 bg-transparent flex items-center justify-center cursor-pointer text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-35 disabled:cursor-not-allowed"
           :aria-pressed="composerExpanded"
           :aria-label="composerExpanded ? t('controllerSession.menu.collapse') : t('controllerSession.menu.expand')"
