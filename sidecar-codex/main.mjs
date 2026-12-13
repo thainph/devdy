@@ -1081,13 +1081,13 @@ async function bringUp() {
     // No developerInstructions here: Codex ignores them on resume (framing for a
     // resumed thread arrives via SEED_FRAMING instead).
     const result = rpcResult(
-      await request('thread/resume', { threadId: RESUME_THREAD }),
+      await request('thread/resume', { threadId: RESUME_THREAD, approvalPolicy, approvalsReviewer: 'user' }),
       'thread/resume',
     )
     threadId = result?.thread?.id || RESUME_THREAD
     modelName = result?.model || null
   } else {
-    const startParams = { cwd: CWD, approvalPolicy, sandbox }
+    const startParams = { cwd: CWD, approvalPolicy, sandbox, approvalsReviewer: 'user' }
     if (MODEL) startParams.model = MODEL
     if (DEVELOPER_INSTRUCTIONS) startParams.developerInstructions = DEVELOPER_INSTRUCTIONS
     const result = rpcResult(await request('thread/start', startParams), 'thread/start')
@@ -1169,11 +1169,11 @@ async function startTurn(text, images) {
     }
   }
   if (!input.length) input.push({ type: 'text', text: '', text_elements: [] })
-  // Re-apply the permission policy on EVERY turn (it overrides "for this turn
-  // and subsequent turns"). This is essential for RESUMED threads: `thread/resume`
-  // does NOT accept a policy, so a resumed session would otherwise keep whatever
-  // policy it was first created with — the P0 where a remote `Deny` failed to
-  // block because the resumed run silently stayed on `on-request`.
+  // Re-apply the permission policy on EVERY turn (belt-and-suspenders: even though
+  // thread/resume now accepts approvalPolicy and approvalsReviewer, applying them
+  // here on every turn ensures a resumed thread can't silently retain a looser
+  // policy from before the session was paused — the P0 where a remote `Deny`
+  // failed to block because the resumed run stayed on `on-request`).
   const { approvalPolicy, sandbox } = policyFor(PERMISSION_MODE)
   // Surface a rejected turn/start (e.g. bad input shape) instead of hanging: the
   // turn outcome otherwise arrives only via the turn/completed notification.
@@ -1182,6 +1182,7 @@ async function startTurn(text, images) {
     input,
     approvalPolicy,
     sandboxPolicy: sandboxPolicyObject(sandbox),
+    approvalsReviewer: 'user',
   })
   if (res?.error) {
     turnActive = false
