@@ -498,6 +498,10 @@ pub fn run() {
                 });
             }
 
+            // Engine updater: clean orphan tmp dirs, auto-install outdated engines
+            // in the background, GC afterwards. Non-blocking.
+            engines::update::startup(app.handle().clone());
+
             // macOS menu-bar icon: a quick switcher for open windows. The menu
             // contents are pushed by the frontend (set_tray_menu); this only
             // installs the icon so it appears immediately at launch.

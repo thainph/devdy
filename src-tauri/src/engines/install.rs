@@ -135,12 +135,7 @@ pub fn is_installing(engine: Engine) -> bool {
 
 /// [`is_installing`] against an explicit store root.
 pub fn is_installing_in(root: &Path, engine: Engine) -> bool {
-    let path = engine_dir_in(root, engine).join(LOCK_FILE);
-    let Ok(f) = OpenOptions::new().read(true).open(path) else {
-        return false;
-    };
-    // Lock released when `f` closes.
-    matches!(try_flock(&f), Ok(false))
+    super::lease::lock_held(root, engine)
 }
 
 /// Remove orphaned `.tmp-*` dirs left by a crashed or killed install. Engines
@@ -161,10 +156,8 @@ pub fn cleanup_orphan_tmp_in(root: &Path) -> usize {
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
-        let Ok(lock) = open_lock(&dir) else { continue };
-        if !matches!(try_flock(&lock), Ok(true)) {
-            continue;
-        }
+        let Ok(maybe_lock) = super::lease::try_lock_engine(root, engine) else { continue };
+        let Some(_lock) = maybe_lock else { continue };
         for e in entries.flatten() {
             if e.file_name().to_string_lossy().starts_with(TMP_PREFIX) {
                 let p = e.path();

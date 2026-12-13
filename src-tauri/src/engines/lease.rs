@@ -27,8 +27,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 use super::{
-    engine_dir_in, engines_root, manifest, version_dir_in, Engine, EngineError, EngineLease,
-    EngineSpec, LeaseGuard, GC_MIN_AGE_DAYS, LAST_USED_FILE, LEASES_DIR, LOCK_FILE, TMP_PREFIX,
+    engine_dir_in, engines_root, is_executable, manifest, version_dir_in, Engine, EngineError,
+    EngineLease, EngineSpec, LeaseGuard, GC_MIN_AGE_DAYS, LAST_USED_FILE, LEASES_DIR, LOCK_FILE,
+    TMP_PREFIX,
 };
 
 // --------------------------------------------------------------- registry --
@@ -212,13 +213,6 @@ pub fn lock_held(root: &Path, engine: Engine) -> bool {
 }
 
 // ---------------------------------------------------------------- resolve --
-
-fn is_executable(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    fs::metadata(p)
-        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
-}
 
 /// Numeric dotted-version order (`0.177.4` < `0.178.0`); non-numeric parts
 /// compare as text after numbers.
