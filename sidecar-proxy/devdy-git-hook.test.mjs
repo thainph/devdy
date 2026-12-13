@@ -24,7 +24,7 @@ function hookEnv() {
     ['user.email', 'dev@example.com'],
     ['init.defaultBranch', 'main'],
   ]
-  const env = { ...process.env, GIT_CONFIG_COUNT: String(entries.length), GIT_CONFIG_NOSYSTEM: '1' }
+  const env = { ...process.env, GIT_CONFIG_COUNT: String(entries.length), GIT_CONFIG_NOSYSTEM: '1', DEVDY_NODE_BIN: process.execPath }
   entries.forEach(([k, v], i) => {
     env[`GIT_CONFIG_KEY_${i}`] = k
     env[`GIT_CONFIG_VALUE_${i}`] = v

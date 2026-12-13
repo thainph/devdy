@@ -1,6 +1,5 @@
-#!/usr/bin/env node
-// Devdy glab shim — see shim.mjs. Named exactly `glab` so it intercepts `glab`
-// calls when this directory is prepended to the sidecar PATH.
-import { run } from './shim.mjs'
-
-run('glab')
+#!/bin/sh
+t=$0
+while [ -L "$t" ]; do l=$(readlink "$t"); case "$l" in /*) t=$l;; *) t="$(dirname "$t")/$l";; esac; done
+dir=$(cd "$(dirname "$t")" && pwd)
+exec "${DEVDY_NODE_BIN:?DEVDY_NODE_BIN not set}" "$dir/glab.mjs" "$@"

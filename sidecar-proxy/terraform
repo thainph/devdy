@@ -1,7 +1,5 @@
-#!/usr/bin/env node
-// Devdy terraform shim — see shim.mjs. Named exactly `terraform` so it
-// intercepts Terraform calls when this directory is prepended to the sidecar
-// PATH; the AWS provider then picks up the broker-minted credentials from env.
-import { run } from './shim.mjs'
-
-run('terraform')
+#!/bin/sh
+t=$0
+while [ -L "$t" ]; do l=$(readlink "$t"); case "$l" in /*) t=$l;; *) t="$(dirname "$t")/$l";; esac; done
+dir=$(cd "$(dirname "$t")" && pwd)
+exec "${DEVDY_NODE_BIN:?DEVDY_NODE_BIN not set}" "$dir/terraform.mjs" "$@"
