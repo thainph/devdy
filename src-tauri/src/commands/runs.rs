@@ -932,8 +932,8 @@ fn resolve_shim_dir(app: &AppHandle) -> Result<PathBuf, String> {
     });
     if !dir.exists() {
         return Err(format!(
-            "shim dir not found at {}. Ensure the sidecar-proxy/ directory is \
-             present, or set DEVDY_SHIM_DIR.",
+            "shim dir not found at {}. The sidecar-proxy/ resources are missing \
+             from the app bundle; reinstall Devdy.",
             dir.display()
         ));
     }

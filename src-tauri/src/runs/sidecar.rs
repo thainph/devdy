@@ -545,6 +545,19 @@ pub fn kill_process_group(pid: u32) -> bool {
     }
 }
 
+/// Let a finished turn's handles go. When the sidecar has not exited yet
+/// (stdout closed but it lingers), its whole process group is killed first:
+/// dropping the handles alone kills only node, leaving the `claude` / `codex`
+/// it started running after the drain released their engine leases.
+fn drop_turn_handles(kept: Option<crate::runs::RunHandles>, exited: bool) {
+    if let Some(pgid) = kept.as_ref().and_then(|h| h.pgid) {
+        if !exited {
+            kill_process_group(pgid);
+        }
+    }
+    drop(kept);
+}
+
 /// Drain the sidecar's stdout/stderr until EOF, bridging events to the frontend
 /// and persisting the stream-json log. On EOF, updates the run row and emits
 /// `run:done:<run_id>`. Shared by both `start_run` and `resume_run`.
@@ -1936,7 +1949,7 @@ pub async fn drain_sidecar(
                 Some((handles, token, warm_ctl_rx))
             }
             (kept, _) => {
-                drop(kept);
+                drop_turn_handles(kept, exit_status.is_some());
                 None
             }
         };
@@ -3861,6 +3874,42 @@ mod turn_end_tests {
     #[test]
     fn drain_mid_turn_does_not_close() {
         assert!(!drain_should_close_stdin(0, true, /* turn_active */ true));
+    }
+
+    // A turn whose sidecar has not exited when its handles go: the whole group
+    // dies, not just the sidecar, before the drain lets go of the leases.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unfinished_turn_handles_take_the_process_group_down() {
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg("-c").arg("sleep 30 & wait");
+        detach_process_group(&mut cmd);
+        let child = cmd.kill_on_drop(true).spawn().unwrap();
+        let pgid = child.id().unwrap();
+        let handles = crate::runs::RunHandles {
+            generation: crate::runs::next_generation(),
+            pgid: Some(pgid),
+            child,
+            stdin: None,
+            session_id: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+            log_buf: std::sync::Arc::new(tokio::sync::Mutex::new(String::new())),
+            broker_run: None,
+            ssh_access: None,
+            proc: None,
+            ctl: None,
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(process_group_alive(pgid));
+        drop_turn_handles(Some(handles), false);
+        let mut gone = false;
+        for _ in 0..50 {
+            if !process_group_alive(pgid) {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(gone, "the grandchild `sleep` was killed too");
     }
 
     // Regression: the sidecar exits (and is reaped, so `child.id()` is None) while
