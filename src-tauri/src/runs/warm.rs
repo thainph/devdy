@@ -103,7 +103,6 @@ pub fn take_spawn_key(generation: u64) -> Option<WarmKey> {
 static SPAWN_LEASES: LazyLock<StdMutex<HashMap<u64, Vec<EngineLease>>>> =
     LazyLock::new(|| StdMutex::new(HashMap::new()));
 
-#[allow(dead_code)] // called by the call-site migration (U4)
 pub fn set_spawn_leases(generation: u64, leases: Vec<EngineLease>) {
     if !leases.is_empty() {
         lock(&SPAWN_LEASES).insert(generation, leases);
@@ -143,7 +142,6 @@ pub struct ParkInfo {
     /// Engine versions the parked process runs on. A clone of what its drain
     /// holds: the drain's copy is the one that outlives a release, until the
     /// process has exited.
-    #[allow(dead_code)]
     pub leases: Vec<EngineLease>,
 }
 
