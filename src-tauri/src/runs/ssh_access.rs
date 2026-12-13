@@ -464,6 +464,7 @@ async fn add_key(app: &AppHandle, _db: &Db, sock_path: &std::path::Path, server_
 /// `resolve_shim_dir` resolution order: DEVDY_SHIM_DIR → bundled resource dir →
 /// dev fallback.
 fn resolve_askpass(app: &AppHandle) -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
     if let Ok(p) = std::env::var("DEVDY_SHIM_DIR") {
         let cand = PathBuf::from(p).join("devdy-askpass");
         if cand.exists() {

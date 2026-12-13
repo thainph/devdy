@@ -220,6 +220,7 @@ pub fn resolve_sidecar(
 /// errors: the caller skips injecting the built-in server when the file is
 /// absent, so a missing script degrades gracefully instead of failing a run.
 pub fn resolve_mcp_sidecar_script(app: &AppHandle) -> PathBuf {
+    #[cfg(debug_assertions)]
     if let Ok(p) = std::env::var("DEVDY_MCP_SIDECAR_PATH") {
         return PathBuf::from(p);
     }
@@ -243,6 +244,7 @@ pub fn resolve_mcp_sidecar_script(app: &AppHandle) -> PathBuf {
 /// → dev fallback); never errors — callers skip injection when the file is
 /// absent.
 pub fn resolve_mcp_script(app: &AppHandle, filename: &str) -> PathBuf {
+    #[cfg(debug_assertions)]
     if let Ok(dir) = std::env::var("DEVDY_MCP_SIDECAR_DIR") {
         return PathBuf::from(dir).join(filename);
     }
