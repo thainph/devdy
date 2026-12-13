@@ -15,6 +15,7 @@
 // the engines commands (U7) land; drop this once they do.
 #![allow(dead_code)]
 
+pub mod install;
 pub mod lease;
 pub mod manifest;
 
