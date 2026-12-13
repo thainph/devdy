@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { codexEnv } from '../scripts/engine-paths.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -25,7 +26,7 @@ const PHASE_TIMEOUT_MS = 120_000
 function phase(env) {
   return new Promise((resolve) => {
     const work = mkdtempSync(join(tmpdir(), 'devdy-codex-ae-'))
-    const childEnv = { ...process.env }
+    const childEnv = { ...codexEnv(), ...process.env }
     delete childEnv.DEVDY_RESUME_SESSION
     const child = spawn('node', [join(here, 'index.mjs')], {
       cwd: work,

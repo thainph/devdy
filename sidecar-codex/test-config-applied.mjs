@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { codexEnv } from '../scripts/engine-paths.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const TIMEOUT_MS = 90_000
@@ -29,7 +30,7 @@ function runSidecar(label, env, prompt) {
   return new Promise((resolve) => {
     const work = mkdtempSync(join(tmpdir(), `devdy-codex-cfg-${label}-`))
     writeFileSync(join(work, 'README.md'), '# scratch\n')
-    const childEnv = { ...process.env }
+    const childEnv = { ...codexEnv(), ...process.env }
     delete childEnv.DEVDY_RESUME_SESSION
     const child = spawn('node', [join(here, 'index.mjs')], {
       cwd: work,
