@@ -8,9 +8,8 @@
 use crate::commands::runs::delete_run_tree;
 use crate::db::Db;
 use crate::runs::sidecar::{
-    apply_claude_config_dir, augment_command_path, detach_sidecar_process_group,
-    insert_usage_from_result, persist_plan_init_rate_limits, persist_plan_usage, persist_plan_rate_limit_event,
-    resolve_codex_sidecar, resolve_sidecar,
+    apply_claude_config_dir, detach_sidecar_process_group, insert_usage_from_result,
+    persist_plan_init_rate_limits, persist_plan_usage, persist_plan_rate_limit_event, resolve_sidecar,
 };
 use crate::runs::RunRegistry;
 use chrono::{Duration, Utc};
@@ -19,7 +18,6 @@ use sqlx::{QueryBuilder, Row, Sqlite};
 use std::collections::{HashMap, HashSet};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
 use tokio::time;
 
 #[derive(Debug, Default, Deserialize)]
@@ -723,19 +721,7 @@ pub async fn probe_claude_plan_usage(
         .fetch_all(db)
         .await
         .map_err(|e| e.to_string())?;
-    let mut node_path = "node".to_string();
-    let mut sidecar_path = String::new();
-    let mut claude_path = "claude".to_string();
-    for row in &rows {
-        let key: String = row.get("key");
-        let value: String = row.get("value");
-        match key.as_str() {
-            "node_path" => node_path = value,
-            "sidecar_path" => sidecar_path = value,
-            "claude_path" => claude_path = value,
-            _ => {}
-        }
-    }
+    let sidecar_path = setting_value(&rows, "sidecar_path");
 
     let cwd: String = sqlx::query_scalar("SELECT path FROM projects ORDER BY created_at DESC LIMIT 1")
         .fetch_optional(db)
@@ -748,13 +734,11 @@ pub async fn probe_claude_plan_usage(
                 .unwrap_or_else(|_| ".".to_string())
         });
 
-    let (node_bin, sidecar_script) = resolve_sidecar(app, &node_path, &sidecar_path)?;
-    let mut cmd = Command::new(&node_bin);
-    cmd.current_dir(&cwd).arg(&sidecar_script);
-    augment_command_path(&mut cmd);
-    if claude_path != "claude" && !claude_path.trim().is_empty() {
-        cmd.env("DEVDY_CLAUDE_PATH", &claude_path);
-    }
+    // Managed node + claude, held until the probe process is killed below.
+    let launch = resolve_sidecar(app, crate::engines::Engine::Claude, &sidecar_path)?;
+    let node_bin = launch.node_bin();
+    let mut cmd = launch.command();
+    cmd.current_dir(&cwd);
     // Probe /usage for a specific Claude account when `account_id` is given
     // (per-account badge refresh), else the default account's profile (if any).
     let claude_account =
@@ -881,19 +865,7 @@ pub async fn probe_codex_plan_usage(app: &AppHandle, db: &Db, forced: bool) -> R
         .fetch_all(db)
         .await
         .map_err(|e| e.to_string())?;
-    let mut node_path = "node".to_string();
-    let mut codex_sidecar_path = String::new();
-    let mut codex_path = "codex".to_string();
-    for row in &rows {
-        let key: String = row.get("key");
-        let value: String = row.get("value");
-        match key.as_str() {
-            "node_path" => node_path = value,
-            "codex_sidecar_path" => codex_sidecar_path = value,
-            "codex_path" => codex_path = value,
-            _ => {}
-        }
-    }
+    let codex_sidecar_path = setting_value(&rows, "codex_sidecar_path");
 
     let cwd: String = sqlx::query_scalar("SELECT path FROM projects ORDER BY created_at DESC LIMIT 1")
         .fetch_optional(db)
@@ -906,14 +878,12 @@ pub async fn probe_codex_plan_usage(app: &AppHandle, db: &Db, forced: bool) -> R
                 .unwrap_or_else(|_| ".".to_string())
         });
 
-    let (node_bin, sidecar_script) = resolve_codex_sidecar(app, &node_path, &codex_sidecar_path)?;
-    let mut cmd = Command::new(&node_bin);
-    cmd.current_dir(&cwd).arg(&sidecar_script);
-    augment_command_path(&mut cmd);
+    // Managed node + codex, held until the probe process is killed below.
+    let launch = resolve_sidecar(app, crate::engines::Engine::Codex, &codex_sidecar_path)?;
+    let node_bin = launch.node_bin();
+    let mut cmd = launch.command();
+    cmd.current_dir(&cwd);
     cmd.env("DEVDY_CODEX_USAGE_PROBE", "1");
-    if codex_path != "codex" && !codex_path.trim().is_empty() {
-        cmd.env("DEVDY_CODEX_PATH", &codex_path);
-    }
     cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -973,6 +943,14 @@ pub async fn probe_codex_plan_usage(app: &AppHandle, db: &Db, forced: bool) -> R
     };
     claim.finish(result.is_ok());
     result
+}
+
+/// A `settings` row's value from a `SELECT key, value` result ("" when absent).
+fn setting_value(rows: &[sqlx::sqlite::SqliteRow], key: &str) -> String {
+    rows.iter()
+        .find(|r| r.get::<String, _>("key") == key)
+        .map(|r| r.get::<String, _>("value"))
+        .unwrap_or_default()
 }
 
 /// The Codex snapshot key (also its probe gate key).

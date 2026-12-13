@@ -47,7 +47,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk'
 import { randomUUID } from 'node:crypto'
 import readline from 'node:readline'
 import { once } from 'node:events'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 
 // --- Orphan guard ------------------------------------------------------------
@@ -109,6 +109,18 @@ if (process.env.CLAUDE_CODE_ARTIFACT === undefined) process.env.CLAUDE_CODE_ARTI
 
 function send(obj) {
   process.stdout.write(JSON.stringify(obj) + '\n')
+}
+
+// The managed claude binary Devdy resolved for this run. No fallback: Devdy
+// does not ship the SDK's bundled CLI, and never uses a `claude` on PATH.
+// Written synchronously so the error is not lost on exit.
+const CLAUDE_BIN = process.env.DEVDY_CLAUDE_PATH
+if (!CLAUDE_BIN) {
+  writeSync(1, JSON.stringify({
+    type: '_devdy_error',
+    error: 'DEVDY_CLAUDE_PATH is not set: Devdy must pass the managed claude binary',
+  }) + '\n')
+  process.exit(1)
 }
 
 // Write one SDK message and, when the broker lags (write() returned false),
@@ -469,9 +481,8 @@ function startQuery(firstText, opts = {}, firstImages) {
   if (allowedTools && (scopedAllowRules.length || !allowedTools.length)) {
     options.allowedTools = scopedAllowRules
   }
-  // Pin to a specific claude binary when the broker provides one; otherwise the
-  // SDK uses its bundled CLI (both read the same macOS Keychain login).
-  if (process.env.DEVDY_CLAUDE_PATH) options.pathToClaudeCodeExecutable = process.env.DEVDY_CLAUDE_PATH
+  // Always the managed claude binary (see CLAUDE_BIN).
+  options.pathToClaudeCodeExecutable = CLAUDE_BIN
   // GĐ6 (AC1): per-project git account context. Keep the default Claude Code
   // preset system prompt and APPEND our context (a plain string would replace
   // the whole prompt and lose tool guidance).
@@ -564,7 +575,7 @@ function startUsageProbe(opts = {}) {
     stderr: (data) => send({ type: '_devdy_stderr', text: data }),
   }
   if (opts.cwd) options.cwd = opts.cwd
-  if (process.env.DEVDY_CLAUDE_PATH) options.pathToClaudeCodeExecutable = process.env.DEVDY_CLAUDE_PATH
+  options.pathToClaudeCodeExecutable = CLAUDE_BIN
 
   ;(async () => {
     try {
@@ -606,8 +617,8 @@ function startUsageProbe(opts = {}) {
 }
 
 // Validate one model id by running the shortest possible real turn through the
-// SAME SDK path a run uses — so the binary the SDK resolves (its bundled CLI, or
-// DEVDY_CLAUDE_PATH when set) is exactly the one a real run would use. A direct
+// SAME SDK path a run uses — on the same managed binary (DEVDY_CLAUDE_PATH) a
+// real run uses. A direct
 // `claude --model` spawn could hit a different binary and give a false verdict.
 // Emits `_devdy_valid` on a successful result, `_devdy_invalid` (with a reason)
 // when the turn errors or the model is rejected.
@@ -634,7 +645,7 @@ function startValidateModel(opts = {}) {
   }
   if (opts.model) options.model = opts.model
   if (opts.cwd) options.cwd = opts.cwd
-  if (process.env.DEVDY_CLAUDE_PATH) options.pathToClaudeCodeExecutable = process.env.DEVDY_CLAUDE_PATH
+  options.pathToClaudeCodeExecutable = CLAUDE_BIN
 
   const firstStderrLine = () => stderrAll.split('\n').map((l) => l.trim()).find(Boolean) || ''
 
