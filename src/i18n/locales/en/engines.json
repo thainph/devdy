@@ -102,5 +102,10 @@
   "tooltip": {
     "needsEngine": "Install Claude Code first. Open Settings › Engines to install.",
     "needsCodex": "Install Codex first. Open Settings › Engines to install."
+  },
+  "remote": {
+    "inUse": "{size} in use",
+    "old": "{size} old",
+    "desktopOnly": "Install, reinstall and cleanup are only available in the Devdy desktop app."
   }
 }

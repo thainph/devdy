@@ -238,7 +238,12 @@
       "generic": "The host refused the change: {reason}",
       "load_timeout": "The host did not answer — pull to refresh or try again.",
       "desktop_only": "That can only be changed in the Devdy desktop app.",
-      "upload_quota": "This project's uploads on the Host are full (200 MB, kept 7 days). Try again later or remove files on the Host."
+      "upload_quota": "This project's uploads on the Host are full (200 MB, kept 7 days). Try again later or remove files on the Host.",
+      "engine_missing": "Engine not installed — open Devdy on the desktop to install it.",
+      "engine_broken": "Engine is broken — open Devdy on the desktop to reinstall it.",
+      "engine_installing": "Engine is being installed — try again in a moment.",
+      "engine_outdated": "Engine is updating — try again in a moment.",
+      "engine_unsupported_platform": "Engine management is only supported on Apple Silicon Macs."
     },
     "loadFailed": "Could not load this.",
     "retry": "Try again",

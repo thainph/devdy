@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 168] = [
+pub const ALLOW_LIST: [&str; 169] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -255,6 +255,9 @@ pub const ALLOW_LIST: [&str; 168] = [
     "settings_set_engine_model",
     "settings_set_default_claude_account",
     "settings_set_claude_auto_balance",
+    // Engine status (host feature `engines_status`): state + disk usage, path stripped.
+    // Install / gc / uninstall are desktop_only.
+    "engines.status",
 ];
 
 /// The file-tree mutation actions (host feature
@@ -616,7 +619,7 @@ pub fn is_allowed_action(action: &str) -> bool {
 /// Browsing costs the Controller several of these per screen (opening a run
 /// asks for the list, history, meta, usage and files). Charging them to the 30/min command
 /// budget would make normal navigation trip the abuse limiter.
-pub const READ_ONLY_ACTIONS: [&str; 49] = [
+pub const READ_ONLY_ACTIONS: [&str; 50] = [
     "request_history",
     "list_runs",
     "list_projects",
@@ -715,6 +718,8 @@ pub const READ_ONLY_ACTIONS: [&str; 49] = [
     // The settings mirror snapshot (labels / counts only). The four write
     // actions (set_default_engine etc.) stay on the command budget.
     "settings_snapshot",
+    // Engine state snapshot — path stripped, install/gc/uninstall are desktop-only.
+    "engines.status",
 ];
 
 /// Whether `action` only reads state (and so uses the browse budget).
@@ -808,6 +813,9 @@ pub enum RejectReason {
     /// is over its limit); the Controller may ask the user and re-send with
     /// `override_budget` (host feature `budget_override`).
     OverBudget,
+    /// A turn rejected because the required engine is not ready.
+    /// `0` is [`crate::engines::EngineError::code`] — a stable `engine_*` string.
+    Engine(&'static str),
 }
 
 impl RejectReason {
@@ -828,6 +836,7 @@ impl RejectReason {
             RejectReason::ActionFailed => "action_failed",
             RejectReason::InFlight => "in_flight",
             RejectReason::OverBudget => "over_budget",
+            RejectReason::Engine(code) => code,
         }
     }
 }
@@ -1128,6 +1137,12 @@ mod tests {
     fn focus_reads_and_writes_use_the_right_budget() {
         assert!(is_read_only_action("focus_settings_get"), "it only reads");
         assert!(!is_read_only_action("focus_settings_set"), "it is on the command budget");
+    }
+
+    #[test]
+    fn engines_status_is_in_allow_and_read_only_lists() {
+        assert!(is_allowed_action("engines.status"), "must be allow-listed");
+        assert!(is_read_only_action("engines.status"), "must use the read budget");
     }
 
     #[test]

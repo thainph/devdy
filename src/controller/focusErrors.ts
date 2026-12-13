@@ -13,6 +13,10 @@ const DATA_ERRORS = new Set([
   'rate_limited', 'action_not_allowed', 'failed', 'load_timeout',
   // Refused by the Host's Remote Control policy / limits.
   'desktop_only', 'upload_quota',
+  // Engine not ready — stable codes from EngineError::code() (spec §6.1).
+  // Message: "Open Devdy on the desktop to install / check the engine."
+  'engine_missing', 'engine_broken', 'engine_installing', 'engine_outdated',
+  'engine_unsupported_platform',
 ])
 
 export function useControllerErrors() {
