@@ -38,11 +38,17 @@
 //       navigator call onUserScrollUp() directly so follow ends even when the
 //       destination is near the bottom.
 //
+//       Even so, a turn ending re-renders its streamed text: the content can
+//       shrink for a frame (scrollTop clamped down) and grow back before the
+//       check runs, passing both conditions. So a drop only counts while the
+//       user is giving input (wheel / touch / key within USER_INPUT_WINDOW_MS,
+//       or the pointer held on the scrollbar); otherwise follow re-pins.
+//
 //   Programmatic follow scrolls update the baseline (lastMetrics) immediately
 //   after setting scrollTop so the next check sees no spurious change.
 
 import { ref, computed, watch, onUnmounted, type Ref, type ComputedRef } from 'vue'
-import { transition, isUserScrollUp, type FollowState, type ScrollMetrics } from '@/lib/followScroll'
+import { transition, isUserScrollUp, isUserDrivenScroll, type FollowState, type ScrollMetrics } from '@/lib/followScroll'
 
 export function useFollowAfterSend(
   scrollEl: Ref<HTMLElement | null> | ComputedRef<HTMLElement | null>,
@@ -73,6 +79,13 @@ export function useFollowAfterSend(
 
   // Touch tracking
   let lastTouchY = 0
+
+  // Last user input that can scroll the transcript (wheel, touch, key, pointer)
+  // and whether the pointer is held (scrollbar drag). A scrollTop drop with
+  // neither is the layout's own (see isUserDrivenScroll), not the user.
+  let lastUserInputAt = 0
+  let pointerDown = false
+  const noteUserInput = () => { lastUserInputAt = performance.now() }
 
   // Suppress the reached-bottom re-follow after a programmatic jump (or when
   // the user scrolled up). Cleared only by an explicit downward user action
@@ -153,6 +166,9 @@ export function useFollowAfterSend(
   onUnmounted(() => {
     const el = scrollEl.value
     if (el) removeListeners(el)
+    window.removeEventListener('keydown', noteUserInput)
+    window.removeEventListener('pointerup', handlePointerUp)
+    window.removeEventListener('pointercancel', handlePointerUp)
     ro?.disconnect()
     mo?.disconnect()
     if (followFrame) { cancelAnimationFrame(followFrame); followFrame = 0 }
@@ -172,7 +188,14 @@ export function useFollowAfterSend(
       const next: ScrollMetrics = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }
       const distFromBottom = next.scrollHeight - next.scrollTop - next.clientHeight
       if (state.value === 'following' && isUserScrollUp(lastMetrics, next)) {
-        dispatch('user-scroll-up')
+        if (isUserDrivenScroll(lastUserInputAt, performance.now(), pointerDown)) {
+          dispatch('user-scroll-up')
+        } else {
+          // Content shrank then grew back (a turn's text settling): stay pinned.
+          scrollToBottom()
+          awayFromBottom.value = false
+          return
+        }
       } else if (
         state.value === 'off' &&
         !suppressReachBottom &&
@@ -190,6 +213,7 @@ export function useFollowAfterSend(
   }
 
   function handleWheel(e: WheelEvent) {
+    noteUserInput()
     // deltaY < 0: wheel rolling up → content scrolls up → user is reading up.
     // Fires before scrollTop moves, giving instant cancellation.
     if (state.value === 'following' && e.deltaY < 0) dispatch('user-scroll-up')
@@ -199,10 +223,12 @@ export function useFollowAfterSend(
   }
 
   function handleTouchStart(e: TouchEvent) {
+    noteUserInput()
     lastTouchY = e.touches[0]?.clientY ?? 0
   }
 
   function handleTouchMove(e: TouchEvent) {
+    noteUserInput()
     const y = e.touches[0]?.clientY ?? 0
     // Finger moving DOWN means the content moves UP → scrolling up.
     if (y > lastTouchY) {
@@ -222,11 +248,24 @@ export function useFollowAfterSend(
     scheduleScrollCheck()
   }
 
+  // Scrollbar drag: held from pointerdown in the container until released anywhere.
+  function handlePointerDown() {
+    noteUserInput()
+    pointerDown = true
+  }
+
+  function handlePointerUp() {
+    if (!pointerDown) return
+    noteUserInput()
+    pointerDown = false
+  }
+
   function addListeners(el: HTMLElement) {
     el.addEventListener('wheel', handleWheel, { passive: true })
     el.addEventListener('touchstart', handleTouchStart, { passive: true })
     el.addEventListener('touchmove', handleTouchMove, { passive: true })
     el.addEventListener('scroll', handleScroll, { passive: true })
+    el.addEventListener('pointerdown', handlePointerDown, { passive: true })
   }
 
   function removeListeners(el: HTMLElement) {
@@ -234,7 +273,14 @@ export function useFollowAfterSend(
     el.removeEventListener('touchstart', handleTouchStart)
     el.removeEventListener('touchmove', handleTouchMove)
     el.removeEventListener('scroll', handleScroll)
+    el.removeEventListener('pointerdown', handlePointerDown)
   }
+
+  // Keyboard scrolling (PageUp / ArrowUp / Home / Space) and releasing a drag
+  // outside the container are seen on the window.
+  window.addEventListener('keydown', noteUserInput, { passive: true })
+  window.addEventListener('pointerup', handlePointerUp, { passive: true })
+  window.addEventListener('pointercancel', handlePointerUp, { passive: true })
 
   // ── State dispatch ─────────────────────────────────────────────────────────
 

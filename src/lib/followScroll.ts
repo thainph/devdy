@@ -40,6 +40,22 @@ export function isUserScrollUp(prev: ScrollMetrics, next: ScrollMetrics): boolea
   return next.scrollTop < prev.scrollTop && nextDist > 2
 }
 
+/** How long after a user input (wheel, touch, key, pointer) a scrollTop drop
+ * may still be blamed on the user. */
+export const USER_INPUT_WINDOW_MS = 800
+
+/**
+ * Whether a scrollTop drop seen by the scroll check can come from the user:
+ * the pointer is held down (scrollbar drag) or the user touched an input
+ * within USER_INPUT_WINDOW_MS. Otherwise the drop is the layout's own doing —
+ * e.g. a turn ending re-renders its streamed text, the content shrinks for a
+ * frame (scrollTop clamped down) and grows back (markdown, highlighting)
+ * before the check runs, which looks like "scrolled up" but isn't.
+ */
+export function isUserDrivenScroll(lastInputAt: number, now: number, pointerDown: boolean): boolean {
+  return pointerDown || now - lastInputAt <= USER_INPUT_WINDOW_MS
+}
+
 export type FollowEvent =
   /** User sent a message (Enter / send button). */
   | 'send'
