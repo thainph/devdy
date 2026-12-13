@@ -74,14 +74,25 @@ only; Remote sends `code` + `engine`, never `message`. Messages never contain se
   guard is a shared `Arc<dyn LeaseGuard>`, released in its `Drop`). Hold it for the whole
   process tree: runs, parked warm sidecars (until real exit), login, translate, model /
   usage probes.
-- `extra_path` (codex: the `rg` dir) is prepended to the codex process `PATH`. Node's dir
+- `extra_path` (codex: the `rg` dir) goes on the codex process `PATH` right behind the
+  sidecar-proxy shim dir (first when no shim dir is on `PATH`), so a credential shim always
+  wins. Node's dir
   is **never** added to a run's `PATH`; sidecars/MCP use `lease.bin` as an absolute path
   and shims get it via `DEVDY_NODE_BIN`.
 - Dev override: `DEVDY_ENGINE_OVERRIDE_{CLAUDE,CODEX,NODE}` = absolute binary path, debug
   builds only. Gives `version = "dev-override"`, no guard, empty `extra_path`.
 - Guard (`engines/lease.rs`): in-process refcount per version dir + file
-  `<version>/.leases/<app-pid>-<id>`, removed when the last clone drops; a file whose pid
-  fails `kill(pid, 0)` is expired. `resolve` touches `last-used` (unix secs).
+  `<version>/.leases/<app-pid>-<id>.flock` that the guard keeps open under a shared
+  `flock` (`LOCK_SH`) for its whole life, removed when the last clone drops. A lease is
+  live while that lock is held: probes try `LOCK_EX|LOCK_NB` and only a failure counts, so
+  a crashed app never leaves a live lease and pid reuse cannot fake one. Files without the
+  `.flock` suffix (older builds) fall back to `kill(pid, 0)`. The fd is `O_CLOEXEC` (never
+  inherited): the lease lives as long as the app holds the guard. After a `kill -9` of the
+  app its sidecars lose stdin and exit, taking `claude` / `codex` with them; until then
+  their version counts as unleased, which only matters to a GC of a version whose
+  `last-used` is older than the age rule. `resolve` touches `last-used` (unix secs) and
+  never hands out an unguarded lease (a version vanishing mid-resolve is retried, then
+  reported).
 - `engine_installing` = the engine `.lock` is held (shared `flock` probe) **and** the
   pinned version is not usable; a usable pinned version always resolves.
 - `engine_outdated` only for an installed version *older* than the pin; a newer one
@@ -94,10 +105,19 @@ only; Remote sends `code` + `engine`, never `message`. Messages never contain se
 
 - `gc(engine)` (age rule), `gc_all(force_age)` (`true` = "Clean up old versions"); both
   return bytes freed. A version goes only if it is not this build's pin, has no live lease
-  (in-process or file) and `last-used` is older than `GC_MIN_AGE_DAYS` (unless forced).
+  (in-process or file) and `last-used` is older than `GC_MIN_AGE_DAYS` — forced: older than
+  `FORCE_MIN_AGE_SECS` (24 h). The other build's (dev ↔ release) pin is unknown here, so a
+  forced GC still keeps anything used in the last day instead of deleting it.
 - Holds the engine `.lock` (non-blocking: skipped while an install holds it); renames the
   version to `.tmp-gc-*` before a last lease check so a racing `resolve` either shows up
-  (renamed back) or finds it gone (`engine_missing`).
+  (renamed back) or finds it gone (`engine_missing`). A failed rename back is logged and
+  the loop goes on; the startup orphan cleanup puts a still-leased `.tmp-gc-<version>-*`
+  back as `<version>` and deletes only unleased leftovers.
+- Uninstall (codex only, `engines_uninstall`): releases idle warm sidecars on the version
+  (`runs::warm::release_using`), waits up to 5 s for their leases, then
+  `lease::remove_version_in` does the same lock + rename + recheck dance (refuses with
+  `engine_io` while leased, `engine_installing` while the lock is held) and emits
+  `engine://status`.
 - `disk_usage()` → per engine `{ engine, inUseBytes, oldBytes, versions: [{ version, bytes,
   pinned, leased, lastUsed }] }`; "in use" = pinned or leased.
 
@@ -174,6 +194,11 @@ pub(crate) async fn install_in(root, engine, spec, opts, cancel, progress) -> Re
 
 - Acquires exclusive `flock` on `<engine>/.lock`; waits cancellably (polls every 150 ms).
 - Returns immediately if the target version is already installed and usable.
+- A present but broken target is moved aside and deleted only when unleased; a leased one
+  fails with `engine_broken` ("still in use").
+- `engines::jobs::{install, cancel}`: one install task per engine shared by the UI and the
+  updater. A second request joins the running task (same result and cancel token); Cancel
+  reaches it whoever started it; every end (ok / error / cancelled) emits `engine://status`.
 - Writes `last-used` and sets `0700` on the extracted dir before the atomic rename.
 
 ## Lease / GC API (U3 — `engines/lease.rs`)
@@ -204,7 +229,8 @@ Auto-install policy when `outdated`:
 - `missing`: never auto-installs (EngineSetup handles first-time install).
 
 Retries up to 3 times with exponential backoff (2 s / 4 s) on retryable errors
-(`engine_download_failed`, `engine_io`, `engine_integrity_mismatch`). Emits
+(`engine_download_failed`, `engine_io`, `engine_integrity_mismatch`), each attempt through
+the shared `engines::jobs::install` (so the UI's Cancel stops it). Emits
 `engine://progress` during install and `engine://status` on each state change.
 
 ## File ownership (spec §14)

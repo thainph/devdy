@@ -231,6 +231,25 @@ pub fn release(run_id: &str) -> bool {
     found
 }
 
+/// Release the warm processes running on the engine version in `version_dir`
+/// (it is about to be uninstalled). Returns how many were released; their
+/// leases go once their drains see the processes exit.
+pub fn release_using(version_dir: &std::path::Path) -> usize {
+    let removed: Vec<Parked> = {
+        let mut pool = lock(&POOL);
+        let ids: Vec<String> = pool
+            .entries
+            .iter()
+            .filter(|(_, p)| p.info.leases.iter().any(|l| l.root == version_dir))
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.iter().filter_map(|id| pool.entries.remove(id)).collect()
+    };
+    let n = removed.len();
+    release_entries(removed);
+    n
+}
+
 /// Release every warm process (an account or MCP config changed).
 pub fn release_all() {
     let removed: Vec<Parked> = lock(&POOL).entries.drain().map(|(_, p)| p).collect();
@@ -662,6 +681,29 @@ mod tests {
         drop(drain_leases);
         assert!(!crate::engines::lease::is_leased(&dir));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn release_using_lets_go_only_of_entries_on_that_version() {
+        let lease_at = |root: &str| {
+            crate::engines::EngineLease::from_spec(
+                crate::engines::Engine::Codex,
+                crate::engines::manifest::spec(crate::engines::Engine::Codex),
+                std::path::PathBuf::from(root),
+                None,
+            )
+        };
+        let (mut on, mut on_rx) = info(key("m"));
+        on.leases = vec![lease_at("/engines/codex/9.9.9-test")];
+        let (mut off, mut off_rx) = info(key("m"));
+        off.leases = vec![lease_at("/engines/codex/1.0.0-test")];
+        park("warm-test-using-on", on);
+        park("warm-test-using-off", off);
+        assert_eq!(release_using(std::path::Path::new("/engines/codex/9.9.9-test")), 1);
+        assert!(matches!(on_rx.try_recv(), Ok(Ctl::Release(_))));
+        assert!(!is_warm("warm-test-using-on"));
+        assert!(off_rx.try_recv().is_err() && is_warm("warm-test-using-off"));
+        release("warm-test-using-off");
     }
 
     #[test]

@@ -1,21 +1,14 @@
 //! Tauri commands surfacing Engine Manager state and actions to the UI.
 
-use std::collections::HashMap;
-use std::sync::Mutex;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
-use tokio_util::sync::CancellationToken;
+use tauri::{AppHandle, Emitter};
 
-use crate::engines::{self, Engine, EngineStatus, PROGRESS_EVENT};
+use crate::engines::{self, Engine, EngineStatus, STATUS_EVENT};
 
-// ------------------------------------------------------------------ state --
-
-/// Per-engine cancellation tokens for in-progress installs.
-#[derive(Default)]
-pub struct EngineInstallState {
-    tokens: Mutex<HashMap<String, CancellationToken>>,
-}
+/// How long an uninstall waits for released warm sidecars to exit.
+const UNINSTALL_WAIT: Duration = Duration::from_secs(5);
 
 // ------------------------------------------------------------ disk usage --
 
@@ -50,7 +43,10 @@ pub async fn engines_status() -> Vec<EngineStatus> {
 /// Returns disk-usage breakdown for `~/.devdy/engines`.
 #[tauri::command]
 pub async fn engines_disk_usage() -> Result<EngineDiskUsage, serde_json::Value> {
-    let usages = engines::disk_usage().map_err(|e| engine_error_json(&e))?;
+    let usages = tokio::task::spawn_blocking(engines::disk_usage)
+        .await
+        .map_err(|e| serde_json::json!({"code":"internal","message":e.to_string()}))?
+        .map_err(|e| engine_error_json(&e))?;
     let entries: Vec<EngineUsageEntry> = usages
         .iter()
         .map(|u| EngineUsageEntry {
@@ -75,51 +71,31 @@ pub async fn engines_gc(force: bool) -> Result<(), serde_json::Value> {
         .map_err(|e| engine_error_json(&e))
 }
 
-/// Starts installing the pinned version of `engine`. Progress is reported via
-/// the `engine://progress` Tauri event. Runs in a background task; returns
-/// immediately (the UI tracks progress via events, then re-calls `engines_status`).
+/// Installs the pinned version of `engine` and resolves when it is done.
+/// Joins the install already running for it (another click, the background
+/// updater) instead of starting a second one. Progress: `engine://progress`;
+/// the end, whatever the outcome: `engine://status`.
 #[tauri::command]
-pub async fn engines_install(
-    engine: Engine,
-    app: AppHandle,
-    state: State<'_, EngineInstallState>,
-) -> Result<(), serde_json::Value> {
-    let token = CancellationToken::new();
-    {
-        let mut tokens = state.tokens.lock().unwrap();
-        tokens.insert(engine.as_str().to_string(), token.clone());
-    }
-    let result = engines::install::install(engine, token, move |progress| {
-        let _ = app.emit(PROGRESS_EVENT, &progress);
-    })
-    .await;
-    {
-        let mut tokens = state.tokens.lock().unwrap();
-        tokens.remove(engine.as_str());
-    }
-    result.map(|_| ()).map_err(|e| engine_error_json(&e))
+pub async fn engines_install(engine: Engine, app: AppHandle) -> Result<(), serde_json::Value> {
+    engines::jobs::install(&app, engine)
+        .await
+        .map(|_| ())
+        .map_err(|e| engine_error_json(&e))
 }
 
-/// Cancels an in-progress install of `engine`. No-op if not installing.
+/// Cancels the running install of `engine`, whoever started it. No-op if none.
 #[tauri::command]
-pub async fn engines_cancel_install(
-    engine: Engine,
-    state: State<'_, EngineInstallState>,
-) -> Result<(), serde_json::Value> {
-    let token = {
-        let tokens = state.tokens.lock().unwrap();
-        tokens.get(engine.as_str()).cloned()
-    };
-    if let Some(t) = token {
-        t.cancel();
-    }
+pub async fn engines_cancel_install(engine: Engine) -> Result<(), serde_json::Value> {
+    engines::jobs::cancel(engine);
     Ok(())
 }
 
 /// Removes the installed version of `engine` from disk. Only valid for Codex
-/// (claude and node are required). Refuses if a live lease is held.
+/// (claude and node are required). Idle warm sidecars on it are let go first;
+/// refuses while a live lease remains (a running session) or an install / GC
+/// holds the engine lock.
 #[tauri::command]
-pub async fn engines_uninstall(engine: Engine) -> Result<(), serde_json::Value> {
+pub async fn engines_uninstall(engine: Engine, app: AppHandle) -> Result<(), serde_json::Value> {
     if engine != Engine::Codex {
         return Err(engine_error_json(&engines::EngineError::Io {
             engine,
@@ -127,20 +103,29 @@ pub async fn engines_uninstall(engine: Engine) -> Result<(), serde_json::Value> 
         }));
     }
     let root = engines::engines_root().map_err(|e| engine_error_json(&e))?;
-    let required_ver = engines::manifest::spec(engine).version.clone();
-    let ver_dir = engines::version_dir_in(&root, engine, &required_ver);
-    if ver_dir.exists() {
-        if engines::lease::is_leased(&ver_dir) {
-            return Err(engine_error_json(&engines::EngineError::Io {
-                engine,
-                reason: "engine is currently in use by a running session".to_string(),
-            }));
+    let version = engines::manifest::spec(engine).version.clone();
+    let dir = engines::version_dir_in(&root, engine, &version);
+    if crate::runs::warm::release_using(&dir) > 0 {
+        // Their drains drop the leases once the processes have exited.
+        let deadline = tokio::time::Instant::now() + UNINSTALL_WAIT;
+        while engines::lease::is_leased(&dir) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        std::fs::remove_dir_all(&ver_dir).map_err(|e| {
-            engine_error_json(&engines::EngineError::Io { engine, reason: e.to_string() })
-        })?;
     }
-    Ok(())
+    let result = tokio::task::spawn_blocking(move || {
+        engines::lease::remove_version_in(&root, engine, &version)
+    })
+    .await
+    .unwrap_or_else(|e| {
+        Err(engines::EngineError::Io {
+            engine,
+            reason: format!("uninstall task: {e}"),
+        })
+    });
+    if let Err(e) = app.emit(STATUS_EVENT, &engines::status(engine)) {
+        tracing::debug!(error = %e, "engine status event emit failed");
+    }
+    result.map(|_| ()).map_err(|e| engine_error_json(&e))
 }
 
 /// Opens `~/.devdy/engines` in Finder.

@@ -12,6 +12,7 @@
 //! (`update.rs`). Change a public signature here only in coordination.
 
 pub mod install;
+pub mod jobs;
 pub mod lease;
 pub mod manifest;
 pub mod update;
@@ -22,7 +23,9 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize, Serializer};
 
+#[allow(unused_imports)] // contract API (docs/engine-manager.md)
 pub use manifest::{manifest, EngineSpec, Manifest, Source};
+#[allow(unused_imports)] // contract API (docs/engine-manager.md)
 pub use lease::{disk_usage, gc, gc_all, EngineUsage, VersionUsage};
 
 /// The only supported platform key (manifest `platform`). Apple Silicon only.
@@ -74,6 +77,7 @@ impl Engine {
     }
 
     /// Inverse of [`Engine::as_str`].
+    #[allow(dead_code)] // contract API (docs/engine-manager.md), not called yet
     pub fn parse(s: &str) -> Option<Engine> {
         Engine::ALL.into_iter().find(|e| e.as_str() == s)
     }
@@ -155,6 +159,7 @@ pub enum EngineError {
     NoHome,
     /// Embedded manifest invalid (should be impossible in a shipped build).
     #[error("{0}")]
+    #[allow(dead_code)] // contract code `engine_manifest_invalid`
     Manifest(String),
 }
 
@@ -201,6 +206,7 @@ impl EngineError {
     /// `true` for failures of an install attempt (as opposed to "engine not
     /// ready" states). Callers outside the installer see these as `engine_broken`
     /// semantics: offer Retry / Reinstall.
+    #[allow(dead_code)] // contract API (docs/engine-manager.md), not called yet
     pub fn is_install_failure(&self) -> bool {
         matches!(
             self,
@@ -331,6 +337,8 @@ pub struct EngineLease {
     /// Absolute dirs to prepend to the engine's `PATH` (codex: `rg`). Never
     /// add node's dir to a run's `PATH` (spec §6.2).
     pub extra_path: Vec<PathBuf>,
+    /// Held for its `Drop` (releases the lease).
+    #[allow(dead_code)]
     guard: Option<Arc<dyn LeaseGuard>>,
 }
 
@@ -361,11 +369,13 @@ impl EngineLease {
     }
 
     /// `true` when this lease came from a debug override (no GC protection).
+    #[allow(dead_code)] // contract API (docs/engine-manager.md), not called yet
     pub fn is_dev_override(&self) -> bool {
         self.version == DEV_OVERRIDE_VERSION
     }
 
     /// Whether a guard is attached (false for overrides and `status` views).
+    #[allow(dead_code)] // contract API (docs/engine-manager.md), not called yet
     pub fn is_guarded(&self) -> bool {
         self.guard.is_some()
     }
@@ -401,6 +411,7 @@ pub fn version_dir_in(root: &Path, engine: Engine, version: &str) -> PathBuf {
 }
 
 /// [`version_dir_in`] under [`engines_root`].
+#[allow(dead_code)] // contract API (docs/engine-manager.md), not called yet
 pub fn version_dir(engine: Engine, version: &str) -> Result<PathBuf, EngineError> {
     Ok(version_dir_in(&engines_root()?, engine, version))
 }

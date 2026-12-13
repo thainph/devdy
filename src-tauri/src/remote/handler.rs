@@ -1611,7 +1611,11 @@ async fn handle_engines_status(ctx: &HandlerCtx, cmd: &CmdPayload) {
         .map(|e| EngineStatusWire::from(engines::status(e)))
         .collect();
 
-    let disk: Vec<EngineDiskWire> = engines::disk_usage()
+    // Walks every version tree: off the async runtime.
+    let disk: Vec<EngineDiskWire> = tokio::task::spawn_blocking(engines::disk_usage)
+        .await
+        .ok()
+        .and_then(Result::ok)
         .unwrap_or_default()
         .into_iter()
         .map(|u| EngineDiskWire {

@@ -497,7 +497,9 @@ pub async fn validate_claude_account_inner(
         .arg("--json")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        // A timed-out probe must die before `claude` (its lease) is dropped.
+        .kill_on_drop(true);
     augment_command_path(&mut cmd);
     apply_claude_config_dir(&mut cmd, Some(&account.config_dir));
 

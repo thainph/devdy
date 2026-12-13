@@ -19,11 +19,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tauri::Emitter as _;
-use tokio_util::sync::CancellationToken;
 
-use super::{
-    install, Engine, EngineError, EngineState, EngineStatus, PROGRESS_EVENT, STATUS_EVENT,
-};
+use super::{install, jobs, Engine, EngineError, EngineState, EngineStatus, STATUS_EVENT};
 
 const MAX_RETRIES: u32 = 3;
 const RETRY_BASE: Duration = Duration::from_secs(2);
@@ -45,6 +42,7 @@ pub fn startup(app: tauri::AppHandle) {
 /// Non-blocking readiness check: `Ok(())` if the pinned version is usable,
 /// the specific [`EngineError`] otherwise (`engine_installing`, `engine_missing`,
 /// `engine_outdated`, …). Never downloads.
+#[allow(dead_code)] // contract API (docs/engine-manager.md), not called yet
 pub fn ensure_ready(engine: Engine) -> Result<(), EngineError> {
     super::resolve(engine).map(|_| ())
 }
@@ -90,26 +88,18 @@ async fn install_with_retry(app: &tauri::AppHandle, engine: Engine) {
             tokio::time::sleep(delay).await;
         }
 
-        let app_clone = app.clone();
-        let cancel = CancellationToken::new();
-        let result = install::install(engine, cancel, move |progress| {
-            let _ = app_clone.emit(PROGRESS_EVENT, &progress);
-        })
-        .await;
-
-        match result {
+        // The shared job: the UI's Cancel reaches it, an Install click joins
+        // it, and it emits `engine://status` when it ends.
+        match jobs::install(app, engine).await {
             Ok(_) => {
-                emit_status(app, super::status(engine));
                 tracing::info!(%engine, attempt, "engine auto-install succeeded");
                 return;
             }
             Err(ref e) if is_retryable(e) && attempt + 1 < MAX_RETRIES => {
                 tracing::warn!(%engine, attempt, error = %e, "engine auto-install failed, retrying");
-                emit_status(app, super::status(engine));
             }
             Err(e) => {
                 tracing::error!(%engine, error = %e, "engine auto-install failed");
-                emit_status(app, super::status(engine));
                 return;
             }
         }
@@ -134,7 +124,7 @@ fn emit_status(app: &tauri::AppHandle, st: EngineStatus) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engines::{manifest, EngineStatus, InstallPhase, InstallProgress};
+    use crate::engines::{manifest, EngineStatus};
 
     fn fake_status(engine: Engine, state: EngineState, installed: Option<&str>) -> EngineStatus {
         EngineStatus {
@@ -238,11 +228,7 @@ mod tests {
 
     #[tokio::test]
     async fn retry_on_download_failure_then_success() {
-        use std::sync::atomic::AtomicU32;
-        use std::sync::Arc;
-        use std::path::PathBuf;
         use crate::engines::install::{install_in, InstallOptions, Limits};
-        use crate::engines::{engines_root_in, manifest, version_dir_in};
 
         // A local HTTP server that fails N times then serves a valid fixture.
         // We test via install_in against a temp root with a fake URL that always

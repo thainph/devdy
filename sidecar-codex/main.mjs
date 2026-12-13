@@ -25,7 +25,7 @@
 
 import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -89,11 +89,20 @@ if (!CODEX_BIN) {
   }) + '\n')
   process.exit(1)
 }
-// Dirs of the managed codex install (e.g. its `rg`) put in front of the
-// app-server's PATH, so codex finds its own tools.
+// Dirs of the managed codex install (e.g. its `rg`) put on the app-server's
+// PATH right behind Devdy's credential shim dir (sidecar-proxy, recognised by
+// its `git-credential-devdy`), so codex finds its own tools but a same-named
+// binary there can never shadow a shim. Without a shim dir on PATH they lead.
 const CODEX_EXTRA_PATH = process.env.DEVDY_CODEX_EXTRA_PATH || ''
-const withCodexExtraPath = (env) =>
-  CODEX_EXTRA_PATH ? { ...env, PATH: env.PATH ? `${CODEX_EXTRA_PATH}:${env.PATH}` : CODEX_EXTRA_PATH } : env
+const isShimDir = (dir) => dir !== '' && existsSync(join(dir, 'git-credential-devdy'))
+const withCodexExtraPath = (env) => {
+  if (!CODEX_EXTRA_PATH) return env
+  const parts = env.PATH ? env.PATH.split(':') : []
+  let at = 0
+  for (let i = 0; i < parts.length; i++) if (isShimDir(parts[i])) at = i + 1
+  parts.splice(at, 0, CODEX_EXTRA_PATH)
+  return { ...env, PATH: parts.join(':') }
+}
 const RESUME_THREAD = process.env.DEVDY_RESUME_SESSION || null
 const PERMISSION_MODE = process.env.DEVDY_PERMISSION_MODE || 'default'
 const MODEL = process.env.DEVDY_CODEX_MODEL || null
