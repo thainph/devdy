@@ -487,6 +487,9 @@ const effectiveEngine = computed(() =>
 // once a run is loaded (fetched); before that the composer isn't visible.
 const engineBannerStatus = computed(() => {
   if (!currentRunId.value) return null
+  // Node is required for every run regardless of engine.
+  const nodeSt = enginesStore.statusForEngine('node')
+  if (nodeSt && nodeSt.state !== 'ok' && nodeSt.state !== 'checking') return nodeSt
   const eng = effectiveEngine.value as EngineId
   const st = enginesStore.statusForEngine(eng)
   if (!st || st.state === 'ok' || st.state === 'checking') return null

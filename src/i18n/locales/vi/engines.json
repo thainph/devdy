@@ -59,7 +59,8 @@
         "old": "Bản cũ · {size}"
       },
       "cleanBtn": "Dọn bản cũ ({size})",
-      "noOldVersions": "Không có bản cũ để dọn"
+      "noOldVersions": "Không có bản cũ để dọn",
+      "gcNote": "Session hoạt động trong 24h qua sẽ không bị xoá."
     }
   },
   "state": {
@@ -74,8 +75,9 @@
   },
   "banner": {
     "updating": {
-      "title": "Đang cập nhật Claude Code lên {version}",
-      "desc": "Devdy vừa được cập nhật. Gửi tin nhắn được ngay khi tải xong (còn khoảng {secs} giây)."
+      "title": "Đang cập nhật {engine} lên {version}",
+      "desc": "Devdy vừa được cập nhật. Gửi tin nhắn được ngay khi tải xong.",
+      "descWithSecs": "Devdy vừa được cập nhật. Gửi tin nhắn được ngay khi tải xong (còn khoảng {secs} giây)."
     },
     "missing": {
       "title": "Chưa cài {engine}",
@@ -84,7 +86,7 @@
     },
     "error": {
       "title": "Không cài được {engine}",
-      "desc": "Không tải được từ registry.npmjs.org. Kiểm tra kết nối mạng rồi thử lại.",
+      "desc": "Không tải được engine. Kiểm tra kết nối mạng rồi thử lại.",
       "retryBtn": "Thử lại",
       "openEnginesBtn": "Mở Engines"
     },
@@ -94,9 +96,7 @@
     }
   },
   "toast": {
-    "updating": "Đang cập nhật engine",
     "updatingDesc": "{engine} {version} · {percent}%",
-    "gcDone": "Đã dọn các phiên bản engine cũ",
     "installFailed": "Không cài được {engine}",
     "updatedBackground": "{engine} đã cập nhật lên {version}"
   },

@@ -70,7 +70,9 @@ export const useEnginesStore = defineStore('engines', () => {
   const showSetup = computed(() => {
     if (setupDismissed.value) return false
     if (statuses.value.length === 0) return false
-    return !claudeReady.value || !nodeReady.value
+    const claudeMissing = claudeStatus.value?.state === 'missing' && !claudeStatus.value?.installedVersion
+    const nodeMissing = nodeStatus.value?.state === 'missing' && !nodeStatus.value?.installedVersion
+    return claudeMissing || nodeMissing
   })
 
   /** True when the app can start claude sessions (claude + node ready). */
@@ -117,8 +119,17 @@ export const useEnginesStore = defineStore('engines', () => {
         error: null,
       }
     }
-    await invoke('engines_install', { engine })
-    // Progress updates arrive via the event listener; fetchStatus after done.
+    try {
+      await invoke('engines_install', { engine })
+    } catch (e) {
+      const err = e as { code?: string; message?: string }
+      if (idx >= 0) {
+        statuses.value[idx] = { ...statuses.value[idx], state: 'error', error: err?.code ?? String(e) }
+      }
+      throw e
+    } finally {
+      await fetchStatus()
+    }
   }
 
   async function cancelInstall(engine: EngineId): Promise<void> {
@@ -127,7 +138,7 @@ export const useEnginesStore = defineStore('engines', () => {
   }
 
   async function gc(): Promise<void> {
-    await invoke('engines_gc', { force: false })
+    await invoke('engines_gc', { force: true })
     await fetchDiskUsage()
   }
 
@@ -155,27 +166,31 @@ export const useEnginesStore = defineStore('engines', () => {
     setupStep.value = 2
   }
 
+  let _unlistenFns: Array<() => void> = []
+
   /** Call once at app startup; keeps listening for progress and status events. */
   async function init() {
-    await fetchStatus()
+    if (_unlistenFns.length > 0) return
+
     // Progress updates during install (emitted by engines_install command).
-    await listen<InstallProgress>('engine://progress', (event) => {
+    const unlistenProgress = await listen<InstallProgress>('engine://progress', (event) => {
       const prog = event.payload
       const idx = statuses.value.findIndex(s => s.engine === prog.engine)
-      if (idx >= 0) {
-        statuses.value[idx] = {
-          ...statuses.value[idx],
-          state: 'installing',
-          progress: prog,
-          error: null,
-        }
+      // Don't apply progress if the engine is no longer in installing state (e.g., after cancel)
+      if (idx >= 0 && statuses.value[idx].state === 'installing') {
+        statuses.value[idx] = { ...statuses.value[idx], state: 'installing', progress: prog, error: null }
       }
     })
+
     // U9 background-update unit emits this when an engine finishes installing
     // or transitions state at startup. Re-fetch the full status on receipt.
-    await listen('engine://status', () => {
+    const unlistenStatus = await listen('engine://status', () => {
       fetchStatus().catch(() => {})
     })
+
+    _unlistenFns = [unlistenProgress, unlistenStatus]
+
+    await fetchStatus()
   }
 
   return {

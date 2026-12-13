@@ -97,6 +97,19 @@ export function isRequired(engine: EngineId): boolean {
   return engine === 'claude' || engine === 'node'
 }
 
+/**
+ * Returns an i18n key when the given engine can't run, or null if it can.
+ * Always requires node to be ready for any engine.
+ */
+export function blockReasonForEngine(
+  engine: string,
+  store: { canRunClaude: boolean; canRunCodex: boolean; nodeReady: boolean },
+): string | null {
+  if (!store.nodeReady) return 'engines.tooltip.needsEngine'
+  if (engine === 'codex') return store.canRunCodex ? null : 'engines.tooltip.needsCodex'
+  return store.canRunClaude ? null : 'engines.tooltip.needsEngine'
+}
+
 // ------------------------------------------------------------------ progress --
 
 /** Returns 0–100 percentage from an install progress, or null if unknown. */

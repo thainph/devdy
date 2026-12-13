@@ -13,6 +13,7 @@ import {
   engineDownloadSize,
   isRequired,
   progressPercent,
+  blockReasonForEngine,
 } from '../engines.ts'
 
 test('formatBytes formats zero', () => {
@@ -114,4 +115,26 @@ test('progressPercent clamps at 100', () => {
 
 test('progressPercent returns null when total is zero', () => {
   assert.equal(progressPercent(0, 0), null)
+})
+
+test('blockReasonForEngine returns null when all ready', () => {
+  const store = { canRunClaude: true, canRunCodex: true, nodeReady: true }
+  assert.equal(blockReasonForEngine('claude', store), null)
+  assert.equal(blockReasonForEngine('codex', store), null)
+})
+
+test('blockReasonForEngine returns needsEngine when node not ready', () => {
+  const store = { canRunClaude: true, canRunCodex: true, nodeReady: false }
+  assert.equal(blockReasonForEngine('claude', store), 'engines.tooltip.needsEngine')
+  assert.equal(blockReasonForEngine('codex', store), 'engines.tooltip.needsEngine')
+})
+
+test('blockReasonForEngine returns needsEngine when claude not ready', () => {
+  const store = { canRunClaude: false, canRunCodex: true, nodeReady: true }
+  assert.equal(blockReasonForEngine('claude', store), 'engines.tooltip.needsEngine')
+})
+
+test('blockReasonForEngine returns needsCodex when codex not ready', () => {
+  const store = { canRunClaude: true, canRunCodex: false, nodeReady: true }
+  assert.equal(blockReasonForEngine('codex', store), 'engines.tooltip.needsCodex')
 })

@@ -2244,6 +2244,7 @@ watch(() => settings.value.language, (v) => {
             >
               {{ t('engines.settings.disk.cleanBtn', { size: formatBytes(enginesStore.diskUsage.reclaimableBytes) }) }}
             </Button>
+            <p class="text-xs text-muted-foreground mt-1">{{ t('engines.settings.disk.gcNote') }}</p>
           </div>
 
           <p class="text-xs text-muted-foreground">{{ t('engines.settings.note') }}</p>

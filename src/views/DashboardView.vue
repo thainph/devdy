@@ -12,7 +12,9 @@ import { useToast } from '@/composables/useToast'
 import { useLiveRunsStore } from '@/stores/liveRuns'
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
 import { useBackgroundProcessesStore } from '@/stores/backgroundProcesses'
-import { useEnginesStore } from '@/stores/engines'
+import { useEnginesStore, type EngineId } from '@/stores/engines'
+import { useAppSettingsStore } from '@/stores/appSettings'
+import { triggerMenuAction } from '@/lib/appMenu'
 import { strayIds } from '@/lib/backgroundProcesses'
 import { openSessionWindow } from '@/lib/sessionWindow'
 import type { HistoryRun } from '@/lib/runHistory'
@@ -27,10 +29,13 @@ const live = useLiveRunsStore()
 const tabs = useWorkspaceTabsStore()
 const bgProcs = useBackgroundProcessesStore()
 const engines = useEnginesStore()
+const appSettings = useAppSettingsStore()
 const dash = useRuntimeDashboard()
 
 const newSessionBlockedByEngine = computed((): string | null => {
-  if (!engines.canRunClaude) return 'engines.tooltip.needsEngine'
+  const eng = (appSettings.settings?.default_engine ?? 'claude') as EngineId
+  if (eng === 'claude' && !engines.canRunClaude) return 'engines.tooltip.needsEngine'
+  if (eng === 'codex' && !engines.canRunCodex) return 'engines.tooltip.needsCodex'
   return null
 })
 
@@ -159,7 +164,7 @@ const history = ref<InstanceType<typeof HistoryList> | null>(null)
         size="xs"
         :disabled="!!newSessionBlockedByEngine"
         :title="newSessionBlockedByEngine ? t(newSessionBlockedByEngine) : undefined"
-        @click="() => { router.push({ name: 'run' }).catch(() => {}) }"
+        @click="() => triggerMenuAction('file.newSession')"
       >{{ t('dashboard.newSession') }}</Button>
     </template>
 

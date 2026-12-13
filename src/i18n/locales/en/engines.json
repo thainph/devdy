@@ -59,7 +59,8 @@
         "old": "Old versions · {size}"
       },
       "cleanBtn": "Remove old versions ({size})",
-      "noOldVersions": "No old versions to remove"
+      "noOldVersions": "No old versions to remove",
+      "gcNote": "Sessions active in the last 24 hours are preserved."
     }
   },
   "state": {
@@ -74,8 +75,9 @@
   },
   "banner": {
     "updating": {
-      "title": "Updating Claude Code to {version}",
-      "desc": "Devdy was just updated. You can send messages as soon as the download is done (about {secs} seconds left)."
+      "title": "Updating {engine} to {version}",
+      "desc": "Devdy was just updated. You can send messages as soon as the download finishes.",
+      "descWithSecs": "Devdy was just updated. You can send messages as soon as the download finishes (about {secs} seconds left)."
     },
     "missing": {
       "title": "{engine} not installed",
@@ -84,7 +86,7 @@
     },
     "error": {
       "title": "Could not install {engine}",
-      "desc": "Could not download from registry.npmjs.org. Check your internet connection and try again.",
+      "desc": "Could not download the engine. Check your internet connection and try again.",
       "retryBtn": "Retry",
       "openEnginesBtn": "Open Engines"
     },
@@ -94,9 +96,7 @@
     }
   },
   "toast": {
-    "updating": "Updating engine",
     "updatingDesc": "{engine} {version} · {percent}%",
-    "gcDone": "Old engine versions removed",
     "installFailed": "Could not install {engine}",
     "updatedBackground": "{engine} updated to {version}"
   },

@@ -50,6 +50,8 @@ import {
 import { useToast } from '@/composables/useToast'
 import { usePrReviewActions } from '@/composables/usePrReviewActions'
 import { useEnginesStore } from '@/stores/engines'
+import { useAppSettingsStore } from '@/stores/appSettings'
+import { blockReasonForEngine } from '@/lib/engines'
 import { useConfirm } from '@/composables/useConfirm'
 import { useFloatingWindow } from '@/composables/useFloatingWindow'
 import { useRunStatusEvents } from '@/composables/useRunStatusEvents'
@@ -79,7 +81,13 @@ const live = useLiveRunsStore()
 const githubAccounts = useGithubAccountsStore()
 const { toast } = useToast()
 const engines = useEnginesStore()
+const appSettings = useAppSettingsStore()
 const { confirm } = useConfirm()
+
+const reviewBlockReason = computed(() => {
+  const eng = appSettings.settings?.default_engine ?? 'claude'
+  return blockReasonForEngine(eng, engines)
+})
 
 // Shared clock for relative times + the stale badge, ticking once a minute so
 // a long-open inbox doesn't freeze at "just now". The screen now lives in its
@@ -310,12 +318,12 @@ function openProjects() {
 const { startReview, handleReview: _handleReview, handleReReview: _handleReReview } = usePrReviewActions({ openRun, runStatus })
 
 function handleReview(item: PrInboxItem) {
-  if (!engines.canRunClaude) { toast.error(t('engines.tooltip.needsEngine')); return }
+  if (reviewBlockReason.value) { toast.error(t(reviewBlockReason.value)); return }
   void _handleReview(item)
 }
 
 function handleReReview(item: PrInboxItem) {
-  if (!engines.canRunClaude) { toast.error(t('engines.tooltip.needsEngine')); return }
+  if (reviewBlockReason.value) { toast.error(t(reviewBlockReason.value)); return }
   void _handleReReview(item)
 }
 
@@ -367,7 +375,7 @@ function bulkCandidates(group: PrGroup) {
 
 async function reviewAll(group: PrGroup) {
   if (bulk.value) return
-  if (!engines.canRunClaude) { toast.error(t('engines.tooltip.needsEngine')); return }
+  if (reviewBlockReason.value) { toast.error(t(reviewBlockReason.value)); return }
   const { items, total } = bulkCandidates(group)
   if (items.length === 0) return
   const keys = items.map(prKey)

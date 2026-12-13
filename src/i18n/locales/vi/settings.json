@@ -253,13 +253,6 @@
       "suggest": "Gợi ý: nên chuyển mặc định sang {account} để cân bằng mức dùng."
     }
   },
-  "engine": {
-    "title": "Đường dẫn Engine",
-    "claudePath": "Đường dẫn binary Claude",
-    "codexPath": "Đường dẫn binary Codex",
-    "extraArgs": "Tham số bổ sung",
-    "extraArgsHint": "(áp dụng cho mọi lần chạy)"
-  },
   "ai": {
     "title": "AI & Model",
     "runDefaults": "Mặc định khi chạy",

@@ -253,13 +253,6 @@
       "suggest": "Suggestion: switch the default to {account} to balance usage."
     }
   },
-  "engine": {
-    "title": "Engine Paths",
-    "claudePath": "Claude binary path",
-    "codexPath": "Codex binary path",
-    "extraArgs": "Extra args",
-    "extraArgsHint": "(applied to all runs)"
-  },
   "ai": {
     "title": "AI & Models",
     "runDefaults": "Run defaults",

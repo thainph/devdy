@@ -31,10 +31,10 @@ const { t } = useI18n()
 const displayName = computed(() => engineDisplayName(props.engine))
 
 const variant = computed((): 'updating' | 'missing' | 'error' | 'unsupported' | null => {
+  if (props.errorCode === 'engine_unsupported_platform') return 'unsupported'
   if (props.state === 'installing' || props.state === 'outdated') return 'updating'
   if (props.state === 'missing') return 'missing'
   if (props.state === 'broken' || props.state === 'error') return 'error'
-  if (props.errorCode === 'engine_unsupported_platform') return 'unsupported'
   return null
 })
 
@@ -60,10 +60,10 @@ const progressPercent = computed(() => {
     <!-- updating -->
     <template v-if="variant === 'updating'">
       <p class="font-semibold">
-        {{ t('engines.banner.updating.title', { version: version ?? '' }) }}
+        {{ t('engines.banner.updating.title', { engine: displayName, version: version ?? '' }) }}
       </p>
       <p class="mt-0.5 text-xs text-muted-foreground">
-        {{ t('engines.banner.updating.desc', { secs: secsLeft ?? '?' }) }}
+        {{ secsLeft != null ? t('engines.banner.updating.descWithSecs', { secs: secsLeft }) : t('engines.banner.updating.desc') }}
       </p>
       <div
         v-if="progressPercent !== null"
