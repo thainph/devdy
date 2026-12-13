@@ -142,6 +142,7 @@ pub struct ParkInfo {
     /// Engine versions the parked process runs on. A clone of what its drain
     /// holds: the drain's copy is the one that outlives a release, until the
     /// process has exited.
+    #[allow(dead_code)]
     pub leases: Vec<EngineLease>,
 }
 

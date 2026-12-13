@@ -62,4 +62,29 @@ function run(env, until) {
   console.log('ok   DEVDY_CODEX_EXTRA_PATH is prepended to the app-server PATH')
 }
 
-console.log('\nall 2 passed')
+// 3. When a shim dir (containing git-credential-devdy) is on PATH, the codex
+//    extra dir is placed AFTER it, so shims always shadow same-named tools.
+{
+  const { mkdtempSync: mktmp, writeFileSync: wf, chmodSync: cs } = await import('node:fs')
+  const shimDir = mktmp(join(tmpdir(), 'devdy-shim-'))
+  wf(join(shimDir, 'git-credential-devdy'), '#!/bin/sh\nexit 0\n')
+  cs(join(shimDir, 'git-credential-devdy'), 0o755)
+  const seen2 = join(work, 'path2.txt')
+  const fake2 = join(work, 'codex2')
+  writeFileSync(fake2, `#!/bin/sh\nprintf '%s' "$PATH" > '${seen2}.tmp' && mv '${seen2}.tmp' '${seen2}'\nexit 0\n`)
+  chmodSync(fake2, 0o755)
+  await run(
+    { DEVDY_CODEX_PATH: fake2, DEVDY_CODEX_EXTRA_PATH: '/managed/codex-path', PATH: `${shimDir}:/usr/bin:/bin` },
+    () => existsSync(seen2),
+  )
+  const path2 = readFileSync(seen2, 'utf8')
+  const parts2 = path2.split(':')
+  const shimIdx = parts2.indexOf(shimDir)
+  const extraIdx = parts2.indexOf('/managed/codex-path')
+  assert.ok(shimIdx !== -1, `shim dir not found in PATH: ${path2}`)
+  assert.ok(extraIdx !== -1, `codex extra path not found in PATH: ${path2}`)
+  assert.ok(extraIdx > shimIdx, `codex-path (${extraIdx}) must follow shim dir (${shimIdx}) in PATH: ${path2}`)
+  console.log('ok   codex-path is placed after the shim dir in the app-server PATH')
+}
+
+console.log('\nall 3 passed')

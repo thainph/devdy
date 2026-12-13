@@ -83,6 +83,7 @@ impl Engine {
     }
 
     /// Debug-build override env var: `DEVDY_ENGINE_OVERRIDE_{CLAUDE,CODEX,NODE}`.
+    #[cfg(debug_assertions)]
     pub fn override_env_var(self) -> &'static str {
         match self {
             Engine::Claude => "DEVDY_ENGINE_OVERRIDE_CLAUDE",
