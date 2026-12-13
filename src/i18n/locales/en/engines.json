@@ -97,7 +97,8 @@
     "updating": "Updating engine",
     "updatingDesc": "{engine} {version} · {percent}%",
     "gcDone": "Old engine versions removed",
-    "installFailed": "Could not install {engine}"
+    "installFailed": "Could not install {engine}",
+    "updatedBackground": "{engine} updated to {version}"
   },
   "tooltip": {
     "needsEngine": "Install Claude Code first. Open Settings › Engines to install.",

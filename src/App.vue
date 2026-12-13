@@ -1039,6 +1039,27 @@ onMounted(async () => {
   void focusStore.start()
   // Initialize the Engine Manager: check status and subscribe to progress events.
   enginesStore.init().catch(() => {})
+  // B.5b: Toast when a background engine auto-update completes or fails.
+  // Track which engines we've seen in the 'installing' state; when they leave
+  // that state we know an install just finished (user-triggered or background).
+  const _bgInstalling = new Set<string>()
+  watch(
+    () => enginesStore.statuses.map((s) => ({ engine: s.engine, state: s.state, version: s.installedVersion })),
+    (statuses) => {
+      for (const s of statuses) {
+        if (s.state === 'installing') {
+          _bgInstalling.add(s.engine)
+        } else if (_bgInstalling.has(s.engine)) {
+          _bgInstalling.delete(s.engine)
+          if (s.state === 'ok') {
+            toast.success(t('engines.toast.updatedBackground', { engine: s.engine, version: s.version ?? '' }))
+          } else if (s.state === 'error' || s.state === 'broken') {
+            toast.error(t('engines.toast.installFailed', { engine: s.engine }))
+          }
+        }
+      }
+    },
+  )
   // Sidebar badge: mentions waiting for an answer (the backend polls).
   void mentionsStore.watchCache()
   // Sidebar badge: PRs waiting for your review (the backend polls).
