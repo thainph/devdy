@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import {
   CODEX_KEYWORDS,
   DEVDY_CLAUDE_APIS,
+  collectRefClosure,
   compareVersions,
   diffFieldSchema,
   diffJsonSchema,
@@ -324,4 +325,103 @@ test('DEVDY_CLAUDE_APIS has expected entries', () => {
 test('CODEX_KEYWORDS has expected entries', () => {
   const required = ['app-server', 'approval', 'deprecat', 'remove']
   for (const k of required) assert.ok(CODEX_KEYWORDS.includes(k), `${k} must be in CODEX_KEYWORDS`)
+})
+
+// --- collectRefClosure ---
+
+test('collectRefClosure: includes directly tracked types', () => {
+  const schema = {
+    $defs: {
+      Foo: { type: 'object', properties: { x: { type: 'string' } } },
+      Bar: { type: 'string' },
+    },
+  }
+  const result = collectRefClosure(schema, ['Foo'])
+  assert.ok('Foo' in result, 'tracked type Foo must be in closure')
+  assert.ok(!('Bar' in result), 'unrelated type Bar must NOT be in closure')
+})
+
+test('collectRefClosure: pulls in $ref dependencies transitively', () => {
+  const schema = {
+    $defs: {
+      Params: {
+        type: 'object',
+        properties: { policy: { $ref: '#/$defs/ApprovalPolicy' } },
+      },
+      ApprovalPolicy: { type: 'string', enum: ['on-request', 'deny', 'untrusted'] },
+      Unrelated: { type: 'boolean' },
+    },
+  }
+  const result = collectRefClosure(schema, ['Params'])
+  assert.ok('Params' in result, 'tracked type must be included')
+  assert.ok('ApprovalPolicy' in result, 'transitively referenced type must be included')
+  assert.ok(!('Unrelated' in result), 'unreferenced type must be excluded')
+})
+
+// Regression: without collectRefClosure, this case was silently ignored because
+// ApprovalPolicy was absent from oldMerged/newMerged, making resolveRef return
+// the raw $ref object whose enum was never diffed.
+test('diffJsonSchema: detects enum removal in a secondary ($ref) type', () => {
+  const makeSchemaWithRef = (enumValues) => ({
+    $defs: {
+      Params: {
+        type: 'object',
+        properties: { policy: { $ref: '#/$defs/ApprovalPolicy' } },
+      },
+      ApprovalPolicy: { type: 'string', enum: enumValues },
+    },
+  })
+  const old = makeSchemaWithRef(['on-request', 'deny', 'untrusted'])
+  const nw  = makeSchemaWithRef(['on-request', 'untrusted'])  // 'deny' removed
+
+  // Build closure the same way analyzeCodexBinaries does after the fix.
+  const oldClosure = collectRefClosure(old, ['Params'])
+  const newClosure = collectRefClosure(nw,  ['Params'])
+  const result = diffJsonSchema({ $defs: oldClosure }, { $defs: newClosure }, ['Params'])
+
+  assert.ok(result.Params, 'Params should have diff')
+  const all = [...(result.Params.changedFields ?? []), ...(result.Params.removedFields ?? [])]
+  assert.ok(all.some(c => c.includes('deny')), `expected "deny" removal in diff: ${JSON.stringify(all)}`)
+})
+
+// --- diffFieldSchema: recursive schema (cycle detection) ---
+
+test('diffFieldSchema: does not stack-overflow on self-referential schema', () => {
+  const recursiveSchema = {
+    $defs: {
+      Node: {
+        type: 'object',
+        properties: {
+          value: { type: 'string' },
+          children: { type: 'array', items: { $ref: '#/$defs/Node' } },
+        },
+      },
+    },
+  }
+  // Should not throw RangeError; identical schemas must produce no diff.
+  assert.doesNotThrow(() => {
+    const result = diffJsonSchema(recursiveSchema, recursiveSchema, ['Node'])
+    assert.deepEqual(result, {}, `identical recursive schemas must have no diff: ${JSON.stringify(result)}`)
+  }, 'RangeError')
+})
+
+test('diffFieldSchema: detects property change in recursive schema without overflow', () => {
+  const makeRecursive = (valueType) => ({
+    $defs: {
+      Node: {
+        type: 'object',
+        properties: {
+          value: { type: valueType },
+          children: { type: 'array', items: { $ref: '#/$defs/Node' } },
+        },
+      },
+    },
+  })
+  const old = makeRecursive('string')
+  const nw  = makeRecursive('number')
+  assert.doesNotThrow(() => {
+    const result = diffJsonSchema(old, nw, ['Node'])
+    assert.ok(result.Node, 'Node should have diff')
+    assert.ok(result.Node.changedFields.some(c => c.includes('value')), `value type change must be reported: ${JSON.stringify(result.Node.changedFields)}`)
+  }, 'RangeError')
 })
