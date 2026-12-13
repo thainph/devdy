@@ -102,5 +102,10 @@
   "tooltip": {
     "needsEngine": "Cần cài Claude Code trước khi chạy session. Mở Settings › Engines để cài.",
     "needsCodex": "Cần cài Codex trước khi chạy session bằng engine Codex. Mở Settings › Engines để cài."
+  },
+  "remote": {
+    "inUse": "{size} đang dùng",
+    "old": "{size} cũ",
+    "desktopOnly": "Cài, cài lại và dọn bản cũ chỉ làm được trong ứng dụng Devdy trên máy tính."
   }
 }
