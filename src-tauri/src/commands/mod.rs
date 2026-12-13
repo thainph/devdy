@@ -1,4 +1,5 @@
 pub mod agents_block;
+pub mod engines;
 pub mod app_menu;
 pub mod autostart;
 pub mod aws_accounts;

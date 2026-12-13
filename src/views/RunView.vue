@@ -57,6 +57,9 @@ import { findRepoBySlug, parseIssueOrPrUrl, repoSlug } from '@/lib/issueRefUrl'
 import type { RunHistoryRowView } from '@/components/run/types'
 import BudgetBadge from '@/components/BudgetBadge.vue'
 import RunAttentionBanner from '@/components/RunAttentionBanner.vue'
+import EngineBanner from '@/components/run/EngineBanner.vue'
+import { useEnginesStore } from '@/stores/engines'
+import type { EngineId } from '@/stores/engines'
 import { mergeContextModel, selectContextModel } from '@/lib/contextLimits'
 import { settingsModelForEngine } from '@/lib/runSettings'
 import {
@@ -144,6 +147,7 @@ const awsStore = useAwsAccountsStore()
 const azureStore = useAzureAccountsStore()
 const claudeStore = useClaudeAccountsStore()
 const appSettings = useAppSettingsStore()
+const enginesStore = useEnginesStore()
 const modelCatalog = useModelCatalogStore()
 const uiLayout = useUILayoutStore()
 // RunView can sit in the left half of a split, so it adapts to its OWN width (not
@@ -478,6 +482,16 @@ const linkedIssueInput = ref('')
 const effectiveEngine = computed(() =>
   currentRun.value?.engine || appSettings.settings?.default_engine || 'claude',
 )
+
+// Engine banner: show when the run's engine is not ready. Only meaningful
+// once a run is loaded (fetched); before that the composer isn't visible.
+const engineBannerStatus = computed(() => {
+  if (!currentRunId.value) return null
+  const eng = effectiveEngine.value as EngineId
+  const st = enginesStore.statusForEngine(eng)
+  if (!st || st.state === 'ok' || st.state === 'checking') return null
+  return st
+})
 // Model pinned on the current run (null = follow Settings).
 const pinnedModel = computed(() => currentRun.value?.model_pin ?? null)
 const runSettingsOpen = ref(false)
@@ -2349,6 +2363,14 @@ async function handleNewSession() {
   await createSessionWithEngine()
 }
 
+/** Returns a reason key when the required engine for a new session is not ready. */
+const newSessionBlockedByEngine = computed((): string | null => {
+  const eng = (appSettings.settings?.default_engine ?? 'claude') as EngineId
+  if (eng === 'claude' && !enginesStore.canRunClaude) return 'engines.tooltip.needsEngine'
+  if (eng === 'codex' && !enginesStore.canRunCodex) return 'engines.tooltip.needsCodex'
+  return null
+})
+
 // Launch a fetched run (fresh session, issue/PR or engine handoff) as a
 // conductor with `goal` as its first message — the only first-run path, since
 // every session is a conductor. It then streams here like any session; the
@@ -2670,6 +2692,8 @@ const composerVisible = computed(() => !!currentRunId.value)
 // sending a follow-up / resuming does.
 const primaryDisabled = computed(() => {
   if (sendingFollowUp.value) return true
+  // Block Send when the run's engine is not ready (installing / missing / error).
+  if (engineBannerStatus.value) return true
   // A fresh session launches as a conductor, which needs a goal to start.
   if (currentStatus.value === 'fetched' && currentRun.value?.run_type === 'session') {
     return !followUpInput.value.trim() && !pendingImages.value.length && !pendingFiles.value.length
@@ -3897,7 +3921,7 @@ function handleRefInput(val: string) {
               :title="t('run.history')"
               :count="displayRuns.length"
               :new-label="creatingSession ? t('run.creating') : t('run.newSession')"
-              :new-disabled="creatingSession"
+              :new-disabled="creatingSession || !!newSessionBlockedByEngine"
               :new-item-label="t('run.newSession')"
               :new-kbd="IS_MAC ? '⌘N' : 'Ctrl+N'"
               :closable="bodyNarrow"
@@ -4031,7 +4055,7 @@ function handleRefInput(val: string) {
             <p class="text-xs text-subtle-foreground leading-relaxed mb-4">
               {{ t('run.createNewSessionHint') }}
             </p>
-            <Button :disabled="creatingSession" @click="handleNewSession">
+            <Button :disabled="creatingSession || !!newSessionBlockedByEngine" @click="handleNewSession" :title="newSessionBlockedByEngine ? t(newSessionBlockedByEngine) : undefined">
               <Plus class="h-3.5 w-3.5" :stroke-width="2" />
               {{ creatingSession ? t('run.creating') : t('run.newSession') }}
             </Button>
@@ -4271,6 +4295,17 @@ function handleRefInput(val: string) {
           @primary="handlePrimaryAction"
         >
           <template #banner>
+            <EngineBanner
+              v-if="engineBannerStatus"
+              :engine="effectiveEngine as EngineId"
+              :state="engineBannerStatus.state"
+              :version="engineBannerStatus.requiredVersion"
+              :progress="engineBannerStatus.progress"
+              :error-code="engineBannerStatus.error"
+              @install="enginesStore.install($event)"
+              @retry="enginesStore.install($event)"
+              @open-engines="$router.push('/settings?section=engine')"
+            />
             <RunAttentionBanner
               v-if="currentStatus === 'running' && session?.attention.length"
               :notices="session.attention"
