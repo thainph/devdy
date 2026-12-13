@@ -179,10 +179,13 @@ fn tool_result_ok(value: Value) -> Value {
 }
 
 /// Wrap a tool-level failure as an MCP `{ isError: true }` result (not a JSON-RPC
-/// error) so the model can read and react to it.
+/// error) so the model can read and react to it. An engine failure (managed
+/// claude / codex / node missing, installing…) keeps its structure:
+/// `{ "error": { code, engine, message } }`.
 fn tool_result_err(msg: &str) -> Value {
+    let error = crate::runs::sidecar::parse_engine_error(msg).unwrap_or_else(|| json!(msg));
     json!({
-        "content": [{ "type": "text", "text": json!({ "error": msg }).to_string() }],
+        "content": [{ "type": "text", "text": json!({ "error": error }).to_string() }],
         "isError": true,
     })
 }
@@ -434,4 +437,26 @@ fn tool_specs() -> Value {
             }
         }
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_failures_keep_their_code() {
+        let err = crate::runs::sidecar::engine_error(crate::engines::EngineError::Missing {
+            engine: crate::engines::Engine::Codex,
+            version: "0.177.4".into(),
+        });
+        let v = tool_result_err(&err);
+        assert_eq!(v["isError"], true);
+        let body: Value = serde_json::from_str(v["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["error"]["code"], "engine_missing");
+        assert_eq!(body["error"]["engine"], "codex");
+
+        let plain = tool_result_err("worker cap reached");
+        let body: Value = serde_json::from_str(plain["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["error"], "worker cap reached");
+    }
 }

@@ -1,5 +1,6 @@
 use crate::db::Db;
-use crate::runs::sidecar::{apply_claude_config_dir, augment_command_path};
+use crate::engines::{Engine, EngineLease};
+use crate::runs::sidecar::{apply_claude_config_dir, augment_command_path, resolve_engine};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::Row;
@@ -86,28 +87,13 @@ fn account_config_dir(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
     Ok(claude_accounts_root(app)?.join(id))
 }
 
-fn claude_path_from_rows(rows: &[sqlx::sqlite::SqliteRow]) -> String {
-    rows.iter()
-        .find_map(|row| {
-            let key: String = row.get("key");
-            if key == "claude_path" {
-                let value: String = row.get("value");
-                Some(value)
-            } else {
-                None
-            }
-        })
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "claude".to_string())
-}
-
-async fn load_claude_path(db: &Db) -> Result<String, String> {
-    let rows = sqlx::query("SELECT key, value FROM settings")
-        .fetch_all(db)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(claude_path_from_rows(&rows))
+/// `claude <args>` on the managed binary — the same one runs use — with the
+/// auto updater off (the version is pinned by the app). Keep the lease until
+/// the process has exited.
+fn claude_command(claude: &EngineLease) -> Command {
+    let mut cmd = Command::new(&claude.bin);
+    cmd.env("DISABLE_AUTOUPDATER", "1");
+    cmd
 }
 
 async fn fetch_account(db: &Db, id: &str) -> Result<ClaudeAccount, String> {
@@ -383,7 +369,8 @@ pub async fn login_claude_account(
     crate::runs::warm::release_all();
     let account = fetch_account(db.inner(), &id).await?;
     std::fs::create_dir_all(&account.config_dir).map_err(|e| e.to_string())?;
-    let claude_bin = load_claude_path(db.inner()).await?;
+    // Held until the login process is done (function scope).
+    let claude = resolve_engine(Engine::Claude)?;
 
     let session = Arc::new(LoginSession {
         stdin: Mutex::new(None),
@@ -398,7 +385,7 @@ pub async fn login_claude_account(
     }
     let _guard = LoginSessionGuard(id.clone());
 
-    let mut cmd = Command::new(&claude_bin);
+    let mut cmd = claude_command(&claude);
     cmd.arg("auth")
         .arg("login")
         .arg("--claudeai")
@@ -502,9 +489,9 @@ pub async fn validate_claude_account_inner(
 ) -> Result<ClaudeValidation, String> {
     let account = fetch_account(db, id).await?;
     std::fs::create_dir_all(&account.config_dir).map_err(|e| e.to_string())?;
-    let claude_bin = load_claude_path(db).await?;
+    let claude = resolve_engine(Engine::Claude)?;
 
-    let mut cmd = Command::new(&claude_bin);
+    let mut cmd = claude_command(&claude);
     cmd.arg("auth")
         .arg("status")
         .arg("--json")

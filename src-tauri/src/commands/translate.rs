@@ -33,8 +33,7 @@
 
 use crate::db::Db;
 use crate::runs::sidecar::{
-    apply_claude_config_dir, augment_command_path, detach_sidecar_process_group,
-    kill_process_group, resolve_codex_sidecar, resolve_sidecar,
+    apply_claude_config_dir, detach_sidecar_process_group, kill_process_group, resolve_sidecar,
 };
 use serde_json::Value;
 use sqlx::Row;
@@ -113,7 +112,7 @@ struct TurnRouting {
 struct WarmSidecar {
     child: tokio::process::Child,
     stdin: ChildStdin,
-    /// engine/model/binary fingerprint — a change forces a respawn.
+    /// engine/model/account fingerprint — a change forces a respawn.
     signature: String,
     is_codex: bool,
     /// Whether the claude query session has been started (first prompt sent).
@@ -129,6 +128,8 @@ struct WarmSidecar {
     alive: Arc<AtomicBool>,
     /// Background-process registration; dropped with the sidecar.
     _proc: Option<crate::procs::ProcGuard>,
+    /// Managed node + engine versions the sidecar runs on; dropped with it.
+    _leases: Vec<crate::engines::EngineLease>,
 }
 
 /// Holds the single warm translation sidecar (if any) and hands out turn ids.
@@ -358,11 +359,9 @@ impl TranslateState {
 
 /// Settings needed to spawn / drive the translation sidecar.
 struct TranslateSettings {
-    node_path: String,
+    /// Debug builds only (see `resolve_sidecar`): custom sidecar scripts.
     sidecar_path: String,
     codex_sidecar_path: String,
-    claude_path: String,
-    codex_path: String,
     engine: String,
     model: String,
     style: String,
@@ -377,11 +376,8 @@ async fn load_settings(db: &Db) -> Result<TranslateSettings, String> {
         .await
         .map_err(|e| e.to_string())?;
     let mut s = TranslateSettings {
-        node_path: "node".to_string(),
         sidecar_path: String::new(),
         codex_sidecar_path: String::new(),
-        claude_path: String::new(),
-        codex_path: String::new(),
         engine: "claude".to_string(),
         model: String::new(),
         style: "natural".to_string(),
@@ -392,11 +388,8 @@ async fn load_settings(db: &Db) -> Result<TranslateSettings, String> {
         let key: String = row.get("key");
         let value: String = row.get("value");
         match key.as_str() {
-            "node_path" => s.node_path = value,
             "sidecar_path" => s.sidecar_path = value,
             "codex_sidecar_path" => s.codex_sidecar_path = value,
-            "claude_path" => s.claude_path = value,
-            "codex_path" => s.codex_path = value,
             "translate_engine" if !value.trim().is_empty() => s.engine = value,
             "translate_model" => s.model = value,
             "translate_style" if !value.trim().is_empty() => s.style = value,
@@ -413,11 +406,9 @@ async fn load_settings(db: &Db) -> Result<TranslateSettings, String> {
 /// Fingerprint of the settings that pin a warm session — a change respawns it.
 fn signature(s: &TranslateSettings) -> String {
     format!(
-        "{}|{}|{}|{}|{}",
+        "{}|{}|{}",
         s.engine.trim().to_lowercase(),
         s.model.trim(),
-        s.claude_path.trim(),
-        s.codex_path.trim(),
         s.claude_config_dir.as_deref().unwrap_or("")
     )
 }
@@ -535,19 +526,17 @@ async fn spawn_warm(
     emit_events: bool,
     proc_kind: crate::procs::ProcKind,
 ) -> Result<WarmSidecar, String> {
-    let (node_bin, sidecar_script) = if is_codex {
-        resolve_codex_sidecar(app, &s.node_path, &s.codex_sidecar_path)?
+    use crate::engines::Engine;
+    let launch = if is_codex {
+        resolve_sidecar(app, Engine::Codex, &s.codex_sidecar_path)?
     } else {
-        resolve_sidecar(app, &s.node_path, &s.sidecar_path)?
+        resolve_sidecar(app, Engine::Claude, &s.sidecar_path)?
     };
+    let node_bin = launch.node_bin();
     let cwd = std::env::temp_dir();
-    let mut cmd = tokio::process::Command::new(&node_bin);
-    cmd.current_dir(&cwd).arg(&sidecar_script);
-    augment_command_path(&mut cmd);
+    let mut cmd = launch.command();
+    cmd.current_dir(&cwd);
     if is_codex {
-        if s.codex_path != "codex" && !s.codex_path.trim().is_empty() {
-            cmd.env("DEVDY_CODEX_PATH", &s.codex_path);
-        }
         // Tool-less like the claude session (see `session_options`): read-only
         // sandbox, no exec/MCP, every approval declined.
         cmd.env("DEVDY_CODEX_NO_TOOLS", "1");
@@ -555,8 +544,6 @@ async fn spawn_warm(
         if !s.model.trim().is_empty() {
             cmd.env("DEVDY_CODEX_MODEL", s.model.trim());
         }
-    } else if s.claude_path != "claude" && !s.claude_path.trim().is_empty() {
-        cmd.env("DEVDY_CLAUDE_PATH", &s.claude_path);
     }
     if !is_codex {
         apply_claude_config_dir(&mut cmd, s.claude_config_dir.as_deref());
@@ -598,6 +585,7 @@ async fn spawn_warm(
         routing,
         alive,
         _proc: proc_guard,
+        _leases: launch.leases(),
     })
 }
 
@@ -1362,6 +1350,7 @@ mod tests {
             routing,
             alive,
             _proc: None,
+            _leases: Vec::new(),
         };
         (w, rxs)
     }

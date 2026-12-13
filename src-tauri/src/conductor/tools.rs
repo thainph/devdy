@@ -664,6 +664,8 @@ async fn session_spawn(
         crate::focus::start_todo_for_run(&state.app, &db, &todo.id, &worker_id).await;
     }
 
+    // A managed engine that can't be resolved fails here with the serialized
+    // `{ code, engine, message }`, which the MCP layer passes on as structure.
     if let Err(e) = start_run_inner(state.app.clone(), db.clone(), registry(state), payload).await {
         // start_run_inner may already have marked it running: it never will be,
         // and a "running" row would hold the cap slot and block the worktree's removal.
@@ -978,6 +980,7 @@ async fn session_send(
         if count_running_workers(&db, conductor_run_id).await? >= max_workers {
             return Err(cap_reached(max_workers));
         }
+        // Engine failures come back as `{ code, engine, message }` (see spawn).
         crate::commands::runs::resume_run_with(
             state.app.clone(),
             state.app.state::<Db>(),
