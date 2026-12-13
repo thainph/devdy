@@ -999,7 +999,7 @@ mod switch_default_tests {
 
         let (tx, mut rx) = mpsc::unbounded_channel();
         let run_id = format!("switch-default-{}", uuid::Uuid::new_v4());
-        warm::park(&run_id, ParkInfo { key: WarmKey::new(), session_id: Some("s".into()), pgid: None, ctl: tx });
+        warm::park(&run_id, ParkInfo { key: WarmKey::new(), session_id: Some("s".into()), pgid: None, ctl: tx, leases: Vec::new() });
 
         super::switch_default_claude_account(&db, "a2").await.unwrap();
         assert!(matches!(rx.try_recv(), Ok(Ctl::Release(None))), "the warm process is released");
