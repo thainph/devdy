@@ -1,0 +1,303 @@
+name: engines-upstream
+run-name: engines upstream ${{ github.event_name == 'schedule' && '(weekly)' || '(manual)' }}
+
+# Weekly check for new claude SDK, codex, and node versions.
+# Opens (or updates) one PR per engine when a newer stable version is found.
+# Tests that do not require a logged-in CLI are run in every job, because PRs
+# created by a bot token do not trigger ci.yml.
+#
+# Secret required: ENGINES_BOT_TOKEN — a fine-grained PAT or GitHub App token
+# with Contents (read + write) and Pull requests (read + write) permissions.
+
+on:
+  schedule:
+    - cron: '0 2 * * 1'   # Monday 02:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engines-upstream
+  cancel-in-progress: false
+
+jobs:
+
+  # ------------------------------------------------------------------ claude --
+  bump-claude:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: sidecar/package-lock.json
+
+      - name: Install sidecar dependencies
+        working-directory: sidecar
+        run: npm ci --omit=optional
+
+      - name: Run offline script tests
+        run: node --test scripts/engines-upstream.test.mjs
+
+      - name: Run mocked sidecar test
+        working-directory: sidecar
+        run: node test-mocked.mjs
+
+      - name: Check claude upstream version
+        id: check
+        run: |
+          node scripts/engines-upstream.mjs --engine claude --summary /tmp/summary-claude.json
+          if [ -f /tmp/summary-claude.json ]; then
+            {
+              echo "has_update=$(jq -r .hasUpdate /tmp/summary-claude.json)"
+              echo "latest=$(jq -r '.latest // empty' /tmp/summary-claude.json)"
+              echo "current=$(jq -r '.current // empty' /tmp/summary-claude.json)"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "has_update=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Apply update and generate report
+        if: steps.check.outputs.has_update == 'true'
+        run: |
+          mkdir -p /tmp/artifact-claude
+          node scripts/engines-upstream.mjs \
+            --engine claude \
+            --apply \
+            --report /tmp/report-claude.md \
+            --artifact-dir /tmp/artifact-claude
+
+      - name: Commit and push branch
+        if: steps.check.outputs.has_update == 'true'
+        env:
+          ENGINES_BOT_TOKEN: ${{ secrets.ENGINES_BOT_TOKEN }}
+          LATEST: ${{ steps.check.outputs.latest }}
+          CURRENT: ${{ steps.check.outputs.current }}
+          REPO: ${{ github.repository }}
+        run: |
+          git config user.name "devdy-engines-bot"
+          git config user.email "devdy-engines-bot@users.noreply.github.com"
+          git remote set-url origin "https://x-access-token:${ENGINES_BOT_TOKEN}@github.com/${REPO}.git"
+          git checkout -B engines/bump-claude
+          git add sidecar/package.json sidecar/package-lock.json src-tauri/engines.json
+          git diff --cached --quiet && { echo "Nothing to commit"; exit 0; }
+          git commit -m "bump: claude sdk ${CURRENT} to ${LATEST}"
+          git push --force origin engines/bump-claude
+
+      - name: Create or update PR
+        if: steps.check.outputs.has_update == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.ENGINES_BOT_TOKEN }}
+          LATEST: ${{ steps.check.outputs.latest }}
+          CURRENT: ${{ steps.check.outputs.current }}
+        run: |
+          TITLE="bump: claude sdk ${CURRENT} → ${LATEST}"
+          EXISTING=$(gh pr list --head engines/bump-claude --json number --jq '.[0].number // ""')
+          if [ -n "$EXISTING" ]; then
+            gh pr edit "$EXISTING" --title "$TITLE" --body-file /tmp/report-claude.md
+          else
+            gh pr create \
+              --head engines/bump-claude \
+              --base main \
+              --title "$TITLE" \
+              --body-file /tmp/report-claude.md
+          fi
+
+      - name: Upload artifact
+        if: steps.check.outputs.has_update == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: claude-${{ steps.check.outputs.latest }}
+          path: /tmp/artifact-claude/
+          retention-days: 30
+
+  # ------------------------------------------------------------------ codex ---
+  bump-codex:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: sidecar/package-lock.json
+
+      - name: Install sidecar dependencies
+        working-directory: sidecar
+        run: npm ci --omit=optional
+
+      - name: Run offline script tests
+        run: node --test scripts/engines-upstream.test.mjs
+
+      - name: Run mocked sidecar test
+        working-directory: sidecar
+        run: node test-mocked.mjs
+
+      - name: Run codex fixture tests
+        run: |
+          set -euo pipefail
+          run() { echo "::group::sidecar-codex/$1"; (cd sidecar-codex && node "$1"); echo "::endgroup::"; }
+          for t in always-allow deny exit-signal framing-seed keychain-rules mcp-permission-key \
+                   no-tools-fail-closed no-tools stdin-eof-midturn; do
+            run "test-$t.mjs"
+          done
+
+      - name: Check codex upstream version
+        id: check
+        run: |
+          node scripts/engines-upstream.mjs --engine codex --summary /tmp/summary-codex.json
+          if [ -f /tmp/summary-codex.json ]; then
+            {
+              echo "has_update=$(jq -r .hasUpdate /tmp/summary-codex.json)"
+              echo "latest=$(jq -r '.latest // empty' /tmp/summary-codex.json)"
+              echo "current=$(jq -r '.current // empty' /tmp/summary-codex.json)"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "has_update=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Apply update and generate report
+        if: steps.check.outputs.has_update == 'true'
+        run: |
+          mkdir -p /tmp/artifact-codex
+          node scripts/engines-upstream.mjs \
+            --engine codex \
+            --apply \
+            --report /tmp/report-codex.md \
+            --artifact-dir /tmp/artifact-codex
+
+      - name: Commit and push branch
+        if: steps.check.outputs.has_update == 'true'
+        env:
+          ENGINES_BOT_TOKEN: ${{ secrets.ENGINES_BOT_TOKEN }}
+          LATEST: ${{ steps.check.outputs.latest }}
+          CURRENT: ${{ steps.check.outputs.current }}
+          REPO: ${{ github.repository }}
+        run: |
+          git config user.name "devdy-engines-bot"
+          git config user.email "devdy-engines-bot@users.noreply.github.com"
+          git remote set-url origin "https://x-access-token:${ENGINES_BOT_TOKEN}@github.com/${REPO}.git"
+          git checkout -B engines/bump-codex
+          git add src-tauri/engines.json
+          git diff --cached --quiet && { echo "Nothing to commit"; exit 0; }
+          git commit -m "bump: codex ${CURRENT} to ${LATEST}"
+          git push --force origin engines/bump-codex
+
+      - name: Create or update PR
+        if: steps.check.outputs.has_update == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.ENGINES_BOT_TOKEN }}
+          LATEST: ${{ steps.check.outputs.latest }}
+          CURRENT: ${{ steps.check.outputs.current }}
+        run: |
+          TITLE="bump: codex ${CURRENT} → ${LATEST}"
+          EXISTING=$(gh pr list --head engines/bump-codex --json number --jq '.[0].number // ""')
+          if [ -n "$EXISTING" ]; then
+            gh pr edit "$EXISTING" --title "$TITLE" --body-file /tmp/report-codex.md
+          else
+            gh pr create \
+              --head engines/bump-codex \
+              --base main \
+              --title "$TITLE" \
+              --body-file /tmp/report-codex.md
+          fi
+
+      - name: Upload artifact
+        if: steps.check.outputs.has_update == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: codex-${{ steps.check.outputs.latest }}
+          path: /tmp/artifact-codex/
+          retention-days: 30
+
+  # ------------------------------------------------------------------- node ---
+  bump-node:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Run offline script tests
+        run: node --test scripts/engines-upstream.test.mjs
+
+      - name: Check node upstream version
+        id: check
+        run: |
+          node scripts/engines-upstream.mjs --engine node --summary /tmp/summary-node.json
+          if [ -f /tmp/summary-node.json ]; then
+            {
+              echo "has_update=$(jq -r .hasUpdate /tmp/summary-node.json)"
+              echo "latest=$(jq -r '.latest // empty' /tmp/summary-node.json)"
+              echo "current=$(jq -r '.current // empty' /tmp/summary-node.json)"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "has_update=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Apply update and generate report
+        if: steps.check.outputs.has_update == 'true'
+        run: |
+          mkdir -p /tmp/artifact-node
+          node scripts/engines-upstream.mjs \
+            --engine node \
+            --apply \
+            --report /tmp/report-node.md \
+            --artifact-dir /tmp/artifact-node
+
+      - name: Commit and push branch
+        if: steps.check.outputs.has_update == 'true'
+        env:
+          ENGINES_BOT_TOKEN: ${{ secrets.ENGINES_BOT_TOKEN }}
+          LATEST: ${{ steps.check.outputs.latest }}
+          CURRENT: ${{ steps.check.outputs.current }}
+          REPO: ${{ github.repository }}
+        run: |
+          git config user.name "devdy-engines-bot"
+          git config user.email "devdy-engines-bot@users.noreply.github.com"
+          git remote set-url origin "https://x-access-token:${ENGINES_BOT_TOKEN}@github.com/${REPO}.git"
+          git checkout -B engines/bump-node
+          git add src-tauri/engines.json
+          git diff --cached --quiet && { echo "Nothing to commit"; exit 0; }
+          git commit -m "bump: node ${CURRENT} to ${LATEST}"
+          git push --force origin engines/bump-node
+
+      - name: Create or update PR
+        if: steps.check.outputs.has_update == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.ENGINES_BOT_TOKEN }}
+          LATEST: ${{ steps.check.outputs.latest }}
+          CURRENT: ${{ steps.check.outputs.current }}
+        run: |
+          TITLE="bump: node ${CURRENT} → ${LATEST}"
+          EXISTING=$(gh pr list --head engines/bump-node --json number --jq '.[0].number // ""')
+          if [ -n "$EXISTING" ]; then
+            gh pr edit "$EXISTING" --title "$TITLE" --body-file /tmp/report-node.md
+          else
+            gh pr create \
+              --head engines/bump-node \
+              --base main \
+              --title "$TITLE" \
+              --body-file /tmp/report-node.md
+          fi
