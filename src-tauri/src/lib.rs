@@ -160,7 +160,7 @@ use commands::vps_servers::{
 };
 use commands::engines::{
     engines_cancel_install, engines_disk_usage, engines_gc, engines_install,
-    engines_open_dir, engines_status, engines_uninstall, EngineInstallState,
+    engines_open_dir, engines_status, engines_uninstall,
 };
 use commands::models::{get_model_caches, refresh_codex_models, validate_claude_models};
 use commands::translate::{cancel_translate, prewarm_translate, translate_text, TranslateState};
@@ -215,7 +215,6 @@ pub fn run() {
         // The menu itself is installed by the frontend (see `set_app_menu`), so
         // its labels follow the app language; this only routes clicks back.
         .on_menu_event(commands::app_menu::on_menu_event)
-        .manage(EngineInstallState::default())
         .manage(commands::file_preview::range::LargeFileCache::default())
         .manage(preview_server::PreviewServer::default())
         .manage(commands::app_menu::AppMenuState::default())
