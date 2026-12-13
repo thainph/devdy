@@ -10,6 +10,7 @@
 //                                     [--artifact-dir <dir>]
 //                                     [--manifest <path>]
 import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -157,10 +158,74 @@ export function findSchemaDefinition(schema, name) {
   return null
 }
 
+/** Resolve a $ref against its root schema (one level only). */
+function resolveRef(def, root) {
+  if (!def || typeof def !== 'object' || !def.$ref || !root) return def
+  const name = def.$ref.replace(/^#\/\$defs\/|^#\/definitions\//, '')
+  return findSchemaDefinition(root, name) ?? def
+}
+
+/**
+ * Recursively diff two field schemas and return an array of human-readable
+ * change strings. Checks: enum value removal, type change, const change,
+ * nested anyOf/oneOf variants (by content fingerprint), nested properties,
+ * and array items. $refs are followed one level using the root schemas.
+ */
+export function diffFieldSchema(oldDef, newDef, path, oldRoot, newRoot) {
+  if (!oldDef || !newDef) return []
+  const od = resolveRef(oldDef, oldRoot)
+  const nd = resolveRef(newDef, newRoot)
+  if (!od || !nd) return []
+  const changes = []
+
+  // type change
+  if (od.type !== undefined && nd.type !== undefined && od.type !== nd.type)
+    changes.push(`${path}: type '${od.type}' → '${nd.type}'`)
+
+  // const change
+  if (od.const !== undefined && nd.const !== undefined && JSON.stringify(od.const) !== JSON.stringify(nd.const))
+    changes.push(`${path}: const changed`)
+
+  // enum: report removed values
+  if (Array.isArray(od.enum)) {
+    const newSet = new Set(Array.isArray(nd.enum) ? nd.enum.map(String) : [])
+    for (const v of od.enum) {
+      if (!newSet.has(String(v))) changes.push(`${path}: enum value removed: '${v}'`)
+    }
+  }
+
+  // anyOf / oneOf — compare by content fingerprint, ignore index
+  for (const key of ['anyOf', 'oneOf']) {
+    const ov = od[key] ?? []
+    const nv = nd[key] ?? []
+    if (!ov.length && !nv.length) continue
+    const nfps = new Set(nv.map(fingerprint))
+    for (const v of ov) {
+      if (!nfps.has(fingerprint(v)))
+        changes.push(`${path} [${key} variant removed]: ${JSON.stringify(v).slice(0, 80)}`)
+    }
+  }
+
+  // recursive properties
+  const op = getProps(od)
+  const np = getProps(nd)
+  for (const f of Object.keys(op)) {
+    if (f in np) changes.push(...diffFieldSchema(op[f], np[f], `${path}.${f}`, oldRoot, newRoot))
+  }
+
+  // array items
+  if (od.items && nd.items)
+    changes.push(...diffFieldSchema(od.items, nd.items, `${path}[items]`, oldRoot, newRoot))
+
+  return changes
+}
+
 /**
  * Diff two JSON schema objects for the given type names.
  * Ignores position shifts inside anyOf / oneOf (matches variants by content).
- * Returns { [type]: { removedFields, newRequiredFields, newOptionalFields } }.
+ * Performs recursive field-schema comparison: enum removal, type/const changes,
+ * nested anyOf/oneOf, nested properties, array items, $ref resolution.
+ * Returns { [type]: { removedFields, newRequiredFields, newOptionalFields, changedFields } }.
  * Only types with actual changes are included.
  */
 export function diffJsonSchema(oldSchema, newSchema, typeNames) {
@@ -169,8 +234,8 @@ export function diffJsonSchema(oldSchema, newSchema, typeNames) {
     const od = findSchemaDefinition(oldSchema, name)
     const nd = findSchemaDefinition(newSchema, name)
     if (!od && !nd) continue
-    if (!od) { result[name] = { added: true, removedFields: [], newRequiredFields: [], newOptionalFields: [] }; continue }
-    if (!nd) { result[name] = { removed: true, removedFields: [], newRequiredFields: [], newOptionalFields: [] }; continue }
+    if (!od) { result[name] = { added: true, removedFields: [], newRequiredFields: [], newOptionalFields: [], changedFields: [] }; continue }
+    if (!nd) { result[name] = { removed: true, removedFields: [], newRequiredFields: [], newOptionalFields: [], changedFields: [] }; continue }
 
     const oldProps = getProps(od)
     const newProps = getProps(nd)
@@ -180,10 +245,17 @@ export function diffJsonSchema(oldSchema, newSchema, typeNames) {
     const removedFields = []
     const newRequiredFields = []
     const newOptionalFields = []
+    const changedFields = []
 
     for (const f of Object.keys(oldProps)) {
-      if (!(f in newProps)) removedFields.push(f)
-      else if (!oldReq.has(f) && newReq.has(f)) newRequiredFields.push(`${f} (now required)`)
+      if (!(f in newProps)) {
+        removedFields.push(f)
+      } else {
+        if (!oldReq.has(f) && newReq.has(f)) newRequiredFields.push(`${f} (now required)`)
+        // Recursive field schema diff
+        const sub = diffFieldSchema(oldProps[f], newProps[f], f, oldSchema, newSchema)
+        for (const c of sub) changedFields.push(c)
+      }
     }
     for (const f of Object.keys(newProps)) {
       if (!(f in oldProps)) {
@@ -202,8 +274,8 @@ export function diffJsonSchema(oldSchema, newSchema, typeNames) {
       for (const v of nv) if (!ofps.has(fingerprint(v))) newOptionalFields.push(`[${key} variant added] ${JSON.stringify(v).slice(0, 80)}`)
     }
 
-    if (removedFields.length || newRequiredFields.length || newOptionalFields.length) {
-      result[name] = { removedFields, newRequiredFields, newOptionalFields }
+    if (removedFields.length || newRequiredFields.length || newOptionalFields.length || changedFields.length) {
+      result[name] = { removedFields, newRequiredFields, newOptionalFields, changedFields }
     }
   }
   return result
@@ -332,18 +404,59 @@ async function fetchCodexReleases(fromVersion, toVersion) {
 
 // --- Codex binary analysis (schema diff + -c probe + features diff) ---
 
-/** Download and extract a codex tarball, return the bin path and schema files. */
+/** Download and extract a codex tarball, return the bin path and schema files.
+ * Verifies dist.integrity (sha512) from the npm registry and codesign Team ID
+ * (2DC432GLL2) before making the binary available for execution. Fail-closed:
+ * throws on any verification failure so the binary is never run unverified.
+ */
 async function extractCodexBin(tmp, label, version) {
   const pkgDir = join(tmp, label)
   mkdirSync(pkgDir)
-  const url = `${REGISTRY}/@openai/codex/-/codex-${version}-darwin-arm64.tgz`
+  const tgzFilename = `codex-${version}-darwin-arm64.tgz`
+  const url = `${REGISTRY}/@openai/codex/-/${tgzFilename}`
   const tgz = join(tmp, `${label}.tgz`)
-  await downloadFile(url, tgz)
-  execFileSync('tar', ['-xzf', tgz, '-C', pkgDir, '--strip-components=1'], { stdio: 'ignore' })
-  return {
-    bin: join(pkgDir, 'vendor/aarch64-apple-darwin/bin/codex'),
-    pkgDir,
+
+  // Fetch registry metadata and tarball in parallel (fastest); integrity check
+  // is done against the downloaded bytes before extraction.
+  const [, pkgMeta] = await Promise.all([
+    downloadFile(url, tgz),
+    getJson(`${REGISTRY}/${encodeURIComponent(CODEX_PKG)}`).catch(() => null),
+  ])
+
+  // Locate the dist.integrity for this exact tarball by scanning all versions.
+  let integrity = null
+  for (const info of Object.values(pkgMeta?.versions ?? {})) {
+    const tarball = info?.dist?.tarball ?? ''
+    if (tarball.endsWith(tgzFilename) || tarball === url) {
+      integrity = info?.dist?.integrity ?? null
+      break
+    }
   }
+  if (!integrity) throw new Error(`No integrity hash in npm registry for ${tgzFilename} — refusing to run`)
+  if (!integrity.startsWith('sha512-')) throw new Error(`Unexpected integrity format: ${integrity}`)
+
+  // sha512 verification before extraction
+  const actual = createHash('sha512').update(readFileSync(tgz)).digest('base64')
+  const expected = integrity.slice('sha512-'.length)
+  if (actual !== expected) throw new Error(`Integrity mismatch for codex ${label}: expected ${expected.slice(0, 20)}…, got ${actual.slice(0, 20)}…`)
+
+  // Extract only after integrity passes
+  execFileSync('tar', ['-xzf', tgz, '-C', pkgDir, '--strip-components=1'], { stdio: 'ignore' })
+
+  const bin = join(pkgDir, 'vendor/aarch64-apple-darwin/bin/codex')
+
+  // Code-signature verification before running (macOS-only but this function is
+  // only called on darwin, guarded by the caller).
+  const verifySig = spawnSync('codesign', ['--verify', '--strict', bin], { encoding: 'utf8' })
+  if (verifySig.status !== 0) throw new Error(`codesign --verify failed for codex ${label}: ${(verifySig.stderr ?? '').trim()}`)
+
+  const dvResult = spawnSync('codesign', ['-dv', '--verbose=4', bin], { encoding: 'utf8' })
+  const dvOut = `${dvResult.stdout ?? ''}${dvResult.stderr ?? ''}`
+  if (!dvOut.includes('TeamIdentifier=2DC432GLL2')) throw new Error(
+    `codex ${label} Team ID mismatch (expected 2DC432GLL2). codesign output: ${dvOut.slice(0, 400)}`,
+  )
+
+  return { bin, pkgDir }
 }
 
 function runCodexSchema(bin, schemaDir) {
@@ -523,6 +636,7 @@ function buildReport(results, engine) {
           if (diff.removed) lines.push('- **TYPE REMOVED**')
           for (const f of diff.removedFields ?? []) lines.push(`- Removed: \`${f}\``)
           for (const f of diff.newRequiredFields ?? []) lines.push(`- New required: \`${f}\``)
+          for (const f of diff.changedFields ?? []) lines.push(`- Changed: \`${f}\``)
           lines.push('')
         }
       } else {
@@ -652,7 +766,7 @@ async function main() {
         const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
         pkg.dependencies[SDK_PKG] = `^${u.latest}`
         writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n')
-        execFileSync('npm', ['install'], { cwd: join(repoRoot, 'sidecar'), stdio: 'inherit' })
+        execFileSync('npm', ['install', '--ignore-scripts'], { cwd: join(repoRoot, 'sidecar'), stdio: 'inherit' })
         execFileSync('node', [join(repoRoot, 'scripts', 'engines-manifest.mjs'), 'update', '--claude-from-sdk'], { cwd: repoRoot, stdio: 'inherit' })
       } else if (u.engine === 'codex') {
         execFileSync('node', [join(repoRoot, 'scripts', 'engines-manifest.mjs'), 'update', '--codex', u.latest], { cwd: repoRoot, stdio: 'inherit' })

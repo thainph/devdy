@@ -7,6 +7,7 @@ import {
   CODEX_KEYWORDS,
   DEVDY_CLAUDE_APIS,
   compareVersions,
+  diffFieldSchema,
   diffJsonSchema,
   findSchemaDefinition,
   highlightCodexNotes,
@@ -194,6 +195,69 @@ test('diffJsonSchema: skips types absent from both schemas', () => {
   const schema = makeSchema({ Foo: { type: 'object' } })
   const result = diffJsonSchema(schema, schema, ['NonExistent'])
   assert.deepEqual(result, {})
+})
+
+// --- diffFieldSchema (recursive field-schema comparison) ---
+
+test('diffFieldSchema: reports removed enum value in a field', () => {
+  // e.g. approvalPolicy loses the 'on-request' option
+  const old = { type: 'string', enum: ['on-request', 'untrusted', 'never'] }
+  const nw  = { type: 'string', enum: ['untrusted', 'never'] }
+  const changes = diffFieldSchema(old, nw, 'approvalPolicy', null, null)
+  assert.ok(changes.some(c => c.includes('on-request')), `expected on-request removal in ${JSON.stringify(changes)}`)
+  assert.ok(!changes.some(c => c.includes('untrusted')), 'untrusted still present, must not be reported')
+})
+
+test('diffFieldSchema: does not report when enum order changes but all values present', () => {
+  const old = { type: 'string', enum: ['a', 'b', 'c'] }
+  const nw  = { type: 'string', enum: ['c', 'a', 'b'] }
+  const changes = diffFieldSchema(old, nw, 'field', null, null)
+  assert.deepEqual(changes, [], `unexpected changes: ${JSON.stringify(changes)}`)
+})
+
+test('diffFieldSchema: reports type change in a field', () => {
+  const changes = diffFieldSchema({ type: 'string' }, { type: 'number' }, 'count', null, null)
+  assert.ok(changes.some(c => c.includes("'string' →") || c.includes("'number'")), JSON.stringify(changes))
+})
+
+test('diffFieldSchema: reports nested property enum removal', () => {
+  // A nested property schema with an enum change
+  const old = { type: 'object', properties: { policy: { type: 'string', enum: ['on-request', 'never'] } } }
+  const nw  = { type: 'object', properties: { policy: { type: 'string', enum: ['never'] } } }
+  const changes = diffFieldSchema(old, nw, 'parent', null, null)
+  assert.ok(changes.some(c => c.includes('on-request')), `expected on-request removal: ${JSON.stringify(changes)}`)
+})
+
+test('diffFieldSchema: does not report when field-level anyOf order shifts (same content)', () => {
+  const varA = { type: 'string' }
+  const varB = { type: 'number' }
+  const old = { anyOf: [varA, varB] }
+  const nw  = { anyOf: [varB, varA] }   // reversed, same content
+  const changes = diffFieldSchema(old, nw, 'field', null, null)
+  assert.deepEqual(changes, [], `anyOf index shift must not appear as diff: ${JSON.stringify(changes)}`)
+})
+
+test('diffJsonSchema: reports removed enum value via recursive field scan', () => {
+  // Simulates approvalPolicy.enum losing 'on-request'
+  const old = makeSchema({ Params: { type: 'object', properties: {
+    approvalPolicy: { type: 'string', enum: ['on-request', 'untrusted', 'never'] },
+  } } })
+  const nw = makeSchema({ Params: { type: 'object', properties: {
+    approvalPolicy: { type: 'string', enum: ['untrusted', 'never'] },
+  } } })
+  const result = diffJsonSchema(old, nw, ['Params'])
+  assert.ok(result.Params, 'Params should have diff')
+  const all = [...(result.Params.changedFields ?? []), ...(result.Params.removedFields ?? [])]
+  assert.ok(all.some(c => c.includes('on-request')), `expected on-request in changedFields: ${JSON.stringify(all)}`)
+})
+
+test('diffJsonSchema: does not report diff when field anyOf index changes (same variants)', () => {
+  const varA = { type: 'object', properties: { x: { type: 'string' } } }
+  const varB = { type: 'object', properties: { y: { type: 'number' } } }
+  const old = makeSchema({ Msg: { type: 'object', properties: { status: { anyOf: [varA, varB] } } } })
+  const nw  = makeSchema({ Msg: { type: 'object', properties: { status: { anyOf: [varB, varA] } } } })
+  const result = diffJsonSchema(old, nw, ['Msg'])
+  assert.deepEqual(result, {}, `field-level anyOf index shift must not report diff: ${JSON.stringify(result)}`)
 })
 
 // --- findSchemaDefinition ---
