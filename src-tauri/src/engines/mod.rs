@@ -11,10 +11,6 @@
 //! (`lease.rs`), install to U2 (`install.rs`), outdated/background update to U9
 //! (`update.rs`). Change a public signature here only in coordination.
 
-// Most of this contract has no caller until the call-site migration (U4) and
-// the engines commands (U7) land; drop this once they do.
-#![allow(dead_code)]
-
 pub mod install;
 pub mod lease;
 pub mod manifest;
@@ -26,9 +22,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize, Serializer};
 
-#[allow(unused_imports)] // re-exported for U2/U3/U7; unused until they land
 pub use manifest::{manifest, EngineSpec, Manifest, Source};
-#[allow(unused_imports)] // for U7 (Settings → Engines) and startup GC
 pub use lease::{disk_usage, gc, gc_all, EngineUsage, VersionUsage};
 
 /// The only supported platform key (manifest `platform`). Apple Silicon only.

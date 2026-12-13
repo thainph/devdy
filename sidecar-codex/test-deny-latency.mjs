@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { codexEnv } from '../scripts/engine-paths.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const work = process.env.TEST_CWD || mkdtempSync(join(tmpdir(), 'devdy-codex-denylat-'))
@@ -19,7 +20,7 @@ const DELAY_MS = Number(process.env.DENY_DELAY_MS || '12000')
 
 // Strip ambient Devdy runtime vars (e.g. DEVDY_RESUME_SESSION) so the sidecar
 // starts a fresh thread instead of trying to resume the caller's session.
-const childEnv = { ...process.env }
+const childEnv = { ...codexEnv(), ...process.env }
 delete childEnv.DEVDY_RESUME_SESSION
 // Optionally resume a SPECIFIC existing thread (to reproduce the live case of a
 // thread created by an older app build).

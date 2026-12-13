@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import fs from 'node:fs'
 import os from 'node:os'
+import { claudeEnv } from '../scripts/engine-paths.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const testDir = join(os.tmpdir(), 'devdy-sidecar-test')
@@ -24,7 +25,7 @@ fs.rmSync(testDir, { recursive: true, force: true })
 fs.mkdirSync(testDir, { recursive: true })
 
 // Make doubly sure we are NOT on API billing for this test.
-const env = { ...process.env }
+const env = { ...process.env, ...claudeEnv() }
 delete env.ANTHROPIC_API_KEY
 delete env.ANTHROPIC_AUTH_TOKEN
 

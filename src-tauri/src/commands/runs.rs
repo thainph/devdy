@@ -912,6 +912,7 @@ fn is_valid_permission_mode(mode: &str) -> bool {
 /// `resolve_sidecar_script`: explicit `DEVDY_SHIM_DIR` env → bundled
 /// `<resource_dir>/sidecar-proxy` → dev fallback `<crate>/../sidecar-proxy`.
 fn resolve_shim_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    #[cfg(debug_assertions)]
     if let Ok(p) = std::env::var("DEVDY_SHIM_DIR") {
         let p = PathBuf::from(p);
         if p.exists() {

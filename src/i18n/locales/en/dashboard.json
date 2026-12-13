@@ -1,6 +1,7 @@
 {
   "title": "Running",
   "subtitle": "{date} · live",
+  "newSession": "New session",
   "untitled": "Untitled session",
   "loadError": "Could not load the running sessions: {error}",
   "fallbackHint": "Limited live data: per-session activity and today's runs show once the app provides them.",

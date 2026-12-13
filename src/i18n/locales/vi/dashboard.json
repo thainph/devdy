@@ -1,6 +1,7 @@
 {
   "title": "Đang chạy",
   "subtitle": "{date} · trực tiếp",
+  "newSession": "Session mới",
   "untitled": "Session chưa đặt tên",
   "loadError": "Không tải được các session đang chạy: {error}",
   "fallbackHint": "Dữ liệu trực tiếp còn hạn chế: nhịp hoạt động từng session và số session hôm nay sẽ hiện khi ứng dụng cung cấp.",

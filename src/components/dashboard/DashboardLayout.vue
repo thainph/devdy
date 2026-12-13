@@ -193,6 +193,7 @@ const SHORTCUTS = computed(() => ALL_SHORTCUTS.filter((s) => !props.webMode || !
         <span class="hidden min-w-0 truncate text-meta text-muted-foreground @[40rem]/page-header:inline">{{ t('dashboard.subtitle', { date: todayLabel }) }}</span>
       </template>
       <template #actions>
+        <slot name="header-actions" />
         <span v-if="SHORTCUTS.length" class="hidden flex-wrap items-center gap-1.5 text-2xs text-muted-foreground @[56rem]/page-header:flex" :aria-label="t('dashboard.shortcuts.label')">
           <template v-for="(k, i) in SHORTCUTS" :key="k.label">
             <span v-if="i" aria-hidden="true">·</span>

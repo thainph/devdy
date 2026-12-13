@@ -49,6 +49,7 @@ import {
 } from '@/lib/prInboxFilters'
 import { useToast } from '@/composables/useToast'
 import { usePrReviewActions } from '@/composables/usePrReviewActions'
+import { useEnginesStore } from '@/stores/engines'
 import { useConfirm } from '@/composables/useConfirm'
 import { useFloatingWindow } from '@/composables/useFloatingWindow'
 import { useRunStatusEvents } from '@/composables/useRunStatusEvents'
@@ -77,6 +78,7 @@ const store = usePrInboxStore()
 const live = useLiveRunsStore()
 const githubAccounts = useGithubAccountsStore()
 const { toast } = useToast()
+const engines = useEnginesStore()
 const { confirm } = useConfirm()
 
 // Shared clock for relative times + the stale badge, ticking once a minute so
@@ -305,7 +307,17 @@ function openProjects() {
   router.push('/projects')
 }
 
-const { startReview, handleReview, handleReReview } = usePrReviewActions({ openRun, runStatus })
+const { startReview, handleReview: _handleReview, handleReReview: _handleReReview } = usePrReviewActions({ openRun, runStatus })
+
+function handleReview(item: PrInboxItem) {
+  if (!engines.canRunClaude) { toast.error(t('engines.tooltip.needsEngine')); return }
+  void _handleReview(item)
+}
+
+function handleReReview(item: PrInboxItem) {
+  if (!engines.canRunClaude) { toast.error(t('engines.tooltip.needsEngine')); return }
+  void _handleReReview(item)
+}
 
 // Keyboard: j / k select a row, Enter = its primary action (AI review / view
 // review), o = open on GitHub, c = copy link. Rows are keyed per group (one
@@ -334,7 +346,7 @@ const keyboard = useInboxKeyboard({
   onPrimary: rowAction(item => {
     if (!item.mapped) return
     if (item.existing_run_id) openRun(item)
-    else void handleReview(item)
+    else handleReview(item)
   }),
   onOpen: rowAction(openPr),
   onCopy: rowAction(item => void copyPrLink(item)),
@@ -355,6 +367,7 @@ function bulkCandidates(group: PrGroup) {
 
 async function reviewAll(group: PrGroup) {
   if (bulk.value) return
+  if (!engines.canRunClaude) { toast.error(t('engines.tooltip.needsEngine')); return }
   const { items, total } = bulkCandidates(group)
   if (items.length === 0) return
   const keys = items.map(prKey)

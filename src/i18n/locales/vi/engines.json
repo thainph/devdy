@@ -97,7 +97,8 @@
     "updating": "Đang cập nhật engine",
     "updatingDesc": "{engine} {version} · {percent}%",
     "gcDone": "Đã dọn các phiên bản engine cũ",
-    "installFailed": "Không cài được {engine}"
+    "installFailed": "Không cài được {engine}",
+    "updatedBackground": "{engine} đã cập nhật lên {version}"
   },
   "tooltip": {
     "needsEngine": "Cần cài Claude Code trước khi chạy session. Mở Settings › Engines để cài.",
