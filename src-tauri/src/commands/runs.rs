@@ -6689,6 +6689,7 @@ mod warm_key_tests {
             id: id.into(),
             label: id.into(),
             codex_home: PathBuf::from(home),
+            lease: None,
         }
     }
 

@@ -93,6 +93,7 @@ pub fn start(db: Pool<Sqlite>, app: AppHandle) {
         use notify::{RecursiveMode, Watcher};
 
         let (tx, rx) = std::sync::mpsc::channel();
+        let rescan = tx.clone();
         let mut watcher = match notify::recommended_watcher(move |res| {
             let _ = tx.send(res);
         }) {
@@ -114,6 +115,7 @@ pub fn start(db: Pool<Sqlite>, app: AppHandle) {
         {
             let mut st = codex_watch().lock().unwrap_or_else(|e| e.into_inner());
             st.watcher = Some(watcher);
+            st.rescan = Some(rescan);
         }
         apply_codex_watches(desired_codex_watches(&codex_homes));
         let in_flight: InFlight = Arc::default();
@@ -186,6 +188,8 @@ pub fn start(db: Pool<Sqlite>, app: AppHandle) {
 struct CodexWatch {
     watcher: Option<notify::RecommendedWatcher>,
     watched: Vec<(PathBuf, bool)>,
+    /// Feeds synthetic events into the watcher loop (see [`apply_codex_watches`]).
+    rescan: Option<std::sync::mpsc::Sender<notify::Result<notify::Event>>>,
 }
 
 fn codex_watch() -> &'static Mutex<CodexWatch> {
@@ -211,10 +215,15 @@ fn desired_codex_watches(homes: &[PathBuf]) -> Vec<(PathBuf, bool)> {
 }
 
 /// Move the live watcher to `desired` (no-op before [`start`] made one).
+///
+/// A store moving from its home's non-recursive watch to a recursive watch of
+/// `sessions/` may already hold rollouts written before the new watch was in
+/// place (during the debounce, or before a refresh got there): those are fed
+/// to the loop as changes, so they are mirrored like any other.
 fn apply_codex_watches(desired: Vec<(PathBuf, bool)>) {
     use notify::{RecursiveMode, Watcher};
     let mut st = codex_watch().lock().unwrap_or_else(|e| e.into_inner());
-    let CodexWatch { watcher, watched } = &mut *st;
+    let CodexWatch { watcher, watched, rescan } = &mut *st;
     let Some(w) = watcher.as_mut() else { return };
     for old in watched.iter().filter(|o| !desired.contains(o)) {
         let _ = w.unwatch(&old.0);
@@ -225,7 +234,53 @@ fn apply_codex_watches(desired: Vec<(PathBuf, bool)>) {
             eprintln!("[session_watcher] failed to watch {}: {e}", new.0.display());
         }
     }
+    let promoted = promoted_stores(watched, &desired);
     *watched = desired;
+    if let Some(tx) = rescan.as_ref() {
+        for store in promoted {
+            let files = existing_rollouts(&store);
+            if !files.is_empty() {
+                let mut event = notify::Event::new(notify::EventKind::Any);
+                event.paths = files;
+                let _ = tx.send(Ok(event));
+            }
+        }
+    }
+}
+
+/// `sessions/` stores watched recursively in `desired` whose home was watched
+/// non-recursively before (the store appeared since).
+fn promoted_stores(watched: &[(PathBuf, bool)], desired: &[(PathBuf, bool)]) -> Vec<PathBuf> {
+    desired
+        .iter()
+        .filter(|(store, rec)| {
+            *rec && !watched.contains(&(store.clone(), true))
+                && store.parent().is_some_and(|home| watched.contains(&(home.to_path_buf(), false)))
+        })
+        .map(|(store, _)| store.clone())
+        .collect()
+}
+
+/// Every `rollout-*.jsonl` under a `sessions/` store (any depth).
+fn existing_rollouts(store: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![store.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_dir() {
+                stack.push(path);
+            } else if ft.is_file()
+                && path.extension().is_some_and(|e| e == "jsonl")
+                && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("rollout-"))
+            {
+                out.push(path);
+            }
+        }
+    }
+    out
 }
 
 /// Whether `event` shows a `sessions/` dir appearing in an account home
@@ -509,6 +564,27 @@ mod codex_watch_tests {
         // Anything else (a file, an already-recursive store) isn't a new store.
         assert!(!is_new_store(&a.join("sessions"), &desired));
         assert!(!is_new_store(&b.join("config.toml"), &desired));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn rollouts_already_in_a_promoted_store_are_rescanned() {
+        let root = std::env::temp_dir().join(format!("devdy-watch-{}", uuid::Uuid::new_v4()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        std::fs::create_dir_all(a.join("sessions")).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let before = desired_codex_watches(&[a.clone(), b.clone()]);
+        // Written during the debounce, before `sessions/` is watched recursively.
+        let day = b.join("sessions/2026/12/14");
+        std::fs::create_dir_all(&day).unwrap();
+        let rollout = day.join("rollout-2026-12-14T10-00-00-abc.jsonl");
+        std::fs::write(&rollout, "{}\n").unwrap();
+        std::fs::write(day.join("notes.txt"), "x").unwrap();
+        let after = desired_codex_watches(&[a.clone(), b.clone()]);
+
+        // Only b's store changed from home (non-recursive) to sessions (recursive).
+        assert_eq!(promoted_stores(&before, &after), vec![b.join("sessions")]);
+        assert!(promoted_stores(&after, &after).is_empty(), "nothing promoted twice");
+        assert_eq!(existing_rollouts(&b.join("sessions")), vec![rollout]);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
