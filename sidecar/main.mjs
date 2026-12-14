@@ -483,6 +483,9 @@ function startQuery(firstText, opts = {}, firstImages) {
   }
   // Always the managed claude binary (see CLAUDE_BIN).
   options.pathToClaudeCodeExecutable = CLAUDE_BIN
+  // Send inline settings over stdin, not the command line (where other users of
+  // the machine can read them). Needs Claude Code 2.1.327+; the managed CLI is newer.
+  options.settingsDelivery = 'initialize'
   // GĐ6 (AC1): per-project git account context. Keep the default Claude Code
   // preset system prompt and APPEND our context (a plain string would replace
   // the whole prompt and lose tool guidance).
@@ -576,6 +579,7 @@ function startUsageProbe(opts = {}) {
   }
   if (opts.cwd) options.cwd = opts.cwd
   options.pathToClaudeCodeExecutable = CLAUDE_BIN
+  options.settingsDelivery = 'initialize'
 
   ;(async () => {
     try {
@@ -646,6 +650,7 @@ function startValidateModel(opts = {}) {
   if (opts.model) options.model = opts.model
   if (opts.cwd) options.cwd = opts.cwd
   options.pathToClaudeCodeExecutable = CLAUDE_BIN
+  options.settingsDelivery = 'initialize'
 
   const firstStderrLine = () => stderrAll.split('\n').map((l) => l.trim()).find(Boolean) || ''
 
