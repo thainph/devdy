@@ -23,6 +23,7 @@ interface PlanUsageOverview {
   claude_accounts: QuotaAccountIn[]
   claude: QuotaBudgetIn | null
   claude_windows: QuotaWindowsIn | null
+  codex_accounts?: QuotaAccountIn[]
   codex: QuotaBudgetIn | null
   codex_windows: QuotaWindowsIn | null
 }
@@ -45,6 +46,7 @@ const accounts = computed<QuotaAccountView[]>(() => {
       claudeAccounts: o.claude_accounts,
       claude: o.claude,
       claudeWindows: o.claude_windows,
+      codexAccounts: o.codex_accounts,
       codex: o.codex,
       codexWindows: o.codex_windows,
     },
@@ -54,8 +56,11 @@ const accounts = computed<QuotaAccountView[]>(() => {
 })
 const sorted = computed(() => sortByHeadroom(accounts.value))
 const best = computed(() => mostHeadroom(accounts.value))
-/** Without managed accounts the single Claude row is "the" account: no marker. */
-const markDefault = computed(() => (overview.value?.claude_accounts.length ?? 0) > 1)
+/** Mark "default" when multiple Claude or Codex accounts exist. */
+const markDefault = computed(() =>
+  (overview.value?.claude_accounts.length ?? 0) > 1 ||
+  (overview.value?.codex_accounts?.length ?? 0) > 1,
+)
 
 function take(o: PlanUsageOverview) {
   overview.value = o

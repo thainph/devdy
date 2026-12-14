@@ -164,6 +164,7 @@
     "aws_profile_failed": "AWS profile '{profile}': không ghi được ~/.aws/config: {error}",
     "azure_login_needed": "Đã thêm Azure account '{account}', máy này chưa đăng nhập.",
     "claude_login_needed": "Đã thêm Claude account '{account}', máy này chưa đăng nhập.",
+    "codex_login_needed": "Đã thêm Codex account '{account}', máy này chưa đăng nhập.",
     "aws_keys_added": "Đã thêm AWS profile '{profile}' (account '{account}') kèm access key vào ~/.aws. Dùng được ngay.",
     "other": "{message}",
     "changed_meanwhile": "{section} '{name}': vừa được sửa ở đây trong lúc đồng bộ, giữ nguyên.",

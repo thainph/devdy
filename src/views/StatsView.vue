@@ -21,6 +21,7 @@ import RankedTable, { type RankedRow } from '@/components/stats/RankedTable.vue'
 import QuotaOverview from '@/components/stats/QuotaOverview.vue'
 import { useProjectsStore } from '@/stores/projects'
 import { useClaudeAccountsStore } from '@/stores/claudeAccounts'
+import { useCodexAccountsStore } from '@/stores/codexAccounts'
 import { useThemeTokens } from '@/composables/useThemeTokens'
 import {
   getUsageStats, backfillUsage, resetUsageStats,
@@ -35,6 +36,7 @@ ChartJS.register(Tooltip, BarController, BarElement, CategoryScale, LinearScale)
 const { t } = useI18n()
 const projectsStore = useProjectsStore()
 const accountsStore = useClaudeAccountsStore()
+const codexAccountsStore = useCodexAccountsStore()
 
 // ── filters ────────────────────────────────────────────────────────────────
 type Range = '7' | '30' | '90' | 'all'
@@ -59,13 +61,19 @@ const projectOptions = computed(() => [
   ...projectsStore.projects.map((p) => ({ value: p.id, label: p.name })),
 ])
 
-// Only meaningful once managed Claude accounts exist; picking one implies Claude.
-const hasAccounts = computed(() => accountsStore.accounts.length > 0)
-const accountOptions = computed(() => [
-  { value: '', label: t('stats.account.all') },
-  ...accountsStore.accounts.map((a) => ({ value: a.id, label: a.label })),
-  { value: NO_ACCOUNT, label: t('stats.account.none') },
-])
+// Meaningful once managed Claude or Codex accounts exist.
+const hasAccounts = computed(() => accountsStore.accounts.length > 0 || codexAccountsStore.accounts.length > 0)
+const accountOptions = computed(() => {
+  const opts: { value: string; label: string }[] = [{ value: '', label: t('stats.account.all') }]
+  if (accountsStore.accounts.length > 0) {
+    opts.push(...accountsStore.accounts.map((a) => ({ value: a.id, label: `Claude: ${a.label}` })))
+    opts.push({ value: NO_ACCOUNT, label: t('stats.account.none') })
+  }
+  if (codexAccountsStore.accounts.length > 0) {
+    opts.push(...codexAccountsStore.accounts.map((a) => ({ value: `codex:${a.id}`, label: `Codex: ${a.label}` })))
+  }
+  return opts
+})
 function accountName(a: AccountStat): string {
   if (!a.account_id) return t('stats.account.none')
   return a.account_label ?? t('stats.account.deleted')
@@ -83,12 +91,13 @@ function rangeToDates(r: Range): { from: string | null; to: string | null } {
 
 const currentFilter = computed<StatsFilter>(() => {
   const { from, to } = rangeToDates(range.value)
+  const isCodexAccount = accountId.value.startsWith('codex:')
   return {
     from,
     to,
-    engine: engine.value || null,
+    engine: isCodexAccount ? 'codex' : engine.value || null,
     project_id: projectId.value || null,
-    account_id: accountId.value || null,
+    account_id: isCodexAccount ? null : accountId.value || null,
   }
 })
 
@@ -113,7 +122,10 @@ watch(currentFilter, load, { deep: true })
 
 onMounted(async () => {
   if (projectsStore.projects.length === 0) await projectsStore.fetchProjects()
-  if (accountsStore.accounts.length === 0) await accountsStore.fetch()
+  await Promise.all([
+    accountsStore.accounts.length === 0 ? accountsStore.fetch() : Promise.resolve(),
+    codexAccountsStore.accounts.length === 0 ? codexAccountsStore.fetch() : Promise.resolve(),
+  ])
   await Promise.all([load(), loadStorage()])
 })
 

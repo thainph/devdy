@@ -250,7 +250,7 @@ function visibleWarnings(group: SyncWarningGroup, items: SyncWarning[]) {
 
 const GROUP_ICON = { problems: AlertTriangle, login: KeyRound, ready: Check, folders: FolderX, links: Link2Off, leftAlone: Info } as const
 
-// Login for accounts the pull left signed out here (AWS profile, Azure, Claude), keyed by `loginFor().key`.
+// Login for accounts the pull left signed out here (AWS profile, Azure, Claude, Codex), keyed by `loginFor().key`.
 // One AWS login covers every profile on the same sso-session.
 const logins = ref<Record<string, 'running' | 'done' | string>>({})
 // Claude: if the browser can't reach the CLI's localhost callback, the manual sign-in page
@@ -260,18 +260,28 @@ const claudeLoginCode = ref<Record<string, string>>({})
 // A failed code submit; the `claude auth login` keeps running, so the login stays `running`.
 const claudeCodeError = ref<Record<string, string>>({})
 let claudeUrlListener: Promise<UnlistenFn | null> | null = null
+// Codex: waiting for browser OAuth; URL from `codex_login_url` event.
+const codexLoginUrl = ref<Record<string, string>>({})
+let codexUrlListener: Promise<UnlistenFn | null> | null = null
 
 async function runLogin(w: SyncWarning) {
   const login = loginFor(w)
   if (!login || logins.value[login.key] === 'running') return
   logins.value = { ...logins.value, [login.key]: 'running' }
   const claudeId = w.code === 'claude_login_needed' ? w.params.id : ''
+  const codexId = w.code === 'codex_login_needed' ? w.params.id : ''
   if (claudeId) {
     // One shared listener, registered before the login starts so its URL event isn't missed.
     claudeUrlListener ??= listen<{ accountId: string, url: string }>('claude_login_url', (e) => {
       claudeLoginUrl.value = { ...claudeLoginUrl.value, [e.payload.accountId]: e.payload.url }
     }).catch(() => null)
     await claudeUrlListener
+  }
+  if (codexId) {
+    codexUrlListener ??= listen<{ accountId: string, url: string }>('codex_login_url', (e) => {
+      codexLoginUrl.value = { ...codexLoginUrl.value, [e.payload.accountId]: e.payload.url }
+    }).catch(() => null)
+    await codexUrlListener
   }
   try {
     const result = await invoke<{ logged_in?: boolean } | null>(login.command, login.args)
@@ -289,6 +299,11 @@ async function runLogin(w: SyncWarning) {
         delete next[claudeId]
         map.value = next
       }
+    }
+    if (codexId) {
+      const next = { ...codexLoginUrl.value }
+      delete next[codexId]
+      codexLoginUrl.value = next
     }
   }
 }
@@ -310,14 +325,23 @@ function cancelClaudeLogin(id: string) {
   void invoke('cancel_claude_account_login', { id }).catch(() => {})
 }
 
-/** Stop background `claude auth login`s started here, so Settings can start a new one. */
+function cancelCodexLogin(id: string) {
+  void invoke('cancel_codex_account_login', { id }).catch(() => {})
+}
+
+/** Stop background logins started here (Claude + Codex), so Settings can start new ones. */
 function cancelRunningLogins() {
   for (const [key, state] of Object.entries(logins.value)) {
-    if (state === 'running' && key.startsWith('claude:')) cancelClaudeLogin(key.slice('claude:'.length))
+    if (state !== 'running') continue
+    if (key.startsWith('claude:')) cancelClaudeLogin(key.slice('claude:'.length))
+    if (key.startsWith('codex:')) cancelCodexLogin(key.slice('codex:'.length))
   }
-  const listener = claudeUrlListener
+  const claudeL = claudeUrlListener
   claudeUrlListener = null
-  void listener?.then(unlisten => unlisten?.())
+  void claudeL?.then(unlisten => unlisten?.())
+  const codexL = codexUrlListener
+  codexUrlListener = null
+  void codexL?.then(unlisten => unlisten?.())
 }
 
 function loginState(w: SyncWarning) {
@@ -856,6 +880,23 @@ onBeforeUnmount(() => {
                     </div>
                     <p v-if="claudeCodeError[w.params.id]" class="text-destructive">{{ claudeCodeError[w.params.id] }}</p>
                   </template>
+                </div>
+                <div
+                  v-if="w.code === 'codex_login_needed' && loginState(w) === 'running'"
+                  class="mt-1 space-y-1.5 rounded-md border border-border bg-muted/40 p-2"
+                >
+                  <div class="flex items-center gap-2">
+                    <span class="min-w-0 flex-1 text-muted-foreground">{{ t('settings.codex.loginWaitingHint') }}</span>
+                    <Button variant="ghost" size="xs" @click="cancelCodexLogin(w.params.id)">{{ t('deviceSync.actions.cancel') }}</Button>
+                  </div>
+                  <button
+                    v-if="codexLoginUrl[w.params.id]"
+                    type="button"
+                    class="text-primary hover:underline cursor-pointer"
+                    @click="openUrl(codexLoginUrl[w.params.id]).catch(() => {})"
+                  >
+                    {{ t('settings.codex.loginManualLink') }}
+                  </button>
                 </div>
                 <p v-if="loginError(w)" class="text-destructive">{{ loginError(w) }} {{ t('deviceSync.login.settingsHint') }}</p>
               </template>

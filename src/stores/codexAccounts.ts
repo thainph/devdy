@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { invoke } from '@/lib/tauri'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import type { AccountBudget, AccountLoad, BalanceRecommendation } from './claudeAccounts'
 
 export type { AccountBudget, AccountLoad, BalanceRecommendation }
@@ -36,6 +36,8 @@ export const useCodexAccountsStore = defineStore('codexAccounts', () => {
   const budgets = ref<Record<string, AccountBudget>>({})
   const refreshingUsage = ref<Record<string, boolean>>({})
   const usageErrors = ref<Record<string, string | null>>({})
+
+  const defaultAccount = computed(() => accounts.value.find(a => a.is_default) ?? accounts.value[0] ?? null)
 
   async function fetch() {
     loading.value = true
@@ -123,6 +125,7 @@ export const useCodexAccountsStore = defineStore('codexAccounts', () => {
 
   return {
     accounts, balance, loading, error, budgets, refreshingUsage, usageErrors,
+    defaultAccount,
     fetch, fetchBudget, fetchBalance, refreshUsage,
     create, rename, remove, setDefault, login, cancelLogin, validate,
   }
