@@ -88,16 +88,17 @@ async function onSave() {
 </script>
 
 <template>
-  <Card body-class="p-4 space-y-5" data-settings-card="focus">
-    <div class="flex items-center gap-2">
-      <Target class="h-4 w-4 text-muted-foreground" :stroke-width="1.75" />
+  <Card body-class="p-4 space-y-4" data-settings-card="focus">
+    <template #header>
+      <Target class="h-3.5 w-3.5 text-muted-foreground" :stroke-width="1.5" />
       <span class="text-xs font-semibold">{{ t('focus.settings.title') }}</span>
-    </div>
-    <p class="text-meta leading-relaxed text-muted-foreground">{{ t('focus.settings.hint') }}</p>
+    </template>
+
+    <p class="text-meta text-muted-foreground">{{ t('focus.settings.hint') }}</p>
 
     <!-- Working hours -->
     <div class="space-y-1.5">
-      <label class="block text-meta font-medium text-muted-foreground">{{ t('focus.settings.workHours') }}</label>
+      <label class="block text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('focus.settings.workHours') }}</label>
       <div class="flex items-center gap-2">
         <Input v-model="form.work_start" type="time" size="sm" class="w-28" :disabled="loading" :aria-label="t('focus.settings.workStart')" />
         <span class="text-muted-foreground">–</span>
@@ -106,7 +107,7 @@ async function onSave() {
     </div>
 
     <div class="space-y-1.5">
-      <label class="block text-meta font-medium text-muted-foreground">{{ t('focus.settings.workDays') }}</label>
+      <label class="block text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('focus.settings.workDays') }}</label>
       <div class="flex flex-wrap gap-1">
         <button
           v-for="d in DAYS"
@@ -126,14 +127,14 @@ async function onSave() {
     </div>
 
     <!-- Reminders -->
-    <div class="space-y-2 border-t border-border/60 pt-4">
-      <div class="flex items-center justify-between gap-3">
+    <div class="space-y-3">
+      <div class="flex items-center justify-between gap-4 rounded-lg border border-border/60 bg-muted/20 px-3.5 py-3">
         <div class="min-w-0">
-          <p class="flex items-center gap-1.5 text-xs font-medium">
+          <p class="flex items-center gap-1.5 text-sm font-medium text-foreground">
             <Bell class="h-3.5 w-3.5 text-muted-foreground" :stroke-width="1.75" />
             {{ t('focus.settings.reminders.title') }}
           </p>
-          <p class="mt-0.5 text-meta leading-relaxed text-muted-foreground">{{ t('focus.settings.reminders.hint') }}</p>
+          <p class="mt-0.5 text-meta text-muted-foreground">{{ t('focus.settings.reminders.hint') }}</p>
         </div>
         <ToggleSwitch
           size="md"
@@ -143,7 +144,7 @@ async function onSave() {
           @toggle="form.notify_enabled = !form.notify_enabled"
         />
       </div>
-      <div v-if="form.notify_enabled" class="space-y-2 pl-5">
+      <div v-if="form.notify_enabled" class="space-y-3">
         <div class="grid grid-cols-1 gap-1.5 @[28rem]/panel:grid-cols-2">
           <label v-for="k in NOTIFY_KINDS" :key="k" class="flex cursor-pointer items-start gap-2 text-xs">
             <input v-model="form.notify_kinds[k]" type="checkbox" class="mt-0.5 accent-primary" :disabled="loading" />
@@ -153,8 +154,8 @@ async function onSave() {
             </span>
           </label>
         </div>
-        <div class="flex items-center gap-2">
-          <label class="text-meta text-muted-foreground">{{ t('focus.settings.reminders.morningTime') }}</label>
+        <div class="space-y-1.5">
+          <label class="block text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('focus.settings.reminders.morningTime') }}</label>
           <Input
             v-model="form.morning_time"
             type="time"
