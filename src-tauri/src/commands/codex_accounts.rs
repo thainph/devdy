@@ -112,12 +112,16 @@ pub struct CodexValidation {
     pub workspace_name: Option<String>,
 }
 
-/// The account a runtime operation (run, probe) uses.
+/// The account a runtime operation (run, probe) uses. Holds a launch lease on
+/// the account (see [`AccountLease`]) for as long as any clone of it lives:
+/// keep it until the spawned process is registered (runs) or gone (probes).
 #[derive(Debug, Clone)]
 pub struct CodexRuntimeAccount {
     pub id: String,
     pub label: String,
     pub codex_home: PathBuf,
+    /// `None` only for values built outside [`resolve_runtime_account`] (tests).
+    pub lease: Option<Arc<AccountLease>>,
 }
 
 const ACCOUNT_COLUMNS: &str = "id, label, codex_home, email, auth_mode, plan_type, workspace_name, \
@@ -190,15 +194,129 @@ fn codex_accounts_root(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(root)
 }
 
-/// Startup: register the accounts root and finish deletes an earlier run of
-/// Devdy left half done (homes already renamed aside).
-pub fn init_managed_root(app: &AppHandle) {
+/// A home of an account that no longer has a row (removed from another device
+/// by device sync, which drops only the row: the login there may still be
+/// wanted if the account comes back) is kept this long after its last change,
+/// then signed out of and deleted at startup.
+pub const ORPHAN_HOME_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// `.trash-<account id>-<random>`: the account id is recoverable, so a
+/// startup after a crash mid-delete knows whose home it is.
+fn trash_name(id: &str) -> String {
+    format!("{TRASH_PREFIX}{id}-{}", Uuid::new_v4())
+}
+
+/// The account id a [`trash_name`] encodes.
+fn trash_account_id(name: &str) -> Option<String> {
+    let rest = name.strip_prefix(TRASH_PREFIX)?;
+    let id = rest.get(..36)?;
+    (rest.as_bytes().get(36) == Some(&b'-') && Uuid::parse_str(id).is_ok()).then(|| id.to_string())
+}
+
+/// Startup: register the accounts root, then (in the background) reconcile it
+/// with the database — see [`reconcile_managed_root`].
+pub fn init_managed_root(app: &AppHandle, db: &Db) {
     let Ok(root) = codex_accounts_root(app) else { return };
-    let Ok(entries) = std::fs::read_dir(&root) else { return };
+    let db = db.clone();
+    tauri::async_runtime::spawn(async move {
+        reconcile_managed_root(&db, &root, ORPHAN_HOME_MAX_AGE).await;
+    });
+}
+
+/// Bring `root` back in line with the `codex_accounts` rows:
+/// - a home renamed aside by a delete that never committed (`.trash-<id>-…`
+///   while row `id` still exists) is moved back to `<root>/<id>` — it holds
+///   the account's login and transcripts; one whose row is gone is deleted;
+/// - a `<root>/<uuid>` home without a row, untouched for `max_age`, is signed
+///   out of (best effort, when it has a login) and deleted.
+///
+/// Anything else (unparseable names, a trash whose home was recreated meanwhile)
+/// is left alone and logged.
+pub async fn reconcile_managed_root(db: &Db, root: &Path, max_age: Duration) {
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    let ids: std::collections::HashSet<String> = match sqlx::query_scalar::<_, String>("SELECT id FROM codex_accounts")
+        .fetch_all(db)
+        .await
+    {
+        Ok(ids) => ids.into_iter().collect(),
+        // Without the rows nothing can be told apart: touch nothing.
+        Err(_) => return,
+    };
+    let mut orphans = Vec::new();
     for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(TRASH_PREFIX) {
-            let _ = std::fs::remove_dir_all(entry.path());
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
+        if !path.is_dir() || path.is_symlink() {
+            continue;
         }
+        if name.starts_with(TRASH_PREFIX) {
+            match trash_account_id(&name) {
+                Some(id) if ids.contains(&id) => {
+                    let home = root.join(&id);
+                    if home.exists() {
+                        tracing::warn!(account = %id, "codex account home exists next to its trash; trash kept");
+                    } else if std::fs::rename(&path, &home).is_err() {
+                        tracing::warn!(account = %id, "could not restore the codex account home");
+                    }
+                }
+                Some(_) => {
+                    let _ = std::fs::remove_dir_all(&path);
+                }
+                None => tracing::warn!(name = %name, "unrecognised codex account trash kept"),
+            }
+        } else if Uuid::parse_str(&name).is_ok()
+            && !ids.contains(&name)
+            && !lifecycle_busy(&name)
+            && last_change_age(&path).is_some_and(|age| age >= max_age)
+        {
+            orphans.push((name, path));
+        }
+    }
+    for (id, home) in orphans {
+        remove_orphan_home(db, root, &id, &home).await;
+    }
+}
+
+/// How long ago the home or anything directly in it last changed.
+fn last_change_age(home: &Path) -> Option<Duration> {
+    let mtime = |p: &Path| std::fs::symlink_metadata(p).and_then(|m| m.modified()).ok();
+    let mut newest = mtime(home)?;
+    if let Ok(entries) = std::fs::read_dir(home) {
+        for t in entries.flatten().filter_map(|e| mtime(&e.path())) {
+            newest = newest.max(t);
+        }
+    }
+    std::time::SystemTime::now().duration_since(newest).ok().or(Some(Duration::ZERO))
+}
+
+/// Sign out of (best effort) and delete an orphaned home, under a delete mark
+/// so nothing launches on it meanwhile, and only while still row-less.
+async fn remove_orphan_home(db: &Db, root: &Path, id: &str, home: &Path) {
+    let Ok(_deleting) = begin_delete(id) else { return };
+    let row: Option<i64> = sqlx::query_scalar("SELECT 1 FROM codex_accounts WHERE id = ?")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+        .unwrap_or(Some(1));
+    let Ok(home) = checked_home(root, home, id) else { return };
+    if row.is_some() {
+        return;
+    }
+    if has_credential(&home) {
+        let signed_out = tokio::time::timeout(Duration::from_secs(30), async {
+            let server = AppServer::start(&home, "Codex sign-out").await?;
+            let out = rpc::logout(&server.rpc).await.map_err(app_server_error);
+            server.shutdown().await;
+            out
+        })
+        .await;
+        if !matches!(signed_out, Ok(Ok(()))) {
+            tracing::warn!(account = id, "codex sign-out of an orphaned home failed; deleting it anyway");
+        }
+    }
+    let trash = home.with_file_name(trash_name(id));
+    if std::fs::rename(&home, &trash).is_ok() {
+        let _ = std::fs::remove_dir_all(&trash);
     }
 }
 
@@ -280,6 +398,158 @@ fn secure_home(home: &Path) {
 
 fn has_credential(home: &Path) -> bool {
     home.join("auth.json").exists()
+}
+
+// ── Account lifecycle ───────────────────────────────────────────────────────
+//
+// What is happening to each account's home right now. Launches (run start /
+// resume / warm reuse, translate, probes, model discovery, validate) and
+// sign-ins hold a lease; a delete marks the account `deleting` before it
+// checks anything and keeps the mark until it is done. So:
+// - a launch or sign-in never starts on an account being deleted (it can't
+//   recreate `<root>/<id>` behind the delete);
+// - a delete never starts while a launch holds the account ([`ERR_IN_USE`])
+//   and waits for its sign-in to exit (cancelled) before touching the home.
+// The state lives under a std mutex that is never held across an await.
+
+#[derive(Default, Debug)]
+struct Lifecycle {
+    launching: usize,
+    logging_in: usize,
+    deleting: bool,
+}
+
+impl Lifecycle {
+    fn is_empty(&self) -> bool {
+        self.launching == 0 && self.logging_in == 0 && !self.deleting
+    }
+}
+
+fn lifecycles() -> &'static StdMutex<std::collections::HashMap<String, Lifecycle>> {
+    static STATES: OnceLock<StdMutex<std::collections::HashMap<String, Lifecycle>>> = OnceLock::new();
+    STATES.get_or_init(Default::default)
+}
+
+fn with_lifecycle<T>(id: &str, f: impl FnOnce(&mut Lifecycle) -> T) -> T {
+    let mut map = lifecycles().lock().unwrap_or_else(|e| e.into_inner());
+    let state = map.entry(id.to_string()).or_default();
+    let out = f(state);
+    if state.is_empty() {
+        map.remove(id);
+    }
+    out
+}
+
+fn being_deleted_error() -> String {
+    account_error(ERR_ACCOUNT_MISSING, "This Codex account is being removed.")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeaseKind {
+    Launch,
+    Login,
+}
+
+/// A launch or sign-in in progress on an account; released on drop.
+#[derive(Debug)]
+pub struct AccountLease {
+    id: String,
+    kind: LeaseKind,
+}
+
+impl Drop for AccountLease {
+    fn drop(&mut self) {
+        with_lifecycle(&self.id, |s| match self.kind {
+            LeaseKind::Launch => s.launching = s.launching.saturating_sub(1),
+            LeaseKind::Login => s.logging_in = s.logging_in.saturating_sub(1),
+        });
+    }
+}
+
+fn begin(id: &str, kind: LeaseKind) -> Result<AccountLease, String> {
+    with_lifecycle(id, |s| {
+        if s.deleting {
+            return Err(being_deleted_error());
+        }
+        match kind {
+            LeaseKind::Launch => s.launching += 1,
+            LeaseKind::Login => s.logging_in += 1,
+        }
+        Ok(AccountLease { id: id.to_string(), kind })
+    })
+}
+
+/// Take a launch lease on `id` (refused while it is being deleted).
+fn begin_launch(id: &str) -> Result<AccountLease, String> {
+    begin(id, LeaseKind::Launch)
+}
+
+/// Take a sign-in lease on `id` (refused while it is being deleted).
+fn begin_login(id: &str) -> Result<AccountLease, String> {
+    begin(id, LeaseKind::Login)
+}
+
+/// The `deleting` mark of one delete; cleared on drop.
+#[derive(Debug)]
+pub struct DeleteMark(String);
+
+impl Drop for DeleteMark {
+    fn drop(&mut self) {
+        with_lifecycle(&self.0, |s| s.deleting = false);
+    }
+}
+
+/// Mark `id` as being deleted: from here on launches and sign-ins of it are
+/// refused. Refused ([`ERR_IN_USE`]) while a launch holds it or another
+/// delete runs; a sign-in in progress is left to the caller
+/// ([`wait_logins_gone`]).
+fn begin_delete(id: &str) -> Result<DeleteMark, String> {
+    with_lifecycle(id, |s| {
+        if s.deleting || s.launching > 0 {
+            return Err(account_error(
+                ERR_IN_USE,
+                "A session is starting on this Codex account. Try again once it has started.",
+            ));
+        }
+        s.deleting = true;
+        Ok(DeleteMark(id.to_string()))
+    })
+}
+
+fn peek_lifecycle<T>(id: &str, f: impl FnOnce(Option<&Lifecycle>) -> T) -> T {
+    let map = lifecycles().lock().unwrap_or_else(|e| e.into_inner());
+    f(map.get(id))
+}
+
+fn is_deleting(id: &str) -> bool {
+    peek_lifecycle(id, |s| s.is_some_and(|s| s.deleting))
+}
+
+fn logins_running(id: &str) -> usize {
+    peek_lifecycle(id, |s| s.map_or(0, |s| s.logging_in))
+}
+
+/// Whether anything (launch, sign-in, delete) holds account `id` right now.
+fn lifecycle_busy(id: &str) -> bool {
+    peek_lifecycle(id, |s| s.is_some())
+}
+
+/// Cancel every sign-in of `id` (also one that took its lease but not yet its
+/// slot) until none holds the account — each holds its lease until its
+/// app-server has exited, so nothing writes the home any more. Still running
+/// after `wait` → `codex_login_busy`.
+async fn wait_logins_gone(id: &str, wait: Duration) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        cancel_login_for(id);
+        if logins_running(id) == 0 {
+            return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(account_error(ERR_LOGIN_BUSY, "The Codex sign-in of this account is still stopping."));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 // ── CRUD ────────────────────────────────────────────────────────────────────
@@ -376,13 +646,27 @@ pub async fn delete_codex_account(
 ) -> Result<(), String> {
     let _sync = crate::sync_freeze::shared().await?;
     let root = codex_accounts_root(&app)?;
-    ensure_account_idle(db.inner(), registry.inner(), &id).await?;
-    // Warm sidecars run on the account they started with (see runs::warm).
-    crate::runs::warm::release_all();
-    cancel_login_and_wait(&id, LOGIN_RELEASE_WAIT).await?;
-    let removed = remove_codex_account(db.inner(), &root, &id).await;
+    let removed = delete_codex_account_guarded(db.inner(), registry.inner(), &root, &id).await;
     crate::runs::session_watcher::refresh_codex_watch(db.inner().clone());
     removed
+}
+
+/// The delete sequence under the account's `deleting` mark (held to the end,
+/// so no launch or sign-in can start on it meanwhile): refuse while a launch
+/// or live run holds it, release warm sidecars, stop its sign-in, then
+/// [`remove_codex_account`].
+async fn delete_codex_account_guarded(
+    db: &Db,
+    registry: &crate::runs::RunRegistry,
+    root: &Path,
+    id: &str,
+) -> Result<(), String> {
+    let _deleting = begin_delete(id)?;
+    ensure_account_idle(db, registry, id).await?;
+    // Warm sidecars run on the account they started with (see runs::warm).
+    crate::runs::warm::release_all();
+    wait_logins_gone(id, LOGIN_RELEASE_WAIT).await?;
+    remove_codex_account(db, root, id).await
 }
 
 /// Refuse ([`ERR_IN_USE`]) while a live or launching run is on account `id`
@@ -462,7 +746,7 @@ pub async fn remove_codex_account(db: &Db, root: &Path, id: &str) -> Result<(), 
         }
     }
     let trash = if home.exists() {
-        let trash = home.with_file_name(format!("{TRASH_PREFIX}{id}-{}", Uuid::new_v4()));
+        let trash = home.with_file_name(trash_name(id));
         std::fs::rename(&home, &trash).map_err(|e| e.to_string())?;
         Some(trash)
     } else {
@@ -470,14 +754,17 @@ pub async fn remove_codex_account(db: &Db, root: &Path, id: &str) -> Result<(), 
     };
     if let Err(e) = delete_codex_account_inner(db, id).await {
         if let Some(trash) = &trash {
+            // Kept, never deleted: the row is still there, so the next
+            // startup moves it back (see `reconcile_managed_root`).
             if std::fs::rename(trash, &home).is_err() {
-                tracing::warn!(account = id, "could not restore the codex account home");
+                tracing::warn!(account = id, "could not restore the codex account home; kept aside until restart");
             }
         }
         return Err(e);
     }
     if let Some(trash) = trash {
         // The account is gone; a leftover is swept at the next startup.
+        // (its row is gone, so the sweep deletes rather than restores it).
         if std::fs::remove_dir_all(&trash).is_err() {
             tracing::warn!(account = id, "could not delete the removed codex account home");
         }
@@ -604,6 +891,11 @@ impl Drop for LoginSlotGuard {
 }
 
 /// Whether any Codex sign-in is running (its account's state is in flux).
+///
+/// The auto-balancer holds the default still while this is true — for every
+/// sign-in of any account, including a device-code one that may wait up to
+/// 15 minutes for the user. Accepted: sign-ins are rare and user-driven, and
+/// a swap right after one would act on stale usage anyway.
 pub fn login_in_progress() -> bool {
     login_slots().lock().map(|s| !s.is_empty()).unwrap_or(true)
 }
@@ -652,20 +944,6 @@ fn cancel_login_for(account_id: &str) -> bool {
         }
         None => false,
     }
-}
-
-/// Cancel the account's sign-in and wait until its slot is free — the slot
-/// is held until its app-server has exited, so nothing writes the home any
-/// more. Still running after `wait` → `codex_login_busy`.
-async fn cancel_login_and_wait(account_id: &str, wait: Duration) -> Result<(), String> {
-    let deadline = tokio::time::Instant::now() + wait;
-    while cancel_login_for(account_id) {
-        if tokio::time::Instant::now() >= deadline {
-            return Err(account_error(ERR_LOGIN_BUSY, "The Codex sign-in of this account is still stopping."));
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    Ok(())
 }
 
 /// Whether codex can bind its callback port (another process, e.g. a
@@ -751,12 +1029,20 @@ pub async fn login_codex_account(
 }
 
 async fn login_inner(app: &AppHandle, db: &Db, id: &str, method: LoginMethod) -> Result<CodexValidation, String> {
+    // Taken before the row is read and released last (after the slot and the
+    // server): a delete waits for it, so the row read below can't be stale and
+    // nothing recreates the home behind the delete.
+    let _lease = begin_login(id)?;
     let account = fetch_account(db, id).await?;
     let home = PathBuf::from(&account.codex_home);
     guard_home(&home, id)?;
     // Declared before the server: the slot is freed only after the server
     // has been shut down below.
     let (_slot, cancel) = acquire_login_slot(id, method).await?;
+    // A delete that began meanwhile already asked this sign-in to stop.
+    if is_deleting(id) {
+        return Err(account_error(ERR_LOGIN_CANCELLED, "Codex sign-in cancelled"));
+    }
     // Warm sidecars run on the account they started with (see runs::warm).
     crate::runs::warm::release_all();
     prepare_home(&home)?;
@@ -858,6 +1144,8 @@ pub async fn validate_codex_account_inner(
     db: &Db,
     id: &str,
 ) -> Result<CodexValidation, String> {
+    // Before the row read, like a sign-in (see `login_inner`).
+    let _lease = begin_launch(id)?;
     let account = fetch_account(db, id).await?;
     let home = PathBuf::from(&account.codex_home);
     guard_home(&home, id)?;
@@ -971,11 +1259,32 @@ pub async fn mark_codex_account_needs_login(db: &Db, id: &str) {
 // ── Runtime resolution (for runs / probes) ──────────────────────────────────
 
 /// The explicit account when given, else the default, else `None` (legacy
-/// global `~/.codex`). Ensures the home exists.
+/// global `~/.codex`). Ensures the home exists. The result holds a launch
+/// lease on the account: an account being deleted → `codex_account_missing`.
 pub async fn resolve_runtime_account(
     db: &Db,
     explicit_account_id: Option<&str>,
 ) -> Result<Option<CodexRuntimeAccount>, String> {
+    // A default deleted between its read and the lease: once more on the new one.
+    for _ in 0..2 {
+        match resolve_leased(db, explicit_account_id).await? {
+            Resolved::Account(a) => return Ok(Some(a)),
+            Resolved::None => return Ok(None),
+            Resolved::Vanished if explicit_account_id.is_none() => continue,
+            Resolved::Vanished => break,
+        }
+    }
+    Err(account_error(ERR_NOT_FOUND, "Codex account no longer exists"))
+}
+
+enum Resolved {
+    Account(CodexRuntimeAccount),
+    None,
+    /// The row went away before the lease was taken.
+    Vanished,
+}
+
+async fn resolve_leased(db: &Db, explicit_account_id: Option<&str>) -> Result<Resolved, String> {
     let explicit = explicit_account_id.map(str::trim).filter(|v| !v.is_empty());
     let row = match explicit {
         Some(id) => sqlx::query("SELECT id, label, codex_home FROM codex_accounts WHERE id = ?")
@@ -994,7 +1303,7 @@ pub async fn resolve_runtime_account(
         return if explicit.is_some() {
             Err(account_error(ERR_NOT_FOUND, "Codex account no longer exists"))
         } else {
-            Ok(None)
+            Ok(Resolved::None)
         };
     };
     let codex_home: String = row.get("codex_home");
@@ -1002,11 +1311,27 @@ pub async fn resolve_runtime_account(
         return Err("Codex account has no home directory".to_string());
     }
     let id: String = row.get("id");
+    let lease = begin_launch(&id)?;
+    // A delete can't start while the lease is held, so a row still there now
+    // stays until the lease is dropped.
+    let still_there: Option<i64> = sqlx::query_scalar("SELECT 1 FROM codex_accounts WHERE id = ?")
+        .bind(&id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    if still_there.is_none() {
+        return Ok(Resolved::Vanished);
+    }
     // Checked, but used as stored: rollout lookups match on the stored path.
     let codex_home = PathBuf::from(codex_home);
     guard_home(&codex_home, &id)?;
     prepare_home(&codex_home)?;
-    Ok(Some(CodexRuntimeAccount { id, label: row.get("label"), codex_home }))
+    Ok(Resolved::Account(CodexRuntimeAccount {
+        id,
+        label: row.get("label"),
+        codex_home,
+        lease: Some(Arc::new(lease)),
+    }))
 }
 
 pub async fn default_runtime_account(db: &Db) -> Result<Option<CodexRuntimeAccount>, String> {
@@ -1015,9 +1340,17 @@ pub async fn default_runtime_account(db: &Db) -> Result<Option<CodexRuntimeAccou
 
 /// `(account id, CODEX_HOME)` of the default account; `None` = no managed
 /// account, keep using `~/.codex` as before.
+/// Only for reads of the home: the launch lease is released on return (use
+/// [`default_account_or_global`] to spawn codex).
 pub async fn resolve_codex_home(db: &Db) -> Option<(String, PathBuf)> {
+    default_account_or_global(db).await.map(|a| (a.id, a.codex_home))
+}
+
+/// The default account (holding its launch lease), or `None` = `~/.codex`
+/// also when the default is unusable (logged).
+pub async fn default_account_or_global(db: &Db) -> Option<CodexRuntimeAccount> {
     match default_runtime_account(db).await {
-        Ok(account) => account.map(|a| (a.id, a.codex_home)),
+        Ok(account) => account,
         Err(e) => {
             tracing::warn!(error = %e, "codex default account unusable; falling back to ~/.codex");
             None
@@ -1563,25 +1896,138 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn delete_waits_for_the_cancelled_sign_in_to_release_its_slot() {
+    async fn delete_waits_for_the_cancelled_sign_in_to_release_its_lease() {
         let id = Uuid::new_v4().to_string();
-        let (slot, cancel) = acquire_login_slot(&id, LoginMethod::Device).await.unwrap();
+        // A sign-in between its row read and its slot: no slot to cancel yet.
+        let lease = begin_login(&id).unwrap();
         let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = released.clone();
+        let id2 = id.clone();
         tokio::spawn(async move {
+            let (slot, cancel) = acquire_login_slot(&id2, LoginMethod::Device).await.unwrap();
             cancel.notified().await;
-            // The app-server takes a moment to exit before the slot frees.
+            // The app-server takes a moment to exit before the sign-in ends.
             tokio::time::sleep(Duration::from_millis(200)).await;
             flag.store(true, std::sync::atomic::Ordering::SeqCst);
             drop(slot);
+            drop(lease);
         });
-        cancel_login_and_wait(&id, Duration::from_secs(5)).await.unwrap();
+        wait_logins_gone(&id, Duration::from_secs(5)).await.unwrap();
         assert!(released.load(std::sync::atomic::Ordering::SeqCst));
 
         // A sign-in that never stops keeps the delete from going ahead.
-        let (_stuck, _) = acquire_login_slot(&id, LoginMethod::Device).await.unwrap();
-        let err = cancel_login_and_wait(&id, Duration::from_millis(150)).await.unwrap_err();
+        let _stuck = begin_login(&id).unwrap();
+        let err = wait_logins_gone(&id, Duration::from_millis(150)).await.unwrap_err();
         assert_eq!(account_error_code(&err).as_deref(), Some(ERR_LOGIN_BUSY));
+    }
+
+    #[tokio::test]
+    async fn launches_sign_ins_and_deletes_exclude_each_other() {
+        let db = mem_db().await;
+        let root = tmp_root();
+        let registry = crate::runs::new_registry();
+        let a = create_codex_account_in(&db, &root, "A").await.unwrap();
+        let home = root.join(&a.id);
+        let code = |r: &Result<(), String>| r.as_ref().err().and_then(|e| account_error_code(e));
+
+        // A launch holds the account (from resolve until its value is dropped):
+        // the delete is refused and touches nothing.
+        let launch = resolve_runtime_account(&db, None).await.unwrap().unwrap();
+        let held = launch.clone();
+        drop(launch);
+        let r = delete_codex_account_guarded(&db, &registry, &root, &a.id).await;
+        assert_eq!(code(&r).as_deref(), Some(ERR_IN_USE));
+        assert!(home.exists() && fetch_account(&db, &a.id).await.is_ok());
+        drop(held);
+        assert!(!lifecycle_busy(&a.id), "the lease is gone with the last clone");
+
+        // While a delete holds its mark, no launch or sign-in starts on the account.
+        let mark = begin_delete(&a.id).unwrap();
+        let err = resolve_runtime_account(&db, Some(&a.id)).await.unwrap_err();
+        assert_eq!(account_error_code(&err).as_deref(), Some(ERR_ACCOUNT_MISSING));
+        assert!(default_account_or_global(&db).await.is_none(), "default falls back to ~/.codex");
+        assert_eq!(account_error_code(&begin_login(&a.id).unwrap_err()).as_deref(), Some(ERR_ACCOUNT_MISSING));
+        assert!(validate_codex_account_inner(None, &db, &a.id).await.is_err());
+        assert_eq!(code(&begin_delete(&a.id).map(drop)).as_deref(), Some(ERR_IN_USE), "one delete at a time");
+        drop(mark);
+
+        // Idle → deleted; a later resolve finds nothing and recreates no home.
+        delete_codex_account_guarded(&db, &registry, &root, &a.id).await.unwrap();
+        assert!(!home.exists());
+        let err = resolve_runtime_account(&db, Some(&a.id)).await.unwrap_err();
+        assert_eq!(account_error_code(&err).as_deref(), Some(ERR_NOT_FOUND));
+        assert!(!home.exists(), "no orphan home recreated");
+        assert!(!lifecycle_busy(&a.id));
+    }
+
+    #[tokio::test]
+    async fn a_default_deleted_before_its_lease_resolves_to_the_next_default() {
+        let db = mem_db().await;
+        let root = tmp_root();
+        let a = create_codex_account_in(&db, &root, "A").await.unwrap();
+        let b = create_codex_account_in(&db, &root, "B").await.unwrap();
+        // A's row is gone (and B is default now) by the time the launch resolves.
+        delete_codex_account_inner(&db, &a.id).await.unwrap();
+        let got = resolve_runtime_account(&db, None).await.unwrap().unwrap();
+        assert_eq!(got.id, b.id);
+        assert!(matches!(resolve_leased(&db, Some(&a.id)).await, Err(e) if account_error_code(&e).as_deref() == Some(ERR_NOT_FOUND)));
+    }
+
+    #[tokio::test]
+    async fn startup_restores_trash_of_live_rows_and_sweeps_the_rest() {
+        let db = mem_db().await;
+        let root = tmp_root();
+        let a = create_codex_account_in(&db, &root, "A").await.unwrap();
+        let b = create_codex_account_in(&db, &root, "B").await.unwrap();
+        // Crash after the rename, before the row went: A's home is aside.
+        let a_trash = root.join(trash_name(&a.id));
+        std::fs::write(root.join(&a.id).join("rollout.jsonl"), "x").unwrap();
+        std::fs::rename(root.join(&a.id), &a_trash).unwrap();
+        // A delete that committed: no row, trash left.
+        let gone = Uuid::new_v4().to_string();
+        let gone_trash = root.join(trash_name(&gone));
+        std::fs::create_dir_all(&gone_trash).unwrap();
+        // B's home was recreated while its trash lingers: both kept.
+        let b_trash = root.join(trash_name(&b.id));
+        std::fs::create_dir_all(&b_trash).unwrap();
+        let odd = root.join(".trash-not-an-id");
+        std::fs::create_dir_all(&odd).unwrap();
+        assert_eq!(trash_account_id(&a_trash.file_name().unwrap().to_string_lossy()), Some(a.id.clone()));
+
+        reconcile_managed_root(&db, &root, ORPHAN_HOME_MAX_AGE).await;
+        assert!(root.join(&a.id).join("rollout.jsonl").exists(), "A's transcripts are back");
+        assert!(!a_trash.exists());
+        assert!(!gone_trash.exists());
+        assert!(b_trash.exists() && root.join(&b.id).exists());
+        assert!(odd.exists());
+    }
+
+    #[tokio::test]
+    async fn startup_removes_only_old_homes_without_a_row() {
+        let db = mem_db().await;
+        let root = tmp_root();
+        let a = create_codex_account_in(&db, &root, "A").await.unwrap();
+        // Removed by device sync (row only): the home stays for a while.
+        let orphan = create_codex_account_in(&db, &root, "Gone").await.unwrap();
+        delete_codex_account_inner(&db, &orphan.id).await.unwrap();
+        let stray = root.join("not-a-uuid");
+        std::fs::create_dir_all(&stray).unwrap();
+
+        reconcile_managed_root(&db, &root, ORPHAN_HOME_MAX_AGE).await;
+        assert!(root.join(&orphan.id).exists(), "recent orphan kept");
+
+        // Held by something (e.g. a sign-in): kept even when old.
+        let lease = begin_login(&orphan.id).unwrap();
+        reconcile_managed_root(&db, &root, Duration::ZERO).await;
+        assert!(root.join(&orphan.id).exists());
+        drop(lease);
+
+        // Old enough (no auth.json → no sign-out attempted): deleted.
+        reconcile_managed_root(&db, &root, Duration::ZERO).await;
+        assert!(!root.join(&orphan.id).exists());
+        assert!(root.join(&a.id).exists(), "accounts with a row are never touched");
+        assert!(stray.exists(), "only <uuid> homes are managed");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2, "no trash left behind");
     }
 
     #[tokio::test]

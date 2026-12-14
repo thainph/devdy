@@ -370,6 +370,8 @@ struct TranslateSettings {
     claude_config_dir: Option<String>,
     /// CODEX_HOME of the default Codex account (None = global `~/.codex`).
     codex_home: Option<std::path::PathBuf>,
+    /// Keeps the account from being deleted while a sidecar spawns on it.
+    _codex_lease: Option<std::sync::Arc<crate::commands::codex_accounts::AccountLease>>,
 }
 
 async fn load_settings(db: &Db) -> Result<TranslateSettings, String> {
@@ -386,6 +388,7 @@ async fn load_settings(db: &Db) -> Result<TranslateSettings, String> {
         default_target: "vi".to_string(),
         claude_config_dir: None,
         codex_home: None,
+        _codex_lease: None,
     };
     for row in &rows {
         let key: String = row.get("key");
@@ -403,7 +406,10 @@ async fn load_settings(db: &Db) -> Result<TranslateSettings, String> {
     s.claude_config_dir = crate::commands::claude_accounts::default_runtime_account(db)
         .await?
         .map(|a| a.config_dir);
-    s.codex_home = crate::commands::codex_accounts::resolve_codex_home(db).await.map(|(_, home)| home);
+    if let Some(account) = crate::commands::codex_accounts::default_account_or_global(db).await {
+        s.codex_home = Some(account.codex_home);
+        s._codex_lease = account.lease;
+    }
     Ok(s)
 }
 
