@@ -4,7 +4,7 @@
 // Step 2: create a default Claude account and start the browser login flow.
 // "Do this later" hides the overlay for the session; it can be re-opened
 // from Settings › Engines.
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Check, Loader2, Info } from 'lucide-vue-next'
 import { Button } from '@/components/ui'
@@ -55,6 +55,31 @@ function engineProgress(id: EngineId) {
   return { phase: st.progress.phase, pct, bytes: st.progress.downloadedBytes, total: st.progress.totalBytes }
 }
 
+// On mount, auto-start installation for any missing required engine so the
+// Continue button (enabled only when all ok) becomes active without the user
+// having to click a separate "Install" button first.
+onMounted(async () => {
+  const claudeMissing = claudeStatus.value?.state === 'missing' && !claudeStatus.value?.installedVersion
+  const nodeMissing = nodeStatus.value?.state === 'missing' && !nodeStatus.value?.installedVersion
+  if ((claudeMissing || nodeMissing) && !anyInstalling.value) {
+    await startInstall()
+  }
+})
+
+// When Codex is ticked, auto-install it if it isn't already ok.
+watch(installCodex, async (checked) => {
+  if (checked && codexStatus.value?.state === 'missing' && !anyInstalling.value) {
+    installErrors.value['codex'] = null
+    try {
+      await enginesStore.install('codex')
+    } catch (e) {
+      const err = e as { code?: string; message?: string }
+      installErrors.value['codex'] = err?.code ?? 'install_failed'
+    }
+    await enginesStore.fetchStatus()
+  }
+})
+
 async function startInstall() {
   // Start installing required engines plus optional ones.
   const toInstall: EngineId[] = ['claude', 'node']
@@ -88,15 +113,10 @@ async function retryEngine(id: EngineId) {
 
 async function handleContinue() {
   if (enginesStore.setupStep === 1) {
-    if (!allSelectedInstalled.value) {
-      await startInstall()
-    }
-    if (allSelectedInstalled.value) {
-      enginesStore.advanceToLoginStep()
-    }
+    // Button is disabled unless allSelectedInstalled, so this always advances.
+    enginesStore.advanceToLoginStep()
     return
   }
-  // Step 2: create account + login
   await handleLogin()
 }
 
@@ -344,7 +364,7 @@ function formatProgress(id: EngineId): string {
           <Button variant="ghost" size="sm" @click="handleSkip">{{ t('engines.setup.skipBtn') }}</Button>
           <Button
             size="sm"
-            :disabled="anyInstalling"
+            :disabled="!allSelectedInstalled || anyInstalling"
             @click="handleContinue"
           >
             <Loader2 v-if="anyInstalling" class="h-3.5 w-3.5 animate-spin" />
