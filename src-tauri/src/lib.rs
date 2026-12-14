@@ -43,6 +43,11 @@ use commands::claude_accounts::{
     submit_claude_login_code, set_default_claude_account,
     validate_claude_account, BalanceGuard,
 };
+use commands::codex_accounts::{
+    cancel_codex_account_login, create_codex_account, delete_codex_account, get_codex_account_budget,
+    get_codex_balance, list_codex_accounts, login_codex_account, rename_codex_account,
+    set_default_codex_account, validate_codex_account, CodexBalanceGuard,
+};
 use commands::codex_sessions::reconcile_codex_sessions;
 use commands::file_tree_watcher::{
     set_file_tree_watch, stop_file_tree_watch, FileTreeWatchers,
@@ -394,6 +399,7 @@ pub fn run() {
             github_mentions::start(app.handle().clone(), app.state::<db::Db>().inner().clone());
             commands::secret_vault::spawn_auto_lock(app.handle().clone());
             app.manage(BalanceGuard::default());
+            app.manage(CodexBalanceGuard::default());
             app.manage(new_registry());
             app.manage(approvals);
             app.manage(broker_runs);
@@ -617,6 +623,16 @@ pub fn run() {
             cancel_claude_account_login,
             validate_claude_account,
             get_claude_balance,
+            list_codex_accounts,
+            create_codex_account,
+            rename_codex_account,
+            delete_codex_account,
+            set_default_codex_account,
+            login_codex_account,
+            cancel_codex_account_login,
+            validate_codex_account,
+            get_codex_balance,
+            get_codex_account_budget,
             list_google_calendars,
             list_google_calendar_events,
             create_google_calendar_event,

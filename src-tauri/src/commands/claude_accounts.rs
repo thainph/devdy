@@ -708,7 +708,7 @@ pub struct BalanceRecommendation {
     pub accounts: Vec<AccountLoad>,
 }
 
-async fn setting_value(db: &Db, key: &str) -> Option<String> {
+pub(crate) async fn setting_value(db: &Db, key: &str) -> Option<String> {
     sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = ?")
         .bind(key)
         .fetch_optional(db)
@@ -726,7 +726,7 @@ async fn auto_balance_enabled(db: &Db) -> bool {
         .unwrap_or(true)
 }
 
-fn setting_f64(value: Option<String>, default: f64, min: f64, max: f64) -> f64 {
+pub(crate) fn setting_f64(value: Option<String>, default: f64, min: f64, max: f64) -> f64 {
     value
         .and_then(|v| v.trim().parse::<f64>().ok())
         .filter(|v| v.is_finite())
@@ -734,11 +734,48 @@ fn setting_f64(value: Option<String>, default: f64, min: f64, max: f64) -> f64 {
         .clamp(min, max)
 }
 
-fn setting_i64(value: Option<String>, default: i64, min: i64, max: i64) -> i64 {
+pub(crate) fn setting_i64(value: Option<String>, default: i64, min: i64, max: i64) -> i64 {
     value
         .and_then(|v| v.trim().parse::<i64>().ok())
         .unwrap_or(default)
         .clamp(min, max)
+}
+
+/// One account as the balancer sees it (shared by the Claude and Codex
+/// balancers, see [`pick_balanced`]).
+pub(crate) struct BalanceCandidate {
+    pub id: String,
+    /// A healthy account new runs can safely go to (ready, not over budget).
+    pub eligible: bool,
+    pub is_default: bool,
+    /// Comparable load in [0, 100].
+    pub load: f64,
+}
+
+/// The lightest eligible account, and whether moving the default to it is
+/// warranted: always when the default is unhealthy or unset, else only when it
+/// is ahead by at least `threshold_pct` (hysteresis). Pure.
+pub(crate) fn pick_balanced(
+    candidates: &[BalanceCandidate],
+    threshold_pct: f64,
+) -> (Option<String>, bool) {
+    let recommended = candidates
+        .iter()
+        .filter(|c| c.eligible)
+        .min_by(|a, b| a.load.partial_cmp(&b.load).unwrap_or(std::cmp::Ordering::Equal));
+    let default = candidates.iter().find(|c| c.is_default);
+    let should_swap = match (recommended, default) {
+        (Some(rec), Some(def)) if rec.id == def.id => false,
+        // Default is a healthy account: only swap when the lighter account is
+        // ahead by at least the hysteresis threshold.
+        (Some(rec), Some(def)) if def.eligible => (def.load - rec.load) >= threshold_pct,
+        // Default is unhealthy (needs login / over budget): move off it now.
+        (Some(_), Some(_)) => true,
+        // No default set but we found a candidate → adopt it.
+        (Some(_), None) => true,
+        _ => false,
+    };
+    (recommended.map(|c| c.id.clone()), should_swap)
 }
 
 /// Compute the current balance verdict without changing anything. Pure read —
@@ -797,7 +834,6 @@ pub async fn compute_recommendation(db: &Db) -> Result<BalanceRecommendation, St
     }
 
     let metric = "plan";
-    let load_of = |r: &Raw| -> f64 { r.load };
 
     let accounts: Vec<AccountLoad> = raws
         .iter()
@@ -810,31 +846,16 @@ pub async fn compute_recommendation(db: &Db) -> Result<BalanceRecommendation, St
         })
         .collect();
 
-    // Recommend the lightest eligible account.
-    let recommended = raws
+    let candidates: Vec<BalanceCandidate> = raws
         .iter()
-        .filter(|r| r.eligible)
-        .min_by(|a, b| a.load.partial_cmp(&b.load).unwrap_or(std::cmp::Ordering::Equal));
-    let recommended_id = recommended.map(|r| r.id.clone());
-
-    // Decide whether the gap justifies a swap.
-    let default_raw = raws.iter().find(|r| r.is_default);
-    let should_swap = match (&recommended_id, &current_default_id) {
-        (Some(rec_id), Some(def_id)) if rec_id == def_id => false,
-        (Some(_), Some(_)) => match default_raw {
-            // Default is a healthy account: only swap when the lighter account is
-            // ahead by at least the hysteresis threshold.
-            Some(def) if def.eligible => {
-                let rec = recommended.expect("recommended present");
-                (load_of(def) - load_of(rec)) >= threshold_pct
-            }
-            // Default is unhealthy (needs login / over budget): move off it now.
-            _ => true,
-        },
-        // No default set but we found a candidate → adopt it.
-        (Some(_), None) => true,
-        _ => false,
-    };
+        .map(|r| BalanceCandidate {
+            id: r.id.clone(),
+            eligible: r.eligible,
+            is_default: r.is_default,
+            load: r.load,
+        })
+        .collect();
+    let (recommended_id, should_swap) = pick_balanced(&candidates, threshold_pct);
 
     Ok(BalanceRecommendation {
         enabled,
