@@ -1,5 +1,5 @@
 //! Version leases, the real `resolve`/`status` checks, and GC of old versions
-//! (spec §5, `docs/engine-manager.md` "Lease semantics").
+//! (spec §5, `.workspace/docs/03-design/engine-manager.md` "Lease semantics").
 //!
 //! A lease pins one `<engines_root>/<engine>/<version>` dir in two ways:
 //! - in this process: [`REGISTRY`] counts live guards per version dir;
@@ -621,7 +621,7 @@ pub fn remove_version_in(root: &Path, engine: Engine, version: &str) -> Result<b
 }
 
 /// GC one engine of the real store (age rule applies). Bytes freed.
-#[allow(dead_code)] // contract API (docs/engine-manager.md), not called yet
+#[allow(dead_code)] // contract API (.workspace/docs/03-design/engine-manager.md), not called yet
 pub fn gc(engine: Engine) -> Result<u64, EngineError> {
     gc_in(
         &engines_root()?,

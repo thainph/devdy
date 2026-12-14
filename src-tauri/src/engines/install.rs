@@ -127,7 +127,7 @@ pub async fn install(
 }
 
 /// `true` while some process holds the install lock of `engine`.
-#[allow(dead_code)] // contract API (docs/engine-manager.md), not called yet
+#[allow(dead_code)] // contract API (.workspace/docs/03-design/engine-manager.md), not called yet
 pub fn is_installing(engine: Engine) -> bool {
     engines_root()
         .map(|r| is_installing_in(&r, engine))
@@ -135,7 +135,7 @@ pub fn is_installing(engine: Engine) -> bool {
 }
 
 /// [`is_installing`] against an explicit store root.
-#[allow(dead_code)] // contract API (docs/engine-manager.md), not called yet
+#[allow(dead_code)] // contract API (.workspace/docs/03-design/engine-manager.md), not called yet
 pub fn is_installing_in(root: &Path, engine: Engine) -> bool {
     super::lease::lock_held(root, engine)
 }
