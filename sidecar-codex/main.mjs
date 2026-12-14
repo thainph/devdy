@@ -1113,6 +1113,17 @@ async function bringUp() {
   }), 'initialize')
   rpcNotify('initialized', undefined)
 
+  // Early auth check: fail fast with a clear code before spending a turn.
+  const accountResp = await request('account/read', undefined)
+  if (accountResp?.result?.requiresOpenaiAuth) {
+    ctrl('_devdy_error', {
+      error: 'Not logged in to Codex. Open Terminal and run `codex login`.',
+      code: 'codex_not_logged_in',
+    })
+    shutdown(1)
+    return
+  }
+
   const { approvalPolicy, sandbox } = policyFor(PERMISSION_MODE)
   if (RESUME_THREAD) {
     // No developerInstructions here: Codex ignores them on resume (framing for a

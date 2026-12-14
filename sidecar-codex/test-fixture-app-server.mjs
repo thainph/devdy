@@ -15,10 +15,11 @@ if (process.argv.includes('mcp')) {
   else process.stdout.write(JSON.stringify([{ name: 'user_server', enabled: true }]))
   process.exit(0)
 }
-// When set, record argv and every client request as JSON lines.
+// When set, record argv, CODEX_HOME, and every client request as JSON lines.
 const fixtureLog = process.env.DEVDY_FIXTURE_LOG
-if (fixtureLog) appendFileSync(fixtureLog, JSON.stringify({ argv: process.argv.slice(2) }) + '\n')
+if (fixtureLog) appendFileSync(fixtureLog, JSON.stringify({ argv: process.argv.slice(2), codexHome: process.env.CODEX_HOME }) + '\n')
 
+const notLoggedIn = process.env.DEVDY_FIXTURE_NOT_LOGGED_IN === '1'
 const marker = process.env.DEVDY_DENY_TEST_MARKER
 const mcpMode = process.env.DEVDY_MCP_PERMISSION_KEY_TEST === '1'
 // Codex's real app-server v2 elicitation has no `toolName` field; this mode
@@ -53,6 +54,8 @@ process.stdin.on('data', (chunk) => {
 
     if (message.method === 'initialize') {
       send({ jsonrpc: '2.0', id: message.id, result: {} })
+    } else if (message.method === 'account/read') {
+      send({ jsonrpc: '2.0', id: message.id, result: notLoggedIn ? { requiresOpenaiAuth: true } : { account: { id: 'fixture-user' } } })
     } else if (message.method === 'thread/start') {
       send({
         jsonrpc: '2.0',
