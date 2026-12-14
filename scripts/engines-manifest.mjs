@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Maintains src-tauri/engines.json, the pinned claude / codex / node versions
-// the Engine Manager downloads (docs/engine-manager.md).
+// the Engine Manager downloads (.workspace/docs/03-design/engine-manager.md).
 //
 //   node scripts/engines-manifest.mjs update [--claude <sdkVersion> | --claude-from-sdk]
 //                                            [--codex <version>] [--node <version|major>]

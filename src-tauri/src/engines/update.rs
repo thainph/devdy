@@ -42,7 +42,7 @@ pub fn startup(app: tauri::AppHandle) {
 /// Non-blocking readiness check: `Ok(())` if the pinned version is usable,
 /// the specific [`EngineError`] otherwise (`engine_installing`, `engine_missing`,
 /// `engine_outdated`, …). Never downloads.
-#[allow(dead_code)] // contract API (docs/engine-manager.md), not called yet
+#[allow(dead_code)] // contract API (.workspace/docs/03-design/engine-manager.md), not called yet
 pub fn ensure_ready(engine: Engine) -> Result<(), EngineError> {
     super::resolve(engine).map(|_| ())
 }

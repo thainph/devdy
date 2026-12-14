@@ -1,6 +1,6 @@
 //! Engine Manager — the shared contract for the managed `claude`, `codex` and
 //! `node` binaries Devdy downloads into `~/.devdy/engines` (see
-//! `docs/engine-manager.md`).
+//! `.workspace/docs/03-design/engine-manager.md`).
 //!
 //! Devdy never uses a CLI or node installed on the machine: every spawn of an
 //! engine goes through [`resolve`], which hands back an [`EngineLease`] for the
@@ -23,9 +23,9 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize, Serializer};
 
-#[allow(unused_imports)] // contract API (docs/engine-manager.md)
+#[allow(unused_imports)] // contract API (.workspace/docs/03-design/engine-manager.md)
 pub use manifest::{manifest, EngineSpec, Manifest, Source};
-#[allow(unused_imports)] // contract API (docs/engine-manager.md)
+#[allow(unused_imports)] // contract API (.workspace/docs/03-design/engine-manager.md)
 pub use lease::{disk_usage, gc, gc_all, EngineUsage, VersionUsage};
 
 /// The only supported platform key (manifest `platform`). Apple Silicon only.
@@ -77,7 +77,7 @@ impl Engine {
     }
 
     /// Inverse of [`Engine::as_str`].
-    #[allow(dead_code)] // contract API (docs/engine-manager.md), not called yet
+    #[allow(dead_code)] // contract API (.workspace/docs/03-design/engine-manager.md), not called yet
     pub fn parse(s: &str) -> Option<Engine> {
         Engine::ALL.into_iter().find(|e| e.as_str() == s)
     }
@@ -213,7 +213,7 @@ impl EngineError {
     /// `true` for failures of an install attempt (as opposed to "engine not
     /// ready" states). Callers outside the installer see these as `engine_broken`
     /// semantics: offer Retry / Reinstall.
-    #[allow(dead_code)] // contract API (docs/engine-manager.md), not called yet
+    #[allow(dead_code)] // contract API (.workspace/docs/03-design/engine-manager.md), not called yet
     pub fn is_install_failure(&self) -> bool {
         matches!(
             self,
@@ -382,13 +382,13 @@ impl EngineLease {
     }
 
     /// `true` when this lease came from a debug override (no GC protection).
-    #[allow(dead_code)] // contract API (docs/engine-manager.md), not called yet
+    #[allow(dead_code)] // contract API (.workspace/docs/03-design/engine-manager.md), not called yet
     pub fn is_dev_override(&self) -> bool {
         self.version == DEV_OVERRIDE_VERSION
     }
 
     /// Whether a guard is attached (false for overrides and `status` views).
-    #[allow(dead_code)] // contract API (docs/engine-manager.md), not called yet
+    #[allow(dead_code)] // contract API (.workspace/docs/03-design/engine-manager.md), not called yet
     pub fn is_guarded(&self) -> bool {
         self.guard.is_some()
     }
@@ -433,7 +433,7 @@ pub fn version_dir_in(root: &Path, engine: Engine, version: &str) -> PathBuf {
 }
 
 /// [`version_dir_in`] under [`engines_root`].
-#[allow(dead_code)] // contract API (docs/engine-manager.md), not called yet
+#[allow(dead_code)] // contract API (.workspace/docs/03-design/engine-manager.md), not called yet
 pub fn version_dir(engine: Engine, version: &str) -> Result<PathBuf, EngineError> {
     Ok(version_dir_in(&engines_root()?, engine, version))
 }
