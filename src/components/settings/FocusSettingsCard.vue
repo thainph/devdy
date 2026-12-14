@@ -2,16 +2,15 @@
 // Settings → "Working hours & reminders" (docs/focus-board-spec.md §5.2):
 // working hours (deadlines without a time fall due at the end of the working
 // day, BR-03) and reminders (§3.4: master switch, per-kind switches, morning
-// summary time).
+// summary time). Changes auto-save, like the other Settings sections.
 //
 // Props-only view shared by the desktop (FocusSettings.vue, over the focus
 // store) and the web Settings (over the Host's focus_settings_* actions): the
 // caller hands in the stored settings and a save function.
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Bell, Target } from 'lucide-vue-next'
-import { Button, Card, Input, ToggleSwitch } from '@/components/ui'
-import { useToast } from '@/composables/useToast'
+import { Card, Input, ToggleSwitch } from '@/components/ui'
 import { DEFAULT_FOCUS_SETTINGS, NOTIFY_KINDS, notifyKindsOf, type FocusSettings } from '@/lib/focus'
 
 const props = defineProps<{
@@ -24,10 +23,8 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
-const { toast } = useToast()
 
 const form = ref<FocusSettings>({ ...DEFAULT_FOCUS_SETTINGS })
-const saving = ref(false)
 const loading = computed(() => props.settings === null)
 
 const DAYS = [1, 2, 3, 4, 5, 6, 7]
@@ -50,7 +47,7 @@ watch(
   () => props.settings,
   (s, prev) => {
     if (!s) return
-    if (!prev || saving.value || JSON.stringify(normalised(prev)) === JSON.stringify(normalised(form.value))) {
+    if (!prev || JSON.stringify(normalised(prev)) === JSON.stringify(normalised(form.value))) {
       form.value = normalised(s)
     }
   },
@@ -73,18 +70,38 @@ const invalid = computed(() => {
   return null
 })
 
-async function onSave() {
-  if (invalid.value || saving.value) return
-  saving.value = true
+// Auto-save like the other Settings sections: a valid change is persisted
+// shortly after the last edit; an invalid one only shows its error.
+const SAVE_DELAY_MS = 500
+let timer: ReturnType<typeof setTimeout> | null = null
+let saving = false
+
+async function persist() {
+  if (timer) { clearTimeout(timer); timer = null }
+  if (loading.value || !dirty.value || invalid.value || saving) return
+  saving = true
+  const sent = normalised(form.value)
   try {
-    if (await props.save(normalised(form.value))) {
-      if (props.settings) form.value = normalised(props.settings)
-      toast.success(t('focus.settings.saved'))
+    if (await props.save(sent) && props.settings && JSON.stringify(normalised(form.value)) === JSON.stringify(sent)) {
+      // Adopt the stored copy (the backend may normalise it) unless edited meanwhile.
+      form.value = normalised(props.settings)
     }
   } finally {
-    saving.value = false
+    saving = false
   }
+  // Edited while the save was in flight: persist the newer form too.
+  if (dirty.value && !invalid.value) schedule()
 }
+
+function schedule() {
+  if (timer) clearTimeout(timer)
+  timer = setTimeout(() => { void persist() }, SAVE_DELAY_MS)
+}
+
+watch(form, () => { if (dirty.value && !invalid.value) schedule() }, { deep: true })
+
+// Leaving the section mid-debounce: don't lose the edit.
+onBeforeUnmount(() => { if (timer) void persist() })
 </script>
 
 <template>
@@ -172,9 +189,5 @@ async function onSave() {
 
     <p v-if="invalid" class="text-meta text-destructive">{{ invalid }}</p>
     <p v-else-if="error" class="text-meta text-destructive">{{ error }}</p>
-
-    <div class="flex justify-end">
-      <Button size="sm" :disabled="loading || !dirty || !!invalid || saving" @click="onSave">{{ t('focus.settings.save') }}</Button>
-    </div>
   </Card>
 </template>

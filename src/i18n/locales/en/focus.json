@@ -56,8 +56,6 @@
       "6": "Sat",
       "7": "Sun"
     },
-    "save": "Save",
-    "saved": "Settings saved",
     "invalidHours": "The end of the working day must be after its start.",
     "noDays": "Pick at least one working day.",
     "reminders": {
