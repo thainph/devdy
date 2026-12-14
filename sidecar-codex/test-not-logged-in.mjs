@@ -63,4 +63,16 @@ function runSession(extraEnv) {
   console.log('ok   account:{...} + requiresOpenaiAuth:true → session proceeds normally')
 }
 
-console.log('\nall 2 passed')
+// Case 3: account/read never replies (app-server hang) → codex_app_server_failed
+{
+  const r = await runSession({
+    DEVDY_FIXTURE_ACCOUNT_READ_HANG: '1',
+    DEVDY_CODEX_ACCOUNT_READ_TIMEOUT_MS: '200',
+  })
+  assert.equal(r.errorCode, 'codex_app_server_failed',
+    `expected codex_app_server_failed, got ${JSON.stringify(r.errorCode)}: ${r.errorMsg}`)
+  assert.ok(!r.sawReady, '_devdy_ready must not be emitted when app-server hangs')
+  console.log('ok   account/read hang → codex_app_server_failed')
+}
+
+console.log('\nall 3 passed')

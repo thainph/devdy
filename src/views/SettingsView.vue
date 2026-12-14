@@ -760,6 +760,9 @@ interface CodexDeviceInfo { verificationUrl: string; userCode: string; expiresAt
 const codexDeviceInfo = ref<Record<string, CodexDeviceInfo>>({})
 // Live countdown per account (seconds left)
 const codexDeviceSecsLeftMap = ref<Record<string, number | null>>({})
+// Attempt counter per account: incremented each startCodexLogin call so the
+// finally/listener of an old attempt doesn't clobber state of a newer one.
+const codexLoginAttemptNum = ref<Record<string, number>>({})
 let codexCountdownTimer: ReturnType<typeof setInterval> | null = null
 let unlistenCodexLoginUrl: UnlistenFn | null = null
 let unlistenCodexLoginDevice: UnlistenFn | null = null
@@ -830,7 +833,12 @@ async function handleSaveCodexEdit(id: string) {
 }
 
 async function startCodexLogin(id: string, method: 'browser' | 'device') {
-  // If already waiting for a different method, calling login again replaces it on backend.
+  // Increment attempt counter so this call's finally/listeners don't interfere
+  // with a newer call (e.g. switching browser→device cancels the browser attempt
+  // on the backend, but its finally must not clear the device attempt's state).
+  codexLoginAttemptNum.value[id] = (codexLoginAttemptNum.value[id] ?? 0) + 1
+  const myAttempt = codexLoginAttemptNum.value[id]
+
   codexAccountError.value[id] = ''
   delete codexValidations.value[id]
   codexLoginWaiting.value[id] = true
@@ -853,11 +861,14 @@ async function startCodexLogin(id: string, method: 'browser' | 'device') {
       codexAccountError.value[id] = msg
     }
   } finally {
-    delete codexLoginWaiting.value[id]
-    delete codexLoginMethod.value[id]
-    delete codexLoginUrl.value[id]
-    delete codexDeviceInfo.value[id]
-    delete codexDeviceSecsLeftMap.value[id]
+    // Only clear state if no newer attempt has started for this account.
+    if (codexLoginAttemptNum.value[id] === myAttempt) {
+      delete codexLoginWaiting.value[id]
+      delete codexLoginMethod.value[id]
+      delete codexLoginUrl.value[id]
+      delete codexDeviceInfo.value[id]
+      delete codexDeviceSecsLeftMap.value[id]
+    }
   }
 }
 
@@ -1151,7 +1162,9 @@ onMounted(async () => {
       }
     })
     unlistenCodexLoginFinished = await listen<{ accountId: string; outcome: string }>('codex_login_finished', (e) => {
-      // Cleanup device info when finished (success or fail); the promise handler cleans the rest.
+      // Skip device-info cleanup when a newer attempt is still running for this
+      // account (this 'finished' is for the cancelled old attempt, not the new one).
+      if (codexLoginWaiting.value[e.payload.accountId]) return
       delete codexDeviceInfo.value[e.payload.accountId]
       delete codexDeviceSecsLeftMap.value[e.payload.accountId]
     })

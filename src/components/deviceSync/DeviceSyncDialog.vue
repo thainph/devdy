@@ -15,11 +15,12 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { visibleInterval } from '@/lib/visibleInterval'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import {
-  AlertTriangle, ArrowDownToLine, Check, Circle, FolderX, Info, KeyRound, Link2Off, Loader2,
+  AlertTriangle, ArrowDownToLine, Check, Circle, Copy, FolderX, Info, KeyRound, Link2Off, Loader2,
   Monitor, RefreshCw, RotateCcw, Undo2, WifiOff,
 } from 'lucide-vue-next'
 import { Banner, Button, Checkbox, Input, Modal } from '@/components/ui'
 import { invoke } from '@/lib/tauri'
+import { codexDeviceSecsLeft, formatSecsAsMMSS } from '@/lib/codexAccounts'
 import {
   DEVICE_SYNC_PROGRESS, PLAN_COLUMNS, REPORT_COLUMNS, SYNC_CATEGORY_KEYS, SYNC_GROUPS, SYNC_PHASES, WARNING_PREVIEW,
   chooseCategory, choiceCounts, compactReport, conflictsByCategory, defaultCategories, deviceLabel, deviceLabels,
@@ -263,6 +264,12 @@ let claudeUrlListener: Promise<UnlistenFn | null> | null = null
 // Codex: waiting for browser OAuth; URL from `codex_login_url` event.
 const codexLoginUrl = ref<Record<string, string>>({})
 let codexUrlListener: Promise<UnlistenFn | null> | null = null
+// Codex: device code from `codex_login_device` event.
+interface CodexDeviceInfo { verificationUrl: string; userCode: string; expiresAt: string }
+const codexDeviceInfo = ref<Record<string, CodexDeviceInfo>>({})
+const codexDeviceSecsLeftMap = ref<Record<string, number | null>>({})
+const codexDeviceCountdowns = new Map<string, ReturnType<typeof setInterval>>()
+let codexDeviceListener: Promise<UnlistenFn | null> | null = null
 
 async function runLogin(w: SyncWarning) {
   const login = loginFor(w)
@@ -282,6 +289,19 @@ async function runLogin(w: SyncWarning) {
       codexLoginUrl.value = { ...codexLoginUrl.value, [e.payload.accountId]: e.payload.url }
     }).catch(() => null)
     await codexUrlListener
+    codexDeviceListener ??= listen<{ accountId: string; verificationUrl: string; userCode: string; expiresAt: string }>(
+      'codex_login_device', (e) => {
+        const id = e.payload.accountId
+        codexDeviceInfo.value = { ...codexDeviceInfo.value, [id]: { verificationUrl: e.payload.verificationUrl, userCode: e.payload.userCode, expiresAt: e.payload.expiresAt } }
+        codexDeviceSecsLeftMap.value = { ...codexDeviceSecsLeftMap.value, [id]: codexDeviceSecsLeft(e.payload.expiresAt) }
+        if (!codexDeviceCountdowns.has(id)) {
+          codexDeviceCountdowns.set(id, setInterval(() => {
+            codexDeviceSecsLeftMap.value = { ...codexDeviceSecsLeftMap.value, [id]: codexDeviceSecsLeft(codexDeviceInfo.value[id]?.expiresAt ?? null) }
+          }, 1_000))
+        }
+      },
+    ).catch(() => null)
+    await codexDeviceListener
   }
   try {
     const result = await invoke<{ logged_in?: boolean } | null>(login.command, login.args)
@@ -304,7 +324,53 @@ async function runLogin(w: SyncWarning) {
       const next = { ...codexLoginUrl.value }
       delete next[codexId]
       codexLoginUrl.value = next
+      clearCodexDeviceInfo(codexId)
     }
+  }
+}
+
+function clearCodexDeviceInfo(id: string) {
+  const timer = codexDeviceCountdowns.get(id)
+  if (timer) { clearInterval(timer); codexDeviceCountdowns.delete(id) }
+  const dNext = { ...codexDeviceInfo.value }
+  delete dNext[id]
+  codexDeviceInfo.value = dNext
+  const sNext = { ...codexDeviceSecsLeftMap.value }
+  delete sNext[id]
+  codexDeviceSecsLeftMap.value = sNext
+}
+
+async function runCodexDeviceLogin(id: string) {
+  const key = `codex:${id}`
+  if (logins.value[key] === 'running') {
+    // Cancel browser login then start device login
+    void invoke('cancel_codex_account_login', { id }).catch(() => {})
+  }
+  logins.value = { ...logins.value, [key]: 'running' }
+  codexDeviceListener ??= listen<{ accountId: string; verificationUrl: string; userCode: string; expiresAt: string }>(
+    'codex_login_device', (e) => {
+      const aid = e.payload.accountId
+      codexDeviceInfo.value = { ...codexDeviceInfo.value, [aid]: { verificationUrl: e.payload.verificationUrl, userCode: e.payload.userCode, expiresAt: e.payload.expiresAt } }
+      codexDeviceSecsLeftMap.value = { ...codexDeviceSecsLeftMap.value, [aid]: codexDeviceSecsLeft(e.payload.expiresAt) }
+      if (!codexDeviceCountdowns.has(aid)) {
+        codexDeviceCountdowns.set(aid, setInterval(() => {
+          codexDeviceSecsLeftMap.value = { ...codexDeviceSecsLeftMap.value, [aid]: codexDeviceSecsLeft(codexDeviceInfo.value[aid]?.expiresAt ?? null) }
+        }, 1_000))
+      }
+    },
+  ).catch(() => null)
+  await codexDeviceListener
+  try {
+    await invoke('codex_account_login', { id, method: 'device' })
+    logins.value = { ...logins.value, [key]: 'done' }
+  } catch (e) {
+    const msg = String(e)
+    logins.value = { ...logins.value, [key]: msg.includes('cancelled') ? '' : msg || t('deviceSync.login.failed') }
+  } finally {
+    clearCodexDeviceInfo(id)
+    const urlNext = { ...codexLoginUrl.value }
+    delete urlNext[id]
+    codexLoginUrl.value = urlNext
   }
 }
 
@@ -327,6 +393,11 @@ function cancelClaudeLogin(id: string) {
 
 function cancelCodexLogin(id: string) {
   void invoke('cancel_codex_account_login', { id }).catch(() => {})
+  clearCodexDeviceInfo(id)
+}
+
+function copyToClipboard(text: string) {
+  void navigator.clipboard.writeText(text).catch(() => {})
 }
 
 /** Stop background logins started here (Claude + Codex), so Settings can start new ones. */
@@ -342,6 +413,9 @@ function cancelRunningLogins() {
   const codexL = codexUrlListener
   codexUrlListener = null
   void codexL?.then(unlisten => unlisten?.())
+  const codexDL = codexDeviceListener
+  codexDeviceListener = null
+  void codexDL?.then(unlisten => unlisten?.())
 }
 
 function loginState(w: SyncWarning) {
@@ -547,6 +621,7 @@ onBeforeUnmount(() => {
   clearPolling()
   clearSlow()
   unlistenProgress?.()
+  for (const [id] of codexDeviceCountdowns) clearCodexDeviceInfo(id)
 })
 </script>
 
@@ -886,11 +961,25 @@ onBeforeUnmount(() => {
                   class="mt-1 space-y-1.5 rounded-md border border-border bg-muted/40 p-2"
                 >
                   <div class="flex items-center gap-2">
-                    <span class="min-w-0 flex-1 text-muted-foreground">{{ t('settings.codex.loginWaitingHint') }}</span>
+                    <span class="min-w-0 flex-1 text-muted-foreground">{{ codexDeviceInfo[w.params.id] ? t('settings.codex.loginDeviceHint') : t('settings.codex.loginWaitingHint') }}</span>
+                    <Button v-if="!codexDeviceInfo[w.params.id]" variant="ghost" size="xs" @click="runCodexDeviceLogin(w.params.id)">{{ t('settings.codex.loginSwitchToDevice') }}</Button>
                     <Button variant="ghost" size="xs" @click="cancelCodexLogin(w.params.id)">{{ t('deviceSync.actions.cancel') }}</Button>
                   </div>
+                  <template v-if="codexDeviceInfo[w.params.id]">
+                    <div class="rounded-md border border-border bg-muted/50 p-2 space-y-1.5">
+                      <div class="flex items-center gap-2">
+                        <a :href="codexDeviceInfo[w.params.id].verificationUrl" target="_blank" class="text-xs font-mono text-primary underline break-all">{{ codexDeviceInfo[w.params.id].verificationUrl }}</a>
+                        <button class="shrink-0 text-muted-foreground hover:text-foreground" @click="copyToClipboard(codexDeviceInfo[w.params.id].verificationUrl)"><Copy class="h-3 w-3" /></button>
+                      </div>
+                      <div class="flex items-center gap-2">
+                        <span class="font-mono font-bold tracking-widest">{{ codexDeviceInfo[w.params.id].userCode }}</span>
+                        <button class="shrink-0 text-muted-foreground hover:text-foreground" @click="copyToClipboard(codexDeviceInfo[w.params.id].userCode)"><Copy class="h-3 w-3" /></button>
+                        <span v-if="codexDeviceSecsLeftMap[w.params.id] !== null" class="ml-auto text-2xs text-muted-foreground tabular-nums">{{ formatSecsAsMMSS(codexDeviceSecsLeftMap[w.params.id]!) }}</span>
+                      </div>
+                    </div>
+                  </template>
                   <button
-                    v-if="codexLoginUrl[w.params.id]"
+                    v-else-if="codexLoginUrl[w.params.id]"
                     type="button"
                     class="text-primary hover:underline cursor-pointer"
                     @click="openUrl(codexLoginUrl[w.params.id]).catch(() => {})"

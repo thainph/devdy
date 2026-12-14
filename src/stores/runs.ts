@@ -138,6 +138,10 @@ export interface RunRecord {
   ref_author?: string | null
   /** Finished after the user last saw it (`seen_at`); only `list_runs` fills it. */
   unread?: boolean
+  /** Codex account id used for the run; SET NULL when that account is deleted. Added by W2. */
+  codex_account_id?: string | null
+  /** Codex account id of the original session (never NULLed; for resume). Added by W2. */
+  codex_account_origin?: string | null
 }
 
 /**

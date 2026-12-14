@@ -1116,10 +1116,19 @@ async function bringUp() {
   // Early auth check: fail fast with a clear code before spending a turn.
   // requiresOpenaiAuth is true for ALL ChatGPT-backed accounts (logged in or not);
   // the distinguishing signal is account == null (no session) vs account != null.
-  const accountResp = await request('account/read', {})
+  const ACCOUNT_READ_TIMEOUT_MS = Math.max(50, Number(process.env.DEVDY_CODEX_ACCOUNT_READ_TIMEOUT_MS) || 10_000)
+  const accountResp = await Promise.race([
+    request('account/read', {}),
+    new Promise(resolve => setTimeout(() => resolve({ error: { message: 'account/read timed out' } }), ACCOUNT_READ_TIMEOUT_MS)),
+  ])
+  if (accountResp?.error) {
+    ctrl('_devdy_error', { error: 'Codex app server failed to respond.', code: 'codex_app_server_failed' })
+    shutdown(1)
+    return
+  }
   if (accountResp?.result?.requiresOpenaiAuth && accountResp?.result?.account == null) {
     ctrl('_devdy_error', {
-      error: 'Not logged in to Codex. Open Terminal and run `codex login`.',
+      error: 'Sign in to Codex via Settings › Codex Accounts.',
       code: 'codex_not_logged_in',
     })
     shutdown(1)

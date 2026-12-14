@@ -20,6 +20,7 @@ const fixtureLog = process.env.DEVDY_FIXTURE_LOG
 if (fixtureLog) appendFileSync(fixtureLog, JSON.stringify({ argv: process.argv.slice(2), codexHome: process.env.CODEX_HOME }) + '\n')
 
 const notLoggedIn = process.env.DEVDY_FIXTURE_NOT_LOGGED_IN === '1'
+const accountReadHang = process.env.DEVDY_FIXTURE_ACCOUNT_READ_HANG === '1'
 const marker = process.env.DEVDY_DENY_TEST_MARKER
 const mcpMode = process.env.DEVDY_MCP_PERMISSION_KEY_TEST === '1'
 // Codex's real app-server v2 elicitation has no `toolName` field; this mode
@@ -55,6 +56,8 @@ process.stdin.on('data', (chunk) => {
     if (message.method === 'initialize') {
       send({ jsonrpc: '2.0', id: message.id, result: {} })
     } else if (message.method === 'account/read') {
+      // accountReadHang: never reply — used to test the 10s timeout.
+      if (accountReadHang) continue
       // requiresOpenaiAuth is true for all ChatGPT-backed accounts; account is
       // null when not logged in and an object when logged in (real codex shape).
       send({ jsonrpc: '2.0', id: message.id, result: notLoggedIn

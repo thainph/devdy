@@ -271,8 +271,7 @@
     "login": "Đăng nhập",
     "validate": "Xác thực",
     "labelPlaceholder": "Nhãn tài khoản (ví dụ: Công việc, Cá nhân)",
-    "addHint": "Tạo profile Codex riêng (~/.devdy/codex-accounts/<id>). Có thể thêm bất kỳ tài khoản ChatGPT nào.",
-    "copyConfigBtn": "Sao chép cấu hình từ ~/.codex",
+    "addHint": "Tạo một hồ sơ Codex riêng trong thư mục dữ liệu của Devdy. Có thể thêm bất kỳ tài khoản ChatGPT nào.",
     "accountAdded": "Đã tạo tài khoản Codex",
     "loginBrowserStarted": "Đã mở trình duyệt — đăng nhập ChatGPT ở đó, Devdy sẽ tự cập nhật.",
     "loginWaitingHint": "Đang chờ bạn đăng nhập trên trình duyệt…",
@@ -305,7 +304,11 @@
       "codex_login_busy": "Đang có một lượt đăng nhập Codex khác chạy. Chờ cho xong hoặc huỷ trước.",
       "codex_login_port_busy": "Cổng 1455 đang bận — có thể một tiến trình khác đang chiếm. Thử dùng mã thiết bị thay thế.",
       "codex_login_timeout": "Đăng nhập đã hết thời gian. Vui lòng thử lại.",
-      "codex_login_failed": "Đăng nhập thất bại. Vui lòng thử lại."
+      "codex_login_failed": "Đăng nhập thất bại. Vui lòng thử lại.",
+      "codex_app_server_failed": "App server Codex không phản hồi. Thử lại hoặc khởi động lại Devdy.",
+      "codex_not_logged_in": "Chưa đăng nhập tài khoản Codex này. Bấm Đăng nhập để xác thực.",
+      "codex_account_in_use": "Tài khoản Codex này đang được dùng bởi một phiên đang chạy.",
+      "codex_account_missing": "Không tìm thấy tài khoản Codex. Có thể đã bị xoá."
     },
     "notLoggedIn": {
       "title": "Codex chưa đăng nhập — tài khoản \"{label}\"",

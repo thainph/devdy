@@ -271,8 +271,7 @@
     "login": "Login",
     "validate": "Validate",
     "labelPlaceholder": "Account label (e.g. Work, Personal)",
-    "addHint": "Creates a separate Codex profile (~/.devdy/codex-accounts/<id>). You can add any ChatGPT account.",
-    "copyConfigBtn": "Copy config from ~/.codex",
+    "addHint": "Creates a separate Codex profile in Devdy's data directory. You can add any ChatGPT account.",
     "accountAdded": "Codex account created",
     "loginBrowserStarted": "Browser opened — sign in to ChatGPT there and Devdy will pick it up automatically.",
     "loginWaitingHint": "Waiting for you to sign in in the browser…",
@@ -305,7 +304,11 @@
       "codex_login_busy": "Another Codex login is already in progress. Wait for it to finish or cancel it first.",
       "codex_login_port_busy": "Port 1455 is in use — another process may be holding it. Try the device code flow instead.",
       "codex_login_timeout": "Login timed out. Please try again.",
-      "codex_login_failed": "Login failed. Please try again."
+      "codex_login_failed": "Login failed. Please try again.",
+      "codex_app_server_failed": "The Codex app server failed to respond. Try again or restart Devdy.",
+      "codex_not_logged_in": "Not signed in to this Codex account. Click Login to sign in.",
+      "codex_account_in_use": "This Codex account is currently in use by a running session.",
+      "codex_account_missing": "Codex account not found. It may have been deleted."
     },
     "notLoggedIn": {
       "title": "Codex not signed in — account \"{label}\"",

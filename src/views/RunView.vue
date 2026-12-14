@@ -498,15 +498,22 @@ const engineBannerStatus = computed(() => {
   if (!st || st.state === 'ok' || st.state === 'checking') return null
   return st
 })
-// Codex not-logged-in banner: show when a Codex run failed and the default
-// account reports needs_login. W2 marks the account needs_login after detecting
-// the codex_not_logged_in _devdy_error from the sidecar.
+// Codex not-logged-in banner: show when a Codex run failed and the run's
+// specific account needs login. W2 marks the account needs_login after detecting
+// codex_not_logged_in from the sidecar. Fields are optional (W2/G1 may not have
+// shipped yet) — fall back to the default account safely.
+const runCodexAccountId = computed(() => currentRun.value?.codex_account_origin ?? currentRun.value?.codex_account_id ?? null)
+const runCodexAccount = computed(() => {
+  const id = runCodexAccountId.value
+  if (id) return codexAccounts.accounts.find(a => a.id === id) ?? null
+  return codexAccounts.defaultAccount
+})
 const codexNotLoggedIn = computed(() =>
   effectiveEngine.value === 'codex' &&
   currentStatus.value === 'failed' &&
-  codexAccounts.defaultAccount?.status === 'needs_login',
+  runCodexAccount.value?.status === 'needs_login',
 )
-const codexNotLoggedInLabel = computed(() => codexAccounts.defaultAccount?.label ?? null)
+const codexNotLoggedInLabel = computed(() => runCodexAccount.value?.label ?? null)
 // Model pinned on the current run (null = follow Settings).
 const pinnedModel = computed(() => currentRun.value?.model_pin ?? null)
 const runSettingsOpen = ref(false)
@@ -2077,6 +2084,8 @@ onMounted(async () => {
   if (ghStore.accounts.length === 0) ghStore.fetch().catch(() => {})
   if (glStore.accounts.length === 0) glStore.fetch().catch(() => {})
   if (claudeStore.accounts.length === 0) claudeStore.fetch().catch(() => {})
+  // Codex accounts needed for the not-logged-in banner (status per account).
+  if (codexAccounts.accounts.length === 0) codexAccounts.fetch().catch(() => {})
   // Header chips: which VPS servers + AWS account this project is wired to.
   if (awsStore.accounts.length === 0) awsStore.fetch().catch(() => {})
   if (azureStore.accounts.length === 0) azureStore.fetch().catch(() => {})
@@ -2156,6 +2165,18 @@ onMounted(async () => {
   )
   if (disposed) unlistenSessions()
   else sessionsChangedUnlisten = unlistenSessions
+
+  // When a Codex run encounters codex_not_logged_in, the backend marks the
+  // account needs_login and fires this event. Re-fetch to get the updated status.
+  const unlistenCodexNeedsLogin = await listen<{ run_id: string; account_id?: string | null }>(
+    'codex_account_needs_login',
+    (event) => {
+      if (event.payload.run_id !== currentRunId.value) return
+      codexAccounts.fetch().catch(() => {})
+    },
+  )
+  if (disposed) unlistenCodexNeedsLogin()
+  else codexNeedsLoginUnlisten = unlistenCodexNeedsLogin
 })
 
 // When the window regains focus, the run on screen may have been continued
@@ -2164,6 +2185,7 @@ onMounted(async () => {
 // Skip live sessions — those stream their own updates in real time.
 let sessionsChangedUnlisten: UnlistenFn | null = null
 let dragDropUnlisten: UnlistenFn | null = null
+let codexNeedsLoginUnlisten: UnlistenFn | null = null
 
 // `force` = the on-disk transcript actually changed (the sessions:changed file
 // watcher fired). Either way a live run is left alone (it streams its own
@@ -2198,6 +2220,8 @@ onUnmounted(() => {
   window.removeEventListener('keydown', onTurnNavKey)
   sessionsChangedUnlisten?.()
   sessionsChangedUnlisten = null
+  codexNeedsLoginUnlisten?.()
+  codexNeedsLoginUnlisten = null
   dragDropUnlisten?.()
   dragDropUnlisten = null
   metaUnlisten?.()

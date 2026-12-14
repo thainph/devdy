@@ -6,13 +6,14 @@
 // from Settings › Engines.
 import { ref, computed, onMounted, watch, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Check, Loader2, Info, Globe, UserCircle } from 'lucide-vue-next'
+import { Check, Loader2, Info, Globe, UserCircle, Copy } from 'lucide-vue-next'
 import { Button, Badge } from '@/components/ui'
 import { useEnginesStore, type EngineId } from '@/stores/engines'
 import { useClaudeAccountsStore } from '@/stores/claudeAccounts'
 import { useCodexAccountsStore, type CodexAccount } from '@/stores/codexAccounts'
 import { engineDownloadSize, progressPercent } from '@/lib/engines'
-import { type UnlistenFn } from '@tauri-apps/api/event'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { codexErrorCode, codexDeviceSecsLeft, formatSecsAsMMSS } from '@/lib/codexAccounts'
 
 const { t } = useI18n()
 const enginesStore = useEnginesStore()
@@ -34,10 +35,16 @@ const loginDone = ref(false)
 // Step 2 — Codex state (optional)
 const codexAccountName = ref(t('engines.setup.login.codexAccountDefault'))
 const codexLoginWaiting = ref(false)
+const codexLoginMethod = ref<'browser' | 'device'>('browser')
 const codexLoginError = ref<string | null>(null)
 const codexLoginDone = ref(false)
 const codexSetupAccount = ref<CodexAccount | null>(null)
+interface CodexDeviceInfo { verificationUrl: string; userCode: string; expiresAt: string }
+const codexSetupDeviceInfo = ref<CodexDeviceInfo | null>(null)
+const codexSetupDeviceSecsLeft = ref<number | null>(null)
+let codexSetupCountdown: ReturnType<typeof setInterval> | null = null
 let unlistenCodexDevice: UnlistenFn | null = null
+let codexLoginAttemptNum = 0
 
 const claudeStatus = computed(() => enginesStore.claudeStatus)
 const nodeStatus = computed(() => enginesStore.nodeStatus)
@@ -153,23 +160,91 @@ async function handleLogin() {
   }
 }
 
-async function handleCodexSetupLogin() {
-  if (codexLoginWaiting.value) return
+async function startCodexSetupLogin(method: 'browser' | 'device') {
+  codexLoginAttemptNum++
+  const myAttempt = codexLoginAttemptNum
   codexLoginError.value = null
   codexLoginWaiting.value = true
-  try {
-    const label = codexAccountName.value.trim() || t('engines.setup.login.codexAccountDefault')
-    if (!codexSetupAccount.value) {
+  codexLoginMethod.value = method
+  if (method === 'browser') {
+    codexSetupDeviceInfo.value = null
+    codexSetupDeviceSecsLeft.value = null
+  }
+  // Ensure account exists
+  if (!codexSetupAccount.value) {
+    try {
+      const label = codexAccountName.value.trim() || t('engines.setup.login.codexAccountDefault')
       codexSetupAccount.value = await codexStore.create(label)
+    } catch (e) {
+      if (codexLoginAttemptNum === myAttempt) {
+        const code = codexErrorCode(String(e))
+        codexLoginError.value = code && t(`settings.codex.loginError.${code}`) !== `settings.codex.loginError.${code}`
+          ? t(`settings.codex.loginError.${code}`)
+          : String(e)
+        codexLoginWaiting.value = false
+      }
+      return
     }
-    await codexStore.login(codexSetupAccount.value.id, 'browser')
+  }
+  // Set up device event listener once
+  if (!unlistenCodexDevice) {
+    unlistenCodexDevice = await listen<{ accountId: string; verificationUrl: string; userCode: string; expiresAt: string }>(
+      'codex_login_device', (e) => {
+        if (e.payload.accountId !== codexSetupAccount.value?.id) return
+        codexSetupDeviceInfo.value = {
+          verificationUrl: e.payload.verificationUrl,
+          userCode: e.payload.userCode,
+          expiresAt: e.payload.expiresAt,
+        }
+        codexLoginMethod.value = 'device'
+        codexSetupDeviceSecsLeft.value = codexDeviceSecsLeft(e.payload.expiresAt)
+        if (!codexSetupCountdown) {
+          codexSetupCountdown = setInterval(() => {
+            codexSetupDeviceSecsLeft.value = codexDeviceSecsLeft(codexSetupDeviceInfo.value?.expiresAt ?? null)
+          }, 1_000)
+        }
+      },
+    )
+  }
+  try {
+    await codexStore.login(codexSetupAccount.value.id, method)
     codexLoginDone.value = true
   } catch (e) {
     const msg = String(e)
-    if (!msg.includes('cancelled') && !msg.includes('codex_login_cancelled')) codexLoginError.value = msg
+    if (!msg.includes('cancelled') && !msg.includes('codex_login_cancelled')) {
+      if (codexLoginAttemptNum === myAttempt) {
+        const code = codexErrorCode(msg)
+        codexLoginError.value = code && t(`settings.codex.loginError.${code}`) !== `settings.codex.loginError.${code}`
+          ? t(`settings.codex.loginError.${code}`)
+          : msg
+      }
+    }
   } finally {
-    codexLoginWaiting.value = false
+    if (codexLoginAttemptNum === myAttempt) {
+      codexLoginWaiting.value = false
+      codexSetupDeviceInfo.value = null
+      codexSetupDeviceSecsLeft.value = null
+      if (codexSetupCountdown) { clearInterval(codexSetupCountdown); codexSetupCountdown = null }
+    }
   }
+}
+
+async function handleCodexSetupLogin() {
+  if (codexLoginWaiting.value) return
+  await startCodexSetupLogin('browser')
+}
+
+async function handleCodexSetupDeviceLogin() {
+  await startCodexSetupLogin('device')
+}
+
+function handleCancelCodexSetupLogin() {
+  if (!codexSetupAccount.value) return
+  void codexStore.cancelLogin(codexSetupAccount.value.id).catch(() => {})
+}
+
+async function copyToClipboard(text: string) {
+  try { await navigator.clipboard.writeText(text) } catch { /* best-effort */ }
 }
 
 function handleSkip() {
@@ -478,7 +553,7 @@ function formatProgress(id: EngineId): string {
               <Info class="mt-px h-3.5 w-3.5 shrink-0 text-info" :stroke-width="2" />
               <p>{{ t('engines.setup.login.codexInfoHint') }}</p>
             </div>
-            <div class="grid gap-1">
+            <div v-if="!codexLoginWaiting" class="grid gap-1">
               <label class="text-xs text-muted-foreground">{{ t('engines.setup.login.accountLabel') }}</label>
               <input
                 v-model="codexAccountName"
@@ -486,11 +561,41 @@ function formatProgress(id: EngineId): string {
                 type="text"
               />
             </div>
+            <!-- Device code UI -->
+            <template v-if="codexSetupDeviceInfo">
+              <div class="rounded-md border border-border bg-muted/50 p-3 grid gap-2">
+                <p class="text-xs text-muted-foreground">{{ t('settings.codex.loginDeviceHint') }}</p>
+                <div class="flex items-center gap-2">
+                  <a :href="codexSetupDeviceInfo.verificationUrl" target="_blank" class="text-xs font-mono text-primary underline break-all">{{ codexSetupDeviceInfo.verificationUrl }}</a>
+                  <button class="shrink-0 text-muted-foreground hover:text-foreground" :title="t('settings.codex.loginCopyUrl')" @click="copyToClipboard(codexSetupDeviceInfo!.verificationUrl)"><Copy class="h-3.5 w-3.5" /></button>
+                </div>
+                <div class="flex items-center gap-2">
+                  <span class="font-mono font-bold text-base tracking-widest">{{ codexSetupDeviceInfo.userCode }}</span>
+                  <button class="shrink-0 text-muted-foreground hover:text-foreground" :title="t('settings.codex.loginCopyCode')" @click="copyToClipboard(codexSetupDeviceInfo!.userCode)"><Copy class="h-3.5 w-3.5" /></button>
+                  <span v-if="codexSetupDeviceSecsLeft !== null" class="ml-auto text-xs text-muted-foreground tabular-nums">{{ t('settings.codex.loginDeviceExpires', { time: formatSecsAsMMSS(codexSetupDeviceSecsLeft) }) }}</span>
+                </div>
+              </div>
+            </template>
+            <!-- Waiting (browser) -->
+            <template v-else-if="codexLoginWaiting && codexLoginMethod === 'browser'">
+              <p class="text-xs text-muted-foreground flex items-center gap-1.5">
+                <Loader2 class="h-3.5 w-3.5 animate-spin" />
+                {{ t('settings.codex.loginWaitingHint') }}
+              </p>
+            </template>
             <p v-if="codexLoginError" class="text-xs text-destructive">{{ codexLoginError }}</p>
             <div class="flex items-center gap-3 flex-wrap">
-              <Button size="sm" :disabled="codexLoginWaiting" @click="handleCodexSetupLogin">
-                <Loader2 v-if="codexLoginWaiting" class="h-3.5 w-3.5 animate-spin" />
-                {{ t('engines.setup.login.codexLoginBtn') }}
+              <template v-if="!codexLoginWaiting">
+                <Button size="sm" @click="handleCodexSetupLogin">
+                  <Globe class="h-3.5 w-3.5" />
+                  {{ t('engines.setup.login.codexLoginBtn') }}
+                </Button>
+                <Button size="sm" variant="outline" @click="handleCodexSetupDeviceLogin">
+                  {{ t('settings.codex.loginSwitchToDevice') }}
+                </Button>
+              </template>
+              <Button v-else size="sm" variant="outline" @click="handleCancelCodexSetupLogin">
+                {{ t('common.cancel') }}
               </Button>
             </div>
           </template>
