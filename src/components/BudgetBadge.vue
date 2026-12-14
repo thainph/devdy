@@ -11,6 +11,8 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { useBudgetStore } from '@/stores/budget'
 import { useAppSettingsStore } from '@/stores/appSettings'
 import { useClaudeAccountsStore, type ClaudeAccount } from '@/stores/claudeAccounts'
+import { useCodexAccountsStore, type CodexAccount } from '@/stores/codexAccounts'
+import { codexPlanLabel } from '@/lib/codexAccounts'
 import { IS_SESSION_WINDOW } from '@/lib/windowMode'
 import { visibleInterval } from '@/lib/visibleInterval'
 import BudgetBadgeView, { type ProviderView } from './BudgetBadgeView.vue'
@@ -18,6 +20,7 @@ import BudgetBadgeView, { type ProviderView } from './BudgetBadgeView.vue'
 const budget = useBudgetStore()
 const app = useAppSettingsStore()
 const claudeAccounts = useClaudeAccountsStore()
+const codexAccounts = useCodexAccountsStore()
 
 
 const claudeView = computed<ProviderView>(() => ({
@@ -93,13 +96,47 @@ function claudeAccountView(acc: ClaudeAccount): ProviderView {
   }
 }
 
+/** Build a badge row from one managed Codex account's own usage snapshot. */
+function codexAccountView(acc: CodexAccount): ProviderView {
+  const b = codexAccounts.budgets[acc.id]
+  const source = b?.source ?? 'disabled'
+  const planSuffix = acc.plan_type ? ` · ${codexPlanLabel(acc.plan_type)}` : ''
+  const refreshError = codexAccounts.usageErrors[acc.id] ?? null
+  return {
+    key: `codex:${acc.id}`,
+    kind: 'codex',
+    label: `${acc.label}${planSuffix}`,
+    isDefault: acc.is_default,
+    source,
+    hasPlan: source === 'plan',
+    enabled: source !== 'disabled',
+    period: b?.period ?? 'week',
+    percent: b?.percent ?? 0,
+    isWarning: b?.is_warning ?? false,
+    isOver: b?.is_over ?? false,
+    reset: b?.reset ?? null,
+    capturedAt: b?.captured_at ?? null,
+    isStale: b?.is_stale ?? false,
+    rolledOver: b?.rolled_over ?? false,
+    hasStatus: b != null,
+    refreshing: codexAccounts.refreshingUsage[acc.id] ?? false,
+    refreshError,
+    refreshUnavailable: refreshError?.includes('without a fresh usage snapshot') ?? false,
+    onRefresh: () => codexAccounts.refreshUsage(acc.id),
+  }
+}
+
 // One Claude row per managed account; fall back to the single global Claude row
-// when no accounts are configured (legacy `plan_usage` snapshot). Codex last.
+// when no accounts are configured (legacy `plan_usage` snapshot).
+// One Codex row per managed account; fall back to the single global Codex row.
 const views = computed<ProviderView[]>(() => {
   const claudeRows = claudeAccounts.accounts.length > 0
     ? claudeAccounts.accounts.map(claudeAccountView)
     : [claudeView.value]
-  return [...claudeRows, codexView.value]
+  const codexRows = codexAccounts.accounts.length > 0
+    ? codexAccounts.accounts.map(codexAccountView)
+    : [codexView.value]
+  return [...claudeRows, ...codexRows]
 })
 
 
@@ -142,7 +179,7 @@ onMounted(async () => {
   // Load managed Claude accounts + each account's cached usage snapshot so the
   // badge can render one row per account. Live per-account probes happen on
   // demand via each row's refresh button (no auto fan-out on startup).
-  await Promise.all([budget.refresh(), budget.refreshCodex(), claudeAccounts.fetch()])
+  await Promise.all([budget.refresh(), budget.refreshCodex(), claudeAccounts.fetch(), codexAccounts.fetch()])
   if (disposed) return
   // The only automatic probes: one per provider on startup. Afterwards the % is
   // kept fresh by the piggybacked capture on every run (Claude /usage, Codex
@@ -171,8 +208,8 @@ onMounted(async () => {
     void refreshAccountBudgets()
   }, 60_000)
   // Immediately when a sidecar / watcher persists a fresh snapshot during a run.
-  const offPlan = await listen<{ provider?: string }>('plan_usage_updated', (e) => {
-    if (e.payload?.provider === 'codex') queueRefresh({ codex: true })
+  const offPlan = await listen<{ provider?: string; account_id?: string }>('plan_usage_updated', (e) => {
+    if (e.payload?.provider === 'codex') queueRefresh({ codex: true, accounts: true })
     else queueRefresh({ claude: true, accounts: true })
   })
   if (disposed) { offPlan(); return }
@@ -186,11 +223,14 @@ onMounted(async () => {
 
 /** Re-read every managed account's cached usage snapshot (skips rows mid-probe). */
 async function refreshAccountBudgets() {
-  await Promise.all(
-    claudeAccounts.accounts
+  await Promise.all([
+    ...claudeAccounts.accounts
       .filter(a => !claudeAccounts.refreshingUsage[a.id])
       .map(a => claudeAccounts.fetchBudget(a.id)),
-  )
+    ...codexAccounts.accounts
+      .filter(a => !codexAccounts.refreshingUsage[a.id])
+      .map(a => codexAccounts.fetchBudget(a.id)),
+  ])
 }
 
 onUnmounted(() => {

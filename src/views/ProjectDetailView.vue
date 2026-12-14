@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute } from 'vue-router'
+import { useRoute, RouterLink } from 'vue-router'
 import { useProjectsStore, type AppliedSkill, type AppliedRule, type InstructionWarning, type Repo } from '@/stores/projects'
 import { useSkillsStore } from '@/stores/skills'
 import { useRulesStore } from '@/stores/rules'
@@ -15,12 +15,14 @@ import { useGitlabAccountsStore } from '@/stores/gitlabAccounts'
 import { useAwsAccountsStore } from '@/stores/awsAccounts'
 import { useAzureAccountsStore } from '@/stores/azureAccounts'
 import { useClaudeAccountsStore } from '@/stores/claudeAccounts'
+import { useCodexAccountsStore } from '@/stores/codexAccounts'
+import { codexPlanLabel } from '@/lib/codexAccounts'
 import { useToolPermissionsStore } from '@/stores/toolPermissions'
 import { useLiveRunsStore } from '@/stores/liveRuns'
 import {
   AlertTriangle, Puzzle, ScrollText, Server, Github, Gitlab, Cloud, CloudCog,
   GitMerge, CheckCircle2, XCircle, Trash2, Plus, GitBranch, Settings,
-  Rocket, ShieldCheck, KanbanSquare, ExternalLink, UserCircle
+  Rocket, ShieldCheck, KanbanSquare, ExternalLink, UserCircle, Globe, Star
 } from 'lucide-vue-next'
 import { Button, Input, Card, Badge, ToggleSwitch, PageHeader, Banner } from '@/components/ui'
 import BackToRunButton from '@/components/BackToRunButton.vue'
@@ -46,6 +48,7 @@ const glStore = useGitlabAccountsStore()
 const awsStore = useAwsAccountsStore()
 const azureStore = useAzureAccountsStore()
 const claudeStore = useClaudeAccountsStore()
+const codexStore = useCodexAccountsStore()
 const toolPerms = useToolPermissionsStore()
 const live = useLiveRunsStore()
 const { confirm } = useConfirm()
@@ -55,7 +58,7 @@ const { toast } = useToast()
 const projectId = computed(() => route.params.projectId as string)
 const project = computed(() => projectStore.projects.find(p => p.id === projectId.value))
 
-const activeTab = ref<'overview' | 'skills' | 'rules' | 'mcp' | 'deploy' | 'github' | 'board' | 'gitlab' | 'aws' | 'azure' | 'claude' | 'tools' | 'conflicts'>('overview')
+const activeTab = ref<'overview' | 'skills' | 'rules' | 'mcp' | 'deploy' | 'github' | 'board' | 'gitlab' | 'aws' | 'azure' | 'claude' | 'codex' | 'tools' | 'conflicts'>('overview')
 
 // ── Tool permissions (allow/deny always) for this project ──────────────────
 const allowTools = computed(() => toolPerms.getAllow(projectId.value))
@@ -97,6 +100,7 @@ const SECTIONS = [
   { id: 'aws', icon: Cloud },
   { id: 'azure', icon: CloudCog },
   { id: 'claude', icon: UserCircle },
+  { id: 'codex', icon: Globe },
   { id: 'tools', icon: ShieldCheck },
 ] as const
 const projectConflicts = computed(() => projectStore.conflicts.filter(c => c.project_id === projectId.value))
@@ -552,6 +556,9 @@ onMounted(async () => {
   }
   if (claudeStore.accounts.length === 0) {
     await claudeStore.fetch()
+  }
+  if (codexStore.accounts.length === 0) {
+    void codexStore.fetch()
   }
   await appSettings.ensureLoaded()
   await loadAppliedSkills()
@@ -1360,6 +1367,53 @@ async function handleToggleSkill(skill: { id: string; manual: boolean }) {
               {{ t('projectDetail.claudeAccountHint') }}
               <RouterLink to="/settings?section=claude" class="text-primary hover:underline">{{ t('projectDetail.settings') }}</RouterLink>.
             </p>
+          </Card>
+        </div>
+
+        <!-- Codex account tab: account is managed globally in Settings -->
+        <div v-if="activeTab === 'codex'" class="max-w-lg space-y-4">
+          <Card body-class="p-4 space-y-4">
+            <template #header>
+              <Globe class="h-3.5 w-3.5 text-muted-foreground" :stroke-width="1.5" />
+              <span class="text-xs font-semibold">{{ t('projectDetail.codexAccountGlobal') }}</span>
+            </template>
+            <Banner tone="info">
+              <div class="space-y-1">
+                <div>
+                  {{ t('projectDetail.codexAccountHint') }}
+                  <template v-if="codexStore.accounts.length">
+                    <strong>{{ codexStore.accounts.find(a => a.is_default)?.label ?? '—' }}</strong>
+                    <span v-if="codexStore.accounts.find(a => a.is_default)?.email" class="text-muted-foreground"> · {{ codexStore.accounts.find(a => a.is_default)?.email }}</span>
+                    <span v-if="codexStore.accounts.find(a => a.is_default)?.plan_type" class="text-muted-foreground"> · {{ codexPlanLabel(codexStore.accounts.find(a => a.is_default)?.plan_type) }}</span>
+                  </template>
+                  {{ t('projectDetail.codexAccountHintSuffix') }}
+                </div>
+                <RouterLink to="/settings?section=codex" class="text-primary hover:underline text-xs">{{ t('projectDetail.openCodexSettings') }}</RouterLink>
+              </div>
+            </Banner>
+            <template v-if="codexStore.accounts.length">
+              <div
+                class="flex items-center justify-between gap-2 rounded-md border border-border p-2.5"
+                v-for="acc in codexStore.accounts.filter(a => a.is_default)"
+                :key="acc.id"
+              >
+                <div>
+                  <div class="text-sm font-semibold">
+                    {{ acc.label }}
+                    <span class="inline-flex items-center gap-0.5 text-2xs text-primary font-medium ml-1">
+                      <Star class="h-2.5 w-2.5" fill="currentColor" :stroke-width="2" />
+                      {{ t('projectDetail.settings') }}
+                    </span>
+                    <Badge v-if="acc.plan_type" size="sm" tone="primary" class="ml-1">{{ codexPlanLabel(acc.plan_type) }}</Badge>
+                  </div>
+                  <div class="text-meta text-muted-foreground">{{ acc.email }}</div>
+                </div>
+                <Badge size="sm" :tone="acc.status === 'ready' ? 'success' : acc.status === 'needs_login' ? 'warning' : 'neutral'">
+                  {{ t(`settings.codex.status.${acc.status}`) }}
+                </Badge>
+              </div>
+            </template>
+            <p v-else class="text-meta text-muted-foreground">{{ t('projectDetail.codexAccountNoAccounts') }}</p>
           </Card>
         </div>
 
