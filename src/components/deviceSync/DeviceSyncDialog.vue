@@ -270,6 +270,8 @@ const codexDeviceInfo = ref<Record<string, CodexDeviceInfo>>({})
 const codexDeviceSecsLeftMap = ref<Record<string, number | null>>({})
 const codexDeviceCountdowns = new Map<string, ReturnType<typeof setInterval>>()
 let codexDeviceListener: Promise<UnlistenFn | null> | null = null
+// Attempt token per codex account key: only the latest attempt may write result/error/clear state.
+const codexLoginAttempts = new Map<string, number>()
 
 async function runLogin(w: SyncWarning) {
   const login = loginFor(w)
@@ -277,6 +279,9 @@ async function runLogin(w: SyncWarning) {
   logins.value = { ...logins.value, [login.key]: 'running' }
   const claudeId = w.code === 'claude_login_needed' ? w.params.id : ''
   const codexId = w.code === 'codex_login_needed' ? w.params.id : ''
+  const codexKey = codexId ? `codex:${codexId}` : ''
+  const myCodexAttempt = codexId ? (codexLoginAttempts.get(codexKey) ?? 0) + 1 : 0
+  if (codexId) codexLoginAttempts.set(codexKey, myCodexAttempt)
   if (claudeId) {
     // One shared listener, registered before the login starts so its URL event isn't missed.
     claudeUrlListener ??= listen<{ accountId: string, url: string }>('claude_login_url', (e) => {
@@ -306,11 +311,15 @@ async function runLogin(w: SyncWarning) {
   try {
     const result = await invoke<{ logged_in?: boolean } | null>(login.command, login.args)
     const signedIn = !claudeId || result?.logged_in === true
-    logins.value = { ...logins.value, [login.key]: signedIn ? 'done' : t('deviceSync.login.notSignedIn') }
+    if (!codexId || codexLoginAttempts.get(codexKey) === myCodexAttempt) {
+      logins.value = { ...logins.value, [login.key]: signedIn ? 'done' : t('deviceSync.login.notSignedIn') }
+    }
   }
   catch (e) {
     const msg = String(e)
-    logins.value = { ...logins.value, [login.key]: msg.includes('cancelled') ? '' : msg || t('deviceSync.login.failed') }
+    if (!codexId || codexLoginAttempts.get(codexKey) === myCodexAttempt) {
+      logins.value = { ...logins.value, [login.key]: msg.includes('cancelled') ? '' : msg || t('deviceSync.login.failed') }
+    }
   }
   finally {
     if (claudeId) {
@@ -320,7 +329,7 @@ async function runLogin(w: SyncWarning) {
         map.value = next
       }
     }
-    if (codexId) {
+    if (codexId && codexLoginAttempts.get(codexKey) === myCodexAttempt) {
       const next = { ...codexLoginUrl.value }
       delete next[codexId]
       codexLoginUrl.value = next
@@ -342,6 +351,10 @@ function clearCodexDeviceInfo(id: string) {
 
 async function runCodexDeviceLogin(id: string) {
   const key = `codex:${id}`
+  // Increment before cancel so runLogin's finally (which runs after cancel resolves)
+  // sees a stale attempt number and skips its cleanup.
+  const myAttempt = (codexLoginAttempts.get(key) ?? 0) + 1
+  codexLoginAttempts.set(key, myAttempt)
   if (logins.value[key] === 'running') {
     // Cancel browser login then start device login
     void invoke('cancel_codex_account_login', { id }).catch(() => {})
@@ -361,16 +374,22 @@ async function runCodexDeviceLogin(id: string) {
   ).catch(() => null)
   await codexDeviceListener
   try {
-    await invoke('codex_account_login', { id, method: 'device' })
-    logins.value = { ...logins.value, [key]: 'done' }
+    await invoke('login_codex_account', { id, method: 'device' })
+    if (codexLoginAttempts.get(key) === myAttempt) {
+      logins.value = { ...logins.value, [key]: 'done' }
+    }
   } catch (e) {
-    const msg = String(e)
-    logins.value = { ...logins.value, [key]: msg.includes('cancelled') ? '' : msg || t('deviceSync.login.failed') }
+    if (codexLoginAttempts.get(key) === myAttempt) {
+      const msg = String(e)
+      logins.value = { ...logins.value, [key]: msg.includes('cancelled') ? '' : msg || t('deviceSync.login.failed') }
+    }
   } finally {
-    clearCodexDeviceInfo(id)
-    const urlNext = { ...codexLoginUrl.value }
-    delete urlNext[id]
-    codexLoginUrl.value = urlNext
+    if (codexLoginAttempts.get(key) === myAttempt) {
+      clearCodexDeviceInfo(id)
+      const urlNext = { ...codexLoginUrl.value }
+      delete urlNext[id]
+      codexLoginUrl.value = urlNext
+    }
   }
 }
 

@@ -75,4 +75,13 @@ function runSession(extraEnv) {
   console.log('ok   account/read hang → codex_app_server_failed')
 }
 
-console.log('\nall 3 passed')
+// Case 4: account/read returns -32601 (method not found) → session proceeds normally
+{
+  const r = await runSession({ DEVDY_FIXTURE_ACCOUNT_READ_METHOD_NOT_FOUND: '1' })
+  assert.ok(r.errorCode !== 'codex_app_server_failed',
+    `should NOT emit codex_app_server_failed for -32601, got ${JSON.stringify(r.errorCode)}: ${r.errorMsg}`)
+  assert.ok(r.sawReady, '_devdy_ready must be emitted when account/read returns -32601')
+  console.log('ok   account/read -32601 (method not found) → session proceeds normally')
+}
+
+console.log('\nall 4 passed')

@@ -1122,11 +1122,21 @@ async function bringUp() {
     new Promise(resolve => setTimeout(() => resolve({ error: { message: 'account/read timed out' } }), ACCOUNT_READ_TIMEOUT_MS)),
   ])
   if (accountResp?.error) {
-    ctrl('_devdy_error', { error: 'Codex app server failed to respond.', code: 'codex_app_server_failed' })
-    shutdown(1)
-    return
+    const isTimeout = accountResp.error.message?.includes('timed out')
+    const isMethodNotFound = accountResp.error.code === -32601
+    if (isTimeout) {
+      ctrl('_devdy_error', { error: 'Codex app server failed to respond.', code: 'codex_app_server_failed' })
+      shutdown(1)
+      return
+    }
+    if (!isMethodNotFound) {
+      // Unknown error from account/read — log and continue rather than failing the run.
+      process.stderr.write(`[devdy-codex] account/read error (ignored): ${JSON.stringify(accountResp.error)}\n`)
+    }
+    // -32601 (method not found) or other non-timeout errors: codex version doesn't support
+    // account/read; skip the auth check and proceed.
   }
-  if (accountResp?.result?.requiresOpenaiAuth && accountResp?.result?.account == null) {
+  if (accountResp?.error == null && accountResp?.result?.requiresOpenaiAuth && accountResp?.result?.account == null) {
     ctrl('_devdy_error', {
       error: 'Sign in to Codex via Settings › Codex Accounts.',
       code: 'codex_not_logged_in',

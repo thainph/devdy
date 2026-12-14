@@ -502,7 +502,10 @@ const engineBannerStatus = computed(() => {
 // specific account needs login. W2 marks the account needs_login after detecting
 // codex_not_logged_in from the sidecar. Fields are optional (W2/G1 may not have
 // shipped yet) — fall back to the default account safely.
-const runCodexAccountId = computed(() => currentRun.value?.codex_account_origin ?? currentRun.value?.codex_account_id ?? null)
+// codexNeedsLoginAccountId holds the account_id from the codex_account_needs_login
+// event so the banner can resolve before fetchRuns completes. Reset when run changes.
+const codexNeedsLoginAccountId = ref<string | null>(null)
+const runCodexAccountId = computed(() => currentRun.value?.codex_account_origin ?? currentRun.value?.codex_account_id ?? codexNeedsLoginAccountId.value ?? null)
 const runCodexAccount = computed(() => {
   const id = runCodexAccountId.value
   if (id) return codexAccounts.accounts.find(a => a.id === id) ?? null
@@ -658,6 +661,7 @@ useScrollJumpDiag({
 })
 const sessionListEl = computed(() => historyRailRef.value?.listEl ?? null)
 const currentRunId = ref<string | null>(null)
+watch(currentRunId, () => { codexNeedsLoginAccountId.value = null })
 
 // Scroll the session-history list so the currently open session is visible.
 // Called whenever the active run changes (click, deep link, back/forward).
@@ -2172,7 +2176,9 @@ onMounted(async () => {
     'codex_account_needs_login',
     (event) => {
       if (event.payload.run_id !== currentRunId.value) return
+      if (event.payload.account_id) codexNeedsLoginAccountId.value = event.payload.account_id
       codexAccounts.fetch().catch(() => {})
+      runsStore.fetchRuns(projectId.value).catch(() => {})
     },
   )
   if (disposed) unlistenCodexNeedsLogin()

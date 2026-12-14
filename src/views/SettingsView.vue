@@ -904,7 +904,13 @@ async function handleSetDefaultCodex(id: string) {
     await codexStore.setDefault(id)
     budget.refresh()
   } catch (e) {
-    toast.error(String(e))
+    const msg = String(e)
+    const code = codexErrorCode(msg)
+    if (code && t(`settings.codex.loginError.${code}`) !== `settings.codex.loginError.${code}`) {
+      toast.error(t(`settings.codex.loginError.${code}`))
+    } else {
+      toast.error(msg)
+    }
   }
 }
 

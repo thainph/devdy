@@ -257,6 +257,7 @@ function handleFinish() {
 
 onUnmounted(() => {
   if (unlistenCodexDevice) { unlistenCodexDevice(); unlistenCodexDevice = null }
+  if (codexSetupCountdown) { clearInterval(codexSetupCountdown); codexSetupCountdown = null }
 })
 
 function formatProgress(id: EngineId): string {
