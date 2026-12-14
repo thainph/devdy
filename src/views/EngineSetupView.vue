@@ -72,7 +72,17 @@ async function startInstall() {
       }
     }
   }
-  // Refresh status after each attempt
+  await enginesStore.fetchStatus()
+}
+
+async function retryEngine(id: EngineId) {
+  installErrors.value[id] = null
+  try {
+    await enginesStore.install(id)
+  } catch (e) {
+    const err = e as { code?: string; message?: string }
+    installErrors.value[id] = err?.code ?? 'install_failed'
+  }
   await enginesStore.fetchStatus()
 }
 
@@ -192,9 +202,15 @@ function formatProgress(id: EngineId): string {
                   <p class="text-xs text-muted-foreground">{{ formatProgress('claude') }}</p>
                 </div>
               </template>
-              <p v-if="installErrors['claude']" class="mt-0.5 text-xs text-destructive">
-                {{ t('engines.banner.error.title', { engine: t('engines.setup.engines.claude.name') }) }}
-              </p>
+              <div v-if="installErrors['claude']" class="mt-0.5 flex flex-wrap items-center gap-2">
+                <p class="text-xs text-destructive">
+                  {{ t('engines.banner.error.title', { engine: t('engines.setup.engines.claude.name') }) }}
+                  <span class="font-mono">({{ installErrors['claude'] }})</span>
+                </p>
+                <Button size="xs" variant="outline" @click="retryEngine('claude')">
+                  {{ t('engines.banner.error.retryBtn') }}
+                </Button>
+              </div>
             </div>
             <!-- cancel button for installing state -->
             <Button
@@ -240,9 +256,15 @@ function formatProgress(id: EngineId): string {
                   <p class="text-xs text-muted-foreground">{{ formatProgress('node') }}</p>
                 </div>
               </template>
-              <p v-if="installErrors['node']" class="mt-0.5 text-xs text-destructive">
-                {{ t('engines.banner.error.title', { engine: t('engines.setup.engines.node.name') }) }}
-              </p>
+              <div v-if="installErrors['node']" class="mt-0.5 flex flex-wrap items-center gap-2">
+                <p class="text-xs text-destructive">
+                  {{ t('engines.banner.error.title', { engine: t('engines.setup.engines.node.name') }) }}
+                  <span class="font-mono">({{ installErrors['node'] }})</span>
+                </p>
+                <Button size="xs" variant="outline" @click="retryEngine('node')">
+                  {{ t('engines.banner.error.retryBtn') }}
+                </Button>
+              </div>
             </div>
             <Button
               v-if="nodeStatus?.state === 'installing'"
@@ -296,9 +318,15 @@ function formatProgress(id: EngineId): string {
                   <p class="text-xs text-muted-foreground">{{ formatProgress('codex') }}</p>
                 </div>
               </template>
-              <p v-if="installErrors['codex']" class="mt-0.5 text-xs text-destructive">
-                {{ t('engines.banner.error.title', { engine: t('engines.setup.engines.codex.name') }) }}
-              </p>
+              <div v-if="installErrors['codex']" class="mt-0.5 flex flex-wrap items-center gap-2">
+                <p class="text-xs text-destructive">
+                  {{ t('engines.banner.error.title', { engine: t('engines.setup.engines.codex.name') }) }}
+                  <span class="font-mono">({{ installErrors['codex'] }})</span>
+                </p>
+                <Button size="xs" variant="outline" @click="retryEngine('codex')">
+                  {{ t('engines.banner.error.retryBtn') }}
+                </Button>
+              </div>
             </div>
             <Button
               v-if="codexStatus?.state === 'installing'"

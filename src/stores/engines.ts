@@ -61,6 +61,13 @@ export const useEnginesStore = defineStore('engines', () => {
   // Setup step: 1 = install engines, 2 = login Claude
   const setupStep = ref<1 | 2>(1)
 
+  // True while the user is actively in the setup flow. Set to true in init()
+  // when required engines are found missing; set to false only when the user
+  // explicitly dismisses (clicks "Do this later" or completes step 2). Never
+  // re-derived from engine status so a finished install does not auto-close the
+  // overlay — that was the bug this ref fixes.
+  const inSetupFlow = ref<boolean>(false)
+
   const claudeStatus = computed(() => statuses.value.find(s => s.engine === 'claude'))
   const nodeStatus = computed(() => statuses.value.find(s => s.engine === 'node'))
   const codexStatus = computed(() => statuses.value.find(s => s.engine === 'codex'))
@@ -69,14 +76,9 @@ export const useEnginesStore = defineStore('engines', () => {
   const nodeReady = computed(() => nodeStatus.value?.state === 'ok')
   const codexReady = computed(() => codexStatus.value?.state === 'ok')
 
-  /** True when claude or node is not ok and user hasn't dismissed the setup. */
-  const showSetup = computed(() => {
-    if (setupDismissed.value) return false
-    if (statuses.value.length === 0) return false
-    const claudeMissing = claudeStatus.value?.state === 'missing' && !claudeStatus.value?.installedVersion
-    const nodeMissing = nodeStatus.value?.state === 'missing' && !nodeStatus.value?.installedVersion
-    return claudeMissing || nodeMissing
-  })
+  /** True while the setup overlay should be shown. Stable: not re-derived from
+   *  engine status so a finished install does not auto-close the overlay. */
+  const showSetup = computed(() => !setupDismissed.value && inSetupFlow.value)
 
   /** True when the app can start claude sessions (claude + node ready). */
   const canRunClaude = computed(() => claudeReady.value && nodeReady.value)
@@ -166,6 +168,7 @@ export const useEnginesStore = defineStore('engines', () => {
   }
 
   function dismissSetup() {
+    inSetupFlow.value = false
     setupDismissed.value = true
     try { sessionStorage.setItem('devdy_engine_setup_dismissed', '1') } catch { /* ignore */ }
   }
@@ -173,6 +176,7 @@ export const useEnginesStore = defineStore('engines', () => {
   function openSetup() {
     setupDismissed.value = false
     setupStep.value = 1
+    inSetupFlow.value = true
     try { sessionStorage.removeItem('devdy_engine_setup_dismissed') } catch { /* ignore */ }
   }
 
@@ -214,6 +218,14 @@ export const useEnginesStore = defineStore('engines', () => {
     _unlistenFns = [unlistenProgress, unlistenStatus]
 
     await fetchStatus()
+    // After the first status load, open the setup overlay when required engines
+    // are genuinely missing (no installed version) and the session hasn't
+    // dismissed it. Re-opening the app mid-install will also hit this path.
+    if (!setupDismissed.value && statuses.value.length > 0) {
+      const claudeMissing = claudeStatus.value?.state === 'missing' && !claudeStatus.value?.installedVersion
+      const nodeMissing = nodeStatus.value?.state === 'missing' && !nodeStatus.value?.installedVersion
+      if (claudeMissing || nodeMissing) inSetupFlow.value = true
+    }
   }
 
   return {
@@ -222,6 +234,7 @@ export const useEnginesStore = defineStore('engines', () => {
     loading,
     setupDismissed,
     setupStep,
+    inSetupFlow,
     claudeStatus,
     nodeStatus,
     codexStatus,

@@ -13,7 +13,7 @@ import {
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { setLocale, SUPPORTED_LOCALES } from '@/i18n'
-import { Banner, Button, Input, Textarea, Card, AppSelect, PageHeader, ToggleSwitch } from '@/components/ui'
+import { Badge, Banner, Button, Input, Textarea, Card, AppSelect, PageHeader, ToggleSwitch } from '@/components/ui'
 import WindowTabsSettings from '@/components/surfaces/WindowTabsSettings.vue'
 import DevicesSettings from '@/components/DevicesSettings.vue'
 import SettingsBackup from '@/components/SettingsBackup.vue'
@@ -40,6 +40,15 @@ import { useAzureAccountsStore } from '@/stores/azureAccounts'
 import { useClaudeAccountsStore, type ClaudeValidation } from '@/stores/claudeAccounts'
 import { useEnginesStore } from '@/stores/engines'
 import { engineDisplayName, formatBytes } from '@/lib/engines'
+import type { EngineState } from '@/stores/engines'
+
+function engineBadgeTone(state: EngineState) {
+  if (state === 'ok') return 'success' as const
+  if (state === 'installing' || state === 'outdated') return 'info' as const
+  if (state === 'broken') return 'warning' as const
+  if (state === 'error') return 'error' as const
+  return 'neutral' as const
+}
 import { useAppSettingsStore } from '@/stores/appSettings'
 import { useBudgetStore } from '@/stores/budget'
 import { useModelCatalogStore } from '@/stores/modelCatalog'
@@ -2088,10 +2097,10 @@ watch(() => settings.value.language, (v) => {
             </div>
           </div>
 
-          <!-- engine table -->
+          <!-- engine table: shared grid columns for header + all data rows -->
           <div class="rounded-lg border border-border overflow-hidden" role="table">
             <!-- header row -->
-            <div class="grid grid-cols-[minmax(120px,1.2fr)_minmax(90px,.8fr)_minmax(110px,1fr)_auto] gap-3 items-center bg-muted px-3.5 py-1.5">
+            <div class="grid grid-cols-[minmax(140px,1.3fr)_minmax(90px,.8fr)_minmax(110px,1fr)_auto] gap-3 items-center bg-muted px-3.5 py-1.5">
               <span class="text-2xs font-semibold uppercase tracking-wider text-muted-foreground">{{ t('engines.settings.table.engine') }}</span>
               <span class="text-2xs font-semibold uppercase tracking-wider text-muted-foreground">{{ t('engines.settings.table.version') }}</span>
               <span class="text-2xs font-semibold uppercase tracking-wider text-muted-foreground">{{ t('engines.settings.table.status') }}</span>
@@ -2101,15 +2110,15 @@ watch(() => settings.value.language, (v) => {
             <!-- engine rows -->
             <template v-for="st in enginesStore.statuses" :key="st.engine">
               <div
-                class="grid grid-cols-[minmax(120px,1.2fr)_minmax(90px,.8fr)_minmax(110px,1fr)_auto] gap-3 items-center border-t border-border bg-card px-3.5 py-2.5"
+                class="grid grid-cols-[minmax(140px,1.3fr)_minmax(90px,.8fr)_minmax(110px,1fr)_auto] gap-3 items-center border-t border-border bg-card px-3.5 py-2.5"
                 role="row"
               >
-                <!-- name -->
-                <div>
-                  <span class="font-semibold">{{ engineDisplayName(st.engine) }}</span>
-                  <span class="ml-1.5 text-2xs text-muted-foreground">
+                <!-- name: block layout so "Claude Code" never wraps with the sub-label -->
+                <div class="min-w-0">
+                  <div class="font-semibold truncate">{{ engineDisplayName(st.engine) }}</div>
+                  <div class="text-2xs text-muted-foreground">
                     {{ st.engine === 'codex' ? t('engines.settings.optional') : t('engines.settings.required') }}
-                  </span>
+                  </div>
                 </div>
 
                 <!-- version -->
@@ -2122,24 +2131,15 @@ watch(() => settings.value.language, (v) => {
                   </template>
                 </span>
 
-                <!-- status badge + progress -->
-                <div class="grid gap-1">
-                  <span
-                    class="inline-flex items-center gap-1 self-start rounded border px-1.5 py-0.5 text-2xs font-semibold"
-                    :class="{
-                      'bg-success text-success-foreground border-success': st.state === 'ok',
-                      'bg-info text-info-foreground border-info': st.state === 'installing' || st.state === 'outdated',
-                      'bg-warning text-warning-foreground border-warning': st.state === 'broken',
-                      'bg-destructive text-destructive-foreground border-destructive': st.state === 'error',
-                      'bg-muted-foreground text-background border-muted-foreground': st.state === 'missing' || st.state === 'checking',
-                    }"
-                  >
+                <!-- status: flex column so Badge stays a pill (not stretched by grid) -->
+                <div class="flex flex-col gap-1 items-start min-w-0">
+                  <Badge :tone="engineBadgeTone(st.state)" size="xs">
                     {{ t(`engines.state.${st.state}`) }}
-                  </span>
+                  </Badge>
                   <!-- progress bar for installing -->
                   <div
                     v-if="st.state === 'installing' && st.progress"
-                    class="h-1 overflow-hidden rounded-full bg-muted"
+                    class="h-1 w-full overflow-hidden rounded-full bg-muted"
                     role="progressbar"
                     :aria-valuenow="st.progress.totalBytes ? Math.round(st.progress.downloadedBytes / st.progress.totalBytes * 100) : 0"
                     aria-valuemin="0"
@@ -2152,8 +2152,8 @@ watch(() => settings.value.language, (v) => {
                   </div>
                 </div>
 
-                <!-- actions -->
-                <div class="flex items-center justify-end gap-1.5">
+                <!-- actions: flex-wrap so buttons don't overflow the auto column -->
+                <div class="flex flex-wrap items-center justify-end gap-1.5">
                   <Button
                     v-if="st.state === 'installing'"
                     size="xs"
