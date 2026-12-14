@@ -16,7 +16,9 @@ import {
   parseStreamPayload,
   projectToggleSetCmd,
   settingsSetClaudeAutoBalanceCmd,
+  settingsSetCodexAutoBalanceCmd,
   settingsSetDefaultClaudeAccountCmd,
+  settingsSetDefaultCodexAccountCmd,
   settingsSetDefaultEngineCmd,
   settingsSetEngineModelCmd,
   settingsSnapshotCmd,
@@ -118,6 +120,8 @@ test('settings_snapshot: parses the Host frame as serialized', () => {
       { id: 'c2', label: 'Team', is_default: false },
     ],
     claude_auto_balance: true,
+    codex_accounts: [{ id: 'cx1', label: 'ChatGPT', is_default: true, usage_pct: 30.0 }],
+    codex_auto_balance: false,
     default_engine: 'codex',
     claude_model: '',
     codex_model: 'gpt-5-codex',
@@ -136,6 +140,8 @@ test('settings_snapshot: parses the Host frame as serialized', () => {
       { id: 'c2', label: 'Team', is_default: false, usage_pct: null },
     ],
     claude_auto_balance: true,
+    codex_accounts: [{ id: 'cx1', label: 'ChatGPT', is_default: true, usage_pct: 30 }],
+    codex_auto_balance: false,
     default_engine: 'codex',
     claude_model: '',
     codex_model: 'gpt-5-codex',
@@ -151,6 +157,8 @@ test('settings_* commands use the CmdPayload fields the Host reads', () => {
   // The Host reads `item_id` (not `claude_account_id`).
   assert.deepEqual(settingsSetDefaultClaudeAccountCmd('c2'), { kind: 'cmd', action: 'settings_set_default_claude_account', item_id: 'c2' })
   assert.deepEqual(settingsSetClaudeAutoBalanceCmd(false), { kind: 'cmd', action: 'settings_set_claude_auto_balance', enabled: false })
+  assert.deepEqual(settingsSetDefaultCodexAccountCmd('cx1'), { kind: 'cmd', action: 'settings_set_default_codex_account', item_id: 'cx1' })
+  assert.deepEqual(settingsSetCodexAutoBalanceCmd(true), { kind: 'cmd', action: 'settings_set_codex_auto_balance', enabled: true })
 })
 
 test('project_toggles: builtin_google is optional; its switch has no item_id', () => {

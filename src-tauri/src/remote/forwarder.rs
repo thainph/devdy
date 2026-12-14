@@ -122,9 +122,10 @@ pub(crate) fn to_payload(ev: RemoteRunEvent) -> StreamPayload {
             model,
             permission_mode,
             model_pin,
-            // The account is run state (display only) and rides the DB-backed
+            // Accounts are run state (display only) and ride the DB-backed
             // `send_run_meta` push instead.
             claude_account_id: None,
+            codex_account_id: None,
             default_engine,
             default_model,
             allowed_tools,
@@ -661,17 +662,23 @@ pub async fn send_run_meta(
         };
         (Some(de), Some(dm))
     };
-    // The managed account the run last ran on (display only). NULL becomes ""
-    // — the global ~/.claude — which the Controller must be able to tell from
-    // "not reported".
-    let claude_account_id = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT claude_account_id FROM runs WHERE id = ?",
-    )
-    .bind(bound_run_id)
-    .fetch_optional(db)
-    .await
-    .ok()
-    .map(|row| row.flatten().unwrap_or_default());
+    // The managed accounts the run last ran on (display only). NULL becomes ""
+    // — the global ~/.claude / ~/.codex — which the Controller must be able
+    // to tell from "not reported".
+    let (claude_account_id, codex_account_id) = {
+        let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT claude_account_id, codex_account_id FROM runs WHERE id = ?",
+        )
+        .bind(bound_run_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+        match row {
+            Some((c, x)) => (Some(c.unwrap_or_default()), Some(x.unwrap_or_default())),
+            None => (None, None),
+        }
+    };
 
     // allowed_tools: ask the main window for the project's current tool perms.
     // Best-effort — if the bridge times out or the window is unavailable the
@@ -705,6 +712,7 @@ pub async fn send_run_meta(
         permission_mode: store.permission_mode(bound_run_id),
         model_pin: pin,
         claude_account_id,
+        codex_account_id,
         default_engine,
         default_model,
         allowed_tools,
