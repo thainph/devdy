@@ -17,13 +17,15 @@ use crate::remote::command::RejectReason;
 use crate::remote::handler::{accept, command_ack, reject, send_payload, HandlerCtx};
 use crate::remote::protocol::{CmdPayload, StreamPayload};
 
-/// The five actions exposed by this module.
-pub const ACTIONS: [&str; 5] = [
+/// The seven actions exposed by this module.
+pub const ACTIONS: [&str; 7] = [
     "settings_snapshot",
     "settings_set_default_engine",
     "settings_set_engine_model",
     "settings_set_default_claude_account",
     "settings_set_claude_auto_balance",
+    "settings_set_default_codex_account",
+    "settings_set_codex_auto_balance",
 ];
 
 pub fn is_action(action: &str) -> bool {
@@ -57,6 +59,15 @@ pub struct ClaudeAccountInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CodexAccountInfo {
+    pub id: String,
+    pub label: String,
+    pub is_default: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_pct: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CountSummary {
     pub count: i64,
 }
@@ -79,6 +90,8 @@ pub struct SettingsSnapshot {
     pub google_accounts: Vec<AccountInfo>,
     pub claude_accounts: Vec<ClaudeAccountInfo>,
     pub claude_auto_balance: bool,
+    pub codex_accounts: Vec<CodexAccountInfo>,
+    pub codex_auto_balance: bool,
     pub default_engine: String,
     pub claude_model: String,
     pub codex_model: String,
@@ -196,6 +209,26 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
         });
     }
 
+    // Codex accounts — no codex_home, no auth token; usage_pct from stats.
+    let codex_rows = sqlx::query(
+        "SELECT id, label, is_default FROM codex_accounts ORDER BY label",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let mut codex_accounts = Vec::with_capacity(codex_rows.len());
+    for row in codex_rows {
+        let id: String = row.get("id");
+        let usage_pct = codex_display_percent(db, &id).await;
+        codex_accounts.push(CodexAccountInfo {
+            id,
+            label: row.get("label"),
+            is_default: row.get::<i64, _>("is_default") != 0,
+            usage_pct,
+        });
+    }
+
     // Core run-default settings.
     let setting = |key: &'static str| {
         let db = db.clone();
@@ -213,6 +246,7 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
     let claude_model = setting("claude_model").await;
     let codex_model = setting("codex_model").await;
     let claude_auto_balance = setting("claude_auto_balance").await.trim() != "false";
+    let codex_auto_balance = setting("codex_auto_balance").await.trim() != "false";
 
     let inbox_enabled = crate::inbox_api::load_enabled(db).await;
 
@@ -230,12 +264,25 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
         google_accounts,
         claude_accounts,
         claude_auto_balance,
+        codex_accounts,
+        codex_auto_balance,
         default_engine,
         claude_model,
         codex_model,
         inbox: InboxSummary { enabled: inbox_enabled },
         slack_customers: CountSummary { count: slack_count },
     })
+}
+
+/// Codex account plan-usage percent for the snapshot (like `claude_display_percent` in stats.rs,
+/// but reading from `codex_plan_usage_key`). Returns `None` when no snapshot exists or the
+/// source is not a real plan snapshot.
+async fn codex_display_percent(db: &sqlx::SqlitePool, account_id: &str) -> Option<f64> {
+    use crate::commands::codex_accounts::codex_plan_usage_key;
+    use crate::commands::stats::{budget_status, BudgetStatus};
+    let key = codex_plan_usage_key(Some(account_id));
+    let status: BudgetStatus = budget_status(db, &key).await;
+    (status.source == "plan").then_some(status.percent as f64)
 }
 
 /// Google rows (`id`, `label`, `email`, `is_default`) as snapshot entries.
@@ -268,6 +315,8 @@ pub async fn handle(ctx: &HandlerCtx, cmd: &CmdPayload) {
         "settings_set_engine_model" => handle_set_engine_model(ctx, cmd).await,
         "settings_set_default_claude_account" => handle_set_default_claude_account(ctx, cmd).await,
         "settings_set_claude_auto_balance" => handle_set_claude_auto_balance(ctx, cmd).await,
+        "settings_set_default_codex_account" => handle_set_default_codex_account(ctx, cmd).await,
+        "settings_set_codex_auto_balance" => handle_set_codex_auto_balance(ctx, cmd).await,
         _ => reject(ctx, &cmd.action, None, RejectReason::NotAllowed).await,
     }
 }
@@ -391,6 +440,54 @@ async fn handle_set_claude_auto_balance(ctx: &HandlerCtx, cmd: &CmdPayload) {
     }
 }
 
+async fn handle_set_default_codex_account(ctx: &HandlerCtx, cmd: &CmdPayload) {
+    let action = "settings_set_default_codex_account";
+    let Some(account_id) = cmd.item_id.as_deref().filter(|s| !s.trim().is_empty()) else {
+        reject(ctx, action, None, RejectReason::Malformed).await;
+        command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
+        return;
+    };
+    match crate::commands::codex_accounts::switch_default_codex_account(&ctx.db, account_id).await {
+        Ok(()) => {
+            crate::remote::live_lists::emit_runs_changed(&ctx.app);
+            accept(ctx, action, None, None).await;
+            command_ack(ctx, cmd, true, None).await;
+        }
+        Err(e) => {
+            tracing::debug!(event = "remote_set_default_codex_account_failed", error = %e);
+            let code = if e.contains("not found") || e.contains("no rows") {
+                "not_found"
+            } else {
+                RejectReason::Malformed.as_str()
+            };
+            reject(ctx, action, None, RejectReason::Malformed).await;
+            command_ack(ctx, cmd, false, Some(code)).await;
+        }
+    }
+}
+
+async fn handle_set_codex_auto_balance(ctx: &HandlerCtx, cmd: &CmdPayload) {
+    let action = "settings_set_codex_auto_balance";
+    let Some(enabled) = cmd.enabled else {
+        reject(ctx, action, None, RejectReason::Malformed).await;
+        command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
+        return;
+    };
+    let value = if enabled { "true" } else { "false" };
+    match crate::commands::settings::set_setting(&ctx.db, "codex_auto_balance", value).await {
+        Ok(()) => {
+            crate::remote::live_lists::emit_setting_changed(&ctx.app, "codex_auto_balance");
+            accept(ctx, action, None, None).await;
+            command_ack(ctx, cmd, true, None).await;
+        }
+        Err(e) => {
+            tracing::debug!(event = "remote_set_codex_auto_balance_failed", error = %e);
+            reject(ctx, action, None, RejectReason::Malformed).await;
+            command_ack(ctx, cmd, false, Some(RejectReason::Malformed.as_str())).await;
+        }
+    }
+}
+
 // ---- Tests ------------------------------------------------------------------
 
 #[cfg(test)]
@@ -439,6 +536,8 @@ mod tests {
                 usage_pct: Some(42.0),
             }],
             claude_auto_balance: true,
+            codex_accounts: vec![],
+            codex_auto_balance: true,
             default_engine: "claude".into(),
             claude_model: "claude-sonnet-5-5".into(),
             codex_model: "".into(),
@@ -500,6 +599,13 @@ mod tests {
             }],
             claude_accounts: vec![],
             claude_auto_balance: false,
+            codex_accounts: vec![CodexAccountInfo {
+                id: "cx1".into(),
+                label: "ChatGPT".into(),
+                is_default: true,
+                usage_pct: Some(30.0),
+            }],
+            codex_auto_balance: false,
             default_engine: "codex".into(),
             claude_model: "".into(),
             codex_model: "gpt-5-codex".into(),
@@ -532,6 +638,10 @@ mod tests {
                 ClaudeAccountInfo { id: "c2".into(), label: "Team".into(), is_default: false, usage_pct: None },
             ],
             claude_auto_balance: true,
+            codex_accounts: vec![
+                CodexAccountInfo { id: "cx1".into(), label: "ChatGPT".into(), is_default: true, usage_pct: Some(30.0) },
+            ],
+            codex_auto_balance: false,
             default_engine: "codex".into(),
             claude_model: "".into(),
             codex_model: "gpt-5-codex".into(),
@@ -553,6 +663,10 @@ mod tests {
                     { "id": "c2", "label": "Team", "is_default": false }
                 ],
                 "claude_auto_balance": true,
+                "codex_accounts": [
+                    { "id": "cx1", "label": "ChatGPT", "is_default": true, "usage_pct": 30.0 }
+                ],
+                "codex_auto_balance": false,
                 "default_engine": "codex",
                 "claude_model": "",
                 "codex_model": "gpt-5-codex",

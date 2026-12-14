@@ -7,6 +7,7 @@
     "gitlab": "Tài khoản GitLab",
     "aws": "Tài khoản AWS",
     "claude": "Tài khoản Claude",
+    "codex": "Tài khoản Codex",
     "engine": "Engines",
     "ai": "AI & Model",
     "google": "Tài khoản Google",
@@ -251,6 +252,18 @@
       "cooldown": "Số phút tối thiểu giữa 2 lần đổi",
       "threshold": "Ngưỡng đổi (% chênh lệch)",
       "suggest": "Gợi ý: nên chuyển mặc định sang {account} để cân bằng mức dùng."
+    }
+  },
+  "codex": {
+    "title": "Tài khoản Codex",
+    "intro": "Quản lý nhiều tài khoản Codex CLI subscription. Mỗi tài khoản được tách riêng bằng thư mục CODEX_HOME riêng, nên bạn có thể chạy song song nhiều tài khoản và gán tài khoản cụ thể cho từng project.",
+    "securityNote": "Devdy không lưu mật khẩu hay OAuth token Codex — Codex CLI tự quản lý thông tin đăng nhập. Thêm hoặc xóa tài khoản ở đây không ảnh hưởng tới login Codex toàn cục.",
+    "setDefault": "Đặt làm mặc định",
+    "default": "Mặc định",
+    "addAccount": "Thêm tài khoản",
+    "balance": {
+      "title": "Tự cân bằng mặc định",
+      "hint": "Tự động trỏ tài khoản mặc định sang tài khoản đang dùng ít hơn để san đều mức sử dụng. Run mới (không gán cứng cho dự án) sẽ theo mặc định này; run đang chạy/tiếp tục vẫn giữ tài khoản cũ."
     }
   },
   "ai": {

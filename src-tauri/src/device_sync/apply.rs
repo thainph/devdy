@@ -16,13 +16,13 @@
 use crate::commands::aws_sso::ProfileMerge;
 use crate::commands::groups::{self, GroupKind};
 use crate::commands::settings_backup::{
-    self as backup, AwsEntry, Bundle, ClaudeEntry, GithubEntry, GitlabEntry, GoogleEntry,
-    GroupEntry, NoteEntry, ProjectEntry, ProjectMatch, RuleEntry, SecretPayload,
+    self as backup, AwsEntry, Bundle, ClaudeEntry, CodexEntry, GithubEntry, GitlabEntry,
+    GoogleEntry, GroupEntry, NoteEntry, ProjectEntry, ProjectMatch, RuleEntry, SecretPayload,
     ServerSecretEntry, SkillEntry, SlackThreadEntry, TodoEntry, Upsert, VpsEntry,
 };
 use crate::commands::{
-    aws_accounts, azure_accounts, claude_accounts, github_accounts, gitlab_accounts, google, mcp,
-    notes, rules, skills, todos, vps_servers,
+    aws_accounts, azure_accounts, claude_accounts, codex_accounts, github_accounts,
+    gitlab_accounts, google, mcp, notes, rules, skills, todos, vps_servers,
 };
 use crate::db::Db;
 use crate::device_sync::bundle::{
@@ -186,6 +186,7 @@ pub(crate) async fn local_id(db: &Db, kind: &str, key: &str) -> Result<Option<St
         "gitlabAccounts" => ("gitlab_accounts", "label"),
         "googleAccounts" => ("google_accounts", "label"),
         "claudeAccounts" => ("claude_accounts", "label"),
+        "codexAccounts" => ("codex_accounts", "label"),
         "awsAccounts" => ("aws_accounts", "label"),
         "azureAccounts" => ("azure_accounts", "label"),
         "projects" => ("projects", "name"),
@@ -301,6 +302,11 @@ fn deps_of(kind: &str) -> &'static [Dep] {
         dep("runs", "claude_account_id", "sessions",
             "SELECT CAST(COUNT(*) AS TEXT) FROM runs WHERE claude_account_id = ? HAVING COUNT(*) > 0", Column),
     ];
+    const CODEX: &[Dep] = &[
+        dep("projects", "codex_account_id", "project", "SELECT name FROM projects WHERE codex_account_id = ?", Column),
+        dep("runs", "codex_account_id", "sessions",
+            "SELECT CAST(COUNT(*) AS TEXT) FROM runs WHERE codex_account_id = ? HAVING COUNT(*) > 0", Column),
+    ];
     const TODOS: &[Dep] = &[dep("todo_runs", "todo_id", "sessions",
         "SELECT CAST(COUNT(*) AS TEXT) FROM todo_runs WHERE todo_id = ? HAVING COUNT(*) > 0", Rows)];
     const NOTES: &[Dep] = &[dep("note_runs", "note_id", "sessions",
@@ -319,6 +325,7 @@ fn deps_of(kind: &str) -> &'static [Dep] {
         "awsAccounts" => AWS,
         "azureAccounts" => AZURE,
         "claudeAccounts" => CLAUDE,
+        "codexAccounts" => CODEX,
         "todos" => TODOS,
         "notes" => NOTES,
         "slackThreads" => THREADS,
@@ -846,6 +853,14 @@ async fn write_item(
             }
             done(r)
         }
+        "codexAccounts" => {
+            let e: CodexEntry = de(entry)?;
+            let r = backup::import_codex(app_data, db, &e).await;
+            if matches!(r, Ok(Upsert::Created)) {
+                login_needed(db, ctx, "codex_login_needed", "codex_accounts", &e.label).await;
+            }
+            done(r)
+        }
         "secretNotes" => {
             let note: crate::secret_vault::SealedNote = de(entry)?;
             if !env.secrets {
@@ -1157,6 +1172,8 @@ async fn delete_item(
         "gitlabAccounts" => gitlab_accounts::delete_gitlab_account_rows(db, id).await,
         "googleAccounts" => google::delete_google_account_rows(db, id).await,
         "claudeAccounts" => claude_accounts::delete_claude_account_inner(db, id).await,
+        // Codex: revoke + delete dir via remove_codex_account (spec requirement).
+        "codexAccounts" => codex_accounts::remove_codex_account(db, id).await,
         // The AWS secret (legacy access keys) has no compare-and-swap slot: it goes with the row.
         "awsAccounts" if env.secrets => aws_accounts::delete_aws_account_inner(app_data, db, id).await,
         "awsAccounts" => aws_accounts::delete_aws_account_rows(app_data, db, id).await,

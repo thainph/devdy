@@ -11,7 +11,9 @@ import {
   FEATURE_SETTINGS_MIRROR,
   hostHas,
   settingsSetClaudeAutoBalanceCmd,
+  settingsSetCodexAutoBalanceCmd,
   settingsSetDefaultClaudeAccountCmd,
+  settingsSetDefaultCodexAccountCmd,
   settingsSnapshotCmd,
   type CmdPayload,
   type SettingsSnapshotKind,
@@ -28,6 +30,8 @@ export interface SettingsSnapshotSource {
   load(): void
   setDefaultClaudeAccount(accountId: string): Promise<boolean>
   setClaudeAutoBalance(enabled: boolean): Promise<boolean>
+  setDefaultCodexAccount(accountId: string): Promise<boolean>
+  setCodexAutoBalance(enabled: boolean): Promise<boolean>
 }
 
 export function createSettingsSnapshotSource(): SettingsSnapshotSource {
@@ -64,5 +68,7 @@ export function createSettingsSnapshotSource(): SettingsSnapshotSource {
     },
     setDefaultClaudeAccount: (id) => write(settingsSetDefaultClaudeAccountCmd(id)),
     setClaudeAutoBalance: (enabled) => write(settingsSetClaudeAutoBalanceCmd(enabled)),
+    setDefaultCodexAccount: (id) => write(settingsSetDefaultCodexAccountCmd(id)),
+    setCodexAutoBalance: (enabled) => write(settingsSetCodexAutoBalanceCmd(enabled)),
   }
 }

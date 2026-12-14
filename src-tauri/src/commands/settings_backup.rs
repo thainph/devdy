@@ -99,6 +99,8 @@ pub(crate) struct Bundle {
     #[serde(default)]
     pub(crate) claude_accounts: Vec<ClaudeEntry>,
     #[serde(default)]
+    pub(crate) codex_accounts: Vec<CodexEntry>,
+    #[serde(default)]
     pub(crate) notes: Vec<NoteEntry>,
     #[serde(default)]
     pub(crate) todos: Vec<TodoEntry>,
@@ -352,6 +354,12 @@ pub(crate) struct GoogleEntry {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct ClaudeEntry {
+    pub(crate) id: String,
+    pub(crate) label: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub(crate) struct CodexEntry {
     pub(crate) id: String,
     pub(crate) label: String,
 }
@@ -660,6 +668,7 @@ impl Bundle {
             ("azureAccounts", self.azure_accounts.len()),
             ("googleAccounts", self.google_accounts.len()),
             ("claudeAccounts", self.claude_accounts.len()),
+            ("codexAccounts", self.codex_accounts.len()),
             ("notes", self.notes.len()),
             ("todos", self.todos.len()),
             ("slackThreads", self.slack_threads.len()),
@@ -921,6 +930,7 @@ pub(crate) struct AccountsPart {
     pub azure: Vec<AzureEntry>,
     pub google: Vec<GoogleEntry>,
     pub claude: Vec<ClaudeEntry>,
+    pub codex: Vec<CodexEntry>,
 }
 
 pub(crate) async fn collect_sections(
@@ -1004,6 +1014,7 @@ pub(crate) async fn collect_sections_in(
         bundle.azure_accounts = accounts.azure;
         bundle.google_accounts = accounts.google;
         bundle.claude_accounts = accounts.claude;
+        bundle.codex_accounts = accounts.codex;
     }
     if with_secrets && sections.secret_vault {
         secret.secret_vault = secrets::with_vault(false, |v| Ok(v.clone()))
@@ -1323,6 +1334,16 @@ pub(crate) async fn collect_accounts(
             label: row.get("label"),
         })
         .collect();
+    let codex_accounts = sqlx::query("SELECT id, label FROM codex_accounts ORDER BY label")
+        .fetch_all(db)
+        .await
+        .map_err(err)?
+        .iter()
+        .map(|row| CodexEntry {
+            id: row.get("id"),
+            label: row.get("label"),
+        })
+        .collect();
     Ok(AccountsPart {
         github: github_accounts,
         gitlab: gitlab_accounts,
@@ -1330,6 +1351,7 @@ pub(crate) async fn collect_accounts(
         azure: azure_accounts,
         google: google_accounts,
         claude: claude_accounts,
+        codex: codex_accounts,
     })
 }
 
@@ -1928,6 +1950,10 @@ async fn apply_bundle(
     for entry in &bundle.claude_accounts {
         let result = import_claude(app_data.as_deref(), db, entry).await;
         report.record("claudeAccounts", &entry.label, result);
+    }
+    for entry in &bundle.codex_accounts {
+        let result = import_codex(app_data.as_deref(), db, entry).await;
+        report.record("codexAccounts", &entry.label, result);
     }
     // Projects before notes / todos / threads so those can re-link to them.
     let mut project_ids: Vec<(usize, String)> = Vec::new();
@@ -2744,6 +2770,39 @@ pub(crate) async fn import_claude(
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     sqlx::query(
         "INSERT INTO claude_accounts (id, label, config_dir, status, is_default, created_at) \
+         VALUES (?, ?, ?, 'unknown', 0, ?)",
+    )
+    .bind(&id)
+    .bind(&entry.label)
+    .bind(dir.to_string_lossy().as_ref())
+    .bind(chrono::Utc::now().to_rfc3339())
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(Upsert::Created)
+}
+
+pub(crate) async fn import_codex(
+    app_data: Option<&Path>,
+    db: &Db,
+    entry: &CodexEntry,
+) -> Result<Upsert, String> {
+    if id_by(db, "codex_accounts", "label", &entry.label)
+        .await?
+        .is_some()
+    {
+        return Ok(Upsert::Unchanged);
+    }
+    // The account arrives without auth.json (never synced/backed up). The dir is created by
+    // `prepare_home` and `create_codex_account_in` so the account can be logged in later.
+    let id = free_id(db, "codex_accounts", &entry.id).await;
+    let dir = app_data
+        .ok_or_else(|| "app data folder unavailable".to_string())?
+        .join("codex-accounts")
+        .join(&id);
+    crate::commands::codex_accounts::prepare_home(&dir).map_err(|e| e)?;
+    sqlx::query(
+        "INSERT INTO codex_accounts (id, label, codex_home, status, is_default, created_at) \
          VALUES (?, ?, ?, 'unknown', 0, ?)",
     )
     .bind(&id)
@@ -3952,6 +4011,7 @@ mod tests {
             azure_accounts: vec![],
             google_accounts: vec![],
             claude_accounts: vec![],
+            codex_accounts: vec![],
             notes: vec![],
             todos: vec![],
             slack_threads: threads,

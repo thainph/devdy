@@ -13,7 +13,7 @@ import { useI18n } from 'vue-i18n'
 import {
   ArchiveRestore, Cloud, CloudCog, Cpu, FileText, Gauge, Github, Gitlab,
   HardDrive, Inbox, Layout, Lock, Palette, Radio, Sparkles,
-  Target, UserCheck, UserCircle, type LucideIcon,
+  Target, Terminal, UserCheck, UserCircle, type LucideIcon,
 } from 'lucide-vue-next'
 import { Card, PageHeader } from '@/components/ui'
 import FocusSettingsCard from '@/components/settings/FocusSettingsCard.vue'
@@ -21,7 +21,7 @@ import { useConfirm } from '@/composables/useConfirm'
 import { relayHost, shortFingerprint } from '@/lib/controllerConnectionInfo'
 import type { FocusSettings } from '@/lib/focus'
 import { LAYOUT_CHOICE_KEY, type LayoutChoice } from '../../layoutPreference'
-import { hostHas } from '../../protocol'
+import { FEATURE_CODEX_ACCOUNTS, hostHas } from '../../protocol'
 import { useControllerSession } from '../../session'
 import type { PaneEmits, PaneProps } from '../panes'
 import { createAppSettingsSource } from '../sources/appSettings'
@@ -30,6 +30,7 @@ import WebAccountsSection, { type AccountProvider } from './settings/WebAccounts
 import WebAiSettings from './settings/WebAiSettings.vue'
 import WebBackupSection from './settings/WebBackupSection.vue'
 import WebClaudeAccountsSection from './settings/WebClaudeAccountsSection.vue'
+import WebCodexAccountsSection from './settings/WebCodexAccountsSection.vue'
 import WebDesktopOnlyCard from './settings/WebDesktopOnlyCard.vue'
 import WebDevicesSection from './settings/WebDevicesSection.vue'
 import WebEngineSection from './settings/WebEngineSection.vue'
@@ -53,7 +54,7 @@ function setLayout(c: LayoutChoice): void {
 }
 
 type Section =
-  | 'general' | 'focus' | 'github' | 'gitlab' | 'aws' | 'azure' | 'claude' | 'engine'
+  | 'general' | 'focus' | 'github' | 'gitlab' | 'aws' | 'azure' | 'claude' | 'codex' | 'engine'
   | 'ai' | 'google' | 'usage' | 'devices' | 'backup' | 'inbox' | 'slackCustomers' | 'prompts'
   | 'layout'
 
@@ -74,6 +75,7 @@ const SECTIONS: SectionDef[] = [
   { id: 'aws',             labelKey: 'settings.sections.aws',             icon: Cloud,        mirrorSection: true },
   { id: 'azure',           labelKey: 'settings.sections.azure',           icon: CloudCog,     mirrorSection: true },
   { id: 'claude',          labelKey: 'settings.sections.claude',          icon: UserCircle,   mirrorSection: true },
+  { id: 'codex',           labelKey: 'settings.sections.codex',           icon: Terminal,     mirrorSection: true },
   { id: 'engine',          labelKey: 'settings.sections.engine',          icon: Cpu },
   { id: 'ai',              labelKey: 'settings.sections.ai',              icon: Sparkles },
   { id: 'google',          labelKey: 'settings.sections.google',          icon: HardDrive,    mirrorSection: true },
@@ -104,6 +106,7 @@ watch(mirror.available, (on) => {
 const hasMirror = computed(() => mirror.available.value && !!mirror.snapshot.value)
 
 const hasPush = computed(() => hostHas(session.hostFeatures.value, 'push'))
+const hasCodexAccounts = computed(() => hostHas(session.hostFeatures.value, FEATURE_CODEX_ACCOUNTS))
 
 const picked = ref<Section>('general')
 const section = computed<Section>(() =>
@@ -205,6 +208,11 @@ const LAYOUT_OPTIONS: { value: LayoutChoice; labelKey: string; descKey: string }
         <div v-else-if="section === 'claude'" class="max-w-lg">
           <WebClaudeAccountsSection v-if="hasMirror" :source="mirror" />
           <WebDesktopOnlyCard v-else :icon="UserCircle" title-key="settings.claude.title" />
+        </div>
+
+        <div v-else-if="section === 'codex'" class="max-w-lg">
+          <WebCodexAccountsSection v-if="hasMirror && hasCodexAccounts" :source="mirror" />
+          <WebDesktopOnlyCard v-else :icon="Terminal" title-key="settings.codex.title" />
         </div>
 
         <div v-else-if="section === 'engine'" class="max-w-lg">

@@ -100,6 +100,7 @@ pub(crate) const KINDS: &[KindInfo] = &[
     KindInfo { kind: "googleClient", category: Category::Accounts, deletes: false },
     KindInfo { kind: "googleAccounts", category: Category::Accounts, deletes: true },
     KindInfo { kind: "claudeAccounts", category: Category::Accounts, deletes: true },
+    KindInfo { kind: "codexAccounts", category: Category::Accounts, deletes: true },
     KindInfo { kind: "secretNotes", category: Category::SecretNotes, deletes: true },
     KindInfo { kind: "projects", category: Category::Projects, deletes: false },
     KindInfo { kind: "notes", category: Category::Notes, deletes: true },
@@ -370,6 +371,10 @@ pub(crate) fn extract_items(
         for e in &bundle.claude_accounts {
             // Metadata only, the label is the whole identity.
             out.push(Item::new("claudeAccounts", e.label.clone(), e.label.clone(), None, to_value(e), json!({}), None, hmac));
+        }
+        for e in &bundle.codex_accounts {
+            // Label only — no codex_home, no auth.json.
+            out.push(Item::new("codexAccounts", e.label.clone(), e.label.clone(), None, to_value(e), json!({}), None, hmac));
         }
     }
 

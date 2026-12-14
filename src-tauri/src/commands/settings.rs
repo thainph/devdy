@@ -54,6 +54,13 @@ pub struct AppSettings {
     /// Only auto-swap the default when the lightest account's load is at least
     /// this many points below the current default's (hysteresis). Default "10".
     pub claude_auto_balance_swap_threshold_pct: String,
+    /// Auto-balance the default Codex account across managed accounts.
+    /// "true" (default) | "false". Same semantics as `claude_auto_balance`.
+    pub codex_auto_balance: String,
+    /// Minimum minutes between two automatic Codex default-account swaps. Default "10".
+    pub codex_auto_balance_min_swap_minutes: String,
+    /// Swap threshold for Codex auto-balance (% gap). Default "10".
+    pub codex_auto_balance_swap_threshold_pct: String,
     /// Engine used by the "translate selection" feature ("claude" | "codex").
     pub translate_engine: String,
     /// Model used for translations ("" = a fast default, e.g. haiku for Claude).
@@ -133,6 +140,9 @@ pub const PORTABLE_SETTING_KEYS: &[&str] = &[
     "claude_auto_balance",
     "claude_auto_balance_min_swap_minutes",
     "claude_auto_balance_swap_threshold_pct",
+    "codex_auto_balance",
+    "codex_auto_balance_min_swap_minutes",
+    "codex_auto_balance_swap_threshold_pct",
     "translate_engine",
     "translate_model",
     "translate_target_lang",
@@ -184,6 +194,9 @@ pub const MACHINE_LOCAL_SETTING_KEYS: &[&str] = &[
     "claude_auto_balance",
     "claude_auto_balance_min_swap_minutes",
     "claude_auto_balance_swap_threshold_pct",
+    "codex_auto_balance",
+    "codex_auto_balance_min_swap_minutes",
+    "codex_auto_balance_swap_threshold_pct",
     "focus.notify_enabled",
     "focus.notify_kinds",
 ];
@@ -316,6 +329,9 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
         claude_auto_balance: "true".to_string(),
         claude_auto_balance_min_swap_minutes: "10".to_string(),
         claude_auto_balance_swap_threshold_pct: "10".to_string(),
+        codex_auto_balance: "true".to_string(),
+        codex_auto_balance_min_swap_minutes: "10".to_string(),
+        codex_auto_balance_swap_threshold_pct: "10".to_string(),
         translate_engine: "claude".to_string(),
         translate_model: "".to_string(),
         translate_target_lang: "vi".to_string(),
@@ -363,6 +379,13 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
             }
             "claude_auto_balance_swap_threshold_pct" => {
                 settings.claude_auto_balance_swap_threshold_pct = value
+            }
+            "codex_auto_balance" => settings.codex_auto_balance = value,
+            "codex_auto_balance_min_swap_minutes" => {
+                settings.codex_auto_balance_min_swap_minutes = value
+            }
+            "codex_auto_balance_swap_threshold_pct" => {
+                settings.codex_auto_balance_swap_threshold_pct = value
             }
             "translate_engine" => settings.translate_engine = value,
             "translate_model" => settings.translate_model = value,

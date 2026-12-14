@@ -14,8 +14,8 @@ use crate::remote::bus::{RemoteBus, RemoteRunEvent};
 use crate::remote::outbound::OutboundTx;
 use tauri::AppHandle;
 use crate::remote::protocol::{
-    ClaudeAccountChoice, ClaudeAccountUsage, DiscoveredModel, EngineOption, Envelope, FrameType,
-    ModelOption,
+    ClaudeAccountChoice, ClaudeAccountUsage, CodexAccountUsage, DiscoveredModel, EngineOption,
+    Envelope, FrameType, ModelOption,
     AccountLink, OutputLine, ProjectInfo, ProjectLinks,
     RunInfo, ServerLink,
     SavedPromptInfo,
@@ -959,11 +959,36 @@ pub(crate) async fn plan_usage_payload(db: &Db, bound_run_id: &str, refreshing: 
         .find(|a| a.active)
         .map(|a| a.label.clone());
 
+    // Per-account Codex usage (mirrors the claude_accounts pattern).
+    let codex_rows = sqlx::query(
+        "SELECT id, label FROM codex_accounts
+         ORDER BY is_default DESC, label COLLATE NOCASE ASC",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    let codex_default_id = crate::commands::codex_accounts::default_account_id(db).await;
+    let mut codex_accounts = Vec::with_capacity(codex_rows.len());
+    for r in &codex_rows {
+        let id: String = r.get("id");
+        let key = crate::commands::codex_accounts::codex_plan_usage_key(Some(&id));
+        let budget = crate::commands::stats::budget_status(db, &key).await;
+        let windows = crate::commands::stats::plan_windows_status(db, &key).await;
+        codex_accounts.push(CodexAccountUsage {
+            active: codex_default_id.as_deref() == Some(id.as_str()),
+            label: r.get("label"),
+            id,
+            budget: serde_json::to_value(&budget).ok(),
+            windows: serde_json::to_value(&windows).ok(),
+        });
+    }
+
     StreamPayload::PlanUsage {
         claude: serde_json::to_value(&claude).ok(),
         codex: serde_json::to_value(&codex).ok(),
         claude_account,
         claude_accounts,
+        codex_accounts,
         claude_windows: serde_json::to_value(&claude_windows).ok(),
         codex_windows: serde_json::to_value(&codex_windows).ok(),
         refreshing: refreshing || crate::plan_probe::any_inflight(),

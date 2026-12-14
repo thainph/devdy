@@ -363,6 +363,14 @@ export interface SettingsClaudeAccountInfo {
   usage_pct?: number | null
 }
 
+/** A Codex account entry in a {@link SettingsSnapshotKind}. */
+export interface SettingsCodexAccountInfo {
+  id: string
+  label: string
+  is_default: boolean
+  usage_pct?: number | null
+}
+
 /** A simple count summary in a {@link SettingsSnapshotKind}. */
 export interface SettingsCountSummary {
   count: number
@@ -385,6 +393,8 @@ export interface SettingsSnapshotKind {
   google_accounts: SettingsAccountInfo[]
   claude_accounts: SettingsClaudeAccountInfo[]
   claude_auto_balance: boolean
+  codex_accounts: SettingsCodexAccountInfo[]
+  codex_auto_balance: boolean
   default_engine: string
   claude_model: string
   codex_model: string
@@ -3120,6 +3130,8 @@ export type SettingsMirrorAction =
   | 'settings_set_engine_model'
   | 'settings_set_default_claude_account'
   | 'settings_set_claude_auto_balance'
+  | 'settings_set_default_codex_account'
+  | 'settings_set_codex_auto_balance'
 
 /** Engine status (host feature {@link FEATURE_ENGINES_STATUS}). Read-only. */
 export type EnginesStatusAction = 'engines.status'
@@ -3493,6 +3505,10 @@ export const FEATURE_SETTINGS_MIRROR = 'settings_mirror'
  * Install / gc / uninstall remain desktop-only. */
 export const FEATURE_ENGINES_STATUS = 'engines_status'
 
+/** Host supports Codex accounts list + set-default from the web; login / delete
+ * / rename remain desktop-only. */
+export const FEATURE_CODEX_ACCOUNTS = 'codex_accounts'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
@@ -3545,6 +3561,7 @@ export type HostFeature =
   | 'file_ops'
   | 'settings_mirror'
   | 'engines_status'
+  | 'codex_accounts'
 
 function asAccountInfo(a: unknown): SettingsAccountInfo | null {
   if (!a || typeof a !== 'object') return null
@@ -3576,12 +3593,28 @@ function asCountSummary(v: unknown): SettingsCountSummary {
   return { count: typeof r.count === 'number' ? r.count : 0 }
 }
 
+function asCodexAccountInfo(a: unknown): SettingsCodexAccountInfo | null {
+  if (!a || typeof a !== 'object') return null
+  const r = a as Record<string, unknown>
+  if (typeof r.id !== 'string' || typeof r.label !== 'string') return null
+  return {
+    id: r.id,
+    label: r.label,
+    is_default: r.is_default === true,
+    usage_pct: typeof r.usage_pct === 'number' ? r.usage_pct : null,
+  }
+}
+
 function parseSettingsSnapshot(o: Record<string, unknown>): SettingsSnapshotKind | null {
   const accounts = (arr: unknown): SettingsAccountInfo[] =>
     Array.isArray(arr) ? (arr as unknown[]).flatMap((a) => (asAccountInfo(a) ? [asAccountInfo(a)!] : [])) : []
   const claudeAccounts = (arr: unknown): SettingsClaudeAccountInfo[] =>
     Array.isArray(arr)
       ? (arr as unknown[]).flatMap((a) => (asClaudeAccountInfo(a) ? [asClaudeAccountInfo(a)!] : []))
+      : []
+  const codexAccounts = (arr: unknown): SettingsCodexAccountInfo[] =>
+    Array.isArray(arr)
+      ? (arr as unknown[]).flatMap((a) => (asCodexAccountInfo(a) ? [asCodexAccountInfo(a)!] : []))
       : []
   return {
     kind: 'settings_snapshot',
@@ -3592,6 +3625,8 @@ function parseSettingsSnapshot(o: Record<string, unknown>): SettingsSnapshotKind
     google_accounts: accounts(o.google_accounts),
     claude_accounts: claudeAccounts(o.claude_accounts),
     claude_auto_balance: o.claude_auto_balance === true,
+    codex_accounts: codexAccounts(o.codex_accounts),
+    codex_auto_balance: o.codex_auto_balance === true,
     default_engine: typeof o.default_engine === 'string' ? o.default_engine : 'claude',
     claude_model: typeof o.claude_model === 'string' ? o.claude_model : '',
     codex_model: typeof o.codex_model === 'string' ? o.codex_model : '',
@@ -4835,6 +4870,16 @@ export function settingsSetDefaultClaudeAccountCmd(accountId: string): CmdPayloa
 /** `settings_set_claude_auto_balance` — enable / disable the balancer. */
 export function settingsSetClaudeAutoBalanceCmd(enabled: boolean): CmdPayload {
   return { kind: 'cmd', action: 'settings_set_claude_auto_balance', enabled }
+}
+
+/** `settings_set_default_codex_account` — switches the global Codex default. */
+export function settingsSetDefaultCodexAccountCmd(accountId: string): CmdPayload {
+  return { kind: 'cmd', action: 'settings_set_default_codex_account', item_id: accountId }
+}
+
+/** `settings_set_codex_auto_balance` — enable / disable the Codex balancer. */
+export function settingsSetCodexAutoBalanceCmd(enabled: boolean): CmdPayload {
+  return { kind: 'cmd', action: 'settings_set_codex_auto_balance', enabled }
 }
 
 // ---- Engines status ({@link FEATURE_ENGINES_STATUS}) -----------------------

@@ -524,6 +524,11 @@ pub enum StreamPayload {
         /// which case `claude` above is the whole story.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         claude_accounts: Vec<ClaudeAccountUsage>,
+        /// Every managed Codex account with its own usage. Empty when no Codex
+        /// accounts are configured (global `~/.codex` path). Requires
+        /// [`FEATURE_CODEX_ACCOUNTS`]; older controllers ignore it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        codex_accounts: Vec<CodexAccountUsage>,
         /// Both windows (5h + weekly) of the `claude` snapshot above. Older
         /// controllers ignore it and keep reading `claude`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1721,6 +1726,19 @@ pub struct ClaudeAccountUsage {
     pub windows: Option<serde_json::Value>,
 }
 
+/// One managed Codex account's plan utilization — same shape as
+/// [`ClaudeAccountUsage`] for rendering parity.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CodexAccountUsage {
+    pub id: String,
+    pub label: String,
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows: Option<serde_json::Value>,
+}
+
 /// One console line inside a [`StreamPayload::OutputBatch`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OutputLine {
@@ -1921,7 +1939,7 @@ pub const FEATURE_RUN_FETCH: &str = "run_fetch";
 /// Skills & Rules library, the MCP servers, the Dashboard's worker tree,
 /// a run's whole-session prompt index (with forward history pages) and
 /// Settings-driven runs (model pin only).
-pub const HOST_FEATURES: [&str; 49] = [
+pub const HOST_FEATURES: [&str; 50] = [
     "data",
     "inbox",
     "remember",
@@ -1971,6 +1989,7 @@ pub const HOST_FEATURES: [&str; 49] = [
     FEATURE_FILE_OPS,
     FEATURE_SETTINGS_MIRROR,
     FEATURE_ENGINES_STATUS,
+    FEATURE_CODEX_ACCOUNTS,
 ];
 
 /// What this Host advertises when the Controller may switch the engine of a
@@ -2002,6 +2021,12 @@ pub const FEATURE_SETTINGS_MIRROR: &str = "settings_mirror";
 /// What this Host advertises when it serves `engines.status` (read-only):
 /// engine state + disk usage. Install / gc / uninstall remain desktop-only.
 pub const FEATURE_ENGINES_STATUS: &str = "engines_status";
+
+/// What this Host advertises when `settings_snapshot` includes `codex_accounts` /
+/// `codex_auto_balance` and the two write actions `settings_set_default_codex_account`
+/// and `settings_set_codex_auto_balance` are accepted. Login, rename and delete
+/// remain desktop-only. The web hides the section when this flag is absent.
+pub const FEATURE_CODEX_ACCOUNTS: &str = "codex_accounts";
 
 // ---- Wire types for engines.status -----------------------------------------
 
@@ -2708,7 +2733,8 @@ mod tests {
                 "file_git_status",
                 "file_ops",
                 "settings_mirror",
-                "engines_status"
+                "engines_status",
+                "codex_accounts"
             ])
         );
     }
@@ -2854,6 +2880,7 @@ mod tests {
                 budget: None,
                 windows: None,
             }],
+            codex_accounts: vec![],
             claude_windows: None,
             codex_windows: None,
             refreshing: false,
@@ -2871,6 +2898,7 @@ mod tests {
             codex: None,
             claude_account: None,
             claude_accounts: vec![],
+            codex_accounts: vec![],
             claude_windows: None,
             codex_windows: Some(serde_json::json!({ "five_hour": { "percent": 12 } })),
             refreshing: true,
