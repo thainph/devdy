@@ -1,0 +1,1394 @@
+//! Multiple Codex (ChatGPT) accounts, isolated by `CODEX_HOME` — the Codex
+//! counterpart of `claude_accounts`.
+//!
+//! Each account owns `<app_data>/codex-accounts/<id>` (0700) with a minimal
+//! `config.toml` Devdy writes; codex itself writes the credential
+//! (`auth.json`, 0600). Devdy never reads or copies it. Sign-in, account and
+//! rate-limit reads and sign-out go through `codex app-server` JSON-RPC
+//! (`codex_app_server`). No account = the legacy global `~/.codex`.
+//!
+//! Errors meant for the UI to key on are `{"code","message"}` JSON strings
+//! (see [`account_error`]); engine resolve failures keep the
+//! `{"code":"engine_*",…}` shape of `runs::sidecar::engine_error`.
+
+use crate::commands::claude_accounts::{
+    pick_balanced, setting_f64, setting_i64, setting_value, AccountLoad, BalanceCandidate,
+    BalanceRecommendation,
+};
+use crate::commands::codex_app_server::{
+    self as rpc, AccountInfo, AppServer, LoginMethod, LoginOutcome, LoginStart, RpcError,
+};
+use crate::commands::stats::BudgetStatus;
+use crate::db::Db;
+use serde::Serialize;
+use serde_json::{json, Value};
+use sqlx::Row;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::sync::{Mutex, Notify};
+use uuid::Uuid;
+
+const STATUS_UNKNOWN: &str = "unknown";
+const STATUS_READY: &str = "ready";
+const STATUS_NEEDS_LOGIN: &str = "needs_login";
+const STATUS_ERROR: &str = "error";
+
+/// Another Codex sign-in is already running in Devdy (one at a time: the
+/// browser flow uses codex's fixed callback port).
+pub const ERR_LOGIN_BUSY: &str = "codex_login_busy";
+/// `127.0.0.1:1455` is taken by another process — offer the device code.
+pub const ERR_LOGIN_PORT_BUSY: &str = "codex_login_port_busy";
+pub const ERR_LOGIN_CANCELLED: &str = "codex_login_cancelled";
+pub const ERR_LOGIN_TIMEOUT: &str = "codex_login_timeout";
+pub const ERR_LOGIN_FAILED: &str = "codex_login_failed";
+/// The account has no (valid) login.
+pub const ERR_NOT_LOGGED_IN: &str = "codex_not_logged_in";
+pub const ERR_NOT_FOUND: &str = "codex_account_not_found";
+pub const ERR_LABEL_REQUIRED: &str = "codex_label_required";
+pub const ERR_LABEL_TAKEN: &str = "codex_label_taken";
+/// `codex app-server` could not be started or stopped answering.
+pub const ERR_APP_SERVER: &str = "codex_app_server_failed";
+pub const ERR_INVALID: &str = "codex_invalid_request";
+
+/// The `{ code, message }` error string commands return.
+pub fn account_error(code: &str, message: impl Into<String>) -> String {
+    json!({ "code": code, "message": message.into() }).to_string()
+}
+
+/// The code of an [`account_error`] string, if it is one.
+pub fn account_error_code(err: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(err).ok()?;
+    let code = v.get("code")?.as_str()?;
+    code.starts_with("codex_").then(|| code.to_string())
+}
+
+/// Keep provider text short in errors shown to the user.
+fn short(text: &str) -> String {
+    let t = text.trim();
+    match t.char_indices().nth(200) {
+        Some((i, _)) => format!("{}…", &t[..i]),
+        None => t.to_string(),
+    }
+}
+
+fn app_server_error(e: RpcError) -> String {
+    account_error(ERR_APP_SERVER, short(&e.message))
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct CodexAccount {
+    pub id: String,
+    pub label: String,
+    pub codex_home: String,
+    pub email: Option<String>,
+    /// `chatgpt` (codex's account type) once signed in.
+    pub auth_mode: Option<String>,
+    /// `plus` | `pro` | `team` | … as codex reports it.
+    pub plan_type: Option<String>,
+    pub workspace_name: Option<String>,
+    pub status: String,
+    pub is_default: bool,
+    pub last_checked_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct CodexValidation {
+    pub logged_in: bool,
+    pub status: String,
+    pub email: Option<String>,
+    pub auth_mode: Option<String>,
+    pub plan_type: Option<String>,
+    pub workspace_name: Option<String>,
+}
+
+/// The account a runtime operation (run, probe) uses.
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct CodexRuntimeAccount {
+    pub id: String,
+    pub label: String,
+    pub codex_home: PathBuf,
+}
+
+const ACCOUNT_COLUMNS: &str = "id, label, codex_home, email, auth_mode, plan_type, workspace_name, \
+                               status, is_default, last_checked_at, created_at";
+
+fn row_to_account(row: &sqlx::sqlite::SqliteRow) -> CodexAccount {
+    CodexAccount {
+        id: row.get("id"),
+        label: row.get("label"),
+        codex_home: row.get("codex_home"),
+        email: row.get("email"),
+        auth_mode: row.get("auth_mode"),
+        plan_type: row.get("plan_type"),
+        workspace_name: row.get("workspace_name"),
+        status: row.get("status"),
+        is_default: row.get::<i64, _>("is_default") != 0,
+        last_checked_at: row.get("last_checked_at"),
+        created_at: row.get("created_at"),
+    }
+}
+
+fn clean_label(label: &str) -> Result<String, String> {
+    let label = label.trim();
+    if label.is_empty() {
+        Err(account_error(ERR_LABEL_REQUIRED, "Codex account label is required"))
+    } else {
+        Ok(label.to_string())
+    }
+}
+
+fn label_error(label: &str, e: sqlx::Error) -> String {
+    if e.to_string().contains("UNIQUE") {
+        account_error(ERR_LABEL_TAKEN, format!("A Codex account labelled '{label}' already exists."))
+    } else {
+        e.to_string()
+    }
+}
+
+async fn fetch_account(db: &Db, id: &str) -> Result<CodexAccount, String> {
+    let row = sqlx::query(&format!("SELECT {ACCOUNT_COLUMNS} FROM codex_accounts WHERE id = ?"))
+        .bind(id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| account_error(ERR_NOT_FOUND, "Codex account not found"))?;
+    Ok(row_to_account(&row))
+}
+
+// ── Account homes ───────────────────────────────────────────────────────────
+
+const ROOT_DIR: &str = "codex-accounts";
+const MIN_CONFIG: &str = "# Managed by Devdy: this account's own CODEX_HOME.\n\
+                          # The ChatGPT login lives in auth.json next to this file.\n\
+                          cli_auth_credentials_store = \"file\"\n";
+
+fn codex_accounts_root(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map(|p| p.join(ROOT_DIR))
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn set_mode(_path: &Path, _mode: u32) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Create the home (0700) and its minimal `config.toml` when missing. Never
+/// copies anything from `~/.codex`.
+pub fn prepare_home(home: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(home).map_err(|e| e.to_string())?;
+    set_mode(home, 0o700).map_err(|e| e.to_string())?;
+    let config = home.join("config.toml");
+    if !config.exists() {
+        std::fs::write(&config, MIN_CONFIG).map_err(|e| e.to_string())?;
+        set_mode(&config, 0o600).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Re-tighten permissions after codex wrote the credential.
+fn secure_home(home: &Path) {
+    let _ = set_mode(home, 0o700);
+    let auth = home.join("auth.json");
+    if auth.exists() {
+        let _ = set_mode(&auth, 0o600);
+    }
+}
+
+fn has_credential(home: &Path) -> bool {
+    home.join("auth.json").exists()
+}
+
+/// Only ever delete a directory Devdy created for this account:
+/// `…/codex-accounts/<id>`.
+fn is_managed_home(home: &Path, id: &str) -> bool {
+    !id.is_empty()
+        && home.file_name().is_some_and(|n| n == id)
+        && home
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|n| n == ROOT_DIR)
+}
+
+// ── CRUD ────────────────────────────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn list_codex_accounts(db: State<'_, Db>) -> Result<Vec<CodexAccount>, String> {
+    list_codex_accounts_inner(db.inner()).await
+}
+
+pub async fn list_codex_accounts_inner(db: &Db) -> Result<Vec<CodexAccount>, String> {
+    let rows = sqlx::query(&format!(
+        "SELECT {ACCOUNT_COLUMNS} FROM codex_accounts ORDER BY label COLLATE NOCASE ASC, created_at ASC"
+    ))
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows.iter().map(row_to_account).collect())
+}
+
+#[tauri::command]
+pub async fn create_codex_account(
+    app: AppHandle,
+    db: State<'_, Db>,
+    label: String,
+) -> Result<CodexAccount, String> {
+    let _sync = crate::sync_freeze::shared().await?;
+    let root = codex_accounts_root(&app)?;
+    create_codex_account_in(db.inner(), &root, &label).await
+}
+
+/// Create an account whose home is `<root>/<new id>`. The first account
+/// becomes the default.
+pub async fn create_codex_account_in(db: &Db, root: &Path, label: &str) -> Result<CodexAccount, String> {
+    let label = clean_label(label)?;
+    let id = Uuid::new_v4().to_string();
+    let home = root.join(&id);
+    std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    let _ = set_mode(root, 0o700);
+    prepare_home(&home)?;
+
+    let existing: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM codex_accounts")
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    let inserted = sqlx::query(
+        "INSERT INTO codex_accounts (id, label, codex_home, status, is_default, created_at) \
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&label)
+    .bind(home.to_string_lossy().as_ref())
+    .bind(STATUS_UNKNOWN)
+    .bind(if existing == 0 { 1 } else { 0 })
+    .bind(chrono::Utc::now().to_rfc3339())
+    .execute(db)
+    .await;
+    if let Err(e) = inserted {
+        let _ = std::fs::remove_dir_all(&home);
+        return Err(label_error(&label, e));
+    }
+    fetch_account(db, &id).await
+}
+
+/// Change an account's label (the only editable field).
+#[tauri::command]
+pub async fn rename_codex_account(
+    db: State<'_, Db>,
+    id: String,
+    label: String,
+) -> Result<CodexAccount, String> {
+    let _sync = crate::sync_freeze::shared().await?;
+    rename_codex_account_inner(db.inner(), &id, &label).await
+}
+
+pub async fn rename_codex_account_inner(db: &Db, id: &str, label: &str) -> Result<CodexAccount, String> {
+    let label = clean_label(label)?;
+    sqlx::query("UPDATE codex_accounts SET label = ? WHERE id = ?")
+        .bind(&label)
+        .bind(id)
+        .execute(db)
+        .await
+        .map_err(|e| label_error(&label, e))?;
+    fetch_account(db, id).await
+}
+
+/// Delete = sign out (`account/logout`, revokes the token) + forget the
+/// account + remove its home.
+#[tauri::command]
+pub async fn delete_codex_account(db: State<'_, Db>, id: String) -> Result<(), String> {
+    // Warm sidecars run on the account they started with (see runs::warm).
+    crate::runs::warm::release_all();
+    cancel_login_for(&id);
+    let _sync = crate::sync_freeze::shared().await?;
+    remove_codex_account(db.inner(), &id).await
+}
+
+/// [`delete_codex_account`] without the command plumbing (the caller holds
+/// the sync freeze). Sign-out is best effort: a dead token or no network must
+/// not keep the account around.
+pub async fn remove_codex_account(db: &Db, id: &str) -> Result<(), String> {
+    let home = sqlx::query_scalar::<_, String>("SELECT codex_home FROM codex_accounts WHERE id = ?")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?
+        .map(PathBuf::from);
+    if let Some(home) = home.as_deref().filter(|h| has_credential(h)) {
+        let signed_out = tokio::time::timeout(Duration::from_secs(30), async {
+            let server = AppServer::start(home, "Codex sign-out").await?;
+            rpc::logout(&server.rpc).await.map_err(app_server_error)
+        })
+        .await;
+        if !matches!(signed_out, Ok(Ok(()))) {
+            tracing::warn!(account = id, "codex sign-out failed; removing the account anyway");
+        }
+    }
+    delete_codex_account_inner(db, id).await?;
+    if let Some(home) = home.filter(|h| is_managed_home(h, id)) {
+        if home.exists() {
+            std::fs::remove_dir_all(&home).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// The database half of a delete: unlink projects / runs, drop the row, move
+/// the default to the oldest remaining account.
+pub async fn delete_codex_account_inner(db: &Db, id: &str) -> Result<(), String> {
+    let was_default: i64 = sqlx::query_scalar("SELECT is_default FROM codex_accounts WHERE id = ?")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?
+        .unwrap_or(0);
+
+    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+    for sql in [
+        "UPDATE projects SET codex_account_id = NULL WHERE codex_account_id = ?",
+        "UPDATE runs SET codex_account_id = NULL WHERE codex_account_id = ?",
+        "DELETE FROM codex_accounts WHERE id = ?",
+    ] {
+        sqlx::query(sql)
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    if was_default != 0 {
+        sqlx::query(
+            "UPDATE codex_accounts SET is_default = 1 \
+             WHERE id = (SELECT id FROM codex_accounts ORDER BY created_at LIMIT 1)",
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    let _ = sqlx::query("DELETE FROM settings WHERE key = ?")
+        .bind(codex_plan_usage_key(Some(id)))
+        .execute(db)
+        .await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_default_codex_account(db: State<'_, Db>, id: String) -> Result<(), String> {
+    let _sync = crate::sync_freeze::shared().await?;
+    switch_default_codex_account(db.inner(), &id).await
+}
+
+/// Make `id` the default (desktop Settings and Remote Control): warm sidecars
+/// run on the account they started with, so they are released first. The
+/// caller holds the sync freeze.
+pub async fn switch_default_codex_account(db: &Db, id: &str) -> Result<(), String> {
+    crate::runs::warm::release_all();
+    set_default_codex_account_inner(db, id).await
+}
+
+/// Atomically point `is_default` at `id` (manual action and auto-balancer).
+pub async fn set_default_codex_account_inner(db: &Db, id: &str) -> Result<(), String> {
+    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM codex_accounts WHERE id = ?")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    if exists == 0 {
+        return Err(account_error(ERR_NOT_FOUND, "Codex account not found"));
+    }
+    sqlx::query("UPDATE codex_accounts SET is_default = CASE WHEN id = ? THEN 1 ELSE 0 END")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())
+}
+
+// ── Sign-in ─────────────────────────────────────────────────────────────────
+
+/// codex's fixed ChatGPT OAuth callback port.
+pub const CALLBACK_PORT: u16 = 1455;
+const BROWSER_LOGIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// The device code is valid for 15 minutes.
+const DEVICE_LOGIN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// How long a new sign-in on the same account waits for the one it replaces.
+const REPLACE_WAIT: Duration = Duration::from_secs(10);
+
+/// The single sign-in Devdy runs at a time.
+struct LoginSlot {
+    account_id: String,
+    token: String,
+    cancel: Arc<Notify>,
+}
+
+fn login_slot() -> &'static StdMutex<Option<LoginSlot>> {
+    static SLOT: StdMutex<Option<LoginSlot>> = StdMutex::new(None);
+    &SLOT
+}
+
+/// Frees the slot when its sign-in ends, however it ends.
+struct LoginSlotGuard(String);
+
+impl Drop for LoginSlotGuard {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = login_slot().lock() {
+            if slot.as_ref().is_some_and(|s| s.token == self.0) {
+                *slot = None;
+            }
+        }
+    }
+}
+
+/// Take the sign-in slot for `account_id`. A sign-in of another account →
+/// `codex_login_busy`; one of the same account (e.g. switching from the
+/// browser to the device code) is cancelled and replaced.
+async fn acquire_login_slot(account_id: &str) -> Result<(LoginSlotGuard, Arc<Notify>), String> {
+    let busy = || account_error(ERR_LOGIN_BUSY, "Another Codex sign-in is in progress.");
+    let deadline = tokio::time::Instant::now() + REPLACE_WAIT;
+    loop {
+        {
+            let mut slot = login_slot().lock().map_err(|e| e.to_string())?;
+            match slot.as_ref() {
+                None => {
+                    let token = Uuid::new_v4().to_string();
+                    let cancel = Arc::new(Notify::new());
+                    *slot = Some(LoginSlot {
+                        account_id: account_id.to_string(),
+                        token: token.clone(),
+                        cancel: cancel.clone(),
+                    });
+                    return Ok((LoginSlotGuard(token), cancel));
+                }
+                Some(s) if s.account_id == account_id => s.cancel.notify_one(),
+                Some(_) => return Err(busy()),
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(busy());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn cancel_login_for(account_id: &str) {
+    if let Ok(slot) = login_slot().lock() {
+        if let Some(s) = slot.as_ref().filter(|s| s.account_id == account_id) {
+            s.cancel.notify_one();
+        }
+    }
+}
+
+/// Whether codex can bind its callback port (another process, e.g. a
+/// `codex login` in a terminal, may hold it).
+fn callback_port_free() -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", CALLBACK_PORT)).is_ok()
+}
+
+fn port_busy_error() -> String {
+    account_error(
+        ERR_LOGIN_PORT_BUSY,
+        format!("Port {CALLBACK_PORT} is in use by another program. Sign in with a device code instead."),
+    )
+}
+
+fn login_start_error(e: RpcError) -> String {
+    let m = e.message.to_ascii_lowercase();
+    if m.contains("address already in use") || m.contains(&CALLBACK_PORT.to_string()) {
+        port_busy_error()
+    } else {
+        account_error(ERR_LOGIN_FAILED, short(&e.message))
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexLoginUrlEvent {
+    account_id: String,
+    url: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexLoginDeviceEvent {
+    account_id: String,
+    verification_url: String,
+    user_code: String,
+    /// RFC3339 instant the code stops working.
+    expires_at: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexLoginFinishedEvent {
+    account_id: String,
+    /// success | failed | cancelled | timeout
+    outcome: &'static str,
+    /// The error code when not a success.
+    code: Option<&'static str>,
+}
+
+/// Sign an account in through `codex app-server` (`account/login/start`):
+/// `method` = `"browser"` (default; Devdy opens the auth URL and emits
+/// `codex_login_url`) or `"device"` (emits `codex_login_device` with the URL
+/// and code). Resolves once codex reports `account/login/completed`, with the
+/// account re-read.
+#[tauri::command]
+pub async fn login_codex_account(
+    app: AppHandle,
+    db: State<'_, Db>,
+    id: String,
+    method: Option<String>,
+) -> Result<CodexValidation, String> {
+    let method = LoginMethod::parse(method.as_deref()).map_err(|m| account_error(ERR_INVALID, m))?;
+    let result = login_inner(&app, db.inner(), &id, method).await;
+    let (outcome, code) = match &result {
+        Ok(_) => ("success", None),
+        Err(e) => match account_error_code(e).as_deref() {
+            Some(ERR_LOGIN_CANCELLED) => ("cancelled", Some(ERR_LOGIN_CANCELLED)),
+            Some(ERR_LOGIN_TIMEOUT) => ("timeout", Some(ERR_LOGIN_TIMEOUT)),
+            Some(ERR_LOGIN_BUSY) => return result, // the running sign-in is untouched
+            Some(ERR_LOGIN_PORT_BUSY) => ("failed", Some(ERR_LOGIN_PORT_BUSY)),
+            Some(ERR_NOT_LOGGED_IN) => ("failed", Some(ERR_NOT_LOGGED_IN)),
+            Some(ERR_APP_SERVER) => ("failed", Some(ERR_APP_SERVER)),
+            _ => ("failed", Some(ERR_LOGIN_FAILED)),
+        },
+    };
+    let _ = app.emit(
+        "codex_login_finished",
+        CodexLoginFinishedEvent { account_id: id, outcome, code },
+    );
+    result
+}
+
+async fn login_inner(app: &AppHandle, db: &Db, id: &str, method: LoginMethod) -> Result<CodexValidation, String> {
+    let account = fetch_account(db, id).await?;
+    let (_slot, cancel) = acquire_login_slot(id).await?;
+    // Warm sidecars run on the account they started with (see runs::warm).
+    crate::runs::warm::release_all();
+    let home = PathBuf::from(&account.codex_home);
+    prepare_home(&home)?;
+    if method == LoginMethod::Browser && !callback_port_free() {
+        return Err(port_busy_error());
+    }
+
+    let server = AppServer::start(&home, "Codex sign-in").await?;
+    let start = rpc::start_login(&server.rpc, method).await.map_err(login_start_error)?;
+    match &start {
+        LoginStart::Browser { auth_url, .. } => {
+            let _ = app.emit(
+                "codex_login_url",
+                CodexLoginUrlEvent { account_id: id.to_string(), url: auth_url.clone() },
+            );
+            use tauri_plugin_opener::OpenerExt;
+            if app.opener().open_url(auth_url, None::<&str>).is_err() {
+                tracing::warn!("could not open the browser for the Codex sign-in");
+            }
+        }
+        LoginStart::Device { verification_url, user_code, .. } => {
+            let expires_at = chrono::Utc::now()
+                + chrono::Duration::from_std(DEVICE_LOGIN_TIMEOUT).unwrap_or_default();
+            let _ = app.emit(
+                "codex_login_device",
+                CodexLoginDeviceEvent {
+                    account_id: id.to_string(),
+                    verification_url: verification_url.clone(),
+                    user_code: user_code.clone(),
+                    expires_at: expires_at.to_rfc3339(),
+                },
+            );
+        }
+    }
+
+    let timeout = match method {
+        LoginMethod::Browser => BROWSER_LOGIN_TIMEOUT,
+        LoginMethod::Device => DEVICE_LOGIN_TIMEOUT,
+    };
+    match rpc::wait_login(&server.rpc, start.login_id(), timeout, &cancel).await {
+        LoginOutcome::Success => {}
+        LoginOutcome::Cancelled => return Err(account_error(ERR_LOGIN_CANCELLED, "Codex sign-in cancelled")),
+        LoginOutcome::TimedOut => {
+            return Err(account_error(
+                ERR_LOGIN_TIMEOUT,
+                format!("Codex sign-in timed out after {} minutes", timeout.as_secs() / 60),
+            ))
+        }
+        LoginOutcome::Failed(detail) => {
+            return Err(account_error(
+                ERR_LOGIN_FAILED,
+                detail.map(|d| short(&d)).unwrap_or_else(|| "Codex sign-in failed".to_string()),
+            ))
+        }
+        LoginOutcome::Exited => return Err(account_error(ERR_APP_SERVER, "codex app-server exited during sign-in")),
+    }
+    secure_home(&home);
+    check_on_server(Some(app), db, id, &server, false).await
+}
+
+#[tauri::command]
+pub async fn cancel_codex_account_login(id: String) -> Result<(), String> {
+    cancel_login_for(&id);
+    Ok(())
+}
+
+// ── Validate / refresh ──────────────────────────────────────────────────────
+
+/// Re-check an account: `account/read` (refreshing the token) for status,
+/// email and plan, then — when signed in — `account/rateLimits/read` for the
+/// usage the auto-balancer and the usage chips read (`plan_usage_codex:<id>`).
+#[tauri::command]
+pub async fn validate_codex_account(
+    app: AppHandle,
+    db: State<'_, Db>,
+    id: String,
+) -> Result<CodexValidation, String> {
+    validate_codex_account_inner(Some(&app), db.inner(), &id).await
+}
+
+/// [`validate_codex_account`] off the command path; `app` (when given) emits
+/// `plan_usage_updated` and schedules a balance evaluation.
+pub async fn validate_codex_account_inner(
+    app: Option<&AppHandle>,
+    db: &Db,
+    id: &str,
+) -> Result<CodexValidation, String> {
+    let account = fetch_account(db, id).await?;
+    let home = PathBuf::from(&account.codex_home);
+    prepare_home(&home)?;
+    if !has_credential(&home) {
+        let info = AccountInfo::default();
+        save_check(db, id, &info, STATUS_NEEDS_LOGIN).await?;
+        return Ok(validation(&info, STATUS_NEEDS_LOGIN));
+    }
+    let server = match AppServer::start(&home, "Codex account check").await {
+        Ok(s) => s,
+        Err(e) => {
+            mark_codex_account_status(db, id, STATUS_ERROR).await;
+            return Err(e);
+        }
+    };
+    check_on_server(app, db, id, &server, true).await
+}
+
+async fn check_on_server(
+    app: Option<&AppHandle>,
+    db: &Db,
+    id: &str,
+    server: &AppServer,
+    refresh_token: bool,
+) -> Result<CodexValidation, String> {
+    let info = match rpc::read_account(&server.rpc, refresh_token).await {
+        Ok(info) => info,
+        Err(e) if e.is_auth_required() => AccountInfo::default(),
+        Err(e) => {
+            mark_codex_account_status(db, id, STATUS_ERROR).await;
+            return Err(app_server_error(e));
+        }
+    };
+    let status = if info.logged_in { STATUS_READY } else { STATUS_NEEDS_LOGIN };
+    save_check(db, id, &info, status).await?;
+
+    if info.logged_in {
+        match rpc::read_rate_limits(&server.rpc).await {
+            Ok(rl) => {
+                if persist_codex_account_plan_usage(db, Some(id), &rl).await {
+                    if let Some(app) = app {
+                        let _ = app.emit(
+                            "plan_usage_updated",
+                            json!({ "provider": "codex", "account_id": id, "source": "probe" }),
+                        );
+                        request_codex_balance_eval(app);
+                    }
+                }
+            }
+            Err(e) => tracing::debug!(account = id, error = %e.message, "codex rate limits unavailable"),
+        }
+    }
+    Ok(validation(&info, status))
+}
+
+fn validation(info: &AccountInfo, status: &str) -> CodexValidation {
+    CodexValidation {
+        logged_in: info.logged_in,
+        status: status.to_string(),
+        email: info.email.clone(),
+        auth_mode: info.auth_mode.clone(),
+        plan_type: info.plan_type.clone(),
+        workspace_name: info.workspace_name.clone(),
+    }
+}
+
+/// Store a check result. A signed-out read keeps the last known email / plan
+/// (so the row still says whose login expired).
+async fn save_check(db: &Db, id: &str, info: &AccountInfo, status: &str) -> Result<(), String> {
+    let now = chrono::Utc::now().to_rfc3339();
+    let q = if info.logged_in {
+        sqlx::query(
+            "UPDATE codex_accounts SET email = ?, auth_mode = ?, plan_type = ?, workspace_name = ?, \
+             status = ?, last_checked_at = ? WHERE id = ?",
+        )
+        .bind(&info.email)
+        .bind(&info.auth_mode)
+        .bind(&info.plan_type)
+        .bind(&info.workspace_name)
+    } else {
+        sqlx::query("UPDATE codex_accounts SET status = ?, last_checked_at = ? WHERE id = ?")
+    };
+    q.bind(status)
+        .bind(&now)
+        .bind(id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Set an account's status without a check — e.g. W2's run path marking it
+/// `needs_login` when the sidecar reports `codex_not_logged_in`.
+pub async fn mark_codex_account_status(db: &Db, id: &str, status: &str) {
+    let _ = sqlx::query("UPDATE codex_accounts SET status = ?, last_checked_at = ? WHERE id = ?")
+        .bind(status)
+        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(id)
+        .execute(db)
+        .await;
+}
+
+/// [`mark_codex_account_status`] with `needs_login`.
+#[allow(dead_code)]
+pub async fn mark_codex_account_needs_login(db: &Db, id: &str) {
+    mark_codex_account_status(db, id, STATUS_NEEDS_LOGIN).await
+}
+
+// ── Runtime resolution (for runs / probes) ──────────────────────────────────
+//
+// The run integration (spawn env, sessions roots) is the caller of these;
+// until it lands they are unused, hence the `dead_code` allowances.
+
+/// The explicit account when given, else the default, else `None` (legacy
+/// global `~/.codex`). Ensures the home exists.
+#[allow(dead_code)]
+pub async fn resolve_runtime_account(
+    db: &Db,
+    explicit_account_id: Option<&str>,
+) -> Result<Option<CodexRuntimeAccount>, String> {
+    let explicit = explicit_account_id.map(str::trim).filter(|v| !v.is_empty());
+    let row = match explicit {
+        Some(id) => sqlx::query("SELECT id, label, codex_home FROM codex_accounts WHERE id = ?")
+            .bind(id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?,
+        None => sqlx::query(
+            "SELECT id, label, codex_home FROM codex_accounts WHERE is_default = 1 ORDER BY created_at LIMIT 1",
+        )
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?,
+    };
+    let Some(row) = row else {
+        return if explicit.is_some() {
+            Err(account_error(ERR_NOT_FOUND, "Codex account no longer exists"))
+        } else {
+            Ok(None)
+        };
+    };
+    let codex_home: String = row.get("codex_home");
+    if codex_home.trim().is_empty() {
+        return Err("Codex account has no home directory".to_string());
+    }
+    let codex_home = PathBuf::from(codex_home);
+    prepare_home(&codex_home)?;
+    Ok(Some(CodexRuntimeAccount { id: row.get("id"), label: row.get("label"), codex_home }))
+}
+
+#[allow(dead_code)]
+pub async fn default_runtime_account(db: &Db) -> Result<Option<CodexRuntimeAccount>, String> {
+    resolve_runtime_account(db, None).await
+}
+
+/// `(account id, CODEX_HOME)` of the default account; `None` = no managed
+/// account, keep using `~/.codex` as before.
+#[allow(dead_code)]
+pub async fn resolve_codex_home(db: &Db) -> Option<(String, PathBuf)> {
+    match default_runtime_account(db).await {
+        Ok(account) => account.map(|a| (a.id, a.codex_home)),
+        Err(e) => {
+            tracing::warn!(error = %e, "codex default account unusable; falling back to ~/.codex");
+            None
+        }
+    }
+}
+
+/// Id of the default account, without filesystem side effects.
+#[allow(dead_code)]
+pub async fn default_account_id(db: &Db) -> Option<String> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT id FROM codex_accounts WHERE is_default = 1 ORDER BY created_at LIMIT 1",
+    )
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Every managed account home (sessions roots, storage scans). Best effort.
+#[allow(dead_code)]
+pub async fn account_codex_homes(db: &Db) -> Vec<PathBuf> {
+    sqlx::query_scalar::<_, String>("SELECT codex_home FROM codex_accounts")
+        .fetch_all(db)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|d| !d.trim().is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
+// ── Plan usage per account ──────────────────────────────────────────────────
+
+/// Settings key of an account's Codex plan-usage snapshot; `None` = the
+/// legacy global `plan_usage_codex`.
+pub fn codex_plan_usage_key(account_id: Option<&str>) -> String {
+    match account_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => format!("{}:{id}", crate::commands::stats::CODEX_PLAN_USAGE_KEY),
+        None => crate::commands::stats::CODEX_PLAN_USAGE_KEY.to_string(),
+    }
+}
+
+/// Store a codex RateLimitSnapshot (`account/rateLimits/read` result,
+/// `account/rateLimits/updated` params or a rollout `rate_limits`) as the
+/// account's snapshot. False when it carries no usable window.
+pub async fn persist_codex_account_plan_usage(db: &Db, account_id: Option<&str>, rate_limits: &Value) -> bool {
+    let Some(snapshot) = crate::commands::codex_sessions::codex_rate_limits_to_snapshot(rate_limits) else {
+        return false;
+    };
+    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
+        .bind(codex_plan_usage_key(account_id))
+        .bind(snapshot.to_string())
+        .execute(db)
+        .await
+        .is_ok()
+}
+
+/// The usage chip of one account (`disabled` until it has a snapshot).
+#[tauri::command]
+pub async fn get_codex_account_budget(db: State<'_, Db>, account_id: String) -> Result<BudgetStatus, String> {
+    Ok(crate::commands::stats::budget_status(db.inner(), &codex_plan_usage_key(Some(&account_id))).await)
+}
+
+// ===========================================================================
+// Auto-balance: same policy as Claude (`claude_accounts`), over the Codex
+// accounts and their `plan_usage_codex:<id>` snapshots.
+// ===========================================================================
+
+const BALANCE_DEBOUNCE_MS: u64 = 2500;
+pub const KEY_AUTO_BALANCE: &str = "codex_auto_balance";
+pub const KEY_MIN_SWAP_MINUTES: &str = "codex_auto_balance_min_swap_minutes";
+pub const KEY_SWAP_THRESHOLD: &str = "codex_auto_balance_swap_threshold_pct";
+pub const KEY_LAST_SWAP_AT: &str = "codex_auto_balance_last_swap_at";
+
+/// Tauri-managed guard: `scheduled` debounces triggers, `apply` single-flights
+/// the decide-and-swap section.
+#[derive(Default)]
+pub struct CodexBalanceGuard {
+    scheduled: Mutex<bool>,
+    apply: Mutex<()>,
+}
+
+async fn auto_balance_enabled(db: &Db) -> bool {
+    setting_value(db, KEY_AUTO_BALANCE)
+        .await
+        .map(|v| v.trim() != "false")
+        .unwrap_or(true)
+}
+
+/// The current verdict, without changing anything.
+pub async fn compute_codex_recommendation(db: &Db) -> Result<BalanceRecommendation, String> {
+    let enabled = auto_balance_enabled(db).await;
+    let threshold_pct = setting_f64(setting_value(db, KEY_SWAP_THRESHOLD).await, 10.0, 0.0, 100.0);
+    let min_swap_minutes = setting_i64(setting_value(db, KEY_MIN_SWAP_MINUTES).await, 10, 0, 1440);
+    let last_swap_at = setting_value(db, KEY_LAST_SWAP_AT).await.filter(|v| !v.trim().is_empty());
+
+    let rows = sqlx::query("SELECT id, label, status, is_default FROM codex_accounts ORDER BY created_at")
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut accounts = Vec::with_capacity(rows.len());
+    let mut candidates = Vec::with_capacity(rows.len());
+    let mut current_default_id = None;
+    for row in &rows {
+        let id: String = row.get("id");
+        let status: String = row.get("status");
+        let is_default = row.get::<i64, _>("is_default") != 0;
+        if is_default {
+            current_default_id = Some(id.clone());
+        }
+        let usage = crate::commands::stats::budget_status(db, &codex_plan_usage_key(Some(&id))).await;
+        // No snapshot yet counts as 0%: it gets picked, runs once, and reports.
+        let load = if usage.source == "plan" { usage.percent as f64 } else { 0.0 };
+        let eligible = status == STATUS_READY && !usage.is_over;
+        accounts.push(AccountLoad {
+            id: id.clone(),
+            label: row.get("label"),
+            load_percent: load,
+            source: "plan".to_string(),
+            eligible,
+        });
+        candidates.push(BalanceCandidate { id, eligible, is_default, load });
+    }
+    let (recommended_id, should_swap) = pick_balanced(&candidates, threshold_pct);
+    Ok(BalanceRecommendation {
+        enabled,
+        metric: "plan".to_string(),
+        current_default_id,
+        recommended_id,
+        should_swap,
+        threshold_pct,
+        min_swap_minutes,
+        last_swap_at,
+        accounts,
+    })
+}
+
+/// Read-only verdict for Settings (regardless of the toggle).
+#[tauri::command]
+pub async fn get_codex_balance(db: State<'_, Db>) -> Result<BalanceRecommendation, String> {
+    compute_codex_recommendation(db.inner()).await
+}
+
+/// Whether a swap is due given the cooldown.
+fn cooldown_passed(rec: &BalanceRecommendation, now: chrono::DateTime<chrono::Utc>) -> bool {
+    if rec.min_swap_minutes <= 0 {
+        return true;
+    }
+    rec.last_swap_at
+        .as_deref()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|last| now.signed_duration_since(last.with_timezone(&chrono::Utc)) >= chrono::Duration::minutes(rec.min_swap_minutes))
+        .unwrap_or(true)
+}
+
+/// Swap the default when warranted; returns the `(new, previous)` default ids
+/// when it did. Pure DB (no events), serialized by the caller.
+async fn apply_codex_balance(db: &Db) -> Result<Option<(String, Option<String>)>, String> {
+    if !auto_balance_enabled(db).await {
+        return Ok(None);
+    }
+    let rec = compute_codex_recommendation(db).await?;
+    let (Some(recommended_id), true) = (rec.recommended_id.clone(), rec.should_swap) else {
+        return Ok(None);
+    };
+    if !cooldown_passed(&rec, chrono::Utc::now()) {
+        return Ok(None);
+    }
+    set_default_codex_account_inner(db, &recommended_id).await?;
+    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
+        .bind(KEY_LAST_SWAP_AT)
+        .bind(chrono::Utc::now().to_rfc3339())
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(Some((recommended_id, rec.current_default_id)))
+}
+
+/// Decide and, if warranted, perform one automatic swap, then emit
+/// `codex_default_changed`.
+pub async fn evaluate_and_maybe_swap_codex(app: &AppHandle, db: &Db) -> Result<(), String> {
+    let Some(guard) = app.try_state::<CodexBalanceGuard>() else {
+        return Ok(());
+    };
+    let _apply = guard.apply.lock().await;
+    if let Some((account_id, previous_id)) = apply_codex_balance(db).await? {
+        // New spawns pick the new default; parked warm sidecars still hold the old one.
+        crate::runs::warm::release_all();
+        let _ = app.emit(
+            "codex_default_changed",
+            json!({
+                "account_id": account_id,
+                "previous_id": previous_id,
+                "metric": "plan",
+                "automatic": true,
+            }),
+        );
+    }
+    Ok(())
+}
+
+/// Debounced entry point: call on every Codex plan-usage update (W2: after a
+/// rate-limit update / turn end of a codex run). Cheap from hot paths.
+pub fn request_codex_balance_eval(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let Some(guard) = app.try_state::<CodexBalanceGuard>() else {
+            return;
+        };
+        {
+            let mut scheduled = guard.scheduled.lock().await;
+            if *scheduled {
+                return;
+            }
+            *scheduled = true;
+        }
+        tokio::time::sleep(Duration::from_millis(BALANCE_DEBOUNCE_MS)).await;
+        *guard.scheduled.lock().await = false;
+        let db = app.state::<Db>().inner().clone();
+        if let Err(e) = evaluate_and_maybe_swap_codex(&app, &db).await {
+            tracing::warn!(error = %e, "codex auto-balance eval failed");
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn mem_db() -> Db {
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        db
+    }
+
+    fn tmp_root() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("devdy-codex-accts-{}", Uuid::new_v4())).join(ROOT_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    async fn set(db: &Db, key: &str, value: &str) {
+        sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
+            .bind(key)
+            .bind(value)
+            .execute(db)
+            .await
+            .unwrap();
+    }
+
+    fn rate_limits(used: f64) -> Value {
+        json!({ "rateLimits": {
+            "primary": { "usedPercent": used, "windowDurationMins": 300, "resetsAt": 4_102_444_800i64 },
+            "secondary": { "usedPercent": 1.0, "windowDurationMins": 10080, "resetsAt": 4_102_444_800i64 },
+            "planType": "plus"
+        }})
+    }
+
+    #[tokio::test]
+    async fn create_makes_a_private_home_and_first_is_default() {
+        let db = mem_db().await;
+        let root = tmp_root();
+        let a = create_codex_account_in(&db, &root, "  Work ").await.unwrap();
+        let b = create_codex_account_in(&db, &root, "Home").await.unwrap();
+        assert_eq!(a.label, "Work");
+        assert!(a.is_default && !b.is_default);
+        assert_eq!(a.status, STATUS_UNKNOWN);
+        let home = PathBuf::from(&a.codex_home);
+        assert_eq!(home, root.join(&a.id));
+        let config = std::fs::read_to_string(home.join("config.toml")).unwrap();
+        assert!(config.contains("cli_auth_credentials_store = \"file\""));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&home).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+
+        let dup = create_codex_account_in(&db, &root, "work").await;
+        assert!(dup.is_ok(), "labels are case-sensitive UNIQUE like Claude");
+        let dup = create_codex_account_in(&db, &root, "Work").await.unwrap_err();
+        assert_eq!(account_error_code(&dup).as_deref(), Some(ERR_LABEL_TAKEN));
+        let empty = create_codex_account_in(&db, &root, "  ").await.unwrap_err();
+        assert_eq!(account_error_code(&empty).as_deref(), Some(ERR_LABEL_REQUIRED));
+        // A failed insert leaves no stray home behind.
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 3);
+
+        let renamed = rename_codex_account_inner(&db, &b.id, "Personal").await.unwrap();
+        assert_eq!(renamed.label, "Personal");
+        let list = list_codex_accounts_inner(&db).await.unwrap();
+        assert_eq!(list.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(), ["Personal", "Work", "work"]);
+    }
+
+    #[tokio::test]
+    async fn default_resolution_and_switch() {
+        let db = mem_db().await;
+        assert!(resolve_codex_home(&db).await.is_none(), "no account = ~/.codex");
+        let root = tmp_root();
+        let a = create_codex_account_in(&db, &root, "A").await.unwrap();
+        let b = create_codex_account_in(&db, &root, "B").await.unwrap();
+        assert_eq!(resolve_codex_home(&db).await, Some((a.id.clone(), root.join(&a.id))));
+
+        switch_default_codex_account(&db, &b.id).await.unwrap();
+        assert_eq!(default_account_id(&db).await, Some(b.id.clone()));
+        let rt = resolve_runtime_account(&db, Some(&a.id)).await.unwrap().unwrap();
+        assert_eq!(rt.codex_home, root.join(&a.id));
+        let missing = switch_default_codex_account(&db, "nope").await.unwrap_err();
+        assert_eq!(account_error_code(&missing).as_deref(), Some(ERR_NOT_FOUND));
+        assert_eq!(default_account_id(&db).await, Some(b.id.clone()), "a failed switch keeps the default");
+        assert_eq!(account_codex_homes(&db).await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn remove_unlinks_moves_default_and_deletes_the_home() {
+        let db = mem_db().await;
+        let root = tmp_root();
+        let a = create_codex_account_in(&db, &root, "A").await.unwrap();
+        let b = create_codex_account_in(&db, &root, "B").await.unwrap();
+        sqlx::query("INSERT INTO projects (id, name, path, created_at, codex_account_id) VALUES ('p1', 'P', '/tmp/p1', 'x', ?)")
+            .bind(&a.id)
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO runs (id, project_id, type, status, engine, created_at, codex_account_id) VALUES ('r1', 'p1', 'session', 'done', 'codex', 'c', ?)")
+            .bind(&a.id)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(persist_codex_account_plan_usage(&db, Some(&a.id), &rate_limits(5.0)).await);
+
+        // No auth.json → no sign-out (nothing to revoke), no codex spawned.
+        remove_codex_account(&db, &a.id).await.unwrap();
+        assert!(!root.join(&a.id).exists());
+        assert_eq!(default_account_id(&db).await, Some(b.id.clone()));
+        let link: Option<String> = sqlx::query_scalar("SELECT codex_account_id FROM runs WHERE id = 'r1'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(link, None);
+        assert!(setting_value(&db, &codex_plan_usage_key(Some(&a.id))).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn never_deletes_a_directory_devdy_does_not_own() {
+        let db = mem_db().await;
+        let foreign = std::env::temp_dir().join(format!("devdy-foreign-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&foreign).unwrap();
+        sqlx::query("INSERT INTO codex_accounts (id, label, codex_home, created_at) VALUES ('x', 'X', ?, 'c')")
+            .bind(foreign.to_string_lossy().as_ref())
+            .execute(&db)
+            .await
+            .unwrap();
+        remove_codex_account(&db, "x").await.unwrap();
+        assert!(foreign.exists());
+        assert!(is_managed_home(Path::new("/a/codex-accounts/id1"), "id1"));
+        assert!(!is_managed_home(Path::new("/a/codex-accounts/id1"), "id2"));
+        assert!(!is_managed_home(Path::new("/a/other/id1"), "id1"));
+        assert!(!is_managed_home(Path::new("/a/codex-accounts"), ""));
+    }
+
+    #[tokio::test]
+    async fn validate_without_credential_is_needs_login() {
+        let db = mem_db().await;
+        let a = create_codex_account_in(&db, &tmp_root(), "A").await.unwrap();
+        let v = validate_codex_account_inner(None, &db, &a.id).await.unwrap();
+        assert!(!v.logged_in);
+        assert_eq!(v.status, STATUS_NEEDS_LOGIN);
+        let row = fetch_account(&db, &a.id).await.unwrap();
+        assert_eq!(row.status, STATUS_NEEDS_LOGIN);
+        assert!(row.last_checked_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn save_check_keeps_identity_when_signed_out() {
+        let db = mem_db().await;
+        let a = create_codex_account_in(&db, &tmp_root(), "A").await.unwrap();
+        let info = AccountInfo {
+            logged_in: true,
+            auth_mode: Some("chatgpt".into()),
+            email: Some("me@x.y".into()),
+            plan_type: Some("pro".into()),
+            workspace_name: Some("WS".into()),
+        };
+        save_check(&db, &a.id, &info, STATUS_READY).await.unwrap();
+        save_check(&db, &a.id, &AccountInfo::default(), STATUS_NEEDS_LOGIN).await.unwrap();
+        let row = fetch_account(&db, &a.id).await.unwrap();
+        assert_eq!(row.status, STATUS_NEEDS_LOGIN);
+        assert_eq!(row.email.as_deref(), Some("me@x.y"));
+        assert_eq!(row.plan_type.as_deref(), Some("pro"));
+        mark_codex_account_status(&db, &a.id, STATUS_READY).await;
+        assert_eq!(fetch_account(&db, &a.id).await.unwrap().status, STATUS_READY);
+    }
+
+    #[tokio::test]
+    async fn plan_usage_is_kept_per_account() {
+        let db = mem_db().await;
+        assert_eq!(codex_plan_usage_key(None), "plan_usage_codex");
+        assert_eq!(codex_plan_usage_key(Some("a1")), "plan_usage_codex:a1");
+        assert!(persist_codex_account_plan_usage(&db, Some("a1"), &rate_limits(42.0)).await);
+        assert!(!persist_codex_account_plan_usage(&db, Some("a1"), &json!({})).await);
+        let usage = crate::commands::stats::budget_status(&db, "plan_usage_codex:a1").await;
+        assert_eq!((usage.source.as_str(), usage.percent), ("plan", 42));
+        assert!(setting_value(&db, "plan_usage_codex").await.is_none(), "global key untouched");
+    }
+
+    #[tokio::test]
+    async fn auto_balance_moves_default_to_lighter_account() {
+        let db = mem_db().await;
+        let root = tmp_root();
+        let a = create_codex_account_in(&db, &root, "A").await.unwrap();
+        let b = create_codex_account_in(&db, &root, "B").await.unwrap();
+        for id in [&a.id, &b.id] {
+            mark_codex_account_status(&db, id, STATUS_READY).await;
+        }
+        persist_codex_account_plan_usage(&db, Some(&a.id), &rate_limits(60.0)).await;
+        persist_codex_account_plan_usage(&db, Some(&b.id), &rate_limits(55.0)).await;
+
+        // Gap 5 < threshold 10 → stay.
+        let rec = compute_codex_recommendation(&db).await.unwrap();
+        assert!(rec.enabled);
+        assert_eq!(rec.recommended_id.as_deref(), Some(b.id.as_str()));
+        assert!(!rec.should_swap);
+        assert_eq!(apply_codex_balance(&db).await.unwrap(), None);
+
+        // Gap 40 → swap, recorded for the cooldown.
+        persist_codex_account_plan_usage(&db, Some(&b.id), &rate_limits(20.0)).await;
+        assert_eq!(apply_codex_balance(&db).await.unwrap(), Some((b.id.clone(), Some(a.id.clone()))));
+        assert_eq!(default_account_id(&db).await, Some(b.id.clone()));
+        assert!(setting_value(&db, KEY_LAST_SWAP_AT).await.is_some());
+
+        // Within the cooldown nothing moves even when B becomes heavier.
+        persist_codex_account_plan_usage(&db, Some(&b.id), &rate_limits(95.0)).await;
+        assert_eq!(apply_codex_balance(&db).await.unwrap(), None);
+        set(&db, KEY_MIN_SWAP_MINUTES, "0").await;
+        assert_eq!(apply_codex_balance(&db).await.unwrap(), Some((a.id.clone(), Some(b.id.clone()))));
+
+        // Disabled → never swaps; an unhealthy default is left alone too.
+        set(&db, KEY_AUTO_BALANCE, "false").await;
+        mark_codex_account_needs_login(&db, &a.id).await;
+        assert_eq!(apply_codex_balance(&db).await.unwrap(), None);
+        // Re-enabled: the default needs login → move off it at once.
+        set(&db, KEY_AUTO_BALANCE, "true").await;
+        assert_eq!(apply_codex_balance(&db).await.unwrap(), Some((b.id.clone(), Some(a.id.clone()))));
+    }
+
+    #[test]
+    fn cooldown() {
+        let now = chrono::Utc::now();
+        let mut rec = BalanceRecommendation {
+            enabled: true,
+            metric: "plan".into(),
+            current_default_id: None,
+            recommended_id: None,
+            should_swap: true,
+            threshold_pct: 10.0,
+            min_swap_minutes: 10,
+            last_swap_at: None,
+            accounts: vec![],
+        };
+        assert!(cooldown_passed(&rec, now));
+        rec.last_swap_at = Some((now - chrono::Duration::minutes(5)).to_rfc3339());
+        assert!(!cooldown_passed(&rec, now));
+        rec.last_swap_at = Some((now - chrono::Duration::minutes(11)).to_rfc3339());
+        assert!(cooldown_passed(&rec, now));
+    }
+
+    #[tokio::test]
+    async fn login_slot_is_exclusive_across_accounts_and_replaced_on_the_same_one() {
+        let (first, cancel_a) = acquire_login_slot("acct-a").await.unwrap();
+        let busy = acquire_login_slot("acct-b").await.err().unwrap();
+        assert_eq!(account_error_code(&busy).as_deref(), Some(ERR_LOGIN_BUSY));
+
+        // Same account: the running sign-in is asked to cancel, then replaced.
+        let waiter = tokio::spawn(async move {
+            cancel_a.notified().await;
+            drop(first);
+        });
+        let (second, _cancel) = acquire_login_slot("acct-a").await.unwrap();
+        waiter.await.unwrap();
+        drop(second);
+        let (third, _) = acquire_login_slot("acct-b").await.unwrap();
+        drop(third);
+    }
+
+    #[test]
+    fn error_shapes() {
+        let e = account_error(ERR_LOGIN_BUSY, "x");
+        assert_eq!(account_error_code(&e).as_deref(), Some(ERR_LOGIN_BUSY));
+        assert_eq!(account_error_code("plain text"), None);
+        assert_eq!(account_error_code(r#"{"code":"engine_missing","message":"m"}"#), None);
+        let port = login_start_error(RpcError { code: Some(-32000), message: "Address already in use (os error 48)".into() });
+        assert_eq!(account_error_code(&port).as_deref(), Some(ERR_LOGIN_PORT_BUSY));
+        let other = login_start_error(RpcError { code: None, message: "boom".into() });
+        assert_eq!(account_error_code(&other).as_deref(), Some(ERR_LOGIN_FAILED));
+        assert_eq!(short(&"x".repeat(300)).chars().count(), 201);
+    }
+
+    #[tokio::test]
+    async fn usage_trigger_stamps_codex_account_on_ledger_rows() {
+        let db = mem_db().await;
+        let a = create_codex_account_in(&db, &tmp_root(), "A").await.unwrap();
+        sqlx::query("INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'P', '/tmp/p1', 'x')")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO runs (id, project_id, type, status, engine, created_at, codex_account_id) VALUES ('r1', 'p1', 'session', 'done', 'codex', 'c', ?)")
+            .bind(&a.id)
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO run_usage (id, run_id, engine, created_at) VALUES ('u1', 'r1', 'codex', 'c')")
+            .execute(&db)
+            .await
+            .unwrap();
+        let stamped: Option<String> = sqlx::query_scalar("SELECT codex_account_id FROM run_usage WHERE run_id = 'r1'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(stamped, Some(a.id));
+    }
+
+    /// Real managed codex, temp CODEX_HOME (never `~/.codex`): starts a browser
+    /// and a device-code sign-in up to the URL / code, then cancels both.
+    /// Run by hand: `cargo test --manifest-path src-tauri/Cargo.toml
+    /// real_codex_login_reaches_url_and_cancels -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn real_codex_login_reaches_url_and_cancels() {
+        let home = tmp_root().join("real");
+        prepare_home(&home).unwrap();
+        let server = AppServer::start(&home, "test").await.expect("managed codex");
+        let info = rpc::read_account(&server.rpc, false).await.unwrap();
+        assert!(!info.logged_in);
+
+        if callback_port_free() {
+            let start = rpc::start_login(&server.rpc, LoginMethod::Browser).await.unwrap();
+            let LoginStart::Browser { auth_url, login_id } = &start else { panic!() };
+            assert!(auth_url.starts_with("https://auth.openai.com/"));
+            assert!(!callback_port_free(), "codex now listens on {CALLBACK_PORT}");
+            let cancel = Notify::new();
+            cancel.notify_one();
+            let out = rpc::wait_login(&server.rpc, login_id, Duration::from_secs(10), &cancel).await;
+            assert_eq!(out, LoginOutcome::Cancelled);
+            println!("browser: auth URL received ({} chars), cancelled", auth_url.len());
+        } else {
+            println!("browser: port {CALLBACK_PORT} busy, skipped");
+        }
+
+        let start = rpc::start_login(&server.rpc, LoginMethod::Device).await.unwrap();
+        let LoginStart::Device { verification_url, user_code, login_id } = &start else { panic!() };
+        assert!(verification_url.starts_with("https://"));
+        assert!(!user_code.is_empty());
+        let cancel = Notify::new();
+        cancel.notify_one();
+        let out = rpc::wait_login(&server.rpc, login_id, Duration::from_secs(10), &cancel).await;
+        assert_eq!(out, LoginOutcome::Cancelled);
+        println!("device: {verification_url} + code received, cancelled");
+        drop(server);
+        assert!(!home.join("auth.json").exists());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(callback_port_free(), "the callback port is released");
+    }
+}
