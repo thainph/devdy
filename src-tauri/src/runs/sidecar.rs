@@ -2351,10 +2351,13 @@ fn error_code(v: &Value) -> Option<String> {
 /// sign in again. `account_id` None = the global `~/.codex` login.
 async fn codex_login_lost(app: &AppHandle, db_pool: &sqlx::SqlitePool, run_id: &str, account_id: Option<&str>) {
     flag_codex_login_lost(db_pool, account_id).await;
-    let _ = app.emit(
-        "codex_account_needs_login",
-        serde_json::json!({ "run_id": run_id, "account_id": account_id }),
-    );
+    let _ = app.emit("codex_account_needs_login", needs_login_payload(run_id, account_id));
+}
+
+/// `codex_account_needs_login` payload: the run and its account (`null` = the
+/// global `~/.codex` login).
+fn needs_login_payload(run_id: &str, account_id: Option<&str>) -> Value {
+    serde_json::json!({ "run_id": run_id, "account_id": account_id })
 }
 
 /// Whether a turn that just ended may keep its process warm instead of closing
@@ -4835,5 +4838,16 @@ mod turn_end_tests {
         })));
         // A `result` is handled by its own close gate, not by the disarm path.
         assert!(!is_wake_activity(&serde_json::json!({ "type": "result" })));
+    }
+}
+
+#[cfg(test)]
+mod needs_login_event_tests {
+    #[test]
+    fn needs_login_names_the_run_and_its_account() {
+        let v = super::needs_login_payload("r1", Some("cx"));
+        assert_eq!(v, serde_json::json!({ "run_id": "r1", "account_id": "cx" }));
+        let v = super::needs_login_payload("r2", None);
+        assert_eq!(v, serde_json::json!({ "run_id": "r2", "account_id": null }));
     }
 }

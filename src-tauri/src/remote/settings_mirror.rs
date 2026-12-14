@@ -65,6 +65,19 @@ pub struct CodexAccountInfo {
     pub is_default: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_pct: Option<f64>,
+    /// `unknown` | `ready` | `needs_login` | `error`.
+    #[serde(default = "unknown_status")]
+    pub status: String,
+    /// The ChatGPT login's email, once known. Never the home path or a token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    /// `plus` | `pro` | `team` | … as codex reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+}
+
+fn unknown_status() -> String {
+    "unknown".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -209,25 +222,7 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
         });
     }
 
-    // Codex accounts — no codex_home, no auth token; usage_pct from stats.
-    let codex_rows = sqlx::query(
-        "SELECT id, label, is_default FROM codex_accounts ORDER BY label",
-    )
-    .fetch_all(db)
-    .await
-    .map_err(|e| e.to_string())?;
-
-    let mut codex_accounts = Vec::with_capacity(codex_rows.len());
-    for row in codex_rows {
-        let id: String = row.get("id");
-        let usage_pct = codex_display_percent(db, &id).await;
-        codex_accounts.push(CodexAccountInfo {
-            id,
-            label: row.get("label"),
-            is_default: row.get::<i64, _>("is_default") != 0,
-            usage_pct,
-        });
-    }
+    let codex_accounts = codex_account_infos(db).await?;
 
     // Core run-default settings.
     let setting = |key: &'static str| {
@@ -272,6 +267,32 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
         inbox: InboxSummary { enabled: inbox_enabled },
         slack_customers: CountSummary { count: slack_count },
     })
+}
+
+/// Codex accounts for the snapshot: label, default, usage, status, email and
+/// plan — never the home path or anything from `auth.json`.
+async fn codex_account_infos(db: &sqlx::SqlitePool) -> Result<Vec<CodexAccountInfo>, String> {
+    let rows = sqlx::query(
+        "SELECT id, label, is_default, status, email, plan_type FROM codex_accounts ORDER BY label",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: String = row.get("id");
+        let usage_pct = codex_display_percent(db, &id).await;
+        out.push(CodexAccountInfo {
+            id,
+            label: row.get("label"),
+            is_default: row.get::<i64, _>("is_default") != 0,
+            usage_pct,
+            status: row.get("status"),
+            email: row.get("email"),
+            plan: row.get("plan_type"),
+        });
+    }
+    Ok(out)
 }
 
 /// Codex account plan-usage percent for the snapshot (like `claude_display_percent` in stats.rs,
@@ -494,6 +515,36 @@ async fn handle_set_codex_auto_balance(ctx: &HandlerCtx, cmd: &CmdPayload) {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn codex_accounts_carry_status_email_and_plan_but_no_home() {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        sqlx::query(
+            "INSERT INTO codex_accounts (id, label, codex_home, email, plan_type, status, is_default, created_at) \
+             VALUES ('cx1', 'Work', '/secret/home', 'me@x.y', 'pro', 'ready', 1, 'c'), \
+                    ('cx2', 'New', '/secret/new', NULL, NULL, 'unknown', 0, 'c')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let infos = codex_account_infos(&db).await.unwrap();
+        assert_eq!(infos[0].label, "New");
+        assert_eq!((infos[0].status.as_str(), infos[0].email.as_deref()), ("unknown", None));
+        assert_eq!(
+            (infos[1].status.as_str(), infos[1].email.as_deref(), infos[1].plan.as_deref(), infos[1].is_default),
+            ("ready", Some("me@x.y"), Some("pro"), true)
+        );
+        let json = serde_json::to_string(&infos).unwrap();
+        assert!(!json.contains("/secret"), "{json}");
+        // An older Host's entry (no status) still parses.
+        let old: CodexAccountInfo = serde_json::from_str(r#"{"id":"a","label":"A","is_default":false}"#).unwrap();
+        assert_eq!(old.status, "unknown");
+    }
+
     #[test]
     fn all_actions_in_the_const() {
         for a in ACTIONS {
@@ -604,6 +655,9 @@ mod tests {
                 label: "ChatGPT".into(),
                 is_default: true,
                 usage_pct: Some(30.0),
+                status: "ready".into(),
+                email: Some("me@example.com".into()),
+                plan: Some("plus".into()),
             }],
             codex_auto_balance: false,
             default_engine: "codex".into(),
@@ -639,7 +693,15 @@ mod tests {
             ],
             claude_auto_balance: true,
             codex_accounts: vec![
-                CodexAccountInfo { id: "cx1".into(), label: "ChatGPT".into(), is_default: true, usage_pct: Some(30.0) },
+                CodexAccountInfo {
+                    id: "cx1".into(),
+                    label: "ChatGPT".into(),
+                    is_default: true,
+                    usage_pct: Some(30.0),
+                    status: "needs_login".into(),
+                    email: None,
+                    plan: Some("pro".into()),
+                },
             ],
             codex_auto_balance: false,
             default_engine: "codex".into(),
@@ -664,7 +726,7 @@ mod tests {
                 ],
                 "claude_auto_balance": true,
                 "codex_accounts": [
-                    { "id": "cx1", "label": "ChatGPT", "is_default": true, "usage_pct": 30.0 }
+                    { "id": "cx1", "label": "ChatGPT", "is_default": true, "usage_pct": 30.0, "status": "needs_login", "plan": "pro" }
                 ],
                 "codex_auto_balance": false,
                 "default_engine": "codex",

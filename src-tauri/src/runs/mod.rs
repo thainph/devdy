@@ -190,6 +190,15 @@ pub fn is_launching(run_id: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Every run id a start/resume is launching right now (claimed, not yet
+/// registered) — with the registry's keys, the runs that hold an account.
+pub fn launching_run_ids() -> Vec<String> {
+    LAUNCHING
+        .lock()
+        .map(|set| set.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
 /// Claim `run_id` for a launch: None while it is live or another launch of it
 /// is under way. Checked under the registry lock, so it can't slip between a
 /// launch registering and releasing its claim.
