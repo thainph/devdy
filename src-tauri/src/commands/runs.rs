@@ -3972,6 +3972,8 @@ pub(crate) async fn clone_run_record(db: &Db, run_id: &str) -> Result<RunRecord,
         output_path: Some(src.resolved_input),
         session_id: None,
         claude_account_id: None,
+        codex_account_id: None,
+        codex_account_origin: None,
         started_at: None,
         finished_at: None,
         created_at: now,
@@ -4101,6 +4103,8 @@ pub async fn create_handoff_run_inner(
             output_path: src.input_path,
             session_id: None,
             claude_account_id: None,
+            codex_account_id: None,
+            codex_account_origin: None,
             started_at: None,
             finished_at: None,
             created_at: now,
@@ -4161,6 +4165,8 @@ pub async fn create_session_run_inner(db: &Db, project_id: String) -> Result<Run
         output_path: None,
         session_id: None,
         claude_account_id: None,
+        codex_account_id: None,
+        codex_account_origin: None,
         started_at: None,
         finished_at: None,
         created_at: now,
@@ -7382,7 +7388,10 @@ mod codex_account_resume_tests {
     }
 
     fn temp_root(tag: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("devdy_cx_resume_{tag}_{}", uuid::Uuid::new_v4()));
+        // Account homes live in a `codex-accounts` dir (the managed-home check).
+        let root = std::env::temp_dir()
+            .join(format!("devdy_cx_resume_{tag}_{}", uuid::Uuid::new_v4()))
+            .join("codex-accounts");
         fs::create_dir_all(&root).unwrap();
         root
     }
@@ -7395,7 +7404,7 @@ mod codex_account_resume_tests {
     async fn resume_stays_on_the_threads_own_account() {
         let db = db().await;
         let root = temp_root("own");
-        let (home_a, home_b) = (root.join("a"), root.join("b"));
+        let (home_a, home_b) = (root.join("acc-a"), root.join("acc-b"));
         add_account(&db, "acc-a", &home_a, false).await;
         add_account(&db, "acc-b", &home_b, true).await;
 
@@ -7455,8 +7464,8 @@ mod codex_account_resume_tests {
     async fn turn_account_follows_the_spawn_rules() {
         let db = db().await;
         let root = temp_root("turn");
-        add_account(&db, "acc-a", &root.join("a"), false).await;
-        add_account(&db, "acc-b", &root.join("b"), true).await;
+        add_account(&db, "acc-a", &root.join("acc-a"), false).await;
+        add_account(&db, "acc-b", &root.join("acc-b"), true).await;
         for q in [
             "INSERT INTO runs (id, project_id, type, engine, status, session_id, codex_account_id, codex_account_origin, created_at) \
              VALUES ('live', 'p', 'session', 'codex', 'running', 't', 'acc-a', 'acc-a', '2026-01-01')",
@@ -7490,7 +7499,7 @@ mod codex_account_resume_tests {
     async fn a_managed_account_without_login_fails_fast() {
         let db = db().await;
         let root = temp_root("login");
-        let home = root.join("a");
+        let home = root.join("acc-a");
         add_account(&db, "acc-a", &home, true).await;
         let acct = accounts::default_runtime_account(&db).await.unwrap().unwrap();
         let err = accounts::ensure_runtime_login(&db, &acct).await.unwrap_err();

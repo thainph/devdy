@@ -2760,6 +2760,11 @@ pub(crate) async fn import_claude(
     {
         return Ok(Upsert::Unchanged);
     }
+    // The id names the account's directory: anything but a UUID is refused.
+    if !account_id_ok(&entry.id) {
+        tracing::warn!(kind = "claude", "skipped an imported account with an invalid id");
+        return Ok(Upsert::Unchanged);
+    }
     // Claude Code keeps the OAuth login in its own store for the config dir, so the account
     // arrives logged out (status unknown) and never as the default until it is logged in.
     let id = free_id(db, "claude_accounts", &entry.id).await;
@@ -2793,14 +2798,20 @@ pub(crate) async fn import_codex(
     {
         return Ok(Upsert::Unchanged);
     }
-    // The account arrives without auth.json (never synced/backed up). The dir is created by
-    // `prepare_home` and `create_codex_account_in` so the account can be logged in later.
+    // The id names the account's home: anything but a UUID is refused.
+    if !account_id_ok(&entry.id) {
+        tracing::warn!(kind = "codex", "skipped an imported account with an invalid id");
+        return Ok(Upsert::Unchanged);
+    }
+    // The account arrives without auth.json (never synced/backed up), ready to be logged in.
+    // A home this machine kept for the same id (a device-sync delete keeps it) is adopted
+    // as is, login included — the row comes back `unknown` until the next check.
     let id = free_id(db, "codex_accounts", &entry.id).await;
     let dir = app_data
         .ok_or_else(|| "app data folder unavailable".to_string())?
         .join("codex-accounts")
         .join(&id);
-    crate::commands::codex_accounts::prepare_home(&dir).map_err(|e| e)?;
+    crate::commands::codex_accounts::prepare_home(&dir)?;
     sqlx::query(
         "INSERT INTO codex_accounts (id, label, codex_home, status, is_default, created_at) \
          VALUES (?, ?, ?, 'unknown', 0, ?)",
@@ -2812,7 +2823,14 @@ pub(crate) async fn import_codex(
     .execute(db)
     .await
     .map_err(|e| e.to_string())?;
+    crate::runs::session_watcher::refresh_codex_watch(db.clone());
     Ok(Upsert::Created)
+}
+
+/// An imported Claude / Codex account id: empty (a new one is minted) or a
+/// UUID — never something that could step out of its accounts folder.
+fn account_id_ok(id: &str) -> bool {
+    id.is_empty() || Uuid::parse_str(id).is_ok_and(|u| u.hyphenated().to_string() == id.to_ascii_lowercase())
 }
 
 pub(crate) async fn import_note(db: &Db, entry: &NoteEntry) -> Result<Upsert, String> {
@@ -3806,6 +3824,32 @@ mod tests {
             .unwrap();
         sqlx::migrate!("./migrations").run(&pool).await.unwrap();
         pool
+    }
+
+    #[tokio::test]
+    async fn account_imports_only_take_uuid_ids() {
+        let db = test_db().await;
+        let app_data = std::env::temp_dir().join(format!("devdy-acct-import-{}", Uuid::new_v4()));
+        for bad in ["../../etc", "c1", "a/b", "00000000000040008000000000000001"] {
+            let claude = ClaudeEntry { id: bad.into(), label: format!("cl {bad}") };
+            let codex = CodexEntry { id: bad.into(), label: format!("cx {bad}") };
+            assert!(matches!(import_claude(Some(&app_data), &db, &claude).await, Ok(Upsert::Unchanged)));
+            assert!(matches!(import_codex(Some(&app_data), &db, &codex).await, Ok(Upsert::Unchanged)));
+        }
+        let n: i64 = sqlx::query_scalar("SELECT (SELECT COUNT(*) FROM claude_accounts) + (SELECT COUNT(*) FROM codex_accounts)")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(n, 0);
+        assert!(!app_data.join("etc").exists());
+
+        let id = Uuid::new_v4().to_string();
+        let ok = CodexEntry { id: id.clone(), label: "Work".into() };
+        assert!(matches!(import_codex(Some(&app_data), &db, &ok).await, Ok(Upsert::Created)));
+        assert!(app_data.join("codex-accounts").join(&id).join("config.toml").exists());
+        let claude = ClaudeEntry { id: String::new(), label: "Fresh".into() };
+        assert!(matches!(import_claude(Some(&app_data), &db, &claude).await, Ok(Upsert::Created)));
+        let _ = std::fs::remove_dir_all(&app_data);
     }
 
     #[tokio::test]

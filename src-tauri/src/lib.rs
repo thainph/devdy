@@ -313,6 +313,9 @@ pub fn run() {
             // Background-process tracker: sweeps what a previous session left
             // behind, then follows every process Devdy spawns from here on.
             procs::commands::install(app, &app_data_dir);
+            // Codex account homes: register their root before any run or probe
+            // touches one, and finish deletes a previous session left half done.
+            commands::codex_accounts::init_managed_root(app.handle());
             // Watch the shared Claude transcript store so sessions created or
             // continued outside Devdy (claude CLI / VS Code) mirror in live.
             runs::session_watcher::start(db.clone(), app.handle().clone());

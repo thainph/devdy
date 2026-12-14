@@ -565,6 +565,10 @@ pub enum StreamPayload {
         /// `~/.claude`, `None` means "not reported".
         #[serde(default, skip_serializing_if = "Option::is_none")]
         claude_account_id: Option<String>,
+        /// The managed Codex account the run last ran on (display only). `Some("")`
+        /// means the global `~/.codex`, `None` means "not reported".
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        codex_account_id: Option<String>,
         /// Settings' `default_engine` (feature `pre_start_engine`): the engine
         /// Settings prefers for new runs. The web uses it to highlight the
         /// default side of the engine toggle.

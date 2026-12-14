@@ -1172,8 +1172,15 @@ async fn delete_item(
         "gitlabAccounts" => gitlab_accounts::delete_gitlab_account_rows(db, id).await,
         "googleAccounts" => google::delete_google_account_rows(db, id).await,
         "claudeAccounts" => claude_accounts::delete_claude_account_inner(db, id).await,
-        // Codex: revoke + delete dir via remove_codex_account (spec requirement).
-        "codexAccounts" => codex_accounts::remove_codex_account(db, id).await,
+        // The row only, like Claude: this machine keeps the home and its login
+        // (no sign-out — that would revoke a token another device may share the
+        // account with). If the account syncs back with the same id, its import
+        // adopts the kept home and login (`import_codex`).
+        "codexAccounts" => {
+            let r = codex_accounts::delete_codex_account_inner(db, id).await;
+            crate::runs::session_watcher::refresh_codex_watch(db.clone());
+            r
+        }
         // The AWS secret (legacy access keys) has no compare-and-swap slot: it goes with the row.
         "awsAccounts" if env.secrets => aws_accounts::delete_aws_account_inner(app_data, db, id).await,
         "awsAccounts" => aws_accounts::delete_aws_account_rows(app_data, db, id).await,
