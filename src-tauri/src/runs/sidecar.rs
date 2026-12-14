@@ -633,6 +633,14 @@ fn kill_group_members_under(pgid: u32, roots: &[PathBuf]) -> Vec<u32> {
     if roots.is_empty() {
         return Vec::new();
     }
+    // The kernel reports resolved paths (`/private/var/...`), so compare against
+    // the resolved roots too: a root reached through a symlink (`/var` on macOS,
+    // a symlinked home) would otherwise never match.
+    let roots: Vec<PathBuf> = roots
+        .iter()
+        .flat_map(|r| [Some(r.clone()), std::fs::canonicalize(r).ok()])
+        .flatten()
+        .collect();
     let mut killed = Vec::new();
     for pid in process_group_pids(pgid) {
         let Some(exe) = pid_executable(pid) else { continue };
