@@ -150,8 +150,9 @@ jobs:
           node --test scripts/engines-manifest.test.mjs
           run() { echo "::group::$1/$2"; (cd "$1" && node "$2"); echo "::endgroup::"; }
           run sidecar test-mocked.mjs
-          for t in always-allow codex-path deny exit-signal framing-seed keychain-rules mcp-permission-key \
-                   no-tools-fail-closed no-tools stdin-eof-midturn; do
+          unset DEVDY_STRICT_MCP DEVDY_MCP_CONFIG DEVDY_PERMISSION_MODE DEVDY_MODEL DEVDY_RESUME_SESSION DEVDY_BROKER_SOCK DEVDY_RUN_ID
+          for t in always-allow codex-home codex-path deny exit-signal framing-seed keychain-rules mcp-permission-key \
+                   not-logged-in no-tools-fail-closed no-tools stdin-eof-midturn; do
             run sidecar-codex "test-$t.mjs"
           done
           for t in github-inbox google-server groups item-links projects radar slack-threads sync-freeze todos; do

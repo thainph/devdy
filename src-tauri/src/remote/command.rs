@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 169] = [
+pub const ALLOW_LIST: [&str; 171] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -255,6 +255,8 @@ pub const ALLOW_LIST: [&str; 169] = [
     "settings_set_engine_model",
     "settings_set_default_claude_account",
     "settings_set_claude_auto_balance",
+    "settings_set_default_codex_account",
+    "settings_set_codex_auto_balance",
     // Engine status (host feature `engines_status`): state + disk usage, path stripped.
     // Install / gc / uninstall are desktop_only.
     "engines.status",

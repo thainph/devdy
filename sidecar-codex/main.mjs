@@ -1113,6 +1113,38 @@ async function bringUp() {
   }), 'initialize')
   rpcNotify('initialized', undefined)
 
+  // Early auth check: fail fast with a clear code before spending a turn.
+  // requiresOpenaiAuth is true for ALL ChatGPT-backed accounts (logged in or not);
+  // the distinguishing signal is account == null (no session) vs account != null.
+  const ACCOUNT_READ_TIMEOUT_MS = Math.max(50, Number(process.env.DEVDY_CODEX_ACCOUNT_READ_TIMEOUT_MS) || 10_000)
+  const accountResp = await Promise.race([
+    request('account/read', {}),
+    new Promise(resolve => setTimeout(() => resolve({ error: { message: 'account/read timed out' } }), ACCOUNT_READ_TIMEOUT_MS)),
+  ])
+  if (accountResp?.error) {
+    const isTimeout = accountResp.error.message?.includes('timed out')
+    const isMethodNotFound = accountResp.error.code === -32601
+    if (isTimeout) {
+      ctrl('_devdy_error', { error: 'Codex app server failed to respond.', code: 'codex_app_server_failed' })
+      shutdown(1)
+      return
+    }
+    if (!isMethodNotFound) {
+      // Unknown error from account/read — log and continue rather than failing the run.
+      process.stderr.write(`[devdy-codex] account/read error (ignored): ${JSON.stringify(accountResp.error)}\n`)
+    }
+    // -32601 (method not found) or other non-timeout errors: codex version doesn't support
+    // account/read; skip the auth check and proceed.
+  }
+  if (accountResp?.error == null && accountResp?.result?.requiresOpenaiAuth && accountResp?.result?.account == null) {
+    ctrl('_devdy_error', {
+      error: 'Sign in to Codex via Settings › Codex Accounts.',
+      code: 'codex_not_logged_in',
+    })
+    shutdown(1)
+    return
+  }
+
   const { approvalPolicy, sandbox } = policyFor(PERMISSION_MODE)
   if (RESUME_THREAD) {
     // No developerInstructions here: Codex ignores them on resume (framing for a

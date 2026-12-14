@@ -66,6 +66,7 @@
     "slackCustomersOnDesktop": "Cài đặt Slack khách hàng chỉ thay đổi được trong ứng dụng Devdy trên máy tính.",
     "accountsOnDesktop": "Thêm, kiểm tra, đổi tên và xoá tài khoản cần token hoặc đăng nhập trên máy host, nên làm trong ứng dụng Devdy trên máy tính.",
     "claudeUsage": "Đã dùng {percent}% gói",
+    "codexUsage": "Đã dùng {percent}% gói",
     "desktopOnlyValue": "Xem và đổi trong ứng dụng Devdy trên máy tính"
   },
   "file": {

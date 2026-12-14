@@ -1,3 +1,4 @@
+use crate::commands::codex_app_server::apply_codex_home;
 use crate::commands::github::RunRecord;
 use crate::db::Db;
 use crate::runs::broker::BrokerHandle;
@@ -246,6 +247,18 @@ pub(crate) async fn start_run_inner(
         None
     };
     let claude_account_id = claude_account.as_ref().map(|a| a.id.clone());
+    // Likewise every Codex start (a fresh thread) runs on the current default
+    // Codex account; None = the global `~/.codex`. Recorded the same way, plus
+    // as the thread's origin (a resume stays on it, see `resume_codex_account`).
+    let codex_account = if engine == "codex" {
+        crate::commands::codex_accounts::default_runtime_account(db).await?
+    } else {
+        None
+    };
+    let codex_account_id = codex_account.as_ref().map(|a| a.id.clone());
+    if let Some(account) = &codex_account {
+        crate::commands::codex_accounts::ensure_runtime_login(db, account).await?;
+    }
 
     // Global budget guardrail: refuse to start a new run when over budget
     // (real plan utilization for this engine's resolved account, or the
@@ -253,7 +266,7 @@ pub(crate) async fn start_run_inner(
     crate::commands::stats::enforce_budget(
         db,
         &engine,
-        claude_account.as_ref().map(|a| a.id.as_str()),
+        claude_account_id.as_deref().or(codex_account_id.as_deref()),
         payload.override_budget,
     )
     .await?;
@@ -443,6 +456,7 @@ pub(crate) async fn start_run_inner(
                 model: model.as_deref(),
                 permission_mode: &permission_mode,
                 claude_account: claude_account.as_ref(),
+                codex_account: None,
                 run_cwd: &run_cwd,
                 node_bin: &node_bin,
                 sidecar_script: &launch.script,
@@ -541,7 +555,7 @@ pub(crate) async fn start_run_inner(
                 ssh_access,
                 ctl: Some(ctl),
             },
-            mark_start_running(db, &payload.run_id, &engine, &model, &claude_account_id),
+            mark_start_running(db, &payload.run_id, &engine, &model, &claude_account_id, &codex_account_id),
         )
         .await?;
         // A new (or restarted) run moves to the top of the phone's run browser too.
@@ -598,6 +612,9 @@ pub(crate) async fn start_run_inner(
     if let Some(m) = &model {
         cmd.env("DEVDY_CODEX_MODEL", m);
     }
+    // Isolate this run to its Codex account's own CODEX_HOME (clears inherited
+    // auth env overrides). No-op with no managed account (global `~/.codex`).
+    apply_codex_home(&mut cmd, codex_account.as_ref().map(|a| a.codex_home.as_path()));
     // Inject the project's enabled MCP servers for Codex (QĐ-2: actual engine).
     // Codex supports stdio + streamable HTTP; legacy SSE servers land in `skipped`.
     let (codex_mcp, mcp_skipped) = assemble_run_mcp(
@@ -630,6 +647,7 @@ pub(crate) async fn start_run_inner(
             model: model.as_deref(),
             permission_mode: &permission_mode,
             claude_account: None,
+            codex_account: codex_account.as_ref(),
             run_cwd: &run_cwd,
             node_bin: &node_bin,
             sidecar_script: &launch.script,
@@ -723,7 +741,7 @@ pub(crate) async fn start_run_inner(
             ssh_access,
             ctl: Some(ctl),
         },
-        mark_start_running(db, &payload.run_id, &engine, &model, &claude_account_id),
+        mark_start_running(db, &payload.run_id, &engine, &model, &claude_account_id, &codex_account_id),
     )
     .await?;
     crate::remote::live_lists::emit_runs_changed(&app);
@@ -758,13 +776,15 @@ pub(crate) async fn start_run_inner(
 /// Mark a fresh start `running` (see `register_spawned` for when). Persists the
 /// resolved model so the History list and composer can show which model the
 /// session actually runs on (NULL means the engine's own default was used),
-/// and — for Claude — the account it runs on (NULL: the global `~/.claude`).
+/// and the account it runs on (NULL: the global `~/.claude` / `~/.codex`). A
+/// Codex start also records that account as its new thread's origin.
 async fn mark_start_running(
     db: &Db,
     run_id: &str,
     engine: &str,
     model: &Option<String>,
     claude_account_id: &Option<String>,
+    codex_account_id: &Option<String>,
 ) -> Result<(), String> {
     let started_at = chrono::Utc::now().to_rfc3339();
     sqlx::query(
@@ -772,12 +792,18 @@ async fn mark_start_running(
         // developer instructions (the sidecar reports `_devdy_framing_seeded`).
         "UPDATE runs SET status = 'running', engine = ?, model = ?, \
          claude_account_id = CASE WHEN ? = 'claude' THEN ? ELSE claude_account_id END, \
+         codex_account_id = CASE WHEN ? = 'codex' THEN ? ELSE codex_account_id END, \
+         codex_account_origin = CASE WHEN ? = 'codex' THEN ? ELSE codex_account_origin END, \
          started_at = ?, last_activity_at = ?, framing_seeded = 0 WHERE id = ?",
     )
     .bind(engine)
     .bind(model)
     .bind(engine)
     .bind(claude_account_id)
+    .bind(engine)
+    .bind(codex_account_id)
+    .bind(engine)
+    .bind(codex_account_id)
     .bind(&started_at)
     .bind(&started_at)
     .bind(run_id)
@@ -1170,6 +1196,8 @@ struct WarmInputs<'a> {
     model: Option<&'a str>,
     permission_mode: &'a str,
     claude_account: Option<&'a crate::commands::claude_accounts::ClaudeRuntimeAccount>,
+    /// A Codex run's account (its CODEX_HOME holds the login and the thread).
+    codex_account: Option<&'a crate::commands::codex_accounts::CodexRuntimeAccount>,
     run_cwd: &'a str,
     node_bin: &'a str,
     sidecar_script: &'a Path,
@@ -1193,6 +1221,8 @@ fn warm_key_of(i: &WarmInputs<'_>, broker_env: String, context: String) -> crate
         .with("permission_mode", i.permission_mode)
         .with_opt("claude_account", i.claude_account.map(|a| a.id.as_str()))
         .with_opt("claude_config_dir", i.claude_account.map(|a| a.config_dir.as_str()))
+        .with_opt("codex_account", i.codex_account.map(|a| a.id.as_str()))
+        .with_opt("codex_home", i.codex_account.and_then(|a| a.codex_home.to_str()))
         .with("cwd", i.run_cwd)
         .with("node", i.node_bin)
         .with("sidecar", i.sidecar_script.to_string_lossy())
@@ -1234,8 +1264,8 @@ async fn warm_key_for(
         claude_json.push(dir.join(".claude.json"));
         homes.push(dir);
     }
-    if let Some(dir) = std::env::var_os("CODEX_HOME") {
-        homes.push(PathBuf::from(dir));
+    if let Some(account) = inputs.codex_account {
+        homes.push(account.codex_home.clone());
     }
     let cwd = PathBuf::from(inputs.run_cwd);
     let context = tokio::task::spawn_blocking(move || {
@@ -1743,19 +1773,19 @@ pub(crate) async fn send_user_message_inner(
     stamp_activity: bool,
 ) -> Result<(), String> {
     // A follow-up turn consumes tokens like any other, so gate it too — against
-    // the guardrail for this run's engine and the Claude account the run is on
-    // (a live run keeps the account it spawned with; a resume takes the default).
+    // the guardrail for this run's engine and the account the turn runs on (a
+    // live run keeps the account it spawned with; a Claude resume takes the
+    // default, a Codex resume its thread's own account).
     let engine: String = sqlx::query_scalar("SELECT engine FROM runs WHERE id = ?")
         .bind(&payload.run_id)
         .fetch_one(db)
         .await
         .map_err(|e| e.to_string())?;
-    let claude_account_id =
-        crate::commands::stats::turn_claude_account_id(db, Some(&payload.run_id)).await;
+    let account_id = crate::commands::stats::turn_account_id(db, &engine, Some(&payload.run_id)).await;
     crate::commands::stats::enforce_budget(
         db,
         &engine,
-        claude_account_id.as_deref(),
+        account_id.as_deref(),
         payload.override_budget,
     )
     .await?;
@@ -2180,7 +2210,11 @@ pub async fn get_run_log(db: State<'_, Db>, run_id: String) -> Result<RunLog, St
             .await;
         }
         (Some("codex"), Some(sid)) => {
-            // Prefer the cached rollout path; only walk the tree if it's gone.
+            // Prefer the cached rollout path; only walk the stores if it's gone
+            // (refreshing which account stores there are first).
+            if transcript_path.as_deref().is_none_or(|p| !Path::new(p).is_file()) {
+                crate::commands::codex_sessions::codex_sessions_roots(db.inner()).await;
+            }
             let file = transcript_path
                 .map(PathBuf::from)
                 .filter(|p| p.is_file())
@@ -3938,6 +3972,8 @@ pub(crate) async fn clone_run_record(db: &Db, run_id: &str) -> Result<RunRecord,
         output_path: Some(src.resolved_input),
         session_id: None,
         claude_account_id: None,
+        codex_account_id: None,
+        codex_account_origin: None,
         started_at: None,
         finished_at: None,
         created_at: now,
@@ -4067,6 +4103,8 @@ pub async fn create_handoff_run_inner(
             output_path: src.input_path,
             session_id: None,
             claude_account_id: None,
+            codex_account_id: None,
+            codex_account_origin: None,
             started_at: None,
             finished_at: None,
             created_at: now,
@@ -4127,6 +4165,8 @@ pub async fn create_session_run_inner(db: &Db, project_id: String) -> Result<Run
         output_path: None,
         session_id: None,
         claude_account_id: None,
+        codex_account_id: None,
+        codex_account_origin: None,
         started_at: None,
         finished_at: None,
         created_at: now,
@@ -4346,13 +4386,22 @@ async fn delete_single_run(
         } else {
             Vec::new()
         };
-        let codex_root = crate::commands::codex_sessions::codex_sessions_root();
+        // Every Codex rollout store (the global one and each account's).
+        let codex_roots: Vec<PathBuf> = if engine == "codex" {
+            crate::commands::codex_sessions::codex_sessions_roots(db)
+                .await
+                .into_iter()
+                .map(|(_, root)| root)
+                .collect()
+        } else {
+            Vec::new()
+        };
         let targets = engine_transcript_targets(
             &engine,
             sid,
             transcript_path.as_deref(),
             &claude_dirs,
-            codex_root.as_deref(),
+            &codex_roots,
         );
         leftover = remove_paths(&targets);
     }
@@ -4395,7 +4444,7 @@ fn engine_transcript_targets(
     session_id: &str,
     transcript_path: Option<&str>,
     claude_dirs: &[PathBuf],
-    codex_root: Option<&Path>,
+    codex_roots: &[PathBuf],
 ) -> Vec<PathBuf> {
     let mut targets: Vec<PathBuf> = transcript_path.map(PathBuf::from).into_iter().collect();
     if !is_plain_session_id(session_id) {
@@ -4409,7 +4458,7 @@ fn engine_transcript_targets(
             }
         }
         "codex" => {
-            if let Some(root) = codex_root {
+            for root in codex_roots {
                 targets.extend(crate::commands::codex_sessions::codex_thread_files(
                     root, session_id,
                 ));
@@ -4898,17 +4947,66 @@ pub async fn read_run_input(db: State<'_, Db>, run_id: String) -> Result<String,
     fs::read_to_string(&path).map_err(|e| format!("read {}: {}", path, e))
 }
 
-/// Bind the account placeholder `resume_run_with`'s `mark_running` has for a
-/// Claude run (none for Codex).
+/// The account columns `resume_run_with`'s `mark_running` sets: the Claude
+/// account, or the Codex account and its thread origin (they are the same: a
+/// Codex thread resumes on the account that holds it).
+fn resume_account_columns(engine: &str) -> &'static str {
+    match engine {
+        "claude" => ", claude_account_id = ?",
+        "codex" => ", codex_account_id = ?, codex_account_origin = ?",
+        _ => "",
+    }
+}
+
+/// Bind the placeholders of [`resume_account_columns`].
 fn bind_account<'q>(
     q: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>>,
     engine: &str,
     account_id: &'q Option<String>,
 ) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>> {
-    if engine == "claude" {
-        q.bind(account_id)
-    } else {
-        q
+    match engine {
+        "claude" => q.bind(account_id),
+        "codex" => q.bind(account_id).bind(account_id),
+        _ => q,
+    }
+}
+
+/// The Codex account a resume of a thread runs on. `thread/resume` only finds
+/// a thread in the rollout store of the `CODEX_HOME` it runs under (verified on
+/// codex 0.177: another home answers "no rollout found for thread id"), and a
+/// copied rollout would replay another account's encrypted reasoning, so a
+/// thread always resumes on the account it was created under (`origin`), never
+/// on whatever is default now:
+/// - `origin` set → that account; if it was removed since, the thread went with
+///   its home → `codex_account_missing`.
+/// - `origin` unset → the global `~/.codex`, unless the rollout lives in a
+///   managed account's store (a session imported from it) → that account.
+async fn resume_codex_account(
+    db: &Db,
+    origin: Option<&str>,
+    session_id: Option<&str>,
+) -> Result<Option<crate::commands::codex_accounts::CodexRuntimeAccount>, String> {
+    use crate::commands::codex_accounts as accounts;
+    if let Some(id) = origin.map(str::trim).filter(|s| !s.is_empty()) {
+        return match accounts::resolve_runtime_account(db, Some(id)).await {
+            Err(e) if accounts::account_error_code(&e).as_deref() == Some(accounts::ERR_NOT_FOUND) => {
+                Err(accounts::account_error(
+                    accounts::ERR_ACCOUNT_MISSING,
+                    "This session ran on a Codex account that has been removed, so its conversation can't be \
+                     resumed. Start a new session instead.",
+                ))
+            }
+            other => other,
+        };
+    }
+    // Refreshes the account stores the lookup below walks.
+    crate::commands::codex_sessions::codex_sessions_roots(db).await;
+    let imported_from = session_id
+        .and_then(crate::commands::codex_sessions::codex_session_file)
+        .and_then(|file| crate::commands::codex_sessions::codex_account_for_rollout(&file));
+    match imported_from {
+        Some(id) => accounts::resolve_runtime_account(db, Some(&id)).await,
+        None => Ok(None),
     }
 }
 
@@ -4957,7 +5055,7 @@ pub(crate) async fn resume_run_with(
 
     let row = sqlx::query(
         "SELECT r.engine, r.status, r.session_id, r.transcript_path, r.project_id, r.model_pin, p.path as project_path,
-                COALESCE(r.worktree_path, p.path) as run_cwd
+                COALESCE(r.worktree_path, p.path) as run_cwd, r.codex_account_origin
          FROM runs r JOIN projects p ON p.id = r.project_id
          WHERE r.id = ?",
     )
@@ -4974,7 +5072,18 @@ pub(crate) async fn resume_run_with(
     let model_pin: Option<String> = row.get("model_pin");
     let project_path: String = row.get("project_path");
     let run_cwd: String = row.get("run_cwd");
+    let codex_origin: Option<String> = row.get("codex_account_origin");
     require_worktree(&project_path, &run_cwd)?;
+
+    // A Codex thread resumes only on its own account (see `resume_codex_account`).
+    let codex_account = if engine == "codex" {
+        resume_codex_account(db.inner(), codex_origin.as_deref(), session_id.as_deref()).await?
+    } else {
+        None
+    };
+    if let Some(account) = &codex_account {
+        crate::commands::codex_accounts::ensure_runtime_login(db.inner(), account).await?;
+    }
 
     // Resume runs on the current default account (Settings / auto-balance),
     // whatever account the run used before; only with no managed account at all
@@ -4992,7 +5101,10 @@ pub(crate) async fn resume_run_with(
     crate::commands::stats::enforce_budget(
         db.inner(),
         &engine,
-        claude_account.as_ref().map(|a| a.id.as_str()),
+        claude_account
+            .as_ref()
+            .map(|a| a.id.as_str())
+            .or(codex_account.as_ref().map(|a| a.id.as_str())),
         override_budget.unwrap_or(false),
     )
     .await?;
@@ -5073,7 +5185,13 @@ pub(crate) async fn resume_run_with(
     // missing session hard-fails in the CLI ("No conversation found"), so start a
     // fresh session in the same run instead; the earlier context is lost.
     let (transcript_available, mirrored_transcript) = if engine == "codex" {
-        (crate::commands::codex_sessions::codex_session_file(&session_id).is_some(), None)
+        // Only the store of the account the thread resumes on counts.
+        let roots: Vec<PathBuf> = crate::commands::codex_sessions::sessions_root_of(
+            codex_account.as_ref().map(|a| a.codex_home.as_path()),
+        )
+        .into_iter()
+        .collect();
+        (crate::commands::codex_sessions::codex_session_file_in(&roots, &session_id).is_some(), None)
     } else {
         let mirrored = mirror_claude_transcript_for_account(
             db.inner(),
@@ -5127,8 +5245,8 @@ pub(crate) async fn resume_run_with(
     };
     // Run by `register_spawned` once the sidecar is spawned, as a compare-and-set
     // (a last guard; the launch claim already keeps resumes from racing).
-    // A Claude resume also records the account it runs on (display / stats).
-    let account = if engine == "claude" { ", claude_account_id = ?" } else { "" };
+    // A resume also records the account it runs on (display / stats).
+    let account = resume_account_columns(&engine);
     let mark_running = if transcript_available {
         format!(
             "UPDATE runs SET status = 'running', model = ?{account}, started_at = ?, finished_at = NULL, last_activity_at = {activity} \
@@ -5140,7 +5258,11 @@ pub(crate) async fn resume_run_with(
              transcript_path = NULL, transcript_synced_size = NULL, framing_seeded = 0 WHERE id = ? AND status != 'running'"
         )
     };
-    let account_id = claude_account.as_ref().map(|a| a.id.clone());
+    let account_id = if engine == "codex" {
+        codex_account.as_ref().map(|a| a.id.clone())
+    } else {
+        claude_account.as_ref().map(|a| a.id.clone())
+    };
 
     // Managed node + engine. Resolved before the warm check: a warm process
     // runs on the version it was spawned with, and the warm key (node / engine
@@ -5189,6 +5311,7 @@ pub(crate) async fn resume_run_with(
             model: model.as_deref(),
             permission_mode: &permission_mode,
             claude_account: claude_account.as_ref(),
+            codex_account: codex_account.as_ref(),
             run_cwd: &run_cwd,
             node_bin: &node_bin,
             sidecar_script: &launch.script,
@@ -5287,6 +5410,8 @@ pub(crate) async fn resume_run_with(
         if let Some(m) = &model {
             cmd.env("DEVDY_CODEX_MODEL", m);
         }
+        // The thread's own account home (no-op for the global `~/.codex`).
+        apply_codex_home(&mut cmd, codex_account.as_ref().map(|a| a.codex_home.as_path()));
         // MCP servers re-injected on resume (resolved above).
         if !run_mcp.is_null() {
             cmd.env("DEVDY_CODEX_MCP", run_mcp.to_string());
@@ -5476,7 +5601,7 @@ mod transcript_purge_tests {
             "sid-1",
             None,
             &[global.clone(), account.clone()],
-            None,
+            &[],
         );
         assert!(remove_paths(&targets).is_empty());
         for dir in [&global, &account] {
@@ -5492,9 +5617,9 @@ mod transcript_purge_tests {
     fn unsafe_session_id_only_targets_cached_path() {
         let dirs = [PathBuf::from("/tmp/x")];
         let targets =
-            engine_transcript_targets("claude", "../..", Some("/tmp/x/t.jsonl"), &dirs, None);
+            engine_transcript_targets("claude", "../..", Some("/tmp/x/t.jsonl"), &dirs, &[]);
         assert_eq!(targets, vec![PathBuf::from("/tmp/x/t.jsonl")]);
-        assert!(engine_transcript_targets("claude", "", None, &dirs, None).is_empty());
+        assert!(engine_transcript_targets("claude", "", None, &dirs, &[]).is_empty());
     }
 }
 
@@ -6050,7 +6175,8 @@ mod launch_cancel_tests {
             .unwrap();
         sqlx::query(
             "CREATE TABLE runs (id TEXT PRIMARY KEY, status TEXT, finished_at TEXT, last_activity_at TEXT, \
-             engine TEXT, model TEXT, claude_account_id TEXT, started_at TEXT, framing_seeded INTEGER)",
+             engine TEXT, model TEXT, claude_account_id TEXT, codex_account_id TEXT, codex_account_origin TEXT, \
+             started_at TEXT, framing_seeded INTEGER)",
         )
         .execute(&db)
         .await
@@ -6087,7 +6213,7 @@ mod launch_cancel_tests {
                 ssh_access: None,
                 ctl: None,
             },
-            mark_start_running(&db, "lc1", "claude", &None, &None),
+            mark_start_running(&db, "lc1", "claude", &None, &None, &None),
         )
         .await
         .unwrap();
@@ -6113,7 +6239,7 @@ mod mark_start_running_tests {
     use super::*;
 
     #[tokio::test]
-    async fn records_the_claude_account_only_for_claude() {
+    async fn records_each_engines_account_only_for_that_engine() {
         let db = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
@@ -6121,29 +6247,39 @@ mod mark_start_running_tests {
             .unwrap();
         sqlx::query(
             "CREATE TABLE runs (id TEXT PRIMARY KEY, status TEXT, last_activity_at TEXT, engine TEXT, \
-             model TEXT, claude_account_id TEXT, started_at TEXT, framing_seeded INTEGER)",
+             model TEXT, claude_account_id TEXT, codex_account_id TEXT, codex_account_origin TEXT, \
+             started_at TEXT, framing_seeded INTEGER)",
         )
         .execute(&db)
         .await
         .unwrap();
-        sqlx::query("INSERT INTO runs (id, status, claude_account_id) VALUES ('c', 'fetched', 'old'), ('x', 'fetched', 'old')")
-            .execute(&db)
+        sqlx::query(
+            "INSERT INTO runs (id, status, claude_account_id, codex_account_id, codex_account_origin) \
+             VALUES ('c', 'fetched', 'old', 'cx-old', 'cx-old'), ('x', 'fetched', 'old', 'cx-old', 'cx-old')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        mark_start_running(&db, "c", "claude", &None, &Some("acc".into()), &Some("cx-ignored".into()))
             .await
             .unwrap();
-        mark_start_running(&db, "c", "claude", &None, &Some("acc".into())).await.unwrap();
-        mark_start_running(&db, "x", "codex", &None, &None).await.unwrap();
-        let acct = |id: &'static str| {
+        mark_start_running(&db, "x", "codex", &None, &None, &Some("cx-new".into())).await.unwrap();
+        let col = |id: &'static str, col: &'static str| {
             let db = db.clone();
             async move {
-                sqlx::query_scalar::<_, Option<String>>("SELECT claude_account_id FROM runs WHERE id = ?")
+                sqlx::query_scalar::<_, Option<String>>(&format!("SELECT {col} FROM runs WHERE id = ?"))
                     .bind(id)
                     .fetch_one(&db)
                     .await
                     .unwrap()
             }
         };
-        assert_eq!(acct("c").await.as_deref(), Some("acc"));
-        assert_eq!(acct("x").await.as_deref(), Some("old"));
+        assert_eq!(col("c", "claude_account_id").await.as_deref(), Some("acc"));
+        assert_eq!(col("c", "codex_account_id").await.as_deref(), Some("cx-old"));
+        assert_eq!(col("x", "claude_account_id").await.as_deref(), Some("old"));
+        // A Codex start is a new thread: its account is also its origin.
+        assert_eq!(col("x", "codex_account_id").await.as_deref(), Some("cx-new"));
+        assert_eq!(col("x", "codex_account_origin").await.as_deref(), Some("cx-new"));
     }
 }
 
@@ -6548,6 +6684,15 @@ mod warm_key_tests {
         ClaudeRuntimeAccount { id: id.into(), label: id.into(), config_dir: dir.into() }
     }
 
+    fn codex(id: &str, home: &str) -> crate::commands::codex_accounts::CodexRuntimeAccount {
+        crate::commands::codex_accounts::CodexRuntimeAccount {
+            id: id.into(),
+            label: id.into(),
+            codex_home: PathBuf::from(home),
+            lease: None,
+        }
+    }
+
     /// One input changed at a time must change the key; an identical config
     /// (start vs resume built separately) must not.
     #[test]
@@ -6555,6 +6700,9 @@ mod warm_key_tests {
         let acct = account("a1", "/cfg/a1");
         let other_acct = account("a2", "/cfg/a2");
         let same_id_other_dir = account("a1", "/cfg/elsewhere");
+        let cx = codex("c1", "/codex/c1");
+        let other_cx = codex("c2", "/codex/c2");
+        let same_id_other_home = codex("c1", "/codex/elsewhere");
         let mcp = serde_json::json!({ "devdy": { "command": "node" } });
         let other_mcp = serde_json::json!({ "devdy": { "command": "node" }, "x": {} });
         let script = PathBuf::from("/app/sidecar/index.mjs");
@@ -6564,6 +6712,7 @@ mod warm_key_tests {
             model: Some("claude-opus"),
             permission_mode: "default",
             claude_account: Some(&acct),
+            codex_account: Some(&cx),
             run_cwd: "/p",
             node_bin: "/usr/bin/node",
             sidecar_script: &script,
@@ -6588,6 +6737,9 @@ mod warm_key_tests {
             ("account", WarmInputs { claude_account: Some(&other_acct), ..base() }),
             ("account dir", WarmInputs { claude_account: Some(&same_id_other_dir), ..base() }),
             ("no account", WarmInputs { claude_account: None, ..base() }),
+            ("codex account", WarmInputs { codex_account: Some(&other_cx), ..base() }),
+            ("codex home", WarmInputs { codex_account: Some(&same_id_other_home), ..base() }),
+            ("no codex account", WarmInputs { codex_account: None, ..base() }),
             ("cwd", WarmInputs { run_cwd: "/p/worktree", ..base() }),
             ("node", WarmInputs { node_bin: "/opt/node", ..base() }),
             ("sidecar", WarmInputs { sidecar_script: &other_script, ..base() }),
@@ -7200,5 +7352,174 @@ mod run_engine_tests {
         let existing: Option<String> = Some(String::new());
         let resolved = existing.filter(|s| !s.trim().is_empty()).unwrap_or(default_engine.clone());
         assert_eq!(resolved, "claude", "empty stored engine falls back to Settings");
+    }
+}
+
+#[cfg(test)]
+mod codex_account_resume_tests {
+    use super::*;
+    use crate::commands::codex_accounts as accounts;
+
+    async fn db() -> Db {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        sqlx::query("INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'proj', '/tmp/p', '2026-01-01')")
+            .execute(&db)
+            .await
+            .unwrap();
+        db
+    }
+
+    async fn add_account(db: &Db, id: &str, home: &Path, is_default: bool) {
+        sqlx::query(
+            "INSERT INTO codex_accounts (id, label, codex_home, is_default, created_at) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(format!("Codex {id}"))
+        .bind(home.to_string_lossy().into_owned())
+        .bind(is_default as i64)
+        .bind(format!("2026-01-0{}", if is_default { 1 } else { 2 }))
+        .execute(db)
+        .await
+        .unwrap();
+    }
+
+    fn temp_root(tag: &str) -> PathBuf {
+        // Account homes live in a `codex-accounts` dir (the managed-home check).
+        let root = std::env::temp_dir()
+            .join(format!("devdy_cx_resume_{tag}_{}", uuid::Uuid::new_v4()))
+            .join("codex-accounts");
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    /// A thread resumes on the account it was created under — not on the
+    /// current default — and a removed account is a clear error, not a
+    /// silent switch. A legacy thread (no origin) stays on `~/.codex` unless
+    /// its rollout lives in a managed account's store.
+    #[tokio::test]
+    async fn resume_stays_on_the_threads_own_account() {
+        let db = db().await;
+        let root = temp_root("own");
+        let (home_a, home_b) = (root.join("acc-a"), root.join("acc-b"));
+        add_account(&db, "acc-a", &home_a, false).await;
+        add_account(&db, "acc-b", &home_b, true).await;
+
+        // Origin A while B is default → A's home.
+        let acct = resume_codex_account(&db, Some("acc-a"), Some("t1")).await.unwrap().unwrap();
+        assert_eq!(acct.id, "acc-a");
+        assert_eq!(acct.codex_home, home_a);
+
+        // No origin, rollout nowhere managed → the global ~/.codex (None).
+        let none = resume_codex_account(&db, None, Some("00000000-0000-4000-8000-00000000dead")).await.unwrap();
+        assert!(none.is_none());
+
+        // No origin, but the rollout sits in B's store (imported) → B.
+        let thread = "11111111-2222-4333-8444-555555555555";
+        let day = home_b.join("sessions").join("2026").join("12").join("14");
+        fs::create_dir_all(&day).unwrap();
+        fs::write(day.join(format!("rollout-2026-12-14T10-00-00-{thread}.jsonl")), "{}\n").unwrap();
+        let imported = resume_codex_account(&db, None, Some(thread)).await.unwrap().unwrap();
+        assert_eq!(imported.id, "acc-b");
+        // …and only B's store counts as the thread's transcript for that resume.
+        let roots: Vec<PathBuf> =
+            crate::commands::codex_sessions::sessions_root_of(Some(&home_b)).into_iter().collect();
+        assert!(crate::commands::codex_sessions::codex_session_file_in(&roots, thread).is_some());
+        let roots_a: Vec<PathBuf> =
+            crate::commands::codex_sessions::sessions_root_of(Some(&home_a)).into_iter().collect();
+        assert!(crate::commands::codex_sessions::codex_session_file_in(&roots_a, thread).is_none());
+
+        // Origin A removed (runs.codex_account_id is SET NULL; the origin stays).
+        sqlx::query(
+            "INSERT INTO runs (id, project_id, type, engine, status, session_id, codex_account_id, codex_account_origin, created_at) \
+             VALUES ('r', 'p', 'session', 'codex', 'completed', 't1', 'acc-a', 'acc-a', '2026-01-01')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        accounts::delete_codex_account_inner(&db, "acc-a").await.unwrap();
+        let (id, origin): (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT codex_account_id, codex_account_origin FROM runs WHERE id = 'r'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        assert_eq!((id, origin.as_deref()), (None, Some("acc-a")));
+        let err = resume_codex_account(&db, origin.as_deref(), Some("t1")).await.unwrap_err();
+        assert_eq!(accounts::account_error_code(&err).as_deref(), Some(accounts::ERR_ACCOUNT_MISSING));
+        // Structured like an engine error, so the Conductor/Remote key on `code`.
+        assert_eq!(
+            crate::runs::sidecar::parse_engine_error(&err).unwrap()["code"],
+            accounts::ERR_ACCOUNT_MISSING
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The account a turn is gated on: a live run's own, a resume's thread
+    /// origin, a fresh start's current default.
+    #[tokio::test]
+    async fn turn_account_follows_the_spawn_rules() {
+        let db = db().await;
+        let root = temp_root("turn");
+        add_account(&db, "acc-a", &root.join("acc-a"), false).await;
+        add_account(&db, "acc-b", &root.join("acc-b"), true).await;
+        for q in [
+            "INSERT INTO runs (id, project_id, type, engine, status, session_id, codex_account_id, codex_account_origin, created_at) \
+             VALUES ('live', 'p', 'session', 'codex', 'running', 't', 'acc-a', 'acc-a', '2026-01-01')",
+            "INSERT INTO runs (id, project_id, type, engine, status, session_id, codex_account_id, codex_account_origin, created_at) \
+             VALUES ('done', 'p', 'session', 'codex', 'completed', 't2', 'acc-a', 'acc-a', '2026-01-01')",
+            "INSERT INTO runs (id, project_id, type, engine, status, session_id, codex_account_id, codex_account_origin, created_at) \
+             VALUES ('legacy', 'p', 'session', 'codex', 'completed', 't3', NULL, NULL, '2026-01-01')",
+            "INSERT INTO runs (id, project_id, type, engine, status, created_at) \
+             VALUES ('fresh', 'p', 'session', 'codex', 'fetched', '2026-01-01')",
+        ] {
+            sqlx::query(q).execute(&db).await.unwrap();
+        }
+        let turn = |id: &'static str| {
+            let db = db.clone();
+            async move { crate::commands::stats::turn_account_id(&db, "codex", Some(id)).await }
+        };
+        assert_eq!(turn("live").await.as_deref(), Some("acc-a"));
+        assert_eq!(turn("done").await.as_deref(), Some("acc-a"));
+        assert_eq!(turn("legacy").await, None);
+        assert_eq!(turn("fresh").await.as_deref(), Some("acc-b"));
+        assert_eq!(
+            crate::commands::stats::turn_account_id(&db, "codex", None).await.as_deref(),
+            Some("acc-b")
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// No `auth.json` in the account home: refused before any spawn with the
+    /// structured `codex_not_logged_in`, and the account is flagged.
+    #[tokio::test]
+    async fn a_managed_account_without_login_fails_fast() {
+        let db = db().await;
+        let root = temp_root("login");
+        let home = root.join("acc-a");
+        add_account(&db, "acc-a", &home, true).await;
+        let acct = accounts::default_runtime_account(&db).await.unwrap().unwrap();
+        let err = accounts::ensure_runtime_login(&db, &acct).await.unwrap_err();
+        assert_eq!(accounts::account_error_code(&err).as_deref(), Some(accounts::ERR_NOT_LOGGED_IN));
+        let status: String = sqlx::query_scalar("SELECT status FROM codex_accounts WHERE id = 'acc-a'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(status, "needs_login");
+
+        fs::write(home.join("auth.json"), "{}").unwrap();
+        accounts::ensure_runtime_login(&db, &acct).await.unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resume_records_the_engines_account_columns() {
+        assert_eq!(resume_account_columns("claude"), ", claude_account_id = ?");
+        assert_eq!(resume_account_columns("codex"), ", codex_account_id = ?, codex_account_origin = ?");
+        assert_eq!(resume_account_columns("other"), "");
     }
 }

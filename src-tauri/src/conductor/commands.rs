@@ -410,10 +410,11 @@ pub struct ConductorWorker {
     pub title: Option<String>,
     pub status: String,
     pub engine: String,
-    /// Model / Claude account the worker's last spawn applied, so the worker
-    /// panel can show the same badges as the History rows.
+    /// Model / account the worker's last spawn applied, so the worker panel can
+    /// show the same badges as the History rows.
     pub model: Option<String>,
     pub claude_account_id: Option<String>,
+    pub codex_account_id: Option<String>,
     /// The worker's model pin (None = follows the Settings model).
     pub model_pin: Option<String>,
     /// Project the worker runs in — may differ from the conductor's when it
@@ -474,7 +475,7 @@ pub(crate) async fn conductor_detail(db: &Db, conductor_run_id: &str) -> Result<
     // Newest activity first, mirroring the History list's sort (list_runs) so the
     // most recently active worker sits at the top instead of forcing a scroll down.
     let wrows = sqlx::query(
-        "SELECT id, title, status, engine, model, claude_account_id, model_pin, project_id,
+        "SELECT id, title, status, engine, model, claude_account_id, codex_account_id, model_pin, project_id,
                 COALESCE(last_activity_at, finished_at, started_at, created_at) AS activity
          FROM runs WHERE conductor_run_id = ?
          ORDER BY activity DESC",
@@ -492,6 +493,7 @@ pub(crate) async fn conductor_detail(db: &Db, conductor_run_id: &str) -> Result<
             engine: r.get("engine"),
             model: r.get("model"),
             claude_account_id: r.get("claude_account_id"),
+            codex_account_id: r.get("codex_account_id"),
             model_pin: r.get("model_pin"),
             project_id: r.get("project_id"),
             last_activity_at: r.get("activity"),

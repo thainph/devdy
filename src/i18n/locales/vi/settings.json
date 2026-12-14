@@ -7,6 +7,7 @@
     "gitlab": "Tài khoản GitLab",
     "aws": "Tài khoản AWS",
     "claude": "Tài khoản Claude",
+    "codex": "Tài khoản Codex",
     "engine": "Engines",
     "ai": "AI & Model",
     "google": "Tài khoản Google",
@@ -251,6 +252,70 @@
       "cooldown": "Số phút tối thiểu giữa 2 lần đổi",
       "threshold": "Ngưỡng đổi (% chênh lệch)",
       "suggest": "Gợi ý: nên chuyển mặc định sang {account} để cân bằng mức dùng."
+    }
+  },
+  "codex": {
+    "title": "Tài khoản Codex",
+    "intro": "Quản lý nhiều tài khoản Codex (ChatGPT). Mỗi tài khoản có thư mục profile riêng để theo dõi hạn mức riêng biệt và tự cân bằng giữa các tài khoản.",
+    "securityNote": "Devdy không lưu mật khẩu hay token ChatGPT. Credential nằm trong auth.json (chmod 0600) của từng profile — Devdy không đọc, copy hay truyền cho bất kỳ tiến trình nào.",
+    "setDefault": "Đặt làm mặc định",
+    "default": "Mặc định",
+    "addAccount": "Thêm tài khoản",
+    "balance": {
+      "title": "Tự cân bằng mặc định",
+      "hint": "Tự động chuyển mặc định sang tài khoản dùng ít nhất khi tài khoản hiện tại gần đầy. Run mới theo mặc định; run đang chạy/tiếp tục giữ tài khoản cũ.",
+      "cooldown": "Số phút tối thiểu giữa 2 lần đổi",
+      "threshold": "Ngưỡng đổi (% chênh lệch)",
+      "suggest": "Gợi ý: nên chuyển mặc định sang {account} để cân bằng mức dùng."
+    },
+    "login": "Đăng nhập",
+    "validate": "Xác thực",
+    "labelPlaceholder": "Nhãn tài khoản (ví dụ: Công việc, Cá nhân)",
+    "addHint": "Tạo một hồ sơ Codex riêng trong thư mục dữ liệu của Devdy. Có thể thêm bất kỳ tài khoản ChatGPT nào.",
+    "accountAdded": "Đã tạo tài khoản Codex",
+    "loginBrowserStarted": "Đã mở trình duyệt — đăng nhập ChatGPT ở đó, Devdy sẽ tự cập nhật.",
+    "loginWaitingHint": "Đang chờ bạn đăng nhập trên trình duyệt…",
+    "loginManualLink": "Trình duyệt không mở? Mở trang đăng nhập thủ công",
+    "loginSwitchToDevice": "Dùng mã thiết bị thay thế",
+    "loginSwitchToBrowser": "Dùng trình duyệt thay thế",
+    "loginDeviceHint": "Mở URL bên dưới trên trình duyệt bất kỳ và nhập mã:",
+    "loginCopyUrl": "Sao chép URL",
+    "loginCopyCode": "Sao chép mã",
+    "loginDeviceExpires": "Mã hết hạn sau {time}",
+    "loginDetected": "Đã đăng nhập Codex ({email})",
+    "waitingLogin": "đang chờ đăng nhập…",
+    "validReady": "Hợp lệ",
+    "validNeedsLogin": "Chưa đăng nhập — bấm Đăng nhập để xác thực",
+    "deleteTitle": "Xoá tài khoản Codex",
+    "deleteMessage": "Thao tác này xoá tài khoản và thư mục profile (bao gồm auth.json) khỏi máy. Token sẽ bị thu hồi trước.",
+    "status": {
+      "unknown": "Chưa rõ",
+      "ready": "Sẵn sàng",
+      "needs_login": "Cần đăng nhập",
+      "error": "Lỗi"
+    },
+    "usagePercent": "{percent}% của {period}",
+    "period": {
+      "5h": "giới hạn 5h",
+      "week": "giới hạn tuần"
+    },
+    "emptyState": "Chưa có tài khoản Codex — đang dùng đăng nhập của Codex CLI trên máy (~/.codex). Thêm tài khoản để Devdy quản lý profile và hạn mức riêng biệt.",
+    "loginError": {
+      "codex_login_busy": "Đang có một lượt đăng nhập Codex khác chạy. Chờ cho xong hoặc huỷ trước.",
+      "codex_login_port_busy": "Cổng 1455 đang bận — có thể một tiến trình khác đang chiếm. Thử dùng mã thiết bị thay thế.",
+      "codex_login_timeout": "Đăng nhập đã hết thời gian. Vui lòng thử lại.",
+      "codex_login_failed": "Đăng nhập thất bại. Vui lòng thử lại.",
+      "codex_app_server_failed": "App server Codex không phản hồi. Thử lại hoặc khởi động lại Devdy.",
+      "codex_not_logged_in": "Chưa đăng nhập tài khoản Codex này. Bấm Đăng nhập để xác thực.",
+      "codex_account_in_use": "Tài khoản Codex này đang được dùng bởi một phiên đang chạy.",
+      "codex_account_missing": "Không tìm thấy tài khoản Codex. Có thể đã bị xoá.",
+      "codex_account_home_invalid": "Thư mục hồ sơ Codex bị thiếu hoặc không thể truy cập. Hãy tạo lại tài khoản."
+    },
+    "notLoggedIn": {
+      "title": "Codex chưa đăng nhập — tài khoản \"{label}\"",
+      "desc": "Token của phiên đã hết hạn hoặc bị thu hồi. Đăng nhập lại để tiếp tục chạy Codex.",
+      "loginBtn": "Đăng nhập Codex",
+      "settingsBtn": "Mở Settings"
     }
   },
   "ai": {

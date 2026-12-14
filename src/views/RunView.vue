@@ -18,6 +18,7 @@ import { useServersStore, type ProjectServer } from '@/stores/servers'
 import { useAwsAccountsStore } from '@/stores/awsAccounts'
 import { useAzureAccountsStore } from '@/stores/azureAccounts'
 import { useClaudeAccountsStore } from '@/stores/claudeAccounts'
+import { useCodexAccountsStore } from '@/stores/codexAccounts'
 import { useAppSettingsStore } from '@/stores/appSettings'
 import { useModelCatalogStore } from '@/stores/modelCatalog'
 import { useUILayoutStore } from '@/stores/uiLayout'
@@ -58,6 +59,7 @@ import type { RunHistoryRowView } from '@/components/run/types'
 import BudgetBadge from '@/components/BudgetBadge.vue'
 import RunAttentionBanner from '@/components/RunAttentionBanner.vue'
 import EngineBanner from '@/components/run/EngineBanner.vue'
+import CodexNotLoggedInBanner from '@/components/run/CodexNotLoggedInBanner.vue'
 import { useEnginesStore } from '@/stores/engines'
 import type { EngineId } from '@/stores/engines'
 import { mergeContextModel, selectContextModel } from '@/lib/contextLimits'
@@ -146,6 +148,7 @@ const serversStore = useServersStore()
 const awsStore = useAwsAccountsStore()
 const azureStore = useAzureAccountsStore()
 const claudeStore = useClaudeAccountsStore()
+const codexAccounts = useCodexAccountsStore()
 const appSettings = useAppSettingsStore()
 const enginesStore = useEnginesStore()
 const modelCatalog = useModelCatalogStore()
@@ -495,6 +498,25 @@ const engineBannerStatus = computed(() => {
   if (!st || st.state === 'ok' || st.state === 'checking') return null
   return st
 })
+// Codex not-logged-in banner: show when a Codex run failed and the run's
+// specific account needs login. W2 marks the account needs_login after detecting
+// codex_not_logged_in from the sidecar. Fields are optional (W2/G1 may not have
+// shipped yet) — fall back to the default account safely.
+// codexNeedsLoginAccountId holds the account_id from the codex_account_needs_login
+// event so the banner can resolve before fetchRuns completes. Reset when run changes.
+const codexNeedsLoginAccountId = ref<string | null>(null)
+const runCodexAccountId = computed(() => currentRun.value?.codex_account_origin ?? currentRun.value?.codex_account_id ?? codexNeedsLoginAccountId.value ?? null)
+const runCodexAccount = computed(() => {
+  const id = runCodexAccountId.value
+  if (id) return codexAccounts.accounts.find(a => a.id === id) ?? null
+  return codexAccounts.defaultAccount
+})
+const codexNotLoggedIn = computed(() =>
+  effectiveEngine.value === 'codex' &&
+  currentStatus.value === 'failed' &&
+  runCodexAccount.value?.status === 'needs_login',
+)
+const codexNotLoggedInLabel = computed(() => runCodexAccount.value?.label ?? null)
 // Model pinned on the current run (null = follow Settings).
 const pinnedModel = computed(() => currentRun.value?.model_pin ?? null)
 const runSettingsOpen = ref(false)
@@ -639,6 +661,7 @@ useScrollJumpDiag({
 })
 const sessionListEl = computed(() => historyRailRef.value?.listEl ?? null)
 const currentRunId = ref<string | null>(null)
+watch(currentRunId, () => { codexNeedsLoginAccountId.value = null })
 
 // Scroll the session-history list so the currently open session is visible.
 // Called whenever the active run changes (click, deep link, back/forward).
@@ -2065,6 +2088,8 @@ onMounted(async () => {
   if (ghStore.accounts.length === 0) ghStore.fetch().catch(() => {})
   if (glStore.accounts.length === 0) glStore.fetch().catch(() => {})
   if (claudeStore.accounts.length === 0) claudeStore.fetch().catch(() => {})
+  // Codex accounts needed for the not-logged-in banner (status per account).
+  if (codexAccounts.accounts.length === 0) codexAccounts.fetch().catch(() => {})
   // Header chips: which VPS servers + AWS account this project is wired to.
   if (awsStore.accounts.length === 0) awsStore.fetch().catch(() => {})
   if (azureStore.accounts.length === 0) azureStore.fetch().catch(() => {})
@@ -2144,6 +2169,20 @@ onMounted(async () => {
   )
   if (disposed) unlistenSessions()
   else sessionsChangedUnlisten = unlistenSessions
+
+  // When a Codex run encounters codex_not_logged_in, the backend marks the
+  // account needs_login and fires this event. Re-fetch to get the updated status.
+  const unlistenCodexNeedsLogin = await listen<{ run_id: string; account_id?: string | null }>(
+    'codex_account_needs_login',
+    (event) => {
+      if (event.payload.run_id !== currentRunId.value) return
+      if (event.payload.account_id) codexNeedsLoginAccountId.value = event.payload.account_id
+      codexAccounts.fetch().catch(() => {})
+      runsStore.fetchRuns(projectId.value).catch(() => {})
+    },
+  )
+  if (disposed) unlistenCodexNeedsLogin()
+  else codexNeedsLoginUnlisten = unlistenCodexNeedsLogin
 })
 
 // When the window regains focus, the run on screen may have been continued
@@ -2152,6 +2191,7 @@ onMounted(async () => {
 // Skip live sessions — those stream their own updates in real time.
 let sessionsChangedUnlisten: UnlistenFn | null = null
 let dragDropUnlisten: UnlistenFn | null = null
+let codexNeedsLoginUnlisten: UnlistenFn | null = null
 
 // `force` = the on-disk transcript actually changed (the sessions:changed file
 // watcher fired). Either way a live run is left alone (it streams its own
@@ -2186,6 +2226,8 @@ onUnmounted(() => {
   window.removeEventListener('keydown', onTurnNavKey)
   sessionsChangedUnlisten?.()
   sessionsChangedUnlisten = null
+  codexNeedsLoginUnlisten?.()
+  codexNeedsLoginUnlisten = null
   dragDropUnlisten?.()
   dragDropUnlisten = null
   metaUnlisten?.()
@@ -2697,6 +2739,8 @@ const primaryDisabled = computed(() => {
   if (sendingFollowUp.value) return true
   // Block Send when the run's engine is not ready (installing / missing / error).
   if (engineBannerStatus.value) return true
+  // Block Send when the Codex account needs login.
+  if (codexNotLoggedIn.value) return true
   // A fresh session launches as a conductor, which needs a goal to start.
   if (currentStatus.value === 'fetched' && currentRun.value?.run_type === 'session') {
     return !followUpInput.value.trim() && !pendingImages.value.length && !pendingFiles.value.length
@@ -4308,6 +4352,12 @@ function handleRefInput(val: string) {
               @install="enginesStore.install($event)"
               @retry="enginesStore.install($event)"
               @open-engines="$router.push('/settings?section=engine')"
+            />
+            <CodexNotLoggedInBanner
+              v-if="codexNotLoggedIn"
+              :account-label="codexNotLoggedInLabel"
+              @login="$router.push('/settings?section=codex')"
+              @open-settings="$router.push('/settings?section=codex')"
             />
             <RunAttentionBanner
               v-if="currentStatus === 'running' && session?.attention.length"

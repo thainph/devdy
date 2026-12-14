@@ -7,6 +7,7 @@
     "gitlab": "GitLab Accounts",
     "aws": "AWS Accounts",
     "claude": "Claude Accounts",
+    "codex": "Codex Accounts",
     "engine": "Engines",
     "ai": "AI & Models",
     "google": "Google Account",
@@ -251,6 +252,70 @@
       "cooldown": "Min minutes between swaps",
       "threshold": "Swap threshold (% gap)",
       "suggest": "Suggestion: switch the default to {account} to balance usage."
+    }
+  },
+  "codex": {
+    "title": "Codex Accounts",
+    "intro": "Manage multiple Codex (ChatGPT) logins. Each account has its own profile directory so usage quotas are tracked separately and you can auto-balance across accounts.",
+    "securityNote": "Devdy never stores your ChatGPT password or token. The credential lives in auth.json (chmod 0600) inside each profile — Devdy never reads, copies, or passes it to any process.",
+    "setDefault": "Set as default",
+    "default": "Default",
+    "addAccount": "Add account",
+    "balance": {
+      "title": "Auto-balance default",
+      "hint": "Automatically switch the default to the least-used account when the current one is running low. New runs follow the default; running/resumed runs keep their account.",
+      "cooldown": "Min minutes between swaps",
+      "threshold": "Swap threshold (% gap)",
+      "suggest": "Suggestion: switch the default to {account} to balance usage."
+    },
+    "login": "Login",
+    "validate": "Validate",
+    "labelPlaceholder": "Account label (e.g. Work, Personal)",
+    "addHint": "Creates a separate Codex profile in Devdy's data directory. You can add any ChatGPT account.",
+    "accountAdded": "Codex account created",
+    "loginBrowserStarted": "Browser opened — sign in to ChatGPT there and Devdy will pick it up automatically.",
+    "loginWaitingHint": "Waiting for you to sign in in the browser…",
+    "loginManualLink": "Browser didn't open? Open the sign-in page manually",
+    "loginSwitchToDevice": "Use device code instead",
+    "loginSwitchToBrowser": "Use browser instead",
+    "loginDeviceHint": "Open the URL below in any browser and enter the code:",
+    "loginCopyUrl": "Copy URL",
+    "loginCopyCode": "Copy code",
+    "loginDeviceExpires": "Code expires in {time}",
+    "loginDetected": "Codex login detected ({email})",
+    "waitingLogin": "waiting for login…",
+    "validReady": "Valid",
+    "validNeedsLogin": "Not logged in — click Login to authenticate",
+    "deleteTitle": "Delete Codex account",
+    "deleteMessage": "This removes the account and its profile directory (including auth.json) from your machine. The token is revoked first.",
+    "status": {
+      "unknown": "Unknown",
+      "ready": "Ready",
+      "needs_login": "Needs login",
+      "error": "Error"
+    },
+    "usagePercent": "{percent}% of {period}",
+    "period": {
+      "5h": "5h limit",
+      "week": "weekly limit"
+    },
+    "emptyState": "No Codex accounts — currently using the Codex CLI login on this machine (~/.codex). Add an account to let Devdy manage profiles and quotas separately.",
+    "loginError": {
+      "codex_login_busy": "Another Codex login is already in progress. Wait for it to finish or cancel it first.",
+      "codex_login_port_busy": "Port 1455 is in use — another process may be holding it. Try the device code flow instead.",
+      "codex_login_timeout": "Login timed out. Please try again.",
+      "codex_login_failed": "Login failed. Please try again.",
+      "codex_app_server_failed": "The Codex app server failed to respond. Try again or restart Devdy.",
+      "codex_not_logged_in": "Not signed in to this Codex account. Click Login to sign in.",
+      "codex_account_in_use": "This Codex account is currently in use by a running session.",
+      "codex_account_missing": "Codex account not found. It may have been deleted.",
+      "codex_account_home_invalid": "The Codex profile directory is missing or inaccessible. Re-create the account."
+    },
+    "notLoggedIn": {
+      "title": "Codex not signed in — account \"{label}\"",
+      "desc": "The session token has expired or been revoked. Sign in again to continue running Codex.",
+      "loginBtn": "Sign in to Codex",
+      "settingsBtn": "Open Settings"
     }
   },
   "ai": {

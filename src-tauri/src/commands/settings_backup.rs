@@ -99,6 +99,8 @@ pub(crate) struct Bundle {
     #[serde(default)]
     pub(crate) claude_accounts: Vec<ClaudeEntry>,
     #[serde(default)]
+    pub(crate) codex_accounts: Vec<CodexEntry>,
+    #[serde(default)]
     pub(crate) notes: Vec<NoteEntry>,
     #[serde(default)]
     pub(crate) todos: Vec<TodoEntry>,
@@ -352,6 +354,12 @@ pub(crate) struct GoogleEntry {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct ClaudeEntry {
+    pub(crate) id: String,
+    pub(crate) label: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub(crate) struct CodexEntry {
     pub(crate) id: String,
     pub(crate) label: String,
 }
@@ -660,6 +668,7 @@ impl Bundle {
             ("azureAccounts", self.azure_accounts.len()),
             ("googleAccounts", self.google_accounts.len()),
             ("claudeAccounts", self.claude_accounts.len()),
+            ("codexAccounts", self.codex_accounts.len()),
             ("notes", self.notes.len()),
             ("todos", self.todos.len()),
             ("slackThreads", self.slack_threads.len()),
@@ -921,6 +930,7 @@ pub(crate) struct AccountsPart {
     pub azure: Vec<AzureEntry>,
     pub google: Vec<GoogleEntry>,
     pub claude: Vec<ClaudeEntry>,
+    pub codex: Vec<CodexEntry>,
 }
 
 pub(crate) async fn collect_sections(
@@ -1004,6 +1014,7 @@ pub(crate) async fn collect_sections_in(
         bundle.azure_accounts = accounts.azure;
         bundle.google_accounts = accounts.google;
         bundle.claude_accounts = accounts.claude;
+        bundle.codex_accounts = accounts.codex;
     }
     if with_secrets && sections.secret_vault {
         secret.secret_vault = secrets::with_vault(false, |v| Ok(v.clone()))
@@ -1323,6 +1334,16 @@ pub(crate) async fn collect_accounts(
             label: row.get("label"),
         })
         .collect();
+    let codex_accounts = sqlx::query("SELECT id, label FROM codex_accounts ORDER BY label")
+        .fetch_all(db)
+        .await
+        .map_err(err)?
+        .iter()
+        .map(|row| CodexEntry {
+            id: row.get("id"),
+            label: row.get("label"),
+        })
+        .collect();
     Ok(AccountsPart {
         github: github_accounts,
         gitlab: gitlab_accounts,
@@ -1330,6 +1351,7 @@ pub(crate) async fn collect_accounts(
         azure: azure_accounts,
         google: google_accounts,
         claude: claude_accounts,
+        codex: codex_accounts,
     })
 }
 
@@ -1928,6 +1950,10 @@ async fn apply_bundle(
     for entry in &bundle.claude_accounts {
         let result = import_claude(app_data.as_deref(), db, entry).await;
         report.record("claudeAccounts", &entry.label, result);
+    }
+    for entry in &bundle.codex_accounts {
+        let result = import_codex(app_data.as_deref(), db, entry).await;
+        report.record("codexAccounts", &entry.label, result);
     }
     // Projects before notes / todos / threads so those can re-link to them.
     let mut project_ids: Vec<(usize, String)> = Vec::new();
@@ -2734,6 +2760,11 @@ pub(crate) async fn import_claude(
     {
         return Ok(Upsert::Unchanged);
     }
+    // The id names the account's directory: anything but a UUID is refused.
+    if !account_id_ok(&entry.id) {
+        tracing::warn!(kind = "claude", "skipped an imported account with an invalid id");
+        return Ok(Upsert::Unchanged);
+    }
     // Claude Code keeps the OAuth login in its own store for the config dir, so the account
     // arrives logged out (status unknown) and never as the default until it is logged in.
     let id = free_id(db, "claude_accounts", &entry.id).await;
@@ -2754,6 +2785,52 @@ pub(crate) async fn import_claude(
     .await
     .map_err(|e| e.to_string())?;
     Ok(Upsert::Created)
+}
+
+pub(crate) async fn import_codex(
+    app_data: Option<&Path>,
+    db: &Db,
+    entry: &CodexEntry,
+) -> Result<Upsert, String> {
+    if id_by(db, "codex_accounts", "label", &entry.label)
+        .await?
+        .is_some()
+    {
+        return Ok(Upsert::Unchanged);
+    }
+    // The id names the account's home: anything but a UUID is refused.
+    if !account_id_ok(&entry.id) {
+        tracing::warn!(kind = "codex", "skipped an imported account with an invalid id");
+        return Ok(Upsert::Unchanged);
+    }
+    // The account arrives without auth.json (never synced/backed up), ready to be logged in.
+    // A home this machine kept for the same id (a device-sync delete keeps it) is adopted
+    // as is, login included — the row comes back `unknown` until the next check.
+    let id = free_id(db, "codex_accounts", &entry.id).await;
+    let dir = app_data
+        .ok_or_else(|| "app data folder unavailable".to_string())?
+        .join("codex-accounts")
+        .join(&id);
+    crate::commands::codex_accounts::prepare_home(&dir)?;
+    sqlx::query(
+        "INSERT INTO codex_accounts (id, label, codex_home, status, is_default, created_at) \
+         VALUES (?, ?, ?, 'unknown', 0, ?)",
+    )
+    .bind(&id)
+    .bind(&entry.label)
+    .bind(dir.to_string_lossy().as_ref())
+    .bind(chrono::Utc::now().to_rfc3339())
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    crate::runs::session_watcher::refresh_codex_watch(db.clone());
+    Ok(Upsert::Created)
+}
+
+/// An imported Claude / Codex account id: empty (a new one is minted) or a
+/// UUID — never something that could step out of its accounts folder.
+fn account_id_ok(id: &str) -> bool {
+    id.is_empty() || Uuid::parse_str(id).is_ok_and(|u| u.hyphenated().to_string() == id.to_ascii_lowercase())
 }
 
 pub(crate) async fn import_note(db: &Db, entry: &NoteEntry) -> Result<Upsert, String> {
@@ -3750,6 +3827,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn account_imports_only_take_uuid_ids() {
+        let db = test_db().await;
+        let app_data = std::env::temp_dir().join(format!("devdy-acct-import-{}", Uuid::new_v4()));
+        for bad in ["../../etc", "c1", "a/b", "00000000000040008000000000000001"] {
+            let claude = ClaudeEntry { id: bad.into(), label: format!("cl {bad}") };
+            let codex = CodexEntry { id: bad.into(), label: format!("cx {bad}") };
+            assert!(matches!(import_claude(Some(&app_data), &db, &claude).await, Ok(Upsert::Unchanged)));
+            assert!(matches!(import_codex(Some(&app_data), &db, &codex).await, Ok(Upsert::Unchanged)));
+        }
+        let n: i64 = sqlx::query_scalar("SELECT (SELECT COUNT(*) FROM claude_accounts) + (SELECT COUNT(*) FROM codex_accounts)")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(n, 0);
+        assert!(!app_data.join("etc").exists());
+
+        let id = Uuid::new_v4().to_string();
+        let ok = CodexEntry { id: id.clone(), label: "Work".into() };
+        assert!(matches!(import_codex(Some(&app_data), &db, &ok).await, Ok(Upsert::Created)));
+        assert!(app_data.join("codex-accounts").join(&id).join("config.toml").exists());
+        let claude = ClaudeEntry { id: String::new(), label: "Fresh".into() };
+        assert!(matches!(import_claude(Some(&app_data), &db, &claude).await, Ok(Upsert::Created)));
+        let _ = std::fs::remove_dir_all(&app_data);
+    }
+
+    #[tokio::test]
     async fn notes_and_todos_merge_by_id_and_relink_projects() {
         let db = test_db().await;
         sqlx::query("INSERT INTO projects (id, name, path, created_at) VALUES ('p-local', 'devdy', '/x/devdy', 'now')")
@@ -3952,6 +4055,7 @@ mod tests {
             azure_accounts: vec![],
             google_accounts: vec![],
             claude_accounts: vec![],
+            codex_accounts: vec![],
             notes: vec![],
             todos: vec![],
             slack_threads: threads,

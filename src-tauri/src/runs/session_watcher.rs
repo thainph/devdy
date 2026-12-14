@@ -2,7 +2,8 @@
 //!
 //! Both engines persist conversations to a store their CLIs / VS Code extensions
 //! also write — Claude at `~/.claude/projects/<encoded-cwd>/<session-id>.jsonl`,
-//! Codex at `~/.codex/sessions/<date>/rollout-<ts>-<thread-id>.jsonl`. This
+//! Codex at `~/.codex/sessions/<date>/rollout-<ts>-<thread-id>.jsonl` (and
+//! each managed account's `<CODEX_HOME>/sessions`). This
 //! watcher tails both so anything done OUTSIDE Devdy (a new session, or more
 //! turns added to one Devdy started) shows up without a manual refresh.
 //!
@@ -15,8 +16,8 @@
 //! project work.
 
 use crate::commands::codex_sessions::{
-    rollout_meta_cached, tail_rate_limits, thread_id_from_rollout_name, upsert_codex_session_file,
-    RateLimitTail,
+    codex_account_for_rollout, rollout_meta_cached, tail_rate_limits, thread_id_from_rollout_name,
+    upsert_codex_session_file, RateLimitTail,
 };
 use crate::commands::sessions::{blocking, encode_project_dir, upsert_claude_session_file, SyncOutcome};
 use sqlx::{Pool, Sqlite};
@@ -79,14 +80,20 @@ pub fn start(db: Pool<Sqlite>, app: AppHandle) {
     {
         roots.push(PathBuf::from(cfg).join("projects"));
     }
-    if roots.iter().all(|r| !r.is_dir()) {
-        return;
-    }
+    // Managed Codex accounts' rollout stores (their own CODEX_HOME) are
+    // watched separately and follow account creates / deletes
+    // ([`refresh_codex_watch`]). This also primes the account list
+    // `codex_account_for_rollout` reads.
+    let codex_homes = tauri::async_runtime::block_on(async {
+        crate::commands::codex_sessions::codex_sessions_roots(&db).await;
+        crate::commands::codex_accounts::account_codex_homes(&db).await
+    });
 
     std::thread::spawn(move || {
         use notify::{RecursiveMode, Watcher};
 
         let (tx, rx) = std::sync::mpsc::channel();
+        let rescan = tx.clone();
         let mut watcher = match notify::recommended_watcher(move |res| {
             let _ = tx.send(res);
         }) {
@@ -104,8 +111,13 @@ pub fn start(db: Pool<Sqlite>, app: AppHandle) {
             }
         }
 
-        // Keep the watcher alive for the lifetime of this thread.
-        let _watcher = watcher;
+        // Kept alive (and reachable for account changes) in CODEX_WATCH.
+        {
+            let mut st = codex_watch().lock().unwrap_or_else(|e| e.into_inner());
+            st.watcher = Some(watcher);
+            st.rescan = Some(rescan);
+        }
+        apply_codex_watches(desired_codex_watches(&codex_homes));
         let in_flight: InFlight = Arc::default();
 
         loop {
@@ -116,12 +128,18 @@ pub fn start(db: Pool<Sqlite>, app: AppHandle) {
                 Err(_) => break, // sender dropped — app shutting down
             };
             let mut files: HashSet<PathBuf> = HashSet::new();
+            let mut new_store = new_codex_store(&first);
             collect(first, &mut files);
             let deadline = std::time::Instant::now() + DEBOUNCE;
             while let Ok(ev) =
                 rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
             {
+                new_store |= new_codex_store(&ev);
                 collect(ev, &mut files);
+            }
+            // An account's `sessions/` just appeared: watch it recursively now.
+            if new_store {
+                refresh_codex_watch(db.clone());
             }
 
             for path in files {
@@ -160,6 +178,135 @@ pub fn start(db: Pool<Sqlite>, app: AppHandle) {
                 });
             }
         }
+    });
+}
+
+/// The OS watcher and the managed Codex account paths it watches: an
+/// account's `sessions/` (recursive), or — until that exists — its home
+/// (non-recursive, to notice `sessions/` appearing).
+#[derive(Default)]
+struct CodexWatch {
+    watcher: Option<notify::RecommendedWatcher>,
+    watched: Vec<(PathBuf, bool)>,
+    /// Feeds synthetic events into the watcher loop (see [`apply_codex_watches`]).
+    rescan: Option<std::sync::mpsc::Sender<notify::Result<notify::Event>>>,
+}
+
+fn codex_watch() -> &'static Mutex<CodexWatch> {
+    static WATCH: OnceLock<Mutex<CodexWatch>> = OnceLock::new();
+    WATCH.get_or_init(Mutex::default)
+}
+
+/// What to watch for these account homes: `(path, recursive)`.
+fn desired_codex_watches(homes: &[PathBuf]) -> Vec<(PathBuf, bool)> {
+    homes
+        .iter()
+        .filter_map(|home| {
+            let sessions = home.join("sessions");
+            if sessions.is_dir() {
+                Some((sessions, true))
+            } else if home.is_dir() {
+                Some((home.clone(), false))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Move the live watcher to `desired` (no-op before [`start`] made one).
+///
+/// A store moving from its home's non-recursive watch to a recursive watch of
+/// `sessions/` may already hold rollouts written before the new watch was in
+/// place (during the debounce, or before a refresh got there): those are fed
+/// to the loop as changes, so they are mirrored like any other.
+fn apply_codex_watches(desired: Vec<(PathBuf, bool)>) {
+    use notify::{RecursiveMode, Watcher};
+    let mut st = codex_watch().lock().unwrap_or_else(|e| e.into_inner());
+    let CodexWatch { watcher, watched, rescan } = &mut *st;
+    let Some(w) = watcher.as_mut() else { return };
+    for old in watched.iter().filter(|o| !desired.contains(o)) {
+        let _ = w.unwatch(&old.0);
+    }
+    for new in desired.iter().filter(|n| !watched.contains(n)) {
+        let mode = if new.1 { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
+        if let Err(e) = w.watch(&new.0, mode) {
+            eprintln!("[session_watcher] failed to watch {}: {e}", new.0.display());
+        }
+    }
+    let promoted = promoted_stores(watched, &desired);
+    *watched = desired;
+    if let Some(tx) = rescan.as_ref() {
+        for store in promoted {
+            let files = existing_rollouts(&store);
+            if !files.is_empty() {
+                let mut event = notify::Event::new(notify::EventKind::Any);
+                event.paths = files;
+                let _ = tx.send(Ok(event));
+            }
+        }
+    }
+}
+
+/// `sessions/` stores watched recursively in `desired` whose home was watched
+/// non-recursively before (the store appeared since).
+fn promoted_stores(watched: &[(PathBuf, bool)], desired: &[(PathBuf, bool)]) -> Vec<PathBuf> {
+    desired
+        .iter()
+        .filter(|(store, rec)| {
+            *rec && !watched.contains(&(store.clone(), true))
+                && store.parent().is_some_and(|home| watched.contains(&(home.to_path_buf(), false)))
+        })
+        .map(|(store, _)| store.clone())
+        .collect()
+}
+
+/// Every `rollout-*.jsonl` under a `sessions/` store (any depth).
+fn existing_rollouts(store: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![store.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_dir() {
+                stack.push(path);
+            } else if ft.is_file()
+                && path.extension().is_some_and(|e| e == "jsonl")
+                && path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("rollout-"))
+            {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+/// Whether `event` shows a `sessions/` dir appearing in an account home
+/// watched non-recursively.
+fn new_codex_store(event: &notify::Result<notify::Event>) -> bool {
+    let Ok(event) = event else { return false };
+    let st = codex_watch().lock().unwrap_or_else(|e| e.into_inner());
+    event.paths.iter().any(|p| is_new_store(p, &st.watched))
+}
+
+fn is_new_store(path: &Path, watched: &[(PathBuf, bool)]) -> bool {
+    path.file_name().is_some_and(|n| n == "sessions")
+        && path.is_dir()
+        && path
+            .parent()
+            .is_some_and(|home| watched.iter().any(|(p, rec)| !rec && p == home))
+}
+
+/// Re-read the Codex accounts and follow them: refreshes the account roots
+/// `codex_account_for_rollout` uses and the watched stores. Call after an
+/// account is created, deleted or imported. Returns at once.
+pub fn refresh_codex_watch(db: Pool<Sqlite>) {
+    tauri::async_runtime::spawn(async move {
+        crate::commands::codex_sessions::codex_sessions_roots(&db).await;
+        let homes = crate::commands::codex_accounts::account_codex_homes(&db).await;
+        apply_codex_watches(desired_codex_watches(&homes));
     });
 }
 
@@ -218,13 +365,19 @@ async fn handle_change(db: &Pool<Sqlite>, app: &AppHandle, path: &Path) {
         .is_some_and(|n| n.starts_with("rollout-"));
 
     if is_codex {
-        // Plan rate-limits are account-global (not per-project): refresh the Codex
-        // budget snapshot whenever any rollout gains new usage data, so the badge
-        // stays current during live runs and from external codex CLI use. Done
-        // before the live-run skip below — live runs are the main source.
+        // Plan rate-limits are per account (not per project): refresh the
+        // snapshot of the account whose store holds this rollout (the global one
+        // for `~/.codex`) whenever it gains new usage data, so the badge stays
+        // current during live runs and from external codex CLI use. Done before
+        // the live-run skip below — live runs are the main source.
         if let Some(rl) = tail_codex_rate_limits(path).await {
-            if crate::commands::codex_sessions::persist_codex_plan_usage(db, &rl).await {
-                let _ = app.emit("plan_usage_updated", serde_json::json!({ "provider": "codex" }));
+            let account_id = codex_account_for_rollout(path);
+            if crate::commands::codex_accounts::persist_codex_account_plan_usage(db, account_id.as_deref(), &rl).await {
+                let _ = app.emit(
+                    "plan_usage_updated",
+                    serde_json::json!({ "provider": "codex", "account_id": account_id }),
+                );
+                crate::commands::codex_accounts::request_codex_balance_eval(app);
             }
         }
         // The thread id is in the file name; skip a live run's rollout before
@@ -383,5 +536,55 @@ async fn upsert_for_project(
             let _ = app.emit("sessions:changed", &payload);
         }
         return; // a project is uniquely identified
+    }
+}
+
+#[cfg(test)]
+mod codex_watch_tests {
+    use super::*;
+
+    #[test]
+    fn account_stores_are_watched_once_their_sessions_dir_exists() {
+        let root = std::env::temp_dir().join(format!("devdy-watch-{}", uuid::Uuid::new_v4()));
+        let (a, b, gone) = (root.join("a"), root.join("b"), root.join("gone"));
+        std::fs::create_dir_all(a.join("sessions")).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let desired = desired_codex_watches(&[a.clone(), b.clone(), gone]);
+        assert_eq!(desired, vec![(a.join("sessions"), true), (b.clone(), false)]);
+
+        // `sessions/` appearing in a home watched non-recursively is noticed…
+        assert!(!is_new_store(&b.join("sessions"), &desired), "not created yet");
+        std::fs::create_dir_all(b.join("sessions")).unwrap();
+        assert!(is_new_store(&b.join("sessions"), &desired));
+        // …and the next refresh watches it recursively instead of the home.
+        assert_eq!(
+            desired_codex_watches(&[a.clone(), b.clone()]),
+            vec![(a.join("sessions"), true), (b.join("sessions"), true)]
+        );
+        // Anything else (a file, an already-recursive store) isn't a new store.
+        assert!(!is_new_store(&a.join("sessions"), &desired));
+        assert!(!is_new_store(&b.join("config.toml"), &desired));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn rollouts_already_in_a_promoted_store_are_rescanned() {
+        let root = std::env::temp_dir().join(format!("devdy-watch-{}", uuid::Uuid::new_v4()));
+        let (a, b) = (root.join("a"), root.join("b"));
+        std::fs::create_dir_all(a.join("sessions")).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let before = desired_codex_watches(&[a.clone(), b.clone()]);
+        // Written during the debounce, before `sessions/` is watched recursively.
+        let day = b.join("sessions/2026/12/14");
+        std::fs::create_dir_all(&day).unwrap();
+        let rollout = day.join("rollout-2026-12-14T10-00-00-abc.jsonl");
+        std::fs::write(&rollout, "{}\n").unwrap();
+        std::fs::write(day.join("notes.txt"), "x").unwrap();
+        let after = desired_codex_watches(&[a.clone(), b.clone()]);
+
+        // Only b's store changed from home (non-recursive) to sessions (recursive).
+        assert_eq!(promoted_stores(&before, &after), vec![b.join("sessions")]);
+        assert!(promoted_stores(&after, &after).is_empty(), "nothing promoted twice");
+        assert_eq!(existing_rollouts(&b.join("sessions")), vec![rollout]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
