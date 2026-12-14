@@ -55,7 +55,11 @@ process.stdin.on('data', (chunk) => {
     if (message.method === 'initialize') {
       send({ jsonrpc: '2.0', id: message.id, result: {} })
     } else if (message.method === 'account/read') {
-      send({ jsonrpc: '2.0', id: message.id, result: notLoggedIn ? { requiresOpenaiAuth: true } : { account: { id: 'fixture-user' } } })
+      // requiresOpenaiAuth is true for all ChatGPT-backed accounts; account is
+      // null when not logged in and an object when logged in (real codex shape).
+      send({ jsonrpc: '2.0', id: message.id, result: notLoggedIn
+        ? { account: null, userId: null, requiresOpenaiAuth: true, workspaceRouting: null }
+        : { account: { type: 'chatgpt', planType: 'team' }, userId: 'fixture-user', requiresOpenaiAuth: true } })
     } else if (message.method === 'thread/start') {
       send({
         jsonrpc: '2.0',

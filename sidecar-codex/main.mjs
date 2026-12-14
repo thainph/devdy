@@ -1114,8 +1114,10 @@ async function bringUp() {
   rpcNotify('initialized', undefined)
 
   // Early auth check: fail fast with a clear code before spending a turn.
-  const accountResp = await request('account/read', undefined)
-  if (accountResp?.result?.requiresOpenaiAuth) {
+  // requiresOpenaiAuth is true for ALL ChatGPT-backed accounts (logged in or not);
+  // the distinguishing signal is account == null (no session) vs account != null.
+  const accountResp = await request('account/read', {})
+  if (accountResp?.result?.requiresOpenaiAuth && accountResp?.result?.account == null) {
     ctrl('_devdy_error', {
       error: 'Not logged in to Codex. Open Terminal and run `codex login`.',
       code: 'codex_not_logged_in',

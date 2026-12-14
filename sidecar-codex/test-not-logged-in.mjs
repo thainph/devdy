@@ -1,5 +1,6 @@
-// When the codex app-server reports requiresOpenaiAuth the sidecar must emit
-// _devdy_error with code "codex_not_logged_in" and exit cleanly.
+// Two cases for the account/read auth check:
+// 1. requiresOpenaiAuth:true + account:null  → _devdy_error code=codex_not_logged_in
+// 2. requiresOpenaiAuth:true + account:{...} → no error (normal session proceeds)
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
@@ -8,56 +9,58 @@ import { tmpdir } from 'node:os'
 import assert from 'node:assert/strict'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const work = mkdtempSync(join(tmpdir(), 'devdy-codex-not-logged-in-'))
 
-const childEnv = { ...process.env }
-delete childEnv.DEVDY_RESUME_SESSION
-const child = spawn('node', [join(here, 'index.mjs')], {
-  cwd: work,
-  stdio: ['pipe', 'pipe', 'pipe'],
-  env: {
-    ...childEnv,
-    DEVDY_CODEX_PATH: join(here, 'test-fixture-app-server.mjs'),
-    DEVDY_FIXTURE_NOT_LOGGED_IN: '1',
-  },
-})
-
-let buffer = ''
-let errorMsg = null
-let errorCode = null
-let finished = false
-
-function finish(exitCode) {
-  if (finished) return
-  finished = true
-  try { child.kill() } catch {}
-  assert.ok(errorCode === 'codex_not_logged_in',
-    `expected error code "codex_not_logged_in", got: ${JSON.stringify(errorCode)}, error: ${errorMsg}`)
-  console.log('ok   not-logged-in emits _devdy_error code=codex_not_logged_in')
-  process.exit(0)
+function runSession(extraEnv) {
+  const work = mkdtempSync(join(tmpdir(), 'devdy-codex-auth-'))
+  const childEnv = { ...process.env }
+  delete childEnv.DEVDY_RESUME_SESSION
+  return new Promise((resolve) => {
+    const child = spawn('node', [join(here, 'index.mjs')], {
+      cwd: work,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...childEnv, DEVDY_CODEX_PATH: join(here, 'test-fixture-app-server.mjs'), ...extraEnv },
+    })
+    const timer = setTimeout(() => { child.kill('SIGKILL'); resolve({ errorCode: 'TIMEOUT' }) }, 10_000)
+    let buf = '', errorCode = null, errorMsg = null, sawReady = false
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString()
+      let nl
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim()
+        buf = buf.slice(nl + 1)
+        if (!line) continue
+        let msg
+        try { msg = JSON.parse(line) } catch { continue }
+        if (msg.type === '_devdy_error') { errorCode = msg.code ?? null; errorMsg = msg.error }
+        if (msg.type === '_devdy_ready') { sawReady = true; child.stdin.end() }
+        if (msg.type === '_devdy_closed') {
+          clearTimeout(timer)
+          child.kill()
+          resolve({ errorCode, errorMsg, sawReady })
+        }
+      }
+    })
+    child.stderr.on('data', () => {})
+    child.on('exit', () => { clearTimeout(timer); resolve({ errorCode, errorMsg, sawReady }) })
+  })
 }
 
-child.stdout.on('data', (chunk) => {
-  buffer += chunk.toString()
-  let newline
-  while ((newline = buffer.indexOf('\n')) >= 0) {
-    const line = buffer.slice(0, newline).trim()
-    buffer = buffer.slice(newline + 1)
-    if (!line) continue
-    let msg
-    try { msg = JSON.parse(line) } catch { continue }
-    if (msg.type === '_devdy_error') {
-      errorMsg = msg.error
-      errorCode = msg.code ?? null
-    }
-    if (msg.type === '_devdy_closed') finish(msg.code ?? 0)
-  }
-})
+// Case 1: not logged in (account: null) → codex_not_logged_in
+{
+  const r = await runSession({ DEVDY_FIXTURE_NOT_LOGGED_IN: '1' })
+  assert.equal(r.errorCode, 'codex_not_logged_in',
+    `expected codex_not_logged_in, got ${JSON.stringify(r.errorCode)}: ${r.errorMsg}`)
+  assert.ok(!r.sawReady, '_devdy_ready must not be emitted when not logged in')
+  console.log('ok   account:null + requiresOpenaiAuth:true → codex_not_logged_in')
+}
 
-child.stderr.on('data', (c) => process.stderr.write(c))
-child.on('exit', (code) => finish(code ?? 1))
+// Case 2: logged in (account: {...}, requiresOpenaiAuth: true) → no error, session starts
+{
+  const r = await runSession({})
+  assert.ok(r.errorCode !== 'codex_not_logged_in',
+    `should NOT emit codex_not_logged_in when account is present, got ${JSON.stringify(r.errorCode)}`)
+  assert.ok(r.sawReady, '_devdy_ready must be emitted for a logged-in session')
+  console.log('ok   account:{...} + requiresOpenaiAuth:true → session proceeds normally')
+}
 
-setTimeout(() => {
-  console.error('TIMEOUT: no _devdy_closed received')
-  process.exit(1)
-}, 10_000)
+console.log('\nall 2 passed')
