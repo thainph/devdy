@@ -464,6 +464,21 @@ impl AppServer {
     }
 }
 
+impl AppServer {
+    /// Stop the server and wait (bounded) until the process has really exited,
+    /// so its home can be signed out of / removed and its callback port is
+    /// free again. Dropping only signals it.
+    pub async fn shutdown(mut self) {
+        if let Some(pid) = self.child.id() {
+            kill_process_group(pid);
+        }
+        let _ = self.child.start_kill();
+        if tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await.is_err() {
+            tracing::warn!("codex app-server did not exit in time");
+        }
+    }
+}
+
 impl Drop for AppServer {
     fn drop(&mut self) {
         if let Some(pid) = self.child.id() {

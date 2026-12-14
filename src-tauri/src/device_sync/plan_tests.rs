@@ -670,7 +670,7 @@ async fn claude_aws_azure_accounts_carry_no_credentials() {
     let cats = cats_of(&["accounts"]);
     let p = payload(cats.clone(), json!({
         "aws_accounts": [{ "id": "a1", "label": "prod", "auth_method": "keys", "region": "eu-west-1" }],
-        "claude_accounts": [{ "id": "c1", "label": "work" }, { "id": "c2", "label": "fresh" }],
+        "claude_accounts": [{ "id": "c1", "label": "work" }, { "id": "22222222-2222-4222-8222-222222222222", "label": "fresh" }],
         "azure_accounts": [{ "id": "z1", "label": "corp", "tenant": "contoso" }],
     }));
     let report = sync(&db_ref(&target), &dir, p, &cats, Side::A).await;
@@ -678,7 +678,7 @@ async fn claude_aws_azure_accounts_carry_no_credentials() {
         report.warnings,
         vec![
             SyncWarning::new("azure_login_needed", &[("account", "corp"), ("id", "z1")]),
-            SyncWarning::new("claude_login_needed", &[("account", "fresh"), ("id", "c2")]),
+            SyncWarning::new("claude_login_needed", &[("account", "fresh"), ("id", "22222222-2222-4222-8222-222222222222")]),
         ]
     );
     let (region, key): (String, Option<String>) =
@@ -1101,24 +1101,52 @@ async fn r3_undo_is_partial_when_a_link_moved_on() {
     let db = test_db().await;
     let dir = temp_dir();
     exec(&db, &[
-        "INSERT INTO claude_accounts (id, label, config_dir, created_at) VALUES ('c1', 'work', '/x/work', 'c')",
-        "INSERT INTO claude_accounts (id, label, config_dir, created_at) VALUES ('c2', 'home', '/x/home', 'c')",
-        "INSERT INTO projects (id, name, path, created_at, claude_account_id) VALUES ('p1', 'shop', '/nowhere/shop', 'c', 'c1')",
+        "INSERT INTO claude_accounts (id, label, config_dir, created_at) VALUES ('11111111-1111-4111-8111-111111111111', 'work', '/x/work', 'c')",
+        "INSERT INTO claude_accounts (id, label, config_dir, created_at) VALUES ('22222222-2222-4222-8222-222222222222', 'home', '/x/home', 'c')",
+        "INSERT INTO projects (id, name, path, created_at, claude_account_id) VALUES ('p1', 'shop', '/nowhere/shop', 'c', '11111111-1111-4111-8111-111111111111')",
     ]).await;
     let cats = cats_of(&["accounts"]);
     let acct = |id: &str, label: &str| json!({ "id": id, "label": label });
-    sync(&db, &dir, payload(cats.clone(), json!({ "claude_accounts": [acct("c1", "work"), acct("c2", "home")] })), &cats, Side::A).await;
-    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "claude_accounts": [acct("c2", "home")] })), &cats).await;
+    sync(&db, &dir, payload(cats.clone(), json!({ "claude_accounts": [acct("11111111-1111-4111-8111-111111111111", "work"), acct("22222222-2222-4222-8222-222222222222", "home")] })), &cats, Side::A).await;
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "claude_accounts": [acct("22222222-2222-4222-8222-222222222222", "home")] })), &cats).await;
     assert_eq!(decision_of(&plan, "claudeAccounts/work"), Decision::Conflict(DeletedThere));
     let report = apply(&db, &dir, plan, HashMap::from([("claudeAccounts/work".to_string(), Side::A)])).await;
     assert_eq!(count(&db, "SELECT COUNT(*) FROM projects WHERE id = 'p1' AND claude_account_id IS NULL").await, 1);
     // The user then picks another default for the project.
-    exec(&db, &["UPDATE projects SET claude_account_id = 'c2' WHERE id = 'p1'"]).await;
+    exec(&db, &["UPDATE projects SET claude_account_id = '22222222-2222-4222-8222-222222222222' WHERE id = 'p1'"]).await;
     let undo = undo_sync(&env(&dir), &db, &report.history_id.unwrap(), &K, &no_store()).await.unwrap();
     assert_eq!((undo.restored, undo.partial), (0, 1), "{:?}", undo.warnings);
     assert!(undo.warnings.iter().any(|w| w.code == "undo_link_kept_newer"), "{:?}", undo.warnings);
     assert_eq!(count(&db, "SELECT COUNT(*) FROM claude_accounts WHERE label = 'work'").await, 1);
-    assert_eq!(text(&db, "SELECT claude_account_id FROM projects WHERE id = 'p1'").await.as_deref(), Some("c2"));
+    assert_eq!(text(&db, "SELECT claude_account_id FROM projects WHERE id = 'p1'").await.as_deref(), Some("22222222-2222-4222-8222-222222222222"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A Codex account deleted on the other device loses only its row here: the
+/// home and its login stay (no sign-out — the token may be shared), and the
+/// account coming back with the same id adopts them. Ids that aren't UUIDs
+/// are never imported (they name a directory).
+#[tokio::test]
+async fn codex_account_delete_keeps_this_machines_home_and_login() {
+    let db = test_db().await;
+    let dir = temp_dir();
+    let id = "33333333-3333-4333-8333-333333333333";
+    let cats = cats_of(&["accounts"]);
+    let acct = |id: &str, label: &str| json!({ "id": id, "label": label });
+    sync(&db, &dir, payload(cats.clone(), json!({ "codex_accounts": [acct(id, "work"), acct("../../evil", "evil")] })), &cats, Side::A).await;
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM codex_accounts").await, 1, "the bad id is skipped");
+    assert_eq!(text(&db, "SELECT id FROM codex_accounts WHERE label = 'work'").await.as_deref(), Some(id));
+    let home = dir.join("codex-accounts").join(id);
+    std::fs::write(home.join("auth.json"), "{}").unwrap(); // signed in on this machine
+
+    let plan = analyze(&db, &dir, payload(cats.clone(), json!({ "codex_accounts": [] })), &cats).await;
+    apply(&db, &dir, plan, HashMap::from([("codexAccounts/work".to_string(), Side::A)])).await;
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM codex_accounts").await, 0);
+    assert!(home.join("auth.json").exists(), "home and login kept");
+
+    sync(&db, &dir, payload(cats.clone(), json!({ "codex_accounts": [acct(id, "work")] })), &cats, Side::A).await;
+    assert_eq!(text(&db, "SELECT codex_home FROM codex_accounts WHERE id = '33333333-3333-4333-8333-333333333333'").await.as_deref(), Some(home.to_string_lossy().as_ref()));
+    assert!(home.join("auth.json").exists(), "the returning account adopts its login");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

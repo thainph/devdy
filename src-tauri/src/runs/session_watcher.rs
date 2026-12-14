@@ -80,18 +80,14 @@ pub fn start(db: Pool<Sqlite>, app: AppHandle) {
     {
         roots.push(PathBuf::from(cfg).join("projects"));
     }
-    // Likewise every managed Codex account's rollout store (its own CODEX_HOME).
-    // This also primes the account list `codex_account_for_rollout` reads.
-    for (account, root) in
-        tauri::async_runtime::block_on(crate::commands::codex_sessions::codex_sessions_roots(&db))
-    {
-        if account.is_some() {
-            roots.push(root);
-        }
-    }
-    if roots.iter().all(|r| !r.is_dir()) {
-        return;
-    }
+    // Managed Codex accounts' rollout stores (their own CODEX_HOME) are
+    // watched separately and follow account creates / deletes
+    // ([`refresh_codex_watch`]). This also primes the account list
+    // `codex_account_for_rollout` reads.
+    let codex_homes = tauri::async_runtime::block_on(async {
+        crate::commands::codex_sessions::codex_sessions_roots(&db).await;
+        crate::commands::codex_accounts::account_codex_homes(&db).await
+    });
 
     std::thread::spawn(move || {
         use notify::{RecursiveMode, Watcher};
@@ -114,8 +110,12 @@ pub fn start(db: Pool<Sqlite>, app: AppHandle) {
             }
         }
 
-        // Keep the watcher alive for the lifetime of this thread.
-        let _watcher = watcher;
+        // Kept alive (and reachable for account changes) in CODEX_WATCH.
+        {
+            let mut st = codex_watch().lock().unwrap_or_else(|e| e.into_inner());
+            st.watcher = Some(watcher);
+        }
+        apply_codex_watches(desired_codex_watches(&codex_homes));
         let in_flight: InFlight = Arc::default();
 
         loop {
@@ -126,12 +126,18 @@ pub fn start(db: Pool<Sqlite>, app: AppHandle) {
                 Err(_) => break, // sender dropped — app shutting down
             };
             let mut files: HashSet<PathBuf> = HashSet::new();
+            let mut new_store = new_codex_store(&first);
             collect(first, &mut files);
             let deadline = std::time::Instant::now() + DEBOUNCE;
             while let Ok(ev) =
                 rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
             {
+                new_store |= new_codex_store(&ev);
                 collect(ev, &mut files);
+            }
+            // An account's `sessions/` just appeared: watch it recursively now.
+            if new_store {
+                refresh_codex_watch(db.clone());
             }
 
             for path in files {
@@ -170,6 +176,82 @@ pub fn start(db: Pool<Sqlite>, app: AppHandle) {
                 });
             }
         }
+    });
+}
+
+/// The OS watcher and the managed Codex account paths it watches: an
+/// account's `sessions/` (recursive), or — until that exists — its home
+/// (non-recursive, to notice `sessions/` appearing).
+#[derive(Default)]
+struct CodexWatch {
+    watcher: Option<notify::RecommendedWatcher>,
+    watched: Vec<(PathBuf, bool)>,
+}
+
+fn codex_watch() -> &'static Mutex<CodexWatch> {
+    static WATCH: OnceLock<Mutex<CodexWatch>> = OnceLock::new();
+    WATCH.get_or_init(Mutex::default)
+}
+
+/// What to watch for these account homes: `(path, recursive)`.
+fn desired_codex_watches(homes: &[PathBuf]) -> Vec<(PathBuf, bool)> {
+    homes
+        .iter()
+        .filter_map(|home| {
+            let sessions = home.join("sessions");
+            if sessions.is_dir() {
+                Some((sessions, true))
+            } else if home.is_dir() {
+                Some((home.clone(), false))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Move the live watcher to `desired` (no-op before [`start`] made one).
+fn apply_codex_watches(desired: Vec<(PathBuf, bool)>) {
+    use notify::{RecursiveMode, Watcher};
+    let mut st = codex_watch().lock().unwrap_or_else(|e| e.into_inner());
+    let CodexWatch { watcher, watched } = &mut *st;
+    let Some(w) = watcher.as_mut() else { return };
+    for old in watched.iter().filter(|o| !desired.contains(o)) {
+        let _ = w.unwatch(&old.0);
+    }
+    for new in desired.iter().filter(|n| !watched.contains(n)) {
+        let mode = if new.1 { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
+        if let Err(e) = w.watch(&new.0, mode) {
+            eprintln!("[session_watcher] failed to watch {}: {e}", new.0.display());
+        }
+    }
+    *watched = desired;
+}
+
+/// Whether `event` shows a `sessions/` dir appearing in an account home
+/// watched non-recursively.
+fn new_codex_store(event: &notify::Result<notify::Event>) -> bool {
+    let Ok(event) = event else { return false };
+    let st = codex_watch().lock().unwrap_or_else(|e| e.into_inner());
+    event.paths.iter().any(|p| is_new_store(p, &st.watched))
+}
+
+fn is_new_store(path: &Path, watched: &[(PathBuf, bool)]) -> bool {
+    path.file_name().is_some_and(|n| n == "sessions")
+        && path.is_dir()
+        && path
+            .parent()
+            .is_some_and(|home| watched.iter().any(|(p, rec)| !rec && p == home))
+}
+
+/// Re-read the Codex accounts and follow them: refreshes the account roots
+/// `codex_account_for_rollout` uses and the watched stores. Call after an
+/// account is created, deleted or imported. Returns at once.
+pub fn refresh_codex_watch(db: Pool<Sqlite>) {
+    tauri::async_runtime::spawn(async move {
+        crate::commands::codex_sessions::codex_sessions_roots(&db).await;
+        let homes = crate::commands::codex_accounts::account_codex_homes(&db).await;
+        apply_codex_watches(desired_codex_watches(&homes));
     });
 }
 
@@ -399,5 +481,34 @@ async fn upsert_for_project(
             let _ = app.emit("sessions:changed", &payload);
         }
         return; // a project is uniquely identified
+    }
+}
+
+#[cfg(test)]
+mod codex_watch_tests {
+    use super::*;
+
+    #[test]
+    fn account_stores_are_watched_once_their_sessions_dir_exists() {
+        let root = std::env::temp_dir().join(format!("devdy-watch-{}", uuid::Uuid::new_v4()));
+        let (a, b, gone) = (root.join("a"), root.join("b"), root.join("gone"));
+        std::fs::create_dir_all(a.join("sessions")).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let desired = desired_codex_watches(&[a.clone(), b.clone(), gone]);
+        assert_eq!(desired, vec![(a.join("sessions"), true), (b.clone(), false)]);
+
+        // `sessions/` appearing in a home watched non-recursively is noticed…
+        assert!(!is_new_store(&b.join("sessions"), &desired), "not created yet");
+        std::fs::create_dir_all(b.join("sessions")).unwrap();
+        assert!(is_new_store(&b.join("sessions"), &desired));
+        // …and the next refresh watches it recursively instead of the home.
+        assert_eq!(
+            desired_codex_watches(&[a.clone(), b.clone()]),
+            vec![(a.join("sessions"), true), (b.join("sessions"), true)]
+        );
+        // Anything else (a file, an already-recursive store) isn't a new store.
+        assert!(!is_new_store(&a.join("sessions"), &desired));
+        assert!(!is_new_store(&b.join("config.toml"), &desired));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

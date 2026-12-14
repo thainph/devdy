@@ -30,6 +30,15 @@ pub struct RunRecord {
     pub output_path: Option<String>,
     pub session_id: Option<String>,
     pub claude_account_id: Option<String>,
+    /// Codex account the run's last spawn used (NULL once that account is
+    /// deleted, or for runs on the global `~/.codex`).
+    #[serde(default)]
+    pub codex_account_id: Option<String>,
+    /// Codex account the run's thread lives under — resumes always go back to
+    /// it. Kept after the account is deleted (the run then can't resume:
+    /// `codex_account_missing`).
+    #[serde(default)]
+    pub codex_account_origin: Option<String>,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
     pub created_at: String,
@@ -415,6 +424,8 @@ pub async fn fetch_issue_inner(
         output_path: Some(file_path_str),
         session_id: None,
         claude_account_id: None,
+        codex_account_id: None,
+        codex_account_origin: None,
         started_at: None,
         finished_at: None,
         created_at: now,
@@ -822,6 +833,8 @@ pub async fn fetch_pr_inner(
         output_path: Some(file_path_str),
         session_id: None,
         claude_account_id: None,
+        codex_account_id: None,
+        codex_account_origin: None,
         started_at: None,
         finished_at: None,
         created_at: now,
@@ -853,7 +866,7 @@ pub async fn refetch_run_inner(db: &Db, run_id: String) -> Result<RunRecord, Str
     use sqlx::Row;
 
     let row = sqlx::query(
-        "SELECT id, project_id, repo_id, type, ref_number, status, engine, model, model_pin, input_path, output_path, session_id, claude_account_id, github_account_id, started_at, finished_at, created_at, last_activity_at, title, pinned, protected FROM runs WHERE id = ?",
+        "SELECT id, project_id, repo_id, type, ref_number, status, engine, model, model_pin, input_path, output_path, session_id, claude_account_id, codex_account_id, codex_account_origin, github_account_id, started_at, finished_at, created_at, last_activity_at, title, pinned, protected FROM runs WHERE id = ?",
     )
     .bind(&run_id)
     .fetch_one(db)
@@ -990,6 +1003,8 @@ pub async fn refetch_run_inner(db: &Db, run_id: String) -> Result<RunRecord, Str
         output_path,
         session_id: row.get("session_id"),
         claude_account_id: row.get("claude_account_id"),
+        codex_account_id: row.get("codex_account_id"),
+        codex_account_origin: row.get("codex_account_origin"),
         started_at: row.get("started_at"),
         finished_at: row.get("finished_at"),
         created_at: row.get("created_at"),
@@ -1069,14 +1084,19 @@ pub async fn list_runs(
     db: State<'_, Db>,
     project_id: String,
 ) -> Result<Vec<RunRecord>, String> {
+    list_runs_inner(db.inner(), project_id).await
+}
+
+/// [`list_runs`] for callers holding the pool.
+pub async fn list_runs_inner(db: &Db, project_id: String) -> Result<Vec<RunRecord>, String> {
     use sqlx::Row;
-    backfill_ref_meta(db.inner(), &project_id).await;
+    backfill_ref_meta(db, &project_id).await;
     // Ordered by last activity, not creation: a session resumed today belongs at
     // the top even if its row is months old. The COALESCE is also what the row
     // reports as `last_activity_at`, so the list and the timestamp the UI prints
     // can never disagree.
     let rows = sqlx::query(
-        "SELECT r.id, r.project_id, r.repo_id, r.type, r.ref_number, r.status, r.engine, r.model, r.model_pin, r.input_path, r.output_path, r.session_id, r.claude_account_id, r.started_at, r.finished_at, r.created_at, r.title, r.pinned, r.protected, r.role, r.conductor_run_id, r.ref_title, r.ref_author,
+        "SELECT r.id, r.project_id, r.repo_id, r.type, r.ref_number, r.status, r.engine, r.model, r.model_pin, r.input_path, r.output_path, r.session_id, r.claude_account_id, r.codex_account_id, r.codex_account_origin, r.started_at, r.finished_at, r.created_at, r.title, r.pinned, r.protected, r.role, r.conductor_run_id, r.ref_title, r.ref_author,
                 COALESCE(r.last_activity_at, r.finished_at, r.started_at, r.created_at) AS last_activity_at,
                 (r.status != 'running' AND r.finished_at IS NOT NULL
                  AND (r.seen_at IS NULL OR r.seen_at < r.finished_at)) AS unread,
@@ -1087,7 +1107,7 @@ pub async fn list_runs(
          LIMIT 500"
     )
     .bind(&project_id)
-    .fetch_all(db.inner())
+    .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
 
@@ -1105,6 +1125,8 @@ pub async fn list_runs(
         output_path: row.get("output_path"),
         session_id: row.get("session_id"),
         claude_account_id: row.get("claude_account_id"),
+        codex_account_id: row.get("codex_account_id"),
+        codex_account_origin: row.get("codex_account_origin"),
         started_at: row.get("started_at"),
         finished_at: row.get("finished_at"),
         created_at: row.get("created_at"),
@@ -2962,5 +2984,38 @@ mod tests {
 
         let failed = serde_json::json!({ "data": null, "errors": [{ "message": "rate limited" }] });
         assert_eq!(parse_review_requests_page(&failed, &own).unwrap_err(), "rate limited");
+    }
+}
+
+#[cfg(test)]
+mod run_record_tests {
+    /// The desktop learns a run's Codex account (and the one its thread
+    /// resumes on) from the run list.
+    #[tokio::test]
+    async fn run_list_carries_the_codex_account() {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        for q in [
+            "INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'P', '/tmp/p', 'c')",
+            "INSERT INTO codex_accounts (id, label, codex_home, created_at) VALUES ('cx', 'Work', '/tmp/cx', 'c')",
+            "INSERT INTO runs (id, project_id, type, status, engine, created_at, codex_account_id, codex_account_origin) \
+             VALUES ('r1', 'p', 'session', 'done', 'codex', '2026-01-02', 'cx', 'cx'), \
+                    ('r2', 'p', 'session', 'done', 'codex', '2026-01-01', NULL, 'gone')",
+        ] {
+            sqlx::query(q).execute(&db).await.unwrap();
+        }
+        let runs = super::list_runs_inner(&db, "p".into()).await.unwrap();
+        let got: Vec<_> = runs
+            .iter()
+            .map(|r| (r.id.as_str(), r.codex_account_id.as_deref(), r.codex_account_origin.as_deref()))
+            .collect();
+        assert_eq!(got, vec![("r1", Some("cx"), Some("cx")), ("r2", None, Some("gone"))]);
+        let json = serde_json::to_value(&runs[0]).unwrap();
+        assert_eq!(json["codex_account_id"], "cx");
+        assert_eq!(json["codex_account_origin"], "cx");
     }
 }
