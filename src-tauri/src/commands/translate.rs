@@ -368,6 +368,8 @@ struct TranslateSettings {
     default_target: String,
     /// Config dir of the default Claude account (None = global profile).
     claude_config_dir: Option<String>,
+    /// CODEX_HOME of the default Codex account (None = global `~/.codex`).
+    codex_home: Option<std::path::PathBuf>,
 }
 
 async fn load_settings(db: &Db) -> Result<TranslateSettings, String> {
@@ -383,6 +385,7 @@ async fn load_settings(db: &Db) -> Result<TranslateSettings, String> {
         style: "natural".to_string(),
         default_target: "vi".to_string(),
         claude_config_dir: None,
+        codex_home: None,
     };
     for row in &rows {
         let key: String = row.get("key");
@@ -400,16 +403,18 @@ async fn load_settings(db: &Db) -> Result<TranslateSettings, String> {
     s.claude_config_dir = crate::commands::claude_accounts::default_runtime_account(db)
         .await?
         .map(|a| a.config_dir);
+    s.codex_home = crate::commands::codex_accounts::resolve_codex_home(db).await.map(|(_, home)| home);
     Ok(s)
 }
 
 /// Fingerprint of the settings that pin a warm session — a change respawns it.
 fn signature(s: &TranslateSettings) -> String {
     format!(
-        "{}|{}|{}",
+        "{}|{}|{}|{}",
         s.engine.trim().to_lowercase(),
         s.model.trim(),
-        s.claude_config_dir.as_deref().unwrap_or("")
+        s.claude_config_dir.as_deref().unwrap_or(""),
+        s.codex_home.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default()
     )
 }
 
@@ -544,6 +549,7 @@ async fn spawn_warm(
         if !s.model.trim().is_empty() {
             cmd.env("DEVDY_CODEX_MODEL", s.model.trim());
         }
+        crate::commands::codex_app_server::apply_codex_home(&mut cmd, s.codex_home.as_deref());
     }
     if !is_codex {
         apply_claude_config_dir(&mut cmd, s.claude_config_dir.as_deref());

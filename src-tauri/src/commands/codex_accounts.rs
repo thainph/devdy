@@ -46,6 +46,9 @@ pub const ERR_LOGIN_FAILED: &str = "codex_login_failed";
 /// The account has no (valid) login.
 pub const ERR_NOT_LOGGED_IN: &str = "codex_not_logged_in";
 pub const ERR_NOT_FOUND: &str = "codex_account_not_found";
+/// A run's thread lives under a Codex account that has since been removed, so
+/// it can't be resumed (its rollout went with the account's home).
+pub const ERR_ACCOUNT_MISSING: &str = "codex_account_missing";
 pub const ERR_LABEL_REQUIRED: &str = "codex_label_required";
 pub const ERR_LABEL_TAKEN: &str = "codex_label_taken";
 /// `codex app-server` could not be started or stopped answering.
@@ -105,7 +108,6 @@ pub struct CodexValidation {
 }
 
 /// The account a runtime operation (run, probe) uses.
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct CodexRuntimeAccount {
     pub id: String,
@@ -766,19 +768,14 @@ pub async fn mark_codex_account_status(db: &Db, id: &str, status: &str) {
 }
 
 /// [`mark_codex_account_status`] with `needs_login`.
-#[allow(dead_code)]
 pub async fn mark_codex_account_needs_login(db: &Db, id: &str) {
     mark_codex_account_status(db, id, STATUS_NEEDS_LOGIN).await
 }
 
 // ── Runtime resolution (for runs / probes) ──────────────────────────────────
-//
-// The run integration (spawn env, sessions roots) is the caller of these;
-// until it lands they are unused, hence the `dead_code` allowances.
 
 /// The explicit account when given, else the default, else `None` (legacy
 /// global `~/.codex`). Ensures the home exists.
-#[allow(dead_code)]
 pub async fn resolve_runtime_account(
     db: &Db,
     explicit_account_id: Option<&str>,
@@ -813,14 +810,12 @@ pub async fn resolve_runtime_account(
     Ok(Some(CodexRuntimeAccount { id: row.get("id"), label: row.get("label"), codex_home }))
 }
 
-#[allow(dead_code)]
 pub async fn default_runtime_account(db: &Db) -> Result<Option<CodexRuntimeAccount>, String> {
     resolve_runtime_account(db, None).await
 }
 
 /// `(account id, CODEX_HOME)` of the default account; `None` = no managed
 /// account, keep using `~/.codex` as before.
-#[allow(dead_code)]
 pub async fn resolve_codex_home(db: &Db) -> Option<(String, PathBuf)> {
     match default_runtime_account(db).await {
         Ok(account) => account.map(|a| (a.id, a.codex_home)),
@@ -831,8 +826,22 @@ pub async fn resolve_codex_home(db: &Db) -> Option<(String, PathBuf)> {
     }
 }
 
+/// Fail fast, before a spawn, when a managed account has no login at all (no
+/// `auth.json`): marks it `needs_login` and returns the structured
+/// [`ERR_NOT_LOGGED_IN`] error. A login that exists but no longer works is
+/// reported by the sidecar instead (`_devdy_error.code`).
+pub async fn ensure_runtime_login(db: &Db, account: &CodexRuntimeAccount) -> Result<(), String> {
+    if has_credential(&account.codex_home) {
+        return Ok(());
+    }
+    mark_codex_account_needs_login(db, &account.id).await;
+    Err(account_error(
+        ERR_NOT_LOGGED_IN,
+        format!("Codex account '{}' is not signed in. Sign in under Settings › Codex accounts.", account.label),
+    ))
+}
+
 /// Id of the default account, without filesystem side effects.
-#[allow(dead_code)]
 pub async fn default_account_id(db: &Db) -> Option<String> {
     sqlx::query_scalar::<_, String>(
         "SELECT id FROM codex_accounts WHERE is_default = 1 ORDER BY created_at LIMIT 1",
@@ -844,7 +853,6 @@ pub async fn default_account_id(db: &Db) -> Option<String> {
 }
 
 /// Every managed account home (sessions roots, storage scans). Best effort.
-#[allow(dead_code)]
 pub async fn account_codex_homes(db: &Db) -> Vec<PathBuf> {
     sqlx::query_scalar::<_, String>("SELECT codex_home FROM codex_accounts")
         .fetch_all(db)
@@ -871,15 +879,8 @@ pub fn codex_plan_usage_key(account_id: Option<&str>) -> String {
 /// `account/rateLimits/updated` params or a rollout `rate_limits`) as the
 /// account's snapshot. False when it carries no usable window.
 pub async fn persist_codex_account_plan_usage(db: &Db, account_id: Option<&str>, rate_limits: &Value) -> bool {
-    let Some(snapshot) = crate::commands::codex_sessions::codex_rate_limits_to_snapshot(rate_limits) else {
-        return false;
-    };
-    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
-        .bind(codex_plan_usage_key(account_id))
-        .bind(snapshot.to_string())
-        .execute(db)
+    crate::commands::codex_sessions::persist_codex_plan_usage_at(db, &codex_plan_usage_key(account_id), rate_limits)
         .await
-        .is_ok()
 }
 
 /// The usage chip of one account (`disabled` until it has a snapshot).
@@ -938,7 +939,13 @@ pub async fn compute_codex_recommendation(db: &Db) -> Result<BalanceRecommendati
         let usage = crate::commands::stats::budget_status(db, &codex_plan_usage_key(Some(&id))).await;
         // No snapshot yet counts as 0%: it gets picked, runs once, and reports.
         let load = if usage.source == "plan" { usage.percent as f64 } else { 0.0 };
-        let eligible = status == STATUS_READY && !usage.is_over;
+        // Like Claude: never route new runs to an account the run guardrail
+        // (Usage budget block thresholds) would refuse, nor to a full one.
+        let blocked = crate::commands::stats::budget_status_for(db, "codex", Some(&id))
+            .await
+            .map(|b| b.is_over)
+            .unwrap_or(false);
+        let eligible = status == STATUS_READY && !usage.is_over && !blocked;
         accounts.push(AccountLoad {
             id: id.clone(),
             label: row.get("label"),

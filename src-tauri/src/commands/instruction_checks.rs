@@ -81,9 +81,11 @@ pub(crate) async fn get_instruction_warnings_inner(db: &Db, project_id: &str) ->
         }
         candidates.push(format!(".agents/skills/{}", name));
     }
+    // The user config new Codex runs load: the default account's CODEX_HOME.
+    let account_home = crate::commands::codex_accounts::resolve_codex_home(db).await.map(|(_, home)| home);
     // Filesystem walk + `git` subprocesses: keep them off the async workers.
     tokio::task::spawn_blocking(move || {
-        let codex_home = codex_home();
+        let codex_home = account_home.or_else(codex_home);
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let mut warnings = check_project(Path::new(&path), codex_home.as_deref(), home.as_deref());
         let tracked = tracked_paths(Path::new(&path), &candidates);
@@ -126,6 +128,7 @@ fn tracked_paths(project: &Path, candidates: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// The global Codex home (no managed account): `$CODEX_HOME`, else `~/.codex`.
 fn codex_home() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("CODEX_HOME") {
         return Some(PathBuf::from(dir));

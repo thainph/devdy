@@ -29,11 +29,68 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use tauri::State;
 
-/// `~/.codex/sessions`, the root of the rollout store.
+/// `~/.codex/sessions`, the rollout store of the global (legacy) Codex login.
 pub(crate) fn codex_sessions_root() -> Option<PathBuf> {
     let home = std::env::var("HOME").ok()?;
     let dir = Path::new(&home).join(".codex").join("sessions");
     dir.is_dir().then_some(dir)
+}
+
+/// The rollout store of one `CODEX_HOME` (`None` = the global `~/.codex`),
+/// whether or not it exists yet.
+pub(crate) fn sessions_root_of(codex_home: Option<&Path>) -> Option<PathBuf> {
+    match codex_home {
+        Some(home) => Some(home.join("sessions")),
+        None => std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".codex").join("sessions")),
+    }
+}
+
+/// `(account id, <CODEX_HOME>/sessions)` of every managed Codex account, as of
+/// the last [`codex_sessions_roots`] call — for the sync lookups below.
+static ACCOUNT_ROOTS: LazyLock<Mutex<Vec<(String, PathBuf)>>> = LazyLock::new(Mutex::default);
+
+/// Every rollout store Devdy reads: the global `~/.codex/sessions` (account
+/// `None`) and each managed account's own (`Some(id)`), existing ones only.
+/// Also refreshes the account list the sync lookups use.
+pub(crate) async fn codex_sessions_roots(db: &sqlx::SqlitePool) -> Vec<(Option<String>, PathBuf)> {
+    let accounts: Vec<(String, PathBuf)> =
+        sqlx::query_as::<_, (String, String)>("SELECT id, codex_home FROM codex_accounts ORDER BY created_at")
+            .fetch_all(db)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, home)| !home.trim().is_empty())
+            .map(|(id, home)| (id, PathBuf::from(home).join("sessions")))
+            .collect();
+    *ACCOUNT_ROOTS.lock().unwrap_or_else(|e| e.into_inner()) = accounts.clone();
+    roots_with(codex_sessions_root(), accounts)
+}
+
+fn roots_with(global: Option<PathBuf>, accounts: Vec<(String, PathBuf)>) -> Vec<(Option<String>, PathBuf)> {
+    global
+        .map(|g| (None, g))
+        .into_iter()
+        .chain(accounts.into_iter().map(|(id, root)| (Some(id), root)))
+        .filter(|(_, root)| root.is_dir())
+        .collect()
+}
+
+/// [`codex_sessions_roots`] without the DB: the global store plus the account
+/// stores known from its last call.
+pub(crate) fn known_codex_sessions_roots() -> Vec<PathBuf> {
+    let accounts = ACCOUNT_ROOTS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    roots_with(codex_sessions_root(), accounts).into_iter().map(|(_, root)| root).collect()
+}
+
+/// The managed account whose rollout store holds `file` (`None`: the global
+/// `~/.codex`, or no account matches).
+pub(crate) fn codex_account_for_rollout(file: &Path) -> Option<String> {
+    ACCOUNT_ROOTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(_, root)| file.starts_with(root))
+        .map(|(id, _)| id.clone())
 }
 
 /// Read just the first line of a rollout to get `(cwd, thread_id)` without
@@ -180,22 +237,30 @@ fn all_rollout_files(root: &Path) -> Vec<PathBuf> {
 /// Rollout path by thread id, as of the last tree walk in [`codex_session_file`].
 static ROLLOUT_PATHS: LazyLock<Mutex<HashMap<String, PathBuf>>> = LazyLock::new(Mutex::default);
 
-/// Locate the rollout file for a thread id. The id is the filename suffix
+/// Locate the rollout file for a thread id in any known rollout store (see
+/// [`known_codex_sessions_roots`]). The id is the filename suffix
 /// (`rollout-<ts>-<id>.jsonl`), so match on that rather than reading every file.
-/// A walk of the whole store records every rollout's path, so later lookups
-/// (each run open / resume) skip it while the file is still there.
+/// A walk of the stores records every rollout's path, so later lookups (each
+/// run open / resume) skip it while the file is still there.
 pub(crate) fn codex_session_file(session_id: &str) -> Option<PathBuf> {
+    codex_session_file_in(&known_codex_sessions_roots(), session_id)
+}
+
+/// [`codex_session_file`] over the given rollout stores only.
+pub(crate) fn codex_session_file_in(roots: &[PathBuf], session_id: &str) -> Option<PathBuf> {
     let cached = ROLLOUT_PATHS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(session_id)
         .cloned();
-    if let Some(path) = cached.filter(|p| p.is_file()) {
+    if let Some(path) = cached.filter(|p| p.is_file() && roots.iter().any(|r| p.starts_with(r))) {
         return Some(path);
     }
-    let root = codex_sessions_root()?;
+    if roots.is_empty() {
+        return None;
+    }
     let suffix = format!("-{}.jsonl", session_id);
-    let files = all_rollout_files(&root);
+    let files: Vec<PathBuf> = roots.iter().flat_map(|r| all_rollout_files(r)).collect();
     {
         let mut paths = ROLLOUT_PATHS.lock().unwrap_or_else(|e| e.into_inner());
         paths.clear();
@@ -408,16 +473,21 @@ pub async fn reconcile_codex_sessions(
     let project_name: String = row.get("name");
     let project_path: String = row.get("path");
 
-    let Some(root) = codex_sessions_root() else {
+    // The global store and every managed account's own.
+    let roots = codex_sessions_roots(db.inner()).await;
+    if roots.is_empty() {
         return Ok(0);
-    };
+    }
 
     // The tree walk + first-line reads are blocking I/O; do them off the runtime.
     let matching = {
-        let (root, project_path) = (root.clone(), project_path.clone());
+        let (dirs, project_path) = (
+            roots.iter().map(|(_, r)| r.clone()).collect::<Vec<_>>(),
+            project_path.clone(),
+        );
         super::sessions::blocking(move || {
-            all_rollout_files(&root)
-                .into_iter()
+            dirs.iter()
+                .flat_map(|root| all_rollout_files(root))
                 .filter_map(|file| {
                     let (cwd, thread_id) = rollout_meta_cached(&file)?;
                     (cwd == project_path).then_some((file, thread_id))
@@ -445,10 +515,14 @@ pub async fn reconcile_codex_sessions(
         }
     }
 
-    // Populate the Codex plan-usage snapshot from the newest rollout so the
-    // budget badge / settings panel show a % even before the first live run.
-    if let Ok(Some(rl)) = super::sessions::blocking(move || latest_codex_rate_limits_any(&root)).await {
-        persist_codex_plan_usage(db.inner(), &rl).await;
+    // Populate each store's plan-usage snapshot (the global one, or its
+    // account's) from its newest rollout so the budget badge / settings panel
+    // show a % even before the first live run.
+    for (account_id, root) in roots {
+        if let Ok(Some(rl)) = super::sessions::blocking(move || latest_codex_rate_limits_any(&root)).await {
+            let key = super::codex_accounts::codex_plan_usage_key(account_id.as_deref());
+            persist_codex_plan_usage_at(db.inner(), &key, &rl).await;
+        }
     }
     Ok(changed)
 }
@@ -636,13 +710,15 @@ fn latest_codex_rate_limits_any(root: &Path) -> Option<Value> {
     None
 }
 
-/// Persist a codex RateLimitSnapshot as the latest `plan_usage_codex` state.
-/// No-op (returns false) when the snapshot has no usable window.
-pub(crate) async fn persist_codex_plan_usage(db_pool: &sqlx::SqlitePool, rl: &Value) -> bool {
+/// Persist a codex RateLimitSnapshot as the latest state under `key`
+/// (`plan_usage_codex`, or an account's `plan_usage_codex:<id>`). No-op
+/// (returns false) when the snapshot has no usable window.
+pub(crate) async fn persist_codex_plan_usage_at(db_pool: &sqlx::SqlitePool, key: &str, rl: &Value) -> bool {
     let Some(snapshot) = codex_rate_limits_to_snapshot(rl) else {
         return false;
     };
-    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('plan_usage_codex', ?)")
+    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
+        .bind(key)
         .bind(snapshot.to_string())
         .execute(db_pool)
         .await

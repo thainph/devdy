@@ -31,9 +31,13 @@ pub struct StatsFilter {
     /// Claude account id, or [`NO_ACCOUNT`] for Claude usage made without a
     /// managed account (global `~/.claude`). Implies `engine = claude`.
     pub account_id: Option<String>,
+    /// Codex account id, or [`NO_ACCOUNT`] for Codex usage made without a
+    /// managed account (global `~/.codex`). Implies `engine = codex`.
+    #[serde(default)]
+    pub codex_account_id: Option<String>,
 }
 
-/// Filter/breakdown key for Claude usage with no managed account.
+/// Filter/breakdown key for usage with no managed account.
 const NO_ACCOUNT: &str = "__none";
 
 #[derive(Debug, Default, Serialize)]
@@ -101,6 +105,8 @@ pub struct StatsResult {
     pub by_model: Vec<ModelStat>,
     /// Claude usage only, split by the account that produced it.
     pub by_account: Vec<AccountStat>,
+    /// Codex usage only, split the same way (`account_id` None = `~/.codex`).
+    pub by_codex_account: Vec<AccountStat>,
 }
 
 /// One accumulator bucket. `runs` tracks distinct run ids so multi-turn runs
@@ -133,8 +139,10 @@ async fn usage_stats(db: &Db, filter: &StatsFilter) -> Result<StatsResult, Strin
         "SELECT u.run_id, u.project_id, u.project_name, u.engine, u.model, \
          u.input_tokens, u.output_tokens, u.cache_creation_tokens, u.cache_read_tokens, \
          u.total_tokens, u.cost_usd, u.cost_estimated, u.num_turns, u.created_at, \
-         u.claude_account_id, a.label AS account_label \
+         u.claude_account_id, a.label AS account_label, \
+         u.codex_account_id, ca.label AS codex_account_label \
          FROM run_usage u LEFT JOIN claude_accounts a ON a.id = u.claude_account_id \
+         LEFT JOIN codex_accounts ca ON ca.id = u.codex_account_id \
          WHERE 1 = 1",
     );
     if let Some(f) = filter.from.as_ref().filter(|s| !s.is_empty()) {
@@ -158,6 +166,15 @@ async fn usage_stats(db: &Db, filter: &StatsFilter) -> Result<StatsResult, Strin
         }
         None => {}
     }
+    match filter.codex_account_id.as_deref().filter(|s| !s.is_empty()) {
+        Some(NO_ACCOUNT) => {
+            qb.push(" AND u.engine = 'codex' AND u.codex_account_id IS NULL");
+        }
+        Some(a) => {
+            qb.push(" AND u.engine = 'codex' AND u.codex_account_id = ").push_bind(a.to_string());
+        }
+        None => {}
+    }
 
     let rows = qb
         .build()
@@ -172,6 +189,7 @@ async fn usage_stats(db: &Db, filter: &StatsFilter) -> Result<StatsResult, Strin
     let mut by_project: HashMap<String, (Option<String>, Bucket)> = HashMap::new();
     let mut by_model: HashMap<String, Bucket> = HashMap::new();
     let mut by_account: HashMap<String, (Option<String>, Bucket)> = HashMap::new();
+    let mut by_codex_account: HashMap<String, (Option<String>, Bucket)> = HashMap::new();
 
     for (i, row) in rows.iter().enumerate() {
         let run_id: Option<String> = row.get("run_id");
@@ -211,6 +229,7 @@ async fn usage_stats(db: &Db, filter: &StatsFilter) -> Result<StatsResult, Strin
         all_runs.insert(run_key.clone());
 
         let engine_is_claude = engine == "claude";
+        let engine_is_codex = engine == "codex";
         daily.entry(date).or_default().add(total, cost, &run_key);
         by_engine.entry(engine).or_default().add(total, cost, &run_key);
         let proj_key = project_id.clone().unwrap_or_else(|| "__none".to_string());
@@ -227,6 +246,14 @@ async fn usage_stats(db: &Db, filter: &StatsFilter) -> Result<StatsResult, Strin
                 .entry(account_id.unwrap_or_else(|| NO_ACCOUNT.to_string()))
                 .or_insert_with(|| (account_label, Bucket::default()));
             acct_entry.1.add(total, cost, &run_key);
+        } else if engine_is_codex {
+            let account_id: Option<String> = row.get("codex_account_id");
+            let account_label: Option<String> = row.get("codex_account_label");
+            by_codex_account
+                .entry(account_id.unwrap_or_else(|| NO_ACCOUNT.to_string()))
+                .or_insert_with(|| (account_label, Bucket::default()))
+                .1
+                .add(total, cost, &run_key);
         }
     }
 
@@ -277,7 +304,22 @@ async fn usage_stats(db: &Db, filter: &StatsFilter) -> Result<StatsResult, Strin
         .collect();
     by_model.sort_by(|a, b| b.tokens.cmp(&a.tokens));
 
-    let mut by_account: Vec<AccountStat> = by_account
+    let by_account = account_stats(by_account);
+    let by_codex_account = account_stats(by_codex_account);
+
+    Ok(StatsResult {
+        summary,
+        daily,
+        by_engine,
+        by_project,
+        by_model,
+        by_account,
+        by_codex_account,
+    })
+}
+
+fn account_stats(buckets: HashMap<String, (Option<String>, Bucket)>) -> Vec<AccountStat> {
+    let mut out: Vec<AccountStat> = buckets
         .into_iter()
         .map(|(id, (label, b))| AccountStat {
             account_id: if id == NO_ACCOUNT { None } else { Some(id) },
@@ -287,16 +329,8 @@ async fn usage_stats(db: &Db, filter: &StatsFilter) -> Result<StatsResult, Strin
             runs: b.runs.len() as i64,
         })
         .collect();
-    by_account.sort_by(|a, b| b.tokens.cmp(&a.tokens));
-
-    Ok(StatsResult {
-        summary,
-        daily,
-        by_engine,
-        by_project,
-        by_model,
-        by_account,
-    })
+    out.sort_by(|a, b| b.tokens.cmp(&a.tokens));
+    out
 }
 
 #[derive(Debug, Serialize)]
@@ -608,10 +642,10 @@ async fn load_plan_usage_key(db: &Db, key: &str) -> Result<Option<PlanUsage>, St
 /// captured yet. Mirrors [`get_plan_usage`] for the Codex account.
 #[tauri::command]
 pub async fn get_plan_usage_codex(db: State<'_, Db>) -> Result<Option<PlanUsage>, String> {
-    load_plan_usage_key(db.inner(), "plan_usage_codex").await
+    load_plan_usage_key(db.inner(), &default_codex_plan_usage_key(db.inner()).await).await
 }
 
-/// One managed Claude account in [`PlanUsageOverview`].
+/// One managed Claude / Codex account in [`PlanUsageOverview`].
 #[derive(Debug, Serialize)]
 pub struct PlanUsageAccount {
     pub id: String,
@@ -631,23 +665,27 @@ pub struct PlanUsageOverview {
     pub claude_accounts: Vec<PlanUsageAccount>,
     pub claude: BudgetStatus,
     pub claude_windows: PlanWindowsStatus,
+    /// Each managed Codex account (default first).
+    pub codex_accounts: Vec<PlanUsageAccount>,
+    /// The default Codex account's snapshot (the global one when none).
     pub codex: BudgetStatus,
     pub codex_windows: PlanWindowsStatus,
 }
 
-async fn plan_usage_overview(db: &Db) -> PlanUsageOverview {
-    let rows = sqlx::query(
-        "SELECT id, label, is_default FROM claude_accounts
-         ORDER BY is_default DESC, label COLLATE NOCASE ASC",
-    )
+/// Every account of one table (`claude_accounts` | `codex_accounts`), default
+/// first, with the badge of its own snapshot key.
+async fn plan_usage_accounts(db: &Db, table: &str, key_of: fn(Option<&str>) -> String) -> Vec<PlanUsageAccount> {
+    let rows = sqlx::query(&format!(
+        "SELECT id, label, is_default FROM {table} ORDER BY is_default DESC, label COLLATE NOCASE ASC"
+    ))
     .fetch_all(db)
     .await
     .unwrap_or_default();
-    let mut claude_accounts = Vec::with_capacity(rows.len());
+    let mut accounts = Vec::with_capacity(rows.len());
     for r in &rows {
         let id: String = r.get("id");
-        let key = claude_plan_usage_key(Some(&id));
-        claude_accounts.push(PlanUsageAccount {
+        let key = key_of(Some(&id));
+        accounts.push(PlanUsageAccount {
             active: r.get::<i64, _>("is_default") != 0,
             label: r.get("label"),
             budget: budget_status(db, &key).await,
@@ -655,13 +693,22 @@ async fn plan_usage_overview(db: &Db) -> PlanUsageOverview {
             id,
         });
     }
+    accounts
+}
+
+async fn plan_usage_overview(db: &Db) -> PlanUsageOverview {
+    let claude_accounts = plan_usage_accounts(db, "claude_accounts", claude_plan_usage_key).await;
+    let codex_accounts =
+        plan_usage_accounts(db, "codex_accounts", crate::commands::codex_accounts::codex_plan_usage_key).await;
     let claude_key = default_claude_plan_usage_key(db).await;
+    let codex_key = default_codex_plan_usage_key(db).await;
     PlanUsageOverview {
         claude_accounts,
         claude: budget_status(db, &claude_key).await,
         claude_windows: plan_windows_status(db, &claude_key).await,
-        codex: budget_status(db, CODEX_PLAN_USAGE_KEY).await,
-        codex_windows: plan_windows_status(db, CODEX_PLAN_USAGE_KEY).await,
+        codex_accounts,
+        codex: budget_status(db, &codex_key).await,
+        codex_windows: plan_windows_status(db, &codex_key).await,
     }
 }
 
@@ -686,7 +733,17 @@ pub async fn refresh_plan_usage_overview(
             crate::remote::quota::ProbeTarget::Claude(id) => {
                 probe_claude_plan_usage(&app, db, id.as_deref(), true).await
             }
-            crate::remote::quota::ProbeTarget::Codex => probe_codex_plan_usage(&app, db, true).await,
+            // Every managed Codex account (or the global login when none).
+            crate::remote::quota::ProbeTarget::Codex => {
+                let mut result = Ok(None);
+                for id in codex_probe_accounts(db).await {
+                    let r = probe_codex_account_plan_usage(&app, db, id.as_deref(), true).await;
+                    if result.is_ok() {
+                        result = r;
+                    }
+                }
+                result
+            }
         };
         if result.is_err() {
             // The reason may name local paths: log the kind only.
@@ -844,23 +901,61 @@ pub async fn probe_claude_plan_usage(
 
 /// Probe Codex now for fresh plan rate-limits via the app-server
 /// `account/rateLimits/read` RPC (no thread, no turn, no quota spend). Spawns the
-/// Codex sidecar in probe mode, persists the returned snapshot to
-/// `plan_usage_codex`, and returns it. Mirrors [`refresh_plan_usage`].
+/// Codex sidecar in probe mode on `account_id` (else the default account, else
+/// the global `~/.codex`), persists the returned snapshot under that account's
+/// key, and returns it. Mirrors [`refresh_plan_usage`].
 #[tauri::command]
 pub async fn refresh_codex_plan_usage(
     app: AppHandle,
     db: State<'_, Db>,
+    account_id: Option<String>,
 ) -> Result<Option<PlanUsage>, String> {
-    probe_codex_plan_usage(&app, db.inner(), true).await
+    probe_codex_account_plan_usage(&app, db.inner(), account_id.as_deref(), true).await
+}
+
+/// The accounts a full Codex refresh probes: each managed account, or the
+/// global login (`None`) when there is none.
+async fn codex_probe_accounts(db: &Db) -> Vec<Option<String>> {
+    let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM codex_accounts ORDER BY is_default DESC, created_at")
+        .fetch_all(db)
+        .await
+        .unwrap_or_default();
+    if ids.is_empty() {
+        vec![None]
+    } else {
+        ids.into_iter().map(Some).collect()
+    }
+}
+
+/// [`probe_codex_account_plan_usage`] on the default account (Remote Control's
+/// quota refresh).
+pub async fn probe_codex_plan_usage(app: &AppHandle, db: &Db, forced: bool) -> Result<Option<PlanUsage>, String> {
+    probe_codex_account_plan_usage(app, db, None, forced).await
 }
 
 /// The Codex rate-limit probe behind [`refresh_codex_plan_usage`], callable off
 /// the command path. Shares the probe rate limit like
 /// [`probe_claude_plan_usage`] (refused → the stored snapshot).
-pub async fn probe_codex_plan_usage(app: &AppHandle, db: &Db, forced: bool) -> Result<Option<PlanUsage>, String> {
-    let Some(claim) = crate::plan_probe::claim(CODEX_PLAN_USAGE_KEY, forced) else {
-        return load_plan_usage_key(db, CODEX_PLAN_USAGE_KEY).await;
+pub async fn probe_codex_account_plan_usage(
+    app: &AppHandle,
+    db: &Db,
+    account_id: Option<&str>,
+    forced: bool,
+) -> Result<Option<PlanUsage>, String> {
+    use crate::commands::codex_accounts as accounts;
+    let account = accounts::resolve_runtime_account(db, account_id).await?;
+    let account_id = account.as_ref().map(|a| a.id.clone());
+    let plan_usage_key = accounts::codex_plan_usage_key(account_id.as_deref());
+    let Some(claim) = crate::plan_probe::claim(&plan_usage_key, forced) else {
+        return load_plan_usage_key(db, &plan_usage_key).await;
     };
+    // A managed account without any login has nothing to probe.
+    if let Some(a) = &account {
+        if let Err(e) = accounts::ensure_runtime_login(db, a).await {
+            claim.finish(false);
+            return Err(e);
+        }
+    }
     let rows = sqlx::query("SELECT key, value FROM settings")
         .fetch_all(db)
         .await
@@ -884,6 +979,7 @@ pub async fn probe_codex_plan_usage(app: &AppHandle, db: &Db, forced: bool) -> R
     let mut cmd = launch.command();
     cmd.current_dir(&cwd);
     cmd.env("DEVDY_CODEX_USAGE_PROBE", "1");
+    crate::commands::codex_app_server::apply_codex_home(&mut cmd, account.as_ref().map(|a| a.codex_home.as_path()));
     cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -909,8 +1005,12 @@ pub async fn probe_codex_plan_usage(app: &AppHandle, db: &Db, forced: bool) -> R
             match value.get("type").and_then(|v| v.as_str()) {
                 Some("_devdy_usage") => {
                     if let Some(rl) = value.get("usage").and_then(|u| u.get("rate_limits")) {
-                        if crate::commands::codex_sessions::persist_codex_plan_usage(&db_pool, rl).await {
-                            let _ = app.emit("plan_usage_updated", serde_json::json!({ "provider": "codex", "source": "probe" }));
+                        if accounts::persist_codex_account_plan_usage(&db_pool, account_id.as_deref(), rl).await {
+                            let _ = app.emit(
+                                "plan_usage_updated",
+                                serde_json::json!({ "provider": "codex", "account_id": account_id, "source": "probe" }),
+                            );
+                            accounts::request_codex_balance_eval(app);
                             return Ok(true);
                         }
                     }
@@ -921,6 +1021,12 @@ pub async fn probe_codex_plan_usage(app: &AppHandle, db: &Db, forced: bool) -> R
                         .get("error")
                         .and_then(|v| v.as_str())
                         .unwrap_or("codex usage probe failed");
+                    if value.get("code").and_then(|c| c.as_str()) == Some(accounts::ERR_NOT_LOGGED_IN) {
+                        if let Some(id) = account_id.as_deref() {
+                            accounts::mark_codex_account_needs_login(&db_pool, id).await;
+                        }
+                        return Err(accounts::account_error(accounts::ERR_NOT_LOGGED_IN, err));
+                    }
                     return Err(err.to_string());
                 }
                 _ => {}
@@ -936,7 +1042,7 @@ pub async fn probe_codex_plan_usage(app: &AppHandle, db: &Db, forced: bool) -> R
     let _ = child.kill().await;
 
     let result = match outcome {
-        Ok(Ok(true)) => load_plan_usage_key(db, CODEX_PLAN_USAGE_KEY).await,
+        Ok(Ok(true)) => load_plan_usage_key(db, &plan_usage_key).await,
         Ok(Ok(false)) => Err("codex usage probe completed without a fresh usage snapshot".to_string()),
         Ok(Err(e)) => Err(e),
         Err(_) => Err("codex usage probe timed out".to_string()),
@@ -1059,6 +1165,13 @@ pub fn claude_plan_usage_key(account_id: Option<&str>) -> String {
 async fn default_claude_plan_usage_key(db: &Db) -> String {
     let id = crate::commands::claude_accounts::default_account_id(db).await;
     claude_plan_usage_key(id.as_deref())
+}
+
+/// The Codex snapshot key the read-only badge shows: the default account's, or
+/// the global key when no managed account exists.
+async fn default_codex_plan_usage_key(db: &Db) -> String {
+    let id = crate::commands::codex_accounts::default_account_id(db).await;
+    crate::commands::codex_accounts::codex_plan_usage_key(id.as_deref())
 }
 
 /// Read the latest plan snapshot JSON (`key`) and `plan_stale_secs` from the
@@ -1241,10 +1354,14 @@ const GUARDRAIL_WARN_RATIO: f64 = 0.9;
 pub async fn budget_status_for(
     db: &Db,
     engine: &str,
-    claude_account_id: Option<&str>,
+    account_id: Option<&str>,
 ) -> Result<BudgetStatus, String> {
-    // Which Claude snapshot key applies to this run's resolved account.
-    let claude_key = claude_plan_usage_key(claude_account_id);
+    // Which snapshot key applies to this run's resolved account (of `engine`).
+    let plan_key = if engine == "codex" {
+        crate::commands::codex_accounts::codex_plan_usage_key(account_id)
+    } else {
+        claude_plan_usage_key(account_id)
+    };
     let rows = sqlx::query("SELECT key, value FROM settings")
         .fetch_all(db)
         .await
@@ -1252,8 +1369,7 @@ pub async fn budget_status_for(
     let mut block_5h: i64 = 0;
     let mut block_week: i64 = 0;
     let mut stale_secs: i64 = 120;
-    let mut plan_claude: Option<String> = None;
-    let mut plan_codex: Option<String> = None;
+    let mut plan_json: Option<String> = None;
     for row in &rows {
         let key: String = row.get("key");
         let value: String = row.get("value");
@@ -1261,13 +1377,10 @@ pub async fn budget_status_for(
             "budget_5h_percent" => block_5h = value.trim().parse::<i64>().unwrap_or(0).clamp(0, 100),
             "budget_week_percent" => block_week = value.trim().parse::<i64>().unwrap_or(0).clamp(0, 100),
             "plan_stale_secs" => stale_secs = value.trim().parse::<i64>().unwrap_or(120).clamp(10, 3600),
-            "plan_usage_codex" => plan_codex = Some(value),
-            s if s == claude_key => plan_claude = Some(value),
+            s if s == plan_key => plan_json = Some(value),
             _ => {}
         }
     }
-
-    let plan_json = if engine == "codex" { plan_codex } else { plan_claude };
 
     // 1) Real plan windows for this engine (the true ceiling).
     if let Some(snapshot) = plan_json
@@ -1369,7 +1482,8 @@ pub async fn get_budget_status(db: State<'_, Db>) -> Result<BudgetStatus, String
 pub async fn get_codex_budget_status(db: State<'_, Db>) -> Result<BudgetStatus, String> {
     // Same as the Claude badge: the account's REAL Codex rate-limit usage,
     // independent of the Usage budget setting.
-    let (plan_json, stale_secs) = read_plan_snapshot(db.inner(), "plan_usage_codex").await?;
+    let key = default_codex_plan_usage_key(db.inner()).await;
+    let (plan_json, stale_secs) = read_plan_snapshot(db.inner(), &key).await?;
     Ok(plan_display_status(plan_json.as_deref(), stale_secs))
 }
 
@@ -1397,9 +1511,9 @@ pub async fn get_run_budget(
     run_id: Option<String>,
     project_id: Option<String>,
 ) -> Result<BudgetStatus, String> {
-    // The same account `enforce_budget` gates the turn on. Codex ignores it.
+    // The same account `enforce_budget` gates the turn on.
     let _ = project_id;
-    let account_id = turn_claude_account_id(db.inner(), run_id.as_deref()).await;
+    let account_id = turn_account_id(db.inner(), &engine, run_id.as_deref()).await;
     budget_status_for(db.inner(), &engine, account_id.as_deref()).await
 }
 
@@ -1424,6 +1538,43 @@ pub async fn turn_claude_account_id(db: &Db, run_id: Option<&str>) -> Option<Str
     crate::commands::claude_accounts::default_account_id(db).await
 }
 
+/// The Codex account a turn of `run_id` runs on: a running run keeps the
+/// account its sidecar spawned with (`runs.codex_account_id`); a resume stays
+/// on the account its thread was created under (`codex_account_origin`, None =
+/// `~/.codex`) since a thread only resumes from its own `CODEX_HOME`; a run
+/// with no thread yet (a fresh start) spawns on the current default account.
+pub async fn turn_codex_account_id(db: &Db, run_id: Option<&str>) -> Option<String> {
+    if let Some(run_id) = run_id.filter(|s| !s.trim().is_empty()) {
+        let row = sqlx::query(
+            "SELECT status, session_id, codex_account_id, codex_account_origin FROM runs WHERE id = ?",
+        )
+        .bind(run_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+        if let Some(row) = row {
+            if row.get::<String, _>("status") == "running" {
+                return row.get("codex_account_id");
+            }
+            if row.get::<Option<String>, _>("session_id").is_some_and(|s| !s.trim().is_empty()) {
+                return row.get("codex_account_origin");
+            }
+        }
+    }
+    crate::commands::codex_accounts::default_account_id(db).await
+}
+
+/// The account of `engine` a turn of `run_id` is gated on (see
+/// [`turn_claude_account_id`] / [`turn_codex_account_id`]).
+pub async fn turn_account_id(db: &Db, engine: &str, run_id: Option<&str>) -> Option<String> {
+    if engine == "codex" {
+        turn_codex_account_id(db, run_id).await
+    } else {
+        turn_claude_account_id(db, run_id).await
+    }
+}
+
 /// Guardrail used at every token-consuming entry point (start / resume /
 /// follow-up). Refuses when the budget is over, unless the user explicitly
 /// overrode it. The error is prefixed `BUDGET_EXCEEDED` so the UI can offer a
@@ -1431,13 +1582,13 @@ pub async fn turn_claude_account_id(db: &Db, run_id: Option<&str>) -> Option<Str
 pub async fn enforce_budget(
     db: &Db,
     engine: &str,
-    claude_account_id: Option<&str>,
+    account_id: Option<&str>,
     override_budget: bool,
 ) -> Result<(), String> {
     if override_budget {
         return Ok(());
     }
-    let status = budget_status_for(db, engine, claude_account_id).await?;
+    let status = budget_status_for(db, engine, account_id).await?;
     if status.is_over {
         return Err(format!(
             "BUDGET_EXCEEDED: {} usage at {}% of the {} limit",
@@ -1538,6 +1689,118 @@ mod account_stats_tests {
             .await
             .unwrap();
         assert_eq!(none.summary.total_tokens, 7);
+    }
+
+    /// Codex usage is split per Codex account (stamped from the run by the
+    /// `trg_run_usage_codex_account` trigger), and `codex_account_id` filters it.
+    #[tokio::test]
+    async fn codex_ledger_rows_are_split_per_codex_account() {
+        let db = db().await;
+        for q in [
+            "INSERT INTO codex_accounts (id, label, codex_home, created_at) VALUES ('c1', 'Plus', '/tmp/c1', '2026-01-01')",
+            "UPDATE runs SET codex_account_id = 'c1' WHERE id = 'r4'",
+            "INSERT INTO runs (id, project_id, type, engine, created_at) VALUES ('r5', 'p', 'session', 'codex', '2026-01-01')",
+        ] {
+            sqlx::query(q).execute(&db).await.unwrap();
+        }
+        usage(&db, "u1", "r4", "codex", 40).await;
+        usage(&db, "u2", "r5", "codex", 2).await;
+        usage(&db, "u3", "r1", "claude", 9).await;
+
+        let all = usage_stats(&db, &StatsFilter::default()).await.unwrap();
+        let split: Vec<(Option<&str>, Option<&str>, i64)> = all
+            .by_codex_account
+            .iter()
+            .map(|a| (a.account_id.as_deref(), a.account_label.as_deref(), a.tokens))
+            .collect();
+        assert_eq!(split, vec![(Some("c1"), Some("Plus"), 40), (None, None, 2)]);
+        assert!(all.by_account.iter().all(|a| a.account_id.as_deref() != Some("c1")));
+
+        let c1 = usage_stats(&db, &StatsFilter { codex_account_id: Some("c1".into()), ..Default::default() })
+            .await
+            .unwrap();
+        assert_eq!(c1.summary.total_tokens, 40);
+        let global = usage_stats(&db, &StatsFilter { codex_account_id: Some(NO_ACCOUNT.into()), ..Default::default() })
+            .await
+            .unwrap();
+        assert_eq!(global.summary.total_tokens, 2);
+        // A Codex id is not a Claude account filter.
+        let as_claude = usage_stats(&db, &StatsFilter { account_id: Some("c1".into()), ..Default::default() })
+            .await
+            .unwrap();
+        assert_eq!(as_claude.summary.total_tokens, 0);
+    }
+
+    /// The Quota overview carries one card per Codex account (default first)
+    /// next to the Claude ones, each with its own snapshot; `codex` is the
+    /// default account's.
+    #[tokio::test]
+    async fn overview_lists_every_codex_account() {
+        let db = db().await;
+        for q in [
+            "INSERT INTO codex_accounts (id, label, codex_home, is_default, created_at) VALUES ('c1', 'Alpha', '/tmp/c1', 0, '2026-01-01')",
+            "INSERT INTO codex_accounts (id, label, codex_home, is_default, created_at) VALUES ('c2', 'Beta', '/tmp/c2', 1, '2026-01-02')",
+        ] {
+            sqlx::query(q).execute(&db).await.unwrap();
+        }
+        crate::commands::codex_accounts::persist_codex_account_plan_usage(&db, Some("c1"), &codex_rate_limits(30.0))
+            .await;
+        crate::commands::codex_accounts::persist_codex_account_plan_usage(&db, Some("c2"), &codex_rate_limits(60.0))
+            .await;
+        let o = plan_usage_overview(&db).await;
+        let cards: Vec<(&str, bool, i64)> =
+            o.codex_accounts.iter().map(|a| (a.id.as_str(), a.active, a.budget.percent)).collect();
+        assert_eq!(cards, vec![("c2", true, 60), ("c1", false, 30)]);
+        assert_eq!(o.codex.percent, 60);
+        let json = serde_json::to_value(&o).unwrap();
+        assert_eq!(json["codex_accounts"][0]["label"], "Beta");
+        assert!(json["codex_accounts"][0]["windows"]["five_hour"].is_object());
+    }
+
+    fn codex_rate_limits(used: f64) -> serde_json::Value {
+        serde_json::json!({
+            "primary": { "usedPercent": used, "windowDurationMins": 300, "resetsAt": 4_102_444_800i64 },
+            "planType": "plus",
+        })
+    }
+
+    /// Live usage lands under the run's own account key; the run guardrail
+    /// then blocks only that account (and the global key stays apart).
+    #[tokio::test]
+    async fn codex_usage_and_guardrail_are_per_account() {
+        let db = db().await;
+        sqlx::query("INSERT INTO settings (key, value) VALUES ('budget_5h_percent', '90')")
+            .execute(&db)
+            .await
+            .unwrap();
+        let key_a = crate::commands::codex_accounts::codex_plan_usage_key(Some("ca"));
+        assert_eq!(key_a, "plan_usage_codex:ca");
+        assert!(
+            crate::commands::codex_sessions::persist_codex_plan_usage_at(&db, &key_a, &codex_rate_limits(95.0))
+                .await
+        );
+        assert!(
+            crate::commands::codex_accounts::persist_codex_account_plan_usage(
+                &db,
+                Some("cb"),
+                &codex_rate_limits(20.0)
+            )
+            .await
+        );
+
+        let a = budget_status_for(&db, "codex", Some("ca")).await.unwrap();
+        assert_eq!((a.source.as_str(), a.percent, a.is_over), ("plan", 95, true));
+        let b = budget_status_for(&db, "codex", Some("cb")).await.unwrap();
+        assert_eq!((b.percent, b.is_over), (20, false));
+        // The global ~/.codex snapshot is untouched (no data → inactive).
+        assert_eq!(budget_status_for(&db, "codex", None).await.unwrap().source, "disabled");
+        // A Claude account id never reads a Codex key.
+        assert_eq!(budget_status_for(&db, "claude", Some("ca")).await.unwrap().source, "disabled");
+
+        let err = enforce_budget(&db, "codex", Some("ca"), false).await.unwrap_err();
+        assert!(err.starts_with("BUDGET_EXCEEDED"), "{err}");
+        enforce_budget(&db, "codex", Some("cb"), false).await.unwrap();
+        enforce_budget(&db, "codex", Some("ca"), true).await.unwrap();
     }
 }
 
