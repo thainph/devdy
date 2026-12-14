@@ -308,7 +308,8 @@
       "codex_app_server_failed": "App server Codex không phản hồi. Thử lại hoặc khởi động lại Devdy.",
       "codex_not_logged_in": "Chưa đăng nhập tài khoản Codex này. Bấm Đăng nhập để xác thực.",
       "codex_account_in_use": "Tài khoản Codex này đang được dùng bởi một phiên đang chạy.",
-      "codex_account_missing": "Không tìm thấy tài khoản Codex. Có thể đã bị xoá."
+      "codex_account_missing": "Không tìm thấy tài khoản Codex. Có thể đã bị xoá.",
+      "codex_account_home_invalid": "Thư mục hồ sơ Codex bị thiếu hoặc không thể truy cập. Hãy tạo lại tài khoản."
     },
     "notLoggedIn": {
       "title": "Codex chưa đăng nhập — tài khoản \"{label}\"",

@@ -308,7 +308,8 @@
       "codex_app_server_failed": "The Codex app server failed to respond. Try again or restart Devdy.",
       "codex_not_logged_in": "Not signed in to this Codex account. Click Login to sign in.",
       "codex_account_in_use": "This Codex account is currently in use by a running session.",
-      "codex_account_missing": "Codex account not found. It may have been deleted."
+      "codex_account_missing": "Codex account not found. It may have been deleted.",
+      "codex_account_home_invalid": "The Codex profile directory is missing or inaccessible. Re-create the account."
     },
     "notLoggedIn": {
       "title": "Codex not signed in — account \"{label}\"",

@@ -369,6 +369,9 @@ export interface SettingsCodexAccountInfo {
   label: string
   is_default: boolean
   usage_pct?: number | null
+  status: string
+  email?: string | null
+  plan?: string | null
 }
 
 /** A simple count summary in a {@link SettingsSnapshotKind}. */
@@ -3602,6 +3605,9 @@ function asCodexAccountInfo(a: unknown): SettingsCodexAccountInfo | null {
     label: r.label,
     is_default: r.is_default === true,
     usage_pct: typeof r.usage_pct === 'number' ? r.usage_pct : null,
+    status: typeof r.status === 'string' ? r.status : 'unknown',
+    email: typeof r.email === 'string' ? r.email : null,
+    plan: typeof r.plan_type === 'string' ? r.plan_type : null,
   }
 }
 
