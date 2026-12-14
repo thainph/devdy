@@ -51,6 +51,7 @@ export interface QuotaInput {
   claudeWindows?: QuotaWindowsIn | null
   /** Label of the run's Claude account (an older Host / no managed accounts). */
   claudeAccount?: string | null
+  codexAccounts?: QuotaAccountIn[]
   codex: QuotaBudgetIn | null
   codexWindows?: QuotaWindowsIn | null
   /** The run in view's engine: a Codex run marks Codex as the account in use. */
@@ -193,8 +194,12 @@ export function quotaAccounts(
           samples.claude ?? [],
         ),
       ]
-  const codex = account('codex', 'Codex', 'codex', codexRun, input.codexWindows, input.codex, now, samples.codex ?? [])
-  return [...claude, codex].filter((a) => a.headroom !== null || a.engine === 'claude' || a.active)
+  const codex = input.codexAccounts?.length
+    ? input.codexAccounts.map((a) =>
+        account(`codex:${a.id}`, a.label, 'codex', a.active && codexRun, a.windows, a.budget, now, samples[`codex:${a.id}`] ?? []),
+      )
+    : [account('codex', 'Codex', 'codex', codexRun, input.codexWindows, input.codex, now, samples.codex ?? [])]
+  return [...claude, ...codex].filter((a) => a.headroom !== null || a.engine === 'claude' || a.active)
 }
 
 /** Whether any account has numbers at all (otherwise the pill stays hidden). */

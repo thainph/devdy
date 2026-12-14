@@ -4,17 +4,20 @@
 // Step 2: create a default Claude account and start the browser login flow.
 // "Do this later" hides the overlay for the session; it can be re-opened
 // from Settings › Engines.
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, watch, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Check, Loader2, Info } from 'lucide-vue-next'
-import { Button } from '@/components/ui'
+import { Check, Loader2, Info, Globe, UserCircle } from 'lucide-vue-next'
+import { Button, Badge } from '@/components/ui'
 import { useEnginesStore, type EngineId } from '@/stores/engines'
 import { useClaudeAccountsStore } from '@/stores/claudeAccounts'
+import { useCodexAccountsStore, type CodexAccount } from '@/stores/codexAccounts'
 import { engineDownloadSize, progressPercent } from '@/lib/engines'
+import { type UnlistenFn } from '@tauri-apps/api/event'
 
 const { t } = useI18n()
 const enginesStore = useEnginesStore()
 const claudeStore = useClaudeAccountsStore()
+const codexStore = useCodexAccountsStore()
 
 // Whether the user has opted to also install codex.
 const installCodex = ref(false)
@@ -22,11 +25,19 @@ const installCodex = ref(false)
 // Error per-engine for install attempts
 const installErrors = ref<Record<EngineId, string | null>>({ claude: null, codex: null, node: null })
 
-// Step 2 state
+// Step 2 — Claude state
 const accountName = ref(t('engines.setup.login.accountDefault'))
 const loginWaiting = ref(false)
 const loginError = ref<string | null>(null)
 const loginDone = ref(false)
+
+// Step 2 — Codex state (optional)
+const codexAccountName = ref(t('engines.setup.login.codexAccountDefault'))
+const codexLoginWaiting = ref(false)
+const codexLoginError = ref<string | null>(null)
+const codexLoginDone = ref(false)
+const codexSetupAccount = ref<CodexAccount | null>(null)
+let unlistenCodexDevice: UnlistenFn | null = null
 
 const claudeStatus = computed(() => enginesStore.claudeStatus)
 const nodeStatus = computed(() => enginesStore.nodeStatus)
@@ -117,6 +128,8 @@ async function handleContinue() {
     enginesStore.advanceToLoginStep()
     return
   }
+  // In step 2, the Continue button only appears when !installCodex (old flow).
+  // When installCodex, the user clicks individual login buttons + "Done".
   await handleLogin()
 }
 
@@ -128,7 +141,10 @@ async function handleLogin() {
     const account = await claudeStore.create(label)
     await claudeStore.login(account.id)
     loginDone.value = true
-    enginesStore.dismissSetup()
+    if (!installCodex.value) {
+      // No codex: auto-dismiss as before.
+      enginesStore.dismissSetup()
+    }
   } catch (e) {
     const msg = String(e)
     if (!msg.includes('cancelled')) loginError.value = msg
@@ -137,9 +153,36 @@ async function handleLogin() {
   }
 }
 
+async function handleCodexSetupLogin() {
+  if (codexLoginWaiting.value) return
+  codexLoginError.value = null
+  codexLoginWaiting.value = true
+  try {
+    const label = codexAccountName.value.trim() || t('engines.setup.login.codexAccountDefault')
+    if (!codexSetupAccount.value) {
+      codexSetupAccount.value = await codexStore.create(label)
+    }
+    await codexStore.login(codexSetupAccount.value.id, 'browser')
+    codexLoginDone.value = true
+  } catch (e) {
+    const msg = String(e)
+    if (!msg.includes('cancelled') && !msg.includes('codex_login_cancelled')) codexLoginError.value = msg
+  } finally {
+    codexLoginWaiting.value = false
+  }
+}
+
 function handleSkip() {
   enginesStore.dismissSetup()
 }
+
+function handleFinish() {
+  enginesStore.dismissSetup()
+}
+
+onUnmounted(() => {
+  if (unlistenCodexDevice) { unlistenCodexDevice(); unlistenCodexDevice = null }
+})
 
 function formatProgress(id: EngineId): string {
   const p = engineProgress(id)
@@ -373,33 +416,97 @@ function formatProgress(id: EngineId): string {
         </div>
       </template>
 
-      <!-- Step 2: Login Claude -->
+      <!-- Step 2: Login accounts -->
       <template v-else>
-        <h2 class="text-base font-semibold">{{ t('engines.setup.login.title') }}</h2>
-        <p class="mt-1.5 mb-4 text-sm text-muted-foreground">{{ t('engines.setup.login.intro') }}</p>
+        <h2 class="text-base font-semibold">{{ installCodex ? t('engines.setup.login.title') : t('engines.setup.login.titleClaude') }}</h2>
+        <p class="mt-1.5 mb-4 text-sm text-muted-foreground">{{ installCodex ? t('engines.setup.login.intro') : t('engines.setup.login.introClaude') }}</p>
 
-        <div class="grid gap-2.5">
-          <div class="grid gap-1">
-            <label class="text-xs text-muted-foreground" for="setup-account-name">
-              {{ t('engines.setup.login.accountLabel') }}
-            </label>
-            <input
-              id="setup-account-name"
-              v-model="accountName"
-              class="h-[30px] rounded-md border border-input bg-card px-2.5 text-sm text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              type="text"
-            />
+        <!-- Claude login block -->
+        <div class="rounded-lg border border-border p-3.5 grid gap-2.5">
+          <div class="flex items-center gap-1.5 text-sm font-semibold">
+            <UserCircle class="h-3.5 w-3.5 text-muted-foreground" :stroke-width="1.5" />
+            {{ t('engines.setup.login.claudeBlock') }}
+            <Badge size="sm" tone="info">{{ t('engines.setup.login.codexRequired') }}</Badge>
           </div>
-          <div class="flex items-start gap-2.5 rounded-lg border border-info/30 bg-info/10 px-3 py-2.5 text-xs text-foreground">
-            <Info class="mt-px h-3.5 w-3.5 shrink-0 text-info" :stroke-width="2" />
-            <p>{{ t('engines.setup.login.infoHint') }}</p>
+
+          <template v-if="loginDone">
+            <div class="flex items-center gap-2 rounded-md bg-success/10 px-2.5 py-2 text-xs text-success">
+              <Check class="h-3.5 w-3.5" :stroke-width="2.5" />
+              <span>{{ accountName }}</span>
+            </div>
+          </template>
+          <template v-else>
+            <div class="flex items-start gap-2.5 rounded-lg border border-info/30 bg-info/10 px-3 py-2.5 text-xs text-foreground">
+              <Info class="mt-px h-3.5 w-3.5 shrink-0 text-info" :stroke-width="2" />
+              <p>{{ t('engines.setup.login.infoHint') }}</p>
+            </div>
+            <div class="grid gap-1">
+              <label class="text-xs text-muted-foreground" for="setup-account-name">
+                {{ t('engines.setup.login.accountLabel') }}
+              </label>
+              <input
+                id="setup-account-name"
+                v-model="accountName"
+                class="h-[30px] rounded-md border border-input bg-card px-2.5 text-sm text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                type="text"
+              />
+            </div>
+            <p v-if="loginError" class="text-xs text-destructive">{{ loginError }}</p>
+            <Button size="sm" :disabled="loginWaiting" class="w-fit" @click="handleLogin">
+              <Loader2 v-if="loginWaiting" class="h-3.5 w-3.5 animate-spin" />
+              {{ t('engines.setup.login.loginBtn') }}
+            </Button>
+          </template>
+        </div>
+
+        <!-- Codex login block (only when installCodex ticked in step 1) -->
+        <div v-if="installCodex" class="mt-2.5 rounded-lg border border-border p-3.5 grid gap-2.5">
+          <div class="flex items-center gap-1.5 text-sm font-semibold">
+            <Globe class="h-3.5 w-3.5 text-muted-foreground" :stroke-width="1.5" />
+            {{ t('engines.setup.login.codexBlock') }}
+            <Badge size="sm" tone="neutral">{{ t('engines.setup.login.codexOptional') }}</Badge>
           </div>
-          <p v-if="loginError" class="text-xs text-destructive">{{ loginError }}</p>
+
+          <template v-if="codexLoginDone">
+            <div class="flex items-center gap-2 rounded-md bg-success/10 px-2.5 py-2 text-xs text-success">
+              <Check class="h-3.5 w-3.5" :stroke-width="2.5" />
+              <span>{{ codexAccountName }}</span>
+            </div>
+          </template>
+          <template v-else>
+            <div class="flex items-start gap-2.5 rounded-lg border border-info/30 bg-info/10 px-3 py-2.5 text-xs text-foreground">
+              <Info class="mt-px h-3.5 w-3.5 shrink-0 text-info" :stroke-width="2" />
+              <p>{{ t('engines.setup.login.codexInfoHint') }}</p>
+            </div>
+            <div class="grid gap-1">
+              <label class="text-xs text-muted-foreground">{{ t('engines.setup.login.accountLabel') }}</label>
+              <input
+                v-model="codexAccountName"
+                class="h-[30px] rounded-md border border-input bg-card px-2.5 text-sm text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                type="text"
+              />
+            </div>
+            <p v-if="codexLoginError" class="text-xs text-destructive">{{ codexLoginError }}</p>
+            <div class="flex items-center gap-3 flex-wrap">
+              <Button size="sm" :disabled="codexLoginWaiting" @click="handleCodexSetupLogin">
+                <Loader2 v-if="codexLoginWaiting" class="h-3.5 w-3.5 animate-spin" />
+                {{ t('engines.setup.login.codexLoginBtn') }}
+              </Button>
+            </div>
+          </template>
         </div>
 
         <div class="mt-4 flex flex-wrap items-center justify-between gap-3">
           <Button variant="ghost" size="sm" @click="handleSkip">{{ t('engines.setup.skipBtn') }}</Button>
-          <Button size="sm" :disabled="loginWaiting" @click="handleLogin">
+          <Button
+            v-if="installCodex"
+            size="sm"
+            :disabled="!loginDone"
+            @click="handleFinish"
+          >
+            {{ t('engines.setup.login.doneBtn') }}
+          </Button>
+          <Button v-else size="sm" :disabled="loginWaiting" @click="handleLogin">
             <Loader2 v-if="loginWaiting" class="h-3.5 w-3.5 animate-spin" />
             {{ t('engines.setup.login.loginBtn') }}
           </Button>

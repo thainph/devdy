@@ -164,6 +164,7 @@
     "aws_profile_failed": "AWS profile '{profile}': could not write ~/.aws/config: {error}",
     "azure_login_needed": "Azure account '{account}' was added and is signed out on this machine.",
     "claude_login_needed": "Claude account '{account}' was added and is signed out on this machine.",
+    "codex_login_needed": "Codex account '{account}' was added and is signed out on this machine.",
     "aws_keys_added": "AWS profile '{profile}' (account '{account}') was added to ~/.aws with its access keys. Ready to use.",
     "other": "{message}",
     "changed_meanwhile": "{section} '{name}': edited here during the sync, left as it is.",

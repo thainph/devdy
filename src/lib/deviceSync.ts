@@ -70,6 +70,7 @@ const WARNING_GROUP: Record<string, SyncWarningGroup> = {
   aws_keys_added: 'ready',
   azure_login_needed: 'login',
   claude_login_needed: 'login',
+  codex_login_needed: 'login',
   project_folder_missing: 'folders',
   link_target_missing: 'links',
   link_failed: 'links',
@@ -127,6 +128,8 @@ export function loginFor(w: SyncWarning): SyncLogin | null {
     return { key: `azure:${p.id}`, command: 'azure_login', args: { id: p.id } }
   if (w.code === 'claude_login_needed' && p.id)
     return { key: `claude:${p.id}`, command: 'login_claude_account', args: { id: p.id } }
+  if (w.code === 'codex_login_needed' && p.id)
+    return { key: `codex:${p.id}`, command: 'login_codex_account', args: { id: p.id } }
   return null
 }
 
