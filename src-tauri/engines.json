@@ -1,0 +1,30 @@
+{
+  "platform": "darwin-arm64",
+  "claude": {
+    "version": "2.1.346",
+    "npm": "@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.346",
+    "integrity": "sha512-dgpZvJPNB1QwztBSXsibH6nCFCc/XqT5+VI+GFxXle87+dU3HsWCSfA4aRPDkZnNxNBP1JQgnYJPfcNAjhmxLA==",
+    "root": "package",
+    "bin": "package/claude",
+    "teamId": "Q6L2SF6YDW"
+  },
+  "codex": {
+    "version": "0.177.4",
+    "npm": "@openai/codex@0.177.4-darwin-arm64",
+    "integrity": "sha512-3oTLmYi96o82dAFaxdxj0k1csY1Jw4if54aIrYUB1rE5UWNPv/mLzCQW9R4HjsVkuAOn4PUltYc41IJMDBh/9Q==",
+    "root": "package/vendor/aarch64-apple-darwin",
+    "bin": "package/vendor/aarch64-apple-darwin/bin/codex",
+    "extraPath": [
+      "package/vendor/aarch64-apple-darwin/codex-path"
+    ],
+    "teamId": "2DC432GLL2"
+  },
+  "node": {
+    "version": "26.15.0",
+    "url": "https://nodejs.org/dist/v26.15.0/node-v26.15.0-darwin-arm64.tar.gz",
+    "sha256": "6de622de10ad1bd66a25d6d5d9cef09aafc9b9985a79e83dfa0d52f0c93be406",
+    "root": "node-v26.15.0-darwin-arm64",
+    "bin": "node-v26.15.0-darwin-arm64/bin/node",
+    "teamId": "HX7739G8FX"
+  }
+}

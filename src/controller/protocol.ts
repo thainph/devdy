@@ -392,6 +392,38 @@ export interface SettingsSnapshotKind {
   slack_customers: SettingsCountSummary
 }
 
+/** Engine state pushed by the Host via `engines.status`
+ * ({@link FEATURE_ENGINES_STATUS}). `path` is intentionally absent. */
+export interface EngineStatusWire {
+  engine: string
+  requiredVersion: string
+  installedVersion?: string | null
+  state: 'checking' | 'ok' | 'missing' | 'outdated' | 'installing' | 'broken' | 'error'
+  progress?: {
+    engine: string
+    version: string
+    phase: 'downloading' | 'verifying' | 'extracting' | 'finalizing'
+    downloadedBytes: number
+    totalBytes?: number | null
+  } | null
+  error?: string | null
+}
+
+/** Per-engine disk usage in an `engines_status` frame. */
+export interface EngineDiskWire {
+  engine: string
+  inUseBytes: number
+  oldBytes: number
+}
+
+/** Engine states + disk usage from `engines.status`
+ * ({@link FEATURE_ENGINES_STATUS}). */
+export interface EnginesStatusKind {
+  kind: 'engines_status'
+  engines: EngineStatusWire[]
+  disk: EngineDiskWire[]
+}
+
 /** The desktop settings this browser may edit ({@link FEATURE_APP_SETTINGS}),
  * key → stored value (run defaults, AI & translation, usage & budget). */
 export interface AppSettingsKind {
@@ -1620,6 +1652,7 @@ export type StreamPayload =
   | McpServersKind
   | McpTestResultKind
   | SettingsSnapshotKind
+  | EnginesStatusKind
 
 /**
  * Narrow a decoded stream payload. Returns `null` for anything with an
@@ -1894,6 +1927,8 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
       return parseMcpTestResult(o)
     case 'settings_snapshot':
       return parseSettingsSnapshot(o)
+    case 'engines_status':
+      return parseEnginesStatus(o)
     case 'project_list':
       return Array.isArray(o.projects)
         ? { kind: 'project_list', projects: (o.projects as unknown[]).filter(isProjectInfo).map(projectRow) }
@@ -3063,7 +3098,7 @@ export type CmdAction =
   | ProjectAdminAction
   | LibraryAction
   | McpAdminAction
-  | SettingsMirrorAction
+  | EnginesStatusAction
 
 /** The MCP servers screen (host feature `mcp_admin`, needs FEATURE_DATA and
  * FEATURE_MULTI_RUN). */
@@ -3085,6 +3120,9 @@ export type SettingsMirrorAction =
   | 'settings_set_engine_model'
   | 'settings_set_default_claude_account'
   | 'settings_set_claude_auto_balance'
+
+/** Engine status (host feature {@link FEATURE_ENGINES_STATUS}). Read-only. */
+export type EnginesStatusAction = 'engines.status'
 
 /** The desktop settings a browser may edit, the prompt library and the paired
  * devices (host feature {@link FEATURE_APP_SETTINGS}). */
@@ -3451,6 +3489,10 @@ export const FEATURE_FILE_OPS = 'file_ops'
  * set_claude_auto_balance). */
 export const FEATURE_SETTINGS_MIRROR = 'settings_mirror'
 
+/** Host serves `engines.status` (read-only): engine states + disk usage.
+ * Install / gc / uninstall remain desktop-only. */
+export const FEATURE_ENGINES_STATUS = 'engines_status'
+
 /** What a Host can advertise in `session_token.host_features`. An older Host
  * sends none: the Controller then hides what it would only be refused. */
 export type HostFeature =
@@ -3502,6 +3544,7 @@ export type HostFeature =
   | 'file_git_status'
   | 'file_ops'
   | 'settings_mirror'
+  | 'engines_status'
 
 function asAccountInfo(a: unknown): SettingsAccountInfo | null {
   if (!a || typeof a !== 'object') return null
@@ -3554,6 +3597,56 @@ function parseSettingsSnapshot(o: Record<string, unknown>): SettingsSnapshotKind
     codex_model: typeof o.codex_model === 'string' ? o.codex_model : '',
     inbox: { enabled: !!o.inbox && typeof o.inbox === 'object' && (o.inbox as Record<string, unknown>).enabled === true },
     slack_customers: asCountSummary(o.slack_customers),
+  }
+}
+
+function parseEnginesStatus(o: Record<string, unknown>): EnginesStatusKind {
+  const ENGINE_STATES = new Set(['checking', 'ok', 'missing', 'outdated', 'installing', 'broken', 'error'])
+  const PHASES = new Set(['downloading', 'verifying', 'extracting', 'finalizing'])
+
+  const asEngine = (v: unknown): EngineStatusWire | null => {
+    if (!v || typeof v !== 'object') return null
+    const r = v as Record<string, unknown>
+    if (typeof r.engine !== 'string' || typeof r.requiredVersion !== 'string') return null
+    const state = typeof r.state === 'string' && ENGINE_STATES.has(r.state) ? (r.state as EngineStatusWire['state']) : 'error'
+    let progress: EngineStatusWire['progress'] = null
+    if (r.progress && typeof r.progress === 'object') {
+      const p = r.progress as Record<string, unknown>
+      if (typeof p.engine === 'string' && typeof p.version === 'string' && typeof p.phase === 'string' && PHASES.has(p.phase)) {
+        progress = {
+          engine: p.engine,
+          version: p.version,
+          phase: p.phase as 'downloading' | 'verifying' | 'extracting' | 'finalizing',
+          downloadedBytes: typeof p.downloadedBytes === 'number' ? p.downloadedBytes : 0,
+          totalBytes: typeof p.totalBytes === 'number' ? p.totalBytes : null,
+        }
+      }
+    }
+    return {
+      engine: r.engine,
+      requiredVersion: r.requiredVersion,
+      installedVersion: typeof r.installedVersion === 'string' ? r.installedVersion : null,
+      state,
+      progress,
+      error: typeof r.error === 'string' ? r.error : null,
+    }
+  }
+
+  const asDisk = (v: unknown): EngineDiskWire | null => {
+    if (!v || typeof v !== 'object') return null
+    const r = v as Record<string, unknown>
+    if (typeof r.engine !== 'string') return null
+    return {
+      engine: r.engine,
+      inUseBytes: typeof r.inUseBytes === 'number' ? r.inUseBytes : 0,
+      oldBytes: typeof r.oldBytes === 'number' ? r.oldBytes : 0,
+    }
+  }
+
+  return {
+    kind: 'engines_status',
+    engines: Array.isArray(o.engines) ? (o.engines as unknown[]).flatMap((e) => { const r = asEngine(e); return r ? [r] : [] }) : [],
+    disk: Array.isArray(o.disk) ? (o.disk as unknown[]).flatMap((d) => { const r = asDisk(d); return r ? [r] : [] }) : [],
   }
 }
 
@@ -4742,4 +4835,11 @@ export function settingsSetDefaultClaudeAccountCmd(accountId: string): CmdPayloa
 /** `settings_set_claude_auto_balance` — enable / disable the balancer. */
 export function settingsSetClaudeAutoBalanceCmd(enabled: boolean): CmdPayload {
   return { kind: 'cmd', action: 'settings_set_claude_auto_balance', enabled }
+}
+
+// ---- Engines status ({@link FEATURE_ENGINES_STATUS}) -----------------------
+
+/** `engines.status` — an {@link EnginesStatusKind} frame. Read-only. */
+export function enginesStatusCmd(): CmdPayload {
+  return { kind: 'cmd', action: 'engines.status' }
 }

@@ -168,7 +168,7 @@ async fn backend_command(
     program: &str,
     project_id: &str,
     cwd: &str,
-) -> Result<(Command, crate::runs::BrokerRunGuard), String> {
+) -> Result<(Command, crate::commands::runs::BackendCommandGuard), String> {
     let mut cmd = Command::new(program);
     let call_id = format!("worktree-{}", uuid::Uuid::new_v4());
     let guard = crate::commands::runs::wire_backend_command(app, db, &mut cmd, project_id, &call_id, cwd).await?;

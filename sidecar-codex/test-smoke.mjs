@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path'
 import { writeFileSync, readFileSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { execSync } from 'node:child_process'
+import { codexEnv } from '../scripts/engine-paths.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const work = mkdtempSync(join(tmpdir(), 'devdy-codex-'))
@@ -16,7 +17,7 @@ try { execSync('git init -q && git add -A && git -c user.email=t@t.co -c user.na
 const child = spawn('node', [join(here, 'index.mjs')], {
   cwd: work,
   stdio: ['pipe', 'pipe', 'pipe'],
-  env: { ...process.env, DEVDY_PERMISSION_MODE: 'default' },
+  env: { ...codexEnv(), ...process.env, DEVDY_PERMISSION_MODE: 'default' },
 })
 
 let sawSystem = false, sawAssistantText = false, sawToolUse = false, sawResult = false, sawPermission = false

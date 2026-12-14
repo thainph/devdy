@@ -6,6 +6,7 @@ mod commands;
 mod conductor;
 mod db;
 mod device_sync;
+mod engines;
 mod focus;
 mod github;
 mod github_mentions;
@@ -156,6 +157,10 @@ use commands::todos::{
 use commands::vps_servers::{
     create_vps_server, delete_vps_server, list_project_servers, list_vps_servers,
     map_server_to_project, test_vps_connection, unmap_server, update_vps_server,
+};
+use commands::engines::{
+    engines_cancel_install, engines_disk_usage, engines_gc, engines_install,
+    engines_open_dir, engines_status, engines_uninstall,
 };
 use commands::models::{get_model_caches, refresh_codex_models, validate_claude_models};
 use commands::translate::{cancel_translate, prewarm_translate, translate_text, TranslateState};
@@ -497,6 +502,10 @@ pub fn run() {
                 });
             }
 
+            // Engine updater: clean orphan tmp dirs, auto-install outdated engines
+            // in the background, GC afterwards. Non-blocking.
+            engines::update::startup(app.handle().clone());
+
             // macOS menu-bar icon: a quick switcher for open windows. The menu
             // contents are pushed by the frontend (set_tray_menu); this only
             // installs the icon so it appears immediately at launch.
@@ -515,6 +524,13 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            engines_status,
+            engines_disk_usage,
+            engines_gc,
+            engines_install,
+            engines_cancel_install,
+            engines_uninstall,
+            engines_open_dir,
             commands::diag::log_scroll_diag,
             commands::file_preview::range::index_lines,
             commands::file_preview::range::read_lines,

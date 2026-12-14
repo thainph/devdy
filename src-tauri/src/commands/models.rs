@@ -18,8 +18,10 @@
 //! so every screen can read it back without spawning anything.
 
 use crate::db::Db;
+use crate::engines::{Engine, EngineLease};
 use crate::runs::sidecar::{
-    apply_claude_config_dir, augment_command_path, detach_process_group, resolve_sidecar,
+    apply_claude_config_dir, augment_command_path, detach_process_group, prepend_extra_path,
+    resolve_engine, resolve_sidecar, SidecarLaunch,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -149,29 +151,21 @@ const VALIDATE_TIMEOUT_SECS: u64 = 120;
 /// Everything a probe needs to spawn a sidecar, resolved once per sweep.
 #[derive(Clone)]
 struct ProbeEnv {
-    node_bin: String,
-    sidecar_script: std::path::PathBuf,
-    claude_path: String,
+    /// Managed node + claude; its leases live as long as the probes.
+    launch: SidecarLaunch,
     config_dir: Option<String>,
 }
 
 /// Probe one model id by running the shortest possible real turn THROUGH THE
-/// SIDECAR — the same Agent SDK path a run uses, so the binary the SDK resolves
-/// (its bundled CLI, or `DEVDY_CLAUDE_PATH` when the user set a custom one) is
-/// exactly the one a real run would use. A direct `claude --model` spawn can hit
+/// SIDECAR — the same Agent SDK path a run uses, on the same managed `claude`
+/// binary (`DEVDY_CLAUDE_PATH`) a real run would use. A direct `claude --model` spawn can hit
 /// a different binary and give a false verdict; it also can't see that the SDK
 /// silently falls back to a default when the id is unrecognized. The sidecar
 /// resolves both cases and replies `_devdy_valid` / `_devdy_invalid`.
 async fn probe_claude_model(env: ProbeEnv, model: String) -> ModelValidation {
     let cwd = std::env::temp_dir();
-    let mut cmd = tokio::process::Command::new(&env.node_bin);
-    cmd.current_dir(&cwd).arg(&env.sidecar_script);
-    augment_command_path(&mut cmd);
-    // Match a real run: only pin the binary when a custom path is configured,
-    // otherwise let the SDK use its bundled CLI (see commands/runs.rs).
-    if env.claude_path != "claude" && !env.claude_path.trim().is_empty() {
-        cmd.env("DEVDY_CLAUDE_PATH", &env.claude_path);
-    }
+    let mut cmd = env.launch.command();
+    cmd.current_dir(&cwd);
     apply_claude_config_dir(&mut cmd, env.config_dir.as_deref());
     cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -278,24 +272,13 @@ pub async fn validate_claude_models(
         .fetch_all(db.inner())
         .await
         .map_err(|e| e.to_string())?;
-    let mut node_path = "node".to_string();
-    let mut sidecar_path = String::new();
-    let mut claude_path = "claude".to_string();
-    for row in &rows {
-        let key: String = row.get("key");
-        let value: String = row.get("value");
-        match key.as_str() {
-            "node_path" => node_path = value,
-            "sidecar_path" => sidecar_path = value,
-            "claude_path" if !value.trim().is_empty() => claude_path = value,
-            _ => {}
-        }
-    }
-    let (node_bin, sidecar_script) = resolve_sidecar(&app, &node_path, &sidecar_path)?;
+    let sidecar_path = rows
+        .iter()
+        .find(|r| r.get::<String, _>("key") == "sidecar_path")
+        .map(|r| r.get::<String, _>("value"))
+        .unwrap_or_default();
     let env = ProbeEnv {
-        node_bin,
-        sidecar_script,
-        claude_path,
+        launch: resolve_sidecar(&app, Engine::Claude, &sidecar_path)?,
         config_dir,
     };
 
@@ -365,10 +348,12 @@ fn parse_validation_map(raw: Option<&str>) -> HashMap<String, ModelValidationRep
 // ── Codex discovery (`codex debug models` CLI) ────────────────────────────────
 
 /// Run `codex debug models` and normalize the raw catalog into model options.
-async fn discover_codex_models(codex_path: &str) -> Result<Vec<ModelOption>, String> {
-    let mut cmd = tokio::process::Command::new(codex_path);
+async fn discover_codex_models(codex: &EngineLease) -> Result<Vec<ModelOption>, String> {
+    let mut cmd = tokio::process::Command::new(&codex.bin);
     cmd.arg("debug").arg("models");
     augment_command_path(&mut cmd);
+    prepend_extra_path(&mut cmd, codex);
+    crate::runs::sidecar::inherit_lease_fds(&mut cmd, &[codex]);
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -377,7 +362,7 @@ async fn discover_codex_models(codex_path: &str) -> Result<Vec<ModelOption>, Str
 
     let child = cmd
         .spawn()
-        .map_err(|e| format!("Failed to spawn `{codex_path} debug models`: {e}"))?;
+        .map_err(|e| format!("Failed to spawn `codex debug models`: {e}"))?;
     let _proc = crate::procs::track(
         crate::procs::ProcSpec::new(crate::procs::ProcKind::Probe, "Codex model list"),
         child.id(),
@@ -547,16 +532,13 @@ pub async fn refresh_codex_models(
     _app: AppHandle,
     db: State<'_, Db>,
 ) -> Result<ModelCacheEntry, String> {
-    let codex_path = read_setting(db.inner(), "codex_path")
-        .await
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "codex".to_string());
+    // The managed codex, held until the listing process is done.
+    let codex = resolve_engine(Engine::Codex)?;
 
     let account_key = "default".to_string();
     let account_label = "Global Codex login".to_string();
 
-    let outcome = discover_codex_models(&codex_path).await;
+    let outcome = discover_codex_models(&codex).await;
 
     let prev = parse_cache_map(read_setting(db.inner(), CODEX_CACHE_KEY).await.as_deref())
         .remove(&account_key);

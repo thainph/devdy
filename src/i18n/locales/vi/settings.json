@@ -7,7 +7,7 @@
     "gitlab": "Tài khoản GitLab",
     "aws": "Tài khoản AWS",
     "claude": "Tài khoản Claude",
-    "engine": "Đường dẫn Engine",
+    "engine": "Engines",
     "ai": "AI & Model",
     "google": "Tài khoản Google",
     "usage": "Sử dụng & Ngân sách",
@@ -252,13 +252,6 @@
       "threshold": "Ngưỡng đổi (% chênh lệch)",
       "suggest": "Gợi ý: nên chuyển mặc định sang {account} để cân bằng mức dùng."
     }
-  },
-  "engine": {
-    "title": "Đường dẫn Engine",
-    "claudePath": "Đường dẫn binary Claude",
-    "codexPath": "Đường dẫn binary Codex",
-    "extraArgs": "Tham số bổ sung",
-    "extraArgsHint": "(áp dụng cho mọi lần chạy)"
   },
   "ai": {
     "title": "AI & Model",

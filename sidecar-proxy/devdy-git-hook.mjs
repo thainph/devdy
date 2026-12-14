@@ -12,6 +12,7 @@
 
 import fs from 'node:fs'
 import { execFileSync } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
 import { findAiTraces, stripAiTraces, excerpt } from './ai-trace.mjs'
 
 const ZERO_SHA = /^0+$/
@@ -143,4 +144,8 @@ export function main(argv) {
     return prePush(input, runGit)
   }
   return 0
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exit(main(process.argv.slice(2)))
 }

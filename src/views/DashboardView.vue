@@ -5,12 +5,16 @@ import { useRouter } from 'vue-router'
 import '@/components/dashboard/runtime.css'
 import DashboardLayout from '@/components/dashboard/DashboardLayout.vue'
 import HistoryList from '@/components/dashboard/HistoryList.vue'
+import { Button } from '@/components/ui'
 import { useRuntimeDashboard } from '@/composables/useRuntimeDashboard'
 import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
 import { useLiveRunsStore } from '@/stores/liveRuns'
 import { useWorkspaceTabsStore } from '@/stores/workspaceTabs'
 import { useBackgroundProcessesStore } from '@/stores/backgroundProcesses'
+import { useEnginesStore, type EngineId } from '@/stores/engines'
+import { useAppSettingsStore } from '@/stores/appSettings'
+import { triggerMenuAction } from '@/lib/appMenu'
 import { strayIds } from '@/lib/backgroundProcesses'
 import { openSessionWindow } from '@/lib/sessionWindow'
 import type { HistoryRun } from '@/lib/runHistory'
@@ -24,7 +28,16 @@ const { toast } = useToast()
 const live = useLiveRunsStore()
 const tabs = useWorkspaceTabsStore()
 const bgProcs = useBackgroundProcessesStore()
+const engines = useEnginesStore()
+const appSettings = useAppSettingsStore()
 const dash = useRuntimeDashboard()
+
+const newSessionBlockedByEngine = computed((): string | null => {
+  const eng = (appSettings.settings?.default_engine ?? 'claude') as EngineId
+  if (eng === 'claude' && !engines.canRunClaude) return 'engines.tooltip.needsEngine'
+  if (eng === 'codex' && !engines.canRunCodex) return 'engines.tooltip.needsCodex'
+  return null
+})
 
 /** Finished runs this window flagged that the user has not opened yet. */
 const liveUnread = computed(() => {
@@ -146,6 +159,15 @@ const history = ref<InstanceType<typeof HistoryList> | null>(null)
     @open-stats="router.push({ name: 'stats' }).catch(() => {})"
     @focus-search="history?.focusSearch()"
   >
+    <template #header-actions>
+      <Button
+        size="xs"
+        :disabled="!!newSessionBlockedByEngine"
+        :title="newSessionBlockedByEngine ? t(newSessionBlockedByEngine) : undefined"
+        @click="() => triggerMenuAction('file.newSession')"
+      >{{ t('dashboard.newSession') }}</Button>
+    </template>
+
     <template #history>
       <HistoryList ref="history" :now="dash.now.value" :live-unread="liveUnread" @open="openHistory" />
     </template>

@@ -1,0 +1,117 @@
+{
+  "setup": {
+    "title": "Prepare Devdy engines",
+    "intro": "Devdy uses its own versions of claude, codex and node, tested to work together. Your existing installations are not affected.",
+    "step1": "Install engines",
+    "step2": "Sign in to Claude",
+    "skipBtn": "Do this later",
+    "continueBtn": "Continue",
+    "engines": {
+      "claude": {
+        "name": "Claude Code",
+        "required": "Required",
+        "desc": "Required · approx. {size} to download"
+      },
+      "node": {
+        "name": "Node.js",
+        "required": "Required",
+        "desc": "Required · runs Devdy background processes"
+      },
+      "codex": {
+        "name": "Codex",
+        "required": "Optional",
+        "desc": "Optional · only needed for Codex engine sessions · approx. {size}"
+      }
+    },
+    "login": {
+      "title": "Sign in to Claude",
+      "intro": "Devdy runs on your existing Claude subscription. No API key needed.",
+      "accountLabel": "Account name in Devdy",
+      "accountDefault": "Personal",
+      "infoHint": "Your browser will open the claude.ai sign-in page. Once signed in, return to Devdy and you're ready to go. You can add more accounts later in Settings › Claude Accounts.",
+      "loginBtn": "Sign in with claude.ai"
+    }
+  },
+  "settings": {
+    "title": "Engines",
+    "recheck": "Re-check",
+    "openDir": "Open folder",
+    "note": "Engine versions follow Devdy versions. Old versions are only removed when no session is using them.",
+    "table": {
+      "engine": "Engine",
+      "version": "Version",
+      "status": "Status"
+    },
+    "actions": {
+      "install": "Install (~{size})",
+      "reinstall": "Reinstall",
+      "cancel": "Cancel",
+      "uninstall": "Uninstall"
+    },
+    "required": "Required",
+    "optional": "Optional",
+    "disk": {
+      "title": "Storage",
+      "path": "in {path}",
+      "legend": {
+        "current": "In use · {size}",
+        "node": "Node · {size}",
+        "old": "Old versions · {size}"
+      },
+      "cleanBtn": "Remove old versions ({size})",
+      "noOldVersions": "No old versions to remove",
+      "gcNote": "Sessions active in the last 24 hours are preserved."
+    }
+  },
+  "state": {
+    "checking": "Checking…",
+    "ok": "Ready",
+    "missing": "Not installed",
+    "outdated": "Outdated",
+    "installing": "Installing",
+    "broken": "Broken",
+    "error": "Error",
+    "updating": "Updating"
+  },
+  "banner": {
+    "updating": {
+      "title": "Updating {engine} to {version}",
+      "desc": "Devdy was just updated. You can send messages as soon as the download finishes.",
+      "descWithSecs": "Devdy was just updated. You can send messages as soon as the download finishes (about {secs} seconds left)."
+    },
+    "missing": {
+      "title": "{engine} not installed",
+      "desc": "This session runs on {engine}. Install it to continue.",
+      "installBtn": "Install {engine}"
+    },
+    "error": {
+      "title": "Could not install {engine}",
+      "desc": "Could not download the engine. Check your internet connection and try again.",
+      "retryBtn": "Retry",
+      "openEnginesBtn": "Open Engines"
+    },
+    "unsupported": {
+      "title": "Only supported on Apple Silicon Macs",
+      "desc": "This Mac uses an Intel chip. Devdy engine management is not available."
+    }
+  },
+  "toast": {
+    "updatingDesc": "{engine} {version} · {percent}%",
+    "installFailed": "Could not install {engine}",
+    "updatedBackground": "{engine} updated to {version}"
+  },
+  "tooltip": {
+    "needsEngine": "Install Claude Code first. Open Settings › Engines to install.",
+    "needsCodex": "Install Codex first. Open Settings › Engines to install."
+  },
+  "remote": {
+    "inUse": "{size} in use",
+    "old": "{size} old",
+    "desktopOnly": "Install, reinstall and cleanup are only available in the Devdy desktop app."
+  },
+  "errors": {
+    "engine_in_use": "This engine version is in use by a running session. Stop those sessions and try again.",
+    "engine_installing": "This engine is being installed or cleaned up. Try again when that finishes.",
+    "generic": "The engine action failed. Try again."
+  }
+}

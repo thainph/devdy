@@ -21,7 +21,7 @@ function runSidecar(scenario, onMessage, timeoutMs = 10_000, extraEnv = {}) {
       ['--import', join(here, 'test-fixtures', 'mock-sdk-register.mjs'), join(here, 'index.mjs')],
       {
         cwd: here,
-        env: { ...process.env, MOCK_SCENARIO: scenario, DEVDY_SIDECAR_HEARTBEAT_MS: '100', ...extraEnv },
+        env: { ...process.env, MOCK_SCENARIO: scenario, DEVDY_SIDECAR_HEARTBEAT_MS: '100', DEVDY_CLAUDE_PATH: '/dev/null', ...extraEnv },
         stdio: ['pipe', 'pipe', 'inherit'],
       },
     )

@@ -637,6 +637,10 @@ pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: CmdPayload) {
         crate::remote::settings_mirror::handle(ctx, &cmd).await;
         return;
     }
+    if action == "engines.status" {
+        handle_engines_status(ctx, &cmd).await;
+        return;
+    }
     // Gated per target (`link_kind`) inside, once the payload is parsed.
     if crate::remote::command::is_link_action(action) {
         crate::remote::links::handle(ctx, &cmd).await;
@@ -982,9 +986,28 @@ pub(crate) fn turn_failure_reason(error: &str) -> RejectReason {
         RejectReason::InFlight
     } else if error.starts_with("TURN_ENDED") {
         RejectReason::ActionFailed
+    } else if let Some(code) = engine_code_from_error(error) {
+        RejectReason::Engine(code)
     } else {
         RejectReason::Malformed
     }
+}
+
+/// Extract the stable `engine_*` code from a JSON engine-error string, or
+/// `None` if the string is not an engine error. The raw `message` is never
+/// forwarded to the Controller (spec §6.3: "errors go out as short codes").
+fn engine_code_from_error(error: &str) -> Option<&'static str> {
+    let v: serde_json::Value = serde_json::from_str(error).ok()?;
+    let code = v.get("code")?.as_str()?;
+    Some(match code {
+        "engine_missing" => "engine_missing",
+        "engine_broken" => "engine_broken",
+        "engine_installing" => "engine_installing",
+        "engine_outdated" => "engine_outdated",
+        "engine_unsupported_platform" => "engine_unsupported_platform",
+        c if c.starts_with("engine_") => "action_failed",
+        _ => return None,
+    })
 }
 
 /// A send's outcome as the Controller should see it: a message still queued
@@ -1575,6 +1598,37 @@ async fn handle_list_engine_models(ctx: &HandlerCtx) {
     accept(ctx, action, None, None).await;
 }
 
+/// Send the Controller a snapshot of every engine's state + disk usage.
+/// `path` is stripped — absolute paths never leave the Host (spec §6.3).
+async fn handle_engines_status(ctx: &HandlerCtx, cmd: &CmdPayload) {
+    use crate::engines::{self, Engine};
+    use crate::remote::protocol::{EngineDiskWire, EngineStatusWire, StreamPayload};
+    let action = "engines.status";
+    accept(ctx, action, None, None).await;
+
+    let engines: Vec<EngineStatusWire> = Engine::ALL
+        .into_iter()
+        .map(|e| EngineStatusWire::from(engines::status(e)))
+        .collect();
+
+    // Walks every version tree: off the async runtime.
+    let disk: Vec<EngineDiskWire> = tokio::task::spawn_blocking(engines::disk_usage)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|u| EngineDiskWire {
+            engine: u.engine.as_str().to_string(),
+            in_use_bytes: u.in_use_bytes,
+            old_bytes: u.old_bytes,
+        })
+        .collect();
+
+    send_payload(ctx, StreamPayload::EnginesStatus { engines, disk }).await;
+    command_ack(ctx, cmd, true, None).await;
+}
+
 /// Send the Controller the subscription plan-usage badges (Claude + Codex) for
 /// the run it names, or the one it is currently viewing — at once from the
 /// stored snapshot, then again after a fresh probe when one is due (or asked
@@ -1846,6 +1900,32 @@ mod tests {
         assert_eq!(send_delivered(Err(crate::runs::stdin_writer::INPUT_QUEUED.to_string())), Ok(()));
         assert_eq!(send_delivered(Err("run not active".into())), Err("run not active".to_string()));
         assert_eq!(send_delivered(Ok(())), Ok(()));
+    }
+
+    #[test]
+    fn engine_errors_map_to_stable_codes_not_messages() {
+        let make = |code: &str, engine: &str, msg: &str| {
+            serde_json::json!({"code": code, "engine": engine, "message": msg}).to_string()
+        };
+        // Public engine codes must round-trip exactly.
+        for code in ["engine_missing", "engine_broken", "engine_installing", "engine_outdated", "engine_unsupported_platform"] {
+            let err = make(code, "claude", "some internal message that must not leave the host");
+            assert_eq!(
+                turn_failure_reason(&err),
+                RejectReason::Engine(code),
+                "code {code} should map to Engine({code})"
+            );
+            // as_str() must return the code, never the raw message.
+            assert_eq!(RejectReason::Engine(code).as_str(), code);
+        }
+        // Unknown engine_* codes fall back to action_failed (not malformed or the raw message).
+        let unknown = make("engine_io", "claude", "disk error");
+        assert_eq!(turn_failure_reason(&unknown), RejectReason::Engine("action_failed"));
+        // Non-engine JSON does not match.
+        let other = serde_json::json!({"code": "some_other_code", "message": "..."}).to_string();
+        assert_eq!(turn_failure_reason(&other), RejectReason::Malformed);
+        // Plain text does not match.
+        assert_eq!(turn_failure_reason("plain error message"), RejectReason::Malformed);
     }
 
     #[test]

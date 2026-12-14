@@ -2,13 +2,15 @@
 // resource directory, so a build from a fresh clone without
 // `npm --prefix sidecar install` silently ships an app whose chat fails with
 // "Cannot find package '@anthropic-ai/claude-agent-sdk'". Install the deps when
-// missing and fail the bundle if the SDK or its native CLI is still absent.
+// missing, prune the bundled-native CLI packages (the binary is downloaded at
+// runtime by the Engine Manager instead), and verify the engines manifest.
 import { execFileSync } from 'node:child_process'
-import { existsSync, rmSync } from 'node:fs'
+import { existsSync, readdirSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const sidecarDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'sidecar')
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
+const sidecarDir = join(repoRoot, 'sidecar')
 
 // The whole sidecar/ directory is bundled, so any stray install leftovers ship
 // inside the app. pnpm moves an npm-made node_modules aside into
@@ -29,22 +31,48 @@ if (existsSync(join(sidecarDir, 'node_modules', '.pnpm'))) {
   process.exit(1)
 }
 
-const scope = join(sidecarDir, 'node_modules', '@anthropic-ai')
-const sdk = join(scope, 'claude-agent-sdk', 'package.json')
-const nativeCli = join(scope, `claude-agent-sdk-${process.platform}-${process.arch}`, 'claude')
+const sdk = join(sidecarDir, 'node_modules', '@anthropic-ai', 'claude-agent-sdk', 'package.json')
 
-const ready = () => existsSync(sdk) && existsSync(nativeCli)
-
-if (!ready()) {
-  console.log('[ensure-sidecar-deps] sidecar dependencies missing, running npm ci --omit=dev')
-  execFileSync('npm', ['ci', '--omit=dev'], { cwd: sidecarDir, stdio: 'inherit' })
+if (!existsSync(sdk)) {
+  console.log('[ensure-sidecar-deps] sidecar dependencies missing, running npm ci --omit=dev --omit=optional')
+  execFileSync('npm', ['ci', '--omit=dev', '--omit=optional'], { cwd: sidecarDir, stdio: 'inherit' })
 }
 
-if (!ready()) {
+if (!existsSync(sdk)) {
   console.error(
-    `[ensure-sidecar-deps] still missing ${existsSync(sdk) ? nativeCli : sdk}; ` +
+    `[ensure-sidecar-deps] still missing ${sdk}; ` +
       'run `npm --prefix sidecar install` and rebuild',
   )
   process.exit(1)
 }
+
+// Prune platform-native SDK packages — the binary is downloaded at runtime.
+const sdkScope = join(sidecarDir, 'node_modules', '@anthropic-ai')
+if (existsSync(sdkScope)) {
+  for (const entry of readdirSync(sdkScope)) {
+    if (entry.startsWith('claude-agent-sdk-')) {
+      const nativePkg = join(sdkScope, entry)
+      console.log(`[ensure-sidecar-deps] pruning native package ${entry}`)
+      rmSync(nativePkg, { recursive: true, force: true })
+    }
+  }
+}
+
+// Verify the engines manifest is consistent with the installed SDK version.
+console.log('[ensure-sidecar-deps] verifying engines manifest')
+execFileSync('node', [join(repoRoot, 'scripts', 'engines-manifest.mjs'), 'verify'], {
+  cwd: repoRoot,
+  stdio: 'inherit',
+})
+
+// Fail if any native binary slipped through (belt-and-suspenders).
+if (existsSync(sdkScope)) {
+  for (const entry of readdirSync(sdkScope)) {
+    if (entry.startsWith('claude-agent-sdk-')) {
+      console.error(`[ensure-sidecar-deps] native binary still present after prune: ${entry}`)
+      process.exit(1)
+    }
+  }
+}
+
 console.log('[ensure-sidecar-deps] sidecar dependencies OK')

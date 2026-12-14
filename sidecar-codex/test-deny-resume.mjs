@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { codexEnv } from '../scripts/engine-paths.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const CWD = process.env.TEST_CWD || process.cwd()
@@ -14,7 +15,7 @@ const marker = join(tmpdir(), `RC_DENY_RESUME_${process.pid}`)
 try { rmSync(marker) } catch {}
 
 function baseEnv(mode, extra) {
-  const e = { ...process.env }
+  const e = { ...codexEnv(), ...process.env }
   delete e.DEVDY_RESUME_SESSION
   return { ...e, DEVDY_PERMISSION_MODE: mode || 'default', ...extra }
 }

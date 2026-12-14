@@ -7,7 +7,7 @@
     "gitlab": "GitLab Accounts",
     "aws": "AWS Accounts",
     "claude": "Claude Accounts",
-    "engine": "Engine Paths",
+    "engine": "Engines",
     "ai": "AI & Models",
     "google": "Google Account",
     "usage": "Usage & Budget",
@@ -252,13 +252,6 @@
       "threshold": "Swap threshold (% gap)",
       "suggest": "Suggestion: switch the default to {account} to balance usage."
     }
-  },
-  "engine": {
-    "title": "Engine Paths",
-    "claudePath": "Claude binary path",
-    "codexPath": "Codex binary path",
-    "extraArgs": "Extra args",
-    "extraArgsHint": "(applied to all runs)"
   },
   "ai": {
     "title": "AI & Models",

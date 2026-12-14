@@ -16,7 +16,7 @@
  *   the preceding `await`.
  */
 
-import { readFileSync, existsSync, statSync } from 'node:fs'
+import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs'
 import { resolve, join, dirname, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
@@ -125,3 +125,16 @@ for (const entry of explicitFiles) {
     )
   })
 }
+
+// Native platform packages ship a ~220 MB binary; the Engine Manager downloads
+// it at runtime instead, so the bundle must never contain one.
+test('sidecar: no claude-agent-sdk native packages in bundle', () => {
+  const sdkScope = join(ROOT, 'sidecar', 'node_modules', '@anthropic-ai')
+  if (!existsSync(sdkScope)) return // deps not installed — skip
+  const natives = readdirSync(sdkScope).filter(e => e.startsWith('claude-agent-sdk-'))
+  assert.deepStrictEqual(
+    natives,
+    [],
+    `Native SDK packages must be pruned before bundling:\n  ${natives.join('\n  ')}`,
+  )
+})

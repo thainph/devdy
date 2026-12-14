@@ -441,29 +441,57 @@ async fn add_key(app: &AppHandle, _db: &Db, sock_path: &std::path::Path, server_
         }
     };
 
-    let mut cmd = Command::new("ssh-add");
-    cmd.arg(key_path)
-        .env("SSH_AUTH_SOCK", sock_path)
-        .env("SSH_ASKPASS", &askpass)
-        // OpenSSH >= 8.4: force askpass even with no tty/DISPLAY (headless).
-        .env("SSH_ASKPASS_REQUIRE", "force")
-        .env("DISPLAY", ":0")
-        // The passphrase travels ONLY on this child process's env (SEC-301).
-        .env("DEVDY_ASKPASS_PASS", &passphrase)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+    // devdy-askpass is a `#!/bin/sh` wrapper that execs the managed node from
+    // `DEVDY_NODE_BIN`; the lease pins that node until ssh-add has exited.
+    let node = match crate::engines::resolve(crate::engines::Engine::Node) {
+        Ok(lease) => lease,
+        Err(e) => {
+            eprintln!("devdy: managed node unavailable ({}); key with passphrase not loaded", e.code());
+            return;
+        }
+    };
+    let mut cmd = ssh_add_command(key_path, sock_path, &askpass, &passphrase, &node);
     match cmd.status().await {
         Ok(s) if s.success() => {}
         // NEVER log the passphrase; only that the add failed.
         _ => eprintln!("devdy: ssh-add failed for a mapped key (transparent ssh degraded)"),
     }
+    drop(node);
+}
+
+/// `ssh-add <key>` against `sock_path`, answering the passphrase prompt through
+/// `askpass` (which runs on `node`).
+fn ssh_add_command(
+    key_path: &str,
+    sock_path: &std::path::Path,
+    askpass: &std::path::Path,
+    passphrase: &str,
+    node: &crate::engines::EngineLease,
+) -> Command {
+    let mut cmd = Command::new("ssh-add");
+    crate::runs::sidecar::apply_node_env(&mut cmd, node);
+    crate::runs::sidecar::inherit_lease_fds(&mut cmd, &[node]);
+    cmd.arg(key_path)
+        .env("SSH_AUTH_SOCK", sock_path)
+        .env("SSH_ASKPASS", askpass)
+        // OpenSSH >= 8.4: force askpass even with no tty/DISPLAY (headless).
+        .env("SSH_ASKPASS_REQUIRE", "force")
+        .env("DISPLAY", ":0")
+        // The passphrase travels ONLY on this child process's env (SEC-301).
+        .env("DEVDY_ASKPASS_PASS", passphrase)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        // A dropped (timed out / aborted) add must not outlive the node lease.
+        .kill_on_drop(true);
+    cmd
 }
 
 /// Resolve the devdy-askpass helper next to the sidecar shims. Mirrors
 /// `resolve_shim_dir` resolution order: DEVDY_SHIM_DIR → bundled resource dir →
 /// dev fallback.
 fn resolve_askpass(app: &AppHandle) -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
     if let Ok(p) = std::env::var("DEVDY_SHIM_DIR") {
         let cand = PathBuf::from(p).join("devdy-askpass");
         if cand.exists() {
@@ -490,6 +518,35 @@ fn resolve_askpass(app: &AppHandle) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssh_add_hands_askpass_the_managed_node() {
+        use crate::engines::{manifest, Engine, EngineLease};
+        let node = EngineLease::from_spec(
+            Engine::Node,
+            manifest::spec(Engine::Node),
+            PathBuf::from("/e/node/26.15.0"),
+            None,
+        );
+        let cmd = ssh_add_command(
+            "/k/id_ed25519",
+            std::path::Path::new("/tmp/agent.sock"),
+            std::path::Path::new("/r/devdy-askpass"),
+            "pw",
+            &node,
+        );
+        let env = |k: &str| {
+            cmd.as_std()
+                .get_envs()
+                .find(|(n, _)| *n == std::ffi::OsStr::new(k))
+                .and_then(|(_, v)| v)
+                .map(|v| v.to_string_lossy().into_owned())
+        };
+        assert_eq!(env("DEVDY_NODE_BIN").as_deref(), Some(node.bin.to_str().unwrap()));
+        assert_eq!(env("SSH_ASKPASS").as_deref(), Some("/r/devdy-askpass"));
+        assert_eq!(env("DEVDY_ASKPASS_PASS").as_deref(), Some("pw"));
+        assert_eq!(env("SSH_AUTH_SOCK").as_deref(), Some("/tmp/agent.sock"));
+    }
 
     fn key_server(alias: &str, host: &str, path: Option<&str>, has_pass: bool) -> MappedServer {
         MappedServer {

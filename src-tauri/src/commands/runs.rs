@@ -1,9 +1,10 @@
 use crate::commands::github::RunRecord;
 use crate::db::Db;
 use crate::runs::broker::BrokerHandle;
+use crate::engines::{Engine, EngineLease};
 use crate::runs::sidecar::{
-    apply_claude_config_dir, apply_mcp_tool_timeout, augment_command_path,
-    detach_sidecar_process_group, drain_sidecar, kill_process_group, resolve_codex_sidecar,
+    apply_claude_config_dir, apply_mcp_tool_timeout, apply_node_env, augment_command_path,
+    detach_sidecar_process_group, drain_sidecar, kill_process_group, resolve_engine,
     resolve_sidecar, sdk_permission_mode,
 };
 use crate::runs::ssh_access::{self, SshAccessGuard};
@@ -189,9 +190,7 @@ pub(crate) async fn start_run_inner(
         .await
         .map_err(|e| e.to_string())?;
 
-    let mut claude_path = "claude".to_string();
-    let mut codex_path = "codex".to_string();
-    let mut node_path = "node".to_string();
+    // Debug builds only (see `resolve_sidecar`): a custom sidecar script.
     let mut sidecar_path = String::new();
     let mut codex_sidecar_path = String::new();
     let mut claude_model = String::new();
@@ -219,9 +218,6 @@ pub(crate) async fn start_run_inner(
                     default_engine = value;
                 }
             }
-            "claude_path" => claude_path = value,
-            "codex_path" => codex_path = value,
-            "node_path" => node_path = value,
             "sidecar_path" => sidecar_path = value,
             "codex_sidecar_path" => codex_sidecar_path = value,
             "claude_model" => claude_model = value,
@@ -370,10 +366,13 @@ pub(crate) async fn start_run_inner(
 
     if engine == "claude" {
         // ---- Claude: drive the Agent-SDK sidecar (keeps subscription auth) ----
-        let (node_bin, sidecar_script) = resolve_sidecar(&app, &node_path, &sidecar_path)?;
-        let mut cmd = Command::new(&node_bin);
-        cmd.current_dir(&run_cwd).arg(&sidecar_script);
-        augment_command_path(&mut cmd);
+        // Managed node + claude (spec: engine manager); a missing engine fails
+        // here with its `{ code, engine, message }`.
+        let launch = resolve_sidecar(&app, Engine::Claude, &sidecar_path)?;
+        let node_bin = launch.node_bin();
+        let engine_path = launch.engine.bin.to_string_lossy().into_owned();
+        let mut cmd = launch.command();
+        cmd.current_dir(&run_cwd);
         apply_mcp_tool_timeout(&mut cmd);
         // GĐ3: per-run credential broker + gh/glab shim. Prepends the shim dir to
         // PATH and sets DEVDY_BROKER_SOCK/DEVDY_PROJECT_ID. Fail-closed: no token
@@ -387,11 +386,6 @@ pub(crate) async fn start_run_inner(
             &run_cwd,
         )
         .await?;
-        // Honor a custom claude binary if the user configured one; default uses
-        // the SDK's bundled CLI (both read the same Keychain login).
-        if claude_path != "claude" && !claude_path.trim().is_empty() {
-            cmd.env("DEVDY_CLAUDE_PATH", &claude_path);
-        }
         let usage_capture_mode =
             claude_usage_capture_mode(db, claude_account.as_ref().map(|a| a.id.as_str())).await;
         cmd.env("DEVDY_USAGE_CAPTURE_MODE", usage_capture_mode);
@@ -451,8 +445,8 @@ pub(crate) async fn start_run_inner(
                 claude_account: claude_account.as_ref(),
                 run_cwd: &run_cwd,
                 node_bin: &node_bin,
-                sidecar_script: &sidecar_script,
-                engine_path: custom_engine_path(&claude_path, "claude"),
+                sidecar_script: &launch.script,
+                engine_path: &engine_path,
                 mcp: &mcp,
                 framing: extra_system_prompt.as_deref(),
                 account_context: account_context.as_deref(),
@@ -559,6 +553,7 @@ pub(crate) async fn start_run_inner(
         if let Some(key) = warm_key {
             crate::runs::warm::set_spawn_key(generation, key);
         }
+        crate::runs::warm::set_spawn_leases(generation, launch.leases());
         tokio::spawn(drain_sidecar(
             app,
             run_id,
@@ -584,10 +579,11 @@ pub(crate) async fn start_run_inner(
     // the stream renderer, and the permission modal all work unchanged. (Replaces
     // the old one-shot `codex exec` path, which had no streaming/approval/multi-turn.)
     let _ = &extra; // codex tuning is now via sandbox/approval env, not exec args
-    let (node_bin, sidecar_script) = resolve_codex_sidecar(&app, &node_path, &codex_sidecar_path)?;
-    let mut cmd = Command::new(&node_bin);
-    cmd.current_dir(&run_cwd).arg(&sidecar_script);
-    augment_command_path(&mut cmd);
+    let launch = resolve_sidecar(&app, Engine::Codex, &codex_sidecar_path)?;
+    let node_bin = launch.node_bin();
+    let engine_path = launch.engine.bin.to_string_lossy().into_owned();
+    let mut cmd = launch.command();
+    cmd.current_dir(&run_cwd);
     apply_mcp_tool_timeout(&mut cmd);
     let (broker_run, ssh_access) = wire_broker(
         &app,
@@ -598,9 +594,6 @@ pub(crate) async fn start_run_inner(
         &run_cwd,
     )
     .await?;
-    if codex_path != "codex" && !codex_path.trim().is_empty() {
-        cmd.env("DEVDY_CODEX_PATH", &codex_path);
-    }
     cmd.env("DEVDY_PERMISSION_MODE", &permission_mode);
     if let Some(m) = &model {
         cmd.env("DEVDY_CODEX_MODEL", m);
@@ -639,8 +632,8 @@ pub(crate) async fn start_run_inner(
             claude_account: None,
             run_cwd: &run_cwd,
             node_bin: &node_bin,
-            sidecar_script: &sidecar_script,
-            engine_path: custom_engine_path(&codex_path, "codex"),
+            sidecar_script: &launch.script,
+            engine_path: &engine_path,
             mcp: &codex_mcp,
             framing: extra_system_prompt.as_deref(),
             account_context: account_context.as_deref(),
@@ -741,6 +734,7 @@ pub(crate) async fn start_run_inner(
     if let Some(key) = warm_key {
         crate::runs::warm::set_spawn_key(generation, key);
     }
+    crate::runs::warm::set_spawn_leases(generation, launch.leases());
     tokio::spawn(drain_sidecar(
         app,
         run_id,
@@ -918,6 +912,7 @@ fn is_valid_permission_mode(mode: &str) -> bool {
 /// `resolve_sidecar_script`: explicit `DEVDY_SHIM_DIR` env → bundled
 /// `<resource_dir>/sidecar-proxy` → dev fallback `<crate>/../sidecar-proxy`.
 fn resolve_shim_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    #[cfg(debug_assertions)]
     if let Ok(p) = std::env::var("DEVDY_SHIM_DIR") {
         let p = PathBuf::from(p);
         if p.exists() {
@@ -937,8 +932,8 @@ fn resolve_shim_dir(app: &AppHandle) -> Result<PathBuf, String> {
     });
     if !dir.exists() {
         return Err(format!(
-            "shim dir not found at {}. Ensure the sidecar-proxy/ directory is \
-             present, or set DEVDY_SHIM_DIR.",
+            "shim dir not found at {}. The sidecar-proxy/ resources are missing \
+             from the app bundle; reinstall Devdy.",
             dir.display()
         ));
     }
@@ -948,6 +943,8 @@ fn resolve_shim_dir(app: &AppHandle) -> Result<PathBuf, String> {
 /// Prepend the shim dir to the command's PATH so brokered tools resolve to the
 /// Devdy shims first. Must be called AFTER `augment_command_path` so the shim
 /// dir ends up ABSOLUTELY first, ahead of the real binaries in the login PATH.
+/// `DEVDY_SHIM_BIN_DIR` names that exact entry, so the Codex sidecar puts the
+/// engine's own dirs right behind it (never ahead of a shim).
 fn prepend_shim_path(cmd: &mut Command, shim_dir: &Path) {
     // Read the PATH already set on the command (by augment_command_path); fall
     // back to the process PATH if it was somehow not set.
@@ -964,7 +961,11 @@ fn prepend_shim_path(cmd: &mut Command, shim_dir: &Path) {
         format!("{}:{}", shim_dir.display(), current)
     };
     cmd.env("PATH", joined);
+    cmd.env(SHIM_BIN_DIR_ENV, shim_dir.display().to_string());
 }
+
+/// Env var carrying the shim dir's exact `PATH` entry (see [`prepend_shim_path`]).
+const SHIM_BIN_DIR_ENV: &str = "DEVDY_SHIM_BIN_DIR";
 
 /// The MCP map for a run on `engine` ("claude" | "codex"): the project's
 /// enabled servers plus the built-ins — `devdy` and `google` unless switched off,
@@ -1161,16 +1162,6 @@ fn env_fingerprint(cmd: &Command) -> String {
     vars.join("\n")
 }
 
-/// A configured engine binary as the run uses it: "" for the default.
-fn custom_engine_path<'a>(configured: &'a str, default: &str) -> &'a str {
-    let p = configured.trim();
-    if p == default || p.is_empty() {
-        ""
-    } else {
-        configured
-    }
-}
-
 /// What a run's sidecar process is configured with, beyond its broker env: a
 /// follow-up reuses a warm process (see `runs::warm`) only when every one of
 /// these is unchanged. Built the same way on start and resume so the two compare.
@@ -1182,7 +1173,7 @@ struct WarmInputs<'a> {
     run_cwd: &'a str,
     node_bin: &'a str,
     sidecar_script: &'a Path,
-    /// The configured claude / codex binary ("" = bundled / on PATH).
+    /// The managed claude / codex binary (its path names the version).
     engine_path: &'a str,
     mcp: &'a serde_json::Value,
     /// Conductor framing / worker instruction.
@@ -1277,7 +1268,9 @@ pub(crate) async fn wire_backend_command(
     project_id: &str,
     call_id: &str,
     cwd: &str,
-) -> Result<BrokerRunGuard, String> {
+) -> Result<BackendCommandGuard, String> {
+    // The shims (git credential helper, hooks) run on the managed node.
+    let node = resolve_engine(Engine::Node)?;
     let sock_path = app
         .try_state::<BrokerHandle>()
         .ok_or_else(|| "credential broker not initialized".to_string())?
@@ -1304,7 +1297,15 @@ pub(crate) async fn wire_backend_command(
     wire_aws_config(app, db, cmd, project_id).await;
     wire_azure_config(app, cmd);
     wire_git_cli_config(app, cmd);
-    Ok(guard)
+    apply_node_env(cmd, &node);
+    Ok(BackendCommandGuard { _broker: guard, _node: node })
+}
+
+/// Held until a [`wire_backend_command`] command has finished: its broker
+/// registration and the node version its shims run on.
+pub(crate) struct BackendCommandGuard {
+    _broker: BrokerRunGuard,
+    _node: EngineLease,
 }
 
 /// Configure `git` for this run via `GIT_CONFIG_COUNT` +
@@ -5028,9 +5029,6 @@ pub(crate) async fn resume_run_with(
         .await
         .map_err(|e| e.to_string())?;
 
-    let mut claude_path = "claude".to_string();
-    let mut codex_path = "codex".to_string();
-    let mut node_path = "node".to_string();
     let mut sidecar_path = String::new();
     let mut codex_sidecar_path = String::new();
     let mut claude_model = String::new();
@@ -5040,9 +5038,6 @@ pub(crate) async fn resume_run_with(
         let key: String = row.get("key");
         let value: String = row.get("value");
         match key.as_str() {
-            "claude_path" => claude_path = value,
-            "codex_path" => codex_path = value,
-            "node_path" => node_path = value,
             "sidecar_path" => sidecar_path = value,
             "codex_sidecar_path" => codex_sidecar_path = value,
             "claude_model" => claude_model = value,
@@ -5147,11 +5142,16 @@ pub(crate) async fn resume_run_with(
     };
     let account_id = claude_account.as_ref().map(|a| a.id.clone());
 
-    let (node_bin, sidecar_script) = if engine == "codex" {
-        resolve_codex_sidecar(&app, &node_path, &codex_sidecar_path)?
+    // Managed node + engine. Resolved before the warm check: a warm process
+    // runs on the version it was spawned with, and the warm key (node / engine
+    // paths name the version) only matches while that is still the pinned one.
+    let launch = if engine == "codex" {
+        resolve_sidecar(&app, Engine::Codex, &codex_sidecar_path)?
     } else {
-        resolve_sidecar(&app, &node_path, &sidecar_path)?
+        resolve_sidecar(&app, Engine::Claude, &sidecar_path)?
     };
+    let node_bin = launch.node_bin();
+    let engine_path = launch.engine.bin.to_string_lossy().into_owned();
 
     // The process config, resolved once for both the warm check and the spawn.
     // Re-inject the project's MCP servers on resume: a resumed run spawns a
@@ -5191,12 +5191,8 @@ pub(crate) async fn resume_run_with(
             claude_account: claude_account.as_ref(),
             run_cwd: &run_cwd,
             node_bin: &node_bin,
-            sidecar_script: &sidecar_script,
-            engine_path: if engine == "codex" {
-                custom_engine_path(&codex_path, "codex")
-            } else {
-                custom_engine_path(&claude_path, "claude")
-            },
+            sidecar_script: &launch.script,
+            engine_path: &engine_path,
             mcp: &run_mcp,
             framing: framing.as_deref(),
             account_context: account_context.as_deref(),
@@ -5267,13 +5263,12 @@ pub(crate) async fn resume_run_with(
     }
     crate::runs::warm::release(&run_id);
 
-    let mut cmd = Command::new(&node_bin);
-    cmd.current_dir(&run_cwd).arg(&sidecar_script);
+    let mut cmd = launch.command();
+    cmd.current_dir(&run_cwd);
     if transcript_available {
         // The sidecar resumes this session/thread on its first prompt.
         cmd.env("DEVDY_RESUME_SESSION", &session_id);
     }
-    augment_command_path(&mut cmd);
     apply_mcp_tool_timeout(&mut cmd);
     // Wire the broker + shims for both Claude and Codex resumes so resumed
     // sessions get the same per-project credential treatment as fresh runs.
@@ -5289,9 +5284,6 @@ pub(crate) async fn resume_run_with(
     let broker_run: Option<BrokerRunGuard> = Some(broker);
     if engine == "codex" {
         cmd.env("DEVDY_PERMISSION_MODE", &permission_mode);
-        if codex_path != "codex" && !codex_path.trim().is_empty() {
-            cmd.env("DEVDY_CODEX_PATH", &codex_path);
-        }
         if let Some(m) = &model {
             cmd.env("DEVDY_CODEX_MODEL", m);
         }
@@ -5319,9 +5311,6 @@ pub(crate) async fn resume_run_with(
             "DEVDY_PERMISSION_MODE",
             sdk_permission_mode(&permission_mode),
         );
-        if claude_path != "claude" && !claude_path.trim().is_empty() {
-            cmd.env("DEVDY_CLAUDE_PATH", &claude_path);
-        }
         cmd.env("DEVDY_USAGE_CAPTURE_MODE", usage_capture_mode);
         cmd.env("DEVDY_USAGE_POLL_MS", "60000");
         cmd.env("DEVDY_PARTIAL_MESSAGES", "1");
@@ -5444,6 +5433,7 @@ pub(crate) async fn resume_run_with(
     if let Some(key) = warm_key {
         crate::runs::warm::set_spawn_key(generation, key);
     }
+    crate::runs::warm::set_spawn_leases(generation, launch.leases());
     tokio::spawn(drain_sidecar(
         app,
         run_id.clone(),
@@ -6619,11 +6609,7 @@ mod warm_key_tests {
     }
 
     #[test]
-    fn engine_paths_and_env_fingerprints_compare_as_used() {
-        assert_eq!(custom_engine_path("claude", "claude"), "");
-        assert_eq!(custom_engine_path("  ", "claude"), "");
-        assert_eq!(custom_engine_path("/opt/claude", "claude"), "/opt/claude");
-
+    fn env_fingerprints_compare_as_used() {
         let mut a = Command::new("x");
         a.env("B", "2").env("A", "1").env_remove("GH_TOKEN");
         let mut b = Command::new("y");
@@ -6632,6 +6618,28 @@ mod warm_key_tests {
         assert_eq!(env_fingerprint(&a), "A=1\nB=2\nGH_TOKEN");
         b.env("B", "3");
         assert_ne!(env_fingerprint(&a), env_fingerprint(&b));
+    }
+}
+
+#[cfg(test)]
+mod shim_path_tests {
+    use super::{prepend_shim_path, SHIM_BIN_DIR_ENV};
+    use std::path::Path;
+
+    #[test]
+    fn shim_dir_leads_path_and_is_named_exactly() {
+        let mut cmd = tokio::process::Command::new("true");
+        cmd.env("PATH", "/usr/bin:/bin");
+        prepend_shim_path(&mut cmd, Path::new("/Apps/Devdy.app/sidecar-proxy"));
+        let env = |k: &str| {
+            cmd.as_std()
+                .get_envs()
+                .find(|(n, _)| *n == std::ffi::OsStr::new(k))
+                .and_then(|(_, v)| v)
+                .map(|v| v.to_string_lossy().into_owned())
+        };
+        assert_eq!(env("PATH").as_deref(), Some("/Apps/Devdy.app/sidecar-proxy:/usr/bin:/bin"));
+        assert_eq!(env(SHIM_BIN_DIR_ENV).as_deref(), Some("/Apps/Devdy.app/sidecar-proxy"));
     }
 }
 

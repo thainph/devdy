@@ -15,8 +15,17 @@
 //! Released on: idle timeout ([`IDLE_TIMEOUT`]), eviction past [`MAX_WARM`]
 //! (oldest first), a config mismatch on resume, cancel / delete of the run, an
 //! account or MCP change ([`release_all`]), and app quit ([`kill_all`]).
+//!
+//! Engine leases: a process keeps the engine versions it runs on
+//! (`crate::engines::EngineLease`) pinned against GC until it has really
+//! exited. The spawner hands them over with [`set_spawn_leases`]; the drain
+//! takes them ([`take_spawn_leases`]) and holds them for the whole process
+//! life, across warm turns, dropping them only after `child.wait()` (or the
+//! kill) — releasing or evicting a parked entry only signals the drain. The
+//! pool entry holds a clone too ([`ParkInfo::leases`]).
 
 use super::RunHandles;
+use crate::engines::EngineLease;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{LazyLock, Mutex as StdMutex};
 use std::time::{Duration, Instant};
@@ -88,6 +97,23 @@ pub fn take_spawn_key(generation: u64) -> Option<WarmKey> {
     lock(&SPAWN_KEYS).remove(&generation)
 }
 
+/// The engine leases each spawn runs on, by generation, until its drain takes
+/// them. Set right before the spawn (never for a borrowed warm process: no
+/// drain would take them).
+static SPAWN_LEASES: LazyLock<StdMutex<HashMap<u64, Vec<EngineLease>>>> =
+    LazyLock::new(|| StdMutex::new(HashMap::new()));
+
+pub fn set_spawn_leases(generation: u64, leases: Vec<EngineLease>) {
+    if !leases.is_empty() {
+        lock(&SPAWN_LEASES).insert(generation, leases);
+    }
+}
+
+/// Taken once by the drain, which holds them until its process is gone.
+pub fn take_spawn_leases(generation: u64) -> Vec<EngineLease> {
+    lock(&SPAWN_LEASES).remove(&generation).unwrap_or_default()
+}
+
 // ---- the pool ---------------------------------------------------------------
 
 /// Sent to a parked drain.
@@ -113,6 +139,10 @@ pub struct ParkInfo {
     pub session_id: Option<String>,
     pub pgid: Option<u32>,
     pub ctl: mpsc::UnboundedSender<Ctl>,
+    /// Engine versions the parked process runs on. A clone of what its drain
+    /// holds: the drain's copy is the one that outlives a release, until the
+    /// process has exited.
+    pub leases: Vec<EngineLease>,
 }
 
 struct Parked {
@@ -199,6 +229,25 @@ pub fn release(run_id: &str) -> bool {
     let found = removed.is_some();
     release_entries(removed.into_iter().collect());
     found
+}
+
+/// Release the warm processes running on the engine version in `version_dir`
+/// (it is about to be uninstalled). Returns how many were released; their
+/// leases go once their drains see the processes exit.
+pub fn release_using(version_dir: &std::path::Path) -> usize {
+    let removed: Vec<Parked> = {
+        let mut pool = lock(&POOL);
+        let ids: Vec<String> = pool
+            .entries
+            .iter()
+            .filter(|(_, p)| p.info.leases.iter().any(|l| l.root == version_dir))
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.iter().filter_map(|id| pool.entries.remove(id)).collect()
+    };
+    let n = removed.len();
+    release_entries(removed);
+    n
 }
 
 /// Release every warm process (an account or MCP config changed).
@@ -404,7 +453,7 @@ mod tests {
 
     fn info(k: WarmKey) -> (ParkInfo, mpsc::UnboundedReceiver<Ctl>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let info = ParkInfo { key: k, session_id: Some("s".into()), pgid: None, ctl: tx };
+        let info = ParkInfo { key: k, session_id: Some("s".into()), pgid: None, ctl: tx, leases: Vec::new() };
         (info, rx)
     }
 
@@ -582,6 +631,79 @@ mod tests {
         assert_eq!(lent.handles.generation, 1);
         lent.go.send(Some(42)).unwrap();
         assert_eq!(drain.await.unwrap(), Some(42));
+    }
+
+    #[test]
+    fn spawn_leases_are_taken_once() {
+        set_spawn_leases(u64::MAX - 9, Vec::new());
+        assert!(take_spawn_leases(u64::MAX - 9).is_empty(), "nothing stored for no leases");
+        let lease = crate::engines::EngineLease::from_spec(
+            crate::engines::Engine::Node,
+            crate::engines::manifest::spec(crate::engines::Engine::Node),
+            std::path::PathBuf::from("/x"),
+            None,
+        );
+        set_spawn_leases(u64::MAX - 8, vec![lease]);
+        assert_eq!(take_spawn_leases(u64::MAX - 8).len(), 1);
+        assert!(take_spawn_leases(u64::MAX - 8).is_empty());
+    }
+
+    /// A released parked process keeps its leases until the drain lets go of
+    /// them, which it does only after the process exited.
+    #[tokio::test]
+    async fn release_keeps_the_lease_until_the_drain_drops_it() {
+        let root = std::env::temp_dir().join(format!("devdy-warm-lease-{}", uuid::Uuid::new_v4()));
+        let spec = crate::engines::manifest::spec(crate::engines::Engine::Node);
+        let dir = crate::engines::version_dir_in(&root, crate::engines::Engine::Node, &spec.version);
+        let bin = dir.join(spec.bin_rel());
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, "").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let lease = crate::engines::resolve_in(&root, crate::engines::Engine::Node).unwrap();
+
+        // The drain's side: holds `drain_leases`, parks a clone.
+        let drain_leases = vec![lease];
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let info = ParkInfo {
+            key: key("m"),
+            session_id: Some("s".into()),
+            pgid: None,
+            ctl: tx,
+            leases: drain_leases.clone(),
+        };
+        park("warm-test-lease", info);
+        assert!(release("warm-test-lease"));
+        assert!(matches!(rx.try_recv(), Ok(Ctl::Release(_))));
+        assert!(crate::engines::lease::is_leased(&dir), "still pinned: the process may not have exited");
+        let mut child = tokio::process::Command::new("true").spawn().unwrap();
+        child.wait().await.unwrap();
+        drop(drain_leases);
+        assert!(!crate::engines::lease::is_leased(&dir));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn release_using_lets_go_only_of_entries_on_that_version() {
+        let lease_at = |root: &str| {
+            crate::engines::EngineLease::from_spec(
+                crate::engines::Engine::Codex,
+                crate::engines::manifest::spec(crate::engines::Engine::Codex),
+                std::path::PathBuf::from(root),
+                None,
+            )
+        };
+        let (mut on, mut on_rx) = info(key("m"));
+        on.leases = vec![lease_at("/engines/codex/9.9.9-test")];
+        let (mut off, mut off_rx) = info(key("m"));
+        off.leases = vec![lease_at("/engines/codex/1.0.0-test")];
+        park("warm-test-using-on", on);
+        park("warm-test-using-off", off);
+        assert_eq!(release_using(std::path::Path::new("/engines/codex/9.9.9-test")), 1);
+        assert!(matches!(on_rx.try_recv(), Ok(Ctl::Release(_))));
+        assert!(!is_warm("warm-test-using-on"));
+        assert!(off_rx.try_recv().is_err() && is_warm("warm-test-using-off"));
+        release("warm-test-using-off");
     }
 
     #[test]

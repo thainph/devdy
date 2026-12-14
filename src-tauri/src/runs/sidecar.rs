@@ -14,9 +14,12 @@
 //!     `_devdy_stderr` / `_devdy_error` → surfaced on `run:output:<run_id>`.
 //!     `_devdy_ready` / `_devdy_done` / `_devdy_closed` → lifecycle, swallowed.
 //!
-//! Auth: the SDK uses its bundled CLI, which reads the same macOS Keychain login
-//! as `claude` — so runs bill against the user's subscription, no API key.
+//! Engines: the sidecar runs on Devdy's managed node and drives the managed
+//! `claude` / `codex` binary (`engines::resolve`, see [`SidecarLaunch`]), never a
+//! CLI or node installed on the machine. Auth: that CLI reads the same macOS
+//! Keychain login as `claude` — so runs bill against the subscription, no API key.
 
+use crate::engines::{self, Engine, EngineError, EngineLease};
 use crate::runs::liveness::{
     Action as LivenessAction, Liveness, SIDECAR_EXIT_GRACE, WATCHDOG_TICK,
 };
@@ -76,17 +79,191 @@ pub fn sdk_permission_mode(mode: &str) -> &'static str {
     }
 }
 
-/// Resolve the Node binary and the sidecar entry script.
+/// A sidecar launch: the managed `node` that runs it, the managed engine it
+/// drives (`claude` / `codex`), and its entry script. Both leases must stay
+/// alive for as long as the spawned process runs (see `runs::warm::set_spawn_leases`).
+#[derive(Clone)]
+pub struct SidecarLaunch {
+    pub node: EngineLease,
+    pub engine: EngineLease,
+    pub script: PathBuf,
+}
+
+impl SidecarLaunch {
+    /// Absolute path of the managed node, as a string (MCP `command`, warm key).
+    pub fn node_bin(&self) -> String {
+        self.node.bin.to_string_lossy().into_owned()
+    }
+
+    /// Both leases, for the drain to hold until the process is gone.
+    pub fn leases(&self) -> Vec<EngineLease> {
+        vec![self.node.clone(), self.engine.clone()]
+    }
+
+    /// `node <script>` with the user's PATH (never node's dir), `DEVDY_NODE_BIN`
+    /// and the engine binary env set.
+    pub fn command(&self) -> tokio::process::Command {
+        self.command_with_login_path(probe_shell_env().as_deref())
+    }
+
+    fn command_with_login_path(&self, login: Option<&str>) -> tokio::process::Command {
+        let mut cmd = tokio::process::Command::new(&self.node.bin);
+        cmd.arg(&self.script);
+        apply_login_path(&mut cmd, login);
+        apply_node_env(&mut cmd, &self.node);
+        apply_engine_env(&mut cmd, &self.engine);
+        inherit_lease_fds(&mut cmd, &[&self.node, &self.engine]);
+        cmd
+    }
+}
+
+/// A failed engine resolve as the `String` error commands return: the
+/// serialized `{ code, engine, message }`, so the desktop UI, Remote Control and
+/// the Conductor can key on `code`.
+pub fn engine_error(e: EngineError) -> String {
+    serde_json::to_string(&e).unwrap_or_else(|_| e.to_string())
+}
+
+/// The `{ code, engine, message }` carried by a command error built by
+/// [`engine_error`], if it is one.
+pub fn parse_engine_error(err: &str) -> Option<Value> {
+    let v: Value = serde_json::from_str(err).ok()?;
+    let code = v.get("code")?.as_str()?;
+    (code.starts_with("engine_") && v.get("message").is_some()).then_some(v)
+}
+
+/// [`engines::resolve`] with the error as [`engine_error`].
+pub fn resolve_engine(engine: Engine) -> Result<EngineLease, String> {
+    engines::resolve(engine).map_err(engine_error)
+}
+
+/// Every process started on the managed node gets its absolute path: the
+/// `sidecar-proxy` shims (`#!/bin/sh` wrappers) exec it. Node's own dir is never
+/// put on PATH, so `node` / `npm` in the agent's shell stay the user's.
+pub fn apply_node_env(cmd: &mut tokio::process::Command, node: &EngineLease) {
+    cmd.env("DEVDY_NODE_BIN", &node.bin);
+}
+
+/// Env var listing the lease descriptors a spawned process inherited
+/// (comma-separated fd numbers), see [`inherit_lease_fds`].
+pub const LEASE_FDS_ENV: &str = "DEVDY_ENGINE_LEASE_FDS";
+
+/// Let the process `cmd` spawns hold `leases` too: each lease's `flock`
+/// descriptor is duplicated (the copy shares the lock) and kept open across the
+/// `exec`, and the numbers go in [`LEASE_FDS_ENV`] so a sidecar can hand them
+/// on to the engine it starts (libuv's spawn closes every other descriptor).
+/// The lock then lasts until the last holder exits, so the version stays
+/// leased against another build's GC / uninstall even if the app is killed
+/// while the tree still runs (`engines::lease` module doc). The copies are
+/// owned by `cmd` (closed with it); leases without a lock fd are skipped.
+pub fn inherit_lease_fds(cmd: &mut tokio::process::Command, leases: &[&EngineLease]) {
+    #[cfg(unix)]
+    {
+        use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
+        let fds: Vec<OwnedFd> = leases
+            .iter()
+            .filter_map(|l| l.lock_fd())
+            .filter_map(|fd| {
+                // SAFETY: the lease is alive for this call, so `fd` is open.
+                let fd = unsafe { BorrowedFd::borrow_raw(fd) };
+                fd.try_clone_to_owned()
+                    .inspect_err(|e| tracing::warn!(error = %e, "engine lease fd not duplicated"))
+                    .ok()
+            })
+            .collect();
+        if fds.is_empty() {
+            return;
+        }
+        let list = fds.iter().map(|f| f.as_raw_fd().to_string()).collect::<Vec<_>>().join(",");
+        cmd.env(LEASE_FDS_ENV, list);
+        // SAFETY: only `fcntl` runs in the child between fork and exec, which is
+        // async-signal-safe; the copies stay open as long as `cmd` holds them.
+        unsafe {
+            cmd.pre_exec(move || {
+                for fd in &fds {
+                    if libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, 0) == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (cmd, leases);
+    }
+}
+
+/// Point a sidecar at its managed engine binary: `DEVDY_CLAUDE_PATH` (auto
+/// updater off — the version is pinned by the app) or `DEVDY_CODEX_PATH` plus
+/// `DEVDY_CODEX_EXTRA_PATH` (the dirs, e.g. `rg`, the Codex sidecar prepends to
+/// the `codex app-server` PATH).
+pub fn apply_engine_env(cmd: &mut tokio::process::Command, engine: &EngineLease) {
+    match engine.engine {
+        Engine::Claude => {
+            cmd.env("DEVDY_CLAUDE_PATH", &engine.bin);
+            cmd.env("DISABLE_AUTOUPDATER", "1");
+        }
+        Engine::Codex => {
+            cmd.env("DEVDY_CODEX_PATH", &engine.bin);
+            if let Some(extra) = join_paths(&engine.extra_path) {
+                cmd.env("DEVDY_CODEX_EXTRA_PATH", extra);
+            }
+        }
+        Engine::Node => {}
+    }
+}
+
+/// Prepend a lease's `extra_path` to a command that runs the engine binary
+/// directly (e.g. `codex debug models`).
+pub fn prepend_extra_path(cmd: &mut tokio::process::Command, engine: &EngineLease) {
+    let Some(extra) = join_paths(&engine.extra_path) else {
+        return;
+    };
+    let current = command_path(cmd);
+    let joined = if current.is_empty() { extra } else { format!("{extra}:{current}") };
+    cmd.env("PATH", joined);
+}
+
+fn join_paths(dirs: &[PathBuf]) -> Option<String> {
+    (!dirs.is_empty()).then(|| {
+        dirs.iter()
+            .map(|d| d.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(":")
+    })
+}
+
+/// The PATH set on `cmd`, else the process PATH.
+fn command_path(cmd: &tokio::process::Command) -> String {
+    cmd.as_std()
+        .get_envs()
+        .find(|(k, _)| *k == std::ffi::OsStr::new("PATH"))
+        .and_then(|(_, v)| v)
+        .map(|v| v.to_string_lossy().into_owned())
+        .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default())
+}
+
+/// Resolve the managed node + `engine` and the matching sidecar entry script
+/// (`sidecar/index.mjs` for claude, `sidecar-codex/index.mjs` for codex).
 ///
-/// Resolution order for the script: explicit `sidecar_override` setting →
-/// `DEVDY_SIDECAR_PATH` env → bundled `<resource_dir>/sidecar/index.mjs` →
-/// dev fallback `<crate>/../sidecar/index.mjs`.
+/// Script order: debug builds only — the `sidecar_override` setting, then
+/// `DEVDY_SIDECAR_PATH` / `DEVDY_CODEX_SIDECAR_PATH`; then the bundled
+/// `<resource_dir>/<dir>/index.mjs`; then the dev fallback `<crate>/../<dir>`.
 pub fn resolve_sidecar(
     app: &AppHandle,
-    node_path: &str,
+    engine: Engine,
     sidecar_override: &str,
-) -> Result<(String, PathBuf), String> {
-    resolve_sidecar_script(app, node_path, sidecar_override, "DEVDY_SIDECAR_PATH", "sidecar", "Claude")
+) -> Result<SidecarLaunch, String> {
+    let (env_var, rel_dir, label) = match engine {
+        Engine::Codex => ("DEVDY_CODEX_SIDECAR_PATH", "sidecar-codex", "Codex"),
+        _ => ("DEVDY_SIDECAR_PATH", "sidecar", "Claude"),
+    };
+    let script = resolve_sidecar_script(app, sidecar_override, env_var, rel_dir, label)?;
+    let node = resolve_engine(Engine::Node)?;
+    let engine = resolve_engine(engine)?;
+    Ok(SidecarLaunch { node, engine, script })
 }
 
 /// Best-effort path to the built-in `devdy` MCP server script
@@ -95,6 +272,7 @@ pub fn resolve_sidecar(
 /// errors: the caller skips injecting the built-in server when the file is
 /// absent, so a missing script degrades gracefully instead of failing a run.
 pub fn resolve_mcp_sidecar_script(app: &AppHandle) -> PathBuf {
+    #[cfg(debug_assertions)]
     if let Ok(p) = std::env::var("DEVDY_MCP_SIDECAR_PATH") {
         return PathBuf::from(p);
     }
@@ -118,6 +296,7 @@ pub fn resolve_mcp_sidecar_script(app: &AppHandle) -> PathBuf {
 /// → dev fallback); never errors — callers skip injection when the file is
 /// absent.
 pub fn resolve_mcp_script(app: &AppHandle, filename: &str) -> PathBuf {
+    #[cfg(debug_assertions)]
     if let Ok(dir) = std::env::var("DEVDY_MCP_SIDECAR_DIR") {
         return PathBuf::from(dir).join(filename);
     }
@@ -146,36 +325,27 @@ pub fn resolve_db_path(app: &AppHandle) -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("data.db"))
 }
 
-/// Resolve the Node binary and the Codex sidecar entry script
-/// (`sidecar-codex/index.mjs`). Mirrors `resolve_sidecar`.
-pub fn resolve_codex_sidecar(
-    app: &AppHandle,
-    node_path: &str,
-    sidecar_override: &str,
-) -> Result<(String, PathBuf), String> {
-    resolve_sidecar_script(
-        app,
-        node_path,
-        sidecar_override,
-        "DEVDY_CODEX_SIDECAR_PATH",
-        "sidecar-codex",
-        "Codex",
-    )
+/// A custom sidecar script (setting or env) is a developer tool: a release
+/// build must not run an arbitrary file on the managed node.
+fn sidecar_script_override(setting: &str, env_var: &str) -> Option<PathBuf> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let setting = setting.trim();
+    if !setting.is_empty() {
+        return Some(PathBuf::from(setting));
+    }
+    std::env::var(env_var).ok().filter(|p| !p.is_empty()).map(PathBuf::from)
 }
 
 fn resolve_sidecar_script(
     app: &AppHandle,
-    node_path: &str,
     sidecar_override: &str,
     env_var: &str,
     rel_dir: &str,
     label: &str,
-) -> Result<(String, PathBuf), String> {
-    let script = if !sidecar_override.trim().is_empty() {
-        PathBuf::from(sidecar_override.trim())
-    } else if let Ok(p) = std::env::var(env_var) {
-        PathBuf::from(p)
-    } else {
+) -> Result<PathBuf, String> {
+    let script = sidecar_script_override(sidecar_override, env_var).unwrap_or_else(|| {
         let bundled = app
             .path()
             .resource_dir()
@@ -188,41 +358,33 @@ fn resolve_sidecar_script(
                 .join(rel_dir)
                 .join("index.mjs")
         })
-    };
+    });
 
     if !script.exists() {
         return Err(format!(
-            "{label} sidecar not found at {}. Ensure the {rel_dir}/ directory is \
-             present, or set the matching path setting / {env_var} env.",
+            "{label} sidecar not found at {}. Ensure the {rel_dir}/ directory is present.",
             script.display()
         ));
     }
-
-    let node = resolve_node_bin(node_path);
-    Ok((node, script))
+    Ok(script)
 }
 
 use std::sync::OnceLock;
 
-type ShellEnv = (Option<String>, Option<String>);
+type ShellEnv = Option<String>;
 
-/// `(node_execpath, shell_PATH)` recovered from the user's login shell, cached.
+/// The user's login-shell `PATH`, recovered once and cached.
 ///
 /// GUI-launched apps (and some IDE-spawned dev servers) inherit a minimal PATH
-/// that lacks Homebrew/nvm/fnm/volta, so `node`/`claude`/`codex` can't be found.
-/// We probe the login shell once. Crucially, `node` is often a *lazy shell
-/// function* (nvm/fnm) rather than a binary on PATH, so we resolve it by
-/// actually running `node` and asking for `process.execPath` — that works no
-/// matter how the version manager exposes it.
+/// that lacks Homebrew/nvm/fnm/volta, so the agent's tools (`git`, `npm`, a
+/// user's MCP `npx` server…) can't be found. Only the PATH is taken: Devdy's own
+/// processes run on the managed node (`engines::resolve`), never the user's.
 static SHELL_ENV: OnceLock<ShellEnv> = OnceLock::new();
-/// When the probe last failed (or timed out), and whether a retry is under way.
-/// Only a success is cached: a cold-boot shell can be slow once, and caching
-/// that would leave nvm users without `node` until a restart.
 static SHELL_PROBE_STATE: std::sync::Mutex<ShellProbeState> =
     std::sync::Mutex::new(ShellProbeState { failed_at: None, retrying: false });
 /// Serializes probes, so concurrent callers share one shell.
 static SHELL_PROBE_RUN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-static NO_SHELL_ENV: ShellEnv = (None, None);
+static NO_SHELL_ENV: ShellEnv = None;
 
 struct ShellProbeState {
     failed_at: Option<std::time::Instant>,
@@ -241,7 +403,7 @@ impl Drop for RetryDone {
 /// The login-shell environment. The first probe is waited for (startup's
 /// `prewarm_shell_env` usually has it done by then), and so is a due retry
 /// after a failure — by the one caller that triggers it, so that start still
-/// gets `node` once the shell answers. Callers meanwhile, and until the retry
+/// gets the PATH once the shell answers. Callers meanwhile, and until the retry
 /// is due, go without it at once: a broken shell costs one caller per
 /// `SHELL_PROBE_RETRY` the timeout, never every caller. Waiting never stalls a
 /// tokio worker (see `off_async_worker`).
@@ -289,10 +451,8 @@ fn run_shell_probe_once(seen_failure: Option<std::time::Instant>) -> &'static Sh
     }
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
     // -l (login) + -i (interactive) so profile AND rc files (nvm/fnm shims)
-    // are sourced. Markers bracket the values so rc-file noise is ignored.
-    let script = "printf '__DEVDY_NODE__:'; \
-         node -e 'process.stdout.write(process.execPath)' 2>/dev/null; \
-         printf '\\n__DEVDY_PATH__:%s\\n' \"$PATH\"";
+    // are sourced. The marker brackets the value so rc-file noise is ignored.
+    let script = "printf '\\n__DEVDY_PATH__:%s\\n' \"$PATH\"";
     let Some(s) = run_shell_probe(&shell, script, SHELL_PROBE_TIMEOUT) else {
         SHELL_PROBE_STATE.lock().unwrap_or_else(|p| p.into_inner()).failed_at =
             Some(std::time::Instant::now());
@@ -303,7 +463,7 @@ fn run_shell_probe_once(seen_failure: Option<std::time::Instant>) -> &'static Sh
         let line = s[idx..].lines().next().unwrap_or("").trim();
         (!line.is_empty()).then(|| line.to_string())
     };
-    SHELL_ENV.get_or_init(|| (extract("__DEVDY_NODE__:"), extract("__DEVDY_PATH__:")))
+    SHELL_ENV.get_or_init(|| extract("__DEVDY_PATH__:"))
 }
 
 /// How long the login-shell probe may take. An rc file that prompts or hangs
@@ -374,56 +534,24 @@ pub fn prewarm_shell_env() {
     });
 }
 
-/// Resolve an absolute `node` binary. Honors an explicit configured path; else
-/// asks the login shell to run node and report its own path; else falls back to
-/// common install locations, then bare `node`.
-pub fn resolve_node_bin(node_path: &str) -> String {
-    let p = node_path.trim();
-    if !p.is_empty() && p != "node" {
-        return p.to_string();
-    }
-
-    if let Some(node) = probe_shell_env().0.as_deref() {
-        if std::path::Path::new(node).is_file() {
-            return node.to_string();
-        }
-    }
-
-    for c in ["/opt/homebrew/bin/node", "/usr/local/bin/node"] {
-        if std::path::Path::new(c).is_file() {
-            return c.to_string();
-        }
-    }
-
-    "node".to_string()
+/// Merge the recovered login-shell PATH into a spawned command's environment,
+/// so the tools the agent runs can be found even from a GUI launch. Node's dir
+/// is deliberately not added (spec: engine manager §6.2): Devdy's processes use
+/// the managed node by absolute path, the agent's `node` stays the user's.
+pub fn augment_command_path(cmd: &mut tokio::process::Command) {
+    apply_login_path(cmd, probe_shell_env().as_deref());
 }
 
-/// Merge the recovered login-shell PATH (plus the resolved node's own directory)
-/// into a spawned command's environment, so the sidecar — and the `claude` /
-/// `codex` CLIs it shells out to, which have `#!/usr/bin/env node` shebangs —
-/// can all be found even from a GUI launch.
-pub fn augment_command_path(cmd: &mut tokio::process::Command) {
-    let (node, login) = probe_shell_env();
+fn apply_login_path(cmd: &mut tokio::process::Command, login: Option<&str>) {
     let current = std::env::var("PATH").unwrap_or_default();
+    if let Some(path) = merged_path(login, &current) {
+        cmd.env("PATH", path);
+    }
+}
 
-    let mut parts: Vec<&str> = Vec::new();
-    // node's own dir first, so its shebang-based CLIs resolve `node`.
-    let node_dir = node
-        .as_deref()
-        .and_then(|n| std::path::Path::new(n).parent())
-        .map(|p| p.to_string_lossy().into_owned());
-    if let Some(d) = node_dir.as_deref() {
-        parts.push(d);
-    }
-    if let Some(l) = login.as_deref() {
-        parts.push(l);
-    }
-    if !current.is_empty() {
-        parts.push(&current);
-    }
-    if !parts.is_empty() {
-        cmd.env("PATH", parts.join(":"));
-    }
+fn merged_path(login: Option<&str>, current: &str) -> Option<String> {
+    let parts: Vec<&str> = login.into_iter().chain([current]).filter(|p| !p.is_empty()).collect();
+    (!parts.is_empty()).then(|| parts.join(":"))
 }
 
 /// Put the spawned sidecar in its own process group (Unix) so the whole tree —
@@ -467,6 +595,112 @@ pub fn kill_process_group(pid: u32) -> bool {
         let _ = pid;
         false
     }
+}
+
+/// Let a finished turn's handles go, before the drain releases `leases`. When
+/// the sidecar has not exited yet (stdout closed but it lingers), its whole
+/// process group is killed first: dropping the handles alone kills only node.
+/// When it has exited (a crash, say) but its group lives on, the processes in
+/// the group that run a leased engine version (`claude`, `codex`, its `rg`,
+/// MCP servers on the managed node) are killed and waited for: a crashed
+/// sidecar leaves them running, and they must not outlive their leases. Other
+/// members (a dev server a tool started) are left alone, as the background
+/// process view expects.
+async fn drop_turn_handles(
+    kept: Option<crate::runs::RunHandles>,
+    exited: bool,
+    leases: &[EngineLease],
+) {
+    if let Some(pgid) = kept.as_ref().and_then(|h| h.pgid) {
+        if !exited {
+            kill_process_group(pgid);
+        } else if process_group_alive(pgid) {
+            let roots: Vec<PathBuf> = leases
+                .iter()
+                .filter(|l| l.is_guarded())
+                .map(|l| l.root.canonicalize().unwrap_or_else(|_| l.root.clone()))
+                .collect();
+            let killed = kill_group_members_under(pgid, &roots);
+            wait_pids_gone(&killed, std::time::Duration::from_secs(2)).await;
+        }
+    }
+    drop(kept);
+}
+
+/// SIGKILL the members of process group `pgid` whose executable lies under one
+/// of `roots`. Returns the pids signalled.
+fn kill_group_members_under(pgid: u32, roots: &[PathBuf]) -> Vec<u32> {
+    if roots.is_empty() {
+        return Vec::new();
+    }
+    let mut killed = Vec::new();
+    for pid in process_group_pids(pgid) {
+        let Some(exe) = pid_executable(pid) else { continue };
+        if roots.iter().any(|r| exe.starts_with(r)) {
+            // SAFETY: plain signal delivery to a pid we just listed.
+            if unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) } == 0 {
+                killed.push(pid);
+            }
+        }
+    }
+    killed
+}
+
+/// Wait (bounded) until none of `pids` exists any more.
+async fn wait_pids_gone(pids: &[u32], limit: std::time::Duration) {
+    let deadline = tokio::time::Instant::now() + limit;
+    while pids.iter().any(|p| engines::lease::pid_alive(*p)) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// Pids of the members of process group `pgid` (macOS `proc_listpids`).
+#[cfg(target_os = "macos")]
+fn process_group_pids(pgid: u32) -> Vec<u32> {
+    const PROC_PGRP_ONLY: u32 = 2;
+    const PID: usize = std::mem::size_of::<libc::pid_t>();
+    // SAFETY: a null buffer only asks for the size needed.
+    let bytes = unsafe { libc::proc_listpids(PROC_PGRP_ONLY, pgid, std::ptr::null_mut(), 0) };
+    if bytes <= 0 {
+        return Vec::new();
+    }
+    // Room for members that appear between the two calls.
+    let mut buf = vec![0 as libc::pid_t; bytes as usize / PID + 32];
+    // SAFETY: `buf` is valid for `buf.len() * PID` bytes.
+    let bytes = unsafe {
+        libc::proc_listpids(
+            PROC_PGRP_ONLY,
+            pgid,
+            buf.as_mut_ptr().cast(),
+            (buf.len() * PID) as libc::c_int,
+        )
+    };
+    buf.truncate(bytes.max(0) as usize / PID);
+    buf.into_iter().filter(|p| *p > 0).map(|p| p as u32).collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn process_group_pids(_pgid: u32) -> Vec<u32> {
+    Vec::new()
+}
+
+/// Absolute path of `pid`'s executable (macOS `proc_pidpath`).
+#[cfg(target_os = "macos")]
+fn pid_executable(pid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: `buf` is valid for its length.
+    let n = unsafe { libc::proc_pidpath(pid as libc::c_int, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if n <= 0 {
+        return None;
+    }
+    buf.truncate(n as usize);
+    Some(PathBuf::from(std::ffi::OsString::from_vec(buf)))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn pid_executable(_pid: u32) -> Option<PathBuf> {
+    None
 }
 
 /// Drain the sidecar's stdout/stderr until EOF, bridging events to the frontend
@@ -956,6 +1190,9 @@ pub async fn drain_sidecar(
     // Warm sidecars (see `runs::warm`): the config this process was spawned
     // with. None (translation and other drains): never kept warm.
     let warm_key = crate::runs::warm::take_spawn_key(generation);
+    // Engine versions this process runs on: held until the drain returns,
+    // i.e. after the process exited (or was killed) — across warm turns too.
+    let engine_leases = crate::runs::warm::take_spawn_leases(generation);
     // The sidecar declared (or proved) its heartbeat: carried into warm turns,
     // whose `_devdy_ready` came long before.
     let mut heartbeat_declared = false;
@@ -1851,12 +2088,13 @@ pub async fn drain_sidecar(
                         session_id: session_id_arc.lock().await.clone(),
                         pgid: handles.pgid,
                         ctl: ctl_tx,
+                        leases: engine_leases.clone(),
                     },
                 );
                 Some((handles, token, warm_ctl_rx))
             }
             (kept, _) => {
-                drop(kept);
+                drop_turn_handles(kept, exit_status.is_some(), &engine_leases).await;
                 None
             }
         };
@@ -3783,6 +4021,133 @@ mod turn_end_tests {
         assert!(!drain_should_close_stdin(0, true, /* turn_active */ true));
     }
 
+    // A turn whose sidecar has not exited when its handles go: the whole group
+    // dies, not just the sidecar, before the drain lets go of the leases.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unfinished_turn_handles_take_the_process_group_down() {
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg("-c").arg("sleep 30 & wait");
+        detach_process_group(&mut cmd);
+        let child = cmd.kill_on_drop(true).spawn().unwrap();
+        let pgid = child.id().unwrap();
+        let handles = crate::runs::RunHandles {
+            generation: crate::runs::next_generation(),
+            pgid: Some(pgid),
+            child,
+            stdin: None,
+            session_id: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+            log_buf: std::sync::Arc::new(tokio::sync::Mutex::new(String::new())),
+            broker_run: None,
+            ssh_access: None,
+            proc: None,
+            ctl: None,
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(process_group_alive(pgid));
+        drop_turn_handles(Some(handles), false, &[]).await;
+        let mut gone = false;
+        for _ in 0..50 {
+            if !process_group_alive(pgid) {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(gone, "the grandchild `sleep` was killed too");
+    }
+
+    // The spawned process inherits a copy of each lease's lock fd (named in
+    // DEVDY_ENGINE_LEASE_FDS): the same open file, so the same `flock`.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn spawned_processes_inherit_the_lease_lock_fds() {
+        use crate::engines::{lease, manifest, version_dir_in};
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let root = std::env::temp_dir().join(format!("devdy-lease-fds-{}", uuid::Uuid::new_v4()));
+        let mut spec = manifest::spec(Engine::Codex).clone();
+        spec.version = "9.9.8".into();
+        let dir = version_dir_in(&root, Engine::Codex, &spec.version);
+        let bin = dir.join(spec.bin_rel());
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let held = lease::resolve_spec_in(&root, Engine::Codex, &spec).unwrap();
+        let unguarded = fake_lease(Engine::Node, "/e/node", &[]);
+
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg("-c")
+            .arg(format!("for f in $(echo ${LEASE_FDS_ENV} | tr , ' '); do stat -L -f %i /dev/fd/$f; done"))
+            .stdout(std::process::Stdio::piped());
+        inherit_lease_fds(&mut cmd, &[&held, &unguarded]);
+        let out = cmd.output().await.unwrap();
+        let inodes: Vec<u64> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| l.trim().parse().unwrap())
+            .collect();
+        let file = std::fs::read_dir(dir.join(crate::engines::LEASES_DIR))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(inodes, vec![std::fs::metadata(&file).unwrap().ino()], "one fd: the guarded lease's");
+        drop(held);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    // A sidecar that crashed while its group lives on: the leased engine
+    // process in the group is killed (and gone) before the leases go; another
+    // member (a background tool process) is left running.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn exited_sidecar_takes_its_engine_processes_down_but_not_the_rest() {
+        use crate::engines::{lease, manifest, version_dir_in};
+        let root = std::env::temp_dir().join(format!("devdy-turn-engine-{}", uuid::Uuid::new_v4()));
+        let mut spec = manifest::spec(Engine::Codex).clone();
+        spec.version = "9.9.9".into();
+        let bin = version_dir_in(&root, Engine::Codex, &spec.version).join(spec.bin_rel());
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        // A real executable living in the version dir stands in for `codex`.
+        std::fs::copy("/bin/sleep", &bin).unwrap();
+        let lease = lease::resolve_spec_in(&root, Engine::Codex, &spec).unwrap();
+
+        let pids_file = root.join("pids");
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg("-c").arg(format!(
+            "'{}' 30 & e=$!; sleep 30 & echo \"$e $!\" > '{}'; exit 3",
+            bin.display(),
+            pids_file.display()
+        ));
+        detach_process_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let pgid = child.id().unwrap();
+        assert!(!child.wait().await.unwrap().success(), "the sidecar \"crashed\"");
+        let pids = std::fs::read_to_string(&pids_file).unwrap();
+        let (engine_pid, other_pid) = pids.trim().split_once(' ').unwrap();
+        let (engine_pid, other_pid): (u32, u32) = (engine_pid.parse().unwrap(), other_pid.parse().unwrap());
+        assert!(process_group_alive(pgid));
+
+        let handles = crate::runs::RunHandles {
+            generation: crate::runs::next_generation(),
+            pgid: Some(pgid),
+            child,
+            stdin: None,
+            session_id: std::sync::Arc::new(tokio::sync::Mutex::new(None)),
+            log_buf: std::sync::Arc::new(tokio::sync::Mutex::new(String::new())),
+            broker_run: None,
+            ssh_access: None,
+            proc: None,
+            ctl: None,
+        };
+        drop_turn_handles(Some(handles), true, std::slice::from_ref(&lease)).await;
+        assert!(!lease::pid_alive(engine_pid), "the engine process is gone before the leases go");
+        assert!(lease::pid_alive(other_pid), "a non-engine member is left running");
+        kill_process_group(pgid);
+        drop(lease);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     // Regression: the sidecar exits (and is reaped, so `child.id()` is None) while
     // a descendant that inherited its stdout/stderr keeps the pipes open. The
     // drain must reach teardown anyway — bounded reads, then a detach notice
@@ -3929,6 +4294,132 @@ mod turn_end_tests {
         assert!(shell_probe_complete(b"a\n__DEVDY_PATH__:/p\n"));
         assert!(!shell_probe_complete(b"__DEVDY_PATH__:/p"));
         assert!(!shell_probe_complete(b"__DEVDY_NODE__:/n\n"));
+    }
+
+    fn fake_lease(engine: Engine, root: &str, extra: &[&str]) -> EngineLease {
+        let spec = crate::engines::manifest().get(engine);
+        let mut lease = EngineLease::from_spec(engine, spec, PathBuf::from(root), None);
+        lease.extra_path = extra.iter().map(PathBuf::from).collect();
+        lease
+    }
+
+    fn env_of(cmd: &tokio::process::Command, key: &str) -> Option<String> {
+        cmd.as_std()
+            .get_envs()
+            .find(|(k, _)| *k == std::ffi::OsStr::new(key))
+            .and_then(|(_, v)| v)
+            .map(|v| v.to_string_lossy().into_owned())
+    }
+
+    #[test]
+    fn a_claude_sidecar_runs_on_the_managed_engines_without_node_on_path() {
+        let launch = SidecarLaunch {
+            node: fake_lease(Engine::Node, "/e/node/26.15.0", &[]),
+            engine: fake_lease(Engine::Claude, "/e/claude/2.1.346", &[]),
+            script: PathBuf::from("/app/sidecar/index.mjs"),
+        };
+        let cmd = launch.command_with_login_path(Some("/opt/homebrew/bin:/usr/bin"));
+        assert_eq!(cmd.as_std().get_program(), launch.node.bin.as_os_str());
+        assert!(launch.node.bin.starts_with("/e/node/26.15.0"));
+        assert_eq!(
+            cmd.as_std().get_args().collect::<Vec<_>>(),
+            vec![std::ffi::OsStr::new("/app/sidecar/index.mjs")]
+        );
+        assert_eq!(env_of(&cmd, "DEVDY_NODE_BIN"), Some(launch.node_bin()));
+        assert_eq!(env_of(&cmd, "DISABLE_AUTOUPDATER").as_deref(), Some("1"));
+        assert_eq!(
+            env_of(&cmd, "DEVDY_CLAUDE_PATH"),
+            Some(launch.engine.bin.to_string_lossy().into_owned())
+        );
+        assert_eq!(env_of(&cmd, "DEVDY_CODEX_PATH"), None);
+        let path = env_of(&cmd, "PATH").unwrap();
+        assert!(path.starts_with("/opt/homebrew/bin:/usr/bin"), "{path}");
+        let node_dir = launch.node.bin.parent().unwrap().to_string_lossy().into_owned();
+        assert!(!path.split(':').any(|d| d == node_dir || d.starts_with("/e/")), "{path}");
+        assert_eq!(launch.leases().len(), 2);
+    }
+
+    #[test]
+    fn a_codex_sidecar_gets_its_binary_and_extra_path() {
+        let launch = SidecarLaunch {
+            node: fake_lease(Engine::Node, "/e/node/26.15.0", &[]),
+            engine: fake_lease(Engine::Codex, "/e/codex/0.177.4", &["/e/codex/0.177.4/codex-path", "/x"]),
+            script: PathBuf::from("/app/sidecar-codex/index.mjs"),
+        };
+        let cmd = launch.command_with_login_path(None);
+        assert_eq!(env_of(&cmd, "DEVDY_NODE_BIN"), Some(launch.node_bin()));
+        assert_eq!(
+            env_of(&cmd, "DEVDY_CODEX_PATH"),
+            Some(launch.engine.bin.to_string_lossy().into_owned())
+        );
+        assert_eq!(
+            env_of(&cmd, "DEVDY_CODEX_EXTRA_PATH").as_deref(),
+            Some("/e/codex/0.177.4/codex-path:/x")
+        );
+        assert_eq!(env_of(&cmd, "DEVDY_CLAUDE_PATH"), None);
+        // `rg` goes to the codex process (sidecar-codex), not the sidecar's PATH.
+        assert!(!env_of(&cmd, "PATH").unwrap_or_default().contains("/e/codex"));
+
+        let mut direct = tokio::process::Command::new(&launch.engine.bin);
+        direct.env("PATH", "/usr/bin");
+        prepend_extra_path(&mut direct, &launch.engine);
+        assert_eq!(
+            env_of(&direct, "PATH").as_deref(),
+            Some("/e/codex/0.177.4/codex-path:/x:/usr/bin")
+        );
+    }
+
+    #[test]
+    fn login_path_merges_without_empty_parts() {
+        assert_eq!(merged_path(Some("/a:/b"), "/usr/bin").as_deref(), Some("/a:/b:/usr/bin"));
+        assert_eq!(merged_path(None, "/usr/bin").as_deref(), Some("/usr/bin"));
+        assert_eq!(merged_path(Some(""), ""), None);
+    }
+
+    #[test]
+    fn a_failed_resolve_is_a_coded_error() {
+        let root = std::env::temp_dir().join(format!("devdy-u4-{}", uuid::Uuid::new_v4()));
+        let err = engines::resolve_in(&root, Engine::Claude).map_err(engine_error).unwrap_err();
+        let v = parse_engine_error(&err).expect("structured");
+        assert_eq!(v["code"], "engine_missing");
+        assert_eq!(v["engine"], "claude");
+        assert!(v["message"].as_str().unwrap().contains("not installed"));
+        assert!(parse_engine_error("Run is already active").is_none());
+        assert!(parse_engine_error(r#"{"code":"x","message":"m"}"#).is_none());
+    }
+
+    /// Against the real store (`~/.devdy/engines`, pinned versions installed):
+    /// `cargo test real_managed_engines -- --ignored`.
+    #[tokio::test]
+    #[ignore]
+    async fn real_managed_engines_resolve_and_run() {
+        for (engine, arg, want) in [
+            (Engine::Node, "--version", "v"),
+            (Engine::Claude, "--version", "(Claude Code)"),
+            (Engine::Codex, "--version", "codex-cli"),
+        ] {
+            let lease = resolve_engine(engine).unwrap_or_else(|e| panic!("{e}"));
+            assert!(lease.is_guarded(), "{engine}: a real lease");
+            let mut cmd = tokio::process::Command::new(&lease.bin);
+            cmd.arg(arg).env("DISABLE_AUTOUPDATER", "1");
+            prepend_extra_path(&mut cmd, &lease);
+            let out = cmd.output().await.unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && text.contains(want), "{engine}: {text}");
+            assert!(text.contains(&lease.version), "{engine}: {text} vs {}", lease.version);
+            eprintln!("{engine} {} → {}", lease.bin.display(), text.trim());
+        }
+    }
+
+    #[test]
+    fn sidecar_script_override_is_debug_only() {
+        let got = sidecar_script_override(" /tmp/s.mjs ", "DEVDY_U4_UNSET_ENV");
+        if cfg!(debug_assertions) {
+            assert_eq!(got, Some(PathBuf::from("/tmp/s.mjs")));
+        } else {
+            assert_eq!(got, None);
+        }
+        assert_eq!(sidecar_script_override("", "DEVDY_U4_UNSET_ENV"), None);
     }
 
     #[test]

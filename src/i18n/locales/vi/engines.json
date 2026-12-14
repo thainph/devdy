@@ -1,0 +1,117 @@
+{
+  "setup": {
+    "title": "Chuẩn bị engine cho Devdy",
+    "intro": "Devdy dùng bản claude, codex và node riêng, đúng phiên bản đã kiểm thử. Bản bạn tự cài trên máy không bị ảnh hưởng.",
+    "step1": "Cài engine",
+    "step2": "Đăng nhập Claude",
+    "skipBtn": "Để sau",
+    "continueBtn": "Tiếp tục",
+    "engines": {
+      "claude": {
+        "name": "Claude Code",
+        "required": "Bắt buộc",
+        "desc": "Bắt buộc · khoảng {size} tải về"
+      },
+      "node": {
+        "name": "Node.js",
+        "required": "Bắt buộc",
+        "desc": "Bắt buộc · chạy các tiến trình nền của Devdy"
+      },
+      "codex": {
+        "name": "Codex",
+        "required": "Tuỳ chọn",
+        "desc": "Tuỳ chọn · chỉ cần khi chạy session bằng engine Codex · khoảng {size}"
+      }
+    },
+    "login": {
+      "title": "Đăng nhập Claude",
+      "intro": "Devdy chạy trên gói Claude bạn đang dùng. Không cần API key.",
+      "accountLabel": "Tên tài khoản trong Devdy",
+      "accountDefault": "Cá nhân",
+      "infoHint": "Trình duyệt sẽ mở trang đăng nhập claude.ai. Đăng nhập xong, quay lại Devdy là dùng được. Sau này có thể thêm tài khoản khác trong Settings › Tài khoản Claude.",
+      "loginBtn": "Đăng nhập bằng claude.ai"
+    }
+  },
+  "settings": {
+    "title": "Engines",
+    "recheck": "Kiểm tra lại",
+    "openDir": "Mở thư mục",
+    "note": "Phiên bản engine đi theo phiên bản Devdy. Bản cũ chỉ bị xoá khi không còn session nào dùng.",
+    "table": {
+      "engine": "Engine",
+      "version": "Phiên bản",
+      "status": "Trạng thái"
+    },
+    "actions": {
+      "install": "Cài (~{size})",
+      "reinstall": "Cài lại",
+      "cancel": "Huỷ",
+      "uninstall": "Gỡ cài đặt"
+    },
+    "required": "Bắt buộc",
+    "optional": "Tuỳ chọn",
+    "disk": {
+      "title": "Dung lượng",
+      "path": "trong {path}",
+      "legend": {
+        "current": "Đang dùng · {size}",
+        "node": "Node · {size}",
+        "old": "Bản cũ · {size}"
+      },
+      "cleanBtn": "Dọn bản cũ ({size})",
+      "noOldVersions": "Không có bản cũ để dọn",
+      "gcNote": "Session hoạt động trong 24h qua sẽ không bị xoá."
+    }
+  },
+  "state": {
+    "checking": "Đang kiểm tra…",
+    "ok": "Sẵn sàng",
+    "missing": "Chưa cài",
+    "outdated": "Cũ hơn",
+    "installing": "Đang cài",
+    "broken": "Lỗi",
+    "error": "Lỗi",
+    "updating": "Đang cập nhật"
+  },
+  "banner": {
+    "updating": {
+      "title": "Đang cập nhật {engine} lên {version}",
+      "desc": "Devdy vừa được cập nhật. Gửi tin nhắn được ngay khi tải xong.",
+      "descWithSecs": "Devdy vừa được cập nhật. Gửi tin nhắn được ngay khi tải xong (còn khoảng {secs} giây)."
+    },
+    "missing": {
+      "title": "Chưa cài {engine}",
+      "desc": "Session này chạy bằng {engine}. Cài {engine} để tiếp tục.",
+      "installBtn": "Cài {engine}"
+    },
+    "error": {
+      "title": "Không cài được {engine}",
+      "desc": "Không tải được engine. Kiểm tra kết nối mạng rồi thử lại.",
+      "retryBtn": "Thử lại",
+      "openEnginesBtn": "Mở Engines"
+    },
+    "unsupported": {
+      "title": "Chỉ hỗ trợ Mac dùng chip Apple (M1 trở lên)",
+      "desc": "Máy này dùng chip Intel nên không cài được engine."
+    }
+  },
+  "toast": {
+    "updatingDesc": "{engine} {version} · {percent}%",
+    "installFailed": "Không cài được {engine}",
+    "updatedBackground": "{engine} đã cập nhật lên {version}"
+  },
+  "tooltip": {
+    "needsEngine": "Cần cài Claude Code trước khi chạy session. Mở Settings › Engines để cài.",
+    "needsCodex": "Cần cài Codex trước khi chạy session bằng engine Codex. Mở Settings › Engines để cài."
+  },
+  "remote": {
+    "inUse": "{size} đang dùng",
+    "old": "{size} cũ",
+    "desktopOnly": "Cài, cài lại và dọn bản cũ chỉ làm được trong ứng dụng Devdy trên máy tính."
+  },
+  "errors": {
+    "engine_in_use": "Phiên bản engine này đang được một phiên đang chạy sử dụng. Hãy dừng các phiên đó rồi thử lại.",
+    "engine_installing": "Engine này đang được cài đặt hoặc dọn dẹp. Hãy thử lại khi việc đó xong.",
+    "generic": "Thao tác với engine không thành công. Hãy thử lại."
+  }
+}

@@ -25,7 +25,7 @@
 
 import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
+import { fstatSync, mkdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -80,7 +80,44 @@ process.stdout.on('error', (err) => {
 // that collision (P0: remote Deny had no effect after the first turn).
 const PROC_NONCE = randomUUID().slice(0, 8)
 
-const CODEX_BIN = process.env.DEVDY_CODEX_PATH || 'codex'
+// The managed codex binary Devdy resolved for this run (never one on PATH).
+const CODEX_BIN = process.env.DEVDY_CODEX_PATH
+if (!CODEX_BIN) {
+  writeSync(1, JSON.stringify({
+    type: '_devdy_error',
+    error: 'DEVDY_CODEX_PATH is not set: Devdy must pass the managed codex binary',
+  }) + '\n')
+  process.exit(1)
+}
+// Dirs of the managed codex install (e.g. its `rg`) put on the app-server's
+// PATH right behind Devdy's credential shim dir, named exactly by Rust in
+// DEVDY_SHIM_BIN_DIR, so codex finds its own tools but a same-named binary
+// there can never shadow a shim. Without that entry on PATH they go last:
+// codex still finds them, and they shadow nothing.
+const CODEX_EXTRA_PATH = process.env.DEVDY_CODEX_EXTRA_PATH || ''
+const placeExtraPath = (path, extra, shimDir) => {
+  if (!extra) return path
+  const parts = path ? path.split(':') : []
+  const shim = shimDir ? parts.indexOf(shimDir) : -1
+  parts.splice(shim >= 0 ? shim + 1 : parts.length, 0, extra)
+  return parts.join(':')
+}
+// Engine lease descriptors Devdy let us inherit (`runs::sidecar::inherit_lease_fds`):
+// each holds a shared `flock` that keeps our node / codex version from being
+// uninstalled or collected. Handed on to the app-server (as its fds 3, 4, …)
+// so the versions stay leased as long as codex runs, even if Devdy and this
+// sidecar are gone. The numbers mean nothing to codex: the variable is dropped.
+const LEASE_FDS = (process.env.DEVDY_ENGINE_LEASE_FDS || '')
+  .split(',')
+  .filter((s) => /^\d+$/.test(s))
+  .map(Number)
+  .filter((fd) => { try { fstatSync(fd); return fd > 2 } catch { return false } })
+const codexEnv = (env) => {
+  const out = { ...env, PATH: placeExtraPath(env.PATH || '', CODEX_EXTRA_PATH, process.env.DEVDY_SHIM_BIN_DIR || '') }
+  if (!out.PATH) delete out.PATH
+  delete out.DEVDY_ENGINE_LEASE_FDS
+  return out
+}
 const RESUME_THREAD = process.env.DEVDY_RESUME_SESSION || null
 const PERMISSION_MODE = process.env.DEVDY_PERMISSION_MODE || 'default'
 const MODEL = process.env.DEVDY_CODEX_MODEL || null
@@ -475,7 +512,7 @@ ensureKeychainRules(mcpConfig.env || process.env)
 // (`aws: NoCredentials`). A non-login shell keeps the PATH Rust handed us.
 const SHELL_ARGS = ['-c', 'allow_login_shell=false']
 
-const codex = spawn(CODEX_BIN, [...mcpConfig.args, ...SHELL_ARGS, 'app-server'], { cwd: CWD, stdio: ['pipe', 'pipe', 'pipe'], env: mcpConfig.env })
+const codex = spawn(CODEX_BIN, [...mcpConfig.args, ...SHELL_ARGS, 'app-server'], { cwd: CWD, stdio: ['pipe', 'pipe', 'pipe', ...LEASE_FDS], env: codexEnv(mcpConfig.env) })
 // A write after codex died fails with EPIPE; its 'exit' handler reports that.
 codex.stdin.on('error', () => {})
 let codexExited = false
@@ -1081,13 +1118,13 @@ async function bringUp() {
     // No developerInstructions here: Codex ignores them on resume (framing for a
     // resumed thread arrives via SEED_FRAMING instead).
     const result = rpcResult(
-      await request('thread/resume', { threadId: RESUME_THREAD }),
+      await request('thread/resume', { threadId: RESUME_THREAD, approvalPolicy, approvalsReviewer: 'user' }),
       'thread/resume',
     )
     threadId = result?.thread?.id || RESUME_THREAD
     modelName = result?.model || null
   } else {
-    const startParams = { cwd: CWD, approvalPolicy, sandbox }
+    const startParams = { cwd: CWD, approvalPolicy, sandbox, approvalsReviewer: 'user' }
     if (MODEL) startParams.model = MODEL
     if (DEVELOPER_INSTRUCTIONS) startParams.developerInstructions = DEVELOPER_INSTRUCTIONS
     const result = rpcResult(await request('thread/start', startParams), 'thread/start')
@@ -1169,11 +1206,11 @@ async function startTurn(text, images) {
     }
   }
   if (!input.length) input.push({ type: 'text', text: '', text_elements: [] })
-  // Re-apply the permission policy on EVERY turn (it overrides "for this turn
-  // and subsequent turns"). This is essential for RESUMED threads: `thread/resume`
-  // does NOT accept a policy, so a resumed session would otherwise keep whatever
-  // policy it was first created with — the P0 where a remote `Deny` failed to
-  // block because the resumed run silently stayed on `on-request`.
+  // Re-apply the permission policy on EVERY turn (belt-and-suspenders: even though
+  // thread/resume now accepts approvalPolicy and approvalsReviewer, applying them
+  // here on every turn ensures a resumed thread can't silently retain a looser
+  // policy from before the session was paused — the P0 where a remote `Deny`
+  // failed to block because the resumed run stayed on `on-request`).
   const { approvalPolicy, sandbox } = policyFor(PERMISSION_MODE)
   // Surface a rejected turn/start (e.g. bad input shape) instead of hanging: the
   // turn outcome otherwise arrives only via the turn/completed notification.
@@ -1182,6 +1219,7 @@ async function startTurn(text, images) {
     input,
     approvalPolicy,
     sandboxPolicy: sandboxPolicyObject(sandbox),
+    approvalsReviewer: 'user',
   })
   if (res?.error) {
     turnActive = false

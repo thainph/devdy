@@ -238,7 +238,12 @@
       "generic": "Host từ chối thay đổi: {reason}",
       "load_timeout": "Host không phản hồi — hãy thử tải lại.",
       "desktop_only": "Chỉ đổi được trong ứng dụng Devdy trên máy tính.",
-      "upload_quota": "Dung lượng tải lên của dự án này trên máy host đã đầy (200 MB, giữ 7 ngày). Hãy thử lại sau hoặc xoá bớt tệp trên máy host."
+      "upload_quota": "Dung lượng tải lên của dự án này trên máy host đã đầy (200 MB, giữ 7 ngày). Hãy thử lại sau hoặc xoá bớt tệp trên máy host.",
+      "engine_missing": "Chưa cài engine — mở Devdy trên máy tính để cài.",
+      "engine_broken": "Engine bị lỗi — mở Devdy trên máy tính để cài lại.",
+      "engine_installing": "Engine đang được cài — thử lại sau giây lát.",
+      "engine_outdated": "Engine đang cập nhật — thử lại sau giây lát.",
+      "engine_unsupported_platform": "Quản lý engine chỉ hỗ trợ trên Mac dùng chip Apple Silicon."
     },
     "loadFailed": "Không tải được.",
     "retry": "Thử lại",

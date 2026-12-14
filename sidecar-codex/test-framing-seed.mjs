@@ -49,14 +49,20 @@ const turnTexts = (rpc) => rpc.filter((r) => r.method === 'turn/start').map((r) 
 
 const a = await runSidecar('start', { DEVDY_CODEX_DEVELOPER_INSTRUCTIONS: 'FRAMING-A' }, ['hello'])
 const aStart = a.rpc.find((r) => r.method === 'thread/start')
+const aTurn = a.rpc.find((r) => r.method === 'turn/start')
 const startOk = aStart?.params?.developerInstructions === 'FRAMING-A' &&
+  aStart?.params?.approvalsReviewer === 'user' &&
+  aTurn?.params?.approvalsReviewer === 'user' &&
   seeded(a.ctrl) === 1 && turnTexts(a.rpc)[0] === 'hello'
 
 const seed = '<session-framing>\nFRAMING-B\n</session-framing>'
 const b = await runSidecar('resume', { DEVDY_RESUME_SESSION: 'thr-old', DEVDY_CODEX_SEED_FRAMING: seed }, ['first', 'second'])
 const bResume = b.rpc.find((r) => r.method === 'thread/resume')
+const bTurn = b.rpc.find((r) => r.method === 'turn/start')
 const texts = turnTexts(b.rpc)
 const resumeOk = bResume && !('developerInstructions' in bResume.params) &&
+  bResume.params?.approvalsReviewer === 'user' &&
+  bTurn?.params?.approvalsReviewer === 'user' &&
   texts[0] === `${seed}\n\nfirst` && texts[1] === 'second' && seeded(b.ctrl) === 1
 
 const c = await runSidecar('plain', {}, ['plain'])

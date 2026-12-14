@@ -235,6 +235,7 @@ impl Envelope {
 /// Serialized as `{ "kind": "...", ... }`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum StreamPayload {
     /// Raw stream-json SDK message (`run:event`).
     Stream {
@@ -425,6 +426,12 @@ pub enum StreamPayload {
     /// ([`FEATURE_SETTINGS_MIRROR`]). Contains labels / counts only — no
     /// tokens, PATs or secrets of any kind.
     SettingsSnapshot(Box<crate::remote::settings_mirror::SettingsSnapshot>),
+    /// Engine state + disk usage ([`FEATURE_ENGINES_STATUS`]).
+    /// `path` is intentionally omitted — absolute paths never leave the Host.
+    EnginesStatus {
+        engines: Vec<EngineStatusWire>,
+        disk: Vec<EngineDiskWire>,
+    },
     /// The devices that receive this Host's notifications (Web Push), as the
     /// desktop's Devices list shows them — never an endpoint or its keys.
     Devices { devices: Vec<PushDeviceWire> },
@@ -1914,7 +1921,7 @@ pub const FEATURE_RUN_FETCH: &str = "run_fetch";
 /// Skills & Rules library, the MCP servers, the Dashboard's worker tree,
 /// a run's whole-session prompt index (with forward history pages) and
 /// Settings-driven runs (model pin only).
-pub const HOST_FEATURES: [&str; 48] = [
+pub const HOST_FEATURES: [&str; 49] = [
     "data",
     "inbox",
     "remember",
@@ -1963,6 +1970,7 @@ pub const HOST_FEATURES: [&str; 48] = [
     FEATURE_FILE_GIT_STATUS,
     FEATURE_FILE_OPS,
     FEATURE_SETTINGS_MIRROR,
+    FEATURE_ENGINES_STATUS,
 ];
 
 /// What this Host advertises when the Controller may switch the engine of a
@@ -1990,6 +1998,51 @@ pub const FEATURE_FILE_OPS: &str = "file_ops";
 /// `settings_set_engine_model`, `settings_set_default_claude_account`,
 /// `settings_set_claude_auto_balance`.
 pub const FEATURE_SETTINGS_MIRROR: &str = "settings_mirror";
+
+/// What this Host advertises when it serves `engines.status` (read-only):
+/// engine state + disk usage. Install / gc / uninstall remain desktop-only.
+pub const FEATURE_ENGINES_STATUS: &str = "engines_status";
+
+// ---- Wire types for engines.status -----------------------------------------
+
+/// One engine's state forwarded to the web — `path` intentionally absent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineStatusWire {
+    pub engine: String,
+    pub required_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_version: Option<String>,
+    pub state: crate::engines::EngineState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<crate::engines::InstallProgress>,
+    /// [`crate::engines::EngineError::code`] when state is `broken` or `error`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl From<crate::engines::EngineStatus> for EngineStatusWire {
+    fn from(s: crate::engines::EngineStatus) -> Self {
+        EngineStatusWire {
+            engine: s.engine.as_str().to_string(),
+            required_version: s.required_version,
+            installed_version: s.installed_version,
+            // `s.path` dropped — paths never leave the Host
+            state: s.state,
+            progress: s.progress,
+            error: s.error,
+        }
+    }
+}
+
+/// Per-engine disk usage for the web settings panel (inUse / old bytes only).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineDiskWire {
+    pub engine: String,
+    pub in_use_bytes: u64,
+    pub old_bytes: u64,
+}
 
 /// What this Host advertises (under the client's `data` flag) when it serves
 /// the Skills and Rules screens: the library of both kinds, a skill's extra
@@ -2654,9 +2707,36 @@ mod tests {
                 "pre_start_engine",
                 "file_git_status",
                 "file_ops",
-                "settings_mirror"
+                "settings_mirror",
+                "engines_status"
             ])
         );
+    }
+
+    #[test]
+    fn host_features_has_no_duplicates_and_includes_engines_status() {
+        let set: std::collections::HashSet<&str> = HOST_FEATURES.iter().copied().collect();
+        assert_eq!(set.len(), HOST_FEATURES.len(), "HOST_FEATURES has duplicates");
+        assert!(set.contains(FEATURE_ENGINES_STATUS), "engines_status must be advertised");
+    }
+
+    #[test]
+    fn engines_status_wire_drops_path() {
+        use crate::engines::{Engine, EngineState, EngineStatus};
+        let full = EngineStatus {
+            engine: Engine::Claude,
+            required_version: "2.0.0".into(),
+            installed_version: Some("2.0.0".into()),
+            path: Some(std::path::PathBuf::from("/Users/x/.devdy/engines/claude/2.0.0/claude")),
+            state: EngineState::Ok,
+            progress: None,
+            error: None,
+        };
+        let wire = EngineStatusWire::from(full);
+        let v = serde_json::to_value(&wire).unwrap();
+        assert!(v.get("path").is_none(), "path must not be forwarded to the web");
+        assert_eq!(v["engine"], "claude");
+        assert_eq!(v["state"], "ok");
     }
 
     #[test]

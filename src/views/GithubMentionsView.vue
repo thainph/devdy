@@ -32,6 +32,8 @@ import { useConductorStore } from '@/stores/conductor'
 import { useAppSettingsStore } from '@/stores/appSettings'
 import { useLiveRunsStore } from '@/stores/liveRuns'
 import { useGithubAccountsStore } from '@/stores/githubAccounts'
+import { useEnginesStore } from '@/stores/engines'
+import { blockReasonForEngine } from '@/lib/engines'
 import { ambiguousRepoNames, makeAccountTone } from '@/lib/prInboxFilters'
 import { resolvePermissionMode } from '@/lib/engineOptions'
 import { useFloatingWindow } from '@/composables/useFloatingWindow'
@@ -73,6 +75,12 @@ const conductorStore = useConductorStore()
 const appSettings = useAppSettingsStore()
 const live = useLiveRunsStore()
 const githubAccounts = useGithubAccountsStore()
+const engines = useEnginesStore()
+
+const reviewBlockReason = computed(() => {
+  const eng = appSettings.settings?.default_engine ?? 'claude'
+  return blockReasonForEngine(eng, engines)
+})
 
 const search = ref('')
 const collapsed = ref<Set<string>>(new Set())
@@ -194,6 +202,7 @@ async function check(item: MentionItem) {
   const status = checkStatus(item)
   if (status === 'running' || status === 'done') { openRun(item); return }
   if (status !== 'none' || item.number === null || !item.project_id || !item.repo_id) return
+  if (reviewBlockReason.value) { toast.error(t(reviewBlockReason.value)); return }
   if (store.busyKeys.has(item.key)) return
   const { project_id: projectId, repo_id: repoId, number } = item
   try {

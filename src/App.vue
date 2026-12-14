@@ -27,6 +27,8 @@ import type { PaletteMode } from '@/components/shell/palette'
 import RemoteIndicator from '@/components/RemoteIndicator.vue'
 import { ConfirmModal, PromptModal, ToastHost } from '@/components/ui'
 import SyncFreezeBanner from '@/components/deviceSync/SyncFreezeBanner.vue'
+import EngineSetupView from '@/views/EngineSetupView.vue'
+import { useEnginesStore } from '@/stores/engines'
 import { PR_INBOX_OPEN_WINDOW, PR_INBOX_WINDOW_OPEN_ROUTE, type PrInboxWindowOpenRoute } from '@/lib/prInboxWindow'
 import { CALENDAR_WINDOW_OPEN_ROUTE, type CalendarWindowOpenRoute } from '@/lib/calendarWindow'
 import { DELIVERY_RADAR_OPEN_ROUTE, type DeliveryRadarOpenRoute } from '@/lib/deliveryRadarWindow'
@@ -157,6 +159,7 @@ const QuitProcessesDialog = defineAsyncComponent(() => import('@/components/proc
 const route = useRoute()
 const router = useRouter()
 const projectsStore = useProjectsStore()
+const enginesStore = useEnginesStore()
 const mentionsStore = useGithubMentionsStore()
 const prInboxStore = usePrInboxStore()
 // Focus board for the sidebar badge (number of overdue todos).
@@ -1034,6 +1037,29 @@ onMounted(async () => {
     return
   }
   void focusStore.start()
+  // Initialize the Engine Manager: check status and subscribe to progress events.
+  enginesStore.init().catch(() => {})
+  // B.5b: Toast when a background engine auto-update completes or fails.
+  // Track which engines we've seen in the 'installing' state; when they leave
+  // that state we know an install just finished (user-triggered or background).
+  const _bgInstalling = new Set<string>()
+  watch(
+    () => enginesStore.statuses.map((s) => ({ engine: s.engine, state: s.state, version: s.installedVersion })),
+    (statuses) => {
+      for (const s of statuses) {
+        if (s.state === 'installing') {
+          _bgInstalling.add(s.engine)
+        } else if (_bgInstalling.has(s.engine)) {
+          _bgInstalling.delete(s.engine)
+          if (s.state === 'ok') {
+            toast.success(t('engines.toast.updatedBackground', { engine: s.engine, version: s.version ?? '' }))
+          } else if (s.state === 'error' || s.state === 'broken') {
+            toast.error(t('engines.toast.installFailed', { engine: s.engine }))
+          }
+        }
+      }
+    },
+  )
   // Sidebar badge: mentions waiting for an answer (the backend polls).
   void mentionsStore.watchCache()
   // Sidebar badge: PRs waiting for your review (the backend polls).
@@ -1327,6 +1353,10 @@ onMounted(async () => {
   </div>
 
   <div v-else class="app-shell flex flex-col h-screen bg-background text-foreground overflow-hidden">
+    <!-- Engine Setup overlay: shown when required engines are missing and the user
+         has not dismissed it yet for this session. -->
+    <EngineSetupView v-if="enginesStore.showSetup" />
+
     <!-- Unified title bar: brand + open-project tabs + global actions on ONE 44px
          row spanning the whole window, above both columns.
 

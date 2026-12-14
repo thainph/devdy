@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'; import { dirname, join } from 'node:path'
 import { mkdtempSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { execSync } from 'node:child_process'
+import { codexEnv } from '../scripts/engine-paths.mjs'
 const here = dirname(fileURLToPath(import.meta.url))
 const work = mkdtempSync(join(tmpdir(),'devdy-cxr-'))
 writeFileSync(join(work,'README.md'),'# scratch\n')
@@ -8,7 +9,7 @@ try{execSync('git init -q && git add -A && git -c user.email=t@t.co -c user.name
 
 function phase(env, prompt, onReadyThread){
   return new Promise((resolve)=>{
-    const ch=spawn('node',[join(here,'index.mjs')],{cwd:work,stdio:['pipe','pipe','pipe'],env:{...process.env,...env}})
+    const ch=spawn('node',[join(here,'index.mjs')],{cwd:work,stdio:['pipe','pipe','pipe'],env:{...codexEnv(),...process.env,...env}})
     let tid=null,txt='',buf=''
     ch.stdout.on('data',c=>{buf+=c;let n;while((n=buf.indexOf('\n'))>=0){const l=buf.slice(0,n).trim();buf=buf.slice(n+1);if(!l)continue;let m;try{m=JSON.parse(l)}catch{continue}
       if(m.type==='_devdy_permission_request')ch.stdin.write(JSON.stringify({type:'permission_response',requestId:m.requestId,decision:'allow'})+'\n')
