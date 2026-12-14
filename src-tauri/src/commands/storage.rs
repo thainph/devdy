@@ -162,10 +162,16 @@ pub async fn get_storage_stats(db: State<'_, Db>) -> Result<StorageStats, String
         claude_bytes += b;
         claude_files += c;
     }
-    let (codex_bytes, codex_files) = match home() {
+    // Codex: the global `~/.codex` store plus every managed account's own.
+    let (mut codex_bytes, mut codex_files) = match home() {
         Some(h) => scan(&h.join(".codex").join("sessions"), &is_jsonl),
         None => (0, 0),
     };
+    for home in crate::commands::codex_accounts::account_codex_homes(db.inner()).await {
+        let (b, c) = scan(&home.join("sessions"), &is_jsonl);
+        codex_bytes += b;
+        codex_files += c;
+    }
 
     let categories = vec![
         StorageCategory {
@@ -197,9 +203,10 @@ pub async fn get_storage_stats(db: State<'_, Db>) -> Result<StorageStats, String
         StorageCategory {
             id: CAT_CODEX.into(),
             label: "Codex CLI sessions".into(),
-            description: "Codex rollout session logs (~/.codex/sessions/**/*.jsonl). \
-                          Shared with the Codex CLI; a session's rollouts are \
-                          removed when it is deleted in History."
+            description: "Codex rollout session logs (~/.codex/sessions/**/*.jsonl, \
+                          plus every managed account). Shared with the Codex CLI; \
+                          a session's rollouts are removed when it is deleted in \
+                          History."
                 .into(),
             path: "~/.codex/sessions".into(),
             size_bytes: codex_bytes,

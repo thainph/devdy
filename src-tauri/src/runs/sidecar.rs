@@ -125,11 +125,12 @@ pub fn engine_error(e: EngineError) -> String {
 }
 
 /// The `{ code, engine, message }` carried by a command error built by
-/// [`engine_error`], if it is one.
+/// [`engine_error`], or the `{ code, message }` of a Codex account error
+/// (`codex_not_logged_in`, `codex_account_missing`…), if it is one.
 pub fn parse_engine_error(err: &str) -> Option<Value> {
     let v: Value = serde_json::from_str(err).ok()?;
     let code = v.get("code")?.as_str()?;
-    (code.starts_with("engine_") && v.get("message").is_some()).then_some(v)
+    ((code.starts_with("engine_") || code.starts_with("codex_")) && v.get("message").is_some()).then_some(v)
 }
 
 /// [`engines::resolve`] with the error as [`engine_error`].
@@ -1134,10 +1135,10 @@ pub async fn drain_sidecar(
     // Snapshot the run's project + engine once so usage rows are self-contained
     // (they survive deletion of the run/project). `engine` is already updated to
     // the effective engine before this task spawns.
-    let (project_id, project_name, engine, claude_account_id) = {
+    let (project_id, project_name, engine, claude_account_id, codex_account_id) = {
         use sqlx::Row;
         match sqlx::query(
-            "SELECT r.project_id, r.engine, r.claude_account_id, p.name AS project_name
+            "SELECT r.project_id, r.engine, r.claude_account_id, r.codex_account_id, p.name AS project_name
              FROM runs r JOIN projects p ON p.id = r.project_id
              WHERE r.id = ?",
         )
@@ -1150,15 +1151,17 @@ pub async fn drain_sidecar(
                 row.get::<String, _>("project_name"),
                 row.get::<String, _>("engine"),
                 row.get::<Option<String>, _>("claude_account_id"),
+                row.get::<Option<String>, _>("codex_account_id"),
             ),
-            Err(_) => (String::new(), String::new(), String::new(), None),
+            Err(_) => (String::new(), String::new(), String::new(), None, None),
         }
     };
+    // The account (of this run's engine) the process runs on.
+    let account_id = if engine == "codex" { codex_account_id } else { claude_account_id };
 
-    // Which per-account Claude snapshot key this run's live /usage writes to, so
+    // Which per-account snapshot key this run's live usage writes to, so
     // parallel runs on different accounts never overwrite each other's badge.
-    let plan_usage_key =
-        crate::commands::stats::claude_plan_usage_key(claude_account_id.as_deref());
+    let plan_usage_key = run_plan_usage_key(&engine, account_id.as_deref());
 
     // Most-recent model id seen on a `system.init` event; attached to usage rows.
     let mut last_model: Option<String> = None;
@@ -1685,6 +1688,12 @@ pub async fn drain_sidecar(
                                 (Some(v), "_devdy_stderr") | (Some(v), "_devdy_error") => {
                                     let text = v.get("text").or_else(|| v.get("error"))
                                         .and_then(|x| x.as_str()).unwrap_or("").to_string();
+                                    // A structured failure (`codex_not_logged_in`): the
+                                    // UI keys its banner on `code`.
+                                    let code = error_code(v);
+                                    if code.as_deref() == Some(crate::commands::codex_accounts::ERR_NOT_LOGGED_IN) {
+                                        codex_login_lost(&app, &db_pool, &run_id, account_id.as_deref()).await;
+                                    }
                                     append_log(&log_buf, &tagged_lines("[stderr]", &text)).await;
                                     if let Some(bus) = &remote_bus {
                                         bus.publish_stream(|| crate::remote::RemoteRunEvent::Output {
@@ -1693,9 +1702,12 @@ pub async fn drain_sidecar(
                                             is_stderr: true,
                                         });
                                     }
-                                    events.push_output(
-                                        serde_json::json!({ "run_id": run_id, "line": text, "is_stderr": true, "level": "error" }),
-                                    );
+                                    let mut payload =
+                                        serde_json::json!({ "run_id": run_id, "line": text, "is_stderr": true, "level": "error" });
+                                    if let Some(code) = code {
+                                        payload["code"] = Value::String(code);
+                                    }
+                                    events.push_output(payload);
                                 }
                                 // ---- control: structured /usage snapshot ------------
                                 // Real claude.ai plan rate-limit utilization + reset
@@ -1761,7 +1773,8 @@ pub async fn drain_sidecar(
                                         if let Some(cst) = app.try_state::<crate::conductor::ConductorState>() {
                                             cst.turn_started(&run_id);
                                         }
-                                        if persist_plan_init_rate_limits(&db_pool, &plan_usage_key, v).await {
+                                        // Claude-shaped plan windows (Codex reports via `_devdy_usage`).
+                                        if engine != "codex" && persist_plan_init_rate_limits(&db_pool, &plan_usage_key, v).await {
                                             let _ = app.emit(
                                                 "plan_usage_updated",
                                                 serde_json::json!({ "run_id": run_id }),
@@ -1769,7 +1782,8 @@ pub async fn drain_sidecar(
                                             crate::commands::claude_accounts::request_balance_eval(&app);
                                         }
                                     }
-                                    if v.get("type").and_then(|x| x.as_str()) == Some("rate_limit_event")
+                                    if engine != "codex"
+                                        && v.get("type").and_then(|x| x.as_str()) == Some("rate_limit_event")
                                         && persist_plan_rate_limit_event(&db_pool, &plan_usage_key, v).await
                                     {
                                         let _ = app.emit(
@@ -1891,7 +1905,7 @@ pub async fn drain_sidecar(
                                         // the UI to lock the composer so the next turn
                                         // (resume / follow-up) can't be started.
                                         if let Ok(status) =
-                                            crate::commands::stats::budget_status_for(&db_pool, &engine, claude_account_id.as_deref()).await
+                                            crate::commands::stats::budget_status_for(&db_pool, &engine, account_id.as_deref()).await
                                         {
                                             if status.is_over {
                                                 // Announced below, after the result.
@@ -2283,11 +2297,12 @@ async fn persist_usage_snapshot(
         return;
     };
     // Codex sidecar tags its snapshot `provider:"codex"` and carries
-    // `rate_limits` directly; route it to the separate Codex plan-usage state.
+    // `rate_limits` directly; route it to the Codex plan-usage state of the
+    // run's account (`plan_usage_key` is the Codex key for a Codex run).
     let is_codex = usage.get("provider").and_then(|p| p.as_str()) == Some("codex");
     let persisted = if is_codex {
         if let Some(rl) = usage.get("rate_limits") {
-            crate::commands::codex_sessions::persist_codex_plan_usage(db_pool, rl).await
+            crate::commands::codex_sessions::persist_codex_plan_usage_at(db_pool, plan_usage_key, rl).await
         } else {
             false
         }
@@ -2296,11 +2311,50 @@ async fn persist_usage_snapshot(
     };
     if persisted {
         let _ = app.emit("plan_usage_updated", serde_json::json!({ "run_id": run_id }));
-        // Fresh Claude plan utilization → re-balance the default account.
-        if !is_codex {
+        // Fresh plan utilization → re-balance that engine's default account.
+        if is_codex {
+            crate::commands::codex_accounts::request_codex_balance_eval(app);
+        } else {
             crate::commands::claude_accounts::request_balance_eval(app);
         }
     }
+}
+
+/// The settings key a run's live plan usage goes to: its account's snapshot
+/// for its engine (the global key when it runs on no managed account).
+fn run_plan_usage_key(engine: &str, account_id: Option<&str>) -> String {
+    if engine == "codex" {
+        crate::commands::codex_accounts::codex_plan_usage_key(account_id)
+    } else {
+        crate::commands::stats::claude_plan_usage_key(account_id)
+    }
+}
+
+/// The DB side of [`codex_login_lost`]: the run's managed account (if any)
+/// becomes `needs_login`.
+async fn flag_codex_login_lost(db_pool: &sqlx::SqlitePool, account_id: Option<&str>) {
+    if let Some(id) = account_id {
+        crate::commands::codex_accounts::mark_codex_account_needs_login(db_pool, id).await;
+    }
+}
+
+/// The structured `code` of a sidecar `_devdy_error` (`codex_not_logged_in`…).
+fn error_code(v: &Value) -> Option<String> {
+    v.get("code")
+        .and_then(|c| c.as_str())
+        .filter(|c| !c.is_empty())
+        .map(str::to_string)
+}
+
+/// The sidecar reported the run's Codex login unusable: flag the account
+/// (`needs_login`, so balancing skips it) and tell the UI which account to
+/// sign in again. `account_id` None = the global `~/.codex` login.
+async fn codex_login_lost(app: &AppHandle, db_pool: &sqlx::SqlitePool, run_id: &str, account_id: Option<&str>) {
+    flag_codex_login_lost(db_pool, account_id).await;
+    let _ = app.emit(
+        "codex_account_needs_login",
+        serde_json::json!({ "run_id": run_id, "account_id": account_id }),
+    );
 }
 
 /// Whether a turn that just ended may keep its process warm instead of closing
@@ -4135,6 +4189,15 @@ mod turn_end_tests {
         let (engine_pid, other_pid) = pids.trim().split_once(' ').unwrap();
         let (engine_pid, other_pid): (u32, u32) = (engine_pid.parse().unwrap(), other_pid.parse().unwrap());
         assert!(process_group_alive(pgid));
+        // `$!` is known at fork time: under load the engine may not have exec'd
+        // yet (it still reads as `sh`), so wait until it really is the engine.
+        let engine_root = root.canonicalize().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !pid_executable(engine_pid).is_some_and(|exe| exe.starts_with(&engine_root))
+            && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
 
         let handles = crate::runs::RunHandles {
             generation: crate::runs::next_generation(),
@@ -4394,6 +4457,55 @@ mod turn_end_tests {
         assert!(v["message"].as_str().unwrap().contains("not installed"));
         assert!(parse_engine_error("Run is already active").is_none());
         assert!(parse_engine_error(r#"{"code":"x","message":"m"}"#).is_none());
+    }
+
+    /// A Codex account failure is as structured as an engine error, both as a
+    /// command error and as a sidecar `_devdy_error.code`.
+    #[test]
+    fn codex_account_failures_carry_their_code() {
+        use crate::commands::codex_accounts::{account_error, ERR_NOT_LOGGED_IN};
+        let err = account_error(ERR_NOT_LOGGED_IN, "sign in");
+        assert_eq!(parse_engine_error(&err).expect("structured")["code"], ERR_NOT_LOGGED_IN);
+        let line = serde_json::json!({ "type": "_devdy_error", "error": "Not logged in", "code": "codex_not_logged_in" });
+        assert_eq!(error_code(&line).as_deref(), Some(ERR_NOT_LOGGED_IN));
+        assert_eq!(error_code(&serde_json::json!({ "type": "_devdy_error", "error": "boom" })), None);
+        assert_eq!(error_code(&serde_json::json!({ "type": "_devdy_error", "code": "" })), None);
+    }
+
+    /// `codex_not_logged_in` from a run's sidecar flags that run's account
+    /// (the banner and auto-balance key on `needs_login`), never another one.
+    #[tokio::test]
+    async fn a_lost_codex_login_flags_the_runs_account() {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        for q in [
+            "INSERT INTO codex_accounts (id, label, codex_home, status, created_at) VALUES ('c1', 'A', '/tmp/c1', 'ready', '2026-01-01')",
+            "INSERT INTO codex_accounts (id, label, codex_home, status, created_at) VALUES ('c2', 'B', '/tmp/c2', 'ready', '2026-01-02')",
+        ] {
+            sqlx::query(q).execute(&db).await.unwrap();
+        }
+        flag_codex_login_lost(&db, Some("c1")).await;
+        flag_codex_login_lost(&db, None).await; // global ~/.codex: nothing to flag
+        let statuses: Vec<(String, String)> = sqlx::query_as("SELECT id, status FROM codex_accounts ORDER BY id")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(
+            statuses,
+            vec![("c1".to_string(), "needs_login".to_string()), ("c2".to_string(), "ready".to_string())]
+        );
+    }
+
+    #[test]
+    fn live_plan_usage_goes_to_the_runs_own_account_key() {
+        assert_eq!(run_plan_usage_key("codex", Some("c1")), "plan_usage_codex:c1");
+        assert_eq!(run_plan_usage_key("codex", None), "plan_usage_codex");
+        assert_eq!(run_plan_usage_key("claude", Some("a1")), "plan_usage:a1");
+        assert_eq!(run_plan_usage_key("claude", None), "plan_usage");
     }
 
     /// Against the real store (`~/.devdy/engines`, pinned versions installed):

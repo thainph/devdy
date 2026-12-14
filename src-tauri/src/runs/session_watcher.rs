@@ -2,7 +2,8 @@
 //!
 //! Both engines persist conversations to a store their CLIs / VS Code extensions
 //! also write — Claude at `~/.claude/projects/<encoded-cwd>/<session-id>.jsonl`,
-//! Codex at `~/.codex/sessions/<date>/rollout-<ts>-<thread-id>.jsonl`. This
+//! Codex at `~/.codex/sessions/<date>/rollout-<ts>-<thread-id>.jsonl` (and
+//! each managed account's `<CODEX_HOME>/sessions`). This
 //! watcher tails both so anything done OUTSIDE Devdy (a new session, or more
 //! turns added to one Devdy started) shows up without a manual refresh.
 //!
@@ -15,8 +16,8 @@
 //! project work.
 
 use crate::commands::codex_sessions::{
-    rollout_meta_cached, tail_rate_limits, thread_id_from_rollout_name, upsert_codex_session_file,
-    RateLimitTail,
+    codex_account_for_rollout, rollout_meta_cached, tail_rate_limits, thread_id_from_rollout_name,
+    upsert_codex_session_file, RateLimitTail,
 };
 use crate::commands::sessions::{blocking, encode_project_dir, upsert_claude_session_file, SyncOutcome};
 use sqlx::{Pool, Sqlite};
@@ -78,6 +79,15 @@ pub fn start(db: Pool<Sqlite>, app: AppHandle) {
         tauri::async_runtime::block_on(crate::commands::claude_accounts::account_config_dirs(&db))
     {
         roots.push(PathBuf::from(cfg).join("projects"));
+    }
+    // Likewise every managed Codex account's rollout store (its own CODEX_HOME).
+    // This also primes the account list `codex_account_for_rollout` reads.
+    for (account, root) in
+        tauri::async_runtime::block_on(crate::commands::codex_sessions::codex_sessions_roots(&db))
+    {
+        if account.is_some() {
+            roots.push(root);
+        }
     }
     if roots.iter().all(|r| !r.is_dir()) {
         return;
@@ -218,13 +228,19 @@ async fn handle_change(db: &Pool<Sqlite>, app: &AppHandle, path: &Path) {
         .is_some_and(|n| n.starts_with("rollout-"));
 
     if is_codex {
-        // Plan rate-limits are account-global (not per-project): refresh the Codex
-        // budget snapshot whenever any rollout gains new usage data, so the badge
-        // stays current during live runs and from external codex CLI use. Done
-        // before the live-run skip below — live runs are the main source.
+        // Plan rate-limits are per account (not per project): refresh the
+        // snapshot of the account whose store holds this rollout (the global one
+        // for `~/.codex`) whenever it gains new usage data, so the badge stays
+        // current during live runs and from external codex CLI use. Done before
+        // the live-run skip below — live runs are the main source.
         if let Some(rl) = tail_codex_rate_limits(path).await {
-            if crate::commands::codex_sessions::persist_codex_plan_usage(db, &rl).await {
-                let _ = app.emit("plan_usage_updated", serde_json::json!({ "provider": "codex" }));
+            let account_id = codex_account_for_rollout(path);
+            if crate::commands::codex_accounts::persist_codex_account_plan_usage(db, account_id.as_deref(), &rl).await {
+                let _ = app.emit(
+                    "plan_usage_updated",
+                    serde_json::json!({ "provider": "codex", "account_id": account_id }),
+                );
+                crate::commands::codex_accounts::request_codex_balance_eval(app);
             }
         }
         // The thread id is in the file name; skip a live run's rollout before

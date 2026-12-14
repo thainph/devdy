@@ -347,12 +347,17 @@ fn parse_validation_map(raw: Option<&str>) -> HashMap<String, ModelValidationRep
 
 // ── Codex discovery (`codex debug models` CLI) ────────────────────────────────
 
-/// Run `codex debug models` and normalize the raw catalog into model options.
-async fn discover_codex_models(codex: &EngineLease) -> Result<Vec<ModelOption>, String> {
+/// Run `codex debug models` (on `codex_home`, None = the global `~/.codex`)
+/// and normalize the raw catalog into model options.
+async fn discover_codex_models(
+    codex: &EngineLease,
+    codex_home: Option<&std::path::Path>,
+) -> Result<Vec<ModelOption>, String> {
     let mut cmd = tokio::process::Command::new(&codex.bin);
     cmd.arg("debug").arg("models");
     augment_command_path(&mut cmd);
     prepend_extra_path(&mut cmd, codex);
+    crate::commands::codex_app_server::apply_codex_home(&mut cmd, codex_home);
     crate::runs::sidecar::inherit_lease_fds(&mut cmd, &[codex]);
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -524,9 +529,9 @@ async fn persist_entry(
     Ok(())
 }
 
-/// Refresh the Codex model list via `codex debug models` and persist it under the
-/// `default` account key. Codex has no multi-account concept in Devdy yet, so the
-/// key is fixed for now but the schema is already account-scoped.
+/// Refresh the Codex model list via `codex debug models` on the default Codex
+/// account and persist it under that account's id (`default` for the global
+/// `~/.codex` login), which becomes the active key.
 #[tauri::command]
 pub async fn refresh_codex_models(
     _app: AppHandle,
@@ -535,10 +540,13 @@ pub async fn refresh_codex_models(
     // The managed codex, held until the listing process is done.
     let codex = resolve_engine(Engine::Codex)?;
 
-    let account_key = "default".to_string();
-    let account_label = "Global Codex login".to_string();
+    let account = crate::commands::codex_accounts::default_runtime_account(db.inner()).await?;
+    let (account_key, account_label) = match &account {
+        Some(a) => (a.id.clone(), a.label.clone()),
+        None => ("default".to_string(), "Global Codex login".to_string()),
+    };
 
-    let outcome = discover_codex_models(&codex).await;
+    let outcome = discover_codex_models(&codex, account.as_ref().map(|a| a.codex_home.as_path())).await;
 
     let prev = parse_cache_map(read_setting(db.inner(), CODEX_CACHE_KEY).await.as_deref())
         .remove(&account_key);
@@ -582,13 +590,23 @@ fn pick_entry<'a>(
 /// both surfaces already read it from their own bundle.
 pub async fn active_discovered_models(db: &Db) -> Vec<ModelOption> {
     let codex_map = parse_cache_map(read_setting(db, CODEX_CACHE_KEY).await.as_deref());
-    let codex_key = read_setting(db, CODEX_ACTIVE_KEY)
-        .await
-        .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| "default".to_string());
+    let codex_key = codex_active_key(db).await;
     pick_entry(&codex_map, &codex_key)
         .map(|e| e.models.clone())
         .unwrap_or_default()
+}
+
+/// The Codex cache entry new runs use: the current default Codex account's
+/// (auto-balance may have switched it since the last refresh), else the last
+/// refreshed one, else the global `default`.
+async fn codex_active_key(db: &Db) -> String {
+    match crate::commands::codex_accounts::default_account_id(db).await {
+        Some(id) => id,
+        None => read_setting(db, CODEX_ACTIVE_KEY)
+            .await
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "default".to_string()),
+    }
 }
 
 /// Read the persisted Codex cache and Claude validation report (neither triggers
@@ -599,10 +617,7 @@ pub async fn get_model_caches(db: State<'_, Db>) -> Result<ModelCaches, String> 
     let db = db.inner();
     Ok(ModelCaches {
         codex: parse_cache_map(read_setting(db, CODEX_CACHE_KEY).await.as_deref()),
-        codex_active_key: read_setting(db, CODEX_ACTIVE_KEY)
-            .await
-            .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| "default".to_string()),
+        codex_active_key: codex_active_key(db).await,
         claude_validation: parse_validation_map(
             read_setting(db, CLAUDE_VALIDATION_KEY).await.as_deref(),
         ),
