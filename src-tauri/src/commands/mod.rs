@@ -6,6 +6,7 @@ pub mod aws_accounts;
 pub mod aws_sso;
 pub mod azure_accounts;
 pub mod claude_accounts;
+pub mod claude_connectors;
 pub mod codex_accounts;
 pub mod codex_app_server;
 pub mod codex_sessions;

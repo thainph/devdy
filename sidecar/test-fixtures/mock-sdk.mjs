@@ -6,6 +6,13 @@
 //   abort       — the CLI withdraws the request (signal aborts) after 200ms.
 //   after-close — waits for the input to end, THEN a tool asks permission.
 //   throw       — the session loop fails (like a CLI crash).
+//   tools       — calls each of MOCK_TOOLS ([{ tool_name, mcp_server?, agent_id? }])
+//                 the way the CLI does: PreToolUse hooks, then the permission mode.
+//   no-hooks    — refuses to start while mandatory hooks are passed.
+//   validate    — succeeds only for a strict session without MCP servers.
+//   silent      — no turn at all; only control requests are answered.
+// MOCK_MCP_STATUS: successive answers of mcpServerStatus() (the last one repeats);
+// MOCK_MCP_STATUS_STRICT overrides it for a strict session.
 
 export function query({ prompt, options }) {
   const scenario = process.env.MOCK_SCENARIO || 'permission'
@@ -18,11 +25,45 @@ export function query({ prompt, options }) {
     return { type: 'result', subtype: 'success', mock_tool: toolName, mock_behavior: res.behavior, mock_message: res.message ?? null }
   }
 
+  async function callTool(call) {
+    for (const m of options.hooks?.PreToolUse ?? []) {
+      for (const hook of m.hooks) {
+        const out = (await hook({ hook_event_name: 'PreToolUse', ...call })).hookSpecificOutput
+        if (out?.permissionDecision === 'deny') return { by: 'hook', behavior: 'deny', message: out.permissionDecisionReason }
+      }
+    }
+    if (options.permissionMode === 'bypassPermissions') return { by: 'mode', behavior: 'allow' }
+    const res = await options.canUseTool(call.tool_name, {}, {})
+    return { by: 'callback', behavior: res.behavior, message: res.message }
+  }
+
   async function* run() {
-    await input.next() // the first user prompt
+    if (scenario === 'silent') {
+      if (!(await input.next()).done) throw new Error('mock: unexpected prompt')
+      return
+    }
+    const first = await input.next() // the first user prompt
+    if (scenario === 'no-hooks' && options.hooks) throw new Error('mock: hooks are not available')
+    if (scenario === 'validate') {
+      if (!options.strictMcpConfig || options.mcpServers) throw new Error('mock: expected no MCP servers')
+      yield { type: 'result', subtype: 'success' }
+      return
+    }
     if (scenario === 'throw') throw new Error('mock CLI crashed')
     // Echo the (JSON-safe) options so tests can assert what reached the SDK.
-    yield { type: 'system', subtype: 'init', session_id: 'mock-session', model: 'mock', mock_options: JSON.parse(JSON.stringify(options)), mock_has_can_use_tool: typeof options.canUseTool === 'function' }
+    yield { type: 'system', subtype: 'init', session_id: 'mock-session', model: 'mock', mock_options: JSON.parse(JSON.stringify(options)), mock_has_can_use_tool: typeof options.canUseTool === 'function', mock_prompt: first.value?.message?.content }
+    if (scenario === 'no-hooks') {
+      yield { type: 'result', subtype: 'success' }
+      return
+    }
+    if (scenario === 'tools') {
+      // Let a pending connector check finish first (it may narrow the guard).
+      await new Promise((r) => setTimeout(r, 100))
+      for (const call of JSON.parse(process.env.MOCK_TOOLS)) yield { type: 'mock_call', tool: call.tool_name, ...(await callTool(call)) }
+      yield { type: 'result', subtype: 'success' }
+      await new Promise((r) => setTimeout(r, Number(process.env.MOCK_LINGER_MS) || 0))
+      return
+    }
     if (scenario === 'after-close') {
       while (!(await input.next()).done) { /* drain follow-ups until stdin closes */ }
       yield await ask('Edit')
@@ -35,5 +76,8 @@ export function query({ prompt, options }) {
     }
   }
 
-  return run()
+  const answers = JSON.parse((options.strictMcpConfig && process.env.MOCK_MCP_STATUS_STRICT) || process.env.MOCK_MCP_STATUS || '[[]]')
+  return Object.assign(run(), {
+    mcpServerStatus: async () => (answers.length > 1 ? answers.shift() : answers[0]),
+  })
 }

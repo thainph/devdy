@@ -73,6 +73,10 @@ use commands::gitlab_accounts::{
     create_gitlab_account, delete_gitlab_account, list_gitlab_accounts, set_project_gitlab_account,
     update_gitlab_account, validate_gitlab_account,
 };
+use commands::claude_connectors::{
+    list_claude_connectors, list_project_claude_connectors, refresh_claude_connectors,
+    set_all_claude_connectors_access, set_claude_connector_access, set_project_claude_connector,
+};
 use commands::mcp::{
     create_mcp_server, delete_mcp_server, export_mcp_server, get_mcp_server, import_mcp_server,
     list_mcp_servers, list_project_builtin_mcp, list_project_mcp_servers, set_builtin_mcp_enabled,
@@ -604,6 +608,12 @@ pub fn run() {
             set_project_mcp_servers,
             list_project_builtin_mcp,
             set_project_builtin_mcp_enabled,
+            list_claude_connectors,
+            refresh_claude_connectors,
+            set_claude_connector_access,
+            set_all_claude_connectors_access,
+            list_project_claude_connectors,
+            set_project_claude_connector,
             set_builtin_mcp_enabled,
             test_mcp_connection,
             export_mcp_server,

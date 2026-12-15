@@ -16,6 +16,9 @@
 //   { "type": "end_input" }   // no more user turns; let the session finish
 //   { "type": "abort" }       // hard exit
 //   { "type": "get_usage" }   // request a fresh /usage snapshot now (best-effort)
+//   { "type": "list_connectors", "options": { cwd? } }
+//                             // instead of a prompt: report the login's claude.ai
+//                             // connectors, then exit. Runs no model turn.
 //
 // Protocol — OUT (stdout, one JSON object per line):
 //   <raw SDKMessage>           // emitted verbatim (type: system|assistant|user|
@@ -28,6 +31,11 @@
 //   { "type": "_devdy_usage", usage }  // structured /usage data (plan rate-limit
 //                                      // utilization + reset windows), captured at
 //                                      // turn end and on the get_usage command
+//   { "type": "_devdy_connectors", connectors: [{ id, name, status }] }
+//                                      // how the claude.ai connectors this session
+//                                      // was given really are (see connectors.mjs)
+//   { "type": "_devdy_connector_list", connectors: [{ id, url, name, status, tools }] }
+//                                      // answer to list_connectors
 //   { "type": "_devdy_done" }          // query iterator finished
 //   { "type": "_devdy_closed", "code": 0|1 }  // session fully torn down (the
 //                                      // process exits right after, with `code`)
@@ -49,6 +57,7 @@ import readline from 'node:readline'
 import { once } from 'node:events'
 import { readFileSync, writeSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { guardHooks, listConnectors, parseConnectors, planConnectors, sessionStatus } from './connectors.mjs'
 
 // --- Orphan guard ------------------------------------------------------------
 // Devdy spawns this sidecar as the leader of its own process group and says so
@@ -96,7 +105,7 @@ process.stdout.on('error', (err) => {
 // servers it spawns). DEVDY_MCP_SERVERS holds no secret (servers fetch theirs
 // from the broker), but it is still this process's input only.
 const SIDECAR_ENV = {}
-for (const k of ['DEVDY_MCP_SERVERS', 'DEVDY_ALLOWED_TOOLS', 'DEVDY_APPEND_SYSTEM_PROMPT']) {
+for (const k of ['DEVDY_MCP_SERVERS', 'DEVDY_ALLOWED_TOOLS', 'DEVDY_APPEND_SYSTEM_PROMPT', 'DEVDY_CLAUDE_CONNECTORS']) {
   SIDECAR_ENV[k] = process.env[k]
   delete process.env[k]
 }
@@ -311,6 +320,7 @@ function applyNoTools(options) {
   options.allowedTools = []
   options.mcpServers = {}
   options.strictMcpConfig = true
+  delete options.hooks
   options.skills = []
   // 'dontAsk' denies anything not pre-approved instead of prompting; the
   // callback is a second wall in case a call still asks.
@@ -364,9 +374,35 @@ let usageCaptureInFlight = false
 let usagePollTimer = null
 const pendingUsageCaptures = new Set()
 
+// User messages handed over before the session said anything: replayed when it
+// has to be started again (see startQuery). Null once the first message arrived.
+let unconfirmedInput = null
+function pushInput(message) {
+  unconfirmedInput?.push(message)
+  inputQueue.push(message)
+}
+
+// How long a session's connectors may take to connect before we stop watching.
+const CONNECTOR_WAIT_MS = Math.max(50, Number(process.env.DEVDY_CONNECTOR_WAIT_MS) || 20_000)
+let sessionOver = false
+let connectorCheckInFlight = false
+// Report how this session's connectors really are. Fire-and-forget, never
+// awaited in the query loop (same reason as captureUsage).
+async function reportConnectors(plan) {
+  if (connectorCheckInFlight) return
+  connectorCheckInFlight = true
+  try {
+    const connectors = await sessionStatus(currentQuery, plan, CONNECTOR_WAIT_MS, () => sessionOver)
+    if (connectors && !sessionOver) send({ type: '_devdy_connectors', connectors })
+  } catch { /* best-effort: the session runs on either way */ } finally {
+    connectorCheckInFlight = false
+  }
+}
+
 function startQuery(firstText, opts = {}, firstImages) {
   inputQueue = new MessageQueue()
-  inputQueue.push(userMessage(firstText, firstImages))
+  unconfirmedInput = []
+  pushInput(userMessage(firstText, firstImages))
 
   // Auto-allowed tools (e.g. a conductor's own `mcp__conductor`). Bare names are
   // matched here inside canUseTool rather than passed to the SDK as
@@ -389,7 +425,13 @@ function startQuery(firstText, opts = {}, firstImages) {
   const isAutoAllowed = (toolName) =>
     autoAllowNames.some((n) => toolName === n || (n.startsWith('mcp__') && toolName.startsWith(n + '__')))
 
+  // claude.ai connectors (set below; null = none in this session).
+  let connectors = null
+
   const canUseTool = async (toolName, input, options) => {
+    // Second wall behind the PreToolUse hook, ahead of every auto-allow.
+    const blocked = connectors?.needsGuard && connectors.guard(toolName)
+    if (blocked) return { behavior: 'deny', message: blocked }
     if (isAutoAllowed(toolName)) return { behavior: 'allow', updatedInput: input }
     if (inputClosed) {
       send({ type: '_devdy_log', level: 'warn', text: `⚠ ${toolName} was denied: the session can no longer receive permission answers.` })
@@ -474,6 +516,22 @@ function startQuery(firstText, opts = {}, firstImages) {
   // skip the CLI's own MCP sources — project .mcp.json, user settings, plugins,
   // agent frontmatter — and load only `mcpServers` above. applyNoTools still forces it.
   if (process.env.DEVDY_STRICT_MCP === '1') options.strictMcpConfig = true
+  // The claude.ai connectors enabled in Devdy. Strict mode only (otherwise the
+  // CLI loads them all itself), and never in a no-tools session.
+  const baseMcpServers = options.mcpServers
+  if (options.strictMcpConfig && opts.noTools !== true) {
+    const plan = planConnectors(parseConnectors(SIDECAR_ENV.DEVDY_CLAUDE_CONNECTORS), baseMcpServers)
+    if (plan.loaded.length || plan.skipped.length) {
+      connectors = plan
+      // Spread order: Devdy's own servers win.
+      options.mcpServers = { ...plan.servers, ...baseMcpServers }
+      options.disallowedTools = [...options.disallowedTools, ...plan.disallowedTools]
+      if (plan.needsGuard) options.hooks = guardHooks(plan)
+      for (const c of plan.skipped) {
+        send({ type: '_devdy_log', level: 'warn', text: `The claude.ai connector "${c.name}" was not loaded: its name clashes with another MCP server.` })
+      }
+    }
+  }
   const resume = opts.resume || process.env.DEVDY_RESUME_SESSION
   if (resume) options.resume = resume
   // Bare names are handled by canUseTool (see isAutoAllowed); only scoped rules
@@ -513,12 +571,41 @@ function startQuery(firstText, opts = {}, firstImages) {
     ? configuredUsagePollMs
     : 60_000
 
+  // The session's messages. The guard of a `read` connector is mandatory, so
+  // the CLI refuses to start where hooks can't run (managed settings). A
+  // connector must never cost the user their run: start again without any.
+  async function* sessionMessages() {
+    try {
+      currentQuery = query({ prompt: inputQueue, options })
+      for await (const message of currentQuery) {
+        unconfirmedInput = null
+        yield message
+      }
+      return
+    } catch (err) {
+      if (!unconfirmedInput || !connectors?.needsGuard) throw err
+    }
+    const dropped = [...connectors.loaded, ...connectors.skipped]
+    connectors = null
+    delete options.hooks
+    options.mcpServers = baseMcpServers
+    send({ type: '_devdy_log', level: 'warn', text: 'The session could not start with its claude.ai connectors; starting it without them.' })
+    send({ type: '_devdy_connectors', connectors: dropped.map((c) => ({ id: c.id, name: c.name, status: 'skipped' })) })
+    const closed = inputQueue.closed
+    inputQueue.close()
+    inputQueue = new MessageQueue()
+    for (const message of unconfirmedInput) inputQueue.push(message)
+    if (closed) inputQueue.close()
+    unconfirmedInput = null
+    currentQuery = query({ prompt: inputQueue, options })
+    yield* currentQuery
+  }
+
   ;(async () => {
     let failed = false
     try {
-      currentQuery = query({ prompt: inputQueue, options })
       if (pollWhileRunning) startUsagePolling(usagePollMs)
-      for await (const message of currentQuery) {
+      for await (const message of sessionMessages()) {
         // Emit raw stream-json so the Rust drain parses it like the CLI output.
         await writeMessage(message)
         // Snapshot plan usage once the session is live (at init the CLI is up
@@ -527,7 +614,10 @@ function startQuery(firstText, opts = {}, firstImages) {
         // onto THIS message stream, so awaiting blocks its own delivery and
         // deadlocks until the query closes. The loop must keep pulling, which is
         // exactly what drives the response back to captureUsage().
-        if (message && message.type === 'system' && message.subtype === 'init') requestUsageCapture()
+        if (message && message.type === 'system' && message.subtype === 'init') {
+          requestUsageCapture()
+          if (connectors) void reportConnectors(connectors)
+        }
         // Refresh once more at turn end so the app-wide usage warning reflects
         // the tokens just consumed. Best-effort: may miss if the session tears
         // down first; captureUsage()'s single-flight dedupes with the init call.
@@ -546,6 +636,7 @@ function startQuery(firstText, opts = {}, firstImages) {
       failed = true
       send({ type: '_devdy_error', error: String(err && err.stack ? err.stack : err) })
     } finally {
+      sessionOver = true
       stopUsagePolling()
       await flushUsageCaptures()
       // `code` mirrors the process exit code: non-zero = the session failed.
@@ -576,6 +667,8 @@ function startUsageProbe(opts = {}) {
     permissionMode: opts.permissionMode || process.env.DEVDY_PERMISSION_MODE || 'default',
     includePartialMessages: false,
     stderr: (data) => send({ type: '_devdy_stderr', text: data }),
+    // Nothing to call here: no MCP servers, claude.ai connectors included.
+    strictMcpConfig: true,
   }
   if (opts.cwd) options.cwd = opts.cwd
   options.pathToClaudeCodeExecutable = CLAUDE_BIN
@@ -646,6 +739,8 @@ function startValidateModel(opts = {}) {
       const text = String(data || '')
       if (text.trim()) stderrAll += text
     },
+    // A one-word turn: no MCP servers, claude.ai connectors included.
+    strictMcpConfig: true,
   }
   if (opts.model) options.model = opts.model
   if (opts.cwd) options.cwd = opts.cwd
@@ -689,6 +784,42 @@ function startValidateModel(opts = {}) {
   })()
 }
 
+// List the claude.ai connectors of the login this process runs on. The prompt
+// stream stays silent, so no model turn ever happens. User / project settings
+// are left out: their plugins and MCP servers would only be started for nothing.
+function startListConnectors(opts = {}) {
+  const open = (extra) => {
+    const input = new MessageQueue()
+    const options = {
+      permissionMode: 'default',
+      tools: [],
+      settingSources: [],
+      persistSession: false,
+      pathToClaudeCodeExecutable: CLAUDE_BIN,
+      settingsDelivery: 'initialize',
+      ...extra,
+    }
+    if (opts.cwd) options.cwd = opts.cwd
+    const q = query({ prompt: input, options })
+    // Pull the stream: control answers arrive on it.
+    ;(async () => { for await (const _ of q) { /* nothing to show */ } })().catch(() => {})
+    return { query: q, close: () => input.close() }
+  }
+  ;(async () => {
+    let code = 0
+    try {
+      send({ type: '_devdy_connector_list', connectors: await listConnectors(open, CONNECTOR_WAIT_MS / 2) })
+    } catch {
+      code = 1
+      // No detail: it may quote what a server answered.
+      send({ type: '_devdy_error', error: 'connector list failed' })
+    } finally {
+      send({ type: '_devdy_closed', code })
+      exitAfterSession(code)
+    }
+  })()
+}
+
 const rl = readline.createInterface({ input: process.stdin })
 rl.on('line', (raw) => {
   const line = raw.trim()
@@ -705,7 +836,7 @@ rl.on('line', (raw) => {
         started = true
         startQuery(cmd.text ?? '', cmd.options || {}, cmd.images)
       } else if (inputQueue) {
-        inputQueue.push(userMessage(cmd.text ?? '', cmd.images))
+        pushInput(userMessage(cmd.text ?? '', cmd.images))
       }
       break
     case 'permission_response': {
@@ -739,6 +870,12 @@ rl.on('line', (raw) => {
       if (!started) {
         started = true
         startValidateModel(cmd.options || {})
+      }
+      break
+    case 'list_connectors':
+      if (!started) {
+        started = true
+        startListConnectors(cmd.options || {})
       }
       break
     case 'abort':
