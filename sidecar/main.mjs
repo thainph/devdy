@@ -56,8 +56,9 @@ import { randomUUID } from 'node:crypto'
 import readline from 'node:readline'
 import { once } from 'node:events'
 import { readFileSync, writeSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { guardHooks, listConnectors, parseConnectors, planConnectors, sessionStatus } from './connectors.mjs'
+import { GUARD_ENV, guardHooks, guardSettings, listConnectors, parseConnectors, planConnectors, sessionStatus } from './connectors.mjs'
 
 // --- Orphan guard ------------------------------------------------------------
 // Devdy spawns this sidecar as the leader of its own process group and says so
@@ -360,6 +361,22 @@ function claudeMdOnly(options) {
     pluginConfigs: { 'agents-md@builtin': { options: { instructionFiles: 'claude-md' } } },
   }
 }
+// Whether the user / project settings files define hooks (plugins are not looked at).
+function hasOwnHooks(cwd) {
+  const project = join(resolve(cwd || process.cwd()), '.claude')
+  return [
+    join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'settings.json'),
+    join(project, 'settings.json'),
+    join(project, 'settings.local.json'),
+  ].some((file) => {
+    try {
+      const settings = JSON.parse(readFileSync(file, 'utf8'))
+      return settings.disableAllHooks !== true && Object.values(settings.hooks ?? {}).some((h) => h?.length)
+    } catch {
+      return false
+    }
+  })
+}
 // The CLI tells the model to sign commits / PRs (`Co-Authored-By: Claude`,
 // `🤖 Generated with Claude Code`); turn that off at the source. The git hooks
 // and the gh/glab shim (sidecar-proxy/ai-trace.mjs) catch whatever still slips by.
@@ -384,6 +401,8 @@ function pushInput(message) {
 
 // How long a session's connectors may take to connect before we stop watching.
 const CONNECTOR_WAIT_MS = Math.max(50, Number(process.env.DEVDY_CONNECTOR_WAIT_MS) || 20_000)
+// How long a read tool's call may wait for its connector's live tool list.
+const CONNECTOR_VERIFY_MS = Math.max(50, Number(process.env.DEVDY_CONNECTOR_VERIFY_MS) || 10_000)
 let sessionOver = false
 let connectorCheckInFlight = false
 // Report how this session's connectors really are. Fire-and-forget, never
@@ -427,10 +446,12 @@ function startQuery(firstText, opts = {}, firstImages) {
 
   // claude.ai connectors (set below; null = none in this session).
   let connectors = null
+  const checkConnectorTool = (toolName, mcpServer) =>
+    connectors.check(toolName, mcpServer, () => currentQuery.mcpServerStatus(), CONNECTOR_VERIFY_MS)
 
   const canUseTool = async (toolName, input, options) => {
     // Second wall behind the PreToolUse hook, ahead of every auto-allow.
-    const blocked = connectors?.needsGuard && connectors.guard(toolName)
+    const blocked = connectors?.needsGuard && (await checkConnectorTool(toolName, options?.mcpServer))
     if (blocked) return { behavior: 'deny', message: blocked }
     if (isAutoAllowed(toolName)) return { behavior: 'allow', updatedInput: input }
     if (inputClosed) {
@@ -519,6 +540,7 @@ function startQuery(firstText, opts = {}, firstImages) {
   // The claude.ai connectors enabled in Devdy. Strict mode only (otherwise the
   // CLI loads them all itself), and never in a no-tools session.
   const baseMcpServers = options.mcpServers
+  let unguardedSettings = null
   if (options.strictMcpConfig && opts.noTools !== true) {
     const plan = planConnectors(parseConnectors(SIDECAR_ENV.DEVDY_CLAUDE_CONNECTORS), baseMcpServers)
     if (plan.loaded.length || plan.skipped.length) {
@@ -526,7 +548,15 @@ function startQuery(firstText, opts = {}, firstImages) {
       // Spread order: Devdy's own servers win.
       options.mcpServers = { ...plan.servers, ...baseMcpServers }
       options.disallowedTools = [...options.disallowedTools, ...plan.disallowedTools]
-      if (plan.needsGuard) options.hooks = guardHooks(plan)
+      if (plan.needsGuard) {
+        options.hooks = guardHooks(checkConnectorTool)
+        unguardedSettings = options.settings
+        options.settings = guardSettings(options.settings)
+        if (hasOwnHooks(opts.cwd)) {
+          send({ type: '_devdy_log', level: 'warn', text: 'Your Claude Code hooks are off in this session: they could call a claude.ai connector that is set to read-only. Set it to full access (or off) to use them.' })
+        }
+        for (const k of Object.keys(GUARD_ENV)) delete process.env[k]
+      }
       for (const c of plan.skipped) {
         send({ type: '_devdy_log', level: 'warn', text: `The claude.ai connector "${c.name}" was not loaded: its name clashes with another MCP server.` })
       }
@@ -589,6 +619,7 @@ function startQuery(firstText, opts = {}, firstImages) {
     connectors = null
     delete options.hooks
     options.mcpServers = baseMcpServers
+    options.settings = unguardedSettings
     send({ type: '_devdy_log', level: 'warn', text: 'The session could not start with its claude.ai connectors; starting it without them.' })
     send({ type: '_devdy_connectors', connectors: dropped.map((c) => ({ id: c.id, name: c.name, status: 'skipped' })) })
     const closed = inputQueue.closed

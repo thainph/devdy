@@ -517,7 +517,8 @@ async fn probe(launch: SidecarLaunch, config_dir: Option<String>) -> Result<Vec<
 }
 
 /// Merge the tool lists several accounts report for one connector. A tool is
-/// read-only only if every account says so.
+/// read-only only if every one says so. The stored list takes part too when some
+/// account's say is missing.
 fn merge_tools(into: &mut BTreeMap<String, ConnectorTool>, tools: &[ConnectorTool]) {
     for t in tools {
         into.entry(t.name.clone())
@@ -543,9 +544,12 @@ async fn store(db: &Db, answers: &[(String, Option<Vec<Found>>)]) -> Result<(), 
     let is_current = |id: &str| if id.is_empty() { managed.is_empty() } else { managed.contains(id) };
 
     let mut tools: HashMap<&str, BTreeMap<String, ConnectorTool>> = HashMap::new();
-    // Whether every current account gave a non-empty list, i.e. a connector on
-    // none of them is really gone (an empty one may just mean "signed out").
-    let mut complete = true;
+    // Connectors some account gave no verdict on (still connecting).
+    let mut undecided: HashSet<&str> = HashSet::new();
+    // Whether every current account gave a non-empty list (an empty one may
+    // just mean "signed out").
+    let answered: HashSet<&str> = answers.iter().map(|(a, _)| a.as_str()).collect();
+    let mut complete = managed.iter().all(|a| answered.contains(a.as_str()));
     for (account, found) in answers.iter().filter(|(a, _)| is_current(a)) {
         let Some(found) = found else {
             complete = false;
@@ -578,6 +582,9 @@ async fn store(db: &Db, answers: &[(String, Option<Vec<Found>>)]) -> Result<(), 
             .await?;
             // No verdict (still connecting): keep what was known.
             let status = stored_status(&f.status);
+            if status.is_none() {
+                undecided.insert(&f.id);
+            }
             sqlx::query(
                 "INSERT INTO claude_connector_accounts (connector_id, account_id, status, checked_at) \
                  VALUES (?1, ?2, COALESCE(?3, 'unknown'), ?4) \
@@ -604,7 +611,14 @@ async fn store(db: &Db, answers: &[(String, Option<Vec<Found>>)]) -> Result<(), 
         .execute(&mut *tx)
         .await?;
     }
-    for (id, tools) in tools {
+    for (id, mut tools) in tools {
+        if !complete || undecided.contains(id) {
+            let stored: String = sqlx::query_scalar("SELECT tools FROM claude_connectors WHERE id = ?")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+            merge_tools(&mut tools, &parse_tools(&stored));
+        }
         let json = serde_json::to_string(&tools.into_values().collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into());
         sqlx::query("UPDATE claude_connectors SET tools = ? WHERE id = ?")
             .bind(json)
@@ -618,12 +632,16 @@ async fn store(db: &Db, answers: &[(String, Option<Vec<Found>>)]) -> Result<(), 
             sqlx::query(&format!("DELETE FROM {table} WHERE account_id = ''")).execute(&mut *tx).await?;
         }
     }
-    let answered: HashSet<&str> = answers.iter().map(|(a, _)| a.as_str()).collect();
-    complete &= managed.iter().all(|a| answered.contains(a.as_str()));
+    // A connector no account has any more goes away only if the user never chose
+    // anything for it: one incomplete list must not cost them a choice.
     if complete {
-        sqlx::query("DELETE FROM claude_connectors WHERE id NOT IN (SELECT connector_id FROM claude_connector_accounts)")
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "DELETE FROM claude_connectors WHERE access = 'off' \
+             AND id NOT IN (SELECT connector_id FROM claude_connector_accounts) \
+             AND id NOT IN (SELECT connector_id FROM project_claude_connectors)",
+        )
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await
 }
@@ -943,10 +961,53 @@ mod tests {
         assert_eq!(status(&l, 0), ["connected", "unknown"]);
         assert_eq!(l.connectors[0].accounts[0].label, "L-acc1");
 
-        // Everyone answers without it: the connector is gone.
+        // Everyone answers without it: no longer connected, but the choice stays.
         let a = || Some(vec![found("a", "connected")]);
-        store(&db, &[("acc1".into(), a()), ("acc2".into(), a())]).await.unwrap();
+        let both = [("acc1".to_string(), a()), ("acc2".to_string(), a())];
+        store(&db, &both).await.unwrap();
+        let l = list(&db).await.unwrap();
+        assert_eq!(status(&l, 1), ["unknown", "unknown"]);
+        assert_eq!(l.connectors[1].access, Access::Read);
+
+        // A project's choice (even `off`) keeps it too.
+        set_access(&db, "b", "off").await.unwrap();
+        set_project_access(&db, "p1", "b", Some("off")).await.unwrap();
+        store(&db, &both).await.unwrap();
+        assert_eq!(list_for_project(&db, "p1").await.unwrap()[1].override_access, Some(Access::Off));
+
+        // Never chosen: gone.
+        set_project_access(&db, "p1", "b", None).await.unwrap();
+        store(&db, &both).await.unwrap();
         assert_eq!(list(&db).await.unwrap().connectors.len(), 1);
+    }
+
+    /// While an account's say is missing, labels can only get stricter.
+    #[tokio::test]
+    async fn a_missing_answer_never_loosens_a_tool_label() {
+        let db = db().await;
+        for a in ["acc1", "acc2"] {
+            add_account(&db, a).await;
+        }
+        let with = |read_only: bool| {
+            let mut f = found("a", "connected");
+            f.tools = vec![tool("read", read_only)];
+            Some(vec![f])
+        };
+        let label = async |db: &Db| list(db).await.unwrap().connectors[0].tools.clone();
+        store(&db, &[("acc1".into(), with(true)), ("acc2".into(), with(false))]).await.unwrap();
+
+        let missing = [None, Some(vec![]), Some(vec![found("a", "pending")])];
+        for answer in missing {
+            store(&db, &[("acc1".into(), with(true)), ("acc2".into(), answer)]).await.unwrap();
+            assert_eq!(label(&db).await, [tool("read", false)]);
+        }
+        store(&db, &[("acc1".into(), with(true))]).await.unwrap();
+        assert_eq!(label(&db).await, [tool("read", false)], "an account that was not asked");
+
+        store(&db, &[("acc1".into(), with(true)), ("acc2".into(), with(true))]).await.unwrap();
+        assert_eq!(label(&db).await, [tool("read", true)], "everyone agrees again");
+        store(&db, &[("acc1".into(), with(false)), ("acc2".into(), None)]).await.unwrap();
+        assert_eq!(label(&db).await, [tool("read", false)], "stricter applies at once");
     }
 
     #[tokio::test]

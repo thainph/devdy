@@ -11,7 +11,8 @@
 //   no-hooks    — refuses to start while mandatory hooks are passed.
 //   validate    — succeeds only for a strict session without MCP servers.
 //   silent      — no turn at all; only control requests are answered.
-// MOCK_MCP_STATUS: successive answers of mcpServerStatus() (the last one repeats);
+// MOCK_MCP_STATUS: successive answers of mcpServerStatus() (the last one repeats;
+//   "hang" never answers, "error" fails);
 // MOCK_MCP_STATUS_STRICT overrides it for a strict session.
 
 export function query({ prompt, options }) {
@@ -51,14 +52,12 @@ export function query({ prompt, options }) {
     }
     if (scenario === 'throw') throw new Error('mock CLI crashed')
     // Echo the (JSON-safe) options so tests can assert what reached the SDK.
-    yield { type: 'system', subtype: 'init', session_id: 'mock-session', model: 'mock', mock_options: JSON.parse(JSON.stringify(options)), mock_has_can_use_tool: typeof options.canUseTool === 'function', mock_prompt: first.value?.message?.content }
+    yield { type: 'system', subtype: 'init', session_id: 'mock-session', model: 'mock', mock_options: JSON.parse(JSON.stringify(options)), mock_has_can_use_tool: typeof options.canUseTool === 'function', mock_prompt: first.value?.message?.content, mock_env_simple: process.env.CLAUDE_CODE_SIMPLE ?? null }
     if (scenario === 'no-hooks') {
       yield { type: 'result', subtype: 'success' }
       return
     }
     if (scenario === 'tools') {
-      // Let a pending connector check finish first (it may narrow the guard).
-      await new Promise((r) => setTimeout(r, 100))
       for (const call of JSON.parse(process.env.MOCK_TOOLS)) yield { type: 'mock_call', tool: call.tool_name, ...(await callTool(call)) }
       yield { type: 'result', subtype: 'success' }
       await new Promise((r) => setTimeout(r, Number(process.env.MOCK_LINGER_MS) || 0))
@@ -78,6 +77,11 @@ export function query({ prompt, options }) {
 
   const answers = JSON.parse((options.strictMcpConfig && process.env.MOCK_MCP_STATUS_STRICT) || process.env.MOCK_MCP_STATUS || '[[]]')
   return Object.assign(run(), {
-    mcpServerStatus: async () => (answers.length > 1 ? answers.shift() : answers[0]),
+    mcpServerStatus: async () => {
+      const answer = answers.length > 1 ? answers.shift() : answers[0]
+      if (answer === 'hang') return new Promise(() => {})
+      if (answer === 'error') throw new Error('mock: status failed')
+      return answer
+    },
   })
 }

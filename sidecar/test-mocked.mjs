@@ -316,6 +316,7 @@ const tests = {
       { tool_name: T('create'), mcp_server: DOCS_SERVER, agent_id: 'sub' },
       { tool_name: T('brand_new'), mcp_server: DOCS_SERVER },
       { tool_name: T('create') },
+      { tool_name: 'create', mcp_server: DOCS_SERVER }, // a CLI without the mcp__ prefix
       { tool_name: 'mcp__spelled_otherwise__guide', mcp_server: DOCS_SERVER },
       { tool_name: 'mcp__claude_ai_Other__read' },
       { tool_name: 'mcp__devdy__notes_create', mcp_server: { name: 'devdy', source: 'dynamic' } },
@@ -329,20 +330,80 @@ const tests = {
         options: { permissionMode, allowedTools: ['mcp__claude_ai_Claude_Docs', 'mcp__devdy', 'Bash'] },
       })
       assert.deepEqual(verdicts.map((v) => v.behavior), [
-        'allow', 'allow', 'allow', 'deny', 'deny', 'deny', 'deny', 'deny', 'deny', 'allow', 'allow',
+        'allow', 'allow', 'allow', 'deny', 'deny', 'deny', 'deny', 'deny', 'deny', 'deny', 'allow', 'allow',
       ], permissionMode)
       assert.ok(verdicts.filter((v) => v.behavior === 'deny').every((v) => v.by === 'hook'))
     }
   },
 
-  async 'read: a tool the server no longer marks read-only is blocked'() {
-    const status = [[{ ...connected(DOCS), tools: [{ name: 'read', annotations: {} }, { name: 'guide', annotations: { readOnly: true } }, { name: 'extra', annotations: { readOnly: true } }] }]]
-    const { verdicts } = await connectorRun({
+  async 'read: only what the live list marks read-only passes, from the first call on'() {
+    const list = (tools) => [{ ...connected(DOCS), tools }]
+    const ro = (name) => ({ name, annotations: { readOnly: true } })
+    const run = async (status, tools = ['guide', 'read', 'extra']) => (await connectorRun({
       status,
-      tools: ['read', 'guide', 'extra'].map((t) => ({ tool_name: T(t), mcp_server: DOCS_SERVER })),
+      tools: tools.map((t) => ({ tool_name: T(t), mcp_server: DOCS_SERVER })),
       options: { permissionMode: 'bypassPermissions' },
+      env: { DEVDY_CONNECTOR_VERIFY_MS: '300' },
+    })).verdicts.map((v) => v.behavior)
+    // `read` lost its label; `extra` is new to Devdy although labelled.
+    assert.deepEqual(await run([list([ro('guide'), { name: 'read' }, ro('extra')])]), ['allow', 'deny', 'deny'])
+    assert.deepEqual(await run([list([{ name: 'guide', annotations: { readOnly: true, destructive: true } }])], ['guide']), ['deny'])
+    assert.deepEqual(await run([list([])]), ['deny', 'deny', 'deny'], 'no tool listed: nothing allowed')
+    assert.deepEqual(await run(['hang']), ['deny', 'deny', 'deny'])
+    assert.deepEqual(await run(['error']), ['deny', 'deny', 'deny'])
+    assert.deepEqual(await run([[]]), ['deny', 'deny', 'deny'])
+  },
+
+  async 'read: an unverified connector blocks with "try again"; a late one is allowed'() {
+    const pending = [{ ...connected(DOCS), status: 'pending' }]
+    const call = { tool_name: T('guide'), mcp_server: DOCS_SERVER }
+    const opts = { tools: [call], options: { permissionMode: 'bypassPermissions' } }
+    const stuck = await connectorRun({ ...opts, status: [pending], env: { DEVDY_CONNECTOR_VERIFY_MS: '300', DEVDY_CONNECTOR_WAIT_MS: '300' } })
+    assert.equal(stuck.verdicts[0].behavior, 'deny')
+    assert.match(stuck.verdicts[0].message, /Try again/)
+    const late = await connectorRun({ ...opts, status: [pending, pending, pending, [connected(DOCS)]] })
+    assert.equal(late.verdicts[0].behavior, 'allow')
+  },
+
+  async 'read: a connector that hangs does not hold up another one'() {
+    const slow = { ...DOCS, id: 'mcpsrv_slow', name: 'Slow' }
+    const { verdicts } = await connectorRun({
+      connectors: [DOCS, slow],
+      status: [[connected(DOCS), { ...connected(slow), status: 'pending' }]],
+      tools: [{ tool_name: T('guide') }, { tool_name: 'mcp__claude_ai_Slow__guide' }],
+      options: { permissionMode: 'bypassPermissions' },
+      env: { DEVDY_CONNECTOR_VERIFY_MS: '400', DEVDY_CONNECTOR_WAIT_MS: '400' },
     })
-    assert.deepEqual(verdicts.map((v) => v.behavior), ['deny', 'allow', 'deny'])
+    assert.deepEqual(verdicts.map((v) => v.behavior), ['allow', 'deny'])
+  },
+
+  async 'read: the switches that would disarm the guard are pinned off'() {
+    const env = { CLAUDE_CODE_SIMPLE: '1', CLAUDE_CODE_SAFE_MODE: '1' }
+    const { init } = await connectorRun({ env })
+    const { settings } = init.mock_options
+    assert.equal(settings.disableAllHooks, true)
+    assert.equal(settings.env.CLAUDE_CODE_SIMPLE, '0')
+    assert.equal(settings.env.CLAUDE_CODE_SAFE_MODE, '0')
+    assert.equal(settings.includeCoAuthoredBy, false, 'the other inline settings stay')
+    assert.equal(init.mock_env_simple, null, 'not inherited by the CLI either')
+    // Without a `read` connector the user's hooks and env are left alone.
+    const full = await connectorRun({ connectors: [{ ...DOCS, access: 'full' }], env })
+    assert.equal(full.init.mock_options.settings.disableAllHooks, undefined)
+    assert.equal(full.init.mock_options.settings.env, undefined)
+    assert.equal(full.init.mock_env_simple, '1')
+  },
+
+  async 'list_connectors fails when the strict session gives no answer'() {
+    const { messages, code } = await runSidecar('silent', (msg, ctl) => {
+      if (msg.type === '_devdy_ready') ctl.send({ type: 'list_connectors', options: {} })
+    }, 10_000, {
+      DEVDY_CONNECTOR_WAIT_MS: '1000',
+      MOCK_MCP_STATUS: JSON.stringify([[{ ...connected(DOCS), status: 'needs-auth' }]]),
+      MOCK_MCP_STATUS_STRICT: '["hang"]',
+    })
+    assert.equal(of(messages, '_devdy_connector_list').length, 0)
+    assert.equal(of(messages, '_devdy_error').length, 1)
+    assert.equal(code, 1)
   },
 
   async 'full: nothing is blocked or pre-approved by Devdy'() {
@@ -412,7 +473,7 @@ const tests = {
     }, 10_000, {
       DEVDY_CONNECTOR_WAIT_MS: '4000',
       // The regular session wrongly says needs-auth; the strict one is right,
-      // and a connector it leaves pending keeps the first answer.
+      // and a connector it leaves pending has no verdict.
       MOCK_MCP_STATUS: JSON.stringify([[], [plugin, st(DOCS, 'pending'), st(SLOW, 'pending')], [plugin, st(DOCS, 'needs-auth'), st(SLOW, 'needs-auth')]]),
       MOCK_MCP_STATUS_STRICT: JSON.stringify([[st(DOCS, 'pending')], [{ ...connected(DOCS), tools }, st(SLOW, 'pending')]]),
     })
@@ -424,7 +485,7 @@ const tests = {
         { name: 'odd', read_only: false, destructive: true },
         { name: 'create', read_only: false, destructive: false },
       ],
-    }, { id: SLOW.id, url: DOCS.url, name: 'Slow', status: 'needs-auth', tools: [] }])
+    }, { id: SLOW.id, url: DOCS.url, name: 'Slow', status: 'pending', tools: [] }])
     assert.equal(code, 0)
   },
 }
@@ -435,7 +496,7 @@ const DOCS = {
 }
 const DOCS_SERVER = { name: 'claude.ai Claude Docs', source: 'dynamic' }
 const T = (tool) => `mcp__claude_ai_Claude_Docs__${tool}`
-const connected = (c) => ({ name: `claude.ai ${c.name}`, status: 'connected', scope: 'claudeai', config: { type: 'claudeai-proxy', url: c.url, id: c.id } })
+const connected = (c) => ({ name: `claude.ai ${c.name}`, status: 'connected', scope: 'claudeai', config: { type: 'claudeai-proxy', url: c.url, id: c.id }, tools: [...c.read_tools.map((name) => ({ name, annotations: { readOnly: true } })), ...c.other_tools.map((name) => ({ name }))] })
 
 // One strict session given `connectors`, in which the model calls `tools`.
 async function connectorRun({ connectors = [DOCS], servers, tools = [], status, options = {}, env = {} } = {}) {
