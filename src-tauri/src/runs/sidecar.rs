@@ -1717,6 +1717,12 @@ pub async fn drain_sidecar(
                                 (Some(v), "_devdy_usage") => {
                                     persist_usage_snapshot(&app, &db_pool, &plan_usage_key, &run_id, v).await;
                                 }
+                                // ---- control: claude.ai connectors of this session ---
+                                // Their real status on the run's account: refreshes the
+                                // cache and warns about enabled ones it can't use.
+                                (Some(v), "_devdy_connectors") => {
+                                    crate::commands::claude_connectors::on_run_status(&app, &db_pool, &run_id, account_id.as_deref(), v).await;
+                                }
                                 // ---- control: Codex thread now carries its framing ----
                                 // (thread/start developer instructions, or a one-time
                                 // <session-framing> seed on a resumed turn). Persisted so

@@ -258,7 +258,201 @@ const tests = {
     const o = messages.find((m) => m.type === 'system' && m.subtype === 'init').mock_options
     assert.equal(o.strictMcpConfig, true)
     assert.deepEqual(o.mcpServers, servers)
+    assert.equal(o.hooks, undefined)
   },
+
+  // ---- claude.ai connectors (connectors.mjs) --------------------------------
+
+  async 'enabled connectors are added under their full name; strict stays on'() {
+    const { init } = await connectorRun({ servers: { devdy: { type: 'stdio', command: 'node' } } })
+    const o = init.mock_options
+    assert.equal(o.strictMcpConfig, true)
+    assert.deepEqual(o.mcpServers, {
+      devdy: { type: 'stdio', command: 'node' },
+      'claude.ai Claude Docs': { type: 'claudeai-proxy', url: DOCS.url, id: DOCS.id },
+    })
+    // Known write tools are hidden; the Keychain rules stay.
+    assert.ok(o.disallowedTools.includes('mcp__claude_ai_Claude_Docs__create'))
+    assert.ok(!o.disallowedTools.some((t) => t.endsWith('__guide')))
+    assert.ok(o.disallowedTools.includes('Bash(security find-generic-password:*)'))
+  },
+
+  async 'connectors are ignored when strict mode is off'() {
+    const { init, messages } = await connectorRun({ env: { DEVDY_STRICT_MCP: '' } })
+    assert.equal(init.mock_options.mcpServers, undefined)
+    assert.equal(init.mock_options.hooks, undefined)
+    assert.equal(of(messages, '_devdy_connectors').length, 0)
+  },
+
+  async 'a no-tools session never gets a connector, even with the env left over'() {
+    const { init, messages } = await connectorRun({ options: { noTools: true } })
+    assert.deepEqual(init.mock_options.mcpServers, {})
+    assert.equal(init.mock_options.hooks, undefined)
+    assert.equal(of(messages, '_devdy_connectors').length, 0)
+  },
+
+  async 'usage probe and model validation load no MCP server at all'() {
+    const env = { DEVDY_STRICT_MCP: '1', DEVDY_CLAUDE_CONNECTORS: JSON.stringify([DOCS]) }
+    const { messages } = await runSidecar('no-hooks', (msg, ctl) => {
+      if (msg.type === '_devdy_ready') ctl.send({ type: 'usage_probe' })
+      if (msg.type === '_devdy_closed') ctl.send({ type: 'abort' })
+    }, 10_000, env)
+    const o = messages.find((m) => m.subtype === 'init').mock_options
+    assert.equal(o.strictMcpConfig, true)
+    assert.equal(o.mcpServers, undefined)
+    const out = await runSidecar('validate', (msg, ctl) => {
+      if (msg.type === '_devdy_ready') ctl.send({ type: 'validate_model', options: {} })
+      if (msg.type === '_devdy_closed') ctl.send({ type: 'abort' })
+    }, 10_000, env)
+    assert.equal(of(out.messages, '_devdy_valid').length, 1, 'the mock only accepts a strict session without servers')
+  },
+
+  async 'read: write, unlabelled and unknown tools are blocked in bypass and subagents'() {
+    const calls = [
+      { tool_name: T('guide'), mcp_server: DOCS_SERVER },
+      { tool_name: T('read'), mcp_server: DOCS_SERVER, agent_id: 'sub' },
+      { tool_name: T('guide') }, // a CLI that does not name the server
+      { tool_name: T('create'), mcp_server: DOCS_SERVER },
+      { tool_name: T('create'), mcp_server: DOCS_SERVER, agent_id: 'sub' },
+      { tool_name: T('brand_new'), mcp_server: DOCS_SERVER },
+      { tool_name: T('create') },
+      { tool_name: 'mcp__spelled_otherwise__guide', mcp_server: DOCS_SERVER },
+      { tool_name: 'mcp__claude_ai_Other__read' },
+      { tool_name: 'mcp__devdy__notes_create', mcp_server: { name: 'devdy', source: 'dynamic' } },
+      { tool_name: 'Bash' },
+    ]
+    for (const permissionMode of ['bypassPermissions', 'acceptEdits', 'default']) {
+      const { verdicts } = await connectorRun({
+        tools: calls,
+        servers: { devdy: { type: 'stdio', command: 'node' } },
+        // "Always allow" rules never beat `read`.
+        options: { permissionMode, allowedTools: ['mcp__claude_ai_Claude_Docs', 'mcp__devdy', 'Bash'] },
+      })
+      assert.deepEqual(verdicts.map((v) => v.behavior), [
+        'allow', 'allow', 'allow', 'deny', 'deny', 'deny', 'deny', 'deny', 'deny', 'allow', 'allow',
+      ], permissionMode)
+      assert.ok(verdicts.filter((v) => v.behavior === 'deny').every((v) => v.by === 'hook'))
+    }
+  },
+
+  async 'read: a tool the server no longer marks read-only is blocked'() {
+    const status = [[{ ...connected(DOCS), tools: [{ name: 'read', annotations: {} }, { name: 'guide', annotations: { readOnly: true } }, { name: 'extra', annotations: { readOnly: true } }] }]]
+    const { verdicts } = await connectorRun({
+      status,
+      tools: ['read', 'guide', 'extra'].map((t) => ({ tool_name: T(t), mcp_server: DOCS_SERVER })),
+      options: { permissionMode: 'bypassPermissions' },
+    })
+    assert.deepEqual(verdicts.map((v) => v.behavior), ['deny', 'allow', 'deny'])
+  },
+
+  async 'full: nothing is blocked or pre-approved by Devdy'() {
+    const full = { ...DOCS, access: 'full' }
+    const tools = [{ tool_name: T('create'), mcp_server: DOCS_SERVER }]
+    const { init, verdicts } = await connectorRun({ connectors: [full], tools, options: { permissionMode: 'bypassPermissions' } })
+    assert.equal(init.mock_options.hooks, undefined)
+    assert.ok(!init.mock_options.disallowedTools.some((t) => t.startsWith('mcp__')))
+    assert.equal(verdicts[0].behavior, 'allow')
+    const asked = await connectorRun({ connectors: [full], tools, options: { permissionMode: 'default' } })
+    assert.equal(of(asked.messages, '_devdy_permission_request').length, 1)
+  },
+
+  async 'clashing names: neither connector loads, and a Devdy server is never replaced'() {
+    const twin = { ...DOCS, id: 'mcpsrv_twin', name: 'Claude  Docs!' }
+    const mine = { type: 'stdio', command: 'mine' }
+    const other = { ...DOCS, id: 'mcpsrv_mine', name: 'Mine' }
+    const { init, messages } = await connectorRun({
+      connectors: [DOCS, twin, other],
+      servers: { 'claude.ai Mine': mine },
+      status: [[]],
+    })
+    assert.deepEqual(init.mock_options.mcpServers, { 'claude.ai Mine': mine })
+    const report = of(messages, '_devdy_connectors')[0].connectors
+    assert.deepEqual(report.map((c) => c.status), ['skipped', 'skipped', 'skipped'])
+  },
+
+  async 'status report waits for pending connectors and is never a false alarm'() {
+    const gmail = { ...DOCS, id: 'mcpsrv_gmail', name: 'Gmail' }
+    const slow = { ...DOCS, id: 'mcpsrv_slow', name: 'Slow' }
+    const st = (c, status) => ({ ...connected(c), status })
+    const { messages } = await connectorRun({
+      connectors: [DOCS, gmail, slow],
+      status: [[], [st(DOCS, 'pending'), st(gmail, 'needs-auth'), st(slow, 'pending')], [st(DOCS, 'connected'), st(gmail, 'needs-auth'), st(slow, 'pending')]],
+      env: { DEVDY_CONNECTOR_WAIT_MS: '1500', MOCK_LINGER_MS: '2500' },
+    })
+    const reports = of(messages, '_devdy_connectors')
+    assert.equal(reports.length, 1)
+    assert.deepEqual(reports[0].connectors.map((c) => [c.name, c.status]), [['Claude Docs', 'connected'], ['Gmail', 'needs-auth'], ['Slow', 'pending']])
+  },
+
+  async 'where the guard cannot run, the session starts without connectors'() {
+    const { messages, code } = await runSidecar('no-hooks', (msg, ctl) => {
+      if (msg.type === '_devdy_ready') startPrompt(ctl)
+      if (msg.type === 'result') ctl.closeInput()
+    }, 10_000, { DEVDY_STRICT_MCP: '1', DEVDY_CLAUDE_CONNECTORS: JSON.stringify([DOCS]) })
+    const init = messages.find((m) => m.subtype === 'init')
+    assert.equal(init.mock_options.mcpServers, undefined)
+    assert.equal(init.mock_options.strictMcpConfig, true)
+    assert.equal(init.mock_prompt, 'go', 'the prompt is not lost')
+    assert.equal(of(messages, '_devdy_connectors')[0].connectors[0].status, 'skipped')
+    assert.equal(of(messages, '_devdy_error').length, 0)
+    assert.equal(code, 0)
+  },
+
+  async 'list_connectors reports the connectors without a turn and exits'() {
+    const SLOW = { ...DOCS, id: 'mcpsrv_slow', name: 'Slow' }
+    const st = (c, status) => ({ ...connected(c), status })
+    const plugin = { name: 'plugin:x', status: 'pending', scope: 'dynamic', config: { type: 'stdio' } }
+    const tools = [
+      { name: 'guide', description: 'd', annotations: { readOnly: true } },
+      { name: 'odd', annotations: { readOnly: true, destructive: true } },
+      { name: 'create' },
+    ]
+    const { messages, code } = await runSidecar('silent', (msg, ctl) => {
+      if (msg.type === '_devdy_ready') ctl.send({ type: 'list_connectors', options: {} })
+    }, 10_000, {
+      DEVDY_CONNECTOR_WAIT_MS: '4000',
+      // The regular session wrongly says needs-auth; the strict one is right,
+      // and a connector it leaves pending keeps the first answer.
+      MOCK_MCP_STATUS: JSON.stringify([[], [plugin, st(DOCS, 'pending'), st(SLOW, 'pending')], [plugin, st(DOCS, 'needs-auth'), st(SLOW, 'needs-auth')]]),
+      MOCK_MCP_STATUS_STRICT: JSON.stringify([[st(DOCS, 'pending')], [{ ...connected(DOCS), tools }, st(SLOW, 'pending')]]),
+    })
+    const list = of(messages, '_devdy_connector_list')
+    assert.deepEqual(list[0].connectors, [{
+      id: DOCS.id, url: DOCS.url, name: 'Claude Docs', status: 'connected',
+      tools: [
+        { name: 'guide', read_only: true, destructive: false },
+        { name: 'odd', read_only: false, destructive: true },
+        { name: 'create', read_only: false, destructive: false },
+      ],
+    }, { id: SLOW.id, url: DOCS.url, name: 'Slow', status: 'needs-auth', tools: [] }])
+    assert.equal(code, 0)
+  },
+}
+
+const DOCS = {
+  id: 'mcpsrv_docs', name: 'Claude Docs', url: 'https://example.test/mcp', access: 'read',
+  read_tools: ['read', 'guide'], other_tools: ['create', 'delete'],
+}
+const DOCS_SERVER = { name: 'claude.ai Claude Docs', source: 'dynamic' }
+const T = (tool) => `mcp__claude_ai_Claude_Docs__${tool}`
+const connected = (c) => ({ name: `claude.ai ${c.name}`, status: 'connected', scope: 'claudeai', config: { type: 'claudeai-proxy', url: c.url, id: c.id } })
+
+// One strict session given `connectors`, in which the model calls `tools`.
+async function connectorRun({ connectors = [DOCS], servers, tools = [], status, options = {}, env = {} } = {}) {
+  const { messages } = await runSidecar('tools', (msg, ctl) => {
+    if (msg.type === '_devdy_ready') {
+      ctl.send({ type: 'prompt', text: 'go', options: { permissionMode: 'default', mcpServers: servers, ...options } })
+    }
+    if (msg.type === '_devdy_permission_request') ctl.send({ type: 'permission_response', requestId: msg.requestId, decision: 'allow' })
+    if (msg.type === '_devdy_closed') ctl.closeInput()
+  }, 15_000, {
+    DEVDY_STRICT_MCP: '1',
+    DEVDY_CLAUDE_CONNECTORS: JSON.stringify(connectors),
+    MOCK_TOOLS: JSON.stringify(tools),
+    MOCK_MCP_STATUS: JSON.stringify(status ?? [connectors.map(connected)]),
+    ...env,
+  })
+  return { messages, init: messages.find((m) => m.type === 'system' && m.subtype === 'init'), verdicts: of(messages, 'mock_call') }
 }
 
 let failed = 0
