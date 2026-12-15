@@ -37,6 +37,7 @@
     "searchPlaceholder": "Tìm theo tên, lệnh, URL…",
     "groups": {
       "builtin": "Tích hợp sẵn",
+      "connector": "Connector — claude.ai",
       "stdio": "stdio · tiến trình cục bộ",
       "http": "http · từ xa",
       "sse": "sse · từ xa"
@@ -123,5 +124,37 @@
     "test": "Kiểm tra",
     "testHint": "Kiểm tra server với cấu hình hiện tại — không cần lưu trước.",
     "saveHint": "Lưu (⌘/Ctrl+S)"
+  },
+  "connector": {
+    "meta": "Connector · claude.ai",
+    "reloadList": "Tải lại danh sách",
+    "reloading": "Đang tải…",
+    "defaultAccess": "Quyền truy cập mặc định",
+    "defaultAccessHint": "Áp dụng khi connector không được ghi đè theo dự án.",
+    "noAccountHint": "Kết nối tài khoản Claude trên claude.ai để bật connector này.",
+    "connectOnClaude": "Kết nối trên claude.ai",
+    "accounts": "Tài khoản đã kết nối",
+    "defaultAccount": "Tài khoản mặc định",
+    "connected": "Đã kết nối",
+    "noAccounts": "Không có tài khoản nào.",
+    "tools": "Công cụ",
+    "noTools": "Kết nối tài khoản để xem công cụ.",
+    "noToolsConnected": "Không có công cụ nào.",
+    "noWriteTools": "Không có công cụ ghi/xóa.",
+    "readTools": "Công cụ đọc ({state})",
+    "writeTools": "Công cụ ghi / xóa ({state})",
+    "toolsOff": "tắt",
+    "toolsReadEnabled": "bật",
+    "toolsReadBlocked": "bị chặn",
+    "toolsAskPerm": "hỏi theo phiên",
+    "setAll": "Đặt tất cả",
+    "notConnected": "Chưa kết nối",
+    "strictOffHint": "Strict MCP đang tắt — connector có thể chạy công cụ ghi mà không cần xác nhận quyền.",
+    "openSettings": "Mở cài đặt",
+    "access": {
+      "off": "Tắt",
+      "read": "Chỉ đọc",
+      "full": "Đầy đủ"
+    }
   }
 }

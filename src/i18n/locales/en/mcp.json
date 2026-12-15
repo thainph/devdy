@@ -37,6 +37,7 @@
     "searchPlaceholder": "Search name, command, URL…",
     "groups": {
       "builtin": "Built-in",
+      "connector": "Connectors — claude.ai",
       "stdio": "stdio · local process",
       "http": "http · remote",
       "sse": "sse · remote"
@@ -123,5 +124,37 @@
     "test": "Test",
     "testHint": "Checks the server with the settings above — no need to save first.",
     "saveHint": "Save (⌘/Ctrl+S)"
+  },
+  "connector": {
+    "meta": "Connector · claude.ai",
+    "reloadList": "Reload list",
+    "reloading": "Reloading…",
+    "defaultAccess": "Default access",
+    "defaultAccessHint": "Applied when this connector is not explicitly overridden per project.",
+    "noAccountHint": "Connect a Claude account on claude.ai to enable this connector.",
+    "connectOnClaude": "Connect on claude.ai",
+    "accounts": "Connected accounts",
+    "defaultAccount": "Default account",
+    "connected": "Connected",
+    "noAccounts": "No accounts listed.",
+    "tools": "Tools",
+    "noTools": "Connect an account to see available tools.",
+    "noToolsConnected": "No tools listed.",
+    "noWriteTools": "No write or delete tools.",
+    "readTools": "Read tools ({state})",
+    "writeTools": "Write / delete tools ({state})",
+    "toolsOff": "off",
+    "toolsReadEnabled": "enabled",
+    "toolsReadBlocked": "blocked",
+    "toolsAskPerm": "ask per session",
+    "setAll": "Set all",
+    "notConnected": "Not connected",
+    "strictOffHint": "Strict MCP is off — connectors may run write tools without additional permission prompts.",
+    "openSettings": "Open settings",
+    "access": {
+      "off": "Off",
+      "read": "Read only",
+      "full": "Full access"
+    }
   }
 }

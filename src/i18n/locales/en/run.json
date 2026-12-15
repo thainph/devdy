@@ -224,5 +224,6 @@
   "popOutPrompt": "Pop out into its own window",
   "engineLocked": "Session has already started — engine cannot be changed.",
   "invalidEngine": "Invalid engine. Choose 'claude' or 'codex'.",
-  "modelRejected": "Model is not compatible with this session's engine."
+  "modelRejected": "Model is not compatible with this session's engine.",
+  "connectorUnavailable": "Connector unavailable: {names}. Check your claude.ai account connection."
 }

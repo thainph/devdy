@@ -17,6 +17,7 @@ const { t } = useI18n()
 
 /** Row status: on, off, a catalog entry, or a built-in that needs setup. */
 const status = computed<'warning' | 'catalog' | 'enabled' | 'disabled'>(() => {
+  if (props.row.kind === 'connector') return props.row.access === 'off' ? 'disabled' : 'enabled'
   if (props.row.tone === 'warning') return 'warning'
   if (props.row.kind === 'catalog') return 'catalog'
   return props.row.enabled ? 'enabled' : 'disabled'
@@ -57,6 +58,18 @@ const STATUS_GLYPH = {
       class="shrink-0 rounded bg-muted px-1 text-2xs font-semibold uppercase tracking-wide text-muted-foreground"
     >
       {{ row.transport }}
+    </span>
+    <span
+      v-if="row.kind === 'connector'"
+      class="shrink-0 rounded px-1 text-2xs font-semibold"
+      :class="[
+        !row.hasConnected ? 'bg-muted text-muted-foreground' :
+        row.access === 'off' ? 'bg-muted text-muted-foreground' :
+        row.access === 'read' ? 'bg-primary/15 text-primary' :
+        'bg-success/15 text-success',
+      ]"
+    >
+      {{ !row.hasConnected ? t('mcp.connector.notConnected') : t(`mcp.connector.access.${row.access}`) }}
     </span>
   </span>
   <span class="mt-1 truncate pl-3 font-mono text-meta text-subtle-foreground" :title="row.line">

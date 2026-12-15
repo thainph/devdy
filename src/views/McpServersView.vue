@@ -43,6 +43,8 @@ import {
   availableCatalog,
   builtinRow,
   catalogRow,
+  connectorRow,
+  connectorIdFromRowId,
   copyName,
   duplicateForm,
   formFromServer,
@@ -50,6 +52,7 @@ import {
   mcpRowType,
   MCP_TYPES,
   GROUP_CATALOG,
+  GROUP_CONNECTOR,
   matchesMcpRow,
   serverRow,
   type BuiltinInfo,
@@ -57,6 +60,9 @@ import {
   type McpForm,
   type McpRow,
 } from '@/lib/mcpRows'
+import { CONNECTOR_ACCESSES, type ConnectorAccess } from '@/lib/claudeConnectors'
+import { useClaudeConnectorsStore } from '@/stores/claudeConnectors'
+import ClaudeConnectorDetail from '@/components/mcp/ClaudeConnectorDetail.vue'
 
 // Named explicitly: <KeepAlive :include> in App.vue matches on component name,
 // and an inferred name is a build detail that minification can change.
@@ -66,6 +72,7 @@ const route = useRoute()
 const router = useRouter()
 const store = useMcpServersStore()
 const appSettings = useAppSettingsStore()
+const connectorStore = useClaudeConnectorsStore()
 const { confirm } = useConfirm()
 const { toast } = useToast()
 // The list column hides per screen (⌘B) and with Focus (⌘.).
@@ -154,6 +161,7 @@ const catalog = computed(() => availableCatalog(MCP_CATALOG, store.items))
 
 const allRows = computed<McpRow[]>(() => [
   ...builtins.value.map((b) => builtinRow(b, b.description)),
+  ...(connectorStore.list?.connectors ?? []).map(connectorRow),
   ...store.items.map(serverRow),
   ...catalog.value.map(catalogRow),
 ])
@@ -172,9 +180,10 @@ const groups = computed(() =>
   groupMcpRows(
     allRows.value.filter((r) =>
       (!filters.value.type || mcpRowType(r) === filters.value.type)
-      && matchesMcpRow(r, search.value)),
+      && (r.kind === 'connector' || matchesMcpRow(r, search.value))),
     {
       builtin: t('mcp.list.groups.builtin'),
+      connector: connectorStore.list ? t('mcp.list.groups.connector') : undefined,
       catalog: t('mcp.list.recommended'),
       transport: (tr) => t(`mcp.list.groups.${tr}`),
     },
@@ -247,6 +256,11 @@ watch(
 
 const selectedServer = computed(() => store.items.find((s) => s.id === selectedId.value) ?? null)
 const selectedRow = computed(() => allRows.value.find((r) => r.id === selectedId.value) ?? null)
+const selectedConnector = computed(() => {
+  if (!selectedRow.value || selectedRow.value.kind !== 'connector') return null
+  const realId = connectorIdFromRowId(selectedRow.value.id)
+  return connectorStore.list?.connectors.find((c) => c.id === realId) ?? null
+})
 const selectedEntry = computed(() =>
   selectedRow.value?.kind === 'catalog' ? MCP_CATALOG.find((c) => c.name === selectedRow.value?.name) ?? null : null,
 )
@@ -291,15 +305,36 @@ watch(
 
 // ── Data ────────────────────────────────────────────────────────────────────
 
+const connectorSettingError = ref<string | null>(null)
+
+async function handleConnectorAccess(access: ConnectorAccess) {
+  if (!selectedConnector.value) return
+  try {
+    await connectorStore.setAccess(selectedConnector.value.id, access)
+  } catch (e) {
+    connectorSettingError.value = String(e)
+  }
+}
+
+async function handleConnectorRefresh() {
+  try {
+    await connectorStore.refresh()
+  } catch (e) {
+    toast.error(String(e))
+  }
+}
+
 function refresh() {
   void store.fetchServers()
   void loadGoogleStatus()
+  void connectorStore.fetchConnectors()
 }
 
 onMounted(() => {
   store.fetchServers()
   appSettings.ensureLoaded()
   loadGoogleStatus()
+  connectorStore.fetchConnectors()
 })
 
 // Cached by <KeepAlive> (App.vue): onMounted fires once for the app's whole
@@ -471,6 +506,26 @@ function onSaved(id: string) {
         </DropdownItem>
       </template>
 
+      <template #group-below-header="{ group }">
+        <div
+          v-if="group.key === GROUP_CONNECTOR && (connectorStore.list?.connectors.length ?? 0) > 1"
+          class="mx-2 mb-1 flex items-center justify-between gap-2 rounded px-2 py-0.5 text-xs text-muted-foreground"
+        >
+          <span>{{ t('mcp.connector.setAll') }}</span>
+          <div class="flex gap-0.5">
+            <button
+              v-for="a in CONNECTOR_ACCESSES"
+              :key="a"
+              type="button"
+              class="rounded px-1.5 py-0.5 text-2xs hover:bg-muted hover:text-foreground"
+              @click="connectorStore.setAll(a)"
+            >
+              {{ t(`mcp.connector.access.${a}`) }}
+            </button>
+          </div>
+        </div>
+      </template>
+
       <template #row="{ row }">
         <McpRowContent :row="row" :default-is-codex="defaultIsCodex" />
       </template>
@@ -499,8 +554,19 @@ function onSaved(id: string) {
       @duplicate="handleDuplicate(selectedServer)"
       @delete="handleDelete(selectedServer)"
     />
+    <ClaudeConnectorDetail
+      v-else-if="selectedRow && selectedRow.kind === 'connector'"
+      :key="selectedRow.id"
+      :connector="selectedConnector"
+      :loading="connectorStore.loading"
+      :error="connectorSettingError"
+      :refreshing="connectorStore.refreshing"
+      :strict="connectorStore.list?.strict ?? true"
+      @set-access="handleConnectorAccess"
+      @refresh="handleConnectorRefresh"
+    />
     <McpInfoDetail
-      v-else-if="selectedRow && selectedRow.kind !== 'server'"
+      v-else-if="selectedRow && selectedRow.kind !== 'server' && selectedRow.kind !== 'connector'"
       :key="selectedRow.id"
       :row="selectedRow"
       :entry="selectedEntry"

@@ -125,6 +125,8 @@ defineSlots<{
   'row-actions'?: (p: { row: T }) => unknown
   /** Hover actions on a folder header (Button size="icon-xs"). */
   'group-actions'?: (p: { group: RowGroup<T> }) => unknown
+  /** Content rendered between the folder header and its row list (when expanded). */
+  'group-below-header'?: (p: { group: RowGroup<T> }) => unknown
 }>()
 
 const { t } = useI18n()
@@ -365,6 +367,8 @@ const showRowGroup = computed(() => flat.value && props.groups.length > 1)
             </div>
           </template>
         </ListGroupHeader>
+
+        <slot v-if="!collapsed.has(g.key) && $slots['group-below-header']" name="group-below-header" :group="g" />
 
         <ul v-if="!showHeaders || !collapsed.has(g.key)" :class="[rowListClass, showHeaders ? 'mb-2' : 'mt-1.5']">
           <li v-for="row in g.rows" :key="row.id">

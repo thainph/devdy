@@ -83,7 +83,7 @@ import { bashHistory } from '@/lib/bashHistory'
 import { memoOnTools, stableList } from '@/lib/entryCache'
 import WorkerBulkSettingsModal from '@/components/conductor/WorkerBulkSettingsModal.vue'
 import { useConductorStore } from '@/stores/conductor'
-import { Button, Modal, ContextMenu, DropdownItem, DropdownSeparator } from '@/components/ui'
+import { Banner, Button, Modal, ContextMenu, DropdownItem, DropdownSeparator } from '@/components/ui'
 import { menuPoint } from '@/components/dashboard/SessionMenu.vue'
 import { historyAgo, historyType } from '@/lib/runHistory'
 import AddTodoButton from '@/components/focus/AddTodoButton.vue'
@@ -661,7 +661,11 @@ useScrollJumpDiag({
 })
 const sessionListEl = computed(() => historyRailRef.value?.listEl ?? null)
 const currentRunId = ref<string | null>(null)
-watch(currentRunId, () => { codexNeedsLoginAccountId.value = null })
+const connectorUnavailableNames = ref<string[] | null>(null)
+watch(currentRunId, () => {
+  codexNeedsLoginAccountId.value = null
+  connectorUnavailableNames.value = null
+})
 
 // Scroll the session-history list so the currently open session is visible.
 // Called whenever the active run changes (click, deep link, back/forward).
@@ -2183,6 +2187,17 @@ onMounted(async () => {
   )
   if (disposed) unlistenCodexNeedsLogin()
   else codexNeedsLoginUnlisten = unlistenCodexNeedsLogin
+
+  const unlistenConnectorUnavailable = await listen<{ run_id: string; connectors: { id: string; name: string }[] }>(
+    'claude_connectors_unavailable',
+    (event) => {
+      if (event.payload.run_id !== currentRunId.value) return
+      const names = event.payload.connectors.map((c) => c.name)
+      connectorUnavailableNames.value = names
+    },
+  )
+  if (disposed) unlistenConnectorUnavailable()
+  else connectorUnavailableUnlisten = unlistenConnectorUnavailable
 })
 
 // When the window regains focus, the run on screen may have been continued
@@ -2192,6 +2207,7 @@ onMounted(async () => {
 let sessionsChangedUnlisten: UnlistenFn | null = null
 let dragDropUnlisten: UnlistenFn | null = null
 let codexNeedsLoginUnlisten: UnlistenFn | null = null
+let connectorUnavailableUnlisten: UnlistenFn | null = null
 
 // `force` = the on-disk transcript actually changed (the sessions:changed file
 // watcher fired). Either way a live run is left alone (it streams its own
@@ -2228,6 +2244,8 @@ onUnmounted(() => {
   sessionsChangedUnlisten = null
   codexNeedsLoginUnlisten?.()
   codexNeedsLoginUnlisten = null
+  connectorUnavailableUnlisten?.()
+  connectorUnavailableUnlisten = null
   dragDropUnlisten?.()
   dragDropUnlisten = null
   metaUnlisten?.()
@@ -4364,6 +4382,14 @@ function handleRefInput(val: string) {
               :notices="session.attention"
               @stop="handleCancel"
             />
+            <Banner v-if="connectorUnavailableNames" tone="warning">
+              {{ t('run.connectorUnavailable', { names: connectorUnavailableNames?.join(', ') }) }}
+              <template #actions>
+                <Button variant="ghost" size="icon-xs" :title="t('common.close')" @click="connectorUnavailableNames = null">
+                  <span aria-hidden="true" class="text-xs leading-none">✕</span>
+                </Button>
+              </template>
+            </Banner>
           </template>
           <template #usage>
             <ContextMeter

@@ -224,5 +224,6 @@
   "popOutPrompt": "Tách ra cửa sổ riêng",
   "engineLocked": "Phiên đã bắt đầu — không thể thay đổi engine.",
   "invalidEngine": "Engine không hợp lệ. Chọn 'claude' hoặc 'codex'.",
-  "modelRejected": "Model này không tương thích với engine của phiên."
+  "modelRejected": "Model này không tương thích với engine của phiên.",
+  "connectorUnavailable": "Connector không khả dụng: {names}. Kiểm tra kết nối tài khoản claude.ai."
 }
