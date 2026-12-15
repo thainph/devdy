@@ -5315,6 +5315,9 @@ pub(crate) async fn resume_run_with(
     };
     let connectors =
         crate::commands::claude_connectors::run_connectors(db.inner(), &project_id, strict_mcp).await;
+    if connectors.is_none() {
+        crate::commands::claude_connectors::on_run_without(&app, db.inner(), &run_id).await;
+    }
     if strict_mcp {
         crate::commands::claude_connectors::refresh_if_stale(&app, db.inner());
     }

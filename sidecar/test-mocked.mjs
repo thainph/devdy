@@ -428,7 +428,19 @@ const tests = {
     })
     assert.deepEqual(init.mock_options.mcpServers, { 'claude.ai Mine': mine })
     const report = of(messages, '_devdy_connectors')[0].connectors
-    assert.deepEqual(report.map((c) => c.status), ['skipped', 'skipped', 'skipped'])
+    assert.deepEqual(report.map((c) => [c.status, c.reason]), Array(3).fill(['skipped', 'name_conflict']))
+  },
+
+  async 'read: a connector that failed blocks at once instead of waiting'() {
+    const started = Date.now()
+    const { verdicts } = await connectorRun({
+      status: [[{ ...connected(DOCS), status: 'failed', tools: undefined }]],
+      tools: [{ tool_name: T('guide') }],
+      options: { permissionMode: 'bypassPermissions' },
+    })
+    assert.equal(verdicts[0].behavior, 'deny')
+    assert.match(verdicts[0].message, /not connected/)
+    assert.ok(Date.now() - started < 5000)
   },
 
   async 'status report waits for pending connectors and is never a false alarm'() {
@@ -455,6 +467,7 @@ const tests = {
     assert.equal(init.mock_options.strictMcpConfig, true)
     assert.equal(init.mock_prompt, 'go', 'the prompt is not lost')
     assert.equal(of(messages, '_devdy_connectors')[0].connectors[0].status, 'skipped')
+    assert.equal(of(messages, '_devdy_connectors')[0].connectors[0].reason, 'guard_unavailable')
     assert.equal(of(messages, '_devdy_error').length, 0)
     assert.equal(code, 0)
   },

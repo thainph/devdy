@@ -15,6 +15,7 @@ export interface SegmentedOption<V> {
   icon?: Component
   /** Tooltip; defaults to `label` when `iconOnly`. */
   title?: string
+  disabled?: boolean
 }
 
 const props = withDefaults(defineProps<{
@@ -41,17 +42,18 @@ const emit = defineEmits<{ 'update:modelValue': [value: T] }>()
       v-for="o in options"
       :key="String(o.value)"
       type="button"
-      class="flex cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded transition-colors"
+      class="flex cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded transition-colors disabled:cursor-not-allowed disabled:opacity-50"
       :class="[
         stretch && 'flex-1',
         iconOnly ? 'p-1' : 'px-2 py-1',
         modelValue === o.value
           ? 'is-active bg-background text-foreground shadow-sm'
-          : 'text-muted-foreground hover:text-foreground',
+          : 'text-muted-foreground enabled:hover:text-foreground',
       ]"
       :title="o.title ?? (iconOnly ? o.label : undefined)"
       :aria-label="iconOnly ? o.label : undefined"
       :aria-pressed="modelValue === o.value"
+      :disabled="o.disabled"
       @click="emit('update:modelValue', o.value)"
     >
       <component :is="o.icon" v-if="o.icon" :class="iconOnly ? 'h-3.5 w-3.5' : 'h-3 w-3'" :stroke-width="iconOnly ? 1.75 : 2" />

@@ -4,7 +4,7 @@
 // dirty snapshot. Secret VALUEs only ever pass through in memory here — never
 // into a row, a URL or a log.
 import { haystack, matchesSearch, type RowGroup } from './listGroups.ts'
-import type { ConnectorAccess } from './claudeConnectors.ts'
+import { connectorState, type ConnectorAccess, type ConnectorState } from './claudeConnectors.ts'
 
 export type McpTransport = 'stdio' | 'http' | 'sse'
 
@@ -104,7 +104,7 @@ export interface McpRow {
   tone?: BuiltinTone
   /** Connector rows only. */
   access?: ConnectorAccess
-  hasConnected?: boolean
+  connectorState?: ConnectorState
 }
 
 /** What a built-in native server looks like to the screen. */
@@ -214,7 +214,8 @@ export const MCP_TYPES: string[] = [GROUP_BUILTIN, ...TRANSPORT_ORDER, GROUP_CAT
 export interface McpGroupLabels {
   builtin: string
   catalog: string
-  /** When present, the connector group is emitted between builtin and transport groups. */
+  /** When present, the connector group sits between builtin and transport groups, even
+   *  empty: its header and reload must not go away with its rows. */
   connector?: string
   transport: (t: McpTransport) => string
 }
@@ -229,7 +230,7 @@ export function connectorRow(c: { id: string; name: string; access: ConnectorAcc
     transport: null,
     enabled: c.access !== 'off',
     access: c.access,
-    hasConnected: c.accounts.some((a) => a.status === 'connected'),
+    connectorState: connectorState(c.accounts),
   }
 }
 
@@ -239,7 +240,7 @@ export function connectorIdFromRowId(rowId: string): string {
 
 /**
  * Sidebar folders: Built-in first, Connectors, then the user's servers by transport
- * (stdio, http, sse — a fixed order, not A–Z), Recommended last. Empty
+ * (stdio, http, sse — a fixed order, not A–Z), Recommended last. Other empty
  * folders are dropped; rows keep their input order.
  */
 export function groupMcpRows(rows: readonly McpRow[], labels: McpGroupLabels): RowGroup<McpRow>[] {
@@ -248,7 +249,9 @@ export function groupMcpRows(rows: readonly McpRow[], labels: McpGroupLabels): R
     if (list.length > 0) out.push({ key, label, rows: list })
   }
   push(GROUP_BUILTIN, labels.builtin, rows.filter((r) => r.kind === 'builtin'))
-  if (labels.connector) push(GROUP_CONNECTOR, labels.connector, rows.filter((r) => r.kind === 'connector'))
+  if (labels.connector) {
+    out.push({ key: GROUP_CONNECTOR, label: labels.connector, rows: rows.filter((r) => r.kind === 'connector') })
+  }
   for (const t of TRANSPORT_ORDER) {
     push(t, labels.transport(t), rows.filter((r) => r.kind === 'server' && r.transport === t))
   }

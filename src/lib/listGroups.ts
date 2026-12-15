@@ -5,6 +5,9 @@
 /** Key of the catch-all group (rows with no group key). */
 export const GROUP_NONE = '__none__'
 
+/** Key of the one group a sidebar shows while its folders are off. */
+export const FLAT_GROUP = '__flat__'
+
 export interface RowGroup<T> {
   key: string
   label: string

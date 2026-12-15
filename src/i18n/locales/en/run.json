@@ -225,5 +225,23 @@
   "engineLocked": "Session has already started — engine cannot be changed.",
   "invalidEngine": "Invalid engine. Choose 'claude' or 'codex'.",
   "modelRejected": "Model is not compatible with this session's engine.",
-  "connectorUnavailable": "Connector unavailable: {names}. Check your claude.ai account connection."
+  "connectors": {
+    "hide": "Hide",
+    "not_connected": {
+      "title": "{names}: not connected to the account \"{account}\"",
+      "hint": "The session keeps running, but Claude can't use {names}."
+    },
+    "failed": {
+      "title": "{names}: connection failed on the account \"{account}\"",
+      "hint": "The session keeps running, but Claude can't use {names}. Devdy checks again on the next turn."
+    },
+    "name_conflict": {
+      "title": "{names}: not loaded, the name clashes with another MCP server",
+      "hint": "The session keeps running without {names}. Rename or turn off the server or connector with the same name."
+    },
+    "guard_unavailable": {
+      "title": "{names}: not loaded, read-only access can't be enforced here",
+      "hint": "The session keeps running without {names}. This machine's Claude settings don't allow the check Devdy needs."
+    }
+  }
 }

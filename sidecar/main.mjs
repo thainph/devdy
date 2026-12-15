@@ -31,7 +31,7 @@
 //   { "type": "_devdy_usage", usage }  // structured /usage data (plan rate-limit
 //                                      // utilization + reset windows), captured at
 //                                      // turn end and on the get_usage command
-//   { "type": "_devdy_connectors", connectors: [{ id, name, status }] }
+//   { "type": "_devdy_connectors", connectors: [{ id, name, status, reason? }] }
 //                                      // how the claude.ai connectors this session
 //                                      // was given really are (see connectors.mjs)
 //   { "type": "_devdy_connector_list", connectors: [{ id, url, name, status, tools }] }
@@ -400,6 +400,11 @@ function pushInput(message) {
 }
 
 // How long a session's connectors may take to connect before we stop watching.
+// The CLI itself holds the first turn back for a server that hangs, up to its
+// connect timeout (30s). It can't be shortened for connectors alone (checked
+// against 2.1.346): MCP_TIMEOUT covers every server, the per-server `timeout` is
+// for tool calls, and toggleMcpServer() ends the wait but saves "disabled" in the
+// user's config, while turning the server back on blocks the CLI's stdin.
 const CONNECTOR_WAIT_MS = Math.max(50, Number(process.env.DEVDY_CONNECTOR_WAIT_MS) || 20_000)
 // How long a read tool's call may wait for its connector's live tool list.
 const CONNECTOR_VERIFY_MS = Math.max(50, Number(process.env.DEVDY_CONNECTOR_VERIFY_MS) || 10_000)
@@ -615,13 +620,16 @@ function startQuery(firstText, opts = {}, firstImages) {
     } catch (err) {
       if (!unconfirmedInput || !connectors?.needsGuard) throw err
     }
-    const dropped = [...connectors.loaded, ...connectors.skipped]
+    const dropped = [
+      ...connectors.loaded.map((c) => ({ id: c.id, name: c.name, status: 'skipped', reason: 'guard_unavailable' })),
+      ...connectors.skipped.map((c) => ({ id: c.id, name: c.name, status: 'skipped', reason: 'name_conflict' })),
+    ]
     connectors = null
     delete options.hooks
     options.mcpServers = baseMcpServers
     options.settings = unguardedSettings
     send({ type: '_devdy_log', level: 'warn', text: 'The session could not start with its claude.ai connectors; starting it without them.' })
-    send({ type: '_devdy_connectors', connectors: dropped.map((c) => ({ id: c.id, name: c.name, status: 'skipped' })) })
+    send({ type: '_devdy_connectors', connectors: dropped })
     const closed = inputQueue.closed
     inputQueue.close()
     inputQueue = new MessageQueue()

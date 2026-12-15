@@ -19,13 +19,15 @@ use serde_json::Value;
 use sqlx::Row;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 /// Env the sidecar reads its connectors from (only honoured in strict mode).
 pub const CONNECTORS_ENV: &str = "DEVDY_CLAUDE_CONNECTORS";
-/// A strict run has enabled connectors its account can't use.
+/// A strict run has enabled connectors its account can't use; with an empty list:
+/// a run that had some no longer does.
 pub const UNAVAILABLE_EVENT: &str = "claude_connectors_unavailable";
 /// The cached catalog changed (a refresh finished). No payload.
 pub const CHANGED_EVENT: &str = "claude_connectors_changed";
@@ -399,17 +401,65 @@ pub fn apply_connectors_env(cmd: &mut tokio::process::Command, connectors: Optio
     };
 }
 
-/// `{ id, name, status }` of a run's `_devdy_connectors` line.
+/// `{ id, name, status, reason? }` of a run's `_devdy_connectors` line.
 #[derive(Debug, Deserialize)]
 struct RunStatus {
     id: String,
     name: String,
     status: String,
+    /// Why Devdy left it out itself (status `skipped`).
+    #[serde(default)]
+    reason: Option<String>,
 }
 
-/// Record what a run saw on its account and return the connectors it can't use.
-/// `pending` is neither: the connector may still come up.
-async fn record_run_status(db: &Db, account_id: &str, seen: &[RunStatus]) -> Vec<Value> {
+impl RunStatus {
+    /// Why the run can't use it; None when it can, or may soon (`pending`).
+    fn reason(&self) -> Option<&'static str> {
+        match (self.status.as_str(), self.reason.as_deref()) {
+            ("connected" | "pending", _) => None,
+            ("skipped", Some("name_conflict")) => Some("name_conflict"),
+            ("skipped", Some("guard_unavailable")) => Some("guard_unavailable"),
+            // `missing`: the login has no claude.ai access, so the CLI dropped it.
+            ("needs-auth" | "missing", _) => Some("not_connected"),
+            _ => Some("failed"),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+struct Unavailable {
+    id: String,
+    name: String,
+    reason: &'static str,
+}
+
+/// What each run was last told it can't use (absent = nothing).
+static REPORTED: Mutex<BTreeMap<String, Vec<Unavailable>>> = Mutex::new(BTreeMap::new());
+
+/// The list to send for `run_id` given its new status, or None for nothing to
+/// say. A connector that is connecting again keeps its last verdict.
+fn next_report(
+    reported: &mut BTreeMap<String, Vec<Unavailable>>,
+    run_id: &str,
+    seen: &[RunStatus],
+) -> Option<Vec<Unavailable>> {
+    let before = reported.remove(run_id).unwrap_or_default();
+    let now: Vec<Unavailable> = seen
+        .iter()
+        .filter_map(|s| match s.reason() {
+            Some(reason) => Some(Unavailable { id: s.id.clone(), name: s.name.clone(), reason }),
+            None if s.status == "pending" => before.iter().find(|u| u.id == s.id).cloned(),
+            None => None,
+        })
+        .collect();
+    if !now.is_empty() {
+        reported.insert(run_id.to_string(), now.clone());
+    }
+    (!now.is_empty() || !before.is_empty()).then_some(now)
+}
+
+/// Record what a run saw on its account.
+async fn record_run_status(db: &Db, account_id: &str, seen: &[RunStatus]) {
     for s in seen {
         let Some(status) = stored_status(&s.status) else { continue };
         // Guarded like a refresh: the connector or the account may be gone.
@@ -427,10 +477,6 @@ async fn record_run_status(db: &Db, account_id: &str, seen: &[RunStatus]) -> Vec
         .execute(db)
         .await;
     }
-    seen.iter()
-        .filter(|s| !matches!(s.status.as_str(), "connected" | "pending"))
-        .map(|s| serde_json::json!({ "id": s.id, "name": s.name }))
-        .collect()
 }
 
 /// A run reported how its connectors really are (`_devdy_connectors`).
@@ -440,10 +486,19 @@ pub async fn on_run_status(app: &AppHandle, db: &Db, run_id: &str, account_id: O
         .and_then(|c| serde_json::from_value(c.clone()).ok())
         .unwrap_or_default();
     let account_id = account_id.unwrap_or(CLI_ACCOUNT_ID);
-    let unavailable = record_run_status(db, account_id, &seen).await;
-    if unavailable.is_empty() {
-        return;
-    }
+    record_run_status(db, account_id, &seen).await;
+    report(app, db, run_id, account_id, &seen).await;
+}
+
+/// A run goes on without any connector (all turned off, or strict mode is off):
+/// what it was told before no longer holds.
+pub async fn on_run_without(app: &AppHandle, db: &Db, run_id: &str) {
+    report(app, db, run_id, CLI_ACCOUNT_ID, &[]).await;
+}
+
+async fn report(app: &AppHandle, db: &Db, run_id: &str, account_id: &str, seen: &[RunStatus]) {
+    let next = next_report(&mut REPORTED.lock().unwrap_or_else(|e| e.into_inner()), run_id, seen);
+    let Some(unavailable) = next else { return };
     let label = sqlx::query_scalar::<_, String>("SELECT label FROM claude_accounts WHERE id = ?")
         .bind(account_id)
         .fetch_optional(db)
@@ -1029,22 +1084,77 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_run_reports_unusable_connectors_and_updates_the_cache() {
+    async fn a_run_updates_the_cached_status() {
         let db = db().await;
         add_account(&db, "acc1").await;
         store_one(&db, "acc1", vec![found("a", "connected"), found("b", "connected"), found("c", "needs-auth"), found("d", "connected")]).await;
-        let seen = |id: &str, status: &str| RunStatus { id: id.into(), name: format!("N {id}"), status: status.into() };
-        let out = record_run_status(
+        let seen = |id: &str, status: &str| run_status(id, status, None);
+        record_run_status(
             &db,
             "acc1",
             &[seen("a", "needs-auth"), seen("b", "pending"), seen("c", "connected"), seen("d", "missing"), seen("gone", "failed")],
         )
         .await;
-        let ids: Vec<_> = out.iter().map(|v| v["id"].as_str().unwrap()).collect();
-        assert_eq!(ids, ["a", "d", "gone"], "pending is not an alarm");
         let l = list(&db).await.unwrap();
         let status: Vec<_> = l.connectors.iter().map(|c| c.accounts[0].status.as_str()).collect();
         assert_eq!(status, ["needs-auth", "connected", "connected", "connected"]);
+    }
+
+    fn run_status(id: &str, status: &str, reason: Option<&str>) -> RunStatus {
+        RunStatus { id: id.into(), name: format!("N {id}"), status: status.into(), reason: reason.map(Into::into) }
+    }
+
+    #[test]
+    fn a_run_is_told_why_each_connector_is_unusable() {
+        let seen = [
+            run_status("ok", "connected", None),
+            run_status("slow", "pending", None),
+            run_status("auth", "needs-auth", None),
+            run_status("gone", "missing", None),
+            run_status("down", "failed", None),
+            run_status("off", "disabled", None),
+            run_status("twin", "skipped", Some("name_conflict")),
+            run_status("guard", "skipped", Some("guard_unavailable")),
+            run_status("odd", "skipped", Some("anything else")),
+        ];
+        let out = next_report(&mut BTreeMap::new(), "r", &seen).unwrap();
+        let got: Vec<_> = out.iter().map(|u| (u.id.as_str(), u.reason)).collect();
+        assert_eq!(
+            got,
+            [
+                ("auth", "not_connected"),
+                ("gone", "not_connected"),
+                ("down", "failed"),
+                ("off", "failed"),
+                ("twin", "name_conflict"),
+                ("guard", "guard_unavailable"),
+                ("odd", "failed"),
+            ],
+        );
+        assert_eq!(
+            serde_json::to_value(&out[0]).unwrap(),
+            serde_json::json!({ "id": "auth", "name": "N auth", "reason": "not_connected" }),
+        );
+    }
+
+    #[test]
+    fn a_run_that_recovers_is_told_once_with_an_empty_list() {
+        let mut reported = BTreeMap::new();
+        let mut next = |run: &str, status: &str| {
+            next_report(&mut reported, run, &[run_status("a", status, None)])
+                .map(|l| l.iter().map(|u| u.reason).collect::<Vec<_>>())
+        };
+        assert_eq!(next("r1", "connected"), None, "nothing was ever wrong");
+        assert_eq!(next("r1", "needs-auth"), Some(vec!["not_connected"]));
+        assert_eq!(next("r2", "connected"), None, "another run has its own state");
+        assert_eq!(next("r1", "pending"), Some(vec!["not_connected"]), "connecting again is not recovered yet");
+        assert_eq!(next("r1", "connected"), Some(vec![]));
+        assert_eq!(next("r1", "connected"), None);
+
+        // Every connector turned off before the run goes on.
+        next_report(&mut reported, "r1", &[run_status("a", "failed", None)]);
+        assert_eq!(next_report(&mut reported, "r1", &[]), Some(vec![]));
+        assert!(reported.is_empty());
     }
 
     #[tokio::test]

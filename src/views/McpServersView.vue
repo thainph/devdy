@@ -14,13 +14,12 @@
 //
 // Selection lives in the URL (`?id=` a server or a `builtin:` / `catalog:`
 // row, `?new=1` a blank draft) — never anything secret.
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { byText, type ListSort } from '@/lib/listGroups'
+import { computed, onMounted, ref, watch } from 'vue'
+import { byText, FLAT_GROUP, type ListSort } from '@/lib/listGroups'
 import type { ListFilterDef, ListFilterValues } from '@/lib/listSidebarView'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { invoke } from '@tauri-apps/api/core'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import { Plus, Server, Upload } from 'lucide-vue-next'
 import { Button, DropdownItem } from '@/components/ui'
@@ -46,12 +45,14 @@ import {
   catalogRow,
   connectorRow,
   connectorIdFromRowId,
+  CONNECTOR_PREFIX,
   copyName,
   duplicateForm,
   formFromServer,
   groupMcpRows,
   mcpRowType,
   MCP_TYPES,
+  GROUP_BUILTIN,
   GROUP_CATALOG,
   GROUP_CONNECTOR,
   matchesMcpRow,
@@ -61,9 +62,10 @@ import {
   type McpForm,
   type McpRow,
 } from '@/lib/mcpRows'
-import { CONNECTOR_ACCESSES, type ConnectorAccess } from '@/lib/claudeConnectors'
+import { connectorErrorCode, type ConnectorAccess, type ConnectorErrorCode } from '@/lib/claudeConnectors'
 import { useClaudeConnectorsStore } from '@/stores/claudeConnectors'
 import ClaudeConnectorDetail from '@/components/mcp/ClaudeConnectorDetail.vue'
+import ConnectorGroupBar from '@/components/mcp/ConnectorGroupBar.vue'
 
 // Named explicitly: <KeepAlive :include> in App.vue matches on component name,
 // and an inferred name is a build detail that minification can change.
@@ -167,24 +169,35 @@ const allRows = computed<McpRow[]>(() => [
   ...catalog.value.map(catalogRow),
 ])
 
+/** Built-in, connectors (this screen only, not on the web), then the rest. */
+const TYPES = MCP_TYPES.flatMap((type) => (type === GROUP_BUILTIN ? [type, GROUP_CONNECTOR] : [type]))
+
 const filterDefs = computed<ListFilterDef[]>(() => {
   const counts = new Map<string, number>()
   for (const r of allRows.value) counts.set(mcpRowType(r), (counts.get(mcpRowType(r)) ?? 0) + 1)
   return [{
     key: 'type',
     title: t('listPane.filterType'),
-    options: MCP_TYPES.map((type) => ({ value: type, label: typeLabel(type), count: counts.get(type) ?? 0 })),
+    options: TYPES.map((type) => ({ value: type, label: typeLabel(type), count: counts.get(type) ?? 0 })),
   }]
 })
 
+const shownRows = computed(() =>
+  allRows.value.filter((r) =>
+    (!filters.value.type || mcpRowType(r) === filters.value.type) && matchesMcpRow(r, search.value)),
+)
+/** The connector folder stays without rows (none yet, or a failed refresh), but not among search results. */
+const showConnectors = computed(() =>
+  (!filters.value.type || filters.value.type === GROUP_CONNECTOR)
+  && (!search.value.trim() || shownRows.value.some((r) => r.kind === 'connector')),
+)
+
 const groups = computed(() =>
   groupMcpRows(
-    allRows.value.filter((r) =>
-      (!filters.value.type || mcpRowType(r) === filters.value.type)
-      && (r.kind === 'connector' || matchesMcpRow(r, search.value))),
+    shownRows.value,
     {
       builtin: t('mcp.list.groups.builtin'),
-      connector: connectorStore.list ? t('mcp.list.groups.connector') : undefined,
+      connector: showConnectors.value ? t('mcp.list.groups.connector') : undefined,
       catalog: t('mcp.list.recommended'),
       transport: (tr) => t(`mcp.list.groups.${tr}`),
     },
@@ -297,31 +310,42 @@ async function startNew(seed: McpForm | null = null): Promise<boolean> {
 // The selected row vanished (deleted elsewhere, or a catalog entry got added
 // under the same name): clear the selection once the store has settled.
 watch(
-  () => [store.loading, allRows.value] as const,
+  () => [store.loading, allRows.value, connectorStore.loading] as const,
   ([loading]) => {
     if (loading || route.name !== 'mcp' || !selectedId.value) return
+    // A connector's row may still be on its way.
+    if (selectedId.value.startsWith(CONNECTOR_PREFIX) && (!connectorStore.list || connectorStore.loading)) return
     if (!selectedRow.value) setSelection(null)
   },
 )
 
 // ── Data ────────────────────────────────────────────────────────────────────
 
-const connectorSettingError = ref<string | null>(null)
+/** Why the last change was refused: per connector, and for "Set all". */
+const accessErrors = ref<Record<string, ConnectorErrorCode | null>>({})
+const setAllError = ref<ConnectorErrorCode | null>(null)
+let accessAttempt = 0
 
 async function handleConnectorAccess(access: ConnectorAccess) {
-  if (!selectedConnector.value) return
+  const id = selectedConnector.value?.id
+  if (!id) return
+  const attempt = ++accessAttempt
+  accessErrors.value[id] = null
   try {
-    await connectorStore.setAccess(selectedConnector.value.id, access)
+    await connectorStore.setAccess(id, access)
+    if (attempt === accessAttempt) accessErrors.value[id] = null
   } catch (e) {
-    connectorSettingError.value = String(e)
+    accessErrors.value[id] = connectorErrorCode(e)
   }
 }
 
-async function handleConnectorRefresh() {
+async function handleSetAll(access: ConnectorAccess) {
+  setAllError.value = null
+  accessErrors.value = {}
   try {
-    await connectorStore.refresh()
+    await connectorStore.setAll(access)
   } catch (e) {
-    toast.error(String(e))
+    setAllError.value = connectorErrorCode(e)
   }
 }
 
@@ -331,21 +355,11 @@ function refresh() {
   void connectorStore.fetchConnectors()
 }
 
-let connectorChangedUnlisten: UnlistenFn | null = null
-
-onMounted(async () => {
+onMounted(() => {
   store.fetchServers()
   appSettings.ensureLoaded()
   loadGoogleStatus()
   connectorStore.fetchConnectors()
-  connectorChangedUnlisten = await listen('claude_connectors_changed', () => {
-    connectorStore.fetchConnectors()
-  })
-})
-
-onBeforeUnmount(() => {
-  connectorChangedUnlisten?.()
-  connectorChangedUnlisten = null
 })
 
 // Cached by <KeepAlive> (App.vue): onMounted fires once for the app's whole
@@ -500,6 +514,7 @@ function onSaved(id: string) {
       :filter-defs="filterDefs"
       :sorts="sorts"
       default-sort="name"
+      default-grouped
       :grouped-label="t('listPane.groupByType')"
       :search-placeholder="t('mcp.list.searchPlaceholder')"
       :loading="store.loading"
@@ -518,23 +533,16 @@ function onSaved(id: string) {
       </template>
 
       <template #group-below-header="{ group }">
-        <div
-          v-if="group.key === GROUP_CONNECTOR && (connectorStore.list?.connectors.length ?? 0) > 1"
-          class="mx-2 mb-1 flex items-center justify-between gap-2 rounded px-2 py-0.5 text-xs text-muted-foreground"
-        >
-          <span>{{ t('mcp.connector.setAll') }}</span>
-          <div class="flex gap-0.5">
-            <button
-              v-for="a in CONNECTOR_ACCESSES"
-              :key="a"
-              type="button"
-              class="rounded px-1.5 py-0.5 text-2xs hover:bg-muted hover:text-foreground"
-              @click="connectorStore.setAll(a)"
-            >
-              {{ t(`mcp.connector.access.${a}`) }}
-            </button>
-          </div>
-        </div>
+        <!-- Without folders the one list starts with it. -->
+        <ConnectorGroupBar
+          v-if="showConnectors && (group.key === GROUP_CONNECTOR || group.key === FLAT_GROUP)"
+          :connectors="connectorStore.list?.connectors ?? null"
+          :refreshing="connectorStore.refreshing"
+          :error="selectedConnector ? null : connectorStore.error"
+          :set-all-error="setAllError"
+          @set-all="handleSetAll"
+          @refresh="connectorStore.refresh()"
+        />
       </template>
 
       <template #row="{ row }">
@@ -570,11 +578,12 @@ function onSaved(id: string) {
       :key="selectedRow.id"
       :connector="selectedConnector"
       :loading="connectorStore.loading"
-      :error="connectorSettingError"
+      :error="selectedConnector && accessErrors[selectedConnector.id]"
+      :refresh-error="connectorStore.error"
       :refreshing="connectorStore.refreshing"
       :strict="connectorStore.list?.strict ?? true"
       @set-access="handleConnectorAccess"
-      @refresh="handleConnectorRefresh"
+      @refresh="connectorStore.refresh()"
     />
     <McpInfoDetail
       v-else-if="selectedRow && selectedRow.kind !== 'server' && selectedRow.kind !== 'connector'"

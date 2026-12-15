@@ -10,6 +10,7 @@ import { FOCUS_OPEN_WINDOW, type FocusOpenTodo } from '@/lib/focus'
 import { invoke } from '@/lib/tauri'
 import { useLiveRunsStore } from '@/stores/liveRuns'
 import { useAppSettingsStore } from '@/stores/appSettings'
+import { useClaudeConnectorsStore } from '@/stores/claudeConnectors'
 import { tabEntryKey, useWorkspaceTabsStore } from '@/stores/workspaceTabs'
 import { useUILayoutStore } from '@/stores/uiLayout'
 import { useI18n } from 'vue-i18n'
@@ -165,6 +166,7 @@ const prInboxStore = usePrInboxStore()
 // Focus board for the sidebar badge (number of overdue todos).
 const focusStore = useFocusStore()
 const appSettings = useAppSettingsStore()
+const claudeConnectorsStore = useClaudeConnectorsStore()
 const tabsStore = useWorkspaceTabsStore()
 const uiLayout = useUILayoutStore()
 const live = useLiveRunsStore()
@@ -996,6 +998,8 @@ async function stepUiScale(direction: -1 | 0 | 1) {
 }
 
 onMounted(async () => {
+  // Every window can show a run: keep the connector warnings of all of them.
+  void claudeConnectorsStore.start()
   // Every window follows UI scale / reading size changes made in any other.
   void listenScaleSettings((v) => {
     if (appSettings.settings) Object.assign(appSettings.settings, v)

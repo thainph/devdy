@@ -37,7 +37,7 @@
     "searchPlaceholder": "Tìm theo tên, lệnh, URL…",
     "groups": {
       "builtin": "Tích hợp sẵn",
-      "connector": "Connector — claude.ai",
+      "connector": "Connector claude.ai",
       "stdio": "stdio · tiến trình cục bộ",
       "http": "http · từ xa",
       "sse": "sse · từ xa"
@@ -47,7 +47,8 @@
       "enabled": "Đang bật",
       "disabled": "Đang tắt",
       "warning": "Cần xử lý",
-      "catalog": "Chưa thêm"
+      "catalog": "Chưa thêm",
+      "disconnected": "Chưa kết nối"
     }
   },
   "editor": {
@@ -126,35 +127,56 @@
     "saveHint": "Lưu (⌘/Ctrl+S)"
   },
   "connector": {
-    "meta": "Connector · claude.ai",
+    "meta": "Connector claude.ai, chỉ dùng cho Claude",
     "reloadList": "Tải lại danh sách",
     "reloading": "Đang tải…",
-    "defaultAccess": "Quyền truy cập mặc định",
-    "defaultAccessHint": "Áp dụng khi connector không được ghi đè theo dự án.",
-    "noAccountHint": "Kết nối tài khoản Claude trên claude.ai để bật connector này.",
+    "defaultAccess": "Mức truy cập mặc định",
+    "defaultAccessHint": "Áp dụng cho mọi project không chọn mức riêng. Có hiệu lực từ run kế tiếp.",
+    "lockedHint": {
+      "needs-auth": "Kết nối trên claude.ai trước rồi mới bật được.",
+      "failed": "Claude không kết nối được tới connector này. Tải lại danh sách để thử lại; kết nối được rồi mới nâng mức được.",
+      "unknown": "Chưa kiểm tra được kết nối. Tải lại danh sách; kết nối được rồi mới nâng mức được."
+    },
     "connectOnClaude": "Kết nối trên claude.ai",
-    "accounts": "Tài khoản đã kết nối",
+    "accounts": "Tài khoản Claude",
     "defaultAccount": "Tài khoản mặc định",
     "connected": "Đã kết nối",
+    "state": {
+      "needs-auth": "Chưa kết nối",
+      "failed": "Lỗi kết nối",
+      "unknown": "Chưa kiểm tra"
+    },
     "noAccounts": "Không có tài khoản nào.",
-    "tools": "Công cụ",
-    "noTools": "Kết nối tài khoản để xem công cụ.",
-    "noToolsConnected": "Không có công cụ nào.",
-    "noWriteTools": "Không có công cụ ghi/xóa.",
-    "readTools": "Công cụ đọc ({state})",
-    "writeTools": "Công cụ ghi / xóa ({state})",
-    "toolsOff": "tắt",
-    "toolsReadEnabled": "bật",
+    "tools": "Tool",
+    "noTools": "Danh sách tool hiện ra sau khi kết nối.",
+    "noToolsConnected": "Connector này không liệt kê tool nào.",
+    "noWriteTools": "Connector này không có tool ghi.",
+    "readTools": "Đọc, {state}",
+    "writeTools": "Ghi và xoá, {state}",
+    "toolsOff": "đang tắt",
+    "toolsReadEnabled": "dùng được",
     "toolsReadBlocked": "bị chặn",
-    "toolsAskPerm": "hỏi theo phiên",
+    "toolsAskPerm": "hỏi quyền theo chế độ của session",
     "setAll": "Đặt tất cả",
-    "notConnected": "Chưa kết nối",
-    "strictOffHint": "Strict MCP đang tắt — connector có thể chạy công cụ ghi mà không cần xác nhận quyền.",
+    "setAllLabel": "Mức của mọi connector đã kết nối",
+    "custom": "Tuỳ chỉnh",
+    "empty": "Chưa có connector nào. Kết nối trên claude.ai rồi tải lại danh sách.",
+    "strictOffHint": "“Chỉ dùng MCP server do Devdy quản lý” đang tắt: Claude nạp mọi connector của tài khoản như Claude CLI, và lựa chọn ở trang MCP không còn tác dụng. Quyền vẫn theo chế độ của session.",
     "openSettings": "Mở cài đặt",
+    "errors": {
+      "connector_not_found": "Connector này không còn nữa. Hãy tải lại danh sách.",
+      "connector_access_invalid": "Mức truy cập không hợp lệ. Chưa có gì thay đổi.",
+      "connector_not_connected": "Chưa có tài khoản Claude nào kết nối nên không nâng mức được. Chưa có gì thay đổi.",
+      "connector_refresh_failed": "Không tải lại được danh sách connector. Thông tin đang hiện có thể đã cũ; hãy thử lại sau.",
+      "unknown": "Chưa thực hiện được. Chưa có gì thay đổi, hãy thử lại.",
+      "list_failed": "Không đọc được danh sách connector. Hãy tải lại danh sách."
+    },
     "access": {
       "off": "Tắt",
       "read": "Chỉ đọc",
       "full": "Đầy đủ"
-    }
+    },
+    "toolsDisconnected": "chưa dùng được vì chưa kết nối",
+    "lockedHintOn": "Chưa có tài khoản nào kết nối nên lúc này chỉ hạ mức hoặc tắt được."
   }
 }

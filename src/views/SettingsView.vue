@@ -11,7 +11,7 @@ import {
   FolderOpen, Download, Copy, Timer,
 } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { setLocale, SUPPORTED_LOCALES } from '@/i18n'
 import { Badge, Banner, Button, Input, Textarea, Card, AppSelect, PageHeader, ToggleSwitch } from '@/components/ui'
 import WindowTabsSettings from '@/components/surfaces/WindowTabsSettings.vue'
@@ -65,6 +65,13 @@ const appSettings = useAppSettingsStore()
 const budget = useBudgetStore()
 const modelCatalog = useModelCatalogStore()
 const connectorStore = useClaudeConnectorsStore()
+/** "Claude Docs (read only), Meetings (full)": what strict sessions load by default. */
+const enabledConnectors = computed(() =>
+  (connectorStore.list?.connectors ?? [])
+    .filter((c) => c.access !== 'off')
+    .map((c) => `${c.name} (${t(`mcp.connector.access.${c.access}`).toLowerCase()})`)
+    .join(', '),
+)
 const { confirm } = useConfirm()
 const { toast } = useToast()
 const enginesStore = useEnginesStore()
@@ -288,7 +295,7 @@ const activeSection = ref<(typeof SECTIONS)[number]['id']>('general')
 // Allow deep-linking to a specific section via `/settings?section=google` (used
 // by the "Google settings" button on the MCP Servers screen's built-in row).
 const route = useRoute()
-const router = useRouter()
+watch(activeSection, (id) => { if (id === 'ai') void connectorStore.fetchConnectors() })
 // Old section ids still deep-linked from elsewhere (`remote` lives in `devices`, Sync became `backup`).
 const SECTION_ALIASES: Record<string, string> = { remote: 'devices', sync: 'backup' }
 function applySectionFromRoute() {
@@ -2872,13 +2879,17 @@ watch(() => settings.value.language, (v) => {
                 <div class="min-w-0">
                   <div class="text-meta font-medium text-muted-foreground uppercase tracking-wider">{{ t('settings.ai.strictMcp') }}</div>
                   <p class="text-meta text-muted-foreground leading-relaxed mt-0.5">{{ t('settings.ai.strictMcpHint') }}</p>
-                  <p v-if="settings.mcp_strict_config !== 'true'" class="text-meta text-warning mt-0.5">{{ t('settings.ai.strictMcpOffHint') }}</p>
-                  <p class="text-meta text-muted-foreground mt-1">
-                    <template v-if="connectorStore.list?.connectors.length">
-                      {{ t('settings.ai.connectorLoaded', { count: connectorStore.list.connectors.length }) }}
-                      <button type="button" class="text-primary hover:underline" @click="router.push('/mcp')">{{ t('settings.ai.connectorSelect') }}</button>
+                  <p v-if="settings.mcp_strict_config === 'true'" class="mt-1.5 text-meta leading-relaxed text-muted-foreground">
+                    <template v-if="connectorStore.error && !connectorStore.list">{{ t('settings.ai.connectorsUnreadable') }}</template>
+                    <template v-else-if="!connectorStore.list">{{ t('mcp.connector.reloading') }}</template>
+                    <template v-else>
+                      {{ t('settings.ai.connectorsLoaded') }}
+                      <b class="font-semibold text-foreground">{{ enabledConnectors || t('settings.ai.connectorsNone') }}</b>.
                     </template>
-                    <template v-else>{{ t('settings.ai.connectorNone') }}</template>
+                    {{ ' ' }}<RouterLink to="/mcp" class="text-primary hover:underline">{{ t('settings.ai.connectorsChoose') }}</RouterLink>
+                  </p>
+                  <p class="mt-1.5 text-meta leading-relaxed" :class="settings.mcp_strict_config === 'true' ? 'text-muted-foreground' : 'text-warning'">
+                    {{ settings.mcp_strict_config === 'true' ? t('settings.ai.strictMcpWhenOff') : t('mcp.connector.strictOffHint') }}
                   </p>
                 </div>
                 <ToggleSwitch

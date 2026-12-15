@@ -8,7 +8,8 @@ import { useRulesStore } from '@/stores/rules'
 import type { GroupKind, ProjectGroupState } from '@/stores/groups'
 import { useMcpServersStore, type ProjectBuiltinMcp, type ProjectMcpServer } from '@/stores/mcpServers'
 import { useClaudeConnectorsStore } from '@/stores/claudeConnectors'
-import { CONNECTOR_ACCESSES, resolveProjectAccess, type ConnectorAccess } from '@/lib/claudeConnectors'
+import { connectorErrorCode, type ConnectorAccess, type ConnectorErrorCode } from '@/lib/claudeConnectors'
+import ProjectConnectorsCard from '@/components/projects/ProjectConnectorsCard.vue'
 import { useServersStore, type ProjectServer, type VpsServer } from '@/stores/servers'
 import { useAppSettingsStore } from '@/stores/appSettings'
 import { useGithubAccountsStore } from '@/stores/githubAccounts'
@@ -164,27 +165,26 @@ const defaultIsCodex = computed(() => appSettings.settings?.default_engine === '
 const builtinMcp = ref<ProjectBuiltinMcp[]>([])
 const togglingBuiltin = ref<string | null>(null)
 
-const projectConnectors = ref<import('@/lib/claudeConnectors').ProjectConnector[]>([])
+const connectorErrors = ref<Record<string, ConnectorErrorCode | null>>({})
 
-async function loadProjectConnectors() {
+async function handleSetProjectConnector(id: string, access: ConnectorAccess | null) {
+  connectorErrors.value[id] = null
   try {
-    projectConnectors.value = await connectorStore.listForProject(projectId.value)
-  } catch {
-    projectConnectors.value = []
+    await connectorStore.setProjectAccess(projectId.value, id, access)
+  } catch (e) {
+    connectorErrors.value[id] = connectorErrorCode(e)
   }
 }
 
-async function handleSetProjectConnector(id: string, access: ConnectorAccess) {
-  try {
-    await connectorStore.setProjectConnector(projectId.value, id, access)
-    await loadProjectConnectors()
-  } catch {
-    // error shown by store
-  }
+/** The app-wide list is only read for its `strict` flag here. */
+function loadProjectConnectors() {
+  void connectorStore.fetchProject(projectId.value)
+  void connectorStore.fetchConnectors()
 }
 
 async function loadProjectMcpServers() {
   loadingMcp.value = true
+  loadProjectConnectors()
   try {
     const [servers, builtins] = await Promise.all([
       mcpStore.listForProject(projectId.value),
@@ -192,7 +192,6 @@ async function loadProjectMcpServers() {
     ])
     mcpServers.value = servers
     builtinMcp.value = builtins
-    void loadProjectConnectors()
   } finally {
     loadingMcp.value = false
   }
@@ -1215,33 +1214,14 @@ async function handleToggleSkill(skill: { id: string; manual: boolean }) {
             </div>
           </Card>
 
-          <!-- Claude.ai Connectors -->
-          <Card v-if="projectConnectors.length > 0">
-            <template #header>
-              <span class="text-xs font-semibold">{{ t('projectDetail.mcp.connectors') }}</span>
-              <span class="shrink-0 rounded bg-warning/10 px-1 text-2xs font-semibold text-warning">{{ t('mcp.list.claudeOnly') }}</span>
-            </template>
-            <div class="divide-y divide-border/50">
-              <div v-for="c in projectConnectors" :key="c.id" class="flex items-center gap-3 px-4 py-3">
-                <div class="min-w-0 flex-1">
-                  <p class="truncate text-xs font-medium">{{ c.name }}</p>
-                  <p class="text-2xs text-muted-foreground mt-0.5">{{ t('projectDetail.mcp.defaultOverride', { access: t(`mcp.connector.access.${c.default_access}`) }) }}</p>
-                </div>
-                <div class="flex shrink-0 gap-0.5 rounded border border-border p-0.5">
-                  <button
-                    v-for="a in CONNECTOR_ACCESSES"
-                    :key="a"
-                    type="button"
-                    class="rounded px-2 py-0.5 text-2xs transition-colors"
-                    :class="resolveProjectAccess(c) === a ? 'bg-primary text-primary-foreground font-semibold' : 'text-muted-foreground hover:bg-muted'"
-                    @click="handleSetProjectConnector(c.id, a)"
-                  >
-                    {{ t(`mcp.connector.access.${a}`) }}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </Card>
+          <ProjectConnectorsCard
+            :connectors="connectorStore.byProject[projectId] ?? null"
+            :error="connectorStore.projectErrors[projectId] ?? null"
+            :access-errors="connectorErrors"
+            :strict="connectorStore.list?.strict ?? true"
+            @set-access="handleSetProjectConnector"
+            @reload="loadProjectConnectors"
+          />
         </div>
 
         <!-- Deploy tab (per-project VPS enable/disable) -->

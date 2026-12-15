@@ -9,13 +9,25 @@ import { Badge, Banner, Button, SegmentedControl } from '@/components/ui'
 import type { SegmentedOption } from '@/components/ui'
 import DetailHeader from '@/components/listDetail/DetailHeader.vue'
 import DetailSection from '@/components/listDetail/DetailSection.vue'
-import type { ClaudeConnector, ConnectorAccess } from '@/lib/claudeConnectors'
-import { hasConnectedAccount, readTools, writeTools } from '@/lib/claudeConnectors'
+import {
+  CLAUDE_CONNECTORS_URL,
+  CONNECTOR_ACCESSES,
+  canSetAccess,
+  connectorState,
+  readTools,
+  writeTools,
+  type ClaudeConnector,
+  type ConnectorAccess,
+  type ConnectorErrorCode,
+} from '@/lib/claudeConnectors'
 
 const props = defineProps<{
   connector: ClaudeConnector | null
   loading: boolean
-  error: string | null
+  /** The last level change of this connector was refused. */
+  error?: ConnectorErrorCode | null
+  /** The list could not be read or refreshed. */
+  refreshError?: ConnectorErrorCode | null
   refreshing: boolean
   strict: boolean
 }>()
@@ -27,17 +39,17 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-const CLAUDE_CONNECT_URL = 'https://claude.ai/settings/connectors'
-
-const accessOptions = computed<SegmentedOption<ConnectorAccess>[]>(() => [
-  { value: 'off', label: t('mcp.connector.access.off') },
-  { value: 'read', label: t('mcp.connector.access.read') },
-  { value: 'full', label: t('mcp.connector.access.full') },
-])
-
-const isConnected = computed(() =>
-  props.connector ? hasConnectedAccount(props.connector.accounts) : false,
+// Raising a level needs a connected account; lowering always works.
+const accessOptions = computed<SegmentedOption<ConnectorAccess>[]>(() =>
+  CONNECTOR_ACCESSES.map((value) => ({
+    value,
+    label: t(`mcp.connector.access.${value}`),
+    disabled: !canSetAccess(props.connector?.accounts ?? [], accessValue.value, value),
+  })),
 )
+
+const state = computed(() => connectorState(props.connector?.accounts ?? []))
+const isConnected = computed(() => state.value === 'connected')
 const rTools = computed(() => (props.connector ? readTools(props.connector.tools) : []))
 const wTools = computed(() => (props.connector ? writeTools(props.connector.tools) : []))
 const hasTools = computed(() => (props.connector?.tools.length ?? 0) > 0)
@@ -47,6 +59,7 @@ const accessValue = computed<ConnectorAccess>(() => props.connector?.access ?? '
 function toolStateLabel(context: 'read' | 'write'): string {
   const access = accessValue.value
   if (access === 'off') return t('mcp.connector.toolsOff')
+  if (!isConnected.value) return t('mcp.connector.toolsDisconnected')
   if (context === 'read') return t('mcp.connector.toolsReadEnabled')
   // write context
   if (access === 'read') return t('mcp.connector.toolsReadBlocked')
@@ -92,20 +105,15 @@ function toolStateLabel(context: 'read' | 'write'): string {
           <Banner v-if="!strict" tone="warning" class="mt-4">
             {{ t('mcp.connector.strictOffHint') }}
             <template #actions>
-              <a href="/settings?section=ai" class="text-xs text-primary hover:underline" @click.prevent="$router.push('/settings?section=ai')">
+              <RouterLink to="/settings?section=ai" class="whitespace-nowrap text-primary hover:underline">
                 {{ t('mcp.connector.openSettings') }}
-              </a>
+              </RouterLink>
             </template>
           </Banner>
 
           <!-- Error -->
-          <Banner v-if="error" tone="destructive" class="mt-4" live>
-            {{ error }}
-            <template #actions>
-              <Button variant="ghost" size="icon-xs" :title="t('listPane.reload')" :aria-label="t('listPane.reload')" @click="emit('refresh')">
-                <RefreshCw class="h-3 w-3" :stroke-width="2" />
-              </Button>
-            </template>
+          <Banner v-if="refreshError" tone="destructive" class="mt-4" live>
+            {{ t(`mcp.connector.errors.${refreshError}`) }}
           </Banner>
 
           <!-- Default access -->
@@ -115,19 +123,13 @@ function toolStateLabel(context: 'read' | 'write'): string {
               :options="accessOptions"
               :stretch="false"
               :aria-label="t('mcp.connector.defaultAccess')"
-              @update:model-value="emit('setAccess', $event)"
+              class="w-fit max-w-full"
+              @update:model-value="$event !== accessValue && emit('setAccess', $event)"
             />
             <p class="text-meta text-muted-foreground">
-              {{ isConnected ? t('mcp.connector.defaultAccessHint') : t('mcp.connector.noAccountHint') }}
+              {{ isConnected ? t('mcp.connector.defaultAccessHint') : accessValue === 'off' ? t(`mcp.connector.lockedHint.${state}`) : t('mcp.connector.lockedHintOn') }}
             </p>
-            <Button
-              v-if="!isConnected"
-              variant="outline"
-              size="sm"
-              @click="openUrl(CLAUDE_CONNECT_URL)"
-            >
-              {{ t('mcp.connector.connectOnClaude') }}
-            </Button>
+            <Banner v-if="error" tone="destructive" live>{{ t(`mcp.connector.errors.${error}`) }}</Banner>
           </DetailSection>
 
           <!-- Claude accounts -->
@@ -143,13 +145,22 @@ function toolStateLabel(context: 'read' | 'write'): string {
                   {{ t('mcp.connector.connected') }}
                 </Badge>
                 <button
-                  v-else
+                  v-else-if="acct.status === 'needs-auth'"
                   type="button"
-                  class="shrink-0 text-xs text-primary hover:underline"
-                  @click="openUrl(CLAUDE_CONNECT_URL)"
+                  class="shrink-0 cursor-pointer text-xs text-primary hover:underline"
+                  @click="openUrl(CLAUDE_CONNECTORS_URL)"
                 >
                   {{ t('mcp.connector.connectOnClaude') }}
                 </button>
+                <!-- Signing in is not what these need. -->
+                <Badge
+                  v-else
+                  :tone="acct.status === 'failed' ? 'error' : 'neutral'"
+                  size="xs"
+                  :title="t(`mcp.connector.lockedHint.${acct.status === 'failed' ? 'failed' : 'unknown'}`)"
+                >
+                  {{ t(`mcp.connector.state.${acct.status === 'failed' ? 'failed' : 'unknown'}`) }}
+                </Badge>
               </div>
               <div v-if="connector.accounts.length === 0" class="px-3 py-2.5 text-xs text-muted-foreground">
                 {{ t('mcp.connector.noAccounts') }}
@@ -159,12 +170,9 @@ function toolStateLabel(context: 'read' | 'write'): string {
 
           <!-- Tools -->
           <DetailSection :title="t('mcp.connector.tools')">
-            <template v-if="!hasTools && !isConnected">
-              <p class="text-meta text-muted-foreground">{{ t('mcp.connector.noTools') }}</p>
-            </template>
-            <template v-else-if="!hasTools">
-              <p class="text-meta text-muted-foreground">{{ t('mcp.connector.noToolsConnected') }}</p>
-            </template>
+            <p v-if="!hasTools" class="text-meta text-muted-foreground">
+              {{ isConnected ? t('mcp.connector.noToolsConnected') : t('mcp.connector.noTools') }}
+            </p>
             <template v-else>
               <!-- Read tools -->
               <div v-if="rTools.length > 0" class="space-y-1.5">
@@ -175,8 +183,8 @@ function toolStateLabel(context: 'read' | 'write'): string {
                   <span
                     v-for="tool in rTools"
                     :key="tool.name"
-                    class="rounded px-1.5 py-0.5 font-mono text-meta"
-                    :class="accessValue === 'off' ? 'bg-muted text-muted-foreground line-through' : 'bg-success/10 text-success'"
+                    class="rounded px-1.5 py-0.5 font-mono text-caption [overflow-wrap:anywhere]"
+                    :class="accessValue === 'off' || !isConnected ? 'bg-muted text-muted-foreground line-through' : 'bg-success/10 text-success'"
                   >{{ tool.name }}</span>
                 </div>
               </div>
@@ -190,12 +198,8 @@ function toolStateLabel(context: 'read' | 'write'): string {
                   <span
                     v-for="tool in wTools"
                     :key="tool.name"
-                    class="rounded px-1.5 py-0.5 font-mono text-meta"
-                    :class="[
-                      accessValue === 'off' && 'bg-muted text-muted-foreground line-through',
-                      accessValue === 'read' && 'bg-muted text-muted-foreground line-through',
-                      accessValue === 'full' && 'bg-warning/10 text-warning',
-                    ]"
+                    class="rounded px-1.5 py-0.5 font-mono text-caption [overflow-wrap:anywhere]"
+                    :class="accessValue === 'full' && isConnected ? 'bg-warning/10 text-warning' : 'bg-muted text-muted-foreground line-through'"
                   >{{ tool.name }}</span>
                 </div>
               </div>

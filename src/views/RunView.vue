@@ -83,7 +83,10 @@ import { bashHistory } from '@/lib/bashHistory'
 import { memoOnTools, stableList } from '@/lib/entryCache'
 import WorkerBulkSettingsModal from '@/components/conductor/WorkerBulkSettingsModal.vue'
 import { useConductorStore } from '@/stores/conductor'
-import { Banner, Button, Modal, ContextMenu, DropdownItem, DropdownSeparator } from '@/components/ui'
+import { useClaudeConnectorsStore } from '@/stores/claudeConnectors'
+import { CLAUDE_CONNECTORS_URL } from '@/lib/claudeConnectors'
+import ConnectorWarningBanner from '@/components/run/ConnectorWarningBanner.vue'
+import { Button, Modal, ContextMenu, DropdownItem, DropdownSeparator } from '@/components/ui'
 import { menuPoint } from '@/components/dashboard/SessionMenu.vue'
 import { historyAgo, historyType } from '@/lib/runHistory'
 import AddTodoButton from '@/components/focus/AddTodoButton.vue'
@@ -660,26 +663,14 @@ useScrollJumpDiag({
   }),
 })
 const sessionListEl = computed(() => historyRailRef.value?.listEl ?? null)
+const connectorStore = useClaudeConnectorsStore()
 const currentRunId = ref<string | null>(null)
-const connectorsBanner = ref<{ connectors: { id: string; name: string }[]; accountLabel: string } | null>(null)
-// Map<run_id, Set<connector_id>>: ids shown when the user dismissed, so re-firing
-// the same set for the same run doesn't reopen the banner.
-const connectorsDismissed = new Map<string, Set<string>>()
-watch(currentRunId, () => {
-  codexNeedsLoginAccountId.value = null
-  connectorsBanner.value = null
+watch(currentRunId, () => { codexNeedsLoginAccountId.value = null })
+// Connectors this run can't use; kept per run by the store.
+const connectorWarning = computed(() => {
+  const w = currentRunId.value ? connectorStore.runWarnings[currentRunId.value] : undefined
+  return w && !w.hidden ? w : null
 })
-
-function dismissConnectorBanner() {
-  const banner = connectorsBanner.value
-  const runId = currentRunId.value
-  if (banner && runId) {
-    const existing = connectorsDismissed.get(runId) ?? new Set<string>()
-    for (const c of banner.connectors) existing.add(c.id)
-    connectorsDismissed.set(runId, existing)
-  }
-  connectorsBanner.value = null
-}
 
 // Scroll the session-history list so the currently open session is visible.
 // Called whenever the active run changes (click, deep link, back/forward).
@@ -2201,26 +2192,6 @@ onMounted(async () => {
   )
   if (disposed) unlistenCodexNeedsLogin()
   else codexNeedsLoginUnlisten = unlistenCodexNeedsLogin
-
-  const unlistenConnectorUnavailable = await listen<{
-    run_id: string
-    account_id: string
-    account_label: string
-    connectors: { id: string; name: string }[]
-  }>(
-    'claude_connectors_unavailable',
-    (event) => {
-      const { run_id, account_label, connectors } = event.payload
-      if (run_id !== currentRunId.value) return
-      const incomingIds = connectors.map((c) => c.id)
-      const dismissed = connectorsDismissed.get(run_id)
-      // Stay hidden if every incoming connector was already dismissed for this run
-      if (dismissed && incomingIds.every((id) => dismissed.has(id))) return
-      connectorsBanner.value = { connectors, accountLabel: account_label }
-    },
-  )
-  if (disposed) unlistenConnectorUnavailable()
-  else connectorUnavailableUnlisten = unlistenConnectorUnavailable
 })
 
 // When the window regains focus, the run on screen may have been continued
@@ -2230,7 +2201,6 @@ onMounted(async () => {
 let sessionsChangedUnlisten: UnlistenFn | null = null
 let dragDropUnlisten: UnlistenFn | null = null
 let codexNeedsLoginUnlisten: UnlistenFn | null = null
-let connectorUnavailableUnlisten: UnlistenFn | null = null
 
 // `force` = the on-disk transcript actually changed (the sessions:changed file
 // watcher fired). Either way a live run is left alone (it streams its own
@@ -2267,8 +2237,6 @@ onUnmounted(() => {
   sessionsChangedUnlisten = null
   codexNeedsLoginUnlisten?.()
   codexNeedsLoginUnlisten = null
-  connectorUnavailableUnlisten?.()
-  connectorUnavailableUnlisten = null
   dragDropUnlisten?.()
   dragDropUnlisten = null
   metaUnlisten?.()
@@ -4405,14 +4373,12 @@ function handleRefInput(val: string) {
               :notices="session.attention"
               @stop="handleCancel"
             />
-            <Banner v-if="connectorsBanner" tone="warning">
-              {{ t('run.connectorUnavailable', { names: connectorsBanner.connectors.map(c => c.name).join(', ') }) }}
-              <template #actions>
-                <Button variant="ghost" size="icon-xs" :title="t('common.close')" @click="dismissConnectorBanner">
-                  <span aria-hidden="true" class="text-xs leading-none">✕</span>
-                </Button>
-              </template>
-            </Banner>
+            <ConnectorWarningBanner
+              v-if="connectorWarning && currentRunId"
+              :warning="connectorWarning"
+              @connect="openUrl(CLAUDE_CONNECTORS_URL)"
+              @hide="connectorStore.hideRunWarning(currentRunId)"
+            />
           </template>
           <template #usage>
             <ContextMeter

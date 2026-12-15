@@ -118,7 +118,8 @@ export function planConnectors(connectors, otherServers = {}) {
   // tool passes when Devdy knows it as a read tool AND the server's list in this
   // session, looked up for this very call, marks it read-only. `status()` is the
   // session's mcpServerStatus(). No answer, an error, a connector that is not
-  // connected (yet): blocked. Other connectors' state never matters.
+  // connected (yet): blocked. Other connectors' state never matters. Only a
+  // connector still connecting is worth waiting for.
   async function check(toolName, mcpServer, status, waitMs) {
     const { entry, blocked } = target(toolName, mcpServer)
     if (blocked) return blocked
@@ -128,13 +129,15 @@ export function planConnectors(connectors, otherServers = {}) {
     if (!String(toolName).startsWith(prefix)) return readOnly
     const tool = String(toolName).slice(prefix.length)
     if (!entry.readTools.has(tool)) return readOnly
-    const ready = (servers) => {
-      const s = servers.find((x) => x.name === entry.serverName)
-      return s?.status === 'connected' && Array.isArray(s.tools) ? s : null
-    }
-    const last = await pollStatus({ mcpServerStatus: status }, ready, waitMs)
-    const live = last && ready(last)
-    if (!live) return `Devdy could not check yet that this "${entry.name}" tool is read-only (the connector is still connecting). Try again in a moment.`
+    const find = (servers) => servers?.find((x) => x.name === entry.serverName)
+    const ready = (s) => s?.status === 'connected' && Array.isArray(s.tools)
+    const gaveUp = (s) => !!s && s.status !== 'connected' && s.status !== 'pending'
+    const live = find(await pollStatus({ mcpServerStatus: status }, (servers) => {
+      const s = find(servers)
+      return ready(s) || gaveUp(s)
+    }, waitMs))
+    if (gaveUp(live)) return `The "${entry.name}" connector is not connected in this session. Do not retry; tell the user.`
+    if (!ready(live)) return `Devdy could not check yet that this "${entry.name}" tool is read-only (the connector is still connecting). Try again in a moment.`
     const same = live.tools.filter((t) => plain(t?.name) === tool)
     return same.length && same.every(liveReadOnly) ? null : readOnly
   }
@@ -195,9 +198,9 @@ async function pollStatus(q, settled, waitMs, stopped = () => false) {
   }
 }
 
-// How the connectors this session loaded really are: `[{ id, name, status }]`.
+// How the connectors this session loaded really are: `[{ id, name, status, reason? }]`.
 // `pending` = still connecting when the wait ended (not a failure); `missing` =
-// the CLI did not load it; `skipped` = name clash (see planConnectors).
+// the CLI did not load it; `skipped` = Devdy left it out, for `reason`.
 export async function sessionStatus(q, plan, waitMs, stopped) {
   const list = await pollStatus(q, (servers) => {
     const mine = new Map(servers.map((s) => [s.name, s]))
@@ -207,7 +210,7 @@ export async function sessionStatus(q, plan, waitMs, stopped) {
   const status = new Map(list.map((s) => [s.name, s.status]))
   return [
     ...plan.loaded.map((e) => ({ id: e.id, name: e.name, status: status.get(e.serverName) ?? 'missing' })),
-    ...plan.skipped.map((c) => ({ id: c.id, name: c.name, status: 'skipped' })),
+    ...plan.skipped.map((c) => ({ id: c.id, name: c.name, status: 'skipped', reason: 'name_conflict' })),
   ]
 }
 

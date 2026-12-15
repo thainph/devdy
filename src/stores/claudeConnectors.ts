@@ -1,118 +1,153 @@
+// claude.ai connectors: the app-wide list, each project's overrides, and which
+// ones a run can't use. Started once per window (App.vue): the run warnings must
+// be kept for runs that are not on screen.
 import { defineStore } from 'pinia'
+import { listen } from '@tauri-apps/api/event'
 import { invoke } from '@/lib/tauri'
 import { ref } from 'vue'
-import type {
-  ClaudeConnector,
-  ClaudeConnectorList,
-  ConnectorAccess,
-  ProjectConnector,
+import { createSyncedResource, type SyncedResource } from '@/lib/syncedResource'
+import {
+  withAccess,
+  withAllAccess,
+  withOverride,
+  withRunWarning,
+  type ClaudeConnectorList,
+  type ConnectorAccess,
+  type ConnectorErrorCode,
+  type ConnectorsUnavailable,
+  type ProjectConnector,
+  type RunConnectorWarning,
 } from '@/lib/claudeConnectors'
 
 export const useClaudeConnectorsStore = defineStore('claudeConnectors', () => {
   const list = ref<ClaudeConnectorList | null>(null)
   const loading = ref(false)
-  const error = ref<string | null>(null)
   const refreshing = ref(false)
+  /** Why the list could not be read or refreshed; cleared by the next success. */
+  const error = ref<ConnectorErrorCode | null>(null)
+  const byProject = ref<Record<string, ProjectConnector[]>>({})
+  const projectErrors = ref<Record<string, ConnectorErrorCode | null>>({})
+  const runWarnings = ref<Record<string, RunConnectorWarning>>({})
 
-  // Per-connector generation counter: prevents an older in-flight request from
-  // overwriting a newer optimistic update when the user clicks rapidly.
-  const accessGens = new Map<string, number>()
+  const main = createSyncedResource<ClaudeConnectorList>(
+    () => invoke('list_claude_connectors'),
+    (v) => { list.value = v },
+  )
+  const projects = new Map<string, SyncedResource<ProjectConnector[]>>()
 
+  let reads = 0
+  /** Some screen asked for the list: keep it current from then on. */
+  let wanted = false
   async function fetchConnectors() {
+    wanted = true
+    reads++
     loading.value = true
-    error.value = null
     try {
-      list.value = await invoke<ClaudeConnectorList>('list_claude_connectors')
-    } catch (e) {
-      error.value = String(e)
+      await main.load()
+      error.value = null
+    } catch {
+      error.value = 'list_failed'
     } finally {
-      loading.value = false
+      loading.value = --reads > 0
     }
   }
 
+  /** Asks every account (slow). The outcome is in `error`. */
   async function refresh() {
+    if (refreshing.value) return
     refreshing.value = true
     try {
-      list.value = await invoke<ClaudeConnectorList>('refresh_claude_connectors')
+      // Read again instead of using the answer: a level may have changed since.
+      await invoke('refresh_claude_connectors')
+      await main.load()
+      error.value = null
+    } catch {
+      error.value = 'connector_refresh_failed'
     } finally {
       refreshing.value = false
     }
   }
 
-  function patchConnector(id: string, access: ConnectorAccess) {
-    if (!list.value) return
-    list.value = {
-      ...list.value,
-      connectors: list.value.connectors.map((c: ClaudeConnector) =>
-        c.id === id ? { ...c, access } : c,
-      ),
-    }
-  }
-
   async function setAccess(id: string, access: ConnectorAccess) {
-    const prev = list.value?.connectors.find((c) => c.id === id)?.access
-    patchConnector(id, access)
-    const gen = (accessGens.get(id) ?? 0) + 1
-    accessGens.set(id, gen)
-    try {
-      await invoke('set_claude_connector_access', { id, access })
-    } catch (e) {
-      if (accessGens.get(id) === gen && prev !== undefined) {
-        patchConnector(id, prev)
-      }
-      throw e
-    }
+    await main.write((v) => withAccess(v, id, access), () => invoke('set_claude_connector_access', { id, access }))
+    reloadProjects()
   }
 
   async function setAll(access: ConnectorAccess) {
-    const prevs = new Map((list.value?.connectors ?? []).map((c) => [c.id, c.access]))
-    if (list.value) {
-      list.value = {
-        ...list.value,
-        // 'off' applies to every connector; other levels only to connected ones
-        connectors: list.value.connectors.map((c: ClaudeConnector) =>
-          access === 'off' || c.accounts.some((a) => a.status === 'connected') ? { ...c, access } : c,
-        ),
-      }
+    await main.write((v) => withAllAccess(v, access), () => invoke('set_all_claude_connectors_access', { access }))
+    reloadProjects()
+  }
+
+  function project(projectId: string): SyncedResource<ProjectConnector[]> {
+    let p = projects.get(projectId)
+    if (!p) {
+      p = createSyncedResource<ProjectConnector[]>(
+        () => invoke('list_project_claude_connectors', { projectId }),
+        (v) => { byProject.value = { ...byProject.value, [projectId]: v } },
+      )
+      projects.set(projectId, p)
     }
+    return p
+  }
+
+  async function fetchProject(projectId: string) {
+    let failed: ConnectorErrorCode | null = null
     try {
-      await invoke('set_all_claude_connectors_access', { access })
-    } catch (e) {
-      if (list.value) {
-        list.value = {
-          ...list.value,
-          connectors: list.value.connectors.map((c: ClaudeConnector) => ({
-            ...c,
-            access: prevs.get(c.id) ?? c.access,
-          })),
-        }
-      }
-      throw e
+      await project(projectId).load()
+    } catch {
+      failed = 'list_failed'
     }
+    projectErrors.value = { ...projectErrors.value, [projectId]: failed }
   }
 
-  async function listForProject(projectId: string): Promise<ProjectConnector[]> {
-    return await invoke<ProjectConnector[]>('list_project_claude_connectors', { projectId })
+  /** `null` = follow the default again. */
+  async function setProjectAccess(projectId: string, id: string, access: ConnectorAccess | null) {
+    await project(projectId).write(
+      (v) => withOverride(v, id, access),
+      () => invoke('set_project_claude_connector', { projectId, id, access }),
+    )
   }
 
-  async function setProjectConnector(
-    projectId: string,
-    id: string,
-    access: ConnectorAccess | null,
-  ) {
-    await invoke('set_project_claude_connector', { projectId, id, access })
+  /** Their rows carry the defaults and the account status. */
+  function reloadProjects() {
+    for (const id of projects.keys()) void fetchProject(id)
+  }
+
+  function hideRunWarning(runId: string) {
+    const w = runWarnings.value[runId]
+    if (w) runWarnings.value = { ...runWarnings.value, [runId]: { ...w, hidden: true } }
+  }
+
+  let started = false
+  async function start() {
+    if (started) return
+    started = true
+    await Promise.all([
+      listen<ConnectorsUnavailable>('claude_connectors_unavailable', (e) => {
+        runWarnings.value = withRunWarning(runWarnings.value, e.payload)
+      }),
+      listen('claude_connectors_changed', () => {
+        if (wanted) void fetchConnectors()
+        reloadProjects()
+      }),
+    ])
   }
 
   return {
     list,
     loading,
-    error,
     refreshing,
+    error,
+    byProject,
+    projectErrors,
+    runWarnings,
     fetchConnectors,
     refresh,
     setAccess,
     setAll,
-    listForProject,
-    setProjectConnector,
+    fetchProject,
+    setProjectAccess,
+    hideRunWarning,
+    start,
   }
 })
