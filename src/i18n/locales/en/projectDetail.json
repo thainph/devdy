@@ -16,6 +16,7 @@
     "gitlab": "GitLab",
     "aws": "AWS",
     "claude": "Claude",
+    "codex": "Codex",
     "tools": "Tool Permissions",
     "azure": "Azure"
   },
@@ -125,6 +126,17 @@
   "warnLinksNotIgnored": "{dir} holds Devdy symlinks that git does not ignore. Committed, they point to a path on this machine and break for everyone else — add it to .gitignore or .git/info/exclude.",
   "warnLegacyCopiesBackedUp": "Old skill/rule copies that may hold local edits were moved to {dir} ({count} batch(es)) when switching to symlinks. Check them, keep what you need, then delete that folder to clear this notice.",
   "warnTrackedByGit": "The repo commits its own files at {paths}. Devdy leaves them alone and does not install there, so the repo's version is what Claude/Codex load.",
+  "mcp": {
+    "connectors": "claude.ai connectors",
+    "default": "Default ({access})",
+    "followsDefault": "Follows the MCP page",
+    "ownChoice": "This project's own choice",
+    "accountsNotConnected": "{n} account not connected | {n} accounts not connected",
+    "accessOf": "Access level of {name}",
+    "noneOn": "No connector is on.",
+    "add": "Add a connector to this project",
+    "choose": "Choose…"
+  },
   "worktrees": {
     "title": "Worktrees",
     "hint": "\"Start with AI in its own worktree\" sessions work in .devdy/worktrees/<name> on branch devdy/<name>, created from the latest remote code. Rules/skills and .env files are carried over.",

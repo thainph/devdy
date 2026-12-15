@@ -37,6 +37,7 @@
     "searchPlaceholder": "Search name, command, URL…",
     "groups": {
       "builtin": "Built-in",
+      "connector": "claude.ai connectors",
       "stdio": "stdio · local process",
       "http": "http · remote",
       "sse": "sse · remote"
@@ -46,7 +47,8 @@
       "enabled": "Enabled",
       "disabled": "Disabled",
       "warning": "Needs attention",
-      "catalog": "Not added yet"
+      "catalog": "Not added yet",
+      "disconnected": "Not connected"
     }
   },
   "editor": {
@@ -123,5 +125,58 @@
     "test": "Test",
     "testHint": "Checks the server with the settings above — no need to save first.",
     "saveHint": "Save (⌘/Ctrl+S)"
+  },
+  "connector": {
+    "meta": "claude.ai connector, Claude only",
+    "reloadList": "Reload list",
+    "reloading": "Loading…",
+    "defaultAccess": "Default access level",
+    "defaultAccessHint": "Applies to every project that has no level of its own. Takes effect from the next run.",
+    "lockedHint": {
+      "needs-auth": "Connect it on claude.ai first, then you can turn it on.",
+      "failed": "Claude could not reach this connector. Reload the list to try again; you can raise its level once it connects.",
+      "unknown": "Its connection has not been checked yet. Reload the list; you can raise its level once it connects."
+    },
+    "connectOnClaude": "Connect on claude.ai",
+    "accounts": "Claude accounts",
+    "defaultAccount": "Default account",
+    "connected": "Connected",
+    "state": {
+      "needs-auth": "Not connected",
+      "failed": "Connection failed",
+      "unknown": "Not checked"
+    },
+    "noAccounts": "No accounts.",
+    "tools": "Tools",
+    "noTools": "The tool list shows up once it is connected.",
+    "noToolsConnected": "This connector lists no tools.",
+    "noWriteTools": "This connector has no write tools.",
+    "readTools": "Read: {state}",
+    "writeTools": "Write and delete: {state}",
+    "toolsOff": "off",
+    "toolsReadEnabled": "available",
+    "toolsReadBlocked": "blocked",
+    "toolsAskPerm": "ask for permission as the session's mode says",
+    "setAll": "Set all",
+    "setAllLabel": "Level of every connected connector",
+    "custom": "Custom",
+    "empty": "No connectors yet. Connect one on claude.ai, then reload the list.",
+    "strictOffHint": "\"Only use Devdy-managed MCP servers\" is off: Claude loads every connector of the account, like the Claude CLI, and the choices on the MCP page have no effect. Permissions still follow the session's mode.",
+    "openSettings": "Open settings",
+    "errors": {
+      "connector_not_found": "This connector no longer exists. Reload the list.",
+      "connector_access_invalid": "That level is not valid. Nothing was changed.",
+      "connector_not_connected": "No Claude account is connected to it, so its level can't be raised. Nothing was changed.",
+      "connector_refresh_failed": "Could not reload the connectors. What is shown may be out of date; try again later.",
+      "unknown": "That did not work. Nothing was changed; try again.",
+      "list_failed": "Could not read the connectors. Reload the list."
+    },
+    "access": {
+      "off": "Off",
+      "read": "Read only",
+      "full": "Full"
+    },
+    "toolsDisconnected": "not usable while disconnected",
+    "lockedHintOn": "No account is connected, so it can only be lowered or turned off for now."
   }
 }

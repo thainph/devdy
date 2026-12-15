@@ -27,7 +27,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Folder, RefreshCw, RotateCw } from 'lucide-vue-next'
 import { Banner, Button, DropdownItem, DropdownSeparator } from '@/components/ui'
-import { parseCollapsed, type ListSort, type RowGroup } from '@/lib/listGroups'
+import { FLAT_GROUP, parseCollapsed, type ListSort, type RowGroup } from '@/lib/listGroups'
 import {
   clearListFilters,
   listFilterSummary,
@@ -125,6 +125,8 @@ defineSlots<{
   'row-actions'?: (p: { row: T }) => unknown
   /** Hover actions on a folder header (Button size="icon-xs"). */
   'group-actions'?: (p: { group: RowGroup<T> }) => unknown
+  /** Content between a folder's header and its rows (when expanded); without folders, above the one list (key `FLAT_GROUP`). */
+  'group-below-header'?: (p: { group: RowGroup<T> }) => unknown
 }>()
 
 const { t } = useI18n()
@@ -223,7 +225,7 @@ const shownGroups = computed<RowGroup<T>[]>(() => {
   if (props.groups.length === 0) return []
   if (flat.value) {
     const rows = uniqueRows.value.map((x) => x.row)
-    return [{ key: '__flat__', label: '', rows: sort ? rows.sort(sort.compare) : rows }]
+    return [{ key: FLAT_GROUP, label: '', rows: sort ? rows.sort(sort.compare) : rows }]
   }
   return sort ? props.groups.map((g) => ({ ...g, rows: [...g.rows].sort(sort.compare) })) : props.groups
 })
@@ -365,6 +367,8 @@ const showRowGroup = computed(() => flat.value && props.groups.length > 1)
             </div>
           </template>
         </ListGroupHeader>
+
+        <slot v-if="!collapsed.has(g.key) && $slots['group-below-header']" name="group-below-header" :group="g" />
 
         <ul v-if="!showHeaders || !collapsed.has(g.key)" :class="[rowListClass, showHeaders ? 'mb-2' : 'mt-1.5']">
           <li v-for="row in g.rows" :key="row.id">

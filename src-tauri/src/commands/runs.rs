@@ -410,6 +410,12 @@ pub(crate) async fn start_run_inner(
         if strict_mcp {
             cmd.env("DEVDY_STRICT_MCP", "1");
         }
+        // …plus the claude.ai connectors enabled for the project.
+        let connectors = crate::commands::claude_connectors::run_connectors(db, &project_id, strict_mcp).await;
+        crate::commands::claude_connectors::apply_connectors_env(&mut cmd, connectors.as_deref());
+        if strict_mcp {
+            crate::commands::claude_connectors::refresh_if_stale(&app, db);
+        }
         if let Some(m) = &model {
             cmd.env("DEVDY_MODEL", m);
         }
@@ -467,6 +473,7 @@ pub(crate) async fn start_run_inner(
                 conductor: conductor_token.is_some(),
                 conductor_tools_allowed: auto_allow_conductor_tools,
                 strict_mcp,
+                connectors: connectors.as_deref(),
                 usage_capture_mode,
             },
             &payload.run_id,
@@ -658,6 +665,7 @@ pub(crate) async fn start_run_inner(
             conductor: conductor_token.is_some(),
             conductor_tools_allowed: false,
             strict_mcp: false,
+            connectors: None,
             usage_capture_mode: "",
         },
         &payload.run_id,
@@ -1211,6 +1219,9 @@ struct WarmInputs<'a> {
     conductor: bool,
     conductor_tools_allowed: bool,
     strict_mcp: bool,
+    /// The claude.ai connectors passed to a strict Claude run, with their
+    /// levels and known tools (`claude_connectors::run_connectors`).
+    connectors: Option<&'a str>,
     usage_capture_mode: &'a str,
 }
 
@@ -1233,6 +1244,7 @@ fn warm_key_of(i: &WarmInputs<'_>, broker_env: String, context: String) -> crate
         .with("conductor", i.conductor.to_string())
         .with("conductor_tools_allowed", i.conductor_tools_allowed.to_string())
         .with("strict_mcp", i.strict_mcp.to_string())
+        .with_opt("connectors", i.connectors)
         .with("usage_capture_mode", i.usage_capture_mode)
         .with("broker_env", broker_env)
         .with("context_files", context)
@@ -5301,6 +5313,14 @@ pub(crate) async fn resume_run_with(
     } else {
         ("", false)
     };
+    let connectors =
+        crate::commands::claude_connectors::run_connectors(db.inner(), &project_id, strict_mcp).await;
+    if connectors.is_none() {
+        crate::commands::claude_connectors::on_run_without(&app, db.inner(), &run_id).await;
+    }
+    if strict_mcp {
+        crate::commands::claude_connectors::refresh_if_stale(&app, db.inner());
+    }
     let account_context =
         crate::runs::broker::token::build_account_context(db.inner(), &project_id, Some(&run_id)).await;
     let warm_key = warm_key_for(
@@ -5324,6 +5344,7 @@ pub(crate) async fn resume_run_with(
                 && is_conductor
                 && permission_mode != "bypassPermissions",
             strict_mcp,
+            connectors: connectors.as_deref(),
             usage_capture_mode,
         },
         &run_id,
@@ -5442,6 +5463,7 @@ pub(crate) async fn resume_run_with(
         if strict_mcp {
             cmd.env("DEVDY_STRICT_MCP", "1");
         }
+        crate::commands::claude_connectors::apply_connectors_env(&mut cmd, connectors.as_deref());
         if let Some(m) = &model {
             cmd.env("DEVDY_MODEL", m);
         }
@@ -6723,6 +6745,7 @@ mod warm_key_tests {
             conductor: true,
             conductor_tools_allowed: true,
             strict_mcp: false,
+            connectors: Some(r#"[{"id":"a","access":"read"}]"#),
             usage_capture_mode: "normal",
         };
         let key = |i: &WarmInputs<'_>| warm_key_of(i, "ENV=1".into(), "ctx".into());
@@ -6751,6 +6774,8 @@ mod warm_key_tests {
             ("conductor", WarmInputs { conductor: false, ..base() }),
             ("conductor tools", WarmInputs { conductor_tools_allowed: false, ..base() }),
             ("strict mcp", WarmInputs { strict_mcp: true, ..base() }),
+            ("connector level", WarmInputs { connectors: Some(r#"[{"id":"a","access":"full"}]"#), ..base() }),
+            ("no connectors", WarmInputs { connectors: None, ..base() }),
             ("usage mode", WarmInputs { usage_capture_mode: "warning", ..base() }),
         ];
         for (what, inputs) in variants {

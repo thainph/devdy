@@ -4,6 +4,7 @@
 // dirty snapshot. Secret VALUEs only ever pass through in memory here — never
 // into a row, a URL or a log.
 import { haystack, matchesSearch, type RowGroup } from './listGroups.ts'
+import { connectorState, type ConnectorAccess, type ConnectorState } from './claudeConnectors.ts'
 
 export type McpTransport = 'stdio' | 'http' | 'sse'
 
@@ -86,7 +87,7 @@ export function availableCatalog(
 export const BUILTIN_PREFIX = 'builtin:'
 export const CATALOG_PREFIX = 'catalog:'
 
-export type McpRowKind = 'server' | 'builtin' | 'catalog'
+export type McpRowKind = 'server' | 'builtin' | 'catalog' | 'connector'
 export type BuiltinTone = 'success' | 'neutral' | 'warning'
 
 export interface McpRow {
@@ -101,6 +102,9 @@ export interface McpRow {
   enabled: boolean
   /** Built-ins only. */
   tone?: BuiltinTone
+  /** Connector rows only. */
+  access?: ConnectorAccess
+  connectorState?: ConnectorState
 }
 
 /** What a built-in native server looks like to the screen. */
@@ -192,27 +196,51 @@ export function matchesMcpRow(row: McpRow, search: string): boolean {
 
 export const GROUP_BUILTIN = 'builtin'
 export const GROUP_CATALOG = 'catalog'
+export const GROUP_CONNECTOR = 'connector'
+export const CONNECTOR_PREFIX = 'connector:'
 const TRANSPORT_ORDER: McpTransport[] = ['stdio', 'http', 'sse']
 
-/** The sidebar folder a row sits in: builtin, a transport, or catalog. */
+/** The sidebar folder a row sits in: builtin, a transport, catalog, or connector. */
 export function mcpRowType(row: McpRow): string {
   if (row.kind === 'builtin') return GROUP_BUILTIN
   if (row.kind === 'catalog') return GROUP_CATALOG
+  if (row.kind === 'connector') return GROUP_CONNECTOR
   return row.transport ?? ''
 }
 
-/** The type dropdown's order ('' = all types). */
+/** The type dropdown's order ('' = all types). Connector group excluded — desktop-only. */
 export const MCP_TYPES: string[] = [GROUP_BUILTIN, ...TRANSPORT_ORDER, GROUP_CATALOG]
 
 export interface McpGroupLabels {
   builtin: string
   catalog: string
+  /** When present, the connector group sits between builtin and transport groups, even
+   *  empty: its header and reload must not go away with its rows. */
+  connector?: string
   transport: (t: McpTransport) => string
 }
 
+export function connectorRow(c: { id: string; name: string; access: ConnectorAccess; accounts: { status: string }[] }): McpRow {
+  return {
+    id: CONNECTOR_PREFIX + c.id,
+    kind: 'connector',
+    name: c.name,
+    line: '',
+    description: '',
+    transport: null,
+    enabled: c.access !== 'off',
+    access: c.access,
+    connectorState: connectorState(c.accounts),
+  }
+}
+
+export function connectorIdFromRowId(rowId: string): string {
+  return rowId.startsWith(CONNECTOR_PREFIX) ? rowId.slice(CONNECTOR_PREFIX.length) : rowId
+}
+
 /**
- * Sidebar folders: Built-in first, then the user's servers by transport
- * (stdio, http, sse — a fixed order, not A–Z), Recommended last. Empty
+ * Sidebar folders: Built-in first, Connectors, then the user's servers by transport
+ * (stdio, http, sse — a fixed order, not A–Z), Recommended last. Other empty
  * folders are dropped; rows keep their input order.
  */
 export function groupMcpRows(rows: readonly McpRow[], labels: McpGroupLabels): RowGroup<McpRow>[] {
@@ -221,6 +249,9 @@ export function groupMcpRows(rows: readonly McpRow[], labels: McpGroupLabels): R
     if (list.length > 0) out.push({ key, label, rows: list })
   }
   push(GROUP_BUILTIN, labels.builtin, rows.filter((r) => r.kind === 'builtin'))
+  if (labels.connector) {
+    out.push({ key: GROUP_CONNECTOR, label: labels.connector, rows: rows.filter((r) => r.kind === 'connector') })
+  }
   for (const t of TRANSPORT_ORDER) {
     push(t, labels.transport(t), rows.filter((r) => r.kind === 'server' && r.transport === t))
   }

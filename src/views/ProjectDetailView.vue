@@ -7,6 +7,9 @@ import { useSkillsStore } from '@/stores/skills'
 import { useRulesStore } from '@/stores/rules'
 import type { GroupKind, ProjectGroupState } from '@/stores/groups'
 import { useMcpServersStore, type ProjectBuiltinMcp, type ProjectMcpServer } from '@/stores/mcpServers'
+import { useClaudeConnectorsStore } from '@/stores/claudeConnectors'
+import { connectorErrorCode, type ConnectorAccess, type ConnectorErrorCode } from '@/lib/claudeConnectors'
+import ProjectConnectorsCard from '@/components/projects/ProjectConnectorsCard.vue'
 import { useServersStore, type ProjectServer, type VpsServer } from '@/stores/servers'
 import { useAppSettingsStore } from '@/stores/appSettings'
 import { useGithubAccountsStore } from '@/stores/githubAccounts'
@@ -41,6 +44,7 @@ const projectStore = useProjectsStore()
 const skillsStore = useSkillsStore()
 const rulesStore = useRulesStore()
 const mcpStore = useMcpServersStore()
+const connectorStore = useClaudeConnectorsStore()
 const serversStore = useServersStore()
 const appSettings = useAppSettingsStore()
 const ghStore = useGithubAccountsStore()
@@ -161,8 +165,26 @@ const defaultIsCodex = computed(() => appSettings.settings?.default_engine === '
 const builtinMcp = ref<ProjectBuiltinMcp[]>([])
 const togglingBuiltin = ref<string | null>(null)
 
+const connectorErrors = ref<Record<string, ConnectorErrorCode | null>>({})
+
+async function handleSetProjectConnector(id: string, access: ConnectorAccess | null) {
+  connectorErrors.value[id] = null
+  try {
+    await connectorStore.setProjectAccess(projectId.value, id, access)
+  } catch (e) {
+    connectorErrors.value[id] = connectorErrorCode(e)
+  }
+}
+
+/** The app-wide list is only read for its `strict` flag here. */
+function loadProjectConnectors() {
+  void connectorStore.fetchProject(projectId.value)
+  void connectorStore.fetchConnectors()
+}
+
 async function loadProjectMcpServers() {
   loadingMcp.value = true
+  loadProjectConnectors()
   try {
     const [servers, builtins] = await Promise.all([
       mcpStore.listForProject(projectId.value),
@@ -1191,6 +1213,15 @@ async function handleToggleSkill(skill: { id: string; manual: boolean }) {
               </div>
             </div>
           </Card>
+
+          <ProjectConnectorsCard
+            :connectors="connectorStore.byProject[projectId] ?? null"
+            :error="connectorStore.projectErrors[projectId] ?? null"
+            :access-errors="connectorErrors"
+            :strict="connectorStore.list?.strict ?? true"
+            @set-access="handleSetProjectConnector"
+            @reload="loadProjectConnectors"
+          />
         </div>
 
         <!-- Deploy tab (per-project VPS enable/disable) -->

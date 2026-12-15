@@ -83,6 +83,9 @@ import { bashHistory } from '@/lib/bashHistory'
 import { memoOnTools, stableList } from '@/lib/entryCache'
 import WorkerBulkSettingsModal from '@/components/conductor/WorkerBulkSettingsModal.vue'
 import { useConductorStore } from '@/stores/conductor'
+import { useClaudeConnectorsStore } from '@/stores/claudeConnectors'
+import { CLAUDE_CONNECTORS_URL } from '@/lib/claudeConnectors'
+import ConnectorWarningBanner from '@/components/run/ConnectorWarningBanner.vue'
 import { Button, Modal, ContextMenu, DropdownItem, DropdownSeparator } from '@/components/ui'
 import { menuPoint } from '@/components/dashboard/SessionMenu.vue'
 import { historyAgo, historyType } from '@/lib/runHistory'
@@ -660,8 +663,14 @@ useScrollJumpDiag({
   }),
 })
 const sessionListEl = computed(() => historyRailRef.value?.listEl ?? null)
+const connectorStore = useClaudeConnectorsStore()
 const currentRunId = ref<string | null>(null)
 watch(currentRunId, () => { codexNeedsLoginAccountId.value = null })
+// Connectors this run can't use; kept per run by the store.
+const connectorWarning = computed(() => {
+  const w = currentRunId.value ? connectorStore.runWarnings[currentRunId.value] : undefined
+  return w && !w.hidden ? w : null
+})
 
 // Scroll the session-history list so the currently open session is visible.
 // Called whenever the active run changes (click, deep link, back/forward).
@@ -4363,6 +4372,12 @@ function handleRefInput(val: string) {
               v-if="currentStatus === 'running' && session?.attention.length"
               :notices="session.attention"
               @stop="handleCancel"
+            />
+            <ConnectorWarningBanner
+              v-if="connectorWarning && currentRunId"
+              :warning="connectorWarning"
+              @connect="openUrl(CLAUDE_CONNECTORS_URL)"
+              @hide="connectorStore.hideRunWarning(currentRunId)"
             />
           </template>
           <template #usage>

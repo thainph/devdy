@@ -11,6 +11,8 @@ interface Option {
   /** A non-selectable section header (e.g. "Claude" / "Codex"). Skipped by
    * keyboard navigation and ignored by selection. */
   header?: boolean
+  /** Shown but not selectable. */
+  disabled?: boolean
 }
 
 const props = withDefaults(defineProps<{
@@ -25,11 +27,14 @@ const props = withDefaults(defineProps<{
   // of chips (the detail windows' project chip): bordered, raised, clearly a control.
   variant?: 'default' | 'ghost' | 'outline'
   disabled?: boolean
+  /** What the select sets, for screen readers (read before the chosen value). */
+  label?: string
 }>(), {
   placeholder: 'Select…',
   size: 'sm',
   variant: 'default',
   disabled: false,
+  label: undefined,
 })
 
 const emit = defineEmits<{
@@ -88,14 +93,15 @@ const displayLabel = computed(() =>
 )
 
 function isSelectable(i: number): boolean {
-  return !props.options[i]?.header
+  const o = props.options[i]
+  return !!o && !o.header && !o.disabled
 }
 
 function open() {
   if (props.disabled) return
   isOpen.value = true
-  highlightedIndex.value = props.options.findIndex(o => !o.header && o.value === props.modelValue)
-  if (highlightedIndex.value < 0) highlightedIndex.value = props.options.findIndex(o => !o.header)
+  highlightedIndex.value = props.options.findIndex((o, i) => isSelectable(i) && o.value === props.modelValue)
+  if (highlightedIndex.value < 0) highlightedIndex.value = props.options.findIndex((_, i) => isSelectable(i))
   updatePosition()
   nextTick(() => scrollHighlightedIntoView())
 }
@@ -207,7 +213,7 @@ watch(isOpen, (val) => {
       :disabled="disabled"
       :aria-haspopup="'listbox'"
       :aria-expanded="isOpen"
-      :aria-label="displayLabel"
+      :aria-label="label ? `${label}: ${displayLabel}` : displayLabel"
       class="flex w-full items-center gap-2 rounded-md border transition-colors cursor-pointer select-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50 disabled:cursor-not-allowed"
       :class="[
         controlSize[size],
@@ -275,16 +281,18 @@ watch(isOpen, (val) => {
             v-else
             role="option"
             :aria-selected="option.value === modelValue"
-            class="ui-menu-item relative flex items-start gap-2 rounded cursor-pointer select-none transition-colors"
+            :aria-disabled="option.disabled || undefined"
+            class="ui-menu-item relative flex items-start gap-2 rounded select-none transition-colors"
             :class="[
               size === 'md' ? controlSize.md : controlSize.sm,
+              option.disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer',
               highlightedIndex === i
                 ? 'bg-accent text-accent-foreground'
                 : 'text-foreground',
             ]"
-            @mouseenter="highlightedIndex = i"
+            @mouseenter="highlightedIndex = option.disabled ? -1 : i"
             @mouseleave="highlightedIndex = -1"
-            @mousedown.prevent="select(option.value)"
+            @mousedown.prevent="option.disabled || select(option.value)"
           >
             <Check
               class="shrink-0 text-primary mt-0.5"

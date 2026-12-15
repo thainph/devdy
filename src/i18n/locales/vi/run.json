@@ -224,5 +224,24 @@
   "popOutPrompt": "Tách ra cửa sổ riêng",
   "engineLocked": "Phiên đã bắt đầu — không thể thay đổi engine.",
   "invalidEngine": "Engine không hợp lệ. Chọn 'claude' hoặc 'codex'.",
-  "modelRejected": "Model này không tương thích với engine của phiên."
+  "modelRejected": "Model này không tương thích với engine của phiên.",
+  "connectors": {
+    "hide": "Ẩn",
+    "not_connected": {
+      "title": "{names} chưa kết nối với tài khoản “{account}”",
+      "hint": "Session vẫn chạy, nhưng Claude không dùng được {names}."
+    },
+    "failed": {
+      "title": "{names} bị lỗi kết nối với tài khoản “{account}”",
+      "hint": "Session vẫn chạy, nhưng Claude không dùng được {names}. Devdy sẽ kiểm tra lại ở lượt sau."
+    },
+    "name_conflict": {
+      "title": "{names} không được nạp vì trùng tên với MCP server khác",
+      "hint": "Session vẫn chạy, nhưng không có {names}. Hãy đổi tên hoặc tắt server hay connector trùng tên."
+    },
+    "guard_unavailable": {
+      "title": "{names} không được nạp vì máy này không bảo đảm được mức Chỉ đọc",
+      "hint": "Session vẫn chạy, nhưng không có {names}. Cấu hình Claude trên máy không cho chạy bước kiểm tra của Devdy."
+    }
+  }
 }
