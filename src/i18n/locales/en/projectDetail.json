@@ -16,6 +16,7 @@
     "gitlab": "GitLab",
     "aws": "AWS",
     "claude": "Claude",
+    "codex": "Codex",
     "tools": "Tool Permissions",
     "azure": "Azure"
   },

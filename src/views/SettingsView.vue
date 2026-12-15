@@ -6,7 +6,7 @@ import { invoke } from '@/lib/tauri'
 import {
   Cpu, Palette, FileText, ShieldAlert, Sparkles, Github, Gitlab, Cloud, CloudCog,
   CheckCircle2, AlertTriangle, Trash2, Plus, Pencil, Gauge, Radio,
-  RefreshCw, Loader2, BadgeCheck, HardDrive, UserCircle, Globe,
+  RefreshCw, RotateCcw, Loader2, BadgeCheck, HardDrive, UserCircle, Globe,
   LogIn, Star, ChevronDown, ArrowRightLeft, Inbox, GripVertical, Target, ArchiveRestore, UserCheck,
   FolderOpen, Download, Copy, Timer,
 } from 'lucide-vue-next'
