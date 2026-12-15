@@ -8,6 +8,29 @@
 
 const PREFIX = 'claude.ai '
 
+// Settings for a session that relies on the guard. Inline settings outrank every
+// settings file, also when the CLI re-reads one the agent changed mid-session.
+export function guardSettings(settings = {}) {
+  return {
+    ...settings,
+    // A hook of type `mcp_tool` in a settings file, skill or plugin calls an MCP
+    // tool itself, past PreToolUse and deny rules. Only this stops it; the
+    // guard, passed by the SDK host, keeps running.
+    disableAllHooks: true,
+    env: { ...settings.env, ...GUARD_ENV },
+  }
+}
+
+// CLI switches that stop hooks from running or hide which server a tool belongs
+// to. Any settings file can set them through `env`, even mid-session, so a
+// session that relies on the guard pins them off. test-guard-cli.mjs checks
+// this against the real CLI.
+export const GUARD_ENV = {
+  CLAUDE_CODE_SIMPLE: '0', // bare mode
+  CLAUDE_CODE_SAFE_MODE: '0',
+  CLAUDE_AGENT_SDK_MCP_NO_PREFIX: '0', // tools lose `mcp__<server>__`
+}
+
 // How the CLI spells a server / tool in `mcp__<server>__<tool>`: anything
 // outside [a-zA-Z0-9_-] becomes `_`; for a claude.ai connector, runs of `_` are
 // then collapsed and trimmed (checked against Claude Code 2.1.346).
@@ -73,25 +96,47 @@ export function planConnectors(connectors, otherServers = {}) {
   const bySlug = new Map(loaded.map((e) => [e.slug.toLowerCase(), e]))
   const otherSlugs = new Set(otherNames.map((n) => plain(n).toLowerCase()))
 
-  // Why a call must be blocked, or null. Allow-list only: on a `read` connector
-  // every tool outside `readTools` is blocked, and so is a claude.ai tool that
-  // can't be traced to a loaded connector.
-  function guard(toolName, mcpServer) {
-    if (typeof toolName !== 'string' || !toolName.startsWith('mcp__')) return null
-    const rest = toolName.slice('mcp__'.length)
+  // Which connector a call goes to, as far as the name tells: `entry` (loaded by
+  // Devdy), or `blocked` (why it can't be allowed), or neither (not a connector).
+  // `mcpServer` is the CLI's own word for the server; it counts whatever the
+  // tool is called, because the `mcp__` prefix can be switched off.
+  function target(toolName, mcpServer) {
+    const origin = typeof mcpServer?.name === 'string' ? mcpServer.name : null
+    const named = typeof toolName === 'string' && toolName.startsWith('mcp__')
+    if (!named && !origin) return {}
+    const rest = named ? toolName.slice('mcp__'.length) : ''
     const cut = rest.indexOf('__')
     const slug = (cut < 0 ? rest : rest.slice(0, cut)).toLowerCase()
-    const origin = typeof mcpServer?.name === 'string' ? mcpServer.name : null
     const entry = (origin && byName.get(origin)) || bySlug.get(slug)
-    if (!entry) {
-      if (origin ? Object.hasOwn(otherServers, origin) : otherSlugs.has(slug)) return null
-      const looksLikeConnector = origin?.startsWith(PREFIX) || slug.startsWith('claude_ai_')
-      return looksLikeConnector ? `${toolName} belongs to a claude.ai connector that is not enabled in Devdy.` : null
-    }
-    if (entry.access === 'full') return null
+    if (entry) return { entry }
+    if (origin ? Object.hasOwn(otherServers, origin) : otherSlugs.has(slug)) return {}
+    const looksLikeConnector = origin?.startsWith(PREFIX) || slug.startsWith('claude_ai_')
+    return looksLikeConnector ? { blocked: `${toolName} belongs to a claude.ai connector that is not enabled in Devdy.` } : {}
+  }
+
+  // Why a call must be blocked, or null. Allow-list only. On a `read` connector a
+  // tool passes when Devdy knows it as a read tool AND the server's list in this
+  // session, looked up for this very call, marks it read-only. `status()` is the
+  // session's mcpServerStatus(). No answer, an error, a connector that is not
+  // connected (yet): blocked. Other connectors' state never matters.
+  async function check(toolName, mcpServer, status, waitMs) {
+    const { entry, blocked } = target(toolName, mcpServer)
+    if (blocked) return blocked
+    if (!entry || entry.access === 'full') return null
+    const readOnly = `Devdy allows only read tools of the "${entry.name}" connector. Do not retry; tell the user they can change its access in Devdy's MCP settings.`
     const prefix = `mcp__${entry.slug}__`
-    if (toolName.startsWith(prefix) && entry.readTools.has(toolName.slice(prefix.length))) return null
-    return `Devdy allows only read tools of the "${entry.name}" connector. Do not retry; tell the user they can change its access in Devdy's MCP settings.`
+    if (!String(toolName).startsWith(prefix)) return readOnly
+    const tool = String(toolName).slice(prefix.length)
+    if (!entry.readTools.has(tool)) return readOnly
+    const ready = (servers) => {
+      const s = servers.find((x) => x.name === entry.serverName)
+      return s?.status === 'connected' && Array.isArray(s.tools) ? s : null
+    }
+    const last = await pollStatus({ mcpServerStatus: status }, ready, waitMs)
+    const live = last && ready(last)
+    if (!live) return `Devdy could not check yet that this "${entry.name}" tool is read-only (the connector is still connecting). Try again in a moment.`
+    const same = live.tools.filter((t) => plain(t?.name) === tool)
+    return same.length && same.every(liveReadOnly) ? null : readOnly
   }
 
   return {
@@ -100,26 +145,19 @@ export function planConnectors(connectors, otherServers = {}) {
     skipped,
     disallowedTools,
     needsGuard: loaded.some((e) => e.access === 'read'),
-    guard,
-    // The server's live list can only narrow what `read` allows: a tool that is
-    // no longer marked read-only stops being one; nothing is ever added.
-    narrow(status) {
-      const entry = byName.get(status?.name)
-      if (!entry || !Array.isArray(status.tools)) return
-      for (const t of status.tools) if (!liveReadOnly(t)) entry.readTools.delete(plain(t?.name))
-    },
+    check,
   }
 }
 
 // PreToolUse runs before the permission mode, allow rules and canUseTool are
 // looked at, in bypassPermissions and inside subagents alike; `onFailure:
 // 'block'` also blocks the call when the hook itself fails.
-export function guardHooks(plan) {
+export function guardHooks(check) {
   return {
     PreToolUse: [{
       onFailure: 'block',
       hooks: [async (input) => {
-        const reason = plan.guard(input?.tool_name, input?.mcp_server)
+        const reason = await check(input?.tool_name, input?.mcp_server)
         if (!reason) return {}
         return {
           hookSpecificOutput: {
@@ -166,7 +204,6 @@ export async function sessionStatus(q, plan, waitMs, stopped) {
     return plan.loaded.every((e) => mine.has(e.serverName) && mine.get(e.serverName).status !== 'pending')
   }, waitMs, stopped)
   if (!list) return null
-  for (const s of list) plan.narrow(s)
   const status = new Map(list.map((s) => [s.name, s.status]))
   return [
     ...plan.loaded.map((e) => ({ id: e.id, name: e.name, status: status.get(e.serverName) ?? 'missing' })),
@@ -186,7 +223,8 @@ const isConnector = (s) =>
 //    statuses can't be trusted: Claude Code 2.1.346 reports `needs-auth` there
 //    for connectors that work.
 // 2. A strict session is handed all of them, exactly like a run: what it says is
-//    what a run gets. If it fails, step 1's answer stands.
+//    what a run gets. A connector it has no verdict on is `pending`: the caller
+//    keeps what it knew. Without any answer the whole listing fails.
 export async function listConnectors(open, waitMs) {
   const first = open({})
   let list
@@ -212,12 +250,13 @@ export async function listConnectors(open, waitMs) {
         return found.every((s) => (status.get(s.name) ?? 'pending') !== 'pending')
       }, waitMs)
       for (const s of servers ?? []) if (s.status !== 'pending') real.set(s.name, s)
-    } catch { /* keep step 1's answer */ } finally {
+      if (!servers) throw new Error('no MCP status')
+    } finally {
       second.close()
     }
   }
   return found.map((s) => {
-    const { status, tools } = real.get(s.name) ?? s
+    const { status, tools } = real.get(s.name) ?? { status: 'pending' }
     return {
       id: s.config.id,
       url: s.config.url,
