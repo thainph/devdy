@@ -661,11 +661,25 @@ useScrollJumpDiag({
 })
 const sessionListEl = computed(() => historyRailRef.value?.listEl ?? null)
 const currentRunId = ref<string | null>(null)
-const connectorUnavailableNames = ref<string[] | null>(null)
+const connectorsBanner = ref<{ connectors: { id: string; name: string }[]; accountLabel: string } | null>(null)
+// Map<run_id, Set<connector_id>>: ids shown when the user dismissed, so re-firing
+// the same set for the same run doesn't reopen the banner.
+const connectorsDismissed = new Map<string, Set<string>>()
 watch(currentRunId, () => {
   codexNeedsLoginAccountId.value = null
-  connectorUnavailableNames.value = null
+  connectorsBanner.value = null
 })
+
+function dismissConnectorBanner() {
+  const banner = connectorsBanner.value
+  const runId = currentRunId.value
+  if (banner && runId) {
+    const existing = connectorsDismissed.get(runId) ?? new Set<string>()
+    for (const c of banner.connectors) existing.add(c.id)
+    connectorsDismissed.set(runId, existing)
+  }
+  connectorsBanner.value = null
+}
 
 // Scroll the session-history list so the currently open session is visible.
 // Called whenever the active run changes (click, deep link, back/forward).
@@ -2188,12 +2202,21 @@ onMounted(async () => {
   if (disposed) unlistenCodexNeedsLogin()
   else codexNeedsLoginUnlisten = unlistenCodexNeedsLogin
 
-  const unlistenConnectorUnavailable = await listen<{ run_id: string; connectors: { id: string; name: string }[] }>(
+  const unlistenConnectorUnavailable = await listen<{
+    run_id: string
+    account_id: string
+    account_label: string
+    connectors: { id: string; name: string }[]
+  }>(
     'claude_connectors_unavailable',
     (event) => {
-      if (event.payload.run_id !== currentRunId.value) return
-      const names = event.payload.connectors.map((c) => c.name)
-      connectorUnavailableNames.value = names
+      const { run_id, account_label, connectors } = event.payload
+      if (run_id !== currentRunId.value) return
+      const incomingIds = connectors.map((c) => c.id)
+      const dismissed = connectorsDismissed.get(run_id)
+      // Stay hidden if every incoming connector was already dismissed for this run
+      if (dismissed && incomingIds.every((id) => dismissed.has(id))) return
+      connectorsBanner.value = { connectors, accountLabel: account_label }
     },
   )
   if (disposed) unlistenConnectorUnavailable()
@@ -4382,10 +4405,10 @@ function handleRefInput(val: string) {
               :notices="session.attention"
               @stop="handleCancel"
             />
-            <Banner v-if="connectorUnavailableNames" tone="warning">
-              {{ t('run.connectorUnavailable', { names: connectorUnavailableNames?.join(', ') }) }}
+            <Banner v-if="connectorsBanner" tone="warning">
+              {{ t('run.connectorUnavailable', { names: connectorsBanner.connectors.map(c => c.name).join(', ') }) }}
               <template #actions>
-                <Button variant="ghost" size="icon-xs" :title="t('common.close')" @click="connectorUnavailableNames = null">
+                <Button variant="ghost" size="icon-xs" :title="t('common.close')" @click="dismissConnectorBanner">
                   <span aria-hidden="true" class="text-xs leading-none">✕</span>
                 </Button>
               </template>

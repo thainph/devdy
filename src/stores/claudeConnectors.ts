@@ -69,8 +69,9 @@ export const useClaudeConnectorsStore = defineStore('claudeConnectors', () => {
     if (list.value) {
       list.value = {
         ...list.value,
+        // 'off' applies to every connector; other levels only to connected ones
         connectors: list.value.connectors.map((c: ClaudeConnector) =>
-          c.accounts.some((a) => a.status === 'connected') ? { ...c, access } : c,
+          access === 'off' || c.accounts.some((a) => a.status === 'connected') ? { ...c, access } : c,
         ),
       }
     }

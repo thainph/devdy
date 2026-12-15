@@ -115,8 +115,7 @@ function toolStateLabel(context: 'read' | 'write'): string {
               :options="accessOptions"
               :stretch="false"
               :aria-label="t('mcp.connector.defaultAccess')"
-              :class="!isConnected ? 'pointer-events-none opacity-50' : ''"
-              @update:model-value="isConnected && emit('setAccess', $event)"
+              @update:model-value="emit('setAccess', $event)"
             />
             <p class="text-meta text-muted-foreground">
               {{ isConnected ? t('mcp.connector.defaultAccessHint') : t('mcp.connector.noAccountHint') }}

@@ -14,12 +14,13 @@
 //
 // Selection lives in the URL (`?id=` a server or a `builtin:` / `catalog:`
 // row, `?new=1` a blank draft) — never anything secret.
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { byText, type ListSort } from '@/lib/listGroups'
 import type { ListFilterDef, ListFilterValues } from '@/lib/listSidebarView'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { invoke } from '@tauri-apps/api/core'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import { Plus, Server, Upload } from 'lucide-vue-next'
 import { Button, DropdownItem } from '@/components/ui'
@@ -330,11 +331,21 @@ function refresh() {
   void connectorStore.fetchConnectors()
 }
 
-onMounted(() => {
+let connectorChangedUnlisten: UnlistenFn | null = null
+
+onMounted(async () => {
   store.fetchServers()
   appSettings.ensureLoaded()
   loadGoogleStatus()
   connectorStore.fetchConnectors()
+  connectorChangedUnlisten = await listen('claude_connectors_changed', () => {
+    connectorStore.fetchConnectors()
+  })
+})
+
+onBeforeUnmount(() => {
+  connectorChangedUnlisten?.()
+  connectorChangedUnlisten = null
 })
 
 // Cached by <KeepAlive> (App.vue): onMounted fires once for the app's whole
