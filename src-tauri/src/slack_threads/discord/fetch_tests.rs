@@ -65,6 +65,9 @@ struct Data {
     errors: HashMap<String, (u16, Value)>,
     /// Like `errors`, from the Nth request of that path on.
     later_errors: HashMap<String, (usize, u16)>,
+    /// Message lists that are empty (no Read Message History) for these
+    /// requests of the path, counted from 1.
+    blind: HashMap<String, std::ops::Range<usize>>,
     guild_channels: Vec<Value>,
     cdn: HashMap<String, Vec<u8>>,
     /// Blocks the first request whose URI contains the text.
@@ -119,6 +122,9 @@ async fn serve(AxState(mock): AxState<Mock>, uri: Uri, headers: HeaderMap) -> Re
         if seen >= from {
             return reply(status, json!({ "code": 0 }));
         }
+    }
+    if mock.with(|d| d.blind.get(&path).is_some_and(|r| r.contains(&seen))) {
+        return reply(200, json!([]));
     }
     let not_found = || reply(404, json!({ "code": 10008 }));
     let parts: Vec<&str> = path.split('/').collect();
@@ -346,6 +352,54 @@ impl Env {
         sqlx::query_scalar(sql).fetch_one(&self.db).await.unwrap()
     }
 
+    /// Every row of every table, without what a failed fetch may change: the
+    /// thread's status.
+    async fn dump(&self) -> String {
+        let tables: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
+             AND sql NOT LIKE 'CREATE VIRTUAL%' ORDER BY name",
+        )
+        .fetch_all(&self.db)
+        .await
+        .unwrap();
+        assert!(tables.contains(&"slack_messages".to_string()));
+        let mut out = String::new();
+        for table in tables {
+            let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?)")
+                .bind(&table)
+                .fetch_all(&self.db)
+                .await
+                .unwrap();
+            let columns: Vec<String> = columns
+                .into_iter()
+                .filter(|c| {
+                    let status = [
+                        "fetch_status",
+                        "fetch_error_code",
+                        "fetch_error",
+                        "updated_at",
+                    ];
+                    table != "slack_threads" || !status.contains(&c.as_str())
+                })
+                .map(|c| format!("quote(\"{c}\")"))
+                .collect();
+            let sql = format!("SELECT {} FROM \"{table}\"", columns.join(" || ',' || "));
+            let mut rows: Vec<String> = sqlx::query_scalar(&sql).fetch_all(&self.db).await.unwrap();
+            rows.sort();
+            out.push_str(&format!("{table}\n{}\n", rows.join("\n")));
+        }
+        out
+    }
+
+    /// Forget the guild names (a restart), or only make them outdated.
+    fn age_names(&self, forget: bool) {
+        let mut map = self.state.ctx().discord.guilds.0.lock().unwrap();
+        if forget {
+            map.clear();
+        }
+        map.values_mut().for_each(|c| c.complete = false);
+    }
+
     /// Everything stored about a thread's content.
     async fn content(&self) -> String {
         let mut out = String::new();
@@ -547,12 +601,21 @@ async fn root_error_fails_the_fetch_and_keeps_everything() {
         l.remove(0);
     });
     let before = env.content().await;
+    let path = format!("channels/{}/messages/{}", chan(), thread());
+    // Not found, but for another reason than a deleted message.
+    for discord_code in [10003, 0] {
+        let body = json!({ "code": discord_code });
+        env.mock
+            .with(|d| d.errors.insert(path.clone(), (404, body)));
+        assert_eq!(env.refresh(&id).await, error("channel_not_found"));
+        assert_eq!(env.content().await, before);
+    }
     for (status, code) in [
         (403, "missing_access"),
         (503, "network"),
         (429, "rate_limited"),
     ] {
-        env.fail(format!("channels/{}/messages/{}", chan(), thread()), status);
+        env.fail(path.clone(), status);
         assert_eq!(env.refresh(&id).await, error(code));
         assert_eq!(env.content().await, before);
     }
@@ -757,6 +820,60 @@ async fn a_failing_page_writes_nothing() {
     assert_eq!(texts[250], "m250");
 }
 
+/// Losing Read Message History in the middle of a fetch answers `200 []`, which
+/// must not pass for the end of the thread, also when the permission is back
+/// right after.
+#[tokio::test]
+async fn losing_history_access_between_pages_writes_nothing() {
+    for (kind, parent) in [
+        (PRIVATE_THREAD, chan()),
+        (PUBLIC_THREAD, chan()),
+        (PUBLIC_THREAD, forum()),
+    ] {
+        let env = Env::new().await;
+        env.set_thread(kind, &parent);
+        let mut list = long_thread(250);
+        if parent == forum() {
+            list.push(msg(sf(1000, 0), ALICE, "post"));
+        }
+        env.set_messages(&thread(), list);
+        let id = env.fetched().await;
+        let root = usize::from(kind != PRIVATE_THREAD);
+        assert_eq!(env.texts(&id).await.len(), 250 + root);
+        let before = env.dump().await;
+        let path = format!("channels/{}/messages", thread());
+        for blind in [2..usize::MAX, 3..usize::MAX, 2..3, 3..4] {
+            env.mock.with(|d| {
+                d.log.clear();
+                d.blind.insert(path.clone(), blind.clone());
+            });
+            let case = format!("type {kind} in {parent}, blind for {blind:?}");
+            assert_eq!(env.refresh(&id).await, error("missing_history"), "{case}");
+            assert_eq!(env.dump().await, before, "{case}");
+        }
+        // Really deleted messages still go.
+        env.mock.with(|d| d.blind.clear());
+        env.edit(&thread(), |l| l.retain(|m| m["content"] != "m1"));
+        assert_eq!(env.refresh(&id).await, ready());
+        assert_eq!(env.texts(&id).await.len(), 249 + root);
+    }
+}
+
+/// The end of a private thread has no first message to tell it by, not even
+/// when it falls on a page boundary.
+#[tokio::test]
+async fn end_of_a_private_thread_is_found_on_page_boundaries() {
+    for n in [1, 99, 100, 101, 199, 200] {
+        let env = Env::new().await;
+        env.set_thread(PRIVATE_THREAD, &chan());
+        env.set_messages(&thread(), long_thread(n));
+        let id = env.fetched().await;
+        let want: Vec<String> = (1..=n).map(|i| format!("m{i}")).collect();
+        assert_eq!(env.texts(&id).await, want);
+        assert!(env.view(&id).await.summary.warnings.is_empty());
+    }
+}
+
 /// A thread over 1,000 messages: the newest 1,000 + the root, and what was
 /// stored before stays.
 #[tokio::test]
@@ -914,8 +1031,18 @@ async fn link_lookup_prefers_the_exact_link_then_thread_x_then_m() {
     let pasted = message_link(&thread(), m);
     let by_m = env.add(&thread_url(&guild(), &m.to_string())).await;
     assert_eq!(env.add(&pasted).await, by_m);
+    // Not fetched yet, X could be a plain channel.
     let by_x = env.add(&link()).await;
     assert_ne!(by_x, by_m);
+    assert_eq!(env.add(&pasted).await, by_m);
+    sqlx::query(
+        "INSERT INTO slack_messages (thread_id, ts, seq, text_raw, src_hash, translate_status) \
+         VALUES (?, '1', 0, 'x', '', 'done')",
+    )
+    .bind(&by_x)
+    .execute(&env.db)
+    .await
+    .unwrap();
     assert_eq!(env.add(&pasted).await, by_x);
     sqlx::query(
         "INSERT INTO slack_threads (id, created_at, updated_at, channel_id, thread_ts, thread_url) \
@@ -1068,6 +1195,129 @@ async fn names_are_optional_and_cached() {
     let before = guild_requests();
     assert_eq!(env.refresh(&id).await, ready());
     assert_eq!(guild_requests(), before);
+}
+
+/// Names that can't be read right now must not turn into ids: that would be new
+/// text, without its translation.
+#[tokio::test]
+async fn failing_name_lookups_keep_text_and_translation() {
+    let env = Env::new().await;
+    env.edit(&thread(), |l| {
+        l[1]["content"] = json!(format!("see <#{}> <@&5>", chan()));
+    });
+    let id = env.fetched().await;
+    let m = env.view(&id).await.messages.swap_remove(1);
+    assert!(m.text_raw.contains("dev") && m.text_raw.contains("Admin"));
+    assert!(m.text_vi.is_some());
+    let before = env.content().await;
+    let calls = env.engine.calls();
+    for part in ["", "/channels", "/roles"] {
+        for (status, code) in [(503, "network"), (429, "rate_limited")] {
+            env.mock.with(|d| d.errors.clear());
+            env.age_names(false);
+            assert_eq!(env.refresh(&id).await, ready());
+            env.fail(format!("guilds/{}{part}", guild()), status);
+            // Outdated names are still good.
+            env.age_names(false);
+            assert_eq!(env.refresh(&id).await, ready(), "{part} {status}");
+            assert_eq!(env.content().await, before);
+            // None at all: the fetch fails.
+            env.age_names(true);
+            assert_eq!(env.refresh(&id).await, error(code), "{part} {status}");
+            assert_eq!(env.content().await, before);
+        }
+    }
+    assert_eq!(env.engine.calls(), calls);
+}
+
+/// The bot's owner can come without a profile (a team's); their own messages
+/// or a mention have it.
+#[test]
+fn owner_profile_is_completed_from_the_messages() {
+    let mut app = AppInfo {
+        app_id: "1".into(),
+        bot_user_id: BOT.into(),
+        bot_name: "bot".into(),
+        owner_id: Some(OWNER.into()),
+        owner_name: None,
+        owner_avatar_url: None,
+        content_intent: true,
+    };
+    let mut m = msg(1, OWNER, "hi");
+    m["author"]["global_name"] = json!("Me");
+    m["author"]["avatar"] = json!("abc");
+    let got = users(&[m.clone()], &app);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].display_name.as_deref(), Some("Me"));
+    assert!(got[0].avatar_url.as_ref().unwrap().ends_with("/abc.png"));
+    app.owner_name = Some("From the app".into());
+    let got = users(&[m], &app);
+    assert_eq!(got[0].display_name.as_deref(), Some("From the app"));
+}
+
+/// The Keychain may ask the user first: meanwhile the runtime keeps going.
+#[tokio::test]
+async fn reading_the_token_does_not_block_the_runtime() {
+    let (send, receive) = std::sync::mpsc::channel::<()>();
+    let receive = Mutex::new(receive);
+    let ctx = DiscordCtx::new(
+        DiscordHttp::default(),
+        Arc::new(move || {
+            let waited = receive.lock().unwrap().recv_timeout(Duration::from_secs(5));
+            Ok(waited.is_ok().then(|| TOKEN.to_string()))
+        }),
+    );
+    // On this single-threaded runtime, `send` only runs if the read is elsewhere.
+    let (token, _) = tokio::join!(ctx.token(), async { send.send(()) });
+    assert_eq!(token.unwrap().as_deref(), Some(TOKEN));
+}
+
+#[derive(Clone, Default)]
+struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuffer {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Every level of the log, over fetches that work and fail, has no token.
+#[tokio::test]
+async fn token_is_never_logged_or_stored() {
+    let logs = LogBuffer::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    // While there is only one subscriber, `tracing` decides for good whether a
+    // log statement is enabled by the thread that reaches it first, which can
+    // be another test's. A second one makes it ask all of them.
+    let _other = tracing::Dispatch::new(
+        tracing_subscriber::fmt()
+            .with_writer(std::io::sink)
+            .finish(),
+    );
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let env = Env::new().await;
+    let id = env.fetched().await;
+    for status in [401, 403, 404, 429, 400, 503] {
+        // The body has the token too, as a hostile server's could.
+        env.fail(format!("channels/{}", thread()), status);
+        assert_eq!(env.refresh(&id).await.0, "error");
+        assert!(!env.dump().await.contains(TOKEN));
+        let s = env.view(&id).await.summary;
+        assert!(!s.fetch_error.unwrap().contains(TOKEN));
+    }
+    let e = env.state.post_reply(&id, "x").await.unwrap_err();
+    assert!(!e.to_string().contains(TOKEN));
+    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(logs.contains("slack_thread_job_failed"));
+    assert!(!logs.contains(TOKEN));
 }
 
 #[tokio::test]

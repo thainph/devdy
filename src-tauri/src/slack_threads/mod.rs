@@ -413,7 +413,7 @@ impl SlackCtx {
                 .await
                 .map_err(store::internal)?
                 .is_empty()),
-            Provider::Discord => Ok(!matches!((self.discord.token)(), Ok(None))),
+            Provider::Discord => Ok(!matches!(self.discord.token().await, Ok(None))),
         }
     }
 
@@ -654,14 +654,15 @@ impl SlackThreadsState {
         title: Option<&str>,
         from_api: bool,
     ) -> Result<AddSlackThreadResult, CodedError> {
-        let _sync = crate::sync_freeze::shared_wait().await;
         let parsed = parse_link(url)?;
+        // Before the guard: the Keychain may take its time.
+        let has_token = self.ctx.has_token(parsed.provider).await?;
+        let _sync = crate::sync_freeze::shared_wait().await;
         let title = title.map(store::validate_title).transpose()?;
         let project_id = project_id.map(str::trim).filter(|p| !p.is_empty());
         if let Some(pid) = project_id {
             store::check_project(&self.ctx.db, pid).await?;
         }
-        let has_token = self.ctx.has_token(parsed.provider).await?;
         let is_running = |id: &str| self.is_running(id);
         let out = store::add_or_requeue(
             &self.ctx.db,

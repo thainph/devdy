@@ -27,18 +27,27 @@ pub struct DiscordCtx {
     pub http: Arc<api::DiscordHttp>,
     /// Token-less client for files and avatars.
     pub cdn: reqwest::Client,
-    pub token: TokenLookup,
+    lookup: TokenLookup,
     guilds: GuildCache,
 }
 
 impl DiscordCtx {
-    pub fn new(http: api::DiscordHttp, token: TokenLookup) -> Self {
+    pub fn new(http: api::DiscordHttp, lookup: TokenLookup) -> Self {
         DiscordCtx {
             cdn: api::cdn_client(&http),
             http: Arc::new(http),
-            token,
+            lookup,
             guilds: GuildCache::default(),
         }
+    }
+
+    /// The bot token. The Keychain read may block (first access), keep it off
+    /// the runtime.
+    pub async fn token(&self) -> Result<Option<String>, String> {
+        let lookup = self.lookup.clone();
+        tokio::task::spawn_blocking(move || lookup())
+            .await
+            .unwrap_or_else(|_| Err("credential storage unavailable".into()))
     }
 }
 
@@ -66,19 +75,37 @@ const GUILD_CACHE_MAX_AGE: Duration = Duration::from_secs(10 * 60);
 
 /// Guild names by guild id, in memory only.
 #[derive(Clone, Default)]
-struct GuildCache(Arc<Mutex<HashMap<String, (Instant, GuildNames)>>>);
+struct GuildCache(Arc<Mutex<HashMap<String, CachedNames>>>);
+
+struct CachedNames {
+    at: Instant,
+    /// Nothing was left out for lack of permission: no need to ask again soon.
+    complete: bool,
+    names: GuildNames,
+}
 
 impl GuildCache {
-    fn get(&self, guild: &str) -> Option<GuildNames> {
+    fn fresh(&self, guild: &str) -> Option<GuildNames> {
         let map = self.0.lock().ok()?;
         map.get(guild)
-            .filter(|(at, _)| at.elapsed() < GUILD_CACHE_MAX_AGE)
-            .map(|(_, names)| names.clone())
+            .filter(|c| c.complete && c.at.elapsed() < GUILD_CACHE_MAX_AGE)
+            .map(|c| c.names.clone())
     }
 
-    fn put(&self, guild: &str, names: GuildNames) {
+    /// What was read last, however old.
+    fn last(&self, guild: &str) -> Option<GuildNames> {
+        let map = self.0.lock().ok()?;
+        map.get(guild).map(|c| c.names.clone())
+    }
+
+    fn put(&self, guild: &str, names: GuildNames, complete: bool) {
         if let Ok(mut map) = self.0.lock() {
-            map.insert(guild.to_string(), (Instant::now(), names));
+            let cached = CachedNames {
+                at: Instant::now(),
+                complete,
+                names,
+            };
+            map.insert(guild.to_string(), cached);
         }
     }
 }

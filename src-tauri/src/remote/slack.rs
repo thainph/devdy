@@ -31,7 +31,7 @@ use crate::remote::protocol::{
     SlackReactionWire, SlackThreadDetailWire, SlackThreadSummaryWire, SlackUserWire, StreamPayload,
 };
 use crate::slack_threads::provider::Provider;
-use crate::slack_threads::provider_label;
+use crate::slack_threads::{provider_label, SlackThreadsState};
 use crate::slack_threads::store::{self, SlackThreadSummary, SlackThreadView, ThreadActivity};
 use base64::Engine as _;
 use std::collections::{HashMap, HashSet};
@@ -298,7 +298,20 @@ pub async fn handle(ctx: &std::sync::Arc<HandlerCtx>, cmd: &CmdPayload) {
         "slack_customers_list" => finish(ctx, cmd, customers(ctx).await).await,
         "slack_customer_mark" => finish(ctx, cmd, customer_mark(ctx, cmd, true).await).await,
         "slack_customer_unmark" => finish(ctx, cmd, customer_mark(ctx, cmd, false).await).await,
-        "slack_token_status" => finish(ctx, cmd, token_status(ctx).await).await,
+        "slack_token_status" => {
+            let result = match slack_state(ctx) {
+                Ok(state) => token_status(&state).await,
+                Err(e) => Err(e),
+            };
+            let result = match result {
+                Ok(payload) => {
+                    send_payload(ctx, payload).await;
+                    Ok(None)
+                }
+                Err(e) => Err(e),
+            };
+            finish(ctx, cmd, result).await
+        },
         "slack_file_get" => finish(ctx, cmd, file_get(ctx, cmd).await).await,
         "slack_thread_reply" => {
             // A re-sent reply (lost ack) carries the same client_msg_id: posted
@@ -309,7 +322,10 @@ pub async fn handle(ctx: &std::sync::Arc<HandlerCtx>, cmd: &CmdPayload) {
                     return;
                 }
             }
-            let result = reply(ctx, cmd).await;
+            let result = match slack_state(ctx) {
+                Ok(state) => reply(&state, cmd).await,
+                Err(e) => Err(e),
+            };
             if let Some(key) = &key {
                 ctx.idem.lock().await.finish_message(key, result.is_ok());
             }
@@ -327,7 +343,10 @@ pub async fn handle(ctx: &std::sync::Arc<HandlerCtx>, cmd: &CmdPayload) {
                     return;
                 }
             }
-            let result = add(ctx, cmd).await;
+            let result = match slack_state(ctx) {
+                Ok(state) => add(&state, cmd).await,
+                Err(e) => Err(e),
+            };
             if let Some(key) = &key {
                 ctx.idem.lock().await.finish_message_with(key, result.as_ref().ok().map(String::as_str));
             }
@@ -371,9 +390,9 @@ fn item_id(cmd: &CmdPayload) -> Result<&str, Failure> {
     Ok(cmd.item_id.as_deref().map(str::trim).filter(|s| !s.is_empty()).ok_or(RejectReason::Malformed)?)
 }
 
-fn slack_state(ctx: &HandlerCtx) -> Result<tauri::State<'_, crate::slack_threads::SlackThreadsState>, Failure> {
+fn slack_state(ctx: &HandlerCtx) -> Result<tauri::State<'_, SlackThreadsState>, Failure> {
     ctx.app
-        .try_state::<crate::slack_threads::SlackThreadsState>()
+        .try_state::<SlackThreadsState>()
         .ok_or_else(|| Failure::Failed("not_configured".into()))
 }
 
@@ -461,10 +480,10 @@ async fn send_detail(ctx: &HandlerCtx, id: &str, mark_seen: bool) -> SlackResult
 }
 
 /// Post a reply to a Slack thread.
-async fn reply(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
+async fn reply(state: &SlackThreadsState, cmd: &CmdPayload) -> SlackResult {
     let id = item_id(cmd)?;
     let text = cmd.text.as_deref().map(str::trim).filter(|s| !s.is_empty()).ok_or(RejectReason::Malformed)?;
-    slack_state(ctx)?.post_reply(id, text).await.map_err(failed_coded)?;
+    state.post_reply(id, text).await.map_err(failed_coded)?;
     Ok(None)
 }
 
@@ -500,10 +519,10 @@ async fn set_project(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
 }
 
 /// Add (or re-import) a thread by its Slack link; answers with the thread id.
-async fn add(ctx: &HandlerCtx, cmd: &CmdPayload) -> Result<String, Failure> {
+async fn add(state: &SlackThreadsState, cmd: &CmdPayload) -> Result<String, Failure> {
     let url = cmd.text.as_deref().map(str::trim).filter(|s| !s.is_empty()).ok_or(RejectReason::Malformed)?;
     let project = cmd.project_id.as_deref().map(str::trim).filter(|p| !p.is_empty());
-    let added = slack_state(ctx)?.add_thread(url, project, None, false).await.map_err(failed_coded)?;
+    let added = state.add_thread(url, project, None, false).await.map_err(failed_coded)?;
     Ok(added.id)
 }
 
@@ -621,15 +640,12 @@ async fn customer_mark(ctx: &HandlerCtx, cmd: &CmdPayload, mark: bool) -> SlackR
 
 /// Whether a Slack token and a Discord bot token are set up (the "+ New" dialog's warning). Only the
 /// state crosses the wire — never the token or which MCP server holds it.
-async fn token_status(ctx: &HandlerCtx) -> SlackResult {
-    let state = slack_state(ctx)?;
+async fn token_status(state: &SlackThreadsState) -> Result<StreamPayload, Failure> {
     let status = crate::slack_threads::token::token_status(&state.ctx().db, &state.ctx().lookup)
         .await
         .map_err(failed)?;
-    let discord_token = matches!((state.ctx().discord.token)(), Ok(Some(_)));
-    let payload = StreamPayload::SlackTokenStatus { state: status.state.to_string(), discord_token: Some(discord_token) };
-    send_payload(ctx, payload).await;
-    Ok(None)
+    let discord_token = matches!(state.ctx().discord.token().await, Ok(Some(_)));
+    Ok(StreamPayload::SlackTokenStatus { state: status.state.to_string(), discord_token: Some(discord_token) })
 }
 
 /// A downloaded image of a thread, from the Host's own copy: an allowed
@@ -1285,6 +1301,53 @@ mod tests {
         let v = serde_json::to_value(StreamPayload::SlackThreadProgress { progress: p }).unwrap();
         assert_eq!(v["kind"], "slack_thread_progress");
         assert!(v["progress"].get("error").is_none(), "no error detail on the progress frame");
+    }
+
+    /// The Slack state behind the handler, with a Discord token but no network.
+    async fn discord_state(token: &'static str) -> SlackThreadsState {
+        use crate::slack_threads::discord::{api::DiscordHttp, DiscordCtx};
+        use crate::slack_threads::tests::{memory_db, offline_state, Tokens};
+        let db = memory_db().await;
+        let base = offline_state(&db, Path::new("/nonexistent"), &Tokens::default());
+        let http = DiscordHttp { api_base: "http://127.0.0.1:9/api/v10/".into(), ..Default::default() };
+        let discord = DiscordCtx::new(http, Arc::new(move || Ok((!token.is_empty()).then(|| token.to_string()))));
+        SlackThreadsState::new(base.ctx().clone().with_discord(discord))
+    }
+
+    fn command(v: serde_json::Value) -> CmdPayload {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[tokio::test]
+    async fn discord_thread_is_added_but_not_replied_to() {
+        let state = discord_state("fake-discord-secret").await;
+        let url = "https://discord.com/channels/1258291200004194305/1258295394304000000";
+        let cmd = command(serde_json::json!({ "action": "slack_thread_add", "text": url, "project_id": "p1" }));
+        let Ok(id) = add(&state, &cmd).await else { panic!("not added") };
+        let s = store::get_summary(&state.ctx().db, &id).await.unwrap();
+        assert_eq!((s.provider, s.fetch_status.as_str()), (Provider::Discord, "pending"));
+        assert_eq!(s.project_id.as_deref(), Some("p1"));
+        // The same thread again is the same row.
+        assert!(matches!(add(&state, &cmd).await, Ok(again) if again == id));
+
+        let cmd = command(serde_json::json!({ "action": "slack_thread_reply", "item_id": id, "text": "hi" }));
+        assert!(matches!(reply(&state, &cmd).await, Err(Failure::Failed(code)) if code == "reply_unsupported"));
+        for (url, want) in [
+            ("https://discord.com/channels/@me/1258295394304000000", "dm_unsupported"),
+            ("https://discord.com/channels/abc", "invalid_link"),
+        ] {
+            let cmd = command(serde_json::json!({ "action": "slack_thread_add", "text": url }));
+            assert!(matches!(add(&state, &cmd).await, Err(Failure::Failed(code)) if code == want));
+        }
+    }
+
+    #[tokio::test]
+    async fn discord_token_is_only_reported_as_set_or_not() {
+        for (token, set) in [("fake-discord-secret", true), ("", false)] {
+            let Ok(payload) = token_status(&discord_state(token).await).await else { panic!("no status") };
+            let v = serde_json::to_value(payload).unwrap();
+            assert_eq!(v, serde_json::json!({ "kind": "slack_token_status", "state": "none", "discord_token": set }));
+        }
     }
 
     #[test]

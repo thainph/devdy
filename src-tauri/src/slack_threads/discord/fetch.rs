@@ -36,6 +36,8 @@ const THREAD_STARTER: i64 = 21;
 const KEPT_TYPES: [i64; 4] = [0, 19, 20, 23];
 /// Message flag: a thread was started from it.
 const HAS_THREAD: i64 = 1 << 5;
+/// Discord's JSON error code of a message that does not exist.
+const UNKNOWN_MESSAGE: i64 = 10008;
 
 fn failed(e: DiscordError, not_found: &str) -> Fail {
     let code = match &e {
@@ -102,7 +104,9 @@ pub(in crate::slack_threads) async fn fetch(
 ) -> Result<(FetchedThread, Box<dyn LateSteps>), Fail> {
     job.set_phase("auth");
     let ctx = job.ctx.discord.clone();
-    let token = (ctx.token)()
+    let token = ctx
+        .token()
+        .await
         .map_err(|e| coded("discord_error", e))?
         .ok_or_else(|| coded("no_token", "no Discord bot token configured"))?;
     let client = DiscordClient::new(ctx.http.clone(), token);
@@ -119,7 +123,7 @@ pub(in crate::slack_threads) async fn fetch(
     let thread_id = text(&channel, "id").unwrap_or_default();
     let guild_id = text(&channel, "guild_id").unwrap_or(link.guild_id);
     let window = newest_messages(job, &client, &thread_id).await?;
-    let names = guild_names(&ctx, &client, &guild_id).await;
+    let names = guild_names(&ctx, &client, &guild_id).await?;
     let parent = text(&channel, "parent_id");
     let parent_info = parent.as_ref().and_then(|p| names.channels.get(p));
     let root = match window.root {
@@ -259,23 +263,29 @@ async fn newest_messages(
     thread_id: &str,
 ) -> Result<Window, Fail> {
     let mut window = Window::default();
-    let mut before: Option<String> = None;
-    // One more than is kept, to know the neighbour of the oldest one. Only an
-    // empty page ends the thread: a short one would silently drop the rest.
+    let mut oldest: Option<u64> = None;
+    // One more than is kept, to know the neighbour of the oldest one.
     while window.messages.len() <= MAX_MESSAGES {
         job.check_alive().await?;
+        // Each page starts with the oldest message known so far. A bot that can't
+        // read the history (any more) gets an empty page too, so emptiness never
+        // proves the end; a page with that message and nothing older does.
+        let before = oldest.map(|id| id.saturating_add(1).to_string());
         let page = client
             .messages_before(thread_id, before.as_deref())
             .await
             .map_err(|e| failed(e, "thread_not_found"))?;
-        let Some(last) = page.last() else {
-            if before.is_none() {
-                return Err(coded("missing_history", "Discord returned no messages"));
-            }
-            break;
+        let Some(last) = page.last().map(snowflake) else {
+            return Err(coded("missing_history", "Discord returned no messages"));
         };
-        before = text(last, "id");
+        if oldest == Some(last) {
+            break;
+        }
+        let known = oldest.replace(last);
         for m in page {
+            if known == Some(snowflake(&m)) {
+                continue;
+            }
             if text(&m, "id").as_deref() == Some(thread_id) {
                 window.root = Some(m);
             } else if number(&m, "type") == THREAD_STARTER {
@@ -288,7 +298,7 @@ async fn newest_messages(
             }
         }
         job.progress(window.messages.len().min(MAX_MESSAGES), None);
-        if window.root.is_some() && before.as_deref() == Some(thread_id) {
+        if last.to_string() == thread_id {
             break; // Nothing is older than the thread itself.
         }
     }
@@ -312,8 +322,9 @@ async fn newest_messages(
 }
 
 /// The first message of a public thread: in the thread itself for a forum or
-/// media post, else in the parent channel, with the thread's id. Only a 404
-/// means there is none: giving up on any other error would delete the stored one.
+/// media post, else in the parent channel, with the thread's id. Only
+/// "Unknown Message" means there is none: giving up on any other error would
+/// delete the stored one.
 async fn fetch_root(
     client: &DiscordClient,
     thread_id: &str,
@@ -326,25 +337,56 @@ async fn fetch_root(
     for channel in in_thread.into_iter().chain(in_parent) {
         match client.message(channel, thread_id).await {
             Ok(m) => return Ok(Some(m)),
-            Err(DiscordError::NotFound { .. }) => {}
-            Err(e) => return Err(failed(e, "thread_not_found")),
+            Err(DiscordError::NotFound {
+                code: UNKNOWN_MESSAGE,
+            }) => {}
+            Err(e) => return Err(failed(e, "channel_not_found")),
         }
     }
     Ok(None)
 }
 
-/// Names are a bonus: what can't be read shows as an id.
-async fn guild_names(ctx: &DiscordCtx, client: &DiscordClient, guild: &str) -> GuildNames {
-    if let Some(names) = ctx.guilds.get(guild) {
-        return names;
+/// Names the bot may not read show as ids. Any other failure falls back to the
+/// last known names, or fails the fetch: ids in their place would change the
+/// text of stored messages and drop its translation.
+async fn guild_names(
+    ctx: &DiscordCtx,
+    client: &DiscordClient,
+    guild: &str,
+) -> Result<GuildNames, Fail> {
+    if let Some(names) = ctx.guilds.fresh(guild) {
+        return Ok(names);
     }
-    let info = client.guild(guild).await;
-    let channels = client.guild_channels(guild).await;
-    let roles = client.guild_roles(guild).await;
-    let complete = info.is_ok() && channels.is_ok() && roles.is_ok();
+    match load_guild_names(client, guild).await {
+        Ok((names, complete)) => {
+            ctx.guilds.put(guild, names.clone(), complete);
+            Ok(names)
+        }
+        Err(e) => ctx
+            .guilds
+            .last(guild)
+            .ok_or_else(|| failed(e, "discord_error")),
+    }
+}
+
+/// `false` = some names may not be read.
+async fn load_guild_names(
+    client: &DiscordClient,
+    guild: &str,
+) -> Result<(GuildNames, bool), DiscordError> {
+    fn readable<T>(r: Result<T, DiscordError>) -> Result<Option<T>, DiscordError> {
+        match r {
+            Err(DiscordError::Forbidden { .. } | DiscordError::NotFound { .. }) => Ok(None),
+            r => r.map(Some),
+        }
+    }
+    let info = readable(client.guild(guild).await)?;
+    let channels = readable(client.guild_channels(guild).await)?;
+    let roles = readable(client.guild_roles(guild).await)?;
+    let complete = info.is_some() && channels.is_some() && roles.is_some();
     let named = |v: &Value| Some((text(v, "id")?, text(v, "name")?));
     let names = GuildNames {
-        name: info.ok().and_then(|g| text(&g, "name")),
+        name: info.and_then(|g| text(&g, "name")),
         channels: channels
             .unwrap_or_default()
             .iter()
@@ -356,10 +398,7 @@ async fn guild_names(ctx: &DiscordCtx, client: &DiscordClient, guild: &str) -> G
             .collect(),
         roles: roles.unwrap_or_default().iter().filter_map(named).collect(),
     };
-    if complete {
-        ctx.guilds.put(guild, names.clone());
-    }
-    names
+    Ok((names, complete))
 }
 
 /// Second guard against a switched-off intent, on Discord's own fields: other
@@ -499,16 +538,25 @@ fn users(raw: &[Value], app: &AppInfo) -> Vec<FetchedUser> {
     };
     let authors = raw.iter().filter(|m| is_person(m)).map(|m| &m["author"]);
     let mentioned = raw.iter().flat_map(|m| items(m, "mentions"));
+    let seen: Vec<&Value> = authors.chain(mentioned).collect();
     if let Some(id) = &app.owner_id {
+        // A team's owner may come without a profile.
+        let owner = seen.iter().find(|u| text(u, "id").as_ref() == Some(id));
         add(FetchedUser {
             user_id: format!("U{id}"),
-            display_name: app.owner_name.clone(),
-            real_name: None,
-            avatar_url: app.owner_avatar_url.clone(),
+            display_name: app
+                .owner_name
+                .clone()
+                .or_else(|| owner.and_then(|u| user_name(u))),
+            real_name: owner.and_then(|u| text(u, "username")),
+            avatar_url: app
+                .owner_avatar_url
+                .clone()
+                .or_else(|| owner.and_then(|u| avatar_url(u))),
             is_bot: false,
         });
     }
-    for u in authors.chain(mentioned) {
+    for u in seen {
         let Some(id) = text(u, "id") else { continue };
         add(FetchedUser {
             user_id: format!("U{id}"),

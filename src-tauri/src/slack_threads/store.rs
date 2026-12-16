@@ -289,14 +289,16 @@ pub async fn find_by_link(db: &Db, parsed: &ParsedLink) -> Result<Option<String>
     else {
         return Ok(exact);
     };
-    for thread in [channel, message] {
-        // A row that turned out to be a plain channel is not thread X.
+    // X may be a plain channel, so its row only counts once messages were
+    // fetched for it. A channel with a message's id is always its thread.
+    for (thread, proven) in [(channel, false), (message, true)] {
         let found: Option<String> = sqlx::query_scalar(
             "SELECT id FROM slack_threads WHERE channel_id = ? AND thread_url = ? \
-             AND COALESCE(fetch_error_code, '') <> 'not_a_thread'",
+             AND (? OR EXISTS (SELECT 1 FROM slack_messages WHERE thread_id = slack_threads.id))",
         )
         .bind(thread)
         .bind(super::discord::link::thread_url(guild, thread))
+        .bind(proven)
         .fetch_optional(db)
         .await?;
         if found.is_some() {
