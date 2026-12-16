@@ -46,6 +46,9 @@ const dbPath = join(appData, 'data.db');
 const outsideName = `${basename(appData)}-outside.txt`;
 const outsidePath = join(dirname(appData), outsideName);
 const db = new DatabaseSync(dbPath);
+// As the app opens it (src-tauri/src/db.rs). In SQLite's default mode a commit of
+// the fake broker below fails while the server under test is reading.
+db.exec('PRAGMA journal_mode = WAL');
 
 const migrationFiles = readdirSync(MIGRATIONS).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort();
 for (const f of migrationFiles.filter((f) => f < '0041')) db.exec(readFileSync(join(MIGRATIONS, f), 'utf8'));
