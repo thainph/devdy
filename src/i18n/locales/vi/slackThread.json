@@ -149,7 +149,7 @@
     "urlHintAny": "Trên Slack: chuột phải tin nhắn → Sao chép liên kết. Trên Discord: chuột phải thread hoặc tin nhắn → Sao chép liên kết.",
     "urlHintDiscord": "Trên Discord: chuột phải thread hoặc tin nhắn → Sao chép liên kết.",
     "invalidLinkAny": "Link không hợp lệ. Cần dạng https://<workspace>.slack.com/archives/<kênh>/p<16 chữ số> hoặc https://discord.com/channels/<server>/<thread>.",
-    "noDiscordToken": "Chưa có token bot Discord. Vẫn có thể thêm thread, nhưng chưa lấy được nội dung.",
+    "noDiscordToken": "Chưa có token bot Discord. Hãy nhập trong app Devdy trên máy tính, mục Cài đặt → Discord. Vẫn có thể thêm thread, nhưng chưa lấy được nội dung.",
     "addedDiscord": "Đã thêm thread, đang lấy từ Discord…"
   },
   "legacy": {
@@ -206,8 +206,8 @@
   "discordErrors": {
     "invalid_link": "Link không hợp lệ. Cần dạng https://discord.com/channels/<server>/<thread>.",
     "dm_unsupported": "Không hỗ trợ tin nhắn trực tiếp (DM) của Discord — bot không đọc được DM.",
-    "no_token": "Chưa có token bot Discord. Hãy thêm trong Cài đặt → Discord.",
-    "invalid_auth": "Token bot Discord không hợp lệ hoặc đã bị đặt lại. Hãy nhập token mới trong Cài đặt → Discord.",
+    "no_token": "Chưa có token bot Discord. Hãy nhập trong app Devdy trên máy tính, mục Cài đặt → Discord.",
+    "invalid_auth": "Token bot Discord không hợp lệ hoặc đã bị đặt lại. Hãy nhập token mới trong app Devdy trên máy tính, mục Cài đặt → Discord.",
     "missing_access": "Bot không vào được kênh hoặc thread này. Hãy thêm bot vào server và cấp quyền View Channel; với thread riêng tư, hãy thêm bot vào cả thread.",
     "missing_history": "Bot thiếu quyền Read Message History trong kênh này. Hãy cấp quyền trong cài đặt server hoặc kênh Discord rồi làm mới.",
     "content_intent_off": "Message Content Intent đang tắt nên Discord ẩn nội dung tin nhắn. Hãy bật trong Discord Developer Portal → app của bạn → Bot → Privileged Gateway Intents, lưu lại rồi làm mới thread.",

@@ -231,7 +231,8 @@ export function checkDiscordLink(input: string): LinkCheck {
   // Strip fragment and query
   let path = tail.split('#')[0].split('?')[0]
   if (path.endsWith('/')) path = path.slice(0, -1)
-  const parts = path.split('/').filter(Boolean)
+  // Only the leading slash goes: an empty segment in the middle is invalid (as in the backend).
+  const parts = path.split('/').slice(1)
   if (parts[0] !== 'channels') return 'invalid_link'
   if (parts[1] === '@me') return 'dm_unsupported'
   if (parts.length < 3 || parts.length > 4) return 'invalid_link'
@@ -244,8 +245,7 @@ export function checkDiscordLink(input: string): LinkCheck {
 /**
  * Combined link check: accepts both Slack and Discord links.
  * Returns the check result and the detected provider (null when invalid).
- * Web client must NOT call this — it uses checkThreadLink (Slack-only) so
- * Discord links never leak to the web before the host advertises the feature flag.
+ * A Host may not take Discord links: the add dialogs go through checkAddLink.
  */
 export function checkLinkWithProvider(input: string): ProviderLinkCheck {
   const slackResult = checkThreadLink(input)
@@ -257,7 +257,7 @@ export function checkLinkWithProvider(input: string): ProviderLinkCheck {
   return { check: 'invalid_link', provider: null }
 }
 
-/** The add dialog's check: Discord links count only where they are accepted (not on the web). */
+/** The add dialog's check: Discord links count only where they are accepted (the desktop, a Host with `discord_threads`). */
 export function checkAddLink(input: string, acceptDiscord: boolean): ProviderLinkCheck {
   if (acceptDiscord) return checkLinkWithProvider(input)
   const check = checkThreadLink(input)

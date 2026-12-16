@@ -33,10 +33,12 @@ const props = withDefaults(
     add: (url: string, projectId: string | null) => Promise<AddSlackThreadResult>
     /** The warning offers "Open MCP settings". */
     canOpenMcp?: boolean
-    /** Accept Discord links too. Off by default: the web must not take them. */
+    /** The Discord warning offers "Open Discord settings" (desktop only). */
+    canOpenDiscordSettings?: boolean
+    /** Accept Discord links too. Off by default: the web takes them only from a Host that does. */
     acceptDiscord?: boolean
   }>(),
-  { canOpenMcp: true, acceptDiscord: false },
+  { canOpenMcp: true, canOpenDiscordSettings: false, acceptDiscord: false },
 )
 
 const emit = defineEmits<{
@@ -148,7 +150,7 @@ function onKeydown(e: KeyboardEvent) {
       <Banner v-if="missingToken === 'discord'" tone="warning" class="text-xs">
         <div class="space-y-1.5">
           <p>{{ t('slackThread.add.noDiscordToken') }}</p>
-          <Button variant="outline" size="xs" @click="emit('openDiscordSettings')">
+          <Button v-if="canOpenDiscordSettings" variant="outline" size="xs" @click="emit('openDiscordSettings')">
             <MessageSquare class="h-3 w-3" :stroke-width="1.75" />
             {{ t('slackThread.banner.openDiscordSettings') }}
           </Button>

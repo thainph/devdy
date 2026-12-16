@@ -273,12 +273,12 @@ test('customers and token status', async () => {
   store.apply({ kind: 'slack_customers', customers: [{ team_id: 'T1', user_id: 'U1' }] })
   assert.equal(store.isCustomer('T1', 'U1'), true)
   assert.equal(store.isCustomer('T1', 'U2'), false)
-  const s = store.tokenStatus()
-  store.apply({ kind: 'slack_token_status', state: 'none' })
-  assert.equal(await s, 'none')
-  const refused = store.tokenStatus()
+  const s = store.tokens()
+  store.apply(parseStreamPayload({ kind: 'slack_token_status', state: 'none' }))
+  assert.deepEqual(await s, { slack: 'none', discord: null })
+  const refused = store.tokens()
   ack(1, false, 'not_allowed')
-  assert.equal(await refused, null)
+  assert.deepEqual(await refused, { slack: null, discord: null })
 })
 
 test('images: fetched a few at a time, once each; a refusal is remembered', () => {

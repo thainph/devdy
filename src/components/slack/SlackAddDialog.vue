@@ -55,6 +55,7 @@ watch(
     :default-project-id="defaultProjectId"
     :project-options="options"
     accept-discord
+    can-open-discord-settings
     :no-token="noToken"
     :no-discord-token="noDiscordToken"
     :add="(url, projectId) => store.add(url, projectId)"
