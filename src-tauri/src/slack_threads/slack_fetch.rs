@@ -159,7 +159,7 @@ pub(super) async fn fetch(
         &ctx.auth_cache,
     )
     .await?;
-    job.save_identity(&auth).await;
+    job.save_identity(&auth.team_id, &auth.user_id).await;
     let source = SlackSource { client, auth };
 
     // 2. Channel name + DM guard.

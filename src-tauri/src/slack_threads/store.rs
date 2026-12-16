@@ -209,10 +209,10 @@ fn now() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
-/// Record the Slack user behind a workspace token (`slack_identities`).
-/// No-op for tokens without a user (bot tokens).
-pub async fn upsert_identity(db: &Db, auth: &super::api::AuthInfo) -> Result<(), sqlx::Error> {
-    if auth.team_id.is_empty() || auth.user_id.is_empty() {
+/// Record who "me" is in a team (`slack_identities`). No-op without a user
+/// (Slack bot tokens).
+pub async fn upsert_identity(db: &Db, team_id: &str, user_id: &str) -> Result<(), sqlx::Error> {
+    if team_id.is_empty() || user_id.is_empty() {
         return Ok(());
     }
     sqlx::query(
@@ -220,8 +220,8 @@ pub async fn upsert_identity(db: &Db, auth: &super::api::AuthInfo) -> Result<(),
          ON CONFLICT(team_id) DO UPDATE SET user_id = excluded.user_id, \
          fetched_at = excluded.fetched_at",
     )
-    .bind(&auth.team_id)
-    .bind(&auth.user_id)
+    .bind(team_id)
+    .bind(user_id)
     .bind(now())
     .execute(db)
     .await?;

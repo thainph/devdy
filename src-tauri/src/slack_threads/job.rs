@@ -4,7 +4,6 @@
 //! Every DB write checks `rows_affected`: a thread deleted mid-way stops the
 //! job (and its dir is removed again in case a download re-created it).
 
-use super::api::AuthInfo;
 use super::fetched::{FetchedThread, FetchedUser, LateSteps};
 use super::files::{self, RemoteFile};
 use super::link::{parse_thread_link, ThreadLink};
@@ -810,8 +809,8 @@ impl Job<'_> {
     }
 
     /// Remember whose token this is (who "me" is in a thread).
-    pub(super) async fn save_identity(&self, auth: &AuthInfo) {
-        if let Err(e) = store::upsert_identity(self.db(), auth).await {
+    pub(super) async fn save_identity(&self, team_id: &str, user_id: &str) {
+        if let Err(e) = store::upsert_identity(self.db(), team_id, user_id).await {
             tracing::warn!(event = "slack_identity_upsert_failed", error = %e);
         }
     }
