@@ -22,6 +22,9 @@ use uuid::Uuid;
 const MCP_TOKEN_ENV_KEY: &str = "SLACK_MCP_XOXP_TOKEN";
 /// `settings` key set once the MCP tokens were copied.
 const IMPORTED_KEY: &str = "slack_accounts_imported";
+/// `settings` key holding the MCP server ids (JSON) already copied while others
+/// could not be read; gone once `IMPORTED_KEY` is set.
+const COPIED_SERVERS_KEY: &str = "slack_accounts_copied_servers";
 /// What reading, downloading and answering a thread needs.
 pub const NEEDED_SCOPES: [&str; 7] = [
     "channels:history",
@@ -217,8 +220,8 @@ impl SlackCtx {
     // ---- one-time import from the MCP servers ---------------------------------
 
     /// Copy the tokens of the Slack MCP servers, once. Everything that uses an
-    /// account goes through here first, so nothing runs before the copy; a
-    /// failed one is retried at the next app start.
+    /// account goes through here first, so nothing runs before the copy; what
+    /// could not be copied is retried at the next app start.
     pub async fn ensure_imported(&self) {
         self.accounts
             .imported
@@ -272,22 +275,47 @@ impl SlackCtx {
             })
             .map(|(id, name, _)| (id, name))
             .collect();
+        let copied: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+            .bind(COPIED_SERVERS_KEY)
+            .fetch_optional(&self.db)
+            .await
+            .map_err(internal)?;
+        let mut copied: HashSet<String> = copied
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default();
+        // One unreadable server does not hold back the others.
         let found = self
             .accounts
             .vault(move |v| {
-                servers
-                    .into_iter()
-                    .map(|(id, name)| Ok((name, v.mcp_token(&id)?)))
-                    .collect::<anyhow::Result<Vec<_>>>()
+                let read = servers.into_iter().map(|(id, name)| {
+                    let token = v.mcp_token(&id).ok();
+                    (id, name, token)
+                });
+                Ok(read.collect::<Vec<_>>())
             })
             .await?;
+        // Tokens of servers copied earlier count as seen even without an
+        // account: the user deleted it since.
         let mut seen: HashSet<String> = known.into_iter().map(|(_, token)| token).collect();
-        let new: Vec<(String, String, String)> = found
-            .into_iter()
-            .filter_map(|(name, token)| Some((name, token?.trim().to_string())))
-            .filter(|(_, token)| looks_like_token(token) && seen.insert(token.clone()))
-            .map(|(name, token)| (Uuid::new_v4().to_string(), name, token))
-            .collect();
+        for (_, _, token) in found.iter().filter(|(id, ..)| copied.contains(id)) {
+            seen.extend(token.iter().flatten().map(|t| t.trim().to_string()));
+        }
+        let mut complete = true;
+        let mut new: Vec<(String, String, String)> = Vec::new();
+        for (server_id, name, token) in found {
+            if copied.contains(&server_id) {
+                continue;
+            }
+            let Some(token) = token else {
+                complete = false;
+                continue;
+            };
+            copied.insert(server_id);
+            let token = token.unwrap_or_default().trim().to_string();
+            if looks_like_token(&token) && seen.insert(token.clone()) {
+                new.push((Uuid::new_v4().to_string(), name, token));
+            }
+        }
 
         let new_ids: Vec<String> = new.iter().map(|(id, _, _)| id.clone()).collect();
         let write = async {
@@ -309,8 +337,19 @@ impl SlackCtx {
                 .await
                 .map_err(internal)?;
             }
-            sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, 'true')")
-                .bind(IMPORTED_KEY)
+            let (key, value) = if complete {
+                sqlx::query("DELETE FROM settings WHERE key = ?")
+                    .bind(COPIED_SERVERS_KEY)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(internal)?;
+                (IMPORTED_KEY, "true".to_string())
+            } else {
+                (COPIED_SERVERS_KEY, serde_json::json!(copied).to_string())
+            };
+            sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
+                .bind(key)
+                .bind(value)
                 .execute(&mut *tx)
                 .await
                 .map_err(internal)?;
@@ -535,7 +574,13 @@ impl SlackCtx {
         self.account(id).await?;
         let mut latest = self.accounts.ops.lock().await;
         *latest += 1;
-        self.accounts.change(Vec::new(), vec![id.to_string()]).await?;
+        let token = self.accounts.tokens().await?.remove(id);
+        if let Err(e) = self.accounts.change(Vec::new(), vec![id.to_string()]).await {
+            // A failed Keychain write still changed the in-memory store.
+            let old = token.map(|t| (id.to_string(), t)).into_iter().collect();
+            let _ = self.accounts.change(old, Vec::new()).await;
+            return Err(e);
+        }
         self.auth_cache.remove(id);
         match delete_row(&self.db, id).await.map_err(internal)? {
             0 => Err(unknown_account()),
