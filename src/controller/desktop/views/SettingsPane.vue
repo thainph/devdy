@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
  * Settings (web desktop): the desktop's Settings screen (src/views/
- * SettingsView.vue) — same page header, the same sections in the same
- * order with the same icons, nav and panel classes, and each section as the
+ * SettingsView.vue) — same page header, the same menu
+ * (lib/settingsSections.ts, SettingsNav.vue) and panel classes, and each section as the
  * desktop's card. Values come from the Host (`app_settings`, `settings_mirror`,
  * focus settings, push); controls that decide what the Host executes or that
  * handle secrets are read-only notes here. "Layout" is the only web-only
@@ -11,13 +11,14 @@
 import { computed, inject, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  ArchiveRestore, Cloud, CloudCog, Cpu, FileText, Gauge, Github, Gitlab,
-  HardDrive, Inbox, Layout, Lock, MessageSquare, Palette, Radio, Slack, Sparkles,
-  Target, Terminal, UserCheck, UserCircle, type LucideIcon,
+  FileText, Gauge, Inbox, Layout, Slack, Sparkles, Terminal, UserCheck, UserCircle,
 } from 'lucide-vue-next'
 import { Card, PageHeader } from '@/components/ui'
 import FocusSettingsCard from '@/components/settings/FocusSettingsCard.vue'
+import SettingsNav from '@/components/settings/SettingsNav.vue'
+import { SETTINGS_SECTION_ICONS } from '@/components/settings/settingsSectionIcons'
 import { useConfirm } from '@/composables/useConfirm'
+import { DEFAULT_SETTINGS_SECTION, webSettingsGroups, type SettingsSectionId } from '@/lib/settingsSections'
 import { relayHost, shortFingerprint } from '@/lib/controllerConnectionInfo'
 import type { FocusSettings } from '@/lib/focus'
 import { LAYOUT_CHOICE_KEY, type LayoutChoice } from '../../layoutPreference'
@@ -55,49 +56,13 @@ function setLayout(c: LayoutChoice): void {
   if (layoutChoice) layoutChoice.value = c
 }
 
-type Section =
-  | 'general' | 'focus' | 'github' | 'gitlab' | 'aws' | 'azure' | 'claude' | 'codex' | 'engine'
-  | 'ai' | 'google' | 'usage' | 'devices' | 'backup' | 'inbox' | 'slackCustomers' | 'slack' | 'discord' | 'prompts'
-  | 'layout'
-
-interface SectionDef {
-  id: Section
-  labelKey: string
-  icon: LucideIcon
-  /** Sections that require `settings_mirror` for meaningful content. */
-  mirrorSection?: true
-  /** Only on a Host with (true) / without (false) the `slack_accounts` feature. */
-  slackAccounts?: boolean
-}
-
-/** Same order and icons as src/views/SettingsView.vue SECTIONS. */
-const ALL_SECTIONS: SectionDef[] = [
-  { id: 'general',         labelKey: 'settings.sections.general',         icon: Palette },
-  { id: 'focus',           labelKey: 'settings.sections.focus',           icon: Target },
-  { id: 'github',          labelKey: 'settings.sections.github',          icon: Github,       mirrorSection: true },
-  { id: 'gitlab',          labelKey: 'settings.sections.gitlab',          icon: Gitlab,       mirrorSection: true },
-  { id: 'aws',             labelKey: 'settings.sections.aws',             icon: Cloud,        mirrorSection: true },
-  { id: 'azure',           labelKey: 'settings.sections.azure',           icon: CloudCog,     mirrorSection: true },
-  { id: 'claude',          labelKey: 'settings.sections.claude',          icon: UserCircle,   mirrorSection: true },
-  { id: 'codex',           labelKey: 'settings.sections.codex',           icon: Terminal,     mirrorSection: true },
-  { id: 'engine',          labelKey: 'settings.sections.engine',          icon: Cpu },
-  { id: 'ai',              labelKey: 'settings.sections.ai',              icon: Sparkles },
-  { id: 'google',          labelKey: 'settings.sections.google',          icon: HardDrive,    mirrorSection: true },
-  { id: 'slack',           labelKey: 'settings.sections.slack',           icon: Slack,        mirrorSection: true, slackAccounts: true },
-  { id: 'discord',         labelKey: 'settings.sections.discord',         icon: MessageSquare, slackAccounts: true },
-  { id: 'usage',           labelKey: 'settings.sections.usage',           icon: Gauge },
-  { id: 'devices',         labelKey: 'settings.sections.devices',         icon: Radio },
-  { id: 'backup',          labelKey: 'settings.sections.backup',          icon: ArchiveRestore },
-  { id: 'inbox',           labelKey: 'settings.sections.inbox',           icon: Inbox,        mirrorSection: true },
-  { id: 'slackCustomers',  labelKey: 'settings.sections.slackCustomers',  icon: UserCheck,    mirrorSection: true, slackAccounts: false },
-  { id: 'prompts',         labelKey: 'settings.sections.prompts',         icon: FileText },
-  { id: 'layout',          labelKey: 'remoteDesktop.settings.layout',     icon: Layout },
+/** Sections that require `settings_mirror` for meaningful content. */
+const MIRROR_SECTIONS: SettingsSectionId[] = [
+  'github', 'gitlab', 'aws', 'azure', 'claude', 'codex', 'google', 'slack', 'inbox', 'slackCustomers',
 ]
 
 const hasSlackAccounts = computed(() => hostHas(session.hostFeatures.value, FEATURE_SLACK_ACCOUNTS))
-const SECTIONS = computed(() =>
-  ALL_SECTIONS.filter((s) => s.slackAccounts === undefined || s.slackAccounts === hasSlackAccounts.value),
-)
+const groups = computed(() => webSettingsGroups(hasSlackAccounts.value))
 
 // App settings source (engine defaults, models, prompts, devices)
 const app = createAppSettingsSource()
@@ -119,9 +84,9 @@ const hasMirror = computed(() => mirror.available.value && !!mirror.snapshot.val
 const hasPush = computed(() => hostHas(session.hostFeatures.value, 'push'))
 const hasCodexAccounts = computed(() => hostHas(session.hostFeatures.value, FEATURE_CODEX_ACCOUNTS))
 
-const picked = ref<Section>('general')
-const section = computed<Section>(() =>
-  SECTIONS.value.some((s) => s.id === picked.value) ? picked.value : 'general',
+const picked = ref<SettingsSectionId>(DEFAULT_SETTINGS_SECTION)
+const section = computed<SettingsSectionId>(() =>
+  groups.value.some((g) => g.sections.some((s) => s.id === picked.value)) ? picked.value : DEFAULT_SETTINGS_SECTION,
 )
 
 const link = computed(() => session.state.link.value)
@@ -133,16 +98,18 @@ const fingerprintShort = computed(() => (fingerprint.value ? shortFingerprint(fi
 
 /** The accounts sections, keyed like the snapshot's lists. */
 const ACCOUNT_SECTIONS: AccountProvider[] = ['github', 'gitlab', 'aws', 'azure', 'google']
-function isAccountSection(s: Section): s is AccountProvider {
+function isAccountSection(s: SettingsSectionId): s is AccountProvider {
   return (ACCOUNT_SECTIONS as string[]).includes(s)
 }
 function accountsOf(p: AccountProvider) {
   return mirror.snapshot.value?.[`${p}_accounts`] ?? []
 }
 /** The desktop nav shows how many accounts GitHub / GitLab / AWS / Azure hold. */
-function navCount(s: Section): number {
-  return hasMirror.value && isAccountSection(s) && s !== 'google' ? accountsOf(s).length : 0
-}
+const navCounts = computed(() =>
+  hasMirror.value
+    ? Object.fromEntries((['github', 'gitlab', 'aws', 'azure'] as const).map((p) => [p, accountsOf(p).length]))
+    : {},
+)
 
 // Focus card: the Host's focus settings through the web data store, read
 // each time the section opens (the desktop mounts its card only while shown).
@@ -173,29 +140,14 @@ const LAYOUT_OPTIONS: { value: LayoutChoice; labelKey: string; descKey: string }
     <PageHeader :title="t('nav.settings')" />
 
     <div class="flex min-h-0 flex-1">
-      <!-- Section nav: the desktop's (w-48, p-3, accent row, counts) -->
-      <nav class="w-48 shrink-0 overflow-auto border-r border-border/60 p-3" :aria-label="t('settings.title')">
-        <button
-          v-for="s in SECTIONS"
-          :key="s.id"
-          type="button"
-          class="mb-0.5 flex w-full cursor-pointer items-center justify-start gap-2.5 rounded-md px-2.5 py-2 text-left text-xs transition-colors"
-          :class="section === s.id
-            ? 'bg-accent text-foreground font-medium'
-            : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'"
-          :title="t(s.labelKey)"
-          :aria-label="t(s.labelKey)"
-          :aria-current="section === s.id ? 'page' : undefined"
-          :data-settings-section="s.id"
-          @click="picked = s.id"
-        >
-          <component :is="s.icon" class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
-          <span class="truncate">{{ t(s.labelKey) }}</span>
-          <span v-if="navCount(s.id)" class="ml-auto text-2xs tabular-nums text-muted-foreground">{{ navCount(s.id) }}</span>
-          <!-- Older Host without settings_mirror: the section is a desktop-only note -->
-          <Lock v-else-if="s.mirrorSection && !mirror.available.value" class="ml-auto h-2.5 w-2.5 shrink-0 opacity-40" :stroke-width="1.75" />
-        </button>
-      </nav>
+      <!-- Older Host without settings_mirror: those sections are desktop-only notes -->
+      <SettingsNav
+        :groups="groups"
+        :active="section"
+        :counts="navCounts"
+        :locked="mirror.available.value ? [] : MIRROR_SECTIONS"
+        @pick="picked = $event"
+      />
 
       <!-- Active section panel: the desktop's (p-6, left-aligned max-w-*, @container/panel) -->
       <div class="@container/panel min-w-0 flex-1 overflow-auto p-6">
@@ -213,7 +165,7 @@ const LAYOUT_OPTIONS: { value: LayoutChoice; labelKey: string; descKey: string }
 
         <div v-else-if="isAccountSection(section)" class="max-w-lg">
           <WebAccountsSection v-if="hasMirror" :provider="section" :accounts="accountsOf(section)" />
-          <WebDesktopOnlyCard v-else :icon="SECTIONS.find((x) => x.id === section)!.icon" :title-key="`settings.${section}.title`" />
+          <WebDesktopOnlyCard v-else :icon="SETTINGS_SECTION_ICONS[section]" :title-key="`settings.${section}.title`" />
         </div>
 
         <div v-else-if="section === 'claude'" class="max-w-lg">
@@ -259,12 +211,12 @@ const LAYOUT_OPTIONS: { value: LayoutChoice; labelKey: string; descKey: string }
           <WebDesktopOnlyCard v-else :icon="Inbox" title-key="settings.inboxApi.title" />
         </div>
 
-        <div v-else-if="section === 'slackCustomers'" class="max-w-2xl">
+        <div v-else-if="section === 'slackCustomers'" class="max-w-lg">
           <WebSlackCustomersSection v-if="hasMirror" :source="mirror" />
           <WebDesktopOnlyCard v-else :icon="UserCheck" title-key="settings.slackCustomers.title" />
         </div>
 
-        <div v-else-if="section === 'slack'" class="max-w-2xl">
+        <div v-else-if="section === 'slack'" class="max-w-lg">
           <WebSlackSection v-if="hasMirror" :source="mirror" :app="hasApp ? app : null" />
           <WebDesktopOnlyCard v-else :icon="Slack" title-key="slack.settings.title" />
         </div>

@@ -4,11 +4,11 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { invoke } from '@/lib/tauri'
 import {
-  Cpu, Palette, FileText, ShieldAlert, Sparkles, Github, Gitlab, Cloud, CloudCog,
-  CheckCircle2, AlertTriangle, Trash2, Plus, Pencil, Gauge, Radio,
-  RefreshCw, RotateCcw, Loader2, BadgeCheck, HardDrive, UserCircle, Globe,
-  LogIn, Star, ChevronDown, ArrowRightLeft, Inbox, GripVertical, Target, ArchiveRestore, Slack,
-  FolderOpen, Download, Copy, Timer, MessageSquare,
+  Cpu, Palette, FileText, ShieldAlert, Sparkles, Github, Gitlab, Cloud,
+  CheckCircle2, AlertTriangle, Trash2, Plus, Pencil, Gauge,
+  RefreshCw, RotateCcw, Loader2, BadgeCheck, HardDrive, UserCircle, Terminal,
+  LogIn, Star, ChevronDown, ArrowRightLeft, GripVertical,
+  FolderOpen, Download, Copy, Timer,
 } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
@@ -18,6 +18,7 @@ import WindowTabsSettings from '@/components/surfaces/WindowTabsSettings.vue'
 import DevicesSettings from '@/components/DevicesSettings.vue'
 import SettingsBackup from '@/components/SettingsBackup.vue'
 import InboxApiSettings from '@/components/InboxApiSettings.vue'
+import SettingsNav from '@/components/settings/SettingsNav.vue'
 import SlackSettings from '@/components/settings/SlackSettings.vue'
 import DiscordSettings from '@/components/settings/DiscordSettings.vue'
 import FocusSettings from '@/components/FocusSettings.vue'
@@ -35,6 +36,7 @@ import AwsProfilePicker from '@/components/AwsProfilePicker.vue'
 import AzureAccountsSettings from '@/components/AzureAccountsSettings.vue'
 import AppearanceSettings from '@/components/settings/AppearanceSettings.vue'
 import { applyReduceTransparency, applyTheme, applyTahoeSettings } from '@/lib/appTheme'
+import { DEFAULT_SETTINGS_SECTION, desktopSectionFromQuery, desktopSettingsGroups, type SettingsSectionId } from '@/lib/settingsSections'
 import { APPEARANCE_DEFAULTS, READING_SIZES, UI_SCALE_STEPS } from '@/lib/uiScale'
 import { broadcastScaleSettings, listenScaleSettings } from '@/lib/uiScaleRuntime'
 import { useAzureAccountsStore } from '@/stores/azureAccounts'
@@ -272,41 +274,15 @@ async function setLaunchAtLogin(mode: LaunchAtLogin) {
   }
 }
 
-const SECTIONS = [
-  { id: 'general', labelKey: 'settings.sections.general', icon: Palette },
-  { id: 'focus', labelKey: 'settings.sections.focus', icon: Target },
-  { id: 'github', labelKey: 'settings.sections.github', icon: Github },
-  { id: 'gitlab', labelKey: 'settings.sections.gitlab', icon: Gitlab },
-  { id: 'aws', labelKey: 'settings.sections.aws', icon: Cloud },
-  { id: 'azure', labelKey: 'settings.sections.azure', icon: CloudCog },
-  { id: 'claude', labelKey: 'settings.sections.claude', icon: UserCircle },
-  { id: 'codex', labelKey: 'settings.sections.codex', icon: Globe },
-  { id: 'engine', labelKey: 'settings.sections.engine', icon: Cpu },
-  { id: 'ai', labelKey: 'settings.sections.ai', icon: Sparkles },
-  { id: 'google', labelKey: 'settings.sections.google', icon: HardDrive },
-  { id: 'slack', labelKey: 'settings.sections.slack', icon: Slack },
-  { id: 'discord', labelKey: 'settings.sections.discord', icon: MessageSquare },
-  { id: 'usage', labelKey: 'settings.sections.usage', icon: Gauge },
-  { id: 'devices', labelKey: 'settings.sections.devices', icon: Radio },
-  { id: 'backup', labelKey: 'settings.sections.backup', icon: ArchiveRestore },
-  { id: 'inbox', labelKey: 'settings.sections.inbox', icon: Inbox },
-  { id: 'prompts', labelKey: 'settings.sections.prompts', icon: FileText },
-] as const
-const activeSection = ref<(typeof SECTIONS)[number]['id']>('general')
+const SETTINGS_GROUPS = desktopSettingsGroups()
+const activeSection = ref<SettingsSectionId>(DEFAULT_SETTINGS_SECTION)
 
 // Allow deep-linking to a specific section via `/settings?section=google` (used
 // by the "Google settings" button on the MCP Servers screen's built-in row).
 const route = useRoute()
 const router = useRouter()
 watch(activeSection, (id) => { if (id === 'ai') void connectorStore.fetchConnectors() })
-// Old section ids still deep-linked from elsewhere (`remote` lives in `devices`, Sync became `backup`).
-const SECTION_ALIASES: Record<string, string> = { remote: 'devices', sync: 'backup', slackCustomers: 'slack' }
-function sectionFromRoute() {
-  const target = route.query.section
-  if (typeof target !== 'string') return undefined
-  const id = SECTION_ALIASES[target] ?? target
-  return SECTIONS.find(s => s.id === id)?.id
-}
+const sectionFromRoute = () => desktopSectionFromQuery(route.query.section)
 function applySectionFromRoute() {
   activeSection.value = sectionFromRoute() ?? activeSection.value
 }
@@ -1374,39 +1350,12 @@ watch(() => settings.value.language, (v) => {
 
     <!-- Content -->
     <div class="flex-1 flex min-h-0">
-      <!-- Section nav (icons only in a narrow pane) -->
-      <nav class="w-12 shrink-0 border-r border-border/60 p-1.5 overflow-auto @[40rem]/screen:w-48 @[40rem]/screen:p-3">
-        <button
-          v-for="s in SECTIONS"
-          :key="s.id"
-          class="w-full flex items-center justify-center gap-2.5 px-0 py-2 mb-0.5 text-xs rounded-md transition-colors cursor-pointer text-left @[40rem]/screen:justify-start @[40rem]/screen:px-2.5"
-          :title="t(s.labelKey)"
-          :aria-label="t(s.labelKey)"
-          :class="activeSection === s.id
-            ? 'bg-accent text-foreground font-medium'
-            : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'"
-          @click="activeSection = s.id"
-        >
-          <component :is="s.icon" class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
-          <span class="hidden truncate @[40rem]/screen:block">{{ t(s.labelKey) }}</span>
-          <span
-            v-if="s.id === 'github' && ghCount"
-            class="ml-auto hidden text-2xs tabular-nums text-muted-foreground @[40rem]/screen:inline"
-          >{{ ghCount }}</span>
-          <span
-            v-if="s.id === 'gitlab' && glCount"
-            class="ml-auto hidden text-2xs tabular-nums text-muted-foreground @[40rem]/screen:inline"
-          >{{ glCount }}</span>
-          <span
-            v-if="s.id === 'aws' && awsCount"
-            class="ml-auto hidden text-2xs tabular-nums text-muted-foreground @[40rem]/screen:inline"
-          >{{ awsCount }}</span>
-          <span
-            v-if="s.id === 'azure' && azureCount"
-            class="ml-auto hidden text-2xs tabular-nums text-muted-foreground @[40rem]/screen:inline"
-          >{{ azureCount }}</span>
-        </button>
-      </nav>
+      <SettingsNav
+        :groups="SETTINGS_GROUPS"
+        :active="activeSection"
+        :counts="{ github: ghCount, gitlab: glCount, aws: awsCount, azure: azureCount }"
+        @pick="activeSection = $event"
+      />
 
       <!-- Active section panel -->
       <div class="@container/panel flex-1 overflow-auto p-3 min-w-0 @[40rem]/screen:p-6">
@@ -2342,7 +2291,7 @@ watch(() => settings.value.language, (v) => {
         <!-- Codex accounts section -->
         <Card v-show="activeSection === 'codex'" body-class="p-4 space-y-4">
           <template #header>
-            <Globe class="h-3.5 w-3.5 text-muted-foreground" :stroke-width="1.5" />
+            <Terminal class="h-3.5 w-3.5 text-muted-foreground" :stroke-width="1.5" />
             <span class="text-xs font-semibold">{{ t('settings.codex.title') }}</span>
           </template>
             <p class="text-meta text-muted-foreground leading-relaxed">
@@ -3130,7 +3079,7 @@ watch(() => settings.value.language, (v) => {
         </div>
 
         <!-- Slack workspaces, auto-translation and customers. Mounted only while shown. -->
-        <div v-if="!loading && activeSection === 'slack'" class="max-w-2xl">
+        <div v-if="!loading && activeSection === 'slack'" class="max-w-lg">
           <SlackSettings />
         </div>
 

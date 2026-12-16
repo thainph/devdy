@@ -18,7 +18,7 @@ const { t } = useI18n()
   <Card body-class="p-4 space-y-4" data-settings-card="discord">
     <template #header>
       <MessageSquare class="h-3.5 w-3.5 text-muted-foreground" :stroke-width="1.5" />
-      <span class="text-xs font-semibold">{{ t('settings.sections.discord') }}</span>
+      <span class="text-xs font-semibold">{{ t('discord.settings.title') }}</span>
     </template>
     <p class="flex items-start gap-1.5 text-meta leading-relaxed text-muted-foreground">
       <Lock class="mt-0.5 h-3 w-3 shrink-0" :stroke-width="1.75" />

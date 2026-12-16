@@ -35,7 +35,7 @@ CI does not run it yet.
 - `phone.spec.ts` — phone screenshots (link, OTP, inbox, projects, a project's sessions, session, PRs, setting, todo).
 - `phone-tabbar.spec.ts` — the scrolling tab bar, Project → Sessions / Setting and Back, the Setting tab, the lists grouped by project (PR, Todo, Radar) and the session list without filters.
 - `layout.spec.ts` — the 1024px switch keeps one connection; deep links; Back layers.
-- `desktop-app-slack.spec.ts` — the desktop app itself (`index.html`) over a mocked Tauri IPC: Settings → Slack, links into Settings, the thread banner's Retry.
+- `desktop-app-slack.spec.ts` — the desktop app itself (`index.html`) over a mocked Tauri IPC: the Settings menu, Settings → Slack and Discord, links into Settings, the thread banner's Retry.
 - `pairing.spec.ts` — pairing links at ≥1024px, reconnect re-pulls in both layouts.
 
 New desktop-layout scenarios go in their own spec file per track.

@@ -4,7 +4,7 @@
 // straight to the backend (Keychain) and are never read back.
 import { onBeforeUnmount, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Loader2, Slack, Trash2 } from 'lucide-vue-next'
+import { Loader2, Plus, Slack, Trash2 } from 'lucide-vue-next'
 import { Button, Card, Input } from '@/components/ui'
 import SlackCustomersSettings from '@/components/SlackCustomersSettings.vue'
 import { useSlackText } from '@/components/slack/useSlackText'
@@ -29,6 +29,8 @@ const tokenInput = ref('')
 const addError = ref<string | null>(null)
 /** Test / Remove failures, by account. */
 const rowErrors = ref<Record<string, string>>({})
+/** The account whose token was just found to work (added or tested). */
+const testedId = ref<string | null>(null)
 /** The one action running: they lock each other out. `id` is null while adding. */
 const pending = ref<{ kind: 'add' | 'test' | 'delete'; id: string | null } | null>(null)
 
@@ -86,7 +88,9 @@ async function run<T>(
   }
 }
 
-function clearRowError(id: string) {
+/** Forget what the last action said about a row. */
+function clearRow(id: string) {
+  if (testedId.value === id) testedId.value = null
   const next = { ...rowErrors.value }
   delete next[id]
   rowErrors.value = next
@@ -102,7 +106,8 @@ async function add() {
     (a) => {
       tokenInput.value = ''
       accounts.value = upsertSlackAccount(accounts.value ?? [], a)
-      clearRowError(a.id)
+      clearRow(a.id)
+      testedId.value = a.id
       toast.success(t('slack.settings.added', { name: nameOf(a) }))
     },
     (message, code) => {
@@ -115,13 +120,13 @@ async function add() {
 
 async function test(id: string) {
   if (pending.value) return
-  clearRowError(id)
+  clearRow(id)
   await run(
     { kind: 'test', id },
     () => invoke<SlackAccount>('test_slack_account', { id }),
     (a) => {
       accounts.value = upsertSlackAccount(accounts.value ?? [], a, id)
-      toast.success(t('slack.settings.testOk', { name: nameOf(a) }))
+      testedId.value = a.id
     },
     (message) => (rowErrors.value = { ...rowErrors.value, [id]: message }),
   )
@@ -142,7 +147,7 @@ async function remove(a: SlackAccount) {
     pending.value = null
     return
   }
-  clearRowError(a.id)
+  clearRow(a.id)
   await run(
     { kind: 'delete', id: a.id },
     () => invoke('delete_slack_account', { id: a.id }),
@@ -167,8 +172,7 @@ const isPending = (kind: 'test' | 'delete', id: string) => pending.value?.kind =
 
       <p class="text-meta text-muted-foreground">{{ t('slack.settings.subtitle') }}</p>
 
-      <div class="space-y-1.5">
-        <h3 class="text-meta font-medium uppercase tracking-wider text-muted-foreground">{{ t('slack.settings.workspaces') }}</h3>
+      <div class="space-y-2">
         <div v-if="loadError" class="flex items-center gap-2">
           <p class="text-meta text-destructive" role="alert">{{ loadError }}</p>
           <Button variant="outline" size="xs" :disabled="!!pending" @click="load">{{ t('slack.settings.reload') }}</Button>
@@ -180,23 +184,29 @@ const isPending = (kind: 'test' | 'delete', id: string) => pending.value?.kind =
         >
           {{ t('slack.settings.empty') }}
         </p>
-        <ul v-if="accounts?.length" class="divide-y divide-border/50 rounded-md border border-border/60">
-          <SlackAccountRow v-for="a in accounts" :key="a.id" :account="a" :error="rowErrors[a.id]">
-            <Button variant="outline" size="sm" :disabled="!!pending" @click="test(a.id)">
-              <Loader2 v-if="isPending('test', a.id)" class="h-3.5 w-3.5 animate-spin" />
+        <ul v-if="accounts?.length" class="space-y-2">
+          <SlackAccountRow v-for="a in accounts" :key="a.id" :account="a" :error="rowErrors[a.id]" :tested="testedId === a.id">
+            <Button variant="outline" size="xs" :disabled="!!pending" @click="test(a.id)">
+              <Loader2 v-if="isPending('test', a.id)" class="h-3 w-3 animate-spin" />
               {{ t('slack.settings.test') }}
             </Button>
-            <Button variant="outline" size="sm" :disabled="!!pending" class="text-destructive hover:text-destructive" @click="remove(a)">
+            <Button
+              variant="destructive-ghost"
+              size="icon-sm"
+              :disabled="!!pending"
+              :title="t('slack.settings.delete')"
+              :aria-label="t('slack.settings.deleteNamed', { name: nameOf(a) })"
+              @click="remove(a)"
+            >
               <Loader2 v-if="isPending('delete', a.id)" class="h-3.5 w-3.5 animate-spin" />
               <Trash2 v-else class="h-3.5 w-3.5" :stroke-width="1.75" />
-              {{ t('slack.settings.delete') }}
             </Button>
           </SlackAccountRow>
         </ul>
       </div>
 
-      <div class="space-y-1.5">
-        <label :for="tokenId" class="text-xs font-medium text-foreground">{{ t('slack.settings.tokenLabel') }}</label>
+      <div class="space-y-2 border-t border-border/60 pt-3">
+        <label :for="tokenId" class="block text-meta font-medium uppercase tracking-wider text-muted-foreground">{{ t('slack.settings.tokenLabel') }}</label>
         <div class="flex gap-2">
           <Input
             :id="tokenId"
@@ -212,6 +222,7 @@ const isPending = (kind: 'test' | 'delete', id: string) => pending.value?.kind =
           />
           <Button :disabled="!tokenInput.trim() || !!pending" @click="add">
             <Loader2 v-if="pending?.kind === 'add'" class="h-3.5 w-3.5 animate-spin" />
+            <Plus v-else class="h-3.5 w-3.5" :stroke-width="2" />
             {{ t('slack.settings.add') }}
           </Button>
         </div>

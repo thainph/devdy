@@ -1,6 +1,6 @@
 // The desktop app's own screens (`index.html`), run in Chromium over a mocked
-// Tauri IPC: Settings → Slack, the links into Settings, and the thread banner's
-// Retry. Nothing here reaches a backend, Slack or the Keychain.
+// Tauri IPC: the Settings menu, Settings → Slack and Discord, the links into
+// Settings, and the thread banner's Retry. Nothing here reaches a backend, Slack or the Keychain.
 import { expect, test, type Page } from '@playwright/test'
 
 type Call = { cmd: string; args: Record<string, unknown> }
@@ -10,12 +10,14 @@ interface Mock {
   next: Record<string, { error?: string; hold?: boolean }[]>
   release: () => void
   settings: Record<string, string>
+  /** What the Discord commands answer; `hasToken` follows a save and a removal. */
+  discord: { hasToken: boolean; contentIntent: boolean }
   dispatch: (event: string, payload: unknown) => void
 }
 type W = { __mock: Mock }
 
-async function boot(page: Page, path: string): Promise<void> {
-  await page.addInitScript(() => {
+async function boot(page: Page, path: string, discord: Partial<Mock['discord']> = {}): Promise<void> {
+  await page.addInitScript((discord) => {
     localStorage.setItem('devdy.locale', 'en')
     const handlers: Record<string, number[]> = {}
     const callbacks: Record<number, (e: unknown) => void> = {}
@@ -29,6 +31,7 @@ async function boot(page: Page, path: string): Promise<void> {
         waiting = []
       },
       settings: { language: 'en', slackAutoTranslate: 'false', discordAutoTranslate: 'false' },
+      discord: { hasToken: false, contentIntent: true, ...discord },
       dispatch: (event, payload) => (handlers[event] ?? []).forEach((id) => callbacks[id]({ event, id, payload })),
     }
     const account = { id: 'a1', teamName: 'Acme', host: 'acme.slack.com', userName: 'alice', isBot: false, verified: true, missingScopes: [] }
@@ -44,12 +47,20 @@ async function boot(page: Page, path: string): Promise<void> {
       textVi: null, translateStatus: 'error', translateError: null, editedTs: null, postedAt: '2026-05-31T08:00:00Z',
       reactions: [], fileIds: [],
     }
+    const bot = () => ({
+      appId: '1', botName: 'devdy-reader', ownerName: 'anna', contentIntent: mock.discord.contentIntent,
+      inviteUrl: 'https://discord.com/oauth2/authorize?client_id=1',
+    })
     const answers: Record<string, (a: Record<string, unknown>) => unknown> = {
       get_settings: () => ({ ...mock.settings }),
       update_setting: (a) => void (mock.settings[a.key as string] = a.value as string),
       list_slack_accounts: () => [account],
       add_slack_account: () => account,
       test_slack_account: () => account,
+      get_discord_bot_status: () => ({ hasToken: mock.discord.hasToken }),
+      set_discord_bot_token: () => ((mock.discord.hasToken = true), bot()),
+      test_discord_bot: bot,
+      delete_discord_bot_token: () => void (mock.discord.hasToken = false),
       get_slack_token_status: () => ({ state: 'ok', sources: [] }),
       list_slack_threads: () => [thread],
       get_slack_thread: () => ({ ...thread, messages: [message], users: {}, channels: {}, files: [], legacyContent: null }),
@@ -75,7 +86,7 @@ async function boot(page: Page, path: string): Promise<void> {
         },
       },
     })
-  })
+  }, discord)
   await page.setViewportSize({ width: 1200, height: 900 })
   await page.goto(path)
 }
@@ -87,7 +98,7 @@ const queue = (page: Page, cmd: string, ...steps: { error?: string; hold?: boole
 const release = (page: Page) => page.evaluate(() => (window as unknown as W).__mock.release())
 
 const token = (page: Page) => page.getByPlaceholder(/xoxp-/)
-const add = (page: Page) => page.getByRole('button', { name: 'Add workspace' })
+const add = (page: Page) => page.getByRole('button', { name: 'Add', exact: true })
 const nav = (page: Page, name: string) => page.locator('nav').getByRole('button', { name, exact: true })
 
 // ── Settings → Slack ─────────────────────────────────────────────────────────
@@ -145,6 +156,91 @@ test('the auto-translate switch is read again on every visit', async ({ page }) 
   await page.evaluate(() => void ((window as unknown as W).__mock.settings.slackAutoTranslate = 'true')) // flipped on the web
   await nav(page, 'Slack').click()
   await expect(toggle).toHaveAttribute('aria-checked', 'true')
+})
+
+test('a token that works says so on its row, until the next test or a failure', async ({ page }) => {
+  await boot(page, '/settings?section=slack')
+  const row = page.getByRole('listitem').filter({ hasText: 'acme.slack.com' })
+  await expect(row).not.toContainText('Working normally')
+  const test = row.getByRole('button', { name: 'Test', exact: true })
+  await test.click()
+  await expect(row.getByRole('status')).toHaveText(/Working normally\s*Can read and send messages/)
+  await queue(page, 'test_slack_account', { hold: true, error: 'invalid_auth: x' })
+  await test.click()
+  await expect(row.getByRole('status')).toHaveCount(0)
+  await release(page)
+  await expect(row.getByRole('alert')).toContainText('Slack rejected this token')
+  await expect(row.getByRole('button', { name: 'Remove Acme' })).toBeEnabled()
+})
+
+// ── Settings → Discord ───────────────────────────────────────────────────────
+
+const discordToken = (page: Page) => page.getByPlaceholder('Bot token from the Developer Portal')
+const discordCard = (page: Page) => page.locator('.ui-card').filter({ has: discordToken(page) })
+
+test('Discord: no bot → a rejected token → a saved one shows the bot', async ({ page }) => {
+  await boot(page, '/settings?section=discord')
+  const card = discordCard(page)
+  await expect(card).toContainText('No bot yet')
+  await expect(card.getByText('Add a bot')).toBeVisible()
+  await expect(card.getByRole('button', { name: 'Test' })).toHaveCount(0)
+
+  await queue(page, 'set_discord_bot_token', { error: 'invalid_auth: x' })
+  await discordToken(page).fill('fake')
+  await card.getByRole('button', { name: 'Save' }).click()
+  await expect(card.getByRole('alert')).toBeVisible()
+  await expect(discordToken(page)).toHaveValue('')
+  await expect(card).toContainText('No bot yet')
+
+  await discordToken(page).fill('fake')
+  await discordToken(page).press('Enter')
+  await expect(card).toContainText('devdy-reader')
+  await expect(card).toContainText('owner: anna')
+  await expect(card.getByRole('status')).toContainText('Message Content Intent is on')
+  await expect(card.getByText('Replace the token')).toBeVisible()
+  await expect(card.getByRole('button', { name: 'Add to a server' })).toBeVisible()
+})
+
+test('Discord: a saved bot is untested; testing shows the result in its row', async ({ page }) => {
+  await boot(page, '/settings?section=discord', { hasToken: true, contentIntent: false })
+  const card = discordCard(page)
+  const test = card.getByRole('button', { name: 'Test', exact: true })
+  await expect(card).toContainText('Not tested yet')
+  await expect(card.getByRole('button', { name: 'Add to a server' })).toHaveCount(0)
+
+  await queue(page, 'test_discord_bot', { hold: true })
+  await test.click()
+  await expect(test).toBeDisabled()
+  await expect(card.getByRole('button', { name: 'Remove token' })).toBeDisabled()
+  await release(page)
+  await expect(card.getByRole('status')).toContainText('Message Content Intent is off')
+
+  await queue(page, 'test_discord_bot', { error: 'invalid_auth: x' })
+  await test.click()
+  await expect(card.getByRole('alert')).toBeVisible()
+  await expect(card.getByRole('status')).toHaveCount(0)
+  await expect(card).toContainText('Not tested yet')
+
+  await card.getByRole('button', { name: 'Remove token' }).click()
+  await page.getByRole('button', { name: 'Remove', exact: true }).click()
+  await expect(card).toContainText('No bot yet')
+})
+
+// ── The menu ─────────────────────────────────────────────────────────────────
+
+test('the menu is grouped; a narrow pane keeps icons with their names as tooltips', async ({ page }) => {
+  await boot(page, '/settings')
+  const menu = page.getByRole('navigation', { name: 'Settings' })
+  await expect(menu.getByRole('group')).toHaveCount(4)
+  await expect(menu.getByText('Code & cloud')).toBeVisible()
+  await expect(menu.getByRole('group', { name: 'Communication' }).getByRole('button')).toHaveText(['Slack', 'Discord', 'Google', 'Inbox API'])
+  await expect(nav(page, 'General')).toHaveAttribute('aria-current', 'page')
+
+  await page.setViewportSize({ width: 800, height: 900 })
+  await expect(menu.getByText('Code & cloud')).toBeHidden()
+  await expect(nav(page, 'Codex')).toHaveAttribute('title', 'Codex')
+  await nav(page, 'Codex').click()
+  await expect(page.locator('.ui-card:visible', { hasText: 'Codex Accounts' }).first()).toBeVisible()
 })
 
 // ── Links into Settings ──────────────────────────────────────────────────────

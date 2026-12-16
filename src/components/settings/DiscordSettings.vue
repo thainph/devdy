@@ -1,12 +1,12 @@
 <script setup lang="ts">
-// Discord bot token settings: set, test, delete the bot token; display bot name,
-// owner, and content intent status; bot invite link; setup guide.
-import { onBeforeUnmount, ref, useId } from 'vue'
+// Settings → Discord: the bot (name, owner, what its last test found, invite link,
+// test, remove), its token, how to create one, and auto-translation.
+import { computed, onBeforeUnmount, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { invoke } from '@/lib/tauri'
 import { openUrl } from '@tauri-apps/plugin-opener'
-import { CheckCircle2, ExternalLink, Loader2, Trash2 } from 'lucide-vue-next'
-import { Banner, Button, Input } from '@/components/ui'
+import { ExternalLink, Loader2, MessageSquare, Trash2 } from 'lucide-vue-next'
+import { Banner, Button, Card, Input } from '@/components/ui'
 import AutoTranslateSetting from './AutoTranslateSetting.vue'
 import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
@@ -31,7 +31,8 @@ const tokenId = useId()
 
 const tokenInput = ref('')
 const botInfo = ref<DiscordBotInfo | null>(null)
-const hasToken = ref(false)
+/** null = not read yet. */
+const hasToken = ref<boolean | null>(null)
 /** The one action running: Save, Test and Remove lock each other out. */
 const pending = ref<'save' | 'test' | 'delete' | null>(null)
 const saveError = ref<string | null>(null)
@@ -113,7 +114,6 @@ async function test() {
     () => invoke<DiscordBotInfo>('test_discord_bot'),
     (info) => {
       botInfo.value = info
-      toast.success(t('discord.settings.testOk'))
     },
     (message) => {
       botInfo.value = null
@@ -150,6 +150,15 @@ async function remove() {
   )
 }
 
+/** The line under the bot's name. */
+const meta = computed(() => {
+  const info = botInfo.value
+  if (!info) return t('discord.settings.untested')
+  return [t('discord.settings.meta'), info.ownerName && t('discord.settings.owner', { name: info.ownerName })]
+    .filter(Boolean)
+    .join(' · ')
+})
+
 function openInvite() {
   if (botInfo.value?.inviteUrl) {
     openUrl(botInfo.value.inviteUrl).catch(() => {})
@@ -158,102 +167,100 @@ function openInvite() {
 </script>
 
 <template>
-  <div class="space-y-6">
-    <div>
-      <h2 class="text-sm font-semibold text-foreground">{{ t('discord.settings.title') }}</h2>
-      <p class="mt-0.5 text-xs text-muted-foreground">{{ t('discord.settings.subtitle') }}</p>
-    </div>
+  <Card body-class="p-4 space-y-4">
+    <template #header>
+      <MessageSquare class="h-3.5 w-3.5 text-muted-foreground" :stroke-width="1.5" />
+      <span class="text-xs font-semibold">{{ t('discord.settings.title') }}</span>
+    </template>
 
-    <!-- Setup guide -->
-    <div class="rounded-md border border-border bg-muted/40 p-4 text-xs text-muted-foreground">
-      <p class="mb-2 font-medium text-foreground">{{ t('discord.settings.guideTitle') }}</p>
-      <ol class="list-decimal list-inside space-y-1.5">
-        <li>{{ t('discord.settings.guide1') }}</li>
-        <li>{{ t('discord.settings.guide2') }}</li>
-        <li>{{ t('discord.settings.guide3') }}</li>
-        <li>{{ t('discord.settings.guide4') }}</li>
-      </ol>
-    </div>
+    <p class="text-meta leading-relaxed text-muted-foreground">{{ t('discord.settings.subtitle') }}</p>
 
-    <!-- Token input -->
-    <div class="space-y-2">
-      <label :for="tokenId" class="text-xs font-medium text-foreground">
-        {{ t('discord.settings.tokenLabel') }}
-        <span v-if="hasToken" class="ml-1.5 text-muted-foreground">({{ t('discord.settings.tokenSet') }})</span>
+    <!-- The bot -->
+    <div v-if="hasToken" class="space-y-2 rounded-md border border-border p-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="min-w-0 flex-1 basis-40">
+          <p class="truncate text-sm font-medium text-foreground">{{ botInfo?.botName || t('discord.settings.botName') }}</p>
+          <p class="truncate text-meta text-muted-foreground" :title="meta">{{ meta }}</p>
+        </div>
+        <div class="flex shrink-0 items-center gap-1">
+          <Button v-if="botInfo?.inviteUrl" variant="outline" size="xs" :title="t('discord.settings.inviteBotHint')" @click="openInvite">
+            <ExternalLink class="h-3 w-3" :stroke-width="1.75" />
+            {{ t('discord.settings.inviteBot') }}
+          </Button>
+          <Button variant="outline" size="xs" :disabled="!!pending" @click="test">
+            <Loader2 v-if="pending === 'test'" class="h-3 w-3 animate-spin" />
+            {{ t('discord.settings.test') }}
+          </Button>
+          <Button
+            variant="destructive-ghost"
+            size="icon-sm"
+            :disabled="!!pending"
+            :title="t('discord.settings.delete')"
+            :aria-label="t('discord.settings.delete')"
+            @click="remove"
+          >
+            <Loader2 v-if="pending === 'delete'" class="h-3.5 w-3.5 animate-spin" />
+            <Trash2 v-else class="h-3.5 w-3.5" :stroke-width="1.75" />
+          </Button>
+        </div>
+      </div>
+      <!-- Hidden while testing again, so a new result shows as one. -->
+      <template v-if="botInfo && pending !== 'test'">
+        <Banner v-if="botInfo.contentIntent" tone="success" live>
+          <p class="font-medium text-success">{{ t('discord.settings.testOk') }}</p>
+          <p class="mt-1 text-muted-foreground">{{ t('discord.settings.intentOn') }}</p>
+        </Banner>
+        <Banner v-else tone="warning" live>
+          <p class="font-medium text-warning">{{ t('discord.settings.intentOff') }}</p>
+          <p class="mt-1 text-muted-foreground">{{ t('discord.settings.intentOffHow') }}</p>
+        </Banner>
+      </template>
+      <p v-if="actionError" class="text-meta text-destructive" role="alert">{{ actionError }}</p>
+    </div>
+    <p v-else-if="actionError" class="text-meta text-destructive" role="alert">{{ actionError }}</p>
+    <div v-else-if="hasToken === null" class="h-14 animate-pulse rounded-md border border-border bg-card" />
+    <p
+      v-else
+      class="rounded-md border border-dashed border-border/70 px-3 py-4 text-center text-meta text-muted-foreground"
+    >
+      {{ t('discord.settings.empty') }}
+    </p>
+
+    <!-- Its token -->
+    <div class="space-y-2 border-t border-border/60 pt-3">
+      <label :for="tokenId" class="block text-meta font-medium uppercase tracking-wider text-muted-foreground">
+        {{ t(hasToken ? 'discord.settings.replaceToken' : 'discord.settings.addBot') }}
       </label>
       <div class="flex gap-2">
         <Input
           :id="tokenId"
-          :invalid="!!saveError"
-          :aria-describedby="saveError ? `${tokenId}-error` : undefined"
           v-model="tokenInput"
           type="password"
           autocomplete="off"
-          :placeholder="hasToken ? t('discord.settings.tokenPlaceholderSet') : t('discord.settings.tokenPlaceholder')"
           class="flex-1 font-mono"
+          :placeholder="t('discord.settings.tokenPlaceholder')"
+          :invalid="!!saveError"
+          :aria-describedby="saveError ? `${tokenId}-error` : undefined"
+          @keydown.enter.prevent="save"
         />
         <Button :disabled="!tokenInput.trim() || !!pending" @click="save">
           <Loader2 v-if="pending === 'save'" class="h-3.5 w-3.5 animate-spin" />
           {{ t('discord.settings.save') }}
         </Button>
       </div>
-      <p v-if="saveError" :id="`${tokenId}-error`" class="text-xs text-destructive">{{ saveError }}</p>
+      <p v-if="saveError" :id="`${tokenId}-error`" class="text-meta text-destructive" role="alert">{{ saveError }}</p>
     </div>
 
-    <!-- Token actions -->
-    <div v-if="hasToken" class="flex flex-wrap gap-2">
-      <Button variant="outline" size="sm" :disabled="!!pending" @click="test">
-        <Loader2 v-if="pending === 'test'" class="h-3.5 w-3.5 animate-spin" />
-        {{ t('discord.settings.test') }}
-      </Button>
-      <Button variant="outline" size="sm" :disabled="!!pending" class="text-destructive hover:text-destructive" @click="remove">
-        <Trash2 class="h-3.5 w-3.5" :stroke-width="1.75" />
-        {{ t('discord.settings.delete') }}
-      </Button>
-    </div>
-    <p v-if="actionError" class="text-xs text-destructive">{{ actionError }}</p>
-
-    <!-- Bot info -->
-    <div v-if="botInfo" class="space-y-3 rounded-md border border-border p-4 text-xs">
-      <div class="flex items-center gap-2">
-        <CheckCircle2 class="h-4 w-4 shrink-0 text-success" :stroke-width="1.75" />
-        <span class="font-semibold text-foreground">{{ botInfo.botName }}</span>
-        <span v-if="botInfo.ownerName" class="text-muted-foreground">· {{ t('discord.settings.owner', { name: botInfo.ownerName }) }}</span>
-      </div>
-
-      <!-- Content intent status -->
-      <div v-if="!botInfo.contentIntent">
-        <Banner tone="warning" class="text-xs">
-          <p>{{ t('discord.settings.intentOff') }}</p>
-          <p class="mt-1 text-muted-foreground">{{ t('discord.settings.intentOffHow') }}</p>
-        </Banner>
-      </div>
-      <div v-else class="flex items-center gap-1.5 text-muted-foreground">
-        <CheckCircle2 class="h-3.5 w-3.5 text-success" :stroke-width="1.75" />
-        {{ t('discord.settings.intentOn') }}
-      </div>
-
-      <!-- Invite link -->
-      <div>
-        <Button variant="outline" size="sm" @click="openInvite">
-          <ExternalLink class="h-3.5 w-3.5" :stroke-width="1.75" />
-          {{ t('discord.settings.inviteBot') }}
-        </Button>
-        <p class="mt-1.5 text-muted-foreground">{{ t('discord.settings.inviteBotHint') }}</p>
-      </div>
-    </div>
-
-    <!-- Warning when token set but not tested yet -->
-    <Banner v-if="hasToken && !botInfo" class="text-xs">
-      {{ t('discord.settings.notTested') }}
-      <template #actions>
-        <Button variant="outline" size="xs" :disabled="!!pending" @click="test">
-          <Loader2 v-if="pending === 'test'" class="h-3 w-3 animate-spin" />
-          {{ t('discord.settings.test') }}
-        </Button>
-      </template>
-    </Banner>
+    <details class="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+      <summary class="cursor-pointer font-medium text-foreground">{{ t('discord.settings.guideTitle') }}</summary>
+      <ol class="mt-2 list-inside list-decimal space-y-1.5">
+        <li>{{ t('discord.settings.guide1') }}</li>
+        <li>{{ t('discord.settings.guide2') }}</li>
+        <li>{{ t('discord.settings.guide3') }}</li>
+        <li>{{ t('discord.settings.guide4') }}</li>
+      </ol>
+    </details>
 
     <AutoTranslateSetting provider="discord" />
-  </div>
+  </Card>
 </template>
