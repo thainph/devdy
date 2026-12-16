@@ -59,7 +59,7 @@ const rows = computed(() =>
   [...searched.value].sort((a, b) => lastActivity(b) - lastActivity(a)).map((thread) => ({
     thread,
     last: slackLastLine(thread, t('controller.slack.you')),
-    place: [thread.channel ? `#${thread.channel.replace(/^#/, '')}` : null, thread.workspace].filter(Boolean).join(' · '),
+    place: [thread.provider === 'discord' ? 'Discord' : null, thread.channel ? `#${thread.channel.replace(/^#/, '')}` : null, thread.workspace].filter(Boolean).join(' · '),
     age: relativeAge(thread.last_reply_at ?? thread.updated_at),
   })),
 )

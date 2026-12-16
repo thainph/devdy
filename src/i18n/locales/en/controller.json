@@ -618,6 +618,39 @@
       "defaultPrompt": "Look into this Slack thread and propose how to handle it.",
       "context": "The thread ({count} messages) is attached as context.",
       "submit": "Start session"
+    },
+    "discord": {
+      "replyUnsupported": "Replying to Discord threads is not supported yet.",
+      "viaBot": "via bot",
+      "openIn": "Open in Discord",
+      "fetchRateLimited": "Discord is limiting requests. Try again in a moment.",
+      "openFile": "Open {name} in Discord",
+      "renameHint": "The name only changes in Devdy, not in Discord.",
+      "defaultPrompt": "Look into this Discord thread and propose how to handle it.",
+      "add": {
+        "title": "Add a thread",
+        "placeholder": "Slack or Discord thread link",
+        "invalidLink": "That is not a Slack or Discord thread link.",
+        "noToken": "No Discord bot token yet. Enter it in the Devdy desktop app (Settings → Discord); until then the content cannot be fetched."
+      },
+      "errors": {
+        "dm_unsupported": "Discord direct messages are not supported — a bot cannot read them.",
+        "no_token": "No Discord bot token. Enter it in the Devdy desktop app, Settings → Discord.",
+        "invalid_auth": "The Discord bot token is invalid or was reset. Enter a new one in the Devdy desktop app, Settings → Discord.",
+        "missing_access": "The bot cannot access this channel or thread. Add the bot to the server and give it View Channel; for a private thread, also add it to the thread.",
+        "missing_history": "The bot lacks the Read Message History permission in this channel. Grant it in the Discord server or channel settings, then refresh.",
+        "content_intent_off": "Message Content Intent is off, so Discord hides the message text. Turn it on in the Discord Developer Portal → your app → Bot → Privileged Gateway Intents, save, then refresh the thread.",
+        "channel_not_found": "Channel not found — it may have been deleted, or the bot is not in this server.",
+        "thread_not_found": "Thread not found — it may have been deleted.",
+        "not_a_thread": "This link points to a channel, not a thread. Open the thread in Discord and copy its link.",
+        "no_thread": "This message has no thread. Create a thread from it in Discord, or copy the link of another thread.",
+        "network": "Network error while calling Discord. Check the connection and try again.",
+        "discord_error": "Discord returned an error. Try again.",
+        "reply_unsupported": "Replying to Discord threads is not supported yet.",
+        "post_missing_permission": "The bot lacks the Send Messages in Threads permission. Grant it in the Discord server or channel settings.",
+        "thread_locked": "This Discord thread is locked, so the reply cannot be posted.",
+        "invalid_link": "That is not a Slack or Discord thread link."
+      }
     }
   },
   "prs": {

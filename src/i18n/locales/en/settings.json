@@ -18,7 +18,8 @@
     "inbox": "Inbox API",
     "azure": "Azure Accounts",
     "focus": "Working hours & reminders",
-    "slackCustomers": "Slack customers"
+    "slackCustomers": "Slack customers",
+    "discord": "Discord"
   },
   "general": {
     "theme": "Theme",

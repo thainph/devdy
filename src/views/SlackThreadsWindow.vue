@@ -56,12 +56,15 @@ import { refreshTray } from '@/lib/tray'
 import { projectOptions as computeProjectOptions, projectOptionsForIds } from '@/lib/projectOptions'
 import AddTodoButton from '@/components/focus/AddTodoButton.vue'
 import { createSeenGuard } from '@/lib/slackThreadUtils'
+import { providerOf } from '@/lib/providerOf'
 import {
   SLACK_NO_PROJECT,
   clearSlackFilters,
   defaultSlackListView,
   matchesSlackView,
   parseSlackSort,
+  revealSlackThread,
+  settleSlackSource,
   slackActivityCounts,
   type SlackListView,
 } from '@/lib/slackListView'
@@ -124,7 +127,7 @@ const initialProject = props.projectId !== undefined ? props.projectId : params.
 // ── Sidebar: search (server-side) + the filter menu's view (client-side) ────
 
 const search = ref('')
-/** Activity / project / sort (lib/slackListView); only the sort is remembered. */
+/** Activity / project / sort / source (lib/slackListView); only the sort is remembered. */
 const SORT_KEY = 'slackThreads.order'
 function loadSort() {
   try {
@@ -161,7 +164,14 @@ const visibleThreads = computed(() => {
   return store.threads.filter((th) => matchesSlackView(th, listView.value, now, store.selectedId))
 })
 
-/** The filter menu's activity counts: the project in scope, before the activity filter. */
+/** Both Slack and Discord threads exist: the source filter and the row labels show. */
+const hasMultipleSources = computed(() => store.sources.length > 1)
+watch(
+  () => store.sources,
+  (sources) => (listView.value = settleSlackSource(listView.value, sources)),
+)
+
+/** The filter menu's activity counts: the project and source in scope, before the activity filter. */
 const activityCounts = computed(() => slackActivityCounts(store.threads, listView.value))
 
 /** The projects the filter menu offers (id + name), "All" / "No project" excluded. */
@@ -181,6 +191,7 @@ const emptyStore = computed(() => store.threads.length === 0 && !store.query.tri
 // ── Selection ───────────────────────────────────────────────────────────────
 
 const view = computed(() => store.view)
+const openProvider = computed(() => providerOf(view.value ?? {}))
 const progress = computed<SlackThreadProgress | null>(() =>
   store.selectedId ? store.progress[store.selectedId] ?? null : null,
 )
@@ -191,6 +202,22 @@ async function select(id: string | null) {
   renaming.value = false
   openedNewCount.value = id ? store.threads.find((x) => x.id === id)?.newCount ?? 0 : 0
   await store.open(id)
+}
+
+/** The thread's list row; a search (or a list read before it existed) that leaves it out is dropped. */
+async function listedRow(id: string) {
+  const find = () => store.threads.find((x) => x.id === id) ?? null
+  if (find()) return find()
+  search.value = ''
+  await store.fetchList('')
+  return find()
+}
+
+/** Open a thread asked for from outside the list, dropping the filters that would hide it there. */
+async function openFromElsewhere(id: string) {
+  void select(id)
+  const row = await listedRow(id)
+  if (row && store.selectedId === id) listView.value = revealSlackThread(listView.value, row)
 }
 
 // The URL follows the selection — including when the thread is deleted elsewhere
@@ -254,7 +281,7 @@ async function refreshThread(retranslate = false) {
     await (retranslate ? store.retranslate(id) : store.refresh(id))
   } catch (e) {
     const { code, detail } = errorCode(e)
-    toast.error(errorText(code, detail))
+    toast.error(errorText(code, detail, openProvider.value))
   } finally {
     refreshing.value = false
   }
@@ -293,7 +320,7 @@ async function removeThread() {
   const v = view.value
   if (!v) return
   const ok = await confirm({
-    title: t('slackThread.confirm.deleteTitle'),
+    title: t(openProvider.value === 'discord' ? 'slackThread.confirm.deleteTitleDiscord' : 'slackThread.confirm.deleteTitle'),
     message: t('slackThread.confirm.deleteMessage'),
     confirmLabel: t('common.delete'),
   })
@@ -369,6 +396,12 @@ function openMcp() {
   emit(SLACK_WINDOW_OPEN_ROUTE, { path: '/mcp' } satisfies SlackWindowOpenRoute).catch(() => {})
 }
 
+function openDiscordSettings() {
+  // As a tab, the dialog would stay on top of the Settings screen.
+  if (props.embedded) addOpen.value = false
+  emit(SLACK_WINDOW_OPEN_ROUTE, { path: '/settings?section=discord' } satisfies SlackWindowOpenRoute).catch(() => {})
+}
+
 // ── Add dialog ──────────────────────────────────────────────────────────────
 
 const addOpen = ref(props.embedded ? !!props.add : props.add || params.get('add') === '1')
@@ -381,12 +414,13 @@ function openAdd(projectId?: string | null) {
 
 async function onAdded(res: AddSlackThreadResult) {
   addOpen.value = false
+  const opening = select(res.id)
+  const row = await listedRow(res.id)
   if (res.status === 'existing') toast.info(t('slackThread.add.existing'))
-  else toast.success(t('slackThread.add.added'))
+  else toast.success(t(row && providerOf(row) === 'discord' ? 'slackThread.add.addedDiscord' : 'slackThread.add.added'))
   // Make sure the new row is visible under the current filters.
-  const row = store.threads.find((x) => x.id === res.id)
-  if (row && !visibleThreads.value.some((x) => x.id === res.id)) listView.value = clearSlackFilters(listView.value)
-  await select(res.id)
+  if (row && !matchesSlackView(row, listView.value)) listView.value = clearSlackFilters(listView.value)
+  await opening
 }
 
 // ── Reload / events ─────────────────────────────────────────────────────────
@@ -435,7 +469,7 @@ watch(
 watch(
   () => props.initialId,
   (id) => {
-    if (id) void select(id)
+    if (id) void openFromElsewhere(id)
   },
 )
 watch(
@@ -494,7 +528,7 @@ onMounted(async () => {
     )
     keep(
       await listen<SlackWindowSelect>(SLACK_WINDOW_SELECT, (e) => {
-        if (e.payload?.id) void select(e.payload.id)
+        if (e.payload?.id) void openFromElsewhere(e.payload.id)
       }),
     )
     keep(
@@ -559,6 +593,8 @@ onBeforeUnmount(() => {
         :pinned="pinned"
         :embedded="embedded"
         :reloading="reloading"
+        :has-multiple-sources="hasMultipleSources"
+        accept-discord
         @select="select"
         @add="openAdd()"
         @retry="store.fetchList()"
@@ -588,7 +624,9 @@ onBeforeUnmount(() => {
         @refresh="refreshThread()"
         @retranslate="refreshThread(true)"
         @open-in-slack="openInSlack"
+        can-open-discord-settings
         @open-mcp="openMcp"
+        @open-discord-settings="openDiscordSettings"
         @open-run="openRun"
         @unlink-run="unlinkRun"
         @new-session="newSession"
@@ -626,6 +664,7 @@ onBeforeUnmount(() => {
       @close="addOpen = false"
       @added="onAdded"
       @open-mcp="openMcp"
+      @open-discord-settings="openDiscordSettings"
     />
 
     <!-- The pop-out doesn't mount the main app's dialog/toast hosts. -->

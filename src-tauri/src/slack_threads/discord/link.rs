@@ -1,7 +1,9 @@
-// Dead code allowed until the integration step wires up the callers.
-#![allow(dead_code)]
-
 //! Discord message link parsing and snowflake timestamp helpers (pure).
+//!
+//! `link_vectors.json` is shared with the frontend check of the same links.
+
+// Nothing calls this yet; the integration step removes the allow.
+#![allow(dead_code)]
 
 use crate::slack_threads::link::{LinkError, ThreadLink};
 
@@ -13,16 +15,16 @@ pub struct DiscordLink {
     pub message_id: Option<String>,
 }
 
-fn is_discord_host(h: &str) -> bool {
+pub fn is_discord_host(h: &str) -> bool {
     matches!(
         h,
         "discord.com" | "ptb.discord.com" | "canary.discord.com" | "discordapp.com"
     )
 }
 
-/// True when `s` is 15–20 ASCII digits that fit in a u64.
+/// 15–20 ASCII digits that fit in a u64, without a leading zero (one id, one spelling).
 fn is_snowflake(s: &str) -> bool {
-    if s.len() < 15 || s.len() > 20 {
+    if s.len() < 15 || s.len() > 20 || s.starts_with('0') {
         return false;
     }
     if !s.bytes().all(|b| b.is_ascii_digit()) {
@@ -185,147 +187,49 @@ pub fn assign_ts(sorted_ids: &[u64]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::slack_threads::link::LinkError::*;
 
-    // --- parse_discord_link ---
-
-    #[test]
-    fn valid_channel_link() {
-        let d = parse_discord_link(
-            "https://discord.com/channels/123456789012345/987654321098765",
-        )
-        .unwrap();
-        assert_eq!(d.guild_id, "123456789012345");
-        assert_eq!(d.channel_id, "987654321098765");
-        assert!(d.message_id.is_none());
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Vector {
+        input: String,
+        error: Option<String>,
+        guild_id: Option<String>,
+        channel_id: Option<String>,
+        message_id: Option<String>,
+        ts: Option<String>,
+        url: Option<String>,
     }
 
     #[test]
-    fn valid_message_link() {
-        let d = parse_discord_link(
-            "https://discord.com/channels/123456789012345/987654321098765/111111111111111",
-        )
-        .unwrap();
-        assert_eq!(d.message_id.as_deref(), Some("111111111111111"));
-    }
-
-    #[test]
-    fn alternate_hosts() {
-        for host in [
-            "ptb.discord.com",
-            "canary.discord.com",
-            "discordapp.com",
-        ] {
-            let url = format!("https://{}/channels/123456789012345/987654321098765", host);
-            assert!(parse_discord_link(&url).is_ok(), "host: {host}");
+    fn shared_vectors() {
+        let vectors: Vec<Vector> = serde_json::from_str(include_str!("link_vectors.json")).unwrap();
+        assert!(vectors.len() > 35);
+        for v in vectors {
+            match parse_discord_link(&v.input) {
+                Err(e) => assert_eq!(Some(e.code()), v.error.as_deref(), "{}", v.input),
+                Ok(d) => {
+                    assert_eq!(v.error, None, "{}", v.input);
+                    let link = d.to_thread_link();
+                    assert_eq!(link.host, "discord.com");
+                    assert_eq!(Some(&link.channel_id), v.channel_id.as_ref());
+                    assert_eq!(Some(&link.message_ts), v.ts.as_ref(), "{}", v.input);
+                    assert_eq!(link.thread_ts, link.message_ts);
+                    assert_eq!(Some(&link.canonical_url), v.url.as_ref());
+                    assert_eq!(Some(d.guild_id), v.guild_id);
+                    assert_eq!(Some(d.channel_id), v.channel_id);
+                    assert_eq!(d.message_id, v.message_id);
+                }
+            }
         }
-    }
-
-    #[test]
-    fn accepts_http_and_angle_brackets() {
-        let d = parse_discord_link(
-            "<http://discord.com/channels/123456789012345/987654321098765/>",
-        )
-        .unwrap();
-        assert_eq!(d.channel_id, "987654321098765");
-    }
-
-    #[test]
-    fn strips_query_and_fragment() {
-        let d = parse_discord_link(
-            "https://discord.com/channels/123456789012345/987654321098765?foo=1#x",
-        )
-        .unwrap();
-        assert!(d.message_id.is_none());
-    }
-
-    #[test]
-    fn dm_link() {
-        assert_eq!(
-            parse_discord_link(
-                "https://discord.com/channels/@me/987654321098765"
-            ),
-            Err(DmUnsupported)
-        );
-    }
-
-    #[test]
-    fn rejects_bad_links() {
-        for bad in [
-            // Fake host
-            "https://discord.com.evil.com/channels/123456789012345/987654321098765",
-            // Port
-            "https://discord.com:443/channels/123456789012345/987654321098765",
-            // Userinfo
-            "https://user@discord.com/channels/123456789012345/987654321098765",
-            // Wrong path
-            "https://discord.com/api/channels/123456789012345",
-            // Too short snowflakes (< 15 digits)
-            "https://discord.com/channels/12345/987654321098765",
-            // Too long snowflake (> 20 digits)
-            "https://discord.com/channels/123456789012345678901/987654321098765",
-            // Snowflake overflows u64
-            "https://discord.com/channels/99999999999999999999/987654321098765",
-            // Extra path segment
-            "https://discord.com/channels/123456789012345/987654321098765/111/extra",
-            // Wrong scheme
-            "ftp://discord.com/channels/123456789012345/987654321098765",
-            // Plain text
-            "not a url",
-        ] {
-            assert_eq!(
-                parse_discord_link(bad),
-                Err(InvalidLink),
-                "should reject: {bad}"
-            );
-        }
-    }
-
-    // --- to_thread_link ---
-
-    #[test]
-    fn to_thread_link_no_message() {
-        let d = DiscordLink {
-            guild_id: "111111111111111".into(),
-            channel_id: "222222222222222".into(),
-            message_id: None,
-        };
-        let tl = d.to_thread_link();
-        assert_eq!(tl.host, "discord.com");
-        assert_eq!(tl.channel_id, "222222222222222");
-        assert_eq!(tl.message_ts, tl.thread_ts);
-        assert_eq!(tl.canonical_url, "https://discord.com/channels/111111111111111/222222222222222");
-    }
-
-    #[test]
-    fn to_thread_link_with_message() {
-        let d = DiscordLink {
-            guild_id: "111111111111111".into(),
-            channel_id: "222222222222222".into(),
-            message_id: Some("333333333333333".into()),
-        };
-        let tl = d.to_thread_link();
-        // ts uses the message id
-        assert_eq!(tl.message_ts, snowflake_ts(333333333333333u64));
-        assert_eq!(
-            tl.canonical_url,
-            "https://discord.com/channels/111111111111111/222222222222222/333333333333333"
-        );
     }
 
     // --- snowflake_ts ---
 
     #[test]
-    fn snowflake_ts_format() {
-        // Known snowflake: 175928847299117063 → ms offset = 41944274375
-        // ms = 41944274375 + 1420070400000 = 1462014674375
-        // secs = 1462014674, micros = 375000
-        let ts = snowflake_ts(175_928_847_299_117_063);
-        assert_eq!(&ts[10..11], ".");
-        assert_eq!(ts.len(), 17);
-        let (s, m) = ts.split_once('.').unwrap();
-        assert_eq!(s.len(), 10);
-        assert_eq!(m.len(), 6);
+    fn snowflake_ts_known_value() {
+        // The example of the Discord API docs: 2016-04-30 11:18:25.796 UTC.
+        assert_eq!(snowflake_ts(175_928_847_299_117_063), "1462015105.796000");
+        assert_eq!(snowflake_ts(u64::MAX).len(), 17);
     }
 
     #[test]
@@ -349,25 +253,18 @@ mod tests {
 
     #[test]
     fn assign_ts_micro_overflow() {
-        // Build IDs that all map to the same ms. Overflow micro into next second.
-        let base: u64 = 175_928_847_299_117_063;
-        let count = 1_001usize; // force a micro-overflow to next second
-        let ids: Vec<u64> = (0..count).map(|_| base).collect();
+        // Millisecond 999 leaves 1000 slots before the next second.
+        let mut ids = vec![999 << 22; 1_001];
+        // Already passed by the carried value, so it is bumped as well.
+        ids.push(1_000 << 22);
+        ids.push(1_001 << 22);
         let ts = assign_ts(&ids);
-        assert_eq!(ts.len(), count);
-        // All are strictly increasing
-        for w in ts.windows(2) {
-            assert!(w[1] > w[0]);
-        }
-        // The 1001st entry is in a different second from the first
-        // (since 1000 micros per millisecond and micro starts at 375000,
-        //  it will roll over after 625000 increments, but here we just check
-        //  that the sequence is valid and monotone)
-        for w in ts.windows(2) {
-            let a: f64 = w[0].parse().unwrap();
-            let b: f64 = w[1].parse().unwrap();
-            assert!(b > a);
-        }
+        assert_eq!(ts[0], "1420070400.999000");
+        assert_eq!(ts[999], "1420070400.999999");
+        assert_eq!(ts[1_000], "1420070401.000000");
+        assert_eq!(ts[1_001], "1420070401.000001");
+        assert_eq!(ts[1_002], "1420070401.001000");
+        assert!(ts.windows(2).all(|w| w[0] < w[1]));
     }
 
     #[test]

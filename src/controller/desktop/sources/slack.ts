@@ -63,6 +63,7 @@ export function mapThreadSummary(w: SlackThreadSummaryInfo): SlackThreadSummary 
     channelId: null,
     threadUrl: w.thread_url,
     threadTs: null,
+    provider: w.provider,
     fetchStatus: toStatus(w.fetch_status),
     fetchErrorCode: w.fetch_error_code ?? null,
     fetchError: w.fetch_error ?? null,

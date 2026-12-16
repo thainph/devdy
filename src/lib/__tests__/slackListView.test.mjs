@@ -8,7 +8,10 @@ import {
   defaultSlackListView,
   isSlackFiltering,
   matchesSlackView,
+  nextSlackSources,
   parseSlackSort,
+  revealSlackThread,
+  settleSlackSource,
   slackActivityCounts,
   slackFilterSummary,
   slackViewDiffersFromDefault,
@@ -37,7 +40,7 @@ const THREADS = [
 ]
 
 test('defaults: no filter, latest activity first', () => {
-  assert.deepEqual(defaultSlackListView(), { activity: '', project: '', sort: 'recent' })
+  assert.deepEqual(defaultSlackListView(), { activity: '', project: '', sort: 'recent', source: '' })
   assert.equal(slackViewDiffersFromDefault(defaultSlackListView()), false)
 })
 
@@ -54,10 +57,11 @@ test('filtering vs. differs from defaults', () => {
   assert.equal(isSlackFiltering({ ...v, project: 'p1' }), true)
   assert.equal(isSlackFiltering({ ...v, sort: 'title' }), false)
   assert.equal(slackViewDiffersFromDefault({ ...v, sort: 'title' }), true)
-  assert.deepEqual(clearSlackFilters({ activity: 'unread', project: 'p1', sort: 'title' }), {
+  assert.deepEqual(clearSlackFilters({ activity: 'unread', project: 'p1', sort: 'title', source: 'slack' }), {
     activity: '',
     project: '',
     sort: 'title',
+    source: '',
   })
 })
 
@@ -95,4 +99,39 @@ test('slackFilterSummary: activity then project', () => {
   const labels = { activity: (a) => `A:${a}`, project: (p) => `P:${p}` }
   assert.deepEqual(slackFilterSummary(defaultSlackListView(), labels), [])
   assert.deepEqual(slackFilterSummary({ activity: 'unread', project: 'p1', sort: 'title' }, labels), ['A:unread', 'P:p1'])
+})
+
+const DC = { provider: 'discord' }
+const MIXED = [
+  th('s1', 'p1', { newCount: 1 }),
+  th('d1', 'p1', { ...DC, newCount: 1 }),
+  th('d2', 'p2', DC),
+]
+
+test('source filter: rows and activity counts', () => {
+  const v = { ...defaultSlackListView(), source: 'discord' }
+  assert.deepEqual(MIXED.filter((x) => matchesSlackView(x, v, NOW)).map((x) => x.id), ['d1', 'd2'])
+  assert.deepEqual(slackActivityCounts(MIXED, v, NOW), { '': 2, unread: 1, recent: 0 })
+  assert.deepEqual(slackActivityCounts(MIXED, { ...v, source: 'slack' }, NOW), { '': 1, unread: 1, recent: 0 })
+})
+
+test('nextSlackSources: a search never drops a source, the whole list does', () => {
+  assert.deepEqual(nextSlackSources([], MIXED, true), ['slack', 'discord'])
+  assert.deepEqual(nextSlackSources(['slack', 'discord'], [MIXED[0]], false), ['slack', 'discord'])
+  assert.deepEqual(nextSlackSources(['slack'], [MIXED[1]], false), ['slack', 'discord'])
+  assert.deepEqual(nextSlackSources(['slack', 'discord'], [MIXED[0]], true), ['slack'])
+  assert.deepEqual(nextSlackSources(['slack'], [], true), [])
+})
+
+test('settleSlackSource: one source left → back to All', () => {
+  const v = { ...defaultSlackListView(), source: 'discord', activity: 'unread' }
+  assert.equal(settleSlackSource(v, ['slack', 'discord']), v)
+  assert.deepEqual(settleSlackSource(v, ['discord']), { ...v, source: '' })
+})
+
+test('revealSlackThread drops only the filters hiding the thread', () => {
+  const v = { ...defaultSlackListView(), source: 'slack', project: 'p1', activity: 'unread', sort: 'title' }
+  assert.equal(revealSlackThread(v, MIXED[0]), v)
+  assert.deepEqual(revealSlackThread(v, MIXED[1]), { ...v, source: '' })
+  assert.deepEqual(revealSlackThread(v, MIXED[2]), { ...v, source: '', project: '' })
 })

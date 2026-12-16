@@ -29,6 +29,21 @@ for (const [file, props] of [
   })
 }
 
+// The web does not pass these: absent must mean the Slack-only behaviour.
+for (const [file, props] of [
+  ['src/components/slack/SlackAddDialogView.vue', ['acceptDiscord', 'canOpenDiscordSettings']],
+  ['src/components/slack/SlackSidebar.vue', ['acceptDiscord', 'hasMultipleSources']],
+  ['src/components/slack/SlackThreadPane.vue', ['canOpenDiscordSettings']],
+  ['src/components/slack/SlackThreadBanner.vue', ['canOpenDiscordSettings']],
+]) {
+  test(`${file}: Discord flags default to false`, () => {
+    const code = runtimeProps(file)
+    for (const name of props) {
+      assert.match(code, new RegExp(`${name}: \\{ type: Boolean, required: false, default: false \\}`), name)
+    }
+  })
+}
+
 test('ProcessEntryRow shows force-kill from the prop itself (not `!== false`)', () => {
   const src = readFileSync(ROOT + 'src/components/processes/ProcessEntryRow.vue', 'utf8')
   assert.match(src, /v-if="canForce"/)

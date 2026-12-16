@@ -1,12 +1,12 @@
-// Dead code allowed until the integration step wires up the callers.
-#![allow(dead_code)]
-
 //! Which service a saved thread comes from, derived from its URL.
+
+// Nothing calls this yet; the integration step removes the allow.
+#![allow(dead_code)]
 
 use serde::{Deserialize, Serialize};
 
-use crate::slack_threads::discord::link::{DiscordLink, parse_discord_link};
-use crate::slack_threads::link::{LinkError, ThreadLink, parse_thread_link};
+use crate::slack_threads::discord::link::{is_discord_host, parse_discord_link, DiscordLink};
+use crate::slack_threads::link::{parse_thread_link, LinkError, ThreadLink};
 
 /// Source platform of a saved thread (inferred from `thread_url`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -23,21 +23,11 @@ impl Provider {
     /// Also handles links already stored by the fetch layer (e.g.
     /// `https://discord.com/channels/…`).
     pub fn from_url(url: Option<&str>) -> Provider {
-        let Some(url) = url else {
-            return Provider::Slack;
-        };
-        // Strip scheme.
-        let after_scheme = url.find("://").map(|i| &url[i + 3..]).unwrap_or(url);
-        // Host is everything up to the first `/`, `?`, `#`, or `:`.
-        let host = after_scheme
-            .split(['/', '?', '#', ':'])
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if matches!(
-            host.as_str(),
-            "discord.com" | "ptb.discord.com" | "canary.discord.com" | "discordapp.com"
-        ) {
+        let authority = url
+            .and_then(|u| u.trim().split_once("://"))
+            .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+            .unwrap_or("");
+        if is_discord_host(&authority.to_ascii_lowercase()) {
             Provider::Discord
         } else {
             Provider::Slack
@@ -97,11 +87,7 @@ mod tests {
             "https://canary.discord.com/channels/111/222",
             "https://discordapp.com/channels/111/222",
         ] {
-            assert_eq!(
-                Provider::from_url(Some(url)),
-                Provider::Discord,
-                "{url}"
-            );
+            assert_eq!(Provider::from_url(Some(url)), Provider::Discord, "{url}");
         }
     }
 
@@ -121,24 +107,23 @@ mod tests {
             Provider::from_url(Some("https://discord.com.evil.com/channels/111/222")),
             Provider::Slack
         );
+        assert_eq!(
+            Provider::from_url(Some("https://discord.com:x@evil.com/channels/111/222")),
+            Provider::Slack
+        );
     }
 
     #[test]
     fn parse_link_slack_first() {
-        let r = parse_link(
-            "https://malme.slack.com/archives/C0B83GHDTFG/p1789877283026359",
-        )
-        .unwrap();
+        let r =
+            parse_link("https://malme.slack.com/archives/C0B83GHDTFG/p1789877283026359").unwrap();
         assert_eq!(r.provider, Provider::Slack);
         assert!(r.discord.is_none());
     }
 
     #[test]
     fn parse_link_discord() {
-        let r = parse_link(
-            "https://discord.com/channels/123456789012345/987654321098765",
-        )
-        .unwrap();
+        let r = parse_link("https://discord.com/channels/123456789012345/987654321098765").unwrap();
         assert_eq!(r.provider, Provider::Discord);
         assert!(r.discord.is_some());
         assert_eq!(r.link.host, "discord.com");
@@ -147,9 +132,7 @@ mod tests {
     #[test]
     fn parse_link_slack_dm_is_dm_error() {
         assert_eq!(
-            parse_link(
-                "https://malme.slack.com/archives/D0B83GHDTFG/p1789877283026359"
-            ),
+            parse_link("https://malme.slack.com/archives/D0B83GHDTFG/p1789877283026359"),
             Err(LinkError::DmUnsupported)
         );
     }

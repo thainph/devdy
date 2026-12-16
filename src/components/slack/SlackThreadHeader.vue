@@ -26,6 +26,7 @@ import LinkedSessionsMenu from '@/components/sessions/LinkedSessionsMenu.vue'
 import DetailActionsMenu from '@/components/sessions/DetailActionsMenu.vue'
 import type { SessionLink } from '@/lib/sessionLinks'
 import type { ProjectOption } from '@/lib/projectOptions'
+import { providerOf } from '@/lib/providerOf'
 
 const props = withDefaults(defineProps<{
   thread: SlackThreadSummary
@@ -67,17 +68,18 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 const busy = computed(() => props.refreshing || isBusy(props.thread.fetchStatus))
+const isDiscord = computed(() => providerOf(props.thread) === 'discord')
 
 const meta = computed(() => {
   const th = props.thread
   const channel = th.channel ? `#${th.channel}` : th.channelId ? `#${th.channelId}` : ''
-  return [channel, th.workspace ?? th.workspaceDomain ?? ''].filter(Boolean).join(' · ')
+  return [isDiscord.value ? 'Discord' : '', channel, th.workspace ?? th.workspaceDomain ?? ''].filter(Boolean).join(' · ')
 })
 
 const metaTitle = computed(() =>
   props.thread.fetchedAt
     ? t('slackThread.header.fetchedAt', { date: formatFullDate(props.thread.fetchedAt) })
-    : t('slackThread.header.notFetched'),
+    : t(isDiscord.value ? 'slackThread.header.notFetchedDiscord' : 'slackThread.header.notFetched'),
 )
 </script>
 
@@ -171,8 +173,8 @@ const metaTitle = computed(() =>
           variant="outline"
           size="icon"
           class="shrink-0"
-          :title="t('slackThread.header.openInSlack')"
-          :aria-label="t('slackThread.header.openInSlack')"
+          :title="isDiscord ? t('slackThread.header.openInDiscord') : t('slackThread.header.openInSlack')"
+          :aria-label="isDiscord ? t('slackThread.header.openInDiscord') : t('slackThread.header.openInSlack')"
           @click="emit('openInSlack')"
         >
           <ExternalLink class="h-3.5 w-3.5" :stroke-width="1.75" />

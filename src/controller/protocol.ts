@@ -17,6 +17,7 @@ import type { AiSuggestion, EstimateSource, FocusSettings, TodoPriority, TodoSta
 import { parseFocusSettings } from '../lib/remoteFocus.ts'
 import { parseProjectLinks, type ProjectLinksWire } from '../lib/remoteDesktop/projectLinks.ts'
 import type { HistoryRun } from '../lib/runHistory.ts'
+import { providerOf, type ThreadProvider } from '../lib/providerOf.ts'
 import {
   parseProjectDetected,
   parseProjectSettings,
@@ -1329,6 +1330,8 @@ export interface SlackThreadSummaryInfo {
   legacy: boolean
   /** Linked sessions whose run still exists. */
   linked_run_count: number
+  /** Host feature `discord_threads`; absent or unknown = read off `thread_url`, else Slack. */
+  provider: ThreadProvider
 }
 
 /** One sender on a thread row. */
@@ -1449,7 +1452,10 @@ export interface SlackCustomersKind {
 /** Whether a Slack token is set up (host feature `slack_parity`). */
 export interface SlackTokenStatusKind {
   kind: 'slack_token_status'
+  /** Slack only. */
   state: 'ok' | 'none' | 'multiple'
+  /** A Discord bot token is set up (host feature `discord_threads`); null = not said. */
+  discord_token: boolean | null
 }
 
 /** A reply draft in English, answering `slack_reply_translate`. */
@@ -2320,7 +2326,11 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
         : null
     case 'slack_token_status':
       return o.state === 'ok' || o.state === 'none' || o.state === 'multiple'
-        ? { kind: 'slack_token_status', state: o.state }
+        ? {
+            kind: 'slack_token_status',
+            state: o.state,
+            discord_token: typeof o.discord_token === 'boolean' ? o.discord_token : null,
+          }
         : null
     case 'slack_reply_translation':
       return typeof o.client_msg_id === 'string'
@@ -2628,6 +2638,10 @@ function toSlackThreadSummary(v: unknown): SlackThreadSummaryInfo | null {
     warnings: (Array.isArray(o.warnings) ? o.warnings : []).filter((w): w is string => typeof w === 'string'),
     legacy: o.legacy === true,
     linked_run_count: num(o.linked_run_count),
+    provider: providerOf({
+      provider: o.provider === 'slack' || o.provider === 'discord' ? o.provider : undefined,
+      threadUrl: optStr(o.thread_url),
+    }),
   }
 }
 
@@ -3445,6 +3459,9 @@ export const FEATURE_SLACK_PARITY = 'slack_parity'
 /** Host only: `slack_file_get` (a downloaded Slack image, size-limited). */
 export const FEATURE_SLACK_FILES = 'slack_files'
 
+/** Host only: the Slack thread actions also take Discord threads (read-only). */
+export const FEATURE_DISCORD_THREADS = 'discord_threads'
+
 /** Client flag: push the Slack list / open thread / job progress live. */
 export const FEATURE_SLACK_LIVE = 'slack_live'
 
@@ -3541,6 +3558,7 @@ export type HostFeature =
   | 'inbox_settings'
   | 'slack_parity'
   | 'slack_files'
+  | 'discord_threads'
   | 'items_v2'
   | 'focus_ai'
   | 'run_menu'
