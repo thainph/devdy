@@ -31,7 +31,7 @@ for (const [file, props] of [
 
 // The web does not pass these: absent must mean the Slack-only behaviour.
 for (const [file, props] of [
-  ['src/components/slack/SlackAddDialogView.vue', ['acceptDiscord']],
+  ['src/components/slack/SlackAddDialogView.vue', ['acceptDiscord', 'canOpenDiscordSettings']],
   ['src/components/slack/SlackSidebar.vue', ['acceptDiscord', 'hasMultipleSources']],
   ['src/components/slack/SlackThreadPane.vue', ['canOpenDiscordSettings']],
   ['src/components/slack/SlackThreadBanner.vue', ['canOpenDiscordSettings']],

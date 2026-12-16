@@ -5,7 +5,8 @@
  * in the composer's one-button style (Return is a newline on a touch
  * keyboard), and the thread actions of the desktop window behind ⋯ — start a
  * session from the thread, rename (Devdy only), copy the ID, open in Slack,
- * assign a project, translate again.
+ * assign a project, translate again. A Discord thread is read-only: a line
+ * saying so takes the reply box's place.
  */
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -59,13 +60,23 @@ const emit = defineEmits<{
   'open-run': [runId: string]
 }>()
 
-const { t, locale } = useI18n()
+const { t, te, locale } = useI18n()
 const shellStyle = useViewportShellStyle()
 
 const state = computed(() => props.slack.state)
 const detail = computed(() => state.value.detail)
 const id = computed(() => state.value.detailId)
 const busy = computed(() => !!(id.value && state.value.busy[id.value]))
+/** Known from the list before the detail arrives, so the reply box never flashes. */
+const isDiscord = computed(() => props.slack.providerOfThread(id.value) === 'discord')
+/** Why a Discord thread could not be fetched (e.g. no bot token on the desktop). */
+const discordFetchError = computed(() => {
+  const d = detail.value
+  if (!d || !isDiscord.value || d.fetch_status !== 'error') return null
+  if (d.fetch_error_code === 'rate_limited') return t('controller.slack.discord.fetchRateLimited')
+  const key = `controller.slack.discord.errors.${d.fetch_error_code ?? ''}`
+  return t(d.fetch_error_code && te(key) ? key : 'controller.slack.discord.errors.discord_error')
+})
 const notice = ref<string | null>(null)
 
 function newMsgId(): string {
@@ -87,6 +98,7 @@ const subtitle = computed(() => {
   if (!d) return ''
   const people = d.participant_count || new Set(d.messages.map((m) => m.user_id ?? m.author_name)).size
   return [
+    isDiscord.value ? 'Discord' : null,
     d.channel ? `#${d.channel.replace(/^#/, '')}` : null,
     d.workspace,
     people > 0 ? t('controller.slack.people', { count: people }) : null,
@@ -229,7 +241,7 @@ let startMsgId = newMsgId()
 const startBusy = computed(() => !!(id.value && state.value.busy[`start:${id.value}`]))
 function openStart(): void {
   startProject.value = detail.value?.project_id ?? props.scopeProjectId ?? props.recentProjects[0] ?? null
-  startPrompt.value = t('controller.slack.start.defaultPrompt')
+  startPrompt.value = t(isDiscord.value ? 'controller.slack.discord.defaultPrompt' : 'controller.slack.start.defaultPrompt')
   startMsgId = newMsgId()
   sheet.value = 'start'
 }
@@ -277,6 +289,9 @@ const fieldLabel = 'grid gap-1 text-xs text-muted-foreground'
     </ControllerHeader>
 
     <ControllerErrorBanner v-if="state.error" :message="state.error" @dismiss="slack.clearError()" />
+    <p v-if="discordFetchError" class="shrink-0 border-b border-border px-4 py-2 text-xs text-destructive" role="status">
+      {{ discordFetchError }}
+    </p>
 
     <div class="relative flex-1 min-h-0">
     <main ref="scrollEl" class="h-full overflow-auto pb-2">
@@ -307,6 +322,7 @@ const fieldLabel = 'grid gap-1 text-xs text-muted-foreground'
             :continued="row.continued"
             :mine="!!detail?.self_user_id && row.message.user_id === detail.self_user_id"
             :ctx="ctx"
+            :provider="isDiscord ? 'discord' : 'slack'"
           />
         </template>
       </ListState>
@@ -314,8 +330,14 @@ const fieldLabel = 'grid gap-1 text-xs text-muted-foreground'
     <GlobalToast :notice="notice" @clear="notice = null" />
     </div>
 
+    <p
+      v-if="isDiscord"
+      class="shrink-0 border-t border-border px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-center text-xs text-muted-foreground"
+    >
+      {{ t('controller.slack.discord.replyUnsupported') }}
+    </p>
     <!-- Reply: the composer's one-button field. -->
-    <div class="shrink-0 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+    <div v-else class="shrink-0 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
       <div
         class="ui-field flex items-end gap-1 rounded-2xl border border-input-border bg-background pr-0.5 transition-colors focus-within:ring-1 focus-within:ring-ring"
       >
@@ -361,7 +383,7 @@ const fieldLabel = 'grid gap-1 text-xs text-muted-foreground'
         </button>
         <button v-if="isOpenableSlackUrl(detail.thread_url)" type="button" :class="menuRow" @click="openInSlack">
           <ExternalLink class="h-5 w-5 shrink-0 text-muted-foreground" :stroke-width="2" />
-          {{ t('controller.slack.menu.openInSlack') }}
+          {{ t(isDiscord ? 'controller.slack.discord.openIn' : 'controller.slack.menu.openInSlack') }}
         </button>
         <button v-if="canAct" type="button" :class="menuRow" @click="sheet = 'project'">
           <FolderKanban class="h-5 w-5 shrink-0 text-muted-foreground" :stroke-width="2" />
@@ -390,7 +412,7 @@ const fieldLabel = 'grid gap-1 text-xs text-muted-foreground'
           autofocus
           @keydown.enter="saveRename"
         >
-        <p class="text-xs text-muted-foreground">{{ t('controller.slack.rename.hint') }}</p>
+        <p class="text-xs text-muted-foreground">{{ t(isDiscord ? 'controller.slack.discord.renameHint' : 'controller.slack.rename.hint') }}</p>
         <div class="grid grid-cols-2 gap-2 pt-1">
           <Button variant="outline" class="h-11 w-full" @click="sheet = null">{{ t('controller.slack.rename.cancel') }}</Button>
           <Button class="h-11 w-full" :disabled="!renameValue.trim() || busy" @click="saveRename">

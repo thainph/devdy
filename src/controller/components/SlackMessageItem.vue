@@ -12,6 +12,7 @@ import { FileText, Languages } from 'lucide-vue-next'
 import { renderSlackMrkdwn, type MrkdwnContext } from '@/lib/slackMrkdwn'
 import { formatClock, formatSize } from '@/lib/slackThreadUtils'
 import { isDeletedMessage, isOpenableSlackUrl } from '@/lib/remoteSlackThread'
+import type { ThreadProvider } from '@/lib/providerOf'
 import type { SlackMessageInfo } from '../protocol'
 import SlackAvatarImg from './SlackAvatarImg.vue'
 
@@ -21,6 +22,8 @@ const props = defineProps<{
   /** The sender is the user ("(you)"). */
   mine: boolean
   ctx: MrkdwnContext
+  /** Where the thread lives (wording of the file cards); absent = Slack. */
+  provider?: ThreadProvider
 }>()
 
 const { t } = useI18n()
@@ -61,6 +64,10 @@ function onBodyClick(e: MouseEvent): void {
           v-if="message.is_bot"
           class="shrink-0 rounded bg-foreground/10 px-1 text-2xs font-bold leading-4 text-muted-foreground"
         >{{ t('controller.slack.bot') }}</span>
+        <span
+          v-if="message.subtype === 'via_bot'"
+          class="shrink-0 rounded bg-foreground/10 px-1 text-2xs font-bold leading-4 text-muted-foreground"
+        >{{ t('controller.slack.discord.viaBot') }}</span>
         <small class="shrink-0 text-[11.5px] tabular-nums text-muted-foreground">{{ formatClock(message.posted_at) }}</small>
       </div>
       <p v-if="deleted" class="text-sm italic text-muted-foreground">{{ t('controller.slack.deleted') }}</p>
@@ -84,7 +91,7 @@ function onBodyClick(e: MouseEvent): void {
         type="button"
         class="mt-1.5 flex min-h-11 w-full max-w-xs cursor-pointer items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1.5 text-left text-[12.5px] disabled:cursor-default"
         :disabled="!isOpenableSlackUrl(f.permalink)"
-        :aria-label="t('controller.slack.openFile', { name: f.name })"
+        :aria-label="t(provider === 'discord' ? 'controller.slack.discord.openFile' : 'controller.slack.openFile', { name: f.name })"
         @click="openLink(f.permalink)"
       >
         <FileText class="h-4 w-4 shrink-0 text-muted-foreground" :stroke-width="2" />
