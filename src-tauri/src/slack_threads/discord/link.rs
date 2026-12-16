@@ -2,9 +2,6 @@
 //!
 //! `link_vectors.json` is shared with the frontend check of the same links.
 
-// Nothing calls this yet; the integration step removes the allow.
-#![allow(dead_code)]
-
 use crate::slack_threads::link::{LinkError, ThreadLink};
 
 /// Parsed Discord channel/thread/message link.

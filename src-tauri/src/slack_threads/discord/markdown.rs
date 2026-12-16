@@ -11,9 +11,6 @@
 //! written only where that renderer accepts it (dropped otherwise), and markers
 //! Discord shows as text get a zero-width space in front so they stay text.
 
-// Nothing calls this yet; the integration step removes the allow.
-#![allow(dead_code)]
-
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -25,8 +22,10 @@ pub struct MdNames {
     pub roles: HashMap<String, String>,
 }
 
-/// Discord markdown → Slack mrkdwn. Broken syntax stays as text.
-pub fn to_mrkdwn(content: &str, names: &MdNames) -> String {
+/// Discord markdown → Slack mrkdwn. Broken syntax stays as text. (`message_text`
+/// is what a fetch uses.)
+#[cfg(test)]
+fn to_mrkdwn(content: &str, names: &MdNames) -> String {
     let mut doc = Doc::default();
     doc.markdown(content, names);
     doc.finish()

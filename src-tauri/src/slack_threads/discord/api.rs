@@ -79,7 +79,6 @@ impl std::fmt::Display for DiscordError {
 #[derive(Debug, Clone)]
 pub struct AppInfo {
     pub app_id: String,
-    // Identity fields are consumed by the next fetch integration step.
     pub bot_user_id: String,
     pub bot_name: String,
     pub owner_id: Option<String>,
@@ -333,7 +332,6 @@ impl DiscordClient {
     pub async fn content_intent(&self) -> Result<bool, DiscordError> {
         Ok(app_flags(&self.get("applications/@me", &[]).await?)? & ((1 << 18) | (1 << 19)) != 0)
     }
-    // Read endpoints are wired by the next fetch integration step.
     pub async fn channel(&self, channel: &str) -> Result<Value, DiscordError> {
         object(
             self.get(&format!("channels/{}", id(channel)?), &[]).await?,
@@ -398,7 +396,6 @@ impl DiscordClient {
     }
 }
 
-// CDN downloads are wired by the next fetch integration step.
 pub fn cdn_allowed(cfg: &DiscordHttp, url: &str) -> bool {
     Url::parse(url).is_ok_and(|u| {
         clean_url(&u)
