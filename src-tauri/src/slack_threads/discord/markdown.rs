@@ -54,10 +54,14 @@ const ZWSP: char = '\u{200B}';
 const FAKE_TICK: char = '\u{02CB}';
 /// Discord caps names at 100 characters; keeps the output linear regardless.
 const MAX_NAME_CHARS: usize = 100;
-/// Component type of a markdown text block.
+/// Component types: a button, a markdown text block.
+const BUTTON: u64 = 2;
 const TEXT_DISPLAY: u64 = 10;
 /// Discord itself nests three levels.
 const MAX_COMPONENT_DEPTH: usize = 8;
+/// Longest `（…）` / `"…"` kept in a bare URL. An unclosed one is given back and
+/// read again, so this also bounds the work.
+const MAX_URL_GROUP: usize = 200;
 const NONE: usize = usize::MAX;
 
 // ── Characters ───────────────────────────────────────────────────────────────
@@ -183,9 +187,10 @@ fn host_of(url: &str) -> String {
     host.split(':').next().unwrap_or("").to_lowercase()
 }
 
-/// True when `label` contains something that reads as an address on another
-/// host than `host`. Errs on the side of true: the real URL is then shown.
-fn misleads(label: &str, host: &str) -> bool {
+/// True when `label` contains a URL other than `url`, or something that reads
+/// as an address on another host. Errs on the side of true: the real URL is
+/// then shown.
+fn misleads(label: &str, url: &str) -> bool {
     let mut foreign_slash = false;
     let plain: String = label
         .chars()
@@ -198,7 +203,11 @@ fn misleads(label: &str, host: &str) -> bool {
             }
             '\\' | '＼' | '∖' | '⧵' | '﹨' => '/',
             '：' | '꞉' | '∶' | '︰' | '﹕' | 'ː' | '˸' | '։' | '׃' => ':',
-            '．' | '․' | '﹒' | '·' | '‧' | '∙' | '⋅' => '.',
+            '．' | '․' | '﹒' | '·' | '‧' | '∙' | '⋅' | '•' | 'ꓸ' | '܁' | '܂' | '꘎' => {
+                '.'
+            }
+            // Usual in running text too: a domain dot only before ASCII.
+            '｡' | '︒' | '・' | '･' | '۔' | '٠' | '۰' => '。',
             '！'..='～' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
             c => c,
         })
@@ -207,53 +216,49 @@ fn misleads(label: &str, host: &str) -> bool {
     if foreign_slash {
         return true;
     }
+    if plain.contains("http:") || plain.contains("https:") {
+        return label.trim_end_matches('/') != url.trim_end_matches('/');
+    }
+    let host = host_of(url);
+    let punctuation = |c: char| c.is_ascii_punctuation();
     plain
         .split(|c: char| is_space(c) || "()[]{}<>\"'“”‘’「」『』（）,;、，|¦".contains(c))
         .any(|word| {
-            let scheme = word.contains("http:") || word.contains("https:") || word.contains(":/");
-            let pieces = || word.split(['/', '?', '#', '=', '&', ':', '@']);
-            if !scheme && !pieces().any(looks_like_host) {
+            let word = word.trim_matches(punctuation);
+            if !word
+                .split(|c: char| punctuation(c) && !".-_".contains(c))
+                .any(looks_like_host)
+            {
                 return false;
             }
-            let rest = ["https:", "http:"]
-                .iter()
-                .find_map(|s| word.strip_prefix(s))
-                .unwrap_or(word)
-                .trim_start_matches('/');
-            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-            let shown = authority
-                .split(':')
-                .next()
-                .unwrap_or("")
-                .trim_end_matches('.');
+            let authority = word.split(['/', '?', '#']).next().unwrap_or("");
+            let shown = authority.split(':').next().unwrap_or("");
+            let shown = shown.trim_matches(punctuation);
             let bare = |h: &str| h.strip_prefix("www.").unwrap_or(h).to_string();
-            authority.contains('@') || bare(shown) != bare(host)
+            authority.contains('@') || bare(shown) != bare(&host)
         })
 }
 
 /// `www.…`, an IPv4 address, or labels ending in something like a TLD.
 fn looks_like_host(word: &str) -> bool {
-    // An ideographic full stop usually ends a sentence; before ASCII it can
-    // also be a domain dot.
-    let word = word.replace(['。', '｡'], "\u{3002}");
-    let word = word.trim_end_matches(['.', '\u{3002}', '!']);
-    if word.starts_with("www.") || word.starts_with("www\u{3002}") {
+    let word = word.trim_matches(|c: char| c.is_ascii_punctuation() || c == '。');
+    if word.starts_with("www.") || word.starts_with("www。") {
         return true;
     }
-    let Some((at, dot)) = word.char_indices().rfind(|(_, c)| ".\u{3002}".contains(*c)) else {
+    let Some((at, dot)) = word.char_indices().rfind(|(_, c)| ".。".contains(*c)) else {
         return false;
     };
     let (head, tld) = (&word[..at], &word[at + dot.len_utf8()..]);
-    if !head.ends_with(|c: char| !".\u{3002}".contains(c)) {
+    if !head.ends_with(|c: char| !".。".contains(c)) {
         return false;
     }
-    let ascii_only = dot == '\u{3002}';
+    let ascii_only = dot == '。';
     let is_tld = tld.starts_with("xn--")
         || tld.chars().count() >= 2
             && tld
                 .chars()
                 .all(|c| c.is_ascii_alphabetic() || !ascii_only && !c.is_ascii());
-    let parts: Vec<&str> = word.split(['.', '\u{3002}']).collect();
+    let parts: Vec<&str> = word.split(['.', '。']).collect();
     let is_ipv4 = parts.len() == 4 && parts.iter().all(|p| p.parse::<u8>().is_ok());
     is_tld || is_ipv4
 }
@@ -359,7 +364,7 @@ impl Doc {
         let label = label.trim();
         if label.is_empty() || label == url {
             self.atoms.push(Atom::Token(format!("<{target}>")));
-        } else if misleads(label, &host_of(&url)) {
+        } else if misleads(label, &url) {
             self.text(label);
             self.text(" (");
             self.atoms.push(Atom::Token(format!("<{target}>")));
@@ -424,7 +429,7 @@ impl Doc {
         }
     }
 
-    /// Text displays of a components message, in containers and sections too.
+    /// Text displays and link buttons, in containers and sections too.
     fn components(&mut self, components: &[Value], names: &MdNames, depth: usize) {
         for c in components {
             let content = field(c, "content");
@@ -432,8 +437,17 @@ impl Doc {
                 self.new_line();
                 self.markdown(content, names);
             }
+            let url = field(c, "url");
+            if c["type"] == BUTTON && !url.is_empty() {
+                self.new_line();
+                let label = field(c, "label");
+                if !self.link(url, label) {
+                    self.text(label);
+                }
+            }
             if depth < MAX_COMPONENT_DEPTH {
                 self.components(items(&c["components"]), names, depth + 1);
+                self.components(std::slice::from_ref(&c["accessory"]), names, depth + 1);
             }
         }
     }
@@ -821,6 +835,8 @@ struct Tables {
     fence: Vec<usize>,
     /// First whitespace at or after each position (or the end).
     space: Vec<usize>,
+    /// First character other than ` ` at or after each position (or the end).
+    after_blanks: Vec<usize>,
     /// First `")` / `')` at or after each position, on the same line.
     double_quote: Vec<usize>,
     single_quote: Vec<usize>,
@@ -836,6 +852,7 @@ impl Tables {
             tick: vec![NONE; n],
             fence: vec![NONE; n + 2],
             space: vec![n; n + 1],
+            after_blanks: vec![n; n + 1],
             double_quote: vec![NONE; n + 1],
             single_quote: vec![NONE; n + 1],
         };
@@ -886,6 +903,11 @@ impl Tables {
         }
         for i in (0..n).rev() {
             t.space[i] = if is_space(c[i]) { i } else { t.space[i + 1] };
+            t.after_blanks[i] = if c[i] == ' ' {
+                t.after_blanks[i + 1]
+            } else {
+                i
+            };
             let before_paren = c.get(i + 1) == Some(&')');
             for (table, quote) in [(&mut t.double_quote, '"'), (&mut t.single_quote, '\'')] {
                 table[i] = match c[i] {
@@ -1245,16 +1267,14 @@ impl<'a> Parser<'a> {
     }
 
     /// End of `)` or ` "title")` at `i`.
-    fn after_target(&self, mut i: usize) -> Option<usize> {
+    fn after_target(&self, i: usize) -> Option<usize> {
         if self.get(i) == Some(')') {
             return Some(i + 1);
         }
         if !self.get(i).is_some_and(|c| c == ' ') {
             return None;
         }
-        while self.get(i) == Some(' ') {
-            i += 1;
-        }
+        let i = self.t.after_blanks[i];
         let ends = match self.get(i)? {
             '"' => &self.t.double_quote,
             '\'' => &self.t.single_quote,
@@ -1271,36 +1291,87 @@ impl<'a> Parser<'a> {
         if i > 0 && self.c[i - 1].is_ascii_alphanumeric() {
             return self.literal(i, 1);
         }
-        let first = i + scheme;
-        let mut end = first;
-        let (mut round, mut square) = (0isize, 0isize);
-        while let Some(c) = self.get(end) {
-            // CJK punctuation ends a URL in running text.
-            if is_unsafe_in_url(c)
-                || "、。，．！？：；「」『』（）【】《》〈〉“”…".contains(c)
-                || self.closes_open(end)
-            {
+        let url = self.scan_url(i, i + scheme);
+        let end = url.last().map_or(i + scheme, |c| c.1);
+        let mut text: String = self.c[i..i + scheme].iter().collect();
+        text.extend(url.iter().map(|c| c.0));
+        if self.label || !self.doc.link(&text, "") {
+            self.doc.text(&text);
+        }
+        end
+    }
+
+    /// Characters of a bare URL after its scheme, each with the position behind
+    /// it in the source (escapes are resolved).
+    fn scan_url(&self, start: usize, first: usize) -> Vec<(char, usize)> {
+        let quoted = start > 0 && self.c[start - 1] == '"';
+        let mut url: Vec<(char, usize)> = Vec::new();
+        let mut in_path = false;
+        // Unclosed `（` / `"`: the URL ends in front of them.
+        let (mut wide, mut wide_at, mut quote_at) = (0usize, 0, None);
+        let mut at = first;
+        while let Some(mut c) = self.get(at) {
+            let open = if wide > 0 { Some(wide_at) } else { quote_at };
+            if open.is_some_and(|o| url.len() - o > MAX_URL_GROUP) {
                 break;
             }
-            round += bracket_step(c, '(', ')');
-            square += bracket_step(c, '[', ']');
-            end += 1;
+            let mut next = at + 1;
+            if c == '\\' {
+                match self.get(next).filter(char::is_ascii_punctuation) {
+                    Some(x) => (c, next) = (x, next + 1),
+                    None => break,
+                }
+            } else if self.closes_open(at) {
+                break;
+            }
+            let joins = |x: Option<char>| x.is_some_and(|x| !x.is_ascii());
+            match c {
+                '"' if in_path && !quoted => {
+                    quote_at = if quote_at.is_none() {
+                        Some(url.len())
+                    } else {
+                        None
+                    };
+                }
+                // Part of an emoji or of a word, not hiding anything.
+                '\u{200C}' | '\u{200D}'
+                    if in_path && joins(url.last().map(|u| u.0)) && joins(self.get(next)) => {}
+                '（' if in_path => {
+                    if wide == 0 {
+                        wide_at = url.len();
+                    }
+                    wide += 1;
+                }
+                '）' if wide > 0 => wide -= 1,
+                c if is_unsafe_in_url(c) => break,
+                // CJK punctuation ends a URL in running text.
+                c if wide == 0 && "、。，．！？：；「」『』（）【】《》〈〉“”…".contains(c) => {
+                    break
+                }
+                _ => {}
+            }
+            in_path |= "/?#".contains(c);
+            url.push((c, next));
+            at = next;
         }
+        if wide > 0 {
+            url.truncate(wide_at);
+        }
+        url.truncate(quote_at.unwrap_or(usize::MAX));
         // Trailing punctuation and unbalanced brackets belong to the sentence.
-        while end > first {
-            match self.c[end - 1] {
+        let balance =
+            |open, close| -> isize { url.iter().map(|u| bracket_step(u.0, open, close)).sum() };
+        let (mut round, mut square) = (balance('(', ')'), balance('[', ']'));
+        while let Some((c, _)) = url.last() {
+            match c {
                 ')' if round < 0 => round += 1,
                 ']' if square < 0 => square += 1,
                 '.' | ',' | ':' | ';' | '!' | '?' | '\'' | '’' => {}
                 _ => break,
             }
-            end -= 1;
+            url.pop();
         }
-        let url: String = self.c[i..end].iter().collect();
-        if !self.label && self.doc.link(&url, "") {
-            return end;
-        }
-        self.literal(i, end - i)
+        url
     }
 
     /// A delimiter at `i` ends formatting that was opened before this URL.
@@ -1624,6 +1695,18 @@ mod tests {
             ] })),
             "*T*\n&lt;!channel&gt; *b*"
         );
+        assert_eq!(
+            text(json!({ "content": "a", "components": [
+                { "type": 1, "components": [
+                    { "type": 2, "label": "Open", "url": "https://x.test/a" },
+                    { "type": 2, "label": "bank.com", "url": "https://evil.test" },
+                    { "type": 2, "label": "Run", "custom_id": "1" }
+                ] },
+                { "type": 9, "components": [display("t")],
+                  "accessory": { "type": 2, "label": "<b>", "url": "discord://x" } }
+            ] })),
+            "a\n<https://x.test/a|Open>\nbank.com (<https://evil.test>)\nt\n&lt;b&gt;"
+        );
         let only_media = json!([{ "type": 12, "items": [] }]);
         assert_eq!(text(json!({ "components": only_media })), "[embed]");
         assert_eq!(
@@ -1659,6 +1742,7 @@ mod tests {
             ("[a](", ")"),
             ("[", "](https://x.test)"),
             ("[ ](https://x/", ")"),
+            ("[a](", " "),
         ] {
             let input = open.repeat(10_000) + &close.repeat(10_000);
             let started = Instant::now();
@@ -1701,6 +1785,9 @@ mod tests {
             "[ ](https://x/",
             "[a](<https://x.",
             "https://|",
+            "https://x.test/（",
+            "https://x.test/\"",
+            "https://x.test/\"a\" （",
             "https://x.test/a ",
             "<@1>",
             "é*",
