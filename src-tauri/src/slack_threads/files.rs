@@ -1,13 +1,14 @@
-//! Slack file downloads (bearer token, Slack hosts only) and the shared,
+//! Thread file downloads (through the service's [`Downloader`]) and the shared,
 //! token-less avatar cache.
 
-use super::api::{SlackClient, SlackError};
 use super::store::{self, avatar_rel_path};
 use super::SlackCtx;
+use async_trait::async_trait;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
 pub const MAX_FILE_BYTES: i64 = 100 * 1024 * 1024;
@@ -32,6 +33,18 @@ pub struct RemoteFile {
     pub mode: Option<String>,
     /// `url_private_download`, else `url_private`.
     pub url: Option<String>,
+}
+
+/// How a service's files are requested: allowed hosts, credentials, timeouts.
+#[async_trait]
+pub trait Downloader: Send + Sync {
+    /// `Err(reason)` when `url` is not on one of the service's file hosts.
+    fn check_host(&self, url: &str) -> Result<(), &'static str>;
+    /// Start the download. Must refuse the hosts `check_host` refuses,
+    /// redirects included.
+    async fn get(&self, url: &str) -> Result<reqwest::Response, String>;
+    /// Max wait for the next chunk of the body.
+    fn idle_timeout(&self) -> Duration;
 }
 
 fn s(v: &Value, k: &str) -> Option<String> {
@@ -178,18 +191,14 @@ impl Guard {
 /// an idle timeout (no overall 30 s limit), and nothing is written once the
 /// thread is gone.
 async fn download_one(
-    client: &SlackClient,
+    downloader: &dyn Downloader,
     url: &str,
     dir: &Path,
     file_name: &str,
     html_expected: bool,
     guard: &Guard,
 ) -> Result<i64, DlError> {
-    let mut resp = match client.get_download(url).await {
-        Ok(r) => r,
-        Err(SlackError::RateLimited) => return Err(DlError::Failed("rate limited".into())),
-        Err(e) => return Err(DlError::Failed(e.to_string())),
-    };
+    let mut resp = downloader.get(url).await.map_err(DlError::Failed)?;
     let status = resp.status();
     if !status.is_success() {
         return Err(DlError::Failed(format!("HTTP {}", status.as_u16())));
@@ -214,7 +223,7 @@ async fn download_one(
             .await
             .map_err(|e| DlError::Failed(e.to_string()))?;
         let mut written: i64 = 0;
-        let idle = client.download_idle_timeout();
+        let idle = downloader.idle_timeout();
         loop {
             if guard.cancelled.load(Ordering::SeqCst) {
                 return Err(DlError::Cancelled);
@@ -277,7 +286,7 @@ pub struct FileSync {
 /// be downloaded. `files_ok = false` when the token lacks `files:read`.
 pub async fn sync_files(
     ctx: &SlackCtx,
-    client: &SlackClient,
+    downloader: &Arc<dyn Downloader>,
     thread_id: &str,
     remote: &[RemoteFile],
     files_ok: bool,
@@ -340,10 +349,10 @@ pub async fn sync_files(
             });
             if up_to_date {
                 Plan::Keep
-            } else if !ctx.http.token_allowed(f.url.as_deref().unwrap_or("")) {
+            } else if let Err(reason) = downloader.check_host(f.url.as_deref().unwrap_or("")) {
                 Plan::Mark {
                     status: "unavailable",
-                    error: Some("file host is not a Slack host".into()),
+                    error: Some(reason.into()),
                 }
             } else {
                 Plan::Download
@@ -398,7 +407,8 @@ pub async fn sync_files(
     };
     let mut set = tokio::task::JoinSet::new();
     for f in todo {
-        let (client, sem, f, guard) = (client.clone(), sem.clone(), f.clone(), guard.clone());
+        let (downloader, sem, f, guard) =
+            (downloader.clone(), sem.clone(), f.clone(), guard.clone());
         // Planned downloads always have a safe dir (checked above).
         let Some(rel_dir) = file_dir_rel(thread_id, &f.slack_file_id) else {
             continue;
@@ -415,7 +425,7 @@ pub async fn sync_files(
                     .as_deref()
                     .is_some_and(|m| m.starts_with("text/html"));
             let url = f.url.clone().unwrap_or_default();
-            let r = download_one(&client, &url, &dir, &name, html, &guard).await;
+            let r = download_one(downloader.as_ref(), &url, &dir, &name, html, &guard).await;
             (f, format!("{rel_dir}/{name}"), r)
         });
     }

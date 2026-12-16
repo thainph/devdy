@@ -20,12 +20,14 @@
 pub mod api;
 pub mod customers;
 pub mod discord;
+mod fetched;
 pub mod files;
 pub mod job;
 pub mod link;
 pub mod mrkdwn;
 pub mod provider;
 pub mod run_links;
+mod slack_fetch;
 pub mod store;
 pub mod token;
 pub mod translate;

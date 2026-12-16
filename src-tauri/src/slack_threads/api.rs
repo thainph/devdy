@@ -252,6 +252,11 @@ impl SlackClient {
         self.cfg.wait_unit * units as u32
     }
 
+    /// Whether this client may send its token to `url`.
+    pub fn token_allowed(&self, url: &str) -> bool {
+        self.cfg.token_allowed(url)
+    }
+
     /// Max wait for the next chunk of a file download.
     pub fn download_idle_timeout(&self) -> Duration {
         self.cfg.download_idle_timeout
