@@ -9,6 +9,12 @@ use async_trait::async_trait;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+/// Numeric sort key of a message ts.
+pub(super) fn ts_key(ts: &str) -> (u64, u64) {
+    let (a, b) = ts.split_once('.').unwrap_or((ts, "0"));
+    (a.parse().unwrap_or(0), b.parse().unwrap_or(0))
+}
+
 /// One message, reduced to what we keep.
 #[derive(Debug, Clone)]
 pub(super) struct FetchedMessage {
@@ -55,6 +61,10 @@ pub(super) struct FetchedThread {
     pub suggested_title: Option<String>,
     /// Older/newer messages were left out.
     pub truncated: bool,
+    /// Stored messages older than this ts that were not fetched stay, with
+    /// their files: the oldest fetched message, not counting the thread root.
+    /// `None` = whatever was not fetched is gone.
+    pub keep_before: Option<String>,
 }
 
 impl FetchedThread {

@@ -2,7 +2,7 @@
 //! written here; the `Job::save_*` calls record what must be kept right away.
 
 use super::api::{AuthInfo, SlackClient, SlackError};
-use super::fetched::{FetchedMessage, FetchedThread, FetchedUser, LateSteps};
+use super::fetched::{ts_key, FetchedMessage, FetchedThread, FetchedUser, LateSteps};
 use super::files::{parse_remote_file, Downloader};
 use super::job::{coded, Fail, Job, MAX_MESSAGES};
 use super::link::{canonical_url, ThreadLink};
@@ -128,12 +128,6 @@ fn parse_message(v: &Value) -> Option<(FetchedMessage, Option<FetchedUser>)> {
     Some((message, profile))
 }
 
-/// Numeric sort key of a Slack ts.
-fn ts_key(ts: &str) -> (u64, u64) {
-    let (a, b) = ts.split_once('.').unwrap_or((ts, "0"));
-    (a.parse().unwrap_or(0), b.parse().unwrap_or(0))
-}
-
 struct SlackSource {
     client: SlackClient,
     auth: AuthInfo,
@@ -202,6 +196,7 @@ pub(super) async fn fetch(
         files_ok: auth.has_scope("files:read") != Some(false),
         suggested_title: None,
         truncated,
+        keep_before: None,
     };
     Ok((thread, Box::new(source)))
 }

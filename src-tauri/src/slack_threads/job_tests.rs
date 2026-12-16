@@ -1,0 +1,186 @@
+//! Job steps no Slack thread goes through, on hand-made fetch results.
+
+use super::super::tests::{memory_db, offline_state, Tokens};
+use super::super::{fetched::FetchedMessage, SlackThreadsState};
+use super::*;
+use crate::db::Db;
+use std::path::PathBuf;
+
+struct Env {
+    db: Db,
+    dir: PathBuf,
+    state: SlackThreadsState,
+}
+
+impl Env {
+    async fn new() -> Env {
+        let db = memory_db().await;
+        let dir = std::env::temp_dir().join(format!("devdy-slack-job-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = offline_state(&db, &dir, &Tokens::default());
+        Env { db, dir, state }
+    }
+
+    async fn row(&self, id: &str, channel: &str, updated: &str) {
+        sqlx::query(
+            "INSERT INTO slack_threads (id, title, created_at, updated_at, channel_id, thread_ts) \
+             VALUES (?, 'auto', '2026-10-01', ?, ?, '100.000000')",
+        )
+        .bind(id)
+        .bind(updated)
+        .bind(channel)
+        .execute(&self.db)
+        .await
+        .unwrap();
+    }
+
+    fn job(&self, id: &str) -> Job<'_> {
+        Job::new(self.state.ctx(), id)
+    }
+
+    async fn store(&self, id: &str, t: &FetchedThread) {
+        assert!(self.job(id).upsert_messages(t, false).await.is_ok());
+    }
+
+    /// `(ts, seq)` in seq order.
+    async fn order(&self, id: &str) -> Vec<(String, i64)> {
+        sqlx::query_as("SELECT ts, seq FROM slack_messages WHERE thread_id = ? ORDER BY seq")
+            .bind(id)
+            .fetch_all(&self.db)
+            .await
+            .unwrap()
+    }
+
+    async fn text(&self, sql: &str) -> Option<String> {
+        sqlx::query_scalar(sql).fetch_one(&self.db).await.unwrap()
+    }
+
+    async fn files(&self) -> Vec<String> {
+        sqlx::query_scalar("SELECT slack_file_id FROM slack_files ORDER BY slack_file_id")
+            .fetch_all(&self.db)
+            .await
+            .unwrap()
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn link() -> ThreadLink {
+    ThreadLink {
+        host: "discord.com".into(),
+        channel_id: "C1".into(),
+        message_ts: "100.000000".into(),
+        thread_ts: "100.000000".into(),
+        canonical_url: "https://discord.com/channels/1/2".into(),
+    }
+}
+
+fn msg(ts: &str, files: &[&str]) -> FetchedMessage {
+    FetchedMessage {
+        ts: ts.into(),
+        user_id: Some("U1".into()),
+        bot_id: None,
+        author_name: None,
+        author_icon_url: None,
+        subtype: None,
+        text: format!("text {ts}"),
+        edited_ts: None,
+        reactions: Vec::new(),
+        files: files
+            .iter()
+            .map(|id| {
+                files::parse_remote_file(&serde_json::json!({ "id": id, "name": "a.txt" }), ts)
+                    .unwrap()
+            })
+            .collect(),
+    }
+}
+
+fn thread(messages: Vec<FetchedMessage>, keep_before: Option<&str>) -> FetchedThread {
+    FetchedThread {
+        team_id: "T1".into(),
+        team_name: "Server".into(),
+        channel_name: None,
+        link: link(),
+        messages,
+        users: Vec::new(),
+        files_ok: true,
+        suggested_title: None,
+        truncated: keep_before.is_some(),
+        keep_before: keep_before.map(str::to_string),
+    }
+}
+
+/// D6: a fetch that only reached the newest messages keeps the older ones.
+#[tokio::test]
+async fn older_messages_and_their_files_survive_a_partial_fetch() {
+    let env = Env::new().await;
+    env.row("t", "C1", "2026-10-01").await;
+    let all = vec![
+        msg("100.000000", &["F0"]),
+        msg("101.000000", &["F1"]),
+        msg("102.000000", &["F2"]),
+        msg("103.000000", &["F3"]),
+        msg("104.000000", &["F4"]),
+    ];
+    env.store("t", &thread(all, None)).await;
+    sqlx::query("UPDATE slack_messages SET text_vi = 'vi', translate_status = 'done'")
+        .execute(&env.db)
+        .await
+        .unwrap();
+    // F2 is only known through file_ids, F1 only through message_ts.
+    sqlx::query("UPDATE slack_files SET message_ts = NULL WHERE slack_file_id = 'F2'")
+        .execute(&env.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE slack_messages SET file_ids = '[]' WHERE ts = '101.000000'")
+        .execute(&env.db)
+        .await
+        .unwrap();
+    for f in ["F1", "F2", "F4"] {
+        std::fs::create_dir_all(env.dir.join(files::file_dir_rel("t", f).unwrap())).unwrap();
+    }
+
+    // Root + the newest two; 104 was deleted on the service.
+    let newest = || {
+        vec![
+            msg("100.000000", &["F0"]),
+            msg("103.000000", &["F3"]),
+            msg("105.000000", &[]),
+        ]
+    };
+    env.store("t", &thread(newest(), Some("103.000000"))).await;
+    let want: Vec<(String, i64)> = ["100", "101", "102", "103", "105"]
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (format!("{s}.000000"), i as i64))
+        .collect();
+    assert_eq!(env.order("t").await, want);
+    assert_eq!(env.files().await, ["F0", "F1", "F2", "F3"]);
+    let has_dir = |f: &str| env.dir.join(files::file_dir_rel("t", f).unwrap()).exists();
+    assert!(has_dir("F1") && has_dir("F2") && !has_dir("F4"));
+    let kept = "SELECT text_vi FROM slack_messages WHERE ts = '102.000000'";
+    assert_eq!(env.text(kept).await.as_deref(), Some("vi"));
+    let count: (i64, String) =
+        sqlx::query_as("SELECT reply_count, last_reply_ts FROM slack_threads")
+            .fetch_one(&env.db)
+            .await
+            .unwrap();
+    assert_eq!(count, (4, "105.000000".into()));
+
+    // No root in the fetch: the stored one is older than the mark and stays first.
+    env.store("t", &thread(newest().split_off(1), Some("103.000000")))
+        .await;
+    assert_eq!(env.order("t").await, want);
+
+    // Without the mark (Slack, even truncated) the rest is removed as before.
+    let mut t = thread(newest(), None);
+    t.truncated = true;
+    env.store("t", &t).await;
+    assert_eq!(env.order("t").await.len(), 3);
+    assert_eq!(env.files().await, ["F0", "F3"]);
+}

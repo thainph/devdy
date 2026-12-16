@@ -4,7 +4,7 @@
 //! Every DB write checks `rows_affected`: a thread deleted mid-way stops the
 //! job (and its dir is removed again in case a download re-created it).
 
-use super::fetched::{FetchedThread, FetchedUser, LateSteps};
+use super::fetched::{ts_key, FetchedThread, FetchedUser, LateSteps};
 use super::files::{self, RemoteFile};
 use super::link::{parse_thread_link, ThreadLink};
 use super::mrkdwn::{self, Names, TextMessage};
@@ -82,14 +82,7 @@ pub(super) struct Job<'a> {
 
 /// Run the job for `id` and record its end state.
 pub async fn run_job(ctx: &SlackCtx, id: &str) -> JobEnd {
-    let mut job = Job {
-        ctx,
-        id: id.to_string(),
-        status: "pending",
-        phase: "queued",
-        warnings: BTreeSet::new(),
-        suggested_title: None,
-    };
+    let mut job = Job::new(ctx, id);
     match job.run().await {
         Ok(end) => end,
         Err(Fail::Deleted) => {
@@ -98,6 +91,19 @@ pub async fn run_job(ctx: &SlackCtx, id: &str) -> JobEnd {
         }
         Err(Fail::Merged(other)) => JobEnd::MergedInto(other),
         Err(Fail::Error(e)) => job.fail(e).await,
+    }
+}
+
+impl<'a> Job<'a> {
+    fn new(ctx: &'a SlackCtx, id: &str) -> Self {
+        Job {
+            ctx,
+            id: id.to_string(),
+            status: "pending",
+            phase: "queued",
+            warnings: BTreeSet::new(),
+            suggested_title: None,
+        }
     }
 }
 
@@ -374,10 +380,31 @@ impl Job<'_> {
         let now = chrono::Utc::now().to_rfc3339();
         let mut tx = self.db().begin().await?;
 
+        let existing_msgs: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT ts, src_hash, file_ids FROM slack_messages WHERE thread_id = ? ORDER BY seq",
+        )
+        .bind(&self.id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let fetched: HashSet<&str> = msgs.iter().map(|m| m.ts.as_str()).collect();
+        // Stored messages the fetch did not reach (`keep_before`), in order.
+        let mark = thread.keep_before.as_deref().map(ts_key);
+        let older = |ts: &str| mark.is_some_and(|k| ts_key(ts) < k);
+        let retained: Vec<(&str, &str)> = existing_msgs
+            .iter()
+            .filter(|(ts, _, _)| older(ts) && !fetched.contains(ts.as_str()))
+            .map(|(ts, _, file_ids)| (ts.as_str(), file_ids.as_str()))
+            .collect();
+        let retained_ts: HashSet<&str> = retained.iter().map(|(ts, _)| *ts).collect();
+        let retained_files: HashSet<String> = retained
+            .iter()
+            .flat_map(|(_, ids)| serde_json::from_str::<Vec<String>>(ids).unwrap_or_default())
+            .collect();
+
         // Files first: messages reference slack_files.id.
         let remote_files = thread.unique_files();
-        let existing_files: Vec<(String, String, Option<i64>)> = sqlx::query_as(
-            "SELECT id, slack_file_id, remote_updated FROM slack_files \
+        let existing_files: Vec<(String, String, Option<i64>, Option<String>)> = sqlx::query_as(
+            "SELECT id, slack_file_id, remote_updated, message_ts FROM slack_files \
              WHERE thread_id = ? AND slack_file_id IS NOT NULL",
         )
         .bind(&self.id)
@@ -385,7 +412,7 @@ impl Job<'_> {
         .await?;
         let existing_by_sid: HashMap<&str, (&str, Option<i64>)> = existing_files
             .iter()
-            .map(|(id, sid, up)| (sid.as_str(), (id.as_str(), *up)))
+            .map(|(id, sid, up, _)| (sid.as_str(), (id.as_str(), *up)))
             .collect();
         let mut file_row_ids: HashMap<String, String> = HashMap::new();
         for f in &remote_files {
@@ -443,8 +470,12 @@ impl Job<'_> {
         }
         let gone_files: Vec<String> = existing_files
             .iter()
-            .filter(|(_, sid, _)| !file_row_ids.contains_key(sid))
-            .map(|(_, sid, _)| sid.clone())
+            .filter(|(id, sid, _, ts)| {
+                !file_row_ids.contains_key(sid)
+                    && !retained_files.contains(id)
+                    && !ts.as_deref().is_some_and(|ts| retained_ts.contains(ts))
+            })
+            .map(|(_, sid, _, _)| sid.clone())
             .collect();
         for sid in &gone_files {
             sqlx::query("DELETE FROM slack_files WHERE thread_id = ? AND slack_file_id = ?")
@@ -455,18 +486,12 @@ impl Job<'_> {
         }
 
         // Messages.
-        let existing_msgs: Vec<(String, String)> =
-            sqlx::query_as("SELECT ts, src_hash FROM slack_messages WHERE thread_id = ?")
-                .bind(&self.id)
-                .fetch_all(&mut *tx)
-                .await?;
         let existing_hash: HashMap<&str, &str> = existing_msgs
             .iter()
-            .map(|(ts, h)| (ts.as_str(), h.as_str()))
+            .map(|(ts, h, _)| (ts.as_str(), h.as_str()))
             .collect();
-        let keep: HashSet<&str> = msgs.iter().map(|m| m.ts.as_str()).collect();
-        for (ts, _) in &existing_msgs {
-            if !keep.contains(ts.as_str()) {
+        for (ts, _, _) in &existing_msgs {
+            if !fetched.contains(ts.as_str()) && !retained_ts.contains(ts.as_str()) {
                 sqlx::query("DELETE FROM slack_messages WHERE thread_id = ? AND ts = ?")
                     .bind(&self.id)
                     .bind(ts)
@@ -474,7 +499,22 @@ impl Job<'_> {
                     .await?;
             }
         }
-        for (seq, m) in msgs.iter().enumerate() {
+        // Order: thread root, retained messages, the rest of the fetch.
+        let root_count = msgs.iter().take_while(|m| older(&m.ts)).count();
+        for (i, (ts, _)) in retained.iter().enumerate() {
+            sqlx::query("UPDATE slack_messages SET seq = ? WHERE thread_id = ? AND ts = ?")
+                .bind((root_count + i) as i64)
+                .bind(&self.id)
+                .bind(ts)
+                .execute(&mut *tx)
+                .await?;
+        }
+        for (i, m) in msgs.iter().enumerate() {
+            let seq = if i < root_count {
+                i
+            } else {
+                i + retained.len()
+            };
             let hash = sha256_hex(&m.text);
             let reactions = serde_json::to_string(&m.reactions).unwrap_or_else(|_| "[]".into());
             let mut fids: Vec<&str> = Vec::new();
@@ -572,7 +612,7 @@ impl Job<'_> {
         .bind(&thread.channel_name)
         .bind(&link.thread_ts)
         .bind(&link.canonical_url)
-        .bind(msgs.len().saturating_sub(1) as i64)
+        .bind((msgs.len() + retained.len()).saturating_sub(1) as i64)
         .bind(&last_ts)
         .bind(&self.id)
         .execute(&mut *tx)
@@ -926,3 +966,7 @@ impl TranslateSink for DbSink<'_, '_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "job_tests.rs"]
+mod tests;
