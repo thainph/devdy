@@ -1230,6 +1230,39 @@ async fn failing_name_lookups_keep_text_and_translation() {
     assert_eq!(env.engine.calls(), calls);
 }
 
+/// Losing the right to read names does not undo the ones already known, however
+/// often the thread is refreshed.
+#[tokio::test]
+async fn names_that_may_no_longer_be_read_are_kept() {
+    for status in [403, 404] {
+        let env = Env::new().await;
+        env.edit(&thread(), |l| {
+            l[1]["content"] = json!(format!("see <#{}> <@&5>", chan()));
+        });
+        let id = env.fetched().await;
+        let first = env.view(&id).await;
+        let m = &first.messages[1];
+        assert!(m.text_raw.contains("dev") && m.text_raw.contains("Admin"));
+        assert!(m.text_vi.is_some());
+        let before = env.content().await;
+        let calls = env.engine.calls();
+        for part in ["/channels", "/roles", ""] {
+            env.fail(format!("guilds/{}{part}", guild()), status);
+            env.age_names(false);
+            for _ in 0..2 {
+                assert_eq!(env.refresh(&id).await, ready(), "{part} {status}");
+                assert_eq!(env.content().await, before, "{part} {status}");
+            }
+        }
+        assert_eq!(env.engine.calls(), calls);
+        let s = env.view(&id).await.summary;
+        assert_eq!(
+            (s.workspace, s.channel),
+            (first.summary.workspace, first.summary.channel)
+        );
+    }
+}
+
 /// The bot's owner can come without a profile (a team's); their own messages
 /// or a mention have it.
 #[test]

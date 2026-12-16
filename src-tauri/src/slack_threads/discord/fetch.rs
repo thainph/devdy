@@ -346,9 +346,9 @@ async fn fetch_root(
     Ok(None)
 }
 
-/// Names the bot may not read show as ids. Any other failure falls back to the
-/// last known names, or fails the fetch: ids in their place would change the
-/// text of stored messages and drop its translation.
+/// Names that can't be read stay as last known: ids in their place would change
+/// the text of stored messages and drop its translation. Without known names,
+/// those the bot may not read show as ids and any other failure fails the fetch.
 async fn guild_names(
     ctx: &DiscordCtx,
     client: &DiscordClient,
@@ -357,22 +357,21 @@ async fn guild_names(
     if let Some(names) = ctx.guilds.fresh(guild) {
         return Ok(names);
     }
-    match load_guild_names(client, guild).await {
+    let last = ctx.guilds.last(guild);
+    match load_guild_names(client, guild, last.clone().unwrap_or_default()).await {
         Ok((names, complete)) => {
             ctx.guilds.put(guild, names.clone(), complete);
             Ok(names)
         }
-        Err(e) => ctx
-            .guilds
-            .last(guild)
-            .ok_or_else(|| failed(e, "discord_error")),
+        Err(e) => last.ok_or_else(|| failed(e, "discord_error")),
     }
 }
 
-/// `false` = some names may not be read.
+/// `false` = some names may not be read, those of `last` are kept.
 async fn load_guild_names(
     client: &DiscordClient,
     guild: &str,
+    last: GuildNames,
 ) -> Result<(GuildNames, bool), DiscordError> {
     fn readable<T>(r: Result<T, DiscordError>) -> Result<Option<T>, DiscordError> {
         match r {
@@ -385,18 +384,15 @@ async fn load_guild_names(
     let roles = readable(client.guild_roles(guild).await)?;
     let complete = info.is_some() && channels.is_some() && roles.is_some();
     let named = |v: &Value| Some((text(v, "id")?, text(v, "name")?));
+    let channel = |c: &Value| {
+        let (id, name) = named(c)?;
+        let kind = number(c, "type");
+        Some((id, GuildChannel { name, kind }))
+    };
     let names = GuildNames {
-        name: info.and_then(|g| text(&g, "name")),
-        channels: channels
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|c| {
-                let (id, name) = named(c)?;
-                let kind = number(c, "type");
-                Some((id, GuildChannel { name, kind }))
-            })
-            .collect(),
-        roles: roles.unwrap_or_default().iter().filter_map(named).collect(),
+        name: info.map_or(last.name, |g| text(&g, "name")),
+        channels: channels.map_or(last.channels, |l| l.iter().filter_map(channel).collect()),
+        roles: roles.map_or(last.roles, |l| l.iter().filter_map(named).collect()),
     };
     Ok((names, complete))
 }
