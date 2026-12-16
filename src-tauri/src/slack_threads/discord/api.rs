@@ -80,13 +80,10 @@ impl std::fmt::Display for DiscordError {
 pub struct AppInfo {
     pub app_id: String,
     // Identity fields are consumed by the next fetch integration step.
-    #[allow(dead_code)]
     pub bot_user_id: String,
     pub bot_name: String,
-    #[allow(dead_code)]
     pub owner_id: Option<String>,
     pub owner_name: Option<String>,
-    #[allow(dead_code)]
     pub owner_avatar_url: Option<String>,
     pub content_intent: bool,
 }
@@ -333,19 +330,16 @@ impl DiscordClient {
         })
     }
     // Rechecked before persisting fetched messages, without a second user lookup.
-    #[allow(dead_code)]
     pub async fn content_intent(&self) -> Result<bool, DiscordError> {
         Ok(app_flags(&self.get("applications/@me", &[]).await?)? & ((1 << 18) | (1 << 19)) != 0)
     }
     // Read endpoints are wired by the next fetch integration step.
-    #[allow(dead_code)]
     pub async fn channel(&self, channel: &str) -> Result<Value, DiscordError> {
         object(
             self.get(&format!("channels/{}", id(channel)?), &[]).await?,
             channel,
         )
     }
-    #[allow(dead_code)]
     pub async fn message(&self, channel: &str, message: &str) -> Result<Value, DiscordError> {
         object(
             self.get(
@@ -356,7 +350,6 @@ impl DiscordClient {
             message,
         )
     }
-    #[allow(dead_code)]
     pub async fn messages_before(
         &self,
         channel: &str,
@@ -385,21 +378,18 @@ impl DiscordClient {
         }
         Ok(messages)
     }
-    #[allow(dead_code)]
     pub async fn guild(&self, guild: &str) -> Result<Value, DiscordError> {
         object(
             self.get(&format!("guilds/{}", id(guild)?), &[]).await?,
             guild,
         )
     }
-    #[allow(dead_code)]
     pub async fn guild_channels(&self, guild: &str) -> Result<Vec<Value>, DiscordError> {
         list(
             self.get(&format!("guilds/{}/channels", id(guild)?), &[])
                 .await?,
         )
     }
-    #[allow(dead_code)]
     pub async fn guild_roles(&self, guild: &str) -> Result<Vec<Value>, DiscordError> {
         list(
             self.get(&format!("guilds/{}/roles", id(guild)?), &[])
@@ -409,7 +399,6 @@ impl DiscordClient {
 }
 
 // CDN downloads are wired by the next fetch integration step.
-#[allow(dead_code)]
 pub fn cdn_allowed(cfg: &DiscordHttp, url: &str) -> bool {
     Url::parse(url).is_ok_and(|u| {
         clean_url(&u)
@@ -423,7 +412,6 @@ pub fn cdn_allowed(cfg: &DiscordHttp, url: &str) -> bool {
     })
 }
 /// Redirects enforce the same host boundary as `cdn_get`.
-#[allow(dead_code)]
 pub fn cdn_client(cfg: &DiscordHttp) -> reqwest::Client {
     let policy_cfg = cfg.clone();
     reqwest::Client::builder()
@@ -442,7 +430,6 @@ pub fn cdn_client(cfg: &DiscordHttp) -> reqwest::Client {
 }
 
 /// Token-free CDN GET with validation of the initial URL and sanitized errors.
-#[allow(dead_code)]
 pub async fn cdn_get(
     cfg: &DiscordHttp,
     client: &reqwest::Client,

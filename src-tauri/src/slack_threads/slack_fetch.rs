@@ -183,7 +183,7 @@ pub(super) async fn fetch(
     let auth = &source.auth;
     let thread = FetchedThread {
         team_id: auth.team_id.clone(),
-        team_name: auth.team.clone(),
+        team_name: Some(auth.team.clone()),
         channel_name,
         link,
         messages,

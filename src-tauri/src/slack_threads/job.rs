@@ -6,11 +6,12 @@
 
 use super::fetched::{ts_key, FetchedThread, FetchedUser, LateSteps, StoredMessage};
 use super::files::{self, RemoteFile};
-use super::link::{parse_thread_link, ThreadLink};
+use super::link::ThreadLink;
 use super::mrkdwn::{self, Names, TextMessage};
-use super::store::{self, DEFAULT_TITLE};
+use super::provider::Provider;
+use super::store::{self, default_title};
 use super::translate::{run_translation, MsgInput, MsgOutcome, MsgResult, Stop, TranslateSink};
-use super::{run_links, slack_fetch, CodedError, SlackCtx, SlackThreadProgress};
+use super::{discord, run_links, slack_fetch, CodedError, SlackCtx, SlackThreadProgress};
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -31,6 +32,7 @@ pub enum JobEnd {
     Finished {
         ready: bool,
         title: String,
+        provider: Provider,
     },
 }
 
@@ -88,6 +90,7 @@ pub(super) struct Job<'a> {
     warnings: BTreeSet<&'static str>,
     /// Auto title given by the service (else the first message's first line).
     suggested_title: Option<String>,
+    provider: Provider,
 }
 
 /// Run the job for `id` and record its end state.
@@ -113,6 +116,7 @@ impl<'a> Job<'a> {
             phase: "queued",
             warnings: BTreeSet::new(),
             suggested_title: None,
+            provider: Provider::Slack,
         }
     }
 }
@@ -173,7 +177,17 @@ impl Job<'_> {
             .await
             .ok()
             .flatten()
-            .unwrap_or_else(|| DEFAULT_TITLE.to_string())
+            .unwrap_or_else(|| default_title(self.provider).to_string())
+    }
+
+    /// `Err(Deleted)` once the row is gone, to stop a long fetch early.
+    pub(super) async fn check_alive(&self) -> Result<(), Fail> {
+        let alive: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM slack_threads WHERE id = ?)")
+                .bind(&self.id)
+                .fetch_one(self.db())
+                .await?;
+        alive.then_some(()).ok_or(Fail::Deleted)
     }
 
     /// Record a fatal error (data kept as is).
@@ -208,6 +222,7 @@ impl Job<'_> {
         JobEnd::Finished {
             ready: false,
             title: self.title().await,
+            provider: self.provider,
         }
     }
 
@@ -311,9 +326,10 @@ impl Job<'_> {
                 .await?;
         let (url, legacy) = row.ok_or(Fail::Deleted)?;
         let legacy = legacy != 0;
+        self.provider = Provider::from_url(url.as_deref());
         self.set_status("fetching", "queued").await?;
 
-        let link = match url.as_deref().map(parse_thread_link) {
+        let parsed = match url.as_deref().map(super::parse_link) {
             Some(Ok(l)) => l,
             _ if legacy => {
                 return Err(coded(
@@ -321,15 +337,20 @@ impl Job<'_> {
                     "legacy snapshot has no parsable Slack thread_url",
                 ))
             }
-            Some(Err(e)) => return Err(Fail::Error(e.into())),
+            Some(Err(e)) => return Err(Fail::Error(e)),
             None => return Err(coded("invalid_link", super::link::INVALID_LINK_MESSAGE)),
         };
-        self.ensure_key(&link, MergeRule::Newest).await?;
 
         // 1-3. Token, channel, messages. Nothing of the thread's content is
         // written until this returns, so an error keeps the stored messages.
-        // Another service plugs in here.
-        let (thread, late) = slack_fetch::fetch(self, link).await?;
+        let (thread, late) = match parsed.discord {
+            None => {
+                self.ensure_key(&parsed.link, MergeRule::Newest).await?;
+                slack_fetch::fetch(self, parsed.link).await?
+            }
+            // Takes the key itself, once the new data is known to be good.
+            Some(link) => discord::fetch::fetch(self, link).await?,
+        };
         if thread.truncated {
             self.warn("truncated");
         }
@@ -512,15 +533,33 @@ impl Job<'_> {
                 }
             }
         }
-        let gone_files: Vec<String> = existing_files
+        let (kept_files, gone_files): (Vec<_>, Vec<_>) = existing_files
             .iter()
-            .filter(|(id, sid, _, ts)| {
-                !file_row_ids.contains_key(sid)
-                    && !retained_files.contains(id)
-                    && !ts.as_deref().is_some_and(|ts| retained_ts.contains(ts))
-            })
-            .map(|(_, sid, _, _)| sid.clone())
-            .collect();
+            .filter(|(_, sid, _, _)| !file_row_ids.contains_key(sid))
+            .partition(|(id, _, _, ts)| {
+                retained_files.contains(id)
+                    || ts.as_deref().is_some_and(|ts| retained_ts.contains(ts))
+            });
+        // No url is known for a retained message's file any more: one that is
+        // not on disk can't be downloaded.
+        for (row_id, ..) in kept_files {
+            let path: Option<String> =
+                sqlx::query_scalar("SELECT file_path FROM slack_files WHERE id = ?")
+                    .bind(row_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if path.is_some_and(|p| self.ctx.app_data.join(p).is_file()) {
+                continue;
+            }
+            sqlx::query(
+                "UPDATE slack_files SET download_status = 'unavailable', download_error = NULL, \
+                 file_path = NULL WHERE id = ? AND download_status <> 'too_large'",
+            )
+            .bind(row_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        let gone_files: Vec<String> = gone_files.iter().map(|(_, sid, ..)| sid.clone()).collect();
         for sid in &gone_files {
             sqlx::query("DELETE FROM slack_files WHERE thread_id = ? AND slack_file_id = ?")
                 .bind(&self.id)
@@ -644,7 +683,7 @@ impl Job<'_> {
         }
         let last_ts = msgs.last().map(|m| m.ts.clone());
         let r = sqlx::query(
-            "UPDATE slack_threads SET team_id = ?, workspace = ?, workspace_domain = ?, \
+            "UPDATE slack_threads SET team_id = ?, workspace = COALESCE(?, workspace), workspace_domain = ?, \
              channel_id = ?, channel = COALESCE(?, channel, channel_id), thread_ts = ?, \
              thread_url = ?, reply_count = ?, last_reply_ts = ?, legacy = 0, \
              legacy_content = NULL WHERE id = ?",
@@ -750,7 +789,8 @@ impl Job<'_> {
             if present {
                 continue;
             }
-            if let Some(rel) = files::ensure_avatar(self.ctx, team, &uid, &url).await {
+            if let Some(rel) = files::ensure_avatar(self.ctx, self.provider, team, &uid, &url).await
+            {
                 sqlx::query(
                     "UPDATE slack_users SET avatar_path = ? WHERE team_id = ? AND user_id = ?",
                 )
@@ -765,7 +805,7 @@ impl Job<'_> {
         for m in msgs {
             if let (Some(bot), Some(url), None) = (&m.bot_id, &m.author_icon_url, &m.user_id) {
                 if bots.insert((bot.clone(), url.clone())) {
-                    files::ensure_avatar(self.ctx, team, bot, url).await;
+                    files::ensure_avatar(self.ctx, self.provider, team, bot, url).await;
                 }
             }
         }
@@ -817,6 +857,7 @@ impl Job<'_> {
         Ok(JobEnd::Finished {
             ready: true,
             title: self.title().await,
+            provider: self.provider,
         })
     }
 
@@ -878,7 +919,7 @@ impl Job<'_> {
                 ))
             })
             .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| DEFAULT_TITLE.to_string());
+            .unwrap_or_else(|| default_title(self.provider).to_string());
         let r = sqlx::query(
             "UPDATE slack_threads SET search_text = ?, \
              title = CASE WHEN title_custom = 0 THEN ? ELSE title END WHERE id = ?",
@@ -895,8 +936,6 @@ impl Job<'_> {
     }
 
     /// Stored messages by `ts`, to check a fetch against before it is written.
-    // Not used until the Discord fetch exists; `expect` then asks to go away.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(super) async fn stored_messages(
         &self,
     ) -> Result<HashMap<String, StoredMessage>, sqlx::Error> {

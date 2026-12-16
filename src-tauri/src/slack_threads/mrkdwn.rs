@@ -373,7 +373,8 @@ pub fn prompt_text(
     max_chars: usize,
 ) -> (String, bool) {
     let mut head = format!(
-        "[Slack] {} (id: {}) — #{} · {} · {}\n",
+        "[{}] {} (id: {}) — #{} · {} · {}\n",
+        super::provider_label(super::provider::Provider::from_url(h.thread_url)),
         h.title,
         h.id,
         h.channel.unwrap_or("?"),

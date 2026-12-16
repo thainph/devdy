@@ -1,6 +1,8 @@
 //! Thread file downloads (through the service's [`Downloader`]) and the shared,
 //! token-less avatar cache.
 
+use super::discord::api::cdn_get;
+use super::provider::Provider;
 use super::store::{self, avatar_rel_path};
 use super::SlackCtx;
 use async_trait::async_trait;
@@ -516,6 +518,7 @@ async fn thread_exists(ctx: &SlackCtx, id: &str) -> Result<bool, sqlx::Error> {
 /// relative path, or `None` when it can't be fetched (the UI shows initials).
 pub async fn ensure_avatar(
     ctx: &SlackCtx,
+    provider: Provider,
     team_id: &str,
     owner_id: &str,
     url: &str,
@@ -525,10 +528,17 @@ pub async fn ensure_avatar(
     if path.is_file() {
         return Some(rel);
     }
-    if !ctx.http.public_allowed(url) {
-        return None;
-    }
-    let resp = ctx.public_http.get(url).send().await.ok()?;
+    let resp = match provider {
+        Provider::Slack => {
+            if !ctx.http.public_allowed(url) {
+                return None;
+            }
+            ctx.public_http.get(url).send().await.ok()?
+        }
+        Provider::Discord => cdn_get(&ctx.discord.http, &ctx.discord.cdn, url)
+            .await
+            .ok()?,
+    };
     if !resp.status().is_success() {
         return None;
     }

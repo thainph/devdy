@@ -1,5 +1,5 @@
 //! Slack Thread Translate: threads are added by link, fetched from the Slack
-//! Web API, stored per message (original + Vietnamese) in the `slack_*`
+//! Web API (or Discord, stored in the same Slack shape), stored per message (original + Vietnamese) in the `slack_*`
 //! tables and translated by a dedicated warm sidecar.
 //!
 //! - `link`: link parsing (pure)
@@ -11,6 +11,8 @@
 //! - `store`: SQL for the commands
 //! - `run_links`: thread ↔ session (run) links
 //! - `customers`: Slack users marked as customers + per-thread activity (Work Dashboard)
+//! - `provider`: which service a link belongs to
+//! - `discord`: the Discord source
 //! - `job`: one fetch + translate job
 //!
 //! A background worker (≤ 2 jobs in parallel, 1 per thread) drains an
@@ -36,6 +38,7 @@ use crate::commands::translate::{TranslateState, TurnEvent};
 use crate::db::Db;
 use api::HttpConfig;
 use async_trait::async_trait;
+use provider::{ParsedLink, Provider};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -73,6 +76,51 @@ const TRANSIENT_CODES: [&str; 5] = [
 
 /// Longest reply accepted by `post_reply` (Slack truncates `text` at 40k).
 pub const MAX_REPLY_CHARS: usize = 8_000;
+
+pub const INVALID_DISCORD_LINK_MESSAGE: &str =
+    "invalid Discord thread link (expected https://discord.com/channels/<server>/<channel>[/<message>])";
+
+/// `provider::parse_link` with the error worded for the link's service.
+pub fn parse_link(input: &str) -> Result<ParsedLink, CodedError> {
+    provider::parse_link(input).map_err(|e| {
+        let url = input.trim().trim_start_matches('<');
+        match (Provider::from_url(Some(url)), e) {
+            (Provider::Discord, link::LinkError::InvalidLink) => {
+                CodedError::new(e.code(), INVALID_DISCORD_LINK_MESSAGE)
+            }
+            _ => e.into(),
+        }
+    })
+}
+
+/// The service's name in texts (product names are not translated).
+pub fn provider_label(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Slack => "Slack",
+        Provider::Discord => "Discord",
+    }
+}
+
+/// Replies can only be posted to Slack for now; checked before asking the user
+/// and before any request.
+pub fn check_reply_supported(summary: &SlackThreadSummary) -> Result<(), CodedError> {
+    match summary.provider {
+        Provider::Slack => Ok(()),
+        Provider::Discord => Err(CodedError::new(
+            "reply_unsupported",
+            "replying to a Discord thread is not supported yet",
+        )),
+    }
+}
+
+fn job_finished_text(provider: Provider, title: &str, ready: bool) -> String {
+    let service = provider_label(provider);
+    if ready {
+        format!("Đã dịch xong thread {service}: {title}")
+    } else {
+        format!("Không lấy được thread {service}: {title}")
+    }
+}
 
 /// `chat.postMessage` failures as coded errors.
 fn post_error(e: api::SlackError) -> CodedError {
@@ -163,7 +211,7 @@ pub trait SlackEvents: Send + Sync {
     /// A thread was added / re-requested over the Inbox API.
     fn api_thread_received(&self, id: &str);
     /// An Inbox-API job ended (`ready` or `error`).
-    fn api_job_finished(&self, id: &str, title: &str, ready: bool);
+    fn api_job_finished(&self, id: &str, title: &str, ready: bool, provider: Provider);
 }
 
 /// Real events: Tauri emits + clickable OS notification.
@@ -195,12 +243,8 @@ impl SlackEvents for AppEvents {
         let _ = self.app.emit(API_RECEIVED_EVENT, ApiReceived { id });
     }
 
-    fn api_job_finished(&self, id: &str, title: &str, ready: bool) {
-        let body = if ready {
-            format!("Đã dịch xong thread Slack: {title}")
-        } else {
-            format!("Không lấy được thread Slack: {title}")
-        };
+    fn api_job_finished(&self, id: &str, title: &str, ready: bool, provider: Provider) {
+        let body = job_finished_text(provider, title, ready);
         let id = id.to_string();
         crate::commands::notifications::show_clickable(
             self.app.clone(),
@@ -323,6 +367,7 @@ pub struct SlackCtx {
     pub public_http: reqwest::Client,
     pub engine: Arc<dyn TranslateEngine>,
     pub auth_cache: AuthCache,
+    pub discord: discord::DiscordCtx,
     last_progress: Arc<Mutex<ProgressMemo>>,
 }
 
@@ -349,7 +394,26 @@ impl SlackCtx {
             http,
             engine,
             auth_cache: AuthCache::default(),
+            discord: discord::DiscordCtx::default(),
             last_progress: Arc::default(),
+        }
+    }
+
+    /// Without this there is no Discord token (tests never read the Keychain).
+    pub fn with_discord(mut self, discord: discord::DiscordCtx) -> Self {
+        self.discord = discord;
+        self
+    }
+
+    /// Whether `provider`'s token is set up. An unreadable Discord token counts
+    /// as set: the job then reports the real problem.
+    async fn has_token(&self, provider: Provider) -> Result<bool, CodedError> {
+        match provider {
+            Provider::Slack => Ok(!token::sources(&self.db, &self.lookup)
+                .await
+                .map_err(store::internal)?
+                .is_empty()),
+            Provider::Discord => Ok(!matches!((self.discord.token)(), Ok(None))),
         }
     }
 
@@ -426,14 +490,20 @@ impl SlackThreadsState {
             db: db.clone(),
             state: translate,
         });
-        SlackThreadsState::new(SlackCtx::new(
-            db,
-            app_data,
-            Arc::new(AppEvents { app: app.clone() }),
-            token::keychain_lookup(),
-            HttpConfig::default(),
-            engine,
-        ))
+        SlackThreadsState::new(
+            SlackCtx::new(
+                db,
+                app_data,
+                Arc::new(AppEvents { app: app.clone() }),
+                token::keychain_lookup(),
+                HttpConfig::default(),
+                engine,
+            )
+            .with_discord(discord::DiscordCtx::new(
+                Default::default(),
+                discord::keychain_token(),
+            )),
+        )
     }
 
     pub fn ctx(&self) -> &SlackCtx {
@@ -496,8 +566,14 @@ impl SlackThreadsState {
     pub async fn run_one(&self, id: &str, from_api: bool) {
         let end = job::run_job(&self.ctx, id).await;
         match &end {
-            job::JobEnd::Finished { ready, title } if from_api => {
-                self.ctx.events.api_job_finished(id, title, *ready);
+            job::JobEnd::Finished {
+                ready,
+                title,
+                provider,
+            } if from_api => {
+                self.ctx
+                    .events
+                    .api_job_finished(id, title, *ready, *provider);
             }
             _ => {}
         }
@@ -579,20 +655,17 @@ impl SlackThreadsState {
         from_api: bool,
     ) -> Result<AddSlackThreadResult, CodedError> {
         let _sync = crate::sync_freeze::shared_wait().await;
-        let link = link::parse_thread_link(url)?;
+        let parsed = parse_link(url)?;
         let title = title.map(store::validate_title).transpose()?;
         let project_id = project_id.map(str::trim).filter(|p| !p.is_empty());
         if let Some(pid) = project_id {
             store::check_project(&self.ctx.db, pid).await?;
         }
-        let has_token = !token::sources(&self.ctx.db, &self.ctx.lookup)
-            .await
-            .map_err(store::internal)?
-            .is_empty();
+        let has_token = self.ctx.has_token(parsed.provider).await?;
         let is_running = |id: &str| self.is_running(id);
         let out = store::add_or_requeue(
             &self.ctx.db,
-            &link,
+            &parsed,
             project_id,
             title.as_deref(),
             has_token,
@@ -622,7 +695,7 @@ impl SlackThreadsState {
             && summary
                 .thread_url
                 .as_deref()
-                .is_none_or(|u| link::parse_thread_link(u).is_err())
+                .is_none_or(|u| parse_link(u).is_err())
         {
             return Err(CodedError::new(
                 "legacy_no_url",
@@ -665,6 +738,7 @@ impl SlackThreadsState {
             ));
         }
         let summary = store::get_summary(&self.ctx.db, id).await?;
+        check_reply_supported(&summary)?;
         let link = summary
             .thread_url
             .as_deref()
