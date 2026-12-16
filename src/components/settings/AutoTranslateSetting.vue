@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // AutoTranslateRow over the desktop's settings. Writes its key itself, like
 // WindowTabsSettings (SettingsView's auto-save never touches it).
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { invoke } from '@/lib/tauri'
 import { autoTranslateKey, autoTranslateOn } from '@/lib/slackAccounts'
@@ -15,9 +15,13 @@ const props = defineProps<{ provider: ThreadProvider }>()
 const { t } = useI18n()
 const { toast } = useToast()
 const appSettings = useAppSettingsStore()
-onMounted(() => {
-  appSettings.ensureLoaded().catch(() => {})
-})
+// Read again on every visit: the web client may have flipped the switch. Locked
+// meanwhile, so a late answer never undoes a toggle.
+const loading = ref(true)
+appSettings
+  .refresh()
+  .catch(() => {})
+  .finally(() => (loading.value = false))
 
 const on = computed(() => autoTranslateOn(appSettings.settings, props.provider))
 const saving = ref(false)
@@ -36,5 +40,5 @@ async function toggle() {
 </script>
 
 <template>
-  <AutoTranslateRow :provider="provider" :checked="on" :loading="saving || !appSettings.loaded" @toggle="toggle" />
+  <AutoTranslateRow :provider="provider" :checked="on" :loading="loading || saving || !appSettings.loaded" @toggle="toggle" />
 </template>

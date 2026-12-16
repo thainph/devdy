@@ -223,7 +223,7 @@ const activeItem = computed(() => flat.value[active.value] ?? null)
 const emptyText = computed(() => {
   switch (filter.value) {
     case 'slack':
-      return t('slackThread.sidebar.empty')
+      return t('slackThread.sidebar.emptyAny')
     case 'note':
       return t('item.emptyNote')
     case 'todo':

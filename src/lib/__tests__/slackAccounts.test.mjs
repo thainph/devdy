@@ -3,7 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { autoTranslateKey, autoTranslateOn, upsertSlackAccount } from '../slackAccounts.ts'
-import { canTranslateThread } from '../slackTypes.ts'
+import { canTranslateThread, retryJob } from '../slackTypes.ts'
 import { menuText } from '../menuText.ts'
 import { parseStreamPayload, toSlackThreadDetail } from '../../controller/protocol.ts'
 import { createSlackStore } from '../../controller/slackStore.ts'
@@ -41,6 +41,15 @@ test('translate button: only with untranslated messages and no running or failed
   assert.equal(can(0), false)
   assert.equal(can(undefined), false)
   for (const s of ['pending', 'fetching', 'translating', 'error']) assert.equal(can(3, s), false)
+})
+
+test('Retry: a failed translation is translated again, anything else is refreshed', () => {
+  const job = (fetchErrorCode, canTranslate = true, untranslatedCount = 2) =>
+    retryJob({ fetchErrorCode, untranslatedCount }, canTranslate)
+  assert.equal(job('translate_failed'), 'translateThread')
+  assert.equal(job('translate_failed', false), 'refresh') // a Host without `slack_accounts`
+  for (const n of [0, undefined]) assert.equal(retryJob({ fetchErrorCode: 'translate_failed', untranslatedCount: n }, true), 'refresh')
+  for (const code of ['network', 'no_token', null]) assert.equal(job(code), 'refresh')
 })
 
 test('menu text: every & is doubled for the native menu', () => {

@@ -11,7 +11,7 @@ import {
   FolderOpen, Download, Copy, Timer, MessageSquare,
 } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { setLocale, SUPPORTED_LOCALES } from '@/i18n'
 import { Badge, Banner, Button, Input, Textarea, Card, AppSelect, PageHeader, ToggleSwitch } from '@/components/ui'
 import WindowTabsSettings from '@/components/surfaces/WindowTabsSettings.vue'
@@ -297,18 +297,27 @@ const activeSection = ref<(typeof SECTIONS)[number]['id']>('general')
 // Allow deep-linking to a specific section via `/settings?section=google` (used
 // by the "Google settings" button on the MCP Servers screen's built-in row).
 const route = useRoute()
+const router = useRouter()
 watch(activeSection, (id) => { if (id === 'ai') void connectorStore.fetchConnectors() })
 // Old section ids still deep-linked from elsewhere (`remote` lives in `devices`, Sync became `backup`).
 const SECTION_ALIASES: Record<string, string> = { remote: 'devices', sync: 'backup', slackCustomers: 'slack' }
+function sectionFromRoute() {
+  const target = route.query.section
+  if (typeof target !== 'string') return undefined
+  const id = SECTION_ALIASES[target] ?? target
+  return SECTIONS.find(s => s.id === id)?.id
+}
 function applySectionFromRoute() {
-  let target = route.query.section
-  if (typeof target === 'string' && SECTION_ALIASES[target]) target = SECTION_ALIASES[target]
-  if (typeof target === 'string' && SECTIONS.some(s => s.id === target)) {
-    activeSection.value = target as (typeof SECTIONS)[number]['id']
-  }
+  activeSection.value = sectionFromRoute() ?? activeSection.value
 }
 applySectionFromRoute()
 watch(() => route.query.section, applySectionFromRoute)
+// Keep a deep link in step with the section picked since: otherwise following the
+// same link again is a navigation to where we already are, and does nothing.
+watch(activeSection, (id) => {
+  const linked = sectionFromRoute()
+  if (linked && linked !== id) router.replace({ query: { ...route.query, section: id } }).catch(() => {})
+})
 // --- Google accounts (Drive + Gmail via OAuth, multi-account) ---
 // The OAuth client (Client ID/Secret) is saved once and reused for every
 // account, so adding more accounts only needs a fresh consent — no re-entry.

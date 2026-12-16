@@ -122,6 +122,29 @@ test('desktop: a refused translation says why', async ({ page }) => {
   await expect(page.getByText(/rate-limiting/).first()).toBeVisible()
 })
 
+for (const old of [false, true]) {
+  test(`desktop: Retry after a failed translation ${old ? 'refreshes on an older Host' : 'translates again'}`, async ({ page }) => {
+    await openDesktop(page, old ? OLD_HOST : '')
+    await pane(page).getByRole('button', { name: /Login broken/ }).click()
+    await expect(pane(page).getByText('Looking into it').last()).toBeVisible()
+    await page.evaluate(() => {
+      const fake = (window as unknown as { __controllerFake: Fake }).__controllerFake
+      const base = { id: 'discord-1', title: 'Login broken after update', provider: 'discord', untranslated_count: 2 }
+      fake.emit({
+        kind: 'slack_thread_detail',
+        thread: {
+          ...base, fetch_status: 'error', fetch_error_code: 'translate_failed', users: {}, channels: {},
+          messages: [{ ts: '900000000000000010', author_name: 'maria', text: 'Cannot log in', posted_at: '2026-05-31T07:00:00Z', translate_status: 'error' }],
+        },
+      })
+    })
+    await pane(page).getByRole('button', { name: 'Retry' }).click()
+    const [asked, other] = old ? ['slack_thread_refresh', 'slack_translate_thread'] : ['slack_translate_thread', 'slack_thread_refresh']
+    await expect.poll(async () => (await sentOf(page, asked)).map((c) => c.item_id)).toEqual(['discord-1'])
+    expect(await sentOf(page, other)).toHaveLength(0)
+  })
+}
+
 test('desktop: an older Host offers no translate button', async ({ page }) => {
   await openDesktop(page, OLD_HOST)
   await pane(page).getByRole('button', { name: /Login broken/ }).click()

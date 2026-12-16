@@ -32,9 +32,12 @@ const rowErrors = ref<Record<string, string>>({})
 /** The one action running: they lock each other out. `id` is null while adding. */
 const pending = ref<{ kind: 'add' | 'test' | 'delete'; id: string | null } | null>(null)
 
-const guard = createRequestGuard()
+// Apart: a reload must not make the running action's answer stale.
+const loadGuard = createRequestGuard()
+const actionGuard = createRequestGuard()
 onBeforeUnmount(() => {
-  guard.dispose()
+  loadGuard.dispose()
+  actionGuard.dispose()
   tokenInput.value = ''
 })
 
@@ -47,7 +50,7 @@ function errorLine(e: unknown): string {
 }
 
 async function load() {
-  const isCurrent = guard.begin()
+  const isCurrent = loadGuard.begin()
   try {
     const list = await invoke<SlackAccount[]>('list_slack_accounts')
     if (!isCurrent()) return
@@ -64,10 +67,10 @@ async function run<T>(
   action: NonNullable<typeof pending.value>,
   request: () => Promise<T>,
   onDone: (result: T) => void,
-  onError: (message: string) => void,
+  onError: (message: string, code: string | null) => void,
 ) {
   pending.value = action
-  const isCurrent = guard.begin()
+  const isCurrent = actionGuard.begin()
   try {
     const result = await request()
     if (!isCurrent()) return
@@ -78,7 +81,7 @@ async function run<T>(
   } catch (e) {
     if (!isCurrent()) return
     pending.value = null
-    onError(errorLine(e))
+    onError(errorLine(e), errorCode(e).code)
     void load()
   }
 }
@@ -92,18 +95,21 @@ function clearRowError(id: string) {
 async function add() {
   const token = tokenInput.value.trim()
   if (pending.value || !token) return
-  // Emptied as it is read, so the token stays nowhere in this component.
-  tokenInput.value = ''
   addError.value = null
   await run(
     { kind: 'add', id: null },
     () => invoke<SlackAccount>('add_slack_account', { token }),
     (a) => {
+      tokenInput.value = ''
       accounts.value = upsertSlackAccount(accounts.value ?? [], a)
       clearRowError(a.id)
       toast.success(t('slack.settings.added', { name: nameOf(a) }))
     },
-    (message) => (addError.value = message),
+    (message, code) => {
+      addError.value = message
+      // Slack never judged the token: keep it in the field for another try.
+      if (code !== 'network' && code !== 'rate_limited') tokenInput.value = ''
+    },
   )
 }
 
@@ -132,7 +138,7 @@ async function remove(a: SlackAccount) {
     variant: 'destructive',
   })
   // Left the screen with the confirmation still open: the answer no longer counts.
-  if (!ok || guard.isDisposed()) {
+  if (!ok || actionGuard.isDisposed()) {
     pending.value = null
     return
   }
@@ -165,7 +171,7 @@ const isPending = (kind: 'test' | 'delete', id: string) => pending.value?.kind =
         <h3 class="text-meta font-medium uppercase tracking-wider text-muted-foreground">{{ t('slack.settings.workspaces') }}</h3>
         <div v-if="loadError" class="flex items-center gap-2">
           <p class="text-meta text-destructive" role="alert">{{ loadError }}</p>
-          <Button variant="outline" size="xs" @click="load">{{ t('slack.settings.reload') }}</Button>
+          <Button variant="outline" size="xs" :disabled="!!pending" @click="load">{{ t('slack.settings.reload') }}</Button>
         </div>
         <div v-else-if="!accounts" class="h-14 animate-pulse rounded-md border border-border bg-card" />
         <p
@@ -200,6 +206,7 @@ const isPending = (kind: 'test' | 'delete', id: string) => pending.value?.kind =
             class="flex-1 font-mono"
             :placeholder="t('slack.settings.tokenPlaceholder')"
             :invalid="!!addError"
+            :disabled="pending?.kind === 'add'"
             :aria-describedby="`${tokenId}-note`"
             @keydown.enter.prevent="add"
           />

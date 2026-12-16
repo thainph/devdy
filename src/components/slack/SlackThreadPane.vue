@@ -15,7 +15,7 @@ import { usePlatform } from '@/lib/platform'
 import { useMarkdown } from '@/lib/markdown'
 import type { MrkdwnContext } from '@/lib/slackMrkdwn'
 import { groupMessages } from '@/lib/slackThreadUtils'
-import { isBusy } from '@/lib/slackTypes'
+import { isBusy, retryJob } from '@/lib/slackTypes'
 import type {
   SlackFile,
   SlackThreadProgress,
@@ -99,6 +99,12 @@ loadMarkdown()
 
 const provider = computed(() => providerOf(props.view))
 const isDiscord = computed(() => provider.value === 'discord')
+
+/** The error banner's Retry. */
+function retry() {
+  if (retryJob(props.view, props.canTranslate) === 'translateThread') emit('translateThread')
+  else emit('refresh')
+}
 
 const scroller = ref<HTMLElement | null>(null)
 
@@ -375,7 +381,7 @@ watch(
       :thread="view"
       :progress="progress"
       :can-open-slack-settings="canOpenSlackSettings"
-      @retry="emit('refresh')"
+      @retry="retry"
       :can-open-discord-settings="canOpenDiscordSettings"
       @open-slack-settings="emit('openSlackSettings')"
       @open-discord-settings="emit('openDiscordSettings')"
