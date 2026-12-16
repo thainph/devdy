@@ -78,5 +78,7 @@ test('the phone bundle words every Discord code the desktop does, in both langua
     for (const code of Object.keys(read('slackThread').discordErrors)) {
       assert.equal(code in phone, !generic.has(code), `${l} ${code}`)
     }
+    // Job failures that are not Discord's: never "Discord returned an error".
+    for (const code of ['translate_failed', 'internal']) assert.ok(phone[code], `${l} ${code}`)
   }
 })

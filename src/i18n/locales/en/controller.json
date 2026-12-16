@@ -646,6 +646,8 @@
         "no_thread": "This message has no thread. Create a thread from it in Discord, or copy the link of another thread.",
         "network": "Network error while calling Discord. Check the connection and try again.",
         "discord_error": "Discord returned an error. Try again.",
+        "translate_failed": "Could not translate the thread. The original is still readable.",
+        "internal": "Internal error on the desktop. Try again.",
         "reply_unsupported": "Replying to Discord threads is not supported yet.",
         "post_missing_permission": "The bot lacks the Send Messages in Threads permission. Grant it in the Discord server or channel settings.",
         "thread_locked": "This Discord thread is locked, so the reply cannot be posted.",
