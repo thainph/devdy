@@ -4,7 +4,7 @@
 use super::api::{AuthInfo, SlackClient, SlackError};
 use super::fetched::{ts_key, FetchedMessage, FetchedThread, FetchedUser, LateSteps};
 use super::files::{parse_remote_file, Downloader};
-use super::job::{coded, Fail, Job, MAX_MESSAGES};
+use super::job::{coded, Fail, Job, MergeRule, MAX_MESSAGES};
 use super::link::{canonical_url, ThreadLink};
 use super::store::SlackReaction;
 use super::{token, CodedError};
@@ -173,7 +173,7 @@ pub(super) async fn fetch(
             thread_ts: root,
             ..link
         };
-        job.ensure_key(&link).await?;
+        job.ensure_key(&link, MergeRule::Newest).await?;
         (raw, truncated) = source.replies(&link).await?;
     }
     let mut parsed: Vec<_> = raw.iter().filter_map(parse_message).collect();

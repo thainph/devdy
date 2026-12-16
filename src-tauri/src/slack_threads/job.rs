@@ -10,7 +10,7 @@ use super::link::{parse_thread_link, ThreadLink};
 use super::mrkdwn::{self, Names, TextMessage};
 use super::store::{self, DEFAULT_TITLE};
 use super::translate::{run_translation, MsgInput, MsgOutcome, MsgResult, Stop, TranslateSink};
-use super::{slack_fetch, CodedError, SlackCtx, SlackThreadProgress};
+use super::{run_links, slack_fetch, CodedError, SlackCtx, SlackThreadProgress};
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -69,6 +69,16 @@ type MessageTextRow = (
     String,
     Option<String>,
 );
+
+/// Which of two rows of the same thread is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MergeRule {
+    /// The most recently updated one (SRS §12); only session links move over.
+    Newest,
+    /// The one that already has messages, else as `Newest`. It also takes the
+    /// project and the user-chosen title it lacks.
+    WithMessages,
+}
 
 pub(super) struct Job<'a> {
     pub(super) ctx: &'a SlackCtx,
@@ -201,9 +211,13 @@ impl Job<'_> {
         }
     }
 
-    /// Make this row own `link`'s key. If another row already has it, the
-    /// most recently updated row wins (SRS §12) and the other one is deleted.
-    pub(super) async fn ensure_key(&mut self, link: &ThreadLink) -> Result<(), Fail> {
+    /// Make this row own `link`'s key. If another row already has it, `rule`
+    /// picks the one to keep and the other one is deleted.
+    pub(super) async fn ensure_key(
+        &mut self,
+        link: &ThreadLink,
+        rule: MergeRule,
+    ) -> Result<(), Fail> {
         let _sync = crate::sync_freeze::shared_wait().await;
         let current: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
             "SELECT channel_id, thread_ts, thread_url FROM slack_threads WHERE id = ?",
@@ -223,24 +237,11 @@ impl Job<'_> {
         if let Some(other) =
             store::find_by_key(self.db(), &link.channel_id, &link.thread_ts, Some(&self.id)).await?
         {
-            let mine = updated_at(self.db(), &self.id).await?;
-            let theirs = updated_at(self.db(), &other).await?;
-            if keep_other(&mine, &self.id, &theirs, &other) {
-                super::run_links::move_links(self.db(), &self.id, &other).await?;
-                store::delete(
-                    self.db(),
-                    &self.ctx.app_data,
-                    std::slice::from_ref(&self.id),
-                )
-                .await?;
-                self.ctx.emit_changed(&self.id, "deleted");
-                tracing::info!(event = "slack_thread_merged", from = %self.id, into = %other);
+            if self.keeps_other(&other, rule).await? {
+                self.merge(&self.id, &other, rule).await?;
                 return Err(Fail::Merged(other));
             }
-            super::run_links::move_links(self.db(), &other, &self.id).await?;
-            store::delete(self.db(), &self.ctx.app_data, std::slice::from_ref(&other)).await?;
-            self.ctx.emit_changed(&other, "deleted");
-            tracing::info!(event = "slack_thread_merged", from = %other, into = %self.id);
+            self.merge(&other, &self.id, rule).await?;
         }
         let r = sqlx::query(
             "UPDATE slack_threads SET channel_id = ?, thread_ts = ?, thread_url = ?, \
@@ -256,6 +257,49 @@ impl Job<'_> {
         if r.rows_affected() == 0 {
             return Err(Fail::Deleted);
         }
+        Ok(())
+    }
+
+    async fn keeps_other(&self, other: &str, rule: MergeRule) -> Result<bool, sqlx::Error> {
+        if rule == MergeRule::WithMessages {
+            let mine = has_messages(self.db(), &self.id).await?;
+            let theirs = has_messages(self.db(), other).await?;
+            if mine != theirs {
+                return Ok(theirs);
+            }
+        }
+        let mine = updated_at(self.db(), &self.id).await?;
+        let theirs = updated_at(self.db(), other).await?;
+        Ok(keep_other(&mine, &self.id, &theirs, other))
+    }
+
+    /// Delete row `from` after handing over to `into` what `rule` says, all or
+    /// nothing.
+    async fn merge(&self, from: &str, into: &str, rule: MergeRule) -> Result<(), Fail> {
+        let mut tx = self.db().begin().await?;
+        run_links::move_links(&mut tx, from, into).await?;
+        if rule == MergeRule::WithMessages {
+            sqlx::query(
+                "UPDATE slack_threads AS k SET \
+                 project_id = COALESCE(k.project_id, f.project_id), \
+                 title = CASE WHEN k.title_custom = 0 AND f.title_custom = 1 \
+                   THEN f.title ELSE k.title END, \
+                 title_custom = MAX(k.title_custom, f.title_custom), updated_at = ?1 \
+                 FROM slack_threads AS f WHERE k.id = ?2 AND f.id = ?3 \
+                 AND ((k.project_id IS NULL AND f.project_id IS NOT NULL) \
+                   OR (k.title_custom = 0 AND f.title_custom = 1))",
+            )
+            .bind(chrono::Utc::now().to_rfc3339())
+            .bind(into)
+            .bind(from)
+            .execute(&mut *tx)
+            .await?;
+        }
+        store::delete_rows(&mut tx, from).await?;
+        tx.commit().await?;
+        store::remove_thread_dir(&self.ctx.app_data, from);
+        self.ctx.emit_changed(from, "deleted");
+        tracing::info!(event = "slack_thread_merged", from = %from, into = %into);
         Ok(())
     }
 
@@ -280,7 +324,7 @@ impl Job<'_> {
             Some(Err(e)) => return Err(Fail::Error(e.into())),
             None => return Err(coded("invalid_link", super::link::INVALID_LINK_MESSAGE)),
         };
-        self.ensure_key(&link).await?;
+        self.ensure_key(&link, MergeRule::Newest).await?;
 
         // 1-3. Token, channel, messages. Nothing of the thread's content is
         // written until this returns, so an error keeps the stored messages.
@@ -918,6 +962,13 @@ async fn updated_at(db: &crate::db::Db, id: &str) -> Result<String, sqlx::Error>
             .await?
             .unwrap_or_default(),
     )
+}
+
+async fn has_messages(db: &crate::db::Db, id: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM slack_messages WHERE thread_id = ?)")
+        .bind(id)
+        .fetch_one(db)
+        .await
 }
 
 /// Writes translation results as they arrive.

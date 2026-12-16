@@ -184,3 +184,101 @@ async fn older_messages_and_their_files_survive_a_partial_fetch() {
     assert_eq!(env.order("t").await.len(), 3);
     assert_eq!(env.files().await, ["F0", "F3"]);
 }
+
+/// `empty` is newer and holds a project, a chosen title and a session link;
+/// `full` has the messages. Its link is not canonical yet.
+async fn duplicate_rows(env: &Env) {
+    env.row("full", "C1", "2026-10-01").await;
+    env.store("full", &thread(vec![msg("100.000000", &[])], None))
+        .await;
+    env.row("empty", "C2", "2026-10-09").await;
+    for sql in [
+        "UPDATE slack_threads SET project_id = 'p1', title = 'Mine', title_custom = 1 \
+         WHERE id = 'empty'",
+        "INSERT INTO slack_thread_runs VALUES ('empty', 'r1', 'p1', 'manual', '2026-10-09')",
+    ] {
+        sqlx::query(sql).execute(&env.db).await.unwrap();
+    }
+}
+
+async fn rows(env: &Env) -> Vec<(String, String, Option<String>)> {
+    sqlx::query_as("SELECT id, title, project_id FROM slack_threads")
+        .fetch_all(&env.db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn merge_keeps_the_row_with_messages() {
+    let env = Env::new().await;
+    duplicate_rows(&env).await;
+    let r = env
+        .job("empty")
+        .ensure_key(&link(), MergeRule::WithMessages)
+        .await;
+    assert!(matches!(r, Err(Fail::Merged(id)) if id == "full"));
+    let want = [("full".into(), "Mine".into(), Some("p1".into()))];
+    assert_eq!(rows(&env).await, want);
+    let linked = "SELECT thread_id FROM slack_thread_runs";
+    assert_eq!(env.text(linked).await.as_deref(), Some("full"));
+    assert_eq!(env.order("full").await.len(), 1);
+}
+
+/// Same result when the job runs on the row that has the messages; its own
+/// project and title stay.
+#[tokio::test]
+async fn merge_does_not_replace_the_kept_rows_own_choices() {
+    let env = Env::new().await;
+    duplicate_rows(&env).await;
+    for sql in [
+        "UPDATE slack_threads SET channel_id = 'C1' || id",
+        "UPDATE slack_threads SET channel_id = 'C1' WHERE id = 'empty'",
+        "UPDATE slack_threads SET project_id = 'p2', title = 'Kept', title_custom = 1 \
+         WHERE id = 'full'",
+    ] {
+        sqlx::query(sql).execute(&env.db).await.unwrap();
+    }
+    let r = env
+        .job("full")
+        .ensure_key(&link(), MergeRule::WithMessages)
+        .await;
+    assert!(r.is_ok());
+    let want = [("full".into(), "Kept".into(), Some("p2".into()))];
+    assert_eq!(rows(&env).await, want);
+    let key = "SELECT channel_id FROM slack_threads";
+    assert_eq!(env.text(key).await.as_deref(), Some("C1"));
+}
+
+/// Neither row has messages: the newer one, as for Slack.
+#[tokio::test]
+async fn merge_without_messages_falls_back_to_the_newest() {
+    let env = Env::new().await;
+    duplicate_rows(&env).await;
+    sqlx::query("DELETE FROM slack_messages")
+        .execute(&env.db)
+        .await
+        .unwrap();
+    let r = env
+        .job("empty")
+        .ensure_key(&link(), MergeRule::WithMessages)
+        .await;
+    assert!(r.is_ok());
+    assert_eq!(rows(&env).await[0].0, "empty");
+}
+
+/// The Slack rule ignores messages and hands over session links only.
+#[tokio::test]
+async fn newest_rule_is_unchanged() {
+    let env = Env::new().await;
+    duplicate_rows(&env).await;
+    sqlx::query("UPDATE slack_threads SET updated_at = '2026-10-10' WHERE id = 'full'")
+        .execute(&env.db)
+        .await
+        .unwrap();
+    let r = env
+        .job("empty")
+        .ensure_key(&link(), MergeRule::Newest)
+        .await;
+    assert!(matches!(r, Err(Fail::Merged(id)) if id == "full"));
+    assert_eq!(rows(&env).await, [("full".into(), "auto".into(), None)]);
+}

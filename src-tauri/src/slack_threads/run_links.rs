@@ -185,18 +185,22 @@ pub async fn delete_for_run(db: &Db, run_id: &str) -> Result<Vec<String>, sqlx::
 
 /// A merged-away thread hands its links to the kept one (existing links of
 /// the kept thread win).
-pub async fn move_links(db: &Db, from: &str, into: &str) -> Result<(), sqlx::Error> {
+pub async fn move_links(
+    conn: &mut sqlx::SqliteConnection,
+    from: &str,
+    into: &str,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT OR IGNORE INTO slack_thread_runs (thread_id, run_id, project_id, source, linked_at) \
          SELECT ?, run_id, project_id, source, linked_at FROM slack_thread_runs WHERE thread_id = ?",
     )
     .bind(into)
     .bind(from)
-    .execute(db)
+    .execute(&mut *conn)
     .await?;
     sqlx::query("DELETE FROM slack_thread_runs WHERE thread_id = ?")
         .bind(from)
-        .execute(db)
+        .execute(conn)
         .await?;
     Ok(())
 }
