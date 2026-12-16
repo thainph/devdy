@@ -164,6 +164,7 @@
     "showDone": "Hiện milestone đã xong",
     "nothingTitle": "Không có milestone nào",
     "nothingHint": "Không có milestone nào khớp với bộ lọc hiện tại.",
+    "doneHidden": "Đang ẩn {n} milestone đã xong.",
     "colMilestone": "Milestone",
     "colDue": "Hạn",
     "colProgress": "Tiến độ",

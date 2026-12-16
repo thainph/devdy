@@ -19,6 +19,7 @@ import {
   type RadarStatus,
 } from '@/lib/deliveryRadar'
 import RadarIssueRow from './RadarIssueRow.vue'
+import { useShowDoneMilestones } from './useShowDoneMilestones'
 import { HEALTH_BG, HEALTH_CHIP, HEALTH_TEXT, IGRID, TONE_BG, TONE_TEXT } from './radarStyles'
 
 const props = defineProps<{
@@ -40,18 +41,15 @@ const emit = defineEmits<{
 
 const { t, locale } = useI18n()
 
-const SHOW_DONE_KEY = 'devdy:radarShowDoneMilestones'
-
 // ── Filtering ────────────────────────────────────────────────────────────────
 const healthFilter = ref<MilestoneHealth | null>(null)
-const showDone = ref(localStorage.getItem(SHOW_DONE_KEY) !== '0')
-watch(showDone, (v) => {
-  try { localStorage.setItem(SHOW_DONE_KEY, v ? '1' : '0') } catch { /* best-effort */ }
-})
+const showDone = useShowDoneMilestones()
 
 const matching = computed(() => filterMilestones(props.views, { query: props.query }))
 const counts = computed(() => countMilestones(matching.value))
-const shown = computed(() => filterMilestones(matching.value, { health: healthFilter.value }))
+const doneCount = computed(() => matching.value.filter((v) => v.health === 'done').length)
+const shown = computed(() =>
+  filterMilestones(matching.value, { health: healthFilter.value }).filter((v) => showDone.value || v.health !== 'done'))
 
 const HOT: MilestoneHealth[] = ['overdue', 'lag', 'at-risk', 'due-soon']
 const CALM: MilestoneHealth[] = ['on-track', 'no-due']
@@ -245,7 +243,7 @@ const PAST_DEV_STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, h
           @click="showDone = !showDone"
         >
           <CheckCircle2 class="h-3 w-3" :class="showDone ? 'text-primary' : ''" :stroke-width="1.75" />
-          {{ t('radar.ms.showDone') }}
+          {{ t('radar.ms.showDone') }}<template v-if="doneCount"> ({{ doneCount }})</template>
         </button>
         <button v-if="expandable.length" class="font-medium text-primary hover:underline" @click="toggleAll">
           {{ allExpanded ? t('radar.collapseAll') : t('radar.expandAll') }}
@@ -259,7 +257,7 @@ const PAST_DEV_STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, h
         <SearchX class="h-6 w-6 text-muted-foreground" :stroke-width="1.5" />
       </div>
       <p class="text-sm font-medium">{{ t('radar.ms.nothingTitle') }}</p>
-      <p class="text-xs text-muted-foreground mt-1">{{ t('radar.ms.nothingHint') }}</p>
+      <p class="text-xs text-muted-foreground mt-1">{{ doneCount && !showDone && !healthFilter ? t('radar.ms.doneHidden', { n: doneCount }, doneCount) : t('radar.ms.nothingHint') }}</p>
     </div>
 
     <Card v-else body-class="text-xs">
@@ -294,7 +292,7 @@ const PAST_DEV_STRIPES = { backgroundImage: 'repeating-linear-gradient(135deg, h
         </button>
 
         <template v-if="!foldedProjects.has(p.id)">
-          <template v-for="(list, li) in [p.active, showDone ? p.done : []]" :key="li">
+          <template v-for="(list, li) in [p.active, p.done]" :key="li">
             <div v-if="li === 1 && list.length" class="px-4 pt-2 pb-1 text-2xs font-semibold uppercase tracking-wider text-muted-foreground">
               {{ t('radar.ms.doneSection', { n: list.length }) }}
             </div>

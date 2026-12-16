@@ -708,6 +708,8 @@
     "failed": "Đổi engine thất bại — thử lại."
   },
   "radar": {
+    "showDone": "Hiện đã xong ({n})",
+    "doneHidden": "Đang ẩn các milestone đã xong.",
     "modeLabel": "Chế độ xem",
     "loading": "Đang tải radar…",
     "empty": "Không tìm thấy milestone nào.",

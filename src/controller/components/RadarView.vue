@@ -10,14 +10,16 @@
  * project, milestone, board status, assignee, updated, sub-issue progress and
  * three actions. Refresh sits in the tab header (App); the "updated" line sits
  * under the mode switch (and the chips), like the PR and Mentions screens.
+ * Finished milestones are hidden until the toggle on that line shows them.
  *
  * Uses deliveryRadar.ts functions via radarPhone.ts; no reimplementation.
  */
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  Loader2, ChevronDown, ChevronRight, ExternalLink, Copy, Check, Plus,
+  CheckCircle2, Loader2, ChevronDown, ChevronRight, ExternalLink, Copy, Check, Plus,
 } from 'lucide-vue-next'
+import { useShowDoneMilestones } from '@/components/radar/useShowDoneMilestones'
 import { groupByProject } from '@/lib/remoteProjectGroups'
 import CountFilter, { type CountFilterOption } from './CountFilter.vue'
 import ListState from './ListState.vue'
@@ -131,8 +133,14 @@ const milestoneViews = computed<MilestoneView[]>(() =>
   buildAllMilestoneViews(props.snapshots, projectNames.value, NOW.value, th.value, rules.value),
 )
 
+const showDone = useShowDoneMilestones()
+const doneCount = computed(() => milestoneViews.value.filter((mv) => mv.health === 'done').length)
+const shownMilestones = computed(() =>
+  showDone.value ? milestoneViews.value : milestoneViews.value.filter((mv) => mv.health !== 'done'),
+)
+
 const milestoneGroups = computed(() =>
-  groupByProject(milestoneViews.value, (mv) => mv.projectId, props.projects ?? [], (mv) => mv.projectName).map((g) => ({
+  groupByProject(shownMilestones.value, (mv) => mv.projectId, props.projects ?? [], (mv) => mv.projectName).map((g) => ({
     ...g,
     key: `milestone:${g.key}`,
     late: g.items.reduce((n, mv) => n + mv.lateIssues, 0),
@@ -265,6 +273,17 @@ function healthClass(h: string): string {
       <span v-else class="min-w-0 flex-1 truncate">
         {{ fetchedAt ? t('controller.radar.fetchedAt', { time: relativeTime(fetchedAt) }) : '' }}
       </span>
+      <button
+        v-if="viewMode === 'milestone' && doneCount"
+        type="button"
+        class="-my-1.5 inline-flex shrink-0 items-center gap-1 py-2.5 transition-colors"
+        :class="showDone ? 'font-medium text-foreground' : ''"
+        :aria-pressed="showDone"
+        @click="showDone = !showDone"
+      >
+        <CheckCircle2 class="h-3.5 w-3.5" :class="showDone ? 'text-primary' : ''" :stroke-width="1.75" />
+        {{ t('controller.radar.showDone', { n: doneCount }) }}
+      </button>
     </div>
 
     <main class="flex min-h-0 flex-1 flex-col">
@@ -383,7 +402,7 @@ function healthClass(h: string): string {
             </ProjectGroupSection>
 
             <p v-if="!milestoneGroups.length && !loading" class="py-6 text-center text-xs text-muted-foreground">
-              {{ t('controller.radar.empty') }}
+              {{ doneCount ? t('controller.radar.doneHidden') : t('controller.radar.empty') }}
             </p>
           </div>
         </template>
