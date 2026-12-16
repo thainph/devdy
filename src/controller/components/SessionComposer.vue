@@ -10,10 +10,9 @@
  * base64 (no Tauri fs); `@`-mention paths come from the `projectFiles` prop and
  * are inserted as backticked paths (mirroring the desktop's literal-path style).
  *
- * While the run is running the draft stays editable (and the attach, saved
- * prompts, capture, expand and run-settings controls work: what they add lands
- * in the draft), but nothing is sent or queued: the action slot is Stop, Enter
- * does not send, and Send comes back with the draft once the run ends.
+ * While the run is running everything keeps working and a message can be sent
+ * at any time (the Host hands it to the running session, as on the desktop):
+ * Stop is always there, and Send joins it as soon as there is something to send.
  */
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -667,18 +666,22 @@ function onInput(): void {
 }
 
 // ── primary action / labels ────────────────────────────────────────────────
-const sendLabel = computed(() =>
-  props.sending ? t('controller.composer.sending') : t('controller.composer.run'),
+const sendLabel = computed(() => {
+  if (props.sending) return t('controller.composer.sending')
+  return props.running ? t('run.sendLabelSend') : t('controller.composer.run')
+})
+
+const hasContent = computed(
+  () => !!text.value.trim() || pendingImages.value.length > 0 || pendingFiles.value.length > 0,
 )
 
 const primaryDisabled = computed(() => {
   // B6: `disabled` (disconnected) no longer blocks the button — the message
   // goes to the outbox and is sent on reconnect. Only `sending` (ack in flight)
   // disables the button, since a double-send is worse than a brief block.
-  // While the run is running nothing is sent (Enter included) or queued: the
-  // draft waits for the run to end. A "Run" with no content still triggers the
-  // default prompt on the host.
-  return props.sending || props.running
+  // A running session takes a follow-up only with content; a "Run" with no
+  // content still triggers the default prompt on the host.
+  return props.sending || (props.running && !hasContent.value)
 })
 
 const placeholder = computed(() => {
@@ -784,7 +787,7 @@ function onKeydown(e: KeyboardEvent): void {
   }
 }
 
-// ── action button: Send or Stop ───────────────────────────────────────────
+// ── Stop button ───────────────────────────────────────────
 const stopArmed = ref(false)
 // Prevents a second cancel event when the user taps very quickly after confirm.
 const stopping = ref(false)
@@ -1229,24 +1232,11 @@ defineExpose({ insertText })
           @blur="onComposerBlur"
         />
 
-        <!-- Action button: Send (when not running) or Stop (when running) -->
-        <div class="relative shrink-0 self-end pb-px">
-          <!-- Send button (not running) -->
-          <Button
-            v-if="!running"
-            size="icon"
-            class="composer-action h-11 w-11 rounded-full"
-            :disabled="primaryDisabled"
-            :title="sendLabel"
-            :aria-label="sendLabel"
-            @pointerdown.prevent
-            @click="submit()"
-          >
-            <ArrowUp class="h-5 w-5" :stroke-width="2.25" />
-          </Button>
+        <!-- Action buttons: Stop while running, Send unless a running session has nothing to send -->
+        <div class="relative flex shrink-0 self-end pb-px">
           <!-- Stop button (running) — spinning ring + square icon, tap-twice confirm -->
           <button
-            v-else
+            v-if="running"
             type="button"
             class="relative h-11 w-11 rounded-full bg-transparent flex items-center justify-center cursor-pointer"
             :aria-label="stopArmed ? t('controllerSession.menu.stopConfirm') : t('controllerSession.menu.stop')"
@@ -1271,6 +1261,18 @@ defineExpose({ insertText })
               :stroke-width="0"
             />
           </button>
+          <Button
+            v-if="!running || hasContent"
+            size="icon"
+            class="composer-action h-11 w-11 rounded-full"
+            :disabled="primaryDisabled"
+            :title="sendLabel"
+            :aria-label="sendLabel"
+            @pointerdown.prevent
+            @click="submit()"
+          >
+            <ArrowUp class="h-5 w-5" :stroke-width="2.25" />
+          </Button>
         </div>
       </div>
 

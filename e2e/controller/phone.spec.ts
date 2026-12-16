@@ -68,42 +68,46 @@ for (const [name, viewport] of Object.entries(VIEWPORTS)) {
       await expect(page).toHaveScreenshot(`${name}-session.png`)
     })
 
-    test('running session: the draft stays editable, sending waits for the run to end', async ({ page }) => {
+    test('running session: a message can be sent while the run is running', async ({ page }) => {
       await openInboxPhoneTests(page)
       await page.getByText('Fix the login redirect').first().click()
       await expect(page.getByText('I found the problem').first()).toBeVisible()
       // Dismiss the pending permission so the composer becomes visible
       await page.getByRole('button', { name: 'Deny' }).first().click()
-      // run-alpha has status:"running": typing works, the action slot is Stop.
+      // run-alpha has status:"running": with nothing typed there is only Stop.
       const box = page.locator('textarea').first()
+      const stop = page.getByRole('button', { name: 'Stop run' })
+      const send = page.getByRole('button', { name: 'Send', exact: true })
       await expect(box).toBeEnabled()
-      await box.fill('Also cover the logout redirect')
-      await expect(page.getByRole('button', { name: 'Stop run' })).toBeVisible()
-      await expect(page.getByRole('button', { name: 'Run', exact: true })).toHaveCount(0)
-      // Enter neither sends nor queues anything.
+      await expect(stop).toBeVisible()
+      await expect(send).toHaveCount(0)
       const before = (await sentActions(page)).length
-      await box.press('Enter')
-      await expect(box).toHaveValue('Also cover the logout redirect')
-      const after = await sentActions(page)
-      expect(after.slice(before).filter((a) => a === 'send_chat_message' || a === 'start_run')).toEqual([])
-      // The bottom buttons work while running.
+      const turns = async () =>
+        (await sentActions(page)).slice(before).filter((a) => a === 'send_chat_message' || a === 'start_run')
+
+      // Whitespace is nothing to send; with a draft, Send joins Stop.
+      await box.fill('   ')
+      await expect(send).toHaveCount(0)
+      await box.fill('Also cover the logout redirect')
+      await expect(send).toBeEnabled()
+      await expect(stop).toBeVisible()
       await expect(page.getByRole('button', { name: 'Attach file' })).toBeEnabled()
       await expect(page.getByRole('button', { name: 'Expand' })).toBeEnabled()
       await expect(page).toHaveScreenshot(`${name}-session-running-draft.png`)
 
-      // The run ends: Send is back, the draft intact.
-      await page.evaluate(() =>
-        (window as unknown as { __controllerFake: { emit: (f: unknown) => void } }).__controllerFake.emit({
-          kind: 'done',
-          run_id: 'run-alpha',
-          status: 'done',
-        }),
-      )
-      const send = page.getByRole('button', { name: 'Run', exact: true })
-      await expect(send).toBeEnabled()
-      await expect(box).toHaveValue('Also cover the logout redirect')
+      // It goes to the running session once, and the run keeps running.
       await send.click()
-      await expect.poll(async () => (await sentActions(page)).slice(before)).toContain('start_run')
+      await expect.poll(turns).toEqual(['send_chat_message'])
+      await expect(box).toHaveValue('')
+      await expect(page.getByText('Also cover the logout redirect')).toBeVisible()
+      await expect(stop).toBeVisible()
+      await expect(send).toHaveCount(0)
+
+      // And again, without waiting for the turn to end.
+      await box.fill('And the signup one')
+      await send.click()
+      await expect.poll(turns).toEqual(['send_chat_message', 'send_chat_message'])
+      await expect(box).toHaveValue('')
     })
 
     test('stop button: single tap arms', async ({ page }) => {
