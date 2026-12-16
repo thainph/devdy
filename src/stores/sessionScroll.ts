@@ -1,9 +1,10 @@
 import { defineStore } from 'pinia'
 
 /**
- * Where the reader was parked in a session, so reopening it (switching back to
- * its project tab, picking it from History, a reload) lands on the same spot
- * instead of the end of the log.
+ * Where the reader was parked in a session, so coming back to it shortly after
+ * (switching back to its project tab, picking it from History, a reload) lands
+ * on the same spot instead of the end of the log. When that applies is decided
+ * by `lib/sessionLanding.ts`.
  *
  * A pixel `scrollTop` cannot be replayed: the history pane only loads a window
  * of the log, and entry heights change with re-wrapping and async rendering. So
@@ -36,6 +37,9 @@ export interface SessionScrollMemo {
   delta: number
   /** Raw scrollTop — only used when there is no prompt to anchor on. */
   scrollTop: number
+  /** The end of the conversation as the reader left it (see `tailMark`). */
+  tail?: string
+  /** When the reader left (or last moved). */
   updatedAt: number
 }
 
@@ -57,6 +61,7 @@ function sanitize(raw: unknown): SessionScrollMemo | null {
     labelFromEnd: typeof o.labelFromEnd === 'number' ? o.labelFromEnd : undefined,
     delta: typeof o.delta === 'number' ? o.delta : 0,
     scrollTop: typeof o.scrollTop === 'number' ? o.scrollTop : 0,
+    tail: typeof o.tail === 'string' ? o.tail : undefined,
     updatedAt: typeof o.updatedAt === 'number' ? o.updatedAt : 0,
   }
 }

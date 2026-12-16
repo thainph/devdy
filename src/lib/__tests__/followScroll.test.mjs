@@ -195,3 +195,9 @@ test('isScrollKey: arrows / space typed in the composer are not scrolling', () =
   assert.equal(isScrollKey('ArrowUp', true), false)
   assert.equal(isScrollKey(' ', true), false)
 })
+
+// ── open ──────────────────────────────────────────────────────────────────────
+
+test('open: off → following (a run opened at its newest output)', () => {
+  assert.equal(transition('off', 'open'), 'following')
+})

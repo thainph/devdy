@@ -2,15 +2,23 @@
 //
 // The anchor is the prompt (user turn) at the top of the viewport — see
 // `SessionScrollMemo` for why a raw scrollTop can't be replayed. Capturing is
-// debounced off the scroll handler and flushed right before the view switches
-// to another run or unmounts (after that, the DOM no longer shows this run).
+// debounced off the scroll handler and done once more right before the view
+// switches to another run or unmounts (after that, the DOM no longer shows this
+// run). Whether a position is used at all is `lib/sessionLanding.ts`'s call.
+//
+// Restoring must never fight the reader: it happens once, on opening, and the
+// short re-anchoring after it ends at their first input anywhere.
 import { nextTick, type Ref } from 'vue'
 import { useSessionScrollStore, type SessionScrollMemo } from '@/stores/sessionScroll'
 import type { PromptTurn } from '@/composables/useTurnNavigator'
+import { shouldReturn } from '@/lib/sessionLanding'
 
 const CAPTURE_DEBOUNCE_MS = 300
 /** How long late layout (markdown, mermaid, images) may still shift the anchor. */
 const HOLD_MS = 1500
+/** How long a restored position may still be given up for late new content. */
+const RECHECK_MS = 5000
+const INPUT_EVENTS = ['wheel', 'pointerdown', 'keydown', 'touchstart'] as const
 
 interface Options {
   runId: Ref<string | null>
@@ -30,6 +38,10 @@ interface Options {
   isNearBottom: (el: HTMLElement) => boolean
   /** Whether the pane shows real content (not a loading / empty state). */
   isReady: () => boolean
+  /** `tailMark` of the conversation; null when its end isn't loaded. */
+  tail: () => string | null
+  /** The run waits for a permission or an answer. */
+  isWaiting: () => boolean
   /** Load a window starting at the prompt `seq` (byte `offset`), if the pane supports it. */
   jumpTo: (seq: number, offset: number) => Promise<void>
   /**
@@ -53,6 +65,26 @@ export function useScrollMemory(o: Options) {
   let pendingRunId: string | null = null
   let restoring = false
   let releaseHold: (() => void) | null = null
+  // The end of the conversation last seen per run: a window opened mid-log
+  // doesn't hold it.
+  const seenTail = new Map<string, string>()
+  // The position just restored, until the reader takes over.
+  let restored: { runId: string; at: number } | null = null
+
+  function noteTail(runId: string | null = o.runId.value): string | undefined {
+    if (!runId) return undefined
+    const tail = o.tail()
+    if (tail) seenTail.set(runId, tail)
+    return seenTail.get(runId)
+  }
+
+  function onInput() {
+    restored = null
+    releaseHold?.()
+  }
+  for (const e of INPUT_EVENTS) window.addEventListener(e, onInput, { passive: true, capture: true })
+  // A reload or the window closing unmounts nothing.
+  window.addEventListener('pagehide', leave)
 
   function turnEl(root: HTMLElement, entryIndex: number) {
     return root.querySelector<HTMLElement>(`[data-user-turn="${entryIndex}"]`)
@@ -60,18 +92,20 @@ export function useScrollMemory(o: Options) {
 
   function capture(runId: string) {
     const el = o.scrollEl.value
-    if (!el || restoring || runId !== o.runId.value || !o.isReady()) return
+    // No height: off screen (a kept-alive view), where every read is 0.
+    if (!el || !el.clientHeight || restoring || runId !== o.runId.value || !o.isReady()) return
     if (o.isNearBottom(el)) {
       store.forget(runId)
       return
     }
+    const tail = noteTail(runId)
     const turns = o.turns.value
     // Above the first loaded prompt → anchor on it with a negative delta.
     const local = Math.max(0, turns.findIndex((t) => t.entryIndex === o.activeEntryIndex()))
     const turn = turns[local]
     const node = turn ? turnEl(el, turn.entryIndex) : null
     if (!turn || !node) {
-      store.save(runId, { projectId: o.projectId.value, turnSeq: -1, turnLabel: '', delta: 0, scrollTop: el.scrollTop })
+      store.save(runId, { projectId: o.projectId.value, turnSeq: -1, turnLabel: '', delta: 0, scrollTop: el.scrollTop, tail })
       return
     }
     const seq = o.loadedTurnOffset.value + local
@@ -84,6 +118,7 @@ export function useScrollMemory(o: Options) {
       labelFromEnd: o.reachesEnd() ? turns.slice(local + 1).filter((t) => t.label === turn.label).length : undefined,
       delta: el.getBoundingClientRect().top - node.getBoundingClientRect().top,
       scrollTop: el.scrollTop,
+      tail,
     })
   }
 
@@ -97,7 +132,21 @@ export function useScrollMemory(o: Options) {
     pendingTimer = setTimeout(flush, CAPTURE_DEBOUNCE_MS)
   }
 
-  /** Capture a pending position now — call before the pane switches runs or unmounts. */
+  /**
+   * The reader leaves the run on screen: keep its position as of now. Call
+   * while the pane still shows it (its entries and, best, its DOM).
+   */
+  function leave() {
+    flush()
+    const runId = o.runId.value
+    if (!runId) return
+    capture(runId)
+    // Off screen already: the last captured position, left just now.
+    const memo = store.get(runId)
+    if (memo && o.isReady()) store.save(runId, { ...memo, tail: noteTail(runId) })
+  }
+
+  /** Capture a pending position now. */
   function flush() {
     if (!pendingTimer) return
     clearTimeout(pendingTimer)
@@ -149,7 +198,10 @@ export function useScrollMemory(o: Options) {
     return root.scrollTop + delta - current
   }
 
-  function apply(entryIndex: number, delta: number) {
+  function apply(memo: SessionScrollMemo) {
+    const entryIndex = locate(memo)
+    if (entryIndex === null) return
+    const { delta } = memo
     const root = o.scrollEl.value
     const top = target(entryIndex, delta)
     if (root && top !== null && top !== root.scrollTop) root.scrollTop = top
@@ -187,28 +239,50 @@ export function useScrollMemory(o: Options) {
 
   // Markdown, mermaid and images keep laying out after the first frame, which
   // shifts the anchor. Re-apply on every resize for a short while, until the
-  // reader takes over.
-  function hold(entryIndex: number, delta: number) {
+  // reader takes over (`onInput`). The anchor is looked up each time: older
+  // entries landing above shift its index.
+  function hold(memo: SessionScrollMemo) {
     releaseHold?.()
     const root = o.scrollEl.value
     if (!root) return
-    const ro = new ResizeObserver(() => apply(entryIndex, delta))
+    const ro = new ResizeObserver(() => apply(memo))
     ro.observe(root)
     for (const child of Array.from(root.children)) ro.observe(child)
-    const events = ['wheel', 'pointerdown', 'keydown', 'touchstart'] as const
     const timer = setTimeout(() => release(), HOLD_MS)
     function release() {
       ro.disconnect()
       clearTimeout(timer)
-      for (const e of events) root!.removeEventListener(e, release)
       if (releaseHold === release) releaseHold = null
     }
-    for (const e of events) root.addEventListener(e, release, { passive: true })
     releaseHold = release
   }
 
-  function peek(runId: string | null) {
-    return runId ? store.get(runId) : null
+  /** Whether `runId` opens at its remembered position (its content is loaded). */
+  function canRestore(runId: string): boolean {
+    const memo = store.get(runId)
+    return (
+      !!memo &&
+      shouldReturn({
+        leftAt: memo.updatedAt,
+        leftTail: memo.tail,
+        tail: o.tail(),
+        waiting: o.isWaiting(),
+        now: Date.now(),
+      })
+    )
+  }
+
+  /**
+   * Content came in right after `restore` from a source that lagged (a cached
+   * copy caught up): true when the position no longer holds, so the caller
+   * shows the newest output instead. Never once the reader did anything.
+   */
+  function outdated(runId: string): boolean {
+    if (restored?.runId !== runId || Date.now() - restored.at > RECHECK_MS) return false
+    const tail = o.tail()
+    if (!tail || tail === seenTail.get(runId)) return false
+    forget(runId)
+    return true
   }
 
   /**
@@ -217,8 +291,15 @@ export function useScrollMemory(o: Options) {
    * to its default of showing the latest output.
    */
   async function restore(runId: string, logSize?: number): Promise<boolean> {
+    releaseHold?.()
+    restored = null
     const memo = store.get(runId)
     if (!memo) return false
+    if (!canRestore(runId)) {
+      store.forget(runId)
+      return false
+    }
+    if (memo.tail) seenTail.set(runId, memo.tail)
     restoring = true
     try {
       await nextTick()
@@ -248,8 +329,9 @@ export function useScrollMemory(o: Options) {
       }
       await loadAbove(entryIndex, memo.delta, runId)
       if (o.runId.value !== runId) return false
-      apply(entryIndex, memo.delta)
-      hold(entryIndex, memo.delta)
+      apply(memo)
+      hold(memo)
+      restored = { runId, at: Date.now() }
       return true
     } finally {
       restoring = false
@@ -262,14 +344,19 @@ export function useScrollMemory(o: Options) {
       pendingTimer = null
       pendingRunId = null
     }
+    restored = null
     releaseHold?.()
     store.forget(runId)
   }
 
+  /** Call from `onBeforeUnmount`, after `leave`. */
   function dispose() {
-    flush()
-    releaseHold?.()
+    onInput()
+    if (pendingTimer) clearTimeout(pendingTimer)
+    pendingTimer = null
+    for (const e of INPUT_EVENTS) window.removeEventListener(e, onInput, { capture: true })
+    window.removeEventListener('pagehide', leave)
   }
 
-  return { schedule, flush, peek, restore, forget, dispose }
+  return { schedule, leave, noteTail, canRestore, restore, outdated, forget, dispose }
 }

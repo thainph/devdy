@@ -96,6 +96,23 @@ export function useFollowAfterSend(
   // neither is the layout's own (see isUserDrivenScroll), not the user.
   let lastUserInputAt = 0
   let pointerDown = false
+  // Following must not move the transcript under someone using it: while the
+  // pointer is held on the content or text in it is selected it waits, and a
+  // click that grew the content (a tool step expanded) ends it.
+  let contentPointerDown = false
+  let lastContentClickAt = -Infinity
+  const CLICK_GROWTH_MS = 600
+
+  function contentInUse(el: HTMLElement): boolean {
+    if (contentPointerDown) return true
+    const sel = window.getSelection()
+    if (!sel || sel.isCollapsed) return false
+    return el.contains(sel.anchorNode) || el.contains(sel.focusNode)
+  }
+
+  function handleContentClick() {
+    lastContentClickAt = performance.now()
+  }
   const noteUserInput = () => { lastUserInputAt = performance.now() }
 
   function handleKeyDown(e: KeyboardEvent) {
@@ -119,11 +136,26 @@ export function useFollowAfterSend(
     lastMetrics = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }
   }
 
-  function scheduleFollowScroll() {
-    if (state.value !== 'following' || followFrame) return
+  /** `force`: the reader asked for it (a send, Latest), whatever they hold. */
+  function scheduleFollowScroll(force = false) {
+    if (state.value !== 'following') return
+    if (followFrame) {
+      if (!force) return
+      cancelAnimationFrame(followFrame)
+    }
     followFrame = requestAnimationFrame(() => {
       followFrame = 0
-      if (state.value === 'following') scrollToBottom()
+      if (state.value !== 'following') return
+      const el = scrollEl.value
+      if (!force && el) {
+        if (contentInUse(el)) return
+        const dist = el.scrollHeight - el.scrollTop - el.clientHeight
+        if (performance.now() - lastContentClickAt < CLICK_GROWTH_MS && dist > NEAR_BOTTOM_PX) {
+          onUserScrollUp()
+          return
+        }
+      }
+      scrollToBottom()
     })
   }
 
@@ -268,12 +300,19 @@ export function useFollowAfterSend(
   // Scrollbar drag: held from a pointerdown on the container itself (its
   // scrollbar — a click on the content targets a child) until released anywhere.
   function handlePointerDown(e: PointerEvent) {
-    if (e.target !== e.currentTarget) return
+    if (e.target !== e.currentTarget) {
+      if (e.button === 0) contentPointerDown = true
+      return
+    }
     noteUserInput()
     pointerDown = true
   }
 
   function handlePointerUp() {
+    if (contentPointerDown) {
+      contentPointerDown = false
+      scheduleFollowScroll() // what came in meanwhile
+    }
     if (!pointerDown) return
     noteUserInput()
     pointerDown = false
@@ -285,6 +324,7 @@ export function useFollowAfterSend(
     el.addEventListener('touchmove', handleTouchMove, { passive: true })
     el.addEventListener('scroll', handleScroll, { passive: true })
     el.addEventListener('pointerdown', handlePointerDown, { passive: true })
+    el.addEventListener('click', handleContentClick, { passive: true, capture: true })
   }
 
   function removeListeners(el: HTMLElement) {
@@ -293,6 +333,7 @@ export function useFollowAfterSend(
     el.removeEventListener('touchmove', handleTouchMove)
     el.removeEventListener('scroll', handleScroll)
     el.removeEventListener('pointerdown', handlePointerDown)
+    el.removeEventListener('click', handleContentClick, { capture: true })
   }
 
   // Keyboard scrolling (PageUp / ArrowUp / Home / Space) and releasing a drag
@@ -312,13 +353,19 @@ export function useFollowAfterSend(
   /** User sent a message (Enter / send button / Run button). */
   function onSend() {
     dispatch('send')
-    scheduleFollowScroll()
+    scheduleFollowScroll(true)
   }
 
   /** User clicked the jump-to-latest / "latest" button (any run status). */
   function onLatestClick() {
     dispatch('latest-click')
-    scheduleFollowScroll()
+    scheduleFollowScroll(true)
+  }
+
+  /** A run was opened at its newest output. */
+  function onOpen() {
+    dispatch('open')
+    scheduleFollowScroll(true)
   }
 
   /**
@@ -349,6 +396,7 @@ export function useFollowAfterSend(
     awayFromBottom,
     onSend,
     onLatestClick,
+    onOpen,
     onUserScrollUp,
     onSwitchRun,
   }

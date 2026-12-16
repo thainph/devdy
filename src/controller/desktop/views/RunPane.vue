@@ -75,6 +75,7 @@ import {
   type LoadedRange,
 } from '@/lib/remoteDesktop/promptNav'
 import { useScrollMemory } from '@/composables/useScrollMemory'
+import { tailMark } from '@/lib/sessionLanding'
 import { usePlatform } from '@/lib/platform'
 import { useMarkdown } from '@/lib/markdown'
 import { matchProjectFile } from '@/lib/fileLinks'
@@ -478,10 +479,13 @@ const webHasAccounts = computed(
 // being left synchronously on that switch (while the DOM still shows it), and
 // its prompt list and readiness must still describe that run then.
 const logEntries = shallowRef(source.entries.value as StreamEntry[])
+/** The latest window's entries, taken over alike. */
+const tailEntries = shallowRef(source.latestEntries.value as StreamEntry[])
 watch(
-  () => source.entries.value,
-  (entries) => {
+  () => [source.entries.value, source.latestEntries.value] as const,
+  ([entries, latest]) => {
     logEntries.value = entries as StreamEntry[]
+    tailEntries.value = latest as StreamEntry[]
   },
   { flush: 'pre' },
 )
@@ -509,6 +513,10 @@ let anchor: { height: number; top: number } | null = null
 // Several scroll events land per frame; the scroll memory read reads layout,
 // so it runs once per frame, like the desktop's.
 const HISTORY_SCROLL_MARGIN = 400
+// Right after a jump the view sits at the new window's edge: hold the paging
+// its own (smooth) scroll would start, as the desktop does.
+const JUMP_SETTLE_MS = 1000
+let autoLoadBlockedUntil = 0
 let scrollFrame = 0
 function onScroll(): void {
   selectionTrigger.value = null
@@ -517,7 +525,7 @@ function onScroll(): void {
     scrollFrame = 0
     scrollMemory.schedule()
     const el = scroller.value
-    if (!el) return
+    if (!el || performance.now() < autoLoadBlockedUntil) return
     if (source.hasOlder.value && el.scrollTop < HISTORY_SCROLL_MARGIN) loadOlder()
     if (source.hasNewer.value && el.scrollHeight - el.scrollTop - el.clientHeight < HISTORY_SCROLL_MARGIN) loadNewer()
   })
@@ -569,22 +577,35 @@ const memRunId = ref<string | null>(runId.value)
 watch(
   runId,
   (id) => {
-    scrollMemory.flush()
+    scrollMemory.leave()
     follow.onSwitchRun()
     memRunId.value = id
   },
   { flush: 'sync' },
 )
-/** Show a run where the reader left it, else its latest output. */
+/** Show a run at its latest output, or where the reader just left it (see
+ * `lib/sessionLanding.ts`). */
 async function land(): Promise<void> {
   const id = memRunId.value
-  if (id && source.entries.value.length && (await scrollMemory.restore(id))) {
+  if (id && source.entries.value.length && scrollMemory.canRestore(id)) {
     follow.onUserScrollUp()
-    return
+    const back = await scrollMemory.restore(id)
+    if (back || memRunId.value !== id) return
   }
-  pinToBottom()
+  follow.onOpen()
 }
 watch(memRunId, () => void land())
+// The pane is rebuilt on the way back from another screen, with the transcript
+// still in memory: nothing below changes then.
+onMounted(() => {
+  if (source.entries.value.length) void land()
+})
+// A reopened run shows its cached copy first: once the Host's catch-up brings
+// more, it opens at the latest after all.
+watch(tailEntries, () => {
+  const id = memRunId.value
+  if (id && scrollMemory.outdated(id)) follow.onOpen()
+})
 watch(
   () => source.entries.value,
   (next, prev) => {
@@ -1032,9 +1053,14 @@ const scrollMemory = useScrollMemory({
   reachesEnd: () => !source.hasNewer.value,
   isNearBottom: (el) => el.scrollHeight - el.scrollTop - el.clientHeight < 80,
   isReady: () => logEntries.value.length > 0,
+  tail: () => tailMark(tailEntries.value),
+  isWaiting: () => !!pending.value,
   jumpTo: async () => {},
 })
-onBeforeUnmount(() => scrollMemory.dispose())
+onBeforeUnmount(() => {
+  scrollMemory.leave()
+  scrollMemory.dispose()
+})
 // The whole session's prompts (the Host's index), else the loaded ones; the
 // loaded window's prompts sit at `shownRange` in that list. While a window
 // opened mid-log is shown, the latest one's prompts are at `latestRange`.
@@ -1104,6 +1130,7 @@ async function jumpToTurn(seq: number, smooth = false): Promise<void> {
   follow.onUserScrollUp()
   if (target.kind === 'latest') source.leaveJump()
   else if (!(await source.jumpTo(target.offset))) return
+  autoLoadBlockedUntil = performance.now() + JUMP_SETTLE_MS
   await settle()
   // Landed: in the opened window, or (joined) back in the latest one.
   const again = locatePrompt(seq, navTurns.value, shownRange.value, latestRange.value)
