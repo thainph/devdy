@@ -987,6 +987,7 @@ mod tests {
             file_count: 1,
             preview: "Hello".into(),
             linked_run_count: 0,
+            untranslated_count: 0,
         }
     }
 

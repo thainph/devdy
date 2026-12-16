@@ -92,8 +92,8 @@ pub async fn sources(db: &Db, lookup: &SecretLookup) -> Result<Vec<TokenSource>,
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenSourceInfo {
-    pub server_id: String,
-    pub server_name: String,
+    pub account_id: String,
+    pub team_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -116,8 +116,8 @@ pub async fn token_status(db: &Db, lookup: &SecretLookup) -> Result<SlackTokenSt
         sources: found
             .into_iter()
             .map(|s| TokenSourceInfo {
-                server_id: s.server_id,
-                server_name: s.server_name,
+                account_id: s.server_id,
+                team_name: s.server_name,
             })
             .collect(),
     })

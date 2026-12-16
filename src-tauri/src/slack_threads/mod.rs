@@ -19,6 +19,7 @@
 //! in-memory queue; the DB is the source of truth, so `startup_recover`
 //! re-queues unfinished threads after a restart.
 
+pub mod accounts;
 pub mod api;
 pub mod customers;
 pub mod discord;
