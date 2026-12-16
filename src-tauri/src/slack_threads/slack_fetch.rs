@@ -2,9 +2,9 @@
 //! written here; the `Job::save_*` calls record what must be kept right away.
 
 use super::api::{AuthInfo, SlackClient, SlackError};
-use super::fetched::{FetchedMessage, FetchedThread, FetchedUser, LateSteps};
+use super::fetched::{ts_key, FetchedMessage, FetchedThread, FetchedUser, LateSteps};
 use super::files::{parse_remote_file, Downloader};
-use super::job::{coded, Fail, Job, MAX_MESSAGES};
+use super::job::{coded, Fail, Job, MergeRule, MAX_MESSAGES};
 use super::link::{canonical_url, ThreadLink};
 use super::store::SlackReaction;
 use super::{token, CodedError};
@@ -128,12 +128,6 @@ fn parse_message(v: &Value) -> Option<(FetchedMessage, Option<FetchedUser>)> {
     Some((message, profile))
 }
 
-/// Numeric sort key of a Slack ts.
-fn ts_key(ts: &str) -> (u64, u64) {
-    let (a, b) = ts.split_once('.').unwrap_or((ts, "0"));
-    (a.parse().unwrap_or(0), b.parse().unwrap_or(0))
-}
-
 struct SlackSource {
     client: SlackClient,
     auth: AuthInfo,
@@ -159,7 +153,7 @@ pub(super) async fn fetch(
         &ctx.auth_cache,
     )
     .await?;
-    job.save_identity(&auth).await;
+    job.save_identity(&auth.team_id, &auth.user_id).await;
     let source = SlackSource { client, auth };
 
     // 2. Channel name + DM guard.
@@ -179,7 +173,7 @@ pub(super) async fn fetch(
             thread_ts: root,
             ..link
         };
-        job.ensure_key(&link).await?;
+        job.ensure_key(&link, MergeRule::Newest).await?;
         (raw, truncated) = source.replies(&link).await?;
     }
     let mut parsed: Vec<_> = raw.iter().filter_map(parse_message).collect();
@@ -199,9 +193,11 @@ pub(super) async fn fetch(
         } else {
             profiles.into_iter().flatten().collect()
         },
+        users_always: false,
         files_ok: auth.has_scope("files:read") != Some(false),
         suggested_title: None,
         truncated,
+        keep_before: None,
     };
     Ok((thread, Box::new(source)))
 }
@@ -302,10 +298,11 @@ impl LateSteps for SlackSource {
         Ok(())
     }
 
+    fn can_fetch_channels(&self) -> bool {
+        !self.auth.lacks_all(&["channels:read", "groups:read"])
+    }
+
     async fn fetch_channels(&self, job: &mut Job<'_>, ids: &[String]) -> Result<(), Fail> {
-        if self.auth.lacks_all(&["channels:read", "groups:read"]) {
-            return Ok(());
-        }
         for c in ids {
             if let Ok(info) = self.client.conversations_info(c).await {
                 job.save_channel(&self.auth.team_id, c, info.name.as_deref(), info.kind())

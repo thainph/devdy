@@ -2106,7 +2106,9 @@ async fn merged_thread_hands_its_links_over() {
     run_links::link(&db, &b, "r2", "created_from_thread")
         .await
         .unwrap();
-    run_links::move_links(&db, &a, &b).await.unwrap();
+    run_links::move_links(&mut db.acquire().await.unwrap(), &a, &b)
+        .await
+        .unwrap();
     let links = run_links::runs_of_thread(&db, &b).await.unwrap();
     let got: Vec<(&str, &str)> = links
         .iter()

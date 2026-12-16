@@ -209,10 +209,10 @@ fn now() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
-/// Record the Slack user behind a workspace token (`slack_identities`).
-/// No-op for tokens without a user (bot tokens).
-pub async fn upsert_identity(db: &Db, auth: &super::api::AuthInfo) -> Result<(), sqlx::Error> {
-    if auth.team_id.is_empty() || auth.user_id.is_empty() {
+/// Record who "me" is in a team (`slack_identities`). No-op without a user
+/// (Slack bot tokens).
+pub async fn upsert_identity(db: &Db, team_id: &str, user_id: &str) -> Result<(), sqlx::Error> {
+    if team_id.is_empty() || user_id.is_empty() {
         return Ok(());
     }
     sqlx::query(
@@ -220,8 +220,8 @@ pub async fn upsert_identity(db: &Db, auth: &super::api::AuthInfo) -> Result<(),
          ON CONFLICT(team_id) DO UPDATE SET user_id = excluded.user_id, \
          fetched_at = excluded.fetched_at",
     )
-    .bind(&auth.team_id)
-    .bind(&auth.user_id)
+    .bind(team_id)
+    .bind(user_id)
     .bind(now())
     .execute(db)
     .await?;
@@ -857,6 +857,26 @@ pub async fn reorder(db: &Db, ids: &[String]) -> Result<(), CodedError> {
     tx.commit().await.map_err(internal)
 }
 
+/// Delete one thread's rows: children (incl. session links) explicitly, then
+/// the thread. Returns whether it existed.
+pub(super) async fn delete_rows(
+    conn: &mut sqlx::SqliteConnection,
+    id: &str,
+) -> Result<bool, sqlx::Error> {
+    for sql in [
+        "DELETE FROM slack_messages WHERE thread_id = ?",
+        "DELETE FROM slack_files WHERE thread_id = ?",
+        "DELETE FROM slack_thread_runs WHERE thread_id = ?",
+    ] {
+        sqlx::query(sql).bind(id).execute(&mut *conn).await?;
+    }
+    let r = sqlx::query("DELETE FROM slack_threads WHERE id = ?")
+        .bind(id)
+        .execute(conn)
+        .await?;
+    Ok(r.rows_affected() > 0)
+}
+
 /// Delete threads: children (incl. session links) explicitly, then the rows
 /// (one transaction), then each thread dir. The avatar cache is shared and
 /// kept. Returns the ids that existed.
@@ -864,27 +884,7 @@ pub async fn delete(db: &Db, app_data: &Path, ids: &[String]) -> Result<Vec<Stri
     let mut existed = Vec::new();
     let mut tx = db.begin().await.map_err(internal)?;
     for id in ids {
-        sqlx::query("DELETE FROM slack_messages WHERE thread_id = ?")
-            .bind(id)
-            .execute(&mut *tx)
-            .await
-            .map_err(internal)?;
-        sqlx::query("DELETE FROM slack_files WHERE thread_id = ?")
-            .bind(id)
-            .execute(&mut *tx)
-            .await
-            .map_err(internal)?;
-        sqlx::query("DELETE FROM slack_thread_runs WHERE thread_id = ?")
-            .bind(id)
-            .execute(&mut *tx)
-            .await
-            .map_err(internal)?;
-        let r = sqlx::query("DELETE FROM slack_threads WHERE id = ?")
-            .bind(id)
-            .execute(&mut *tx)
-            .await
-            .map_err(internal)?;
-        if r.rows_affected() > 0 {
+        if delete_rows(&mut tx, id).await.map_err(internal)? {
             existed.push(id.clone());
         }
     }
