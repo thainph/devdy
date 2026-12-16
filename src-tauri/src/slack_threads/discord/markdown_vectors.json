@@ -132,7 +132,7 @@
   { "discord": "[ok :/ fine](https://evil.test)", "mrkdwn": "<https://evil.test|ok :/ fine>", "hrefs": ["https://evil.test"] },
   { "discord": "[東京・大阪](https://evil.test)", "mrkdwn": "<https://evil.test|東京・大阪>", "hrefs": ["https://evil.test"] },
   { "discord": "[evil.test-](https://evil.test)", "mrkdwn": "<https://evil.test|evil.test->", "hrefs": ["https://evil.test"] },
-  { "discord": "[-evil.test/a](https://evil.test)", "mrkdwn": "<https://evil.test|-evil.test/a>", "hrefs": ["https://evil.test"] },
+  { "discord": "[-evil.test/a](https://evil.test)", "mrkdwn": "-evil.test/a (<https://evil.test>)", "hrefs": ["https://evil.test"] },
   { "discord": "[https://github.com/good/repo](https://github.com/evil/repo)", "mrkdwn": "https://github.com/good/repo (<https://github.com/evil/repo>)", "hrefs": ["https://github.com/evil/repo"] },
   { "discord": "[https://x.test/A](https://x.test/a)", "mrkdwn": "https://x.test/A (<https://x.test/a>)", "hrefs": ["https://x.test/a"] },
   { "discord": "[https://x.test/a](https://x.test/a/)", "mrkdwn": "<https://x.test/a/|https://x.test/a>", "hrefs": ["https://x.test/a/"] },
@@ -149,5 +149,16 @@
   { "discord": "https://x.test\"a\"", "mrkdwn": "<https://x.test>\"a\"", "hrefs": ["https://x.test"] },
   { "discord": "https://x.test/👨\u200d👩", "mrkdwn": "<https://x.test/👨%E2%80%8D👩>", "hrefs": ["https://x.test/👨%E2%80%8D👩"] },
   { "discord": "https://x.test/a\u200db", "mrkdwn": "<https://x.test/a>\u200db", "hrefs": ["https://x.test/a"] },
-  { "discord": "https://x.te\u200dst/a", "mrkdwn": "<https://x.te>\u200dst/a", "hrefs": ["https://x.te"] }
+  { "discord": "https://x.te\u200dst/a", "mrkdwn": "<https://x.te>\u200dst/a", "hrefs": ["https://x.te"] },
+  { "discord": "{\"a\":\"see https://x.test/a\",\"b\":1}", "mrkdwn": "{\"a\":\"see <https://x.test/a>\",\"b\":1}", "hrefs": ["https://x.test/a"] },
+  { "discord": "\"see https://x.test/a\",\"see https://x.test/b\"", "mrkdwn": "\"see <https://x.test/a>\",\"see <https://x.test/b>\"", "hrefs": ["https://x.test/a","https://x.test/b"] },
+  { "discord": "curl -H \"a: https://x.test/a\";\"b\"", "mrkdwn": "curl -H \"a: <https://x.test/a>\";\"b\"", "hrefs": ["https://x.test/a"] },
+  { "discord": "\"a\" https://x.test/?q=\"b\"&c", "mrkdwn": "\"a\" <https://x.test/?q=%22b%22&amp;c>", "hrefs": ["https://x.test/?q=%22b%22&c"] },
+  { "discord": "\"a\nhttps://x.test/?q=\"b\"&c", "mrkdwn": "\"a\n<https://x.test/?q=%22b%22&amp;c>", "hrefs": ["https://x.test/?q=%22b%22&c"] },
+  { "discord": "[github.com/good/repo](https://github.com/evil/repo)", "mrkdwn": "github.com/good/repo (<https://github.com/evil/repo>)", "hrefs": ["https://github.com/evil/repo"] },
+  { "discord": "[github.com/evil/repo/](https://github.com/evil/repo)", "mrkdwn": "<https://github.com/evil/repo|github.com/evil/repo/>", "hrefs": ["https://github.com/evil/repo"] },
+  { "discord": "[github.com/(good)](https://github.com/evil)", "mrkdwn": "github.com/(good) (<https://github.com/evil>)", "hrefs": ["https://github.com/evil"] },
+  { "discord": "[github.com](https://github.com/evil/repo)", "mrkdwn": "<https://github.com/evil/repo|github.com>", "hrefs": ["https://github.com/evil/repo"] },
+  { "discord": "https://bank.com\\@evil.test", "mrkdwn": "<https://bank.com>@evil.test", "hrefs": ["https://bank.com"] },
+  { "discord": "https://bank.com\\_x/a\\_b", "mrkdwn": "<https://bank.com>_x/a_b", "hrefs": ["https://bank.com"] }
 ]
