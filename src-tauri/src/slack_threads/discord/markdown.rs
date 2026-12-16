@@ -1757,10 +1757,19 @@ mod tests {
             ("[ ](https://x/", ")"),
             ("[a](", " "),
         ] {
-            let input = open.repeat(10_000) + &close.repeat(10_000);
-            let started = Instant::now();
-            to_mrkdwn(&input, &names());
-            assert!(started.elapsed() < Duration::from_secs(1), "{open:?}");
+            // The fastest of a few runs, so a busy machine does not matter.
+            let fastest = |n: usize| {
+                let input = open.repeat(n) + &close.repeat(n);
+                let run = || {
+                    let started = Instant::now();
+                    to_mrkdwn(&input, &names());
+                    started.elapsed()
+                };
+                (0..5).map(|_| run()).min().unwrap()
+            };
+            let (small, large) = (fastest(2_500), fastest(20_000));
+            // 8 times the input: about 8 times the work, 64 if quadratic.
+            assert!(large < small * 24, "{open:?}: {small:?} -> {large:?}");
         }
     }
 

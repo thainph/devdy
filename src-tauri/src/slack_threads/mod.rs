@@ -116,6 +116,12 @@ pub fn check_reply_supported(summary: &SlackThreadSummary) -> Result<(), CodedEr
     }
 }
 
+/// Whether the thread's last fetch worked, so its stored messages are all there
+/// is to translate. Otherwise a job must fetch, or it would hide the error.
+fn fetch_succeeded(s: &SlackThreadSummary) -> bool {
+    s.fetch_status == "ready" || s.fetch_error_code.as_deref() == Some("translate_failed")
+}
+
 fn job_finished_text(provider: Provider, title: &str, ready: bool) -> String {
     let service = provider_label(provider);
     if ready {
@@ -621,7 +627,11 @@ impl SlackThreadsState {
                 }
             }
         }
-        if let (Some((api, mode)), job::JobEnd::Finished { .. }) = (rerun, &end) {
+        if let (Some((api, mut mode)), job::JobEnd::Finished { .. }) = (rerun, &end) {
+            if mode.translate_only {
+                let s = store::get_summary(&self.ctx.db, id).await;
+                mode.translate_only = s.is_ok_and(|s| fetch_succeeded(&s));
+            }
             if let Ok(n) = store::set_requested_status(&self.ctx.db, id, "pending", None).await {
                 if n > 0 {
                     self.ctx.emit_changed(id, "updated");
@@ -722,7 +732,7 @@ impl SlackThreadsState {
     async fn refresh_as(
         &self,
         id: &str,
-        mode: job::JobMode,
+        mut mode: job::JobMode,
     ) -> Result<SlackThreadSummary, CodedError> {
         let _sync = crate::sync_freeze::shared_wait().await;
         let summary = store::get_summary(&self.ctx.db, id).await?;
@@ -737,7 +747,9 @@ impl SlackThreadsState {
                 "legacy snapshot has no parsable Slack thread_url",
             ));
         }
+        // For a running job, `run_one` decides once it knows how that one ended.
         if !self.is_running(id) {
+            mode.translate_only &= fetch_succeeded(&summary);
             store::set_requested_status(&self.ctx.db, id, "pending", None)
                 .await
                 .map_err(store::internal)?;
@@ -756,11 +768,8 @@ impl SlackThreadsState {
         if s.untranslated_count == 0 && !self.is_running(id) {
             return Ok(());
         }
-        let stored = self.is_running(id)
-            || s.fetch_status == "ready"
-            || s.fetch_error_code.as_deref() == Some("translate_failed");
         let mode = job::JobMode {
-            translate_only: stored,
+            translate_only: true,
             force_translate: true,
         };
         self.refresh_as(id, mode).await.map(|_| ())

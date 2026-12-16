@@ -78,7 +78,7 @@ impl Env {
             .is_some()
     }
 
-    fn hold_auth(&self, token: &str) -> (Arc<Notify>, Arc<Notify>) {
+    pub(super) fn hold_auth(&self, token: &str) -> (Arc<Notify>, Arc<Notify>) {
         let (started, release) = (Arc::<Notify>::default(), Arc::<Notify>::default());
         let hold = (token.to_string(), started.clone(), release.clone());
         self.mock.with(|d| d.auth_hold = Some(hold));
@@ -150,6 +150,29 @@ async fn keychain_failure_during_the_copy_is_retried_at_the_next_start() {
     env.vault().unwritable = false;
     env.restarted().ctx().ensure_imported().await;
     assert_eq!(env.row_tokens().await, [TOKEN]);
+    assert!(env.marked().await);
+}
+
+#[tokio::test]
+async fn one_unreadable_mcp_server_does_not_hold_back_the_others() {
+    let servers = [("m1", TOKEN), ("m2", "xoxp-locked"), ("m3", "xoxp-gone"), ("m4", "xoxp-gone")];
+    let env = before_upgrade("locked", &servers).await;
+    env.vault().mcp_locked = vec!["m2".into(), "m4".into()];
+    let st = env.restarted();
+    st.ctx().ensure_imported().await;
+    assert_eq!(env.row_tokens().await, [TOKEN, "xoxp-gone"]);
+    assert!(!env.marked().await);
+    // Deleted before the copy is complete: neither its server nor another one
+    // with the same token brings it back.
+    let gone = env.rows().await.remove(1).id;
+    st.ctx().delete_account(&gone).await.unwrap();
+    env.restarted().ctx().ensure_imported().await;
+    assert_eq!(env.row_tokens().await, [TOKEN]);
+    assert!(!env.marked().await);
+
+    env.vault().mcp_locked.clear();
+    env.restarted().ctx().ensure_imported().await;
+    assert_eq!(env.row_tokens().await, [TOKEN, "xoxp-locked"]);
     assert!(env.marked().await);
 }
 
@@ -301,6 +324,11 @@ async fn failed_keychain_write_keeps_the_old_token() {
         assert_eq!(e.to_string(), "slack_error: credential storage unavailable");
         assert_eq!(env.row_tokens().await, [TOKEN]);
     }
+    let acc = env.rows().await.remove(0).id;
+    let e = ctx.delete_account(&acc).await.unwrap_err();
+    assert_eq!(e.to_string(), "slack_error: credential storage unavailable");
+    assert_eq!(env.row_tokens().await, [TOKEN]);
+    assert_eq!(ctx.token_status().await.unwrap().state, "ok");
 }
 
 #[tokio::test]

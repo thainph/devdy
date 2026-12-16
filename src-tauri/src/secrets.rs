@@ -309,6 +309,12 @@ fn snapshot(store: &SecretStore) -> Result<Pending> {
     Ok(Pending { version: VERSION.fetch_add(1, Ordering::SeqCst) + 1, json })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Writes to the in-memory store from this test thread fail.
+    static TEST_WRITE_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Test only: the secret store lives in memory, the Keychain is never read or written.
 #[cfg(test)]
 static TEST_MEMORY_STORE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -329,6 +335,7 @@ impl Pending {
     fn write(self) -> Result<()> {
         #[cfg(test)]
         if TEST_MEMORY_STORE.load(Ordering::SeqCst) {
+            anyhow::ensure!(!TEST_WRITE_FAILS.get(), "write refused");
             return Ok(());
         }
         let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
@@ -928,7 +935,7 @@ pub fn has_aws_secret(account_id: &str) -> bool {
 
 /// Persist the local Discord bot credential.
 pub fn set_discord_bot_token(token: &str) -> Result<()> {
-    update(|store| store.discord_bot_token = Some(token.to_owned()))
+    replace_discord_token(Some(token.to_owned()))
 }
 
 /// Read the local Discord credential. Never expose this through a command.
@@ -947,7 +954,18 @@ pub fn has_discord_bot_token() -> Result<bool> {
 }
 
 pub fn delete_discord_bot_token() -> Result<()> {
-    update(|store| store.discord_bot_token = None)
+    replace_discord_token(None)
+}
+
+/// A failed Keychain write leaves the old token in use, not the new state in
+/// memory only.
+fn replace_discord_token(token: Option<String>) -> Result<()> {
+    let mut old = None;
+    let result = update(|store| old = std::mem::replace(&mut store.discord_bot_token, token));
+    if result.is_err() {
+        let _ = update(|store| store.discord_bot_token = old);
+    }
+    result
 }
 
 /// The Slack tokens by account id. Never expose this through a command.
@@ -1416,6 +1434,20 @@ mod tests {
         let exported = serde_json::to_string(&exported).unwrap();
         assert!(!exported.contains("discord-local-only"));
         assert!(!exported.contains("discord_bot_token"));
+    }
+
+    #[test]
+    fn failed_discord_write_keeps_the_old_token() {
+        use_memory_store_for_tests();
+        set_discord_bot_token("old").unwrap();
+        TEST_WRITE_FAILS.set(true);
+        assert!(delete_discord_bot_token().is_err());
+        assert_eq!(get_discord_bot_token().unwrap().as_deref(), Some("old"));
+        assert!(set_discord_bot_token("new").is_err());
+        assert_eq!(get_discord_bot_token().unwrap().as_deref(), Some("old"));
+        TEST_WRITE_FAILS.set(false);
+        delete_discord_bot_token().unwrap();
+        assert_eq!(get_discord_bot_token().unwrap(), None);
     }
 
     #[test]

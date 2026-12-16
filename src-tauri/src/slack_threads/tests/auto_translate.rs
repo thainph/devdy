@@ -179,3 +179,39 @@ async fn translation_of_an_unfetched_thread_fetches_it_too() {
         assert_eq!(fetched, (code != Some("translate_failed")) as usize, "{code:?}");
     }
 }
+
+/// Translation asked for while a fetch that then fails is running: the thread
+/// is fetched again, and an error that stays is not covered up as `ready`.
+#[tokio::test]
+async fn translation_after_a_failed_fetch_does_not_hide_the_error() {
+    for recovers in [false, true] {
+        let env = Env::new("hide").await;
+        env.seed_thread();
+        set_auto(&env, false).await;
+        let id = env.add(LINK).await;
+        env.run(&id).await;
+        env.state.refresh(&id).await.unwrap();
+        env.state.ctx().auth_cache.clear();
+        let down = json!({ "ok": false, "error": "thread_not_found" });
+        env.mock.with(|d| d.replies_error = Some(down));
+        let (started, release) = env.hold_auth(TOKEN);
+        let (pid, api) = env.state.pop().unwrap();
+        let st = env.state.clone();
+        let running = tokio::spawn(async move { st.run_one(&pid, api).await });
+        started.notified().await;
+        env.state.translate(&id).await.unwrap();
+        release.notify_one();
+        running.await.unwrap();
+        if recovers {
+            env.mock.with(|d| d.replies_error = None);
+        }
+        let (next, api) = env.state.pop().unwrap();
+        env.state.run_one(&next, api).await;
+        let (status, code, _) = env.status(&id).await;
+        if recovers {
+            assert_eq!((status.as_str(), untranslated(&env, &id).await), ("ready", 0));
+        } else {
+            assert_eq!((status.as_str(), code.as_deref()), ("error", Some("thread_not_found")));
+        }
+    }
+}

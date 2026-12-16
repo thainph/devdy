@@ -28,6 +28,8 @@ pub struct FakeVault {
     pub slack: HashMap<String, String>,
     /// MCP server id → token.
     pub mcp: HashMap<String, String>,
+    /// MCP servers whose secrets can't be read.
+    pub mcp_locked: Vec<String>,
     pub unreadable: bool,
     pub unwritable: bool,
     pub writes: usize,
@@ -54,6 +56,7 @@ impl TokenVault for Tokens {
     fn mcp_token(&self, server_id: &str) -> anyhow::Result<Option<String>> {
         let v = self.0.lock().unwrap();
         anyhow::ensure!(!v.unreadable, "private Keychain detail");
+        anyhow::ensure!(!v.mcp_locked.iter().any(|l| l == server_id), "locked");
         Ok(v.mcp.get(server_id).cloned())
     }
 }
