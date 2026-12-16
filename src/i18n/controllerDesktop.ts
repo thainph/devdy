@@ -13,12 +13,12 @@ type LocaleModule = { default: Record<string, unknown> }
 // Vite needs literal glob patterns, so the list is spelled out twice.
 registerMessages({
   en: import.meta.glob<LocaleModule>(
-    './locales/en/{about,capture,common,conductor,dashboard,engines,githubMentions,groups,item,listPane,mcp,nav,palette,prInbox,processes,projectDetail,projects,radar,remoteDesktop,remoteRun,rules,run,sessionLink,sidePanels,skills,slack,slackThread,surfaces}.json',
+    './locales/en/{about,capture,common,conductor,dashboard,discord,engines,githubMentions,groups,item,listPane,mcp,nav,palette,prInbox,processes,projectDetail,projects,radar,remoteDesktop,remoteRun,rules,run,sessionLink,sidePanels,skills,slack,slackThread,surfaces}.json',
     { eager: true },
   ),
 })
 addLazyVietnamese(
   import.meta.glob<LocaleModule>(
-    './locales/vi/{about,capture,common,conductor,dashboard,engines,githubMentions,groups,item,listPane,mcp,nav,palette,prInbox,processes,projectDetail,projects,radar,remoteDesktop,remoteRun,rules,run,sessionLink,sidePanels,skills,slack,slackThread,surfaces}.json',
+    './locales/vi/{about,capture,common,conductor,dashboard,discord,engines,githubMentions,groups,item,listPane,mcp,nav,palette,prInbox,processes,projectDetail,projects,radar,remoteDesktop,remoteRun,rules,run,sessionLink,sidePanels,skills,slack,slackThread,surfaces}.json',
   ),
 )

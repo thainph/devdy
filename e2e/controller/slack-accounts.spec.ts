@@ -91,7 +91,8 @@ test('settings: the two auto-translate switches are saved under their own keys',
 
 test('settings: an older Host keeps the Slack customers section only', async ({ page }) => {
   await openDesktop(page, OLD_HOST, '#/settings')
-  await expect(page.locator('[data-settings-section="slackCustomers"]')).toBeVisible()
+  await expect(page.locator('[data-settings-group="chat"] [data-settings-section]')).toHaveText(['Slack customers', /^Google/, /^Inbox API/])
+  await expect(page.locator('[data-settings-group="app"] [data-settings-section]').last()).toHaveText('Layout')
   await expect(page.locator('[data-settings-section="slack"], [data-settings-section="discord"]')).toHaveCount(0)
 })
 

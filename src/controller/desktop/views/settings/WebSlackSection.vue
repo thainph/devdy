@@ -30,9 +30,8 @@ const accounts = computed(() => props.source.snapshot.value && (props.source.sna
         <span class="text-xs font-semibold">{{ t('slack.settings.title') }}</span>
       </template>
 
-      <div v-if="accounts" class="space-y-1.5">
-        <h3 class="text-meta font-medium uppercase tracking-wider text-muted-foreground">{{ t('slack.settings.workspaces') }}</h3>
-        <ul v-if="accounts.length" class="divide-y divide-border/50 rounded-md border border-border/60">
+      <div v-if="accounts">
+        <ul v-if="accounts.length" class="space-y-2">
           <SlackAccountRow v-for="a in accounts" :key="a.id" :account="a" />
         </ul>
         <p
