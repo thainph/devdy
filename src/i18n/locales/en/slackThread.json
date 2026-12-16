@@ -1,10 +1,10 @@
 {
   "window": {
-    "title": "Slack threads",
-    "titleWith": "Slack: {name}"
+    "title": "Slack & Discord",
+    "titleWith": "Slack & Discord: {name}"
   },
-  "nav": "Slack threads",
-  "untitled": "Slack thread",
+  "nav": "Slack & Discord",
+  "untitled": "Untitled thread",
   "sidebar": {
     "search": "Search threads…",
     "add": "Add thread",
@@ -23,7 +23,13 @@
     "sortByTitle": "Title (A–Z)",
     "activityTitle": "Activity",
     "unreadCount": "{n} unread",
-    "unreadBadgeTitle": "Show only threads with new messages (click again to show all)"
+    "unreadBadgeTitle": "Show only threads with new messages (click again to show all)",
+    "emptyAny": "No threads yet.",
+    "emptyHintAny": "Paste a Slack or Discord thread link with “Add thread”, or send a Slack one from the Chrome extension.",
+    "sourceTitle": "Source",
+    "sourceAll": "All sources",
+    "sourceSlack": "Slack",
+    "sourceDiscord": "Discord"
   },
   "status": {
     "pending": "Queued",
@@ -44,10 +50,10 @@
   "errors": {
     "invalid_link": "Invalid link. Expected https://<workspace>.slack.com/archives/<channel>/p<16 digits>.",
     "dm_unsupported": "Direct-message (DM) threads are not supported — the token cannot read DMs.",
-    "no_token": "No Slack token. Add a Slack MCP server with SLACK_MCP_XOXP_TOKEN in Settings → MCP.",
-    "no_token_for_workspace": "None of the Slack tokens belongs to this link's workspace.",
-    "invalid_auth": "The Slack token is invalid or expired. Update it in Settings → MCP.",
-    "missing_scope": "The Slack token lacks a scope ({detail}). Needs channels:history, groups:history.",
+    "no_token": "No Slack token. Add a workspace in Settings → Slack.",
+    "no_token_for_workspace": "None of the Slack tokens belongs to this link's workspace. Add that workspace in Settings → Slack.",
+    "invalid_auth": "The Slack token is invalid or expired. Enter a new one in Settings → Slack.",
+    "missing_scope": "The Slack token lacks a scope ({detail}). Needs channels:history, groups:history: add them to the Slack app, reinstall it, then enter the new token in Settings → Slack.",
     "channel_not_found": "Channel not found — the token belongs to another workspace or has no access to the channel.",
     "not_in_channel": "The token's account has not joined this channel.",
     "thread_not_found": "Thread not found — the message may have been deleted.",
@@ -82,13 +88,17 @@
     "showOriginal": "Show original",
     "refresh": "Refresh",
     "retranslate": "Re-translate thread",
+    "translate": "Translate this thread",
+    "translateHint": "Translate the messages that have no translation yet ({n})",
     "retranslateHint": "Translate every message again with the current translation settings; old translations stay until replaced",
     "openInSlack": "Open in Slack",
     "renameHint": "Click to rename",
     "renamePlaceholder": "Thread title…",
     "renamedHint": "Renamed — kept on refresh",
     "fetchedAt": "Fetched {date}",
-    "notFetched": "Not fetched from Slack yet"
+    "notFetched": "Not fetched from Slack yet",
+    "openInDiscord": "Open in Discord",
+    "notFetchedDiscord": "Not fetched from Discord yet"
   },
   "links": {
     "newSession": "New session from this thread",
@@ -97,7 +107,8 @@
   },
   "banner": {
     "retry": "Retry",
-    "openMcp": "Open MCP settings"
+    "openSlackSettings": "Open Slack settings",
+    "openDiscordSettings": "Open Discord settings"
   },
   "message": {
     "edited": "(edited)",
@@ -110,7 +121,8 @@
     "copied": "Copied",
     "app": "APP",
     "deleted": "This message was deleted.",
-    "newDivider": "New"
+    "newDivider": "New",
+    "viaBot": "via bot"
   },
   "replies": "{n} reply | {n} replies",
   "olderHidden": "Show {n} earlier message | Show {n} earlier messages",
@@ -121,7 +133,8 @@
     "unavailable": "This file cannot be downloaded",
     "error": "Download failed",
     "pending": "Not downloaded yet",
-    "openFailed": "Could not open the file: {error}"
+    "openFailed": "Could not open the file: {error}",
+    "openInDiscord": "Open in Discord"
   },
   "add": {
     "title": "Add Slack thread",
@@ -130,9 +143,18 @@
     "urlHint": "In Slack: right-click a message → Copy link.",
     "project": "Project",
     "submit": "Add",
-    "noToken": "No Slack token (an MCP server with SLACK_MCP_XOXP_TOKEN). You can still add the thread, but its content cannot be fetched yet.",
+    "noToken": "No Slack token. You can still add the thread, but its content cannot be fetched yet.",
+    "noTokenRemote": "No Slack token. Add one in the Devdy desktop app. You can still add the thread, but its content cannot be fetched yet.",
     "existing": "Thread already added — refreshing",
-    "added": "Thread added, fetching from Slack…"
+    "added": "Thread added, fetching from Slack…",
+    "titleAny": "Add thread",
+    "urlPlaceholderAny": "Slack or Discord thread link",
+    "urlHintAny": "In Slack: right-click a message → Copy link. In Discord: right-click a thread or message → Copy link.",
+    "urlHintDiscord": "In Discord: right-click a thread or message → Copy link.",
+    "invalidLinkAny": "Invalid link. Expected https://<workspace>.slack.com/archives/<channel>/p<16 digits> or https://discord.com/channels/<server>/<thread>.",
+    "noDiscordToken": "No Discord bot token. You can still add the thread, but its content cannot be fetched yet.",
+    "noDiscordTokenRemote": "No Discord bot token. Enter it in the Devdy desktop app, Settings → Discord. You can still add the thread, but its content cannot be fetched yet.",
+    "addedDiscord": "Thread added, fetching from Discord…"
   },
   "legacy": {
     "badge": "Old",
@@ -146,7 +168,8 @@
   },
   "confirm": {
     "deleteTitle": "Delete Slack thread",
-    "deleteMessage": "Delete this thread with its translated messages and downloaded files?"
+    "deleteMessage": "Delete this thread with its translated messages and downloaded files?",
+    "deleteTitleDiscord": "Delete Discord thread"
   },
   "renameFailed": "Could not rename: {error}",
   "noSelection": "Pick a thread on the left to read it.",
@@ -164,7 +187,8 @@
     "hintRaw": "Sent as-is, no translation · ⌘↵ to send",
     "send": "Send",
     "sent": "Reply posted to Slack",
-    "sendFailed": "Could not post the reply: {error}"
+    "sendFailed": "Could not post the reply: {error}",
+    "discordUnsupported": "Replying to Discord threads is not supported yet."
   },
   "customer": {
     "badge": "Customer",
@@ -175,5 +199,42 @@
     "unmarkTitle": "Stop treating {name} as a customer",
     "marked": "{name} marked as a customer",
     "unmarked": "{name} is no longer a customer"
+  },
+  "discordPhase": {
+    "auth": "Checking the Discord bot"
+  },
+  "discordWarnings": {
+    "files_partial": "Some files could not be downloaded; click a file to open the thread in Discord.",
+    "truncated": "Thread too long: only the newest 1000 messages (and the first one) were fetched."
+  },
+  "discordErrors": {
+    "invalid_link": "Invalid link. Expected https://discord.com/channels/<server>/<thread>.",
+    "dm_unsupported": "Discord direct messages are not supported — a bot cannot read them.",
+    "no_token": "No Discord bot token. Add it in Settings → Discord.",
+    "invalid_auth": "The Discord bot token is invalid or was reset. Enter a new one in Settings → Discord.",
+    "missing_access": "The bot cannot access this channel or thread. Add the bot to the server and give it View Channel; for a private thread, also add it to the thread.",
+    "missing_history": "The bot lacks the Read Message History permission in this channel. Grant it in the Discord server or channel settings, then refresh.",
+    "content_intent_off": "Message Content Intent is off, so Discord hides the message text. Turn it on in the Discord Developer Portal → your app → Bot → Privileged Gateway Intents, save, then refresh the thread.",
+    "channel_not_found": "Channel not found — it may have been deleted, or the bot is not in this server.",
+    "thread_not_found": "Thread not found — it may have been deleted.",
+    "not_a_thread": "This link points to a channel, not a thread. Open the thread in Discord and copy its link.",
+    "no_thread": "This message has no thread. Create a thread from it in Discord, or copy the link of another thread.",
+    "rate_limited": "Discord is rate-limiting API calls. Try again in a few minutes.",
+    "network": "Network error while calling Discord. Check the connection and try again.",
+    "discord_error": "Discord returned an error: {detail}",
+    "reply_unsupported": "Replying to Discord threads is not supported yet.",
+    "post_missing_permission": "The bot lacks the Send Messages in Threads permission. Grant it in the Discord server or channel settings.",
+    "thread_locked": "This Discord thread is locked, so the reply cannot be posted.",
+    "superseded": "A newer change to the Discord token replaced this one. Check the current token and try again if needed."
+  },
+  "discordErrorsRemote": {
+    "no_token": "No Discord bot token. Enter it in the Devdy desktop app, Settings → Discord.",
+    "invalid_auth": "The Discord bot token is invalid or was reset. Enter a new one in the Devdy desktop app, Settings → Discord."
+  },
+  "errorsRemote": {
+    "no_token": "No Slack token. Add one in the Devdy desktop app.",
+    "no_token_for_workspace": "None of the Slack tokens belongs to this link's workspace. Add that workspace in the Devdy desktop app.",
+    "invalid_auth": "The Slack token is invalid or expired. Enter a new one in the Devdy desktop app.",
+    "missing_scope": "The Slack token lacks a scope ({detail}). Needs channels:history, groups:history: add them to the Slack app, reinstall it, then enter the new token in the Devdy desktop app."
   }
 }

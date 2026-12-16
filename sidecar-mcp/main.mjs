@@ -4,7 +4,7 @@
 // Injected automatically into every run under the server key `devdy`, so tools
 // are namespaced `mcp__devdy__<name>` on the AI side. Capabilities:
 //   • Quick notes  — full CRUD over Devdy's markdown scratchpad (per-project or global)
-//   • Slack threads (slack_threads_*) fetched + translated to Vietnamese by the app:
+//   • Slack / Discord threads (slack_threads_*) fetched + translated to Vietnamese by the app:
 //     list/read (Vietnamese, original on request)/search/rename/set_project/delete,
 //     plus add/refresh/reply through the app's broker (a reply is confirmed by the user)
 //   • Session recall — search & read past run transcripts across sessions
@@ -263,7 +263,7 @@ const tools = {
   },
 
   // ---- Slack threads ---------------------------------------------------------
-  // Own tables (migration 0041), fetched from Slack and translated by the app;
+  // Own tables (migration 0041), fetched from Slack or Discord and translated by the app;
   // read-mostly tools; add / refresh / reply go through the broker (see
   // lib/slack-thread-tools.mjs).
   ...slackThreadTools({ snippetAround }),

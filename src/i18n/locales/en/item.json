@@ -124,8 +124,8 @@
     "time": "Time",
     "timeNeedsDue": "Pick a deadline first",
     "source": "Source",
-    "addSource": "+ Paste a GitHub / Slack link",
-    "sourcePlaceholder": "Paste a GitHub / Slack link, then Enter",
+    "addSource": "+ Paste a GitHub / Slack / Discord link",
+    "sourcePlaceholder": "Paste a GitHub / Slack / Discord link, then Enter",
     "keepAdding": "Keep adding after save",
     "save": "save",
     "cancel": "cancel"

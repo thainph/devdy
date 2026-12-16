@@ -2,13 +2,14 @@
 /**
  * "+" on the Slack tab (P23): add a thread by its Slack link, as the desktop's
  * Add dialog does, into the header's project. The link is checked on the
- * phone first (same rules as the desktop); the Host stays the authority.
+ * phone first (same rules as the desktop); the Host stays the authority. A
+ * Host with `discord_threads` takes Discord links too.
  */
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Loader2 } from 'lucide-vue-next'
 import { Button } from '@/components/ui'
-import { checkThreadLink } from '@/lib/slackThreadUtils'
+import { checkAddLink } from '@/lib/slackThreadUtils'
 import ControllerSheet from './ControllerSheet.vue'
 import type { SlackStore } from '../slackStore'
 
@@ -17,6 +18,8 @@ const props = defineProps<{
   /** The project the new thread joins; null = none. */
   projectId: string | null
   projectName: string | null
+  /** Discord links are accepted (host feature `discord_threads`). */
+  acceptDiscord?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -28,7 +31,18 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 const link = ref('')
-const check = computed(() => (link.value.trim() ? checkThreadLink(link.value) : null))
+const checked = computed(() => (link.value.trim() ? checkAddLink(link.value, props.acceptDiscord) : null))
+const check = computed(() => checked.value?.check ?? null)
+const checkError = computed(() => {
+  if (check.value !== 'invalid_link' && check.value !== 'dm_unsupported') return null
+  if (check.value === 'invalid_link' && props.acceptDiscord) return t('controller.slack.discord.add.invalidLink')
+  return t(`controller.slack.${checked.value?.provider === 'discord' ? 'discord.' : ''}errors.${check.value}`)
+})
+
+const noDiscordToken = ref(false)
+onMounted(async () => {
+  if (props.acceptDiscord) noDiscordToken.value = (await props.slack.tokens()).discord === false
+})
 const busy = computed(() => !!props.slack.state.busy.add)
 
 function newMsgId(): string {
@@ -50,7 +64,7 @@ async function submit(): Promise<void> {
 </script>
 
 <template>
-  <ControllerSheet :title="t('controller.slack.add.title')" @close="emit('close')">
+  <ControllerSheet :title="t(acceptDiscord ? 'controller.slack.discord.add.title' : 'controller.slack.add.title')" @close="emit('close')">
     <div class="grid gap-2 px-4 pb-2">
       <label class="grid gap-1 text-xs text-muted-foreground">
         {{ t('controller.slack.add.label') }}
@@ -61,14 +75,15 @@ async function submit(): Promise<void> {
           autocapitalize="off"
           autocomplete="off"
           spellcheck="false"
-          :placeholder="t('controller.slack.add.placeholder')"
+          :placeholder="t(acceptDiscord ? 'controller.slack.discord.add.placeholder' : 'controller.slack.add.placeholder')"
           class="ui-field h-11 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary"
           autofocus
           @keydown.enter="submit"
         >
       </label>
-      <p v-if="check === 'invalid_link' || check === 'dm_unsupported'" class="text-xs text-destructive" role="alert">
-        {{ t(`controller.slack.errors.${check}`) }}
+      <p v-if="checkError" class="text-xs text-destructive" role="alert">{{ checkError }}</p>
+      <p v-if="noDiscordToken && checked?.provider === 'discord'" class="text-xs text-warning" role="status">
+        {{ t('controller.slack.discord.add.noToken') }}
       </p>
       <p class="text-xs text-muted-foreground">
         {{ t('controller.slack.add.hint') }}<template v-if="projectName"> · {{ projectName }}</template>

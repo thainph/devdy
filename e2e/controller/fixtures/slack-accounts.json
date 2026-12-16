@@ -1,0 +1,500 @@
+{
+  "hostFeatures": [
+    "data",
+    "inbox",
+    "remember",
+    "focus",
+    "pr",
+    "run_actions",
+    "seen",
+    "conductor_workers",
+    "attention",
+    "handoff",
+    "radar",
+    "mentions",
+    "slack_threads",
+    "processes",
+    "processes_v2",
+    "slack_actions",
+    "file_read",
+    "linked_sessions",
+    "slack_parity",
+    "slack_files",
+    "discord_threads",
+    "app_settings",
+    "settings_mirror",
+    "slack_accounts"
+  ],
+  "otp": "123456",
+  "onAuth": [
+    {
+      "kind": "plan_usage",
+      "claude": null,
+      "codex": null,
+      "claude_account": "acct-1",
+      "claude_accounts": [
+        {
+          "id": "acct-1",
+          "name": "demo@example.com",
+          "is_default": true
+        }
+      ]
+    }
+  ],
+  "replies": {
+    "list_runs": [
+      {
+        "kind": "run_list",
+        "runs": [
+          {
+            "id": "run-alpha",
+            "project_id": "proj-demo",
+            "project_name": "demo-app",
+            "title": "Add pagination to the orders API",
+            "status": "idle",
+            "engine": "claude",
+            "model": "claude-sonnet-4-5",
+            "created_at": "2026-05-31T09:00:00Z",
+            "updated_at": "2026-05-31T09:00:00Z"
+          }
+        ]
+      }
+    ],
+    "list_projects": [
+      {
+        "kind": "project_list",
+        "projects": [
+          {
+            "id": "proj-demo",
+            "name": "demo-app",
+            "path": "/work/demo-app",
+            "pinned": false
+          }
+        ]
+      }
+    ],
+    "list_pending": [
+      {
+        "kind": "pending_list",
+        "items": []
+      }
+    ],
+    "list_plan_usage": [
+      {
+        "kind": "plan_usage",
+        "claude": null,
+        "codex": null,
+        "claude_account": "acct-1",
+        "claude_accounts": [
+          {
+            "id": "acct-1",
+            "name": "demo@example.com",
+            "is_default": true
+          }
+        ]
+      }
+    ],
+    "pr_inbox_list": [
+      {
+        "kind": "pr_inbox_list",
+        "items": []
+      }
+    ],
+    "mentions_list": [
+      {
+        "kind": "mentions_list",
+        "items": []
+      }
+    ],
+    "radar_list": [
+      {
+        "kind": "radar_summary",
+        "projects": []
+      }
+    ],
+    "list_processes": [
+      {
+        "kind": "process_list",
+        "processes": []
+      }
+    ],
+    "slack_threads_list": [
+      {
+        "kind": "slack_thread_list",
+        "threads": [
+          {
+            "id": "thread-1",
+            "title": "Prod issue: orders API timeout",
+            "title_custom": false,
+            "project_id": "proj-demo",
+            "workspace": "Acme",
+            "workspace_domain": "acme.slack.com",
+            "team_id": "T1",
+            "channel": "eng-incidents",
+            "fetch_status": "ready",
+            "new_count": 0,
+            "reply_count": 2,
+            "updated_at": "2026-05-31T08:00:00Z",
+            "fetched_at": "2026-05-31T08:05:00Z",
+            "thread_url": "https://acme.slack.com/archives/C01/p1234567",
+            "last_reply_at": "2026-05-31T08:00:00Z",
+            "preview": "We are seeing 5xx errors on /orders",
+            "participant_count": 2,
+            "last_author": "bob",
+            "last_text": "I will roll back now",
+            "last_by_me": false,
+            "linked_run_count": 2,
+            "untranslated_count": 0
+          },
+          {
+            "id": "discord-1",
+            "title": "Login broken after update",
+            "title_custom": false,
+            "project_id": null,
+            "workspace": "Guild One",
+            "channel": "support",
+            "fetch_status": "ready",
+            "new_count": 0,
+            "reply_count": 1,
+            "updated_at": "2026-05-31T08:00:00Z",
+            "fetched_at": "2026-05-31T08:05:00Z",
+            "thread_url": "https://discord.com/channels/900000000000000001/900000000000000002",
+            "last_reply_at": "2026-05-31T08:00:00Z",
+            "preview": "Cannot log in since the update",
+            "participant_count": 2,
+            "last_author": "helper",
+            "last_text": "Looking into it",
+            "last_by_me": false,
+            "linked_run_count": 0,
+            "provider": "discord",
+            "untranslated_count": 2
+          }
+        ]
+      }
+    ],
+    "slack_thread_get:thread-1": [
+      {
+        "kind": "slack_thread_detail",
+        "thread": {
+          "id": "thread-1",
+          "title": "Prod issue: orders API timeout",
+          "title_custom": false,
+          "project_id": "proj-demo",
+          "workspace": "Acme",
+          "workspace_domain": "acme.slack.com",
+          "team_id": "T1",
+          "channel": "eng-incidents",
+          "fetch_status": "ready",
+          "new_count": 0,
+          "reply_count": 2,
+          "updated_at": "2026-05-31T08:00:00Z",
+          "fetched_at": "2026-05-31T08:05:00Z",
+          "thread_url": "https://acme.slack.com/archives/C01/p1234567",
+          "last_reply_at": "2026-05-31T08:00:00Z",
+          "preview": "We are seeing 5xx errors on /orders",
+          "participant_count": 2,
+          "last_author": "bob",
+          "last_text": "I will roll back now",
+          "last_by_me": false,
+          "linked_run_count": 2,
+          "messages": [
+            {
+              "ts": "1748679600.000001",
+              "author_name": "alice",
+              "text": "Chúng ta đang thấy lỗi 5xx trên /orders, xem <#C99>",
+              "text_original": "We are seeing 5xx errors on /orders, see <#C99>",
+              "posted_at": "2026-05-31T07:00:00Z",
+              "is_bot": false,
+              "user_id": "U_ALICE",
+              "translate_status": "done",
+              "reactions": [
+                {
+                  "name": "eyes",
+                  "count": 3
+                }
+              ],
+              "files": [
+                {
+                  "name": "graph.png",
+                  "size": 2048,
+                  "mimetype": "image/png",
+                  "id": "file-1",
+                  "is_image": true,
+                  "download_status": "done",
+                  "width": 320,
+                  "height": 160
+                },
+                {
+                  "name": "dump.zip",
+                  "size": 99999999,
+                  "mimetype": "application/zip",
+                  "id": "file-2",
+                  "download_status": "too_large",
+                  "permalink": "https://acme.slack.com/files/U1/F2/dump.zip"
+                }
+              ]
+            },
+            {
+              "ts": "1748679600.000002",
+              "author_name": "bob",
+              "text": "I will roll back now",
+              "posted_at": "2026-05-31T08:00:00Z",
+              "is_bot": false,
+              "user_id": "U_BOB",
+              "translate_status": "error",
+              "translate_error": "model failed"
+            }
+          ],
+          "users": {
+            "U_ALICE": {
+              "name": "alice",
+              "real_name": "Alice Smith",
+              "is_bot": false
+            },
+            "U_BOB": {
+              "name": "bob",
+              "real_name": "Bob Jones",
+              "is_bot": false
+            }
+          },
+          "channels": {
+            "C99": "ops"
+          },
+          "self_user_id": "U_BOB",
+          "untranslated_count": 0
+        }
+      }
+    ],
+    "slack_customers_list": [
+      {
+        "kind": "slack_customers",
+        "customers": []
+      }
+    ],
+    "todo_list": [
+      {
+        "kind": "todo_list",
+        "todos": []
+      }
+    ],
+    "note_list": [
+      {
+        "kind": "note_list",
+        "notes": [],
+        "project_id": null,
+        "query": null
+      }
+    ],
+    "slack_thread_get:discord-1": [
+      {
+        "kind": "slack_thread_detail",
+        "thread": {
+          "id": "discord-1",
+          "title": "Login broken after update",
+          "title_custom": false,
+          "project_id": null,
+          "workspace": "Guild One",
+          "channel": "support",
+          "fetch_status": "ready",
+          "new_count": 0,
+          "reply_count": 1,
+          "updated_at": "2026-05-31T08:00:00Z",
+          "fetched_at": "2026-05-31T08:05:00Z",
+          "thread_url": "https://discord.com/channels/900000000000000001/900000000000000002",
+          "last_reply_at": "2026-05-31T08:00:00Z",
+          "preview": "Cannot log in since the update",
+          "participant_count": 2,
+          "last_author": "helper",
+          "last_text": "Looking into it",
+          "last_by_me": false,
+          "linked_run_count": 0,
+          "provider": "discord",
+          "users": {},
+          "channels": {},
+          "messages": [
+            {
+              "ts": "900000000000000010",
+              "author_name": "maria",
+              "text": "Cannot log in since the update",
+              "posted_at": "2026-05-31T07:00:00Z",
+              "is_bot": false,
+              "user_id": "901",
+              "translate_status": "pending",
+              "files": [
+                {
+                  "name": "error.log",
+                  "size": 2048,
+                  "mimetype": "text/plain",
+                  "id": "dfile-1",
+                  "download_status": "skipped",
+                  "permalink": "https://discord.com/channels/900000000000000001/900000000000000002/900000000000000010"
+                }
+              ]
+            },
+            {
+              "ts": "900000000000000011",
+              "author_name": "helper",
+              "text": "Looking into it",
+              "posted_at": "2026-05-31T08:00:00Z",
+              "is_bot": false,
+              "subtype": "via_bot",
+              "user_id": "902",
+              "translate_status": "error"
+            }
+          ],
+          "untranslated_count": 2
+        }
+      }
+    ],
+    "slack_token_status": [
+      {
+        "kind": "slack_token_status",
+        "state": "ok",
+        "discord_token": true
+      }
+    ],
+    "settings_snapshot": [
+      {
+        "kind": "settings_snapshot",
+        "github_accounts": [
+          {
+            "id": "gh-1",
+            "label": "Personal",
+            "detail": "alice-dev",
+            "is_default": false
+          },
+          {
+            "id": "gh-2",
+            "label": "Work",
+            "detail": "alice-work",
+            "is_default": false
+          }
+        ],
+        "gitlab_accounts": [
+          {
+            "id": "gl-1",
+            "label": "GitLab SaaS",
+            "detail": "alice@gitlab.com",
+            "is_default": false
+          }
+        ],
+        "aws_accounts": [],
+        "azure_accounts": [],
+        "google_accounts": [
+          {
+            "id": "go-1",
+            "label": "Google Workspace",
+            "is_default": true
+          }
+        ],
+        "claude_accounts": [
+          {
+            "id": "cl-1",
+            "label": "Personal Pro",
+            "is_default": true,
+            "usage_pct": 42
+          },
+          {
+            "id": "cl-2",
+            "label": "Team Max",
+            "is_default": false,
+            "usage_pct": 7
+          }
+        ],
+        "claude_auto_balance": true,
+        "default_engine": "claude",
+        "claude_model": "claude-opus-4-5",
+        "codex_model": "",
+        "inbox": {
+          "enabled": true
+        },
+        "slack_customers": {
+          "count": 3
+        },
+        "slack_accounts": [
+          {
+            "id": "sa-1",
+            "team_name": "Acme",
+            "host": "acme.slack.com",
+            "user_name": "alice",
+            "is_bot": false,
+            "verified": true,
+            "missing_scopes": []
+          },
+          {
+            "id": "sa-4",
+            "team_name": "Initech",
+            "host": "initech.slack.com",
+            "verified": true
+          },
+          {
+            "id": "sa-2",
+            "team_name": "Globex",
+            "host": "globex.slack.com",
+            "user_name": "devdy",
+            "is_bot": true,
+            "verified": true,
+            "missing_scopes": [
+              "files:read",
+              "chat:write"
+            ]
+          },
+          {
+            "id": "sa-3",
+            "team_name": "slack-mcp",
+            "host": "",
+            "user_name": null,
+            "is_bot": false,
+            "verified": false,
+            "missing_scopes": null
+          }
+        ]
+      }
+    ],
+    "app_settings_get": [
+      {
+        "kind": "app_settings",
+        "settings": {
+          "default_engine": "claude",
+          "claude_model": "",
+          "codex_model": "",
+          "default_permission_mode": "default",
+          "mcp_strict_config": "false",
+          "translate_engine": "claude",
+          "translate_model": "",
+          "translate_target_lang": "vi",
+          "translate_style": "natural",
+          "context_warn_percent": "80",
+          "context_limit_override": "",
+          "budget_5h_percent": "",
+          "budget_week_percent": "",
+          "slackAutoTranslate": "true",
+          "discordAutoTranslate": "false"
+        }
+      },
+      {
+        "kind": "saved_prompt_list",
+        "prompts": [
+          {
+            "id": "sp-1",
+            "title": "Review this PR",
+            "body": "Please review"
+          },
+          {
+            "id": "sp-2",
+            "title": "Write tests",
+            "body": "Add tests"
+          }
+        ]
+      }
+    ]
+  },
+  "refuse": {},
+  "ackRunId": {
+    "slack_thread_start_session": "run-new",
+    "item_start_session": "run-new"
+  },
+  "ackItemId": {
+    "slack_thread_add": "discord-1"
+  }
+}

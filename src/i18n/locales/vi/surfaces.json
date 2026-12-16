@@ -12,9 +12,9 @@
   "dock": "Gắn vào cửa sổ chính",
   "settings": {
     "title": "Cửa sổ & tab",
-    "desc": "Duyệt PR, Lịch, Thread Slack, Todo, Note và file luôn mở thành tab trong cửa sổ chính. Muốn tách ra cửa sổ riêng thì chuột phải vào tab → Pop out, hoặc ⌘-click vào link file.",
+    "desc": "Duyệt PR, Lịch, Slack & Discord, Todo, Note và file luôn mở thành tab trong cửa sổ chính. Muốn tách ra cửa sổ riêng thì chuột phải vào tab → Pop out, hoặc ⌘-click vào link file.",
     "dockOnUnplug": "Gắn cửa sổ lại thành tab khi rút màn hình phụ",
-    "dockOnUnplugHint": "Khi màn hình phụ được rút ra, các cửa sổ Duyệt PR / Lịch / Slack… trên đó quay về cửa sổ chính thành tab.",
+    "dockOnUnplugHint": "Khi màn hình phụ được rút ra, các cửa sổ Duyệt PR / Lịch / Slack & Discord… trên đó quay về cửa sổ chính thành tab.",
     "saveFailed": "Không lưu được cài đặt: {error}",
     "permFloat": "Bật cửa sổ duyệt quyền khi Devdy đang ở nền",
     "permFloatHint": "Khi Devdy đang mở phía trước, yêu cầu quyền được duyệt ngay trong cửa sổ chính. Tắt: chỉ gửi thông báo khi bạn đang ở ứng dụng khác.",

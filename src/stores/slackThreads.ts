@@ -3,6 +3,8 @@ import { ref } from 'vue'
 import { invoke } from '@/lib/tauri'
 import { linkTargetRun, type SessionLink, type SessionLinkSource } from '@/lib/sessionLinks'
 import { errorCode, type SlackFetchStatus } from '@/lib/slackTypes'
+import { nextSlackSources } from '@/lib/slackListView'
+import type { ThreadProvider } from '@/lib/providerOf'
 
 /**
  * Slack threads fetched by Devdy from a thread link (Slack Web API) and
@@ -35,6 +37,8 @@ export interface SlackThreadSummary {
   channelId: string | null
   threadUrl: string | null
   threadTs: string | null
+  /** Absent (an older Host): lib/providerOf reads it off the link, else 'slack'. */
+  provider?: 'slack' | 'discord'
   fetchStatus: SlackFetchStatus
   fetchErrorCode: string | null
   fetchError: string | null
@@ -48,6 +52,8 @@ export interface SlackThreadSummary {
   warnings: string[]
   legacy: boolean
   fileCount: number
+  /** Messages without a translation; absent on an older Host. */
+  untranslatedCount?: number
   /** Parent first line (vi, plain), ≤ 140 chars. */
   preview: string
   /** Linked sessions whose run still exists. */
@@ -168,7 +174,7 @@ export function listRunSlackThreads(runId: string): Promise<SlackThreadSummary[]
 
 export interface SlackTokenStatus {
   state: 'ok' | 'none' | 'multiple'
-  sources: { serverId: string; serverName: string }[]
+  sources: { accountId: string; teamName: string | null }[]
 }
 
 /** Data changes: create / update / delete / status / messages / mark seen. */
@@ -193,6 +199,8 @@ export const useSlackThreadsStore = defineStore('slackThreads', () => {
   const viewError = ref<string | null>(null)
   /** The search query the list was last fetched with. */
   const query = ref('')
+  /** Providers with threads in the whole list, whatever the search. */
+  const sources = ref<ThreadProvider[]>([])
 
   // Drops stale responses when two fetches overlap (typing in the search box).
   let listSeq = 0
@@ -209,6 +217,7 @@ export const useSlackThreadsStore = defineStore('slackThreads', () => {
       })
       if (seq !== listSeq) return
       threads.value = rows
+      sources.value = nextSlackSources(sources.value, rows, !query.value.trim())
       error.value = null
     } catch (e) {
       if (seq === listSeq) error.value = String(e)
@@ -283,6 +292,12 @@ export const useSlackThreadsStore = defineStore('slackThreads', () => {
     const row = await invoke<SlackThreadSummary>('retranslate_slack_thread', { id })
     patchSummary(row)
     return row
+  }
+
+  /** Translate the messages that have no translation yet, whatever the auto-translate setting. */
+  async function translateThread(id: string): Promise<void> {
+    await invoke('translate_slack_thread', { id })
+    await reloadView()
   }
 
   /** Vietnamese reply draft → English (popover translate sidecar). */
@@ -423,12 +438,14 @@ export const useSlackThreadsStore = defineStore('slackThreads', () => {
     error,
     viewError,
     query,
+    sources,
     fetchList,
     open,
     reloadView,
     add,
     refresh,
     retranslate,
+    translateThread,
     translateReply,
     postReply,
     markSeen,

@@ -8,7 +8,7 @@ use crate::slack_threads::run_links::{self, LinkRunResult, SlackThreadRunLink};
 use crate::slack_threads::store::{
     self, AddSlackThreadResult, SlackPromptText, SlackThreadSummary, SlackThreadView,
 };
-use crate::slack_threads::token::{self, SlackTokenStatus};
+use crate::slack_threads::token::SlackTokenStatus;
 use crate::slack_threads::translate::build_reply_prompt;
 use crate::slack_threads::{CodedError, SlackThreadsState, MAX_REPLY_CHARS};
 use std::time::Duration;
@@ -204,15 +204,12 @@ pub async fn post_slack_thread_reply(
     state.post_reply(&id, &text).await.map_err(err)
 }
 
-/// Which MCP servers provide a Slack token (no network call).
+/// Which Slack accounts have a token (no network call).
 #[tauri::command]
 pub async fn get_slack_token_status(
     state: State<'_, SlackThreadsState>,
 ) -> CmdResult<SlackTokenStatus> {
-    let ctx = state.ctx();
-    token::token_status(&ctx.db, &ctx.lookup)
-        .await
-        .map_err(|e| err(store::internal(e)))
+    state.ctx().token_status().await.map_err(err)
 }
 
 /// Transcript inserted by the composer's capture picker.

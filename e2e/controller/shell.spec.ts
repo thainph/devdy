@@ -38,7 +38,7 @@ for (const width of WIDTHS) {
     // The pending pill counts the fixture's one waiting prompt.
     await expect(tabStrip(page).getByRole('button', { name: /waiting/i })).toContainText('1')
 
-    for (const row of ['Dashboard', 'Projects', 'PR Reviews', 'GitHub Mentions', 'Delivery Radar', 'Todos', 'Notes', 'Slack threads', 'Processes', 'Settings', 'About']) {
+    for (const row of ['Dashboard', 'Projects', 'PR Reviews', 'GitHub Mentions', 'Delivery Radar', 'Todos', 'Notes', 'Slack & Discord', 'Processes', 'Settings', 'About']) {
       await expect(sidebar(page).getByTitle(row, { exact: true })).toBeVisible()
     }
     for (const hidden of ['Calendar', 'Secret notes', 'Skills', 'Rules', 'MCP', 'Servers', 'Stats']) {
@@ -137,8 +137,8 @@ test('⌘\\ splits: session left, screen right, compact sidebar, resizable divid
 
 test('"Open in right half" from a tab menu', async ({ page }) => {
   await open(page, '#/p/proj-demo/run/run-alpha')
-  await sidebar(page).getByTitle('Slack threads', { exact: true }).click()
-  await tab(page, 'Slack threads').click({ button: 'right' })
+  await sidebar(page).getByTitle('Slack & Discord', { exact: true }).click()
+  await tab(page, 'Slack & Discord').click({ button: 'right' })
   // The web's tab menu has no pop-out, Finder or project-path items.
   await expect(page.getByRole('menuitem', { name: /pop out|own window/i })).toHaveCount(0)
   await page.getByRole('menuitem', { name: /right half/i }).click()

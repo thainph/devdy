@@ -18,7 +18,8 @@ import { Button } from '@/components/ui'
 import { useToast } from '@/composables/useToast'
 import { emojiFor } from '@/lib/slackEmoji'
 import { mrkdwnToPlain, renderSlackMrkdwn, type MrkdwnContext } from '@/lib/slackMrkdwn'
-import { formatClock, formatFullDate } from '@/lib/slackThreadUtils'
+import { formatClock, formatFullDate, reactionText } from '@/lib/slackThreadUtils'
+import type { ThreadProvider } from '@/lib/providerOf'
 import type { SlackFile, SlackMessage, SlackUser } from '@/stores/slackThreads'
 import SlackAvatar from './SlackAvatar.vue'
 import SlackMessageFiles from './SlackMessageFiles.vue'
@@ -34,8 +35,12 @@ const props = defineProps<{
   showOriginal: boolean
   /** The thread's job is translating right now. */
   translating: boolean
+  /** No "Not translated" tag: the header counts those messages instead (auto-translation may be off). */
+  hideUntranslated?: boolean
   /** Sender is a marked customer; null = cannot be marked (bot, unknown user). */
   customer?: boolean | null
+  /** Where the thread lives (wording of the file links); absent = Slack. */
+  provider?: ThreadProvider
 }>()
 
 const emit = defineEmits<{ toggleOriginal: []; openImage: [fileId: string]; toggleCustomer: [] }>()
@@ -45,6 +50,7 @@ const { toast } = useToast()
 const platform = usePlatform()
 
 const isBot = computed(() => !!props.message.botId || !!props.user?.isBot)
+const isViaBot = computed(() => props.message.subtype === 'via_bot')
 const name = computed(() => props.user?.displayName || props.message.authorName || props.message.userId || '?')
 const deleted = computed(() => props.message.subtype === 'tombstone')
 
@@ -62,9 +68,8 @@ const untranslatedTag = computed(() => {
   const m = props.message
   if (m.textVi != null || m.translateStatus === 'skipped' || deleted.value) return null
   if (m.translateStatus === 'error') return { text: t('slackThread.message.translateFailed'), error: true }
-  return props.translating
-    ? { text: t('slackThread.message.translating'), error: false }
-    : { text: t('slackThread.message.untranslated'), error: false }
+  if (props.translating) return { text: t('slackThread.message.translating'), error: false }
+  return props.hideUntranslated ? null : { text: t('slackThread.message.untranslated'), error: false }
 })
 
 const copied = ref(false)
@@ -126,6 +131,12 @@ function onBodyClick(e: MouseEvent) {
           {{ t('slackThread.message.app') }}
         </span>
         <span
+          v-if="isViaBot"
+          class="shrink-0 self-center rounded bg-muted/70 px-1 text-2xs font-semibold leading-4 tracking-wide text-muted-foreground"
+        >
+          {{ t('slackThread.message.viaBot') }}
+        </span>
+        <span
           v-if="customer"
           class="inline-flex shrink-0 items-center gap-0.5 self-center rounded bg-info/15 px-1 text-2xs font-semibold uppercase leading-4 tracking-wide text-info"
           :title="t('slackThread.customer.badgeTitle')"
@@ -169,16 +180,16 @@ function onBodyClick(e: MouseEvent) {
         </div>
       </template>
 
-      <SlackMessageFiles :files="files" @open-image="emit('openImage', $event)" />
+      <SlackMessageFiles :files="files" :provider="provider" @open-image="emit('openImage', $event)" />
 
       <div v-if="message.reactions.length" class="mt-1.5 flex flex-wrap gap-1.5">
         <span
           v-for="r in message.reactions"
           :key="r.name"
           class="inline-flex h-6 items-center gap-1 rounded-full border border-border/70 bg-muted/40 px-2 text-xs"
-          :title="`:${r.name}:`"
+          :title="reactionText(r.name)"
         >
-          <span>{{ emojiFor(r.name) ?? `:${r.name}:` }}</span>
+          <span>{{ emojiFor(r.name) ?? reactionText(r.name) }}</span>
           <span class="tabular-nums text-muted-foreground">{{ r.count }}</span>
         </span>
       </div>

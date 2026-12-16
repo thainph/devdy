@@ -4,16 +4,17 @@
 //! Every DB write checks `rows_affected`: a thread deleted mid-way stops the
 //! job (and its dir is removed again in case a download re-created it).
 
-use super::api::{AuthInfo, SlackClient, SlackError};
-use super::files::{self, parse_remote_file, RemoteFile};
-use super::link::{canonical_url, parse_thread_link, ThreadLink};
+use super::fetched::{ts_key, FetchedThread, FetchedUser, LateSteps, StoredMessage};
+use super::files::{self, RemoteFile};
+use super::link::ThreadLink;
 use super::mrkdwn::{self, Names, TextMessage};
-use super::store::{self, SlackReaction, DEFAULT_TITLE};
+use super::provider::Provider;
+use super::store::{self, default_title};
 use super::translate::{run_translation, MsgInput, MsgOutcome, MsgResult, Stop, TranslateSink};
-use super::{token, CodedError, SlackCtx, SlackThreadProgress};
+use super::{discord, run_links, slack_fetch, CodedError, SlackCtx, SlackThreadProgress};
 use async_trait::async_trait;
-use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
@@ -32,10 +33,42 @@ pub enum JobEnd {
     Finished {
         ready: bool,
         title: String,
+        provider: Provider,
     },
 }
 
-enum Fail {
+/// How a job differs from "fetch, then translate if the setting says so".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct JobMode {
+    /// Work on the stored messages; no request to Slack / Discord.
+    pub translate_only: bool,
+    /// Translate even if auto-translate is off.
+    pub force_translate: bool,
+}
+
+impl JobMode {
+    /// One job that does what both ask for.
+    pub fn and(self, other: JobMode) -> JobMode {
+        JobMode {
+            translate_only: self.translate_only && other.translate_only,
+            force_translate: self.force_translate || other.force_translate,
+        }
+    }
+}
+
+/// Whether a fetched `provider` thread is translated without being asked.
+async fn auto_translate(db: &crate::db::Db, provider: Provider) -> bool {
+    let (key, default) = match provider {
+        Provider::Slack => ("slackAutoTranslate", true),
+        Provider::Discord => ("discordAutoTranslate", false),
+    };
+    match crate::remote::get_setting(db, key).await {
+        Some(v) => v.trim() == "true",
+        None => default,
+    }
+}
+
+pub(super) enum Fail {
     Deleted,
     Merged(String),
     Error(CodedError),
@@ -53,138 +86,8 @@ impl From<sqlx::Error> for Fail {
     }
 }
 
-fn coded(code: &str, detail: impl Into<String>) -> Fail {
+pub(super) fn coded(code: &str, detail: impl Into<String>) -> Fail {
     Fail::Error(CodedError::new(code, detail))
-}
-
-/// Errors any Slack call can surface as fatal: auth, rate limit, network.
-fn common_fatal(e: &SlackError) -> Option<CodedError> {
-    match e {
-        SlackError::Api { code, .. }
-            if matches!(
-                code.as_str(),
-                "invalid_auth"
-                    | "not_authed"
-                    | "token_revoked"
-                    | "token_expired"
-                    | "account_inactive"
-            ) =>
-        {
-            Some(CodedError::new("invalid_auth", code.clone()))
-        }
-        SlackError::RateLimited => Some(CodedError::new("rate_limited", "rate limited by Slack")),
-        SlackError::Network(d) => Some(CodedError::new("network", d.clone())),
-        _ => None,
-    }
-}
-
-fn replies_error(e: SlackError) -> CodedError {
-    if let Some(c) = common_fatal(&e) {
-        return c;
-    }
-    match e {
-        SlackError::Api { code, needed } => match code.as_str() {
-            "missing_scope" => {
-                let needed = needed.unwrap_or_default();
-                if needed.contains("im:") || needed.contains("mpim:") {
-                    CodedError::new("dm_unsupported", super::link::DM_UNSUPPORTED_MESSAGE)
-                } else {
-                    CodedError::new("missing_scope", needed)
-                }
-            }
-            "thread_not_found" | "message_not_found" => CodedError::new("thread_not_found", code),
-            "not_in_channel" => CodedError::new("not_in_channel", code),
-            "channel_not_found" => CodedError::new("channel_not_found", code),
-            _ => CodedError::new("slack_error", code),
-        },
-        other => CodedError::new("slack_error", other.to_string()),
-    }
-}
-
-/// A message as returned by `conversations.replies`, reduced to what we keep.
-#[derive(Debug, Clone)]
-struct RemoteMessage {
-    ts: String,
-    user_id: Option<String>,
-    bot_id: Option<String>,
-    author_name: Option<String>,
-    author_icon_url: Option<String>,
-    subtype: Option<String>,
-    text: String,
-    edited_ts: Option<String>,
-    reactions: Vec<SlackReaction>,
-    files: Vec<RemoteFile>,
-    /// `user_profile` (display name, real name, image_72) when present.
-    profile: Option<(Option<String>, Option<String>, Option<String>)>,
-}
-
-fn str_at(v: &Value, ptr: &str) -> Option<String> {
-    v.pointer(ptr)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
-fn parse_message(v: &Value) -> Option<RemoteMessage> {
-    let ts = str_at(v, "/ts")?;
-    let subtype = str_at(v, "/subtype");
-    if matches!(
-        subtype.as_deref(),
-        Some("channel_join") | Some("channel_leave")
-    ) {
-        return None;
-    }
-    let reactions = v
-        .get("reactions")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|r| {
-                    Some(SlackReaction {
-                        name: str_at(r, "/name")?,
-                        count: r.get("count").and_then(Value::as_i64).unwrap_or(1),
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let files = v
-        .get("files")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|f| parse_remote_file(f, &ts)).collect())
-        .unwrap_or_default();
-    let profile = v.get("user_profile").map(|p| {
-        (
-            str_at(p, "/display_name"),
-            str_at(p, "/real_name"),
-            str_at(p, "/image_72"),
-        )
-    });
-    Some(RemoteMessage {
-        user_id: str_at(v, "/user"),
-        bot_id: str_at(v, "/bot_id"),
-        author_name: str_at(v, "/username").or_else(|| str_at(v, "/bot_profile/name")),
-        author_icon_url: str_at(v, "/bot_profile/icons/image_72")
-            .or_else(|| str_at(v, "/icons/image_72")),
-        subtype,
-        text: v
-            .get("text")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        edited_ts: str_at(v, "/edited/ts"),
-        reactions,
-        files,
-        profile,
-        ts,
-    })
-}
-
-/// Numeric sort key of a Slack ts.
-fn ts_key(ts: &str) -> (u64, u64) {
-    let (a, b) = ts.split_once('.').unwrap_or((ts, "0"));
-    (a.parse().unwrap_or(0), b.parse().unwrap_or(0))
 }
 
 fn sha256_hex(s: &str) -> String {
@@ -201,23 +104,31 @@ type MessageTextRow = (
     Option<String>,
 );
 
-struct Job<'a> {
-    ctx: &'a SlackCtx,
+/// Which of two rows of the same thread is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MergeRule {
+    /// The most recently updated one (SRS §12); only session links move over.
+    Newest,
+    /// The one that already has messages, else as `Newest`. It also takes the
+    /// project and the user-chosen title it lacks.
+    WithMessages,
+}
+
+pub(super) struct Job<'a> {
+    pub(super) ctx: &'a SlackCtx,
     id: String,
     status: &'static str,
     phase: &'static str,
-    warnings: BTreeSet<&'static str>,
+    warnings: BTreeSet<Cow<'static, str>>,
+    /// Auto title given by the service (else the first message's first line).
+    suggested_title: Option<String>,
+    provider: Provider,
+    mode: JobMode,
 }
 
 /// Run the job for `id` and record its end state.
-pub async fn run_job(ctx: &SlackCtx, id: &str) -> JobEnd {
-    let mut job = Job {
-        ctx,
-        id: id.to_string(),
-        status: "pending",
-        phase: "queued",
-        warnings: BTreeSet::new(),
-    };
+pub async fn run_job(ctx: &SlackCtx, id: &str, mode: JobMode) -> JobEnd {
+    let mut job = Job::new(ctx, id, mode);
     match job.run().await {
         Ok(end) => end,
         Err(Fail::Deleted) => {
@@ -229,12 +140,27 @@ pub async fn run_job(ctx: &SlackCtx, id: &str) -> JobEnd {
     }
 }
 
+impl<'a> Job<'a> {
+    fn new(ctx: &'a SlackCtx, id: &str, mode: JobMode) -> Self {
+        Job {
+            ctx,
+            id: id.to_string(),
+            status: "pending",
+            phase: "queued",
+            warnings: BTreeSet::new(),
+            suggested_title: None,
+            provider: Provider::Slack,
+            mode,
+        }
+    }
+}
+
 impl Job<'_> {
     fn db(&self) -> &crate::db::Db {
         &self.ctx.db
     }
 
-    fn progress(&self, done: usize, total: Option<usize>) {
+    pub(super) fn progress(&self, done: usize, total: Option<usize>) {
         self.ctx.emit_progress(SlackThreadProgress {
             id: self.id.clone(),
             status: self.status.to_string(),
@@ -246,13 +172,13 @@ impl Job<'_> {
         });
     }
 
-    fn set_phase(&mut self, phase: &'static str) {
+    pub(super) fn set_phase(&mut self, phase: &'static str) {
         self.phase = phase;
         self.progress(0, None);
     }
 
-    fn warn(&mut self, w: &'static str) {
-        self.warnings.insert(w);
+    pub(super) fn warn(&mut self, w: &'static str) {
+        self.warnings.insert(w.into());
     }
 
     fn warnings_json(&self) -> String {
@@ -285,7 +211,17 @@ impl Job<'_> {
             .await
             .ok()
             .flatten()
-            .unwrap_or_else(|| DEFAULT_TITLE.to_string())
+            .unwrap_or_else(|| default_title(self.provider).to_string())
+    }
+
+    /// `Err(Deleted)` once the row is gone, to stop a long fetch early.
+    pub(super) async fn check_alive(&self) -> Result<(), Fail> {
+        let alive: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM slack_threads WHERE id = ?)")
+                .bind(&self.id)
+                .fetch_one(self.db())
+                .await?;
+        alive.then_some(()).ok_or(Fail::Deleted)
     }
 
     /// Record a fatal error (data kept as is).
@@ -320,12 +256,17 @@ impl Job<'_> {
         JobEnd::Finished {
             ready: false,
             title: self.title().await,
+            provider: self.provider,
         }
     }
 
-    /// Make this row own `link`'s key. If another row already has it, the
-    /// most recently updated row wins (SRS §12) and the other one is deleted.
-    async fn ensure_key(&mut self, link: &ThreadLink) -> Result<(), Fail> {
+    /// Make this row own `link`'s key. If another row already has it, `rule`
+    /// picks the one to keep and the other one is deleted.
+    pub(super) async fn ensure_key(
+        &mut self,
+        link: &ThreadLink,
+        rule: MergeRule,
+    ) -> Result<(), Fail> {
         let _sync = crate::sync_freeze::shared_wait().await;
         let current: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
             "SELECT channel_id, thread_ts, thread_url FROM slack_threads WHERE id = ?",
@@ -345,24 +286,11 @@ impl Job<'_> {
         if let Some(other) =
             store::find_by_key(self.db(), &link.channel_id, &link.thread_ts, Some(&self.id)).await?
         {
-            let mine = updated_at(self.db(), &self.id).await?;
-            let theirs = updated_at(self.db(), &other).await?;
-            if keep_other(&mine, &self.id, &theirs, &other) {
-                super::run_links::move_links(self.db(), &self.id, &other).await?;
-                store::delete(
-                    self.db(),
-                    &self.ctx.app_data,
-                    std::slice::from_ref(&self.id),
-                )
-                .await?;
-                self.ctx.emit_changed(&self.id, "deleted");
-                tracing::info!(event = "slack_thread_merged", from = %self.id, into = %other);
+            if self.keeps_other(&other, rule).await? {
+                self.merge(&self.id, &other, rule).await?;
                 return Err(Fail::Merged(other));
             }
-            super::run_links::move_links(self.db(), &other, &self.id).await?;
-            store::delete(self.db(), &self.ctx.app_data, std::slice::from_ref(&other)).await?;
-            self.ctx.emit_changed(&other, "deleted");
-            tracing::info!(event = "slack_thread_merged", from = %other, into = %self.id);
+            self.merge(&other, &self.id, rule).await?;
         }
         let r = sqlx::query(
             "UPDATE slack_threads SET channel_id = ?, thread_ts = ?, thread_url = ?, \
@@ -381,17 +309,68 @@ impl Job<'_> {
         Ok(())
     }
 
+    async fn keeps_other(&self, other: &str, rule: MergeRule) -> Result<bool, sqlx::Error> {
+        if rule == MergeRule::WithMessages {
+            let mine = has_messages(self.db(), &self.id).await?;
+            let theirs = has_messages(self.db(), other).await?;
+            if mine != theirs {
+                return Ok(theirs);
+            }
+        }
+        let mine = updated_at(self.db(), &self.id).await?;
+        let theirs = updated_at(self.db(), other).await?;
+        Ok(keep_other(&mine, &self.id, &theirs, other))
+    }
+
+    /// Delete row `from` after handing over to `into` what `rule` says, all or
+    /// nothing.
+    async fn merge(&self, from: &str, into: &str, rule: MergeRule) -> Result<(), Fail> {
+        let mut tx = self.db().begin().await?;
+        run_links::move_links(&mut tx, from, into).await?;
+        if rule == MergeRule::WithMessages {
+            sqlx::query(
+                "UPDATE slack_threads AS k SET \
+                 project_id = COALESCE(k.project_id, f.project_id), \
+                 title = CASE WHEN k.title_custom = 0 AND f.title_custom = 1 \
+                   THEN f.title ELSE k.title END, \
+                 title_custom = MAX(k.title_custom, f.title_custom), updated_at = ?1 \
+                 FROM slack_threads AS f WHERE k.id = ?2 AND f.id = ?3 \
+                 AND ((k.project_id IS NULL AND f.project_id IS NOT NULL) \
+                   OR (k.title_custom = 0 AND f.title_custom = 1))",
+            )
+            .bind(chrono::Utc::now().to_rfc3339())
+            .bind(into)
+            .bind(from)
+            .execute(&mut *tx)
+            .await?;
+        }
+        store::delete_rows(&mut tx, from).await?;
+        tx.commit().await?;
+        store::remove_thread_dir(&self.ctx.app_data, from);
+        self.ctx.emit_changed(from, "deleted");
+        tracing::info!(event = "slack_thread_merged", from = %from, into = %into);
+        Ok(())
+    }
+
     async fn run(&mut self) -> Result<JobEnd, Fail> {
-        let row: Option<(Option<String>, i64)> =
-            sqlx::query_as("SELECT thread_url, legacy FROM slack_threads WHERE id = ?")
+        let row: Option<(Option<String>, i64, String)> =
+            sqlx::query_as("SELECT thread_url, legacy, warnings FROM slack_threads WHERE id = ?")
                 .bind(&self.id)
                 .fetch_optional(self.db())
                 .await?;
-        let (url, legacy) = row.ok_or(Fail::Deleted)?;
+        let (url, legacy, warnings) = row.ok_or(Fail::Deleted)?;
         let legacy = legacy != 0;
+        self.provider = Provider::from_url(url.as_deref());
+        if self.mode.translate_only {
+            // What the last fetch had to say still holds.
+            let kept: Vec<String> = serde_json::from_str(&warnings).unwrap_or_default();
+            let kept = kept.into_iter().filter(|w| w != "translate_partial");
+            self.warnings = kept.map(Cow::Owned).collect();
+            return self.translate().await;
+        }
         self.set_status("fetching", "queued").await?;
 
-        let mut link = match url.as_deref().map(parse_thread_link) {
+        let parsed = match url.as_deref().map(super::parse_link) {
             Some(Ok(l)) => l,
             _ if legacy => {
                 return Err(coded(
@@ -399,73 +378,34 @@ impl Job<'_> {
                     "legacy snapshot has no parsable Slack thread_url",
                 ))
             }
-            Some(Err(e)) => return Err(Fail::Error(e.into())),
+            Some(Err(e)) => return Err(Fail::Error(e)),
             None => return Err(coded("invalid_link", super::link::INVALID_LINK_MESSAGE)),
         };
-        self.ensure_key(&link).await?;
 
-        // 1. Token + auth.test.
-        self.set_phase("auth");
-        let found = token::sources(self.db(), &self.ctx.lookup).await?;
-        if found.is_empty() {
-            return Err(coded("no_token", "no Slack token configured"));
-        }
-        let (client, auth) = token::resolve(
-            &found,
-            &link.host,
-            &self.ctx.http,
-            &self.ctx.token_http,
-            &self.ctx.auth_cache,
-        )
-        .await?;
-        // Remember whose token this is (who "me" is in a thread).
-        if let Err(e) = store::upsert_identity(self.db(), &auth).await {
-            tracing::warn!(event = "slack_identity_upsert_failed", error = %e);
-        }
-
-        // 2. Channel name + DM guard.
-        let channel_name = self.channel_info(&client, &auth, &link.channel_id).await?;
-
-        // 3. Messages (3b: the link pointed at a reply).
-        self.set_phase("messages");
-        let (mut raw, mut truncated) = client
-            .conversations_replies_all(&link.channel_id, &link.thread_ts, MAX_MESSAGES)
-            .await
-            .map_err(replies_error)?;
-        let root = raw
-            .first()
-            .and_then(|m| m.get("thread_ts"))
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        if let Some(root) = root.filter(|r| *r != link.thread_ts && super::link::is_slack_ts(r)) {
-            link = ThreadLink {
-                canonical_url: canonical_url(&link.host, &link.channel_id, &root),
-                thread_ts: root,
-                ..link
-            };
-            self.ensure_key(&link).await?;
-            (raw, truncated) = client
-                .conversations_replies_all(&link.channel_id, &link.thread_ts, MAX_MESSAGES)
-                .await
-                .map_err(replies_error)?;
-        }
-        if truncated {
+        // 1-3. Token, channel, messages. Nothing of the thread's content is
+        // written until this returns, so an error keeps the stored messages.
+        let (thread, late) = match parsed.discord {
+            None => {
+                self.ensure_key(&parsed.link, MergeRule::Newest).await?;
+                slack_fetch::fetch(self, parsed.link).await?
+            }
+            // Takes the key itself, once the new data is known to be good.
+            Some(link) => discord::fetch::fetch(self, link).await?,
+        };
+        if thread.truncated {
             self.warn("truncated");
         }
-        let mut msgs: Vec<RemoteMessage> = raw.iter().filter_map(parse_message).collect();
-        msgs.sort_by_key(|m| ts_key(&m.ts));
-        let remote_files = self
-            .upsert_messages(&msgs, &auth, &link, channel_name.as_deref(), legacy)
-            .await?;
-        self.progress(msgs.len(), Some(msgs.len()));
+        self.suggested_title = thread.suggested_title.clone();
+        let remote_files = self.upsert_messages(&thread, legacy).await?;
+        let count = thread.messages.len();
+        self.progress(count, Some(count));
 
         // 4/5/7. Users, mentioned channels, avatars.
         self.set_phase("users");
-        self.sync_users(&client, &auth, &msgs).await?;
+        self.sync_users(late.as_ref(), &thread).await?;
 
         // 6. Files.
         self.set_phase("files");
-        let files_ok = auth.has_scope("files:read") != Some(false);
         let ctx = self.ctx;
         let (id, status) = (self.id.clone(), self.status);
         let report = move |done: usize, total: usize| {
@@ -481,10 +421,10 @@ impl Job<'_> {
         };
         let sync = files::sync_files(
             self.ctx,
-            &client,
+            &late.downloader(),
             &self.id,
             &remote_files,
-            files_ok,
+            thread.files_ok,
             &report,
         )
         .await?;
@@ -496,7 +436,14 @@ impl Job<'_> {
         }
         self.ctx.emit_changed(&self.id, "updated");
 
-        // Translation.
+        if !self.mode.force_translate && !auto_translate(self.db(), self.provider).await {
+            return self.finish().await;
+        }
+        self.translate().await
+    }
+
+    /// Translate the stored messages that need it and finish the job.
+    async fn translate(&mut self) -> Result<JobEnd, Fail> {
         self.set_status("translating", "translate").await?;
         let inputs: Vec<MsgInput> = sqlx::query_as::<_, (String, i64, String)>(
             "SELECT ts, seq, text_raw FROM slack_messages WHERE thread_id = ? \
@@ -534,72 +481,43 @@ impl Job<'_> {
         self.finish().await
     }
 
-    async fn channel_info(
-        &mut self,
-        client: &SlackClient,
-        auth: &AuthInfo,
-        channel_id: &str,
-    ) -> Result<Option<String>, Fail> {
-        if auth.lacks_all(&["channels:read", "groups:read"]) {
-            self.warn("channel_name_unavailable");
-            return Ok(None);
-        }
-        match client.conversations_info(channel_id).await {
-            Ok(info) => {
-                if info.is_im || info.is_mpim {
-                    return Err(coded("dm_unsupported", super::link::DM_UNSUPPORTED_MESSAGE));
-                }
-                save_channel(
-                    self.ctx,
-                    &auth.team_id,
-                    channel_id,
-                    info.name.as_deref(),
-                    info.kind(),
-                )
-                .await?;
-                Ok(info.name)
-            }
-            Err(e) => {
-                if let Some(fatal) = common_fatal(&e) {
-                    return Err(Fail::Error(fatal));
-                }
-                match e {
-                    SlackError::Api { code, .. } if code == "channel_not_found" => {
-                        Err(coded("channel_not_found", code))
-                    }
-                    _ => {
-                        self.warn("channel_name_unavailable");
-                        Ok(None)
-                    }
-                }
-            }
-        }
-    }
-
     /// Write messages, file rows and thread metadata in one transaction.
     /// Returns the thread's remote files (unique, message order).
     async fn upsert_messages(
         &mut self,
-        msgs: &[RemoteMessage],
-        auth: &AuthInfo,
-        link: &ThreadLink,
-        channel_name: Option<&str>,
+        thread: &FetchedThread,
         legacy: bool,
     ) -> Result<Vec<RemoteFile>, Fail> {
+        let (msgs, link) = (&thread.messages, &thread.link);
         let _sync = crate::sync_freeze::shared_wait().await;
         let now = chrono::Utc::now().to_rfc3339();
         let mut tx = self.db().begin().await?;
 
+        let existing_msgs: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT ts, src_hash, file_ids FROM slack_messages WHERE thread_id = ? ORDER BY seq",
+        )
+        .bind(&self.id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let fetched: HashSet<&str> = msgs.iter().map(|m| m.ts.as_str()).collect();
+        // Stored messages the fetch did not reach (`keep_before`), in order.
+        let mark = thread.keep_before.as_deref().map(ts_key);
+        let older = |ts: &str| mark.is_some_and(|k| ts_key(ts) < k);
+        let retained: Vec<(&str, &str)> = existing_msgs
+            .iter()
+            .filter(|(ts, _, _)| older(ts) && !fetched.contains(ts.as_str()))
+            .map(|(ts, _, file_ids)| (ts.as_str(), file_ids.as_str()))
+            .collect();
+        let retained_ts: HashSet<&str> = retained.iter().map(|(ts, _)| *ts).collect();
+        let retained_files: HashSet<String> = retained
+            .iter()
+            .flat_map(|(_, ids)| serde_json::from_str::<Vec<String>>(ids).unwrap_or_default())
+            .collect();
+
         // Files first: messages reference slack_files.id.
-        let mut remote_files: Vec<RemoteFile> = Vec::new();
-        let mut seen = HashSet::new();
-        for f in msgs.iter().flat_map(|m| &m.files) {
-            if seen.insert(f.slack_file_id.clone()) {
-                remote_files.push(f.clone());
-            }
-        }
-        let existing_files: Vec<(String, String, Option<i64>)> = sqlx::query_as(
-            "SELECT id, slack_file_id, remote_updated FROM slack_files \
+        let remote_files = thread.unique_files();
+        let existing_files: Vec<(String, String, Option<i64>, Option<String>)> = sqlx::query_as(
+            "SELECT id, slack_file_id, remote_updated, message_ts FROM slack_files \
              WHERE thread_id = ? AND slack_file_id IS NOT NULL",
         )
         .bind(&self.id)
@@ -607,7 +525,7 @@ impl Job<'_> {
         .await?;
         let existing_by_sid: HashMap<&str, (&str, Option<i64>)> = existing_files
             .iter()
-            .map(|(id, sid, up)| (sid.as_str(), (id.as_str(), *up)))
+            .map(|(id, sid, up, _)| (sid.as_str(), (id.as_str(), *up)))
             .collect();
         let mut file_row_ids: HashMap<String, String> = HashMap::new();
         for f in &remote_files {
@@ -663,11 +581,33 @@ impl Job<'_> {
                 }
             }
         }
-        let gone_files: Vec<String> = existing_files
+        let (kept_files, gone_files): (Vec<_>, Vec<_>) = existing_files
             .iter()
-            .filter(|(_, sid, _)| !seen.contains(sid))
-            .map(|(_, sid, _)| sid.clone())
-            .collect();
+            .filter(|(_, sid, _, _)| !file_row_ids.contains_key(sid))
+            .partition(|(id, _, _, ts)| {
+                retained_files.contains(id)
+                    || ts.as_deref().is_some_and(|ts| retained_ts.contains(ts))
+            });
+        // No url is known for a retained message's file any more: one that is
+        // not on disk can't be downloaded.
+        for (row_id, ..) in kept_files {
+            let path: Option<String> =
+                sqlx::query_scalar("SELECT file_path FROM slack_files WHERE id = ?")
+                    .bind(row_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if path.is_some_and(|p| self.ctx.app_data.join(p).is_file()) {
+                continue;
+            }
+            sqlx::query(
+                "UPDATE slack_files SET download_status = 'unavailable', download_error = NULL, \
+                 file_path = NULL WHERE id = ? AND download_status <> 'too_large'",
+            )
+            .bind(row_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        let gone_files: Vec<String> = gone_files.iter().map(|(_, sid, ..)| sid.clone()).collect();
         for sid in &gone_files {
             sqlx::query("DELETE FROM slack_files WHERE thread_id = ? AND slack_file_id = ?")
                 .bind(&self.id)
@@ -677,18 +617,12 @@ impl Job<'_> {
         }
 
         // Messages.
-        let existing_msgs: Vec<(String, String)> =
-            sqlx::query_as("SELECT ts, src_hash FROM slack_messages WHERE thread_id = ?")
-                .bind(&self.id)
-                .fetch_all(&mut *tx)
-                .await?;
         let existing_hash: HashMap<&str, &str> = existing_msgs
             .iter()
-            .map(|(ts, h)| (ts.as_str(), h.as_str()))
+            .map(|(ts, h, _)| (ts.as_str(), h.as_str()))
             .collect();
-        let keep: HashSet<&str> = msgs.iter().map(|m| m.ts.as_str()).collect();
-        for (ts, _) in &existing_msgs {
-            if !keep.contains(ts.as_str()) {
+        for (ts, _, _) in &existing_msgs {
+            if !fetched.contains(ts.as_str()) && !retained_ts.contains(ts.as_str()) {
                 sqlx::query("DELETE FROM slack_messages WHERE thread_id = ? AND ts = ?")
                     .bind(&self.id)
                     .bind(ts)
@@ -696,7 +630,22 @@ impl Job<'_> {
                     .await?;
             }
         }
-        for (seq, m) in msgs.iter().enumerate() {
+        // Order: thread root, retained messages, the rest of the fetch.
+        let root_count = msgs.iter().take_while(|m| older(&m.ts)).count();
+        for (i, (ts, _)) in retained.iter().enumerate() {
+            sqlx::query("UPDATE slack_messages SET seq = ? WHERE thread_id = ? AND ts = ?")
+                .bind((root_count + i) as i64)
+                .bind(&self.id)
+                .bind(ts)
+                .execute(&mut *tx)
+                .await?;
+        }
+        for (i, m) in msgs.iter().enumerate() {
+            let seq = if i < root_count {
+                i
+            } else {
+                i + retained.len()
+            };
             let hash = sha256_hex(&m.text);
             let reactions = serde_json::to_string(&m.reactions).unwrap_or_else(|_| "[]".into());
             let mut fids: Vec<&str> = Vec::new();
@@ -782,19 +731,19 @@ impl Job<'_> {
         }
         let last_ts = msgs.last().map(|m| m.ts.clone());
         let r = sqlx::query(
-            "UPDATE slack_threads SET team_id = ?, workspace = ?, workspace_domain = ?, \
+            "UPDATE slack_threads SET team_id = ?, workspace = COALESCE(?, workspace), workspace_domain = ?, \
              channel_id = ?, channel = COALESCE(?, channel, channel_id), thread_ts = ?, \
              thread_url = ?, reply_count = ?, last_reply_ts = ?, legacy = 0, \
              legacy_content = NULL WHERE id = ?",
         )
-        .bind(&auth.team_id)
-        .bind(&auth.team)
+        .bind(&thread.team_id)
+        .bind(&thread.team_name)
         .bind(&link.host)
         .bind(&link.channel_id)
-        .bind(channel_name)
+        .bind(&thread.channel_name)
         .bind(&link.thread_ts)
         .bind(&link.canonical_url)
-        .bind(msgs.len().saturating_sub(1) as i64)
+        .bind((msgs.len() + retained.len()).saturating_sub(1) as i64)
         .bind(&last_ts)
         .bind(&self.id)
         .execute(&mut *tx)
@@ -823,15 +772,15 @@ impl Job<'_> {
         Ok(remote_files)
     }
 
-    /// `users.info` for authors + mentions (cached 7 days), avatars, bot icons
+    /// Profiles of authors + mentions (cached 7 days), avatars, bot icons
     /// and unlabeled `<#C…>` channel names.
     async fn sync_users(
         &mut self,
-        client: &SlackClient,
-        auth: &AuthInfo,
-        msgs: &[RemoteMessage],
+        late: &dyn LateSteps,
+        thread: &FetchedThread,
     ) -> Result<(), Fail> {
-        let team = auth.team_id.as_str();
+        let team = thread.team_id.as_str();
+        let msgs = &thread.messages;
         let now = chrono::Utc::now();
         let mut ids: Vec<String> = Vec::new();
         for m in msgs {
@@ -862,63 +811,11 @@ impl Job<'_> {
                     (now - t.with_timezone(&chrono::Utc)).num_days() < USER_CACHE_MAX_AGE_DAYS
                 })
         };
-        let users_ok = auth.has_scope("users:read") != Some(false);
-        if !users_ok {
-            self.warn("users_scope");
-        }
-        // Profiles embedded in messages fill the gaps when users.info is not
-        // available (or not needed yet).
-        if !users_ok {
-            for m in msgs {
-                if let (Some(uid), Some((display, real, image))) = (&m.user_id, &m.profile) {
-                    if !fresh(uid) {
-                        upsert_user(
-                            self.ctx,
-                            team,
-                            uid,
-                            display.as_deref().or(real.as_deref()),
-                            real.as_deref(),
-                            image.as_deref(),
-                            false,
-                        )
-                        .await?;
-                    }
-                }
-            }
-        } else {
-            let todo: Vec<&String> = ids.iter().filter(|u| !fresh(u)).collect();
-            let total = todo.len();
-            for (i, uid) in todo.into_iter().enumerate() {
-                match client.users_info(uid).await {
-                    Ok(u) => {
-                        let display = u
-                            .display_name
-                            .clone()
-                            .or(u.real_name.clone())
-                            .or(u.name.clone());
-                        upsert_user(
-                            self.ctx,
-                            team,
-                            uid,
-                            display.as_deref(),
-                            u.real_name.as_deref(),
-                            u.avatar_url.as_deref(),
-                            u.is_bot,
-                        )
-                        .await?;
-                    }
-                    Err(SlackError::Api { code, .. }) if code == "missing_scope" => {
-                        self.warn("users_scope");
-                        break;
-                    }
-                    Err(SlackError::Api { code, .. }) if code == "user_not_found" => {
-                        upsert_user(self.ctx, team, uid, Some(uid), None, None, false).await?;
-                    }
-                    Err(e) => {
-                        tracing::warn!(event = "slack_users_info_failed", error = %e);
-                    }
-                }
-                self.progress(i + 1, Some(total));
+        let todo: Vec<String> = ids.iter().filter(|u| !fresh(u)).cloned().collect();
+        late.fetch_users(self, &todo).await?;
+        for u in &thread.users {
+            if thread.users_always || !fresh(&u.user_id) {
+                self.save_user(team, u).await?;
             }
         }
 
@@ -940,7 +837,8 @@ impl Job<'_> {
             if present {
                 continue;
             }
-            if let Some(rel) = files::ensure_avatar(self.ctx, team, &uid, &url).await {
+            if let Some(rel) = files::ensure_avatar(self.ctx, self.provider, team, &uid, &url).await
+            {
                 sqlx::query(
                     "UPDATE slack_users SET avatar_path = ? WHERE team_id = ? AND user_id = ?",
                 )
@@ -955,13 +853,13 @@ impl Job<'_> {
         for m in msgs {
             if let (Some(bot), Some(url), None) = (&m.bot_id, &m.author_icon_url, &m.user_id) {
                 if bots.insert((bot.clone(), url.clone())) {
-                    files::ensure_avatar(self.ctx, team, bot, url).await;
+                    files::ensure_avatar(self.ctx, self.provider, team, bot, url).await;
                 }
             }
         }
 
         // Unlabeled channel mentions.
-        if !auth.lacks_all(&["channels:read", "groups:read"]) {
+        if late.can_fetch_channels() {
             let known: HashSet<String> = sqlx::query_scalar::<_, String>(
                 "SELECT channel_id FROM slack_channels WHERE team_id = ?",
             )
@@ -978,11 +876,7 @@ impl Job<'_> {
                     }
                 }
             }
-            for c in wanted {
-                if let Ok(info) = client.conversations_info(&c).await {
-                    save_channel(self.ctx, team, &c, info.name.as_deref(), info.kind()).await?;
-                }
-            }
+            late.fetch_channels(self, &wanted).await?;
         }
         self.ctx.emit_changed(&self.id, "updated");
         Ok(())
@@ -994,9 +888,9 @@ impl Job<'_> {
         self.refresh_derived().await?;
         let r = sqlx::query(
             "UPDATE slack_threads SET fetch_status = 'ready', fetch_error_code = NULL, \
-             fetch_error = NULL, fetched_at = ?, warnings = ? WHERE id = ?",
+             fetch_error = NULL, fetched_at = COALESCE(?, fetched_at), warnings = ? WHERE id = ?",
         )
-        .bind(chrono::Utc::now().to_rfc3339())
+        .bind((!self.mode.translate_only).then(|| chrono::Utc::now().to_rfc3339()))
         .bind(self.warnings_json())
         .bind(&self.id)
         .execute(self.db())
@@ -1011,6 +905,7 @@ impl Job<'_> {
         Ok(JobEnd::Finished {
             ready: true,
             title: self.title().await,
+            provider: self.provider,
         })
     }
 
@@ -1061,16 +956,18 @@ impl Job<'_> {
             })
             .collect();
         let search_text = mrkdwn::transcript(&texts, &names);
-        let auto_title = rows
-            .first()
-            .map(|(_, _, _, _, raw, vi)| {
-                mrkdwn::first_line(
+        let auto_title = self
+            .suggested_title
+            .clone()
+            .or_else(|| {
+                let (_, _, _, _, raw, vi) = rows.first()?;
+                Some(mrkdwn::first_line(
                     &mrkdwn::to_plain(vi.as_deref().unwrap_or(raw), &names, mrkdwn::Links::Label),
                     TITLE_MAX_CHARS,
-                )
+                ))
             })
             .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| DEFAULT_TITLE.to_string());
+            .unwrap_or_else(|| default_title(self.provider).to_string());
         let r = sqlx::query(
             "UPDATE slack_threads SET search_text = ?, \
              title = CASE WHEN title_custom = 0 THEN ? ELSE title END WHERE id = ?",
@@ -1083,6 +980,83 @@ impl Job<'_> {
         if r.rows_affected() == 0 {
             return Err(Fail::Deleted);
         }
+        Ok(())
+    }
+
+    /// Stored messages by `ts`, to check a fetch against before it is written.
+    pub(super) async fn stored_messages(
+        &self,
+    ) -> Result<HashMap<String, StoredMessage>, sqlx::Error> {
+        let rows: Vec<(String, Option<String>, String, String)> = sqlx::query_as(
+            "SELECT ts, user_id, text_raw, file_ids FROM slack_messages WHERE thread_id = ?",
+        )
+        .bind(&self.id)
+        .fetch_all(self.db())
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(ts, user_id, text_raw, file_ids)| {
+                let message = StoredMessage {
+                    user_id,
+                    text_raw,
+                    file_ids: serde_json::from_str(&file_ids).unwrap_or_default(),
+                };
+                (ts, message)
+            })
+            .collect())
+    }
+
+    /// Remember whose token this is (who "me" is in a thread).
+    pub(super) async fn save_identity(&self, team_id: &str, user_id: &str) {
+        if let Err(e) = store::upsert_identity(self.db(), team_id, user_id).await {
+            tracing::warn!(event = "slack_identity_upsert_failed", error = %e);
+        }
+    }
+
+    pub(super) async fn save_channel(
+        &self,
+        team: &str,
+        channel_id: &str,
+        name: Option<&str>,
+        kind: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO slack_channels (team_id, channel_id, name, kind, fetched_at) \
+             VALUES (?, ?, ?, ?, ?) ON CONFLICT(team_id, channel_id) DO UPDATE SET \
+             name = COALESCE(excluded.name, name), kind = excluded.kind, fetched_at = excluded.fetched_at",
+        )
+        .bind(team)
+        .bind(channel_id)
+        .bind(name)
+        .bind(kind)
+        .bind(chrono::Utc::now().to_rfc3339())
+        .execute(self.db())
+        .await?;
+        Ok(())
+    }
+
+    pub(super) async fn save_user(
+        &self,
+        team: &str,
+        user: &FetchedUser,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO slack_users (team_id, user_id, display_name, real_name, avatar_url, \
+             avatar_path, is_bot, fetched_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?) \
+             ON CONFLICT(team_id, user_id) DO UPDATE SET display_name = excluded.display_name, \
+             real_name = excluded.real_name, \
+             avatar_path = CASE WHEN avatar_url IS excluded.avatar_url THEN avatar_path ELSE NULL END, \
+             avatar_url = excluded.avatar_url, is_bot = excluded.is_bot, fetched_at = excluded.fetched_at",
+        )
+        .bind(team)
+        .bind(&user.user_id)
+        .bind(&user.display_name)
+        .bind(&user.real_name)
+        .bind(&user.avatar_url)
+        .bind(user.is_bot as i64)
+        .bind(chrono::Utc::now().to_rfc3339())
+        .execute(self.db())
+        .await?;
         Ok(())
     }
 }
@@ -1104,55 +1078,11 @@ async fn updated_at(db: &crate::db::Db, id: &str) -> Result<String, sqlx::Error>
     )
 }
 
-async fn save_channel(
-    ctx: &SlackCtx,
-    team: &str,
-    channel_id: &str,
-    name: Option<&str>,
-    kind: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO slack_channels (team_id, channel_id, name, kind, fetched_at) \
-         VALUES (?, ?, ?, ?, ?) ON CONFLICT(team_id, channel_id) DO UPDATE SET \
-         name = COALESCE(excluded.name, name), kind = excluded.kind, fetched_at = excluded.fetched_at",
-    )
-    .bind(team)
-    .bind(channel_id)
-    .bind(name)
-    .bind(kind)
-    .bind(chrono::Utc::now().to_rfc3339())
-    .execute(&ctx.db)
-    .await?;
-    Ok(())
-}
-
-async fn upsert_user(
-    ctx: &SlackCtx,
-    team: &str,
-    user_id: &str,
-    display_name: Option<&str>,
-    real_name: Option<&str>,
-    avatar_url: Option<&str>,
-    is_bot: bool,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO slack_users (team_id, user_id, display_name, real_name, avatar_url, \
-         avatar_path, is_bot, fetched_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?) \
-         ON CONFLICT(team_id, user_id) DO UPDATE SET display_name = excluded.display_name, \
-         real_name = excluded.real_name, \
-         avatar_path = CASE WHEN avatar_url IS excluded.avatar_url THEN avatar_path ELSE NULL END, \
-         avatar_url = excluded.avatar_url, is_bot = excluded.is_bot, fetched_at = excluded.fetched_at",
-    )
-    .bind(team)
-    .bind(user_id)
-    .bind(display_name)
-    .bind(real_name)
-    .bind(avatar_url)
-    .bind(is_bot as i64)
-    .bind(chrono::Utc::now().to_rfc3339())
-    .execute(&ctx.db)
-    .await?;
-    Ok(())
+async fn has_messages(db: &crate::db::Db, id: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM slack_messages WHERE thread_id = ?)")
+        .bind(id)
+        .fetch_one(db)
+        .await
 }
 
 /// Writes translation results as they arrive.
@@ -1201,3 +1131,7 @@ impl TranslateSink for DbSink<'_, '_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "job_tests.rs"]
+mod tests;

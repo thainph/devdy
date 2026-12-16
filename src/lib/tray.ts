@@ -31,6 +31,7 @@
 // closes, and when a run is renamed (which updates the pop-out's OS title). The
 // main window also re-sends whenever the body's contents change (App.vue watches
 // `buildTrayItems`, which reads reactive state).
+import { menuText } from '@/lib/menuText'
 import { ref } from 'vue'
 import {
   getAllWebviewWindows,
@@ -456,7 +457,7 @@ export async function refreshTray(): Promise<void> {
       .sort((a, b) => a.label.localeCompare(b.label))
     const titles = await Promise.all(others.map((w) => w.title().catch(() => '')))
     for (let i = 0; i < others.length; i++) {
-      windows.push({ kind: 'item', id: winId(others[i].label), label: labelFor(others[i].label, titles[i]) })
+      windows.push({ kind: 'item', id: winId(others[i].label), label: menuText(labelFor(others[i].label, titles[i])) })
     }
 
     // The badge and the body need every live run, so they must come from the

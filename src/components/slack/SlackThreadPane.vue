@@ -15,7 +15,7 @@ import { usePlatform } from '@/lib/platform'
 import { useMarkdown } from '@/lib/markdown'
 import type { MrkdwnContext } from '@/lib/slackMrkdwn'
 import { groupMessages } from '@/lib/slackThreadUtils'
-import { isBusy } from '@/lib/slackTypes'
+import { isBusy, retryJob } from '@/lib/slackTypes'
 import type {
   SlackFile,
   SlackThreadProgress,
@@ -32,6 +32,7 @@ import SlackReplyComposer from './SlackReplyComposer.vue'
 import { useToast } from '@/composables/useToast'
 import type { SessionLink } from '@/lib/sessionLinks'
 import type { ProjectOption } from '@/lib/projectOptions'
+import { providerOf } from '@/lib/providerOf'
 
 const props = withDefaults(defineProps<{
   view: SlackThreadView
@@ -63,9 +64,13 @@ const props = withDefaults(defineProps<{
   canDelete?: boolean
   showSessions?: boolean
   canRetranslate?: boolean
-  /** The error banner offers "Open MCP settings". */
-  canOpenMcp?: boolean
-}>(), { canRename: true, canDelete: true, showSessions: true, canRetranslate: true, canOpenMcp: true })
+  /** The header offers "Translate this thread" while messages have no translation. */
+  canTranslate?: boolean
+  /** The error banner of a Slack thread offers "Open Slack settings". */
+  canOpenSlackSettings?: boolean
+  /** The error banner of a Discord thread offers "Open Discord settings". */
+  canOpenDiscordSettings?: boolean
+}>(), { canRename: true, canDelete: true, showSessions: true, canRetranslate: true, canTranslate: false, canOpenSlackSettings: false, canOpenDiscordSettings: false })
 
 const emit = defineEmits<{
   startRename: []
@@ -75,7 +80,9 @@ const emit = defineEmits<{
   refresh: []
   retranslate: []
   openInSlack: []
-  openMcp: []
+  translateThread: []
+  openSlackSettings: []
+  openDiscordSettings: []
   setProject: [projectId: string | null]
   openRun: [link: SessionLink]
   unlinkRun: [link: SessionLink]
@@ -89,6 +96,15 @@ const { toast } = useToast()
 const platform = usePlatform()
 const { renderText, loadMarkdown } = useMarkdown()
 loadMarkdown()
+
+const provider = computed(() => providerOf(props.view))
+const isDiscord = computed(() => provider.value === 'discord')
+
+/** The error banner's Retry. */
+function retry() {
+  if (retryJob(props.view, props.canTranslate) === 'translateThread') emit('translateThread')
+  else emit('refresh')
+}
 
 const scroller = ref<HTMLElement | null>(null)
 
@@ -343,12 +359,14 @@ watch(
       :can-delete="canDelete"
       :show-sessions="showSessions"
       :can-retranslate="canRetranslate"
+      :can-translate="canTranslate"
       @start-rename="emit('startRename')"
       @commit-rename="emit('commitRename', $event)"
       @cancel-rename="emit('cancelRename')"
       @toggle-original="emit('toggleOriginal')"
       @refresh="emit('refresh')"
       @retranslate="emit('retranslate')"
+      @translate-thread="emit('translateThread')"
       @open-in-slack="emit('openInSlack')"
       @set-project="emit('setProject', $event)"
       @open-run="emit('openRun', $event)"
@@ -362,9 +380,11 @@ watch(
     <SlackThreadBanner
       :thread="view"
       :progress="progress"
-      :can-open-mcp="canOpenMcp"
-      @retry="emit('refresh')"
-      @open-mcp="emit('openMcp')"
+      :can-open-slack-settings="canOpenSlackSettings"
+      @retry="retry"
+      :can-open-discord-settings="canOpenDiscordSettings"
+      @open-slack-settings="emit('openSlackSettings')"
+      @open-discord-settings="emit('openDiscordSettings')"
     />
 
     <div
@@ -377,7 +397,7 @@ watch(
         <!-- Legacy snapshot: the old markdown + its files until a re-fetch succeeds. -->
         <div v-if="showLegacy" class="px-5">
           <div class="markdown-output text-sm" @click="onLegacyClick" v-html="legacyHtml" />
-          <SlackMessageFiles :files="legacyFiles" class="mt-3" @open-image="lightboxId = $event" />
+          <SlackMessageFiles :files="legacyFiles" :provider="provider" class="mt-3" @open-image="lightboxId = $event" />
         </div>
 
         <p v-else-if="rows.length === 0" class="px-5 py-6 text-sm text-muted-foreground">
@@ -406,6 +426,8 @@ watch(
               :files="filesOf(row.message.fileIds)"
               :show-original="showOriginalFor(row.message.ts)"
               :translating="translating"
+              :hide-untranslated="view.untranslatedCount !== undefined"
+              :provider="provider"
               :customer="customerOf(row.message.userId, row.message.botId)"
               @toggle-original="toggleMessage(row.message.ts)"
               @toggle-customer="toggleCustomer(row.message.userId)"
@@ -423,8 +445,15 @@ watch(
       </div>
     </div>
 
+    <!-- Discord M1: reply not yet supported — show a short notice instead. -->
+    <div
+      v-if="isDiscord"
+      class="shrink-0 border-t border-border bg-muted/40 px-5 py-3 text-xs text-muted-foreground"
+    >
+      {{ t('slackThread.reply.discordUnsupported') }}
+    </div>
     <SlackReplyComposer
-      v-if="view.threadUrl && onSend"
+      v-else-if="view.threadUrl && onSend"
       :thread-id="view.id"
       :on-send="(text) => onSend!(view.id, text)"
       :on-translate="onTranslate"

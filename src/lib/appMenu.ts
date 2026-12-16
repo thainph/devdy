@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { invoke } from '@/lib/tauri'
 import { i18n } from '@/i18n'
 import { NAV_ROUTES } from '@/lib/navigation'
+import { menuText } from '@/lib/menuText'
 import { diffMenuSpec, type ItemSpec, type MenuSpec } from '@/lib/appMenuDiff'
 
 /**
@@ -64,7 +65,7 @@ function goMenuItems(): ItemSpec[] {
         ? ([
             { kind: 'item', id: 'window.todoList', label: t('menu.todoList') },
             { kind: 'item', id: 'window.noteList', label: t('menu.noteList') },
-            { kind: 'item', id: 'window.slackThreads', label: t('menu.slackThreads') },
+            { kind: 'item', id: 'window.slackThreads', label: menuText(t('menu.slackThreads')) },
           ] satisfies ItemSpec[])
         : []),
     ]

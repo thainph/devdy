@@ -17,6 +17,8 @@ import type { AiSuggestion, EstimateSource, FocusSettings, TodoPriority, TodoSta
 import { parseFocusSettings } from '../lib/remoteFocus.ts'
 import { parseProjectLinks, type ProjectLinksWire } from '../lib/remoteDesktop/projectLinks.ts'
 import type { HistoryRun } from '../lib/runHistory.ts'
+import { providerOf, type ThreadProvider } from '../lib/providerOf.ts'
+import type { SlackAccount } from '../lib/slackAccounts.ts'
 import {
   parseProjectDetected,
   parseProjectSettings,
@@ -403,6 +405,8 @@ export interface SettingsSnapshotKind {
   codex_model: string
   inbox: SettingsInboxSummary
   slack_customers: SettingsCountSummary
+  /** Connected Slack workspaces, no tokens (host feature `slack_accounts`); null = none, or an older Host. */
+  slack_accounts: SlackAccount[] | null
 }
 
 /** Engine state pushed by the Host via `engines.status`
@@ -1329,6 +1333,10 @@ export interface SlackThreadSummaryInfo {
   legacy: boolean
   /** Linked sessions whose run still exists. */
   linked_run_count: number
+  /** Messages without a translation (host feature `slack_accounts`); absent = none, or an older Host. */
+  untranslated_count?: number
+  /** Host feature `discord_threads`; absent or unknown = read off `thread_url`, else Slack. */
+  provider: ThreadProvider
 }
 
 /** One sender on a thread row. */
@@ -1449,7 +1457,10 @@ export interface SlackCustomersKind {
 /** Whether a Slack token is set up (host feature `slack_parity`). */
 export interface SlackTokenStatusKind {
   kind: 'slack_token_status'
+  /** Slack only. */
   state: 'ok' | 'none' | 'multiple'
+  /** A Discord bot token is set up (host feature `discord_threads`); null = not said. */
+  discord_token: boolean | null
 }
 
 /** A reply draft in English, answering `slack_reply_translate`. */
@@ -2320,7 +2331,11 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
         : null
     case 'slack_token_status':
       return o.state === 'ok' || o.state === 'none' || o.state === 'multiple'
-        ? { kind: 'slack_token_status', state: o.state }
+        ? {
+            kind: 'slack_token_status',
+            state: o.state,
+            discord_token: typeof o.discord_token === 'boolean' ? o.discord_token : null,
+          }
         : null
     case 'slack_reply_translation':
       return typeof o.client_msg_id === 'string'
@@ -2628,6 +2643,11 @@ function toSlackThreadSummary(v: unknown): SlackThreadSummaryInfo | null {
     warnings: (Array.isArray(o.warnings) ? o.warnings : []).filter((w): w is string => typeof w === 'string'),
     legacy: o.legacy === true,
     linked_run_count: num(o.linked_run_count),
+    untranslated_count: typeof o.untranslated_count === 'number' ? num(o.untranslated_count) : undefined,
+    provider: providerOf({
+      provider: o.provider === 'slack' || o.provider === 'discord' ? o.provider : undefined,
+      threadUrl: optStr(o.thread_url),
+    }),
   }
 }
 
@@ -3030,6 +3050,7 @@ export type SlackAction =
   | 'slack_thread_rename'
   | 'slack_thread_set_project'
   | 'slack_thread_retranslate'
+  | 'slack_translate_thread'
   | 'slack_thread_add'
   | 'slack_thread_delete'
   | 'slack_reply_translate'
@@ -3445,6 +3466,13 @@ export const FEATURE_SLACK_PARITY = 'slack_parity'
 /** Host only: `slack_file_get` (a downloaded Slack image, size-limited). */
 export const FEATURE_SLACK_FILES = 'slack_files'
 
+/** Host only: the Slack thread actions also take Discord threads (read-only). */
+export const FEATURE_DISCORD_THREADS = 'discord_threads'
+
+/** Host only: Slack workspaces of their own (settings snapshot `slack_accounts`),
+ * the auto-translate settings and `slack_translate_thread`. */
+export const FEATURE_SLACK_ACCOUNTS = 'slack_accounts'
+
 /** Client flag: push the Slack list / open thread / job progress live. */
 export const FEATURE_SLACK_LIVE = 'slack_live'
 
@@ -3541,6 +3569,8 @@ export type HostFeature =
   | 'inbox_settings'
   | 'slack_parity'
   | 'slack_files'
+  | 'discord_threads'
+  | 'slack_accounts'
   | 'items_v2'
   | 'focus_ai'
   | 'run_menu'
@@ -3611,6 +3641,23 @@ function asCodexAccountInfo(a: unknown): SettingsCodexAccountInfo | null {
   }
 }
 
+function asSlackAccount(a: unknown): SlackAccount | null {
+  if (!a || typeof a !== 'object') return null
+  const r = a as Record<string, unknown>
+  if (typeof r.id !== 'string') return null
+  return {
+    id: r.id,
+    teamName: optStr(r.team_name),
+    host: optStr(r.host),
+    userName: optStr(r.user_name),
+    isBot: typeof r.is_bot === 'boolean' ? r.is_bot : null,
+    verified: r.verified === true,
+    missingScopes: Array.isArray(r.missing_scopes)
+      ? r.missing_scopes.filter((s): s is string => typeof s === 'string')
+      : null,
+  }
+}
+
 function parseSettingsSnapshot(o: Record<string, unknown>): SettingsSnapshotKind | null {
   const accounts = (arr: unknown): SettingsAccountInfo[] =>
     Array.isArray(arr) ? (arr as unknown[]).flatMap((a) => (asAccountInfo(a) ? [asAccountInfo(a)!] : [])) : []
@@ -3638,6 +3685,9 @@ function parseSettingsSnapshot(o: Record<string, unknown>): SettingsSnapshotKind
     codex_model: typeof o.codex_model === 'string' ? o.codex_model : '',
     inbox: { enabled: !!o.inbox && typeof o.inbox === 'object' && (o.inbox as Record<string, unknown>).enabled === true },
     slack_customers: asCountSummary(o.slack_customers),
+    slack_accounts: Array.isArray(o.slack_accounts)
+      ? o.slack_accounts.flatMap((a) => asSlackAccount(a) ?? [])
+      : null,
   }
 }
 
@@ -4291,6 +4341,11 @@ export function slackThreadReplyCmd(id: string, text: string, clientMsgId?: stri
 /** `slack_thread_refresh` — re-fetch a thread's messages. */
 export function slackThreadRefreshCmd(id: string): CmdPayload {
   return { kind: 'cmd', action: 'slack_thread_refresh', item_id: id }
+}
+
+/** `slack_translate_thread` — translate the messages that have no translation yet. */
+export function slackTranslateThreadCmd(id: string): CmdPayload {
+  return { kind: 'cmd', action: 'slack_translate_thread', item_id: id }
 }
 
 /** `slack_thread_retranslate` — translate every message again (and refresh). */

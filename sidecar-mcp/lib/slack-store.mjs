@@ -213,7 +213,7 @@ export function deleteThreads({ ids } = {}) {
 export function threadStatus(id) {
   return (
     db()
-      .prepare('SELECT id, title, fetch_status, fetch_error_code, fetch_error, fetched_at, reply_count FROM slack_threads WHERE id = ?')
+      .prepare('SELECT id, title, thread_url, fetch_status, fetch_error_code, fetch_error, fetched_at, reply_count FROM slack_threads WHERE id = ?')
       .get(String(id ?? '')) ?? null
   );
 }

@@ -1,21 +1,22 @@
 <script setup lang="ts">
-// "+ Add thread": paste a Slack thread link (+ optional project). The link is
-// checked client-side first (spec §4) for an early hint; the backend's error
-// code is the authority and shows inline. Without any Slack token the dialog
-// warns (and links to the MCP settings, where there are) but still lets the
-// thread be added.
+// "+ Add thread": paste a Slack or Discord thread link (+ optional project).
+// The link is checked client-side first for an early hint; the backend's error
+// code is the authority and shows inline. Without a token for the detected
+// provider the dialog warns (and offers to open the relevant settings) but
+// still lets the thread be added.
 //
 // Store-free (the desktop's SlackAddDialog and the Remote Control web Slack
-// pane): the projects, the token warning and the add itself come through props.
+// pane): the projects, the token warnings and the add itself come through props.
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Server } from 'lucide-vue-next'
+import { MessageSquare, Slack } from 'lucide-vue-next'
 import { Banner, Button, Input, Modal } from '@/components/ui'
 import ProjectSelectPure from '@/components/ProjectSelectPure.vue'
-import { checkThreadLink } from '@/lib/slackThreadUtils'
+import { checkAddLink, missingTokenProvider } from '@/lib/slackThreadUtils'
 import { errorCode } from '@/lib/slackTypes'
 import type { AddSlackThreadResult } from '@/stores/slackThreads'
 import type { ProjectOption } from '@/lib/projectOptions'
+import { usePlatform } from '@/lib/platform'
 import { useSlackText } from './useSlackText'
 
 const props = withDefaults(
@@ -25,24 +26,32 @@ const props = withDefaults(
     defaultProjectId: string | null
     /** The project picker's projects. */
     projectOptions: ProjectOption[]
-    /** No Slack token is set up: warn (the thread can still be added). */
-    noToken: boolean
+    /** No Slack token is set up: warn. */
+    noToken?: boolean
+    /** No Discord bot token is set up: warn for Discord links. */
+    noDiscordToken?: boolean
     /** Add the thread; rejects with `"<code>: <detail>"` (or plain text) on a refusal. */
     add: (url: string, projectId: string | null) => Promise<AddSlackThreadResult>
-    /** The warning offers "Open MCP settings". */
-    canOpenMcp?: boolean
+    /** The Slack warning offers "Open Slack settings" (desktop only). */
+    canOpenSlackSettings?: boolean
+    /** The Discord warning offers "Open Discord settings" (desktop only). */
+    canOpenDiscordSettings?: boolean
+    /** Accept Discord links too. Off by default: the web takes them only from a Host that does. */
+    acceptDiscord?: boolean
   }>(),
-  { canOpenMcp: true },
+  { canOpenSlackSettings: false, canOpenDiscordSettings: false, acceptDiscord: false },
 )
 
 const emit = defineEmits<{
   close: []
   added: [result: AddSlackThreadResult]
-  openMcp: []
+  openSlackSettings: []
+  openDiscordSettings: []
 }>()
 
 const { t } = useI18n()
 const { errorText } = useSlackText()
+const { isRemote } = usePlatform()
 
 const url = ref('')
 const projectId = ref<string | null>(null)
@@ -68,12 +77,25 @@ watch(url, () => {
   serverError.value = null
 })
 
-/** Early, client-side hint; empty input shows nothing. */
-const linkCheck = computed(() => (url.value.trim() ? checkThreadLink(url.value) : null))
+/** Early, client-side check; null while the field is empty. */
+const linkCheck = computed(() => (url.value.trim() ? checkAddLink(url.value, props.acceptDiscord) : null))
+const provider = computed(() => linkCheck.value?.provider ?? null)
+
+function linkErrorText(code: string | null, detail?: string): string {
+  if (code === 'invalid_link' && props.acceptDiscord) return t('slackThread.add.invalidLinkAny')
+  return errorText(code, detail, provider.value ?? 'slack')
+}
+
 const clientError = computed(() =>
-  linkCheck.value && linkCheck.value !== 'ok' ? errorText(linkCheck.value) : null,
+  linkCheck.value && linkCheck.value.check !== 'ok' ? linkErrorText(linkCheck.value.check) : null,
 )
-const canSubmit = computed(() => linkCheck.value === 'ok' && !submitting.value)
+const canSubmit = computed(() => linkCheck.value?.check === 'ok' && !submitting.value)
+const missingToken = computed(() => missingTokenProvider(provider.value, props))
+
+const urlHint = computed(() => {
+  if (!props.acceptDiscord || provider.value === 'slack') return t('slackThread.add.urlHint')
+  return t(provider.value === 'discord' ? 'slackThread.add.urlHintDiscord' : 'slackThread.add.urlHintAny')
+})
 
 async function submit() {
   if (!canSubmit.value) return
@@ -84,7 +106,7 @@ async function submit() {
     emit('added', res)
   } catch (e) {
     const { code, detail } = errorCode(e)
-    serverError.value = errorText(code, detail)
+    serverError.value = linkErrorText(code, detail)
   } finally {
     submitting.value = false
   }
@@ -101,15 +123,15 @@ function onKeydown(e: KeyboardEvent) {
 </script>
 
 <template>
-  <Modal :open="open" :title="t('slackThread.add.title')" size="md" @close="emit('close')">
+  <Modal :open="open" :title="t(acceptDiscord ? 'slackThread.add.titleAny' : 'slackThread.add.title')" size="md" @close="emit('close')">
     <div ref="formEl" class="space-y-3 px-4 py-4" @keydown="onKeydown">
       <div class="space-y-1">
         <label class="text-xs font-medium text-foreground">{{ t('slackThread.add.urlLabel') }}</label>
-        <Input v-model="url" :placeholder="t('slackThread.add.urlPlaceholder')" spellcheck="false" />
+        <Input v-model="url" :placeholder="t(acceptDiscord ? 'slackThread.add.urlPlaceholderAny' : 'slackThread.add.urlPlaceholder')" spellcheck="false" />
         <p v-if="clientError || serverError" class="text-meta text-destructive">
           {{ serverError ?? clientError }}
         </p>
-        <p v-else class="text-meta text-muted-foreground">{{ t('slackThread.add.urlHint') }}</p>
+        <p v-else class="text-meta text-muted-foreground">{{ urlHint }}</p>
       </div>
 
       <div class="space-y-1">
@@ -117,12 +139,22 @@ function onKeydown(e: KeyboardEvent) {
         <ProjectSelectPure v-model="projectId" :options="projectOptions" variant="default" />
       </div>
 
-      <Banner v-if="noToken" tone="warning" class="text-xs">
+      <Banner v-if="missingToken === 'slack'" tone="warning" class="text-xs">
         <div class="space-y-1.5">
-          <p>{{ t('slackThread.add.noToken') }}</p>
-          <Button v-if="canOpenMcp" variant="outline" size="xs" @click="emit('openMcp')">
-            <Server class="h-3 w-3" :stroke-width="1.75" />
-            {{ t('slackThread.banner.openMcp') }}
+          <p>{{ t(isRemote ? 'slackThread.add.noTokenRemote' : 'slackThread.add.noToken') }}</p>
+          <Button v-if="canOpenSlackSettings" variant="outline" size="xs" @click="emit('openSlackSettings')">
+            <Slack class="h-3 w-3" :stroke-width="1.75" />
+            {{ t('slackThread.banner.openSlackSettings') }}
+          </Button>
+        </div>
+      </Banner>
+
+      <Banner v-if="missingToken === 'discord'" tone="warning" class="text-xs">
+        <div class="space-y-1.5">
+          <p>{{ t(isRemote ? 'slackThread.add.noDiscordTokenRemote' : 'slackThread.add.noDiscordToken') }}</p>
+          <Button v-if="canOpenDiscordSettings" variant="outline" size="xs" @click="emit('openDiscordSettings')">
+            <MessageSquare class="h-3 w-3" :stroke-width="1.75" />
+            {{ t('slackThread.banner.openDiscordSettings') }}
           </Button>
         </div>
       </Banner>

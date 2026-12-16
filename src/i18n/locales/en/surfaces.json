@@ -12,9 +12,9 @@
   "dock": "Dock into main window",
   "settings": {
     "title": "Windows & tabs",
-    "desc": "Surfaces (PR Inbox, Calendar, Slack threads, Todos, Notes, files) always open as tabs of the main window. Pop a tab out from its right-click menu, or ⌘-click a file link.",
+    "desc": "Surfaces (PR Inbox, Calendar, Slack & Discord, Todos, Notes, files) always open as tabs of the main window. Pop a tab out from its right-click menu, or ⌘-click a file link.",
     "dockOnUnplug": "Dock windows back as tabs when a screen is unplugged",
-    "dockOnUnplugHint": "When the second screen goes away, its PR Inbox / Calendar / Slack… windows come back into the main window as tabs.",
+    "dockOnUnplugHint": "When the second screen goes away, its PR Inbox / Calendar / Slack & Discord… windows come back into the main window as tabs.",
     "saveFailed": "Couldn't save the setting: {error}",
     "permFloat": "Pop up approval windows while Devdy is in the background",
     "permFloatHint": "With Devdy in front, permission requests are answered in the main window. Off: only a notification while you're in another app.",

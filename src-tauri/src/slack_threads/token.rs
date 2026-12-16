@@ -1,99 +1,38 @@
-//! Slack token lookup: MCP servers whose env holds `SLACK_MCP_XOXP_TOKEN`
-//! (VALUE in the Keychain), workspace matching via `auth.test` and the scope
-//! list from its `x-oauth-scopes` header.
+//! Picking the Slack token for a request: the accounts of Settings → Slack,
+//! matched to the thread's workspace via `auth.test`, and the scope list from
+//! its `x-oauth-scopes` header.
 
-use super::api::{AuthInfo, HttpConfig, SlackClient, SlackError};
-use super::CodedError;
-use crate::db::Db;
+use super::accounts::STORAGE_UNAVAILABLE;
+use super::api::{AuthInfo, SlackClient, SlackError};
+use super::store::internal;
+use super::{CodedError, SlackCtx};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub const TOKEN_ENV_KEY: &str = "SLACK_MCP_XOXP_TOKEN";
 const AUTH_CACHE_TTL: Duration = Duration::from_secs(3600);
 
-/// `server_id → token value` (the Keychain in the app, a map in tests).
-pub type SecretLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
-
-/// Reads the token VALUE of an MCP server from the Keychain store.
-pub fn keychain_lookup() -> SecretLookup {
-    Arc::new(|server_id: &str| {
-        crate::secrets::get_mcp_secrets(server_id)
-            .env
-            .get(TOKEN_ENV_KEY)
-            .cloned()
-    })
-}
-
-/// A usable token and the MCP server it came from. Not `Debug` on purpose.
+/// A usable token and its account. Not `Debug` on purpose.
 #[derive(Clone)]
 pub struct TokenSource {
-    pub server_id: String,
-    pub server_name: String,
-    token: String,
+    pub account_id: String,
+    pub team_name: String,
+    /// Empty until verified.
+    pub host: String,
+    pub(super) token: String,
 }
 
-impl TokenSource {
-    fn cache_key(&self) -> String {
-        format!(
-            "{}:{}",
-            self.server_id,
-            hex::encode(Sha256::digest(self.token.as_bytes()))
-        )
-    }
-}
-
-fn looks_like_token(v: &str) -> bool {
-    let v = v.trim();
+pub(super) fn looks_like_token(v: &str) -> bool {
     v.starts_with("xoxp-") || v.starts_with("xoxb-")
-}
-
-/// Every MCP server (oldest first, `enabled` ignored) with a usable token.
-pub async fn sources(db: &Db, lookup: &SecretLookup) -> Result<Vec<TokenSource>, sqlx::Error> {
-    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT id, name, env_keys FROM mcp_servers ORDER BY created_at ASC, id ASC",
-    )
-    .fetch_all(db)
-    .await?;
-    let candidates: Vec<(String, String)> = rows
-        .into_iter()
-        .filter(|(_, _, keys)| {
-            keys.as_deref()
-                .and_then(|k| serde_json::from_str::<Vec<String>>(k).ok())
-                .is_some_and(|k| k.iter().any(|x| x == TOKEN_ENV_KEY))
-        })
-        .map(|(id, name, _)| (id, name))
-        .collect();
-    if candidates.is_empty() {
-        return Ok(Vec::new());
-    }
-    // The Keychain read may block (first access), keep it off the runtime.
-    let lookup = lookup.clone();
-    let found = tokio::task::spawn_blocking(move || {
-        candidates
-            .into_iter()
-            .filter_map(|(id, name)| {
-                let token = lookup(&id)?.trim().to_string();
-                looks_like_token(&token).then_some(TokenSource {
-                    server_id: id,
-                    server_name: name,
-                    token,
-                })
-            })
-            .collect::<Vec<_>>()
-    })
-    .await
-    .unwrap_or_default();
-    Ok(found)
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenSourceInfo {
-    pub server_id: String,
-    pub server_name: String,
+    pub account_id: String,
+    pub team_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -104,35 +43,45 @@ pub struct SlackTokenStatus {
     pub sources: Vec<TokenSourceInfo>,
 }
 
-/// Token availability without any network call.
-pub async fn token_status(db: &Db, lookup: &SecretLookup) -> Result<SlackTokenStatus, sqlx::Error> {
-    let found = sources(db, lookup).await?;
-    Ok(SlackTokenStatus {
-        state: match found.len() {
-            0 => "none",
-            1 => "ok",
-            _ => "multiple",
-        },
-        sources: found
-            .into_iter()
-            .map(|s| TokenSourceInfo {
-                server_id: s.server_id,
-                server_name: s.server_name,
-            })
-            .collect(),
-    })
+struct CachedAuth {
+    at: Instant,
+    token_hash: [u8; 32],
+    info: AuthInfo,
 }
 
-/// In-memory `auth.test` cache keyed by `server_id + sha256(token)`.
+/// The last `auth.test` answer per account (in memory).
 #[derive(Clone, Default)]
-pub struct AuthCache(Arc<Mutex<HashMap<String, (Instant, AuthInfo)>>>);
+pub struct AuthCache(Arc<Mutex<HashMap<String, CachedAuth>>>);
 
 impl AuthCache {
-    fn get(&self, key: &str) -> Option<AuthInfo> {
+    /// The answer for this very token, if at most an hour old.
+    pub(super) fn get(&self, account_id: &str, token: &str) -> Option<AuthInfo> {
         let g = self.0.lock().ok()?;
-        g.get(key)
-            .filter(|(at, _)| at.elapsed() < AUTH_CACHE_TTL)
-            .map(|(_, a)| a.clone())
+        g.get(account_id)
+            .filter(|c| c.at.elapsed() < AUTH_CACHE_TTL && c.token_hash == hash(token))
+            .map(|c| c.info.clone())
+    }
+
+    /// The scopes last seen for the account, however old.
+    pub(super) fn scopes(&self, account_id: &str) -> Option<HashSet<String>> {
+        self.0.lock().ok()?.get(account_id)?.info.scopes.clone()
+    }
+
+    pub(super) fn put(&self, account_id: &str, token: &str, info: AuthInfo) {
+        if let Ok(mut g) = self.0.lock() {
+            let entry = CachedAuth {
+                at: Instant::now(),
+                token_hash: hash(token),
+                info,
+            };
+            g.insert(account_id.to_string(), entry);
+        }
+    }
+
+    pub(super) fn remove(&self, account_id: &str) {
+        if let Ok(mut g) = self.0.lock() {
+            g.remove(account_id);
+        }
     }
 
     #[cfg(test)]
@@ -141,12 +90,10 @@ impl AuthCache {
             g.clear();
         }
     }
+}
 
-    fn put(&self, key: String, info: AuthInfo) {
-        if let Ok(mut g) = self.0.lock() {
-            g.insert(key, (Instant::now(), info));
-        }
-    }
+fn hash(token: &str) -> [u8; 32] {
+    Sha256::digest(token.as_bytes()).into()
 }
 
 /// Fatal mapping for `auth.test` failures.
@@ -163,40 +110,89 @@ pub fn auth_error(e: SlackError) -> CodedError {
     }
 }
 
-/// Pick the token for `host` and return a client plus its `auth.test` info.
-/// One token → used as is; several → the one whose `auth.test` URL host is
-/// `host` (earliest server wins).
-pub async fn resolve(
-    found: &[TokenSource],
-    host: &str,
-    cfg: &Arc<HttpConfig>,
-    http: &reqwest::Client,
-    cache: &AuthCache,
-) -> Result<(SlackClient, AuthInfo), CodedError> {
-    if found.is_empty() {
-        return Err(CodedError::new("no_token", "no Slack token configured"));
-    }
-    for src in found {
-        let client = SlackClient::new(cfg.clone(), http.clone(), src.token.clone());
-        let key = src.cache_key();
-        let info = match cache.get(&key) {
-            Some(i) => i,
-            None => match client.auth_test().await {
-                Ok(i) => {
-                    cache.put(key, i.clone());
-                    i
-                }
-                // With several tokens a failing one simply doesn't match.
-                Err(e) if found.len() == 1 => return Err(auth_error(e)),
-                Err(_) => continue,
-            },
-        };
-        if found.len() == 1 || info.host == host {
-            return Ok((client, info));
+impl SlackCtx {
+    /// Every account with a usable token, oldest first. `no_token` when the
+    /// Keychain can't be read: jobs retry that one at the next start.
+    pub async fn sources(&self) -> Result<Vec<TokenSource>, CodedError> {
+        self.ensure_imported().await;
+        let rows = super::accounts::list_rows(&self.db).await.map_err(internal)?;
+        if rows.is_empty() {
+            return Ok(Vec::new());
         }
+        let mut tokens = self
+            .accounts
+            .tokens()
+            .await
+            .map_err(|_| CodedError::new("no_token", STORAGE_UNAVAILABLE))?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|a| {
+                let token = tokens.remove(&a.id)?;
+                looks_like_token(&token).then_some(TokenSource {
+                    account_id: a.id,
+                    team_name: a.team_name,
+                    host: a.host,
+                    token,
+                })
+            })
+            .collect())
     }
-    Err(CodedError::new(
-        "no_token_for_workspace",
-        format!("no Slack token for {host}"),
-    ))
+
+    /// Token availability without any network call.
+    pub async fn token_status(&self) -> Result<SlackTokenStatus, CodedError> {
+        let found = match self.sources().await {
+            Err(e) if e.code == "no_token" => Vec::new(),
+            r => r?,
+        };
+        Ok(SlackTokenStatus {
+            state: match found.len() {
+                0 => "none",
+                1 => "ok",
+                _ => "multiple",
+            },
+            sources: found
+                .into_iter()
+                .map(|s| TokenSourceInfo {
+                    account_id: s.account_id,
+                    team_name: s.team_name,
+                })
+                .collect(),
+        })
+    }
+
+    /// A client for `host`'s workspace plus its `auth.test` info. One token →
+    /// used as is; several → the one whose workspace is `host` (the account
+    /// known to be it first, then the oldest).
+    pub async fn slack_client(&self, host: &str) -> Result<(SlackClient, AuthInfo), CodedError> {
+        let mut found = self.sources().await?;
+        if found.is_empty() {
+            return Err(CodedError::new("no_token", "no Slack token configured"));
+        }
+        let single = found.len() == 1;
+        found.sort_by_key(|s| s.host != host);
+        let mut reason = None;
+        for src in &found {
+            let info = match self.auth(src).await {
+                Ok(i) => i,
+                Err(e) if single => return Err(auth_error(e)),
+                // A failing token of another workspace simply doesn't match.
+                Err(e) => {
+                    let offline = matches!(e, SlackError::Network(_) | SlackError::RateLimited);
+                    if src.host == host || (src.host.is_empty() && offline) {
+                        reason.get_or_insert(auth_error(e));
+                    }
+                    continue;
+                }
+            };
+            if single || info.host == host {
+                return Ok((self.client_for(&src.token), info));
+            }
+        }
+        Err(reason.unwrap_or_else(|| {
+            CodedError::new(
+                "no_token_for_workspace",
+                format!("no Slack token for {host}"),
+            )
+        }))
+    }
 }

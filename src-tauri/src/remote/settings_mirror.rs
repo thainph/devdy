@@ -85,6 +85,17 @@ pub struct CountSummary {
     pub count: i64,
 }
 
+/// A Slack workspace Devdy has a token for. The token stays on the Host, as do
+/// adding, testing and deleting one.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SlackAccountInfo {
+    pub id: String,
+    pub team_name: String,
+    /// Empty until verified.
+    pub host: String,
+    pub verified: bool,
+}
+
 /// The Inbox API (Chrome extension endpoint) switch. The bearer token and the
 /// listening port stay on the Host.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -110,6 +121,9 @@ pub struct SettingsSnapshot {
     pub codex_model: String,
     pub inbox: InboxSummary,
     pub slack_customers: CountSummary,
+    /// Oldest first ([`FEATURE_SLACK_ACCOUNTS`](crate::remote::protocol::FEATURE_SLACK_ACCOUNTS)).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slack_accounts: Vec<SlackAccountInfo>,
 }
 
 // ---- Snapshot builder -------------------------------------------------------
@@ -251,6 +265,13 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
         .await
         .unwrap_or(0);
 
+    let slack_accounts = crate::slack_threads::accounts::list_rows(db)
+        .await
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|a| SlackAccountInfo { id: a.id, team_name: a.team_name, host: a.host, verified: a.verified })
+        .collect();
+
     Ok(SettingsSnapshot {
         github_accounts,
         gitlab_accounts,
@@ -266,6 +287,7 @@ async fn build_snapshot(ctx: &HandlerCtx) -> Result<SettingsSnapshot, String> {
         codex_model,
         inbox: InboxSummary { enabled: inbox_enabled },
         slack_customers: CountSummary { count: slack_count },
+        slack_accounts,
     })
 }
 
@@ -594,6 +616,7 @@ mod tests {
             codex_model: "".into(),
             inbox: InboxSummary { enabled: false },
             slack_customers: CountSummary { count: 1 },
+            slack_accounts: vec![SlackAccountInfo { id: "s1".into(), team_name: "Acme".into(), host: "acme.slack.com".into(), verified: true }],
         };
         let json = serde_json::to_string(&snap).unwrap();
         // None of the secret-adjacent field names should appear.
@@ -665,6 +688,7 @@ mod tests {
             codex_model: "gpt-5-codex".into(),
             inbox: InboxSummary { enabled: true },
             slack_customers: CountSummary { count: 7 },
+            slack_accounts: vec![SlackAccountInfo { id: "s1".into(), team_name: "Acme".into(), host: "acme.slack.com".into(), verified: true }],
         };
         let json = serde_json::to_string(&original).unwrap();
         let decoded: SettingsSnapshot = serde_json::from_str(&json).unwrap();
@@ -709,6 +733,7 @@ mod tests {
             codex_model: "gpt-5-codex".into(),
             inbox: InboxSummary { enabled: true },
             slack_customers: CountSummary { count: 3 },
+            slack_accounts: vec![],
         }));
         let v = serde_json::to_value(&payload).unwrap();
         assert_eq!(

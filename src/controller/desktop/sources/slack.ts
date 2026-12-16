@@ -63,6 +63,7 @@ export function mapThreadSummary(w: SlackThreadSummaryInfo): SlackThreadSummary 
     channelId: null,
     threadUrl: w.thread_url,
     threadTs: null,
+    provider: w.provider,
     fetchStatus: toStatus(w.fetch_status),
     fetchErrorCode: w.fetch_error_code ?? null,
     fetchError: w.fetch_error ?? null,
@@ -75,6 +76,7 @@ export function mapThreadSummary(w: SlackThreadSummaryInfo): SlackThreadSummary 
     legacy: w.legacy ?? false,
     fileCount: 0,
     linkedRunCount: w.linked_run_count ?? 0,
+    untranslatedCount: w.untranslated_count,
     preview: w.preview,
   }
 }

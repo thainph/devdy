@@ -18,7 +18,9 @@
     "inbox": "Inbox API",
     "azure": "Tài khoản Azure",
     "focus": "Giờ làm việc & nhắc việc",
-    "slackCustomers": "Khách hàng Slack"
+    "slackCustomers": "Khách hàng Slack",
+    "slack": "Slack",
+    "discord": "Discord"
   },
   "general": {
     "theme": "Giao diện",
@@ -34,7 +36,7 @@
     "uiScale": "Tỉ lệ giao diện",
     "uiScaleHint": "Phóng to hoặc thu nhỏ mọi thứ trong tất cả cửa sổ Devdy. Phím tắt ⌘= / ⌘− / ⌘0.",
     "readingTextSize": "Cỡ chữ khi đọc",
-    "readingTextSizeHint": "Cỡ chữ phần nội dung trả lời của agent, markdown và tin nhắn Slack.",
+    "readingTextSizeHint": "Cỡ chữ phần nội dung trả lời của agent, markdown và tin nhắn Slack / Discord.",
     "resetAppearance": "Khôi phục giao diện mặc định",
     "resetAppearanceTitle": "Khôi phục giao diện?",
     "resetAppearanceMessage": "Chủ đề, bảng màu, độ trong suốt, tỉ lệ giao diện và cỡ chữ khi đọc sẽ trở về mặc định.",
@@ -360,7 +362,7 @@
     "translateModel": "Model dịch",
     "translateModelHint": "\"Default\" → chọn model nhanh (Claude dùng Haiku) để dịch nhanh hơn.",
     "targetLanguage": "Ngôn ngữ đích",
-    "targetLanguageHint": "Cũng là ngôn ngữ của mọi nội dung AI viết: dịch Slack thread, tóm tắt mention, ✨ Suggest, prompt mặc định review PR / Check with AI. Ngôn ngữ giao diện chỉ đổi giao diện.",
+    "targetLanguageHint": "Cũng là ngôn ngữ của mọi nội dung AI viết: dịch thread Slack / Discord, tóm tắt mention, ✨ Suggest, prompt mặc định review PR / Check with AI. Ngôn ngữ giao diện chỉ đổi giao diện.",
     "translationStyle": "Phong cách dịch",
     "styleNatural": "Natural — thoát ý, tự nhiên",
     "styleLiteral": "Literal — sát nghĩa",
@@ -453,7 +455,7 @@
   },
   "backup": {
     "title": "Sao lưu ra file",
-    "help": "Xuất toàn bộ cấu hình Devdy ra một file và nhập trên máy khác: cài đặt, prompt đã lưu, thư viện Skills / Rules kèm nhóm, MCP server, VPS server, tài khoản (GitHub, GitLab, AWS, Azure, Google, Claude), ghi chú / todo và Slack thread (kèm bản dịch; file đính kèm được tải lại) và project (repo, Skills / Rules / nhóm, MCP và VPS server đã bật, tài khoản gắn kèm). Lịch sử session vẫn ở máy này.",
+    "help": "Xuất toàn bộ cấu hình Devdy ra một file và nhập trên máy khác: cài đặt, prompt đã lưu, thư viện Skills / Rules kèm nhóm, MCP server, VPS server, tài khoản (GitHub, GitLab, AWS, Azure, Google, Claude), ghi chú / todo và thread Slack & Discord (kèm bản dịch; file đính kèm được tải lại) và project (repo, Skills / Rules / nhóm, MCP và VPS server đã bật, tài khoản gắn kèm). Lịch sử session vẫn ở máy này.",
     "export": {
       "title": "Xuất",
       "includeSecrets": "Kèm secret (mã hoá)",
@@ -508,15 +510,15 @@
       "notes": "Ghi chú",
       "secretNotes": "Note bí mật",
       "todos": "Todo",
-      "slackThreads": "Slack thread",
+      "slackThreads": "Thread Slack & Discord",
       "projects": "Project"
     },
     "syncInstead": "Hai máy đều đang online? Dùng {link} thay vì file."
   },
   "slackCustomers": {
     "title": "Khách hàng Slack",
-    "help": "Các người dùng Slack đã được đánh dấu là khách trong cửa sổ Slack threads. Tin nhắn của họ có nhãn “Khách” trong cửa sổ đó.",
-    "empty": "Chưa có khách nào. Trong cửa sổ Slack threads, rê chuột vào một tin nhắn và chọn “Đánh dấu là khách”.",
+    "help": "Các người dùng Slack đã được đánh dấu là khách trong cửa sổ Slack & Discord. Tin nhắn của họ có nhãn “Khách” trong cửa sổ đó.",
+    "empty": "Chưa có khách nào. Trong cửa sổ Slack & Discord, rê chuột vào một tin nhắn và chọn “Đánh dấu là khách”.",
     "refresh": "Tải lại"
   }
 }

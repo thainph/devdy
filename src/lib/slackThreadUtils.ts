@@ -124,6 +124,11 @@ export function avatarTone(key: string): string {
 
 export type LinkCheck = 'ok' | 'invalid_link' | 'dm_unsupported'
 
+export type ProviderLinkCheck =
+  | { check: 'ok'; provider: 'slack' | 'discord' }
+  | { check: 'invalid_link'; provider: null }
+  | { check: 'dm_unsupported'; provider: 'slack' | 'discord' }
+
 /** `^[a-z0-9][a-z0-9-]*(\.enterprise)?\.slack\.com$` (no port). */
 function isSlackHost(host: string): boolean {
   if (!host.endsWith('.slack.com')) return false
@@ -179,6 +184,103 @@ export function checkThreadLink(input: string): LinkCheck {
     if (key === 'cid' && value !== channel) return 'invalid_link'
   }
   return 'ok'
+}
+
+// ── Discord link check ──────────────────────────────────────────────────────
+
+const DISCORD_HOSTS = new Set([
+  'discord.com',
+  'ptb.discord.com',
+  'canary.discord.com',
+  'discordapp.com',
+])
+
+/** Returns true if host is exactly one of the allowed Discord hosts (no port). */
+function isDiscordHost(host: string): boolean {
+  return DISCORD_HOSTS.has(host.toLowerCase())
+}
+
+/** 15–20 ASCII digits that fit in a u64, without a leading zero (one id, one spelling); as in the backend. */
+function isSnowflake(s: string): boolean {
+  return /^[1-9]\d{14,19}$/.test(s) && BigInt(s) < 18446744073709551616n
+}
+
+/**
+ * Client-side check of a Discord thread link.
+ * Hosts: discord.com, ptb.discord.com, canary.discord.com, discordapp.com.
+ * Path: /channels/<guild>/<id>[/<id>] — all snowflakes (15–20 digits).
+ * Allows optional <…> wrapping; strips query/fragment/trailing slash; no port/userinfo.
+ * /channels/@me/… → dm_unsupported.
+ */
+export function checkDiscordLink(input: string): LinkCheck {
+  let s = input.trim()
+  if (s.startsWith('<') && s.endsWith('>')) s = s.slice(1, -1).trim()
+  const sep = s.indexOf('://')
+  if (sep === -1) return 'invalid_link'
+  const scheme = s.slice(0, sep).toLowerCase()
+  if (scheme !== 'https' && scheme !== 'http') return 'invalid_link'
+  const afterScheme = s.slice(sep + 3)
+  // No userinfo (@)
+  const authEnd = afterScheme.search(/[/?#]/)
+  const rawAuthority = authEnd === -1 ? afterScheme : afterScheme.slice(0, authEnd)
+  // Reject port and userinfo
+  if (rawAuthority.includes(':') || rawAuthority.includes('@')) return 'invalid_link'
+  const host = rawAuthority.toLowerCase()
+  if (!isDiscordHost(host)) return 'invalid_link'
+  const tail = authEnd === -1 ? '' : afterScheme.slice(authEnd)
+  // Strip fragment and query
+  let path = tail.split('#')[0].split('?')[0]
+  if (path.endsWith('/')) path = path.slice(0, -1)
+  // Only the leading slash goes: an empty segment in the middle is invalid (as in the backend).
+  const parts = path.split('/').slice(1)
+  if (parts[0] !== 'channels') return 'invalid_link'
+  if (parts[1] === '@me') return 'dm_unsupported'
+  if (parts.length < 3 || parts.length > 4) return 'invalid_link'
+  for (let i = 1; i < parts.length; i++) {
+    if (!isSnowflake(parts[i])) return 'invalid_link'
+  }
+  return 'ok'
+}
+
+/**
+ * Combined link check: accepts both Slack and Discord links.
+ * Returns the check result and the detected provider (null when invalid).
+ * A Host may not take Discord links: the add dialogs go through checkAddLink.
+ */
+export function checkLinkWithProvider(input: string): ProviderLinkCheck {
+  const slackResult = checkThreadLink(input)
+  if (slackResult === 'ok') return { check: 'ok', provider: 'slack' }
+  if (slackResult === 'dm_unsupported') return { check: 'dm_unsupported', provider: 'slack' }
+  const discordResult = checkDiscordLink(input)
+  if (discordResult === 'ok') return { check: 'ok', provider: 'discord' }
+  if (discordResult === 'dm_unsupported') return { check: 'dm_unsupported', provider: 'discord' }
+  return { check: 'invalid_link', provider: null }
+}
+
+/** The add dialog's check: Discord links count only where they are accepted (the desktop, a Host with `discord_threads`). */
+export function checkAddLink(input: string, acceptDiscord: boolean): ProviderLinkCheck {
+  if (acceptDiscord) return checkLinkWithProvider(input)
+  const check = checkThreadLink(input)
+  return check === 'invalid_link' ? { check, provider: null } : { check, provider: 'slack' }
+}
+
+/**
+ * The provider whose missing token the add dialog warns about. Accepting both
+ * kinds, only the typed link's provider counts, so someone using one service is
+ * never warned about the other; Slack-only, the warning always shows.
+ */
+export function missingTokenProvider(
+  provider: 'slack' | 'discord' | null,
+  opts: { acceptDiscord: boolean; noToken: boolean; noDiscordToken: boolean },
+): 'slack' | 'discord' | null {
+  const p = opts.acceptDiscord ? provider : 'slack'
+  if (p === 'slack') return opts.noToken ? 'slack' : null
+  return p === 'discord' && opts.noDiscordToken ? 'discord' : null
+}
+
+/** A reaction without a known emoji: `:name:`, or the name itself when it already is an emoji. */
+export function reactionText(name: string): string {
+  return /^[\x20-\x7E]+$/.test(name) ? `:${name}:` : name
 }
 
 // ── Mark seen ───────────────────────────────────────────────────────────────

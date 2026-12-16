@@ -167,6 +167,9 @@ pub struct AuthInfo {
     pub team: String,
     /// The token's own Slack user (`auth.test` `user_id`); empty for bot tokens.
     pub user_id: String,
+    /// That user's handle.
+    pub user: Option<String>,
+    pub is_bot: bool,
     /// Lowercased host of the workspace URL.
     pub host: String,
     /// From the `x-oauth-scopes` header; `None` when the header is absent.
@@ -250,6 +253,11 @@ impl SlackClient {
 
     fn wait(&self, units: u64) -> Duration {
         self.cfg.wait_unit * units as u32
+    }
+
+    /// Whether this client may send its token to `url`.
+    pub fn token_allowed(&self, url: &str) -> bool {
+        self.cfg.token_allowed(url)
     }
 
     /// Max wait for the next chunk of a file download.
@@ -446,6 +454,8 @@ impl SlackClient {
             team_id: non_empty(v.get("team_id")).unwrap_or_default(),
             team: non_empty(v.get("team")).unwrap_or_default(),
             user_id: non_empty(v.get("user_id")).unwrap_or_default(),
+            user: non_empty(v.get("user")),
+            is_bot: non_empty(v.get("bot_id")).is_some(),
             host,
             scopes,
         })
@@ -554,6 +564,8 @@ mod tests {
             team_id: "T".into(),
             team: "t".into(),
             user_id: "U1".into(),
+            user: None,
+            is_bot: false,
             host: String::new(),
             scopes: Some(s),
         };

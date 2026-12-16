@@ -8,7 +8,8 @@
 // the Host also pushes the list, the open thread and job progress as they
 // change (the desktop's `slack-threads://changed` / `progress` events);
 // `slack_files` hands over the thread's downloaded images. What an older Host
-// cannot do is hidden; its list is searched here.
+// cannot do is hidden; its list is searched here. Discord threads are
+// read-only, and only a Host with `discord_threads` takes their links.
 //
 // URL params (the surface's): `id` (the open thread), `projectId` (the
 // sidebar's project filter), `add=1` (open the add dialog).
@@ -25,13 +26,19 @@ import {
   SLACK_NO_PROJECT,
   clearSlackFilters,
   defaultSlackListView,
+  inSlackSource,
   matchesSlackView,
   parseSlackSort,
+  settleSlackSource,
   slackActivityCounts,
   type SlackListView,
 } from '@/lib/slackListView'
 import { projectOptions as allProjectOptions, projectOptionsForIds } from '@/lib/projectOptions'
 import { errorCode } from '@/lib/slackTypes'
+import { errorKey } from '@/lib/slackTextKeys'
+import type { ThreadProvider } from '@/lib/providerOf'
+import { checkLinkWithProvider } from '@/lib/slackThreadUtils'
+import { createRequestGuard } from '@/lib/requestGuard'
 import { createRetryMsgId, type RetryMsgId } from '@/lib/remoteDesktop/retryMsgId'
 import { matchesSlackQuery, slackRefusal, webImageSrc } from '@/lib/remoteDesktop/slackWeb'
 import type { TodoPrefill } from '@/lib/focus'
@@ -41,7 +48,7 @@ import SlackAddDialogView from '@/components/slack/SlackAddDialogView.vue'
 import { useSlackText } from '@/components/slack/useSlackText'
 import { linkReference } from '@/lib/linkReference'
 import type { AddSlackThreadResult, SlackThreadRunLink } from '@/stores/slackThreads'
-import { FEATURE_DATA, FEATURE_SLACK_ACTIONS, FEATURE_SLACK_FILES, FEATURE_SLACK_PARITY, hostHas } from '../../protocol'
+import { FEATURE_DATA, FEATURE_DISCORD_THREADS, FEATURE_SLACK_ACCOUNTS, FEATURE_SLACK_ACTIONS, FEATURE_SLACK_FILES, FEATURE_SLACK_PARITY, hostHas } from '../../protocol'
 import { useControllerSession } from '../../session'
 import { createSlackSource, fetchableImages, mapThreadSummary } from '../sources/slack'
 import { useWebLinks } from '../useWebLinks'
@@ -71,6 +78,8 @@ const canAct = computed(() => hostHas(session.hostFeatures.value, FEATURE_SLACK_
 /** Search, delete, live updates, reply translation, customers, the richer fields. */
 const parity = computed(() => hostHas(session.hostFeatures.value, FEATURE_SLACK_PARITY))
 const canFiles = computed(() => hostHas(session.hostFeatures.value, FEATURE_SLACK_FILES))
+const hasDiscord = computed(() => hostHas(session.hostFeatures.value, FEATURE_DISCORD_THREADS))
+const canTranslate = computed(() => canAct.value && hostHas(session.hostFeatures.value, FEATURE_SLACK_ACCOUNTS))
 const canTodo = computed(() => hostHas(session.hostFeatures.value, FEATURE_DATA))
 
 /** The surface's string param `key`, or null. */
@@ -83,25 +92,30 @@ function param(key: string): string | null {
 
 /** A Host refusal as the shared components take it (`"<code>: "` when the
  * desktop words that code, else the controller's sentence). */
-function refusal(reason: string | null): string {
+function refusal(reason: string | null, provider: ThreadProvider = openProvider()): string {
   return slackRefusal(
     reason,
-    (code) => te(`slackThread.errors.${code}`),
+    (code) => errorKey(code, provider, te) !== null,
     slackStore.state.error ?? t('controller.data.errors.failed'),
   )
 }
 
-/** A Host refusal in the desktop's words. */
+/** Where the open thread lives. */
+function openProvider(): ThreadProvider {
+  return slackStore.providerOfThread(slackStore.state.detailId)
+}
+
+/** A Host refusal about the open thread, in the desktop's words. */
 function refusalText(reason: string | null): string {
   const raw = refusal(reason)
   const { code, detail } = errorCode(raw)
-  return code ? errorText(code, detail) : raw
+  return code ? errorText(code, detail, openProvider()) : raw
 }
 
 // ── Sidebar state ────────────────────────────────────────────────────────────
 
 const search = ref(slackStore.state.query)
-/** Activity / project / sort (lib/slackListView); only the sort is remembered, as on the desktop. */
+/** Activity / project / sort / source (lib/slackListView); only the sort is remembered, as on the desktop. */
 const SORT_KEY = 'slackThreads.order'
 function loadSort() {
   try {
@@ -145,6 +159,13 @@ const visibleThreads = computed(() => {
   const detailId = slackStore.state.detailId
   return threads.value.filter((th) => matchesSlackView(th, listView.value, now, detailId))
 })
+
+/** Both Slack and Discord threads exist: the source filter and the row labels show. */
+const hasMultipleSources = computed(() => slackStore.state.sources.length > 1)
+watch(
+  () => slackStore.state.sources,
+  (sources) => (listView.value = settleSlackSource(listView.value, sources)),
+)
 
 const activityCounts = computed(() => slackActivityCounts(threads.value, listView.value))
 /** Nothing yet (no search): the "nothing yet" hint rather than "no results". */
@@ -203,6 +224,13 @@ function select(id: string) {
   openedNewCount.value = row?.newCount ?? 0
   renaming.value = false
   slackStore.get(id)
+}
+
+/** A thread asked for by the URL or a link: the source filter must not hide its row. */
+function openFromElsewhere(id: string) {
+  const row = threads.value.find((th) => th.id === id)
+  if (!row || !inSlackSource(row, listView.value.source)) listView.value = { ...listView.value, source: '' }
+  select(id)
 }
 
 /** The detail side with no thread to show: loading the picked one, its load
@@ -304,6 +332,8 @@ const todoPrefill = computed<TodoPrefill>(() => {
 const addOpen = ref(false)
 const addProjectId = ref<string | null>(null)
 const noToken = ref(false)
+const noDiscordToken = ref(false)
+const tokenGuard = createRequestGuard()
 
 function openAdd(projectId?: string | null) {
   addProjectId.value = projectId !== undefined ? projectId : scopedProject.value
@@ -319,26 +349,37 @@ function newMsgId(): string {
 /** One id per opening of the dialog: a re-send after a lost ack adds it once. */
 let addMsgId = newMsgId()
 watch(addOpen, async (open) => {
+  tokenGuard.cancel()
   if (!open) return
   addMsgId = newMsgId()
-  // Each opening asks whether a Slack token is set up (no token: the dialog warns).
+  // Each opening asks which tokens are set up (none for the link's service: the dialog warns).
   noToken.value = false
-  if (parity.value) noToken.value = (await slackStore.tokenStatus()) === 'none'
+  noDiscordToken.value = false
+  if (!parity.value) return
+  const isCurrent = tokenGuard.begin()
+  const tokens = await slackStore.tokens()
+  if (!isCurrent()) return
+  noToken.value = tokens.slack === 'none'
+  noDiscordToken.value = tokens.discord === false
 })
+
+let addedProvider: ThreadProvider = 'slack'
 
 /** The Host's add. A refusal rejects with its code where the Slack wording
  * knows it (the dialog words it like the desktop), else with the sentence. */
 async function addThread(url: string, projectId: string | null): Promise<AddSlackThreadResult> {
   const existed = new Set(threads.value.map((th) => th.id))
   const { id, reason } = await slackStore.addThread(url, projectId, addMsgId)
-  if (!id) throw new Error(refusal(reason ?? 'failed'))
+  const provider = checkLinkWithProvider(url).provider ?? 'slack'
+  if (!id) throw new Error(refusal(reason ?? 'failed', provider))
+  addedProvider = provider
   return { id, status: existed.has(id) ? 'existing' : 'created', fetchStatus: 'pending' }
 }
 
 function onAdded(res: AddSlackThreadResult) {
   addOpen.value = false
   if (res.status === 'existing') toast.info(t('slackThread.add.existing'))
-  else toast.success(t('slackThread.add.added'))
+  else toast.success(t(addedProvider === 'discord' ? 'slackThread.add.addedDiscord' : 'slackThread.add.added'))
   // Make sure the new row is visible under the current filters.
   if (!visibleThreads.value.some((x) => x.id === res.id)) listView.value = clearSlackFilters(listView.value)
   select(res.id)
@@ -366,11 +407,18 @@ async function retranslate() {
   if (v && !(await slackStore.retranslate(v.id))) toast.error(slackStore.state.error ?? t('controller.data.errors.failed'))
 }
 
+async function translateThread() {
+  const v = detail.value
+  if (!v) return
+  const { ok, reason } = await slackStore.translateThread(v.id)
+  if (!ok) toast.error(refusalText(reason))
+}
+
 async function removeThread() {
   const v = detail.value
   if (!v) return
   const ok = await confirm({
-    title: t('slackThread.confirm.deleteTitle'),
+    title: t(openProvider() === 'discord' ? 'slackThread.confirm.deleteTitleDiscord' : 'slackThread.confirm.deleteTitle'),
     message: t('slackThread.confirm.deleteMessage'),
     confirmLabel: t('common.delete'),
   })
@@ -498,11 +546,12 @@ onMounted(() => {
 watch(
   surfaceId,
   (id) => {
-    if (id && id !== slackStore.state.detailId) select(id)
+    if (id && id !== slackStore.state.detailId) openFromElsewhere(id)
   },
   { immediate: true },
 )
 onBeforeUnmount(() => {
+  tokenGuard.dispose()
   for (const timer of [searchTimer, seenTimer]) if (timer) clearTimeout(timer)
   if (pollTimer) clearInterval(pollTimer)
 })
@@ -541,6 +590,8 @@ onBeforeUnmount(() => {
         :embedded="true"
         :reloading="reloading"
         :can-add="canAct"
+        :has-multiple-sources="hasMultipleSources"
+        :accept-discord="hasDiscord"
         @select="select"
         @add="openAdd()"
         @retry="slackStore.load()"
@@ -564,7 +615,7 @@ onBeforeUnmount(() => {
         :can-rename="canAct"
         :can-delete="parity"
         :can-retranslate="canAct"
-        :can-open-mcp="false"
+        :can-translate="canTranslate"
         :show-sessions="links.enabled.value"
         @start-rename="renaming = true"
         @commit-rename="commitRename"
@@ -572,6 +623,7 @@ onBeforeUnmount(() => {
         @toggle-original="toggleShowOriginal"
         @refresh="slackStore.state.detailId && slackStore.refresh(slackStore.state.detailId)"
         @retranslate="retranslate"
+        @translate-thread="translateThread"
         @open-in-slack="detail?.threadUrl && platform.openExternal(detail.threadUrl)"
         @copy-id="copyId"
         @delete="removeThread"
@@ -614,7 +666,8 @@ onBeforeUnmount(() => {
       :default-project-id="addProjectId"
       :project-options="pickerOptions"
       :no-token="noToken"
-      :can-open-mcp="false"
+      :no-discord-token="noDiscordToken"
+      :accept-discord="hasDiscord"
       :add="addThread"
       @close="addOpen = false"
       @added="onAdded"

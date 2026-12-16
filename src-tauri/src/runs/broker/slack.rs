@@ -17,7 +17,7 @@
 use super::approver::ActionPrompt;
 use super::{audit, ApproverResolver, BrokerRequest, BrokerResponse};
 use crate::db::Db;
-use crate::slack_threads::{store, SlackThreadsState, MAX_REPLY_CHARS};
+use crate::slack_threads::{check_reply_supported, store, SlackThreadsState, MAX_REPLY_CHARS};
 use tauri::{AppHandle, Manager};
 
 pub const ADD: &str = "slack_add";
@@ -62,6 +62,9 @@ pub async fn process(
             Ok(s) => s,
             Err(e) => return deny(&e.to_string()),
         };
+        if let Err(e) = check_reply_supported(&summary) {
+            return deny(&e.to_string());
+        }
         let Some(approver) = resolver.resolve(req.run_id.as_deref()).await else {
             return deny("no live run to approve against");
         };
@@ -205,5 +208,33 @@ mod tests {
         // Approved, but no app state in tests: still fail-closed.
         let resp = process(&req(json), &db, &Live(true), None).await;
         assert_eq!(resp.reason.as_deref(), Some("Slack threads are unavailable"));
+    }
+
+    /// Asking the user about a reply that can't be sent panics here.
+    struct NeverAsk;
+    #[async_trait]
+    impl ApproverResolver for NeverAsk {
+        async fn resolve(&self, _run_id: Option<&str>) -> Option<Arc<dyn Approver>> {
+            panic!("the user must not be asked")
+        }
+        fn run_project(&self, _run_id: &str) -> Option<String> {
+            Some("p1".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn discord_reply_is_refused_before_asking() {
+        let db = db().await;
+        sqlx::query(
+            "INSERT INTO slack_threads (id, title, thread_url, fetch_status, created_at, updated_at)
+             VALUES ('t1', 'Deploy', 'https://discord.com/channels/100000000000000001/100000000000000002', 'ready', '', '')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let json = r#"{"project_id":"p1","run_id":"r1","tool":"slack_reply","argv":["t1"],"text":"hi"}"#;
+        let resp = process(&req(json), &db, &NeverAsk, None).await;
+        assert_eq!(resp.decision, "deny");
+        assert!(resp.reason.unwrap().starts_with("reply_unsupported:"));
     }
 }

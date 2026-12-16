@@ -8,6 +8,25 @@
 
 export type SlackFetchStatus = 'pending' | 'fetching' | 'translating' | 'ready' | 'error'
 
+/** The thread can offer "Translate this thread": messages without a translation, no job running, no error. */
+export function canTranslateThread(thread: { untranslatedCount?: number; fetchStatus: SlackFetchStatus }): boolean {
+  return (thread.untranslatedCount ?? 0) > 0 && !isBusy(thread.fetchStatus) && thread.fetchStatus !== 'error'
+}
+
+/**
+ * What the error banner's Retry runs. A failed translation is translated again:
+ * a refresh skips that step while auto-translation is off. `canTranslate` is
+ * false on a Host without `slack_accounts`, which only knows the refresh.
+ */
+export function retryJob(
+  thread: { fetchErrorCode: string | null; untranslatedCount?: number },
+  canTranslate: boolean,
+): 'translateThread' | 'refresh' {
+  return canTranslate && thread.fetchErrorCode === 'translate_failed' && (thread.untranslatedCount ?? 0) > 0
+    ? 'translateThread'
+    : 'refresh'
+}
+
 /** A job is queued or running for the thread. */
 export function isBusy(status: SlackFetchStatus): boolean {
   return status === 'pending' || status === 'fetching' || status === 'translating'

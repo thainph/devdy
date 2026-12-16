@@ -29,6 +29,7 @@ import {
 } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { hostErrorKey } from '@/lib/controllerHostErrors'
+import type { ThreadProvider } from '@/lib/providerOf'
 import { isRunning as runIsRunning } from '@/lib/remoteDashboard'
 import {
   focusOpenFromMessage,
@@ -247,7 +248,9 @@ export function createControllerSession(): ControllerSession {
     return errors.describe(reason)
   }
   /** A slack action's refusal. */
-  function describeSlackError(reason: string | null): string {
+  function describeSlackError(reason: string | null, provider?: ThreadProvider): string {
+    const discordKey = `controller.slack.discord.errors.${reason}`
+    if (reason && provider === 'discord' && te(discordKey)) return t(discordKey)
     if (reason && te(`controller.slack.errors.${reason}`)) return t(`controller.slack.errors.${reason}`)
     const key = hostErrorKey(reason)
     if (key) return t(key)

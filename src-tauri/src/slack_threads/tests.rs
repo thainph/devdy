@@ -14,37 +14,72 @@ use serde_json::{json, Value};
 use sqlx::sqlite::SqlitePoolOptions;
 use std::path::Path;
 
+mod accounts;
+mod auto_translate;
+
 // ---- shared helpers (also used by inbox_api::server tests) -----------------
 
-/// Fake token store: `server_id → token`, plus matching `mcp_servers` rows.
+/// Fake Keychain: account id → token, with matching `slack_accounts` rows.
 #[derive(Clone, Default)]
-pub struct Tokens(Arc<Mutex<HashMap<String, String>>>);
+pub struct Tokens(pub Arc<Mutex<FakeVault>>);
+
+#[derive(Default)]
+pub struct FakeVault {
+    pub slack: HashMap<String, String>,
+    /// MCP server id → token.
+    pub mcp: HashMap<String, String>,
+    /// MCP servers whose secrets can't be read.
+    pub mcp_locked: Vec<String>,
+    pub unreadable: bool,
+    pub unwritable: bool,
+    pub writes: usize,
+}
+
+impl TokenVault for Tokens {
+    fn tokens(&self) -> anyhow::Result<HashMap<String, String>> {
+        let v = self.0.lock().unwrap();
+        anyhow::ensure!(!v.unreadable, "private Keychain detail");
+        Ok(v.slack.clone())
+    }
+    /// Like the real one, a failed write still changed the memory.
+    fn change(&self, set: &[(String, String)], remove: &[String]) -> anyhow::Result<()> {
+        let mut v = self.0.lock().unwrap();
+        anyhow::ensure!(!v.unreadable, "private Keychain detail");
+        for id in remove {
+            v.slack.remove(id);
+        }
+        v.slack.extend(set.iter().cloned());
+        anyhow::ensure!(!v.unwritable, "private Keychain detail");
+        v.writes += 1;
+        Ok(())
+    }
+    fn mcp_token(&self, server_id: &str) -> anyhow::Result<Option<String>> {
+        let v = self.0.lock().unwrap();
+        anyhow::ensure!(!v.unreadable, "private Keychain detail");
+        anyhow::ensure!(!v.mcp_locked.iter().any(|l| l == server_id), "locked");
+        Ok(v.mcp.get(server_id).cloned())
+    }
+}
 
 impl Tokens {
-    pub fn lookup(&self) -> SecretLookup {
-        let map = self.0.clone();
-        Arc::new(move |id: &str| map.lock().unwrap().get(id).cloned())
+    pub fn lookup(&self) -> Arc<dyn TokenVault> {
+        Arc::new(self.clone())
     }
 
-    /// Register an MCP server `server_id` holding `token`.
-    pub async fn set(&self, db: &Db, server_id: &str, token: &str) {
+    /// Register an unverified account `id` holding `token`.
+    pub async fn set(&self, db: &Db, id: &str, token: &str) {
+        let n = self.0.lock().unwrap().slack.len();
         sqlx::query(
-            "INSERT OR IGNORE INTO mcp_servers (id, name, transport, env_keys, created_at) \
-             VALUES (?, ?, 'stdio', '[\"SLACK_MCP_XOXP_TOKEN\"]', ?)",
+            "INSERT OR IGNORE INTO slack_accounts (id, team_name, created_at) VALUES (?, ?, ?)",
         )
-        .bind(server_id)
-        .bind(server_id)
-        .bind(format!(
-            "2026-01-01T00:00:0{}Z",
-            self.0.lock().unwrap().len()
-        ))
+        .bind(id)
+        .bind(id)
+        .bind(format!("2026-01-01T00:00:0{n}Z"))
         .execute(db)
         .await
         .unwrap();
-        self.0
-            .lock()
-            .unwrap()
-            .insert(server_id.to_string(), token.to_string());
+        let mut v = self.0.lock().unwrap();
+        v.slack.insert(id.to_string(), token.to_string());
     }
 }
 
@@ -70,7 +105,7 @@ impl SlackEvents for RecEvents {
     fn api_thread_received(&self, id: &str) {
         self.received.lock().unwrap().push(id.to_string());
     }
-    fn api_job_finished(&self, id: &str, _title: &str, ready: bool) {
+    fn api_job_finished(&self, id: &str, _title: &str, ready: bool, _provider: Provider) {
         self.finished.lock().unwrap().push((id.to_string(), ready));
     }
 }
@@ -144,6 +179,10 @@ struct MockData {
     posted: Vec<Value>,
     /// `chat.postMessage` answer override (e.g. a missing scope)
     post_error: Option<Value>,
+    /// tokens whose `auth.test` answers HTTP 503
+    auth_down: Vec<String>,
+    /// (token, started, release): `auth.test` waits before answering
+    auth_hold: Option<(String, Arc<Notify>, Arc<Notify>)>,
 }
 
 #[derive(Clone, Default)]
@@ -212,7 +251,20 @@ async fn api(
     };
     match method.as_str() {
         "auth.test" => {
-            let body = Json(json!({ "ok": true, "team_id": team_id, "team": team, "url": url, "user_id": format!("U-{team_id}") }));
+            let hold = mock.with(|d| d.auth_hold.clone().filter(|(t, ..)| *t == token));
+            if let Some((_, started, release)) = hold {
+                mock.with(|d| d.auth_hold = None);
+                started.notify_one();
+                release.notified().await;
+            }
+            if mock.with(|d| d.auth_down.contains(&token)) {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            let mut body = json!({ "ok": true, "team_id": team_id, "team": team, "url": url, "user_id": format!("U-{team_id}"), "user": "alice" });
+            if token.starts_with("xoxb-") {
+                body["bot_id"] = json!("B1");
+            }
+            let body = Json(body);
             match mock.with(|d| d.scopes.clone()) {
                 Some(s) => ([("x-oauth-scopes", s)], body).into_response(),
                 None => body.into_response(),
@@ -910,7 +962,7 @@ async fn no_token_add_goes_straight_to_error() {
     assert_eq!((r.status, r.fetch_status.as_str()), ("created", "error"));
     assert_eq!(r.error_code.as_deref(), Some("no_token"));
     assert!(st.pop().is_none(), "nothing queued without a token");
-    let status = token::token_status(&db, &tokens.lookup()).await.unwrap();
+    let status = st.ctx().token_status().await.unwrap();
     assert_eq!(status.state, "none");
     // DM / bad link / unknown project never create a row.
     for (url, pid, code) in [
@@ -929,15 +981,12 @@ async fn no_token_add_goes_straight_to_error() {
     // Tokens that don't look like Slack tokens are ignored; xoxb counts.
     tokens.set(&db, "a", "not-a-token").await;
     assert_eq!(
-        token::token_status(&db, &tokens.lookup())
-            .await
-            .unwrap()
-            .state,
+        st.ctx().token_status().await.unwrap().state,
         "none"
     );
     tokens.set(&db, "b", "xoxb-1").await;
     tokens.set(&db, "c", "xoxp-2").await;
-    let s = token::token_status(&db, &tokens.lookup()).await.unwrap();
+    let s = st.ctx().token_status().await.unwrap();
     assert_eq!(s.state, "multiple");
     assert_eq!(s.sources.len(), 2);
     assert!(!serde_json::to_string(&s).unwrap().contains("xox"));
@@ -1142,7 +1191,7 @@ async fn delete_removes_rows_and_dir_but_keeps_avatars() {
         .contains(&(id.clone(), "deleted".into())));
     // A job for a deleted row stops without re-creating the dir.
     assert_eq!(
-        job::run_job(env.state.ctx(), &id).await,
+        job::run_job(env.state.ctx(), &id, Default::default()).await,
         job::JobEnd::Deleted
     );
     assert!(!dir.exists());
@@ -1343,7 +1392,7 @@ async fn delete_during_download_leaves_no_files() {
     let id = env.add(LINK).await;
     let (pid, api) = env.state.pop().unwrap();
     let st = env.state.clone();
-    let job = tokio::spawn(async move { job::run_job(st.ctx(), &pid).await });
+    let job = tokio::spawn(async move { job::run_job(st.ctx(), &pid, Default::default()).await });
     // Wait until both downloads are streaming, then delete the thread.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while env.mock.requests("/files/").len() < 2 {
@@ -1376,8 +1425,8 @@ async fn equal_timestamp_duplicates_keep_one_row() {
     let ctx = env.state.ctx().clone();
     let ctx2 = ctx.clone();
     let (ra, rb) = tokio::join!(
-        async move { job::run_job(&ctx, "a-row").await },
-        async move { job::run_job(&ctx2, "b-row").await },
+        async move { job::run_job(&ctx, "a-row", Default::default()).await },
+        async move { job::run_job(&ctx2, "b-row", Default::default()).await },
     );
     let all = store::list(&env.db, None, None).await.unwrap();
     assert_eq!(all.len(), 1, "{ra:?} {rb:?}");
@@ -2106,7 +2155,9 @@ async fn merged_thread_hands_its_links_over() {
     run_links::link(&db, &b, "r2", "created_from_thread")
         .await
         .unwrap();
-    run_links::move_links(&db, &a, &b).await.unwrap();
+    run_links::move_links(&mut db.acquire().await.unwrap(), &a, &b)
+        .await
+        .unwrap();
     let links = run_links::runs_of_thread(&db, &b).await.unwrap();
     let got: Vec<(&str, &str)> = links
         .iter()
