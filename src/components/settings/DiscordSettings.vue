@@ -131,7 +131,8 @@ async function remove() {
     confirmLabel: t('discord.settings.deleteConfirm'),
     variant: 'destructive',
   })
-  if (!ok) {
+  // Left the screen with the confirmation still open: the answer no longer counts.
+  if (!ok || guard.isDisposed()) {
     pending.value = null
     return
   }

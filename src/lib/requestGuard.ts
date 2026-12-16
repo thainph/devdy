@@ -7,6 +7,7 @@ export interface RequestGuard {
   cancel(): void
   /** Cancel, and keep every later request stale too. */
   dispose(): void
+  isDisposed(): boolean
 }
 
 export function createRequestGuard(): RequestGuard {
@@ -23,5 +24,6 @@ export function createRequestGuard(): RequestGuard {
     dispose() {
       disposed = true
     },
+    isDisposed: () => disposed,
   }
 }
