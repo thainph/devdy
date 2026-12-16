@@ -28,6 +28,9 @@ const STORE_KEY: &str = "devdy_secret_store_v1";
 /// In-memory view of the consolidated store. Keyed by account id → PAT.
 #[derive(Default, Serialize, Deserialize, Clone)]
 struct SecretStore {
+    /// Discord credentials stay local; never part of backup/sync payloads.
+    #[serde(default)]
+    discord_bot_token: Option<String>,
     #[serde(default)]
     github: HashMap<String, String>,
     #[serde(default)]
@@ -898,6 +901,29 @@ pub fn has_aws_secret(account_id: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Persist the local Discord bot credential.
+pub fn set_discord_bot_token(token: &str) -> Result<()> {
+    update(|store| store.discord_bot_token = Some(token.to_owned()))
+}
+
+/// Read the local Discord credential. Never expose this through a command.
+pub fn get_discord_bot_token() -> Option<String> {
+    lock_loaded()
+        .ok()?
+        .as_ref()?
+        .discord_bot_token
+        .clone()
+        .filter(|t| !t.trim().is_empty())
+}
+
+pub fn has_discord_bot_token() -> bool {
+    get_discord_bot_token().is_some()
+}
+
+pub fn delete_discord_bot_token() -> Result<()> {
+    update(|store| store.discord_bot_token = None)
+}
+
 // ---- Remote Control (C1) secrets -------------------------------------------
 //
 // The Host↔relay `auth_token` (SEC-001) and each paired device's pairing `psk`
@@ -1322,6 +1348,20 @@ pub fn with_vault<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discord_token_is_local_and_old_stores_remain_compatible() {
+        let mut store: SecretStore = serde_json::from_str(r#"{"github":{"a":"pat"}}"#).unwrap();
+        assert!(store.discord_bot_token.is_none());
+        store.discord_bot_token = Some("discord-local-only".into());
+        let local = serde_json::to_string(&store).unwrap();
+        assert!(local.contains("discord-local-only"));
+        // Backup and device sync share SecretPayload, never SecretStore.
+        let exported: crate::commands::settings_backup::SecretPayload = serde_json::from_str(&local).unwrap();
+        let exported = serde_json::to_string(&exported).unwrap();
+        assert!(!exported.contains("discord-local-only"));
+        assert!(!exported.contains("discord_bot_token"));
+    }
 
     #[test]
     fn compare_and_swap_only_replaces_the_expected_value() {

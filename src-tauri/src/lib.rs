@@ -538,6 +538,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::discord::get_discord_bot_status,
+            commands::discord::set_discord_bot_token,
+            commands::discord::delete_discord_bot_token,
+            commands::discord::test_discord_bot,
             engines_status,
             engines_disk_usage,
             engines_gc,
