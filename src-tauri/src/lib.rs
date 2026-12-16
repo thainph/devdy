@@ -380,12 +380,14 @@ pub fn run() {
             app.manage(slack_state.clone());
             {
                 let slack_state = slack_state.clone();
-                tauri::async_runtime::spawn({
-                    let slack_state = slack_state.clone();
-                    async move { slack_state.start_worker() }
+                tauri::async_runtime::spawn(async move {
+                    // The Slack tokens must be in place before any job runs.
+                    slack_state.ctx().ensure_imported().await;
+                    slack_state.start_worker();
+                    // Re-queue threads a previous session left unfinished.
+                    slack_state.startup_recover().await;
+                    slack_state.ctx().verify_pending().await;
                 });
-                // Re-queue threads a previous session left unfinished.
-                tauri::async_runtime::spawn(async move { slack_state.startup_recover().await });
             }
             // "Pause notifications" (tray): load the persisted deadline before
             // anything can notify.

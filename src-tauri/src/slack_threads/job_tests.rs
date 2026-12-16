@@ -37,7 +37,7 @@ impl Env {
     }
 
     fn job(&self, id: &str) -> Job<'_> {
-        Job::new(self.state.ctx(), id)
+        Job::new(self.state.ctx(), id, JobMode::default())
     }
 
     async fn store(&self, id: &str, t: &FetchedThread) {

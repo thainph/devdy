@@ -246,7 +246,7 @@ export function slackThreadTools({ snippetAround }) {
   return {
     slack_threads_list: {
       description:
-        'List Slack and Discord threads saved in Devdy (fetched from Slack or Discord by link and translated to Vietnamese by the app). Defaults to the current project; pass scope="all" for every project. Each line: id, title, #channel, workspace, fetch status (pending|fetching|translating|ready|error), reply count, last reply time, plus error code / legacy marker / linked session (run) ids when relevant, and at the end the source ("Slack thread" or "Discord thread").',
+        'List Slack and Discord threads saved in Devdy (fetched from Slack or Discord by link and, when auto-translate is on, translated to Vietnamese by the app). Defaults to the current project; pass scope="all" for every project. Each line: id, title, #channel, workspace, fetch status (pending|fetching|translating|ready|error), reply count, last reply time, plus error code / legacy marker / linked session (run) ids when relevant, and at the end the source ("Slack thread" or "Discord thread").',
       inputSchema: {
         type: 'object',
         properties: {
@@ -413,7 +413,7 @@ export function slackThreadTools({ snippetAround }) {
         properties: {
           url: { type: 'string', description: 'Slack or Discord thread link' },
           scope: { type: 'string', enum: ['project', 'global'] },
-          wait_translation: { type: 'boolean', description: 'Also wait for the Vietnamese translation (up to 5 min)' },
+          wait_translation: { type: 'boolean', description: 'Also wait for the Vietnamese translation, if auto-translate is on (up to 5 min)' },
         },
         required: ['url'],
       },
@@ -433,7 +433,7 @@ export function slackThreadTools({ snippetAround }) {
         type: 'object',
         properties: {
           id: { type: 'string' },
-          wait_translation: { type: 'boolean', description: 'Also wait for the Vietnamese translation (up to 5 min)' },
+          wait_translation: { type: 'boolean', description: 'Also wait for the Vietnamese translation, if auto-translate is on (up to 5 min)' },
         },
         required: ['id'],
       },

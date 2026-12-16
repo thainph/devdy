@@ -103,6 +103,7 @@ pub fn to_wire_summary(s: &SlackThreadSummary) -> SlackThreadSummaryWire {
         warnings: s.warnings.clone(),
         legacy: s.legacy,
         linked_run_count: s.linked_run_count,
+        untranslated_count: s.untranslated_count,
     }
 }
 
@@ -333,6 +334,7 @@ pub async fn handle(ctx: &std::sync::Arc<HandlerCtx>, cmd: &CmdPayload) {
         }
         "slack_thread_refresh" => finish(ctx, cmd, refresh_thread(ctx, cmd).await).await,
         "slack_thread_retranslate" => finish(ctx, cmd, retranslate(ctx, cmd).await).await,
+        "slack_translate_thread" => finish(ctx, cmd, translate_thread(ctx, cmd).await).await,
         "slack_thread_rename" => finish(ctx, cmd, rename(ctx, cmd).await).await,
         "slack_thread_set_project" => finish(ctx, cmd, set_project(ctx, cmd).await).await,
         "slack_thread_add" => {
@@ -501,6 +503,13 @@ async fn retranslate(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
     Ok(None)
 }
 
+/// Translate a thread's untranslated messages without fetching it again.
+async fn translate_thread(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
+    let id = item_id(cmd)?;
+    slack_state(ctx)?.translate(id).await.map_err(failed_coded)?;
+    Ok(None)
+}
+
 /// Rename a thread in Devdy only (Slack is untouched).
 async fn rename(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
     let id = item_id(cmd)?;
@@ -639,11 +648,9 @@ async fn customer_mark(ctx: &HandlerCtx, cmd: &CmdPayload, mark: bool) -> SlackR
 }
 
 /// Whether a Slack token and a Discord bot token are set up (the "+ New" dialog's warning). Only the
-/// state crosses the wire — never the token or which MCP server holds it.
+/// state crosses the wire — never the token or which workspaces have one.
 async fn token_status(state: &SlackThreadsState) -> Result<StreamPayload, Failure> {
-    let status = crate::slack_threads::token::token_status(&state.ctx().db, &state.ctx().lookup)
-        .await
-        .map_err(failed)?;
+    let status = state.ctx().token_status().await.map_err(failed_coded)?;
     let discord_token = matches!(state.ctx().discord.token().await, Ok(Some(_)));
     Ok(StreamPayload::SlackTokenStatus { state: status.state.to_string(), discord_token: Some(discord_token) })
 }
@@ -1368,6 +1375,16 @@ mod tests {
     }
 
     #[test]
+    fn untranslated_count_is_on_the_wire_only_when_there_is_something() {
+        use crate::remote::protocol::{FEATURE_SLACK_ACCOUNTS, HOST_FEATURES};
+        assert!(HOST_FEATURES.contains(&FEATURE_SLACK_ACCOUNTS));
+        let mut s = summary();
+        assert!(serde_json::to_value(to_wire_summary(&s)).unwrap().get("untranslated_count").is_none());
+        s.untranslated_count = 3;
+        assert_eq!(serde_json::to_value(to_wire_summary(&s)).unwrap()["untranslated_count"], 3);
+    }
+
+    #[test]
     fn new_payload_shapes() {
         let v = serde_json::to_value(StreamPayload::SlackReplyTranslation {
             client_msg_id: "m1".into(),
@@ -1386,7 +1403,7 @@ mod tests {
 
     #[test]
     fn new_actions_are_allowed_slack_gated_and_on_the_command_budget() {
-        for a in ["slack_thread_rename", "slack_thread_set_project", "slack_thread_retranslate", "slack_thread_add", "slack_thread_start_session"] {
+        for a in ["slack_thread_rename", "slack_thread_set_project", "slack_thread_retranslate", "slack_translate_thread", "slack_thread_add", "slack_thread_start_session"] {
             assert!(is_allowed_action(a), "{a}");
             assert!(!slack_action_permitted(a, false), "{a} needs the flag");
             assert!(slack_action_permitted(a, true), "{a}");

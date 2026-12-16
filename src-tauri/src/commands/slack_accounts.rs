@@ -6,50 +6,64 @@ use crate::slack_threads::accounts::SlackAccount;
 use crate::slack_threads::SlackThreadsState;
 use tauri::State;
 
-const TODO: &str = "slack_error: not available yet";
+type CmdResult<T> = Result<T, String>;
 
 #[tauri::command]
 pub async fn list_slack_accounts(
-    _state: State<'_, SlackThreadsState>,
-) -> Result<Vec<SlackAccount>, String> {
-    Err(TODO.into())
+    state: State<'_, SlackThreadsState>,
+) -> CmdResult<Vec<SlackAccount>> {
+    Ok(state.ctx().list_accounts().await?)
 }
 
 /// Verify `token` and save it; a workspace already there gets the new token.
 #[tauri::command]
 pub async fn add_slack_account(
-    _state: State<'_, SlackThreadsState>,
+    state: State<'_, SlackThreadsState>,
     token: String,
-) -> Result<SlackAccount, String> {
-    drop(token);
-    Err(TODO.into())
+) -> CmdResult<SlackAccount> {
+    Ok(state.ctx().add_account(&token).await?)
 }
 
+/// Check an account again. The answer may have another id: two accounts of one
+/// workspace are merged.
 #[tauri::command]
 pub async fn test_slack_account(
-    _state: State<'_, SlackThreadsState>,
+    state: State<'_, SlackThreadsState>,
     id: String,
-) -> Result<SlackAccount, String> {
-    drop(id);
-    Err(TODO.into())
+) -> CmdResult<SlackAccount> {
+    Ok(state.ctx().test_account(&id).await?)
 }
 
 #[tauri::command]
 pub async fn delete_slack_account(
-    _state: State<'_, SlackThreadsState>,
+    state: State<'_, SlackThreadsState>,
     id: String,
-) -> Result<(), String> {
-    drop(id);
-    Err(TODO.into())
+) -> CmdResult<()> {
+    Ok(state.ctx().delete_account(&id).await?)
 }
 
 /// Translate a thread's untranslated messages, whatever the auto-translate
 /// setting says.
 #[tauri::command]
 pub async fn translate_slack_thread(
-    _state: State<'_, SlackThreadsState>,
+    state: State<'_, SlackThreadsState>,
     id: String,
-) -> Result<(), String> {
-    drop(id);
-    Err(TODO.into())
+) -> CmdResult<()> {
+    let _sync = crate::sync_freeze::shared().await?;
+    Ok(state.translate(&id).await?)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn slack_accounts_are_desktop_only() {
+        for command in [
+            "list_slack_accounts",
+            "add_slack_account",
+            "test_slack_account",
+            "delete_slack_account",
+        ] {
+            assert!(!crate::remote::command::ALLOW_LIST.contains(&command));
+        }
+    }
 }

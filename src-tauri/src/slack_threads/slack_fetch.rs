@@ -7,7 +7,7 @@ use super::files::{parse_remote_file, Downloader};
 use super::job::{coded, Fail, Job, MergeRule, MAX_MESSAGES};
 use super::link::{canonical_url, ThreadLink};
 use super::store::SlackReaction;
-use super::{token, CodedError};
+use super::CodedError;
 use async_trait::async_trait;
 use serde_json::Value;
 use std::sync::Arc;
@@ -141,18 +141,7 @@ pub(super) async fn fetch(
     // 1. Token + auth.test.
     job.set_phase("auth");
     let ctx = job.ctx;
-    let found = token::sources(&ctx.db, &ctx.lookup).await?;
-    if found.is_empty() {
-        return Err(coded("no_token", "no Slack token configured"));
-    }
-    let (client, auth) = token::resolve(
-        &found,
-        &link.host,
-        &ctx.http,
-        &ctx.token_http,
-        &ctx.auth_cache,
-    )
-    .await?;
+    let (client, auth) = ctx.slack_client(&link.host).await?;
     job.save_identity(&auth.team_id, &auth.user_id).await;
     let source = SlackSource { client, auth };
 
