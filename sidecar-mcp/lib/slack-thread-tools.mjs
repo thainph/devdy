@@ -246,7 +246,7 @@ export function slackThreadTools({ snippetAround }) {
   return {
     slack_threads_list: {
       description:
-        'List Slack and Discord threads saved in Devdy (fetched from Slack or Discord by link and translated to Vietnamese by the app). Defaults to the current project; pass scope="all" for every project. Each line: id, source (Slack or Discord), title, #channel, workspace, fetch status (pending|fetching|translating|ready|error), reply count, last reply time, plus error code / legacy marker / linked session (run) ids when relevant.',
+        'List Slack and Discord threads saved in Devdy (fetched from Slack or Discord by link and translated to Vietnamese by the app). Defaults to the current project; pass scope="all" for every project. Each line: id, title, #channel, workspace, fetch status (pending|fetching|translating|ready|error), reply count, last reply time, plus error code / legacy marker / linked session (run) ids when relevant, and at the end the source ("Slack thread" or "Discord thread").',
       inputSchema: {
         type: 'object',
         properties: {
