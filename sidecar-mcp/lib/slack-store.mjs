@@ -206,14 +206,14 @@ export function deleteThreads({ ids } = {}) {
       /* best effort — the rows are already gone */
     }
   }
-  return { deleted: deleted.length, requested: list.length, dirs_removed: dirsRemoved };
+  return { deleted: deleted.length, deleted_ids: deleted, requested: list.length, dirs_removed: dirsRemoved };
 }
 
 /** Fetch state of one thread (polled while the app fetches it), or null. */
 export function threadStatus(id) {
   return (
     db()
-      .prepare('SELECT id, title, fetch_status, fetch_error_code, fetch_error, fetched_at, reply_count FROM slack_threads WHERE id = ?')
+      .prepare('SELECT id, title, thread_url, fetch_status, fetch_error_code, fetch_error, fetched_at, reply_count FROM slack_threads WHERE id = ?')
       .get(String(id ?? '')) ?? null
   );
 }
