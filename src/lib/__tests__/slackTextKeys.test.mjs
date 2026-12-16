@@ -27,6 +27,18 @@ for (const l of ['en', 'vi']) {
   })
 }
 
+test('on the web only the Discord token codes point to the desktop app', () => {
+  for (const l of ['en', 'vi']) {
+    const has = hasIn(locale(l))
+    for (const code of DISCORD_CODES) {
+      const ns = ['no_token', 'invalid_auth'].includes(code) ? 'discordErrorsRemote' : 'discordErrors'
+      assert.equal(errorKey(code, 'discord', has, true), `slackThread.${ns}.${code}`)
+    }
+    assert.equal(errorKey('no_token', 'slack', has, true), 'slackThread.errors.no_token')
+    assert.ok(has('slackThread.add.noDiscordTokenRemote'))
+  }
+})
+
 test('shared codes fall back to the common wording, unknown ones to null', () => {
   const has = hasIn(locale('en'))
   assert.equal(errorKey('translate_failed', 'discord', has), 'slackThread.errors.translate_failed')

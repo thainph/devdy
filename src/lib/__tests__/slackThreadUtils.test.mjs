@@ -249,3 +249,10 @@ test('checkDiscordLink: an empty path segment is invalid, one trailing slash is 
     assert.equal(checkDiscordLink(`https://discord.com${path}`), 'invalid_link', path)
   }
 })
+
+test('checkDiscordLink: an id with a leading zero is invalid', () => {
+  const id = '123456789012345'
+  for (const path of [`/012345678901234/${id}`, `/${id}/00000${id}`, `/${id}/${id}/000000000000000`]) {
+    assert.equal(checkDiscordLink(`https://discord.com/channels${path}`), 'invalid_link', path)
+  }
+})

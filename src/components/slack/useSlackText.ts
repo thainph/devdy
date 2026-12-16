@@ -3,6 +3,7 @@
 // Linked-session labels are composables/useSessionText.
 import { useI18n } from 'vue-i18n'
 import { errorKey, phaseKey, warningKey } from '@/lib/slackTextKeys'
+import { usePlatform } from '@/lib/platform'
 import { providerOf, type ThreadProvider } from '@/lib/providerOf'
 import type {
   SlackFetchStatus,
@@ -12,11 +13,12 @@ import type {
 
 export function useSlackText() {
   const { t, te } = useI18n()
+  const { isRemote } = usePlatform()
 
   /** Human text for an error code; unknown codes fall back to the raw detail. */
   function errorText(code: string | null, detail?: string | null, provider: ThreadProvider = 'slack'): string {
     const d = detail ?? ''
-    const key = errorKey(code, provider, te)
+    const key = errorKey(code, provider, te, isRemote)
     if (key) return t(key, { detail: d || code || '' })
     return t('slackThread.errors.unknown', { detail: d || code || '?' })
   }

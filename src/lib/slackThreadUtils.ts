@@ -200,9 +200,9 @@ function isDiscordHost(host: string): boolean {
   return DISCORD_HOSTS.has(host.toLowerCase())
 }
 
-/** id is 15–20 decimal digits fitting a u64 (< 2^64 ≈ 1.84×10^19 → 20 digits max). */
+/** 15–20 ASCII digits that fit in a u64, without a leading zero (one id, one spelling); as in the backend. */
 function isSnowflake(s: string): boolean {
-  return /^\d{15,20}$/.test(s) && BigInt(s) < 18446744073709551616n
+  return /^[1-9]\d{14,19}$/.test(s) && BigInt(s) < 18446744073709551616n
 }
 
 /**

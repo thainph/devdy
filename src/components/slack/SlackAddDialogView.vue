@@ -16,6 +16,7 @@ import { checkAddLink, missingTokenProvider } from '@/lib/slackThreadUtils'
 import { errorCode } from '@/lib/slackTypes'
 import type { AddSlackThreadResult } from '@/stores/slackThreads'
 import type { ProjectOption } from '@/lib/projectOptions'
+import { usePlatform } from '@/lib/platform'
 import { useSlackText } from './useSlackText'
 
 const props = withDefaults(
@@ -50,6 +51,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const { errorText } = useSlackText()
+const { isRemote } = usePlatform()
 
 const url = ref('')
 const projectId = ref<string | null>(null)
@@ -149,7 +151,7 @@ function onKeydown(e: KeyboardEvent) {
 
       <Banner v-if="missingToken === 'discord'" tone="warning" class="text-xs">
         <div class="space-y-1.5">
-          <p>{{ t('slackThread.add.noDiscordToken') }}</p>
+          <p>{{ t(isRemote ? 'slackThread.add.noDiscordTokenRemote' : 'slackThread.add.noDiscordToken') }}</p>
           <Button v-if="canOpenDiscordSettings" variant="outline" size="xs" @click="emit('openDiscordSettings')">
             <MessageSquare class="h-3 w-3" :stroke-width="1.75" />
             {{ t('slackThread.banner.openDiscordSettings') }}
