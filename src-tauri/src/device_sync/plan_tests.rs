@@ -956,6 +956,35 @@ async fn p2_undo_leaves_a_slack_thread_fetched_after_the_sync() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A Discord thread reaches the other device unchanged: same link, messages
+/// and translations.
+#[tokio::test]
+async fn discord_thread_survives_a_sync_round_trip() {
+    use crate::commands::settings_backup::collect_slack;
+    let (from, to) = (test_db().await, test_db().await);
+    let dir = temp_dir();
+    let url = "https://discord.com/channels/1258291200004194305/1258295394304000000";
+    exec(&from, &[
+        &format!("INSERT INTO slack_threads (id, title, position, created_at, updated_at, team_id, channel_id, thread_ts, thread_url, fetch_status) \
+                  VALUES ('d1', 'Deploy', 0, 'c', 'u', '1258291200004194305', '1258295394304000000', '1720070401.000000', '{url}', 'ready')"),
+        "INSERT INTO slack_messages (thread_id, ts, seq, user_id, text_raw, text_vi, src_hash, translate_status, reactions, file_ids) \
+         VALUES ('d1', '1720070401.000000', 0, 'U200000000000000003', 'hello', 'xin chào', 'h', 'done', '[]', '[]')",
+    ]).await;
+    let sent = serde_json::to_value(&collect_slack(&from, None).await.unwrap().0).unwrap();
+    let cats = cats_of(&["slackThreads"]);
+    let p = || payload(cats.clone(), json!({ "slack_threads": sent.clone() }));
+    let report = sync(&to, &dir, p(), &cats, Side::A).await;
+    assert_eq!(counts(&report, "slackThreads").created, 1);
+    let got = serde_json::to_value(&collect_slack(&to, None).await.unwrap().0).unwrap();
+    assert_eq!(got[0]["thread_url"], url);
+    assert_eq!(got[0]["messages"], sent[0]["messages"]);
+    assert_eq!(got[0]["messages"][0]["text_vi"], "xin chào");
+    // Sending it again changes nothing.
+    sync(&to, &dir, p(), &cats, Side::A).await;
+    assert_eq!(count(&to, "SELECT COUNT(*) FROM slack_threads").await, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---- Review round 3 ----
 
 /// Spawn a local write on the test thread (runs while the sync awaits); its handle is kept.
