@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // One connected Slack workspace (desktop and web Settings): its name, host and
-// user, what its token lacks, how the last test went (`tested` = it worked). Actions come through the slot (none on the web).
+// user, what its token lacks, how the last test went (`tested` = it worked).
+// Actions come through the slot (none on the web).
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Banner } from '@/components/ui'

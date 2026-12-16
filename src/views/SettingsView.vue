@@ -3079,12 +3079,12 @@ watch(() => settings.value.language, (v) => {
         </div>
 
         <!-- Slack workspaces, auto-translation and customers. Mounted only while shown. -->
-        <div v-if="!loading && activeSection === 'slack'" class="max-w-2xl">
+        <div v-if="!loading && activeSection === 'slack'" class="max-w-lg">
           <SlackSettings />
         </div>
 
         <!-- Discord bot token and settings. Mounted only while shown. -->
-        <div v-if="!loading && activeSection === 'discord'" class="max-w-2xl">
+        <div v-if="!loading && activeSection === 'discord'" class="max-w-lg">
           <DiscordSettings />
         </div>
       </div>

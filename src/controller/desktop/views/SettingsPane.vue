@@ -211,17 +211,17 @@ const LAYOUT_OPTIONS: { value: LayoutChoice; labelKey: string; descKey: string }
           <WebDesktopOnlyCard v-else :icon="Inbox" title-key="settings.inboxApi.title" />
         </div>
 
-        <div v-else-if="section === 'slackCustomers'" class="max-w-2xl">
+        <div v-else-if="section === 'slackCustomers'" class="max-w-lg">
           <WebSlackCustomersSection v-if="hasMirror" :source="mirror" />
           <WebDesktopOnlyCard v-else :icon="UserCheck" title-key="settings.slackCustomers.title" />
         </div>
 
-        <div v-else-if="section === 'slack'" class="max-w-2xl">
+        <div v-else-if="section === 'slack'" class="max-w-lg">
           <WebSlackSection v-if="hasMirror" :source="mirror" :app="hasApp ? app : null" />
           <WebDesktopOnlyCard v-else :icon="Slack" title-key="slack.settings.title" />
         </div>
 
-        <div v-else-if="section === 'discord'" class="max-w-2xl">
+        <div v-else-if="section === 'discord'" class="max-w-lg">
           <WebDiscordSection :app="hasApp ? app : null" />
         </div>
 
