@@ -9,8 +9,13 @@ function pick(discordKey: string, slackKey: string, provider: ThreadProvider, ha
   return order.find(has) ?? null
 }
 
-/** null = no wording for the code (show the raw detail). */
-export function errorKey(code: string | null, provider: ThreadProvider, has: HasKey): string | null {
+/**
+ * null = no wording for the code (show the raw detail). `remote` (the web client):
+ * a Discord token can only be entered in the desktop app, so its codes say so.
+ */
+export function errorKey(code: string | null, provider: ThreadProvider, has: HasKey, remote = false): string | null {
+  const remoteKey = `slackThread.discordErrorsRemote.${code}`
+  if (remote && code && provider === 'discord' && has(remoteKey)) return remoteKey
   return code ? pick(`slackThread.discordErrors.${code}`, `slackThread.errors.${code}`, provider, has) : null
 }
 

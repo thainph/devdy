@@ -149,7 +149,8 @@
     "urlHintAny": "In Slack: right-click a message → Copy link. In Discord: right-click a thread or message → Copy link.",
     "urlHintDiscord": "In Discord: right-click a thread or message → Copy link.",
     "invalidLinkAny": "Invalid link. Expected https://<workspace>.slack.com/archives/<channel>/p<16 digits> or https://discord.com/channels/<server>/<thread>.",
-    "noDiscordToken": "No Discord bot token. Enter it in the Devdy desktop app, Settings → Discord. You can still add the thread, but its content cannot be fetched yet.",
+    "noDiscordToken": "No Discord bot token. You can still add the thread, but its content cannot be fetched yet.",
+    "noDiscordTokenRemote": "No Discord bot token. Enter it in the Devdy desktop app, Settings → Discord. You can still add the thread, but its content cannot be fetched yet.",
     "addedDiscord": "Thread added, fetching from Discord…"
   },
   "legacy": {
@@ -206,8 +207,8 @@
   "discordErrors": {
     "invalid_link": "Invalid link. Expected https://discord.com/channels/<server>/<thread>.",
     "dm_unsupported": "Discord direct messages are not supported — a bot cannot read them.",
-    "no_token": "No Discord bot token. Enter it in the Devdy desktop app, Settings → Discord.",
-    "invalid_auth": "The Discord bot token is invalid or was reset. Enter a new one in the Devdy desktop app, Settings → Discord.",
+    "no_token": "No Discord bot token. Add it in Settings → Discord.",
+    "invalid_auth": "The Discord bot token is invalid or was reset. Enter a new one in Settings → Discord.",
     "missing_access": "The bot cannot access this channel or thread. Add the bot to the server and give it View Channel; for a private thread, also add it to the thread.",
     "missing_history": "The bot lacks the Read Message History permission in this channel. Grant it in the Discord server or channel settings, then refresh.",
     "content_intent_off": "Message Content Intent is off, so Discord hides the message text. Turn it on in the Discord Developer Portal → your app → Bot → Privileged Gateway Intents, save, then refresh the thread.",
@@ -222,5 +223,9 @@
     "post_missing_permission": "The bot lacks the Send Messages in Threads permission. Grant it in the Discord server or channel settings.",
     "thread_locked": "This Discord thread is locked, so the reply cannot be posted.",
     "superseded": "A newer change to the Discord token replaced this one. Check the current token and try again if needed."
+  },
+  "discordErrorsRemote": {
+    "no_token": "No Discord bot token. Enter it in the Devdy desktop app, Settings → Discord.",
+    "invalid_auth": "The Discord bot token is invalid or was reset. Enter a new one in the Devdy desktop app, Settings → Discord."
   }
 }
