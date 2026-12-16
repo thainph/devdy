@@ -63,6 +63,17 @@ test('settings: Slack lists the workspaces read-only, with the customers below',
   await expect(page.locator('[data-settings-card="slackCustomers"]')).toBeVisible()
 })
 
+test('settings: no workspace yet (the Host leaves the list out) says so', async ({ page }) => {
+  await openSection(page, 'slack')
+  const card = page.locator('[data-settings-card="slack"]')
+  await expect(card).toContainText('Acme')
+  await page.evaluate(() => {
+    ;(window as unknown as { __controllerFake: Fake }).__controllerFake.emit({ kind: 'settings_snapshot' })
+  })
+  await expect(card).toContainText('No workspace connected yet.')
+  await expect(card).not.toContainText('Acme')
+})
+
 test('settings: the two auto-translate switches are saved under their own keys', async ({ page }) => {
   await openSection(page, 'slack')
   const slack = page.locator('[data-settings-card="slack"]').getByRole('switch')

@@ -114,7 +114,7 @@ async function test(id: string) {
     { kind: 'test', id },
     () => invoke<SlackAccount>('test_slack_account', { id }),
     (a) => {
-      accounts.value = upsertSlackAccount(accounts.value ?? [], a)
+      accounts.value = upsertSlackAccount(accounts.value ?? [], a, id)
       toast.success(t('slack.settings.testOk', { name: nameOf(a) }))
     },
     (message) => (rowErrors.value = { ...rowErrors.value, [id]: message }),

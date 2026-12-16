@@ -405,7 +405,7 @@ export interface SettingsSnapshotKind {
   codex_model: string
   inbox: SettingsInboxSummary
   slack_customers: SettingsCountSummary
-  /** Connected Slack workspaces, no tokens (host feature `slack_accounts`); null = not said. */
+  /** Connected Slack workspaces, no tokens (host feature `slack_accounts`); null = none, or an older Host. */
   slack_accounts: SlackAccount[] | null
 }
 
@@ -1333,7 +1333,7 @@ export interface SlackThreadSummaryInfo {
   legacy: boolean
   /** Linked sessions whose run still exists. */
   linked_run_count: number
-  /** Messages without a translation (host feature `slack_accounts`); absent = not said. */
+  /** Messages without a translation (host feature `slack_accounts`); absent = none, or an older Host. */
   untranslated_count?: number
   /** Host feature `discord_threads`; absent or unknown = read off `thread_url`, else Slack. */
   provider: ThreadProvider

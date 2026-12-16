@@ -18,7 +18,8 @@ import WebSlackCustomersSection from './WebSlackCustomersSection.vue'
 const props = defineProps<{ source: SettingsSnapshotSource; app: AppSettingsSource | null }>()
 
 const { t } = useI18n()
-const accounts = computed(() => props.source.snapshot.value?.slack_accounts ?? null)
+// The Host leaves the field out when there is none; null = snapshot not here yet.
+const accounts = computed(() => props.source.snapshot.value && (props.source.snapshot.value.slack_accounts ?? []))
 </script>
 
 <template>

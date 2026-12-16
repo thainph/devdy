@@ -20,11 +20,16 @@ export interface SlackAccount {
 export const SLACK_SCOPES =
   'channels:history groups:history channels:read groups:read users:read files:read chat:write'
 
-/** The list with `account` in it: replaced in place, or added last. */
-export function upsertSlackAccount(list: SlackAccount[], account: SlackAccount): SlackAccount[] {
-  return list.some((a) => a.id === account.id)
-    ? list.map((a) => (a.id === account.id ? account : a))
-    : [...list, account]
+/**
+ * The list with `account` in it: replaced in place, or added last. `testedId` is
+ * the row it answers for: testing may merge it into another workspace's row and
+ * return that one's id, and the tested row then goes away.
+ */
+export function upsertSlackAccount(list: SlackAccount[], account: SlackAccount, testedId = account.id): SlackAccount[] {
+  const rest = list.filter((a) => a.id === account.id || a.id !== testedId)
+  return rest.some((a) => a.id === account.id)
+    ? rest.map((a) => (a.id === account.id ? account : a))
+    : [...rest, account]
 }
 
 /** Settings key and default of each provider's auto-translation. */

@@ -29,6 +29,9 @@ test('upsert: the same workspace is replaced in place, a new one goes last', () 
   const list = [a, b]
   assert.deepEqual(upsertSlackAccount(list, { id: 'a', teamName: 'A2' }).map((x) => x.teamName), ['A2', 'B'])
   assert.deepEqual(upsertSlackAccount(list, { id: 'c', teamName: 'C' }).map((x) => x.id), ['a', 'b', 'c'])
+  // Tested `a`, merged into `b` (or under a new id): `a` goes away.
+  assert.deepEqual(upsertSlackAccount(list, { id: 'b', teamName: 'B2' }, 'a').map((x) => x.teamName), ['B2'])
+  assert.deepEqual(upsertSlackAccount(list, { id: 'c', teamName: 'C' }, 'a').map((x) => x.id), ['b', 'c'])
   assert.deepEqual(list, [a, b])
 })
 
