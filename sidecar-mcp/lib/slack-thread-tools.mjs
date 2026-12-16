@@ -246,7 +246,7 @@ export function slackThreadTools({ snippetAround }) {
   return {
     slack_threads_list: {
       description:
-        'List saved Slack and Discord threads in Devdy (fetched by the app and translated to Vietnamese). Defaults to the current project; pass scope="all" for every project. Each line includes provider/source, id, title, #channel, workspace, fetch status, reply count and last reply time.',
+        'List Slack and Discord threads saved in Devdy (fetched from Slack or Discord by link and translated to Vietnamese by the app). Defaults to the current project; pass scope="all" for every project. Each line: id, source (Slack or Discord), title, #channel, workspace, fetch status (pending|fetching|translating|ready|error), reply count, last reply time, plus error code / legacy marker / linked session (run) ids when relevant.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -262,7 +262,7 @@ export function slackThreadTools({ snippetAround }) {
     },
 
     slack_threads_read: {
-      description: `Read one saved Slack or Discord thread by id as a transcript, including source/provider and metadata. Text is Vietnamese by default (untranslated messages fall back to the original, marked [untranslated]); original="both" adds original text and original="only" shows only the original. Long transcripts are sliced with max_chars + offset.`,
+      description: `Read one Slack or Discord thread by id as a transcript: source (Slack or Discord), metadata (workspace, channel, thread_url, fetch_status, fetched_at, project, linked session (run) ids, warnings, error), then every message as "### <name> · <UTC time> · ts=<ts>" followed by its text. Text is Vietnamese by default (untranslated messages fall back to the original, marked [untranslated]); original="both" adds a "> Original:" block per message, original="only" shows only the original. Mentions are resolved to @Name, links become [label](url), code is kept verbatim. Files are listed under their message with ABSOLUTE paths (open them with your own file reader) or "not downloaded (<status>): <permalink>". Legacy threads not yet re-fetched return the old markdown snapshot and files. Long transcripts are sliced: max_chars (default ${READ_MAX_DEFAULT}) + offset; a "Continue with offset=N" hint is printed when truncated.`,
       inputSchema: {
         type: 'object',
         properties: {
@@ -335,7 +335,7 @@ export function slackThreadTools({ snippetAround }) {
 
     slack_threads_search: {
       description:
-        'Search saved Slack and Discord threads by case-insensitive substring across title, channel and message text (Vietnamese translation and original). Defaults to the current project; pass scope="all" for every project. Returns provider/source and up to 3 matching messages.',
+        'Search Slack and Discord threads by case-insensitive substring across title, channel, message text (Vietnamese translation AND original) and old legacy snapshots. Defaults to the current project; pass scope="all" for every project. Returns each matching thread plus up to 3 matching messages with a snippet.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -369,7 +369,7 @@ export function slackThreadTools({ snippetAround }) {
 
     slack_threads_rename: {
       description:
-        'Rename a saved Slack or Discord thread (1–200 chars, trimmed). The name is marked custom and kept on refresh or re-import.',
+        'Rename a Slack or Discord thread (1–200 chars, trimmed). The name is marked custom, so it is kept when the app refreshes or re-imports the thread from Slack or Discord.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -386,7 +386,7 @@ export function slackThreadTools({ snippetAround }) {
 
     slack_threads_delete: {
       description:
-        'Delete one or more saved Slack or Discord threads by id (permanent), including messages, file records and downloaded files. Pass a single id or a list.',
+        'Delete one or more Slack or Discord threads by id (permanent): removes the thread, its messages and file records in one transaction, then its downloaded files folder. Pass a single id or a list.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -407,7 +407,7 @@ export function slackThreadTools({ snippetAround }) {
 
     slack_threads_add: {
       description:
-        'Add a Slack thread by https://<workspace>.slack.com/archives/<channel>/p<ts> or a Discord thread by https://discord.com/channels/<server>/<thread>[/<message>]. Discord threads are fetched by the bot configured by the user in Settings. All slack_threads_* tools work with saved Slack and Discord threads. The app translates fetched messages to Vietnamese; linked to the current project unless scope="global". Adding an existing link re-imports it.',
+        'Add a Slack or Discord thread to Devdy by its link (https://<workspace>.slack.com/archives/<channel>/p<ts>, a reply link works too; Discord: https://discord.com/channels/<server>/<thread>[/<message>]). Slack uses the user\'s Slack token; Discord uses the bot the user configured in Settings. The app fetches it and translates it to Vietnamese; this waits until the messages are fetched (translation may still be running) and returns the thread id for slack_threads_read. Linked to the current project unless scope="global". Adding a link that is already saved re-imports it. All slack_threads_* tools also work with saved Discord threads.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -447,7 +447,7 @@ export function slackThreadTools({ snippetAround }) {
 
     slack_threads_reply: {
       description:
-        'Post a reply in a saved Slack thread, AS THE USER (with their Slack token). Replies are currently supported only for Slack. The user must confirm the exact text in Devdy before it is sent; if they decline, this fails — do not retry unless they ask. Write `text` in Slack mrkdwn (*bold*, _italic_, `code`, <https://url|label>) and in the language the thread uses. Max 8000 characters. The thread is refreshed afterwards.',
+        'Post a reply in a saved Slack thread, AS THE USER (with their Slack token). The user must confirm the exact text in Devdy before it is sent; if they decline, this fails — do not retry unless they ask. Write `text` in Slack mrkdwn (*bold*, _italic_, `code`, <https://url|label>) and in the language the thread uses (often the original, not Vietnamese — check slack_threads_read with original="only"). Max 8000 characters. The thread is refreshed afterwards. Discord thread replies are not supported yet.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -468,7 +468,7 @@ export function slackThreadTools({ snippetAround }) {
     },
 
     slack_threads_set_project: {
-      description: 'Link a saved Slack or Discord thread to the current project, or detach it with scope="global".',
+      description: 'Link a Slack or Discord thread to the current project, or detach it with scope="global".',
       inputSchema: {
         type: 'object',
         properties: {

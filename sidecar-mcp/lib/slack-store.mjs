@@ -206,7 +206,7 @@ export function deleteThreads({ ids } = {}) {
       /* best effort — the rows are already gone */
     }
   }
-  return { deleted: deleted.length, deleted_ids: deleted, requested: list.length, dirs_removed: dirsRemoved };
+  return { deleted: deleted.length, requested: list.length, dirs_removed: dirsRemoved };
 }
 
 /** Fetch state of one thread (polled while the app fetches it), or null. */
