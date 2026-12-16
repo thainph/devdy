@@ -4,7 +4,8 @@ use crate::{
     slack_threads::discord::api::{AppInfo, DiscordClient, DiscordError, DiscordHttp},
 };
 use serde::Serialize;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
+use tokio::sync::Mutex;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,8 +55,8 @@ const STORAGE_ERROR: &str = "discord_error: credential storage unavailable";
 #[derive(Default)]
 struct TokenOperations(Mutex<u64>);
 impl TokenOperations {
-    fn begin(&self) -> Result<u64, String> {
-        let mut generation = self.0.lock().map_err(|_| STORAGE_ERROR)?;
+    async fn begin(&self) -> Result<u64, String> {
+        let mut generation = self.0.lock().await;
         *generation = generation.checked_add(1).ok_or(STORAGE_ERROR)?;
         Ok(*generation)
     }
@@ -64,7 +65,8 @@ impl TokenOperations {
         generation: u64,
         write: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
-        let current = self.0.lock().map_err(|_| STORAGE_ERROR)?;
+        // Called only from spawn_blocking; Keychain may wait for user permission.
+        let current = self.0.blocking_lock();
         if *current != generation {
             return Err("superseded: a newer token operation replaced this request".into());
         }
@@ -90,7 +92,7 @@ async fn validate_and_save(
     token: String,
     save: impl FnOnce(String) -> Result<(), String> + Send + 'static,
 ) -> Result<DiscordBotInfo, String> {
-    let generation = operations.begin()?;
+    let generation = operations.begin().await?;
     let token = normalize(&token)?;
     let info = DiscordClient::new(cfg, token.clone())
         .application()
@@ -105,7 +107,7 @@ async fn delete_token(
     operations: Arc<TokenOperations>,
     delete: impl FnOnce() -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
-    let generation = operations.begin()?;
+    let generation = operations.begin().await?;
     tokio::task::spawn_blocking(move || operations.commit(generation, delete))
         .await
         .map_err(|_| STORAGE_ERROR)?
@@ -147,6 +149,63 @@ mod tests {
     use super::*;
     use crate::slack_threads::discord::api::tests::{server, Mock, TOKEN};
     use serde_json::json;
+    use std::sync::Mutex;
+    #[tokio::test(flavor = "current_thread")]
+    async fn blocked_keychain_write_keeps_runtime_responsive_and_later_delete_wins() {
+        use std::{sync::mpsc, time::Duration};
+        let operations = Arc::<TokenOperations>::default();
+        let saved = Arc::new(Mutex::new(Some("old".to_owned())));
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (progress_tx, progress_rx) = mpsc::channel();
+        // Always release the blocked write, even if a regression blocks the only
+        // async thread. The boolean makes that regression fail without hanging.
+        let watchdog = std::thread::spawn(move || {
+            let progressed = progress_rx.recv_timeout(Duration::from_secs(3)).is_ok();
+            release_tx.send(()).unwrap();
+            progressed
+        });
+        let (cfg, server_task) = server(Mock::new(200, json!({"id":"1", "flags":0}))).await;
+        let save_operations = operations.clone();
+        let save_state = saved.clone();
+        let save = tokio::spawn(async move {
+            validate_and_save(save_operations, cfg, "token-A".into(), move |token| {
+                entered_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                *save_state.lock().unwrap() = Some(token);
+                Ok(())
+            })
+            .await
+        });
+        entered_rx.await.unwrap();
+        let delete_started = Arc::new(tokio::sync::Notify::new());
+        let started = delete_started.clone();
+        let delete_state = saved.clone();
+        let delete = tokio::spawn(async move {
+            started.notify_one();
+            delete_token(operations, move || {
+                *delete_state.lock().unwrap() = None;
+                Ok(())
+            })
+            .await
+        });
+        // On current_thread, this resumes only after delete has been polled and
+        // yielded while waiting for the write's lock.
+        delete_started.notified().await;
+        tokio::spawn(async move {
+            progress_tx.send(()).unwrap();
+        })
+        .await
+        .unwrap();
+        assert!(save.await.unwrap().is_ok());
+        delete.await.unwrap().unwrap();
+        assert!(
+            watchdog.join().unwrap(),
+            "async work stalled behind the Keychain write"
+        );
+        assert_eq!(*saved.lock().unwrap(), None);
+        server_task.abort();
+    }
     #[test]
     fn storage_errors_are_sanitized() {
         let status: Result<bool, String> =
