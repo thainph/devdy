@@ -198,6 +198,8 @@ impl Env {
     /// A public thread of three messages, started from a message of `chan()`.
     async fn new() -> Env {
         let db = memory_db().await;
+        // Off by default; the tests that need it off turn it off.
+        crate::remote::set_setting(&db, "discordAutoTranslate", "true").await.unwrap();
         let dir = std::env::temp_dir().join(format!("devdy-discord-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let mock = Mock::default();
@@ -962,6 +964,27 @@ async fn refresh_translates_only_new_messages() {
     assert!(prompts.contains("fresh one") && !prompts.contains("any news"));
 }
 
+/// The setting is missing after an upgrade: Discord threads are not translated
+/// unless asked, whatever Slack's setting says.
+#[tokio::test]
+async fn discord_is_not_translated_by_default() {
+    let env = Env::new().await;
+    sqlx::query("DELETE FROM settings WHERE key = 'discordAutoTranslate'")
+        .execute(&env.db)
+        .await
+        .unwrap();
+    crate::remote::set_setting(&env.db, "slackAutoTranslate", "true").await.unwrap();
+    let id = env.fetched().await;
+    assert_eq!(env.engine.calls(), 0);
+    let v = env.view(&id).await;
+    assert_eq!(v.summary.untranslated_count, v.messages.len() as i64);
+    let requests = env.mock.requests().len();
+    env.state.translate(&id).await.unwrap();
+    env.state.run_one(&id, false).await;
+    assert_eq!(env.view(&id).await.summary.untranslated_count, 0);
+    assert_eq!(env.mock.requests().len(), requests);
+}
+
 #[tokio::test]
 async fn deleting_the_thread_stops_the_fetch_between_pages() {
     let env = Env::new().await;
@@ -971,7 +994,7 @@ async fn deleting_the_thread_stops_the_fetch_between_pages() {
     env.mock
         .with(|d| d.hold = Some(("before=".into(), started.clone(), release.clone())));
     let (st, pid) = (env.state.clone(), id.clone());
-    let run = tokio::spawn(async move { job::run_job(st.ctx(), &pid).await });
+    let run = tokio::spawn(async move { job::run_job(st.ctx(), &pid, Default::default()).await });
     started.notified().await;
     env.state.delete(&[id]).await.unwrap();
     release.notify_one();

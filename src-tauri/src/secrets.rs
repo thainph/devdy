@@ -31,6 +31,9 @@ struct SecretStore {
     /// Discord credentials stay local; never part of backup/sync payloads.
     #[serde(default)]
     discord_bot_token: Option<String>,
+    /// Slack tokens by `slack_accounts.id`. Local like the Discord one.
+    #[serde(default)]
+    slack: HashMap<String, String>,
     #[serde(default)]
     github: HashMap<String, String>,
     #[serde(default)]
@@ -671,6 +674,28 @@ pub fn get_mcp_secrets(server_id: &str) -> McpSecrets {
     McpSecrets::default()
 }
 
+/// [`get_mcp_secrets`] for a caller that must tell "no secret" from "can't be
+/// read now" (Keychain locked, access denied).
+pub fn read_mcp_secrets(server_id: &str) -> Result<McpSecrets> {
+    if store_unreadable(lock_loaded()?.as_ref()) {
+        return Err(anyhow!("credential storage unavailable"));
+    }
+    let secrets = get_mcp_secrets(server_id);
+    // A debug build never moves legacy items: they are the release app's.
+    let refused = secrets.env.is_empty()
+        && secrets.headers.is_empty()
+        && !cfg!(debug_assertions)
+        && legacy_mcp_exists(server_id);
+    if refused {
+        return Err(anyhow!("credential storage unavailable"));
+    }
+    Ok(secrets)
+}
+
+fn store_unreadable(store: Option<&SecretStore>) -> bool {
+    store.is_none_or(|s| s.unreadable)
+}
+
 /// Delete a server's secrets from the consolidated store (no-op if absent).
 pub fn delete_mcp_secrets(server_id: &str) -> Result<()> {
     let _ = update(|store| {
@@ -923,6 +948,28 @@ pub fn has_discord_bot_token() -> Result<bool> {
 
 pub fn delete_discord_bot_token() -> Result<()> {
     update(|store| store.discord_bot_token = None)
+}
+
+/// The Slack tokens by account id. Never expose this through a command.
+pub fn slack_tokens() -> Result<HashMap<String, String>> {
+    slack_tokens_from_store(lock_loaded()?.as_ref())
+}
+
+fn slack_tokens_from_store(store: Option<&SecretStore>) -> Result<HashMap<String, String>> {
+    match store {
+        Some(s) if !s.unreadable => Ok(s.slack.clone()),
+        _ => Err(anyhow!("credential storage unavailable")),
+    }
+}
+
+/// Store and remove Slack tokens in one Keychain write.
+pub fn change_slack_tokens(set: &[(String, String)], remove: &[String]) -> Result<()> {
+    update(|store| {
+        for id in remove {
+            store.slack.remove(id);
+        }
+        store.slack.extend(set.iter().cloned());
+    })
 }
 
 // ---- Remote Control (C1) secrets -------------------------------------------
@@ -1369,6 +1416,22 @@ mod tests {
         let exported = serde_json::to_string(&exported).unwrap();
         assert!(!exported.contains("discord-local-only"));
         assert!(!exported.contains("discord_bot_token"));
+    }
+
+    #[test]
+    fn slack_tokens_are_local_and_an_unreadable_store_is_an_error() {
+        let mut store: SecretStore = serde_json::from_str(r#"{"github":{"a":"pat"}}"#).unwrap();
+        assert!(slack_tokens_from_store(Some(&store)).unwrap().is_empty());
+        store.slack.insert("acc1".into(), "xoxp-local-only".into());
+        let local = serde_json::to_string(&store).unwrap();
+        let back: SecretStore = serde_json::from_str(&local).unwrap();
+        assert_eq!(slack_tokens_from_store(Some(&back)).unwrap()["acc1"], "xoxp-local-only");
+        // Backup and device sync share SecretPayload, never SecretStore.
+        let exported: crate::commands::settings_backup::SecretPayload = serde_json::from_str(&local).unwrap();
+        assert!(!serde_json::to_string(&exported).unwrap().contains("xoxp"));
+        store.unreadable = true;
+        assert!(slack_tokens_from_store(Some(&store)).is_err());
+        assert!(store_unreadable(Some(&store)) && store_unreadable(None));
     }
 
     #[test]

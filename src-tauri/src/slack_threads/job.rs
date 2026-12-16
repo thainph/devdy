@@ -14,6 +14,7 @@ use super::translate::{run_translation, MsgInput, MsgOutcome, MsgResult, Stop, T
 use super::{discord, run_links, slack_fetch, CodedError, SlackCtx, SlackThreadProgress};
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
@@ -34,6 +35,37 @@ pub enum JobEnd {
         title: String,
         provider: Provider,
     },
+}
+
+/// How a job differs from "fetch, then translate if the setting says so".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct JobMode {
+    /// Work on the stored messages; no request to Slack / Discord.
+    pub translate_only: bool,
+    /// Translate even if auto-translate is off.
+    pub force_translate: bool,
+}
+
+impl JobMode {
+    /// One job that does what both ask for.
+    pub fn and(self, other: JobMode) -> JobMode {
+        JobMode {
+            translate_only: self.translate_only && other.translate_only,
+            force_translate: self.force_translate || other.force_translate,
+        }
+    }
+}
+
+/// Whether a fetched `provider` thread is translated without being asked.
+async fn auto_translate(db: &crate::db::Db, provider: Provider) -> bool {
+    let (key, default) = match provider {
+        Provider::Slack => ("slackAutoTranslate", true),
+        Provider::Discord => ("discordAutoTranslate", false),
+    };
+    match crate::remote::get_setting(db, key).await {
+        Some(v) => v.trim() == "true",
+        None => default,
+    }
 }
 
 pub(super) enum Fail {
@@ -87,15 +119,16 @@ pub(super) struct Job<'a> {
     id: String,
     status: &'static str,
     phase: &'static str,
-    warnings: BTreeSet<&'static str>,
+    warnings: BTreeSet<Cow<'static, str>>,
     /// Auto title given by the service (else the first message's first line).
     suggested_title: Option<String>,
     provider: Provider,
+    mode: JobMode,
 }
 
 /// Run the job for `id` and record its end state.
-pub async fn run_job(ctx: &SlackCtx, id: &str) -> JobEnd {
-    let mut job = Job::new(ctx, id);
+pub async fn run_job(ctx: &SlackCtx, id: &str, mode: JobMode) -> JobEnd {
+    let mut job = Job::new(ctx, id, mode);
     match job.run().await {
         Ok(end) => end,
         Err(Fail::Deleted) => {
@@ -108,7 +141,7 @@ pub async fn run_job(ctx: &SlackCtx, id: &str) -> JobEnd {
 }
 
 impl<'a> Job<'a> {
-    fn new(ctx: &'a SlackCtx, id: &str) -> Self {
+    fn new(ctx: &'a SlackCtx, id: &str, mode: JobMode) -> Self {
         Job {
             ctx,
             id: id.to_string(),
@@ -117,6 +150,7 @@ impl<'a> Job<'a> {
             warnings: BTreeSet::new(),
             suggested_title: None,
             provider: Provider::Slack,
+            mode,
         }
     }
 }
@@ -144,7 +178,7 @@ impl Job<'_> {
     }
 
     pub(super) fn warn(&mut self, w: &'static str) {
-        self.warnings.insert(w);
+        self.warnings.insert(w.into());
     }
 
     fn warnings_json(&self) -> String {
@@ -319,14 +353,21 @@ impl Job<'_> {
     }
 
     async fn run(&mut self) -> Result<JobEnd, Fail> {
-        let row: Option<(Option<String>, i64)> =
-            sqlx::query_as("SELECT thread_url, legacy FROM slack_threads WHERE id = ?")
+        let row: Option<(Option<String>, i64, String)> =
+            sqlx::query_as("SELECT thread_url, legacy, warnings FROM slack_threads WHERE id = ?")
                 .bind(&self.id)
                 .fetch_optional(self.db())
                 .await?;
-        let (url, legacy) = row.ok_or(Fail::Deleted)?;
+        let (url, legacy, warnings) = row.ok_or(Fail::Deleted)?;
         let legacy = legacy != 0;
         self.provider = Provider::from_url(url.as_deref());
+        if self.mode.translate_only {
+            // What the last fetch had to say still holds.
+            let kept: Vec<String> = serde_json::from_str(&warnings).unwrap_or_default();
+            let kept = kept.into_iter().filter(|w| w != "translate_partial");
+            self.warnings = kept.map(Cow::Owned).collect();
+            return self.translate().await;
+        }
         self.set_status("fetching", "queued").await?;
 
         let parsed = match url.as_deref().map(super::parse_link) {
@@ -395,7 +436,14 @@ impl Job<'_> {
         }
         self.ctx.emit_changed(&self.id, "updated");
 
-        // Translation.
+        if !self.mode.force_translate && !auto_translate(self.db(), self.provider).await {
+            return self.finish().await;
+        }
+        self.translate().await
+    }
+
+    /// Translate the stored messages that need it and finish the job.
+    async fn translate(&mut self) -> Result<JobEnd, Fail> {
         self.set_status("translating", "translate").await?;
         let inputs: Vec<MsgInput> = sqlx::query_as::<_, (String, i64, String)>(
             "SELECT ts, seq, text_raw FROM slack_messages WHERE thread_id = ? \
@@ -840,9 +888,9 @@ impl Job<'_> {
         self.refresh_derived().await?;
         let r = sqlx::query(
             "UPDATE slack_threads SET fetch_status = 'ready', fetch_error_code = NULL, \
-             fetch_error = NULL, fetched_at = ?, warnings = ? WHERE id = ?",
+             fetch_error = NULL, fetched_at = COALESCE(?, fetched_at), warnings = ? WHERE id = ?",
         )
-        .bind(chrono::Utc::now().to_rfc3339())
+        .bind((!self.mode.translate_only).then(|| chrono::Utc::now().to_rfc3339()))
         .bind(self.warnings_json())
         .bind(&self.id)
         .execute(self.db())

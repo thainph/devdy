@@ -1455,6 +1455,10 @@ pub struct SlackThreadSummaryWire {
     /// Linked sessions whose run still exists.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub linked_run_count: i64,
+    /// Messages `slack_translate_thread` would translate
+    /// ([`FEATURE_SLACK_ACCOUNTS`]); absent = none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub untranslated_count: i64,
 }
 
 /// One sender on a Slack thread row.
@@ -1949,8 +1953,9 @@ pub const FEATURE_RUN_FETCH: &str = "run_fetch";
 /// call's full output, project administration, Fetch Issue / PR, the
 /// Skills & Rules library, the MCP servers, the Dashboard's worker tree,
 /// a run's whole-session prompt index (with forward history pages),
-/// Settings-driven runs (model pin only) and Discord threads.
-pub const HOST_FEATURES: [&str; 51] = [
+/// Settings-driven runs (model pin only), Discord threads and the Slack
+/// accounts.
+pub const HOST_FEATURES: [&str; 52] = [
     "data",
     "inbox",
     "remember",
@@ -2002,6 +2007,7 @@ pub const HOST_FEATURES: [&str; 51] = [
     FEATURE_ENGINES_STATUS,
     FEATURE_CODEX_ACCOUNTS,
     FEATURE_DISCORD_THREADS,
+    FEATURE_SLACK_ACCOUNTS,
 ];
 
 /// What this Host advertises when the Controller may switch the engine of a
@@ -2045,6 +2051,14 @@ pub const FEATURE_CODEX_ACCOUNTS: &str = "codex_accounts";
 /// with `provider` on each thread and `discord_token` on the token status. The
 /// bot token itself is set on the desktop only.
 pub const FEATURE_DISCORD_THREADS: &str = "discord_threads";
+
+/// What this Host advertises when it has its own Slack accounts: it takes
+/// `slack_translate_thread` (a thread's untranslated messages, see
+/// `untranslated_count` on each thread), lists the accounts read-only in
+/// `settings_snapshot.slack_accounts`, and the `app_settings` keys
+/// `slackAutoTranslate` / `discordAutoTranslate` exist. Adding, testing and
+/// deleting an account stay on the desktop.
+pub const FEATURE_SLACK_ACCOUNTS: &str = "slack_accounts";
 
 // ---- Wire types for engines.status -----------------------------------------
 
@@ -2753,7 +2767,8 @@ mod tests {
                 "settings_mirror",
                 "engines_status",
                 "codex_accounts",
-                "discord_threads"
+                "discord_threads",
+                "slack_accounts"
             ])
         );
     }

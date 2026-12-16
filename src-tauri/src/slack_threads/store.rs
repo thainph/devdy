@@ -67,6 +67,9 @@ pub struct SlackThreadSummary {
     pub preview: String,
     /// Linked sessions whose run still exists.
     pub linked_run_count: i64,
+    /// Messages a translation would still pick up (never translated, edited
+    /// since, or failed).
+    pub untranslated_count: i64,
 }
 
 #[derive(Debug, Serialize, Clone, PartialEq)]
@@ -468,6 +471,8 @@ const SUMMARY_SQL: &str = "SELECT t.*, \
         WHERE l.thread_id = t.id) AS linked_run_count, \
      (SELECT COUNT(*) FROM slack_messages m WHERE m.thread_id = t.id \
         AND t.last_seen_ts IS NOT NULL AND m.ts > t.last_seen_ts) AS new_count, \
+     (SELECT COUNT(*) FROM slack_messages m WHERE m.thread_id = t.id \
+        AND m.translate_status IN ('pending', 'error')) AS untranslated_count, \
      (SELECT COALESCE(m.text_vi, m.text_raw) FROM slack_messages m \
         WHERE m.thread_id = t.id ORDER BY m.seq ASC LIMIT 1) AS parent_text \
      FROM slack_threads t";
@@ -557,6 +562,7 @@ fn row_to_summary(row: &SqliteRow, names: &HashMap<String, Names>) -> SlackThrea
         file_count: row.get("file_count"),
         preview,
         linked_run_count: row.get("linked_run_count"),
+        untranslated_count: row.get("untranslated_count"),
     }
 }
 

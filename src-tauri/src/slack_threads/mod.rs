@@ -3,6 +3,7 @@
 //! tables and translated by a dedicated warm sidecar.
 //!
 //! - `link`: link parsing (pure)
+//! - `accounts`: Slack workspaces + tokens of Settings → Slack
 //! - `token`: token lookup / workspace matching / scopes
 //! - `api`: Slack Web API client
 //! - `mrkdwn`: placeholder protection, plain text, prompt text (pure)
@@ -19,6 +20,7 @@
 //! in-memory queue; the DB is the source of truth, so `startup_recover`
 //! re-queues unfinished threads after a restart.
 
+pub mod accounts;
 pub mod api;
 pub mod customers;
 pub mod discord;
@@ -46,7 +48,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use store::{AddSlackThreadResult, SlackThreadSummary};
 use tauri::{AppHandle, Emitter};
-use token::{AuthCache, SecretLookup};
+use accounts::{AccountState, KeychainVault, TokenVault};
+use token::AuthCache;
 use tokio::sync::{Notify, Semaphore};
 use translate::{EngineError, TranslateEngine};
 
@@ -361,7 +364,7 @@ pub struct SlackCtx {
     pub db: Db,
     pub app_data: PathBuf,
     pub events: Arc<dyn SlackEvents>,
-    pub lookup: SecretLookup,
+    pub accounts: AccountState,
     pub http: Arc<HttpConfig>,
     pub token_http: reqwest::Client,
     pub public_http: reqwest::Client,
@@ -379,7 +382,7 @@ impl SlackCtx {
         db: Db,
         app_data: PathBuf,
         events: Arc<dyn SlackEvents>,
-        lookup: SecretLookup,
+        vault: Arc<dyn TokenVault>,
         http: HttpConfig,
         engine: Arc<dyn TranslateEngine>,
     ) -> Self {
@@ -390,7 +393,7 @@ impl SlackCtx {
             db,
             app_data,
             events,
-            lookup,
+            accounts: AccountState::new(vault),
             http,
             engine,
             auth_cache: AuthCache::default(),
@@ -405,14 +408,14 @@ impl SlackCtx {
         self
     }
 
-    /// Whether `provider`'s token is set up. An unreadable Discord token counts
+    /// Whether `provider`'s token is set up. An unreadable one counts
     /// as set: the job then reports the real problem.
     async fn has_token(&self, provider: Provider) -> Result<bool, CodedError> {
         match provider {
-            Provider::Slack => Ok(!token::sources(&self.db, &self.lookup)
-                .await
-                .map_err(store::internal)?
-                .is_empty()),
+            Provider::Slack => match self.sources().await {
+                Err(e) if e.code == "no_token" => Ok(true),
+                r => Ok(!r?.is_empty()),
+            },
             Provider::Discord => Ok(!matches!(self.discord.token().await, Ok(None))),
         }
     }
@@ -459,6 +462,8 @@ struct Queue {
     running: HashSet<String>,
     /// Re-run requested while running (value: requested via the API).
     rerun: HashMap<String, bool>,
+    /// How the next job of an id differs from a plain one (absent = it doesn't).
+    modes: HashMap<String, job::JobMode>,
 }
 
 /// Job queue + worker + the operations shared by commands and the Inbox API.
@@ -495,7 +500,7 @@ impl SlackThreadsState {
                 db,
                 app_data,
                 Arc::new(AppEvents { app: app.clone() }),
-                token::keychain_lookup(),
+                Arc::new(KeychainVault),
                 HttpConfig::default(),
                 engine,
             )
@@ -516,7 +521,21 @@ impl SlackThreadsState {
 
     /// Queue a job, or flag one re-run if a job for `id` is in flight.
     pub fn enqueue(&self, id: &str, from_api: bool) {
+        self.enqueue_as(id, from_api, job::JobMode::default());
+    }
+
+    /// [`enqueue`](Self::enqueue) a job of `mode`. Requests that end up in one
+    /// job add up: it fetches if any of them does, and translates for good if
+    /// any of them asks to.
+    fn enqueue_as(&self, id: &str, from_api: bool, mode: job::JobMode) {
         if let Ok(mut q) = self.queue.lock() {
+            let waiting = q.rerun.contains_key(id) || q.pending.iter().any(|x| x == id);
+            let mode = match q.modes.get(id) {
+                Some(m) => m.and(mode),
+                None if waiting => job::JobMode::default().and(mode),
+                None => mode,
+            };
+            q.modes.insert(id.to_string(), mode);
             if q.running.contains(id) {
                 let api = q.rerun.get(id).copied().unwrap_or(false) || from_api;
                 q.rerun.insert(id.to_string(), api);
@@ -562,9 +581,15 @@ impl SlackThreadsState {
         });
     }
 
+    fn take_mode(&self, id: &str) -> job::JobMode {
+        let taken = self.queue.lock().ok().and_then(|mut q| q.modes.remove(id));
+        taken.unwrap_or_default()
+    }
+
     /// Run one job and handle its follow-ups (notification, merge, re-run).
     pub async fn run_one(&self, id: &str, from_api: bool) {
-        let end = job::run_job(&self.ctx, id).await;
+        let mode = self.take_mode(id);
+        let end = job::run_job(&self.ctx, id, mode).await;
         match &end {
             job::JobEnd::Finished {
                 ready,
@@ -579,27 +604,28 @@ impl SlackThreadsState {
         }
         let rerun = self.queue.lock().ok().and_then(|mut q| {
             q.running.remove(id);
-            q.rerun.remove(id)
+            let api = q.rerun.remove(id)?;
+            Some((api, q.modes.remove(id).unwrap_or_default()))
         });
         if let job::JobEnd::MergedInto(other) = &end {
             if self.is_running(other) {
                 // A job is already on the kept row: only flag one re-run (§6.1).
-                self.enqueue(other, from_api);
+                self.enqueue_as(other, from_api, mode);
             } else if let Ok(n) =
                 store::set_requested_status(&self.ctx.db, other, "pending", None).await
             {
                 // n == 0: the kept row vanished too, nothing to run.
                 if n > 0 {
                     self.ctx.emit_changed(other, "updated");
-                    self.enqueue(other, from_api);
+                    self.enqueue_as(other, from_api, mode);
                 }
             }
         }
-        if let (Some(api), job::JobEnd::Finished { .. }) = (rerun, &end) {
+        if let (Some((api, mode)), job::JobEnd::Finished { .. }) = (rerun, &end) {
             if let Ok(n) = store::set_requested_status(&self.ctx.db, id, "pending", None).await {
                 if n > 0 {
                     self.ctx.emit_changed(id, "updated");
-                    self.enqueue(id, api);
+                    self.enqueue_as(id, api, mode);
                 }
             }
         }
@@ -690,6 +716,14 @@ impl SlackThreadsState {
 
     /// Manual refresh: `pending` + queue (or one re-run if in flight).
     pub async fn refresh(&self, id: &str) -> Result<SlackThreadSummary, CodedError> {
+        self.refresh_as(id, job::JobMode::default()).await
+    }
+
+    async fn refresh_as(
+        &self,
+        id: &str,
+        mode: job::JobMode,
+    ) -> Result<SlackThreadSummary, CodedError> {
         let _sync = crate::sync_freeze::shared_wait().await;
         let summary = store::get_summary(&self.ctx.db, id).await?;
         if summary.legacy
@@ -708,20 +742,44 @@ impl SlackThreadsState {
                 .await
                 .map_err(store::internal)?;
         }
-        self.enqueue(id, false);
+        self.enqueue_as(id, false, mode);
         self.ctx.emit_changed(id, "updated");
         store::get_summary(&self.ctx.db, id).await
     }
 
+    /// Translate the messages that are not, whatever the auto-translate setting
+    /// says. Nothing is fetched, unless the thread's last fetch failed or is
+    /// still to come.
+    pub async fn translate(&self, id: &str) -> Result<(), CodedError> {
+        let _sync = crate::sync_freeze::shared_wait().await;
+        let s = store::get_summary(&self.ctx.db, id).await?;
+        if s.untranslated_count == 0 && !self.is_running(id) {
+            return Ok(());
+        }
+        let stored = self.is_running(id)
+            || s.fetch_status == "ready"
+            || s.fetch_error_code.as_deref() == Some("translate_failed");
+        let mode = job::JobMode {
+            translate_only: stored,
+            force_translate: true,
+        };
+        self.refresh_as(id, mode).await.map(|_| ())
+    }
+
     /// Re-translate the whole thread: every message back to `pending`, then a
-    /// normal refresh (a job in flight gets one re-run).
+    /// normal refresh (a job in flight gets one re-run) that translates even if
+    /// auto-translate is off.
     pub async fn retranslate(&self, id: &str) -> Result<SlackThreadSummary, CodedError> {
         let _sync = crate::sync_freeze::shared_wait().await;
         store::get_summary(&self.ctx.db, id).await?;
         store::reset_translations(&self.ctx.db, id)
             .await
             .map_err(store::internal)?;
-        self.refresh(id).await
+        let mode = job::JobMode {
+            force_translate: true,
+            ..Default::default()
+        };
+        self.refresh_as(id, mode).await
     }
 
     /// Post `text` as a reply in the thread (as the token's user), then refresh
@@ -747,17 +805,7 @@ impl SlackThreadsState {
             .ok_or_else(|| {
                 CodedError::new("invalid_link", "thread has no parsable Slack thread_url")
             })?;
-        let found = token::sources(&self.ctx.db, &self.ctx.lookup)
-            .await
-            .map_err(store::internal)?;
-        let (client, _) = token::resolve(
-            &found,
-            &link.host,
-            &self.ctx.http,
-            &self.ctx.token_http,
-            &self.ctx.auth_cache,
-        )
-        .await?;
+        let (client, _) = self.ctx.slack_client(&link.host).await?;
         // A fetched thread knows its root ts even when the link was a reply.
         let thread_ts = summary.thread_ts.as_deref().unwrap_or(&link.thread_ts);
         client
@@ -773,6 +821,7 @@ impl SlackThreadsState {
             q.pending.retain(|x| !ids.contains(x));
             for id in ids {
                 q.rerun.remove(id);
+                q.modes.remove(id);
                 q.from_api.remove(id);
             }
         }
