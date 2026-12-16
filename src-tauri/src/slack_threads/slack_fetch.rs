@@ -193,6 +193,7 @@ pub(super) async fn fetch(
         } else {
             profiles.into_iter().flatten().collect()
         },
+        users_always: false,
         files_ok: auth.has_scope("files:read") != Some(false),
         suggested_title: None,
         truncated,

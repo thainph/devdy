@@ -4,7 +4,7 @@
 //! Every DB write checks `rows_affected`: a thread deleted mid-way stops the
 //! job (and its dir is removed again in case a download re-created it).
 
-use super::fetched::{ts_key, FetchedThread, FetchedUser, LateSteps};
+use super::fetched::{ts_key, FetchedThread, FetchedUser, LateSteps, StoredMessage};
 use super::files::{self, RemoteFile};
 use super::link::{parse_thread_link, ThreadLink};
 use super::mrkdwn::{self, Names, TextMessage};
@@ -726,8 +726,10 @@ impl Job<'_> {
         };
         let todo: Vec<String> = ids.iter().filter(|u| !fresh(u)).cloned().collect();
         late.fetch_users(self, &todo).await?;
-        for u in thread.users.iter().filter(|u| !fresh(&u.user_id)) {
-            self.save_user(team, u).await?;
+        for u in &thread.users {
+            if thread.users_always || !fresh(&u.user_id) {
+                self.save_user(team, u).await?;
+            }
         }
 
         // Avatars (no token).
@@ -890,6 +892,31 @@ impl Job<'_> {
             return Err(Fail::Deleted);
         }
         Ok(())
+    }
+
+    /// Stored messages by `ts`, to check a fetch against before it is written.
+    // Not used until the Discord fetch exists; `expect` then asks to go away.
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(super) async fn stored_messages(
+        &self,
+    ) -> Result<HashMap<String, StoredMessage>, sqlx::Error> {
+        let rows: Vec<(String, Option<String>, String, String)> = sqlx::query_as(
+            "SELECT ts, user_id, text_raw, file_ids FROM slack_messages WHERE thread_id = ?",
+        )
+        .bind(&self.id)
+        .fetch_all(self.db())
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(ts, user_id, text_raw, file_ids)| {
+                let message = StoredMessage {
+                    user_id,
+                    text_raw,
+                    file_ids: serde_json::from_str(&file_ids).unwrap_or_default(),
+                };
+                (ts, message)
+            })
+            .collect())
     }
 
     /// Remember whose token this is (who "me" is in a thread).

@@ -40,6 +40,15 @@ pub(super) struct FetchedUser {
     pub is_bot: bool,
 }
 
+/// A message as stored by an earlier fetch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StoredMessage {
+    pub user_id: Option<String>,
+    pub text_raw: String,
+    /// `slack_files.id`s.
+    pub file_ids: Vec<String>,
+}
+
 /// Everything known before the first write of messages. The account behind the
 /// token and non-fatal warnings are not here: they must be kept even when the
 /// fetch fails later, so they go straight to `Job::save_identity` / `Job::warn`.
@@ -52,9 +61,12 @@ pub(super) struct FetchedThread {
     pub link: ThreadLink,
     /// Oldest first, unique `ts`.
     pub messages: Vec<FetchedMessage>,
-    /// Profiles that came with the messages; stored unless cached recently.
+    /// Profiles that came with the messages; stored unless cached recently
+    /// (see `users_always`).
     /// The rest is looked up by `LateSteps::fetch_users`.
     pub users: Vec<FetchedUser>,
+    /// Store `users` even when cached recently (they cost no request).
+    pub users_always: bool,
     /// False when the token is known to lack access to files.
     pub files_ok: bool,
     /// Auto title; `None` = first line of the first message.

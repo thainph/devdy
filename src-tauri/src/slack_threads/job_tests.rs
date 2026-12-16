@@ -1,10 +1,12 @@
 //! Job steps no Slack thread goes through, on hand-made fetch results.
 
+use super::super::files::Downloader;
 use super::super::tests::{memory_db, offline_state, Tokens};
 use super::super::{fetched::FetchedMessage, SlackThreadsState};
 use super::*;
 use crate::db::Db;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 struct Env {
     db: Db,
@@ -108,6 +110,7 @@ fn thread(messages: Vec<FetchedMessage>, keep_before: Option<&str>) -> FetchedTh
         link: link(),
         messages,
         users: Vec::new(),
+        users_always: false,
         files_ok: true,
         suggested_title: None,
         truncated: keep_before.is_some(),
@@ -281,4 +284,55 @@ async fn newest_rule_is_unchanged() {
         .await;
     assert!(matches!(r, Err(Fail::Merged(id)) if id == "full"));
     assert_eq!(rows(&env).await, [("full".into(), "auto".into(), None)]);
+}
+
+#[tokio::test]
+async fn stored_messages_are_readable_before_a_write() {
+    let env = Env::new().await;
+    env.row("t", "C1", "2026-10-01").await;
+    assert!(env.job("t").stored_messages().await.unwrap().is_empty());
+    env.store("t", &thread(vec![msg("100.000000", &["F0"])], None))
+        .await;
+    let file_id = env.text("SELECT id FROM slack_files").await.unwrap();
+    let got = env.job("t").stored_messages().await.unwrap();
+    let want = StoredMessage {
+        user_id: Some("U1".into()),
+        text_raw: "text 100.000000".into(),
+        file_ids: vec![file_id],
+    };
+    assert_eq!(got.get("100.000000"), Some(&want));
+    assert_eq!(got.len(), 1);
+}
+
+struct NoLateSteps;
+
+impl LateSteps for NoLateSteps {
+    fn downloader(&self) -> Arc<dyn Downloader> {
+        unreachable!("no files in this test")
+    }
+}
+
+/// Profiles that came with the messages: cached 7 days, or always stored.
+#[tokio::test]
+async fn embedded_profiles_can_skip_the_user_cache() {
+    let env = Env::new().await;
+    env.row("t", "C1", "2026-10-01").await;
+    let mut t = thread(vec![msg("100.000000", &[])], None);
+    let name = "SELECT display_name FROM slack_users WHERE user_id = 'U1'";
+    for (display, always, want) in [
+        ("First", false, "First"),
+        ("Second", false, "First"),
+        ("Third", true, "Third"),
+    ] {
+        t.users = vec![FetchedUser {
+            user_id: "U1".into(),
+            display_name: Some(display.into()),
+            real_name: None,
+            avatar_url: None,
+            is_bot: false,
+        }];
+        t.users_always = always;
+        assert!(env.job("t").sync_users(&NoLateSteps, &t).await.is_ok());
+        assert_eq!(env.text(name).await.as_deref(), Some(want));
+    }
 }
