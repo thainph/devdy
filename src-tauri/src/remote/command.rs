@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 171] = [
+pub const ALLOW_LIST: [&str; 172] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -157,6 +157,8 @@ pub const ALLOW_LIST: [&str; 171] = [
     "slack_customer_unmark",
     "slack_token_status",
     "slack_file_get",
+    // Host feature `slack_accounts`.
+    "slack_translate_thread",
     // Background processes; refused unless the client advertised `processes`
     // (see PROCESS_ACTIONS).
     "list_processes",
@@ -532,7 +534,7 @@ pub fn mention_action_permitted(action: &str, mentions_enabled: bool) -> bool {
 
 /// The Slack thread actions: allow-listed, but only for a Controller that
 /// advertised [`crate::remote::protocol::FEATURE_SLACK`].
-pub const SLACK_ACTIONS: [&str; 16] = [
+pub const SLACK_ACTIONS: [&str; 17] = [
     "slack_threads_list",
     "slack_thread_get",
     "slack_thread_reply",
@@ -549,6 +551,7 @@ pub const SLACK_ACTIONS: [&str; 16] = [
     "slack_customer_unmark",
     "slack_token_status",
     "slack_file_get",
+    "slack_translate_thread",
 ];
 
 /// Whether `action` is one of the [`SLACK_ACTIONS`].

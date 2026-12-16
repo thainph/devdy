@@ -69,6 +69,13 @@ pub struct AppSettings {
     pub translate_target_lang: String,
     /// Translation style: "natural" | "literal" | "technical" | "formal" | "casual".
     pub translate_style: String,
+    /// Saved Slack threads: translate new messages as part of every fetch.
+    /// "true" (default) | "false". Read when a job reaches its translation.
+    #[serde(rename = "slackAutoTranslate")]
+    pub slack_auto_translate: String,
+    /// Same for saved Discord threads. "false" (default) | "true".
+    #[serde(rename = "discordAutoTranslate")]
+    pub discord_auto_translate: String,
     /// Inject the built-in `devdy` MCP server (notes + session recall + project
     /// context + VPS) into every run. "true" (default) | "false".
     pub mcp_builtin_devdy_enabled: String,
@@ -147,6 +154,8 @@ pub const PORTABLE_SETTING_KEYS: &[&str] = &[
     "translate_model",
     "translate_target_lang",
     "translate_style",
+    "slackAutoTranslate",
+    "discordAutoTranslate",
     "mcp_builtin_devdy_enabled",
     "mcp_builtin_google_enabled",
     "mcp_strict_config",
@@ -336,6 +345,8 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
         translate_model: "".to_string(),
         translate_target_lang: "vi".to_string(),
         translate_style: "natural".to_string(),
+        slack_auto_translate: "true".to_string(),
+        discord_auto_translate: "false".to_string(),
         mcp_builtin_devdy_enabled: "true".to_string(),
         mcp_builtin_google_enabled: "true".to_string(),
         mcp_strict_config: "false".to_string(),
@@ -391,6 +402,8 @@ pub async fn get_settings(db: State<'_, Db>) -> Result<AppSettings, String> {
             "translate_model" => settings.translate_model = value,
             "translate_target_lang" => settings.translate_target_lang = value,
             "translate_style" => settings.translate_style = value,
+            "slackAutoTranslate" => settings.slack_auto_translate = value,
+            "discordAutoTranslate" => settings.discord_auto_translate = value,
             "mcp_builtin_devdy_enabled" => settings.mcp_builtin_devdy_enabled = value,
             "mcp_builtin_google_enabled" => settings.mcp_builtin_google_enabled = value,
             "mcp_strict_config" => settings.mcp_strict_config = value,

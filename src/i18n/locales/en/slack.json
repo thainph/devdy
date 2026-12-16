@@ -1,0 +1,47 @@
+{
+  "settings": {
+    "title": "Slack",
+    "subtitle": "The accounts Devdy reads and answers Slack threads with. The Slack MCP server is no longer used for this.",
+    "workspaces": "Connected workspaces",
+    "empty": "No workspace connected yet. Add a token below to fetch Slack threads.",
+    "emptyRemote": "No workspace connected yet.",
+    "userToken": "user token",
+    "botToken": "bot token",
+    "connected": "connected",
+    "unverified": "Not checked yet",
+    "unnamed": "Slack workspace",
+    "missingScopes": "Missing scopes: {scopes}",
+    "missingScopesHow": "Add them to the Slack app, reinstall it to the workspace, then enter the new token here.",
+    "tokenLabel": "Add a workspace",
+    "tokenPlaceholder": "Slack token: xoxp-… or xoxb-…",
+    "add": "Add workspace",
+    "tokenHint": "A token for a workspace already in the list replaces its token. Tokens stay in this machine's keychain.",
+    "added": "{name} connected",
+    "test": "Test",
+    "testOk": "{name}: the token works",
+    "delete": "Remove",
+    "deleteTitle": "Remove Slack workspace",
+    "deleteMessage": "Remove {name} and its token? Its threads can still be read, but not refreshed or answered until a token is added again.",
+    "deleteConfirm": "Remove",
+    "deleted": "{name} removed",
+    "reload": "Reload",
+    "guideTitle": "How to get a Slack token",
+    "guide1": "Go to api.slack.com/apps and create an app for your workspace.",
+    "guide2": "Under OAuth & Permissions, add these User Token Scopes:",
+    "guide3": "Click Install to Workspace, then copy the User OAuth Token.",
+    "onDesktop": "Workspaces are added and removed in the Devdy desktop app, Settings → Slack. Tokens never leave that machine.",
+    "errors": {
+      "invalid_auth": "Slack rejected this token: it is wrong, expired or revoked. Copy it again from the Slack app.",
+      "not_found": "This workspace is no longer in the list.",
+      "superseded": "A newer change to this workspace replaced this one. Check the list and try again if needed."
+    }
+  },
+  "autoTranslate": {
+    "slack": "Auto-translate Slack threads",
+    "slackHint": "Translates new messages whenever a thread is added or refreshed. When off, threads show the original text.",
+    "discord": "Auto-translate Discord threads",
+    "discordHint": "When off, threads show the original text and use no AI turns. You can still translate a thread from its header.",
+    "saveFailed": "Could not save: {error}",
+    "discordOnDesktop": "The bot token is set in the Devdy desktop app, Settings → Discord."
+  }
+}

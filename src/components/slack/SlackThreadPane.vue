@@ -15,7 +15,7 @@ import { usePlatform } from '@/lib/platform'
 import { useMarkdown } from '@/lib/markdown'
 import type { MrkdwnContext } from '@/lib/slackMrkdwn'
 import { groupMessages } from '@/lib/slackThreadUtils'
-import { isBusy } from '@/lib/slackTypes'
+import { isBusy, retryJob } from '@/lib/slackTypes'
 import type {
   SlackFile,
   SlackThreadProgress,
@@ -64,11 +64,13 @@ const props = withDefaults(defineProps<{
   canDelete?: boolean
   showSessions?: boolean
   canRetranslate?: boolean
-  /** The error banner offers "Open MCP settings". */
-  canOpenMcp?: boolean
+  /** The header offers "Translate this thread" while messages have no translation. */
+  canTranslate?: boolean
+  /** The error banner of a Slack thread offers "Open Slack settings". */
+  canOpenSlackSettings?: boolean
   /** The error banner of a Discord thread offers "Open Discord settings". */
   canOpenDiscordSettings?: boolean
-}>(), { canRename: true, canDelete: true, showSessions: true, canRetranslate: true, canOpenMcp: true, canOpenDiscordSettings: false })
+}>(), { canRename: true, canDelete: true, showSessions: true, canRetranslate: true, canTranslate: false, canOpenSlackSettings: false, canOpenDiscordSettings: false })
 
 const emit = defineEmits<{
   startRename: []
@@ -78,7 +80,8 @@ const emit = defineEmits<{
   refresh: []
   retranslate: []
   openInSlack: []
-  openMcp: []
+  translateThread: []
+  openSlackSettings: []
   openDiscordSettings: []
   setProject: [projectId: string | null]
   openRun: [link: SessionLink]
@@ -96,6 +99,12 @@ loadMarkdown()
 
 const provider = computed(() => providerOf(props.view))
 const isDiscord = computed(() => provider.value === 'discord')
+
+/** The error banner's Retry. */
+function retry() {
+  if (retryJob(props.view, props.canTranslate) === 'translateThread') emit('translateThread')
+  else emit('refresh')
+}
 
 const scroller = ref<HTMLElement | null>(null)
 
@@ -350,12 +359,14 @@ watch(
       :can-delete="canDelete"
       :show-sessions="showSessions"
       :can-retranslate="canRetranslate"
+      :can-translate="canTranslate"
       @start-rename="emit('startRename')"
       @commit-rename="emit('commitRename', $event)"
       @cancel-rename="emit('cancelRename')"
       @toggle-original="emit('toggleOriginal')"
       @refresh="emit('refresh')"
       @retranslate="emit('retranslate')"
+      @translate-thread="emit('translateThread')"
       @open-in-slack="emit('openInSlack')"
       @set-project="emit('setProject', $event)"
       @open-run="emit('openRun', $event)"
@@ -369,10 +380,10 @@ watch(
     <SlackThreadBanner
       :thread="view"
       :progress="progress"
-      :can-open-mcp="canOpenMcp"
-      @retry="emit('refresh')"
+      :can-open-slack-settings="canOpenSlackSettings"
+      @retry="retry"
       :can-open-discord-settings="canOpenDiscordSettings"
-      @open-mcp="emit('openMcp')"
+      @open-slack-settings="emit('openSlackSettings')"
       @open-discord-settings="emit('openDiscordSettings')"
     />
 
@@ -415,6 +426,7 @@ watch(
               :files="filesOf(row.message.fileIds)"
               :show-original="showOriginalFor(row.message.ts)"
               :translating="translating"
+              :hide-untranslated="view.untranslatedCount !== undefined"
               :provider="provider"
               :customer="customerOf(row.message.userId, row.message.botId)"
               @toggle-original="toggleMessage(row.message.ts)"

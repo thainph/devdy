@@ -9,7 +9,7 @@
 // pane): the projects, the token warnings and the add itself come through props.
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Server, MessageSquare } from 'lucide-vue-next'
+import { MessageSquare, Slack } from 'lucide-vue-next'
 import { Banner, Button, Input, Modal } from '@/components/ui'
 import ProjectSelectPure from '@/components/ProjectSelectPure.vue'
 import { checkAddLink, missingTokenProvider } from '@/lib/slackThreadUtils'
@@ -32,20 +32,20 @@ const props = withDefaults(
     noDiscordToken?: boolean
     /** Add the thread; rejects with `"<code>: <detail>"` (or plain text) on a refusal. */
     add: (url: string, projectId: string | null) => Promise<AddSlackThreadResult>
-    /** The warning offers "Open MCP settings". */
-    canOpenMcp?: boolean
+    /** The Slack warning offers "Open Slack settings" (desktop only). */
+    canOpenSlackSettings?: boolean
     /** The Discord warning offers "Open Discord settings" (desktop only). */
     canOpenDiscordSettings?: boolean
     /** Accept Discord links too. Off by default: the web takes them only from a Host that does. */
     acceptDiscord?: boolean
   }>(),
-  { canOpenMcp: true, canOpenDiscordSettings: false, acceptDiscord: false },
+  { canOpenSlackSettings: false, canOpenDiscordSettings: false, acceptDiscord: false },
 )
 
 const emit = defineEmits<{
   close: []
   added: [result: AddSlackThreadResult]
-  openMcp: []
+  openSlackSettings: []
   openDiscordSettings: []
 }>()
 
@@ -141,10 +141,10 @@ function onKeydown(e: KeyboardEvent) {
 
       <Banner v-if="missingToken === 'slack'" tone="warning" class="text-xs">
         <div class="space-y-1.5">
-          <p>{{ t('slackThread.add.noToken') }}</p>
-          <Button v-if="canOpenMcp" variant="outline" size="xs" @click="emit('openMcp')">
-            <Server class="h-3 w-3" :stroke-width="1.75" />
-            {{ t('slackThread.banner.openMcp') }}
+          <p>{{ t(isRemote ? 'slackThread.add.noTokenRemote' : 'slackThread.add.noToken') }}</p>
+          <Button v-if="canOpenSlackSettings" variant="outline" size="xs" @click="emit('openSlackSettings')">
+            <Slack class="h-3 w-3" :stroke-width="1.75" />
+            {{ t('slackThread.banner.openSlackSettings') }}
           </Button>
         </div>
       </Banner>

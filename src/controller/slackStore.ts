@@ -10,6 +10,7 @@ import {
   slackThreadReplyCmd,
   slackThreadRefreshCmd,
   slackThreadRetranslateCmd,
+  slackTranslateThreadCmd,
   slackThreadRenameCmd,
   slackThreadSetProjectCmd,
   slackThreadAddCmd,
@@ -320,6 +321,13 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
     return accepted
   }
 
+  /** Translate the messages without a translation (host feature `slack_accounts`). */
+  async function translateThread(id: string): Promise<SlackOutcome> {
+    const { accepted, reason } = await act(slackTranslateThreadCmd(id), id)
+    if (accepted) reloadIfOpen(id)
+    return { ok: accepted, reason }
+  }
+
   /** Rename a thread in Devdy (the Host pushes the new list). */
   async function rename(id: string, title: string): Promise<boolean> {
     return (await renameThread(id, title)).ok
@@ -542,6 +550,7 @@ export function createSlackStore(send: SendCommand, describeError: (reason: stri
     postReply,
     refresh,
     retranslate,
+    translateThread,
     rename,
     renameThread,
     setProject,

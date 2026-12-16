@@ -54,7 +54,7 @@ const TRANSLATE_TARGETS: [&str; 5] = ["vi", "en", "ja", "zh", "ko"];
 const TRANSLATE_STYLES: [&str; 5] = ["natural", "literal", "technical", "formal", "casual"];
 
 /// The setting keys a Controller may read and write.
-pub const KEYS: [&str; 13] = [
+pub const KEYS: [&str; 15] = [
     "default_engine",
     "claude_model",
     "codex_model",
@@ -64,6 +64,8 @@ pub const KEYS: [&str; 13] = [
     "translate_model",
     "translate_target_lang",
     "translate_style",
+    "slackAutoTranslate",
+    "discordAutoTranslate",
     "context_warn_percent",
     "context_limit_override",
     "budget_5h_percent",
@@ -75,7 +77,8 @@ fn default_of(key: &str) -> &'static str {
     match key {
         "default_engine" | "translate_engine" => "claude",
         "default_permission_mode" => "default",
-        "mcp_strict_config" => "false",
+        "mcp_strict_config" | "discordAutoTranslate" => "false",
+        "slackAutoTranslate" => "true",
         "translate_target_lang" => "vi",
         "translate_style" => "natural",
         "context_warn_percent" => "80",
@@ -94,7 +97,7 @@ pub(crate) fn valid_value(key: &str, value: &str) -> bool {
         "default_engine" | "translate_engine" => ENGINES.contains(&value),
         "claude_model" | "codex_model" | "translate_model" => crate::remote::is_model_id(value),
         "default_permission_mode" => PERMISSION_MODES.contains(&value),
-        "mcp_strict_config" => value == "true" || value == "false",
+        "mcp_strict_config" | "slackAutoTranslate" | "discordAutoTranslate" => value == "true" || value == "false",
         "translate_target_lang" => TRANSLATE_TARGETS.contains(&value),
         "translate_style" => TRANSLATE_STYLES.contains(&value),
         "context_warn_percent" => is_optional_int(value, 1, 100),
@@ -431,6 +434,7 @@ mod tests {
             ("budget_week_percent", "0"),
             ("claude_model", "opus; rm -rf /"),
             ("translate_target_lang", "fr"),
+            ("slackAutoTranslate", "on"),
         ] {
             assert_eq!(parse_writes(Some(&json!({ key: bad }))), Err(RejectReason::Malformed), "{key}={bad}");
         }

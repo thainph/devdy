@@ -1,10 +1,10 @@
 {
   "window": {
-    "title": "Thread Slack",
-    "titleWith": "Slack: {name}"
+    "title": "Slack & Discord",
+    "titleWith": "Slack & Discord: {name}"
   },
-  "nav": "Thread Slack",
-  "untitled": "Thread Slack",
+  "nav": "Slack & Discord",
+  "untitled": "Thread chưa có tên",
   "sidebar": {
     "search": "Tìm thread…",
     "add": "Thêm thread",
@@ -50,10 +50,10 @@
   "errors": {
     "invalid_link": "Link không hợp lệ. Cần dạng https://<workspace>.slack.com/archives/<kênh>/p<16 chữ số>.",
     "dm_unsupported": "Không hỗ trợ thread trong tin nhắn trực tiếp (DM) — token không có quyền đọc DM.",
-    "no_token": "Chưa có token Slack. Hãy thêm MCP server Slack có biến SLACK_MCP_XOXP_TOKEN trong Cài đặt → MCP.",
-    "no_token_for_workspace": "Không có token Slack nào thuộc workspace của link này.",
-    "invalid_auth": "Token Slack không hợp lệ hoặc đã hết hạn. Hãy cập nhật token trong Cài đặt → MCP.",
-    "missing_scope": "Token Slack thiếu quyền ({detail}). Cần channels:history, groups:history.",
+    "no_token": "Chưa có token Slack. Hãy thêm workspace trong Cài đặt → Slack.",
+    "no_token_for_workspace": "Không có token Slack nào thuộc workspace của link này. Hãy thêm workspace đó trong Cài đặt → Slack.",
+    "invalid_auth": "Token Slack không hợp lệ hoặc đã hết hạn. Hãy nhập token mới trong Cài đặt → Slack.",
+    "missing_scope": "Token Slack thiếu quyền ({detail}). Cần channels:history, groups:history: hãy thêm vào Slack app, cài lại app rồi nhập token mới trong Cài đặt → Slack.",
     "channel_not_found": "Không tìm thấy kênh — token không thuộc workspace này hoặc không có quyền vào kênh.",
     "not_in_channel": "Tài khoản của token chưa tham gia kênh này.",
     "thread_not_found": "Không tìm thấy thread — tin nhắn có thể đã bị xoá.",
@@ -88,6 +88,8 @@
     "showOriginal": "Xem bản gốc",
     "refresh": "Làm mới",
     "retranslate": "Dịch lại cả thread",
+    "translate": "Dịch thread này",
+    "translateHint": "Dịch các tin chưa có bản dịch ({n})",
     "retranslateHint": "Dịch lại toàn bộ tin nhắn bằng cài đặt dịch hiện tại; bản dịch cũ vẫn hiển thị tới khi có bản mới",
     "openInSlack": "Mở trên Slack",
     "renameHint": "Nhấp để đổi tên",
@@ -105,7 +107,7 @@
   },
   "banner": {
     "retry": "Thử lại",
-    "openMcp": "Mở cài đặt MCP",
+    "openSlackSettings": "Mở cài đặt Slack",
     "openDiscordSettings": "Mở cài đặt Discord"
   },
   "message": {
@@ -141,7 +143,8 @@
     "urlHint": "Trên Slack: chuột phải tin nhắn → Sao chép liên kết.",
     "project": "Project",
     "submit": "Thêm",
-    "noToken": "Chưa có token Slack (MCP server có biến SLACK_MCP_XOXP_TOKEN). Vẫn có thể thêm thread, nhưng chưa lấy được nội dung.",
+    "noToken": "Chưa có token Slack. Vẫn có thể thêm thread, nhưng chưa lấy được nội dung.",
+    "noTokenRemote": "Chưa có token Slack. Hãy thêm trong app Devdy trên máy tính. Vẫn có thể thêm thread, nhưng chưa lấy được nội dung.",
     "existing": "Thread đã có — đang làm mới",
     "added": "Đã thêm thread, đang lấy từ Slack…",
     "titleAny": "Thêm thread",
@@ -227,5 +230,11 @@
   "discordErrorsRemote": {
     "no_token": "Chưa có token bot Discord. Hãy nhập trong app Devdy trên máy tính, mục Cài đặt → Discord.",
     "invalid_auth": "Token bot Discord không hợp lệ hoặc đã bị đặt lại. Hãy nhập token mới trong app Devdy trên máy tính, mục Cài đặt → Discord."
+  },
+  "errorsRemote": {
+    "no_token": "Chưa có token Slack. Hãy thêm trong app Devdy trên máy tính.",
+    "no_token_for_workspace": "Không có token Slack nào thuộc workspace của link này. Hãy thêm workspace đó trong app Devdy trên máy tính.",
+    "invalid_auth": "Token Slack không hợp lệ hoặc đã hết hạn. Hãy nhập token mới trong app Devdy trên máy tính.",
+    "missing_scope": "Token Slack thiếu quyền ({detail}). Cần channels:history, groups:history: hãy thêm vào Slack app, cài lại app rồi nhập token mới trong app Devdy trên máy tính."
   }
 }

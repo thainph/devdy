@@ -19,7 +19,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   added: [result: AddSlackThreadResult]
-  openMcp: []
+  openSlackSettings: []
   openDiscordSettings: []
 }>()
 
@@ -55,13 +55,14 @@ watch(
     :default-project-id="defaultProjectId"
     :project-options="options"
     accept-discord
+    can-open-slack-settings
     can-open-discord-settings
     :no-token="noToken"
     :no-discord-token="noDiscordToken"
     :add="(url, projectId) => store.add(url, projectId)"
     @close="emit('close')"
     @added="emit('added', $event)"
-    @open-mcp="emit('openMcp')"
+    @open-slack-settings="emit('openSlackSettings')"
     @open-discord-settings="emit('openDiscordSettings')"
   />
 </template>

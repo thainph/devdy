@@ -29,14 +29,15 @@ for (const [file, props] of [
   })
 }
 
-// The web does not pass these: absent must mean the Slack-only behaviour.
+// Off unless passed: absent must mean the behaviour before Discord / Slack accounts.
 for (const [file, props] of [
-  ['src/components/slack/SlackAddDialogView.vue', ['acceptDiscord', 'canOpenDiscordSettings']],
+  ['src/components/slack/SlackAddDialogView.vue', ['acceptDiscord', 'canOpenDiscordSettings', 'canOpenSlackSettings']],
   ['src/components/slack/SlackSidebar.vue', ['acceptDiscord', 'hasMultipleSources']],
-  ['src/components/slack/SlackThreadPane.vue', ['canOpenDiscordSettings']],
-  ['src/components/slack/SlackThreadBanner.vue', ['canOpenDiscordSettings']],
+  ['src/components/slack/SlackThreadPane.vue', ['canOpenDiscordSettings', 'canOpenSlackSettings', 'canTranslate']],
+  ['src/components/slack/SlackThreadBanner.vue', ['canOpenDiscordSettings', 'canOpenSlackSettings']],
+  ['src/components/slack/SlackThreadHeader.vue', ['canTranslate']],
 ]) {
-  test(`${file}: Discord flags default to false`, () => {
+  test(`${file}: opt-in flags default to false`, () => {
     const code = runtimeProps(file)
     for (const name of props) {
       assert.match(code, new RegExp(`${name}: \\{ type: Boolean, required: false, default: false \\}`), name)

@@ -8,7 +8,7 @@
 //   • legacy snapshot not re-fetched yet → neutral banner.
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Archive, Loader2, MessageSquare, RotateCw, Server } from 'lucide-vue-next'
+import { Archive, Loader2, MessageSquare, RotateCw, Slack } from 'lucide-vue-next'
 import { Banner, Button } from '@/components/ui'
 import { isBusy } from '@/lib/slackTypes'
 import { providerOf } from '@/lib/providerOf'
@@ -19,21 +19,21 @@ const props = withDefaults(
   defineProps<{
     thread: SlackThreadSummary
     progress: SlackThreadProgress | null
-    /** A token error offers "Open MCP settings" (not on the web: no MCP settings there). */
-    canOpenMcp?: boolean
+    /** A Slack token error offers "Open Slack settings" (desktop only). */
+    canOpenSlackSettings?: boolean
     /** A Discord token error offers "Open Discord settings" (desktop only). */
     canOpenDiscordSettings?: boolean
   }>(),
-  { canOpenMcp: true, canOpenDiscordSettings: false },
+  { canOpenSlackSettings: false, canOpenDiscordSettings: false },
 )
 
-const emit = defineEmits<{ retry: []; openMcp: []; openDiscordSettings: [] }>()
+const emit = defineEmits<{ retry: []; openSlackSettings: []; openDiscordSettings: [] }>()
 
 const { t } = useI18n()
 const { errorText, warningText, progressLabel } = useSlackText()
 
 const NO_RETRY = new Set(['dm_unsupported', 'legacy_no_url'])
-const TOKEN_CODES = new Set(['no_token', 'no_token_for_workspace', 'invalid_auth'])
+const TOKEN_CODES = new Set(['no_token', 'no_token_for_workspace', 'invalid_auth', 'missing_scope'])
 
 const provider = computed(() => providerOf(props.thread))
 const busy = computed(() => isBusy(props.thread.fetchStatus))
@@ -83,13 +83,13 @@ const errorDetail = computed(() => {
       </p>
       <template #actions>
         <Button
-          v-if="canOpenMcp && tokenError && provider === 'slack'"
+          v-if="canOpenSlackSettings && tokenError && provider === 'slack'"
           variant="outline"
           size="xs"
-          @click="emit('openMcp')"
+          @click="emit('openSlackSettings')"
         >
-          <Server class="h-3 w-3" :stroke-width="1.75" />
-          {{ t('slackThread.banner.openMcp') }}
+          <Slack class="h-3 w-3" :stroke-width="1.75" />
+          {{ t('slackThread.banner.openSlackSettings') }}
         </Button>
         <Button
           v-if="canOpenDiscordSettings && tokenError && provider === 'discord'"

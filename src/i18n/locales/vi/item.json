@@ -124,8 +124,8 @@
     "time": "Giờ",
     "timeNeedsDue": "Chọn hạn trước",
     "source": "Nguồn",
-    "addSource": "+ Dán link GitHub / Slack",
-    "sourcePlaceholder": "Dán link GitHub / Slack rồi Enter",
+    "addSource": "+ Dán link GitHub / Slack / Discord",
+    "sourcePlaceholder": "Dán link GitHub / Slack / Discord rồi Enter",
     "keepAdding": "Thêm tiếp sau khi lưu",
     "save": "lưu",
     "cancel": "huỷ"

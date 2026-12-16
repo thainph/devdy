@@ -147,7 +147,27 @@ test('settings_snapshot: parses the Host frame as serialized', () => {
     codex_model: 'gpt-5-codex',
     inbox: { enabled: true },
     slack_customers: { count: 3 },
+    slack_accounts: null,
   })
+})
+
+test('settings_snapshot: slack_accounts keeps valid rows only; absent = not said', () => {
+  const parse = (slack_accounts) => parseStreamPayload({ kind: 'settings_snapshot', slack_accounts }).slack_accounts
+  assert.equal(parse(undefined), null)
+  assert.equal(parse('x'), null)
+  assert.deepEqual(parse([]), [])
+  assert.deepEqual(
+    parse([
+      { id: 's1', team_name: 'Acme', host: 'acme.slack.com', user_name: 'alice', is_bot: true, verified: true, missing_scopes: ['files:read', 7], token: 'never' },
+      { id: 's2' },
+      { team_name: 'no id' },
+      null,
+    ]),
+    [
+      { id: 's1', teamName: 'Acme', host: 'acme.slack.com', userName: 'alice', isBot: true, verified: true, missingScopes: ['files:read'] },
+      { id: 's2', teamName: null, host: null, userName: null, isBot: null, verified: false, missingScopes: null },
+    ],
+  )
 })
 
 test('settings_* commands use the CmdPayload fields the Host reads', () => {

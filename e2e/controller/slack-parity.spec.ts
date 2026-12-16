@@ -130,7 +130,7 @@ test('error / legacy thread: banner without "Open MCP settings", the old snapsho
   await open(page)
   await openThread(page, /Design review/)
   const p = pane(page)
-  await expect(p.getByText('The Slack token is invalid or expired. Update it in Settings → MCP.')).toBeVisible()
+  await expect(p.getByText('The Slack token is invalid or expired. Enter a new one in the Devdy desktop app.')).toBeVisible()
   await expect(p.getByRole('button', { name: 'Open MCP settings' })).toHaveCount(0)
   await expect(p.getByRole('button', { name: 'Retry' }).first()).toBeVisible()
   await expect(p.getByRole('heading', { name: 'Old snapshot' })).toBeVisible()

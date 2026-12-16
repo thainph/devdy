@@ -1,12 +1,12 @@
 {
   "picker": {
-    "title": "Insert a Slack thread, note or todo",
+    "title": "Insert a Slack / Discord thread, note or todo",
     "search": "Search…",
     "thisProject": "This project",
     "otherProjects": "Other projects",
     "all": "All",
-    "slack": "Slack",
-    "empty": "Nothing to insert yet: add a Slack thread by link, or write a note or todo.",
+    "slack": "Thread",
+    "empty": "Nothing to insert yet: add a Slack or Discord thread by link, or write a note or todo.",
     "note": "Note",
     "todo": "Todo",
     "showDone": "Show done todos"

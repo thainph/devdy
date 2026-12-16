@@ -35,6 +35,8 @@ const props = defineProps<{
   showOriginal: boolean
   /** The thread's job is translating right now. */
   translating: boolean
+  /** No "Not translated" tag: the header counts those messages instead (auto-translation may be off). */
+  hideUntranslated?: boolean
   /** Sender is a marked customer; null = cannot be marked (bot, unknown user). */
   customer?: boolean | null
   /** Where the thread lives (wording of the file links); absent = Slack. */
@@ -66,9 +68,8 @@ const untranslatedTag = computed(() => {
   const m = props.message
   if (m.textVi != null || m.translateStatus === 'skipped' || deleted.value) return null
   if (m.translateStatus === 'error') return { text: t('slackThread.message.translateFailed'), error: true }
-  return props.translating
-    ? { text: t('slackThread.message.translating'), error: false }
-    : { text: t('slackThread.message.untranslated'), error: false }
+  if (props.translating) return { text: t('slackThread.message.translating'), error: false }
+  return props.hideUntranslated ? null : { text: t('slackThread.message.untranslated'), error: false }
 })
 
 const copied = ref(false)

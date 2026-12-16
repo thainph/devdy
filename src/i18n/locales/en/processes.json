@@ -14,7 +14,7 @@
   "kind": {
     "run": "Session",
     "translate": "Translate",
-    "slack_translate": "Slack translate",
+    "slack_translate": "Thread translate",
     "focus_ai": "Focus AI",
     "mascot": "Mascot",
     "probe": "Model probe",

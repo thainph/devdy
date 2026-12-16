@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// THE Slack threads window (opened via lib/slackWindow, `?slackWindow=1[&id=]
+// THE Slack & Discord window (opened via lib/slackWindow, `?slackWindow=1[&id=]
 // [&add=1][&projectId=]`): a Slack-like reader of the threads Devdy fetched from
 // Slack and translated into Vietnamese.
 //
@@ -273,12 +273,12 @@ function toggleShowOriginal() {
 }
 
 const refreshing = ref(false)
-async function refreshThread(retranslate = false) {
+async function refreshThread(job: 'refresh' | 'retranslate' | 'translateThread' = 'refresh') {
   const id = store.selectedId
   if (!id || refreshing.value) return
   refreshing.value = true
   try {
-    await (retranslate ? store.retranslate(id) : store.refresh(id))
+    await store[job](id)
   } catch (e) {
     const { code, detail } = errorCode(e)
     toast.error(errorText(code, detail, openProvider.value))
@@ -391,15 +391,11 @@ function newSession() {
   } satisfies WindowNewSession).catch((e) => toast.error(String(e)))
 }
 
-/** The pop-out has no router: ask the main window to show the MCP settings. */
-function openMcp() {
-  emit(SLACK_WINDOW_OPEN_ROUTE, { path: '/mcp' } satisfies SlackWindowOpenRoute).catch(() => {})
-}
-
-function openDiscordSettings() {
+/** The pop-out has no router: ask the main window to show the account's settings. */
+function openAccountSettings(section: 'slack' | 'discord') {
   // As a tab, the dialog would stay on top of the Settings screen.
   if (props.embedded) addOpen.value = false
-  emit(SLACK_WINDOW_OPEN_ROUTE, { path: '/settings?section=discord' } satisfies SlackWindowOpenRoute).catch(() => {})
+  emit(SLACK_WINDOW_OPEN_ROUTE, { path: `/settings?section=${section}` } satisfies SlackWindowOpenRoute).catch(() => {})
 }
 
 // ── Add dialog ──────────────────────────────────────────────────────────────
@@ -622,11 +618,14 @@ onBeforeUnmount(() => {
         @cancel-rename="renaming = false"
         @toggle-original="toggleShowOriginal"
         @refresh="refreshThread()"
-        @retranslate="refreshThread(true)"
+        @retranslate="refreshThread('retranslate')"
+        @translate-thread="refreshThread('translateThread')"
         @open-in-slack="openInSlack"
+        can-translate
+        can-open-slack-settings
         can-open-discord-settings
-        @open-mcp="openMcp"
-        @open-discord-settings="openDiscordSettings"
+        @open-slack-settings="openAccountSettings('slack')"
+        @open-discord-settings="openAccountSettings('discord')"
         @open-run="openRun"
         @unlink-run="unlinkRun"
         @new-session="newSession"
@@ -663,8 +662,8 @@ onBeforeUnmount(() => {
       :default-project-id="addProjectId"
       @close="addOpen = false"
       @added="onAdded"
-      @open-mcp="openMcp"
-      @open-discord-settings="openDiscordSettings"
+      @open-slack-settings="openAccountSettings('slack')"
+      @open-discord-settings="openAccountSettings('discord')"
     />
 
     <!-- The pop-out doesn't mount the main app's dialog/toast hosts. -->

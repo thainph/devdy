@@ -2,8 +2,8 @@
 /**
  * Controller bottom navigation: every screen has its own tab in one capsule
  * that scrolls sideways — Inbox · Project · PR · Mention · Todo · Notes ·
- * Slack · Radar · Processes, then (past a divider) Setting. Tabs are a fixed
- * width, so five or six show at once; the selected one scrolls to the middle,
+ * Slack & Discord · Radar · Processes, then (past a divider) Setting. Tabs are a fixed
+ * width (Slack & Discord as wide as its name), so five or six show at once; the selected one scrolls to the middle,
  * and an edge fades out while more tabs sit beyond it.
  *
  * Hidden while a session is open (that screen is full height). Badges: the
@@ -148,8 +148,8 @@ onBeforeUnmount(() => resize?.disconnect())
           role="tab"
           :aria-selected="tab === item.id"
           :data-tab="item.id"
-          class="relative flex w-16 shrink-0 snap-center flex-col items-center gap-0.5 pt-2 pb-1.5 text-2xs font-medium transition-colors cursor-pointer"
-          :class="tab === item.id ? 'is-active text-primary' : 'text-subtle-foreground hover:text-foreground'"
+          class="relative flex shrink-0 snap-center flex-col items-center gap-0.5 pt-2 pb-1.5 text-2xs font-medium transition-colors cursor-pointer"
+          :class="[item.id === 'slack' ? 'min-w-16 px-0.5' : 'w-16', tab === item.id ? 'is-active text-primary' : 'text-subtle-foreground hover:text-foreground']"
           @click="emit('update:tab', item.id)"
         >
           <span class="relative">

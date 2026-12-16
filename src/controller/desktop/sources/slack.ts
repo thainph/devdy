@@ -76,6 +76,7 @@ export function mapThreadSummary(w: SlackThreadSummaryInfo): SlackThreadSummary 
     legacy: w.legacy ?? false,
     fileCount: 0,
     linkedRunCount: w.linked_run_count ?? 0,
+    untranslatedCount: w.untranslated_count,
     preview: w.preview,
   }
 }
