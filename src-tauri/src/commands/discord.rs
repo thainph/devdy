@@ -4,7 +4,7 @@ use crate::{
     slack_threads::discord::api::{AppInfo, DiscordClient, DiscordError, DiscordHttp},
 };
 use serde::Serialize;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,48 +50,91 @@ fn normalize(token: &str) -> Result<String, String> {
 }
 const STORAGE_ERROR: &str = "discord_error: credential storage unavailable";
 
+/// Generation allocation and guarded writes share one lock. Never hold it during HTTP.
+#[derive(Default)]
+struct TokenOperations(Mutex<u64>);
+impl TokenOperations {
+    fn begin(&self) -> Result<u64, String> {
+        let mut generation = self.0.lock().map_err(|_| STORAGE_ERROR)?;
+        *generation = generation.checked_add(1).ok_or(STORAGE_ERROR)?;
+        Ok(*generation)
+    }
+    fn commit<T>(
+        &self,
+        generation: u64,
+        write: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let current = self.0.lock().map_err(|_| STORAGE_ERROR)?;
+        if *current != generation {
+            return Err("superseded: a newer token operation replaced this request".into());
+        }
+        write()
+    }
+}
+static TOKEN_OPERATIONS: LazyLock<Arc<TokenOperations>> = LazyLock::new(|| Arc::default());
+fn storage_result<T>(result: anyhow::Result<T>) -> Result<T, String> {
+    result.map_err(|_| STORAGE_ERROR.to_owned())
+}
 #[tauri::command]
 pub async fn get_discord_bot_status() -> Result<DiscordBotStatus, String> {
-    let has_token = tokio::task::spawn_blocking(secrets::has_discord_bot_token)
-        .await
-        .map_err(|_| STORAGE_ERROR)?;
+    let has_token = storage_result(
+        tokio::task::spawn_blocking(secrets::has_discord_bot_token)
+            .await
+            .map_err(|_| STORAGE_ERROR)?,
+    )?;
     Ok(DiscordBotStatus { has_token })
 }
 async fn validate_and_save(
+    operations: Arc<TokenOperations>,
     cfg: Arc<DiscordHttp>,
     token: String,
     save: impl FnOnce(String) -> Result<(), String> + Send + 'static,
 ) -> Result<DiscordBotInfo, String> {
+    let generation = operations.begin()?;
     let token = normalize(&token)?;
     let info = DiscordClient::new(cfg, token.clone())
         .application()
         .await
         .map_err(error)?;
-    tokio::task::spawn_blocking(move || save(token))
+    tokio::task::spawn_blocking(move || operations.commit(generation, || save(token)))
         .await
         .map_err(|_| STORAGE_ERROR)??;
     Ok(info.into())
 }
+async fn delete_token(
+    operations: Arc<TokenOperations>,
+    delete: impl FnOnce() -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
+    let generation = operations.begin()?;
+    tokio::task::spawn_blocking(move || operations.commit(generation, delete))
+        .await
+        .map_err(|_| STORAGE_ERROR)?
+}
 #[tauri::command]
 pub async fn set_discord_bot_token(token: String) -> Result<DiscordBotInfo, String> {
-    validate_and_save(Arc::new(DiscordHttp::default()), token, |token| {
-        secrets::set_discord_bot_token(&token).map_err(|_| STORAGE_ERROR.to_owned())
-    })
+    validate_and_save(
+        TOKEN_OPERATIONS.clone(),
+        Arc::new(DiscordHttp::default()),
+        token,
+        |token| storage_result(secrets::set_discord_bot_token(&token)),
+    )
     .await
 }
 #[tauri::command]
 pub async fn delete_discord_bot_token() -> Result<(), String> {
-    tokio::task::spawn_blocking(secrets::delete_discord_bot_token)
-        .await
-        .map_err(|_| STORAGE_ERROR)?
-        .map_err(|_| STORAGE_ERROR.to_owned())
+    delete_token(TOKEN_OPERATIONS.clone(), || {
+        storage_result(secrets::delete_discord_bot_token())
+    })
+    .await
 }
 #[tauri::command]
 pub async fn test_discord_bot() -> Result<DiscordBotInfo, String> {
-    let token = tokio::task::spawn_blocking(secrets::get_discord_bot_token)
-        .await
-        .map_err(|_| STORAGE_ERROR)?
-        .ok_or("no_token: no Discord bot token configured")?;
+    let token = storage_result(
+        tokio::task::spawn_blocking(secrets::get_discord_bot_token)
+            .await
+            .map_err(|_| STORAGE_ERROR)?,
+    )?
+    .ok_or("no_token: no Discord bot token configured")?;
     DiscordClient::new(Arc::new(DiscordHttp::default()), token)
         .application()
         .await
@@ -104,6 +147,73 @@ mod tests {
     use super::*;
     use crate::slack_threads::discord::api::tests::{server, Mock, TOKEN};
     use serde_json::json;
+    #[test]
+    fn storage_errors_are_sanitized() {
+        let status: Result<bool, String> =
+            storage_result(Err(anyhow::anyhow!("private Keychain detail")));
+        let token: Result<Option<String>, String> =
+            storage_result(Err(anyhow::anyhow!("private Keychain detail")));
+        assert_eq!(status.unwrap_err(), STORAGE_ERROR);
+        assert_eq!(token.unwrap_err(), STORAGE_ERROR);
+    }
+    #[tokio::test]
+    async fn slow_validation_cannot_overwrite_delete_or_newer_save() {
+        for delete in [true, false] {
+            let operations = Arc::<TokenOperations>::default();
+            let saved = Arc::new(Mutex::new(Some("old".to_owned())));
+            let started = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            let mut mock = Mock::new(200, json!({"id":"1", "flags":0}));
+            mock.request_started = Some(started.clone());
+            mock.response_release = Some(release.clone());
+            let (cfg, slow_server) = server(mock).await;
+            let slow_operations = operations.clone();
+            let slow_saved = saved.clone();
+            let slow = tokio::spawn(async move {
+                validate_and_save(slow_operations, cfg, "token-A".into(), move |token| {
+                    *slow_saved.lock().unwrap() = Some(token);
+                    Ok(())
+                })
+                .await
+            });
+            started.notified().await;
+            let latest_saved = saved.clone();
+            if delete {
+                delete_token(operations, move || {
+                    *latest_saved.lock().unwrap() = None;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            } else {
+                let (cfg, fast_server) = server(Mock::new(200, json!({"id":"1", "flags":0}))).await;
+                assert!(
+                    validate_and_save(operations, cfg, "token-B".into(), move |token| {
+                        *latest_saved.lock().unwrap() = Some(token);
+                        Ok(())
+                    })
+                    .await
+                    .is_ok()
+                );
+                fast_server.abort();
+            }
+            // Release A's application response, then its user response.
+            release.notify_one();
+            started.notified().await;
+            release.notify_one();
+            let error = slow.await.unwrap().err().expect("stale save must fail");
+            assert!(error.starts_with("superseded:"));
+            assert_eq!(
+                *saved.lock().unwrap(),
+                if delete {
+                    None
+                } else {
+                    Some("token-B".to_owned())
+                }
+            );
+            slow_server.abort();
+        }
+    }
     #[test]
     fn discord_settings_are_desktop_only() {
         for command in [
@@ -132,10 +242,15 @@ mod tests {
         for status in [401, 403, 200] {
             let (cfg, task) = server(Mock::new(status, json!({"id":"1", "flags":1<<19}))).await;
             let saved = old.clone();
-            let result = validate_and_save(cfg, format!(" Bot {TOKEN} "), move |token| {
-                *saved.lock().unwrap() = token;
-                Ok(())
-            })
+            let result = validate_and_save(
+                Arc::default(),
+                cfg,
+                format!(" Bot {TOKEN} "),
+                move |token| {
+                    *saved.lock().unwrap() = token;
+                    Ok(())
+                },
+            )
             .await;
             if status == 200 {
                 let info = result.unwrap();

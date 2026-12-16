@@ -907,17 +907,18 @@ pub fn set_discord_bot_token(token: &str) -> Result<()> {
 }
 
 /// Read the local Discord credential. Never expose this through a command.
-pub fn get_discord_bot_token() -> Option<String> {
-    lock_loaded()
-        .ok()?
-        .as_ref()?
-        .discord_bot_token
-        .clone()
-        .filter(|t| !t.trim().is_empty())
+pub fn get_discord_bot_token() -> Result<Option<String>> {
+    let guard = lock_loaded()?;
+    discord_token_from_store(guard.as_ref().ok_or_else(|| anyhow!("credential storage unavailable"))?)
 }
 
-pub fn has_discord_bot_token() -> bool {
-    get_discord_bot_token().is_some()
+fn discord_token_from_store(store: &SecretStore) -> Result<Option<String>> {
+    if store.unreadable { return Err(anyhow!("credential storage unavailable")); }
+    Ok(store.discord_bot_token.clone().filter(|t| !t.trim().is_empty()))
+}
+
+pub fn has_discord_bot_token() -> Result<bool> {
+    Ok(get_discord_bot_token()?.is_some())
 }
 
 pub fn delete_discord_bot_token() -> Result<()> {
@@ -1348,6 +1349,13 @@ pub fn with_vault<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discord_read_distinguishes_missing_from_unreadable() {
+        assert_eq!(discord_token_from_store(&SecretStore::default()).unwrap(), None);
+        let store = SecretStore { unreadable: true, ..Default::default() };
+        assert!(discord_token_from_store(&store).is_err());
+    }
 
     #[test]
     fn discord_token_is_local_and_old_stores_remain_compatible() {

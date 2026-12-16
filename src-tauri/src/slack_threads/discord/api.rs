@@ -65,6 +65,11 @@ impl std::fmt::Display for DiscordError {
             Self::Forbidden { code } => write!(f, "forbidden (Discord code {code})"),
             Self::NotFound { code } => write!(f, "not found (Discord code {code})"),
             Self::RateLimited => f.write_str("rate limited"),
+            Self::Http {
+                status: 413,
+                code: 0,
+            } => f.write_str("Discord response exceeds size limit"),
+            Self::Http { status: 0, .. } => f.write_str("invalid Discord ID or response structure"),
             Self::Network(e) => f.write_str(e),
             Self::Http { status, code } => write!(f, "HTTP {status} (Discord code {code})"),
         }
@@ -100,7 +105,10 @@ fn malformed() -> DiscordError {
     DiscordError::Http { status: 0, code: 0 }
 }
 fn id(value: &str) -> Result<&str, DiscordError> {
-    if !value.is_empty() && value.bytes().all(|c| c.is_ascii_digit()) {
+    if !value.is_empty()
+        && value.bytes().all(|c| c.is_ascii_digit())
+        && value.parse::<u64>().is_ok_and(|n| n > 0)
+    {
         Ok(value)
     } else {
         Err(malformed())
@@ -109,13 +117,70 @@ fn id(value: &str) -> Result<&str, DiscordError> {
 fn string(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(Value::as_str).map(str::to_owned)
 }
+const SUCCESS_BODY_LIMIT: usize = 16 * 1024 * 1024;
+const ERROR_BODY_LIMIT: usize = 64 * 1024;
+
+async fn bounded_body(mut response: reqwest::Response) -> Result<Vec<u8>, DiscordError> {
+    let limit = if response.status().is_success() {
+        SUCCESS_BODY_LIMIT
+    } else {
+        ERROR_BODY_LIMIT
+    };
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| DiscordError::Network("response read failed".into()))?
+    {
+        if chunk.len() > limit - bytes.len() {
+            return Err(DiscordError::Http {
+                status: 413,
+                code: 0,
+            });
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+fn object_id(value: &Value) -> Result<&str, DiscordError> {
+    if !value.is_object() {
+        return Err(malformed());
+    }
+    id(value
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(malformed)?)
+}
+fn object(value: Value, expected: &str) -> Result<Value, DiscordError> {
+    if object_id(&value)? != expected {
+        return Err(malformed());
+    }
+    Ok(value)
+}
+fn list(value: Value) -> Result<Vec<Value>, DiscordError> {
+    let entries = value.as_array().ok_or_else(malformed)?;
+    for entry in entries {
+        object_id(entry)?;
+    }
+    Ok(entries.clone())
+}
+fn app_flags(app: &Value) -> Result<u64, DiscordError> {
+    object_id(app)?;
+    app.get("flags")
+        .and_then(Value::as_u64)
+        .ok_or_else(malformed)
+}
 fn retry_seconds(header: Option<&str>, body: &Value) -> f64 {
+    let valid = |n: &f64| n.is_finite() && *n >= 0.0;
     header
         .and_then(|s| s.trim().parse::<f64>().ok())
-        .or_else(|| body.get("retry_after").and_then(Value::as_f64))
-        .filter(|n| n.is_finite() && *n >= 0.0)
+        .filter(valid)
+        .or_else(|| {
+            body.get("retry_after")
+                .and_then(Value::as_f64)
+                .filter(valid)
+        })
         .unwrap_or(5.0)
-        .min(60.0)
 }
 impl DiscordClient {
     pub fn new(cfg: Arc<DiscordHttp>, token: String) -> Self {
@@ -173,32 +238,34 @@ impl DiscordClient {
                 .get(RETRY_AFTER)
                 .and_then(|h| h.to_str().ok())
                 .map(str::to_owned);
-            let body = r.json::<Value>().await;
-            if body.as_ref().is_err_and(|e| e.is_timeout() || e.is_body())
-                && (200..300).contains(&status)
-                && net < 2
-            {
-                tokio::time::sleep(self.cfg.wait_unit * [1, 3][net]).await;
-                net += 1;
-                continue;
-            }
-            if body.is_err() && (200..300).contains(&status) {
-                return Err(DiscordError::Network(
-                    "invalid or incomplete response".into(),
-                ));
-            }
-            let body = body.unwrap_or(Value::Null);
+            let bytes = match bounded_body(r).await {
+                Err(DiscordError::Network(_)) if net < 2 && status != 401 && status != 403 => {
+                    tokio::time::sleep(self.cfg.wait_unit * [1, 3][net]).await;
+                    net += 1;
+                    continue;
+                }
+                result => result?,
+            };
+            let body = match serde_json::from_slice::<Value>(&bytes) {
+                Ok(body) => body,
+                Err(_) if (200..300).contains(&status) => return Err(malformed()),
+                Err(_) => Value::Null,
+            };
             let code = body.get("code").and_then(Value::as_i64).unwrap_or(0);
             match status {
                 401 => return Err(DiscordError::Unauthorized),
                 403 => return Err(DiscordError::Forbidden { code }),
                 404 => return Err(DiscordError::NotFound { code }),
                 429 if rate < 3 => {
+                    let seconds = retry_seconds(retry.as_deref(), &body);
+                    if seconds > 60.0 {
+                        return Err(DiscordError::RateLimited);
+                    }
                     rate += 1;
                     let wait = self
                         .cfg
                         .wait_unit
-                        .mul_f64(retry_seconds(retry.as_deref(), &body))
+                        .mul_f64(seconds)
                         .min(Duration::from_secs(60));
                     tokio::time::sleep(wait).await;
                 }
@@ -207,6 +274,11 @@ impl DiscordClient {
                     tokio::time::sleep(self.cfg.wait_unit * [1, 3][net]).await;
                     net += 1;
                 }
+                500..=599 => {
+                    return Err(DiscordError::Network(format!(
+                        "HTTP {status} (Discord code {code})"
+                    )))
+                }
                 200..=299 => return Ok(body),
                 _ => return Err(DiscordError::Http { status, code }),
             }
@@ -214,13 +286,15 @@ impl DiscordClient {
     }
     pub async fn application(&self) -> Result<AppInfo, DiscordError> {
         let app = self.get("applications/@me", &[]).await?;
+        let flags = app_flags(&app)?;
         let bot = self.get("users/@me", &[]).await?;
+        object_id(&bot)?;
         let app_id = string(&app, "id").ok_or_else(malformed)?;
         let bot_user_id = string(&bot, "id").ok_or_else(malformed)?;
         id(&app_id)?;
         id(&bot_user_id)?;
         let (owner_id, owner) = if let Some(team) = app.get("team").filter(|t| !t.is_null()) {
-            let owner_id = string(team, "owner_user_id");
+            let owner_id = string(team, "owner_user_id").filter(|s| id(s).is_ok());
             let owner = team
                 .get("members")
                 .and_then(Value::as_array)
@@ -233,7 +307,9 @@ impl DiscordClient {
             (owner_id, owner)
         } else {
             (
-                app.get("owner").and_then(|o| string(o, "id")),
+                app.get("owner")
+                    .and_then(|o| string(o, "id"))
+                    .filter(|s| id(s).is_ok()),
                 app.get("owner"),
             )
         };
@@ -253,23 +329,32 @@ impl DiscordClient {
                 .and_then(|o| string(o, "global_name").or_else(|| string(o, "username"))),
             owner_id,
             owner_avatar_url,
-            content_intent: app.get("flags").and_then(Value::as_u64).unwrap_or(0)
-                & ((1 << 18) | (1 << 19))
-                != 0,
+            content_intent: flags & ((1 << 18) | (1 << 19)) != 0,
         })
+    }
+    // Rechecked before persisting fetched messages, without a second user lookup.
+    #[allow(dead_code)]
+    pub async fn content_intent(&self) -> Result<bool, DiscordError> {
+        Ok(app_flags(&self.get("applications/@me", &[]).await?)? & ((1 << 18) | (1 << 19)) != 0)
     }
     // Read endpoints are wired by the next fetch integration step.
     #[allow(dead_code)]
     pub async fn channel(&self, channel: &str) -> Result<Value, DiscordError> {
-        self.get(&format!("channels/{}", id(channel)?), &[]).await
+        object(
+            self.get(&format!("channels/{}", id(channel)?), &[]).await?,
+            channel,
+        )
     }
     #[allow(dead_code)]
     pub async fn message(&self, channel: &str, message: &str) -> Result<Value, DiscordError> {
-        self.get(
-            &format!("channels/{}/messages/{}", id(channel)?, id(message)?),
-            &[],
+        object(
+            self.get(
+                &format!("channels/{}/messages/{}", id(channel)?, id(message)?),
+                &[],
+            )
+            .await?,
+            message,
         )
-        .await
     }
     #[allow(dead_code)]
     pub async fn messages_before(
@@ -278,34 +363,48 @@ impl DiscordClient {
         before: Option<&str>,
     ) -> Result<Vec<Value>, DiscordError> {
         let mut params = vec![("limit", "100")];
-        if let Some(before) = before {
-            params.push(("before", id(before)?));
+        let mut previous = match before {
+            Some(before) => {
+                params.push(("before", id(before)?));
+                Some(before.parse::<u64>().map_err(|_| malformed())?)
+            }
+            None => None,
+        };
+        let messages = list(
+            self.get(&format!("channels/{}/messages", id(channel)?), &params)
+                .await?,
+        )?;
+        for message in &messages {
+            let current = object_id(message)?
+                .parse::<u64>()
+                .map_err(|_| malformed())?;
+            if previous.is_some_and(|previous| current >= previous) {
+                return Err(malformed());
+            }
+            previous = Some(current);
         }
-        self.get(&format!("channels/{}/messages", id(channel)?), &params)
-            .await?
-            .as_array()
-            .cloned()
-            .ok_or_else(malformed)
+        Ok(messages)
     }
     #[allow(dead_code)]
     pub async fn guild(&self, guild: &str) -> Result<Value, DiscordError> {
-        self.get(&format!("guilds/{}", id(guild)?), &[]).await
+        object(
+            self.get(&format!("guilds/{}", id(guild)?), &[]).await?,
+            guild,
+        )
     }
     #[allow(dead_code)]
     pub async fn guild_channels(&self, guild: &str) -> Result<Vec<Value>, DiscordError> {
-        self.get(&format!("guilds/{}/channels", id(guild)?), &[])
-            .await?
-            .as_array()
-            .cloned()
-            .ok_or_else(malformed)
+        list(
+            self.get(&format!("guilds/{}/channels", id(guild)?), &[])
+                .await?,
+        )
     }
     #[allow(dead_code)]
     pub async fn guild_roles(&self, guild: &str) -> Result<Vec<Value>, DiscordError> {
-        self.get(&format!("guilds/{}/roles", id(guild)?), &[])
-            .await?
-            .as_array()
-            .cloned()
-            .ok_or_else(malformed)
+        list(
+            self.get(&format!("guilds/{}/roles", id(guild)?), &[])
+                .await?,
+        )
     }
 }
 
@@ -323,8 +422,7 @@ pub fn cdn_allowed(cfg: &DiscordHttp, url: &str) -> bool {
                     )))
     })
 }
-/// The caller must check `cdn_allowed` for the initial URL before sending.
-/// The client enforces the same boundary for every redirect.
+/// Redirects enforce the same host boundary as `cdn_get`.
 #[allow(dead_code)]
 pub fn cdn_client(cfg: &DiscordHttp) -> reqwest::Client {
     let policy_cfg = cfg.clone();
@@ -341,6 +439,23 @@ pub fn cdn_client(cfg: &DiscordHttp) -> reqwest::Client {
         }))
         .build()
         .expect("CDN client configuration")
+}
+
+/// Token-free CDN GET with validation of the initial URL and sanitized errors.
+#[allow(dead_code)]
+pub async fn cdn_get(
+    cfg: &DiscordHttp,
+    client: &reqwest::Client,
+    url: &str,
+) -> Result<reqwest::Response, DiscordError> {
+    if !cdn_allowed(cfg, url) {
+        return Err(malformed());
+    }
+    client
+        .get(url)
+        .send()
+        .await
+        .map_err(|_| DiscordError::Network("CDN request failed".into()))
 }
 
 #[cfg(test)]
@@ -368,6 +483,9 @@ pub(crate) mod tests {
         pub location: Option<String>,
         pub retry_header: Option<String>,
         pub recover_after: Option<usize>,
+        pub chunked_bytes: Option<usize>,
+        pub request_started: Option<Arc<tokio::sync::Notify>>,
+        pub response_release: Option<Arc<tokio::sync::Notify>>,
     }
     impl Mock {
         pub(crate) fn new(status: u16, body: Value) -> Self {
@@ -379,6 +497,9 @@ pub(crate) mod tests {
                 location: None,
                 retry_header: None,
                 recover_after: None,
+                chunked_bytes: None,
+                request_started: None,
+                response_release: None,
             }
         }
     }
@@ -393,6 +514,22 @@ pub(crate) mod tests {
             .lock()
             .unwrap()
             .push((uri.to_string(), headers));
+        if let Some(started) = &mock.request_started {
+            started.notify_one();
+        }
+        if let Some(release) = &mock.response_release {
+            release.notified().await;
+        }
+        if let Some(bytes) = mock.chunked_bytes {
+            // Unknown stream length forces HTTP chunked framing, without Content-Length.
+            let chunks = futures_util::stream::iter((0..bytes.div_ceil(8192)).map(move |index| {
+                Ok::<_, std::io::Error>(vec![b' '; (bytes - index * 8192).min(8192)])
+            }));
+            return Response::builder()
+                .status(status)
+                .body(axum::body::Body::from_stream(chunks))
+                .unwrap();
+        }
         let body = if mock.status == 200 && uri.path() == "/api/v10/users/@me" {
             json!({"id":"2", "username":"Test bot"})
         } else {
@@ -425,6 +562,178 @@ pub(crate) mod tests {
             }),
             task,
         )
+    }
+    #[tokio::test]
+    async fn chunked_responses_have_hard_byte_limits_without_retries() {
+        for (status, limit) in [
+            (200, SUCCESS_BODY_LIMIT),
+            (400, ERROR_BODY_LIMIT),
+            (429, ERROR_BODY_LIMIT),
+            (503, ERROR_BODY_LIMIT),
+        ] {
+            let mut mock = Mock::new(status, json!({}));
+            mock.chunked_bytes = Some(limit + 1);
+            let (cfg, task) = server(mock.clone()).await;
+            let response = reqwest::get(&cfg.api_base).await.unwrap();
+            assert!(response.headers().get("content-length").is_none());
+            assert_eq!(response.headers()["transfer-encoding"], "chunked");
+            drop(response);
+            let before = mock.calls.load(Ordering::SeqCst);
+            assert_eq!(
+                DiscordClient::new(cfg, TOKEN.into())
+                    .channel("1")
+                    .await
+                    .unwrap_err(),
+                DiscordError::Http {
+                    status: 413,
+                    code: 0
+                }
+            );
+            assert_eq!(mock.calls.load(Ordering::SeqCst), before + 1);
+            task.abort();
+        }
+    }
+    #[tokio::test]
+    async fn oversized_retry_after_stops_and_invalid_headers_fall_back() {
+        for (header, seconds) in [(Some("60.1"), 0.01), (None, 61.0)] {
+            let mut mock = Mock::new(429, json!({"retry_after":seconds}));
+            mock.retry_header = header.map(str::to_owned);
+            let (cfg, task) = server(mock.clone()).await;
+            assert_eq!(
+                DiscordClient::new(cfg, TOKEN.into())
+                    .channel("1")
+                    .await
+                    .unwrap_err(),
+                DiscordError::RateLimited
+            );
+            assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
+            task.abort();
+        }
+        for invalid in ["-1", "NaN", "wrong", "inf"] {
+            assert_eq!(
+                retry_seconds(Some(invalid), &json!({"retry_after":0.125})),
+                0.125
+            );
+        }
+    }
+    #[tokio::test]
+    async fn response_shapes_and_pagination_are_validated() {
+        for value in [
+            json!(null),
+            json!([]),
+            json!({}),
+            json!({"id":1}),
+            json!({"id":"2"}),
+            json!({"id":"abc"}),
+            json!({"id":"18446744073709551616"}),
+        ] {
+            let mock = Mock::new(200, value);
+            let (cfg, task) = server(mock.clone()).await;
+            let client = DiscordClient::new(cfg, TOKEN.into());
+            for result in [
+                client.channel("1").await,
+                client.message("2", "1").await,
+                client.guild("1").await,
+            ] {
+                let e = result.unwrap_err();
+                assert!(matches!(e, DiscordError::Http { .. }));
+                assert!(e.to_string().contains("invalid Discord"));
+            }
+            assert_eq!(mock.calls.load(Ordering::SeqCst), 3);
+            task.abort();
+        }
+        for value in [
+            json!({"id":"1"}),
+            json!([null]),
+            json!([{}]),
+            json!([{"id":"bad"}]),
+        ] {
+            let (cfg, task) = server(Mock::new(200, value)).await;
+            let client = DiscordClient::new(cfg, TOKEN.into());
+            assert!(matches!(
+                client.guild_channels("1").await,
+                Err(DiscordError::Http { .. })
+            ));
+            assert!(matches!(
+                client.guild_roles("1").await,
+                Err(DiscordError::Http { .. })
+            ));
+            task.abort();
+        }
+        for ids in [vec!["5", "6"], vec!["5", "5"], vec!["10"], vec!["11"]] {
+            let body = Value::Array(ids.into_iter().map(|id| json!({"id":id})).collect());
+            let (cfg, task) = server(Mock::new(200, body)).await;
+            assert!(matches!(
+                DiscordClient::new(cfg, TOKEN.into())
+                    .messages_before("1", Some("10"))
+                    .await,
+                Err(DiscordError::Http { .. })
+            ));
+            task.abort();
+        }
+        let (cfg, task) = server(Mock::new(200, json!([{"id":"9"},{"id":"7"}]))).await;
+        let client = DiscordClient::new(cfg, TOKEN.into());
+        assert_eq!(
+            client.messages_before("1", Some("10")).await.unwrap().len(),
+            2
+        );
+        assert_eq!(client.messages_before("1", None).await.unwrap().len(), 2);
+        task.abort();
+    }
+    #[tokio::test]
+    async fn application_requires_flags_and_intent_check_only_fetches_application() {
+        for body in [
+            json!({"id":"1"}),
+            json!({"id":"1", "flags":"0"}),
+            json!({"flags":0}),
+            json!({"id":"bad", "flags":0}),
+        ] {
+            let (cfg, task) = server(Mock::new(200, body)).await;
+            let client = DiscordClient::new(cfg, TOKEN.into());
+            assert!(matches!(
+                client.application().await,
+                Err(DiscordError::Http { .. })
+            ));
+            assert!(matches!(
+                client.content_intent().await,
+                Err(DiscordError::Http { .. })
+            ));
+            task.abort();
+        }
+        let mock = Mock::new(
+            200,
+            json!({"id":"1", "flags":1<<19, "owner":{"id":"bad", "username":"Owner"}}),
+        );
+        let (cfg, task) = server(mock.clone()).await;
+        let client = DiscordClient::new(cfg, TOKEN.into());
+        assert!(client.content_intent().await.unwrap());
+        assert_eq!(mock.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            mock.requests.lock().unwrap()[0].0,
+            "/api/v10/applications/@me"
+        );
+        assert_eq!(client.application().await.unwrap().owner_id, None);
+        task.abort();
+    }
+    #[tokio::test]
+    async fn cdn_get_validates_initial_url_and_sanitizes_signed_urls() {
+        let mock = Mock::new(200, json!({}));
+        let (cfg, task) = server(mock.clone()).await;
+        let client = cdn_client(&cfg);
+        let disallowed = cfg.api_base.replace("127.0.0.1", "localhost");
+        assert!(cdn_get(&cfg, &client, &disallowed).await.is_err());
+        assert_eq!(mock.calls.load(Ordering::SeqCst), 0);
+        task.abort();
+        tokio::task::yield_now().await;
+        let error = cdn_get(
+            &cfg,
+            &client,
+            &format!("{}?signature=private-signature", cfg.api_base),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "CDN request failed");
+        assert!(!format!("{error:?}").contains("private-signature"));
     }
     #[tokio::test]
     async fn api_headers_pagination_and_id_validation() {
@@ -470,10 +779,7 @@ pub(crate) mod tests {
             (
                 503,
                 3,
-                DiscordError::Http {
-                    status: 503,
-                    code: 50001,
-                },
+                DiscordError::Network("HTTP 503 (Discord code 50001)".into()),
             ),
         ] {
             let mock = Mock::new(
@@ -493,13 +799,13 @@ pub(crate) mod tests {
         }
         assert_eq!(retry_seconds(Some("0.125"), &json!({})), 0.125);
         assert_eq!(retry_seconds(None, &json!({"retry_after":0.5})), 0.5);
-        assert_eq!(retry_seconds(Some("900"), &json!({})), 60.0);
+        assert_eq!(retry_seconds(Some("900"), &json!({})), 900.0);
         assert_eq!(retry_seconds(Some("NaN"), &json!({})), 5.0);
     }
     #[tokio::test]
     async fn retries_can_recover_with_fractional_header_or_body() {
         for (status, header) in [(429, Some("0.025")), (429, None), (502, None)] {
-            let mut mock = Mock::new(status, json!({"retry_after": 0.025}));
+            let mut mock = Mock::new(status, json!({"id":"1", "retry_after": 0.025}));
             mock.retry_header = header.map(str::to_owned);
             mock.recover_after = Some(1);
             let (cfg, task) = server(mock.clone()).await;
@@ -545,7 +851,7 @@ pub(crate) mod tests {
         }
         let (cfg, task) = server(Mock::new(
             200,
-            json!({"id":"1", "owner":{"id":"3", "username":"Solo"}}),
+            json!({"id":"1", "flags":0, "owner":{"id":"3", "username":"Solo"}}),
         ))
         .await;
         assert_eq!(
@@ -572,7 +878,10 @@ pub(crate) mod tests {
             .await
             .is_err());
         let cdn = cdn_client(&cfg);
-        assert_eq!(cdn.get(&cfg.api_base).send().await.unwrap().status(), 302);
+        assert_eq!(
+            cdn_get(&cfg, &cdn, &cfg.api_base).await.unwrap().status(),
+            302
+        );
         assert_eq!(destination.calls.load(Ordering::SeqCst), 0);
         let records = redirect.requests.lock().unwrap();
         assert!(records[0].1.contains_key(AUTHORIZATION));
