@@ -19,10 +19,12 @@
 
 pub mod api;
 pub mod customers;
+pub mod discord;
 pub mod files;
 pub mod job;
 pub mod link;
 pub mod mrkdwn;
+pub mod provider;
 pub mod run_links;
 pub mod store;
 pub mod token;
