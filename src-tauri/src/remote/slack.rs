@@ -30,6 +30,8 @@ use crate::remote::protocol::{
     CmdPayload, SlackCustomerWire, SlackFileWire, SlackMessageWire, SlackParticipantWire, SlackProgressWire,
     SlackReactionWire, SlackThreadDetailWire, SlackThreadSummaryWire, SlackUserWire, StreamPayload,
 };
+use crate::slack_threads::provider::Provider;
+use crate::slack_threads::provider_label;
 use crate::slack_threads::store::{self, SlackThreadSummary, SlackThreadView, ThreadActivity};
 use base64::Engine as _;
 use std::collections::{HashMap, HashSet};
@@ -75,6 +77,7 @@ fn cut(s: &str, max: usize) -> String {
 pub fn to_wire_summary(s: &SlackThreadSummary) -> SlackThreadSummaryWire {
     SlackThreadSummaryWire {
         id: s.id.clone(),
+        provider: Some(s.provider),
         title: s.title.clone(),
         workspace: s.workspace.clone().or_else(|| s.workspace_domain.clone()),
         channel: s.channel.clone(),
@@ -241,12 +244,13 @@ pub fn file_inside(app_data: &Path, rel: &str) -> Option<std::path::PathBuf> {
 /// What a session started from a thread is asked: the phone's request, then the
 /// thread reference the AI resolves through the devdy MCP tools (the desktop's
 /// `linkReference('slack', …)`).
-pub fn start_prompt(request: &str, thread_id: &str, title: &str) -> String {
+pub fn start_prompt(request: &str, provider: Provider, thread_id: &str, title: &str) -> String {
     let title = title.trim();
+    let service = provider_label(provider);
     let reference = if title.is_empty() {
-        format!("[Slack] (id: {thread_id})")
+        format!("[{service}] (id: {thread_id})")
     } else {
-        format!("[Slack] {title} (id: {thread_id})")
+        format!("[{service}] {title} (id: {thread_id})")
     };
     let request = request.trim();
     if request.is_empty() {
@@ -615,14 +619,16 @@ async fn customer_mark(ctx: &HandlerCtx, cmd: &CmdPayload, mark: bool) -> SlackR
     customers(ctx).await
 }
 
-/// Whether a Slack token is set up (the "+ New" dialog's warning). Only the
+/// Whether a Slack token and a Discord bot token are set up (the "+ New" dialog's warning). Only the
 /// state crosses the wire — never the token or which MCP server holds it.
 async fn token_status(ctx: &HandlerCtx) -> SlackResult {
     let state = slack_state(ctx)?;
     let status = crate::slack_threads::token::token_status(&state.ctx().db, &state.ctx().lookup)
         .await
         .map_err(failed)?;
-    send_payload(ctx, StreamPayload::SlackTokenStatus { state: status.state.to_string() }).await;
+    let discord_token = matches!((state.ctx().discord.token)(), Ok(Some(_)));
+    let payload = StreamPayload::SlackTokenStatus { state: status.state.to_string(), discord_token: Some(discord_token) };
+    send_payload(ctx, payload).await;
     Ok(None)
 }
 
@@ -856,7 +862,7 @@ async fn start_session(ctx: &HandlerCtx, cmd: &CmdPayload) -> SlackResult {
     let payload = crate::commands::runs::StartRunPayload {
         run_id: run_id.clone(),
         permission_mode_override: cmd.permission_mode.clone().filter(|s| !s.trim().is_empty()),
-        prompt_override: Some(start_prompt(request, id, &summary.title)),
+        prompt_override: Some(start_prompt(request, summary.provider, id, &summary.title)),
         images: Vec::new(),
         override_budget: false,
         append_system_prompt: None,
@@ -938,6 +944,7 @@ mod tests {
     fn summary() -> SlackThreadSummary {
         SlackThreadSummary {
             id: "t1".into(),
+            provider: Provider::Slack,
             title: "My thread".into(),
             title_custom: false,
             project_id: None,
@@ -1115,9 +1122,9 @@ mod tests {
 
     #[test]
     fn start_prompt_appends_the_thread_reference() {
-        assert_eq!(start_prompt("  Fix it ", "t1", "Login error"), "Fix it\n\n[Slack] Login error (id: t1)");
-        assert_eq!(start_prompt("", "t1", "Login error"), "[Slack] Login error (id: t1)");
-        assert_eq!(start_prompt("Go", "t1", " "), "Go\n\n[Slack] (id: t1)");
+        assert_eq!(start_prompt("  Fix it ", Provider::Slack, "t1", "Login error"), "Fix it\n\n[Slack] Login error (id: t1)");
+        assert_eq!(start_prompt("", Provider::Slack, "t1", "Login error"), "[Slack] Login error (id: t1)");
+        assert_eq!(start_prompt("Go", Provider::Slack, "t1", " "), "Go\n\n[Slack] (id: t1)");
     }
 
     #[test]
@@ -1281,6 +1288,22 @@ mod tests {
     }
 
     #[test]
+    fn discord_threads_are_labelled_on_the_wire() {
+        use crate::remote::protocol::{FEATURE_DISCORD_THREADS, HOST_FEATURES};
+        assert!(HOST_FEATURES.contains(&FEATURE_DISCORD_THREADS));
+        let mut s = summary();
+        assert_eq!(serde_json::to_value(to_wire_summary(&s)).unwrap()["provider"], "slack");
+        s.provider = Provider::Discord;
+        let v = serde_json::to_value(to_wire_summary(&s)).unwrap();
+        assert_eq!(v["provider"], "discord");
+        // An older Host does not send it.
+        let mut old = v.clone();
+        old.as_object_mut().unwrap().remove("provider");
+        assert_eq!(serde_json::from_value::<SlackThreadSummaryWire>(old).unwrap().provider, None);
+        assert_eq!(start_prompt("", Provider::Discord, "t1", "Bug"), "[Discord] Bug (id: t1)");
+    }
+
+    #[test]
     fn new_payload_shapes() {
         let v = serde_json::to_value(StreamPayload::SlackReplyTranslation {
             client_msg_id: "m1".into(),
@@ -1291,8 +1314,8 @@ mod tests {
         assert_eq!(v["kind"], "slack_reply_translation");
         assert_eq!(v["client_msg_id"], "m1");
         assert!(v.get("error_code").is_none());
-        let v = serde_json::to_value(StreamPayload::SlackTokenStatus { state: "none".into() }).unwrap();
-        assert_eq!(v["kind"], "slack_token_status");
+        let v = serde_json::to_value(StreamPayload::SlackTokenStatus { state: "none".into(), discord_token: Some(true) }).unwrap();
+        assert_eq!(v, serde_json::json!({ "kind": "slack_token_status", "state": "none", "discord_token": true }));
         let v = serde_json::to_value(StreamPayload::SlackThreadList { threads: vec![], query: Some("x".into()) }).unwrap();
         assert_eq!(v["query"], "x");
     }
