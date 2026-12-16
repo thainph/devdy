@@ -2,7 +2,7 @@
   "settings": {
     "title": "Discord Bot",
     "subtitle": "Connect a Discord bot to read threads from your servers.",
-    "guideTitle": "Setup (3–4 steps)",
+    "guideTitle": "Setup (4 steps)",
     "guide1": "Go to discord.com/developers/applications and create a new application.",
     "guide2": "Under Bot, enable the Message Content Intent and copy the bot token.",
     "guide3": "Paste the token below and click Save — Devdy verifies it with Discord.",

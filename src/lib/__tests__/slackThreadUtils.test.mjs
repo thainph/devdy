@@ -5,7 +5,10 @@ import assert from 'node:assert/strict'
 import {
   checkThreadLink,
   checkDiscordLink,
+  checkAddLink,
   checkLinkWithProvider,
+  missingTokenProvider,
+  reactionText,
   createSeenGuard,
   groupMessages,
   groupThreads,
@@ -209,4 +212,31 @@ test('matchesActivity: all / unread / recent', () => {
   assert.equal(matchesActivity(stale, 'recent', now), false)
   assert.equal(matchesActivity(noReply, 'recent', now), true)
   assert.equal(matchesActivity({ newCount: 0, lastReplyAt: 'bad', updatedAt: '' }, 'recent', now), false)
+})
+
+test('checkAddLink: Discord links only where accepted', () => {
+  const discord = 'https://discord.com/channels/123456789012345678/223456789012345678'
+  assert.deepEqual(checkAddLink(discord, true), { check: 'ok', provider: 'discord' })
+  assert.deepEqual(checkAddLink(discord, false), { check: 'invalid_link', provider: null })
+  assert.deepEqual(checkAddLink('https://discord.com/channels/@me/223456789012345678', false), {
+    check: 'invalid_link',
+    provider: null,
+  })
+  const slack = 'https://malme.slack.com/archives/C0B83GHDTFG/p1789877283026359'
+  for (const accept of [true, false]) assert.deepEqual(checkAddLink(slack, accept), { check: 'ok', provider: 'slack' })
+})
+
+test('missingTokenProvider: only the typed service, Slack-only always warns', () => {
+  const none = { noToken: true, noDiscordToken: true }
+  assert.equal(missingTokenProvider(null, { acceptDiscord: true, ...none }), null)
+  assert.equal(missingTokenProvider('slack', { acceptDiscord: true, ...none }), 'slack')
+  assert.equal(missingTokenProvider('discord', { acceptDiscord: true, ...none }), 'discord')
+  assert.equal(missingTokenProvider('discord', { acceptDiscord: true, noToken: true, noDiscordToken: false }), null)
+  assert.equal(missingTokenProvider(null, { acceptDiscord: false, ...none }), 'slack')
+  assert.equal(missingTokenProvider(null, { acceptDiscord: false, noToken: false, noDiscordToken: true }), null)
+})
+
+test('reactionText: ASCII names in colons, an emoji as-is', () => {
+  assert.equal(reactionText('party_parrot'), ':party_parrot:')
+  assert.equal(reactionText('\u{1F389}'), '\u{1F389}')
 })

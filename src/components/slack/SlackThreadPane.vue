@@ -66,7 +66,9 @@ const props = withDefaults(defineProps<{
   canRetranslate?: boolean
   /** The error banner offers "Open MCP settings". */
   canOpenMcp?: boolean
-}>(), { canRename: true, canDelete: true, showSessions: true, canRetranslate: true, canOpenMcp: true })
+  /** The error banner of a Discord thread offers "Open Discord settings". */
+  canOpenDiscordSettings?: boolean
+}>(), { canRename: true, canDelete: true, showSessions: true, canRetranslate: true, canOpenMcp: true, canOpenDiscordSettings: false })
 
 const emit = defineEmits<{
   startRename: []
@@ -77,6 +79,7 @@ const emit = defineEmits<{
   retranslate: []
   openInSlack: []
   openMcp: []
+  openDiscordSettings: []
   setProject: [projectId: string | null]
   openRun: [link: SessionLink]
   unlinkRun: [link: SessionLink]
@@ -91,7 +94,8 @@ const platform = usePlatform()
 const { renderText, loadMarkdown } = useMarkdown()
 loadMarkdown()
 
-const isDiscord = computed(() => providerOf(props.view) === 'discord')
+const provider = computed(() => providerOf(props.view))
+const isDiscord = computed(() => provider.value === 'discord')
 
 const scroller = ref<HTMLElement | null>(null)
 
@@ -367,7 +371,9 @@ watch(
       :progress="progress"
       :can-open-mcp="canOpenMcp"
       @retry="emit('refresh')"
+      :can-open-discord-settings="canOpenDiscordSettings"
       @open-mcp="emit('openMcp')"
+      @open-discord-settings="emit('openDiscordSettings')"
     />
 
     <div
@@ -380,7 +386,7 @@ watch(
         <!-- Legacy snapshot: the old markdown + its files until a re-fetch succeeds. -->
         <div v-if="showLegacy" class="px-5">
           <div class="markdown-output text-sm" @click="onLegacyClick" v-html="legacyHtml" />
-          <SlackMessageFiles :files="legacyFiles" class="mt-3" @open-image="lightboxId = $event" />
+          <SlackMessageFiles :files="legacyFiles" :provider="provider" class="mt-3" @open-image="lightboxId = $event" />
         </div>
 
         <p v-else-if="rows.length === 0" class="px-5 py-6 text-sm text-muted-foreground">
@@ -409,6 +415,7 @@ watch(
               :files="filesOf(row.message.fileIds)"
               :show-original="showOriginalFor(row.message.ts)"
               :translating="translating"
+              :provider="provider"
               :customer="customerOf(row.message.userId, row.message.botId)"
               @toggle-original="toggleMessage(row.message.ts)"
               @toggle-customer="toggleCustomer(row.message.userId)"

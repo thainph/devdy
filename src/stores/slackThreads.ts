@@ -3,6 +3,8 @@ import { ref } from 'vue'
 import { invoke } from '@/lib/tauri'
 import { linkTargetRun, type SessionLink, type SessionLinkSource } from '@/lib/sessionLinks'
 import { errorCode, type SlackFetchStatus } from '@/lib/slackTypes'
+import { nextSlackSources } from '@/lib/slackListView'
+import type { ThreadProvider } from '@/lib/providerOf'
 
 /**
  * Slack threads fetched by Devdy from a thread link (Slack Web API) and
@@ -35,7 +37,7 @@ export interface SlackThreadSummary {
   channelId: string | null
   threadUrl: string | null
   threadTs: string | null
-  /** 'slack' | 'discord'; absent means 'slack' (older rows / MCP path). */
+  /** Absent (an older Host): lib/providerOf reads it off the link, else 'slack'. */
   provider?: 'slack' | 'discord'
   fetchStatus: SlackFetchStatus
   fetchErrorCode: string | null
@@ -195,6 +197,8 @@ export const useSlackThreadsStore = defineStore('slackThreads', () => {
   const viewError = ref<string | null>(null)
   /** The search query the list was last fetched with. */
   const query = ref('')
+  /** Providers with threads in the whole list, whatever the search. */
+  const sources = ref<ThreadProvider[]>([])
 
   // Drops stale responses when two fetches overlap (typing in the search box).
   let listSeq = 0
@@ -211,6 +215,7 @@ export const useSlackThreadsStore = defineStore('slackThreads', () => {
       })
       if (seq !== listSeq) return
       threads.value = rows
+      sources.value = nextSlackSources(sources.value, rows, !query.value.trim())
       error.value = null
     } catch (e) {
       if (seq === listSeq) error.value = String(e)
@@ -425,6 +430,7 @@ export const useSlackThreadsStore = defineStore('slackThreads', () => {
     error,
     viewError,
     query,
+    sources,
     fetchList,
     open,
     reloadView,

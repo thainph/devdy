@@ -77,7 +77,9 @@ const props = withDefaults(defineProps<{
   canAdd?: boolean
   /** Show the source (Slack/Discord) filter — only when both sources exist. */
   hasMultipleSources?: boolean
-}>(), { canAdd: true, hasMultipleSources: false })
+  /** Discord links can be added here: the empty hint mentions both services. */
+  acceptDiscord?: boolean
+}>(), { canAdd: true, hasMultipleSources: false, acceptDiscord: false })
 
 const search = defineModel<string>('search', { required: true })
 const view = defineModel<SlackListView>('view', { required: true })
@@ -336,8 +338,8 @@ function rowAgeTitle(th: SlackThreadSummary): string {
       </Banner>
 
       <div v-if="emptyStore && !error" class="px-3 py-8 text-center">
-        <p class="text-xs text-muted-foreground">{{ t('slackThread.sidebar.empty') }}</p>
-        <p class="mt-1 text-meta text-subtle-foreground">{{ t('slackThread.sidebar.emptyHint') }}</p>
+        <p class="text-xs text-muted-foreground">{{ t(acceptDiscord ? 'slackThread.sidebar.emptyAny' : 'slackThread.sidebar.empty') }}</p>
+        <p class="mt-1 text-meta text-subtle-foreground">{{ t(acceptDiscord ? 'slackThread.sidebar.emptyHintAny' : 'slackThread.sidebar.emptyHint') }}</p>
       </div>
       <div v-else-if="threads.length === 0" class="px-3 py-8 text-center text-meta text-muted-foreground">
         <p>{{ t('slackThread.sidebar.noResults') }}</p>

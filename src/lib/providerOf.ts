@@ -5,7 +5,7 @@ import type { SlackThreadSummary } from '../stores/slackThreads.ts'
 export type ThreadProvider = 'slack' | 'discord'
 
 /** Derive the provider from the thread's threadUrl (host discord.com = discord, else slack). */
-export function providerOf(thread: Pick<SlackThreadSummary, 'threadUrl' | 'provider'>): ThreadProvider {
+export function providerOf(thread: Partial<Pick<SlackThreadSummary, 'threadUrl' | 'provider'>>): ThreadProvider {
   if (thread.provider === 'discord') return 'discord'
   if (thread.provider === 'slack') return 'slack'
   // Fall back to URL inference if provider field absent (older rows, MCP path).

@@ -257,6 +257,32 @@ export function checkLinkWithProvider(input: string): ProviderLinkCheck {
   return { check: 'invalid_link', provider: null }
 }
 
+/** The add dialog's check: Discord links count only where they are accepted (not on the web). */
+export function checkAddLink(input: string, acceptDiscord: boolean): ProviderLinkCheck {
+  if (acceptDiscord) return checkLinkWithProvider(input)
+  const check = checkThreadLink(input)
+  return check === 'invalid_link' ? { check, provider: null } : { check, provider: 'slack' }
+}
+
+/**
+ * The provider whose missing token the add dialog warns about. Accepting both
+ * kinds, only the typed link's provider counts, so someone using one service is
+ * never warned about the other; Slack-only, the warning always shows.
+ */
+export function missingTokenProvider(
+  provider: 'slack' | 'discord' | null,
+  opts: { acceptDiscord: boolean; noToken: boolean; noDiscordToken: boolean },
+): 'slack' | 'discord' | null {
+  const p = opts.acceptDiscord ? provider : 'slack'
+  if (p === 'slack') return opts.noToken ? 'slack' : null
+  return p === 'discord' && opts.noDiscordToken ? 'discord' : null
+}
+
+/** A reaction without a known emoji: `:name:`, or the name itself when it already is an emoji. */
+export function reactionText(name: string): string {
+  return /^[\x20-\x7E]+$/.test(name) ? `:${name}:` : name
+}
+
 // ── Mark seen ───────────────────────────────────────────────────────────────
 
 /**

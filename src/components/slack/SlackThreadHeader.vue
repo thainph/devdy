@@ -73,13 +73,13 @@ const isDiscord = computed(() => providerOf(props.thread) === 'discord')
 const meta = computed(() => {
   const th = props.thread
   const channel = th.channel ? `#${th.channel}` : th.channelId ? `#${th.channelId}` : ''
-  return [channel, th.workspace ?? th.workspaceDomain ?? ''].filter(Boolean).join(' · ')
+  return [isDiscord.value ? 'Discord' : '', channel, th.workspace ?? th.workspaceDomain ?? ''].filter(Boolean).join(' · ')
 })
 
 const metaTitle = computed(() =>
   props.thread.fetchedAt
     ? t('slackThread.header.fetchedAt', { date: formatFullDate(props.thread.fetchedAt) })
-    : t('slackThread.header.notFetched'),
+    : t(isDiscord.value ? 'slackThread.header.notFetchedDiscord' : 'slackThread.header.notFetched'),
 )
 </script>
 

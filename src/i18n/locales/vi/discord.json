@@ -2,7 +2,7 @@
   "settings": {
     "title": "Discord Bot",
     "subtitle": "Kết nối bot Discord để đọc thread từ server của bạn.",
-    "guideTitle": "Hướng dẫn tạo bot (3–4 bước)",
+    "guideTitle": "Hướng dẫn tạo bot (4 bước)",
     "guide1": "Truy cập discord.com/developers/applications và tạo một Application mới.",
     "guide2": "Trong mục Bot, bật Message Content Intent rồi sao chép token của bot.",
     "guide3": "Dán token vào ô bên dưới và nhấn Lưu — Devdy sẽ xác thực với Discord.",

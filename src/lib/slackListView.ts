@@ -83,7 +83,36 @@ export function matchesSlackView(
   )
 }
 
-/** Counts behind each activity of the filter menu: the project in scope, before the activity filter. */
+/**
+ * The view with the project / source filters that hide `th` dropped, for a thread
+ * opened from elsewhere. The activity filter stays: it never hides the open thread.
+ */
+export function revealSlackThread(view: SlackListView, th: ViewFields): SlackListView {
+  const project = inSlackProject(th, view.project) ? view.project : ''
+  const source = inSlackSource(th, view.source) ? view.source : ''
+  return project === view.project && source === view.source ? view : { ...view, project, source }
+}
+
+/**
+ * The providers that have threads. A search result is only part of the list, so
+ * it can add a provider but never drop one.
+ */
+export function nextSlackSources(
+  prev: ThreadProvider[],
+  rows: Pick<SlackThreadSummary, 'threadUrl' | 'provider'>[],
+  complete: boolean,
+): ThreadProvider[] {
+  const found = new Set(rows.map(providerOf))
+  if (!complete) for (const p of prev) found.add(p)
+  return (['slack', 'discord'] as const).filter((p) => found.has(p))
+}
+
+/** With a single source left the filter (then hidden) goes back to "All". */
+export function settleSlackSource(view: SlackListView, sources: ThreadProvider[]): SlackListView {
+  return view.source && sources.length < 2 ? { ...view, source: '' } : view
+}
+
+/** Counts behind each activity of the filter menu: the project and source in scope, before the activity filter. */
 export function slackActivityCounts(
   threads: ViewFields[],
   view: SlackListView,
@@ -91,7 +120,7 @@ export function slackActivityCounts(
 ): Record<ActivityFilter, number> {
   const counts = { '': 0, unread: 0, recent: 0 } as Record<ActivityFilter, number>
   for (const th of threads) {
-    if (!inSlackProject(th, view.project)) continue
+    if (!inSlackProject(th, view.project) || !inSlackSource(th, view.source)) continue
     for (const a of SLACK_ACTIVITIES) if (matchesActivity(th, a, now)) counts[a]++
   }
   return counts
