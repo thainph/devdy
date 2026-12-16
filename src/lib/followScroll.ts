@@ -1,8 +1,8 @@
 // Pure state machine for the "follow after send" scroll behaviour.
 //
 // The transcript follows (auto-scrolls to the bottom as content grows)
-// whenever the user has explicitly asked to see the latest output — by
-// sending a message or clicking the jump-to-latest button.  The user ends
+// after a run is opened at its newest output, or the user asked to see it —
+// by sending a message or clicking the jump-to-latest button.  The user ends
 // follow at any time by scrolling up; switching to a different run resets it.
 // A run ending does NOT stop follow, so the last streamed output stays
 // visible without an extra click.
@@ -72,6 +72,8 @@ export type FollowEvent =
   | 'send'
   /** User clicked the jump-to-latest / "latest" button (any run status). */
   | 'latest-click'
+  /** A run was opened at its newest output. */
+  | 'open'
   /** User intentionally scrolled the transcript upward. */
   | 'user-scroll-up'
   /** The viewed run changed (a different run is now on screen). */
@@ -84,6 +86,7 @@ export function transition(_state: FollowState, event: FollowEvent): FollowState
   switch (event) {
     case 'send':
     case 'latest-click':
+    case 'open':
     case 'reached-bottom':
       return 'following'
     case 'user-scroll-up':

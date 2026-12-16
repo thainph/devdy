@@ -26,6 +26,8 @@ import { IS_MAC, registerMenuAction } from '@/lib/appMenu'
 import { invoke } from '@/lib/tauri'
 import { useScrollJumpDiag } from '@/composables/useScrollJumpDiag'
 import { useFollowAfterSend } from '@/composables/useFollowAfterSend'
+import { useScrollMemory } from '@/composables/useScrollMemory'
+import { tailMark } from '@/lib/sessionLanding'
 import { useRunTranscript, TRANSCRIPT_PAGE_STEP } from '@/composables/useRunTranscript'
 import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -666,6 +668,25 @@ const sessionListEl = computed(() => historyRailRef.value?.listEl ?? null)
 const connectorStore = useClaudeConnectorsStore()
 const currentRunId = ref<string | null>(null)
 watch(currentRunId, () => { codexNeedsLoginAccountId.value = null })
+// Keep the reading position of the run being left. Registered before
+// `useRunTranscript` lets its transcript go: the position is read against it.
+const memRunId = ref<string | null>(null)
+// Its project as of opening: the route has moved on by the time the view is left.
+const memProjectId = ref('')
+watch(
+  currentRunId,
+  (id) => {
+    scrollMemory.leave()
+    memRunId.value = id
+    memProjectId.value = projectId.value
+  },
+  { flush: 'sync' },
+)
+onDeactivated(() => scrollMemory.leave())
+onBeforeUnmount(() => {
+  scrollMemory.leave()
+  scrollMemory.dispose()
+})
 // Connectors this run can't use; kept per run by the store.
 const connectorWarning = computed(() => {
   const w = currentRunId.value ? connectorStore.runWarnings[currentRunId.value] : undefined
@@ -883,6 +904,7 @@ async function showLaterHistory() {
 // paging back from the tail. `seq` is that prompt's index in the session.
 async function jumpToHistoryOffset(offset: number, seq = 0) {
   follow.onUserScrollUp() // navigating to a specific offset ends follow
+  scrollMemory.noteTail() // the window opened there may not hold the end
   const tr = transcriptRef.value
   if (!tr) return
   await tr.jumpTo(offset, seq)
@@ -1485,11 +1507,12 @@ function stopResize() {
 const legacyHtml = computed(() => (tHasStream.value ? '' : renderText(tLegacyText.value)))
 
 // Scroll behaviour: the output follows (stays pinned to the bottom) only while
-// the user is in "follow mode" — enabled by sending a message or clicking the
-// jump-to-latest button, disabled the moment the user scrolls up.  Switching
-// to a different run resets follow to off.  A run ending does NOT stop follow,
-// so the last streamed output stays readable without an extra click.
-// Opening a run defaults to off; the user opts in by sending or clicking latest.
+// the user is in "follow mode" — enabled by opening a run at its latest output,
+// sending a message or clicking the jump-to-latest button, disabled the moment
+// the user scrolls up.  Switching to a different run resets follow to off.  A
+// run ending does NOT stop follow, so the last streamed output stays readable
+// without an extra click.
+// A run opened where the reader just left it starts with follow off.
 // See useFollowAfterSend (composable) + followScroll.ts (pure state machine).
 const SCROLL_PIN_THRESHOLD = 80 // px from the bottom counted as "at bottom"
 
@@ -1617,6 +1640,41 @@ const loadedTurnOffset = computed(() =>
     ? (transcriptRef.value?.firstLoadedSeq.value ?? 0)
     : Math.max(0, navTurns.value.length - promptTurns.value.length),
 )
+
+// Where the reader was in each session, for coming back to it shortly after
+// (anchored on these same prompt landmarks; see `landRun`).
+const scrollMemory = useScrollMemory({
+  runId: memRunId,
+  projectId: memProjectId,
+  scrollEl: turnScrollEl,
+  turns: promptTurns,
+  loadedTurnOffset,
+  navTurns,
+  activeEntryIndex,
+  turnTs: (entryIndex) => {
+    const e = turnEntries.value[entryIndex]
+    return e?.kind === 'user' ? e.ts : undefined
+  },
+  reachesEnd: () => !tHasNewer.value,
+  isNearBottom,
+  isReady: () => !tLoading.value && (tEntries.value.length > 0 || !!tLegacyText.value),
+  tail: () => {
+    if (tHasNewer.value) return null
+    return tHasStream.value ? tailMark(tEntries.value) : tLegacyText.value ? `legacy:${tLegacyText.value.length}` : null
+  },
+  isWaiting: () => !!(currentRunId.value && pendingRequest(currentRunId.value)),
+  jumpTo: async (seq, offset) => {
+    if (tHasStream.value) await jumpToHistoryOffset(offset, seq)
+  },
+  loadOlder: async () => {
+    // An auto-load may already be in flight: let it land first.
+    for (let i = 0; i < 100 && tLoadingMore.value; i++) await new Promise((r) => setTimeout(r, 30))
+    if (!tHasOlder.value || tLoadingMore.value) return false
+    const before = tEntries.value.length
+    await showEarlierHistory()
+    return tEntries.value.length > before
+  },
+})
 
 // One landmark is nothing to navigate between, and the legacy (non-stream)
 // renderer has no turn markers to walk.
@@ -1907,17 +1965,17 @@ function clearTranslateTrigger() {
 // right after a jump (the programmatic scroll would otherwise instantly prepend).
 const HISTORY_SCROLL_MARGIN = 400
 // Whether the transcript is scrolled up from its end — shows the
-// jump-to-latest button. One layout read per frame: a trackpad fires several
+// jump-to-latest button; also kept as content grows (see useFollowAfterSend).
+const { awayFromBottom } = follow
+// Where the reader is. One layout read per frame: a trackpad fires several
 // scroll events per frame, and each read of `scrollHeight` forces a layout.
-const awayFromBottom = ref(false)
-let bottomCheckFrame = 0
-function scheduleBottomCheck() {
-  if (bottomCheckFrame) return
-  bottomCheckFrame = requestAnimationFrame(() => {
-    bottomCheckFrame = 0
-    const el = convEl.value
-    awayFromBottom.value = !!el && !isNearBottom(el)
-    notePosition(el)
+let positionCheckFrame = 0
+function schedulePositionCheck() {
+  if (positionCheckFrame) return
+  positionCheckFrame = requestAnimationFrame(() => {
+    positionCheckFrame = 0
+    notePosition(convEl.value)
+    scrollMemory.schedule()
   })
 }
 
@@ -1938,7 +1996,7 @@ function onConvScroll() {
   // The floating translate button is anchored to a viewport rect that scrolling
   // invalidates — hide it (the popover, once open, dismisses on its own).
   clearTranslateTrigger()
-  scheduleBottomCheck()
+  schedulePositionCheck()
   const el = convEl.value
   if (!el || tLoadingMore.value || Date.now() < historyAutoLoadBlockedUntil) return
   if (el.scrollTop < HISTORY_SCROLL_MARGIN && tHasOlder.value) {
@@ -2017,7 +2075,22 @@ function captureSelectionAsTodo() {
   translateTrigger.value = null
 }
 
-// Opening a run shows its latest output, once (when its first window is in).
+/** Show a run just opened at its latest output and follow it, or where the
+ * reader just left it (see `lib/sessionLanding.ts`). */
+async function landRun(id: string, tr: object) {
+  if (scrollMemory.canRestore(id)) {
+    follow.onUserScrollUp()
+    const back = await scrollMemory.restore(id)
+    if (back || transcriptRef.value !== tr) return
+    // Looking for the spot may have left a window opened mid-log.
+    if (tHasNewer.value) await scrollToLatest()
+  }
+  if (transcriptRef.value !== tr) return
+  scrollOutputToBottom()
+  follow.onOpen()
+}
+
+// Opening a run lands once, when its first window is in.
 // The same transcript put back on screen (this view returning from a
 // background tab, its pane rebuilt) is not an opening: the reader's place is
 // restored instead (see `notePosition`).
@@ -2029,7 +2102,7 @@ watch([currentRunId, transcriptRef], ([id, tr]) => {
   if (back) return
   awayFromBottom.value = false
   void tr.ready.then(() => {
-    if (transcriptRef.value === tr) scrollOutputToBottom()
+    if (transcriptRef.value === tr) void landRun(id, tr)
   })
 })
 watch(currentRunId, (id) => {
@@ -2225,9 +2298,9 @@ onUnmounted(() => {
   // the transcript's are let go with it (see useRunTranscript).
   conductorStore.stopPolling()
   if (isResizing.value) stopResize()
-  if (bottomCheckFrame) {
-    cancelAnimationFrame(bottomCheckFrame)
-    bottomCheckFrame = 0
+  if (positionCheckFrame) {
+    cancelAnimationFrame(positionCheckFrame)
+    positionCheckFrame = 0
   }
   window.removeEventListener('focus', onAppFocus)
   document.removeEventListener('mousedown', onRunSettingsPointerDown)
@@ -3764,6 +3837,7 @@ async function handleDeleteRun(runId: string) {
     // Forget the deleted run so its project tab won't resume onto it, and
     // navigate away from a deep-linked deleted run so the URL stays consistent.
     tabsStore.forgetRun(runId)
+    scrollMemory.forget(runId)
     if (activeRunId.value === runId) {
       router.replace(`/projects/${projectId.value}`)
     }

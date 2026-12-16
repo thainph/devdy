@@ -416,6 +416,9 @@ test.describe('transcript', () => {
     const atTop = await page.evaluate(() => {
       const step = [...document.querySelectorAll('[data-pane-key="run"] [data-user-turn]')].find((n) => n.textContent?.includes('Step 10:')) as HTMLElement
       const el = step.closest('.overflow-auto') as HTMLElement
+      // A reader's scroll starts with an input; without one it is a layout shift,
+      // which following the latest output undoes.
+      el.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
       el.scrollTop += step.getBoundingClientRect().top - el.getBoundingClientRect().top
       el.dispatchEvent(new Event('scroll'))
       return Math.abs(step.getBoundingClientRect().top - el.getBoundingClientRect().top) < 2
