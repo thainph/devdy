@@ -20,6 +20,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import net from 'node:net';
+import { providerOf } from './lib/slack-thread-tools.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SERVER = join(HERE, 'index.mjs');
@@ -32,6 +33,11 @@ const check = (ok, label) => {
   if (!ok) failures.push(label);
   process.stdout.write(`${ok ? '  ok  ' : '  FAIL'} ${label}\n`);
 };
+
+check(providerOf({ thread_url: 'https://discord.com/channels/1/2' }) === 'discord' &&
+  providerOf({ thread_url: 'https://discord.com.evil.com/channels/1/2' }) === 'slack' &&
+  providerOf({ thread_url: 'not a url' }) === 'slack' && providerOf({ thread_url: null }) === 'slack',
+'provider: exact discord.com host only; invalid/missing URL defaults to Slack');
 
 // ---- Fixture: migrations ≤ 0040 -------------------------------------------------
 
@@ -141,6 +147,8 @@ insThread.run('th-err', 'Broken thread', null, -1, T0, T0, 'T1', 'C0B8TESTAA2', 
   'https://malme.slack.com/archives/C0B8TESTAA2/p1789870000000100', 'error', 'missing_scope', 'needed: groups:history', null, 0, null, '[]');
 insThread.run('th-long', 'Long thread', PROJECT, 10, T0, T0, 'T1', 'C0B8TESTAA3', 'general', '1789800000.000000',
   'https://malme.slack.com/archives/C0B8TESTAA3/p1789800000000000', 'ready', null, null, T1, 59, '1789800059.000000', '[]');
+insThread.run('th-discord', '', PROJECT, 11, T0, T0, null, null, null, null,
+  'https://discord.com/channels/123456789012345678/234567890123456789/345678901234567890', 'ready', null, null, T1, 1, null, '[]');
 
 const insUser = db.prepare('INSERT INTO slack_users (team_id, user_id, display_name, real_name, avatar_url, avatar_path, is_bot, fetched_at) VALUES (?, ?, ?, ?, NULL, ?, 0, ?)');
 insUser.run('T1', 'U1', 'Alice', 'Alice Nguyen', 'slack-cache/avatars/T1/U1-abcd1234.png', T0);
@@ -164,6 +172,7 @@ insMsg.run('th-v2', '1789877100.000200', 1, 'U2', null, null, null,
   'Xem <https://example.com/runbook|the runbook> và <#C0B8DESIGN> &amp; <!here>', 'done', '1789877150.000000', '[]', '[]');
 insMsg.run('th-v2', '1789877200.000300', 2, 'U2', null, null, null, '再起動します `kubectl rollout restart`', null, 'pending', null, '[]', '[]');
 insMsg.run('th-v2', '1789877400.000500', 3, null, 'B1', 'deploy-bot', 'bot_message', 'Rollback <mailto:ops@x.io|ops@x.io> done', 'Đã rollback <mailto:ops@x.io|ops@x.io>', 'done', null, '[]', '[]');
+insMsg.run('th-discord', '1789877400.000501', 0, null, 'B2', 'DiscordHelper', 'via_bot', 'Discord update', 'Discord update', 'done', null, '[{"name":"❤️","count":3},{"name":"thumbsup","count":1}]', '[]');
 for (let i = 0; i < 60; i++) {
   insMsg.run('th-long', `17898000${String(i).padStart(2, '0')}.000000`, i, 'U1', null, null, null,
     `original line ${i}`, `dòng tiếng Việt số ${i} ${'x'.repeat(80)}`, 'done', null, '[]', '[]');
@@ -294,10 +303,11 @@ const S = s.out;
 show(S, 'list-project');
 check(S['list-project'].text.includes('[th-v2]') && S['list-project'].text.includes('[lg-a]') && !S['list-project'].text.includes('[th-err]'),
   'list: scope=project only shows the current project');
+check(S['list-project'].text.includes('[th-discord]') && S['list-project'].text.includes('· Discord thread') && S['list-project'].text.includes('· Slack thread'), 'list: provider labels identify Discord and Slack');
 check(S['list-project'].text.includes('- [th-v2] Deploy failed on staging · #dev-backend · malme · ready · 4 replies · last reply 2026-09-20T'),
   'list: line format title · #channel · workspace · status · N replies · last reply <ISO>');
 check(/\[lg-a\][^\n]*· pending · 0 replies · legacy/.test(S['list-project'].text), 'list: legacy marker');
-check(/\[th-v2\][^\n]*· sessions: r-live$/m.test(S['list-project'].text) && !S['list-project'].text.includes('r-gone') &&
+check(/\[th-v2\][^\n]*· sessions: r-live · Slack thread$/m.test(S['list-project'].text) && !S['list-project'].text.includes('r-gone') &&
   !/\[lg-a\][^\n]*sessions:/.test(S['list-project'].text), 'list: linked session ids (existing runs only)');
 check(S['list-project'].text.indexOf('[th-v2]') < S['list-project'].text.indexOf('[lg-a]'), 'list: ordered by position');
 show(S, 'list-all');
@@ -356,6 +366,9 @@ const s2 = await run([['read-long-next', 'slack_threads_read', { id: 'th-long', 
   ['read-long-full', 'slack_threads_read', { id: 'th-long', max_chars: 1000000 }]]);
 check(bodyOf(longText) + bodyOf(s2.out['read-long-next'].text) === bodyOf(s2.out['read-long-full'].text).slice(0, 2000),
   'read: offset continues exactly where the previous slice ended');
+const discordRead = (await run([['d', 'slack_threads_read', { id: 'th-discord' }], ['ds', 'slack_threads_search', { query: 'Discord update', scope: 'all' }]])).out;
+check(discordRead.d.text.includes('# Discord thread') && discordRead.d.text.includes('- source: discord') && discordRead.d.text.includes('DiscordHelper (via bot)'), 'Discord read: provider/title/source and via_bot label');
+check(discordRead.d.text.includes('❤️ 3') && discordRead.d.text.includes(':thumbsup: 1') && discordRead.ds.text.includes('Discord thread'), 'Discord reactions preserve Unicode and wrap ASCII names');
 
 const qaFull = (await run([['f', 'slack_threads_read', { id: 'th-qa', max_chars: 1000000 }]])).out.f.text;
 const qaBody = bodyOf(qaFull);
@@ -378,8 +391,10 @@ const m = await run([
   ['rename-long', 'slack_threads_rename', { id: 'th-v2', title: 'あ'.repeat(201) }],
   ['rename-missing', 'slack_threads_rename', { id: 'nope', title: 'x' }],
   ['rename', 'slack_threads_rename', { id: 'th-v2', title: '  Renamed by AI  ' }],
+  ['rename-discord', 'slack_threads_rename', { id: 'th-discord', title: 'Discord renamed' }],
   ['rename-200', 'slack_threads_rename', { id: 'th-long', title: 'b'.repeat(200) }],
   ['set-project', 'slack_threads_set_project', { id: 'th-err' }],
+  ['set-discord-project', 'slack_threads_set_project', { id: 'th-discord' }],
   ['set-global', 'slack_threads_set_project', { id: 'lg-nourl', scope: 'global' }],
   ['set-missing', 'slack_threads_set_project', { id: 'nope' }],
   ['delete-traversal', 'slack_threads_delete', { ids: ['../keep-me', '..'] }],
@@ -396,7 +411,9 @@ const thLong = sl('SELECT title, title_custom, updated_at FROM slack_threads WHE
 check(thLong.title === 'b'.repeat(200) && thLong.title_custom === 1 && thLong.updated_at !== T0 && RFC3339_RUST.test(thLong.updated_at),
   `rename: title + title_custom = 1 + updated_at bumped in chrono format (got ${thLong.updated_at})`);
 check(M.rename.text === 'Renamed Slack thread th-v2 to "Renamed by AI".', 'rename: trimmed title reported');
+check(M['rename-discord'].text.startsWith('Renamed Discord thread th-discord'), 'rename: Discord provider reported');
 check(!M['set-project'].isError && /linked to project proj-1/.test(M['set-project'].text), 'set_project: links to the current project');
+check(M['set-discord-project'].text.startsWith('Discord thread th-discord'), 'set_project: Discord provider reported');
 check(sl('SELECT project_id FROM slack_threads WHERE id = ?', 'lg-nourl')[0].project_id === null && /global \(no project\)/.test(M['set-global'].text),
   'set_project: scope=global detaches');
 check(M['set-missing'].isError, 'set_project: unknown id reported');
@@ -456,19 +473,22 @@ check(brokerReqs[0]?.tool === 'slack_add' && JSON.stringify(brokerReqs[0].argv) 
   brokerReqs[0].project_id === PROJECT, 'add: link + scope sent to the broker', JSON.stringify(brokerReqs[0]));
 check(b1.add.text.startsWith('Re-imported Slack thread th-qa.') && b1.add.text.includes('translation in progress'), 'add: waits for the fetch, not the translation', b1.add.text);
 
-const b2 = (await run([['refresh', 'slack_threads_refresh', { id: 'th-qa' }], ['refresh-missing', 'slack_threads_refresh', { id: 'nope' }]], [], live)).out;
+const b2 = (await run([['refresh', 'slack_threads_refresh', { id: 'th-qa' }], ['refresh-discord', 'slack_threads_refresh', { id: 'th-discord' }], ['refresh-missing', 'slack_threads_refresh', { id: 'nope' }]], [], live)).out;
 check(brokerReqs.at(-1).tool === 'slack_refresh' && b2.refresh.text.includes(': ready,') && b2.refresh.text.includes('slack_threads_read'),
   'refresh: waits until the requeued fetch is done', b2.refresh.text);
+check(b2['refresh-discord'].text.startsWith('Discord thread th-discord'), 'refresh: Discord provider reported');
 check(b2['refresh-missing'].isError && brokerReqs.filter((r) => r.argv[0] === 'nope').length === 0, 'refresh: unknown id never reaches the broker');
 
 const before = brokerReqs.length;
 const b3 = (await run([
+  ['reply-discord', 'slack_threads_reply', { id: 'th-discord', text: 'hi' }],
   ['reply', 'slack_threads_reply', { id: 'th-qa', text: '  了解です  ' }],
   ['reply-declined', 'slack_threads_reply', { id: 'th-qa', text: 'nope' }],
   ['reply-empty', 'slack_threads_reply', { id: 'th-qa', text: '   ' }],
   ['reply-missing', 'slack_threads_reply', { id: 'gone', text: 'hi' }],
 ], [], live)).out;
 const replies = brokerReqs.slice(before).filter((r) => r.tool === 'slack_reply');
+check(b3['reply-discord'].isError && b3['reply-discord'].text.includes('reply_unsupported:') && replies.length === 2, 'reply: Discord rejected before broker call');
 check(replies.length === 2 && replies.some((r) => r.text === '了解です' && JSON.stringify(r.argv) === '["th-qa"]'), 'reply: trimmed text + id sent', JSON.stringify(replies));
 check(!b3.reply.isError && b3.reply.text.startsWith('Posted the reply'), 'reply: posted', b3.reply.text);
 check(b3['reply-declined'].isError && b3['reply-declined'].text.includes('user declined'), 'reply: decline surfaces as an error', b3['reply-declined'].text);
@@ -478,6 +498,8 @@ const b4 = (await run([['dead', 'slack_threads_refresh', { id: 'th-qa' }]], [], 
 check(b4.dead.isError && b4.dead.text.includes('no live run'), 'refresh: broker denial surfaces', b4.dead.text);
 const b5 = (await run([['nobroker', 'slack_threads_reply', { id: 'th-qa', text: 'hi' }]])).out;
 check(b5.nobroker.isError && b5.nobroker.text.includes('broker not configured'), 'reply: no broker → error');
+const discordDelete = (await run([['d', 'slack_threads_delete', { id: 'th-discord' }]])).out.d;
+check(/^Deleted 1\/1 Discord thread\(s\)/.test(discordDelete.text) && countIn('slack_threads', 'id', 'th-discord') === 0, 'delete: Discord provider reported and row removed');
 broker.close();
 
 const stderrAll = [head, s, s2, m].map((r) => r.stderr || '').join('');

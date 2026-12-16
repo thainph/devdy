@@ -84,13 +84,19 @@ const tsToUtc = (ts) => {
   return d ? `${d.toISOString().slice(0, 16).replace('T', ' ')} UTC` : `ts ${ts}`;
 };
 
-const titleOf = (t) => t.title || 'Slack thread';
+export const providerOf = (thread) => {
+  try { return new URL(thread?.thread_url).host === 'discord.com' ? 'discord' : 'slack'; } catch { return 'slack'; }
+};
+const providerLabel = (thread) => providerOf(thread) === 'discord' ? 'Discord thread' : 'Slack thread';
+const titleOf = (t) => t.title || providerLabel(t);
 const channelOf = (t) => (t.channel ? `#${t.channel}` : t.channel_id ? `#${t.channel_id}` : null);
 const workspaceOf = (t) => t.workspace || t.workspace_domain || null;
 
 function authorOf(m, users) {
-  return (m.user_id && users[m.user_id]?.name) || m.author_name || m.user_id || m.bot_id || 'unknown';
+  return `${(m.user_id && users[m.user_id]?.name) || m.author_name || m.user_id || m.bot_id || 'unknown'}${m.subtype === 'via_bot' ? ' (via bot)' : ''}`;
 }
+
+const reactionName = (name) => /^[\x00-\x7F]+$/.test(name) ? `:${name}:` : name;
 
 function fileLine(f) {
   if (f.path) return `- 📎 ${f.name} — ${f.path} · ${f.size} bytes · ${f.mime || 'unknown mime'}`;
@@ -124,7 +130,7 @@ function renderMessage(m, files, names, original) {
     lines.push(`${raw} [untranslated]`);
   }
   if (files.length) lines.push(files.map(fileLine).join('\n'));
-  if (m.reactions.length) lines.push(`reactions: ${m.reactions.map((r) => `:${r.name}: ${r.count}`).join(', ')}`);
+  if (m.reactions.length) lines.push(`reactions: ${m.reactions.map((r) => `${reactionName(r.name)} ${r.count}`).join(', ')}`);
   return lines.join('\n');
 }
 
@@ -211,10 +217,11 @@ async function waitFetched(id, { translated = false, since } = {}) {
 
 function fetchOutcome(id, { t, done }) {
   if (!t) return `Slack thread ${id} no longer exists.`;
+  const label = providerLabel(t);
   if (t.fetch_status === 'error') {
-    return `Slack thread ${id}: fetch failed (${t.fetch_error_code || 'error'}${t.fetch_error ? ` — ${t.fetch_error}` : ''}).`;
+    return `${label} ${id}: fetch failed (${t.fetch_error_code || 'error'}${t.fetch_error ? ` — ${t.fetch_error}` : ''}).`;
   }
-  const head = `Slack thread ${id} "${titleOf(t)}": ${t.fetch_status}, ${t.reply_count} replies.`;
+  const head = `${label} ${id} "${titleOf(t)}": ${t.fetch_status}, ${t.reply_count} replies.`;
   if (!done) return `${head} Still working — call slack_threads_read later (untranslated messages show their original).`;
   return t.fetch_status === 'ready'
     ? `${head} Read it with slack_threads_read.`
@@ -233,13 +240,13 @@ export function slackThreadTools({ snippetAround }) {
     if (t.fetch_error_code) parts.push(`error: ${t.fetch_error_code}`);
     if (t.legacy) parts.push('legacy');
     if (t.linked_runs) parts.push(`sessions: ${t.linked_runs}`);
-    return `- [${t.id}] ${parts.join(' · ')}`;
+    return `- [${t.id}] ${parts.join(' · ')} · ${providerLabel(t)}`;
   };
 
   return {
     slack_threads_list: {
       description:
-        'List Slack threads saved in Devdy (fetched from Slack by link and translated to Vietnamese by the app). Defaults to the current project; pass scope="all" for every project. Each line: id, title, #channel, workspace, fetch status (pending|fetching|translating|ready|error), reply count, last reply time, plus error code / legacy marker / linked session (run) ids when relevant.',
+        'List Slack and Discord threads saved in Devdy (fetched from Slack or Discord by link and translated to Vietnamese by the app). Defaults to the current project; pass scope="all" for every project. Each line: id, source (Slack or Discord), title, #channel, workspace, fetch status (pending|fetching|translating|ready|error), reply count, last reply time, plus error code / legacy marker / linked session (run) ids when relevant.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -255,7 +262,7 @@ export function slackThreadTools({ snippetAround }) {
     },
 
     slack_threads_read: {
-      description: `Read one Slack thread by id as a transcript: metadata (workspace, channel, thread_url, fetch_status, fetched_at, project, linked session (run) ids, warnings, error), then every message as "### <name> · <UTC time> · ts=<ts>" followed by its text. Text is Vietnamese by default (untranslated messages fall back to the original, marked [untranslated]); original="both" adds a "> Original:" block per message, original="only" shows only the original. Mentions are resolved to @Name, links become [label](url), code is kept verbatim. Files are listed under their message with ABSOLUTE paths (open them with your own file reader) or "not downloaded (<status>): <permalink>". Threads not yet re-fetched from Slack (legacy) return the old markdown snapshot and files. Long transcripts are sliced: max_chars (default ${READ_MAX_DEFAULT}) + offset; a "Continue with offset=N" hint is printed when truncated.`,
+      description: `Read one Slack or Discord thread by id as a transcript: source (Slack or Discord), metadata (workspace, channel, thread_url, fetch_status, fetched_at, project, linked session (run) ids, warnings, error), then every message as "### <name> · <UTC time> · ts=<ts>" followed by its text. Text is Vietnamese by default (untranslated messages fall back to the original, marked [untranslated]); original="both" adds a "> Original:" block per message, original="only" shows only the original. Mentions are resolved to @Name, links become [label](url), code is kept verbatim. Files are listed under their message with ABSOLUTE paths (open them with your own file reader) or "not downloaded (<status>): <permalink>". Legacy threads not yet re-fetched return the old markdown snapshot and files. Long transcripts are sliced: max_chars (default ${READ_MAX_DEFAULT}) + offset; a "Continue with offset=N" hint is printed when truncated.`,
       inputSchema: {
         type: 'object',
         properties: {
@@ -318,7 +325,7 @@ export function slackThreadTools({ snippetAround }) {
         const filesSection = loose.length
           ? `\n\n## ${t.legacy ? 'Files' : 'Other files'} (${loose.length})\n${loose.map(fileLine).join('\n')}`
           : '';
-        let out = `# ${titleOf(t)}\n${meta}${filesSection}\n\n---\n_chars ${s.start}–${s.end} of ${s.total}_\n\n${s.slice || '(empty)'}`;
+        let out = `# ${titleOf(t)}\n- source: ${providerOf(t)}\n${meta}${filesSection}\n\n---\n_chars ${s.start}–${s.end} of ${s.total}_\n\n${s.slice || '(empty)'}`;
         if (s.end < s.total) {
           out += `\n\n---\n… truncated (${s.total - s.end} chars left). Continue with offset=${s.end}.`;
         }
@@ -328,7 +335,7 @@ export function slackThreadTools({ snippetAround }) {
 
     slack_threads_search: {
       description:
-        'Search Slack threads by case-insensitive substring across title, channel, message text (Vietnamese translation AND original) and old legacy snapshots. Defaults to the current project; pass scope="all" for every project. Returns each matching thread plus up to 3 matching messages with a snippet.',
+        'Search Slack and Discord threads by case-insensitive substring across title, channel, message text (Vietnamese translation AND original) and old legacy snapshots. Defaults to the current project; pass scope="all" for every project. Returns each matching thread plus up to 3 matching messages with a snippet.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -362,7 +369,7 @@ export function slackThreadTools({ snippetAround }) {
 
     slack_threads_rename: {
       description:
-        'Rename a Slack thread (1–200 chars, trimmed). The name is marked custom, so it is kept when the app refreshes or re-imports the thread from Slack.',
+        'Rename a Slack or Discord thread (1–200 chars, trimmed). The name is marked custom, so it is kept when the app refreshes or re-imports the thread from Slack or Discord.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -373,13 +380,13 @@ export function slackThreadTools({ snippetAround }) {
       },
       handler: (a) => {
         const r = store.renameThread(a);
-        return `Renamed Slack thread ${r.id} to "${r.title}".`;
+        return `Renamed ${providerLabel(store.readThread(r.id))} ${r.id} to "${r.title}".`;
       },
     },
 
     slack_threads_delete: {
       description:
-        'Delete one or more Slack threads by id (permanent): removes the thread, its messages and file records in one transaction, then its downloaded files folder. Pass a single id or a list.',
+        'Delete one or more Slack or Discord threads by id (permanent): removes the thread, its messages and file records in one transaction, then its downloaded files folder. Pass a single id or a list.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -388,18 +395,23 @@ export function slackThreadTools({ snippetAround }) {
         },
       },
       handler: (a) => {
-        const r = store.deleteThreads({ ids: a.ids ?? a.id });
-        return `Deleted ${r.deleted}/${r.requested} Slack thread(s) (${r.dirs_removed} file folder(s) removed).`;
+        const requested = a.ids ?? a.id;
+        const labels = (Array.isArray(requested) ? requested : [requested]).filter(Boolean)
+          .map((id) => store.threadStatus(id)).filter(Boolean);
+        const r = store.deleteThreads({ ids: requested });
+        const providers = [...new Set(labels.map(providerLabel))];
+        const noun = providers.length === 1 ? `${providers[0]}(s)` : 'thread(s)';
+        return `Deleted ${r.deleted}/${r.requested} ${noun} (${r.dirs_removed} file folder(s) removed).`;
       },
     },
 
     slack_threads_add: {
       description:
-        'Add a Slack thread to Devdy by its link (https://<workspace>.slack.com/archives/<channel>/p<ts>, a reply link works too). The app fetches it with the user\'s Slack token and translates it to Vietnamese; this waits until the messages are fetched (translation may still be running) and returns the thread id for slack_threads_read. Linked to the current project unless scope="global". Adding a link that is already saved re-imports it.',
+        'Add a Slack or Discord thread to Devdy by its link (https://<workspace>.slack.com/archives/<channel>/p<ts>, a reply link works too; Discord: https://discord.com/channels/<server>/<thread>[/<message>]). Slack uses the user\'s Slack token; Discord uses the bot the user configured in Settings. The app fetches it and translates it to Vietnamese; this waits until the messages are fetched (translation may still be running) and returns the thread id for slack_threads_read. Linked to the current project unless scope="global". Adding a link that is already saved re-imports it. All slack_threads_* tools also work with saved Discord threads.',
       inputSchema: {
         type: 'object',
         properties: {
-          url: { type: 'string', description: 'Slack thread link' },
+          url: { type: 'string', description: 'Slack or Discord thread link' },
           scope: { type: 'string', enum: ['project', 'global'] },
           wait_translation: { type: 'boolean', description: 'Also wait for the Vietnamese translation (up to 5 min)' },
         },
@@ -410,13 +422,13 @@ export function slackThreadTools({ snippetAround }) {
         if (!url) throw new Error('url is required');
         const r = await askSlack('slack_add', a.scope === 'global' ? [url, 'global'] : [url]);
         const outcome = fetchOutcome(r.id, await waitFetched(r.id, { translated: !!a.wait_translation }));
-        return `${r.status === 'created' ? 'Added' : 'Re-imported'} Slack thread ${r.id}. ${outcome}`;
+        return `${r.status === 'created' ? 'Added' : 'Re-imported'} ${providerLabel(store.threadStatus(r.id))} ${r.id}. ${outcome}`;
       },
     },
 
     slack_threads_refresh: {
       description:
-        'Refetch a saved Slack thread from Slack to pick up new messages (the app re-translates only what is new). Waits until the fetch is done (translation may still be running), then read it with slack_threads_read.',
+        'Refetch a saved Slack or Discord thread to pick up new messages (the app re-translates only what is new). Waits until the fetch is done (translation may still be running), then read it with slack_threads_read.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -435,7 +447,7 @@ export function slackThreadTools({ snippetAround }) {
 
     slack_threads_reply: {
       description:
-        'Post a reply in a saved Slack thread, AS THE USER (with their Slack token). The user must confirm the exact text in Devdy before it is sent; if they decline, this fails — do not retry unless they ask. Write `text` in Slack mrkdwn (*bold*, _italic_, `code`, <https://url|label>) and in the language the thread uses (often the original, not Vietnamese — check slack_threads_read with original="only"). Max 8000 characters. The thread is refreshed afterwards.',
+        'Post a reply in a saved Slack thread, AS THE USER (with their Slack token). The user must confirm the exact text in Devdy before it is sent; if they decline, this fails — do not retry unless they ask. Write `text` in Slack mrkdwn (*bold*, _italic_, `code`, <https://url|label>) and in the language the thread uses (often the original, not Vietnamese — check slack_threads_read with original="only"). Max 8000 characters. The thread is refreshed afterwards. Discord thread replies are not supported yet.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -447,14 +459,16 @@ export function slackThreadTools({ snippetAround }) {
       handler: async (a) => {
         const text = String(a.text ?? '').trim();
         if (!text) throw new Error('text is required');
-        if (!store.threadStatus(a.id)) throw new Error(`Slack thread not found: ${a.id}`);
+        const thread = store.threadStatus(a.id);
+        if (!thread) throw new Error(`Slack thread not found: ${a.id}`);
+        if (providerOf(thread) === 'discord') throw new Error('reply_unsupported: replying to Discord threads is not supported yet');
         await askSlack('slack_reply', [String(a.id)], { text, timeoutMs: REPLY_TIMEOUT_MS });
         return `Posted the reply to Slack thread ${a.id}; the thread is being refreshed.`;
       },
     },
 
     slack_threads_set_project: {
-      description: 'Link a Slack thread to the current project, or detach it with scope="global".',
+      description: 'Link a Slack or Discord thread to the current project, or detach it with scope="global".',
       inputSchema: {
         type: 'object',
         properties: {
@@ -465,7 +479,7 @@ export function slackThreadTools({ snippetAround }) {
       },
       handler: (a) => {
         const r = store.setThreadProject(a);
-        return `Slack thread ${r.id} is now ${r.project_id ? `linked to project ${r.project_id}` : 'global (no project)'}.`;
+        return `${providerLabel(store.threadStatus(r.id))} ${r.id} is now ${r.project_id ? `linked to project ${r.project_id}` : 'global (no project)'}.`;
       },
     },
   };
