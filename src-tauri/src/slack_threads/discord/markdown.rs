@@ -11,9 +11,6 @@
 //! written only where that renderer accepts it (dropped otherwise), and markers
 //! Discord shows as text get a zero-width space in front so they stay text.
 
-// Nothing calls this yet; the integration step removes the allow.
-#![allow(dead_code)]
-
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -25,8 +22,10 @@ pub struct MdNames {
     pub roles: HashMap<String, String>,
 }
 
-/// Discord markdown → Slack mrkdwn. Broken syntax stays as text.
-pub fn to_mrkdwn(content: &str, names: &MdNames) -> String {
+/// Discord markdown → Slack mrkdwn. Broken syntax stays as text. (`message_text`
+/// is what a fetch uses.)
+#[cfg(test)]
+fn to_mrkdwn(content: &str, names: &MdNames) -> String {
     let mut doc = Doc::default();
     doc.markdown(content, names);
     doc.finish()
@@ -224,7 +223,7 @@ fn misleads(label: &str, url: &str) -> bool {
     plain
         .split(|c: char| is_space(c) || "()[]{}<>\"'“”‘’「」『』（）,;、，|¦".contains(c))
         .any(|word| {
-            let word = word.trim_matches(punctuation);
+            let word = word.trim_start_matches(punctuation);
             if !word
                 .split(|c: char| punctuation(c) && !".-_".contains(c))
                 .any(looks_like_host)
@@ -235,7 +234,12 @@ fn misleads(label: &str, url: &str) -> bool {
             let shown = authority.split(':').next().unwrap_or("");
             let shown = shown.trim_matches(punctuation);
             let bare = |h: &str| h.strip_prefix("www.").unwrap_or(h).to_string();
-            authority.contains('@') || bare(shown) != bare(&host)
+            // With a path, the label has to be the whole URL.
+            let other_page = authority.len() < word.len() && {
+                let url = url.split_once("://").map_or(url, |(_, rest)| rest);
+                bare(label).trim_end_matches('/') != bare(url).trim_end_matches('/')
+            };
+            authority.contains('@') || bare(shown) != bare(&host) || other_page
         })
 }
 
@@ -837,6 +841,8 @@ struct Tables {
     space: Vec<usize>,
     /// First character other than ` ` at or after each position (or the end).
     after_blanks: Vec<usize>,
+    /// An odd number of `"` comes before this position on its line.
+    in_quotes: Vec<bool>,
     /// First `")` / `')` at or after each position, on the same line.
     double_quote: Vec<usize>,
     single_quote: Vec<usize>,
@@ -853,6 +859,7 @@ impl Tables {
             fence: vec![NONE; n + 2],
             space: vec![n; n + 1],
             after_blanks: vec![n; n + 1],
+            in_quotes: vec![false; n + 1],
             double_quote: vec![NONE; n + 1],
             single_quote: vec![NONE; n + 1],
         };
@@ -900,6 +907,9 @@ impl Tables {
                 _ => {}
             }
             i += 1;
+        }
+        for (i, &x) in c.iter().enumerate() {
+            t.in_quotes[i + 1] = x != '\n' && (t.in_quotes[i] != (x == '"'));
         }
         for i in (0..n).rev() {
             t.space[i] = if is_space(c[i]) { i } else { t.space[i + 1] };
@@ -1304,7 +1314,7 @@ impl<'a> Parser<'a> {
     /// Characters of a bare URL after its scheme, each with the position behind
     /// it in the source (escapes are resolved).
     fn scan_url(&self, start: usize, first: usize) -> Vec<(char, usize)> {
-        let quoted = start > 0 && self.c[start - 1] == '"';
+        let quoted = self.t.in_quotes[start];
         let mut url: Vec<(char, usize)> = Vec::new();
         let mut in_path = false;
         // Unclosed `（` / `"`: the URL ends in front of them.
@@ -1317,7 +1327,10 @@ impl<'a> Parser<'a> {
             }
             let mut next = at + 1;
             if c == '\\' {
-                match self.get(next).filter(char::is_ascii_punctuation) {
+                match self
+                    .get(next)
+                    .filter(|x| in_path && x.is_ascii_punctuation())
+                {
                     Some(x) => (c, next) = (x, next + 1),
                     None => break,
                 }

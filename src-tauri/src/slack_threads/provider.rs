@@ -1,8 +1,5 @@
 //! Which service a saved thread comes from, derived from its URL.
 
-// Nothing calls this yet; the integration step removes the allow.
-#![allow(dead_code)]
-
 use serde::{Deserialize, Serialize};
 
 use crate::slack_threads::discord::link::{is_discord_host, parse_discord_link, DiscordLink};
@@ -31,13 +28,6 @@ impl Provider {
             Provider::Discord
         } else {
             Provider::Slack
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Provider::Slack => "slack",
-            Provider::Discord => "discord",
         }
     }
 }
@@ -148,12 +138,6 @@ mod tests {
     #[test]
     fn parse_link_invalid() {
         assert_eq!(parse_link("not a link"), Err(LinkError::InvalidLink));
-    }
-
-    #[test]
-    fn as_str() {
-        assert_eq!(Provider::Slack.as_str(), "slack");
-        assert_eq!(Provider::Discord.as_str(), "discord");
     }
 
     #[test]

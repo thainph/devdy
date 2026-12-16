@@ -1776,6 +1776,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(&h.app_data);
     }
 
+    #[tokio::test]
+    async fn slack_threads_endpoint_takes_discord_links() {
+        let h = spawn().await;
+        // A Slack token does not stand in for the Discord one.
+        h.fakes.slack_tokens.set(&h.db, "s1", "xoxp-test").await;
+        let url = "https://discord.com/channels/1258291200004194305/1258295394304000000";
+        let (code, v) = slack_json(slack(&h, &json!({ "url": url }).to_string())).await;
+        assert_eq!((code, v["status"].as_str()), (202, Some("created")));
+        assert_eq!(v["errorCode"], "no_token");
+        for (url, code) in [
+            ("https://discord.com/channels/@me/1258295394304000000", "dm_unsupported"),
+            ("https://discord.com/channels/abc", "invalid_link"),
+        ] {
+            let (status, v) = slack_json(slack(&h, &json!({ "url": url }).to_string())).await;
+            assert_eq!((status, v["code"].as_str()), (400, Some(code)));
+        }
+        let _ = std::fs::remove_dir_all(&h.app_data);
+    }
+
     /// Everything `toggle` / `start_locked` need, minus the HTTP harness.
     struct Lifecycle {
         db: Db,

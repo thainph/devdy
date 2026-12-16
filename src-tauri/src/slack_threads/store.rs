@@ -3,8 +3,8 @@
 //! Session links live in `run_links`.
 //! Takes plain `&Db` + `app_data` so it is testable against an in-memory DB.
 
-use super::link::{parse_thread_link, ThreadLink};
 use super::mrkdwn::{self, Names, TextMessage};
+use super::provider::{parse_link, ParsedLink, Provider};
 use super::CodedError;
 use crate::db::Db;
 use serde::Serialize;
@@ -14,16 +14,32 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-pub const DEFAULT_TITLE: &str = "Slack thread";
 pub const MAX_TITLE_CHARS: usize = 200;
 const PREVIEW_MAX_CHARS: usize = 140;
 /// Root of per-thread dirs under `<app_data>`.
 pub const THREADS_DIR: &str = "slack-threads";
 
+/// Title of a thread until its messages are there.
+pub fn default_title(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Slack => "Slack thread",
+        Provider::Discord => "Discord thread",
+    }
+}
+
+/// `fetch_error` of a thread without a token.
+fn no_token_detail(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Slack => "no Slack token configured",
+        Provider::Discord => "no Discord bot token configured",
+    }
+}
+
 #[derive(Debug, Serialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SlackThreadSummary {
     pub id: String,
+    pub provider: Provider,
     pub title: String,
     pub title_custom: bool,
     pub project_id: Option<String>,
@@ -255,9 +271,41 @@ pub async fn find_by_key(
     .fetch_all(db)
     .await?;
     Ok(legacy.into_iter().find_map(|(id, url)| {
-        let l = parse_thread_link(url.as_deref()?).ok()?;
+        let l = parse_link(url.as_deref()?).ok()?.link;
         (l.channel_id == channel_id && l.thread_ts == thread_ts).then_some(id)
     }))
+}
+
+/// The row a pasted link is about. A Discord message link does not say whether
+/// its channel is a thread, so after the exact link this tries thread X, then
+/// the thread started from message M (it has the message's id).
+pub async fn find_by_link(db: &Db, parsed: &ParsedLink) -> Result<Option<String>, sqlx::Error> {
+    let exact = find_by_key(db, &parsed.link.channel_id, &parsed.link.thread_ts, None).await?;
+    let Some((guild, channel, message)) = parsed
+        .discord
+        .as_ref()
+        .and_then(|d| Some((&d.guild_id, &d.channel_id, d.message_id.as_ref()?)))
+        .filter(|_| exact.is_none())
+    else {
+        return Ok(exact);
+    };
+    // X may be a plain channel, so its row only counts once messages were
+    // fetched for it. A channel with a message's id is always its thread.
+    for (thread, proven) in [(channel, false), (message, true)] {
+        let found: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM slack_threads WHERE channel_id = ? AND thread_url = ? \
+             AND (? OR EXISTS (SELECT 1 FROM slack_messages WHERE thread_id = slack_threads.id))",
+        )
+        .bind(thread)
+        .bind(super::discord::link::thread_url(guild, thread))
+        .bind(proven)
+        .fetch_optional(db)
+        .await?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    Ok(None)
 }
 
 /// What `add_or_requeue` decided.
@@ -275,7 +323,7 @@ pub struct AddOutcome {
 /// Without any token the row goes straight to `error/no_token`.
 pub async fn add_or_requeue(
     db: &Db,
-    link: &ThreadLink,
+    parsed: &ParsedLink,
     project_id: Option<&str>,
     title: Option<&str>,
     has_token: bool,
@@ -284,9 +332,8 @@ pub async fn add_or_requeue(
     static ADD_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = ADD_LOCK.lock().await;
     let ts = now();
-    let existing = find_by_key(db, &link.channel_id, &link.thread_ts, None)
-        .await
-        .map_err(internal)?;
+    let (link, provider) = (&parsed.link, parsed.provider);
+    let existing = find_by_link(db, parsed).await.map_err(internal)?;
     let (status, error_code) = if has_token {
         ("pending", None)
     } else {
@@ -343,7 +390,7 @@ pub async fn add_or_requeue(
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&id)
-            .bind(title.unwrap_or(DEFAULT_TITLE))
+            .bind(title.unwrap_or(default_title(provider)))
             .bind(title.is_some() as i64)
             .bind(project_id)
             .bind(min_pos.unwrap_or(0) - 1)
@@ -355,7 +402,7 @@ pub async fn add_or_requeue(
             .bind(&link.canonical_url)
             .bind(status)
             .bind(&error_code)
-            .bind(error_code.as_ref().map(|_| "no Slack token configured"))
+            .bind(error_code.as_ref().map(|_| no_token_detail(provider)))
             .execute(db)
             .await
             .map_err(internal)?;
@@ -379,8 +426,14 @@ pub async fn set_requested_status(
     status: &str,
     error_code: Option<&str>,
 ) -> Result<u64, sqlx::Error> {
+    let url: Option<String> =
+        sqlx::query_scalar("SELECT thread_url FROM slack_threads WHERE id = ?")
+            .bind(id)
+            .fetch_optional(db)
+            .await?
+            .flatten();
     let detail = error_code.map(|c| match c {
-        "no_token" => "no Slack token configured".to_string(),
+        "no_token" => no_token_detail(Provider::from_url(url.as_deref())).to_string(),
         other => other.to_string(),
     });
     Ok(sqlx::query(
@@ -476,6 +529,7 @@ fn row_to_summary(row: &SqliteRow, names: &HashMap<String, Names>) -> SlackThrea
     };
     let warnings: String = row.get("warnings");
     SlackThreadSummary {
+        provider: Provider::from_url(row.get("thread_url")),
         id: row.get("id"),
         title: row.get("title"),
         title_custom: row.get::<i64, _>("title_custom") != 0,

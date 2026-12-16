@@ -105,7 +105,7 @@ fn msg(ts: &str, files: &[&str]) -> FetchedMessage {
 fn thread(messages: Vec<FetchedMessage>, keep_before: Option<&str>) -> FetchedThread {
     FetchedThread {
         team_id: "T1".into(),
-        team_name: "Server".into(),
+        team_name: Some("Server".into()),
         channel_name: None,
         link: link(),
         messages,

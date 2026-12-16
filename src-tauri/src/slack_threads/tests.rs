@@ -70,7 +70,7 @@ impl SlackEvents for RecEvents {
     fn api_thread_received(&self, id: &str) {
         self.received.lock().unwrap().push(id.to_string());
     }
-    fn api_job_finished(&self, id: &str, _title: &str, ready: bool) {
+    fn api_job_finished(&self, id: &str, _title: &str, ready: bool, _provider: Provider) {
         self.finished.lock().unwrap().push((id.to_string(), ready));
     }
 }

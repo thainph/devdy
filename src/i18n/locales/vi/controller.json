@@ -646,6 +646,8 @@
         "no_thread": "Tin nhắn này không có thread. Hãy tạo thread từ tin nhắn đó trên Discord, hoặc sao chép link của thread khác.",
         "network": "Lỗi mạng khi gọi Discord. Hãy kiểm tra kết nối rồi thử lại.",
         "discord_error": "Discord trả về lỗi. Hãy thử lại.",
+        "translate_failed": "Không dịch được thread. Bản gốc vẫn đọc được.",
+        "internal": "Lỗi nội bộ trên máy tính. Hãy thử lại.",
         "reply_unsupported": "Chưa hỗ trợ trả lời thread Discord.",
         "post_missing_permission": "Bot thiếu quyền Send Messages in Threads. Hãy cấp quyền trong cài đặt server hoặc kênh Discord.",
         "thread_locked": "Thread Discord này đã bị khoá nên không gửi được.",

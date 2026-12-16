@@ -55,7 +55,8 @@ pub(super) struct StoredMessage {
 #[derive(Debug)]
 pub(super) struct FetchedThread {
     pub team_id: String,
-    pub team_name: String,
+    /// `None` = not known now: the stored one is kept.
+    pub team_name: Option<String>,
     pub channel_name: Option<String>,
     /// Canonical link (the job already owns its key).
     pub link: ThreadLink,
