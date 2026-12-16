@@ -22,9 +22,9 @@ pub fn is_discord_host(h: &str) -> bool {
     )
 }
 
-/// True when `s` is 15–20 ASCII digits that fit in a u64.
+/// 15–20 ASCII digits that fit in a u64, without a leading zero (one id, one spelling).
 fn is_snowflake(s: &str) -> bool {
-    if s.len() < 15 || s.len() > 20 {
+    if s.len() < 15 || s.len() > 20 || s.starts_with('0') {
         return false;
     }
     if !s.bytes().all(|b| b.is_ascii_digit()) {

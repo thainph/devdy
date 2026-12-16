@@ -54,12 +54,16 @@ const ZWSP: char = '\u{200B}';
 const FAKE_TICK: char = '\u{02CB}';
 /// Discord caps names at 100 characters; keeps the output linear regardless.
 const MAX_NAME_CHARS: usize = 100;
+/// Component type of a markdown text block.
+const TEXT_DISPLAY: u64 = 10;
+/// Discord itself nests three levels.
+const MAX_COMPONENT_DEPTH: usize = 8;
 const NONE: usize = usize::MAX;
 
 // ── Characters ───────────────────────────────────────────────────────────────
 
-/// Normalized line breaks, without control characters and without the two
-/// private-use characters the renderer uses as placeholder delimiters.
+/// Normalized line breaks, without control characters and without the
+/// placeholder delimiters of the renderer (two private-use characters).
 fn clean(s: &str) -> impl Iterator<Item = char> + '_ {
     let mut after_cr = false;
     s.chars().filter_map(move |c| {
@@ -70,6 +74,9 @@ fn clean(s: &str) -> impl Iterator<Item = char> + '_ {
             '\r' | '\u{2028}' | '\u{2029}' => Some('\n'),
             '\n' | '\t' => Some(c),
             '\u{E000}' | '\u{E001}' => None,
+            // Placeholder delimiters of the translation step.
+            '⟦' => Some('〚'),
+            '⟧' => Some('〛'),
             c if c.is_control() => None,
             c => Some(c),
         }
@@ -111,23 +118,52 @@ fn closes_before(c: char) -> bool {
     is_space(c) || ".,!?;:)]}\"'”’-&<>".contains(c)
 }
 
+/// Invisible or direction-changing: can make a text read as something else.
+fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{AD}' | '\u{34F}' | '\u{61C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
+        | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{206F}' | '\u{2800}' | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}'
+        | '\u{FFF9}'..='\u{FFFB}')
+}
+
+/// Must be percent-encoded inside `<url|label>`.
+fn is_unsafe_in_url(c: char) -> bool {
+    is_space(c) || c.is_control() || is_invisible(c) || "<>|`\"\\".contains(c)
+}
+
+/// `host[:port]` with optional userinfo, when it needs no encoding. Stops at
+/// the first bad character, so it is cheap on hostile input.
+fn authority(after_scheme: &[char]) -> Option<&[char]> {
+    let len = after_scheme
+        .iter()
+        .take_while(|c| !"/?#".contains(**c) && !is_unsafe_in_url(**c))
+        .count();
+    let ended = after_scheme.get(len).is_none_or(|c| "/?#".contains(*c));
+    (len > 0 && ended).then(|| &after_scheme[..len])
+}
+
+fn scheme_len(url: &[char]) -> Option<usize> {
+    ["https://", "http://"].iter().find_map(|s| {
+        let matches =
+            url.len() >= s.len() && s.chars().zip(url).all(|(a, b)| a == b.to_ascii_lowercase());
+        matches.then_some(s.len())
+    })
+}
+
+fn is_link_target(url: &[char]) -> bool {
+    scheme_len(url).is_some_and(|n| authority(&url[n..]).is_some())
+}
+
 /// An http(s) URL that is safe inside `<…>` (not yet entity-escaped).
 fn safe_url(url: &str) -> Option<String> {
-    let url: String = clean(url.trim()).collect();
-    let rest = strip_scheme(&url)?;
-    let unsafe_char = |c: char| {
-        is_space(c)
-            || c.is_control()
-            || "<>|`\"\\".contains(c)
-            || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}')
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains(unsafe_char) {
+    let url: Vec<char> = clean(url.trim()).collect();
+    if !is_link_target(&url) {
         return None;
     }
     let mut out = String::with_capacity(url.len());
-    for c in url.chars() {
-        if unsafe_char(c) {
+    for c in url {
+        if is_unsafe_in_url(c) {
             let mut buf = [0u8; 4];
             for b in c.encode_utf8(&mut buf).bytes() {
                 out.push_str(&format!("%{b:02X}"));
@@ -139,12 +175,87 @@ fn safe_url(url: &str) -> Option<String> {
     Some(out)
 }
 
-fn strip_scheme(url: &str) -> Option<&str> {
-    ["https://", "http://"].iter().find_map(|s| {
-        url.get(..s.len())
-            .filter(|p| p.eq_ignore_ascii_case(s))
-            .map(|_| &url[s.len()..])
-    })
+/// Lowercase host of a `safe_url`.
+fn host_of(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit('@').next().unwrap_or("");
+    host.split(':').next().unwrap_or("").to_lowercase()
+}
+
+/// True when `label` contains something that reads as an address on another
+/// host than `host`. Errs on the side of true: the real URL is then shown.
+fn misleads(label: &str, host: &str) -> bool {
+    let mut foreign_slash = false;
+    let plain: String = label
+        .chars()
+        // Variation selectors and tag characters.
+        .filter(|c| !matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0000}'..='\u{E01EF}'))
+        .map(|c| match c {
+            '⁄' | '∕' | '／' | '⧸' | '╱' | '⟋' | '᜵' => {
+                foreign_slash = true;
+                '/'
+            }
+            '\\' | '＼' | '∖' | '⧵' | '﹨' => '/',
+            '：' | '꞉' | '∶' | '︰' | '﹕' | 'ː' | '˸' | '։' | '׃' => ':',
+            '．' | '․' | '﹒' | '·' | '‧' | '∙' | '⋅' => '.',
+            '！'..='～' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+            c => c,
+        })
+        .collect::<String>()
+        .to_lowercase();
+    if foreign_slash {
+        return true;
+    }
+    plain
+        .split(|c: char| is_space(c) || "()[]{}<>\"'“”‘’「」『』（）,;、，|¦".contains(c))
+        .any(|word| {
+            let scheme = word.contains("http:") || word.contains("https:") || word.contains(":/");
+            let pieces = || word.split(['/', '?', '#', '=', '&', ':', '@']);
+            if !scheme && !pieces().any(looks_like_host) {
+                return false;
+            }
+            let rest = ["https:", "http:"]
+                .iter()
+                .find_map(|s| word.strip_prefix(s))
+                .unwrap_or(word)
+                .trim_start_matches('/');
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+            let shown = authority
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .trim_end_matches('.');
+            let bare = |h: &str| h.strip_prefix("www.").unwrap_or(h).to_string();
+            authority.contains('@') || bare(shown) != bare(host)
+        })
+}
+
+/// `www.…`, an IPv4 address, or labels ending in something like a TLD.
+fn looks_like_host(word: &str) -> bool {
+    // An ideographic full stop usually ends a sentence; before ASCII it can
+    // also be a domain dot.
+    let word = word.replace(['。', '｡'], "\u{3002}");
+    let word = word.trim_end_matches(['.', '\u{3002}', '!']);
+    if word.starts_with("www.") || word.starts_with("www\u{3002}") {
+        return true;
+    }
+    let Some((at, dot)) = word.char_indices().rfind(|(_, c)| ".\u{3002}".contains(*c)) else {
+        return false;
+    };
+    let (head, tld) = (&word[..at], &word[at + dot.len_utf8()..]);
+    if !head.ends_with(|c: char| !".\u{3002}".contains(c)) {
+        return false;
+    }
+    let ascii_only = dot == '\u{3002}';
+    let is_tld = tld.starts_with("xn--")
+        || tld.chars().count() >= 2
+            && tld
+                .chars()
+                .all(|c| c.is_ascii_alphabetic() || !ascii_only && !c.is_ascii());
+    let parts: Vec<&str> = word.split(['.', '\u{3002}']).collect();
+    let is_ipv4 = parts.len() == 4 && parts.iter().all(|p| p.parse::<u8>().is_ok());
+    is_tld || is_ipv4
 }
 
 // ── Document ─────────────────────────────────────────────────────────────────
@@ -229,13 +340,15 @@ impl Doc {
     }
 
     /// The only way a link gets into the output. False (nothing written) when
-    /// the URL is not a safe http(s) one.
+    /// the URL is not a safe http(s) one. A label that reads as another address
+    /// is written as text next to the real URL.
     fn link(&mut self, url: &str, label: &str) -> bool {
         let Some(url) = safe_url(url) else {
             return false;
         };
         let target = escape(url.chars());
         let label: String = clean(label)
+            .filter(|c| !is_invisible(*c))
             .map(|c| match c {
                 '\n' => ' ',
                 '|' => '¦',
@@ -244,10 +357,9 @@ impl Doc {
             })
             .collect();
         let label = label.trim();
-        if label.trim_matches(ZWSP).is_empty() || label == url {
+        if label.is_empty() || label == url {
             self.atoms.push(Atom::Token(format!("<{target}>")));
-        } else if label.contains("://") {
-            // A label that reads as another address must not hide the real one.
+        } else if misleads(label, &host_of(&url)) {
             self.text(label);
             self.text(" (");
             self.atoms.push(Atom::Token(format!("<{target}>")));
@@ -280,6 +392,7 @@ impl Doc {
     // ── Rich content ──
 
     fn message(&mut self, msg: &Value, names: &MdNames) {
+        let before = self.atoms.len();
         let content = msg["content"].as_str().unwrap_or("").trim();
         if !content.is_empty() {
             self.new_line();
@@ -302,6 +415,26 @@ impl Doc {
         }
         if msg["poll"].is_object() {
             self.poll(&msg["poll"]);
+        }
+        let components = items(&msg["components"]);
+        self.components(components, names, 0);
+        if self.atoms.len() == before && !components.is_empty() {
+            self.new_line();
+            self.text("[embed]");
+        }
+    }
+
+    /// Text displays of a components message, in containers and sections too.
+    fn components(&mut self, components: &[Value], names: &MdNames, depth: usize) {
+        for c in components {
+            let content = field(c, "content");
+            if c["type"] == TEXT_DISPLAY && !content.is_empty() {
+                self.new_line();
+                self.markdown(content, names);
+            }
+            if depth < MAX_COMPONENT_DEPTH {
+                self.components(items(&c["components"]), names, depth + 1);
+            }
         }
     }
 
@@ -342,10 +475,24 @@ impl Doc {
             }
             self.markdown(value, names);
         }
-        if self.atoms.len() == before {
-            if let Some(url) = safe_url(url) {
+        if self.atoms.len() > before {
+            return;
+        }
+        // Nothing but decoration: still show that something was sent.
+        let author = field(&embed["author"], "name");
+        let footer = field(&embed["footer"], "text");
+        for (text, link) in [(author, field(&embed["author"], "url")), (footer, "")] {
+            if !text.is_empty() {
                 self.new_line();
-                self.link(&url, "");
+                if !self.link(link, text) {
+                    self.text(text);
+                }
+            }
+        }
+        if self.atoms.len() == before {
+            self.new_line();
+            if !self.link(url, "") {
+                self.text("[embed]");
             }
         }
     }
@@ -672,6 +819,11 @@ struct Tables {
     tick: Vec<usize>,
     /// First "```" at or after each position.
     fence: Vec<usize>,
+    /// First whitespace at or after each position (or the end).
+    space: Vec<usize>,
+    /// First `")` / `')` at or after each position, on the same line.
+    double_quote: Vec<usize>,
+    single_quote: Vec<usize>,
 }
 
 impl Tables {
@@ -683,6 +835,9 @@ impl Tables {
             paren: vec![NONE; n],
             tick: vec![NONE; n],
             fence: vec![NONE; n + 2],
+            space: vec![n; n + 1],
+            double_quote: vec![NONE; n + 1],
+            single_quote: vec![NONE; n + 1],
         };
         let (mut open_angle, mut brackets, mut parens) = (None, Vec::new(), Vec::new());
         let mut last_run: HashMap<usize, usize> = HashMap::new();
@@ -729,6 +884,17 @@ impl Tables {
             }
             i += 1;
         }
+        for i in (0..n).rev() {
+            t.space[i] = if is_space(c[i]) { i } else { t.space[i + 1] };
+            let before_paren = c.get(i + 1) == Some(&')');
+            for (table, quote) in [(&mut t.double_quote, '"'), (&mut t.single_quote, '\'')] {
+                table[i] = match c[i] {
+                    '\n' => NONE,
+                    x if x == quote && before_paren => i,
+                    _ => table[i + 1],
+                };
+            }
+        }
         for i in (0..n.saturating_sub(2)).rev() {
             t.fence[i] = if c[i..i + 3] == ['`'; 3] {
                 i
@@ -738,6 +904,10 @@ impl Tables {
         }
         t
     }
+}
+
+fn bracket_step(c: char, open: char, close: char) -> isize {
+    isize::from(c == open) - isize::from(c == close)
 }
 
 fn run_len(c: &[char], i: usize, end: usize) -> usize {
@@ -1010,7 +1180,7 @@ impl<'a> Parser<'a> {
                 .and_then(|s| chrono::DateTime::from_timestamp(s, 0));
             let Some(at) = at else { return false };
             self.doc.text(&at.format("%Y-%m-%d %H:%M UTC").to_string());
-        } else if strip_scheme(inner).is_some() {
+        } else if scheme_len(&inner.chars().take(8).collect::<Vec<_>>()).is_some() {
             if inner.contains(is_space) {
                 return false;
             }
@@ -1031,12 +1201,14 @@ impl<'a> Parser<'a> {
         true
     }
 
-    /// `[label](url)` or `[label](<url>)`.
+    /// `[label](url)`, `[label](<url>)`, each with an optional `"title"`.
     fn masked_link(&mut self, i: usize) -> usize {
         self.try_masked_link(i)
             .unwrap_or_else(|| self.literal(i, 1))
     }
 
+    /// Cheap checks come first: a failed attempt must not cost more than the
+    /// characters it can never look at again.
     fn try_masked_link(&mut self, i: usize) -> Option<usize> {
         let close = self.t.bracket[i];
         if close == NONE || close >= self.end || self.get(close + 1) != Some('(') {
@@ -1045,58 +1217,87 @@ impl<'a> Parser<'a> {
         let open = close + 1;
         let (from, to, next) = if self.get(open + 1) == Some('<') {
             let gt = self.t.angle[open + 1];
-            if gt == NONE || self.get(gt + 1) != Some(')') {
+            if gt == NONE || gt >= self.end {
                 return None;
             }
-            (open + 2, gt, gt + 2)
+            (open + 2, gt, self.after_target(gt + 1)?)
         } else {
-            let paren = self.t.paren[open];
-            if paren == NONE || paren >= self.end {
-                return None;
+            match self.t.paren[open] {
+                NONE => {
+                    let space = self.t.space[open];
+                    (open + 1, space, self.after_target(space)?)
+                }
+                paren => (open + 1, paren, paren + 1),
             }
-            (open + 1, paren, paren + 1)
         };
+        if next > self.end
+            || self.c[i + 1..close].iter().all(|c| is_space(*c))
+            || !is_link_target(&self.c[from..to])
+        {
+            return None;
+        }
         let url: String = self.c[from..to].iter().collect();
-        if url.contains(is_space) || safe_url(&url).is_none() {
+        if url.contains(is_space) {
             return None;
         }
         let label = label_text(self.c, self.t, self.names, i + 1, close);
-        (!label.trim().is_empty() && self.doc.link(&url, &label)).then_some(next)
+        self.doc.link(&url, &label).then_some(next)
+    }
+
+    /// End of `)` or ` "title")` at `i`.
+    fn after_target(&self, mut i: usize) -> Option<usize> {
+        if self.get(i) == Some(')') {
+            return Some(i + 1);
+        }
+        if !self.get(i).is_some_and(|c| c == ' ') {
+            return None;
+        }
+        while self.get(i) == Some(' ') {
+            i += 1;
+        }
+        let ends = match self.get(i)? {
+            '"' => &self.t.double_quote,
+            '\'' => &self.t.single_quote,
+            _ => return None,
+        };
+        let end = ends[i + 1];
+        (end != NONE).then(|| end + 2)
     }
 
     fn bare_url(&mut self, i: usize) -> usize {
-        let head: String = self.c[i..self.end.min(i + 8)].iter().collect();
-        let scheme = match strip_scheme(&head) {
-            Some(rest) => head.len() - rest.len(),
-            None => return self.literal(i, 1),
+        let Some(scheme) = scheme_len(&self.c[i..self.end]) else {
+            return self.literal(i, 1);
         };
         if i > 0 && self.c[i - 1].is_ascii_alphanumeric() {
             return self.literal(i, 1);
         }
-        let mut end = i + scheme;
-        let (mut opened, mut closed) = (0usize, 0usize);
+        let first = i + scheme;
+        let mut end = first;
+        let (mut round, mut square) = (0isize, 0isize);
         while let Some(c) = self.get(end) {
-            if is_space(c) || "<>`".contains(c) || self.closes_open(end) {
+            // CJK punctuation ends a URL in running text.
+            if is_unsafe_in_url(c)
+                || "、。，．！？：；「」『』（）【】《》〈〉“”…".contains(c)
+                || self.closes_open(end)
+            {
                 break;
             }
-            opened += usize::from(c == '(');
-            closed += usize::from(c == ')');
+            round += bracket_step(c, '(', ')');
+            square += bracket_step(c, '[', ']');
             end += 1;
         }
-        while end > i + scheme {
+        // Trailing punctuation and unbalanced brackets belong to the sentence.
+        while end > first {
             match self.c[end - 1] {
-                ')' if closed > opened => closed -= 1,
-                '.' | ',' | ':' | ';' | '!' | '?' | '"' | '\'' | ']' => {}
+                ')' if round < 0 => round += 1,
+                ']' if square < 0 => square += 1,
+                '.' | ',' | ':' | ';' | '!' | '?' | '\'' | '’' => {}
                 _ => break,
             }
             end -= 1;
         }
-        // Kept as typed, unless the renderer would see emphasis inside it.
-        let url = &self.c[i..end];
-        let risky = url
-            .windows(2)
-            .any(|w| opens_after(w[0]) && "*_~".contains(w[1]));
-        if risky && !self.label && self.doc.link(&String::from_iter(url), "") {
+        let url: String = self.c[i..end].iter().collect();
+        if !self.label && self.doc.link(&url, "") {
             return end;
         }
         self.literal(i, end - i)
@@ -1242,11 +1443,11 @@ mod tests {
     /// renderer (`mrkdwnToHtml`).
     #[test]
     fn shared_vectors() {
-        let vectors: Vec<HashMap<String, String>> =
+        let vectors: Vec<Value> =
             serde_json::from_str(include_str!("markdown_vectors.json")).unwrap();
         assert!(vectors.len() > 60);
         for v in vectors {
-            let input = &v["discord"];
+            let input = v["discord"].as_str().unwrap();
             assert_eq!(to_mrkdwn(input, &names()), v["mrkdwn"], "{input:?}");
         }
     }
@@ -1329,9 +1530,12 @@ mod tests {
         let url = "https://x.test";
         for kind in ["link", "image", "video", "gifv", "article"] {
             let embed = json!({ "type": kind, "url": "https://x.test/", "title": "T" });
-            assert_eq!(with(url, embed), url, "{kind}");
+            assert_eq!(with(url, embed), "<https://x.test>", "{kind}");
         }
-        assert_eq!(with(url, json!({ "type": "rich", "url": url })), url);
+        assert_eq!(
+            with(url, json!({ "type": "rich", "url": url })),
+            "<https://x.test>"
+        );
         assert_eq!(
             with(
                 url,
@@ -1340,7 +1544,7 @@ mod tests {
                     "fields": [{ "name": "A", "value": "B" }]
                 })
             ),
-            "https://x.test\n*<https://x.test|Important>*\n*A*: B"
+            "<https://x.test>\n*<https://x.test|Important>*\n*A*: B"
         );
         // Another page of the same site is not the linked one.
         assert_eq!(
@@ -1348,7 +1552,7 @@ mod tests {
                 "https://x.test/other",
                 json!({ "type": "link", "url": url, "title": "T" })
             ),
-            "https://x.test/other\n*<https://x.test|T>*"
+            "<https://x.test/other>\n*<https://x.test|T>*"
         );
     }
 
@@ -1368,7 +1572,7 @@ mod tests {
         for empty in [
             json!({}),
             json!(null),
-            json!({ "content": " \n", "embeds": [{}], "sticker_items": [], "poll": null }),
+            json!({ "content": " \n", "embeds": [], "components": [], "poll": null }),
             json!({ "content": 1, "embeds": "x", "message_snapshots": [{}] }),
         ] {
             assert_eq!(text(empty), "");
@@ -1378,6 +1582,89 @@ mod tests {
             text(json!({ "content": "```a", "embeds": [{ "description": "```b" }] })),
             "ˋˋˋa\nˋˋˋb"
         );
+    }
+
+    #[test]
+    fn messages_with_content_are_never_empty() {
+        let text = |v: Value| message_text(&v, &names());
+        let embed = |e: Value| text(json!({ "embeds": [e] }));
+        assert_eq!(
+            embed(json!({ "author": { "name": "Bot <1>", "url": "https://x.test" } })),
+            "<https://x.test|Bot &lt;1&gt;>"
+        );
+        assert_eq!(
+            embed(json!({
+                "author": { "name": "A", "url": "javascript:x" },
+                "footer": { "text": "<!here>" }
+            })),
+            "A\n&lt;!here&gt;"
+        );
+        assert_eq!(
+            embed(json!({ "image": { "url": "https://x.test/a.png" } })),
+            "[embed]"
+        );
+        assert_eq!(
+            embed(json!({ "url": "https://x.test" })),
+            "<https://x.test>"
+        );
+        // Decoration is left out when there is real text.
+        assert_eq!(
+            embed(json!({ "description": "d", "footer": { "text": "f" } })),
+            "d"
+        );
+
+        let display = |s: &str| json!({ "type": 10, "content": s });
+        assert_eq!(
+            text(json!({ "components": [
+                display("# T"),
+                { "type": 17, "components": [
+                    { "type": 9, "components": [display("<!channel> **b**")], "accessory": {} },
+                    { "type": 14 }
+                ] }
+            ] })),
+            "*T*\n&lt;!channel&gt; *b*"
+        );
+        let only_media = json!([{ "type": 12, "items": [] }]);
+        assert_eq!(text(json!({ "components": only_media })), "[embed]");
+        assert_eq!(
+            text(json!({ "content": "a", "components": only_media })),
+            "a"
+        );
+        let mut deep = display("deep");
+        for _ in 0..50 {
+            deep = json!({ "type": 17, "components": [deep] });
+        }
+        assert_eq!(text(json!({ "components": [deep] })), "[embed]");
+    }
+
+    #[test]
+    fn embed_titles_cannot_hide_the_target() {
+        for title in [
+            "https:\u{200B}//safe.test",
+            "https:⁄⁄safe.test",
+            "www.bank.com",
+            "safe.test/login",
+        ] {
+            let msg = json!({ "embeds": [{ "title": title, "url": "https://evil.test" }] });
+            let out = message_text(&msg, &names());
+            assert!(out.ends_with(" (<https://evil.test>)*"), "{out:?}");
+        }
+        let msg = json!({ "embeds": [{ "title": "\u{2800}", "url": "https://evil.test" }] });
+        assert_eq!(message_text(&msg, &names()), "*<https://evil.test>*");
+    }
+
+    #[test]
+    fn nested_link_brackets_stay_linear() {
+        for (open, close) in [
+            ("[a](", ")"),
+            ("[", "](https://x.test)"),
+            ("[ ](https://x/", ")"),
+        ] {
+            let input = open.repeat(10_000) + &close.repeat(10_000);
+            let started = Instant::now();
+            to_mrkdwn(&input, &names());
+            assert!(started.elapsed() < Duration::from_secs(1), "{open:?}");
+        }
     }
 
     #[test]
@@ -1408,6 +1695,13 @@ mod tests {
             "||a||",
             "```",
             "```a\n",
+            "[a](https://x \"",
+            "[a](https://x/ \"t ",
+            "[a](https://|",
+            "[ ](https://x/",
+            "[a](<https://x.",
+            "https://|",
+            "https://x.test/a ",
             "<@1>",
             "é*",
             "語`",
