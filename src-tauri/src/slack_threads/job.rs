@@ -641,11 +641,11 @@ impl Job<'_> {
                     (now - t.with_timezone(&chrono::Utc)).num_days() < USER_CACHE_MAX_AGE_DAYS
                 })
         };
+        let todo: Vec<String> = ids.iter().filter(|u| !fresh(u)).cloned().collect();
+        late.fetch_users(self, &todo).await?;
         for u in thread.users.iter().filter(|u| !fresh(&u.user_id)) {
             self.save_user(team, u).await?;
         }
-        let todo: Vec<String> = ids.iter().filter(|u| !fresh(u)).cloned().collect();
-        late.fetch_users(self, &todo).await?;
 
         // Avatars (no token).
         let avatars: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
@@ -686,23 +686,25 @@ impl Job<'_> {
         }
 
         // Unlabeled channel mentions.
-        let known: HashSet<String> = sqlx::query_scalar::<_, String>(
-            "SELECT channel_id FROM slack_channels WHERE team_id = ?",
-        )
-        .bind(team)
-        .fetch_all(self.db())
-        .await?
-        .into_iter()
-        .collect();
-        let mut wanted: Vec<String> = Vec::new();
-        for m in msgs {
-            for c in mrkdwn::unlabeled_channels(&m.text) {
-                if !known.contains(&c) && !wanted.contains(&c) {
-                    wanted.push(c);
+        if late.can_fetch_channels() {
+            let known: HashSet<String> = sqlx::query_scalar::<_, String>(
+                "SELECT channel_id FROM slack_channels WHERE team_id = ?",
+            )
+            .bind(team)
+            .fetch_all(self.db())
+            .await?
+            .into_iter()
+            .collect();
+            let mut wanted: Vec<String> = Vec::new();
+            for m in msgs {
+                for c in mrkdwn::unlabeled_channels(&m.text) {
+                    if !known.contains(&c) && !wanted.contains(&c) {
+                        wanted.push(c);
+                    }
                 }
             }
+            late.fetch_channels(self, &wanted).await?;
         }
-        late.fetch_channels(self, &wanted).await?;
         self.ctx.emit_changed(&self.id, "updated");
         Ok(())
     }

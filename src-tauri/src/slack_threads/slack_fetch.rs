@@ -302,10 +302,11 @@ impl LateSteps for SlackSource {
         Ok(())
     }
 
+    fn can_fetch_channels(&self) -> bool {
+        !self.auth.lacks_all(&["channels:read", "groups:read"])
+    }
+
     async fn fetch_channels(&self, job: &mut Job<'_>, ids: &[String]) -> Result<(), Fail> {
-        if self.auth.lacks_all(&["channels:read", "groups:read"]) {
-            return Ok(());
-        }
         for c in ids {
             if let Ok(info) = self.client.conversations_info(c).await {
                 job.save_channel(&self.auth.team_id, c, info.name.as_deref(), info.kind())

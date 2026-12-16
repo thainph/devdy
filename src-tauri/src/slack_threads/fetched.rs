@@ -79,6 +79,11 @@ pub(super) trait LateSteps: Send + Sync {
         Ok(())
     }
 
+    /// Whether `fetch_channels` can find anything.
+    fn can_fetch_channels(&self) -> bool {
+        false
+    }
+
     /// Look up the names of channels mentioned without a label.
     async fn fetch_channels(&self, _job: &mut Job<'_>, _ids: &[String]) -> Result<(), Fail> {
         Ok(())
