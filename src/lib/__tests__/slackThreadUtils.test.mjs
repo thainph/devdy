@@ -240,3 +240,12 @@ test('reactionText: ASCII names in colons, an emoji as-is', () => {
   assert.equal(reactionText('party_parrot'), ':party_parrot:')
   assert.equal(reactionText('\u{1F389}'), '\u{1F389}')
 })
+
+test('checkDiscordLink: an empty path segment is invalid, one trailing slash is fine', () => {
+  const id = '123456789012345'
+  assert.equal(checkDiscordLink(`https://discord.com/channels/${id}/${id}/`), 'ok')
+  assert.equal(checkDiscordLink(`https://discord.com/channels/${id}/${id}/${id}/?x=1#y`), 'ok')
+  for (const path of [`/channels//${id}/${id}`, `/channels/${id}//${id}`, `//channels/${id}/${id}`, `/channels/${id}/${id}//`, `/channels//@me/${id}`]) {
+    assert.equal(checkDiscordLink(`https://discord.com${path}`), 'invalid_link', path)
+  }
+})
