@@ -11,6 +11,7 @@ pub mod codex_accounts;
 pub mod codex_app_server;
 pub mod codex_sessions;
 pub mod diag;
+pub mod discord;
 pub mod file_tree_watcher;
 pub mod file_preview;
 pub mod files;
