@@ -23,7 +23,13 @@
     "sortByTitle": "Title (A–Z)",
     "activityTitle": "Activity",
     "unreadCount": "{n} unread",
-    "unreadBadgeTitle": "Show only threads with new messages (click again to show all)"
+    "unreadBadgeTitle": "Show only threads with new messages (click again to show all)",
+    "emptyAny": "No threads yet.",
+    "emptyHintAny": "Paste a Slack or Discord thread link with “Add thread”, or send a Slack one from the Chrome extension.",
+    "sourceTitle": "Source",
+    "sourceAll": "All sources",
+    "sourceSlack": "Slack",
+    "sourceDiscord": "Discord"
   },
   "status": {
     "pending": "Queued",
@@ -88,7 +94,9 @@
     "renamePlaceholder": "Thread title…",
     "renamedHint": "Renamed — kept on refresh",
     "fetchedAt": "Fetched {date}",
-    "notFetched": "Not fetched from Slack yet"
+    "notFetched": "Not fetched from Slack yet",
+    "openInDiscord": "Open in Discord",
+    "notFetchedDiscord": "Not fetched from Discord yet"
   },
   "links": {
     "newSession": "New session from this thread",
@@ -97,7 +105,8 @@
   },
   "banner": {
     "retry": "Retry",
-    "openMcp": "Open MCP settings"
+    "openMcp": "Open MCP settings",
+    "openDiscordSettings": "Open Discord settings"
   },
   "message": {
     "edited": "(edited)",
@@ -110,7 +119,8 @@
     "copied": "Copied",
     "app": "APP",
     "deleted": "This message was deleted.",
-    "newDivider": "New"
+    "newDivider": "New",
+    "viaBot": "via bot"
   },
   "replies": "{n} reply | {n} replies",
   "olderHidden": "Show {n} earlier message | Show {n} earlier messages",
@@ -121,7 +131,8 @@
     "unavailable": "This file cannot be downloaded",
     "error": "Download failed",
     "pending": "Not downloaded yet",
-    "openFailed": "Could not open the file: {error}"
+    "openFailed": "Could not open the file: {error}",
+    "openInDiscord": "Open in Discord"
   },
   "add": {
     "title": "Add Slack thread",
@@ -132,7 +143,14 @@
     "submit": "Add",
     "noToken": "No Slack token (an MCP server with SLACK_MCP_XOXP_TOKEN). You can still add the thread, but its content cannot be fetched yet.",
     "existing": "Thread already added — refreshing",
-    "added": "Thread added, fetching from Slack…"
+    "added": "Thread added, fetching from Slack…",
+    "titleAny": "Add thread",
+    "urlPlaceholderAny": "Slack or Discord thread link",
+    "urlHintAny": "In Slack: right-click a message → Copy link. In Discord: right-click a thread or message → Copy link.",
+    "urlHintDiscord": "In Discord: right-click a thread or message → Copy link.",
+    "invalidLinkAny": "Invalid link. Expected https://<workspace>.slack.com/archives/<channel>/p<16 digits> or https://discord.com/channels/<server>/<thread>.",
+    "noDiscordToken": "No Discord bot token. You can still add the thread, but its content cannot be fetched yet.",
+    "addedDiscord": "Thread added, fetching from Discord…"
   },
   "legacy": {
     "badge": "Old",
@@ -146,7 +164,8 @@
   },
   "confirm": {
     "deleteTitle": "Delete Slack thread",
-    "deleteMessage": "Delete this thread with its translated messages and downloaded files?"
+    "deleteMessage": "Delete this thread with its translated messages and downloaded files?",
+    "deleteTitleDiscord": "Delete Discord thread"
   },
   "renameFailed": "Could not rename: {error}",
   "noSelection": "Pick a thread on the left to read it.",
@@ -164,7 +183,8 @@
     "hintRaw": "Sent as-is, no translation · ⌘↵ to send",
     "send": "Send",
     "sent": "Reply posted to Slack",
-    "sendFailed": "Could not post the reply: {error}"
+    "sendFailed": "Could not post the reply: {error}",
+    "discordUnsupported": "Replying to Discord threads is not supported yet."
   },
   "customer": {
     "badge": "Customer",
@@ -175,5 +195,32 @@
     "unmarkTitle": "Stop treating {name} as a customer",
     "marked": "{name} marked as a customer",
     "unmarked": "{name} is no longer a customer"
+  },
+  "discordPhase": {
+    "auth": "Checking the Discord bot"
+  },
+  "discordWarnings": {
+    "files_partial": "Some files could not be downloaded; click a file to open the thread in Discord.",
+    "truncated": "Thread too long: only the newest 1000 messages (and the first one) were fetched."
+  },
+  "discordErrors": {
+    "invalid_link": "Invalid link. Expected https://discord.com/channels/<server>/<thread>.",
+    "dm_unsupported": "Discord direct messages are not supported — a bot cannot read them.",
+    "no_token": "No Discord bot token. Add it in Settings → Discord.",
+    "invalid_auth": "The Discord bot token is invalid or was reset. Enter a new one in Settings → Discord.",
+    "missing_access": "The bot cannot access this channel or thread. Add the bot to the server and give it View Channel; for a private thread, also add it to the thread.",
+    "missing_history": "The bot lacks the Read Message History permission in this channel. Grant it in the Discord server or channel settings, then refresh.",
+    "content_intent_off": "Message Content Intent is off, so Discord hides the message text. Turn it on in the Discord Developer Portal → your app → Bot → Privileged Gateway Intents, save, then refresh the thread.",
+    "channel_not_found": "Channel not found — it may have been deleted, or the bot is not in this server.",
+    "thread_not_found": "Thread not found — it may have been deleted.",
+    "not_a_thread": "This link points to a channel, not a thread. Open the thread in Discord and copy its link.",
+    "no_thread": "This message has no thread. Create a thread from it in Discord, or copy the link of another thread.",
+    "rate_limited": "Discord is rate-limiting API calls. Try again in a few minutes.",
+    "network": "Network error while calling Discord. Check the connection and try again.",
+    "discord_error": "Discord returned an error: {detail}",
+    "reply_unsupported": "Replying to Discord threads is not supported yet.",
+    "post_missing_permission": "The bot lacks the Send Messages in Threads permission. Grant it in the Discord server or channel settings.",
+    "thread_locked": "This Discord thread is locked, so the reply cannot be posted.",
+    "superseded": "A newer change to the Discord token replaced this one. Check the current token and try again if needed."
   }
 }

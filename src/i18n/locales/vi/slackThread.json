@@ -23,7 +23,13 @@
     "sortByTitle": "Tiêu đề (A–Z)",
     "activityTitle": "Hoạt động",
     "unreadCount": "{n} chưa đọc",
-    "unreadBadgeTitle": "Chỉ hiện thread có tin nhắn mới (bấm lần nữa để hiện tất cả)"
+    "unreadBadgeTitle": "Chỉ hiện thread có tin nhắn mới (bấm lần nữa để hiện tất cả)",
+    "emptyAny": "Chưa có thread nào.",
+    "emptyHintAny": "Dán link thread Slack hoặc Discord bằng nút “Thêm thread”, hoặc gửi thread Slack từ Chrome extension.",
+    "sourceTitle": "Nguồn",
+    "sourceAll": "Tất cả nguồn",
+    "sourceSlack": "Slack",
+    "sourceDiscord": "Discord"
   },
   "status": {
     "pending": "Đang chờ",
@@ -88,7 +94,9 @@
     "renamePlaceholder": "Tiêu đề thread…",
     "renamedHint": "Đã đổi tên — giữ nguyên khi làm mới",
     "fetchedAt": "Lấy lúc {date}",
-    "notFetched": "Chưa lấy từ Slack"
+    "notFetched": "Chưa lấy từ Slack",
+    "openInDiscord": "Mở trong Discord",
+    "notFetchedDiscord": "Chưa lấy từ Discord"
   },
   "links": {
     "newSession": "Tạo phiên mới từ thread này",
@@ -97,7 +105,8 @@
   },
   "banner": {
     "retry": "Thử lại",
-    "openMcp": "Mở cài đặt MCP"
+    "openMcp": "Mở cài đặt MCP",
+    "openDiscordSettings": "Mở cài đặt Discord"
   },
   "message": {
     "edited": "(đã chỉnh sửa)",
@@ -110,7 +119,8 @@
     "copied": "Đã sao chép",
     "app": "APP",
     "deleted": "Tin nhắn này đã bị xoá.",
-    "newDivider": "Tin mới"
+    "newDivider": "Tin mới",
+    "viaBot": "qua bot"
   },
   "replies": "{n} phản hồi",
   "olderHidden": "Hiện thêm {n} tin cũ hơn",
@@ -121,7 +131,8 @@
     "unavailable": "Không tải được tệp này",
     "error": "Tải tệp thất bại",
     "pending": "Chưa tải xong",
-    "openFailed": "Không mở được tệp: {error}"
+    "openFailed": "Không mở được tệp: {error}",
+    "openInDiscord": "Mở trong Discord"
   },
   "add": {
     "title": "Thêm thread Slack",
@@ -132,7 +143,14 @@
     "submit": "Thêm",
     "noToken": "Chưa có token Slack (MCP server có biến SLACK_MCP_XOXP_TOKEN). Vẫn có thể thêm thread, nhưng chưa lấy được nội dung.",
     "existing": "Thread đã có — đang làm mới",
-    "added": "Đã thêm thread, đang lấy từ Slack…"
+    "added": "Đã thêm thread, đang lấy từ Slack…",
+    "titleAny": "Thêm thread",
+    "urlPlaceholderAny": "Link thread Slack hoặc Discord",
+    "urlHintAny": "Trên Slack: chuột phải tin nhắn → Sao chép liên kết. Trên Discord: chuột phải thread hoặc tin nhắn → Sao chép liên kết.",
+    "urlHintDiscord": "Trên Discord: chuột phải thread hoặc tin nhắn → Sao chép liên kết.",
+    "invalidLinkAny": "Link không hợp lệ. Cần dạng https://<workspace>.slack.com/archives/<kênh>/p<16 chữ số> hoặc https://discord.com/channels/<server>/<thread>.",
+    "noDiscordToken": "Chưa có token bot Discord. Vẫn có thể thêm thread, nhưng chưa lấy được nội dung.",
+    "addedDiscord": "Đã thêm thread, đang lấy từ Discord…"
   },
   "legacy": {
     "badge": "Cũ",
@@ -146,7 +164,8 @@
   },
   "confirm": {
     "deleteTitle": "Xoá thread Slack",
-    "deleteMessage": "Xoá thread này cùng tin nhắn đã dịch và các tệp đã tải về?"
+    "deleteMessage": "Xoá thread này cùng tin nhắn đã dịch và các tệp đã tải về?",
+    "deleteTitleDiscord": "Xoá thread Discord"
   },
   "renameFailed": "Không đổi tên được: {error}",
   "noSelection": "Chọn một thread ở bên trái để đọc.",
@@ -164,7 +183,8 @@
     "hintRaw": "Gửi nguyên văn, không dịch · ⌘↵ để gửi",
     "send": "Gửi",
     "sent": "Đã gửi phản hồi lên Slack",
-    "sendFailed": "Không gửi được phản hồi: {error}"
+    "sendFailed": "Không gửi được phản hồi: {error}",
+    "discordUnsupported": "Chưa hỗ trợ trả lời thread Discord."
   },
   "customer": {
     "badge": "Khách",
@@ -175,5 +195,32 @@
     "unmarkTitle": "Không coi {name} là khách nữa",
     "marked": "Đã đánh dấu {name} là khách",
     "unmarked": "{name} không còn là khách"
+  },
+  "discordPhase": {
+    "auth": "Đang kiểm tra bot Discord"
+  },
+  "discordWarnings": {
+    "files_partial": "Một số tệp không tải được; bấm vào tệp để mở thread trên Discord.",
+    "truncated": "Thread quá dài: chỉ lấy 1000 tin nhắn mới nhất (và tin đầu tiên)."
+  },
+  "discordErrors": {
+    "invalid_link": "Link không hợp lệ. Cần dạng https://discord.com/channels/<server>/<thread>.",
+    "dm_unsupported": "Không hỗ trợ tin nhắn trực tiếp (DM) của Discord — bot không đọc được DM.",
+    "no_token": "Chưa có token bot Discord. Hãy thêm trong Cài đặt → Discord.",
+    "invalid_auth": "Token bot Discord không hợp lệ hoặc đã bị đặt lại. Hãy nhập token mới trong Cài đặt → Discord.",
+    "missing_access": "Bot không vào được kênh hoặc thread này. Hãy thêm bot vào server và cấp quyền View Channel; với thread riêng tư, hãy thêm bot vào cả thread.",
+    "missing_history": "Bot thiếu quyền Read Message History trong kênh này. Hãy cấp quyền trong cài đặt server hoặc kênh Discord rồi làm mới.",
+    "content_intent_off": "Message Content Intent đang tắt nên Discord ẩn nội dung tin nhắn. Hãy bật trong Discord Developer Portal → app của bạn → Bot → Privileged Gateway Intents, lưu lại rồi làm mới thread.",
+    "channel_not_found": "Không tìm thấy kênh — kênh có thể đã bị xoá hoặc bot chưa ở trong server này.",
+    "thread_not_found": "Không tìm thấy thread — thread có thể đã bị xoá.",
+    "not_a_thread": "Link này trỏ tới kênh, không phải thread. Hãy mở thread trên Discord rồi sao chép link của thread.",
+    "no_thread": "Tin nhắn này không có thread. Hãy tạo thread từ tin nhắn đó trên Discord, hoặc sao chép link của thread khác.",
+    "rate_limited": "Discord đang giới hạn tần suất gọi API. Hãy thử lại sau ít phút.",
+    "network": "Lỗi mạng khi gọi Discord. Hãy kiểm tra kết nối rồi thử lại.",
+    "discord_error": "Discord trả về lỗi: {detail}",
+    "reply_unsupported": "Chưa hỗ trợ trả lời thread Discord.",
+    "post_missing_permission": "Bot thiếu quyền Send Messages in Threads. Hãy cấp quyền trong cài đặt server hoặc kênh Discord.",
+    "thread_locked": "Thread Discord này đã bị khoá nên không gửi được.",
+    "superseded": "Một thay đổi token Discord mới hơn đã thay thế thao tác này. Hãy kiểm tra token hiện tại và thử lại nếu cần."
   }
 }

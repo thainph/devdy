@@ -2,6 +2,8 @@
 // codes (spec §4 / §8.3 + command codes), warnings (§8.4), job status / phase.
 // Linked-session labels are composables/useSessionText.
 import { useI18n } from 'vue-i18n'
+import { errorKey, phaseKey, warningKey } from '@/lib/slackTextKeys'
+import { providerOf, type ThreadProvider } from '@/lib/providerOf'
 import type {
   SlackFetchStatus,
   SlackThreadProgress,
@@ -12,16 +14,16 @@ export function useSlackText() {
   const { t, te } = useI18n()
 
   /** Human text for an error code; unknown codes fall back to the raw detail. */
-  function errorText(code: string | null, detail?: string | null): string {
+  function errorText(code: string | null, detail?: string | null, provider: ThreadProvider = 'slack'): string {
     const d = detail ?? ''
-    if (code && te(`slackThread.errors.${code}`)) {
-      return t(`slackThread.errors.${code}`, { detail: d || code })
-    }
+    const key = errorKey(code, provider, te)
+    if (key) return t(key, { detail: d || code || '' })
     return t('slackThread.errors.unknown', { detail: d || code || '?' })
   }
 
-  function warningText(code: string): string {
-    return te(`slackThread.warnings.${code}`) ? t(`slackThread.warnings.${code}`) : code
+  function warningText(code: string, provider: ThreadProvider = 'slack'): string {
+    const key = warningKey(code, provider, te)
+    return key ? t(key) : code
   }
 
   function statusLabel(status: SlackFetchStatus): string {
@@ -30,11 +32,11 @@ export function useSlackText() {
 
   /** "Downloading files 3/8"; without a progress event, the status alone. */
   function progressLabel(
-    thread: Pick<SlackThreadSummary, 'fetchStatus'>,
+    thread: Pick<SlackThreadSummary, 'fetchStatus'> & Partial<Pick<SlackThreadSummary, 'threadUrl' | 'provider'>>,
     progress?: SlackThreadProgress | null,
   ): string {
     if (!progress || progress.status !== thread.fetchStatus) return statusLabel(thread.fetchStatus)
-    const base = t(`slackThread.phase.${progress.phase}`)
+    const base = t(phaseKey(progress.phase, providerOf(thread), te))
     return progress.total != null && progress.phase !== 'done'
       ? `${base} ${progress.done}/${progress.total}`
       : `${base}…`

@@ -47,10 +47,12 @@ import {
   sortSlackThreads,
   type SlackListView,
   type SlackSortMode,
+  type SourceFilter,
 } from '@/lib/slackListView'
 import type { SlackThreadProgress, SlackThreadSummary } from '@/stores/slackThreads'
 import { rowClass, rowListClass, rowSubClass, rowTitleClass } from '@/components/listDetail/rowStyles'
 import SlackStatusIcon from './SlackStatusIcon.vue'
+import { providerOf } from '@/lib/providerOf'
 
 const props = withDefaults(defineProps<{
   /** Already filtered by the view and the search. */
@@ -73,7 +75,11 @@ const props = withDefaults(defineProps<{
   counts: Record<ActivityFilter, number>
   /** "+ New" (add a thread by link) is offered. */
   canAdd?: boolean
-}>(), { canAdd: true })
+  /** Show the source (Slack/Discord) filter — only when both sources exist. */
+  hasMultipleSources?: boolean
+  /** Discord links can be added here: the empty hint mentions both services. */
+  acceptDiscord?: boolean
+}>(), { canAdd: true, hasMultipleSources: false, acceptDiscord: false })
 
 const search = defineModel<string>('search', { required: true })
 const view = defineModel<SlackListView>('view', { required: true })
@@ -111,6 +117,12 @@ const SORT_LABEL: Record<SlackSortMode, string> = {
   channel: 'slackThread.sidebar.sortByChannel',
   title: 'slackThread.sidebar.sortByTitle',
 }
+const SOURCE_FILTERS: SourceFilter[] = ['', 'slack', 'discord']
+const SOURCE_LABEL: Record<SourceFilter, string> = {
+  '': 'slackThread.sidebar.sourceAll',
+  slack: 'slackThread.sidebar.sourceSlack',
+  discord: 'slackThread.sidebar.sourceDiscord',
+}
 
 const projectChoices = computed(() => [
   { value: '', label: t('slackThread.sidebar.allProjects') },
@@ -123,7 +135,11 @@ function projectLabel(id: string): string {
 
 const changed = computed(() => slackViewDiffersFromDefault(view.value))
 const summary = computed(() =>
-  slackFilterSummary(view.value, { activity: (a) => t(ACTIVITY_LABEL[a]), project: projectLabel }),
+  slackFilterSummary(view.value, {
+    activity: (a) => t(ACTIVITY_LABEL[a]),
+    project: projectLabel,
+    source: (s) => t(SOURCE_LABEL[s]),
+  }),
 )
 const unread = computed(() => props.counts.unread)
 
@@ -147,6 +163,12 @@ function rowPlace(th: SlackThreadSummary): string {
   const ws = th.workspace?.trim() || th.workspaceDomain?.trim() || t('slackThread.sidebar.other')
   const ch = th.channel?.trim().replace(/^#/, '') || th.channelId
   return ch ? `${ws} · #${ch}` : ws
+}
+
+/** Short provider label for sidebar row badge. */
+function rowProviderLabel(th: SlackThreadSummary): string | null {
+  if (!props.hasMultipleSources) return null
+  return providerOf(th) === 'discord' ? 'Discord' : 'Slack'
 }
 
 const COLLAPSED_KEY = 'slackThreads.collapsed'
@@ -274,6 +296,19 @@ function rowAgeTitle(th: SlackThreadSummary): string {
           >
             {{ t(SORT_LABEL[s]) }}
           </ListMenuCheck>
+          <template v-if="hasMultipleSources">
+            <DropdownSeparator />
+            <ListMenuLabel>{{ t('slackThread.sidebar.sourceTitle') }}</ListMenuLabel>
+            <ListMenuCheck
+              v-for="sf in SOURCE_FILTERS"
+              :key="sf || 'all'"
+              radio
+              :checked="view.source === sf"
+              @click="patch({ source: sf })"
+            >
+              {{ t(SOURCE_LABEL[sf]) }}
+            </ListMenuCheck>
+          </template>
           <DropdownSeparator />
           <DropdownItem :disabled="!changed" @click="resetView">
             <span class="w-3.5 shrink-0" aria-hidden="true" />
@@ -303,8 +338,8 @@ function rowAgeTitle(th: SlackThreadSummary): string {
       </Banner>
 
       <div v-if="emptyStore && !error" class="px-3 py-8 text-center">
-        <p class="text-xs text-muted-foreground">{{ t('slackThread.sidebar.empty') }}</p>
-        <p class="mt-1 text-meta text-subtle-foreground">{{ t('slackThread.sidebar.emptyHint') }}</p>
+        <p class="text-xs text-muted-foreground">{{ t(acceptDiscord ? 'slackThread.sidebar.emptyAny' : 'slackThread.sidebar.empty') }}</p>
+        <p class="mt-1 text-meta text-subtle-foreground">{{ t(acceptDiscord ? 'slackThread.sidebar.emptyHintAny' : 'slackThread.sidebar.emptyHint') }}</p>
       </div>
       <div v-else-if="threads.length === 0" class="px-3 py-8 text-center text-meta text-muted-foreground">
         <p>{{ t('slackThread.sidebar.noResults') }}</p>
@@ -363,6 +398,12 @@ function rowAgeTitle(th: SlackThreadSummary): string {
                       :class="[rowTitleClass, th.newCount > 0 && 'font-semibold text-foreground']"
                     >
                       {{ th.title || t('slackThread.untitled') }}
+                    </span>
+                    <span
+                      v-if="rowProviderLabel(th)"
+                      class="shrink-0 rounded border border-border px-1 text-2xs font-semibold uppercase text-muted-foreground"
+                    >
+                      {{ rowProviderLabel(th) }}
                     </span>
                     <span
                       v-if="th.legacy"

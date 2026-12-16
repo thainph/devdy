@@ -19,9 +19,14 @@ import {
   FileAudio,
 } from 'lucide-vue-next'
 import { formatSize } from '@/lib/slackThreadUtils'
+import type { ThreadProvider } from '@/lib/providerOf'
 import type { SlackFile } from '@/stores/slackThreads'
 
-const props = defineProps<{ files: SlackFile[] }>()
+const props = defineProps<{
+  files: SlackFile[]
+  /** Where the thread lives; absent = Slack. */
+  provider?: ThreadProvider
+}>()
 const emit = defineEmits<{ openImage: [fileId: string] }>()
 
 const { t } = useI18n()
@@ -131,7 +136,7 @@ async function openFile(f: SlackFile) {
           class="flex shrink-0 items-center gap-1 text-meta text-primary"
         >
           <ExternalLink class="h-3 w-3" :stroke-width="1.75" />
-          {{ t('slackThread.file.openInSlack') }}
+          {{ provider === 'discord' ? t('slackThread.file.openInDiscord') : t('slackThread.file.openInSlack') }}
         </span>
       </button>
     </div>
