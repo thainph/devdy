@@ -1,7 +1,7 @@
 {
   "title": "About",
   "tagline": "A buddy for every developer",
-  "description": "Dev + buddy = Devdy. It sticks with you all day: working with claude and codex, reviewing pull requests, keeping your todos, notes and Slack threads within reach — on the subscription you already have, no API keys.",
+  "description": "Dev + buddy = Devdy. It sticks with you all day: working with claude and codex, reviewing pull requests, keeping your todos, notes and Slack & Discord threads within reach — on the subscription you already have, no API keys.",
   "shortcuts": {
     "title": "Keyboard shortcuts",
     "or": "or",

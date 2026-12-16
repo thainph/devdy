@@ -54,9 +54,9 @@
       "auto": "Tự động",
       "bypass": "Toàn quyền"
     },
-    "captureInsert": "Chèn ghi chú, Slack hoặc việc cần làm",
+    "captureInsert": "Chèn ghi chú, thread hoặc việc cần làm",
     "captureNote": "Ghi chú",
-    "captureSlack": "Slack",
+    "captureSlack": "Thread",
     "captureTodo": "Việc cần làm",
     "captureSearch": "Tìm kiếm…",
     "captureEmpty": "Không có mục nào",
@@ -175,7 +175,7 @@
     "mentions": "Mention",
     "todo": "Todo",
     "note": "Note",
-    "slack": "Slack",
+    "slack": "Slack & Discord",
     "radar": "Radar",
     "processes": "Tiến trình",
     "settings": "Setting"
@@ -542,8 +542,8 @@
     "searchPlaceholder": "Tìm thread theo tiêu đề hoặc kênh",
     "clearSearch": "Xoá tìm kiếm",
     "noResults": "Không có thread nào khớp.",
-    "title": "Slack",
-    "empty": "Không có Slack thread nào.",
+    "title": "Slack & Discord",
+    "empty": "Không có thread nào.",
     "refresh": "Làm mới thread",
     "sendReply": "Gửi trả lời",
     "replyPlaceholder": "Nhập tin nhắn trả lời…",
@@ -559,9 +559,9 @@
       "invalid_project": "Project này không còn tồn tại.",
       "need_project": "Hãy chọn project trước.",
       "prompt_too_long": "Yêu cầu quá dài.",
-      "no_token": "Desktop chưa cài token Slack.",
+      "no_token": "Desktop chưa có token Slack. Hãy thêm trong app Devdy trên máy tính.",
       "legacy_no_url": "Bản lưu cũ này không có link Slack để tải lại.",
-      "not_configured": "Desktop chưa bật Slack threads."
+      "not_configured": "Desktop chưa bật màn thread."
     },
     "you": "Bạn",
     "youName": "{name} (bạn)",
@@ -596,12 +596,14 @@
       "openInSlack": "Mở trên Slack",
       "setProject": "Gán project",
       "setProjectWith": "Gán project · {name}",
+      "translate": "Dịch thread này",
       "retranslate": "Dịch lại"
     },
     "copied": "Đã sao chép ID thread.",
     "copyFailed": "Không sao chép được ID.",
     "renamed": "Đã đổi tên thread.",
     "projectSet": "Đã gán project.",
+    "translating": "Đang dịch thread…",
     "retranslating": "Đang dịch lại thread…",
     "rename": {
       "title": "Đổi tên thread",

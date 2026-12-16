@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
  * Settings (web desktop): the desktop's Settings screen (src/views/
- * SettingsView.vue) — same page header, the same 16 sections in the same
+ * SettingsView.vue) — same page header, the same sections in the same
  * order with the same icons, nav and panel classes, and each section as the
  * desktop's card. Values come from the Host (`app_settings`, `settings_mirror`,
  * focus settings, push); controls that decide what the Host executes or that
@@ -12,7 +12,7 @@ import { computed, inject, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   ArchiveRestore, Cloud, CloudCog, Cpu, FileText, Gauge, Github, Gitlab,
-  HardDrive, Inbox, Layout, Lock, Palette, Radio, Sparkles,
+  HardDrive, Inbox, Layout, Lock, MessageSquare, Palette, Radio, Slack, Sparkles,
   Target, Terminal, UserCheck, UserCircle, type LucideIcon,
 } from 'lucide-vue-next'
 import { Card, PageHeader } from '@/components/ui'
@@ -21,7 +21,7 @@ import { useConfirm } from '@/composables/useConfirm'
 import { relayHost, shortFingerprint } from '@/lib/controllerConnectionInfo'
 import type { FocusSettings } from '@/lib/focus'
 import { LAYOUT_CHOICE_KEY, type LayoutChoice } from '../../layoutPreference'
-import { FEATURE_CODEX_ACCOUNTS, hostHas } from '../../protocol'
+import { FEATURE_CODEX_ACCOUNTS, FEATURE_SLACK_ACCOUNTS, hostHas } from '../../protocol'
 import { useControllerSession } from '../../session'
 import type { PaneEmits, PaneProps } from '../panes'
 import { createAppSettingsSource } from '../sources/appSettings'
@@ -32,12 +32,14 @@ import WebBackupSection from './settings/WebBackupSection.vue'
 import WebClaudeAccountsSection from './settings/WebClaudeAccountsSection.vue'
 import WebCodexAccountsSection from './settings/WebCodexAccountsSection.vue'
 import WebDesktopOnlyCard from './settings/WebDesktopOnlyCard.vue'
+import WebDiscordSection from './settings/WebDiscordSection.vue'
 import WebDevicesSection from './settings/WebDevicesSection.vue'
 import WebEngineSection from './settings/WebEngineSection.vue'
 import WebGeneralSettings from './settings/WebGeneralSettings.vue'
 import WebInboxSection from './settings/WebInboxSection.vue'
 import WebPromptSettings from './settings/WebPromptSettings.vue'
 import WebSlackCustomersSection from './settings/WebSlackCustomersSection.vue'
+import WebSlackSection from './settings/WebSlackSection.vue'
 import WebUsageSettings from './settings/WebUsageSettings.vue'
 
 defineProps<PaneProps>()
@@ -55,7 +57,7 @@ function setLayout(c: LayoutChoice): void {
 
 type Section =
   | 'general' | 'focus' | 'github' | 'gitlab' | 'aws' | 'azure' | 'claude' | 'codex' | 'engine'
-  | 'ai' | 'google' | 'usage' | 'devices' | 'backup' | 'inbox' | 'slackCustomers' | 'prompts'
+  | 'ai' | 'google' | 'usage' | 'devices' | 'backup' | 'inbox' | 'slackCustomers' | 'slack' | 'discord' | 'prompts'
   | 'layout'
 
 interface SectionDef {
@@ -64,10 +66,12 @@ interface SectionDef {
   icon: LucideIcon
   /** Sections that require `settings_mirror` for meaningful content. */
   mirrorSection?: true
+  /** Only on a Host with (true) / without (false) the `slack_accounts` feature. */
+  slackAccounts?: boolean
 }
 
 /** Same order and icons as src/views/SettingsView.vue SECTIONS. */
-const SECTIONS: SectionDef[] = [
+const ALL_SECTIONS: SectionDef[] = [
   { id: 'general',         labelKey: 'settings.sections.general',         icon: Palette },
   { id: 'focus',           labelKey: 'settings.sections.focus',           icon: Target },
   { id: 'github',          labelKey: 'settings.sections.github',          icon: Github,       mirrorSection: true },
@@ -79,14 +83,21 @@ const SECTIONS: SectionDef[] = [
   { id: 'engine',          labelKey: 'settings.sections.engine',          icon: Cpu },
   { id: 'ai',              labelKey: 'settings.sections.ai',              icon: Sparkles },
   { id: 'google',          labelKey: 'settings.sections.google',          icon: HardDrive,    mirrorSection: true },
+  { id: 'slack',           labelKey: 'settings.sections.slack',           icon: Slack,        mirrorSection: true, slackAccounts: true },
+  { id: 'discord',         labelKey: 'settings.sections.discord',         icon: MessageSquare, slackAccounts: true },
   { id: 'usage',           labelKey: 'settings.sections.usage',           icon: Gauge },
   { id: 'devices',         labelKey: 'settings.sections.devices',         icon: Radio },
   { id: 'backup',          labelKey: 'settings.sections.backup',          icon: ArchiveRestore },
   { id: 'inbox',           labelKey: 'settings.sections.inbox',           icon: Inbox,        mirrorSection: true },
-  { id: 'slackCustomers',  labelKey: 'settings.sections.slackCustomers',  icon: UserCheck,    mirrorSection: true },
+  { id: 'slackCustomers',  labelKey: 'settings.sections.slackCustomers',  icon: UserCheck,    mirrorSection: true, slackAccounts: false },
   { id: 'prompts',         labelKey: 'settings.sections.prompts',         icon: FileText },
   { id: 'layout',          labelKey: 'remoteDesktop.settings.layout',     icon: Layout },
 ]
+
+const hasSlackAccounts = computed(() => hostHas(session.hostFeatures.value, FEATURE_SLACK_ACCOUNTS))
+const SECTIONS = computed(() =>
+  ALL_SECTIONS.filter((s) => s.slackAccounts === undefined || s.slackAccounts === hasSlackAccounts.value),
+)
 
 // App settings source (engine defaults, models, prompts, devices)
 const app = createAppSettingsSource()
@@ -110,7 +121,7 @@ const hasCodexAccounts = computed(() => hostHas(session.hostFeatures.value, FEAT
 
 const picked = ref<Section>('general')
 const section = computed<Section>(() =>
-  SECTIONS.some((s) => s.id === picked.value) ? picked.value : 'general',
+  SECTIONS.value.some((s) => s.id === picked.value) ? picked.value : 'general',
 )
 
 const link = computed(() => session.state.link.value)
@@ -251,6 +262,15 @@ const LAYOUT_OPTIONS: { value: LayoutChoice; labelKey: string; descKey: string }
         <div v-else-if="section === 'slackCustomers'" class="max-w-2xl">
           <WebSlackCustomersSection v-if="hasMirror" :source="mirror" />
           <WebDesktopOnlyCard v-else :icon="UserCheck" title-key="settings.slackCustomers.title" />
+        </div>
+
+        <div v-else-if="section === 'slack'" class="max-w-2xl">
+          <WebSlackSection v-if="hasMirror" :source="mirror" :app="hasApp ? app : null" />
+          <WebDesktopOnlyCard v-else :icon="Slack" title-key="slack.settings.title" />
+        </div>
+
+        <div v-else-if="section === 'discord'" class="max-w-lg">
+          <WebDiscordSection :app="hasApp ? app : null" />
         </div>
 
         <div v-else-if="section === 'prompts'" class="max-w-lg">

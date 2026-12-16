@@ -127,7 +127,7 @@ test.describe('composer: Slack / note / todo picker', () => {
   test('the kind filter narrows, Enter inserts the reference and links it to the run', async ({ page }) => {
     const run = await open(page)
     const input = run.locator('.run-composer textarea')
-    await run.getByRole('button', { name: 'Insert a Slack thread, note or todo' }).click()
+    await run.getByRole('button', { name: 'Insert a Slack / Discord thread, note or todo' }).click()
     const search = page.getByPlaceholder('Search…')
     await expect(search).toBeFocused()
     // All kinds, this project's first.
@@ -151,7 +151,7 @@ test.describe('composer: Slack / note / todo picker', () => {
 
   test('an older Host without run links: the reference goes in, nothing is linked', async ({ page }) => {
     const run = await open(page, RUN.replace('&layout', '&dropFeatures=run_links&layout'))
-    await run.getByRole('button', { name: 'Insert a Slack thread, note or todo' }).click()
+    await run.getByRole('button', { name: 'Insert a Slack / Discord thread, note or todo' }).click()
     await page.getByPlaceholder('Search…').fill('release')
     await page.getByPlaceholder('Search…').press('Enter')
     await expect(run.locator('.run-composer textarea')).toHaveValue(/\[Todo\] \(id: todo-1\)/)
@@ -352,7 +352,7 @@ test.describe('header: linked items', () => {
     expect((await sent(page)).some((c) => c.action === 'run_links_list' && c.run_id === 'run-alpha')).toBe(true)
     const header = run.locator('.run-header')
     // No linked thread: no Slack menu.
-    await expect(header.getByRole('button', { name: /Slack thread/i })).toHaveCount(0)
+    await expect(header.getByRole('button', { name: /linked threads?/i })).toHaveCount(0)
     await expect(header.getByRole('button', { name: 'Notes of this session — none linked yet' })).toBeVisible()
     const todos = header.getByRole('button', { name: '1 linked todo' })
     await todos.click()

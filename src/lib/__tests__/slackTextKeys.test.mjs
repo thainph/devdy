@@ -27,14 +27,16 @@ for (const l of ['en', 'vi']) {
   })
 }
 
-test('on the web only the Discord token codes point to the desktop app', () => {
+test('on the web the token codes point to the desktop app, the others stay', () => {
   for (const l of ['en', 'vi']) {
     const has = hasIn(locale(l))
     for (const code of DISCORD_CODES) {
       const ns = ['no_token', 'invalid_auth'].includes(code) ? 'discordErrorsRemote' : 'discordErrors'
       assert.equal(errorKey(code, 'discord', has, true), `slackThread.${ns}.${code}`)
     }
-    assert.equal(errorKey('no_token', 'slack', has, true), 'slackThread.errors.no_token')
+    for (const code of ['no_token', 'no_token_for_workspace', 'invalid_auth', 'missing_scope'])
+      assert.equal(errorKey(code, 'slack', has, true), `slackThread.errorsRemote.${code}`)
+    assert.equal(errorKey('network', 'slack', has, true), 'slackThread.errors.network')
     assert.ok(has('slackThread.add.noDiscordTokenRemote'))
   }
 })

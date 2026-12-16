@@ -31,6 +31,7 @@ import {
   relativeDay,
   slackMrkdwnContext,
 } from '@/lib/remoteSlackThread'
+import { canTranslateThread, type SlackFetchStatus } from '@/lib/slackTypes'
 import ControllerErrorBanner from './ControllerErrorBanner.vue'
 import ControllerHeader from './ControllerHeader.vue'
 import ControllerSheet from './ControllerSheet.vue'
@@ -52,6 +53,8 @@ const props = defineProps<{
   /** The Host takes the thread actions beyond reply (`slack_actions`): start a
    * session, rename, set project, translate again. An older Host refuses them. */
   canAct: boolean
+  /** The Host translates single threads (host feature `slack_accounts`). */
+  canTranslate?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -205,6 +208,18 @@ function openInSlack(): void {
   sheet.value = null
   const url = detail.value?.thread_url ?? null
   if (isOpenableSlackUrl(url)) window.open(url, '_blank', 'noopener,noreferrer')
+}
+
+const showTranslate = computed(() => {
+  const d = detail.value
+  return !!d && props.canAct && !!props.canTranslate && canTranslateThread({
+    untranslatedCount: d.untranslated_count,
+    fetchStatus: d.fetch_status as SlackFetchStatus,
+  })
+})
+async function translateThread(): Promise<void> {
+  sheet.value = null
+  if (id.value && (await props.slack.translateThread(id.value)).ok) notice.value = t('controller.slack.translating')
 }
 
 async function retranslate(): Promise<void> {
@@ -394,6 +409,10 @@ const fieldLabel = 'grid gap-1 text-xs text-muted-foreground'
                 : t('controller.slack.menu.setProject')
             }}
           </span>
+        </button>
+        <button v-if="showTranslate" type="button" :class="menuRow" @click="translateThread">
+          <Languages class="h-5 w-5 shrink-0 text-muted-foreground" :stroke-width="2" />
+          {{ t('controller.slack.menu.translate') }}
         </button>
         <button v-if="canAct" type="button" :class="menuRow" @click="retranslate">
           <Languages class="h-5 w-5 shrink-0 text-muted-foreground" :stroke-width="2" />

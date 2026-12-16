@@ -131,7 +131,7 @@ for (const [name, viewport] of Object.entries(VIEWPORTS)) {
       // Dismiss the pending permission so the composer becomes visible
       await page.getByRole('button', { name: 'Deny' }).first().click()
       await expect(page.getByRole('button', { name: 'Attach file' })).toBeVisible()
-      await expect(page.getByRole('button', { name: 'Insert note, Slack or todo' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Insert note, thread or todo' })).toBeVisible()
       await expect(page.getByRole('button', { name: 'Expand' })).toBeVisible()
     })
 

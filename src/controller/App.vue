@@ -284,6 +284,8 @@ const hasProcessesV2 = computed(() => hostHas(hostFeatures.value, 'processes_v2'
 const hasSlackActions = computed(() => hostHas(hostFeatures.value, 'slack_actions'))
 // The Host takes Discord links on the Slack tab (read-only threads).
 const hasDiscordThreads = computed(() => hostHas(hostFeatures.value, 'discord_threads'))
+// The Host translates a single thread (auto-translation may be off).
+const hasSlackAccounts = computed(() => hostHas(hostFeatures.value, 'slack_accounts'))
 // Inbox, Project and Setting always show (Setting also holds this phone's look,
 // notifications and Disconnect).
 const DATA_TABS: ControllerTab[] = ['todo', 'note']
@@ -1772,6 +1774,7 @@ watch(shellShown, (shown) => {
     :recent-projects="recentProjects"
     :scope-project-id="null"
     :can-act="hasSlackActions"
+    :can-translate="hasSlackAccounts"
     @back="slack.back()"
     @open-run="onSlackOpenRun"
   />

@@ -1,0 +1,47 @@
+{
+  "settings": {
+    "title": "Slack",
+    "subtitle": "Tài khoản để Devdy đọc và trả lời thread Slack. Không còn dùng token của MCP server Slack.",
+    "workspaces": "Workspace đã kết nối",
+    "empty": "Chưa kết nối workspace nào. Thêm token bên dưới để lấy thread Slack.",
+    "emptyRemote": "Chưa kết nối workspace nào.",
+    "userToken": "token cá nhân",
+    "botToken": "token bot",
+    "connected": "đã kết nối",
+    "unverified": "Chưa kiểm tra",
+    "unnamed": "Workspace Slack",
+    "missingScopes": "Thiếu quyền: {scopes}",
+    "missingScopesHow": "Hãy thêm quyền vào Slack app, cài lại app vào workspace rồi nhập token mới ở đây.",
+    "tokenLabel": "Thêm workspace",
+    "tokenPlaceholder": "Token Slack: xoxp-… hoặc xoxb-…",
+    "add": "Thêm workspace",
+    "tokenHint": "Token của workspace đã có trong danh sách sẽ thay token cũ. Token chỉ lưu trong Keychain của máy này.",
+    "added": "Đã kết nối {name}",
+    "test": "Kiểm tra",
+    "testOk": "{name}: token hoạt động bình thường",
+    "delete": "Xoá",
+    "deleteTitle": "Xoá workspace Slack",
+    "deleteMessage": "Xoá {name} cùng token? Vẫn đọc được các thread của workspace này, nhưng không làm mới hay trả lời được cho đến khi thêm lại token.",
+    "deleteConfirm": "Xoá",
+    "deleted": "Đã xoá {name}",
+    "reload": "Tải lại",
+    "guideTitle": "Cách lấy token Slack",
+    "guide1": "Vào api.slack.com/apps, tạo một app cho workspace của bạn.",
+    "guide2": "Trong OAuth & Permissions, thêm các User Token Scopes:",
+    "guide3": "Bấm Install to Workspace rồi sao chép User OAuth Token.",
+    "onDesktop": "Thêm và xoá workspace trong app Devdy trên máy tính, mục Cài đặt → Slack. Token không rời khỏi máy đó.",
+    "errors": {
+      "invalid_auth": "Slack từ chối token này: token sai, hết hạn hoặc đã bị thu hồi. Hãy sao chép lại từ Slack app.",
+      "not_found": "Workspace này không còn trong danh sách.",
+      "superseded": "Một thay đổi mới hơn của workspace này đã thay thế thao tác này. Hãy kiểm tra danh sách và thử lại nếu cần."
+    }
+  },
+  "autoTranslate": {
+    "slack": "Tự động dịch thread Slack",
+    "slackHint": "Dịch tin mới mỗi khi thêm hoặc làm mới thread. Khi tắt, thread hiện nguyên văn.",
+    "discord": "Tự động dịch thread Discord",
+    "discordHint": "Khi tắt, thread hiện nguyên văn và không tốn lượt AI. Vẫn có thể dịch từng thread ở đầu thread.",
+    "saveFailed": "Không lưu được: {error}",
+    "discordOnDesktop": "Token bot được nhập trong app Devdy trên máy tính, mục Cài đặt → Discord."
+  }
+}

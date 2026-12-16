@@ -14,7 +14,7 @@
   "kind": {
     "run": "Phiên",
     "translate": "Dịch",
-    "slack_translate": "Dịch Slack",
+    "slack_translate": "Dịch thread",
     "focus_ai": "AI Focus",
     "mascot": "Mascot",
     "probe": "Kiểm tra model",

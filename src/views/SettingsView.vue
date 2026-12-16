@@ -7,7 +7,7 @@ import {
   Cpu, Palette, FileText, ShieldAlert, Sparkles, Github, Gitlab, Cloud, CloudCog,
   CheckCircle2, AlertTriangle, Trash2, Plus, Pencil, Gauge, Radio,
   RefreshCw, RotateCcw, Loader2, BadgeCheck, HardDrive, UserCircle, Globe,
-  LogIn, Star, ChevronDown, ArrowRightLeft, Inbox, GripVertical, Target, ArchiveRestore, UserCheck,
+  LogIn, Star, ChevronDown, ArrowRightLeft, Inbox, GripVertical, Target, ArchiveRestore, Slack,
   FolderOpen, Download, Copy, Timer, MessageSquare,
 } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
@@ -18,7 +18,7 @@ import WindowTabsSettings from '@/components/surfaces/WindowTabsSettings.vue'
 import DevicesSettings from '@/components/DevicesSettings.vue'
 import SettingsBackup from '@/components/SettingsBackup.vue'
 import InboxApiSettings from '@/components/InboxApiSettings.vue'
-import SlackCustomersSettings from '@/components/SlackCustomersSettings.vue'
+import SlackSettings from '@/components/settings/SlackSettings.vue'
 import DiscordSettings from '@/components/settings/DiscordSettings.vue'
 import FocusSettings from '@/components/FocusSettings.vue'
 import GithubAccountBoards from '@/components/GithubAccountBoards.vue'
@@ -284,12 +284,12 @@ const SECTIONS = [
   { id: 'engine', labelKey: 'settings.sections.engine', icon: Cpu },
   { id: 'ai', labelKey: 'settings.sections.ai', icon: Sparkles },
   { id: 'google', labelKey: 'settings.sections.google', icon: HardDrive },
+  { id: 'slack', labelKey: 'settings.sections.slack', icon: Slack },
+  { id: 'discord', labelKey: 'settings.sections.discord', icon: MessageSquare },
   { id: 'usage', labelKey: 'settings.sections.usage', icon: Gauge },
   { id: 'devices', labelKey: 'settings.sections.devices', icon: Radio },
   { id: 'backup', labelKey: 'settings.sections.backup', icon: ArchiveRestore },
   { id: 'inbox', labelKey: 'settings.sections.inbox', icon: Inbox },
-  { id: 'slackCustomers', labelKey: 'settings.sections.slackCustomers', icon: UserCheck },
-  { id: 'discord', labelKey: 'settings.sections.discord', icon: MessageSquare },
   { id: 'prompts', labelKey: 'settings.sections.prompts', icon: FileText },
 ] as const
 const activeSection = ref<(typeof SECTIONS)[number]['id']>('general')
@@ -299,7 +299,7 @@ const activeSection = ref<(typeof SECTIONS)[number]['id']>('general')
 const route = useRoute()
 watch(activeSection, (id) => { if (id === 'ai') void connectorStore.fetchConnectors() })
 // Old section ids still deep-linked from elsewhere (`remote` lives in `devices`, Sync became `backup`).
-const SECTION_ALIASES: Record<string, string> = { remote: 'devices', sync: 'backup' }
+const SECTION_ALIASES: Record<string, string> = { remote: 'devices', sync: 'backup', slackCustomers: 'slack' }
 function applySectionFromRoute() {
   let target = route.query.section
   if (typeof target === 'string' && SECTION_ALIASES[target]) target = SECTION_ALIASES[target]
@@ -3120,9 +3120,9 @@ watch(() => settings.value.language, (v) => {
           <InboxApiSettings />
         </div>
 
-        <!-- Slack users marked as customers. Mounted only while shown. -->
-        <div v-if="!loading && activeSection === 'slackCustomers'" class="max-w-2xl">
-          <SlackCustomersSettings />
+        <!-- Slack workspaces, auto-translation and customers. Mounted only while shown. -->
+        <div v-if="!loading && activeSection === 'slack'" class="max-w-2xl">
+          <SlackSettings />
         </div>
 
         <!-- Discord bot token and settings. Mounted only while shown. -->

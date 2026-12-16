@@ -19,8 +19,8 @@ export const SLACK_WINDOW_ADD = 'slack-window:add'
 
 /**
  * Emitted by the Slack window; the main window focuses itself and navigates
- * (the pop-out has no router of the app) — e.g. to the MCP settings when there
- * is no Slack token. Handled in App.vue.
+ * (the pop-out has no router of the app) — e.g. to Settings → Slack when
+ * there is no Slack token. Handled in App.vue.
  */
 export const SLACK_WINDOW_OPEN_ROUTE = 'slack-window:open-route'
 
@@ -97,7 +97,7 @@ export async function openSlackWindow(
   const win = new WebviewWindow(SLACK_WINDOW_LABEL, {
     url: `index.html?${params.toString()}`,
     backgroundColor: windowBackgroundColor(),
-    title: 'Slack threads — Devdy',
+    title: 'Slack & Discord — Devdy',
     width,
     height,
     minWidth: 820,

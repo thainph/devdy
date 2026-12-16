@@ -101,7 +101,7 @@ test('Slack: the empty detail offers the list back too', async ({ page }) => {
   await expect(leftPane(page).locator('[data-pane-key="run"]')).toBeVisible()
   await page.keyboard.press(`${await mod(page)}+Backslash`)
   await expect(page.locator('.split-host.is-split')).toBeVisible()
-  await sidebar(page).getByTitle('Slack threads', { exact: true }).click()
+  await sidebar(page).getByTitle('Slack & Discord', { exact: true }).click()
   const slack = rightPane(page).locator('[data-pane-key="slack"]')
   await expect(slack.getByText('Pick a thread on the left')).toBeVisible()
   await expect(slack.locator('[data-list-peek]')).toBeVisible()

@@ -54,9 +54,9 @@
       "auto": "Auto",
       "bypass": "Bypass all"
     },
-    "captureInsert": "Insert note, Slack or todo",
+    "captureInsert": "Insert note, thread or todo",
     "captureNote": "Notes",
-    "captureSlack": "Slack",
+    "captureSlack": "Thread",
     "captureTodo": "Todo",
     "captureSearch": "Search…",
     "captureEmpty": "Nothing here",
@@ -175,7 +175,7 @@
     "mentions": "Mentions",
     "todo": "Todo",
     "note": "Notes",
-    "slack": "Slack",
+    "slack": "Slack & Discord",
     "radar": "Radar",
     "processes": "Processes",
     "settings": "Setting"
@@ -542,8 +542,8 @@
     "searchPlaceholder": "Search threads by title or channel",
     "clearSearch": "Clear search",
     "noResults": "No thread matches that.",
-    "title": "Slack",
-    "empty": "No Slack threads.",
+    "title": "Slack & Discord",
+    "empty": "No threads.",
     "refresh": "Refresh thread",
     "sendReply": "Send reply",
     "replyPlaceholder": "Type a reply…",
@@ -559,9 +559,9 @@
       "invalid_project": "That project no longer exists.",
       "need_project": "Choose a project first.",
       "prompt_too_long": "The request is too long.",
-      "no_token": "No Slack token is set up on the desktop.",
+      "no_token": "No Slack token is set up on the desktop. Add one in the Devdy desktop app.",
       "legacy_no_url": "This old snapshot has no Slack link to fetch.",
-      "not_configured": "Slack threads are not set up on the desktop."
+      "not_configured": "Threads are not set up on the desktop."
     },
     "you": "You",
     "youName": "{name} (you)",
@@ -596,12 +596,14 @@
       "openInSlack": "Open in Slack",
       "setProject": "Assign project",
       "setProjectWith": "Assign project · {name}",
+      "translate": "Translate this thread",
       "retranslate": "Translate again"
     },
     "copied": "Thread ID copied.",
     "copyFailed": "Could not copy the ID.",
     "renamed": "Thread renamed.",
     "projectSet": "Project assigned.",
+    "translating": "Translating the thread…",
     "retranslating": "Translating the thread again…",
     "rename": {
       "title": "Rename thread",

@@ -48,7 +48,7 @@ import SlackAddDialogView from '@/components/slack/SlackAddDialogView.vue'
 import { useSlackText } from '@/components/slack/useSlackText'
 import { linkReference } from '@/lib/linkReference'
 import type { AddSlackThreadResult, SlackThreadRunLink } from '@/stores/slackThreads'
-import { FEATURE_DATA, FEATURE_DISCORD_THREADS, FEATURE_SLACK_ACTIONS, FEATURE_SLACK_FILES, FEATURE_SLACK_PARITY, hostHas } from '../../protocol'
+import { FEATURE_DATA, FEATURE_DISCORD_THREADS, FEATURE_SLACK_ACCOUNTS, FEATURE_SLACK_ACTIONS, FEATURE_SLACK_FILES, FEATURE_SLACK_PARITY, hostHas } from '../../protocol'
 import { useControllerSession } from '../../session'
 import { createSlackSource, fetchableImages, mapThreadSummary } from '../sources/slack'
 import { useWebLinks } from '../useWebLinks'
@@ -79,6 +79,7 @@ const canAct = computed(() => hostHas(session.hostFeatures.value, FEATURE_SLACK_
 const parity = computed(() => hostHas(session.hostFeatures.value, FEATURE_SLACK_PARITY))
 const canFiles = computed(() => hostHas(session.hostFeatures.value, FEATURE_SLACK_FILES))
 const hasDiscord = computed(() => hostHas(session.hostFeatures.value, FEATURE_DISCORD_THREADS))
+const canTranslate = computed(() => canAct.value && hostHas(session.hostFeatures.value, FEATURE_SLACK_ACCOUNTS))
 const canTodo = computed(() => hostHas(session.hostFeatures.value, FEATURE_DATA))
 
 /** The surface's string param `key`, or null. */
@@ -406,6 +407,13 @@ async function retranslate() {
   if (v && !(await slackStore.retranslate(v.id))) toast.error(slackStore.state.error ?? t('controller.data.errors.failed'))
 }
 
+async function translateThread() {
+  const v = detail.value
+  if (!v) return
+  const { ok, reason } = await slackStore.translateThread(v.id)
+  if (!ok) toast.error(refusalText(reason))
+}
+
 async function removeThread() {
   const v = detail.value
   if (!v) return
@@ -607,7 +615,7 @@ onBeforeUnmount(() => {
         :can-rename="canAct"
         :can-delete="parity"
         :can-retranslate="canAct"
-        :can-open-mcp="false"
+        :can-translate="canTranslate"
         :show-sessions="links.enabled.value"
         @start-rename="renaming = true"
         @commit-rename="commitRename"
@@ -615,6 +623,7 @@ onBeforeUnmount(() => {
         @toggle-original="toggleShowOriginal"
         @refresh="slackStore.state.detailId && slackStore.refresh(slackStore.state.detailId)"
         @retranslate="retranslate"
+        @translate-thread="translateThread"
         @open-in-slack="detail?.threadUrl && platform.openExternal(detail.threadUrl)"
         @copy-id="copyId"
         @delete="removeThread"
@@ -659,7 +668,6 @@ onBeforeUnmount(() => {
       :no-token="noToken"
       :no-discord-token="noDiscordToken"
       :accept-discord="hasDiscord"
-      :can-open-mcp="false"
       :add="addThread"
       @close="addOpen = false"
       @added="onAdded"

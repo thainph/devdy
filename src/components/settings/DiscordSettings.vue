@@ -7,6 +7,7 @@ import { invoke } from '@/lib/tauri'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { CheckCircle2, ExternalLink, Loader2, Trash2 } from 'lucide-vue-next'
 import { Banner, Button, Input } from '@/components/ui'
+import AutoTranslateSetting from './AutoTranslateSetting.vue'
 import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
 import { useSlackText } from '@/components/slack/useSlackText'
@@ -252,5 +253,7 @@ function openInvite() {
         </Button>
       </template>
     </Banner>
+
+    <AutoTranslateSetting provider="discord" />
   </div>
 </template>

@@ -9,6 +9,11 @@
 export type SlackFetchStatus = 'pending' | 'fetching' | 'translating' | 'ready' | 'error'
 
 /** A job is queued or running for the thread. */
+/** The thread can offer "Translate this thread": messages without a translation, no job running, no error. */
+export function canTranslateThread(thread: { untranslatedCount?: number; fetchStatus: SlackFetchStatus }): boolean {
+  return (thread.untranslatedCount ?? 0) > 0 && !isBusy(thread.fetchStatus) && thread.fetchStatus !== 'error'
+}
+
 export function isBusy(status: SlackFetchStatus): boolean {
   return status === 'pending' || status === 'fetching' || status === 'translating'
 }
