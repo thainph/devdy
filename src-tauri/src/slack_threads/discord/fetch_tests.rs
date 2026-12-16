@@ -819,14 +819,14 @@ async fn truncated_thread_keeps_stored_messages() {
 async fn forum_post_over_the_limit_keeps_its_first_message() {
     let env = Env::new().await;
     env.set_thread(PUBLIC_THREAD, &forum());
-    let mut list = long_thread(1005);
+    let mut list = long_thread(1205);
     list.push(msg(sf(1000, 0), ALICE, "post"));
     env.set_messages(&thread(), list);
     let id = env.fetched().await;
     let v = env.view(&id).await;
     assert_eq!(v.messages.len(), 1001);
     assert_eq!(v.messages[0].text_raw, "post");
-    assert_eq!(v.messages[1].text_raw, "m6");
+    assert_eq!(v.messages[1].text_raw, "m206");
     assert!(v.summary.warnings.contains(&"truncated".to_string()));
     let single = format!("/channels/{0}/messages/{0}", thread());
     assert!(env.mock.requests().iter().any(|p| p.ends_with(&single)));

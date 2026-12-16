@@ -2752,7 +2752,8 @@ mod tests {
                 "file_ops",
                 "settings_mirror",
                 "engines_status",
-                "codex_accounts"
+                "codex_accounts",
+                "discord_threads"
             ])
         );
     }
