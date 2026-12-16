@@ -8,7 +8,7 @@ import {
   CheckCircle2, AlertTriangle, Trash2, Plus, Pencil, Gauge, Radio,
   RefreshCw, RotateCcw, Loader2, BadgeCheck, HardDrive, UserCircle, Globe,
   LogIn, Star, ChevronDown, ArrowRightLeft, Inbox, GripVertical, Target, ArchiveRestore, UserCheck,
-  FolderOpen, Download, Copy, Timer,
+  FolderOpen, Download, Copy, Timer, MessageSquare,
 } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
@@ -19,6 +19,7 @@ import DevicesSettings from '@/components/DevicesSettings.vue'
 import SettingsBackup from '@/components/SettingsBackup.vue'
 import InboxApiSettings from '@/components/InboxApiSettings.vue'
 import SlackCustomersSettings from '@/components/SlackCustomersSettings.vue'
+import DiscordSettings from '@/components/settings/DiscordSettings.vue'
 import FocusSettings from '@/components/FocusSettings.vue'
 import GithubAccountBoards from '@/components/GithubAccountBoards.vue'
 import { useConfirm } from '@/composables/useConfirm'
@@ -288,6 +289,7 @@ const SECTIONS = [
   { id: 'backup', labelKey: 'settings.sections.backup', icon: ArchiveRestore },
   { id: 'inbox', labelKey: 'settings.sections.inbox', icon: Inbox },
   { id: 'slackCustomers', labelKey: 'settings.sections.slackCustomers', icon: UserCheck },
+  { id: 'discord', labelKey: 'settings.sections.discord', icon: MessageSquare },
   { id: 'prompts', labelKey: 'settings.sections.prompts', icon: FileText },
 ] as const
 const activeSection = ref<(typeof SECTIONS)[number]['id']>('general')
@@ -3121,6 +3123,11 @@ watch(() => settings.value.language, (v) => {
         <!-- Slack users marked as customers. Mounted only while shown. -->
         <div v-if="!loading && activeSection === 'slackCustomers'" class="max-w-2xl">
           <SlackCustomersSettings />
+        </div>
+
+        <!-- Discord bot token and settings. Mounted only while shown. -->
+        <div v-if="!loading && activeSection === 'discord'" class="max-w-lg">
+          <DiscordSettings />
         </div>
       </div>
     </div>

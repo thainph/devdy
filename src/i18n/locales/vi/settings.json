@@ -18,7 +18,8 @@
     "inbox": "Inbox API",
     "azure": "Tài khoản Azure",
     "focus": "Giờ làm việc & nhắc việc",
-    "slackCustomers": "Khách hàng Slack"
+    "slackCustomers": "Khách hàng Slack",
+    "discord": "Discord"
   },
   "general": {
     "theme": "Giao diện",

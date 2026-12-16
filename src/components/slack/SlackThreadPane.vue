@@ -32,6 +32,7 @@ import SlackReplyComposer from './SlackReplyComposer.vue'
 import { useToast } from '@/composables/useToast'
 import type { SessionLink } from '@/lib/sessionLinks'
 import type { ProjectOption } from '@/lib/projectOptions'
+import { providerOf } from '@/lib/providerOf'
 
 const props = withDefaults(defineProps<{
   view: SlackThreadView
@@ -89,6 +90,8 @@ const { toast } = useToast()
 const platform = usePlatform()
 const { renderText, loadMarkdown } = useMarkdown()
 loadMarkdown()
+
+const isDiscord = computed(() => providerOf(props.view) === 'discord')
 
 const scroller = ref<HTMLElement | null>(null)
 
@@ -423,8 +426,15 @@ watch(
       </div>
     </div>
 
+    <!-- Discord M1: reply not yet supported — show a short notice instead. -->
+    <div
+      v-if="isDiscord"
+      class="shrink-0 border-t border-border bg-muted/40 px-5 py-3 text-xs text-muted-foreground"
+    >
+      {{ t('slackThread.reply.discordUnsupported') }}
+    </div>
     <SlackReplyComposer
-      v-if="view.threadUrl && onSend"
+      v-else-if="view.threadUrl && onSend"
       :thread-id="view.id"
       :on-send="(text) => onSend!(view.id, text)"
       :on-translate="onTranslate"

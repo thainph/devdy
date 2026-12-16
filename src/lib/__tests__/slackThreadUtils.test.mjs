@@ -4,6 +4,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   checkThreadLink,
+  checkDiscordLink,
+  checkLinkWithProvider,
   createSeenGuard,
   groupMessages,
   groupThreads,
@@ -130,6 +132,67 @@ test('seen guard: once per (thread, newest reply) — breaks the mark-seen → c
   // A failed request releases the pair for a retry.
   guard.release('t2', '1.000001')
   assert.equal(guard.take('t2', '1.000001'), true)
+})
+
+test('Discord link check: valid links', () => {
+  assert.equal(checkDiscordLink('https://discord.com/channels/123456789012345/987654321098765'), 'ok')
+  assert.equal(checkDiscordLink('https://discord.com/channels/123456789012345/987654321098765/111222333444555'), 'ok')
+  assert.equal(checkDiscordLink('https://ptb.discord.com/channels/123456789012345/987654321098765'), 'ok')
+  assert.equal(checkDiscordLink('https://canary.discord.com/channels/123456789012345/987654321098765'), 'ok')
+  assert.equal(checkDiscordLink('https://discordapp.com/channels/123456789012345/987654321098765'), 'ok')
+  // <…> wrapping
+  assert.equal(checkDiscordLink('<https://discord.com/channels/123456789012345/987654321098765>'), 'ok')
+  // Trailing slash stripped
+  assert.equal(checkDiscordLink('https://discord.com/channels/123456789012345/987654321098765/'), 'ok')
+  // Query/fragment stripped
+  assert.equal(checkDiscordLink('https://discord.com/channels/123456789012345/987654321098765?foo=bar'), 'ok')
+})
+
+test('Discord link check: dm_unsupported', () => {
+  assert.equal(checkDiscordLink('https://discord.com/channels/@me/987654321098765'), 'dm_unsupported')
+})
+
+test('Discord link check: invalid links', () => {
+  // Evil subdomain
+  assert.equal(checkDiscordLink('https://discord.com.evil.com/channels/123456789012345/987654321098765'), 'invalid_link')
+  // Port
+  assert.equal(checkDiscordLink('https://discord.com:443/channels/123456789012345/987654321098765'), 'invalid_link')
+  // No /channels/
+  assert.equal(checkDiscordLink('https://discord.com/app/123456789012345/987654321098765'), 'invalid_link')
+  // Too few id segments
+  assert.equal(checkDiscordLink('https://discord.com/channels/123456789012345'), 'invalid_link')
+  // Too many id segments
+  assert.equal(checkDiscordLink('https://discord.com/channels/123/456/789/000111222333444'), 'invalid_link')
+  // Non-numeric id
+  assert.equal(checkDiscordLink('https://discord.com/channels/abc/987654321098765'), 'invalid_link')
+  // id too short (< 15 digits)
+  assert.equal(checkDiscordLink('https://discord.com/channels/12345678901234/987654321098765'), 'invalid_link')
+  // Plain text
+  assert.equal(checkDiscordLink('not-a-link'), 'invalid_link')
+})
+
+test('checkLinkWithProvider: Slack link detected as slack', () => {
+  const r = checkLinkWithProvider('https://malme.slack.com/archives/C0B83GHDTFG/p1789877283026359')
+  assert.equal(r.check, 'ok')
+  assert.equal(r.provider, 'slack')
+})
+
+test('checkLinkWithProvider: Discord link detected as discord', () => {
+  const r = checkLinkWithProvider('https://discord.com/channels/123456789012345/987654321098765')
+  assert.equal(r.check, 'ok')
+  assert.equal(r.provider, 'discord')
+})
+
+test('checkLinkWithProvider: Discord DM detected', () => {
+  const r = checkLinkWithProvider('https://discord.com/channels/@me/987654321098765')
+  assert.equal(r.check, 'dm_unsupported')
+  assert.equal(r.provider, 'discord')
+})
+
+test('checkLinkWithProvider: invalid link', () => {
+  const r = checkLinkWithProvider('https://evil.com/not-a-thread')
+  assert.equal(r.check, 'invalid_link')
+  assert.equal(r.provider, null)
 })
 
 test('matchesActivity: all / unread / recent', () => {

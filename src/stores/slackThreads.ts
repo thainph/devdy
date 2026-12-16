@@ -35,6 +35,8 @@ export interface SlackThreadSummary {
   channelId: string | null
   threadUrl: string | null
   threadTs: string | null
+  /** 'slack' | 'discord'; absent means 'slack' (older rows / MCP path). */
+  provider?: 'slack' | 'discord'
   fetchStatus: SlackFetchStatus
   fetchErrorCode: string | null
   fetchError: string | null

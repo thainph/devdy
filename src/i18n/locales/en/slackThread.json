@@ -11,8 +11,8 @@
     "other": "Other",
     "allProjects": "All projects",
     "noProject": "No project",
-    "empty": "No Slack threads yet.",
-    "emptyHint": "Paste a Slack thread link with “Add thread”, or send one from the Chrome extension.",
+    "empty": "No threads yet.",
+    "emptyHint": "Paste a Slack or Discord thread link with “Add thread”, or send one from the Chrome extension.",
     "noResults": "No matching threads.",
     "newCount": "{count} new",
     "filterAll": "All",
@@ -23,7 +23,11 @@
     "sortByTitle": "Title (A–Z)",
     "activityTitle": "Activity",
     "unreadCount": "{n} unread",
-    "unreadBadgeTitle": "Show only threads with new messages (click again to show all)"
+    "unreadBadgeTitle": "Show only threads with new messages (click again to show all)",
+    "sourceTitle": "Source",
+    "sourceAll": "All sources",
+    "sourceSlack": "Slack",
+    "sourceDiscord": "Discord"
   },
   "status": {
     "pending": "Queued",
@@ -42,20 +46,30 @@
     "done": "Done"
   },
   "errors": {
-    "invalid_link": "Invalid link. Expected https://<workspace>.slack.com/archives/<channel>/p<16 digits>.",
-    "dm_unsupported": "Direct-message (DM) threads are not supported — the token cannot read DMs.",
+    "invalid_link": "Invalid link. Expected a Slack thread link (https://<workspace>.slack.com/archives/…) or a Discord channel link (https://discord.com/channels/…).",
+    "dm_unsupported": "Direct-message (DM) threads are not supported.",
     "no_token": "No Slack token. Add a Slack MCP server with SLACK_MCP_XOXP_TOKEN in Settings → MCP.",
+    "no_discord_token": "No Discord bot token. Add it in Settings → Discord.",
     "no_token_for_workspace": "None of the Slack tokens belongs to this link's workspace.",
-    "invalid_auth": "The Slack token is invalid or expired. Update it in Settings → MCP.",
+    "invalid_auth": "The token is invalid or expired. Update it in the relevant settings.",
     "missing_scope": "The Slack token lacks a scope ({detail}). Needs channels:history, groups:history.",
-    "channel_not_found": "Channel not found — the token belongs to another workspace or has no access to the channel.",
+    "missing_access": "The bot does not have access to this channel or thread.",
+    "missing_history": "The bot lacks Read Message History permission for this channel. Grant it in the Discord server settings.",
+    "content_intent_off": "Message Content Intent is disabled. Enable it in the Discord Developer Portal under your app → Bot → Privileged Gateway Intents, then save and restart the bot.",
+    "channel_not_found": "Channel not found — the token may not have access to this workspace or channel.",
     "not_in_channel": "The token's account has not joined this channel.",
-    "thread_not_found": "Thread not found — the message may have been deleted.",
-    "rate_limited": "Slack is rate-limiting API calls. Try again in a few minutes.",
-    "network": "Network error while calling Slack. Check the connection and try again.",
+    "thread_not_found": "Thread not found — it may have been deleted.",
+    "not_a_thread": "This link points to a channel, not a thread. Add the specific message link instead.",
+    "no_thread": "This message has no thread attached.",
+    "reply_unsupported": "Replying to Discord threads is not yet supported in this version.",
+    "post_missing_permission": "The bot lacks permission to send messages in this thread.",
+    "thread_locked": "This thread is locked and cannot receive new messages.",
+    "rate_limited": "API rate limit reached. Try again in a few minutes.",
+    "network": "Network error. Check the connection and try again.",
     "translate_failed": "Could not translate the thread (the engine did not start or every batch failed). The original is still readable.",
-    "legacy_no_url": "This old snapshot has no valid thread link, so it cannot be re-fetched from Slack.",
+    "legacy_no_url": "This old snapshot has no valid thread link, so it cannot be re-fetched.",
     "slack_error": "Slack returned an error: {detail}",
+    "discord_error": "Discord returned an error: {detail}",
     "internal": "Internal error (database / disk): {detail}",
     "invalid_project": "The project does not exist.",
     "invalid_title": "The title must be 1 to 200 characters.",
@@ -67,7 +81,7 @@
     "reply_translate_failed": "Could not translate into English: {detail}",
     "is_archived": "The channel is archived, so the reply cannot be posted.",
     "restricted_action": "The workspace does not allow this account to post in the channel.",
-    "msg_too_long": "The message exceeds Slack's length limit.",
+    "msg_too_long": "The message exceeds the platform's length limit.",
     "unknown": "Error: {detail}"
   },
   "warnings": {
@@ -84,11 +98,12 @@
     "retranslate": "Re-translate thread",
     "retranslateHint": "Translate every message again with the current translation settings; old translations stay until replaced",
     "openInSlack": "Open in Slack",
+    "openInDiscord": "Open in Discord",
     "renameHint": "Click to rename",
     "renamePlaceholder": "Thread title…",
     "renamedHint": "Renamed — kept on refresh",
     "fetchedAt": "Fetched {date}",
-    "notFetched": "Not fetched from Slack yet"
+    "notFetched": "Not fetched yet"
   },
   "links": {
     "newSession": "New session from this thread",
@@ -97,7 +112,8 @@
   },
   "banner": {
     "retry": "Retry",
-    "openMcp": "Open MCP settings"
+    "openMcp": "Open MCP settings",
+    "openDiscordSettings": "Open Discord settings"
   },
   "message": {
     "edited": "(edited)",
@@ -109,6 +125,7 @@
     "copy": "Copy",
     "copied": "Copied",
     "app": "APP",
+    "viaBot": "via bot",
     "deleted": "This message was deleted.",
     "newDivider": "New"
   },
@@ -124,15 +141,18 @@
     "openFailed": "Could not open the file: {error}"
   },
   "add": {
-    "title": "Add Slack thread",
+    "title": "Add thread",
     "urlLabel": "Thread link",
-    "urlPlaceholder": "https://<workspace>.slack.com/archives/C…/p…",
-    "urlHint": "In Slack: right-click a message → Copy link.",
+    "urlPlaceholder": "https://<workspace>.slack.com/archives/C…/p… or https://discord.com/channels/…",
+    "urlPlaceholderDiscord": "https://discord.com/channels/<server>/<channel>/<message>",
+    "urlHint": "Paste a Slack or Discord thread link.",
+    "urlHintDiscord": "In Discord: right-click a message → Copy Message Link.",
     "project": "Project",
     "submit": "Add",
     "noToken": "No Slack token (an MCP server with SLACK_MCP_XOXP_TOKEN). You can still add the thread, but its content cannot be fetched yet.",
+    "noDiscordToken": "No Discord bot token. You can still add the thread, but its content cannot be fetched yet.",
     "existing": "Thread already added — refreshing",
-    "added": "Thread added, fetching from Slack…"
+    "added": "Thread added, fetching…"
   },
   "legacy": {
     "badge": "Old",
@@ -164,7 +184,8 @@
     "hintRaw": "Sent as-is, no translation · ⌘↵ to send",
     "send": "Send",
     "sent": "Reply posted to Slack",
-    "sendFailed": "Could not post the reply: {error}"
+    "sendFailed": "Could not post the reply: {error}",
+    "discordUnsupported": "Replying to Discord threads is not yet supported."
   },
   "customer": {
     "badge": "Customer",

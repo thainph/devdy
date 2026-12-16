@@ -1,0 +1,31 @@
+{
+  "settings": {
+    "title": "Discord Bot",
+    "subtitle": "Connect a Discord bot to read threads from your servers.",
+    "guideTitle": "Setup (3–4 steps)",
+    "guide1": "Go to discord.com/developers/applications and create a new application.",
+    "guide2": "Under Bot, enable the Message Content Intent and copy the bot token.",
+    "guide3": "Paste the token below and click Save — Devdy verifies it with Discord.",
+    "guide4": "Use the invite link that appears to add the bot to your server.",
+    "tokenLabel": "Bot token",
+    "tokenSet": "set",
+    "tokenPlaceholder": "Bot token from Discord Developer Portal…",
+    "tokenPlaceholderSet": "Enter a new token to replace the current one",
+    "save": "Save",
+    "saved": "Discord bot token saved",
+    "test": "Test",
+    "testOk": "Bot token is working",
+    "delete": "Remove token",
+    "deleteTitle": "Remove Discord token",
+    "deleteMessage": "Remove the bot token? Discord threads can still be viewed but cannot be re-fetched until a new token is added.",
+    "deleteConfirm": "Remove",
+    "deleted": "Discord bot token removed",
+    "owner": "owned by {name}",
+    "intentOn": "Message Content Intent is enabled",
+    "intentOff": "Message Content Intent is OFF",
+    "intentOffHow": "To fix: open the Discord Developer Portal → your app → Bot → Privileged Gateway Intents → enable \"Message Content Intent\" → Save Changes.",
+    "inviteBot": "Add bot to a server",
+    "inviteBotHint": "Opens the Discord OAuth page — select the server and click Authorize.",
+    "notTested": "Token saved. Click \"Test\" to verify it and see the bot details."
+  }
+}

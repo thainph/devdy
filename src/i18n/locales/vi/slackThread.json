@@ -11,8 +11,8 @@
     "other": "Khác",
     "allProjects": "Tất cả project",
     "noProject": "Không project",
-    "empty": "Chưa có thread Slack nào.",
-    "emptyHint": "Dán link thread Slack bằng nút “Thêm thread”, hoặc gửi từ Chrome extension.",
+    "empty": "Chưa có thread nào.",
+    "emptyHint": "Dán link thread Slack hoặc Discord bằng nút “Thêm thread”, hoặc gửi từ Chrome extension.",
     "noResults": "Không có thread nào khớp.",
     "newCount": "{count} tin mới",
     "filterAll": "Tất cả",
@@ -23,7 +23,11 @@
     "sortByTitle": "Tiêu đề (A–Z)",
     "activityTitle": "Hoạt động",
     "unreadCount": "{n} chưa đọc",
-    "unreadBadgeTitle": "Chỉ hiện thread có tin nhắn mới (bấm lần nữa để hiện tất cả)"
+    "unreadBadgeTitle": "Chỉ hiện thread có tin nhắn mới (bấm lần nữa để hiện tất cả)",
+    "sourceTitle": "Nguồn",
+    "sourceAll": "Tất cả nguồn",
+    "sourceSlack": "Slack",
+    "sourceDiscord": "Discord"
   },
   "status": {
     "pending": "Đang chờ",
@@ -42,20 +46,30 @@
     "done": "Hoàn tất"
   },
   "errors": {
-    "invalid_link": "Link không hợp lệ. Cần dạng https://<workspace>.slack.com/archives/<kênh>/p<16 chữ số>.",
-    "dm_unsupported": "Không hỗ trợ thread trong tin nhắn trực tiếp (DM) — token không có quyền đọc DM.",
+    "invalid_link": "Link không hợp lệ. Cần link thread Slack (https://<workspace>.slack.com/archives/…) hoặc link Discord (https://discord.com/channels/…).",
+    "dm_unsupported": "Không hỗ trợ thread trong tin nhắn trực tiếp (DM).",
     "no_token": "Chưa có token Slack. Hãy thêm MCP server Slack có biến SLACK_MCP_XOXP_TOKEN trong Cài đặt → MCP.",
+    "no_discord_token": "Chưa có token bot Discord. Hãy thêm trong Cài đặt → Discord.",
     "no_token_for_workspace": "Không có token Slack nào thuộc workspace của link này.",
-    "invalid_auth": "Token Slack không hợp lệ hoặc đã hết hạn. Hãy cập nhật token trong Cài đặt → MCP.",
+    "invalid_auth": "Token không hợp lệ hoặc đã hết hạn. Hãy cập nhật trong mục cài đặt tương ứng.",
     "missing_scope": "Token Slack thiếu quyền ({detail}). Cần channels:history, groups:history.",
-    "channel_not_found": "Không tìm thấy kênh — token không thuộc workspace này hoặc không có quyền vào kênh.",
+    "missing_access": "Bot không có quyền truy cập kênh hoặc thread này.",
+    "missing_history": "Bot thiếu quyền Read Message History trong kênh này. Cấp quyền trong cài đặt server Discord.",
+    "content_intent_off": "Message Content Intent đang tắt. Bật trong Discord Developer Portal → app của bạn → Bot → Privileged Gateway Intents → bật \"Message Content Intent\" → Save Changes.",
+    "channel_not_found": "Không tìm thấy kênh — token có thể không thuộc workspace này hoặc không có quyền vào kênh.",
     "not_in_channel": "Tài khoản của token chưa tham gia kênh này.",
-    "thread_not_found": "Không tìm thấy thread — tin nhắn có thể đã bị xoá.",
-    "rate_limited": "Slack đang giới hạn tần suất gọi API. Hãy thử lại sau ít phút.",
-    "network": "Lỗi mạng khi gọi Slack. Hãy kiểm tra kết nối rồi thử lại.",
+    "thread_not_found": "Không tìm thấy thread — có thể đã bị xoá.",
+    "not_a_thread": "Link này trỏ tới kênh thông thường, không phải thread. Hãy dán link tin nhắn cụ thể.",
+    "no_thread": "Tin nhắn này không có thread đính kèm.",
+    "reply_unsupported": "Chưa hỗ trợ trả lời thread Discord trong phiên bản này.",
+    "post_missing_permission": "Bot thiếu quyền gửi tin nhắn trong thread này.",
+    "thread_locked": "Thread này đã bị khoá và không thể nhận tin nhắn mới.",
+    "rate_limited": "Đã đạt giới hạn tần suất API. Hãy thử lại sau ít phút.",
+    "network": "Lỗi mạng. Hãy kiểm tra kết nối rồi thử lại.",
     "translate_failed": "Không dịch được thread (engine dịch không khởi động hoặc mọi lô đều lỗi). Bản gốc vẫn xem được.",
-    "legacy_no_url": "Bản lưu cũ không có link thread hợp lệ nên không lấy lại được từ Slack.",
+    "legacy_no_url": "Bản lưu cũ không có link thread hợp lệ nên không lấy lại được.",
     "slack_error": "Slack trả về lỗi: {detail}",
+    "discord_error": "Discord trả về lỗi: {detail}",
     "internal": "Lỗi nội bộ (cơ sở dữ liệu / ổ đĩa): {detail}",
     "invalid_project": "Project không tồn tại.",
     "invalid_title": "Tiêu đề phải từ 1 đến 200 ký tự.",
@@ -67,7 +81,7 @@
     "reply_translate_failed": "Không dịch được sang tiếng Anh: {detail}",
     "is_archived": "Kênh đã được lưu trữ (archived) nên không gửi được.",
     "restricted_action": "Workspace không cho phép tài khoản này gửi tin vào kênh.",
-    "msg_too_long": "Tin nhắn quá dài so với giới hạn của Slack.",
+    "msg_too_long": "Tin nhắn quá dài so với giới hạn của nền tảng.",
     "unknown": "Lỗi: {detail}"
   },
   "warnings": {
@@ -84,11 +98,12 @@
     "retranslate": "Dịch lại cả thread",
     "retranslateHint": "Dịch lại toàn bộ tin nhắn bằng cài đặt dịch hiện tại; bản dịch cũ vẫn hiển thị tới khi có bản mới",
     "openInSlack": "Mở trên Slack",
+    "openInDiscord": "Mở trên Discord",
     "renameHint": "Nhấp để đổi tên",
     "renamePlaceholder": "Tiêu đề thread…",
     "renamedHint": "Đã đổi tên — giữ nguyên khi làm mới",
     "fetchedAt": "Lấy lúc {date}",
-    "notFetched": "Chưa lấy từ Slack"
+    "notFetched": "Chưa lấy dữ liệu"
   },
   "links": {
     "newSession": "Tạo phiên mới từ thread này",
@@ -97,7 +112,8 @@
   },
   "banner": {
     "retry": "Thử lại",
-    "openMcp": "Mở cài đặt MCP"
+    "openMcp": "Mở cài đặt MCP",
+    "openDiscordSettings": "Mở cài đặt Discord"
   },
   "message": {
     "edited": "(đã chỉnh sửa)",
@@ -109,6 +125,7 @@
     "copy": "Sao chép",
     "copied": "Đã sao chép",
     "app": "APP",
+    "viaBot": "qua bot",
     "deleted": "Tin nhắn này đã bị xoá.",
     "newDivider": "Tin mới"
   },
@@ -124,15 +141,18 @@
     "openFailed": "Không mở được tệp: {error}"
   },
   "add": {
-    "title": "Thêm thread Slack",
+    "title": "Thêm thread",
     "urlLabel": "Link thread",
-    "urlPlaceholder": "https://<workspace>.slack.com/archives/C…/p…",
-    "urlHint": "Trên Slack: chuột phải tin nhắn → Sao chép liên kết.",
+    "urlPlaceholder": "https://<workspace>.slack.com/archives/C…/p… hoặc https://discord.com/channels/…",
+    "urlPlaceholderDiscord": "https://discord.com/channels/<server>/<kênh>/<tin nhắn>",
+    "urlHint": "Dán link thread Slack hoặc Discord.",
+    "urlHintDiscord": "Trên Discord: chuột phải tin nhắn → Sao chép liên kết tin nhắn.",
     "project": "Project",
     "submit": "Thêm",
     "noToken": "Chưa có token Slack (MCP server có biến SLACK_MCP_XOXP_TOKEN). Vẫn có thể thêm thread, nhưng chưa lấy được nội dung.",
+    "noDiscordToken": "Chưa có token bot Discord. Vẫn có thể thêm thread, nhưng chưa lấy được nội dung.",
     "existing": "Thread đã có — đang làm mới",
-    "added": "Đã thêm thread, đang lấy từ Slack…"
+    "added": "Đã thêm thread, đang lấy dữ liệu…"
   },
   "legacy": {
     "badge": "Cũ",
@@ -164,7 +184,8 @@
     "hintRaw": "Gửi nguyên văn, không dịch · ⌘↵ để gửi",
     "send": "Gửi",
     "sent": "Đã gửi phản hồi lên Slack",
-    "sendFailed": "Không gửi được phản hồi: {error}"
+    "sendFailed": "Không gửi được phản hồi: {error}",
+    "discordUnsupported": "Chưa hỗ trợ trả lời thread Discord trong phiên bản này."
   },
   "customer": {
     "badge": "Khách",

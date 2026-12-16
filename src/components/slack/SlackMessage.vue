@@ -45,8 +45,17 @@ const { toast } = useToast()
 const platform = usePlatform()
 
 const isBot = computed(() => !!props.message.botId || !!props.user?.isBot)
+const isViaBot = computed(() => props.message.subtype === 'via_bot')
 const name = computed(() => props.user?.displayName || props.message.authorName || props.message.userId || '?')
 const deleted = computed(() => props.message.subtype === 'tombstone')
+
+/** For reactions: non-ASCII name shown as-is; ASCII name shown as :name:. */
+function reactionLabel(name: string): string {
+  const emoji = emojiFor(name)
+  if (emoji) return emoji
+  // If name is purely ASCII printable, wrap in colons; otherwise show as-is (e.g. Japanese emoji name).
+  return /^[\x20-\x7E]+$/.test(name) ? `:${name}:` : name
+}
 
 const hasTranslation = computed(
   () => props.message.textVi != null && props.message.textVi !== props.message.textRaw,
@@ -126,6 +135,12 @@ function onBodyClick(e: MouseEvent) {
           {{ t('slackThread.message.app') }}
         </span>
         <span
+          v-if="isViaBot"
+          class="shrink-0 self-center rounded bg-muted/70 px-1 text-2xs font-semibold leading-4 tracking-wide text-muted-foreground"
+        >
+          {{ t('slackThread.message.viaBot') }}
+        </span>
+        <span
           v-if="customer"
           class="inline-flex shrink-0 items-center gap-0.5 self-center rounded bg-info/15 px-1 text-2xs font-semibold uppercase leading-4 tracking-wide text-info"
           :title="t('slackThread.customer.badgeTitle')"
@@ -176,9 +191,9 @@ function onBodyClick(e: MouseEvent) {
           v-for="r in message.reactions"
           :key="r.name"
           class="inline-flex h-6 items-center gap-1 rounded-full border border-border/70 bg-muted/40 px-2 text-xs"
-          :title="`:${r.name}:`"
+          :title="r.name"
         >
-          <span>{{ emojiFor(r.name) ?? `:${r.name}:` }}</span>
+          <span>{{ reactionLabel(r.name) }}</span>
           <span class="tabular-nums text-muted-foreground">{{ r.count }}</span>
         </span>
       </div>

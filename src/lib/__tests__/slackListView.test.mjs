@@ -37,7 +37,7 @@ const THREADS = [
 ]
 
 test('defaults: no filter, latest activity first', () => {
-  assert.deepEqual(defaultSlackListView(), { activity: '', project: '', sort: 'recent' })
+  assert.deepEqual(defaultSlackListView(), { activity: '', project: '', sort: 'recent', source: '' })
   assert.equal(slackViewDiffersFromDefault(defaultSlackListView()), false)
 })
 
@@ -54,10 +54,11 @@ test('filtering vs. differs from defaults', () => {
   assert.equal(isSlackFiltering({ ...v, project: 'p1' }), true)
   assert.equal(isSlackFiltering({ ...v, sort: 'title' }), false)
   assert.equal(slackViewDiffersFromDefault({ ...v, sort: 'title' }), true)
-  assert.deepEqual(clearSlackFilters({ activity: 'unread', project: 'p1', sort: 'title' }), {
+  assert.deepEqual(clearSlackFilters({ activity: 'unread', project: 'p1', sort: 'title', source: 'slack' }), {
     activity: '',
     project: '',
     sort: 'title',
+    source: '',
   })
 })
 
