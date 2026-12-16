@@ -164,6 +164,7 @@
     "showDone": "Show finished",
     "nothingTitle": "No milestones to show",
     "nothingHint": "No milestone matches the current filter.",
+    "doneHidden": "{n} finished milestone is hidden. | {n} finished milestones are hidden.",
     "colMilestone": "Milestone",
     "colDue": "Due",
     "colProgress": "Progress",
