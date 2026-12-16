@@ -909,8 +909,8 @@ impl Tables {
             }
             i += 1;
         }
-        for i in 0..n {
-            t.in_quotes[i + 1] = c[i] != '\n' && (t.in_quotes[i] != (c[i] == '"'));
+        for (i, &x) in c.iter().enumerate() {
+            t.in_quotes[i + 1] = x != '\n' && (t.in_quotes[i] != (x == '"'));
         }
         for i in (0..n).rev() {
             t.space[i] = if is_space(c[i]) { i } else { t.space[i + 1] };
