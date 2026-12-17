@@ -9,6 +9,7 @@
   "injected": {
     "skill": "Đã nạp skill",
     "session": "Worker đã xong lượt",
+    "task": "Tác vụ nền",
     "system": "Tin nhắn hệ thống"
   },
   "thinking": "đang nghĩ",

@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import {
   ChevronRight, Wrench, Sparkles, CheckCircle2, XCircle, Cpu, Brain, AlertTriangle, Info,
   Terminal, FilePen, FilePlus2, FileText, Search, Globe, ListTodo, Archive, Copy, Check,
-  Bot, MessageCircleQuestion, Circle, CircleDot, ClipboardList, Server, BookOpen, BellRing, Pencil, Clock,
+  Bot, MessageCircleQuestion, Circle, CircleDot, ClipboardList, Server, BookOpen, BellRing, SquareTerminal, Pencil, Clock,
   Loader2,
 } from 'lucide-vue-next'
 import { entryKey, type ImageAttachment, type StreamEntry } from '@/lib/streamEvents'
@@ -1183,19 +1183,20 @@ function toolResult(e: StreamEntry): unknown {
         <div v-if="entry.stdout" class="text-meta font-mono text-subtle-foreground">{{ entry.stdout }}</div>
       </div>
 
-      <!-- Harness-injected message (skill body, conductor nudge, meta) — a slim
+      <!-- Harness-injected message (skill body, conductor nudge, task notification, meta) — a slim
            marker the user can expand; it isn't something they typed. -->
       <div v-else-if="entry.kind === 'injected'" class="my-1.5 flex flex-col items-start gap-1">
         <button
-          class="inline-flex items-center gap-1.5 rounded-full bg-muted/60 border border-border px-2.5 py-1 text-meta text-subtle-foreground hover:text-foreground/80 transition-colors"
+          class="inline-flex max-w-full items-center gap-1.5 rounded-full bg-muted/60 border border-border px-2.5 py-1 text-meta text-subtle-foreground hover:text-foreground/80 transition-colors"
           :title="expandedCompacts.has(keyOf(entry)) ? t('streamLog.hideInjected') : t('streamLog.showInjected')"
           @click="toggleCompact(entry)"
         >
           <BookOpen v-if="entry.source === 'skill'" class="h-3 w-3" :stroke-width="1.75" />
           <BellRing v-else-if="entry.source === 'session'" class="h-3 w-3" :stroke-width="1.75" />
+          <SquareTerminal v-else-if="entry.source === 'task'" class="h-3 w-3 shrink-0" :stroke-width="1.75" />
           <Info v-else class="h-3 w-3" :stroke-width="1.75" />
-          <span>{{ t(`streamLog.injected.${entry.source}`) }}</span>
-          <span v-if="entry.label" class="font-mono font-medium text-foreground/75">{{ entry.label }}</span>
+          <span class="shrink-0">{{ t(`streamLog.injected.${entry.source}`) }}</span>
+          <span v-if="entry.label" class="min-w-0 truncate font-medium text-foreground/75" :class="entry.source === 'task' ? '' : 'font-mono'">{{ entry.label }}</span>
           <ChevronRight class="h-3 w-3 transition-transform" :class="expandedCompacts.has(keyOf(entry)) ? 'rotate-90' : ''" :stroke-width="2" />
         </button>
         <div

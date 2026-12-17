@@ -9,6 +9,7 @@
   "injected": {
     "skill": "Skill loaded",
     "session": "Worker finished a turn",
+    "task": "Background task",
     "system": "System message"
   },
   "thinking": "thinking",

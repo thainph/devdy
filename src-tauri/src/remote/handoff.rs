@@ -1188,6 +1188,10 @@ fn classify_injected(e: &J, text: &str) -> Option<Entry> {
     if text.starts_with("[session] ") {
         return Some(Entry::Injected { source: "session", label: None });
     }
+    let origin = e.get("origin").and_then(|o| str_field(o, "kind"));
+    if crate::remote::prompt_index::is_task_notification(origin, text) {
+        return Some(Entry::Injected { source: "task", label: tag_inner(text, "summary") });
+    }
     if e.get("isSynthetic") != Some(&J::Bool(true)) && e.get("isMeta") != Some(&J::Bool(true)) {
         return None;
     }

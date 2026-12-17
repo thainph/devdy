@@ -139,11 +139,35 @@ function handleCommandMessage(state: Pick<StreamState, 'entries'>, text: string)
 const SKILL_BODY_RE = /^Base directory for this skill:\s*(\S+)/
 const SESSION_NUDGE_PREFIX = '[session] '
 
+const TASK_OPEN_RE = /^<task-notification>\s*<task-id>/
+const TASK_CLOSE = '</task-notification>'
+
+/**
+ * Is this the CLI's "background task finished" wake-up? Its `origin` says so;
+ * run logs mirrored before that field was kept only have the text. A missing
+ * closing tag is accepted (the turn navigator's records are cut to a length),
+ * text after it is not: that is a user quoting a notification.
+ */
+function isTaskNotification(e: Record<string, unknown>, text: string): boolean {
+  const kind = (e.origin as Record<string, unknown> | null | undefined)?.kind
+  if (typeof kind === 'string') return kind === 'task-notification'
+  return TASK_OPEN_RE.test(text) && (text.endsWith(TASK_CLOSE) || !text.includes(TASK_CLOSE))
+}
+
+/** A task notification as a marker: its summary, then whatever the task reported. */
+function taskEntry(text: string): Extract<StreamEntry, { kind: 'injected' }> {
+  const tag = (name: string) => new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(text)?.[1]?.trim()
+  const summary = tag('summary')
+  const file = tag('output-file')
+  const body = [summary, tag('event'), tag('result'), file && `\`${file}\``].filter(Boolean).join('\n\n')
+  return { kind: 'injected', source: 'task', ...(summary ? { label: summary } : {}), text: body || text }
+}
+
 /**
  * Classify a `type: 'user'` message that the harness injected rather than the
  * user typing it: a loaded skill body (`isSynthetic` on the live stream,
- * `isMeta` in transcripts), the conductor's worker-finished nudge, or any other
- * meta message. Returns null for a real user turn. Command wrappers are left to
+ * `isMeta` in transcripts), the conductor's worker-finished nudge, a background
+ * task's notification, or any other meta message. Returns null for a real user turn. Command wrappers are left to
  * `handleCommandMessage`, which already renders them as slim markers.
  */
 function classifyInjected(
@@ -153,6 +177,7 @@ function classifyInjected(
   if (text.startsWith(SESSION_NUDGE_PREFIX)) {
     return { kind: 'injected', source: 'session', text: text.slice(SESSION_NUDGE_PREFIX.length).trim() }
   }
+  if (isTaskNotification(e, text)) return taskEntry(text)
   if (e.isSynthetic !== true && e.isMeta !== true) return null
   if (text.includes('<command-name>') || text.includes('<local-command-')) return null
   const skill = SKILL_BODY_RE.exec(text)
@@ -182,8 +207,8 @@ export type StreamEntry =
   | { kind: 'ide-context'; items: IdeContextItem[] }
   | { kind: 'compact'; summary: string }
   | { kind: 'command'; name: string; args?: string; stdout?: string }
-  /** Harness-injected user message (skill body, conductor nudge, meta) — collapsed by default. */
-  | { kind: 'injected'; source: 'skill' | 'session' | 'system'; label?: string; text: string }
+  /** Harness-injected user message (skill body, conductor nudge, task notification, meta) — collapsed by default. */
+  | { kind: 'injected'; source: 'skill' | 'session' | 'task' | 'system'; label?: string; text: string }
   | {
       kind: 'tool'
       id: string

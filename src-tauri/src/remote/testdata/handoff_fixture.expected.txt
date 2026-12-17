@@ -36,6 +36,10 @@ Fixed it.
 
 ⋯ session
 
+⋯ task: Background command "Wait for CI" completed (exit code 0)
+
+⋯ task
+
 ⋯ system
 
 ⌘ /model sonnet
