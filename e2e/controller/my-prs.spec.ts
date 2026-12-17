@@ -26,7 +26,7 @@ async function openMine(page: Page, name = 'my-prs') {
   await prepare(page, { token: true })
   await page.goto(`/controller.html?fixture=${name}`)
   await page.getByRole('tab', { name: 'PRs' }).click()
-  await page.getByRole('tab', { name: 'My PRs' }).click()
+  await page.getByRole('button', { name: 'My PRs' }).click()
   // Let the replies to the gate's and the tab's requests land first.
   await expect.poll(async () => (await sentActions(page)).filter((a) => a === 'my_prs_list').length).toBeGreaterThan(1)
   await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 50)))
@@ -77,8 +77,8 @@ test.describe('My PRs (host feature present)', () => {
     await expect(page.getByRole('tab', { name: 'PRs' })).toBeVisible()
     await page.getByRole('tab', { name: 'PRs' }).click()
     // Wait for the sub-tab switcher to appear
-    await expect(page.getByRole('tab', { name: /^Needs my review/ })).toBeVisible()
-    await expect(page.getByRole('tab', { name: /My PRs|PR của tôi/i })).toBeVisible()
+    await expect(page.getByRole('button', { name: /^Needs my review/ })).toBeVisible()
+    await expect(page.getByRole('button', { name: /My PRs|PR của tôi/i })).toBeVisible()
   })
 
   test('switching to My PRs tab shows all four groups', async ({ page }) => {
@@ -87,7 +87,7 @@ test.describe('My PRs (host feature present)', () => {
     await expect(page.getByRole('tab', { name: 'PRs' })).toBeVisible()
     await page.getByRole('tab', { name: 'PRs' }).click()
     // Click the "My PRs" sub-tab
-    await page.getByRole('tab', { name: /My PRs|PR của tôi/i }).click()
+    await page.getByRole('button', { name: /My PRs|PR của tôi/i }).click()
 
     const group = (name: string) => page.locator(`[data-my-pr-group="${name}"]`)
     await expect(group('action').getByRole('heading')).toHaveText(/Need your attention\s*1/)
@@ -111,9 +111,9 @@ test.describe('My PRs (host feature present)', () => {
   test('the sub-tabs carry counts and the new-response dot', async ({ page }) => {
     await seedSeen(page, LINK.host_fingerprint)
     const card = await openMine(page)
-    const mine = page.getByRole('tab', { name: /^My PRs/ })
+    const mine = page.getByRole('button', { name: /^My PRs/ })
     await expect(mine).toContainText('4')
-    await expect(page.getByRole('tab', { name: /^Needs my review/ })).toContainText('0')
+    await expect(page.getByRole('button', { name: /^Needs my review/ })).toContainText('0')
     const dot = mine.getByRole('img', { name: 'New response' })
     await expect(dot).toBeVisible()
     for (const title of [card, page.getByRole('button', { name: /Add dark mode support/ })]) {
@@ -139,7 +139,7 @@ test.describe('My PRs (host feature present)', () => {
     await page.goto('/controller.html?fixture=my-prs')
     await expect(page.getByRole('tab', { name: 'PRs' })).toBeVisible()
     await page.getByRole('tab', { name: 'PRs' }).click()
-    await page.getByRole('tab', { name: /My PRs|PR của tôi/i }).click()
+    await page.getByRole('button', { name: /My PRs|PR của tôi/i }).click()
 
     // Tap the action-group PR
     await page.getByText('Fix authentication token refresh').click()
@@ -154,7 +154,7 @@ test.describe('My PRs (host feature present)', () => {
     await page.goto('/controller.html?fixture=my-prs')
     await expect(page.getByRole('tab', { name: 'PRs' })).toBeVisible()
     await page.getByRole('tab', { name: 'PRs' }).click()
-    await page.getByRole('tab', { name: /My PRs|PR của tôi/i }).click()
+    await page.getByRole('button', { name: /My PRs|PR của tôi/i }).click()
 
     await page.getByText('Fix authentication token refresh').click()
     await expect(page.getByRole('dialog')).toBeVisible()
@@ -176,7 +176,7 @@ test.describe('My PRs (host feature present)', () => {
     // Kept across a reload.
     await page.reload()
     await page.getByRole('tab', { name: 'PRs' }).click()
-    await page.getByRole('tab', { name: 'My PRs' }).click()
+    await page.getByRole('button', { name: 'My PRs' }).click()
     await expect(card).toBeVisible()
     await expect(dot).toHaveCount(0)
   })
@@ -200,7 +200,7 @@ test.describe('My PRs (host feature present)', () => {
     await expect.poll(async () => (await sentActions(page)).slice(from)).toContain('my_prs_list')
     expect((await sentActions(page)).slice(from)).not.toContain('pr_inbox_list')
 
-    await page.getByRole('tab', { name: 'Needs my review' }).click()
+    await page.getByRole('button', { name: 'Needs my review' }).click()
     from = (await sentActions(page)).length
     await page.getByRole('button', { name: 'Fetch from GitHub' }).click()
     await expect.poll(async () => (await sentActions(page)).slice(from)).toContain('pr_inbox_refresh')
@@ -297,7 +297,7 @@ test.describe('My PRs (host feature present)', () => {
     await page.goto('/controller.html?fixture=my-prs')
     await expect(page.getByRole('tab', { name: 'PRs' })).toBeVisible()
     await page.getByRole('tab', { name: 'PRs' }).click()
-    await page.getByRole('tab', { name: /My PRs|PR của tôi/i }).click()
+    await page.getByRole('button', { name: /My PRs|PR của tôi/i }).click()
 
     // Tap the action-group PR which has a reviewer and a thread in the fixture
     await page.getByText('Fix authentication token refresh').click()
@@ -329,22 +329,22 @@ test.describe('My PRs (host feature absent)', () => {
     await expect(page.getByText('Add dark mode toggle to settings')).toBeVisible()
 
     // No sub-tab switcher
-    await expect(page.getByRole('tab', { name: /My PRs|PR của tôi/i })).not.toBeVisible()
+    await expect(page.getByRole('button', { name: /My PRs|PR của tôi/i })).not.toBeVisible()
   })
 })
 
 test.describe('My PRs — desktop pane', () => {
   test('sub-tabs appear on desktop PR pane when host has my_prs', async ({ page }) => {
     const pane = await openDesktopPrPane(page)
-    await expect(pane.getByRole('tab', { name: /^Needs my review/ })).toBeVisible()
-    await expect(pane.getByRole('tab', { name: /My PRs/i })).toBeVisible()
+    await expect(pane.getByRole('button', { name: /^Needs my review/ })).toBeVisible()
+    await expect(pane.getByRole('button', { name: /My PRs/i })).toBeVisible()
   })
 
   test('a response that arrives in a hidden tab stays new until the user is back', async ({ page }) => {
     await seedSeen(page, LINK.host_fingerprint)
     const setVisible = await controlVisibility(page)
     const pane = await openDesktopPrPane(page)
-    await pane.getByRole('tab', { name: /My PRs/i }).click()
+    await pane.getByRole('button', { name: /My PRs/i }).click()
     const row = pane.locator('[data-my-pr-key="acme/api#101"]')
     const dot = row.getByRole('img', { name: 'New response' })
     await row.getByRole('button', { name: /Details for #101/i }).click()
@@ -360,7 +360,7 @@ test.describe('My PRs — desktop pane', () => {
 
   test('switching to My PRs tab on desktop shows all four groups', async ({ page }) => {
     const pane = await openDesktopPrPane(page)
-    await pane.getByRole('tab', { name: /My PRs/i }).click()
+    await pane.getByRole('button', { name: /My PRs/i }).click()
 
     await expect(pane.getByText('Fix authentication token refresh')).toBeVisible()
     await expect(pane.getByText('Add dark mode support to landing page')).toBeVisible()
@@ -373,7 +373,7 @@ test.describe('My PRs — desktop pane', () => {
 
   test('drafts can be hidden in the options, and brought back from an empty search', async ({ page }) => {
     const pane = await openDesktopPrPane(page)
-    await pane.getByRole('tab', { name: /^My PRs/ }).click()
+    await pane.getByRole('button', { name: /^My PRs/ }).click()
     const draft = pane.getByText('[WIP] Push notification redesign')
     await expect(draft).toBeVisible()
 
@@ -391,7 +391,7 @@ test.describe('My PRs — desktop pane', () => {
   test('tabs sit under the title with counts and the dot, which goes once seen', async ({ page }) => {
     await seedSeen(page, LINK.host_fingerprint, { 'acme/website#55': '2026-06-01T05:30:00Z' })
     const pane = await openDesktopPrPane(page)
-    const mine = pane.getByRole('tab', { name: /^My PRs/ })
+    const mine = pane.getByRole('button', { name: /^My PRs/ })
     await expect(mine).toContainText('4')
     const title = await pane.getByRole('heading', { level: 1 }).boundingBox()
     expect((await mine.boundingBox())!.y).toBeGreaterThan(title!.y + title!.height)
@@ -405,7 +405,7 @@ test.describe('My PRs — desktop pane', () => {
 
   test('the account shows on the rows only when there are several', async ({ page }) => {
     const pane = await openDesktopPrPane(page)
-    await pane.getByRole('tab', { name: /^My PRs/ }).click()
+    await pane.getByRole('button', { name: /^My PRs/ }).click()
     await expect(pane.getByText('Fix authentication token refresh')).toBeVisible()
     await expect(pane.getByText('Personal')).toHaveCount(0)
     const items = fixture.replies.my_prs_list[0].items
@@ -415,7 +415,7 @@ test.describe('My PRs — desktop pane', () => {
 
   test('search filters My PRs on desktop', async ({ page }) => {
     const pane = await openDesktopPrPane(page)
-    await pane.getByRole('tab', { name: /My PRs/i }).click()
+    await pane.getByRole('button', { name: /My PRs/i }).click()
 
     const search = pane.getByPlaceholder(/Search title/i)
     await search.fill('dark mode')
@@ -427,7 +427,7 @@ test.describe('My PRs — desktop pane', () => {
 
   test('expanding a row on desktop shows MyPrDetails inline', async ({ page }) => {
     const pane = await openDesktopPrPane(page)
-    await pane.getByRole('tab', { name: /My PRs/i }).click()
+    await pane.getByRole('button', { name: /My PRs/i }).click()
 
     // Click the toggle button for the action-group PR (aria-label: "Details for #101")
     const row = pane.locator('[data-my-pr-key="acme/api#101"]')
@@ -439,7 +439,7 @@ test.describe('My PRs — desktop pane', () => {
 
   test('failures show above the list, not instead of it', async ({ page }) => {
     const pane = await openDesktopPrPane(page)
-    await pane.getByRole('tab', { name: 'My PRs' }).click()
+    await pane.getByRole('button', { name: 'My PRs' }).click()
     await emitMyPrs(page, { failed_accounts: ['Work'], error: 'refresh_failed' })
     await expect(pane.getByText('Could not fetch from GitHub — showing the last list.')).toBeVisible()
     await expect(pane.getByText('1 account failed to load your PRs')).toBeVisible()

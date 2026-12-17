@@ -18,6 +18,7 @@ import { createPrInboxSource, usePersistedPrefs } from '../sources/inbox'
 import { countNew } from '@/lib/myPrs'
 import { myPrsPhase } from '@/lib/remoteMyPrs'
 import MyPrList from '@/components/prInbox/MyPrList.vue'
+import PrInboxTabs from '@/components/prInbox/PrInboxTabs.vue'
 import MyPrDisplaySections from '@/components/prInbox/MyPrDisplaySections.vue'
 import type { PrInboxItem } from '@/stores/prInbox'
 import { groupPrInbox, isGroupCollapsedByDefault, type PrGroup } from '@/lib/prInboxGrouping'
@@ -576,53 +577,6 @@ async function reviewAll(group: PrGroup) {
       </template>
     </PageHeader>
 
-    <!-- Tab bar -->
-    <div v-if="hasMyPrs" class="flex gap-5 border-b border-border px-3 @[40rem]/screen:px-6" role="tablist">
-      <button
-        type="button"
-        role="tab"
-        :aria-selected="tab === 'asked'"
-        class="flex items-center gap-1.5 border-b-2 py-2 text-sm font-medium transition-colors"
-        :class="tab === 'asked'
-          ? 'border-primary text-foreground'
-          : 'border-transparent text-muted-foreground hover:text-foreground'"
-        @click="myPrefs.tab = 'asked'"
-      >
-        {{ t('prInbox.mine.reviewTabLabel') }}
-        <span
-          v-if="items.length > 0"
-          class="flex h-4 min-w-4 items-center justify-center rounded-full bg-muted px-1.5 text-2xs font-medium text-muted-foreground tabular-nums"
-        >
-          {{ items.length }}
-        </span>
-      </button>
-      <button
-        type="button"
-        role="tab"
-        :aria-selected="tab === 'mine'"
-        class="flex items-center gap-1.5 border-b-2 py-2 text-sm font-medium transition-colors"
-        :class="tab === 'mine'
-          ? 'border-primary text-foreground'
-          : 'border-transparent text-muted-foreground hover:text-foreground'"
-        @click="myPrefs.tab = 'mine'"
-      >
-        {{ t('prInbox.mine.tabLabel') }}
-        <span
-          v-if="myItems.length > 0"
-          class="flex h-4 min-w-4 items-center justify-center rounded-full bg-muted px-1.5 text-2xs font-medium text-muted-foreground tabular-nums"
-        >
-          {{ myItems.length }}
-        </span>
-        <!-- New response dot -->
-        <span
-          v-if="myNewCount > 0"
-          class="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"
-          role="img"
-          :aria-label="t('prInbox.mine.newDot')"
-        />
-      </button>
-    </div>
-
     <ListFilterSummary
       v-if="tab === 'asked'"
       :parts="activeFilterChips.map(c => `${c.title}: ${c.label}`)"
@@ -635,6 +589,14 @@ async function reviewAll(group: PrGroup) {
          sticky group headers off the top edge, over the rows. -->
     <div v-if="tab === 'mine'" class="flex-1 overflow-auto">
       <div class="flex min-h-full flex-col p-3 @[40rem]/screen:p-6">
+        <PrInboxTabs
+          v-if="hasMyPrs"
+          :tab="tab"
+          :asked-count="source.loading.value && items.length === 0 ? null : items.length"
+          :mine-count="myPhase === 'list' || myPhase === 'empty' ? myItems.length : null"
+          :new-count="myNewCount"
+          @update:tab="(v) => (myPrefs.tab = v)"
+        />
 
         <!-- Failures sit above the list: what is already known stays usable. -->
         <template v-if="myPhase === 'list'">
@@ -735,6 +697,14 @@ async function reviewAll(group: PrGroup) {
       <!-- The padding is on the inner box: on the scroller it would pin the sticky
            group headers below the edge, over the rows. -->
       <div class="flex min-h-full flex-col p-3 @[40rem]/screen:p-6">
+        <PrInboxTabs
+          v-if="hasMyPrs"
+          :tab="tab"
+          :asked-count="source.loading.value && items.length === 0 ? null : items.length"
+          :mine-count="myPhase === 'list' || myPhase === 'empty' ? myItems.length : null"
+          :new-count="myNewCount"
+          @update:tab="(v) => (myPrefs.tab = v)"
+        />
         <Banner v-if="source.failedAccounts.value.length > 0" tone="warning" class="mb-4">
           <p class="font-medium text-warning">{{ t('prInbox.partialFailTitle', source.failedAccounts.value.length) }}</p>
           <p class="mt-0.5 text-muted-foreground">
