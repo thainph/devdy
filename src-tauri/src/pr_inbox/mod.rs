@@ -9,12 +9,18 @@
 //! and shows a native notification for PRs not seen before. The seen set is
 //! persisted (`pr_inbox.seen`) so PRs that arrived while the app was closed
 //! still notify; the very first run only records the current ones.
+//!
+//! A second poller keeps the "My PRs" list (`my_prs`) fresh on the same
+//! interval.
+
+pub mod target;
 
 use crate::commands::github::{fetch_review_requested_prs, PrInboxItem, PrInboxResult};
 use crate::db::Db;
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
+use target::{InboxTab, InboxTarget};
 use tauri::{AppHandle, Emitter, Manager};
 
 /// Broadcast to every window with a `CachedPrInbox` after each fetch.
@@ -67,6 +73,8 @@ struct InboxState {
     refresh_lock: tokio::sync::Mutex<()>,
     /// Wakes the poller after its interval changed.
     wake: tokio::sync::Notify,
+    /// Same, for the poller of the user's own PRs.
+    wake_my_prs: tokio::sync::Notify,
 }
 
 fn state() -> &'static InboxState {
@@ -217,7 +225,7 @@ async fn take_new(db: &Db, result: &PrInboxResult) -> Result<Vec<PrInboxItem>, S
     Ok(new)
 }
 
-async fn language(db: &Db) -> String {
+pub(crate) async fn language(db: &Db) -> String {
     sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = 'language'")
         .fetch_optional(db)
         .await
@@ -263,12 +271,12 @@ async fn notify_new(app: &AppHandle, db: &Db, new: Vec<PrInboxItem>) {
         body,
         "PR inbox notification",
         false,
-        open_window,
+        |app| target::open_at(app, InboxTarget { tab: InboxTab::Asked, key: None }),
     );
 }
 
 /// Raise the PR Inbox window, or have the main window open it.
-pub fn open_window(app: &AppHandle) {
+fn open_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(WINDOW_LABEL) {
         let _ = win.unminimize();
         let _ = win.show();
@@ -294,33 +302,74 @@ pub async fn poll_minutes(db: &Db) -> u64 {
         .unwrap_or(DEFAULT_POLL_MINUTES)
 }
 
-/// Start the poller (app setup). A fetch made by a window counts as a poll:
-/// the next one comes a full interval after it.
+/// How long until a list cached `age` ago is due; None = due now.
+fn remaining(age: Option<Duration>, interval: Duration) -> Option<Duration> {
+    interval.checked_sub(age?).filter(|left| !left.is_zero())
+}
+
+/// Keep one list fresh, forever: `fetch` it whenever its `age` reaches the
+/// `interval` (None = polling is off). `wake` applies a new interval at once.
+async fn poll_list<I, F>(
+    wake: &tokio::sync::Notify,
+    interval: impl Fn() -> I,
+    age: impl Fn() -> Option<Duration>,
+    fetch: impl Fn() -> F,
+) where
+    I: std::future::Future<Output = Option<Duration>>,
+    F: std::future::Future<Output = ()>,
+{
+    loop {
+        let wait = match interval().await {
+            None => IDLE_TICK,
+            Some(interval) => match remaining(age(), interval) {
+                Some(left) => left,
+                None => {
+                    fetch().await;
+                    interval
+                }
+            },
+        };
+        tokio::select! {
+            _ = tokio::time::sleep(wait) => {}
+            _ = wake.notified() => {}
+        }
+    }
+}
+
+async fn poll_interval(db: &Db) -> Option<Duration> {
+    Some(poll_minutes(db).await).filter(|m| *m > 0).map(|m| Duration::from_secs(m * 60))
+}
+
+/// Start the pollers (app setup) of the inbox and of the user's own PRs. They
+/// share the interval but run on their own: one that is slow or fails doesn't
+/// hold back the other. A fetch made by a window counts as a poll: the next one
+/// comes a full interval after it.
 pub fn start(app: AppHandle, db: Db) {
+    let (inbox_app, inbox_db) = (app.clone(), db.clone());
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(FIRST_TICK).await;
-        loop {
-            let minutes = poll_minutes(&db).await;
-            let wait = if minutes == 0 {
-                IDLE_TICK
-            } else {
-                let interval = Duration::from_secs(minutes * 60);
-                match cached_at().map(|at| at.elapsed()) {
-                    Some(age) if age < interval => interval - age,
-                    _ => {
-                        if let Err(e) = refresh(&app, &db, true).await {
-                            tracing::warn!(event = "pr_inbox_poll_failed", error = %e);
-                        }
-                        interval
-                    }
-                }
-            };
-            tokio::select! {
-                _ = tokio::time::sleep(wait) => {}
-                _ = state().wake.notified() => {}
+        poll_list(&state().wake, || poll_interval(&inbox_db), cache_age, || async {
+            if let Err(e) = refresh(&inbox_app, &inbox_db, true).await {
+                tracing::warn!(event = "pr_inbox_poll_failed", error = %e);
             }
-        }
+        })
+        .await
     });
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(FIRST_TICK).await;
+        poll_list(&state().wake_my_prs, || poll_interval(&db), crate::my_prs::cache_age, || async {
+            if let Err(e) = crate::my_prs::refresh(&app, &db, true).await {
+                tracing::warn!(event = "my_prs_poll_failed", error = %e);
+            }
+        })
+        .await
+    });
+}
+
+/// Make both pollers re-read the interval.
+fn wake_pollers(st: &InboxState) {
+    st.wake.notify_one();
+    st.wake_my_prs.notify_one();
 }
 
 /// The last fetched inbox, or None before the first fetch.
@@ -479,7 +528,7 @@ pub async fn save_prompt_text(db: &Db, text_key: &str, default: &str, prompt: &s
 #[tauri::command]
 pub async fn set_pr_inbox_poll_minutes(db: tauri::State<'_, Db>, minutes: u64) -> Result<(), String> {
     crate::commands::settings::set_setting(db.inner(), POLL_MINUTES_KEY, &minutes.to_string()).await?;
-    state().wake.notify_one();
+    wake_pollers(state());
     Ok(())
 }
 
@@ -587,6 +636,61 @@ mod tests {
         // Without a failure, a closed PR is forgotten.
         let (_, next) = diff_seen(Some(next), &result(vec![item(1, "x")], false));
         assert!(!next.prs.contains("org/repo#2"));
+    }
+
+    #[test]
+    fn a_list_is_due_after_the_interval() {
+        let s = Duration::from_secs;
+        assert_eq!(remaining(None, s(300)), None);
+        assert_eq!(remaining(Some(s(100)), s(300)), Some(s(200)));
+        assert_eq!(remaining(Some(s(300)), s(300)), None);
+        assert_eq!(remaining(Some(s(301)), s(300)), None);
+    }
+
+    /// Runs both lists' pollers for 300 ms; how often each fetched.
+    async fn polled(
+        interval: impl Fn() -> Option<Duration>,
+        slow: Duration,
+        during: impl std::future::Future<Output = ()>,
+        st: &InboxState,
+    ) -> (u32, u32) {
+        use std::cell::Cell;
+        let (inbox, mine) = (Cell::new(0), Cell::new(0));
+        async fn count_up(count: &Cell<u32>, slow: Duration) {
+            count.set(count.get() + 1);
+            tokio::time::sleep(slow).await;
+        }
+        let read = || async { interval() };
+        let both = async {
+            tokio::join!(
+                poll_list(&st.wake, read, || None, || count_up(&inbox, Duration::ZERO)),
+                poll_list(&st.wake_my_prs, read, || None, || count_up(&mine, slow)),
+                during,
+            )
+        };
+        let _ = tokio::time::timeout(Duration::from_millis(300), both).await;
+        (inbox.get(), mine.get())
+    }
+
+    #[tokio::test]
+    async fn a_slow_list_does_not_hold_back_the_other() {
+        let every = || Some(Duration::from_millis(20));
+        let (inbox, mine) = polled(every, Duration::from_secs(60), async {}, &InboxState::default()).await;
+        assert!(inbox >= 3, "{inbox}");
+        assert_eq!(mine, 1);
+    }
+
+    #[tokio::test]
+    async fn a_new_interval_applies_to_both_at_once() {
+        let on = std::cell::Cell::new(false);
+        let st = InboxState::default();
+        let turn_on = async {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            on.set(true);
+            wake_pollers(&st);
+        };
+        let interval = || on.get().then_some(Duration::from_secs(60));
+        assert_eq!(polled(interval, Duration::ZERO, turn_on, &st).await, (1, 1));
     }
 
     #[test]

@@ -15,6 +15,7 @@ mod http;
 mod inbox_api;
 mod item_links;
 mod plan_probe;
+mod my_prs;
 mod pr_inbox;
 mod preview_server;
 mod procs;
@@ -403,7 +404,7 @@ pub fn run() {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(device_sync::commands::startup(handle, db));
             }
-            // PR Inbox poller (pr_inbox): cache + "new PR to review" notifications.
+            // PR Inbox poller (pr_inbox): cache + notifications of the PRs to review and the user's own (my_prs).
             pr_inbox::start(app.handle().clone(), app.state::<db::Db>().inner().clone());
             // GitHub Mentions poller (github_mentions): cache of mentions waiting for an answer.
             github_mentions::start(app.handle().clone(), app.state::<db::Db>().inner().clone());
@@ -730,6 +731,9 @@ pub fn run() {
             refetch_run,
             list_review_requested_prs,
             pr_inbox::get_cached_pr_inbox,
+            my_prs::get_cached_my_prs,
+            my_prs::refresh_my_prs,
+            pr_inbox::target::take_pr_inbox_target,
             github_mentions::get_cached_github_mentions,
             github_mentions::list_github_mentions,
             github_mentions::mark_github_mention_read,
