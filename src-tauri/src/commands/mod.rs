@@ -1,3 +1,4 @@
+pub mod account_balance;
 pub mod agents_block;
 pub mod engines;
 pub mod app_menu;

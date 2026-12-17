@@ -1,3 +1,4 @@
+use crate::commands::account_balance::{self, BalanceConfig, BalanceRecommendation};
 use crate::db::Db;
 use crate::engines::{Engine, EngineLease};
 use crate::runs::sidecar::{apply_claude_config_dir, augment_command_path, inherit_lease_fds, resolve_engine};
@@ -654,8 +655,8 @@ pub async fn default_account_id(db: &Db) -> Option<String> {
 }
 
 // ===========================================================================
-// Auto-balance: keep `is_default` pointed at the least-loaded managed account
-// so plan usage spreads across logins instead of hammering one. This only
+// Auto-balance: keep `is_default` pointed at the managed account with the most
+// quota to spare before its reset (policy: `account_balance`). This only
 // automates the "Set as default" action a user would otherwise click by hand.
 // Every run follows the default from its next spawn on (start / resume /
 // follow-up); a sidecar already running keeps the account it started with.
@@ -665,11 +666,14 @@ pub async fn default_account_id(db: &Db) -> Option<String> {
 /// runs finishing together) into a single balance evaluation. See `BalanceGuard`.
 const BALANCE_DEBOUNCE_MS: u64 = 2500;
 
-const ENGINE_CLAUDE: &str = "claude";
-const KEY_AUTO_BALANCE: &str = "claude_auto_balance";
-const KEY_MIN_SWAP_MINUTES: &str = "claude_auto_balance_min_swap_minutes";
-const KEY_SWAP_THRESHOLD: &str = "claude_auto_balance_swap_threshold_pct";
-const KEY_LAST_SWAP_AT: &str = "claude_auto_balance_last_swap_at";
+const BALANCE: BalanceConfig = BalanceConfig {
+    table: "claude_accounts",
+    key_enabled: "claude_auto_balance",
+    key_min_swap_minutes: "claude_auto_balance_min_swap_minutes",
+    key_threshold: "claude_auto_balance_swap_threshold_pct",
+    key_last_swap_at: "claude_auto_balance_last_swap_at",
+    plan_usage_key: crate::commands::stats::claude_plan_usage_key,
+};
 
 /// Shared, Tauri-managed guard for the auto-balancer. `scheduled` debounces many
 /// triggers into one evaluation; `apply` single-flights the decide-and-swap
@@ -680,34 +684,6 @@ pub struct BalanceGuard {
     apply: Mutex<()>,
 }
 
-/// One account's load reading, as surfaced to the Settings UI.
-#[derive(Debug, Serialize, Clone)]
-pub struct AccountLoad {
-    pub id: String,
-    pub label: String,
-    /// Comparable load in [0, 100]: the same plan-usage % the usage chip shows
-    /// for this account (5h window first; 0 when no snapshot yet).
-    pub load_percent: f64,
-    pub source: String,
-    pub eligible: bool,
-}
-
-/// The balancer's verdict: which account should be default and whether the gap
-/// is wide enough to act on. Read-only; consumed by the UI and by the automatic
-/// swap path alike.
-#[derive(Debug, Serialize, Clone)]
-pub struct BalanceRecommendation {
-    pub enabled: bool,
-    pub metric: String,
-    pub current_default_id: Option<String>,
-    pub recommended_id: Option<String>,
-    pub should_swap: bool,
-    pub threshold_pct: f64,
-    pub min_swap_minutes: i64,
-    pub last_swap_at: Option<String>,
-    pub accounts: Vec<AccountLoad>,
-}
-
 pub(crate) async fn setting_value(db: &Db, key: &str) -> Option<String> {
     sqlx::query_scalar::<_, String>("SELECT value FROM settings WHERE key = ?")
         .bind(key)
@@ -715,15 +691,6 @@ pub(crate) async fn setting_value(db: &Db, key: &str) -> Option<String> {
         .await
         .ok()
         .flatten()
-}
-
-/// Whether auto-balance is on. Defaults to ON when unset, matching the setting
-/// default; only an explicit "false" disables it.
-async fn auto_balance_enabled(db: &Db) -> bool {
-    setting_value(db, KEY_AUTO_BALANCE)
-        .await
-        .map(|v| v.trim() != "false")
-        .unwrap_or(true)
 }
 
 pub(crate) fn setting_f64(value: Option<String>, default: f64, min: f64, max: f64) -> f64 {
@@ -741,193 +708,60 @@ pub(crate) fn setting_i64(value: Option<String>, default: i64, min: i64, max: i6
         .clamp(min, max)
 }
 
-/// One account as the balancer sees it (shared by the Claude and Codex
-/// balancers, see [`pick_balanced`]).
-pub(crate) struct BalanceCandidate {
-    pub id: String,
-    /// A healthy account new runs can safely go to (ready, not over budget).
-    pub eligible: bool,
-    pub is_default: bool,
-    /// Comparable load in [0, 100].
-    pub load: f64,
-}
-
-/// The lightest eligible account, and whether moving the default to it is
-/// warranted: always when the default is unhealthy or unset, else only when it
-/// is ahead by at least `threshold_pct` (hysteresis). Pure.
-pub(crate) fn pick_balanced(
-    candidates: &[BalanceCandidate],
-    threshold_pct: f64,
-) -> (Option<String>, bool) {
-    let recommended = candidates
-        .iter()
-        .filter(|c| c.eligible)
-        .min_by(|a, b| a.load.partial_cmp(&b.load).unwrap_or(std::cmp::Ordering::Equal));
-    let default = candidates.iter().find(|c| c.is_default);
-    let should_swap = match (recommended, default) {
-        (Some(rec), Some(def)) if rec.id == def.id => false,
-        // Default is a healthy account: only swap when the lighter account is
-        // ahead by at least the hysteresis threshold.
-        (Some(rec), Some(def)) if def.eligible => (def.load - rec.load) >= threshold_pct,
-        // Default is unhealthy (needs login / over budget): move off it now.
-        (Some(_), Some(_)) => true,
-        // No default set but we found a candidate → adopt it.
-        (Some(_), None) => true,
-        _ => false,
-    };
-    (recommended.map(|c| c.id.clone()), should_swap)
-}
-
-/// Compute the current balance verdict without changing anything. Pure read —
-/// safe to call from the UI command and from the swap path.
-pub async fn compute_recommendation(db: &Db) -> Result<BalanceRecommendation, String> {
-    let enabled = auto_balance_enabled(db).await;
-    let threshold_pct = setting_f64(setting_value(db, KEY_SWAP_THRESHOLD).await, 10.0, 0.0, 100.0);
-    let min_swap_minutes = setting_i64(setting_value(db, KEY_MIN_SWAP_MINUTES).await, 10, 0, 1440);
-    let last_swap_at = setting_value(db, KEY_LAST_SWAP_AT)
-        .await
-        .filter(|v| !v.trim().is_empty());
-
-    let rows = sqlx::query("SELECT id, label, status, is_default FROM claude_accounts")
-        .fetch_all(db)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    // Per-account load = the same % the usage chip shows for that account.
-    struct Raw {
-        id: String,
-        label: String,
-        eligible: bool,
-        is_default: bool,
-        load: f64,
-    }
-    let mut raws: Vec<Raw> = Vec::with_capacity(rows.len());
-    let mut current_default_id: Option<String> = None;
-    for row in &rows {
-        let id: String = row.get("id");
-        let label: String = row.get("label");
-        let status: String = row.get("status");
-        let is_default = row.get::<i64, _>("is_default") != 0;
-        if is_default {
-            current_default_id = Some(id.clone());
-        }
-
-        let budget = crate::commands::stats::budget_status_for(db, ENGINE_CLAUDE, Some(&id))
-            .await
-            .ok();
-        let is_over = budget.as_ref().map(|b| b.is_over).unwrap_or(false);
-        // Eligible = a healthy account we can safely route new runs to.
-        let eligible = status == STATUS_READY && !is_over;
-        // No snapshot yet (never run) counts as 0%: it gets picked, runs once,
-        // and from then on reports its real usage.
-        let load = crate::commands::stats::claude_display_percent(db, &id)
-            .await
-            .unwrap_or(0.0);
-
-        raws.push(Raw {
-            id,
-            label,
-            eligible,
-            is_default,
-            load,
-        });
-    }
-
-    let metric = "plan";
-
-    let accounts: Vec<AccountLoad> = raws
-        .iter()
-        .map(|r| AccountLoad {
-            id: r.id.clone(),
-            label: r.label.clone(),
-            load_percent: r.load,
-            source: metric.to_string(),
-            eligible: r.eligible,
-        })
-        .collect();
-
-    let candidates: Vec<BalanceCandidate> = raws
-        .iter()
-        .map(|r| BalanceCandidate {
-            id: r.id.clone(),
-            eligible: r.eligible,
-            is_default: r.is_default,
-            load: r.load,
-        })
-        .collect();
-    let (recommended_id, should_swap) = pick_balanced(&candidates, threshold_pct);
-
-    Ok(BalanceRecommendation {
-        enabled,
-        metric: metric.to_string(),
-        current_default_id,
-        recommended_id,
-        should_swap,
-        threshold_pct,
-        min_swap_minutes,
-        last_swap_at,
-        accounts,
-    })
-}
-
 /// Read-only balance verdict for the Settings UI (works regardless of the
 /// toggle, so the panel can show the current spread and suggestion).
 #[tauri::command]
 pub async fn get_claude_balance(db: State<'_, Db>) -> Result<BalanceRecommendation, String> {
-    compute_recommendation(db.inner()).await
+    account_balance::compute(db.inner(), &BALANCE).await
 }
 
 /// Decide and, if warranted, perform one automatic default swap. Honors the
-/// toggle, the hysteresis threshold, and the min-interval cooldown. Serialized
-/// by `BalanceGuard::apply` so concurrent evaluations never double-swap.
+/// toggle, the swap threshold and the cooldown (skipped when the default can't
+/// take runs). Serialized by `BalanceGuard::apply` so concurrent evaluations
+/// never double-swap.
 pub async fn evaluate_and_maybe_swap(app: &AppHandle, db: &Db) -> Result<(), String> {
-    if !auto_balance_enabled(db).await {
+    if !account_balance::enabled(db, &BALANCE).await {
         return Ok(());
     }
     let guard = app.state::<BalanceGuard>();
     let _apply = guard.apply.lock().await;
 
-    let rec = compute_recommendation(db).await?;
-    let (Some(recommended_id), true) = (rec.recommended_id.clone(), rec.should_swap) else {
+    let mut rec = account_balance::compute(db, &BALANCE).await?;
+    // An idle account's numbers may be hours old: read them afresh before
+    // moving onto it. Best effort — a failed probe leaves the stored ones.
+    if let Some(id) = rec.stale_target(chrono::Utc::now()).map(str::to_string) {
+        let _ = crate::commands::stats::probe_claude_plan_usage(app, db, Some(&id), false).await;
+        rec = account_balance::compute(db, &BALANCE).await?;
+    }
+    let Some(target) = rec.swap_target(chrono::Utc::now()).map(str::to_string) else {
         return Ok(());
     };
-
-    // Cooldown: enforce a minimum gap between automatic swaps.
-    if rec.min_swap_minutes > 0 {
-        if let Some(last) = rec
-            .last_swap_at
-            .as_deref()
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-        {
-            let elapsed = chrono::Utc::now().signed_duration_since(last.with_timezone(&chrono::Utc));
-            if elapsed < chrono::Duration::minutes(rec.min_swap_minutes) {
-                // Within cooldown — leave the default alone; a later trigger past
-                // the window will apply it. The UI still shows the suggestion.
-                return Ok(());
-            }
-        }
-    }
-
-    set_default_claude_account_inner(db, &recommended_id).await?;
-    let now = chrono::Utc::now().to_rfc3339();
-    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
-        .bind(KEY_LAST_SWAP_AT)
-        .bind(&now)
-        .execute(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    set_default_claude_account_inner(db, &target).await?;
+    account_balance::record_swap(db, &BALANCE).await?;
 
     // Tell the UI: the account list / badge should refresh and a toast can fire.
     let _ = app.emit(
         "claude_default_changed",
         serde_json::json!({
-            "account_id": recommended_id,
+            "account_id": target,
             "previous_id": rec.current_default_id,
-            "metric": rec.metric,
+            "metric": "plan",
             "automatic": true,
         }),
     );
     Ok(())
+}
+
+/// Re-evaluate both engines' balance every minute: windows reset and cooldowns
+/// end without any usage update to trigger it.
+pub fn start_balance_ticker(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(account_balance::TICK).await;
+            request_balance_eval(&app);
+            crate::commands::codex_accounts::request_codex_balance_eval(&app);
+        }
+    });
 }
 
 /// Debounced entry point: call on every plan-usage update. The first call in a

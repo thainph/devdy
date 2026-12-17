@@ -410,6 +410,7 @@ pub fn run() {
             commands::secret_vault::spawn_auto_lock(app.handle().clone());
             app.manage(BalanceGuard::default());
             app.manage(CodexBalanceGuard::default());
+            commands::claude_accounts::start_balance_ticker(app.handle().clone());
             app.manage(new_registry());
             app.manage(approvals);
             app.manage(broker_runs);

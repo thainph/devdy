@@ -256,10 +256,19 @@
     },
     "balance": {
       "title": "Tự cân bằng mặc định",
-      "hint": "Tự động trỏ tài khoản mặc định sang tài khoản đang dùng ít hơn để san đều mức sử dụng. Run mới (không gán cứng cho dự án) sẽ theo mặc định này; run đang chạy/tiếp tục vẫn giữ tài khoản cũ.",
+      "hint": "Tự động trỏ mặc định sang tài khoản dư hạn mức nhất trước giờ reset, tính cả giới hạn 5h lẫn tuần. Mọi run theo mặc định này ở lần chạy hoặc tiếp tục kế tiếp; lượt đang chạy vẫn giữ tài khoản cũ.",
       "cooldown": "Số phút tối thiểu giữa 2 lần đổi",
-      "threshold": "Ngưỡng đổi (% chênh lệch)",
-      "suggest": "Gợi ý: nên chuyển mặc định sang {account} để cân bằng mức dùng."
+      "threshold": "Ngưỡng đổi (chênh lệch điểm, 10 = 0,10)",
+      "suggest": "Gợi ý: nên chuyển mặc định sang {account} để cân bằng mức dùng.",
+      "scoreHint": "Điểm = tỉ lệ hạn mức còn lại ÷ tỉ lệ thời gian còn lại tới lúc reset, lấy giới hạn chặt hơn giữa 5h và tuần. Trên 1: đang dư; dưới 1: đang dùng quá nhanh.",
+      "score": "Điểm {score}",
+      "fiveHour": "5h",
+      "week": "Tuần",
+      "window": "{name} {surplus} (đã dùng {percent}%)",
+      "windowReset": "{name} {surplus} (đã dùng {percent}%, reset sau {time})",
+      "full": "{name}: đã hết hạn mức",
+      "noData": "Chưa có số liệu sử dụng",
+      "unavailable": "Chưa dùng được"
     }
   },
   "codex": {
@@ -271,9 +280,9 @@
     "addAccount": "Thêm tài khoản",
     "balance": {
       "title": "Tự cân bằng mặc định",
-      "hint": "Tự động chuyển mặc định sang tài khoản dùng ít nhất khi tài khoản hiện tại gần đầy. Run mới theo mặc định; run đang chạy/tiếp tục giữ tài khoản cũ.",
+      "hint": "Tự động trỏ mặc định sang tài khoản dư hạn mức nhất trước giờ reset, tính cả giới hạn 5h lẫn tuần. Run mới theo mặc định này; run đang chạy hoặc tiếp tục vẫn giữ tài khoản cũ.",
       "cooldown": "Số phút tối thiểu giữa 2 lần đổi",
-      "threshold": "Ngưỡng đổi (% chênh lệch)",
+      "threshold": "Ngưỡng đổi (chênh lệch điểm, 10 = 0,10)",
       "suggest": "Gợi ý: nên chuyển mặc định sang {account} để cân bằng mức dùng."
     },
     "login": "Đăng nhập",

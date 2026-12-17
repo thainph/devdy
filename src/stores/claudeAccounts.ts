@@ -36,20 +36,33 @@ export interface AccountBudget {
   rolled_over: boolean
 }
 
+/** One plan window as the balancer sees it. */
+export interface WindowSurplus {
+  percent: number
+  /** null: not started yet (full). */
+  reset: string | null
+  /** Share of quota left over share of time left; 1 = on pace. */
+  surplus: number
+  exhausted: boolean
+}
+
 export interface AccountLoad {
   id: string
   label: string
-  load_percent: number
-  source: string
+  /** The tighter window's surplus; the highest score should be default. */
+  score: number
+  five_hour: WindowSurplus | null
+  week: WindowSurplus | null
+  captured_at: string | null
   eligible: boolean
 }
 
 export interface BalanceRecommendation {
   enabled: boolean
-  metric: 'plan' | 'ledger'
   current_default_id: string | null
   recommended_id: string | null
   should_swap: boolean
+  urgent: boolean
   threshold_pct: number
   min_swap_minutes: number
   last_swap_at: string | null
@@ -82,7 +95,7 @@ export const useClaudeAccountsStore = defineStore('claudeAccounts', () => {
     }
   }
 
-  // Read-only balance verdict (lightest account + whether a swap is suggested).
+  // Read-only balance verdict (best account + whether a swap is suggested).
   async function fetchBalance() {
     try {
       balance.value = await invoke<BalanceRecommendation>('get_claude_balance')
