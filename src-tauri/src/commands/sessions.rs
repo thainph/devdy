@@ -151,6 +151,12 @@ pub(crate) fn emit_log_line(state: &mut ParseState, out: &mut Vec<u8>, v: &Value
     }
 }
 
+/// Top-level transcript fields the run viewer reads, kept next to `type` and
+/// `message`: when it was written, who wrote it (`origin.kind`: a background
+/// task's notification is a `user` record too) and whether it is a compaction
+/// summary. The rest (`toolUseResult`, ids, …) would nearly double the log.
+const KEPT_FIELDS: [&str; 3] = ["timestamp", "origin", "isCompactSummary"];
+
 /// Claude line converter: transcript `user` / `assistant` entries already carry
 /// the `{ type, message }` shape, so this mostly filters.
 fn convert_claude_line(st: &mut ParseState, v: &Value, project_path: &str, out: &mut Vec<u8>) {
@@ -211,7 +217,13 @@ fn convert_claude_line(st: &mut ParseState, v: &Value, project_path: &str, out: 
                     st.usage.cache_read += g("cache_read_input_tokens");
                 }
             }
-            emit_log_line(st, out, &serde_json::json!({ "type": t, "message": msg }));
+            let mut line = serde_json::json!({ "type": t, "message": msg });
+            for key in KEPT_FIELDS {
+                if let Some(x) = v.get(key).filter(|x| !x.is_null()) {
+                    line[key] = x.clone();
+                }
+            }
+            emit_log_line(st, out, &line);
         }
         _ => {}
     }
@@ -1403,6 +1415,30 @@ mod tests {
             "{\"type\":\"user\",\"cwd\":\"/other\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n";
         let f = temp_file("cwd", content);
         assert!(parse_transcript(&f, "/proj").is_none());
+        let _ = fs::remove_file(&f);
+    }
+
+    #[test]
+    fn mirrored_lines_keep_only_the_fields_the_viewer_reads() {
+        let content = concat!(
+            r#"{"type":"user","cwd":"/proj","uuid":"u","timestamp":"2026-12-17T06:25:13.149Z","origin":{"kind":"task-notification"},"toolUseResult":{"x":1},"message":{"role":"user","content":"n"}}"#,
+            "\n",
+            r#"{"type":"user","cwd":"/proj","isCompactSummary":true,"origin":null,"message":{"role":"user","content":"s"}}"#,
+            "\n",
+            r#"{"type":"assistant","requestId":"r","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]}}"#,
+            "\n",
+        );
+        let f = temp_file("kept", content);
+        let p = parse_transcript(&f, "/proj").unwrap();
+        let lines: Vec<Value> = p.log.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(
+            lines,
+            [
+                serde_json::json!({"type":"user","timestamp":"2026-12-17T06:25:13.149Z","origin":{"kind":"task-notification"},"message":{"role":"user","content":"n"}}),
+                serde_json::json!({"type":"user","isCompactSummary":true,"message":{"role":"user","content":"s"}}),
+                serde_json::json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"ok"}]}}),
+            ]
+        );
         let _ = fs::remove_file(&f);
     }
 

@@ -93,10 +93,24 @@ fn strip_ide(text: &str) -> String {
     out.trim().to_string()
 }
 
+/// The CLI's "background task finished" wake-up (`isTaskNotification`): by its
+/// `origin`, else (logs mirrored without it) by its text.
+pub(crate) fn is_task_notification(origin_kind: Option<&str>, text: &str) -> bool {
+    const CLOSE: &str = "</task-notification>";
+    if let Some(kind) = origin_kind {
+        return kind == "task-notification";
+    }
+    text.strip_prefix("<task-notification>").is_some_and(|r| r.trim_start().starts_with("<task-id>"))
+        && (text.ends_with(CLOSE) || !text.contains(CLOSE))
+}
+
 /// A message the harness injected rather than the user typed
 /// (`classifyInjected`).
 fn injected(v: &Value, text: &str) -> bool {
     if text.starts_with(SESSION_NUDGE_PREFIX) {
+        return true;
+    }
+    if is_task_notification(v.pointer("/origin/kind").and_then(Value::as_str), text) {
         return true;
     }
     let flag = |k: &str| v.get(k).and_then(Value::as_bool) == Some(true);
@@ -378,6 +392,13 @@ mod tests {
         assert_eq!(p(json!({"type":"user","isMeta":true,"message":{"content":"Base directory for this skill: /x"}})), None);
         assert_eq!(p(json!({"type":"user","isSynthetic":true,"message":{"content":[{"type":"text","text":"loaded"}]}})), None);
         assert_eq!(text("[session] worker finished"), None);
+        let note = "<task-notification>\n<task-id>b1</task-id>\n<summary>Done</summary>\n</task-notification>";
+        assert_eq!(text(note), None);
+        assert_eq!(p(json!({"type":"user","origin":{"kind":"task-notification"},"message":{"content":"any"}})), None);
+        // Quoted by the user, or typed by them as far as the CLI knows.
+        assert!(text(&format!("why this?\n{note}")).is_some());
+        assert!(text(&format!("{note}\nwhy this?")).is_some());
+        assert!(p(json!({"type":"user","origin":{"kind":"human"},"message":{"content":note}})).is_some());
         assert_eq!(text("<command-name>/compact</command-name><command-message>compact</command-message><command-args></command-args>"), None);
         assert_eq!(text("<local-command-stdout>done</local-command-stdout>"), None);
         assert_eq!(text("<local-command-caveat>Caveat: ignore</local-command-caveat>"), None);
