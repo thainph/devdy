@@ -160,6 +160,10 @@ pub struct HandlerCtx {
     /// Re-pushes the PR inbox after every fetch; dropped with the context
     /// ([`crate::remote::pr::start_live_pr_inbox`]).
     pub live_pr: std::sync::OnceLock<crate::remote::pr::LivePrInbox>,
+    /// Re-pushes the My PRs list after every fetch; lazily started on the
+    /// first `my_prs_list` / `my_prs_refresh` call, dropped with the context
+    /// ([`crate::remote::pr::LiveMyPrs`]).
+    pub live_my_prs: std::sync::OnceLock<crate::remote::pr::LiveMyPrs>,
     /// Re-pushes the worker lists of the conductors this Controller listed;
     /// started on the first list, dropped with the context
     /// ([`crate::remote::conductor_workers::LiveConductorWorkers`]).

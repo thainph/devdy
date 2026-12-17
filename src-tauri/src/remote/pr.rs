@@ -233,6 +233,8 @@ type PrResult = Result<Option<String>, Failure>;
 /// ack when done.
 pub async fn handle(ctx: &Arc<HandlerCtx>, cmd: &CmdPayload) {
     match cmd.action.as_str() {
+        "my_prs_list" => finish(ctx, cmd, list_my_prs(ctx, false).await).await,
+        "my_prs_refresh" => finish(ctx, cmd, list_my_prs(ctx, true).await).await,
         "pr_inbox_list" => finish(ctx, cmd, list(ctx, false).await).await,
         "pr_inbox_refresh" => finish(ctx, cmd, list(ctx, true).await).await,
         "pr_inbox_set_poll" => finish(ctx, cmd, set_poll(ctx, cmd).await).await,
@@ -546,6 +548,129 @@ async fn review_again(ctx: &HandlerCtx, cmd: &CmdPayload) -> PrResult {
     Ok(Some(run_id))
 }
 
+// ---- My PRs ------------------------------------------------------------------
+
+/// Soft-target for the serialized `my_prs` items list. This is a best-effort
+/// size hint, NOT a hard limit — the relay's hard limit is 32 MiB. If stripping
+/// all threads still leaves the payload above this target, the function returns
+/// all items unchanged (no panic, no PR loss).
+const MY_PRS_PAYLOAD_WARN_BYTES: usize = 512 * 1024;
+
+/// Strip threads from the oldest items until the items JSON is at or below the
+/// soft target, then return whatever we have. Items are newest-first (sorted by
+/// `updated_at` desc) so we strip from the end (oldest first).
+///
+/// This is a best-effort trim: if even with all threads cleared the payload
+/// still exceeds `MY_PRS_PAYLOAD_WARN_BYTES`, all items are returned as-is
+/// (no panic; the relay's real 32 MiB hard limit is what prevents disconnects).
+fn cap_my_prs_items(mut items: Vec<crate::my_prs::MyPrItem>) -> Vec<crate::my_prs::MyPrItem> {
+    if serde_json::to_vec(&items).map(|v| v.len()).unwrap_or(0) <= MY_PRS_PAYLOAD_WARN_BYTES {
+        return items;
+    }
+    for i in (0..items.len()).rev() {
+        items[i].threads.clear();
+        if serde_json::to_vec(&items).map(|v| v.len()).unwrap_or(0) <= MY_PRS_PAYLOAD_WARN_BYTES {
+            return items;
+        }
+    }
+    // All threads cleared but still over soft target — return as-is.
+    // The relay's hard limit (32 MiB) is what actually prevents disconnects.
+    items
+}
+
+/// The `my_prs` frame for the web. Provider error messages are stripped; only
+/// account labels are sent.
+pub fn my_prs_payload(
+    cached: Option<crate::my_prs::CachedMyPrs>,
+    refreshing: bool,
+    error: Option<String>,
+) -> StreamPayload {
+    let (items, failed_accounts, fetched_at) = match cached {
+        Some(c) => (
+            cap_my_prs_items(c.items),
+            c.errors.iter().map(|e| e.account_label.clone()).collect(),
+            Some(c.fetched_at),
+        ),
+        None => (Vec::new(), Vec::new(), None),
+    };
+    StreamPayload::MyPrs { items, fetched_at, refreshing, failed_accounts, error }
+}
+
+async fn send_my_prs(ctx: &HandlerCtx, refreshing: bool, error: Option<&str>) {
+    let payload = my_prs_payload(
+        crate::my_prs::cached(),
+        refreshing,
+        error.map(str::to_string),
+    );
+    send_payload(ctx, payload).await;
+}
+
+/// The my-prs-update listener of one session and the task that turns it into
+/// pushes. Dropped with the session's [`HandlerCtx`].
+pub struct LiveMyPrs {
+    app: AppHandle,
+    listener: tauri::EventId,
+    task: tokio::task::AbortHandle,
+}
+
+impl Drop for LiveMyPrs {
+    fn drop(&mut self) {
+        self.app.unlisten(self.listener);
+        self.task.abort();
+    }
+}
+
+/// Build the listener that re-pushes My PRs after every fetch.
+fn make_live_my_prs(ctx: &Arc<HandlerCtx>) -> LiveMyPrs {
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(1);
+    let listener = ctx.app.listen_any(crate::my_prs::UPDATED_EVENT, move |_| {
+        let _ = tx.try_send(());
+    });
+    let weak = Arc::downgrade(ctx);
+    let task = tokio::spawn(async move {
+        while rx.recv().await.is_some() {
+            tokio::time::sleep(LIVE_DEBOUNCE).await;
+            while rx.try_recv().is_ok() {}
+            let Some(ctx) = weak.upgrade() else { break };
+            send_my_prs(&ctx, false, None).await;
+        }
+    });
+    LiveMyPrs { app: ctx.app.clone(), listener, task: task.abort_handle() }
+}
+
+/// Start the live-push listener the first time `my_prs_list` or
+/// `my_prs_refresh` is dispatched. No-op on every subsequent call (OnceLock).
+/// Never called at session open: a client that never asks for My PRs never
+/// receives `my_prs` frames.
+fn ensure_live_my_prs(ctx: &Arc<HandlerCtx>) {
+    ctx.live_my_prs.get_or_init(|| make_live_my_prs(ctx));
+}
+
+/// Send the cached My PRs list at once; fetch behind it when asked to or when
+/// it is missing / stale (the fetch result is pushed live after `ensure_live_my_prs`).
+async fn list_my_prs(ctx: &Arc<HandlerCtx>, force: bool) -> PrResult {
+    // Activate the live listener exactly once per session, only when this
+    // action is first dispatched — old clients that never send my_prs_list
+    // receive no my_prs frames and no decode errors.
+    ensure_live_my_prs(ctx);
+    let refresh = needs_refresh(force, crate::my_prs::cache_age());
+    if refresh {
+        let app = ctx.app.clone();
+        let db = ctx.db.clone();
+        let weak = Arc::downgrade(ctx);
+        tokio::spawn(async move {
+            if let Err(e) = crate::my_prs::refresh(&app, &db, false).await {
+                tracing::debug!(event = "remote_my_prs_refresh_failed", error = %e);
+                if let Some(ctx) = weak.upgrade() {
+                    send_my_prs(&ctx, false, Some("refresh_failed")).await;
+                }
+            }
+        });
+    }
+    send_my_prs(ctx, refresh || crate::my_prs::is_refreshing(), None).await;
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -727,5 +852,140 @@ mod tests {
         assert!(Claim::take("acme/web#8").is_ok(), "another PR is independent");
         drop(first);
         assert!(Claim::take("acme/web#7").is_ok(), "released on drop");
+    }
+
+    // ---- My PRs ----
+
+    fn my_pr_item() -> crate::my_prs::MyPrItem {
+        crate::my_prs::MyPrItem {
+            key: "acme/web#1".into(),
+            owner: "Acme".into(),
+            repo: "web".into(),
+            number: 1,
+            title: "Fix bug".into(),
+            html_url: "https://github.com/Acme/web/pull/1".into(),
+            draft: false,
+            created_at: Some("2026-11-01T00:00:00Z".into()),
+            updated_at: "2026-11-16T00:00:00Z".into(),
+            account_label: "work".into(),
+            project_name: None,
+            group: crate::my_prs::MyPrGroup::Waiting,
+            review_decision: None,
+            ci_state: None,
+            conflict: false,
+            reviewers: Vec::new(),
+            threads: Vec::new(),
+            unresolved_count: 0,
+            bot_comment_count: 0,
+            last_activity: None,
+        }
+    }
+
+    #[test]
+    fn my_prs_payload_empty_before_first_fetch() {
+        let v = serde_json::to_value(my_prs_payload(None, true, None)).unwrap();
+        assert_eq!(v["kind"], "my_prs");
+        assert_eq!(v["items"], json!([]));
+        assert_eq!(v["refreshing"], true);
+        // Absent fields omitted.
+        assert!(v.get("fetched_at").is_none());
+        assert!(v.get("failed_accounts").is_none());
+        assert!(v.get("error").is_none());
+    }
+
+    #[test]
+    fn my_prs_payload_full_shape() {
+        let cached = crate::my_prs::CachedMyPrs {
+            items: vec![my_pr_item()],
+            errors: vec![crate::my_prs::MyPrsError {
+                account_label: "personal".into(),
+                message: "401 Bad credentials — secret token here".into(),
+            }],
+            fetched_at: "2026-11-16T01:00:00Z".into(),
+        };
+        let v = serde_json::to_value(my_prs_payload(Some(cached), false, Some("refresh_failed".into()))).unwrap();
+        assert_eq!(v["kind"], "my_prs");
+        assert_eq!(v["items"][0]["key"], "acme/web#1");
+        assert_eq!(v["items"][0]["number"], 1);
+        assert_eq!(v["items"][0]["account_label"], "work");
+        assert_eq!(v["fetched_at"], "2026-11-16T01:00:00Z");
+        assert_eq!(v["failed_accounts"], json!(["personal"]));
+        assert_eq!(v["error"], "refresh_failed");
+        assert!(!v["refreshing"].as_bool().unwrap_or(true));
+        // Provider error text must never leave the Host.
+        assert!(!v.to_string().contains("Bad credentials"), "provider error text must not leak");
+        assert!(!v.to_string().contains("secret token"), "secret text must not leak");
+    }
+
+    #[test]
+    fn my_prs_payload_caps_at_size_limit() {
+        use crate::my_prs::{MyPrThread, MAX_BODY_CHARS};
+        let body = "x".repeat(MAX_BODY_CHARS);
+        // Build an item with many threads so it is large.
+        let item_with_threads = {
+            let mut item = my_pr_item();
+            item.threads = (0..crate::my_prs::MAX_THREADS)
+                .map(|i| MyPrThread {
+                    author: format!("user{i}"),
+                    is_bot: false,
+                    path: None,
+                    line: None,
+                    body: body.clone(),
+                    created_at: "2026-11-01T00:00:00Z".into(),
+                    url: None,
+                })
+                .collect();
+            item
+        };
+        // Fill with many copies so the payload is definitely over the cap.
+        let count = (MY_PRS_PAYLOAD_WARN_BYTES / (MAX_BODY_CHARS * crate::my_prs::MAX_THREADS)) + 2;
+        let items: Vec<_> = (0..count).map(|_| item_with_threads.clone()).collect();
+        let capped = cap_my_prs_items(items);
+        let bytes = serde_json::to_vec(&capped).unwrap().len();
+        assert!(bytes <= MY_PRS_PAYLOAD_WARN_BYTES, "capped items must fit: {bytes} > {MY_PRS_PAYLOAD_WARN_BYTES}");
+        // Threads are stripped on overflow.
+        assert!(capped.iter().any(|i| i.threads.is_empty()), "some threads should be stripped");
+    }
+
+    /// Even after clearing every thread the payload may still exceed the soft
+    /// target (e.g. many PRs with long titles). The function must not panic and
+    /// must preserve every PR — cap is best-effort, not a hard constraint.
+    #[test]
+    fn cap_items_no_panic_when_still_over_target_after_stripping_all_threads() {
+        // 200 items, each with a 3 KB title and no threads.
+        // 200 × ~3 KB ≈ 600 KB, comfortably above MY_PRS_PAYLOAD_WARN_BYTES.
+        let big_title = "A".repeat(3_000);
+        let count = 200usize;
+        let items: Vec<_> = (0..count)
+            .map(|_| {
+                let mut item = my_pr_item();
+                item.title = big_title.clone();
+                item.threads = Vec::new();
+                item
+            })
+            .collect();
+        let raw_bytes = serde_json::to_vec(&items).unwrap().len();
+        assert!(
+            raw_bytes > MY_PRS_PAYLOAD_WARN_BYTES,
+            "pre-condition: items must already exceed the soft target ({raw_bytes} bytes)"
+        );
+        // cap_my_prs_items finds nothing to strip (no threads) but must still
+        // return all items without panicking.
+        let capped = cap_my_prs_items(items);
+        assert_eq!(capped.len(), count, "no PRs lost: soft-target cap never drops items");
+    }
+
+    #[test]
+    fn my_prs_actions_in_allow_list_and_pr_gated() {
+        use crate::remote::command::{is_allowed_action, is_pr_action, pr_action_permitted, is_read_only_action};
+        for a in ["my_prs_list", "my_prs_refresh"] {
+            assert!(is_allowed_action(a), "{a} must be allow-listed");
+            assert!(is_pr_action(a), "{a} must be a PR action");
+            assert!(!pr_action_permitted(a, false), "{a} needs the pr flag");
+            assert!(pr_action_permitted(a, true));
+        }
+        // my_prs_list is a read; my_prs_refresh is a command.
+        assert!(is_read_only_action("my_prs_list"), "my_prs_list only reads the cache");
+        assert!(!is_read_only_action("my_prs_refresh"), "my_prs_refresh triggers a fetch");
     }
 }
