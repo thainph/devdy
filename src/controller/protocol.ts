@@ -867,6 +867,20 @@ export interface PushConfigKind {
   device_events: PushEventsWire | null
 }
 
+// ══ region: my prs (W4) ═════════════════════════════════════════════════════
+
+import type { MyPrActivity, MyPrGroup, MyPrItem, MyPrReviewer, MyPrReviewState, MyPrThread } from '@/lib/myPrs'
+
+/** Pushed on `my_prs_list` / `my_prs_refresh` and after every fetch. */
+export interface MyPrsKind {
+  kind: 'my_prs'
+  items: MyPrItem[]
+  fetched_at: string | null
+  refreshing: boolean
+  failed_accounts: string[]
+  error: string | null
+}
+
 // ══ region: pr inbox (T4) ═══════════════════════════════════════════════════
 
 /** One PR waiting for the user's review (the desktop PR Inbox). `key`
@@ -1677,6 +1691,7 @@ export type StreamPayload =
   | McpTestResultKind
   | SettingsSnapshotKind
   | EnginesStatusKind
+  | MyPrsKind
 
 /**
  * Narrow a decoded stream payload. Returns `null` for anything with an
@@ -2147,6 +2162,19 @@ export function parseStreamPayload(json: unknown): StreamPayload | null {
               return typeof r.label === 'string' ? [{ label: r.label, usable: r.usable === true }] : []
             }),
             poll_minutes: typeof o.poll_minutes === 'number' ? o.poll_minutes : null,
+          }
+        : null
+    case 'my_prs':
+      return Array.isArray(o.items)
+        ? {
+            kind: 'my_prs',
+            items: (o.items as unknown[]).flatMap((i) => { const r = toMyPrItem(i); return r ? [r] : [] }),
+            fetched_at: typeof o.fetched_at === 'string' ? o.fetched_at : null,
+            refreshing: o.refreshing === true,
+            failed_accounts: Array.isArray(o.failed_accounts)
+              ? o.failed_accounts.filter((a): a is string => typeof a === 'string')
+              : [],
+            error: typeof o.error === 'string' ? o.error : null,
           }
         : null
     case 'conductor_workers':
@@ -2723,6 +2751,104 @@ export function toSlackThreadDetail(v: unknown): SlackThreadDetailInfo | null {
   }
 }
 
+function httpsUrl(v: unknown): string | null {
+  return typeof v === 'string' && v.startsWith('https://') ? v : null
+}
+
+const MY_PR_GROUP_VALUES: readonly MyPrGroup[] = ['action', 'ready', 'waiting', 'draft']
+const MY_PR_REVIEW_STATES: readonly MyPrReviewState[] = [
+  'approved', 'approved_stale', 'changes_requested', 'commented', 'pending',
+]
+const MY_PR_ACTIVITY_KINDS: readonly MyPrActivity['kind'][] = ['approved', 'changes_requested', 'commented']
+
+/** `v` when it is one of `known`, else `fallback` (a newer Host's value). */
+function oneOf<T extends string>(known: readonly T[], v: unknown, fallback: T): T {
+  return known.find((k) => k === v) ?? fallback
+}
+
+/** One authored PR; a row without its required fields is dropped. */
+function toMyPrItem(v: unknown): MyPrItem | null {
+  if (!v || typeof v !== 'object') return null
+  const o = v as Record<string, unknown>
+  if (
+    typeof o.key !== 'string' ||
+    typeof o.owner !== 'string' ||
+    typeof o.repo !== 'string' ||
+    typeof o.number !== 'number' ||
+    typeof o.title !== 'string' ||
+    typeof o.updated_at !== 'string'
+  ) return null
+  const htmlUrl = httpsUrl(o.html_url)
+  if (!htmlUrl) return null
+  const str = (x: unknown, fb = '') => (typeof x === 'string' ? x : fb)
+  const optStr = (x: unknown) => (typeof x === 'string' ? x : null)
+  const reviewers = Array.isArray(o.reviewers)
+    ? (o.reviewers as unknown[]).flatMap((r): MyPrReviewer[] => {
+        if (!r || typeof r !== 'object') return []
+        const rr = r as Record<string, unknown>
+        if (typeof rr.login !== 'string') return []
+        return [{
+          login: rr.login,
+          kind: rr.kind === 'team' ? 'team' as const : 'user' as const,
+          avatar_url: httpsUrl(rr.avatar_url),
+          is_bot: rr.is_bot === true,
+          state: oneOf(MY_PR_REVIEW_STATES, rr.state, 'pending'),
+          submitted_at: optStr(rr.submitted_at),
+        }]
+      })
+    : []
+  const threads = Array.isArray(o.threads)
+    ? (o.threads as unknown[]).flatMap((t): MyPrThread[] => {
+        if (!t || typeof t !== 'object') return []
+        const tt = t as Record<string, unknown>
+        if (typeof tt.author !== 'string' || typeof tt.body !== 'string' || typeof tt.created_at !== 'string') return []
+        return [{
+          author: tt.author,
+          is_bot: tt.is_bot === true,
+          path: optStr(tt.path),
+          line: typeof tt.line === 'number' ? tt.line : null,
+          body: tt.body,
+          created_at: tt.created_at,
+          url: httpsUrl(tt.url),
+        }]
+      })
+    : []
+  let last_activity: MyPrActivity | null = null
+  if (o.last_activity && typeof o.last_activity === 'object') {
+    const la = o.last_activity as Record<string, unknown>
+    if (typeof la.author === 'string' && typeof la.body === 'string' && typeof la.at === 'string') {
+      last_activity = {
+        author: la.author,
+        kind: oneOf(MY_PR_ACTIVITY_KINDS, la.kind, 'commented'),
+        body: la.body,
+        at: la.at,
+      }
+    }
+  }
+  return {
+    key: o.key,
+    owner: o.owner,
+    repo: o.repo,
+    number: o.number,
+    title: o.title,
+    html_url: htmlUrl,
+    draft: o.draft === true,
+    created_at: optStr(o.created_at),
+    updated_at: o.updated_at,
+    account_label: str(o.account_label),
+    project_name: optStr(o.project_name),
+    group: oneOf(MY_PR_GROUP_VALUES, o.group, 'waiting'),
+    review_decision: optStr(o.review_decision),
+    ci_state: optStr(o.ci_state),
+    conflict: o.conflict === true,
+    reviewers,
+    threads,
+    unresolved_count: typeof o.unresolved_count === 'number' ? o.unresolved_count : 0,
+    bot_comment_count: typeof o.bot_comment_count === 'number' ? o.bot_comment_count : 0,
+    last_activity,
+  }
+}
+
 /** One PR row with every optional field defaulted, or null when malformed. */
 function toPrInboxInfo(v: unknown): PrInboxInfo | null {
   if (!v || typeof v !== 'object') return null
@@ -2989,6 +3115,9 @@ export type PrAction =
   | 'pr_inbox_set_poll'
   | 'pr_prompt_get'
   | 'pr_prompt_set'
+  // My PRs (host feature `my_prs`).
+  | 'my_prs_list'
+  | 'my_prs_refresh'
 
 /** A conductor's workers (host feature `conductor_workers`). */
 export type ConductorAction = 'conductor_workers_list' | 'conductor_worker_cancel' | 'conductor_set_max_workers'
@@ -3398,6 +3527,9 @@ export const FEATURE_PUSH = 'push'
 /** Advertise Focus: the working hours & reminders settings (`focus_settings_*`). */
 export const FEATURE_FOCUS = 'focus'
 
+/** Advertise the user's own open PRs (`my_prs_*`). */
+export const FEATURE_MY_PRS = 'my_prs'
+
 /** Advertise the PR inbox and starting reviews (`pr_*`). */
 export const FEATURE_PR = 'pr'
 
@@ -3595,6 +3727,7 @@ export type HostFeature =
   | 'settings_mirror'
   | 'engines_status'
   | 'codex_accounts'
+  | 'my_prs'
 
 function asAccountInfo(a: unknown): SettingsAccountInfo | null {
   if (!a || typeof a !== 'object') return null
@@ -4207,6 +4340,19 @@ export type InboxPromptChoice = { savedPromptId: string } | { text: string }
 
 function promptChoiceFields(choice: InboxPromptChoice): Pick<CmdPayload, 'saved_prompt_id' | 'text'> {
   return 'savedPromptId' in choice ? { saved_prompt_id: choice.savedPromptId } : { text: choice.text }
+}
+
+// ══ region: my prs commands (W4) ════════════════════════════════════════════
+// My PRs commands ({@link FEATURE_MY_PRS}).
+
+/** `my_prs_list` — the Host's cached list; re-fetched behind when stale. */
+export function myPrsListCmd(): CmdPayload {
+  return { kind: 'cmd', action: 'my_prs_list' }
+}
+
+/** `my_prs_refresh` — fetch from GitHub now; a fresh `my_prs` frame follows. */
+export function myPrsRefreshCmd(): CmdPayload {
+  return { kind: 'cmd', action: 'my_prs_refresh' }
 }
 
 // ══ region: mentions commands (T4) ══════════════════════════════════════════

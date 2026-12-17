@@ -18,7 +18,7 @@ export type LazyLocaleFiles = Record<string, () => Promise<LocaleModule>>
 // Vite needs literal glob patterns, so the list is spelled out twice.
 registerMessages({
   en: import.meta.glob<LocaleModule>(
-    './locales/en/{controller,controllerC3C5,controllerFiles,controllerSession,focus,item,misc,permission,projects,run,settings,streamLog}.json',
+    './locales/en/{controller,controllerC3C5,controllerFiles,controllerSession,focus,item,misc,permission,prInbox,projects,run,settings,streamLog}.json',
     { eager: true },
   ),
 })
@@ -26,7 +26,7 @@ registerMessages({
 /** Vietnamese namespaces registered but not fetched yet. */
 const pendingVi: LazyLocaleFiles[] = [
   import.meta.glob<LocaleModule>(
-    './locales/vi/{controller,controllerC3C5,controllerFiles,controllerSession,focus,item,misc,permission,projects,run,settings,streamLog}.json',
+    './locales/vi/{controller,controllerC3C5,controllerFiles,controllerSession,focus,item,misc,permission,prInbox,projects,run,settings,streamLog}.json',
   ),
 ]
 let viChain: Promise<void> = Promise.resolve()

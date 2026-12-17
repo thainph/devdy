@@ -8,13 +8,17 @@
  * background check interval and the review prompts are the Host's settings:
  * shown when it has `inbox_settings`, left out of the modal otherwise.
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { PaneEmits, PaneProps } from '../panes'
 import { paneKeyOf } from '@/lib/remoteDesktop/surfaceHash'
 import { hostHas, listSavedPromptsCmd } from '@/controller/protocol'
 import { useControllerSession } from '@/controller/session'
 import { createPrInboxSource, usePersistedPrefs } from '../sources/inbox'
+import { countNew } from '@/lib/myPrs'
+import { myPrsPhase } from '@/lib/remoteMyPrs'
+import MyPrList from '@/components/prInbox/MyPrList.vue'
+import MyPrDisplaySections from '@/components/prInbox/MyPrDisplaySections.vue'
 import type { PrInboxItem } from '@/stores/prInbox'
 import { groupPrInbox, isGroupCollapsedByDefault, type PrGroup } from '@/lib/prInboxGrouping'
 import {
@@ -46,6 +50,7 @@ import PromptConfigEditor from '@/components/PromptConfigEditor.vue'
 import type { TodoPrefill } from '@/lib/focus'
 import { usePlatform } from '@/lib/platform'
 import { useInboxKeyboard } from '@/composables/useInboxKeyboard'
+import { useOnScreen } from '@/composables/useOnScreen'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
 import PrInboxCard from '@/components/prInbox/PrInboxCard.vue'
@@ -75,6 +80,60 @@ const platform = usePlatform()
 const session = useControllerSession()
 const source = createPrInboxSource(session.prStore)
 const prefs = usePersistedPrefs('devdy.remoteDesktop.prInbox', readPrPrefs)
+
+// "My PRs" (host feature `my_prs`): the second tab, as on the desktop.
+type InboxTab = 'asked' | 'mine'
+const hasMyPrs = computed(() => hostHas(session.hostFeatures.value, 'my_prs'))
+const myPrs = session.myPrStore
+const myPrefs = usePersistedPrefs('devdy.remoteDesktop.myPrs', (raw) => {
+  const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  return {
+    tab: (r.tab === 'mine' ? 'mine' : 'asked') as InboxTab,
+    showDrafts: r.showDrafts !== false,
+    showBots: r.showBots === true,
+  }
+})
+const tab = computed<InboxTab>(() => (hasMyPrs.value ? myPrefs.tab : 'asked'))
+const mySearch = ref('')
+const myExpandedKey = ref<string | null>(null)
+const myItems = computed(() => myPrs.state.items ?? [])
+const myNewCount = computed(() => countNew(myItems.value, myPrs.state.seen, myPrefs.showDrafts))
+const myPhase = computed(() => myPrsPhase(myPrs.state))
+/** Why the list is missing or old: the request, the Host's fetch, then single accounts. */
+const myFailures = computed(() => {
+  const { error, fetchError, failed_accounts: accounts } = myPrs.state
+  const out: { title: string; detail: string }[] = []
+  if (error) out.push({ title: t('prInbox.mine.loadingError', { error }), detail: '' })
+  else if (fetchError) {
+    out.push({ title: t(myPhase.value === 'failed' ? 'controller.data.loadFailed' : 'controller.prs.mine.fetchFailed'), detail: '' })
+  }
+  if (accounts.length) {
+    out.push({
+      title: t('prInbox.mine.accountsFailed', { count: accounts.length }, accounts.length),
+      detail: `${accounts.join(', ')} — ${t('prInbox.partialFailBody')}`,
+    })
+  }
+  return out
+})
+
+// The configured accounts decide, as on the desktop; an older Host does not
+// send them, so the PRs' own accounts count too.
+const myShowAccount = computed(() => showAccountChip.value || new Set(myItems.value.map(i => i.account_label)).size > 1)
+
+function toggleMyPr(key: string) {
+  myExpandedKey.value = myExpandedKey.value === key ? null : key
+}
+// Open details are seen: when opened, and for every response that arrives
+// meanwhile; one that arrives in a hidden browser tab counts once the user is back.
+const onScreen = useOnScreen()
+watch(
+  () => {
+    if (!onScreen.value) return null
+    const item = tab.value === 'mine' ? myItems.value.find(i => i.key === myExpandedKey.value) : undefined
+    return item ? `${item.key} ${item.last_activity?.at ?? ''}` : null
+  },
+  (open) => { if (open && myExpandedKey.value) myPrs.markItemSeen(myExpandedKey.value) },
+)
 
 const paneKey = computed(() => paneKeyOf(props.surface))
 
@@ -440,61 +499,234 @@ async function reviewAll(group: PrGroup) {
   <section class="@container/screen flex h-full min-h-0 flex-col" :data-pane-key="paneKey">
     <PageHeader
       :title="t('prInbox.title')"
-      :count="headerCount.count"
-      :count-title="headerCount.partial ? t('prInbox.visibleOfTotal', { visible: grouped.visibleCount, total: items.length }) : undefined"
+      :count="tab === 'asked' ? headerCount.count : null"
+      :count-title="tab === 'asked' && headerCount.partial ? t('prInbox.visibleOfTotal', { visible: grouped.visibleCount, total: items.length }) : undefined"
     >
       <template #actions>
-        <PageHeaderSearch
-          v-if="items.length > 0"
-          v-model="search"
-          :placeholder="t('prInbox.searchPlaceholder')"
-          :clear-label="t('prInbox.clearSearch')"
-        />
-        <Button
-          variant="outline"
-          size="icon"
-          :disabled="source.loading.value || bulk !== null"
-          :title="t('common.refresh')"
-          :aria-label="t('common.refresh')"
-          @click="source.refresh()"
-        >
-          <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': source.loading.value }" :stroke-width="1.75" />
-        </Button>
-        <InboxOptionsButton v-slot="{ close }" :active-count="activeFilterChips.length" @clear="clearFilters">
-          <PrInboxFiltersPanel
-            :options="filterOptions"
-            :model-value="prefs.filters"
-            :option-label="filterOptionLabel"
-            @update="setFilter"
+        <template v-if="tab === 'asked'">
+          <PageHeaderSearch
+            v-if="items.length > 0"
+            v-model="search"
+            :placeholder="t('prInbox.searchPlaceholder')"
+            :clear-label="t('prInbox.clearSearch')"
           />
-          <PrInboxDisplaySections
-            :group-by="prefs.groupBy"
-            :density="prefs.density"
-            :hide-reviewed-elsewhere="hasElsewhere ? prefs.hideReviewedElsewhere : null"
-            :hide-bots="prefs.hideBots"
-            :bot-login-count="prefs.botLogins.length"
-            :poll-minutes="hasSettings ? source.pollMinutes.value : undefined"
-            :show-prompts="hasSettings"
-            @set-group-by="(v) => (prefs.groupBy = v)"
-            @set-density="(v) => (prefs.density = v)"
-            @set-hide-reviewed-elsewhere="(v) => (prefs.hideReviewedElsewhere = v)"
-            @set-hide-bots="(v) => (prefs.hideBots = v)"
-            @manage-bots="manageBots(close)"
-            @set-poll="setPoll"
-            @edit-prompt="(k) => editPrompt(k, close)"
+          <Button
+            variant="outline"
+            size="icon"
+            :disabled="source.loading.value || bulk !== null"
+            :title="t('common.refresh')"
+            :aria-label="t('common.refresh')"
+            @click="source.refresh()"
+          >
+            <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': source.loading.value }" :stroke-width="1.75" />
+          </Button>
+          <InboxOptionsButton v-slot="{ close }" :active-count="activeFilterChips.length" @clear="clearFilters">
+            <PrInboxFiltersPanel
+              :options="filterOptions"
+              :model-value="prefs.filters"
+              :option-label="filterOptionLabel"
+              @update="setFilter"
+            />
+            <PrInboxDisplaySections
+              :group-by="prefs.groupBy"
+              :density="prefs.density"
+              :hide-reviewed-elsewhere="hasElsewhere ? prefs.hideReviewedElsewhere : null"
+              :hide-bots="prefs.hideBots"
+              :bot-login-count="prefs.botLogins.length"
+              :poll-minutes="hasSettings ? source.pollMinutes.value : undefined"
+              :show-prompts="hasSettings"
+              @set-group-by="(v) => (prefs.groupBy = v)"
+              @set-density="(v) => (prefs.density = v)"
+              @set-hide-reviewed-elsewhere="(v) => (prefs.hideReviewedElsewhere = v)"
+              @set-hide-bots="(v) => (prefs.hideBots = v)"
+              @manage-bots="manageBots(close)"
+              @set-poll="setPoll"
+              @edit-prompt="(k) => editPrompt(k, close)"
+            />
+          </InboxOptionsButton>
+        </template>
+        <template v-else>
+          <PageHeaderSearch
+            v-if="myItems.length > 0"
+            v-model="mySearch"
+            :placeholder="t('prInbox.mine.searchPlaceholder')"
+            :clear-label="t('prInbox.clearSearch')"
           />
-        </InboxOptionsButton>
+          <Button
+            variant="outline"
+            size="icon"
+            :disabled="myPrs.state.refreshing"
+            :title="t('common.refresh')"
+            :aria-label="t('common.refresh')"
+            @click="myPrs.refresh()"
+          >
+            <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': myPrs.state.refreshing }" :stroke-width="1.75" />
+          </Button>
+          <InboxOptionsButton :active-count="0">
+            <MyPrDisplaySections
+              :density="prefs.density"
+              :show-drafts="myPrefs.showDrafts"
+              :show-bots="myPrefs.showBots"
+              @set-density="(v) => (prefs.density = v)"
+              @set-show-drafts="(v) => (myPrefs.showDrafts = v)"
+              @set-show-bots="(v) => (myPrefs.showBots = v)"
+            />
+          </InboxOptionsButton>
+        </template>
       </template>
     </PageHeader>
 
+    <!-- Tab bar -->
+    <div v-if="hasMyPrs" class="flex gap-5 border-b border-border px-3 @[40rem]/screen:px-6" role="tablist">
+      <button
+        type="button"
+        role="tab"
+        :aria-selected="tab === 'asked'"
+        class="flex items-center gap-1.5 border-b-2 py-2 text-sm font-medium transition-colors"
+        :class="tab === 'asked'
+          ? 'border-primary text-foreground'
+          : 'border-transparent text-muted-foreground hover:text-foreground'"
+        @click="myPrefs.tab = 'asked'"
+      >
+        {{ t('prInbox.mine.reviewTabLabel') }}
+        <span
+          v-if="items.length > 0"
+          class="flex h-4 min-w-4 items-center justify-center rounded-full bg-muted px-1.5 text-2xs font-medium text-muted-foreground tabular-nums"
+        >
+          {{ items.length }}
+        </span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        :aria-selected="tab === 'mine'"
+        class="flex items-center gap-1.5 border-b-2 py-2 text-sm font-medium transition-colors"
+        :class="tab === 'mine'
+          ? 'border-primary text-foreground'
+          : 'border-transparent text-muted-foreground hover:text-foreground'"
+        @click="myPrefs.tab = 'mine'"
+      >
+        {{ t('prInbox.mine.tabLabel') }}
+        <span
+          v-if="myItems.length > 0"
+          class="flex h-4 min-w-4 items-center justify-center rounded-full bg-muted px-1.5 text-2xs font-medium text-muted-foreground tabular-nums"
+        >
+          {{ myItems.length }}
+        </span>
+        <!-- New response dot -->
+        <span
+          v-if="myNewCount > 0"
+          class="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"
+          role="img"
+          :aria-label="t('prInbox.mine.newDot')"
+        />
+      </button>
+    </div>
+
     <ListFilterSummary
+      v-if="tab === 'asked'"
       :parts="activeFilterChips.map(c => `${c.title}: ${c.label}`)"
       class="!px-0 mx-3 pt-2 @[40rem]/screen:mx-6"
       @clear="clearFilters"
     />
 
+    <!-- MY PRs tab content -->
+    <!-- The padding is on the inner box: on the scroller it would keep the
+         sticky group headers off the top edge, over the rows. -->
+    <div v-if="tab === 'mine'" class="flex-1 overflow-auto">
+      <div class="flex min-h-full flex-col p-3 @[40rem]/screen:p-6">
+
+        <!-- Failures sit above the list: what is already known stays usable. -->
+        <template v-if="myPhase === 'list'">
+          <Banner v-for="f in myFailures" :key="f.title" tone="warning" class="mb-4">
+            <p class="font-medium text-warning">{{ f.title }}</p>
+            <p v-if="f.detail" class="mt-0.5 text-muted-foreground">{{ f.detail }}</p>
+            <template #actions>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                :disabled="myPrs.state.refreshing"
+                :title="t('common.refresh')"
+                :aria-label="t('common.refresh')"
+                @click="myPrs.refresh()"
+              >
+                <RefreshCw class="h-3 w-3" :class="{ 'animate-spin': myPrs.state.refreshing }" :stroke-width="2" />
+              </Button>
+            </template>
+          </Banner>
+        </template>
+
+        <!-- Loading skeleton -->
+        <div v-if="myPhase === 'loading'" class="flex flex-col gap-3">
+          <div
+            v-for="(w, i) in [72, 54, 80, 60, 66]" :key="i"
+            class="animate-fade-rise flex items-center gap-4 rounded-lg border border-border/60 bg-card p-4"
+            :style="{ animationDelay: `${i * 70}ms` }"
+          >
+            <Skeleton class="h-7 w-7 shrink-0 rounded-full" />
+            <div class="min-w-0 flex-1 space-y-2.5">
+              <Skeleton class="h-3.5 rounded" :style="{ width: `${w}%` }" />
+              <div class="flex items-center gap-2">
+                <Skeleton class="h-2.5 w-28 rounded" />
+                <Skeleton class="h-2.5 w-16 rounded" />
+              </div>
+            </div>
+            <Skeleton class="h-6 w-6 shrink-0 rounded-md" />
+          </div>
+        </div>
+
+        <!-- Nothing to show because loading failed -->
+        <Banner v-else-if="myPhase === 'failed'" tone="destructive">
+          <template v-for="f in myFailures" :key="f.title">
+            <p class="font-medium">{{ f.title }}</p>
+            <p v-if="f.detail" class="mt-0.5">{{ f.detail }}</p>
+          </template>
+          <template #actions>
+            <Button variant="outline" size="xs" @click="myPrs.refresh()">
+              <RefreshCw class="h-3 w-3" :stroke-width="2" />
+              {{ t('common.refresh') }}
+            </Button>
+          </template>
+        </Banner>
+
+        <!-- Empty state -->
+        <div
+          v-else-if="myPhase === 'empty'"
+          class="flex flex-col flex-1 items-center justify-center min-h-80 text-center"
+        >
+          <div class="flex h-12 w-12 items-center justify-center rounded-xl bg-muted mb-4">
+            <GitPullRequest class="h-6 w-6 text-muted-foreground" :stroke-width="1.5" />
+          </div>
+          <p class="text-sm font-medium">{{ t('prInbox.mine.emptyTitle') }}</p>
+          <p class="text-xs text-muted-foreground mt-1 max-w-64">{{ t('prInbox.mine.emptyBody') }}</p>
+          <Button class="mt-4" @click="myPrs.refresh()">
+            <RefreshCw class="h-3.5 w-3.5" :stroke-width="2" />
+            {{ t('common.refresh') }}
+          </Button>
+        </div>
+
+        <!-- PR list -->
+        <MyPrList
+          v-else
+          :items="myItems"
+          :seen="myPrs.state.seen"
+          :now="now"
+          :query="mySearch"
+          :density="prefs.density"
+          :show-drafts="myPrefs.showDrafts"
+          :show-bots="myPrefs.showBots"
+          :show-account="myShowAccount"
+          :expanded-key="myExpandedKey"
+          @toggle="toggleMyPr"
+          @open="(url) => platform.openExternal(url)"
+          @show-drafts="myPrefs.showDrafts = true"
+        />
+      </div>
+    </div>
+
     <!-- Focusable so the list takes j / k / Enter / o / c (useInboxKeyboard) -->
     <div
+      v-if="tab === 'asked'"
       ref="scrollEl"
       class="flex-1 overflow-auto p-3 outline-none @[40rem]/screen:p-6"
       tabindex="0"

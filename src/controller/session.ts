@@ -51,6 +51,7 @@ import { useControllerErrors } from './focusErrors'
 import type { LoginGrant } from './login'
 import { createMentionsStore } from './mentionsStore'
 import { createOutbox, type OutboxEntry } from './outbox'
+import { createMyPrStore } from './myPrStore'
 import { createPrStore } from './prStore'
 import {
   hostHas,
@@ -146,6 +147,7 @@ export interface ControllerSession {
   dataStore: ReturnType<typeof createDataStore>
   pushStore: ReturnType<typeof createPushStore>
   prStore: ReturnType<typeof createPrStore>
+  myPrStore: ReturnType<typeof createMyPrStore>
   conductorStore: ReturnType<typeof createConductorStore>
   fileStore: ReturnType<typeof createFileStore>
   mentionsStore: ReturnType<typeof createMentionsStore>
@@ -267,6 +269,8 @@ export function createControllerSession(): ControllerSession {
   const push = createPushStore(send)
   // PR tab (host feature `pr`): the desktop PR Inbox and its review actions.
   const prs = createPrStore(send, describePrError)
+  // My PRs tab (host feature `my_prs`): the user's own open PRs.
+  const myPrs = createMyPrStore(send, errors.describe)
   // A conductor's workers (host feature `conductor_workers`).
   const conductors = createConductorStore(send)
   // B3: the session's file viewer / changed files.
@@ -315,6 +319,7 @@ export function createControllerSession(): ControllerSession {
     store.reset()
     data.reset()
     prs.reset()
+    myPrs.reset()
     conductors.reset()
     files.reset()
     mentions.reset()
@@ -327,6 +332,7 @@ export function createControllerSession(): ControllerSession {
     data.apply(p)
     push.apply(p)
     prs.apply(p)
+    myPrs.apply(p)
     conductors.apply(p)
     // Workers are not in the run list: their status comes with their conductor's.
     if (p.kind === 'conductor_workers') {
@@ -408,6 +414,7 @@ export function createControllerSession(): ControllerSession {
   function loadBadges(): void {
     if (has('data')) data.loadTodos()
     if (has('pr')) prs.load()
+    if (has('my_prs')) myPrs.load()
     if (has('mentions')) mentions.load()
   }
 
@@ -627,6 +634,8 @@ export function createControllerSession(): ControllerSession {
     if (ready()) syncInbox()
   }
   document.addEventListener('visibilitychange', onVisibility)
+  const onStorage = (e: StorageEvent): void => myPrs.onSeenStored(e.key, e.newValue)
+  window.addEventListener('storage', onStorage)
 
   // A tapped notification (service worker → open window): the Inbox, a todo or a run.
   function onWorkerMessage(e: MessageEvent): void {
@@ -654,6 +663,7 @@ export function createControllerSession(): ControllerSession {
     dataStore: data,
     pushStore: push,
     prStore: prs,
+    myPrStore: myPrs,
     conductorStore: conductors,
     fileStore: files,
     mentionsStore: mentions,
@@ -791,6 +801,7 @@ export function createControllerSession(): ControllerSession {
     // Never show a transcript cached from another Host: check the cache's Host
     // before the first history request goes out.
     const fp = link.value.host_fingerprint
+    myPrs.bindHost(fp)
     void store
       .bindCacheHost(fp)
       .catch(() => {})
@@ -825,6 +836,7 @@ export function createControllerSession(): ControllerSession {
   function close(): void {
     conn.value?.close()
     document.removeEventListener('visibilitychange', onVisibility)
+    window.removeEventListener('storage', onStorage)
     navigator.serviceWorker?.removeEventListener('message', onWorkerMessage)
   }
 

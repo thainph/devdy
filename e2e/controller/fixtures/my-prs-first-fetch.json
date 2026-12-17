@@ -1,0 +1,53 @@
+{
+  "otp": "123456",
+  "hostFeatures": [
+    "data",
+    "inbox",
+    "pr",
+    "my_prs",
+    "mentions",
+    "run_actions",
+    "seen",
+    "radar"
+  ],
+  "onAuth": [],
+  "replies": {
+    "list_runs": [
+      {
+        "kind": "run_list",
+        "runs": [],
+        "workers": []
+      }
+    ],
+    "list_projects": [
+      {
+        "kind": "project_list",
+        "projects": []
+      }
+    ],
+    "list_pending": [],
+    "pr_inbox_list": [
+      {
+        "kind": "pr_inbox",
+        "items": [],
+        "fetched_at": "2026-06-01T09:50:00Z",
+        "refreshing": false,
+        "failed_accounts": [],
+        "error": null,
+        "reviewed_elsewhere": [],
+        "accounts": [],
+        "poll_minutes": 5
+      }
+    ],
+    "my_prs_list": [
+      {
+        "kind": "my_prs",
+        "fetched_at": null,
+        "refreshing": true,
+        "failed_accounts": [],
+        "error": null,
+        "items": []
+      }
+    ]
+  }
+}

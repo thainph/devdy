@@ -146,6 +146,8 @@ const data = session.dataStore
 const push = session.pushStore
 // PR tab (host feature `pr`): the desktop PR Inbox and its review actions.
 const prs = session.prStore
+// My PRs tab (host feature `my_prs`): the user's own open PRs.
+const myPrs = session.myPrStore
 // A conductor's workers (host feature `conductor_workers`).
 const conductors = session.conductorStore
 // B3: the session's file viewer / changed files (read by SessionView via inject).
@@ -261,6 +263,8 @@ const hasPush = computed(() => hostHas(hostFeatures.value, 'push'))
 const hasFocus = computed(() => hostHas(hostFeatures.value, 'focus'))
 // The Host serves the PR inbox (the PR tab).
 const hasPr = computed(() => hostHas(hostFeatures.value, 'pr'))
+// The PR tab's "My PRs" list.
+const hasMyPrs = computed(() => hostHas(hostFeatures.value, 'my_prs'))
 // B4: rename / pin / mark unread / rerun / delete a run.
 const hasRunActions = computed(() => hostHas(hostFeatures.value, 'run_actions'))
 // The Host keeps runs' read state (`seen_at`, `run_seen`): the Inbox's dots.
@@ -1062,6 +1066,7 @@ function onTab(next: ControllerTab): void {
   if (next !== tab.value) {
     data.clearError()
     prs.clearError()
+    myPrs.clearError()
     mentions.clearError()
     slack.clearError()
   }
@@ -1079,7 +1084,8 @@ function onTab(next: ControllerTab): void {
   else if (next === 'pr') {
     // Live statuses of the review sessions come from the run list.
     refreshRuns()
-    prs.load()
+    if (onMyPrs.value) myPrs.load()
+    else prs.load()
   } else if (next === 'radar') {
     loadRadar()
   } else if (next === 'mentions') {
@@ -1089,6 +1095,14 @@ function onTab(next: ControllerTab): void {
   } else if (next === 'processes') {
     loadProcesses()
   }
+}
+
+// ── PR tab: which of its two lists shows ─────────────────────────────────────
+const prTab = ref<'review' | 'mine'>('review')
+const onMyPrs = computed(() => hasMyPrs.value && prTab.value === 'mine')
+function onPrTab(next: 'review' | 'mine'): void {
+  prTab.value = next
+  if (onMyPrs.value) myPrs.load()
 }
 
 // ── tab header ──────────────────────────────────────────────────────────────
@@ -1112,6 +1126,9 @@ const TAB_TITLES: Record<ControllerTab, string> = {
 const headerRefresh = computed<{ label: string; busy: boolean; run: () => void } | null>(() => {
   switch (tab.value) {
     case 'pr':
+      if (onMyPrs.value) {
+        return { label: t('controller.prs.refresh'), busy: myPrs.state.refreshing, run: () => myPrs.refresh() }
+      }
       return { label: t('controller.prs.refresh'), busy: prs.state.refreshing, run: () => prs.refresh() }
     case 'mentions':
       return { label: t('controller.mentions.refresh'), busy: mentions.state.refreshing, run: () => mentions.refresh() }
@@ -1148,6 +1165,7 @@ function refreshAll(): void {
   syncInbox()
   refreshRuns()
   if (hasPr.value) prs.reload()
+  if (hasMyPrs.value) myPrs.load()
   if (hasMentions.value) mentions.reload()
   if (hasSlack.value) slack.reload()
   if (hasData.value) {
@@ -1910,11 +1928,18 @@ watch(shellShown, (shown) => {
         :failed="prs.state.loadFailed"
         :busy="prs.state.busy"
         :error="prs.state.error"
+        :my-prs="hasMyPrs ? myPrs.state : null"
+        :tab="prTab"
         @retry="prs.load()"
         @review="(key) => onPrReview(key, false)"
         @review-again="(key) => onPrReview(key, true)"
         @open="openRun"
         @clear-error="prs.clearError()"
+        @update:tab="onPrTab"
+        @retry-mine="myPrs.refresh()"
+        @clear-mine-error="myPrs.clearError()"
+        @my-pr-seen="(key) => myPrs.markItemSeen(key)"
+        @my-pr-gone="store.state.notice = t('controller.prs.mine.gone')"
       />
       <MentionsView
         v-else-if="tab === 'mentions'"
