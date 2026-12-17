@@ -16,6 +16,7 @@ import {
 } from '@/components/ui'
 import PrInboxCard from '@/components/prInbox/PrInboxCard.vue'
 import MyPrList from '@/components/prInbox/MyPrList.vue'
+import PrInboxTabs from '@/components/prInbox/PrInboxTabs.vue'
 import MyPrDisplaySections from '@/components/prInbox/MyPrDisplaySections.vue'
 import { countNew, myPrsBody, planMyPrFocus, type PrInboxTarget } from '@/lib/myPrs'
 import InboxGroupHeader from '@/components/inbox/InboxGroupHeader.vue'
@@ -615,53 +616,6 @@ async function reviewAll(group: PrGroup) {
       </template>
     </PageHeader>
 
-    <!-- Tab bar -->
-    <div class="flex gap-5 border-b border-border px-3 @[40rem]/screen:px-6" role="tablist">
-      <button
-        type="button"
-        role="tab"
-        :aria-selected="tab === 'asked'"
-        class="flex items-center gap-1.5 border-b-2 py-2 text-sm font-medium transition-colors"
-        :class="tab === 'asked'
-          ? 'border-primary text-foreground'
-          : 'border-transparent text-muted-foreground hover:text-foreground'"
-        @click="switchTab('asked')"
-      >
-        {{ t('prInbox.mine.reviewTabLabel') }}
-        <span
-          v-if="store.items.length > 0"
-          class="flex h-4 min-w-4 items-center justify-center rounded-full bg-muted px-1.5 text-2xs font-medium text-muted-foreground tabular-nums"
-        >
-          {{ store.items.length }}
-        </span>
-      </button>
-      <button
-        type="button"
-        role="tab"
-        :aria-selected="tab === 'mine'"
-        class="flex items-center gap-1.5 border-b-2 py-2 text-sm font-medium transition-colors"
-        :class="tab === 'mine'
-          ? 'border-primary text-foreground'
-          : 'border-transparent text-muted-foreground hover:text-foreground'"
-        @click="switchTab('mine')"
-      >
-        {{ t('prInbox.mine.tabLabel') }}
-        <span
-          v-if="myPrs.items.length > 0"
-          class="flex h-4 min-w-4 items-center justify-center rounded-full bg-muted px-1.5 text-2xs font-medium text-muted-foreground tabular-nums"
-        >
-          {{ myPrs.items.length }}
-        </span>
-        <!-- New response dot -->
-        <span
-          v-if="myNewCount > 0"
-          class="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"
-          role="img"
-          :aria-label="t('prInbox.mine.newDot')"
-        />
-      </button>
-    </div>
-
     <!-- Active filters (asked tab only) -->
     <ListFilterSummary
       v-if="tab === 'asked'"
@@ -675,6 +629,13 @@ async function reviewAll(group: PrGroup) {
          sticky group headers off the top edge, over the rows. -->
     <div v-if="tab === 'mine'" class="flex-1 overflow-auto">
       <div class="flex min-h-full flex-col p-3 @[40rem]/screen:p-6">
+        <PrInboxTabs
+          :tab="tab"
+          :asked-count="store.loading && store.items.length === 0 ? null : store.items.length"
+          :mine-count="myPrs.loaded || myPrs.items.length > 0 ? myPrs.items.length : null"
+          :new-count="myNewCount"
+          @update:tab="switchTab"
+        />
 
         <!-- Failures sit above the list: what is already known stays usable. -->
         <Banner v-if="myBody === 'list' && (myPrs.error || myPrs.errors.length > 0)" tone="warning" class="mb-4">
@@ -773,6 +734,13 @@ async function reviewAll(group: PrGroup) {
       <!-- The padding is on the inner box: on the scroller it would pin the sticky
            group headers below the edge, over the rows. -->
       <div class="flex min-h-full flex-col p-3 @[40rem]/screen:p-6">
+        <PrInboxTabs
+          :tab="tab"
+          :asked-count="store.loading && store.items.length === 0 ? null : store.items.length"
+          :mine-count="myPrs.loaded || myPrs.items.length > 0 ? myPrs.items.length : null"
+          :new-count="myNewCount"
+          @update:tab="switchTab"
+        />
         <!-- Partial-failure warning: some accounts failed to load (rate limit,
              network, bad PAT). Shown above the list so a missing PR reads as
              "some accounts failed, try refresh" rather than "no PRs". -->

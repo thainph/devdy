@@ -16,6 +16,8 @@ export interface SegmentedOption<V> {
   /** Tooltip; defaults to `label` when `iconOnly`. */
   title?: string
   disabled?: boolean
+  /** Marks the segment with a dot; the text says what it means. */
+  dot?: string
 }
 
 const props = withDefaults(defineProps<{
@@ -58,6 +60,7 @@ const emit = defineEmits<{ 'update:modelValue': [value: T] }>()
     >
       <component :is="o.icon" v-if="o.icon" :class="iconOnly ? 'h-3.5 w-3.5' : 'h-3 w-3'" :stroke-width="iconOnly ? 1.75 : 2" />
       <template v-if="!iconOnly">{{ o.label }}</template>
+      <span v-if="o.dot" class="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" role="img" :aria-label="o.dot" />
     </button>
   </div>
 </template>

@@ -99,7 +99,7 @@ onMounted(() => { stopClock = visibleInterval(() => { now.value = Date.now() }, 
 onBeforeUnmount(() => stopClock?.())
 
 const activeTab = computed<PrTab>(() => (props.myPrs ? props.tab : 'review'))
-const tabs = computed<{ value: PrTab; label: string; count: number | null; fresh: boolean }[]>(() => {
+const tabs = computed<CountFilterOption<PrTab>[]>(() => {
   const mine = props.myPrs
   return [
     {
@@ -107,13 +107,12 @@ const tabs = computed<{ value: PrTab; label: string; count: number | null; fresh
       label: t('prInbox.mine.reviewTabLabel'),
       // Bot PRs never show on this screen.
       count: props.items?.filter((pr) => !isBotPr(pr)).length ?? null,
-      fresh: false,
     },
     {
       value: 'mine',
       label: t('prInbox.mine.tabLabel'),
       count: myPrPhase.value === 'list' || myPrPhase.value === 'empty' ? (mine?.items?.length ?? null) : null,
-      fresh: !!mine?.items && countNew(mine.items, mine.seen, true) > 0,
+      dot: mine?.items && countNew(mine.items, mine.seen, true) > 0 ? t('prInbox.mine.newDot') : undefined,
     },
   ]
 })
@@ -246,34 +245,13 @@ const emptyText = computed(() => {
 <template>
   <div class="relative flex h-full min-h-0 flex-col text-foreground">
     <!-- Sub-tabs: only with the Host feature `my_prs`. -->
-    <div
+    <CountFilter
       v-if="myPrs"
-      class="mx-3 mt-2 mb-1 grid shrink-0 grid-cols-2 rounded-full border border-border bg-card p-0.5"
-      role="tablist"
-    >
-      <button
-        v-for="o in tabs"
-        :key="o.value"
-        role="tab"
-        type="button"
-        :aria-selected="activeTab === o.value"
-        class="flex min-h-11 min-w-0 items-center justify-center gap-1.5 rounded-full px-2 text-[13px] transition-colors cursor-pointer"
-        :class="activeTab === o.value ? 'bg-accent font-semibold text-foreground' : 'font-medium text-muted-foreground'"
-        @click="emit('update:tab', o.value)"
-      >
-        <span class="truncate">{{ o.label }}</span>
-        <span
-          v-if="o.count !== null"
-          class="shrink-0 rounded-full bg-muted px-1.5 text-2xs font-medium leading-[18px] tabular-nums text-muted-foreground"
-        >{{ o.count }}</span>
-        <span
-          v-if="o.fresh"
-          class="h-2 w-2 shrink-0 rounded-full bg-primary"
-          role="img"
-          :aria-label="t('prInbox.mine.newDot')"
-        />
-      </button>
-    </div>
+      :model-value="activeTab"
+      :options="tabs"
+      :label="t('controller.prs.tabsLabel')"
+      @update:model-value="(v) => emit('update:tab', v)"
+    />
 
     <!-- ── "Need review" tab ───────────────────────────────────────────────── -->
     <template v-if="activeTab === 'review'">

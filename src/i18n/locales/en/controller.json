@@ -658,6 +658,7 @@
     }
   },
   "prs": {
+    "tabsLabel": "PR lists",
     "searchPlaceholder": "Search PRs (number, repo, title, author)",
     "clearSearch": "Clear search",
     "refresh": "Fetch from GitHub",

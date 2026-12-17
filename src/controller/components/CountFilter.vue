@@ -11,6 +11,8 @@ export interface CountFilterOption<V> {
   /** null = not known yet (no badge). */
   count: number | null
   tone?: 'warning'
+  /** Marks the segment with a dot; the text says what it means. */
+  dot?: string
 }
 
 defineProps<{
@@ -47,6 +49,7 @@ const model = defineModel<T>({ required: true })
         >
           {{ o.count > 99 ? '99+' : o.count }}
         </span>
+        <span v-if="o.dot" class="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" role="img" :aria-label="o.dot" />
       </button>
     </div>
   </div>

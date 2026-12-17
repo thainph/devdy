@@ -658,6 +658,7 @@
     }
   },
   "prs": {
+    "tabsLabel": "Danh sách PR",
     "searchPlaceholder": "Tìm PR (số, repo, tiêu đề, tác giả)",
     "clearSearch": "Xoá tìm kiếm",
     "refresh": "Lấy lại từ GitHub",
