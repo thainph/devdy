@@ -772,6 +772,24 @@ pub enum StreamPayload {
         run_metrics: Vec<RunMetricsInfo>,
     },
 
+    // ---- My PRs ([`FEATURE_MY_PRS`]) ----
+    /// The open PRs the user authored, from the Host's cache. Pushed on
+    /// `my_prs_list` and after every fetch.
+    MyPrs {
+        items: Vec<crate::my_prs::MyPrItem>,
+        /// When the list was fetched; None before the first fetch.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fetched_at: Option<String>,
+        /// A fetch is running; a fresh `my_prs` follows when it ends.
+        #[serde(default)]
+        refreshing: bool,
+        /// Labels of the accounts whose fetch failed (error text never sent).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed_accounts: Vec<String>,
+        /// A short error code (never the provider's error text).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     // ---- PR inbox ([`FEATURE_PR`]) ----
     /// The PRs waiting for the user's review (the desktop PR Inbox), from the
     /// Host's inbox cache. Pushed on `pr_inbox_list` and after every fetch.
@@ -1955,7 +1973,7 @@ pub const FEATURE_RUN_FETCH: &str = "run_fetch";
 /// a run's whole-session prompt index (with forward history pages),
 /// Settings-driven runs (model pin only), Discord threads and the Slack
 /// accounts.
-pub const HOST_FEATURES: [&str; 52] = [
+pub const HOST_FEATURES: [&str; 53] = [
     "data",
     "inbox",
     "remember",
@@ -2008,6 +2026,7 @@ pub const HOST_FEATURES: [&str; 52] = [
     FEATURE_CODEX_ACCOUNTS,
     FEATURE_DISCORD_THREADS,
     FEATURE_SLACK_ACCOUNTS,
+    FEATURE_MY_PRS,
 ];
 
 /// What this Host advertises when the Controller may switch the engine of a
@@ -2059,6 +2078,11 @@ pub const FEATURE_DISCORD_THREADS: &str = "discord_threads";
 /// `slackAutoTranslate` / `discordAutoTranslate` exist. Adding, testing and
 /// deleting an account stay on the desktop.
 pub const FEATURE_SLACK_ACCOUNTS: &str = "slack_accounts";
+
+/// What this Host advertises when it serves the My PRs (open PRs the user
+/// authored) via `my_prs_list` / `my_prs_refresh` and the `my_prs` stream
+/// payload. Requires the client's `pr` flag; the web hides the tab when absent.
+pub const FEATURE_MY_PRS: &str = "my_prs";
 
 // ---- Wire types for engines.status -----------------------------------------
 
@@ -2768,7 +2792,8 @@ mod tests {
                 "engines_status",
                 "codex_accounts",
                 "discord_threads",
-                "slack_accounts"
+                "slack_accounts",
+                "my_prs"
             ])
         );
     }

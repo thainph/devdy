@@ -697,6 +697,11 @@
       "not_reviewed": "This PR has no review session yet.",
       "not_found": "This PR is no longer in the inbox — refresh the list.",
       "host_ack_timeout": "The desktop is still working on it — the list updates when it is done."
+    },
+    "mine": {
+      "gone": "This PR is no longer in your open PRs.",
+      "fetchFailed": "Could not fetch from GitHub — showing the last list.",
+      "accountsFailed": "Could not fetch for: {accounts}. Some PRs may be missing."
     }
   },
   "handoff": {

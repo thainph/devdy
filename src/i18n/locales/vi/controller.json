@@ -697,6 +697,11 @@
       "not_reviewed": "PR này chưa có session review.",
       "not_found": "PR này không còn trong danh sách — hãy làm mới.",
       "host_ack_timeout": "Desktop vẫn đang xử lý — danh sách sẽ cập nhật khi xong."
+    },
+    "mine": {
+      "gone": "PR này không còn trong danh sách PR đang mở của bạn.",
+      "fetchFailed": "Không lấy được dữ liệu từ GitHub — đang hiển thị danh sách cũ.",
+      "accountsFailed": "Không lấy được dữ liệu cho: {accounts}. Một số PR có thể bị thiếu."
     }
   },
   "handoff": {

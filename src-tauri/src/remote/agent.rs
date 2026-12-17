@@ -1446,6 +1446,7 @@ async fn try_authenticate_first_frame(
         live_todos: Default::default(),
         live_lists: Default::default(),
         live_pr: Default::default(),
+        live_my_prs: Default::default(),
         live_conductor: Default::default(),
         live_mentions: Default::default(),
         live_slack: Default::default(),
@@ -1453,6 +1454,9 @@ async fn try_authenticate_first_frame(
     crate::remote::focus::start_live_todos(&ctx);
     crate::remote::live_lists::start_live_lists(&ctx);
     crate::remote::pr::start_live_pr_inbox(&ctx);
+    // my_prs live-push is lazy: initialised on the first my_prs_list /
+    // my_prs_refresh call so old clients that never send those actions never
+    // receive unknown my_prs frames.
     crate::remote::mentions::start_live_mentions(&ctx);
     crate::remote::slack::start_live_slack(&ctx);
     *room_ctx = Some(ctx.clone());

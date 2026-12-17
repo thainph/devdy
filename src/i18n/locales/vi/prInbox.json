@@ -134,5 +134,52 @@
   "reviewedElsewhereHint": "Bạn đã review PR này bằng acc {account}; request tới acc còn lại vẫn chưa được gỡ trên GitHub",
   "reviewedElsewhereHidden": "Đã ẩn {count} PR đã review bằng acc khác",
   "showReviewedElsewhere": "Hiện",
-  "hideReviewedElsewhere": "Ẩn PR đã review bằng acc khác"
+  "hideReviewedElsewhere": "Ẩn PR đã review bằng acc khác",
+  "mine": {
+    "tabLabel": "PR của tôi",
+    "reviewTabLabel": "Cần tôi review",
+    "groups": {
+      "action": "Cần tôi xử lý",
+      "ready": "Sẵn sàng merge",
+      "waiting": "Đang chờ review",
+      "draft": "Nháp"
+    },
+    "ci": {
+      "ok": "CI đạt",
+      "failed": "CI lỗi",
+      "running": "CI đang chạy"
+    },
+    "reviewStatus": {
+      "approved": "Đã approve",
+      "approved_stale": "Approve trước commit mới nhất",
+      "changes_requested": "Yêu cầu sửa",
+      "commented": "Đã comment",
+      "pending": "Chưa review"
+    },
+    "unresolvedThreads": "{count} thread chưa resolve",
+    "conflict": "Conflict",
+    "botComments": "{count} comment từ bot",
+    "openOnGitHub": "Mở trên GitHub",
+    "noActivity": "Chưa có phản hồi, đang chờ {list}",
+    "reviewers": "Reviewer",
+    "threads": "Thread chưa resolve",
+    "noReviewers": "Chưa chọn reviewer",
+    "noThreads": "Không còn thread nào",
+    "moreThreads": "còn {count} thread nữa",
+    "newDot": "Có phản hồi mới",
+    "toggleDetails": "Chi tiết #{number}",
+    "emptyTitle": "Không có PR nào đang mở",
+    "emptyBody": "Các pull request bạn tạo đang mở sẽ hiện ở đây.",
+    "emptySearch": "Không có PR nào khớp tìm kiếm.",
+    "loadingError": "Không tải được PR của bạn: {error}",
+    "accountError": "{label}: không tải được",
+    "searchPlaceholder": "Tìm tiêu đề, #số, repo, reviewer…",
+    "showDrafts": "Hiện PR nháp",
+    "showBotComments": "Hiện comment của bot",
+    "showDraftsAction": "Hiện PR nháp",
+    "draftsHidden": "Đang ẩn {count} PR nháp",
+    "compactRows": "Dòng gọn",
+    "accountsFailed": "{count} account không tải được PR của bạn",
+    "notListed": "{pr} không còn trong danh sách PR đang mở. Có thể PR đã được merge hoặc đóng."
+  }
 }

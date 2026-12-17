@@ -23,7 +23,7 @@ pub const CMD_RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The actions a Controller is allowed to invoke (FR-009). `list_runs` is a
 /// read-only browse of run metadata (added for full desktop parity — the trust
 /// boundary is device approval, not per-run share).
-pub const ALLOW_LIST: [&str; 172] = [
+pub const ALLOW_LIST: [&str; 174] = [
     "respond_permission",
     "start_run",
     "request_history",
@@ -89,6 +89,10 @@ pub const ALLOW_LIST: [&str; 172] = [
     "pr_inbox_set_poll",
     "pr_prompt_get",
     "pr_prompt_set",
+    // My PRs (open PRs the user authored); refused unless the client
+    // advertised `pr` (same gate as the inbox, see PR_ACTIONS).
+    "my_prs_list",
+    "my_prs_refresh",
     // A conductor's workers (host feature `conductor_workers`, see
     // CONDUCTOR_ACTIONS).
     "conductor_workers_list",
@@ -396,7 +400,7 @@ pub fn push_action_permitted(action: &str, push_enabled: bool) -> bool {
 
 /// The PR inbox actions: allow-listed, but only for a Controller that
 /// advertised [`crate::remote::protocol::FEATURE_PR`].
-pub const PR_ACTIONS: [&str; 7] = [
+pub const PR_ACTIONS: [&str; 9] = [
     "pr_inbox_list",
     "pr_inbox_refresh",
     "pr_review_start",
@@ -404,6 +408,8 @@ pub const PR_ACTIONS: [&str; 7] = [
     "pr_inbox_set_poll",
     "pr_prompt_get",
     "pr_prompt_set",
+    "my_prs_list",
+    "my_prs_refresh",
 ];
 
 /// Whether `action` is one of the [`PR_ACTIONS`].
@@ -624,7 +630,7 @@ pub fn is_allowed_action(action: &str) -> bool {
 /// Browsing costs the Controller several of these per screen (opening a run
 /// asks for the list, history, meta, usage and files). Charging them to the 30/min command
 /// budget would make normal navigation trip the abuse limiter.
-pub const READ_ONLY_ACTIONS: [&str; 50] = [
+pub const READ_ONLY_ACTIONS: [&str; 51] = [
     "request_history",
     "list_runs",
     "list_projects",
@@ -656,6 +662,8 @@ pub const READ_ONLY_ACTIONS: [&str; 50] = [
     // The cached PR inbox. A refresh (GitHub fetches) and starting a review
     // stay on the command budget.
     "pr_inbox_list",
+    // The cached My PRs list. A refresh stays on the command budget.
+    "my_prs_list",
     // A review prompt as its editor shows it. Saving one stays on the command
     // budget, like the interval.
     "pr_prompt_get",
@@ -1261,7 +1269,8 @@ mod tests {
     fn pr_reads_and_writes_use_the_right_budget() {
         assert!(is_read_only_action("pr_inbox_list"), "it only reads the cache");
         assert!(is_read_only_action("pr_prompt_get"), "it only reads a setting");
-        for a in ["pr_inbox_refresh", "pr_review_start", "pr_review_again", "pr_inbox_set_poll", "pr_prompt_set"] {
+        assert!(is_read_only_action("my_prs_list"), "it only reads the cache");
+        for a in ["pr_inbox_refresh", "pr_review_start", "pr_review_again", "pr_inbox_set_poll", "pr_prompt_set", "my_prs_refresh"] {
             assert!(!is_read_only_action(a), "{a} is on the command budget");
         }
     }

@@ -134,5 +134,52 @@
   "reviewedElsewhereHint": "You reviewed this PR as {account}; the request to your other account is still pending on GitHub",
   "reviewedElsewhereHidden": "{count} PR already reviewed with another account hidden | {count} PRs already reviewed with another account hidden",
   "showReviewedElsewhere": "Show",
-  "hideReviewedElsewhere": "Hide PRs reviewed with another account"
+  "hideReviewedElsewhere": "Hide PRs reviewed with another account",
+  "mine": {
+    "tabLabel": "My PRs",
+    "reviewTabLabel": "Needs my review",
+    "groups": {
+      "action": "Need your attention",
+      "ready": "Ready to merge",
+      "waiting": "Waiting for review",
+      "draft": "Draft"
+    },
+    "ci": {
+      "ok": "CI passed",
+      "failed": "CI failed",
+      "running": "CI running"
+    },
+    "reviewStatus": {
+      "approved": "Approved",
+      "approved_stale": "Approved before latest commit",
+      "changes_requested": "Changes requested",
+      "commented": "Commented",
+      "pending": "Pending review"
+    },
+    "unresolvedThreads": "{count} unresolved thread | {count} unresolved threads",
+    "conflict": "Conflict",
+    "botComments": "{count} bot comment | {count} bot comments",
+    "openOnGitHub": "Open on GitHub",
+    "noActivity": "No response yet, waiting for {list}",
+    "reviewers": "Reviewers",
+    "threads": "Unresolved threads",
+    "noReviewers": "No reviewers assigned",
+    "noThreads": "No unresolved threads",
+    "moreThreads": "{count} more thread | {count} more threads",
+    "newDot": "New response",
+    "toggleDetails": "Details for #{number}",
+    "emptyTitle": "No open PRs",
+    "emptyBody": "Open pull requests you authored will appear here.",
+    "emptySearch": "No PRs match the search.",
+    "loadingError": "Could not load your PRs: {error}",
+    "accountError": "{label}: could not load",
+    "searchPlaceholder": "Search title, #number, repo, reviewer…",
+    "showDrafts": "Show draft PRs",
+    "showBotComments": "Show bot comments",
+    "showDraftsAction": "Show drafts",
+    "draftsHidden": "{count} draft PR is hidden | {count} draft PRs are hidden",
+    "compactRows": "Compact rows",
+    "accountsFailed": "{count} account failed to load your PRs | {count} accounts failed to load your PRs",
+    "notListed": "{pr} is not among your open PRs. It may have been merged or closed."
+  }
 }

@@ -54,6 +54,22 @@ test.describe('PR inbox pane', () => {
     await expect(pane.locator('h1 + span')).toHaveText('6')
   })
 
+  test('a group header sticks to the top edge while its rows scroll under it', async ({ page }) => {
+    const pane = await prPane(page)
+    await page.setViewportSize({ width: 1440, height: 340 })
+    const header = pane.locator('.inbox-group-header').first()
+    await expect(header).toBeVisible()
+    // Scroll just past the padding above the header, with rows left below it.
+    const gap = await header.evaluate((el) => {
+      let box = el.parentElement!
+      while (!/auto|scroll/.test(getComputedStyle(box).overflowY)) box = box.parentElement!
+      box.scrollTop = el.getBoundingClientRect().top - box.getBoundingClientRect().top + 20
+      return el.getBoundingClientRect().top - box.getBoundingClientRect().top
+    })
+    expect(Math.abs(gap)).toBeLessThan(1)
+    await expect(header).toHaveAttribute('data-stuck', 'true')
+  })
+
   test('search filters the list and offers to clear', async ({ page }) => {
     const pane = await prPane(page)
     const search = pane.getByPlaceholder('Search title, #number, repo, author…')
