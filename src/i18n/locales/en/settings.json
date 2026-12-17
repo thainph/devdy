@@ -256,10 +256,19 @@
     },
     "balance": {
       "title": "Auto-balance default",
-      "hint": "Automatically point the default at the least-used account so plan usage spreads evenly. New runs that aren't pinned to a project follow it; running/resumed runs keep their account.",
+      "hint": "Automatically point the default at the account with the most quota to spare before it resets, counting both the 5h and weekly limits. Every run follows the default the next time it starts or continues; a turn already running keeps its account.",
       "cooldown": "Min minutes between swaps",
-      "threshold": "Swap threshold (% gap)",
-      "suggest": "Suggestion: switch the default to {account} to balance usage."
+      "threshold": "Swap threshold (score gap, 10 = 0.10)",
+      "suggest": "Suggestion: switch the default to {account} to balance usage.",
+      "scoreHint": "Score = share of quota left ÷ share of time left until the reset, taking the tighter of the 5h and weekly limits. Above 1: quota to spare; below 1: being used too fast.",
+      "score": "Score {score}",
+      "fiveHour": "5h",
+      "week": "Week",
+      "window": "{name} {surplus} ({percent}% used)",
+      "windowReset": "{name} {surplus} ({percent}% used, resets in {time})",
+      "full": "{name}: limit reached",
+      "noData": "No usage data yet",
+      "unavailable": "Not available"
     }
   },
   "codex": {
@@ -271,9 +280,9 @@
     "addAccount": "Add account",
     "balance": {
       "title": "Auto-balance default",
-      "hint": "Automatically switch the default to the least-used account when the current one is running low. New runs follow the default; running/resumed runs keep their account.",
+      "hint": "Automatically point the default at the account with the most quota to spare before it resets, counting both the 5h and weekly limits. New runs follow the default; running and continued runs keep their account.",
       "cooldown": "Min minutes between swaps",
-      "threshold": "Swap threshold (% gap)",
+      "threshold": "Swap threshold (score gap, 10 = 0.10)",
       "suggest": "Suggestion: switch the default to {account} to balance usage."
     },
     "login": "Login",

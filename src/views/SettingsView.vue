@@ -18,6 +18,7 @@ import WindowTabsSettings from '@/components/surfaces/WindowTabsSettings.vue'
 import DevicesSettings from '@/components/DevicesSettings.vue'
 import SettingsBackup from '@/components/SettingsBackup.vue'
 import InboxApiSettings from '@/components/InboxApiSettings.vue'
+import AccountBalanceScores from '@/components/settings/AccountBalanceScores.vue'
 import SettingsNav from '@/components/settings/SettingsNav.vue'
 import SlackSettings from '@/components/settings/SlackSettings.vue'
 import DiscordSettings from '@/components/settings/DiscordSettings.vue'
@@ -1131,8 +1132,9 @@ onMounted(async () => {
       if (e.payload?.provider === 'codex') {
         if (e.payload.account_id) void codexStore.fetchBudget(e.payload.account_id)
         void codexStore.fetchBalance()
-      } else if (!budget.refreshingPlan) {
-        budget.refresh()
+      } else {
+        void claudeStore.fetchBalance()
+        if (!budget.refreshingPlan) budget.refresh()
       }
     })
     unlistenBudgetStatus = await listen('budget_status_updated', () => budget.refresh())
@@ -2251,6 +2253,8 @@ watch(() => settings.value.language, (v) => {
                 </div>
               </div>
 
+              <AccountBalanceScores v-if="claudeStore.balance" :balance="claudeStore.balance" />
+
               <Banner v-if="showBalanceSuggestion" tone="info" :icon="ArrowRightLeft">
                 {{ t('settings.claude.balance.suggest', { account: balanceRecommendedLabel }) }}
                 <template v-if="settings.claude_auto_balance === 'false'" #actions>
@@ -2542,6 +2546,8 @@ watch(() => settings.value.language, (v) => {
                   <Input v-model="settings.codex_auto_balance_swap_threshold_pct" type="number" min="0" max="100" placeholder="10" />
                 </div>
               </div>
+
+              <AccountBalanceScores v-if="codexStore.balance" :balance="codexStore.balance" />
 
               <Banner v-if="showCodexBalanceSuggestion" tone="info" :icon="ArrowRightLeft">
                 {{ t('settings.codex.balance.suggest', { account: codexBalanceRecommendedLabel }) }}

@@ -11,10 +11,7 @@
 //! (see [`account_error`]); engine resolve failures keep the
 //! `{"code":"engine_*",…}` shape of `runs::sidecar::engine_error`.
 
-use crate::commands::claude_accounts::{
-    pick_balanced, setting_f64, setting_i64, setting_value, AccountLoad, BalanceCandidate,
-    BalanceRecommendation,
-};
+use crate::commands::account_balance::{self, BalanceConfig, BalanceRecommendation};
 use crate::commands::codex_app_server::{
     self as rpc, AccountInfo, AppServer, LoginMethod, LoginOutcome, LoginStart, RpcError,
 };
@@ -1422,7 +1419,7 @@ pub async fn get_codex_account_budget(db: State<'_, Db>, account_id: String) -> 
 }
 
 // ===========================================================================
-// Auto-balance: same policy as Claude (`claude_accounts`), over the Codex
+// Auto-balance: same policy as Claude (`account_balance`), over the Codex
 // accounts and their `plan_usage_codex:<id>` snapshots.
 // ===========================================================================
 
@@ -1440,83 +1437,19 @@ pub struct CodexBalanceGuard {
     apply: Mutex<()>,
 }
 
-async fn auto_balance_enabled(db: &Db) -> bool {
-    setting_value(db, KEY_AUTO_BALANCE)
-        .await
-        .map(|v| v.trim() != "false")
-        .unwrap_or(true)
-}
-
-/// The current verdict, without changing anything.
-pub async fn compute_codex_recommendation(db: &Db) -> Result<BalanceRecommendation, String> {
-    let enabled = auto_balance_enabled(db).await;
-    let threshold_pct = setting_f64(setting_value(db, KEY_SWAP_THRESHOLD).await, 10.0, 0.0, 100.0);
-    let min_swap_minutes = setting_i64(setting_value(db, KEY_MIN_SWAP_MINUTES).await, 10, 0, 1440);
-    let last_swap_at = setting_value(db, KEY_LAST_SWAP_AT).await.filter(|v| !v.trim().is_empty());
-
-    let rows = sqlx::query("SELECT id, label, status, is_default FROM codex_accounts ORDER BY created_at")
-        .fetch_all(db)
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut accounts = Vec::with_capacity(rows.len());
-    let mut candidates = Vec::with_capacity(rows.len());
-    let mut current_default_id = None;
-    for row in &rows {
-        let id: String = row.get("id");
-        let status: String = row.get("status");
-        let is_default = row.get::<i64, _>("is_default") != 0;
-        if is_default {
-            current_default_id = Some(id.clone());
-        }
-        let usage = crate::commands::stats::budget_status(db, &codex_plan_usage_key(Some(&id))).await;
-        // No snapshot yet counts as 0%: it gets picked, runs once, and reports.
-        let load = if usage.source == "plan" { usage.percent as f64 } else { 0.0 };
-        // Like Claude: never route new runs to an account the run guardrail
-        // (Usage budget block thresholds) would refuse, nor to a full one.
-        let blocked = crate::commands::stats::budget_status_for(db, "codex", Some(&id))
-            .await
-            .map(|b| b.is_over)
-            .unwrap_or(false);
-        let eligible = status == STATUS_READY && !usage.is_over && !blocked;
-        accounts.push(AccountLoad {
-            id: id.clone(),
-            label: row.get("label"),
-            load_percent: load,
-            source: "plan".to_string(),
-            eligible,
-        });
-        candidates.push(BalanceCandidate { id, eligible, is_default, load });
-    }
-    let (recommended_id, should_swap) = pick_balanced(&candidates, threshold_pct);
-    Ok(BalanceRecommendation {
-        enabled,
-        metric: "plan".to_string(),
-        current_default_id,
-        recommended_id,
-        should_swap,
-        threshold_pct,
-        min_swap_minutes,
-        last_swap_at,
-        accounts,
-    })
-}
+const BALANCE: BalanceConfig = BalanceConfig {
+    table: "codex_accounts",
+    key_enabled: KEY_AUTO_BALANCE,
+    key_min_swap_minutes: KEY_MIN_SWAP_MINUTES,
+    key_threshold: KEY_SWAP_THRESHOLD,
+    key_last_swap_at: KEY_LAST_SWAP_AT,
+    plan_usage_key: codex_plan_usage_key,
+};
 
 /// Read-only verdict for Settings (regardless of the toggle).
 #[tauri::command]
 pub async fn get_codex_balance(db: State<'_, Db>) -> Result<BalanceRecommendation, String> {
-    compute_codex_recommendation(db.inner()).await
-}
-
-/// Whether a swap is due given the cooldown.
-fn cooldown_passed(rec: &BalanceRecommendation, now: chrono::DateTime<chrono::Utc>) -> bool {
-    if rec.min_swap_minutes <= 0 {
-        return true;
-    }
-    rec.last_swap_at
-        .as_deref()
-        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-        .map(|last| now.signed_duration_since(last.with_timezone(&chrono::Utc)) >= chrono::Duration::minutes(rec.min_swap_minutes))
-        .unwrap_or(true)
+    account_balance::compute(db.inner(), &BALANCE).await
 }
 
 /// Swap the default when warranted; returns the `(new, previous)` default ids
@@ -1531,24 +1464,16 @@ async fn apply_codex_balance_with(
     db: &Db,
     login_busy: bool,
 ) -> Result<Option<(String, Option<String>)>, String> {
-    if login_busy || !auto_balance_enabled(db).await {
+    if login_busy || !account_balance::enabled(db, &BALANCE).await {
         return Ok(None);
     }
-    let rec = compute_codex_recommendation(db).await?;
-    let (Some(recommended_id), true) = (rec.recommended_id.clone(), rec.should_swap) else {
+    let rec = account_balance::compute(db, &BALANCE).await?;
+    let Some(target) = rec.swap_target(chrono::Utc::now()).map(str::to_string) else {
         return Ok(None);
     };
-    if !cooldown_passed(&rec, chrono::Utc::now()) {
-        return Ok(None);
-    }
-    set_default_codex_account_inner(db, &recommended_id).await?;
-    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)")
-        .bind(KEY_LAST_SWAP_AT)
-        .bind(chrono::Utc::now().to_rfc3339())
-        .execute(db)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(Some((recommended_id, rec.current_default_id)))
+    set_default_codex_account_inner(db, &target).await?;
+    account_balance::record_swap(db, &BALANCE).await?;
+    Ok(Some((target, rec.current_default_id)))
 }
 
 /// Decide and, if warranted, perform one automatic swap, then emit
@@ -1558,6 +1483,13 @@ pub async fn evaluate_and_maybe_swap_codex(app: &AppHandle, db: &Db) -> Result<(
         return Ok(());
     };
     let _apply = guard.apply.lock().await;
+    // Like Claude: don't move onto an idle account on hours-old numbers.
+    if !login_in_progress() && account_balance::enabled(db, &BALANCE).await {
+        let rec = account_balance::compute(db, &BALANCE).await?;
+        if let Some(id) = rec.stale_target(chrono::Utc::now()) {
+            let _ = crate::commands::stats::probe_codex_account_plan_usage(app, db, Some(id), false).await;
+        }
+    }
     if let Some((account_id, previous_id)) = apply_codex_balance(db).await? {
         // New spawns pick the new default; parked warm sidecars still hold the old one.
         crate::runs::warm::release_all();
@@ -1601,6 +1533,7 @@ pub fn request_codex_balance_eval(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::claude_accounts::setting_value;
     use sqlx::sqlite::SqlitePoolOptions;
 
     async fn mem_db() -> Db {
@@ -1821,7 +1754,7 @@ mod tests {
         persist_codex_account_plan_usage(&db, Some(&b.id), &rate_limits(55.0)).await;
 
         // Gap 5 < threshold 10 → stay.
-        let rec = compute_codex_recommendation(&db).await.unwrap();
+        let rec = account_balance::compute(&db, &BALANCE).await.unwrap();
         assert!(rec.enabled);
         assert_eq!(rec.recommended_id.as_deref(), Some(b.id.as_str()));
         assert!(!rec.should_swap);
@@ -1833,10 +1766,11 @@ mod tests {
         assert_eq!(default_account_id(&db).await, Some(b.id.clone()));
         assert!(setting_value(&db, KEY_LAST_SWAP_AT).await.is_some());
 
-        // Within the cooldown nothing moves even when B becomes heavier.
-        persist_codex_account_plan_usage(&db, Some(&b.id), &rate_limits(95.0)).await;
+        // Within the cooldown nothing moves even when B becomes heavier…
+        persist_codex_account_plan_usage(&db, Some(&b.id), &rate_limits(90.0)).await;
         assert_eq!(apply_codex_balance_with(&db, false).await.unwrap(), None);
-        set(&db, KEY_MIN_SWAP_MINUTES, "0").await;
+        // …until it has no quota left.
+        persist_codex_account_plan_usage(&db, Some(&b.id), &rate_limits(95.0)).await;
         assert_eq!(apply_codex_balance_with(&db, false).await.unwrap(), Some((a.id.clone(), Some(b.id.clone()))));
 
         // Disabled → never swaps; an unhealthy default is left alone too.
@@ -1844,29 +1778,9 @@ mod tests {
         mark_codex_account_needs_login(&db, &a.id).await;
         assert_eq!(apply_codex_balance_with(&db, false).await.unwrap(), None);
         // Re-enabled: the default needs login → move off it at once.
+        persist_codex_account_plan_usage(&db, Some(&b.id), &rate_limits(90.0)).await;
         set(&db, KEY_AUTO_BALANCE, "true").await;
         assert_eq!(apply_codex_balance_with(&db, false).await.unwrap(), Some((b.id.clone(), Some(a.id.clone()))));
-    }
-
-    #[test]
-    fn cooldown() {
-        let now = chrono::Utc::now();
-        let mut rec = BalanceRecommendation {
-            enabled: true,
-            metric: "plan".into(),
-            current_default_id: None,
-            recommended_id: None,
-            should_swap: true,
-            threshold_pct: 10.0,
-            min_swap_minutes: 10,
-            last_swap_at: None,
-            accounts: vec![],
-        };
-        assert!(cooldown_passed(&rec, now));
-        rec.last_swap_at = Some((now - chrono::Duration::minutes(5)).to_rfc3339());
-        assert!(!cooldown_passed(&rec, now));
-        rec.last_swap_at = Some((now - chrono::Duration::minutes(11)).to_rfc3339());
-        assert!(cooldown_passed(&rec, now));
     }
 
     #[tokio::test]

@@ -1458,8 +1458,7 @@ pub async fn budget_status(db: &Db, key: &str) -> BudgetStatus {
 }
 
 /// The exact % the usage chip shows for one Claude account (its smallest plan
-/// window, 5h first). `None` when the account has no plan snapshot yet. Used by
-/// the auto-balancer so swaps follow the same number the user sees.
+/// window, 5h first). `None` when the account has no plan snapshot yet.
 pub async fn claude_display_percent(db: &Db, account_id: &str) -> Option<f64> {
     let key = claude_plan_usage_key(Some(account_id));
     let (plan_json, stale_secs) = read_plan_snapshot(db, &key).await.ok()?;
