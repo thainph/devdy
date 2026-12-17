@@ -39,6 +39,7 @@ const SHARED_IMPORT_BANS = [
       '!@/composables/useFindShortcut',
       '!@/composables/useInboxKeyboard',
       '!@/composables/useListPane',
+      '!@/composables/useOnScreen',
       '!@/composables/usePrompt',
       '!@/composables/useQuickCapture',
       '!@/composables/useSessionText',
