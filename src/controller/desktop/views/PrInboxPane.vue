@@ -728,195 +728,199 @@ async function reviewAll(group: PrGroup) {
     <div
       v-if="tab === 'asked'"
       ref="scrollEl"
-      class="flex-1 overflow-auto p-3 outline-none @[40rem]/screen:p-6"
+      class="flex-1 overflow-auto outline-none"
       tabindex="0"
       @keydown="keyboard.onKeydown"
     >
-      <Banner v-if="source.failedAccounts.value.length > 0" tone="warning" class="mb-4">
-        <p class="font-medium text-warning">{{ t('prInbox.partialFailTitle', source.failedAccounts.value.length) }}</p>
-        <p class="mt-0.5 text-muted-foreground">
-          {{ source.failedAccounts.value.join(', ') }} — {{ t('prInbox.partialFailBody') }}
-        </p>
-        <template #actions>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            :disabled="source.loading.value || bulk !== null"
-            :title="t('common.refresh')"
-            :aria-label="t('common.refresh')"
-            @click="source.refresh()"
-          >
-            <RefreshCw class="h-3 w-3" :class="{ 'animate-spin': source.loading.value }" :stroke-width="2" />
-          </Button>
-        </template>
-      </Banner>
-      <Banner v-if="fetchError" tone="destructive" class="mb-4">{{ fetchError }}</Banner>
+      <!-- The padding is on the inner box: on the scroller it would pin the sticky
+           group headers below the edge, over the rows. -->
+      <div class="flex min-h-full flex-col p-3 @[40rem]/screen:p-6">
+        <Banner v-if="source.failedAccounts.value.length > 0" tone="warning" class="mb-4">
+          <p class="font-medium text-warning">{{ t('prInbox.partialFailTitle', source.failedAccounts.value.length) }}</p>
+          <p class="mt-0.5 text-muted-foreground">
+            {{ source.failedAccounts.value.join(', ') }} — {{ t('prInbox.partialFailBody') }}
+          </p>
+          <template #actions>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              :disabled="source.loading.value || bulk !== null"
+              :title="t('common.refresh')"
+              :aria-label="t('common.refresh')"
+              @click="source.refresh()"
+            >
+              <RefreshCw class="h-3 w-3" :class="{ 'animate-spin': source.loading.value }" :stroke-width="2" />
+            </Button>
+          </template>
+        </Banner>
+        <Banner v-if="fetchError" tone="destructive" class="mb-4">{{ fetchError }}</Banner>
 
-      <!-- Loading skeleton — mirrors the PR card layout, as on the desktop. -->
-      <div v-if="source.loading.value && items.length === 0" class="flex flex-col gap-3">
-        <div
-          v-for="(w, i) in [72, 54, 80, 60, 66]" :key="i"
-          class="animate-fade-rise flex items-center gap-4 rounded-lg border border-border/60 bg-card p-4"
-          :style="{ animationDelay: `${i * 70}ms` }"
-        >
-          <Skeleton class="h-9 w-9 shrink-0 rounded-lg" />
-          <div class="min-w-0 flex-1 space-y-2.5">
-            <Skeleton class="h-3.5 rounded" :style="{ width: `${w}%` }" />
-            <div class="flex items-center gap-2">
-              <Skeleton class="h-2.5 w-28 rounded" />
-              <Skeleton class="h-2.5 w-16 rounded" />
-              <Skeleton class="h-2.5 w-20 rounded" />
+        <!-- Loading skeleton — mirrors the PR card layout, as on the desktop. -->
+        <div v-if="source.loading.value && items.length === 0" class="flex flex-col gap-3">
+          <div
+            v-for="(w, i) in [72, 54, 80, 60, 66]" :key="i"
+            class="animate-fade-rise flex items-center gap-4 rounded-lg border border-border/60 bg-card p-4"
+            :style="{ animationDelay: `${i * 70}ms` }"
+          >
+            <Skeleton class="h-9 w-9 shrink-0 rounded-lg" />
+            <div class="min-w-0 flex-1 space-y-2.5">
+              <Skeleton class="h-3.5 rounded" :style="{ width: `${w}%` }" />
+              <div class="flex items-center gap-2">
+                <Skeleton class="h-2.5 w-28 rounded" />
+                <Skeleton class="h-2.5 w-16 rounded" />
+                <Skeleton class="h-2.5 w-20 rounded" />
+              </div>
             </div>
+            <Skeleton class="h-7 w-24 shrink-0 rounded-md" />
           </div>
-          <Skeleton class="h-7 w-24 shrink-0 rounded-md" />
         </div>
-      </div>
 
-      <div
-        v-else-if="items.length === 0 && !source.error.value"
-        class="flex h-full min-h-80 flex-col items-center justify-center text-center"
-      >
-        <div class="mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-muted">
-          <GitPullRequest class="h-6 w-6 text-muted-foreground" :stroke-width="1.5" />
-        </div>
-        <p class="text-sm font-medium">{{ t('prInbox.emptyTitle') }}</p>
-        <p class="mt-1 max-w-64 text-xs text-muted-foreground">
-          {{ t('prInbox.emptyBody') }}
-        </p>
-        <Button class="mt-4" @click="source.refresh()">
-          <RefreshCw class="h-3.5 w-3.5" :stroke-width="2" />
-          {{ t('common.refresh') }}
-        </Button>
-      </div>
-
-      <div v-else class="@container/list flex flex-col gap-5">
         <div
-          v-if="grouped.groups.length === 0 && filtering"
-          class="flex items-center gap-2 rounded-lg border border-dashed border-border/60 px-3 py-3 text-xs text-muted-foreground"
+          v-else-if="items.length === 0 && !source.error.value"
+          class="flex flex-1 min-h-80 flex-col items-center justify-center text-center"
         >
-          <SearchX class="h-4 w-4 shrink-0" :stroke-width="1.75" />
-          <span>{{ t('prInbox.filters.noMatch') }}</span>
-          <span class="text-subtle-foreground">·</span>
-          <button type="button" class="font-medium text-primary hover:underline cursor-pointer" @click="clearAllFilters">
-            {{ t('prInbox.filters.clearSearchAndFilters') }}
-          </button>
+          <div class="mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-muted">
+            <GitPullRequest class="h-6 w-6 text-muted-foreground" :stroke-width="1.5" />
+          </div>
+          <p class="text-sm font-medium">{{ t('prInbox.emptyTitle') }}</p>
+          <p class="mt-1 max-w-64 text-xs text-muted-foreground">
+            {{ t('prInbox.emptyBody') }}
+          </p>
+          <Button class="mt-4" @click="source.refresh()">
+            <RefreshCw class="h-3.5 w-3.5" :stroke-width="2" />
+            {{ t('common.refresh') }}
+          </Button>
         </div>
 
-        <section v-for="group in grouped.groups" :key="group.key" class="flex flex-col gap-2" :data-group-key="group.key">
-          <InboxGroupHeader
-            v-if="group.kind !== 'all'"
-            :label="groupLabel(group)"
-            :count="group.items.length"
-            :collapsed="isCollapsed(group)"
-            :mono="prefs.groupBy === 'repo' && group.kind === 'normal'"
-            @toggle="toggleGroup(group)"
+        <div v-else class="@container/list flex flex-col gap-5">
+          <div
+            v-if="grouped.groups.length === 0 && filtering"
+            class="flex items-center gap-2 rounded-lg border border-dashed border-border/60 px-3 py-3 text-xs text-muted-foreground"
           >
-            <template #icon>
-              <img
-                v-if="group.avatarUrl"
-                :src="group.avatarUrl"
-                alt=""
-                class="h-4 w-4 shrink-0 rounded-full bg-muted"
-              />
-              <Bot v-else-if="group.kind === 'bots'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-              <CircleDashed v-else-if="group.kind === 'unmapped'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-              <Folder v-else-if="prefs.groupBy === 'project'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-              <BookMarked v-else-if="prefs.groupBy === 'repo'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-              <KeyRound v-else-if="prefs.groupBy === 'reviewer_account'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-              <User v-else class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-            </template>
-            <template #extra>
-              <span v-if="group.unreviewedCount > 0" class="hidden @[36rem]/list:inline shrink-0 text-2xs text-warning">
-                {{ t('prInbox.unreviewed', group.unreviewedCount) }}
-              </span>
-            </template>
-            <template #actions>
-              <Button
-                v-if="prefs.groupBy === 'author' && group.kind === 'normal' && group.label"
-                variant="ghost"
-                size="icon-sm"
-                class="invisible group-hover/header:visible group-focus-within/header:visible"
-                :title="t('prInbox.markAsBot')"
-                :aria-label="t('prInbox.markAsBot')"
-                @click="addBotLogin(group.label)"
-              >
-                <Bot class="h-3.5 w-3.5" :stroke-width="1.75" />
-              </Button>
-              <Button
-                v-if="bulk?.groupKey === group.key"
-                variant="outline"
-                size="xs"
-                disabled
-                :title="t('prInbox.bulk.progress', { done: bulk.done, total: bulk.total })"
-              >
-                <RefreshCw class="h-3 w-3 animate-spin" :stroke-width="2" />
-                <span class="hidden @[44rem]/list:inline">{{ t('prInbox.bulk.progress', { done: bulk.done, total: bulk.total }) }}</span>
-                <span class="tabular-nums @[44rem]/list:hidden">{{ bulk.done }}/{{ bulk.total }}</span>
-              </Button>
-              <Button
-                v-else-if="bulkCandidates(group).total > 0"
-                variant="outline"
-                size="xs"
-                :disabled="bulk !== null"
-                :title="t('prInbox.bulk.action', { count: Math.min(bulkCandidates(group).total, BULK_REVIEW_CAP) })"
-                :aria-label="t('prInbox.bulk.action', { count: Math.min(bulkCandidates(group).total, BULK_REVIEW_CAP) })"
-                @click="reviewAll(group)"
-              >
-                <Sparkles class="h-3 w-3" :stroke-width="2" />
-                <span class="hidden @[44rem]/list:inline">
-                  {{ t('prInbox.bulk.action', { count: Math.min(bulkCandidates(group).total, BULK_REVIEW_CAP) }) }}
+            <SearchX class="h-4 w-4 shrink-0" :stroke-width="1.75" />
+            <span>{{ t('prInbox.filters.noMatch') }}</span>
+            <span class="text-subtle-foreground">·</span>
+            <button type="button" class="font-medium text-primary hover:underline cursor-pointer" @click="clearAllFilters">
+              {{ t('prInbox.filters.clearSearchAndFilters') }}
+            </button>
+          </div>
+
+          <section v-for="group in grouped.groups" :key="group.key" class="flex flex-col gap-2" :data-group-key="group.key">
+            <InboxGroupHeader
+              v-if="group.kind !== 'all'"
+              :label="groupLabel(group)"
+              :count="group.items.length"
+              :collapsed="isCollapsed(group)"
+              :mono="prefs.groupBy === 'repo' && group.kind === 'normal'"
+              @toggle="toggleGroup(group)"
+            >
+              <template #icon>
+                <img
+                  v-if="group.avatarUrl"
+                  :src="group.avatarUrl"
+                  alt=""
+                  class="h-4 w-4 shrink-0 rounded-full bg-muted"
+                />
+                <Bot v-else-if="group.kind === 'bots'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+                <CircleDashed v-else-if="group.kind === 'unmapped'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+                <Folder v-else-if="prefs.groupBy === 'project'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+                <BookMarked v-else-if="prefs.groupBy === 'repo'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+                <KeyRound v-else-if="prefs.groupBy === 'reviewer_account'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+                <User v-else class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+              </template>
+              <template #extra>
+                <span v-if="group.unreviewedCount > 0" class="hidden @[36rem]/list:inline shrink-0 text-2xs text-warning">
+                  {{ t('prInbox.unreviewed', group.unreviewedCount) }}
                 </span>
-              </Button>
-            </template>
-          </InboxGroupHeader>
+              </template>
+              <template #actions>
+                <Button
+                  v-if="prefs.groupBy === 'author' && group.kind === 'normal' && group.label"
+                  variant="ghost"
+                  size="icon-sm"
+                  class="invisible group-hover/header:visible group-focus-within/header:visible"
+                  :title="t('prInbox.markAsBot')"
+                  :aria-label="t('prInbox.markAsBot')"
+                  @click="addBotLogin(group.label)"
+                >
+                  <Bot class="h-3.5 w-3.5" :stroke-width="1.75" />
+                </Button>
+                <Button
+                  v-if="bulk?.groupKey === group.key"
+                  variant="outline"
+                  size="xs"
+                  disabled
+                  :title="t('prInbox.bulk.progress', { done: bulk.done, total: bulk.total })"
+                >
+                  <RefreshCw class="h-3 w-3 animate-spin" :stroke-width="2" />
+                  <span class="hidden @[44rem]/list:inline">{{ t('prInbox.bulk.progress', { done: bulk.done, total: bulk.total }) }}</span>
+                  <span class="tabular-nums @[44rem]/list:hidden">{{ bulk.done }}/{{ bulk.total }}</span>
+                </Button>
+                <Button
+                  v-else-if="bulkCandidates(group).total > 0"
+                  variant="outline"
+                  size="xs"
+                  :disabled="bulk !== null"
+                  :title="t('prInbox.bulk.action', { count: Math.min(bulkCandidates(group).total, BULK_REVIEW_CAP) })"
+                  :aria-label="t('prInbox.bulk.action', { count: Math.min(bulkCandidates(group).total, BULK_REVIEW_CAP) })"
+                  @click="reviewAll(group)"
+                >
+                  <Sparkles class="h-3 w-3" :stroke-width="2" />
+                  <span class="hidden @[44rem]/list:inline">
+                    {{ t('prInbox.bulk.action', { count: Math.min(bulkCandidates(group).total, BULK_REVIEW_CAP) }) }}
+                  </span>
+                </Button>
+              </template>
+            </InboxGroupHeader>
 
-          <InboxList v-if="group.kind === 'all' || !isCollapsed(group)">
-            <PrInboxCard
-              v-for="(item, i) in group.items"
-              :key="rowKey(group, item)"
-              :data-inbox-key="rowKey(group, item)"
-              :item="item"
-              :density="prefs.density"
-              :group-by="group.kind === 'normal' ? prefs.groupBy : 'none'"
-              :show-owner="ambiguousRepos.has(item.repo.toLowerCase())"
-              :show-account="showAccountChip"
-              :account-tone="accountTone"
-              :selected="keyboard.selected.value === rowKey(group, item)"
-              :is-bot="isBot(item)"
-              :run-status="runStatus(item)"
-              :reviewing="isBusy(item)"
-              :now="now"
-              :index="i"
-              @select="keyboard.select(rowKey(group, item))"
-              @review="handleReview"
-              @open-run="openRun"
-              @menu="openMenu"
-            />
-          </InboxList>
-        </section>
+            <InboxList v-if="group.kind === 'all' || !isCollapsed(group)">
+              <PrInboxCard
+                v-for="(item, i) in group.items"
+                :key="rowKey(group, item)"
+                :data-inbox-key="rowKey(group, item)"
+                :item="item"
+                :density="prefs.density"
+                :group-by="group.kind === 'normal' ? prefs.groupBy : 'none'"
+                :show-owner="ambiguousRepos.has(item.repo.toLowerCase())"
+                :show-account="showAccountChip"
+                :account-tone="accountTone"
+                :selected="keyboard.selected.value === rowKey(group, item)"
+                :is-bot="isBot(item)"
+                :run-status="runStatus(item)"
+                :reviewing="isBusy(item)"
+                :now="now"
+                :index="i"
+                @select="keyboard.select(rowKey(group, item))"
+                @review="handleReview"
+                @open-run="openRun"
+                @menu="openMenu"
+              />
+            </InboxList>
+          </section>
 
-        <div
-          v-if="grouped.hiddenBotCount > 0"
-          class="flex items-center gap-2 rounded-lg border border-dashed border-border/60 px-3 py-2 text-meta text-muted-foreground"
-        >
-          <EyeOff class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
-          <span>{{ t('prInbox.botsHidden', grouped.hiddenBotCount) }}</span>
-          <span class="text-subtle-foreground">·</span>
-          <button type="button" class="font-medium text-primary hover:underline cursor-pointer" @click="prefs.hideBots = false">
-            {{ t('prInbox.showBots') }}
-          </button>
-        </div>
+          <div
+            v-if="grouped.hiddenBotCount > 0"
+            class="flex items-center gap-2 rounded-lg border border-dashed border-border/60 px-3 py-2 text-meta text-muted-foreground"
+          >
+            <EyeOff class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+            <span>{{ t('prInbox.botsHidden', grouped.hiddenBotCount) }}</span>
+            <span class="text-subtle-foreground">·</span>
+            <button type="button" class="font-medium text-primary hover:underline cursor-pointer" @click="prefs.hideBots = false">
+              {{ t('prInbox.showBots') }}
+            </button>
+          </div>
 
-        <div
-          v-if="hiddenElsewhereCount > 0"
-          class="flex items-center gap-2 rounded-lg border border-dashed border-border/60 px-3 py-2 text-meta text-muted-foreground"
-        >
-          <EyeOff class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
-          <span>{{ t('prInbox.reviewedElsewhereHidden', hiddenElsewhereCount) }}</span>
-          <span class="text-subtle-foreground">·</span>
-          <button type="button" class="font-medium text-primary hover:underline cursor-pointer" @click="prefs.hideReviewedElsewhere = false">
-            {{ t('prInbox.showReviewedElsewhere') }}
-          </button>
+          <div
+            v-if="hiddenElsewhereCount > 0"
+            class="flex items-center gap-2 rounded-lg border border-dashed border-border/60 px-3 py-2 text-meta text-muted-foreground"
+          >
+            <EyeOff class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+            <span>{{ t('prInbox.reviewedElsewhereHidden', hiddenElsewhereCount) }}</span>
+            <span class="text-subtle-foreground">·</span>
+            <button type="button" class="font-medium text-primary hover:underline cursor-pointer" @click="prefs.hideReviewedElsewhere = false">
+              {{ t('prInbox.showReviewedElsewhere') }}
+            </button>
+          </div>
         </div>
       </div>
     </div>

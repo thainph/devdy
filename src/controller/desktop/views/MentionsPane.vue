@@ -392,103 +392,107 @@ async function unmute(m: MentionMuteInfo) {
     <!-- Focusable so the list takes j / k / Enter / o / c (useInboxKeyboard) -->
     <div
       ref="scrollEl"
-      class="flex-1 overflow-auto p-3 outline-none @[40rem]/screen:p-6"
+      class="flex-1 overflow-auto outline-none"
       tabindex="0"
       @keydown="keyboard.onKeydown"
     >
-      <Banner v-if="fetchError" tone="destructive" class="mb-4">{{ fetchError }}</Banner>
-      <Banner v-if="source.failedAccounts.value.length > 0" tone="warning" class="mb-4">
-        <p class="font-medium text-warning">{{ t('githubMentions.partialFailTitle', source.failedAccounts.value.length) }}</p>
-        <p class="mt-0.5 text-muted-foreground">{{ failedDetails }}</p>
-      </Banner>
+      <!-- The padding is on the inner box: on the scroller it would pin the sticky
+           group headers below the edge, over the rows. -->
+      <div class="flex min-h-full flex-col p-3 @[40rem]/screen:p-6">
+        <Banner v-if="fetchError" tone="destructive" class="mb-4">{{ fetchError }}</Banner>
+        <Banner v-if="source.failedAccounts.value.length > 0" tone="warning" class="mb-4">
+          <p class="font-medium text-warning">{{ t('githubMentions.partialFailTitle', source.failedAccounts.value.length) }}</p>
+          <p class="mt-0.5 text-muted-foreground">{{ failedDetails }}</p>
+        </Banner>
 
-      <div v-if="source.loading.value && items.length === 0" class="flex flex-col gap-2">
-        <p class="mb-1 text-xs text-muted-foreground">{{ t('githubMentions.firstLoadHint') }}</p>
-        <Skeleton v-for="i in 5" :key="i" class="h-20 rounded-lg" />
-      </div>
-
-      <div
-        v-else-if="items.length === 0 && !fetchError"
-        class="flex h-full min-h-80 flex-col items-center justify-center text-center"
-      >
-        <div class="mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-muted">
-          <AtSign class="h-6 w-6 text-muted-foreground" :stroke-width="1.5" />
+        <div v-if="source.loading.value && items.length === 0" class="flex flex-col gap-2">
+          <p class="mb-1 text-xs text-muted-foreground">{{ t('githubMentions.firstLoadHint') }}</p>
+          <Skeleton v-for="i in 5" :key="i" class="h-20 rounded-lg" />
         </div>
-        <p class="text-sm font-medium">{{ t('githubMentions.emptyTitle') }}</p>
-        <p class="mt-1 max-w-72 text-xs text-muted-foreground">{{ t('githubMentions.emptyHint', { days: lookbackDays }) }}</p>
-      </div>
 
-      <div v-else class="@container/list flex flex-col gap-5">
         <div
-          v-if="visible.length === 0"
-          class="flex items-center gap-2 rounded-lg border border-dashed border-border/60 px-3 py-3 text-xs text-muted-foreground"
+          v-else-if="items.length === 0 && !fetchError"
+          class="flex flex-1 min-h-80 flex-col items-center justify-center text-center"
         >
-          <SearchX class="h-4 w-4 shrink-0" :stroke-width="1.75" />
-          <span>{{ t('githubMentions.noMatch') }}</span>
-          <span class="text-subtle-foreground">·</span>
-          <button type="button" class="cursor-pointer font-medium text-primary hover:underline" @click="search = ''; clearFilters()">
-            {{ t('githubMentions.clearSearchAndFilters') }}
-          </button>
+          <div class="mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-muted">
+            <AtSign class="h-6 w-6 text-muted-foreground" :stroke-width="1.5" />
+          </div>
+          <p class="text-sm font-medium">{{ t('githubMentions.emptyTitle') }}</p>
+          <p class="mt-1 max-w-72 text-xs text-muted-foreground">{{ t('githubMentions.emptyHint', { days: lookbackDays }) }}</p>
         </div>
 
-        <template v-else>
-          <div class="flex flex-wrap items-center gap-3">
-            <SegmentedControl
-              :model-value="prefs.tab"
-              :options="tabOptions"
-              :stretch="false"
-              @update:model-value="(v) => { prefs.tab = v as MentionCategory }"
-            />
-            <span v-if="triaging > 0" class="inline-flex items-center gap-1.5 text-meta text-muted-foreground">
-              <Loader2 class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
-              {{ t('githubMentions.triaging', triaging) }}
-            </span>
+        <div v-else class="@container/list flex flex-col gap-5">
+          <div
+            v-if="visible.length === 0"
+            class="flex items-center gap-2 rounded-lg border border-dashed border-border/60 px-3 py-3 text-xs text-muted-foreground"
+          >
+            <SearchX class="h-4 w-4 shrink-0" :stroke-width="1.75" />
+            <span>{{ t('githubMentions.noMatch') }}</span>
+            <span class="text-subtle-foreground">·</span>
+            <button type="button" class="cursor-pointer font-medium text-primary hover:underline" @click="search = ''; clearFilters()">
+              {{ t('githubMentions.clearSearchAndFilters') }}
+            </button>
           </div>
 
-          <p v-if="split[prefs.tab].length === 0" class="flex items-center gap-2 text-xs text-muted-foreground">
-            <Check v-if="prefs.tab === 'reply'" class="h-4 w-4 text-success" :stroke-width="2" />
-            {{ t(`githubMentions.tabEmpty.${prefs.tab}`, { days: Math.min(7, lookbackDays) }) }}
-          </p>
-
-          <section v-for="g in groups" :key="g.key" class="flex flex-col gap-2">
-            <InboxGroupHeader
-              v-if="prefs.groupBy !== 'none'"
-              :label="groupLabel(g)"
-              :count="g.items.length"
-              :collapsed="collapsed.has(g.key)"
-              :mono="prefs.groupBy === 'repo'"
-              @toggle="toggleGroup(g.key)"
-            >
-              <template #icon>
-                <PrAvatar v-if="prefs.groupBy === 'person'" :url="g.avatarUrl" :name="g.label || '?'" :size="16" />
-                <BookMarked v-else-if="prefs.groupBy === 'repo'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-                <CircleDashed v-else-if="g.unmapped" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-                <Folder v-else class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-              </template>
-            </InboxGroupHeader>
-            <InboxList v-if="!collapsed.has(g.key)">
-              <MentionCard
-                v-for="(item, i) in g.items"
-                :key="item.key"
-                :data-inbox-key="item.key"
-                :item="item"
-                :selected="keyboard.selected.value === item.key"
-                :run-status="runStatus(item)"
-                :group-by="prefs.groupBy"
-                :show-owner="ambiguousRepos.has(item.repo.toLowerCase())"
-                :show-account="showAccount"
-                :account-tone="accountTone"
-                :index="i"
-                :check-status="checkStatus(item)"
-                :starting="isBusy(item)"
-                @select="keyboard.select(item.key)"
-                @menu="openMenu"
-                @check="check"
-                @open="openMention"
+          <template v-else>
+            <div class="flex flex-wrap items-center gap-3">
+              <SegmentedControl
+                :model-value="prefs.tab"
+                :options="tabOptions"
+                :stretch="false"
+                @update:model-value="(v) => { prefs.tab = v as MentionCategory }"
               />
-            </InboxList>
-          </section>
-        </template>
+              <span v-if="triaging > 0" class="inline-flex items-center gap-1.5 text-meta text-muted-foreground">
+                <Loader2 class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
+                {{ t('githubMentions.triaging', triaging) }}
+              </span>
+            </div>
+
+            <p v-if="split[prefs.tab].length === 0" class="flex items-center gap-2 text-xs text-muted-foreground">
+              <Check v-if="prefs.tab === 'reply'" class="h-4 w-4 text-success" :stroke-width="2" />
+              {{ t(`githubMentions.tabEmpty.${prefs.tab}`, { days: Math.min(7, lookbackDays) }) }}
+            </p>
+
+            <section v-for="g in groups" :key="g.key" class="flex flex-col gap-2">
+              <InboxGroupHeader
+                v-if="prefs.groupBy !== 'none'"
+                :label="groupLabel(g)"
+                :count="g.items.length"
+                :collapsed="collapsed.has(g.key)"
+                :mono="prefs.groupBy === 'repo'"
+                @toggle="toggleGroup(g.key)"
+              >
+                <template #icon>
+                  <PrAvatar v-if="prefs.groupBy === 'person'" :url="g.avatarUrl" :name="g.label || '?'" :size="16" />
+                  <BookMarked v-else-if="prefs.groupBy === 'repo'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+                  <CircleDashed v-else-if="g.unmapped" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+                  <Folder v-else class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+                </template>
+              </InboxGroupHeader>
+              <InboxList v-if="!collapsed.has(g.key)">
+                <MentionCard
+                  v-for="(item, i) in g.items"
+                  :key="item.key"
+                  :data-inbox-key="item.key"
+                  :item="item"
+                  :selected="keyboard.selected.value === item.key"
+                  :run-status="runStatus(item)"
+                  :group-by="prefs.groupBy"
+                  :show-owner="ambiguousRepos.has(item.repo.toLowerCase())"
+                  :show-account="showAccount"
+                  :account-tone="accountTone"
+                  :index="i"
+                  :check-status="checkStatus(item)"
+                  :starting="isBusy(item)"
+                  @select="keyboard.select(item.key)"
+                  @menu="openMenu"
+                  @check="check"
+                  @open="openMention"
+                />
+              </InboxList>
+            </section>
+          </template>
+        </div>
       </div>
     </div>
 

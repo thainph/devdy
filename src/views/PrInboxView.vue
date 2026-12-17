@@ -766,230 +766,234 @@ async function reviewAll(group: PrGroup) {
     <div
       v-if="tab === 'asked'"
       ref="scrollEl"
-      class="flex-1 overflow-auto p-3 outline-none @[40rem]/screen:p-6"
+      class="flex-1 overflow-auto outline-none"
       tabindex="0"
       @keydown="keyboard.onKeydown"
     >
-      <!-- Partial-failure warning: some accounts failed to load (rate limit,
-           network, bad PAT). Shown above the list so a missing PR reads as
-           "some accounts failed, try refresh" rather than "no PRs". -->
-      <Banner v-if="store.warnings.length > 0" tone="warning" class="mb-4">
-        <p class="font-medium text-warning">{{ t('prInbox.partialFailTitle', store.warnings.length) }}</p>
-        <p class="mt-0.5 text-muted-foreground">
-          {{ store.warnings.map(w => w.account_label).join(', ') }} — {{ t('prInbox.partialFailBody') }}
-        </p>
-        <template #actions>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            :disabled="store.loading || bulk !== null"
-            :title="t('common.refresh')"
-            :aria-label="t('common.refresh')"
-            @click="store.refresh()"
-          >
-            <RefreshCw class="h-3 w-3" :class="{ 'animate-spin': store.loading }" :stroke-width="2" />
-          </Button>
-        </template>
-      </Banner>
+      <!-- The padding is on the inner box: on the scroller it would pin the sticky
+           group headers below the edge, over the rows. -->
+      <div class="flex min-h-full flex-col p-3 @[40rem]/screen:p-6">
+        <!-- Partial-failure warning: some accounts failed to load (rate limit,
+             network, bad PAT). Shown above the list so a missing PR reads as
+             "some accounts failed, try refresh" rather than "no PRs". -->
+        <Banner v-if="store.warnings.length > 0" tone="warning" class="mb-4">
+          <p class="font-medium text-warning">{{ t('prInbox.partialFailTitle', store.warnings.length) }}</p>
+          <p class="mt-0.5 text-muted-foreground">
+            {{ store.warnings.map(w => w.account_label).join(', ') }} — {{ t('prInbox.partialFailBody') }}
+          </p>
+          <template #actions>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              :disabled="store.loading || bulk !== null"
+              :title="t('common.refresh')"
+              :aria-label="t('common.refresh')"
+              @click="store.refresh()"
+            >
+              <RefreshCw class="h-3 w-3" :class="{ 'animate-spin': store.loading }" :stroke-width="2" />
+            </Button>
+          </template>
+        </Banner>
 
-      <!-- Loading skeleton — mirrors the PR card layout so the wait reads as
-           "content incoming". Rows cascade in with a small stagger. -->
-      <div v-if="store.loading && store.items.length === 0" class="flex flex-col gap-3">
-        <div
-          v-for="(w, i) in [72, 54, 80, 60, 66]" :key="i"
-          class="animate-fade-rise flex items-center gap-4 rounded-lg border border-border/60 bg-card p-4"
-          :style="{ animationDelay: `${i * 70}ms` }"
-        >
-          <Skeleton class="h-9 w-9 shrink-0 rounded-lg" />
-          <div class="min-w-0 flex-1 space-y-2.5">
-            <Skeleton class="h-3.5 rounded" :style="{ width: `${w}%` }" />
-            <div class="flex items-center gap-2">
-              <Skeleton class="h-2.5 w-28 rounded" />
-              <Skeleton class="h-2.5 w-16 rounded" />
-              <Skeleton class="h-2.5 w-20 rounded" />
+        <!-- Loading skeleton — mirrors the PR card layout so the wait reads as
+             "content incoming". Rows cascade in with a small stagger. -->
+        <div v-if="store.loading && store.items.length === 0" class="flex flex-col gap-3">
+          <div
+            v-for="(w, i) in [72, 54, 80, 60, 66]" :key="i"
+            class="animate-fade-rise flex items-center gap-4 rounded-lg border border-border/60 bg-card p-4"
+            :style="{ animationDelay: `${i * 70}ms` }"
+          >
+            <Skeleton class="h-9 w-9 shrink-0 rounded-lg" />
+            <div class="min-w-0 flex-1 space-y-2.5">
+              <Skeleton class="h-3.5 rounded" :style="{ width: `${w}%` }" />
+              <div class="flex items-center gap-2">
+                <Skeleton class="h-2.5 w-28 rounded" />
+                <Skeleton class="h-2.5 w-16 rounded" />
+                <Skeleton class="h-2.5 w-20 rounded" />
+              </div>
             </div>
+            <Skeleton class="h-7 w-24 shrink-0 rounded-md" />
           </div>
-          <Skeleton class="h-7 w-24 shrink-0 rounded-md" />
-        </div>
-      </div>
-
-      <!-- Error -->
-      <Banner v-else-if="store.error" tone="destructive">
-        {{ store.error }}
-      </Banner>
-
-      <!-- Empty state -->
-      <div v-else-if="store.items.length === 0" class="flex flex-col items-center justify-center h-full min-h-80 text-center">
-        <div class="flex h-12 w-12 items-center justify-center rounded-xl bg-muted mb-4">
-          <GitPullRequest class="h-6 w-6 text-muted-foreground" :stroke-width="1.5" />
-        </div>
-        <p class="text-sm font-medium">{{ t('prInbox.emptyTitle') }}</p>
-        <p class="text-xs text-muted-foreground mt-1 max-w-64">
-          {{ t('prInbox.emptyBody') }}
-        </p>
-        <Button class="mt-4" @click="store.refresh()">
-          <RefreshCw class="h-3.5 w-3.5" :stroke-width="2" />
-          {{ t('common.refresh') }}
-        </Button>
-      </div>
-
-      <!-- PR list, grouped per the toolbar. `none` mode is one headerless
-           group. When every PR is a hidden bot PR there are no groups, only
-           the summary row below — not the "no PRs" empty state. -->
-      <!-- `@container/list`: group headers and PrInboxCard size themselves
-           against the list width (36rem / 44rem / 52rem steps). -->
-      <div v-else class="@container/list flex flex-col gap-5">
-        <!-- Filters / search matched nothing (hidden bots aside). Clears the
-             search too, hence its own label (the chip row's "Clear filters"
-             leaves the search alone). -->
-        <div
-          v-if="grouped.groups.length === 0 && filtering"
-          class="flex items-center gap-2 rounded-lg border border-dashed border-border/60 px-3 py-3 text-xs text-muted-foreground"
-        >
-          <SearchX class="h-4 w-4 shrink-0" :stroke-width="1.75" />
-          <span>{{ t('prInbox.filters.noMatch') }}</span>
-          <span class="text-subtle-foreground">·</span>
-          <button type="button" class="font-medium text-primary hover:underline cursor-pointer" @click="clearAllFilters">
-            {{ t('prInbox.filters.clearSearchAndFilters') }}
-          </button>
         </div>
 
-        <section v-for="group in grouped.groups" :key="group.key" class="flex flex-col gap-2">
-          <!-- Header: the name truncates first (counts stay); "N unreviewed"
-               drops below 36rem, "AI review all" goes icon-only below 44rem,
-               "Mark as bot" takes no space until hover / keyboard focus. -->
-          <InboxGroupHeader
-            v-if="group.kind !== 'all'"
-            :label="groupLabel(group)"
-            :count="group.items.length"
-            :collapsed="isCollapsed(group)"
-            :mono="store.groupBy === 'repo' && group.kind === 'normal'"
-            @toggle="toggleGroup(group)"
+        <!-- Error -->
+        <Banner v-else-if="store.error" tone="destructive">
+          {{ store.error }}
+        </Banner>
+
+        <!-- Empty state -->
+        <div v-else-if="store.items.length === 0" class="flex flex-col items-center justify-center flex-1 min-h-80 text-center">
+          <div class="flex h-12 w-12 items-center justify-center rounded-xl bg-muted mb-4">
+            <GitPullRequest class="h-6 w-6 text-muted-foreground" :stroke-width="1.5" />
+          </div>
+          <p class="text-sm font-medium">{{ t('prInbox.emptyTitle') }}</p>
+          <p class="text-xs text-muted-foreground mt-1 max-w-64">
+            {{ t('prInbox.emptyBody') }}
+          </p>
+          <Button class="mt-4" @click="store.refresh()">
+            <RefreshCw class="h-3.5 w-3.5" :stroke-width="2" />
+            {{ t('common.refresh') }}
+          </Button>
+        </div>
+
+        <!-- PR list, grouped per the toolbar. `none` mode is one headerless
+             group. When every PR is a hidden bot PR there are no groups, only
+             the summary row below — not the "no PRs" empty state. -->
+        <!-- `@container/list`: group headers and PrInboxCard size themselves
+             against the list width (36rem / 44rem / 52rem steps). -->
+        <div v-else class="@container/list flex flex-col gap-5">
+          <!-- Filters / search matched nothing (hidden bots aside). Clears the
+               search too, hence its own label (the chip row's "Clear filters"
+               leaves the search alone). -->
+          <div
+            v-if="grouped.groups.length === 0 && filtering"
+            class="flex items-center gap-2 rounded-lg border border-dashed border-border/60 px-3 py-3 text-xs text-muted-foreground"
           >
-            <template #icon>
-              <img
-                v-if="group.avatarUrl"
-                :src="group.avatarUrl"
-                alt=""
-                class="h-4 w-4 shrink-0 rounded-full bg-muted"
-              />
-              <Bot v-else-if="group.kind === 'bots'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-              <CircleDashed v-else-if="group.kind === 'unmapped'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-              <Folder v-else-if="store.groupBy === 'project'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-              <BookMarked v-else-if="store.groupBy === 'repo'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-              <KeyRound v-else-if="store.groupBy === 'reviewer_account'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-              <User v-else class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
-            </template>
-            <template #extra>
-              <span v-if="group.unreviewedCount > 0" class="hidden @[36rem]/list:inline shrink-0 text-2xs text-warning">
-                {{ t('prInbox.unreviewed', group.unreviewedCount) }}
-              </span>
-            </template>
-            <template #actions>
-              <!-- Author group: treat this login as a bot from now on. Space is
-                   reserved (visibility, not display) so the group name doesn't
-                   shift on hover; revealed on hover or when the header holds
-                   keyboard focus. The card's right-click menu offers the same action. -->
-              <Button
-                v-if="store.groupBy === 'author' && group.kind === 'normal' && group.label"
-                variant="ghost"
-                size="icon-sm"
-                class="invisible group-hover/header:visible group-focus-within/header:visible"
-                :title="t('prInbox.markAsBot')"
-                :aria-label="t('prInbox.markAsBot')"
-                @click="store.addBotLogin(group.label)"
-              >
-                <Bot class="h-3.5 w-3.5" :stroke-width="1.75" />
-              </Button>
-              <!-- Bulk review: eligible = mapped, no linked run, not starting -->
-              <Button
-                v-if="bulk?.groupKey === group.key"
-                variant="outline"
-                size="xs"
-                disabled
-                :title="t('prInbox.bulk.progress', { done: bulk.done, total: bulk.total })"
-              >
-                <RefreshCw class="h-3 w-3 animate-spin" :stroke-width="2" />
-                <span class="hidden @[44rem]/list:inline">{{ t('prInbox.bulk.progress', { done: bulk.done, total: bulk.total }) }}</span>
-                <span class="tabular-nums @[44rem]/list:hidden">{{ bulk.done }}/{{ bulk.total }}</span>
-              </Button>
-              <Button
-                v-else-if="bulkCandidates(group).total > 0"
-                variant="outline"
-                size="xs"
-                :disabled="bulk !== null"
-                :title="t('prInbox.bulk.action', { count: Math.min(bulkCandidates(group).total, BULK_REVIEW_CAP) })"
-                :aria-label="t('prInbox.bulk.action', { count: Math.min(bulkCandidates(group).total, BULK_REVIEW_CAP) })"
-                @click="reviewAll(group)"
-              >
-                <Sparkles class="h-3 w-3" :stroke-width="2" />
-                <span class="hidden @[44rem]/list:inline">
-                  {{ t('prInbox.bulk.action', { count: Math.min(bulkCandidates(group).total, BULK_REVIEW_CAP) }) }}
+            <SearchX class="h-4 w-4 shrink-0" :stroke-width="1.75" />
+            <span>{{ t('prInbox.filters.noMatch') }}</span>
+            <span class="text-subtle-foreground">·</span>
+            <button type="button" class="font-medium text-primary hover:underline cursor-pointer" @click="clearAllFilters">
+              {{ t('prInbox.filters.clearSearchAndFilters') }}
+            </button>
+          </div>
+
+          <section v-for="group in grouped.groups" :key="group.key" class="flex flex-col gap-2">
+            <!-- Header: the name truncates first (counts stay); "N unreviewed"
+                 drops below 36rem, "AI review all" goes icon-only below 44rem,
+                 "Mark as bot" takes no space until hover / keyboard focus. -->
+            <InboxGroupHeader
+              v-if="group.kind !== 'all'"
+              :label="groupLabel(group)"
+              :count="group.items.length"
+              :collapsed="isCollapsed(group)"
+              :mono="store.groupBy === 'repo' && group.kind === 'normal'"
+              @toggle="toggleGroup(group)"
+            >
+              <template #icon>
+                <img
+                  v-if="group.avatarUrl"
+                  :src="group.avatarUrl"
+                  alt=""
+                  class="h-4 w-4 shrink-0 rounded-full bg-muted"
+                />
+                <Bot v-else-if="group.kind === 'bots'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+                <CircleDashed v-else-if="group.kind === 'unmapped'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+                <Folder v-else-if="store.groupBy === 'project'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+                <BookMarked v-else-if="store.groupBy === 'repo'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+                <KeyRound v-else-if="store.groupBy === 'reviewer_account'" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+                <User v-else class="h-3.5 w-3.5 shrink-0 text-muted-foreground" :stroke-width="1.75" />
+              </template>
+              <template #extra>
+                <span v-if="group.unreviewedCount > 0" class="hidden @[36rem]/list:inline shrink-0 text-2xs text-warning">
+                  {{ t('prInbox.unreviewed', group.unreviewedCount) }}
                 </span>
-              </Button>
-            </template>
-          </InboxGroupHeader>
+              </template>
+              <template #actions>
+                <!-- Author group: treat this login as a bot from now on. Space is
+                     reserved (visibility, not display) so the group name doesn't
+                     shift on hover; revealed on hover or when the header holds
+                     keyboard focus. The card's right-click menu offers the same action. -->
+                <Button
+                  v-if="store.groupBy === 'author' && group.kind === 'normal' && group.label"
+                  variant="ghost"
+                  size="icon-sm"
+                  class="invisible group-hover/header:visible group-focus-within/header:visible"
+                  :title="t('prInbox.markAsBot')"
+                  :aria-label="t('prInbox.markAsBot')"
+                  @click="store.addBotLogin(group.label)"
+                >
+                  <Bot class="h-3.5 w-3.5" :stroke-width="1.75" />
+                </Button>
+                <!-- Bulk review: eligible = mapped, no linked run, not starting -->
+                <Button
+                  v-if="bulk?.groupKey === group.key"
+                  variant="outline"
+                  size="xs"
+                  disabled
+                  :title="t('prInbox.bulk.progress', { done: bulk.done, total: bulk.total })"
+                >
+                  <RefreshCw class="h-3 w-3 animate-spin" :stroke-width="2" />
+                  <span class="hidden @[44rem]/list:inline">{{ t('prInbox.bulk.progress', { done: bulk.done, total: bulk.total }) }}</span>
+                  <span class="tabular-nums @[44rem]/list:hidden">{{ bulk.done }}/{{ bulk.total }}</span>
+                </Button>
+                <Button
+                  v-else-if="bulkCandidates(group).total > 0"
+                  variant="outline"
+                  size="xs"
+                  :disabled="bulk !== null"
+                  :title="t('prInbox.bulk.action', { count: Math.min(bulkCandidates(group).total, BULK_REVIEW_CAP) })"
+                  :aria-label="t('prInbox.bulk.action', { count: Math.min(bulkCandidates(group).total, BULK_REVIEW_CAP) })"
+                  @click="reviewAll(group)"
+                >
+                  <Sparkles class="h-3 w-3" :stroke-width="2" />
+                  <span class="hidden @[44rem]/list:inline">
+                    {{ t('prInbox.bulk.action', { count: Math.min(bulkCandidates(group).total, BULK_REVIEW_CAP) }) }}
+                  </span>
+                </Button>
+              </template>
+            </InboxGroupHeader>
 
-          <InboxList v-if="group.kind === 'all' || !isCollapsed(group)">
-            <!-- Keyed per group: in reviewer-account mode one PR can sit in
-                 two groups, but never twice in the same one. -->
-            <PrInboxCard
-              v-for="(item, i) in group.items"
-              :key="rowKey(group, item)"
-              style="content-visibility:auto;contain-intrinsic-size:auto 72px"
-              :data-inbox-key="rowKey(group, item)"
-              :item="item"
-              :density="store.density"
-              :group-by="group.kind === 'normal' ? store.groupBy : 'none'"
-              :show-owner="ambiguousRepos.has(item.repo.toLowerCase())"
-              :show-account="showAccountChip"
-              :account-tone="accountTone"
-              :selected="keyboard.selected.value === rowKey(group, item)"
-              :is-bot="isBot(item)"
-              :run-status="runStatus(item)"
-              :reviewing="store.reviewingKeys.has(prKey(item))"
-              :now="now"
-              :index="i"
-              @select="keyboard.select(rowKey(group, item))"
-              @review="handleReview"
-              @open-run="openRun"
-              @menu="openMenu"
-            />
-          </InboxList>
-        </section>
+            <InboxList v-if="group.kind === 'all' || !isCollapsed(group)">
+              <!-- Keyed per group: in reviewer-account mode one PR can sit in
+                   two groups, but never twice in the same one. -->
+              <PrInboxCard
+                v-for="(item, i) in group.items"
+                :key="rowKey(group, item)"
+                style="content-visibility:auto;contain-intrinsic-size:auto 72px"
+                :data-inbox-key="rowKey(group, item)"
+                :item="item"
+                :density="store.density"
+                :group-by="group.kind === 'normal' ? store.groupBy : 'none'"
+                :show-owner="ambiguousRepos.has(item.repo.toLowerCase())"
+                :show-account="showAccountChip"
+                :account-tone="accountTone"
+                :selected="keyboard.selected.value === rowKey(group, item)"
+                :is-bot="isBot(item)"
+                :run-status="runStatus(item)"
+                :reviewing="store.reviewingKeys.has(prKey(item))"
+                :now="now"
+                :index="i"
+                @select="keyboard.select(rowKey(group, item))"
+                @review="handleReview"
+                @open-run="openRun"
+                @menu="openMenu"
+              />
+            </InboxList>
+          </section>
 
-        <!-- Hidden bot PRs: one summary row instead of the noise. -->
-        <div
-          v-if="grouped.hiddenBotCount > 0"
-          class="flex items-center gap-2 rounded-lg border border-dashed border-border/60 px-3 py-2 text-meta text-muted-foreground"
-        >
-          <EyeOff class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
-          <span>{{ t('prInbox.botsHidden', grouped.hiddenBotCount) }}</span>
-          <span class="text-subtle-foreground">·</span>
-          <button
-            type="button"
-            class="font-medium text-primary hover:underline cursor-pointer"
-            @click="store.setHideBots(false)"
+          <!-- Hidden bot PRs: one summary row instead of the noise. -->
+          <div
+            v-if="grouped.hiddenBotCount > 0"
+            class="flex items-center gap-2 rounded-lg border border-dashed border-border/60 px-3 py-2 text-meta text-muted-foreground"
           >
-            {{ t('prInbox.showBots') }}
-          </button>
-        </div>
+            <EyeOff class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+            <span>{{ t('prInbox.botsHidden', grouped.hiddenBotCount) }}</span>
+            <span class="text-subtle-foreground">·</span>
+            <button
+              type="button"
+              class="font-medium text-primary hover:underline cursor-pointer"
+              @click="store.setHideBots(false)"
+            >
+              {{ t('prInbox.showBots') }}
+            </button>
+          </div>
 
-        <!-- Hidden PRs already reviewed with another of the user's accounts. -->
-        <div
-          v-if="hiddenElsewhereCount > 0"
-          class="flex items-center gap-2 rounded-lg border border-dashed border-border/60 px-3 py-2 text-meta text-muted-foreground"
-        >
-          <EyeOff class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
-          <span>{{ t('prInbox.reviewedElsewhereHidden', hiddenElsewhereCount) }}</span>
-          <span class="text-subtle-foreground">·</span>
-          <button
-            type="button"
-            class="font-medium text-primary hover:underline cursor-pointer"
-            @click="store.setHideReviewedElsewhere(false)"
+          <!-- Hidden PRs already reviewed with another of the user's accounts. -->
+          <div
+            v-if="hiddenElsewhereCount > 0"
+            class="flex items-center gap-2 rounded-lg border border-dashed border-border/60 px-3 py-2 text-meta text-muted-foreground"
           >
-            {{ t('prInbox.showReviewedElsewhere') }}
-          </button>
+            <EyeOff class="h-3.5 w-3.5 shrink-0" :stroke-width="1.75" />
+            <span>{{ t('prInbox.reviewedElsewhereHidden', hiddenElsewhereCount) }}</span>
+            <span class="text-subtle-foreground">·</span>
+            <button
+              type="button"
+              class="font-medium text-primary hover:underline cursor-pointer"
+              @click="store.setHideReviewedElsewhere(false)"
+            >
+              {{ t('prInbox.showReviewedElsewhere') }}
+            </button>
+          </div>
         </div>
       </div>
     </div>
