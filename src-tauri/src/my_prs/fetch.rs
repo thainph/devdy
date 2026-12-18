@@ -17,7 +17,7 @@ const QUERY: &str = "is:open is:pr author:@me archived:false sort:updated-desc";
 /// 25 PRs × 50 threads × 20 comments: about 30k nodes (GitHub allows 500k) and
 /// 14 rate-limit points per page (of 5000 an hour). What doesn't fit is read
 /// separately where it matters ([`load_older_threads`], [`load_last_comments`]).
-const SEARCH_QUERY: &str = "query($q:String!,$cursor:String){ search(type:ISSUE, query:$q, first:25, after:$cursor){ pageInfo{ hasNextPage endCursor } nodes{ ... on PullRequest{ id number title url isDraft createdAt updatedAt headRefOid mergeable reviewDecision author{ login } repository{ nameWithOwner } commits(last:1){ nodes{ commit{ statusCheckRollup{ state } } } } reviewRequests(first:50){ pageInfo{ hasNextPage } nodes{ requestedReviewer{ __typename ... on User{ login avatarUrl } ... on Bot{ login avatarUrl } ... on Mannequin{ login avatarUrl } %TEAMS% } } } latestOpinionatedReviews(last:50){ pageInfo{ hasPreviousPage } nodes{ state submittedAt body commit{ oid } author{ __typename login avatarUrl } } } reviews(last:40){ nodes{ state submittedAt body author{ __typename login avatarUrl } } } comments(last:30){ nodes{ createdAt body author{ __typename login } } } reviewThreads(last:50){ %THREADS% } } } } }";
+const SEARCH_QUERY: &str = "query($q:String!,$cursor:String){ search(type:ISSUE, query:$q, first:25, after:$cursor){ pageInfo{ hasNextPage endCursor } nodes{ ... on PullRequest{ id number title url isDraft createdAt updatedAt headRefOid headRefName mergeable reviewDecision author{ login } repository{ nameWithOwner } commits(last:1){ nodes{ commit{ statusCheckRollup{ state } } } } reviewRequests(first:50){ pageInfo{ hasNextPage } nodes{ requestedReviewer{ __typename ... on User{ login avatarUrl } ... on Bot{ login avatarUrl } ... on Mannequin{ login avatarUrl } %TEAMS% } } } latestOpinionatedReviews(last:50){ pageInfo{ hasPreviousPage } nodes{ state submittedAt body commit{ oid } author{ __typename login avatarUrl } } } reviews(last:40){ nodes{ state submittedAt body author{ __typename login avatarUrl } } } comments(last:30){ nodes{ createdAt body author{ __typename login } } } reviewThreads(last:50){ %THREADS% } } } } }";
 /// The threads before those [`SEARCH_QUERY`] returned, for a PR with many.
 const THREADS_QUERY: &str = "query($id:ID!,$before:String){ node(id:$id){ ... on PullRequest{ reviewThreads(last:50, before:$before){ %THREADS% } } } }";
 const THREADS: &str = "pageInfo{ hasPreviousPage startCursor } nodes{ id isResolved path line originalLine comments(first:20){ totalCount nodes{ createdAt body url author{ __typename login } } } }";
@@ -83,8 +83,11 @@ pub(super) async fn fetch_all(db: &Db, known: &Known) -> Result<Vec<AccountFetch
         let fetch = async { fetch_account(&client?, &account_id, &account_label, own, known).await };
         let mut fetched = within(ACCOUNT_TIMEOUT, &account_id, &account_label, known, fetch).await;
         for pr in fetched.prs.iter_mut().flatten() {
+            pr.item.account_id = Some(account_id.clone());
             let repo = (pr.item.owner.to_lowercase(), pr.item.repo.to_lowercase());
-            pr.item.project_name = projects.get(&repo).cloned();
+            let project = projects.get(&repo);
+            pr.item.project_name = project.map(|(_, name)| name.clone());
+            pr.item.project_id = project.map(|(id, _)| id.clone());
         }
         fetched
     }))
@@ -110,10 +113,11 @@ async fn within(
     AccountFetch { account_id: account_id.to_string(), account_label: account_label.to_string(), prs, kept, error }
 }
 
-/// (owner, repo), lowercased → the devdy project tracking it (the first one).
-async fn project_names(db: &Db) -> Result<HashMap<(String, String), String>, String> {
+/// (owner, repo), lowercased → (id, name) of the devdy project tracking it
+/// (the first one).
+async fn project_names(db: &Db) -> Result<HashMap<(String, String), (String, String)>, String> {
     let rows = sqlx::query(
-        "SELECT p.name AS name, r.github_owner AS owner, r.github_repo AS repo
+        "SELECT p.id AS id, p.name AS name, r.github_owner AS owner, r.github_repo AS repo
          FROM repos r JOIN projects p ON p.id = r.project_id
          WHERE r.github_owner IS NOT NULL AND r.github_repo IS NOT NULL
          ORDER BY r.created_at ASC",
@@ -124,7 +128,7 @@ async fn project_names(db: &Db) -> Result<HashMap<(String, String), String>, Str
     let mut out = HashMap::new();
     for r in rows {
         let key = (r.get::<String, _>("owner").to_lowercase(), r.get::<String, _>("repo").to_lowercase());
-        out.entry(key).or_insert_with(|| r.get("name"));
+        out.entry(key).or_insert_with(|| (r.get("id"), r.get("name")));
     }
     Ok(out)
 }

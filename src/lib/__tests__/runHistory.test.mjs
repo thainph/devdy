@@ -100,3 +100,11 @@ test('appendHistory skips runs already listed', () => {
   const loaded = [run('b', '2026-11-12')]
   assert.deepEqual(appendHistory(loaded, [run('b', '2026-11-12'), run('a', '2026-11-11')]).map((r) => r.runId), ['b', 'a'])
 })
+
+test('a pr_fix run is its own kind, still about a PR', () => {
+  const fix = { runType: 'pr_fix', role: null, workerCount: 0, repoPath: 'o/r', repoProvider: 'github', refNumber: 7 }
+  assert.equal(historyType(fix), 'pr_fix')
+  assert.equal(historyType({ ...fix, workerCount: 2 }), 'pr_fix')
+  assert.equal(historyKind(fix), 'PR')
+  assert.equal(historyWebUrl(fix), 'https://github.com/o/r/pull/7')
+})

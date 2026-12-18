@@ -53,7 +53,9 @@ export function historyKind(r: Pick<HistoryRun, 'runType'>): 'PR' | 'Issue' | nu
  * session. Every session can conduct, so only one that actually spawned
  * workers reads as a conductor.
  */
-export function historyType(r: Pick<HistoryRun, 'runType' | 'workerCount'>): 'pr' | 'issue' | 'conductor' | 'session' {
+export function historyType(r: Pick<HistoryRun, 'runType' | 'workerCount'>): 'pr' | 'pr_fix' | 'issue' | 'conductor' | 'session' {
+  // A fix of the user's own PR (My PRs "Address feedback") is not a review.
+  if (r.runType === 'pr_fix') return 'pr_fix'
   const kind = historyKind(r)
   if (kind) return kind === 'PR' ? 'pr' : 'issue'
   return r.workerCount > 0 ? 'conductor' : 'session'

@@ -259,14 +259,17 @@ pub struct TaskLocation<'a> {
 }
 
 impl TaskLocation<'_> {
-    /// Canonical file for one issue/PR/MR.
+    /// Canonical file for one issue/PR/MR. A `pr_fix` run (My PRs "Address
+    /// feedback") has its own file next to the review's, so neither fetch
+    /// overwrites the other's.
     pub fn file(&self, run_type: &str, number: u64) -> std::path::PathBuf {
+        let fix = run_type == "pr_fix";
         let (dir, file) = if run_type == "analyze_issue" {
             (format!("issue-{}", number), "issue.md")
         } else if self.provider == "gitlab" {
-            (format!("mr-{}", number), "mr.md")
+            (format!("mr-{}", number), if fix { "mr-fix.md" } else { "mr.md" })
         } else {
-            (format!("pr-{}", number), "pr.md")
+            (format!("pr-{}", number), if fix { "pr-fix.md" } else { "pr.md" })
         };
         std::path::Path::new(self.project_path)
             .join(".devdy")
@@ -635,6 +638,19 @@ mod tests {
             loc("gitlab").file("review_pr", 5),
             std::path::PathBuf::from("/p/.devdy/tasks/slug/mr-5/mr.md")
         );
+    }
+
+    #[test]
+    fn a_pr_fix_has_its_own_file_next_to_the_review() {
+        assert_eq!(
+            loc("github").file("pr_fix", 5),
+            std::path::PathBuf::from("/p/.devdy/tasks/slug/pr-5/pr-fix.md")
+        );
+        assert_eq!(
+            loc("gitlab").file("pr_fix", 5),
+            std::path::PathBuf::from("/p/.devdy/tasks/slug/mr-5/mr-fix.md")
+        );
+        assert_ne!(loc("github").file("pr_fix", 5), loc("github").file("review_pr", 5));
     }
 
     #[test]

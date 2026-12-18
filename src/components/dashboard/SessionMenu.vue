@@ -5,7 +5,7 @@ export interface SessionMenuTarget {
   projectId: string
   /** Display name (for the confirmations). */
   name: string
-  /** `session` | `analyze_issue` | `review_pr`. */
+  /** `session` | `analyze_issue` | `review_pr` | `pr_fix`. */
   runType: string
   refNumber: number | null
   repoPath: string | null

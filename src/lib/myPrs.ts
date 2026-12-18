@@ -51,6 +51,8 @@ export interface MyPrItem {
   created_at: string | null
   updated_at: string
   account_label: string
+  /** GitHub account the PR was read with (older Hosts don't send it). */
+  account_id?: string | null
   project_name: string | null
   group: MyPrGroup
   review_decision: string | null
@@ -63,6 +65,29 @@ export interface MyPrItem {
   unresolved_count: number
   bot_comment_count: number
   last_activity: MyPrActivity | null
+  /** The PR's head branch (older Hosts don't send it). */
+  head_ref?: string | null
+  /** One simple review status for the row chip (older Hosts don't send it). */
+  review_state?: MyPrReviewStatus
+  /** Other people's changes-requested reviews that have a text. */
+  change_requests?: MyPrActivity[]
+  /** The devdy project tracking the repo. */
+  project_id?: string | null
+  /** The most relevant linked session (desktop only). */
+  session?: MyPrSession | null
+}
+
+export type MyPrReviewStatus = 'waiting' | 'changes_requested' | 'commented' | 'approved'
+
+/** A session linked to a PR. */
+export interface MyPrSession {
+  run_id: string
+  project_id: string
+  /** Effective status when the list was read (live wins over the DB). */
+  status: string
+  source: 'created' | 'branch' | 'manual'
+  title: string | null
+  at: string
 }
 
 export interface CachedMyPrs {

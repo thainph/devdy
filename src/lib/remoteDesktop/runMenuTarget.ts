@@ -13,7 +13,7 @@ export interface WebRunTarget {
   name: string
   /** Its own title, the rename's starting value. */
   title: string | null
-  /** `session` | `analyze_issue` | `review_pr`. */
+  /** `session` | `analyze_issue` | `review_pr` | `pr_fix`. */
   runType: string
   /** Its sidecar runs: Stop instead of Delete. */
   live: boolean

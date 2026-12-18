@@ -179,6 +179,7 @@
   "kind": {
     "session": "Session",
     "pr": "PR review",
+    "pr_fix": "PR fix",
     "issue": "Issue analysis",
     "conductor": "Conductor (with workers)"
   }
