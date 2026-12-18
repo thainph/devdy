@@ -15,10 +15,14 @@ import {
   Button, Skeleton, ContextMenu, DropdownItem, DropdownSeparator, PageHeader, PageHeaderSearch, Banner,
 } from '@/components/ui'
 import PrInboxCard from '@/components/prInbox/PrInboxCard.vue'
-import MyPrList from '@/components/prInbox/MyPrList.vue'
+import MyPrSessionList from '@/components/prInbox/MyPrSessionList.vue'
+import MyPrSessionPicker, { type PickableSession } from '@/components/prInbox/MyPrSessionPicker.vue'
 import PrInboxTabs from '@/components/prInbox/PrInboxTabs.vue'
 import MyPrDisplaySections from '@/components/prInbox/MyPrDisplaySections.vue'
-import { countNew, myPrsBody, planMyPrFocus, type PrInboxTarget } from '@/lib/myPrs'
+import { countNew, myPrsBody, planMyPrFocus, type MyPrItem, type PrInboxTarget } from '@/lib/myPrs'
+import { myPrAction } from '@/lib/myPrSessions'
+import { runTitle } from '@/lib/runtimeDashboard'
+import type { RunRecord } from '@/stores/runs'
 import InboxGroupHeader from '@/components/inbox/InboxGroupHeader.vue'
 import InboxList from '@/components/inbox/InboxList.vue'
 import { useInboxKeyboard } from '@/composables/useInboxKeyboard'
@@ -68,6 +72,7 @@ import { visibleInterval } from '@/lib/visibleInterval'
 import {
   GitPullRequest, RefreshCw, Sparkles, User, Bot, Folder, BookMarked,
   CircleDashed, EyeOff, KeyRound, ExternalLink, SearchX, RotateCcw, Link, ListPlus, FolderPlus,
+  Eye, Link2, Unlink,
 } from 'lucide-vue-next'
 
 // Named explicitly (devtools / warnings): an inferred name is a build detail
@@ -178,15 +183,15 @@ function setShowDrafts(value: boolean) {
 const onScreen = useOnScreen()
 const pendingPrKey = ref<string | null>(null)
 watch([() => myPrs.items, tab, onScreen, pendingPrKey], () => {
-  if (!onScreen.value || pendingPrKey.value || tab.value !== 'mine' || !myPrs.expandedKey) return
-  myPrs.markSeen(myPrs.expandedKey)
+  if (!onScreen.value || pendingPrKey.value || tab.value !== 'mine' || !myPrs.selectedKey) return
+  myPrs.markSeen(myPrs.selectedKey)
 })
 
 // --- Notification clicks -------------------------------------------------------
 // A window that was just opened takes the target; an open one gets the event.
 // Both end up in goToTarget, and a PR waits in `pendingPrKey` for the first load
 // and for the view to be on screen (a parked one is out of the DOM: no scrolling).
-const myList = ref<InstanceType<typeof MyPrList> | null>(null)
+const myList = ref<InstanceType<typeof MyPrSessionList> | null>(null)
 
 function goToTarget(target: PrInboxTarget | null) {
   if (!target) return
@@ -207,7 +212,7 @@ watch([pendingPrKey, () => myPrs.loaded, onScreen], async () => {
   }
   mySearch.value = ''
   if (plan.revealDrafts) draftsRevealed.value = true
-  myPrs.expandedKey = key
+  myPrs.selectedKey = key
   await nextTick()
   await myList.value?.reveal(key)
   // Done, so the watcher above marks it seen — unless another click came in.
@@ -433,6 +438,155 @@ function openRun(item: PrInboxItem) {
     return
   }
   router.push(`/projects/${item.project_id}/run/${item.existing_run_id}`)
+}
+
+// --- My PRs: linked sessions ---------------------------------------------------
+
+// Standalone window: the status feed for the PRs' linked sessions.
+const myWindowRuns = props.standalone
+  ? useRunStatusEvents(() => myPrs.items
+    .filter(i => i.session)
+    .map(i => ({ id: i.session!.run_id, status: i.session!.status })))
+  : null
+
+/** Effective status of a PR's linked session: live wins over the snapshot. */
+function mySessionStatus(item: MyPrItem): string | null {
+  const s = item.session
+  if (!s) return null
+  const liveStatus = myWindowRuns ? myWindowRuns.status(s.run_id) : live.statusOf(s.run_id)
+  return liveStatus ?? s.status
+}
+
+function openMyPr(item: MyPrItem) {
+  myPrs.select(item.key)
+  openMyPrUrl(item.html_url)
+}
+
+function openRunById(projectId: string, runId: string) {
+  if (props.standalone) {
+    emitEvent(WINDOW_OPEN_RUN, { projectId, runId } satisfies WindowOpenRun).catch(() => {})
+    return
+  }
+  router.push(`/projects/${projectId}/run/${runId}`)
+}
+
+function openMySession(item: MyPrItem) {
+  if (item.session) openRunById(item.session.project_id, item.session.run_id)
+}
+
+// PRs whose "Address feedback" is being handled.
+const myStarting = ref(new Set<string>())
+
+interface AddressedFeedback { run_id: string; project_id: string; resumed: boolean }
+
+/** Resume the linked session with the review feedback, or start a new one. */
+async function addressFeedback(item: MyPrItem) {
+  if (myStarting.value.has(item.key)) return
+  if (!item.session && reviewBlockReason.value) { toast.error(t(reviewBlockReason.value)); return }
+  myStarting.value = new Set(myStarting.value).add(item.key)
+  try {
+    const res = await invoke<AddressedFeedback>('my_pr_address_feedback', {
+      owner: item.owner, repo: item.repo, number: item.number,
+    })
+    toast.success(res.resumed ? t('prInbox.mine.toast.resumed') : t('prInbox.mine.toast.started', { number: item.number }))
+    await myPrs.reloadSessions()
+    openRunById(res.project_id, res.run_id)
+  } catch (e) {
+    toast.error(t('prInbox.mine.toast.failed', { error: String(e) }))
+  } finally {
+    const next = new Set(myStarting.value)
+    next.delete(item.key)
+    myStarting.value = next
+  }
+}
+
+function onMyAction(item: MyPrItem) {
+  myPrs.select(item.key)
+  const action = myPrAction(item, mySessionStatus(item))
+  if (action === 'run' || action === 'view') openMySession(item)
+  else void addressFeedback(item)
+}
+
+const myMenu = ref<{ open: boolean; x: number; y: number; item: MyPrItem | null }>({
+  open: false, x: 0, y: 0, item: null,
+})
+function openMyMenu(item: MyPrItem, x: number, y: number) {
+  myMenu.value = { open: true, x, y, item }
+}
+function closeMyMenu() {
+  myMenu.value = { ...myMenu.value, open: false }
+}
+
+async function copyMyPrLink(item: MyPrItem) {
+  try {
+    await navigator.clipboard.writeText(item.html_url)
+    toast.success(t('prInbox.linkCopied'))
+  } catch (e) {
+    toast.error(String(e))
+  }
+}
+
+async function unlinkMySession(item: MyPrItem) {
+  if (!item.session) return
+  try {
+    await invoke('my_pr_unlink_session', {
+      runId: item.session.run_id, owner: item.owner, repo: item.repo, number: item.number,
+    })
+    toast.success(t('prInbox.mine.toast.unlinked', { number: item.number }))
+    await myPrs.reloadSessions()
+  } catch (e) {
+    toast.error(t('prInbox.mine.toast.linkFailed', { error: String(e) }))
+  }
+}
+
+// "Link another session…": the recent sessions of the project tracking the repo.
+const PICKER_LIMIT = 50
+const picker = ref<{ item: MyPrItem | null; sessions: PickableSession[]; loading: boolean }>({
+  item: null, sessions: [], loading: false,
+})
+const pickerEmptyText = computed(() => {
+  const item = picker.value.item
+  if (!item) return ''
+  return item.project_name
+    ? t('prInbox.mine.picker.empty', { project: item.project_name })
+    : t('prInbox.mine.picker.noProject', { repo: `${item.owner}/${item.repo}` })
+})
+
+async function openSessionPicker(item: MyPrItem) {
+  picker.value = { item, sessions: [], loading: !!item.project_id }
+  if (!item.project_id) return
+  try {
+    const runs = await invoke<RunRecord[]>('list_runs', { projectId: item.project_id })
+    if (picker.value.item?.key !== item.key) return
+    const at = (r: RunRecord) => r.last_activity_at ?? r.created_at
+    picker.value.sessions = runs
+      .slice()
+      .sort((a, b) => at(b).localeCompare(at(a)))
+      .slice(0, PICKER_LIMIT)
+      .map(r => ({
+        id: r.id,
+        title: runTitle(r) ?? r.id.slice(0, 8),
+        status: live.statusOf(r.id) ?? r.status,
+        at: at(r),
+      }))
+  } catch (e) {
+    toast.error(String(e))
+  } finally {
+    if (picker.value.item?.key === item.key) picker.value.loading = false
+  }
+}
+
+async function linkMySession(runId: string) {
+  const item = picker.value.item
+  if (!item) return
+  picker.value.item = null
+  try {
+    await invoke('my_pr_link_session', { runId, owner: item.owner, repo: item.repo, number: item.number })
+    toast.success(t('prInbox.mine.toast.linked', { number: item.number }))
+    await myPrs.reloadSessions()
+  } catch (e) {
+    toast.error(t('prInbox.mine.toast.linkFailed', { error: String(e) }))
+  }
 }
 
 // "Add to devdy": the project screen lives in the main window.
@@ -703,7 +857,7 @@ async function reviewAll(group: PrGroup) {
         </div>
 
         <!-- PR list -->
-        <MyPrList
+        <MyPrSessionList
           v-else
           ref="myList"
           :items="myPrs.items"
@@ -714,9 +868,13 @@ async function reviewAll(group: PrGroup) {
           :show-drafts="showDrafts"
           :show-bots="myPrs.showBots"
           :show-account="showAccountChip"
-          :expanded-key="myPrs.expandedKey"
-          @toggle="myPrs.toggle"
-          @open="openMyPrUrl"
+          :selected-key="myPrs.selectedKey"
+          :session-status="mySessionStatus"
+          :starting-keys="myStarting"
+          @open="openMyPr"
+          @select="(item) => myPrs.select(item.key)"
+          @action="onMyAction"
+          @menu="openMyMenu"
           @show-drafts="setShowDrafts(true)"
         />
       </div>
@@ -1009,6 +1167,44 @@ async function reviewAll(group: PrGroup) {
         </DropdownItem>
       </template>
     </ContextMenu>
+
+    <!-- My PRs row menu (right-click) -->
+    <ContextMenu :open="myMenu.open" :x="myMenu.x" :y="myMenu.y" @close="closeMyMenu">
+      <template v-if="myMenu.item">
+        <DropdownItem @click="openMyPr(myMenu.item)">
+          <ExternalLink class="h-3.5 w-3.5" :stroke-width="1.75" />
+          {{ t('prInbox.mine.menu.openOnGitHub') }}
+        </DropdownItem>
+        <DropdownItem @click="copyMyPrLink(myMenu.item)">
+          <Link class="h-3.5 w-3.5" :stroke-width="1.75" />
+          {{ t('prInbox.mine.menu.copyLink') }}
+        </DropdownItem>
+        <DropdownSeparator />
+        <DropdownItem :disabled="!myMenu.item.session" @click="openMySession(myMenu.item)">
+          <Eye class="h-3.5 w-3.5" :stroke-width="1.75" />
+          {{ t('prInbox.mine.menu.openSession') }}
+        </DropdownItem>
+        <DropdownItem :disabled="!myMenu.item.project_id" @click="openSessionPicker(myMenu.item)">
+          <Link2 class="h-3.5 w-3.5" :stroke-width="1.75" />
+          {{ t('prInbox.mine.menu.linkOther') }}
+        </DropdownItem>
+        <DropdownItem :disabled="!myMenu.item.session" @click="unlinkMySession(myMenu.item)">
+          <Unlink class="h-3.5 w-3.5" :stroke-width="1.75" />
+          {{ t('prInbox.mine.menu.unlink') }}
+        </DropdownItem>
+      </template>
+    </ContextMenu>
+
+    <MyPrSessionPicker
+      :open="picker.item !== null"
+      :title="picker.item ? t('prInbox.mine.picker.title', { number: picker.item.number }) : ''"
+      :sessions="picker.sessions"
+      :loading="picker.loading"
+      :empty-text="pickerEmptyText"
+      :current-id="picker.item?.session?.run_id ?? null"
+      @close="picker.item = null"
+      @pick="linkMySession"
+    />
 
     <PrInboxBotAccountsModal :open="botAccountsOpen" @close="botAccountsOpen = false" />
     <PrInboxPromptModal :open="promptEditorOpen" :kind="promptEditorKind" @close="promptEditorOpen = false" />

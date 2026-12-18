@@ -85,7 +85,7 @@ const fullRef = computed(() => `${props.owner}/${props.repo}${props.number !== n
     @mousedown="emit('select')"
     @contextmenu.prevent="emit('select'); emit('menu', $event.clientX, $event.clientY)"
   >
-    <span class="relative shrink-0 self-start" :class="compact ? '' : 'mt-0.5'">
+    <span v-if="$slots.avatar" class="relative shrink-0 self-start" :class="compact ? '' : 'mt-0.5'">
       <slot name="avatar" />
     </span>
 

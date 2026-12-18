@@ -180,6 +180,47 @@
     "draftsHidden": "{count} draft PR is hidden | {count} draft PRs are hidden",
     "compactRows": "Compact rows",
     "accountsFailed": "{count} account failed to load your PRs | {count} accounts failed to load your PRs",
-    "notListed": "{pr} is not among your open PRs. It may have been merged or closed."
+    "notListed": "{pr} is not among your open PRs. It may have been merged or closed.",
+    "sessionGroups": {
+      "attention": "Needs you",
+      "waiting": "Waiting"
+    },
+    "reviewChip": {
+      "waiting": "Awaiting review",
+      "changes_requested": "✕ Changes requested",
+      "commented": "Has comments",
+      "approved": "✓ Approved"
+    },
+    "action": {
+      "fix": "Address feedback: resume the session to fix it",
+      "fixNew": "Address feedback in a new session",
+      "run": "Session running — open it",
+      "view": "Open session",
+      "none": "No session yet — start one on this PR",
+      "starting": "Starting…"
+    },
+    "menu": {
+      "openOnGitHub": "Open on GitHub",
+      "copyLink": "Copy link",
+      "openSession": "Open session",
+      "linkOther": "Link another session…",
+      "unlink": "Unlink session"
+    },
+    "picker": {
+      "title": "Link a session to #{number}",
+      "search": "Search sessions…",
+      "empty": "No sessions in {project}.",
+      "noProject": "No devdy project tracks {repo}.",
+      "current": "Linked",
+      "loading": "Loading sessions…"
+    },
+    "toast": {
+      "linked": "Session linked to #{number}",
+      "unlinked": "Session unlinked from #{number}",
+      "resumed": "Sent the feedback to the session",
+      "started": "Started a session for #{number}",
+      "failed": "Could not address feedback: {error}",
+      "linkFailed": "Could not change the link: {error}"
+    }
   }
 }

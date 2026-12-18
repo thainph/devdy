@@ -180,6 +180,47 @@
     "draftsHidden": "Đang ẩn {count} PR nháp",
     "compactRows": "Dòng gọn",
     "accountsFailed": "{count} account không tải được PR của bạn",
-    "notListed": "{pr} không còn trong danh sách PR đang mở. Có thể PR đã được merge hoặc đóng."
+    "notListed": "{pr} không còn trong danh sách PR đang mở. Có thể PR đã được merge hoặc đóng.",
+    "sessionGroups": {
+      "attention": "Cần bạn xử lý",
+      "waiting": "Đang chờ"
+    },
+    "reviewChip": {
+      "waiting": "Chờ review",
+      "changes_requested": "✕ Cần sửa",
+      "commented": "Có góp ý",
+      "approved": "✓ Approved"
+    },
+    "action": {
+      "fix": "Address feedback: resume session để sửa",
+      "fixNew": "Address feedback trong một session mới",
+      "run": "Session đang chạy — bấm để xem",
+      "view": "Mở session",
+      "none": "Chưa có session, bấm để mở session mới",
+      "starting": "Đang mở…"
+    },
+    "menu": {
+      "openOnGitHub": "Mở trên GitHub",
+      "copyLink": "Copy link",
+      "openSession": "Mở session",
+      "linkOther": "Link session khác…",
+      "unlink": "Bỏ liên kết session"
+    },
+    "picker": {
+      "title": "Link session với #{number}",
+      "search": "Tìm session…",
+      "empty": "Không có session nào trong {project}.",
+      "noProject": "Chưa có project devdy nào theo dõi {repo}.",
+      "current": "Đang link",
+      "loading": "Đang tải session…"
+    },
+    "toast": {
+      "linked": "Đã link session với #{number}",
+      "unlinked": "Đã bỏ liên kết session khỏi #{number}",
+      "resumed": "Đã gửi góp ý cho session",
+      "started": "Đã mở session cho #{number}",
+      "failed": "Không address feedback được: {error}",
+      "linkFailed": "Không đổi được liên kết: {error}"
+    }
   }
 }

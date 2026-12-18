@@ -47,8 +47,8 @@ export const useMyPrsStore = defineStore('myPrs', () => {
   const showDrafts = ref(loadFlag(SHOW_DRAFTS_KEY, true))
   const showBots = ref(loadFlag(SHOW_BOTS_KEY, false))
 
-  /** Key of the PR whose details are open. */
-  const expandedKey = ref<string | null>(null)
+  /** Key of the selected PR row. */
+  const selectedKey = ref<string | null>(null)
 
   window.addEventListener('storage', (e) => {
     if (e.key !== SEEN_KEY || !e.newValue) return
@@ -121,10 +121,21 @@ export const useMyPrsStore = defineStore('myPrs', () => {
     seen.value = storage.update(seen.value, s => withSeen(s, item, all))
   }
 
-  /** Open or close a PR's details; opening them marks its responses as seen. */
-  function toggle(key: string) {
-    expandedKey.value = expandedKey.value === key ? null : key
-    if (expandedKey.value) markSeen(key)
+  /** Select a PR's row; that marks its responses as seen. */
+  function select(key: string) {
+    selectedKey.value = key
+    markSeen(key)
+  }
+
+  /** Re-read the cached list with its linked sessions (after a link changed
+   * or a session was started), without fetching GitHub again. */
+  async function reloadSessions() {
+    try {
+      const cached = await invoke<CachedMyPrs | null>('get_cached_my_prs')
+      if (cached) apply(cached)
+    } catch {
+      /* keep what is shown */
+    }
   }
 
   function setShowDrafts(value: boolean) {
@@ -138,7 +149,7 @@ export const useMyPrsStore = defineStore('myPrs', () => {
   }
 
   return {
-    items, errors, error, loaded, loading, seen, showDrafts, showBots, expandedKey,
-    load, refresh, markSeen, toggle, setShowDrafts, setShowBots,
+    items, errors, error, loaded, loading, seen, showDrafts, showBots, selectedKey,
+    load, refresh, reloadSessions, markSeen, select, setShowDrafts, setShowBots,
   }
 })
