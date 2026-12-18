@@ -431,7 +431,7 @@ async fn health(State(state): State<HttpState>) -> Response {
         "app": "devdy",
         "version": state.version,
         "api": API_VERSION,
-        "features": ["translate", "grammar", "slack-thread-link"],
+        "features": ["translate", "grammar", "slack-thread-link", "discord-thread-link"],
     }))
     .into_response()
 }
@@ -1109,7 +1109,12 @@ mod tests {
         assert_eq!(v["api"], 1);
         assert_eq!(
             v["features"],
-            json!(["translate", "grammar", "slack-thread-link"])
+            json!([
+                "translate",
+                "grammar",
+                "slack-thread-link",
+                "discord-thread-link"
+            ])
         );
 
         // Auth.
