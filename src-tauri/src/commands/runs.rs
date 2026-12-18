@@ -3992,6 +3992,7 @@ pub(crate) async fn clone_run_record(db: &Db, run_id: &str) -> Result<RunRecord,
         last_activity_at: None,
         title: None,
         pinned: false,
+        pin_order: 0,
         protected: false,
         role: None,
         conductor_run_id: None,
@@ -4123,6 +4124,7 @@ pub async fn create_handoff_run_inner(
             last_activity_at: None,
             title: src.title,
             pinned: false,
+            pin_order: 0,
             protected: false,
             role: None,
             conductor_run_id: None,
@@ -4185,6 +4187,7 @@ pub async fn create_session_run_inner(db: &Db, project_id: String) -> Result<Run
         last_activity_at: None,
         title: None,
         pinned: false,
+        pin_order: 0,
         protected: false,
         role: None,
         conductor_run_id: None,
@@ -4844,6 +4847,23 @@ pub async fn effective_run_model(
     Some((engine, model, pin))
 }
 
+/// Pin or unpin `run_id` in the DB. A new pin joins the end of its project's
+/// pinned group (`pin_order` = max + 1); re-pinning a pinned run keeps its
+/// place; unpinning clears the order. Returns the rows touched (0 = no run).
+/// Shared by the desktop command and the Remote Control `run_set_pinned`.
+pub async fn set_run_pinned_db(db: &Db, run_id: &str, pinned: bool) -> Result<u64, sqlx::Error> {
+    let sql = if pinned {
+        "UPDATE runs SET pinned = 1, pin_order = CASE WHEN pinned != 0 AND pin_order > 0 THEN pin_order ELSE (
+             SELECT COALESCE(MAX(r2.pin_order), 0) + 1 FROM runs r2
+             WHERE r2.pinned != 0 AND r2.project_id IS runs.project_id AND r2.id != runs.id
+         ) END
+         WHERE id = ?"
+    } else {
+        "UPDATE runs SET pinned = 0, pin_order = 0 WHERE id = ?"
+    };
+    Ok(sqlx::query(sql).bind(run_id).execute(db).await?.rows_affected())
+}
+
 /// Pin or unpin a run so it sorts to the top of the History list.
 #[tauri::command]
 pub async fn set_run_pinned(
@@ -4852,13 +4872,51 @@ pub async fn set_run_pinned(
     run_id: String,
     pinned: bool,
 ) -> Result<(), String> {
-    sqlx::query("UPDATE runs SET pinned = ? WHERE id = ?")
-        .bind(if pinned { 1 } else { 0 })
-        .bind(&run_id)
-        .execute(db.inner())
+    set_run_pinned_db(db.inner(), &run_id, pinned)
         .await
         .map_err(|e| e.to_string())?;
     // The phone's run browser follows the desktop's pinned-first order.
+    crate::remote::live_lists::emit_runs_changed(&app);
+    Ok(())
+}
+
+/// Set the manual order of `project_id`'s pinned group: `run_ids` become pinned
+/// at positions 1..n (an unpinned id dropped into the group is pinned there).
+/// Pinned runs of the project left out of `run_ids` keep their pin and move
+/// after the listed ones, in their old order.
+pub async fn reorder_pinned_runs_db(db: &Db, project_id: &str, run_ids: &[String]) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    let others: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM runs WHERE project_id = ? AND pinned != 0 ORDER BY pin_order ASC, id ASC",
+    )
+    .bind(project_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let order = run_ids
+        .iter()
+        .chain(others.iter().filter(|id| !run_ids.contains(id)));
+    for (i, id) in order.enumerate() {
+        sqlx::query("UPDATE runs SET pinned = 1, pin_order = ? WHERE id = ? AND project_id = ?")
+            .bind(i as i64 + 1)
+            .bind(id)
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await
+}
+
+/// Reorder (drag-and-drop) the pinned sessions of a project's History list.
+#[tauri::command]
+pub async fn reorder_pinned_runs(
+    app: AppHandle,
+    db: State<'_, Db>,
+    project_id: String,
+    run_ids: Vec<String>,
+) -> Result<(), String> {
+    reorder_pinned_runs_db(db.inner(), &project_id, &run_ids)
+        .await
+        .map_err(|e| e.to_string())?;
     crate::remote::live_lists::emit_runs_changed(&app);
     Ok(())
 }

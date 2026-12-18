@@ -54,6 +54,10 @@ pub struct RunRecord {
     /// Pinned runs sort to the top of the History list.
     #[serde(default)]
     pub pinned: bool,
+    /// 1-based position inside the project's pinned group (manual order; 0 when
+    /// unpinned). Pinned runs sort by it, never by activity.
+    #[serde(default)]
+    pub pin_order: i64,
     /// Protected runs are skipped by "Clear all" so an important session
     /// survives a bulk cleanup. Independent of `pinned`.
     #[serde(default)]
@@ -432,6 +436,7 @@ pub async fn fetch_issue_inner(
         last_activity_at: None,
         title: None,
         pinned: false,
+        pin_order: 0,
         protected: false,
         role: None,
         conductor_run_id: None,
@@ -841,6 +846,7 @@ pub async fn fetch_pr_inner(
         last_activity_at: None,
         title,
         pinned: false,
+        pin_order: 0,
         protected: false,
         role: None,
         conductor_run_id: None,
@@ -866,7 +872,7 @@ pub async fn refetch_run_inner(db: &Db, run_id: String) -> Result<RunRecord, Str
     use sqlx::Row;
 
     let row = sqlx::query(
-        "SELECT id, project_id, repo_id, type, ref_number, status, engine, model, model_pin, input_path, output_path, session_id, claude_account_id, codex_account_id, codex_account_origin, github_account_id, started_at, finished_at, created_at, last_activity_at, title, pinned, protected FROM runs WHERE id = ?",
+        "SELECT id, project_id, repo_id, type, ref_number, status, engine, model, model_pin, input_path, output_path, session_id, claude_account_id, codex_account_id, codex_account_origin, github_account_id, started_at, finished_at, created_at, last_activity_at, title, pinned, pin_order, protected FROM runs WHERE id = ?",
     )
     .bind(&run_id)
     .fetch_one(db)
@@ -1011,6 +1017,7 @@ pub async fn refetch_run_inner(db: &Db, run_id: String) -> Result<RunRecord, Str
         last_activity_at: row.get("last_activity_at"),
         title: row.get("title"),
         pinned: row.get::<i64, _>("pinned") != 0,
+        pin_order: row.get("pin_order"),
         protected: row.get::<i64, _>("protected") != 0,
         role: None,
         conductor_run_id: None,
@@ -1096,14 +1103,14 @@ pub async fn list_runs_inner(db: &Db, project_id: String) -> Result<Vec<RunRecor
     // reports as `last_activity_at`, so the list and the timestamp the UI prints
     // can never disagree.
     let rows = sqlx::query(
-        "SELECT r.id, r.project_id, r.repo_id, r.type, r.ref_number, r.status, r.engine, r.model, r.model_pin, r.input_path, r.output_path, r.session_id, r.claude_account_id, r.codex_account_id, r.codex_account_origin, r.started_at, r.finished_at, r.created_at, r.title, r.pinned, r.protected, r.role, r.conductor_run_id, r.ref_title, r.ref_author,
+        "SELECT r.id, r.project_id, r.repo_id, r.type, r.ref_number, r.status, r.engine, r.model, r.model_pin, r.input_path, r.output_path, r.session_id, r.claude_account_id, r.codex_account_id, r.codex_account_origin, r.started_at, r.finished_at, r.created_at, r.title, r.pinned, r.pin_order, r.protected, r.role, r.conductor_run_id, r.ref_title, r.ref_author,
                 COALESCE(r.last_activity_at, r.finished_at, r.started_at, r.created_at) AS last_activity_at,
                 (r.status != 'running' AND r.finished_at IS NOT NULL
                  AND (r.seen_at IS NULL OR r.seen_at < r.finished_at)) AS unread,
                 w.branch AS worktree_branch
          FROM runs r LEFT JOIN worktrees w ON w.path = r.worktree_path
          WHERE r.project_id = ?
-         ORDER BY r.pinned DESC, COALESCE(r.last_activity_at, r.finished_at, r.started_at, r.created_at) DESC
+         ORDER BY r.pinned DESC, CASE WHEN r.pinned != 0 THEN r.pin_order ELSE 0 END ASC, COALESCE(r.last_activity_at, r.finished_at, r.started_at, r.created_at) DESC
          LIMIT 500"
     )
     .bind(&project_id)
@@ -1133,6 +1140,7 @@ pub async fn list_runs_inner(db: &Db, project_id: String) -> Result<Vec<RunRecor
         last_activity_at: row.get("last_activity_at"),
         title: row.get("title"),
         pinned: row.get::<i64, _>("pinned") != 0,
+        pin_order: row.get("pin_order"),
         protected: row.get::<i64, _>("protected") != 0,
         role: row.get("role"),
         conductor_run_id: row.get("conductor_run_id"),

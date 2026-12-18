@@ -117,7 +117,7 @@ use commands::rules::{
 use commands::runs::{
     cancel_run, mark_run_seen, create_handoff_run, create_session_run, delete_all_runs, delete_run, end_run_input,
     append_run_log_line, attach_run_log, get_run_log, get_run_log_forward, get_run_log_page, get_run_log_path, get_run_log_revision, get_run_bash_records, get_run_tool_result, get_run_tool_records, get_run_user_records, list_active_runs, list_live_runs, list_pending_permissions, read_run_input, rename_run, rerun_run, respond_permission,
-    resume_run, send_user_message, set_run_engine, set_run_model_pin, set_run_pinned, set_run_protected, start_run,
+    resume_run, send_user_message, set_run_engine, set_run_model_pin, set_run_pinned, reorder_pinned_runs, set_run_protected, start_run,
 };
 use commands::sessions::reconcile_claude_sessions;
 use commands::settings::{get_settings, update_setting};
@@ -801,6 +801,7 @@ pub fn run() {
             set_run_model_pin,
             set_run_engine,
             set_run_pinned,
+            reorder_pinned_runs,
             set_run_protected,
             list_project_files,
             list_dir,

@@ -3797,6 +3797,35 @@ async function handleTogglePin(run: RunRecord) {
   }
 }
 
+// A History row was dragged (RunHistoryRail `pin-move`): pin it at `index`
+// among the other pinned rows on screen, or unpin it (`index` null). The
+// on-screen rows may be narrowed by search, so the drop is anchored to the
+// visible neighbour and applied to the project's full pinned order.
+async function handlePinMove(runId: string, index: number | null) {
+  try {
+    if (index === null) {
+      await runsStore.setRunPinned(runId, false)
+      toast.success(t('run.runUnpinned'))
+      return
+    }
+    const run = runsStore.runs.find((r) => r.id === runId)
+    if (!run) return
+    const wasPinned = run.pinned
+    const visible = historyRows.value.filter((r) => r.pinned && r.id !== runId).map((r) => r.id)
+    const order = runsStore.runs
+      .filter((r) => r.pinned && r.project_id === run.project_id && r.id !== runId)
+      .map((r) => r.id)
+    const before = visible[index]
+    const after = visible[visible.length - 1]
+    const at = before ? order.indexOf(before) : after ? order.indexOf(after) + 1 : order.length
+    order.splice(at < 0 ? order.length : at, 0, runId)
+    await runsStore.reorderPinnedRuns(run.project_id, order)
+    if (!wasPinned) toast.success(t('run.runPinned'))
+  } catch (err) {
+    toast.error(String(err))
+  }
+}
+
 async function handleToggleProtect(run: RunRecord) {
   protectingRunId.value = run.id
   const willProtect = !run.protected
@@ -4034,10 +4063,12 @@ function handleRefInput(val: string) {
           :menu-run-id="actionsMenuRunId"
           :renaming-id="renamingRunId"
           :rename-input-ref="setRenameInputRef"
+          sortable
           @select="(id) => selectRun(id)"
           @menu="onHistoryRowMenu"
           @rename-commit="commitRename"
           @rename-cancel="cancelRename()"
+          @pin-move="handlePinMove"
         >
           <!-- The list head: the shared list-sidebar chrome (components/listDetail).
                  History 12 [2 waiting]               [+ New session] [⋯] [✕]

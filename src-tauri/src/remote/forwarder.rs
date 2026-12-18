@@ -504,7 +504,7 @@ fn run_list_columns() -> String {
                 r.title AS title, r.type AS run_type, r.ref_number AS ref_number,
                 r.status AS status, r.engine AS engine, r.model AS model,
                 r.model_pin AS model_pin, r.created_at AS created_at,
-                {ACTIVITY} AS updated_at, r.finished_at AS finished_at, r.pinned AS pinned,
+                {ACTIVITY} AS updated_at, r.finished_at AS finished_at, r.pinned AS pinned, r.pin_order AS pin_order,
                 r.seen_at AS seen_at, r.protected AS protected, r.role AS role,
                 r.conductor_run_id AS conductor_run_id,
                 (SELECT COUNT(*) FROM runs w WHERE w.conductor_run_id = r.id) AS worker_count,
@@ -547,6 +547,7 @@ fn run_info_from_row(r: &sqlx::sqlite::SqliteRow, live: &HashSet<String>, live_w
         updated_at: r.get("updated_at"),
         finished_at: r.get("finished_at"),
         pinned: r.get::<i64, _>("pinned") != 0,
+        pin_order: r.get("pin_order"),
         seen_at: r.get("seen_at"),
         worker_count: r.get("worker_count"),
         workers_running,
@@ -569,12 +570,12 @@ pub async fn build_run_list(db: &Db, only_run_id: Option<&str>, live: &HashSet<S
         None => sqlx::query(&format!(
             "SELECT * FROM (
                  SELECT *, ROW_NUMBER() OVER (
-                     PARTITION BY project_id ORDER BY pinned DESC, updated_at DESC
+                     PARTITION BY project_id ORDER BY pinned DESC, CASE WHEN pinned != 0 THEN pin_order ELSE 0 END, updated_at DESC
                  ) AS rank_in_project
                  FROM ({columns} WHERE r.conductor_run_id IS NULL)
              )
              WHERE rank_in_project <= ?
-             ORDER BY pinned DESC, updated_at DESC"
+             ORDER BY pinned DESC, CASE WHEN pinned != 0 THEN pin_order ELSE 0 END, updated_at DESC"
         ))
         .bind(RUN_LIST_PER_PROJECT_MAX)
         .fetch_all(db)
@@ -2266,6 +2267,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pinned_runs_keep_their_manual_order() {
+        use crate::commands::runs::{reorder_pinned_runs_db, set_run_pinned_db};
+        let db = list_db().await;
+        add_project(&db, "p", "proj", 0).await;
+        add_run(&db, "a", "p", "2026-01-01", false, None).await;
+        add_run(&db, "b", "p", "2026-01-02", false, None).await;
+        add_run(&db, "c", "p", "2026-01-03", false, None).await;
+        add_run(&db, "d", "p", "2026-01-04", false, None).await;
+        // New pins join the end of the group, whatever their activity.
+        for id in ["a", "c", "b"] {
+            assert_eq!(set_run_pinned_db(&db, id, true).await.unwrap(), 1);
+        }
+        let ids = |runs: Vec<RunInfo>| runs.into_iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(ids(build_run_list(&db, None, &HashSet::new()).await), ["a", "c", "b", "d"]);
+
+        // Activity on a pinned run does not move it.
+        sqlx::query("UPDATE runs SET last_activity_at = '2026-09-09' WHERE id = 'b'")
+            .execute(&db)
+            .await
+            .unwrap();
+        // Re-pinning keeps the place.
+        set_run_pinned_db(&db, "a", true).await.unwrap();
+        assert_eq!(ids(build_run_list(&db, None, &HashSet::new()).await), ["a", "c", "b", "d"]);
+
+        // Drag: b to the top, unpinned d dropped in the middle gets pinned;
+        // c (left out) keeps its pin after the listed ones.
+        reorder_pinned_runs_db(&db, "p", &["b".into(), "d".into(), "a".into()]).await.unwrap();
+        let runs = build_run_list(&db, None, &HashSet::new()).await;
+        assert_eq!(runs.iter().map(|r| r.pin_order).collect::<Vec<_>>(), [1, 2, 3, 4]);
+        assert_eq!(ids(runs), ["b", "d", "a", "c"]);
+
+        // Unpin drops back into the activity order.
+        set_run_pinned_db(&db, "d", false).await.unwrap();
+        let runs = build_run_list(&db, None, &HashSet::new()).await;
+        assert!(!runs.iter().find(|r| r.id == "d").unwrap().pinned);
+        assert_eq!(ids(runs), ["b", "a", "c", "d"]);
+        assert_eq!(set_run_pinned_db(&db, "missing", true).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
     async fn run_list_follows_the_desktop_history_order() {
         let db = list_db().await;
         add_project(&db, "p", "proj", 0).await;
@@ -2409,6 +2450,7 @@ mod tests {
             updated_at: None,
             finished_at: None,
             pinned: false,
+            pin_order: 0,
             seen_at: None,
             worker_count: 0,
             workers_running: 0,

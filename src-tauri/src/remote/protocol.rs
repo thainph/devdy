@@ -2399,6 +2399,10 @@ pub struct RunInfo {
     /// desktop order; this only lets the Controller badge the row.
     #[serde(default)]
     pub pinned: bool,
+    /// Position inside the project's pinned group (manual, drag-and-drop
+    /// order); 0 when unpinned. Absent from an older Host.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pin_order: i64,
     /// When the user last saw the run's result (any device, or the desktop).
     /// Finished after this = unread. Absent from an older Host.
     #[serde(default, skip_serializing_if = "Option::is_none")]

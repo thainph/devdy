@@ -639,6 +639,9 @@ export interface RunInfo {
   finished_at?: string | null
   /** Pinned to the top of the desktop History (an older Host omits it). */
   pinned?: boolean
+  /** Position inside the project's pinned group (manual order); omitted when
+   * unpinned or by an older Host. */
+  pin_order?: number
   /** When the user last saw the run's result, on any device or the desktop
    * (host feature `seen`; an older Host omits it). Finished after = unread. */
   seen_at?: string | null

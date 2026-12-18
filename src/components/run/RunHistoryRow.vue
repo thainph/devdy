@@ -10,7 +10,7 @@
 import type { ComponentPublicInstance } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  Check, GitBranch, MessageCircleQuestion, Pencil, Pin, Shield, ShieldQuestion, X,
+  Check, GitBranch, GripVertical, MessageCircleQuestion, Pencil, Pin, Shield, ShieldQuestion, X,
 } from 'lucide-vue-next'
 import { Button } from '@/components/ui'
 import SessionKindTile from '@/components/dashboard/SessionKindTile.vue'
@@ -27,6 +27,8 @@ defineProps<{
   renaming?: boolean
   /** Ref callback for the rename input (the container focuses it). */
   renameInputRef?: (el: Element | ComponentPublicInstance | null) => void
+  /** Show a drag handle on hover (the rail lets rows be dragged). */
+  grip?: boolean
 }>()
 
 const renameDraft = defineModel<string>('renameDraft', { default: '' })
@@ -61,6 +63,15 @@ const RUN_DOT: Record<RunDot, string> = {
       v-if="selected"
       class="run-history-bar absolute left-0 inset-y-0 w-0.5 bg-primary"
     />
+    <!-- Drag affordance: the whole row drags; the handle only shows it can. -->
+    <span
+      v-if="grip"
+      class="run-history-grip pointer-events-none absolute left-0 inset-y-0 z-10 flex w-3 items-center justify-center text-muted-foreground opacity-0 transition-opacity group-hover:opacity-70"
+      :title="t('run.dragToReorder')"
+      aria-hidden="true"
+    >
+      <GripVertical class="h-3 w-3" :stroke-width="2" />
+    </span>
     <button
       class="relative flex w-full min-w-0 cursor-pointer items-center text-left rounded-sm focus:outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset"
       :class="density === 'comfortable' ? 'gap-3 py-3.5 pl-3 pr-3' : density === 'compact' ? 'gap-2.5 py-2.5 pl-3 pr-3' : 'gap-2 py-1.5 pl-3 pr-3'"

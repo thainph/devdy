@@ -1756,13 +1756,9 @@ async fn handle_run_rename(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str) {
 async fn handle_run_set_pinned(ctx: &HandlerCtx, cmd: &CmdPayload, run_id: &str) {
     // `enabled` carries the new pinned state (reuses the existing field, same semantics).
     let pinned = cmd.enabled.unwrap_or(false);
-    let result = sqlx::query("UPDATE runs SET pinned = ? WHERE id = ?")
-        .bind(if pinned { 1i64 } else { 0i64 })
-        .bind(run_id)
-        .execute(&ctx.db)
-        .await;
+    let result = crate::commands::runs::set_run_pinned_db(&ctx.db, run_id, pinned).await;
     match result {
-        Ok(r) if r.rows_affected() == 0 => {
+        Ok(0) => {
             run_action_failed(ctx, cmd, run_id, RejectReason::NotFound, "no such run").await;
         }
         Ok(_) => {

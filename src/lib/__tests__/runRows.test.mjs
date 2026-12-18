@@ -95,3 +95,17 @@ test('project runs: one project, pinned first, then latest activity, searched', 
   assert.deepEqual(webProjectRuns(list, 'p1', 'pagina', t).map((r) => r.id), ['b'])
   assert.deepEqual(webProjectRuns(list, 'p2', '', t).map((r) => r.id), ['d'])
 })
+
+test('webProjectRuns keeps pinned rows in their manual order', () => {
+  const run = (id, pinned, pin_order, at) => ({ id, project_id: 'p1', pinned, pin_order, engine: 'claude', status: 'done', type: 'session', title: id, created_at: at, updated_at: at })
+  const list = [
+    run('new', false, 0, '2026-05-01T00:00:00Z'),
+    run('p2', true, 2, '2026-04-01T00:00:00Z'),
+    run('p1', true, 1, '2026-01-01T00:00:00Z'),
+    run('old', false, 0, '2026-02-01T00:00:00Z'),
+  ]
+  assert.deepEqual(webProjectRuns(list, 'p1', '', t).map((r) => r.id), ['p1', 'p2', 'new', 'old'])
+  // An older Host sends no order: pinned rows fall back to activity.
+  const legacy = list.map((r) => ({ ...r, pin_order: undefined }))
+  assert.deepEqual(webProjectRuns(legacy, 'p1', '', t).map((r) => r.id), ['p2', 'p1', 'new', 'old'])
+})

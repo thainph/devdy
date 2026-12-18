@@ -113,6 +113,11 @@ export interface RunRecord {
   title: string | null
   pinned: boolean
   /**
+   * 1-based position inside the project's pinned group — the manual
+   * (drag-and-drop) order, never activity. 0 when unpinned.
+   */
+  pin_order?: number
+  /**
    * Protected sessions are skipped by "Clear all" so an important session
    * survives a bulk cleanup. Independent of `pinned` (which only sorts to top).
    */
@@ -153,9 +158,16 @@ export function runActivityAt(run: RunRecord): string {
   return run.last_activity_at ?? run.finished_at ?? run.started_at ?? run.created_at
 }
 
-/** History order, same as the backend: pinned first, then last activity desc. */
+/**
+ * History order, same as the backend: pinned first in their manual order (so
+ * activity never moves them), then the rest by last activity desc.
+ */
 function compareRuns(a: RunRecord, b: RunRecord): number {
-  if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
+  if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1
+  if (a.pinned) {
+    const byOrder = (a.pin_order ?? 0) - (b.pin_order ?? 0)
+    if (byOrder) return byOrder
+  }
   return runActivityAt(b).localeCompare(runActivityAt(a))
 }
 
@@ -661,7 +673,7 @@ export const useRunsStore = defineStore('runs', () => {
   }
 
   // Keep the local list ordered the same way the backend does: pinned runs
-  // first, then by last activity descending. Called after pin toggles and after
+  // first in their manual order, then by last activity descending. Called after pin toggles and after
   // `touchRun` so the row jumps without a round-trip refetch.
   function sortRuns() {
     runs.value.sort(compareRuns)
@@ -695,9 +707,42 @@ export const useRunsStore = defineStore('runs', () => {
   async function setRunPinned(run_id: string, pinned: boolean): Promise<void> {
     await invoke('set_run_pinned', { runId: run_id, pinned })
     const run = runs.value.find(r => r.id === run_id)
-    if (run) {
+    if (run && run.pinned !== pinned) {
+      // Mirror the backend: a new pin joins the end of its project's pinned group.
+      run.pin_order = pinned
+        ? Math.max(0, ...runs.value.filter(r => r.pinned && r.project_id === run.project_id).map(r => r.pin_order ?? 0)) + 1
+        : 0
       run.pinned = pinned
       sortRuns()
+    }
+  }
+
+  /**
+   * Set the manual order of a project's pinned sessions (drag-and-drop):
+   * `run_ids` become pinned at positions 1..n, an unpinned id among them gets
+   * pinned there. Applied locally first so the row lands without a refetch;
+   * reverted by a refetch if the backend refuses.
+   */
+  async function reorderPinnedRuns(project_id: string, run_ids: string[]): Promise<void> {
+    const pos = new Map(run_ids.map((id, i) => [id, i + 1]))
+    let next = run_ids.length
+    const rest = runs.value
+      .filter(r => r.project_id === project_id && r.pinned && !pos.has(r.id))
+      .sort((a, b) => (a.pin_order ?? 0) - (b.pin_order ?? 0))
+    for (const r of rest) pos.set(r.id, ++next)
+    for (const r of runs.value) {
+      const p = pos.get(r.id)
+      if (p != null && r.project_id === project_id) {
+        r.pinned = true
+        r.pin_order = p
+      }
+    }
+    sortRuns()
+    try {
+      await invoke('reorder_pinned_runs', { projectId: project_id, runIds: run_ids })
+    } catch (e) {
+      await fetchRuns(project_id, { keepOrder: false })
+      throw e
     }
   }
 
@@ -729,6 +774,6 @@ export const useRunsStore = defineStore('runs', () => {
     createDir, createFile, renameEntry, deleteEntry, copyEntry, moveEntry, importExternalEntries,
     createHandoffRun, createSessionRun,
     reconcileClaudeSessions, reconcileCodexSessions,
-    deleteRun, deleteAllRuns, renameRun, setRunModelPin, setRunPinned, setRunProtected, touchRun,
+    deleteRun, deleteAllRuns, renameRun, setRunModelPin, setRunPinned, reorderPinnedRuns, setRunProtected, touchRun,
   }
 })

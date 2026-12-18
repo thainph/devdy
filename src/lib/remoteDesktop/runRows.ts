@@ -25,6 +25,7 @@ export interface WebRunInfo {
   updated_at?: string | null
   finished_at?: string | null
   pinned?: boolean
+  pin_order?: number
   seen_at?: string | null
   worker_count?: number
   protected?: boolean
@@ -127,8 +128,8 @@ export function webRunRow(run: WebRunInfo, ctx: WebRunRowContext): RunHistoryRow
   }
 }
 
-/** A project's sessions for the rail: pinned first, then latest activity
- * (the desktop History order), narrowed by the search box. */
+/** A project's sessions for the rail: pinned first in their manual order,
+ * then latest activity (the desktop History order), narrowed by the search box. */
 export function webProjectRuns<T extends WebRunInfo>(runs: readonly T[], projectId: string, query: string, t: Translate): T[] {
   const time = (r: T) => {
     const ms = new Date(webRunActivityAt(r)).getTime()
@@ -146,5 +147,14 @@ export function webProjectRuns<T extends WebRunInfo>(runs: readonly T[], project
         r.ref_number != null ? `#${r.ref_number}` : '',
       ]),
     )
-    .sort((a, b) => (a.pinned === b.pinned ? 0 : a.pinned ? -1 : 1) || time(b) - time(a) || (a.id < b.id ? -1 : 1))
+    .sort((a, b) => {
+      if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1
+      if (a.pinned) {
+        // Pinned rows hold their place; an older Host sends no order (0) and
+        // falls back to activity.
+        const byOrder = (a.pin_order ?? 0) - (b.pin_order ?? 0)
+        if (byOrder) return byOrder
+      }
+      return time(b) - time(a) || (a.id < b.id ? -1 : 1)
+    })
 }
