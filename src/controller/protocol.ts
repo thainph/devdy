@@ -1516,7 +1516,7 @@ export interface LinkedRunInfo {
   source: string
   linked_at: string
   title: string | null
-  /** `session` | `analyze_issue` | `review_pr`. */
+  /** `session` | `analyze_issue` | `review_pr` | `pr_fix`. */
   run_type: string
   ref_number: number | null
   /** `fetched` | `running` | `done` | `failed` | `cancelled`. */

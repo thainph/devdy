@@ -393,3 +393,8 @@ test('sessionKind: issue / PR by run type, conductor, else session', () => {
   assert.equal(sessionKind({ role: 'conductor', runType: 'session' }), 'conductor')
   assert.equal(sessionKind({ role: 'worker', runType: 'session' }), 'session')
 })
+
+test('sessionKind: a fix of the user\'s own PR is not a review', () => {
+  assert.equal(sessionKind({ role: 'session', runType: 'pr_fix' }), 'pr_fix')
+  assert.equal(sessionKind({ role: 'session', runType: 'review_pr' }), 'pr')
+})

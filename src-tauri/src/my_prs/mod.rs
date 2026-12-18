@@ -219,8 +219,8 @@ pub struct AddressedFeedback {
 
 /// Ask a session to address the PR's review feedback: the linked one (resumed
 /// with the feedback as its next message), else a new run in the project that
-/// tracks the repo, with the PR fetched into its task file like a PR review,
-/// linked as `manual`.
+/// tracks the repo (a `pr_fix` run, with the PR fetched into its task file
+/// like a PR review), linked as `manual`.
 #[tauri::command]
 pub async fn my_pr_address_feedback(
     app: AppHandle,
@@ -280,8 +280,9 @@ pub async fn my_pr_address_feedback(
     let (project_id, repo_id) = mapped_repo(db, &pr)
         .await?
         .ok_or_else(|| format!("No devdy project tracks {}/{}", item.owner, item.repo))?;
-    let run = crate::commands::github::fetch_pr_inner(
+    let run = crate::commands::github::fetch_pr_run(
         db,
+        crate::commands::github::PR_FIX_RUN,
         project_id.clone(),
         repo_id,
         number,

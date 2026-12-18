@@ -104,6 +104,17 @@ async fn claude_usage_capture_mode(db: &Db, claude_account_id: Option<&str>) -> 
     }
 }
 
+/// First prompt of a PR run started without one: the review prompt for a
+/// review, a fix request for a `pr_fix` run (My PRs "Address feedback" always
+/// passes its own, listing the feedback).
+fn default_pr_prompt<'a>(run_type: &str, review_prompt: &'a str) -> &'a str {
+    if run_type == crate::commands::github::PR_FIX_RUN {
+        "Address the open review feedback on this pull request (which I authored): fix it, commit and push to the same branch, then sum up what you changed per thread."
+    } else {
+        review_prompt
+    }
+}
+
 #[tauri::command]
 pub async fn start_run(
     app: AppHandle,
@@ -341,7 +352,7 @@ pub(crate) async fn start_run_inner(
             input_path.as_deref().unwrap_or("")
         )
     } else {
-        let base = custom_prompt.unwrap_or(review_prompt.as_str());
+        let base = custom_prompt.unwrap_or(default_pr_prompt(&run_type, &review_prompt));
         format!(
             "{}\n\nThe PR details are in: {}",
             base,
@@ -7604,5 +7615,17 @@ mod codex_account_resume_tests {
         assert_eq!(resume_account_columns("claude"), ", claude_account_id = ?");
         assert_eq!(resume_account_columns("codex"), ", codex_account_id = ?, codex_account_origin = ?");
         assert_eq!(resume_account_columns("other"), "");
+    }
+}
+
+#[cfg(test)]
+mod pr_prompt_tests {
+    use super::default_pr_prompt;
+
+    #[test]
+    fn a_fix_run_is_never_prompted_as_a_review() {
+        assert_eq!(default_pr_prompt("review_pr", "Review it"), "Review it");
+        let fix = default_pr_prompt("pr_fix", "Review it");
+        assert!(fix.contains("review feedback") && fix.contains("push to the same branch"));
     }
 }

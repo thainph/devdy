@@ -51,10 +51,12 @@ export function runTitle(r: Pick<ActiveRun, 'title' | 'run_type' | 'ref_number'>
 }
 
 /** What a session is, for its kind tile (same tiles as the Dashboard History). */
-export type SessionKind = 'session' | 'pr' | 'issue' | 'conductor'
+/** `pr_fix`: a session fixing the review feedback on the user's own PR. */
+export type SessionKind = 'session' | 'pr' | 'pr_fix' | 'issue' | 'conductor'
 
 export function sessionKind(s: Pick<RtSession, 'role' | 'runType'>): SessionKind {
   if (s.runType === 'review_pr') return 'pr'
+  if (s.runType === 'pr_fix') return 'pr_fix'
   if (s.runType === 'analyze_issue') return 'issue'
   return s.role === 'conductor' ? 'conductor' : 'session'
 }
@@ -95,7 +97,7 @@ export interface RtSession {
   title: string
   engine: Engine
   role: SessionRole
-  /** `session` | `analyze_issue` | `review_pr`; null when unknown. */
+  /** `session` | `analyze_issue` | `review_pr` | `pr_fix`; null when unknown. */
   runType: string | null
   refNumber: number | null
   /** Label of its Claude account; null for Codex / unknown. */

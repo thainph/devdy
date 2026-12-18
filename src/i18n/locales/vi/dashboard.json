@@ -179,6 +179,7 @@
   "kind": {
     "session": "Session",
     "pr": "Review PR",
+    "pr_fix": "Sửa PR",
     "issue": "Phân tích issue",
     "conductor": "Conductor (có worker)"
   }

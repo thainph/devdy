@@ -716,7 +716,34 @@ pub async fn fetch_pr_inner(
     title: Option<String>,
     github_account_id: Option<String>,
 ) -> Result<RunRecord, String> {
+    fetch_pr_run(db, PR_REVIEW_RUN, project_id, repo_id, pr_number, linked_issue, allow_missing_issue, title, github_account_id).await
+}
+
+/// Run type of a PR review (the PR Inbox's "AI review").
+pub const PR_REVIEW_RUN: &str = "review_pr";
+/// Run type of a session fixing the review feedback on the user's own PR
+/// (My PRs "Address feedback"). Never a review: the PR Inbox and its review
+/// lookups only ever read `review_pr`.
+pub const PR_FIX_RUN: &str = "pr_fix";
+
+/// [`fetch_pr_inner`] creating a run of `run_type` ([`PR_REVIEW_RUN`] or
+/// [`PR_FIX_RUN`]); both share the PR's task file.
+#[allow(clippy::too_many_arguments)]
+pub async fn fetch_pr_run(
+    db: &Db,
+    run_type: &str,
+    project_id: String,
+    repo_id: String,
+    pr_number: u64,
+    linked_issue: Option<u64>,
+    allow_missing_issue: Option<bool>,
+    title: Option<String>,
+    github_account_id: Option<String>,
+) -> Result<RunRecord, String> {
     use sqlx::Row;
+    if run_type != PR_REVIEW_RUN && run_type != PR_FIX_RUN {
+        return Err(format!("Not a PR run type: {run_type}"));
+    }
 
     // Optional GitHub account to pin this review run to (the PR inbox passes the
     // account that was asked to review). Must be a configured account; blank =
@@ -806,11 +833,12 @@ pub async fn fetch_pr_inner(
     let now = chrono::Utc::now().to_rfc3339();
     let file_path_str = file_path.to_string_lossy().to_string();
     sqlx::query(
-        "INSERT INTO runs (id, project_id, repo_id, type, ref_number, status, engine, input_path, output_path, created_at, title, github_account_id, ref_title, ref_author) VALUES (?, ?, ?, 'review_pr', ?, 'fetched', ?, ?, ?, ?, ?, ?, ?, ?)"
+        "INSERT INTO runs (id, project_id, repo_id, type, ref_number, status, engine, input_path, output_path, created_at, title, github_account_id, ref_title, ref_author) VALUES (?, ?, ?, ?, ?, 'fetched', ?, ?, ?, ?, ?, ?, ?, ?)"
     )
     .bind(&run_id)
     .bind(&project_id)
     .bind(&repo_id)
+    .bind(run_type)
     .bind(pr_number as i64)
     .bind(&engine)
     .bind(&file_path_str)
@@ -828,7 +856,7 @@ pub async fn fetch_pr_inner(
         id: run_id,
         project_id,
         repo_id: Some(repo_id),
-        run_type: "review_pr".to_string(),
+        run_type: run_type.to_string(),
         ref_number: Some(pr_number as i64),
         status: "fetched".to_string(),
         engine,
@@ -889,7 +917,7 @@ pub async fn refetch_run_inner(db: &Db, run_id: String) -> Result<RunRecord, Str
     let ref_num = ref_number.ok_or("Run has no issue/PR number")? as u64;
     let input_path_val = input_path.clone().ok_or("Run has no input file to refresh")?;
 
-    if !matches!(run_type.as_str(), "analyze_issue" | "review_pr") {
+    if !matches!(run_type.as_str(), "analyze_issue" | "review_pr" | "pr_fix") {
         return Err(format!("Cannot re-fetch a run of type '{}'", run_type));
     }
 
@@ -1059,7 +1087,7 @@ async fn backfill_ref_meta(db: &Db, project_id: &str) {
     use std::io::Read;
     let Ok(rows) = sqlx::query(
         "SELECT id, input_path FROM runs
-         WHERE project_id = ? AND type IN ('analyze_issue', 'review_pr')
+         WHERE project_id = ? AND type IN ('analyze_issue', 'review_pr', 'pr_fix')
            AND ref_author IS NULL AND ref_title IS NULL",
     )
     .bind(project_id)

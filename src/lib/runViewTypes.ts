@@ -9,7 +9,7 @@ import type { RunHistoryDensity } from './runHistoryView'
 export type RunDot = 'running' | 'done' | 'failed' | 'cancelled' | 'draft'
 
 /** The kind tile on the left of a History row. */
-export type RunRowKind = 'pr' | 'issue' | 'conductor' | 'session'
+export type RunRowKind = 'pr' | 'pr_fix' | 'issue' | 'conductor' | 'session'
 
 /** What a History row shows (already formatted for the current locale). */
 export interface RunHistoryRowView {
