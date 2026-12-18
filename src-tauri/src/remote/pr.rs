@@ -869,6 +869,7 @@ mod tests {
             created_at: Some("2026-11-01T00:00:00Z".into()),
             updated_at: "2026-11-16T00:00:00Z".into(),
             account_label: "work".into(),
+            account_id: None,
             project_name: None,
             group: crate::my_prs::MyPrGroup::Waiting,
             review_decision: None,

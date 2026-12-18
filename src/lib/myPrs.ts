@@ -51,6 +51,8 @@ export interface MyPrItem {
   created_at: string | null
   updated_at: string
   account_label: string
+  /** GitHub account the PR was read with (older Hosts don't send it). */
+  account_id?: string | null
   project_name: string | null
   group: MyPrGroup
   review_decision: string | null

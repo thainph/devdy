@@ -59,12 +59,99 @@ pub fn pr_urls(text: &str) -> Vec<PrRef> {
     out
 }
 
-/// `gh pr create` as a command, not as text inside an argument of another one
-/// (a commit message mentioning it).
-fn creates_pr(command: &str) -> bool {
-    command.split(['\n', ';', '&', '|', '(', '"', '\'']).any(|part| {
-        let words: Vec<&str> = part.split_whitespace().collect();
-        words.windows(3).any(|w| w[0].ends_with("gh") && w[1] == "pr" && w[2] == "create")
+/// A shell command line as simple commands (lists of words): quotes and
+/// backslashes are honoured, `;` `&` `|` `(` `)` and line breaks end a command.
+/// Enough to tell which program each command runs — no expansion.
+fn simple_commands(line: &str) -> Vec<Vec<String>> {
+    let mut commands = vec![Vec::new()];
+    let mut word: Option<String> = None;
+    let mut chars = line.chars();
+    let push = |commands: &mut Vec<Vec<String>>, word: &mut Option<String>| {
+        if let Some(w) = word.take() {
+            commands.last_mut().expect("never empty").push(w);
+        }
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                let w = word.get_or_insert_with(String::new);
+                for q in chars.by_ref() {
+                    if q == '\'' {
+                        break;
+                    }
+                    w.push(q);
+                }
+            }
+            '"' => {
+                let w = word.get_or_insert_with(String::new);
+                while let Some(q) = chars.next() {
+                    match q {
+                        '"' => break,
+                        '\\' => w.extend(chars.next()),
+                        _ => w.push(q),
+                    }
+                }
+            }
+            '\\' => word.get_or_insert_with(String::new).extend(chars.next()),
+            ';' | '&' | '|' | '(' | ')' | '\n' => {
+                push(&mut commands, &mut word);
+                if !commands.last().expect("never empty").is_empty() {
+                    commands.push(Vec::new());
+                }
+            }
+            c if c.is_whitespace() => push(&mut commands, &mut word),
+            c => word.get_or_insert_with(String::new).push(c),
+        }
+    }
+    push(&mut commands, &mut word);
+    commands.retain(|c| !c.is_empty());
+    commands
+}
+
+/// The program's name without its directory (`/opt/homebrew/bin/gh` → `gh`).
+fn program(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
+}
+
+/// `gh pr create` as a command of `line` — also behind env assignments, with
+/// `gh`'s `-R owner/repo` / `--repo`, or in `sh -c '…'` (Codex wraps commands
+/// so) — and never as text inside another command's argument (a commit
+/// message mentioning it).
+fn creates_pr(line: &str) -> bool {
+    simple_commands(line).iter().any(|words| {
+        let mut rest = words.iter().map(String::as_str).skip_while(|w| {
+            w.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        });
+        let Some(first) = rest.next() else { return false };
+        match program(first) {
+            "gh" => {
+                // `--repo=o/r` / `-Ro/r` carry their value: dropped whole.
+                let mut args = rest.filter(|w| (!w.starts_with("--repo=") && !w.starts_with("-R")) || *w == "-R");
+                // Skip global flags before the subcommand (`-R o/r`, `--repo o/r`).
+                let mut sub = Vec::new();
+                while let Some(w) = args.next() {
+                    if w == "-R" || w == "--repo" {
+                        args.next();
+                    } else if !w.starts_with('-') {
+                        sub.push(w);
+                        if sub.len() == 2 {
+                            break;
+                        }
+                    }
+                }
+                sub == ["pr", "create"]
+            }
+            "sh" | "bash" | "zsh" => {
+                let mut rest = rest.peekable();
+                while let Some(w) = rest.next() {
+                    if w.starts_with('-') && !w.starts_with("--") && w.contains('c') {
+                        return rest.next().is_some_and(creates_pr);
+                    }
+                }
+                false
+            }
+            _ => false,
+        }
     })
 }
 
@@ -121,7 +208,9 @@ impl PrCreateWatch {
             if !self.pending.remove(id) || b.get("is_error").and_then(Value::as_bool) == Some(true) {
                 continue;
             }
-            for pr in pr_urls(&result_text(b)) {
+            // `gh pr create` ends its output with the new PR's URL; earlier
+            // ones are whatever else it printed (a template, a warning).
+            if let Some(pr) = pr_urls(&result_text(b)).pop() {
                 if !out.contains(&pr) {
                     out.push(pr);
                 }
@@ -132,7 +221,9 @@ impl PrCreateWatch {
 }
 
 /// Link `run_id` to PRs it created. A link the user removed stays removed.
-pub async fn record_created(db: &Db, run_id: &str, prs: &[PrRef]) {
+/// True when a link was added.
+pub async fn record_created(db: &Db, run_id: &str, prs: &[PrRef]) -> bool {
+    let mut added = false;
     for pr in prs {
         let done = sqlx::query(
             "INSERT OR IGNORE INTO run_pr_links (run_id, owner, repo, pr_number, source, created_at)
@@ -145,15 +236,25 @@ pub async fn record_created(db: &Db, run_id: &str, prs: &[PrRef]) {
         .bind(chrono::Utc::now().to_rfc3339())
         .execute(db)
         .await;
-        if let Err(e) = done {
-            tracing::warn!(event = "run_pr_link_failed", error = %e);
+        match done {
+            Ok(r) => added |= r.rows_affected() > 0,
+            Err(e) => tracing::warn!(event = "run_pr_link_failed", error = %e),
         }
     }
+    added
 }
 
-/// For each PR without a linked session: the latest run that worked in the
-/// worktree of its head branch (in a project tracking the repo), as `branch`.
-pub(super) async fn link_branches(db: &Db, items: &[MyPrItem]) {
+/// For each PR that never had a linked session: the latest run that worked in
+/// the worktree of its head branch (in a project tracking the repo), as
+/// `branch`. A PR with any link row — also one the user unlinked — is left
+/// alone: the user has decided about it. True when a link was added.
+///
+/// Matched on the branch the worktree was created with (`worktrees.branch`),
+/// not on what is checked out there now: a worktree switched to another
+/// branch keeps its old match. A PR from a fork gets no branch link (its head
+/// branch lives in another repo, so the owner/repo check never holds).
+pub(super) async fn link_branches(db: &Db, items: &[MyPrItem]) -> bool {
+    let mut added = false;
     for i in items {
         let Some(branch) = i.head_ref.as_deref().filter(|b| !b.is_empty()) else { continue };
         let pr = PrRef::new(&i.owner, &i.repo, i.number);
@@ -165,8 +266,7 @@ pub(super) async fn link_branches(db: &Db, items: &[MyPrItem]) {
              JOIN runs r ON r.worktree_path = w.path AND r.project_id = w.project_id
              WHERE w.branch = ?4 AND lower(rp.github_owner) = ?1 AND lower(rp.github_repo) = ?2
                AND NOT EXISTS (SELECT 1 FROM run_pr_links l
-                               WHERE l.owner = ?1 AND l.repo = ?2 AND l.pr_number = ?3
-                                 AND (l.unlinked_at IS NULL OR l.run_id = r.id))
+                               WHERE l.owner = ?1 AND l.repo = ?2 AND l.pr_number = ?3)
              ORDER BY COALESCE(r.last_activity_at, r.created_at) DESC
              LIMIT 1",
         )
@@ -177,10 +277,12 @@ pub(super) async fn link_branches(db: &Db, items: &[MyPrItem]) {
         .bind(chrono::Utc::now().to_rfc3339())
         .execute(db)
         .await;
-        if let Err(e) = done {
-            tracing::warn!(event = "run_pr_branch_link_failed", error = %e);
+        match done {
+            Ok(r) => added |= r.rows_affected() > 0,
+            Err(e) => tracing::warn!(event = "run_pr_branch_link_failed", error = %e),
         }
     }
+    added
 }
 
 /// The PR's linked sessions, most relevant first: one that created the PR,
@@ -381,8 +483,19 @@ mod tests {
         assert!(creates_pr("git push -u origin HEAD && gh pr create --title x --body y"));
         assert!(creates_pr("/bin/zsh -lc \"gh pr create --draft\""));
         assert!(creates_pr("/opt/homebrew/bin/gh pr create"));
+        assert!(creates_pr("GH_PROMPT_DISABLED=1 gh pr create --fill"));
+        assert!(creates_pr("gh -R acme/web pr create --fill"));
+        assert!(creates_pr("gh --repo acme/web pr create"));
+        assert!(creates_pr("gh --repo=acme/web pr create; echo done"));
+        assert!(creates_pr("cd /x && (gh pr create --fill)"));
+        assert!(creates_pr("bash -c 'git push && gh pr create --fill'"));
         assert!(!creates_pr("gh pr view 3"));
         assert!(!creates_pr("gh pr list"));
+        assert!(!creates_pr("sigh pr create"));
+        assert!(!creates_pr("echo gh pr create"));
+        assert!(!creates_pr("git commit -m \"then run gh pr create\""));
+        assert!(!creates_pr("git commit -m 'gh pr create; later'"));
+        assert!(!creates_pr("gh issue create"));
     }
 
     #[test]
@@ -401,6 +514,10 @@ mod tests {
         // Codex (Claude-shaped by sidecar-codex): a plain string, shell-wrapped command.
         w.see(&call("c", "/bin/zsh -lc 'gh pr create --title t --body b'"));
         assert_eq!(w.see(&result("c", json!(format!("{url}\n")))), vec![PrRef::new("acme", "web", 7)]);
+        // Only the URL it ends with is the new PR's.
+        w.see(&call("e", "gh pr create --fill"));
+        let printed = "Warning: see https://github.com/acme/web/pull/3\nhttps://github.com/acme/web/pull/8\n";
+        assert_eq!(w.see(&result("e", json!(printed))), vec![PrRef::new("acme", "web", 8)]);
         // A failed create links nothing.
         w.see(&call("d", "gh pr create"));
         let mut failed = result("d", json!("a pull request already exists: https://github.com/acme/web/pull/7"));
@@ -420,6 +537,7 @@ mod tests {
             created_at: None,
             updated_at: "2026-12-01T00:00:00Z".into(),
             account_label: "work".into(),
+            account_id: Some("acc".into()),
             project_name: None,
             group: MyPrGroup::Action,
             review_decision: None,
@@ -526,7 +644,7 @@ mod tests {
         run(&db, "maker", "2026-01-01", None).await;
 
         // The latest run in the branch's worktree.
-        link_branches(&db, &[item()]).await;
+        assert!(link_branches(&db, &[item()]).await);
         assert_eq!(ids(&sessions(&db, &pr).await.unwrap()), [("new", "branch")]);
         // Already linked: no second branch link.
         link_branches(&db, &[item()]).await;
@@ -535,12 +653,13 @@ mod tests {
         record_created(&db, "maker", &[pr.clone()]).await;
         assert_eq!(ids(&sessions(&db, &pr).await.unwrap()), [("maker", "created"), ("new", "branch")]);
 
-        // Unlinked: neither detection brings it back.
+        // Unlinked: neither detection brings it back, nor links another run
+        // of the branch's worktree — the user decided about this PR.
         unlink(&db, "maker", &pr).await.unwrap();
-        record_created(&db, "maker", &[pr.clone()]).await;
+        assert!(!record_created(&db, "maker", &[pr.clone()]).await);
         unlink(&db, "new", &pr).await.unwrap();
-        link_branches(&db, &[item()]).await;
-        assert_eq!(ids(&sessions(&db, &pr).await.unwrap()), [("old", "branch")]);
+        assert!(!link_branches(&db, &[item()]).await);
+        assert!(sessions(&db, &pr).await.unwrap().is_empty());
 
         // By hand: it becomes the PR's only session, even one unlinked before.
         link_manual(&db, "new", &pr).await.unwrap();

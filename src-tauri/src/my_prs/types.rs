@@ -81,6 +81,10 @@ pub struct MyPrItem {
     pub updated_at: String,
     /// Label of the GitHub account that authored the PR.
     pub account_label: String,
+    /// Id of the GitHub account the PR was read with (runs on the PR are
+    /// pinned to it). Not a secret: a key of the `github_accounts` table.
+    #[serde(default)]
+    pub account_id: Option<String>,
     /// The devdy project tracking the repo, when there is one.
     pub project_name: Option<String>,
     pub group: MyPrGroup,

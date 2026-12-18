@@ -144,6 +144,7 @@ pub(super) fn parse_pr(node: &Value, own_logins: &HashSet<String>, account_label
         created_at: text(node, "/createdAt"),
         updated_at: text(node, "/updatedAt").unwrap_or_default(),
         account_label: account_label.to_string(),
+        account_id: None,
         project_name: None,
         group: MyPrGroup::Waiting,
         review_decision,

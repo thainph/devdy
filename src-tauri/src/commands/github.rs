@@ -820,7 +820,7 @@ pub async fn fetch_pr_run(
         }
     };
 
-    let file_path = loc.file("review_pr", pr_number);
+    let file_path = loc.file(run_type, pr_number);
     if let Some(parent) = file_path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }

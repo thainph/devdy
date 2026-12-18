@@ -83,6 +83,7 @@ pub(super) async fn fetch_all(db: &Db, known: &Known) -> Result<Vec<AccountFetch
         let fetch = async { fetch_account(&client?, &account_id, &account_label, own, known).await };
         let mut fetched = within(ACCOUNT_TIMEOUT, &account_id, &account_label, known, fetch).await;
         for pr in fetched.prs.iter_mut().flatten() {
+            pr.item.account_id = Some(account_id.clone());
             let repo = (pr.item.owner.to_lowercase(), pr.item.repo.to_lowercase());
             let project = projects.get(&repo);
             pr.item.project_name = project.map(|(_, name)| name.clone());

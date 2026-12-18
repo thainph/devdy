@@ -478,6 +478,8 @@ function openMySession(item: MyPrItem) {
 const myStarting = ref(new Set<string>())
 
 interface AddressedFeedback { run_id: string; project_id: string; resumed: boolean }
+/** `my_pr_address_feedback` while another window handles the same PR. */
+const MY_PR_BUSY = 'my_pr_busy'
 
 /** Resume the linked session with the review feedback, or start a new one. */
 async function addressFeedback(item: MyPrItem) {
@@ -492,7 +494,8 @@ async function addressFeedback(item: MyPrItem) {
     await myPrs.reloadSessions()
     openRunById(res.project_id, res.run_id)
   } catch (e) {
-    toast.error(t('prInbox.mine.toast.failed', { error: String(e) }))
+    // Another window is handling this PR right now: its result is enough.
+    if (String(e) !== MY_PR_BUSY) toast.error(t('prInbox.mine.toast.failed', { error: String(e) }))
   } finally {
     const next = new Set(myStarting.value)
     next.delete(item.key)
