@@ -8,7 +8,7 @@
  */
 import { computed, onBeforeUnmount, ref, watch, type ComputedRef } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { pendingCount, pendingPillTarget } from '@/lib/remoteInbox'
+import { aggregatePending, pendingCount, pendingPillTarget } from '@/lib/remoteInbox'
 import { isRunning } from '@/lib/remoteDashboard'
 import { prBadgeCount, readPrPrefs } from '@/lib/remoteDesktop/inboxParity'
 import { usePersistedPrefs, wirePrToItem } from './inbox'
@@ -38,6 +38,11 @@ export interface ShellSource {
    * (a worker's conductor, where the worker's prompts are answered) and the run
    * whose card comes forward (the one that asked). */
   firstPending: ComputedRef<{ open: string; ask: string } | null>
+  /** Names of the projects with prompts waiting, oldest prompt first (the
+   * browser tab title). */
+  pendingProjects: ComputedRef<string[]>
+  /** Sessions running across every project (the browser tab title). */
+  runningCount: ComputedRef<number>
   /** Sidebar badges. */
   prCount: ComputedRef<number>
   mentionCount: ComputedRef<number>
@@ -93,6 +98,18 @@ export function createShellSource(session: ControllerSession): ShellSource {
   const firstPending = computed(() =>
     pendingPillTarget(runStore.state.pendingQueues, runStore.state.pendingSeenAt, session.conductorStore.state.parentOf),
   )
+
+  const pendingProjects = computed(() => {
+    const names: string[] = []
+    for (const p of aggregatePending(runStore.state.pendingQueues, runStore.state.pendingSeenAt)) {
+      const pid = projectOfRun(p.run_id)
+      const name = pid ? projectName(pid) : null
+      if (name && !names.includes(name)) names.push(name)
+    }
+    return names
+  })
+
+  const runningCount = computed(() => runStore.state.runList.filter(isRunning).length)
 
   const conflictCount = computed(() =>
     runStore.state.projectList.reduce((n, p) => n + (p.conflicts ?? 0), 0),
@@ -156,6 +173,8 @@ export function createShellSource(session: ControllerSession): ShellSource {
     projectStates,
     pendingTotal,
     firstPending,
+    pendingProjects,
+    runningCount,
     prCount,
     mentionCount,
     overdueCount,

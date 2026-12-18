@@ -105,5 +105,15 @@
       "busy": "Host đang chạy một lần kiểm tra kết nối khác — thử lại sau giây lát.",
       "desktop_only": "Chỉ làm được trong ứng dụng Devdy trên desktop (thay đổi thứ Host sẽ chạy, hoặc dùng tên của server có sẵn)."
     }
+  },
+  "tabTitle": {
+    "offline": "⚠ Mất kết nối · Devdy",
+    "pending": "({count}) Cần duyệt · {project}",
+    "pendingMore": "({count}) Cần duyệt · {project} +{more}",
+    "pendingBare": "({count}) Cần duyệt · Devdy",
+    "alert": "🔔 Yêu cầu duyệt mới",
+    "running": "▶ {count} đang chạy · Devdy",
+    "idle": "{label} · Devdy",
+    "idleBare": "Devdy"
   }
 }

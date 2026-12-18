@@ -40,6 +40,7 @@ import PermissionCorner from './PermissionCorner.vue'
 import { useShellNav } from './shellNav'
 import { createShellSource, type ProjectLiveState } from './sources/shell'
 import { useSurfaceRouter } from './surfaceRouter'
+import { useTabStatus } from './useTabStatus'
 import { openWebItemCreate } from './itemCreate'
 import WebCommandPalette from './WebCommandPalette.vue'
 
@@ -74,6 +75,16 @@ const IDLE: ProjectLiveState = { running: false, pending: 0 }
 function labelOf(e: TabEntry): string {
   return entryLabel(e, t, (id) => source.projectName(id) ?? t('misc.tabs.project'))
 }
+
+// The browser tab's title and favicon follow the Host's state.
+useTabStatus(
+  source,
+  computed(() => Object.values(session.runStore.state.pendingQueues).flat().map((p) => p.request_id)),
+  computed(() => {
+    const open = tabs.entries.find((e) => router.lookOf(e) === 'active')
+    return open ? labelOf(open) : null
+  }),
+)
 
 function stateOf(e: TabEntry): ProjectLiveState {
   return (e.type === 'project' && source.projectStates.value[e.projectId]) || IDLE

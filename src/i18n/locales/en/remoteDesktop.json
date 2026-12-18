@@ -105,5 +105,15 @@
       "busy": "Another connection test is running on the Host — try again in a moment.",
       "desktop_only": "Only in the Devdy desktop app (it changes what the Host runs, or uses a built-in server's name)."
     }
+  },
+  "tabTitle": {
+    "offline": "⚠ Offline · Devdy",
+    "pending": "({count}) Needs approval · {project}",
+    "pendingMore": "({count}) Needs approval · {project} +{more}",
+    "pendingBare": "({count}) Needs approval · Devdy",
+    "alert": "🔔 New approval request",
+    "running": "▶ {count} running · Devdy",
+    "idle": "{label} · Devdy",
+    "idleBare": "Devdy"
   }
 }
