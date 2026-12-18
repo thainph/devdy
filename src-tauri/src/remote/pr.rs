@@ -569,6 +569,7 @@ fn cap_my_prs_items(mut items: Vec<crate::my_prs::MyPrItem>) -> Vec<crate::my_pr
     }
     for i in (0..items.len()).rev() {
         items[i].threads.clear();
+        items[i].change_requests.clear();
         if serde_json::to_vec(&items).map(|v| v.len()).unwrap_or(0) <= MY_PRS_PAYLOAD_WARN_BYTES {
             return items;
         }
@@ -878,6 +879,11 @@ mod tests {
             unresolved_count: 0,
             bot_comment_count: 0,
             last_activity: None,
+            head_ref: None,
+            review_state: crate::my_prs::MyPrReviewStatus::Waiting,
+            change_requests: Vec::new(),
+            project_id: None,
+            session: None,
         }
     }
 

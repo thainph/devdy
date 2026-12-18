@@ -154,6 +154,11 @@ pub(super) fn parse_pr(node: &Value, own_logins: &HashSet<String>, account_label
         reviewers,
         unresolved_count: threads.unresolved_count,
         threads: threads.list,
+        head_ref: text(node, "/headRefName"),
+        review_state: MyPrReviewStatus::Waiting,
+        change_requests: change_requests(node, &own),
+        project_id: None,
+        session: None,
     };
     let mut pr = Pr {
         item,
@@ -164,7 +169,47 @@ pub(super) fn parse_pr(node: &Value, own_logins: &HashSet<String>, account_label
         responses: responses(node, &own),
     };
     pr.item.group = pr.group();
+    pr.item.review_state = review_status(&pr.item);
     Some(pr)
+}
+
+/// One status for the row chip, from what the item already says: changes
+/// requested (by a person, or as the required decision) → approved → any
+/// comment or open thread from a person → waiting.
+pub(super) fn review_status(i: &MyPrItem) -> MyPrReviewStatus {
+    use MyPrReviewState::*;
+    let people = || i.reviewers.iter().filter(|r| !r.is_bot);
+    let decision = i.review_decision.as_deref();
+    if decision == Some("CHANGES_REQUESTED") || people().any(|r| r.state == ChangesRequested) {
+        return MyPrReviewStatus::ChangesRequested;
+    }
+    if decision == Some("APPROVED") || people().any(|r| matches!(r.state, Approved | ApprovedStale)) {
+        return MyPrReviewStatus::Approved;
+    }
+    if i.unresolved_count > 0 || i.last_activity.is_some() || people().any(|r| r.state == Commented) {
+        return MyPrReviewStatus::Commented;
+    }
+    MyPrReviewStatus::Waiting
+}
+
+/// Other people's changes-requested reviews with a text (their latest
+/// opinion), newest first.
+fn change_requests(node: &Value, own: &HashSet<String>) -> Vec<MyPrActivity> {
+    let mut out: Vec<MyPrActivity> = nodes(node, "/latestOpinionatedReviews/nodes")
+        .filter(|r| r.get("state").and_then(Value::as_str) == Some("CHANGES_REQUESTED"))
+        .filter_map(|r| {
+            let actor = Actor::parse(r.get("author"), own);
+            let body = body_of(r);
+            (actor.is_other() && !body.is_empty()).then(|| MyPrActivity {
+                author: actor.login,
+                kind: "changes_requested".to_string(),
+                body,
+                at: text(r, "/submittedAt").unwrap_or_default(),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| b.at.cmp(&a.at));
+    out
 }
 
 /// First match wins: draft, action, ready, waiting. `unreadable` and
@@ -478,6 +523,40 @@ mod tests {
 
     fn approval() -> Value {
         list(vec![review(user("ann"), "APPROVED", "2026-01-03T00:00:00Z")])
+    }
+
+    #[test]
+    fn review_status_is_one_simple_state() {
+        use MyPrReviewStatus::*;
+        let waiting = parse(json!({ "reviewRequests": requests(vec![user("ann")]) }));
+        assert_eq!(waiting.review_state, Waiting);
+        // A bot's opinion is not a review.
+        assert_eq!(parse(json!({ "latestOpinionatedReviews": list(vec![review(bot("ci[bot]"), "CHANGES_REQUESTED", "2026-01-03T00:00:00Z")]) })).review_state, Waiting);
+        assert_eq!(parse(json!({ "reviews": list(vec![review(user("ann"), "COMMENTED", "2026-01-03T00:00:00Z")]) })).review_state, Commented);
+        let open_thread = json!({ "reviewThreads": list(vec![thread(false, vec![comment(user("ann"), "2026-01-03T00:00:00Z", "why?")])]) });
+        assert_eq!(parse(open_thread).review_state, Commented);
+        assert_eq!(parse(json!({ "latestOpinionatedReviews": approval() })).review_state, Approved);
+        assert_eq!(parse(json!({ "reviewDecision": "APPROVED" })).review_state, Approved);
+        // Changes requested beats an approval from someone else.
+        let both = list(vec![
+            review(user("ann"), "APPROVED", "2026-01-03T00:00:00Z"),
+            review(user("bob"), "CHANGES_REQUESTED", "2026-01-04T00:00:00Z"),
+        ]);
+        assert_eq!(parse(json!({ "latestOpinionatedReviews": both })).review_state, ChangesRequested);
+        assert_eq!(parse(json!({ "reviewDecision": "CHANGES_REQUESTED" })).review_state, ChangesRequested);
+    }
+
+    #[test]
+    fn change_requests_keep_peoples_texts() {
+        let mut asked = review(user("bob"), "CHANGES_REQUESTED", "2026-01-04T00:00:00Z");
+        asked["body"] = json!("Rename this");
+        let mut mine = review(user("me"), "CHANGES_REQUESTED", "2026-01-05T00:00:00Z");
+        mine["body"] = json!("note");
+        let silent = review(user("cid"), "CHANGES_REQUESTED", "2026-01-06T00:00:00Z");
+        let i = parse(json!({ "latestOpinionatedReviews": list(vec![asked, mine, silent]), "headRefName": "feat/x" }));
+        assert_eq!(i.change_requests.len(), 1);
+        assert_eq!((i.change_requests[0].author.as_str(), i.change_requests[0].body.as_str()), ("bob", "Rename this"));
+        assert_eq!(i.head_ref.as_deref(), Some("feat/x"));
     }
 
     #[test]

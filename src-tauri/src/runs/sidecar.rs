@@ -1197,6 +1197,8 @@ pub async fn drain_sidecar(
     // The devdy MCP server writes projects / repos straight into the DB, which
     // tells nobody: the drain announces the project list as changed instead.
     let mut project_writes = ProjectWrites::default();
+    // `gh pr create` calls, to link the run to the PRs it opens (My PRs).
+    let mut pr_creates = crate::my_prs::links::PrCreateWatch::default();
 
     // Warm sidecars (see `runs::warm`): the config this process was spawned
     // with. None (translation and other drains): never kept warm.
@@ -1848,6 +1850,10 @@ pub async fn drain_sidecar(
                                     }
                                     if project_writes.see(v, kind) {
                                         crate::commands::projects::emit_projects_changed(&app);
+                                    }
+                                    let created = pr_creates.see(v);
+                                    if !created.is_empty() {
+                                        crate::my_prs::links::record_created(&db_pool, &run_id, &created).await;
                                     }
                                     // End the turn: closing stdin makes the sidecar's
                                     // input stream close, the query finish, and the

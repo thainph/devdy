@@ -8,17 +8,20 @@
 
 mod classify;
 mod fetch;
+pub mod links;
 mod notify;
 mod types;
 
 pub use types::*;
 
 use crate::db::Db;
+use crate::runs::RunRegistry;
 use fetch::AccountFetch;
+use links::PrRef;
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Broadcast to every window with a [`CachedMyPrs`] after each fetch.
 pub const UPDATED_EVENT: &str = "my-prs-updated";
@@ -115,6 +118,8 @@ async fn fetch_now(app: &AppHandle, db: &Db, notify: bool) -> Result<CachedMyPrs
     if let Ok(mut cache) = st.cache.lock() {
         *cache = Some(Cached { list: list.clone(), by_account, at: Instant::now() });
     }
+    links::link_branches(db, &list.items).await;
+    let list = with_sessions(app, db, list).await;
     let _ = app.emit(UPDATED_EVENT, &list);
 
     let seen: Vec<notify::Fetched> = fetched
@@ -144,14 +149,186 @@ fn merge(fetched: &[AccountFetch]) -> Vec<MyPrItem> {
     items
 }
 
+/// `list` with each PR's linked session (live status). The cache itself never
+/// holds sessions: they change with every run.
+async fn with_sessions(app: &AppHandle, db: &Db, mut list: CachedMyPrs) -> CachedMyPrs {
+    if let Some(registry) = app.try_state::<RunRegistry>() {
+        links::attach_sessions(db, registry.inner(), &mut list.items).await;
+    }
+    list
+}
+
 #[tauri::command]
-pub fn get_cached_my_prs() -> Option<CachedMyPrs> {
-    cached()
+pub async fn get_cached_my_prs(app: AppHandle, db: State<'_, Db>) -> Result<Option<CachedMyPrs>, String> {
+    Ok(match cached() {
+        Some(list) => Some(with_sessions(&app, db.inner(), list).await),
+        None => None,
+    })
 }
 
 #[tauri::command]
 pub async fn refresh_my_prs(app: AppHandle, db: State<'_, Db>) -> Result<CachedMyPrs, String> {
-    refresh(&app, db.inner(), false).await
+    let list = refresh(&app, db.inner(), false).await?;
+    Ok(with_sessions(&app, db.inner(), list).await)
+}
+
+/// Every session linked to the PR, most relevant first (live status).
+#[tauri::command]
+pub async fn my_pr_sessions(
+    db: State<'_, Db>,
+    registry: State<'_, RunRegistry>,
+    owner: String,
+    repo: String,
+    number: u64,
+) -> Result<Vec<MyPrSession>, String> {
+    let list = links::sessions(db.inner(), &PrRef::new(&owner, &repo, number)).await?;
+    Ok(links::with_live_status(registry.inner(), list).await)
+}
+
+/// Link a session to the PR by hand; it becomes the PR's session.
+#[tauri::command]
+pub async fn my_pr_link_session(
+    db: State<'_, Db>,
+    run_id: String,
+    owner: String,
+    repo: String,
+    number: u64,
+) -> Result<(), String> {
+    links::link_manual(db.inner(), &run_id, &PrRef::new(&owner, &repo, number)).await
+}
+
+#[tauri::command]
+pub async fn my_pr_unlink_session(
+    db: State<'_, Db>,
+    run_id: String,
+    owner: String,
+    repo: String,
+    number: u64,
+) -> Result<(), String> {
+    links::unlink(db.inner(), &run_id, &PrRef::new(&owner, &repo, number)).await
+}
+
+/// The session "Address feedback" went to.
+#[derive(Debug, serde::Serialize)]
+pub struct AddressedFeedback {
+    pub run_id: String,
+    pub project_id: String,
+    /// False: a new session was started for it.
+    pub resumed: bool,
+}
+
+/// Ask a session to address the PR's review feedback: the linked one (resumed
+/// with the feedback as its next message), else a new run in the project that
+/// tracks the repo, with the PR fetched into its task file like a PR review,
+/// linked as `manual`.
+#[tauri::command]
+pub async fn my_pr_address_feedback(
+    app: AppHandle,
+    db: State<'_, Db>,
+    registry: State<'_, RunRegistry>,
+    owner: String,
+    repo: String,
+    number: u64,
+) -> Result<AddressedFeedback, String> {
+    let pr = PrRef::new(&owner, &repo, number);
+    let key = format!("{}/{}#{}", pr.owner, pr.repo, pr.number);
+    let item = cached()
+        .and_then(|c| c.items.into_iter().find(|i| i.key == key))
+        .ok_or_else(|| format!("{key} is not in the My PRs list — refresh it first"))?;
+    let prompt = links::feedback_prompt(&item);
+    let db = db.inner();
+    let linked = links::sessions(db, &pr).await?;
+    let linked = links::with_live_status(registry.inner(), linked).await.into_iter().next();
+
+    if let Some(session) = linked {
+        if session.status == "running" {
+            return Err("The linked session is running — open it instead".to_string());
+        }
+        if session.status == "fetched" {
+            // Never started: its first turn takes the feedback.
+            start(&app, db, registry.inner(), &session.run_id, prompt).await?;
+        } else {
+            crate::commands::runs::resume_run_with(
+                app.clone(),
+                app.state::<Db>(),
+                app.state::<RunRegistry>(),
+                session.run_id.clone(),
+                None,
+                None,
+                true,
+            )
+            .await?;
+            crate::commands::runs::send_user_message_inner(
+                &app,
+                db,
+                registry.inner(),
+                crate::commands::runs::SendUserMessagePayload {
+                    run_id: session.run_id.clone(),
+                    content: prompt,
+                    images: Vec::new(),
+                    override_budget: false,
+                    resume_permission_mode: None,
+                },
+                true,
+            )
+            .await?;
+            crate::remote::live_lists::emit_runs_changed(&app);
+        }
+        return Ok(AddressedFeedback { run_id: session.run_id, project_id: session.project_id, resumed: true });
+    }
+
+    let (project_id, repo_id) = mapped_repo(db, &pr)
+        .await?
+        .ok_or_else(|| format!("No devdy project tracks {}/{}", item.owner, item.repo))?;
+    let run = crate::commands::github::fetch_pr_inner(
+        db,
+        project_id.clone(),
+        repo_id,
+        number,
+        None,
+        Some(true),
+        Some(format!("Address feedback · #{number}")),
+        None,
+    )
+    .await?;
+    links::link_manual(db, &run.id, &pr).await?;
+    start(&app, db, registry.inner(), &run.id, prompt).await?;
+    Ok(AddressedFeedback { run_id: run.id, project_id, resumed: false })
+}
+
+/// Start a run whose first turn is `prompt` (the shared start path).
+async fn start(app: &AppHandle, db: &Db, registry: &RunRegistry, run_id: &str, prompt: String) -> Result<(), String> {
+    crate::commands::runs::start_run_inner(
+        app.clone(),
+        db.clone(),
+        registry.clone(),
+        crate::commands::runs::StartRunPayload {
+            run_id: run_id.to_string(),
+            permission_mode_override: None,
+            prompt_override: Some(prompt),
+            images: Vec::new(),
+            override_budget: false,
+            append_system_prompt: None,
+            conductor_token: None,
+        },
+    )
+    .await
+}
+
+/// (project id, repo id) of the first devdy repo tracking the PR's repo.
+async fn mapped_repo(db: &Db, pr: &PrRef) -> Result<Option<(String, String)>, String> {
+    use sqlx::Row;
+    let row = sqlx::query(
+        "SELECT id, project_id FROM repos
+         WHERE lower(github_owner) = ? AND lower(github_repo) = ?
+         ORDER BY created_at ASC LIMIT 1",
+    )
+    .bind(&pr.owner)
+    .bind(&pr.repo)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(row.map(|r| (r.get("project_id"), r.get("id"))))
 }
 
 #[cfg(test)]
