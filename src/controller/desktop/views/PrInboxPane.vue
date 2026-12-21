@@ -15,7 +15,7 @@ import { paneKeyOf } from '@/lib/remoteDesktop/surfaceHash'
 import { hostHas, listSavedPromptsCmd } from '@/controller/protocol'
 import { useControllerSession } from '@/controller/session'
 import { createPrInboxSource, usePersistedPrefs } from '../sources/inbox'
-import { countNew } from '@/lib/myPrs'
+import { myPrTabCounts, myPrTabNews, myPrTabOf, sanitizeMyPrGroupBy, type MyPrTab, type PrInboxTab } from '@/lib/myPrs'
 import { myPrsPhase } from '@/lib/remoteMyPrs'
 import MyPrList from '@/components/prInbox/MyPrList.vue'
 import PrInboxTabs from '@/components/prInbox/PrInboxTabs.vue'
@@ -82,24 +82,28 @@ const session = useControllerSession()
 const source = createPrInboxSource(session.prStore)
 const prefs = usePersistedPrefs('devdy.remoteDesktop.prInbox', readPrPrefs)
 
-// "My PRs" (host feature `my_prs`): the second tab, as on the desktop.
-type InboxTab = 'asked' | 'mine'
+// "My PRs" (host feature `my_prs`): three more tabs (to fix / waiting / ready
+// to merge), as on the desktop. The pane always opens on the review tab.
 const hasMyPrs = computed(() => hostHas(session.hostFeatures.value, 'my_prs'))
 const myPrs = session.myPrStore
 const myPrefs = usePersistedPrefs('devdy.remoteDesktop.myPrs', (raw) => {
   const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
   return {
-    tab: (r.tab === 'mine' ? 'mine' : 'asked') as InboxTab,
     showDrafts: r.showDrafts !== false,
     showBots: r.showBots === true,
+    groupBy: sanitizeMyPrGroupBy(r.groupBy),
   }
 })
-const tab = computed<InboxTab>(() => (hasMyPrs.value ? myPrefs.tab : 'asked'))
+const chosenTab = ref<PrInboxTab>('review')
+const tab = computed<PrInboxTab>(() => (hasMyPrs.value ? chosenTab.value : 'review'))
+/** The "My PRs" tab shown (meaningful while `tab` is not `review`). */
+const myTab = computed<MyPrTab>(() => (tab.value === 'review' ? 'fix' : tab.value))
 const mySearch = ref('')
 const myExpandedKey = ref<string | null>(null)
 const myItems = computed(() => myPrs.state.items ?? [])
-const myNewCount = computed(() => countNew(myItems.value, myPrs.state.seen, myPrefs.showDrafts))
 const myPhase = computed(() => myPrsPhase(myPrs.state))
+const myCounts = computed(() => (myPhase.value === 'list' || myPhase.value === 'empty' ? myPrTabCounts(myItems.value, myPrefs.showDrafts) : null))
+const myNews = computed(() => myPrTabNews(myItems.value, myPrs.state.seen, myPrefs.showDrafts))
 /** Why the list is missing or old: the request, the Host's fetch, then single accounts. */
 const myFailures = computed(() => {
   const { error, fetchError, failed_accounts: accounts } = myPrs.state
@@ -130,7 +134,8 @@ const onScreen = useOnScreen()
 watch(
   () => {
     if (!onScreen.value) return null
-    const item = tab.value === 'mine' ? myItems.value.find(i => i.key === myExpandedKey.value) : undefined
+    const item = myItems.value.find(i => i.key === myExpandedKey.value)
+    if (!item || tab.value === 'review' || myPrTabOf(item) !== tab.value) return null
     return item ? `${item.key} ${item.last_activity?.at ?? ''}` : null
   },
   (open) => { if (open && myExpandedKey.value) myPrs.markItemSeen(myExpandedKey.value) },
@@ -500,11 +505,11 @@ async function reviewAll(group: PrGroup) {
   <section class="@container/screen flex h-full min-h-0 flex-col" :data-pane-key="paneKey">
     <PageHeader
       :title="t('prInbox.title')"
-      :count="tab === 'asked' ? headerCount.count : null"
-      :count-title="tab === 'asked' && headerCount.partial ? t('prInbox.visibleOfTotal', { visible: grouped.visibleCount, total: items.length }) : undefined"
+      :count="tab === 'review' ? headerCount.count : null"
+      :count-title="tab === 'review' && headerCount.partial ? t('prInbox.visibleOfTotal', { visible: grouped.visibleCount, total: items.length }) : undefined"
     >
       <template #actions>
-        <template v-if="tab === 'asked'">
+        <template v-if="tab === 'review'">
           <PageHeaderSearch
             v-if="items.length > 0"
             v-model="search"
@@ -565,9 +570,11 @@ async function reviewAll(group: PrGroup) {
           </Button>
           <InboxOptionsButton :active-count="0">
             <MyPrDisplaySections
+              :group-by="myPrefs.groupBy"
               :density="prefs.density"
               :show-drafts="myPrefs.showDrafts"
               :show-bots="myPrefs.showBots"
+              @set-group-by="(v) => (myPrefs.groupBy = v)"
               @set-density="(v) => (prefs.density = v)"
               @set-show-drafts="(v) => (myPrefs.showDrafts = v)"
               @set-show-bots="(v) => (myPrefs.showBots = v)"
@@ -578,24 +585,24 @@ async function reviewAll(group: PrGroup) {
     </PageHeader>
 
     <ListFilterSummary
-      v-if="tab === 'asked'"
+      v-if="tab === 'review'"
       :parts="activeFilterChips.map(c => `${c.title}: ${c.label}`)"
       class="!px-0 mx-3 pt-2 @[40rem]/screen:mx-6"
       @clear="clearFilters"
     />
 
-    <!-- MY PRs tab content -->
+    <!-- MY PRs tabs (to fix / waiting / ready to merge) -->
     <!-- The padding is on the inner box: on the scroller it would keep the
          sticky group headers off the top edge, over the rows. -->
-    <div v-if="tab === 'mine'" class="flex-1 overflow-auto">
+    <div v-if="tab !== 'review'" class="flex-1 overflow-auto">
       <div class="flex min-h-full flex-col p-3 @[40rem]/screen:p-6">
         <PrInboxTabs
           v-if="hasMyPrs"
           :tab="tab"
-          :asked-count="source.loading.value && items.length === 0 ? null : items.length"
-          :mine-count="myPhase === 'list' || myPhase === 'empty' ? myItems.length : null"
-          :new-count="myNewCount"
-          @update:tab="(v) => (myPrefs.tab = v)"
+          :review-count="source.loading.value && items.length === 0 ? null : items.length"
+          :my-counts="myCounts"
+          :my-news="myNews"
+          @update:tab="(v) => (chosenTab = v)"
         />
 
         <!-- Failures sit above the list: what is already known stays usable. -->
@@ -671,6 +678,8 @@ async function reviewAll(group: PrGroup) {
         <MyPrList
           v-else
           :items="myItems"
+          :tab="myTab"
+          :group-by="myPrefs.groupBy"
           :seen="myPrs.state.seen"
           :now="now"
           :query="mySearch"
@@ -688,7 +697,7 @@ async function reviewAll(group: PrGroup) {
 
     <!-- Focusable so the list takes j / k / Enter / o / c (useInboxKeyboard) -->
     <div
-      v-if="tab === 'asked'"
+      v-if="tab === 'review'"
       ref="scrollEl"
       class="flex-1 overflow-auto outline-none"
       tabindex="0"
@@ -700,10 +709,10 @@ async function reviewAll(group: PrGroup) {
         <PrInboxTabs
           v-if="hasMyPrs"
           :tab="tab"
-          :asked-count="source.loading.value && items.length === 0 ? null : items.length"
-          :mine-count="myPhase === 'list' || myPhase === 'empty' ? myItems.length : null"
-          :new-count="myNewCount"
-          @update:tab="(v) => (myPrefs.tab = v)"
+          :review-count="source.loading.value && items.length === 0 ? null : items.length"
+          :my-counts="myCounts"
+          :my-news="myNews"
+          @update:tab="(v) => (chosenTab = v)"
         />
         <Banner v-if="source.failedAccounts.value.length > 0" tone="warning" class="mb-4">
           <p class="font-medium text-warning">{{ t('prInbox.partialFailTitle', source.failedAccounts.value.length) }}</p>

@@ -2,7 +2,10 @@ import { defineStore } from 'pinia'
 import { invoke } from '@/lib/tauri'
 import { computed, ref } from 'vue'
 import { listen } from '@tauri-apps/api/event'
-import { markSeen as withSeen, mergeSeen, sanitizeSeen, seenStorage, type CachedMyPrs, type MyPrItem, type MyPrsSeen } from '@/lib/myPrs'
+import {
+  markSeen as withSeen, mergeSeen, sanitizeMyPrGroupBy, sanitizeSeen, seenStorage,
+  type CachedMyPrs, type MyPrGroupBy, type MyPrItem, type MyPrsSeen,
+} from '@/lib/myPrs'
 
 /** Broadcast by the backend after every fetch of the user's own PRs. */
 const MY_PRS_UPDATED = 'my-prs-updated'
@@ -12,6 +15,7 @@ const CACHE_FRESH_MS = 60_000
 const SEEN_KEY = 'devdy.prInbox.mySeen'
 const SHOW_DRAFTS_KEY = 'devdy.prInbox.myShowDrafts'
 const SHOW_BOTS_KEY = 'devdy.prInbox.myShowBots'
+const GROUP_BY_KEY = 'devdy.prInbox.myGroupBy'
 
 function loadFlag(key: string, fallback: boolean): boolean {
   try {
@@ -19,6 +23,14 @@ function loadFlag(key: string, fallback: boolean): boolean {
     return v === null ? fallback : v === '1'
   } catch {
     return fallback
+  }
+}
+
+function loadGroupBy(): MyPrGroupBy {
+  try {
+    return sanitizeMyPrGroupBy(localStorage.getItem(GROUP_BY_KEY))
+  } catch {
+    return 'project'
   }
 }
 
@@ -46,6 +58,8 @@ export const useMyPrsStore = defineStore('myPrs', () => {
   const seen = ref<MyPrsSeen>(storage.load(new Date().toISOString()))
   const showDrafts = ref(loadFlag(SHOW_DRAFTS_KEY, true))
   const showBots = ref(loadFlag(SHOW_BOTS_KEY, false))
+  /** How the three "My PRs" tabs group their rows (one choice for all three). */
+  const groupBy = ref<MyPrGroupBy>(loadGroupBy())
 
   /** Key of the selected PR row. */
   const selectedKey = ref<string | null>(null)
@@ -148,8 +162,17 @@ export const useMyPrsStore = defineStore('myPrs', () => {
     saveFlag(SHOW_BOTS_KEY, value)
   }
 
+  function setGroupBy(value: MyPrGroupBy) {
+    groupBy.value = value
+    try {
+      localStorage.setItem(GROUP_BY_KEY, value)
+    } catch {
+      /* storage unavailable — keep the in-memory choice */
+    }
+  }
+
   return {
-    items, errors, error, loaded, loading, seen, showDrafts, showBots, selectedKey,
-    load, refresh, reloadSessions, markSeen, select, setShowDrafts, setShowBots,
+    items, errors, error, loaded, loading, seen, showDrafts, showBots, groupBy, selectedKey,
+    load, refresh, reloadSessions, markSeen, select, setShowDrafts, setShowBots, setGroupBy,
   }
 })

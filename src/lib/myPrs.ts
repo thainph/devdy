@@ -3,8 +3,6 @@
 // src-tauri/src/my_prs/types.rs. Free of Vue and Tauri.
 
 export type MyPrGroup = 'action' | 'ready' | 'waiting' | 'draft'
-/** Display order. */
-export const MY_PR_GROUPS: readonly MyPrGroup[] = ['action', 'ready', 'waiting', 'draft']
 
 export type MyPrReviewState = 'approved' | 'approved_stale' | 'changes_requested' | 'commented' | 'pending'
 
@@ -106,21 +104,117 @@ export function ciTone(state: string | null): CiTone | null {
   return null
 }
 
-/** PRs matching the search (title, repo, number, reviewer), per group in
- * display order; empty groups are left out. */
-export function groupMyPrs(
+// --- PR Inbox tabs --------------------------------------------------------------
+// Four peer tabs by what comes next: PRs others asked the user to review, then
+// the user's own PRs split by the backend's group — to fix (with drafts), waiting
+// for others, ready to merge.
+
+export type PrInboxTab = 'review' | 'fix' | 'wait' | 'ready'
+export type MyPrTab = Exclude<PrInboxTab, 'review'>
+export const PR_INBOX_TABS: readonly PrInboxTab[] = ['review', 'fix', 'wait', 'ready']
+export const MY_PR_TABS: readonly MyPrTab[] = ['fix', 'wait', 'ready']
+
+/** The tab a PR of the user's lists under. */
+export function myPrTabOf(item: Pick<MyPrItem, 'group'>): MyPrTab {
+  if (item.group === 'ready') return 'ready'
+  if (item.group === 'waiting') return 'wait'
+  return 'fix'
+}
+
+/** The search matches the title, repo, number or a reviewer. */
+export function matchesMyPrQuery(item: MyPrItem, query: string): boolean {
+  const q = query.trim().toLowerCase()
+  return !q || [item.title, `${item.owner}/${item.repo}#${item.number}`, `${item.repo} #${item.number}`, ...item.reviewers.map(r => r.login)]
+    .some(s => s.toLowerCase().includes(q))
+}
+
+/** A tab's PRs (hidden drafts left out) matching the search, drafts last. */
+export function myPrsInTab(
   items: readonly MyPrItem[],
+  tab: MyPrTab,
   opts: { query?: string; showDrafts?: boolean } = {},
-): { group: MyPrGroup; items: MyPrItem[] }[] {
-  const q = (opts.query ?? '').trim().toLowerCase()
+): MyPrItem[] {
   const shown = items.filter(i =>
-    ((opts.showDrafts ?? true) || i.group !== 'draft')
-    && (!q || [i.title, `${i.owner}/${i.repo}#${i.number}`, `${i.repo} #${i.number}`, ...i.reviewers.map(r => r.login)]
-      .some(s => s.toLowerCase().includes(q))),
+    myPrTabOf(i) === tab
+    && ((opts.showDrafts ?? true) || i.group !== 'draft')
+    && matchesMyPrQuery(i, opts.query ?? ''),
   )
-  return MY_PR_GROUPS
-    .map(group => ({ group, items: shown.filter(i => i.group === group) }))
-    .filter(g => g.items.length > 0)
+  return [...shown.filter(i => i.group !== 'draft'), ...shown.filter(i => i.group === 'draft')]
+}
+
+/** PRs per tab, as the tab bar counts them (hidden drafts left out). */
+export function myPrTabCounts(items: readonly MyPrItem[], showDrafts: boolean): Record<MyPrTab, number> {
+  const out: Record<MyPrTab, number> = { fix: 0, wait: 0, ready: 0 }
+  for (const i of items) if (showDrafts || i.group !== 'draft') out[myPrTabOf(i)] += 1
+  return out
+}
+
+/** PRs with a new response per tab (the dot on each tab). */
+export function myPrTabNews(items: readonly MyPrItem[], seen: MyPrsSeen, showDrafts: boolean): Record<MyPrTab, number> {
+  const out: Record<MyPrTab, number> = { fix: 0, wait: 0, ready: 0 }
+  for (const i of items) if ((showDrafts || i.group !== 'draft') && hasNewResponse(i, seen)) out[myPrTabOf(i)] += 1
+  return out
+}
+
+// --- Grouping inside a My PRs tab ------------------------------------------------
+
+export type MyPrGroupBy = 'project' | 'repo' | 'account' | 'none'
+export const MY_PR_GROUP_BYS: readonly MyPrGroupBy[] = ['project', 'repo', 'account', 'none']
+
+export function sanitizeMyPrGroupBy(raw: unknown): MyPrGroupBy {
+  return (MY_PR_GROUP_BYS as readonly unknown[]).includes(raw) ? raw as MyPrGroupBy : 'project'
+}
+
+/** One collapsible group of a My PRs tab. `all` is the one headerless group of
+ * `none`; `unmapped` holds the PRs of repos no devdy project tracks. */
+export interface MyPrSection {
+  key: string
+  kind: 'normal' | 'unmapped' | 'all'
+  label: string
+  items: MyPrItem[]
+}
+
+/** `items` (in the order given) grouped by `groupBy`: the biggest groups first,
+ * then by name; "not in devdy" last. */
+export function groupMyPrSections(items: readonly MyPrItem[], groupBy: MyPrGroupBy): MyPrSection[] {
+  if (groupBy === 'none') return items.length ? [{ key: 'all', kind: 'all', label: '', items: [...items] }] : []
+  const byKey = new Map<string, MyPrSection>()
+  for (const i of items) {
+    let key: string
+    let label: string
+    let kind: MyPrSection['kind'] = 'normal'
+    if (groupBy === 'project') {
+      if (i.project_name) {
+        key = `project:${i.project_id ?? i.project_name}`
+        label = i.project_name
+      } else {
+        key = 'unmapped'
+        label = ''
+        kind = 'unmapped'
+      }
+    } else if (groupBy === 'repo') {
+      label = `${i.owner}/${i.repo}`
+      key = `repo:${label.toLowerCase()}`
+    } else {
+      label = i.account_label
+      key = `account:${i.account_id ?? i.account_label}`
+    }
+    const section = byKey.get(key)
+    if (section) section.items.push(i)
+    else byKey.set(key, { key, kind, label, items: [i] })
+  }
+  return [...byKey.values()].sort((a, b) =>
+    Number(a.kind === 'unmapped') - Number(b.kind === 'unmapped')
+    || b.items.length - a.items.length
+    || a.label.localeCompare(b.label))
+}
+
+/** The "to fix" group header's summary: new responses and failed CI. */
+export function myPrSectionSummary(items: readonly MyPrItem[], seen: MyPrsSeen): { newCount: number; ciFailed: number } {
+  return {
+    newCount: items.filter(i => hasNewResponse(i, seen)).length,
+    ciFailed: items.filter(i => ciTone(i.ci_state) === 'failed').length,
+  }
 }
 
 /** What this device has seen: `since` is when it started tracking (older
@@ -211,15 +305,10 @@ export function reviewerKey(r: MyPrReviewer, index: number): string {
   return `${r.kind}:${r.login}:${index}`
 }
 
-/** PRs with a new response among those the list shows (the dot on the tab). */
-export function countNew(items: readonly MyPrItem[], seen: MyPrsSeen, showDrafts: boolean): number {
-  return items.filter(i => (showDrafts || i.group !== 'draft') && hasNewResponse(i, seen)).length
-}
-
 /** Drafts that match the search but are not shown because drafts are hidden. */
 export function hiddenDraftCount(items: readonly MyPrItem[], query: string, showDrafts: boolean): number {
   if (showDrafts) return 0
-  return groupMyPrs(items, { query }).find(g => g.group === 'draft')?.items.length ?? 0
+  return items.filter(i => i.group === 'draft' && matchesMyPrQuery(i, query)).length
 }
 
 /** What the tab's body shows. A known list always wins over an error (that is
@@ -244,13 +333,14 @@ export interface PrInboxTarget {
 }
 
 /** The next step to a notification's PR: keep waiting for the first load and
- * for the view to be on screen (a hidden one cannot scroll), tell the user it is gone, or open it (showing drafts for it when they are hidden). */
+ * for the view to be on screen (a hidden one cannot scroll), tell the user it is
+ * gone, or open it on its tab (showing drafts for it when they are hidden). */
 export function planMyPrFocus(
   key: string,
   s: { items: readonly MyPrItem[]; loaded: boolean; onScreen: boolean; showDrafts: boolean },
-): { step: 'wait' } | { step: 'missing' } | { step: 'open'; revealDrafts: boolean } {
+): { step: 'wait' } | { step: 'missing' } | { step: 'open'; tab: MyPrTab; revealDrafts: boolean } {
   if (!s.loaded || !s.onScreen) return { step: 'wait' }
   const item = s.items.find(i => i.key === key)
   if (!item) return { step: 'missing' }
-  return { step: 'open', revealDrafts: item.group === 'draft' && !s.showDrafts }
+  return { step: 'open', tab: myPrTabOf(item), revealDrafts: item.group === 'draft' && !s.showDrafts }
 }

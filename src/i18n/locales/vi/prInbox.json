@@ -136,13 +136,32 @@
   "showReviewedElsewhere": "Hiện",
   "hideReviewedElsewhere": "Ẩn PR đã review bằng acc khác",
   "mine": {
-    "tabLabel": "PR của tôi",
-    "reviewTabLabel": "Cần tôi review",
-    "groups": {
-      "action": "Cần tôi xử lý",
-      "ready": "Sẵn sàng merge",
-      "waiting": "Đang chờ review",
-      "draft": "Nháp"
+    "tabs": {
+      "review": "Cần tôi review",
+      "fix": "Cần tôi sửa",
+      "wait": "Đợi người khác review",
+      "ready": "Sẵn sàng merge"
+    },
+    "tabsShort": {
+      "review": "Review",
+      "fix": "Cần sửa",
+      "wait": "Chờ",
+      "ready": "Merge"
+    },
+    "tabEmpty": {
+      "fix": "Không có PR nào cần sửa.",
+      "wait": "Không có PR nào đang đợi review.",
+      "ready": "Chưa có PR nào sẵn sàng merge."
+    },
+    "groupBy": {
+      "project": "Dự án",
+      "repo": "Repository",
+      "account": "Tài khoản GitHub",
+      "none": "Không nhóm"
+    },
+    "summary": {
+      "newResponses": "{count} phản hồi mới",
+      "ciFailed": "{count} CI lỗi"
     },
     "ci": {
       "ok": "CI đạt",
@@ -181,10 +200,6 @@
     "compactRows": "Dòng gọn",
     "accountsFailed": "{count} account không tải được PR của bạn",
     "notListed": "{pr} không còn trong danh sách PR đang mở. Có thể PR đã được merge hoặc đóng.",
-    "sessionGroups": {
-      "attention": "Cần bạn xử lý",
-      "waiting": "Đang chờ"
-    },
     "reviewChip": {
       "waiting": "Chờ review",
       "changes_requested": "✕ Cần sửa",

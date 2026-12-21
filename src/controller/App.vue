@@ -125,6 +125,7 @@ import { localYmd } from '@/lib/todoDue'
 import { listedRunTitle, prNeedsReview } from '@/lib/remoteDashboard'
 import { mentionsToReply } from '@/lib/remoteMentions'
 import { isBotPr } from '@/lib/remoteProjectGroups'
+import type { PrInboxTab } from '@/lib/myPrs'
 import { procErrorKind } from '@/lib/remoteProcs'
 import { TODO_FILTERS, splitTodoText, type TodoFilter } from '@/lib/remoteTodos'
 import type { PendingDone } from '@/lib/remoteTodoUndo'
@@ -1097,10 +1098,10 @@ function onTab(next: ControllerTab): void {
   }
 }
 
-// ── PR tab: which of its two lists shows ─────────────────────────────────────
-const prTab = ref<'review' | 'mine'>('review')
-const onMyPrs = computed(() => hasMyPrs.value && prTab.value === 'mine')
-function onPrTab(next: 'review' | 'mine'): void {
+// ── PR tab: which of its lists shows (to review, or the user's own PRs) ──────
+const prTab = ref<PrInboxTab>('review')
+const onMyPrs = computed(() => hasMyPrs.value && prTab.value !== 'review')
+function onPrTab(next: PrInboxTab): void {
   prTab.value = next
   if (onMyPrs.value) myPrs.load()
 }
