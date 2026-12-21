@@ -624,6 +624,23 @@ fn apply_sync(run_id: &str, file: &Path, log_path: &Path, pass: SyncPass) -> std
     Ok(applied)
 }
 
+/// Whether a run may mirror `file`: the transcript recorded on it, or another
+/// copy of the session written more recently. The CLI appends to one copy only
+/// (the profile it last resumed in), so the newest copy is the live one; an
+/// older copy left in another profile is stale and is never mirrored. A run
+/// whose record points at a stale copy moves to the live one on its next sync.
+fn is_runs_transcript(recorded: Option<&str>, file: &Path) -> bool {
+    let Some(own) = recorded.map(Path::new).filter(|p| p.is_file()) else {
+        return true;
+    };
+    // Compare resolved paths: the same file spelled differently (a symlinked
+    // profile dir) is the run's own.
+    if own == file || matches!((fs::canonicalize(own), fs::canonicalize(file)), (Ok(a), Ok(b)) if a == b) {
+        return true;
+    }
+    matches!((file_mtime(file), file_mtime(own)), (Some(f), Some(o)) if f > o)
+}
+
 /// Result of mirroring one transcript into Devdy's run/log/usage model.
 pub(crate) enum SyncOutcome {
     /// A new `session` run row was created for an externally-started session.
@@ -754,19 +771,30 @@ pub(crate) async fn upsert_session_run_core(
     {
         // One sync of a run at a time; read its marker under the lock.
         let _sync = lock_run(&id).await;
-        let Some(row) = sqlx::query("SELECT status, transcript_synced_size, finished_at FROM runs WHERE id = ?")
-            .bind(&id)
-            .fetch_optional(db)
-            .await
-            .map_err(|e| e.to_string())?
+        let Some(row) = sqlx::query(
+            "SELECT status, transcript_path, transcript_synced_size, finished_at FROM runs WHERE id = ?",
+        )
+        .bind(&id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?
         else {
             return Ok(SyncOutcome::Skipped);
         };
         let status: String = row.get("status");
+        let transcript_path: Option<String> = row.get("transcript_path");
         let synced_size: Option<i64> = row.get("transcript_synced_size");
         let finished_at: Option<String> = row.get("finished_at");
         // A live run streams its own updates; never touch its log from here.
         if status == "running" {
+            return Ok(SyncOutcome::Skipped);
+        }
+        // The same session id can have a transcript in several account
+        // profiles: a resume under another account mirrors the transcript into
+        // that profile and the CLI appends there from then on, leaving the old
+        // copy behind. Mirror only the run's own transcript — rebuilding the log
+        // from a stale copy wipes every turn after it was left behind.
+        if !is_runs_transcript(transcript_path.as_deref(), file) {
             return Ok(SyncOutcome::Skipped);
         }
         let conv_path = runs_dir.join(format!("{}.log", id));
@@ -977,21 +1005,21 @@ pub(crate) async fn upsert_claude_session(
     session_id: &str,
     defer_when_busy: bool,
 ) -> Result<SyncOutcome, String> {
-    let file = {
-        let mut found: Option<PathBuf> = None;
-        for dir in claude_sessions_dirs(db, cwd).await {
-            let candidate = dir.join(format!("{}.jsonl", session_id));
-            if candidate.is_file() {
-                found = Some(candidate);
-                break;
-            }
+    // Several profiles can hold a copy of the session (see
+    // `is_runs_transcript`): try each until one is the run's own.
+    for dir in claude_sessions_dirs(db, cwd).await {
+        let candidate = dir.join(format!("{}.jsonl", session_id));
+        if !candidate.is_file() {
+            continue;
         }
-        match found {
-            Some(f) => f,
-            None => return Ok(SyncOutcome::Skipped),
+        let outcome =
+            upsert_claude_session_file(db, project_id, project_name, project_path, session_id, &candidate, defer_when_busy)
+                .await?;
+        if !matches!(outcome, SyncOutcome::Skipped) {
+            return Ok(outcome);
         }
-    };
-    upsert_claude_session_file(db, project_id, project_name, project_path, session_id, &file, defer_when_busy).await
+    }
+    Ok(SyncOutcome::Skipped)
 }
 
 /// Claude upsert when the transcript path is already known (the watcher has it)
@@ -1063,14 +1091,13 @@ pub async fn reconcile_claude_sessions(
             let Some(session_id) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            // A session id is unique across profiles; import from whichever dir
-            // surfaces it first and skip duplicates in later roots.
-            if !seen.insert(session_id.to_string()) {
+            // A session can have a copy in several profiles (a resume under
+            // another account mirrors it there); only the run's own copy syncs
+            // (see `is_runs_transcript`), the others are skipped. Stop at the
+            // first copy that changed something.
+            if seen.contains(session_id) {
                 continue;
             }
-            // `dirs` is walked in the same order `upsert_claude_session` would
-            // search it, and `seen` keeps the first hit, so this is the file it
-            // would resolve — without re-querying the dirs for every session.
             match upsert_claude_session_file(
                 db.inner(),
                 &project_id,
@@ -1082,7 +1109,10 @@ pub async fn reconcile_claude_sessions(
             )
             .await
             {
-                Ok(SyncOutcome::Imported(_)) | Ok(SyncOutcome::Updated(_)) => changed += 1,
+                Ok(SyncOutcome::Imported(_)) | Ok(SyncOutcome::Updated(_)) => {
+                    changed += 1;
+                    seen.insert(session_id.to_string());
+                }
                 _ => {}
             }
         }
@@ -1363,6 +1393,81 @@ mod tests {
     #[tokio::test]
     async fn sync_appends_incrementally_and_rebuilds_atomically_claude() {
         assert_sync_lifecycle("claude", CLAUDE_FORMAT, CLAUDE_PARTS).await;
+    }
+
+    /// A resume under another account leaves the session's old transcript in
+    /// the first profile; syncing from it must not rebuild the run's log down
+    /// to that stale copy (it wiped every later turn of a conductor).
+    #[tokio::test]
+    async fn a_stale_copy_in_another_profile_never_rewrites_the_log() {
+        use sqlx::sqlite::SqlitePoolOptions;
+        let db = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        sqlx::migrate!("./migrations").run(&db).await.unwrap();
+        let proj = temp_dir("stale-copy");
+        let project = proj.to_string_lossy().to_string();
+        let run_id = Uuid::new_v4().to_string();
+        let fill = |s: &str| s.replace("{CWD}", &project);
+        let (old_dir, new_dir) = (proj.join("acct-old"), proj.join("acct-new"));
+        fs::create_dir_all(&old_dir).unwrap();
+        fs::create_dir_all(&new_dir).unwrap();
+        let (stale, live) = (old_dir.join("s1.jsonl"), new_dir.join("s1.jsonl"));
+        fs::write(&stale, fill(CLAUDE_PARTS[0])).unwrap();
+        fs::write(&live, CLAUDE_PARTS.iter().map(|p| fill(p)).collect::<String>()).unwrap();
+        // The stale copy was left behind an hour before the live one's last write.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        fs::File::options().append(true).open(&stale).unwrap().set_modified(old).unwrap();
+        sqlx::query("INSERT INTO projects (id, name, path, created_at) VALUES ('p1', 'P', ?, 'x')")
+            .bind(&project)
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO runs (id, project_id, type, status, engine, session_id, transcript_path, created_at, finished_at)
+             VALUES (?, 'p1', 'session', 'done', 'claude', 's1', ?, '2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z')",
+        )
+        .bind(&run_id)
+        .bind(live.to_string_lossy().as_ref())
+        .execute(&db)
+        .await
+        .unwrap();
+        let log_path = proj.join(".devdy").join("runs").join(format!("{run_id}.log"));
+        let sync = |f: std::path::PathBuf| {
+            let (db, project) = (db.clone(), project.clone());
+            async move { upsert_claude_session_file(&db, "p1", "P", &project, "s1", &f, true).await.unwrap() }
+        };
+
+        assert!(matches!(sync(live.clone()).await, SyncOutcome::Updated(_)));
+        let full = fs::read(&log_path).unwrap();
+        assert_eq!(full, convert_all(&live, &project, CLAUDE_FORMAT).0);
+
+        // The stale copy is seen (watcher event, reconcile hitting its profile first).
+        assert!(matches!(sync(stale.clone()).await, SyncOutcome::Skipped));
+        assert_eq!(fs::read(&log_path).unwrap(), full, "stale copy rewrote the log");
+
+        // A run already pointed at the stale copy (by the old bug) moves back to
+        // the live one, and its log is rebuilt in full.
+        sqlx::query("UPDATE runs SET transcript_path = ?, transcript_synced_size = ? WHERE id = ?")
+            .bind(stale.to_string_lossy().as_ref())
+            .bind(fs::metadata(&stale).unwrap().len() as i64)
+            .bind(&run_id)
+            .execute(&db)
+            .await
+            .unwrap();
+        fs::write(&log_path, b"cut\n").unwrap();
+        assert!(matches!(sync(stale.clone()).await, SyncOutcome::Skipped));
+        assert!(matches!(sync(live.clone()).await, SyncOutcome::Updated(_)));
+        assert_eq!(fs::read(&log_path).unwrap(), full);
+        let recorded: Option<String> = sqlx::query_scalar("SELECT transcript_path FROM runs WHERE id = ?")
+            .bind(&run_id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(recorded.as_deref(), Some(live.to_string_lossy().as_ref()));
+
+        // No recorded transcript (or it is gone): any copy may sync.
+        assert!(is_runs_transcript(None, &stale));
+        assert!(is_runs_transcript(Some(proj.join("gone.jsonl").to_str().unwrap()), &stale));
+        let _ = fs::remove_dir_all(&proj);
     }
 
     #[test]
