@@ -4,8 +4,14 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   ciTone,
-  countNew,
-  groupMyPrs,
+  groupMyPrSections,
+  matchesMyPrQuery,
+  myPrSectionSummary,
+  myPrsInTab,
+  myPrTabCounts,
+  myPrTabNews,
+  myPrTabOf,
+  sanitizeMyPrGroupBy,
   hasNewResponse,
   hiddenDraftCount,
   markSeen,
@@ -17,7 +23,6 @@ import {
   splitReviewers,
   emptySeen,
   sanitizeSeen,
-  MY_PR_GROUPS,
 } from '../myPrs.ts'
 
 let seq = 0
@@ -58,69 +63,112 @@ test('ciTone: EXPECTED → running', () => assert.equal(ciTone('EXPECTED'), 'run
 test('ciTone: null → null', () => assert.equal(ciTone(null), null))
 test('ciTone: unknown string → null', () => assert.equal(ciTone('WHATEVER'), null))
 
-// --- groupMyPrs ---
+// --- tabs ---
 
-test('groupMyPrs: returns groups in display order', () => {
+const keysOf = (items) => items.map(i => i.key)
+
+test('myPrTabOf: action and drafts to fix, waiting, ready', () => {
+  assert.equal(myPrTabOf({ group: 'action' }), 'fix')
+  assert.equal(myPrTabOf({ group: 'draft' }), 'fix')
+  assert.equal(myPrTabOf({ group: 'waiting' }), 'wait')
+  assert.equal(myPrTabOf({ group: 'ready' }), 'ready')
+})
+
+test('myPrsInTab: only the tab, drafts last in the given order', () => {
+  const d1 = pr({ group: 'draft' })
+  const a1 = pr({ group: 'action' })
+  const w = pr({ group: 'waiting' })
+  const a2 = pr({ group: 'action' })
+  const items = [d1, a1, w, a2]
+  assert.deepEqual(keysOf(myPrsInTab(items, 'fix')), [a1.key, a2.key, d1.key])
+  assert.deepEqual(keysOf(myPrsInTab(items, 'fix', { showDrafts: false })), [a1.key, a2.key])
+  assert.deepEqual(keysOf(myPrsInTab(items, 'wait')), [w.key])
+  assert.deepEqual(myPrsInTab(items, 'ready'), [])
+})
+
+test('myPrsInTab: the search matches title, repo, number and reviewer', () => {
+  const rev = (login) => ({ login, kind: 'user', avatar_url: null, is_bot: false, state: 'pending', submitted_at: null })
+  const a = pr({ group: 'waiting', title: 'Fix auth bug', repo: 'api', reviewers: [rev('alice')] })
+  const b = pr({ group: 'waiting', title: 'Add CSV export' })
+  assert.deepEqual(keysOf(myPrsInTab([a, b], 'wait', { query: 'AUTH' })), [a.key])
+  assert.deepEqual(keysOf(myPrsInTab([a, b], 'wait', { query: 'api' })), [a.key])
+  assert.deepEqual(keysOf(myPrsInTab([a, b], 'wait', { query: 'alice' })), [a.key])
+  assert.deepEqual(keysOf(myPrsInTab([a, b], 'wait', { query: `web #${b.number}` })), [b.key])
+  assert.deepEqual(keysOf(myPrsInTab([a, b], 'wait', { query: '  ' })), [a.key, b.key])
+  assert.equal(matchesMyPrQuery(a, 'nothing'), false)
+})
+
+test('myPrTabCounts: per tab, hidden drafts left out', () => {
+  const items = [pr({ group: 'action' }), pr({ group: 'draft' }), pr({ group: 'waiting' }), pr({ group: 'ready' }), pr({ group: 'ready' })]
+  assert.deepEqual(myPrTabCounts(items, true), { fix: 2, wait: 1, ready: 2 })
+  assert.deepEqual(myPrTabCounts(items, false), { fix: 1, wait: 1, ready: 2 })
+})
+
+test('myPrTabNews: the dot goes on the tab holding the new response', () => {
+  const seen = emptySeen('2026-10-01T00:00:00Z')
+  const fresh = activity('2026-10-02T00:00:00Z')
   const items = [
-    pr({ group: 'waiting' }),
-    pr({ group: 'action' }),
-    pr({ group: 'ready' }),
-    pr({ group: 'draft' }),
+    pr({ group: 'ready', last_activity: fresh }),
+    pr({ group: 'draft', last_activity: fresh }),
+    pr({ group: 'action', last_activity: activity('2026-09-01T00:00:00Z') }),
   ]
-  const out = groupMyPrs(items)
-  assert.deepEqual(out.map(g => g.group), ['action', 'ready', 'waiting', 'draft'])
+  assert.deepEqual(myPrTabNews(items, seen, true), { fix: 1, wait: 0, ready: 1 })
+  assert.deepEqual(myPrTabNews(items, seen, false), { fix: 0, wait: 0, ready: 1 })
 })
 
-test('groupMyPrs: empty groups are omitted', () => {
-  const items = [pr({ group: 'ready' }), pr({ group: 'ready' })]
-  const out = groupMyPrs(items)
-  assert.equal(out.length, 1)
-  assert.equal(out[0].group, 'ready')
-})
+// --- grouping inside a tab ---
 
-test('groupMyPrs: showDrafts=false hides draft group', () => {
-  const items = [pr({ group: 'draft' }), pr({ group: 'waiting' })]
-  const out = groupMyPrs(items, { showDrafts: false })
-  assert.equal(out.length, 1)
-  assert.equal(out[0].group, 'waiting')
-})
-
-test('groupMyPrs: showDrafts=true shows draft group', () => {
-  const items = [pr({ group: 'draft' }), pr({ group: 'waiting' })]
-  const out = groupMyPrs(items, { showDrafts: true })
-  assert.equal(out.length, 2)
-})
-
-test('groupMyPrs: query filters by title', () => {
-  const items = [pr({ group: 'waiting', title: 'Fix auth bug' }), pr({ group: 'waiting', title: 'Add CSV export' })]
-  const out = groupMyPrs(items, { query: 'auth' })
-  assert.equal(out[0].items.length, 1)
-  assert.equal(out[0].items[0].title, 'Fix auth bug')
-})
-
-test('groupMyPrs: query matches repo', () => {
+test('groupMyPrSections: by project, biggest first, then by name, not in devdy last', () => {
   const items = [
-    pr({ group: 'waiting', repo: 'api', title: 'X' }),
-    pr({ group: 'waiting', repo: 'web', title: 'Y' }),
+    pr({ project_name: null }),
+    pr({ project_name: 'Zeta', project_id: 'z' }),
+    pr({ project_name: 'Beta', project_id: 'b' }),
+    pr({ project_name: 'Alpha', project_id: 'a' }),
+    pr({ project_name: 'Zeta', project_id: 'z' }),
+    pr({ project_name: null }),
+    pr({ project_name: null }),
   ]
-  const out = groupMyPrs(items, { query: 'api' })
-  assert.equal(out[0].items.length, 1)
-  assert.equal(out[0].items[0].repo, 'api')
+  const out = groupMyPrSections(items, 'project')
+  assert.deepEqual(out.map(g => [g.kind, g.label, g.items.length]), [
+    ['normal', 'Zeta', 2], ['normal', 'Alpha', 1], ['normal', 'Beta', 1], ['unmapped', '', 3],
+  ])
 })
 
-test('groupMyPrs: query matches reviewer login', () => {
+test('groupMyPrSections: keeps the order given inside a group (drafts last)', () => {
+  const draft = pr({ group: 'draft', project_name: 'P' })
+  const action = pr({ group: 'action', project_name: 'P' })
+  const [g] = groupMyPrSections(myPrsInTab([draft, action], 'fix'), 'project')
+  assert.deepEqual(keysOf(g.items), [action.key, draft.key])
+})
+
+test('groupMyPrSections: by repo, by account, or one headerless group', () => {
+  const a = pr({ owner: 'acme', repo: 'api', account_label: 'Work', account_id: 'w' })
+  const b = pr({ owner: 'Acme', repo: 'API', account_label: 'Work', account_id: 'w' })
+  const c = pr({ owner: 'acme', repo: 'web', account_label: 'Personal' })
+  assert.deepEqual(groupMyPrSections([a, b, c], 'repo').map(g => [g.label, g.items.length]), [['acme/api', 2], ['acme/web', 1]])
+  assert.deepEqual(groupMyPrSections([a, b, c], 'account').map(g => [g.key, g.label, g.items.length]), [
+    ['account:w', 'Work', 2], ['account:Personal', 'Personal', 1],
+  ])
+  assert.deepEqual(groupMyPrSections([a, b, c], 'none').map(g => [g.kind, g.items.length]), [['all', 3]])
+  assert.deepEqual(groupMyPrSections([], 'none'), [])
+})
+
+test('sanitizeMyPrGroupBy: unknown values fall back to project', () => {
+  assert.equal(sanitizeMyPrGroupBy('repo'), 'repo')
+  assert.equal(sanitizeMyPrGroupBy('account'), 'account')
+  assert.equal(sanitizeMyPrGroupBy('none'), 'none')
+  assert.equal(sanitizeMyPrGroupBy('author'), 'project')
+  assert.equal(sanitizeMyPrGroupBy(undefined), 'project')
+})
+
+test('myPrSectionSummary: new responses and failed CI', () => {
+  const seen = emptySeen('2026-10-01T00:00:00Z')
   const items = [
-    pr({ group: 'waiting', reviewers: [{ login: 'alice', kind: 'user', avatar_url: null, is_bot: false, state: 'pending', submitted_at: null }] }),
-    pr({ group: 'waiting', reviewers: [{ login: 'bob', kind: 'user', avatar_url: null, is_bot: false, state: 'approved', submitted_at: null }] }),
+    pr({ ci_state: 'FAILURE', last_activity: activity('2026-10-02T00:00:00Z') }),
+    pr({ ci_state: 'ERROR' }),
+    pr({ ci_state: 'SUCCESS' }),
   ]
-  const out = groupMyPrs(items, { query: 'alice' })
-  assert.equal(out[0].items.length, 1)
-})
-
-test('groupMyPrs: empty query returns all', () => {
-  const items = [pr({ group: 'action' }), pr({ group: 'waiting' }), pr({ group: 'ready' })]
-  const out = groupMyPrs(items, { query: '' })
-  assert.equal(out.reduce((s, g) => s + g.items.length, 0), 3)
+  assert.deepEqual(myPrSectionSummary(items, seen), { newCount: 1, ciFailed: 2 })
 })
 
 // --- seen helpers ---
@@ -208,12 +256,6 @@ test('markSeen: no last_activity → key not set', () => {
   const seen = emptySeen('2026-10-01T00:00:00Z')
   const updated = markSeen(seen, item, [item])
   assert.equal('acme/web#5' in updated.keys, false)
-})
-
-// --- MY_PR_GROUPS order ---
-
-test('MY_PR_GROUPS has correct order', () => {
-  assert.deepEqual([...MY_PR_GROUPS], ['action', 'ready', 'waiting', 'draft'])
 })
 
 test('markSeen: without the full list nothing is dropped', () => {
@@ -307,13 +349,6 @@ test('myPrsBody: without PRs a failure is an error, not "no PRs"', () => {
   assert.equal(myPrsBody({ itemCount: 0, loaded: true, loading: true, failed: true }), 'loading')
 })
 
-test('countNew: hidden drafts do not light the tab dot', () => {
-  const seen = emptySeen('2026-10-01T00:00:00Z')
-  const items = [pr({ group: 'draft', last_activity: activity('2026-10-02T00:00:00Z') }), pr()]
-  assert.equal(countNew(items, seen, false), 0)
-  assert.equal(countNew(items, seen, true), 1)
-})
-
 test('hiddenDraftCount: only drafts that match the search and are hidden', () => {
   const items = [pr({ group: 'draft', title: 'Chart' }), pr({ group: 'draft', title: 'Other' }), pr({ title: 'Chart too' })]
   assert.equal(hiddenDraftCount(items, 'chart', false), 1)
@@ -335,13 +370,13 @@ test('planMyPrFocus: waits while the view is hidden, even for a PR that is gone'
   assert.deepEqual(planMyPrFocus('acme/web#gone', s), { step: 'wait' })
 })
 
-test('planMyPrFocus: opens the PR, revealing drafts only when needed', () => {
+test('planMyPrFocus: opens the PR on its tab, revealing drafts only when needed', () => {
   const ready = pr({ group: 'ready' })
   const draft = pr({ group: 'draft' })
   const s = { items: [ready, draft], loaded: true, onScreen: true, showDrafts: false }
-  assert.deepEqual(planMyPrFocus(ready.key, s), { step: 'open', revealDrafts: false })
-  assert.deepEqual(planMyPrFocus(draft.key, s), { step: 'open', revealDrafts: true })
-  assert.deepEqual(planMyPrFocus(draft.key, { ...s, showDrafts: true }), { step: 'open', revealDrafts: false })
+  assert.deepEqual(planMyPrFocus(ready.key, s), { step: 'open', tab: 'ready', revealDrafts: false })
+  assert.deepEqual(planMyPrFocus(draft.key, s), { step: 'open', tab: 'fix', revealDrafts: true })
+  assert.deepEqual(planMyPrFocus(draft.key, { ...s, showDrafts: true }), { step: 'open', tab: 'fix', revealDrafts: false })
 })
 
 test('planMyPrFocus: a PR no longer listed is reported', () => {

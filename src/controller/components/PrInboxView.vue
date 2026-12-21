@@ -1,16 +1,15 @@
 <script setup lang="ts">
 /**
- * PR tab of the phone Controller: two sub-tabs when the Host advertises
- * `my_prs` — "Need review" (the desktop PR Inbox) and "My PRs" (PRs the user
- * authored). Without the feature flag the tab renders exactly as before (the
- * phone screenshot baselines must not change).
+ * PR tab of the phone Controller: four sub-tabs when the Host advertises
+ * `my_prs` — "Review" (the desktop PR Inbox), then the PRs the user authored
+ * that need a fix, wait for others or are ready to merge, grouped by project.
+ * Without the feature flag the tab renders exactly as before (the phone
+ * screenshot baselines must not change).
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import {
-  AlertCircle, CheckCircle, CircleDashed, Clock, ExternalLink, Loader2, RefreshCw, Sparkles, X,
-} from 'lucide-vue-next'
-import { Banner } from '@/components/ui'
+import { ExternalLink, Loader2, RefreshCw, Sparkles, X } from 'lucide-vue-next'
+import { Badge, Banner } from '@/components/ui'
 import { usePlatform } from '@/lib/platform'
 import MyPrDetails from '@/components/prInbox/MyPrDetails.vue'
 import MyPrMeta from '@/components/prInbox/MyPrMeta.vue'
@@ -33,7 +32,10 @@ import {
   type PrReviewState,
 } from '@/lib/remotePrInbox'
 import { groupPrsByProject, isBotPr } from '@/lib/remoteProjectGroups'
-import { countNew, groupMyPrs, hasNewResponse, type MyPrGroup } from '@/lib/myPrs'
+import {
+  PR_INBOX_TABS, groupMyPrSections, hasNewResponse, myPrSectionSummary, myPrsInTab, myPrTabCounts, myPrTabNews,
+  type MyPrSection, type MyPrTab, type PrInboxTab,
+} from '@/lib/myPrs'
 import { myPrsPhase, onlyChangesRequested } from '@/lib/remoteMyPrs'
 import { visibleInterval } from '@/lib/visibleInterval'
 import { useOnScreen } from '@/composables/useOnScreen'
@@ -48,7 +50,7 @@ import { useStoredChoice } from '../composables/useStoredChoice'
 import type { MyPrState } from '../myPrStore'
 import type { PrInboxInfo, RunInfo } from '../protocol'
 
-type PrTab = 'review' | 'mine'
+type PrTab = PrInboxTab
 
 const props = defineProps<{
   /** null until the Host's first `pr_inbox`. */
@@ -99,22 +101,22 @@ onMounted(() => { stopClock = visibleInterval(() => { now.value = Date.now() }, 
 onBeforeUnmount(() => stopClock?.())
 
 const activeTab = computed<PrTab>(() => (props.myPrs ? props.tab : 'review'))
+/** The "My PRs" tab shown (meaningful while `activeTab` is not `review`). */
+const myTab = computed<MyPrTab>(() => (activeTab.value === 'review' ? 'fix' : activeTab.value))
 const tabs = computed<CountFilterOption<PrTab>[]>(() => {
   const mine = props.myPrs
-  return [
-    {
-      value: 'review',
-      label: t('prInbox.mine.reviewTabLabel'),
+  const known = myPrPhase.value === 'list' || myPrPhase.value === 'empty'
+  const counts = known && mine?.items ? myPrTabCounts(mine.items, true) : null
+  const news = mine?.items ? myPrTabNews(mine.items, mine.seen, true) : null
+  return PR_INBOX_TABS.map((value) => ({
+    value,
+    label: t(`prInbox.mine.tabsShort.${value}`),
+    count: value === 'review'
       // Bot PRs never show on this screen.
-      count: props.items?.filter((pr) => !isBotPr(pr)).length ?? null,
-    },
-    {
-      value: 'mine',
-      label: t('prInbox.mine.tabLabel'),
-      count: myPrPhase.value === 'list' || myPrPhase.value === 'empty' ? (mine?.items?.length ?? null) : null,
-      dot: mine?.items && countNew(mine.items, mine.seen, true) > 0 ? t('prInbox.mine.newDot') : undefined,
-    },
-  ]
+      ? (props.items?.filter((pr) => !isBotPr(pr)).length ?? null)
+      : (counts?.[value] ?? null),
+    dot: value !== 'review' && news && news[value] > 0 ? t('prInbox.mine.newDot') : undefined,
+  }))
 })
 
 // ── "Need review" tab ────────────────────────────────────────────────────────
@@ -171,16 +173,25 @@ const filterOptions = computed<CountFilterOption<PrFilterTab>[]>(() => {
   }))
 })
 
-// ── "My PRs" tab ─────────────────────────────────────────────────────────────
-const GROUP_ICONS: Record<MyPrGroup, { icon: Component; cls: string }> = {
-  action: { icon: AlertCircle, cls: 'text-destructive' },
-  ready: { icon: CheckCircle, cls: 'text-success' },
-  waiting: { icon: Clock, cls: 'text-warning' },
-  draft: { icon: CircleDashed, cls: 'text-muted-foreground' },
-}
+// ── "My PRs" tabs ────────────────────────────────────────────────────────────
+// Grouped by project (drafts last in each), as the desktop's default.
 const myPrQuery = ref('')
 const myPrPhase = computed(() => (props.myPrs ? myPrsPhase(props.myPrs) : 'loading'))
-const myPrGroups = computed(() => groupMyPrs(props.myPrs?.items ?? [], { query: myPrQuery.value }))
+const myPrGroups = computed(() =>
+  groupMyPrSections(myPrsInTab(props.myPrs?.items ?? [], myTab.value, { query: myPrQuery.value }), 'project'),
+)
+const myCollapsed = useCollapsedGroups('devdy.controller.myPrs.collapsed')
+
+/** The "to fix" groups' pill: new responses, failed CI. */
+function myPrPill(g: MyPrSection): string | null {
+  if (myTab.value !== 'fix' || !props.myPrs) return null
+  const s = myPrSectionSummary(g.items, props.myPrs.seen)
+  const parts = [
+    s.newCount ? t('prInbox.mine.summary.newResponses', { count: s.newCount }, s.newCount) : '',
+    s.ciFailed ? t('prInbox.mine.summary.ciFailed', { count: s.ciFailed }) : '',
+  ].filter(Boolean)
+  return parts.length ? parts.join(' · ') : null
+}
 
 // The details follow the list: the key is kept, the PR is read from the
 // latest frame.
@@ -370,7 +381,7 @@ const emptyText = computed(() => {
       </main>
     </template>
 
-    <!-- ── "My PRs" tab ───────────────────────────────────────────────────── -->
+    <!-- ── "My PRs" tabs ─────────────────────────────────────────────────── -->
     <template v-else-if="myPrs">
       <ControllerErrorBanner v-if="myPrs.error" :message="myPrs.error" @dismiss="emit('clear-mine-error')" />
       <Banner
@@ -408,21 +419,23 @@ const emptyText = computed(() => {
           :failed="myPrPhase === 'failed'"
           :loading="myPrPhase === 'loading'"
           :empty="!myPrGroups.length"
-          :empty-text="myPrQuery.trim() ? t('prInbox.mine.emptySearch') : t('prInbox.mine.emptyTitle')"
+          :empty-text="myPrQuery.trim()
+            ? t('prInbox.mine.emptySearch')
+            : myPrs.items?.length ? t(`prInbox.mine.tabEmpty.${myTab}`) : t('prInbox.mine.emptyTitle')"
           @retry="emit('retry-mine')"
         >
-          <section v-for="g in myPrGroups" :key="g.group" class="mt-2 mb-4" :data-my-pr-group="g.group">
-            <h2 class="mb-1.5 flex items-center gap-1.5 text-[13px] font-semibold">
-              <component
-                :is="GROUP_ICONS[g.group].icon"
-                class="h-3.5 w-3.5 shrink-0"
-                :class="GROUP_ICONS[g.group].cls"
-                :stroke-width="2"
-                aria-hidden="true"
-              />
-              {{ t(`prInbox.mine.groups.${g.group}`) }}
-              <span class="rounded-full bg-muted px-1.5 text-2xs font-medium leading-[18px] tabular-nums text-muted-foreground">{{ g.items.length }}</span>
-            </h2>
+          <ProjectGroupSection
+            v-for="g in myPrGroups"
+            :key="g.key"
+            :group-key="g.key"
+            :label="g.kind === 'unmapped' ? t('prInbox.notInDevdyGroup') : g.label"
+            :count="g.items.length"
+            :pill="myPrPill(g)"
+            :special="g.kind !== 'normal'"
+            :collapsed="myCollapsed.isCollapsed(g.key)"
+            :data-my-pr-group="g.key"
+            @toggle="myCollapsed.toggle(g.key)"
+          >
             <div class="ui-card overflow-hidden rounded-xl border border-border bg-card divide-y divide-border/60">
               <button
                 v-for="item in g.items"
@@ -436,6 +449,7 @@ const emptyText = computed(() => {
                   <span class="shrink-0 tabular-nums">{{ relativeAge(item.updated_at) }}</span>
                 </span>
                 <span class="flex w-full items-center gap-1.5">
+                  <Badge v-if="item.draft" tone="neutral" size="xs" class="shrink-0">{{ t('prInbox.draft') }}</Badge>
                   <span class="line-clamp-2 min-w-0 text-[15px] font-medium leading-snug break-words">{{ item.title }}</span>
                   <span
                     v-if="hasNewResponse(item, myPrs.seen)"
@@ -455,7 +469,7 @@ const emptyText = computed(() => {
                 </span>
               </button>
             </div>
-          </section>
+          </ProjectGroupSection>
         </ListState>
       </main>
     </template>

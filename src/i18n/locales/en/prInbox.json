@@ -136,13 +136,32 @@
   "showReviewedElsewhere": "Show",
   "hideReviewedElsewhere": "Hide PRs reviewed with another account",
   "mine": {
-    "tabLabel": "My PRs",
-    "reviewTabLabel": "Needs my review",
-    "groups": {
-      "action": "Need your attention",
-      "ready": "Ready to merge",
-      "waiting": "Waiting for review",
-      "draft": "Draft"
+    "tabs": {
+      "review": "Needs my review",
+      "fix": "Needs my fixes",
+      "wait": "Waiting for review",
+      "ready": "Ready to merge"
+    },
+    "tabsShort": {
+      "review": "Review",
+      "fix": "Fix",
+      "wait": "Waiting",
+      "ready": "Merge"
+    },
+    "tabEmpty": {
+      "fix": "Nothing of yours needs fixing.",
+      "wait": "None of your PRs is waiting for review.",
+      "ready": "None of your PRs is ready to merge."
+    },
+    "groupBy": {
+      "project": "Project",
+      "repo": "Repository",
+      "account": "GitHub account",
+      "none": "None"
+    },
+    "summary": {
+      "newResponses": "{count} new response | {count} new responses",
+      "ciFailed": "{count} CI failed"
     },
     "ci": {
       "ok": "CI passed",
@@ -181,10 +200,6 @@
     "compactRows": "Compact rows",
     "accountsFailed": "{count} account failed to load your PRs | {count} accounts failed to load your PRs",
     "notListed": "{pr} is not among your open PRs. It may have been merged or closed.",
-    "sessionGroups": {
-      "attention": "Needs you",
-      "waiting": "Waiting"
-    },
     "reviewChip": {
       "waiting": "Awaiting review",
       "changes_requested": "✕ Changes requested",

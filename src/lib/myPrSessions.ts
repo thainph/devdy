@@ -1,5 +1,5 @@
-// "My PRs" rows tied to their linked session: the review chip, the one action
-// button and the two groups ("needs you" / "waiting"). Pure — free of Vue and
+// "My PRs" rows tied to their linked session: the review chip and the one
+// action button. Pure — free of Vue and
 // Tauri, unit-tested in __tests__/myPrSessions.test.mjs.
 
 import type { MyPrItem, MyPrReviewStatus } from './myPrs.ts'
@@ -11,9 +11,6 @@ import type { MyPrItem, MyPrReviewStatus } from './myPrs.ts'
  * - `view` — a linked session, nothing to do: open it;
  * - `none` — no session: start a new one on the PR. */
 export type MyPrAction = 'fix' | 'run' | 'view' | 'none'
-
-export type MyPrSessionGroup = 'attention' | 'waiting'
-export const MY_PR_SESSION_GROUPS: readonly MyPrSessionGroup[] = ['attention', 'waiting']
 
 /** The item's review status; derived from its reviewers for a Host that
  * doesn't send it. */
@@ -46,32 +43,6 @@ export function myPrAction(item: MyPrItem, sessionStatus: string | null): MyPrAc
   if (linked && isSessionRunning(sessionStatus)) return 'run'
   if (needsFix(item)) return 'fix'
   return linked ? 'view' : 'none'
-}
-
-/** "Needs you": changes requested, or comments with threads still open. */
-export function sessionGroupOf(item: MyPrItem): MyPrSessionGroup {
-  const status = reviewStatusOf(item)
-  if (status === 'changes_requested') return 'attention'
-  if (status === 'commented' && item.unresolved_count > 0) return 'attention'
-  return 'waiting'
-}
-
-/** PRs matching the search (title, repo, number, reviewer), in the two groups
- * in display order, keeping the list's order inside each; empty groups are
- * left out. Drafts are left out unless `showDrafts`. */
-export function groupMyPrSessions(
-  items: readonly MyPrItem[],
-  opts: { query?: string; showDrafts?: boolean } = {},
-): { group: MyPrSessionGroup; items: MyPrItem[] }[] {
-  const q = (opts.query ?? '').trim().toLowerCase()
-  const shown = items.filter(i =>
-    ((opts.showDrafts ?? true) || !i.draft)
-    && (!q || [i.title, `${i.owner}/${i.repo}#${i.number}`, `${i.repo} #${i.number}`, ...i.reviewers.map(r => r.login)]
-      .some(s => s.toLowerCase().includes(q))),
-  )
-  return MY_PR_SESSION_GROUPS
-    .map(group => ({ group, items: shown.filter(i => sessionGroupOf(i) === group) }))
-    .filter(g => g.items.length > 0)
 }
 
 /** Chip classes per review status (same palette as the PR Inbox chips). */

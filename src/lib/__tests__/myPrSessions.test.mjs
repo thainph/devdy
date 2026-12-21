@@ -3,12 +3,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  groupMyPrSessions,
   myPrAction,
   needsFix,
   reviewStatusOf,
   rowReviewers,
-  sessionGroupOf,
 } from '../myPrSessions.ts'
 
 function item(patch = {}) {
@@ -63,25 +61,6 @@ test('the row action follows the linked session', () => {
   assert.equal(myPrAction(item({ review_state: 'waiting' }), null), 'none')
   // A status without a linked session means nothing.
   assert.equal(myPrAction(item({ review_state: 'waiting' }), 'running'), 'none')
-})
-
-test('two groups: needs you, then waiting', () => {
-  assert.equal(sessionGroupOf(item({ review_state: 'changes_requested' })), 'attention')
-  assert.equal(sessionGroupOf(item({ review_state: 'commented', unresolved_count: 1 })), 'attention')
-  assert.equal(sessionGroupOf(item({ review_state: 'commented' })), 'waiting')
-  assert.equal(sessionGroupOf(item({ review_state: 'approved' })), 'waiting')
-
-  const items = [
-    item({ key: 'a', number: 1, review_state: 'approved' }),
-    item({ key: 'b', number: 2, review_state: 'changes_requested', title: 'Rename' }),
-    item({ key: 'c', number: 3, review_state: 'waiting', draft: true }),
-  ]
-  const keys = (groups) => groups.map(g => [g.group, g.items.map(i => i.key)])
-  assert.deepEqual(keys(groupMyPrSessions(items)), [['attention', ['b']], ['waiting', ['a', 'c']]])
-  assert.deepEqual(keys(groupMyPrSessions(items, { showDrafts: false })), [['attention', ['b']], ['waiting', ['a']]])
-  assert.deepEqual(keys(groupMyPrSessions(items, { query: 'renam' })), [['attention', ['b']]])
-  assert.deepEqual(keys(groupMyPrSessions(items, { query: 'web #3' })), [['waiting', ['c']]])
-  assert.deepEqual(groupMyPrSessions(items, { query: 'nothing' }), [])
 })
 
 test('row reviewers hide bots unless asked, capped with +N', () => {

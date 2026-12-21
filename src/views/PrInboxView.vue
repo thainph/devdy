@@ -19,7 +19,10 @@ import MyPrSessionList from '@/components/prInbox/MyPrSessionList.vue'
 import MyPrSessionPicker, { type PickableSession } from '@/components/prInbox/MyPrSessionPicker.vue'
 import PrInboxTabs from '@/components/prInbox/PrInboxTabs.vue'
 import MyPrDisplaySections from '@/components/prInbox/MyPrDisplaySections.vue'
-import { countNew, myPrsBody, planMyPrFocus, type MyPrItem, type PrInboxTarget } from '@/lib/myPrs'
+import {
+  myPrsBody, myPrTabCounts, myPrTabNews, myPrTabOf, planMyPrFocus,
+  type MyPrItem, type MyPrTab, type PrInboxTab, type PrInboxTarget,
+} from '@/lib/myPrs'
 import { myPrAction } from '@/lib/myPrSessions'
 import { runTitle } from '@/lib/runtimeDashboard'
 import type { RunRecord } from '@/stores/runs'
@@ -79,22 +82,6 @@ import {
 // that minification can change.
 defineOptions({ name: 'PrInboxView' })
 
-type InboxTab = 'asked' | 'mine'
-
-const TAB_KEY = 'devdy.prInbox.tab'
-
-function loadTab(): InboxTab {
-  try {
-    const v = localStorage.getItem(TAB_KEY)
-    if (v === 'mine') return 'mine'
-  } catch { /* ignore */ }
-  return 'asked'
-}
-
-function writeTab(v: InboxTab) {
-  try { localStorage.setItem(TAB_KEY, v) } catch { /* ignore */ }
-}
-
 const props = withDefaults(defineProps<{
   /** Rendered in its own OS window (PrInboxWindow): no router of the app and
    * no liveRuns stream there, so navigation becomes a request to the main
@@ -113,13 +100,15 @@ const engines = useEnginesStore()
 const appSettings = useAppSettingsStore()
 const { confirm } = useConfirm()
 
-const tab = ref<InboxTab>(loadTab())
+// Always opens on the PRs to review; a notification may switch it.
+const tab = ref<PrInboxTab>('review')
+/** The "My PRs" tab shown (meaningful while `tab` is not `review`). */
+const myTab = computed<MyPrTab>(() => (tab.value === 'review' ? 'fix' : tab.value))
 const mySearch = ref('')
 
-function switchTab(next: InboxTab) {
-  if (next === 'asked') pendingPrKey.value = null
+function switchTab(next: PrInboxTab) {
+  if (next === 'review') pendingPrKey.value = null
   tab.value = next
-  writeTab(next)
 }
 
 function openMyPrUrl(url: string) {
@@ -157,7 +146,8 @@ onBeforeUnmount(() => {
 // Drafts shown for a notification's PR although the saved choice hides them.
 const draftsRevealed = ref(false)
 const showDrafts = computed(() => myPrs.showDrafts || draftsRevealed.value)
-const myNewCount = computed(() => countNew(myPrs.items, myPrs.seen, showDrafts.value))
+const myCounts = computed(() => (myPrs.loaded || myPrs.items.length > 0 ? myPrTabCounts(myPrs.items, showDrafts.value) : null))
+const myNews = computed(() => myPrTabNews(myPrs.items, myPrs.seen, showDrafts.value))
 const myBody = computed(() => myPrsBody({
   itemCount: myPrs.items.length,
   loaded: myPrs.loaded,
@@ -183,8 +173,9 @@ function setShowDrafts(value: boolean) {
 const onScreen = useOnScreen()
 const pendingPrKey = ref<string | null>(null)
 watch([() => myPrs.items, tab, onScreen, pendingPrKey], () => {
-  if (!onScreen.value || pendingPrKey.value || tab.value !== 'mine' || !myPrs.selectedKey) return
-  myPrs.markSeen(myPrs.selectedKey)
+  if (!onScreen.value || pendingPrKey.value || tab.value === 'review' || !myPrs.selectedKey) return
+  const selected = myPrs.items.find(i => i.key === myPrs.selectedKey)
+  if (selected && myPrTabOf(selected) === tab.value) myPrs.markSeen(selected.key)
 })
 
 // --- Notification clicks -------------------------------------------------------
@@ -193,10 +184,14 @@ watch([() => myPrs.items, tab, onScreen, pendingPrKey], () => {
 // and for the view to be on screen (a parked one is out of the DOM: no scrolling).
 const myList = ref<InstanceType<typeof MyPrSessionList> | null>(null)
 
+// A target on the user's own PRs lands on the tab that holds the PR (known
+// once the list is loaded; "to fix" until then).
 function goToTarget(target: PrInboxTarget | null) {
   if (!target) return
-  switchTab(target.tab)
-  if (target.tab === 'mine') pendingPrKey.value = target.key
+  if (target.tab === 'asked') { switchTab('review'); return }
+  const item = target.key ? myPrs.items.find(i => i.key === target.key) : undefined
+  switchTab(item ? myPrTabOf(item) : 'fix')
+  pendingPrKey.value = target.key
 }
 
 watch([pendingPrKey, () => myPrs.loaded, onScreen], async () => {
@@ -212,6 +207,7 @@ watch([pendingPrKey, () => myPrs.loaded, onScreen], async () => {
   }
   mySearch.value = ''
   if (plan.revealDrafts) draftsRevealed.value = true
+  tab.value = plan.tab
   myPrs.selectedKey = key
   await nextTick()
   await myList.value?.reveal(key)
@@ -707,14 +703,14 @@ async function reviewAll(group: PrGroup) {
     <!-- Page header -->
     <PageHeader
       :title="t('prInbox.title')"
-      :count="tab === 'asked' && store.items.length > 0
+      :count="tab === 'review' && store.items.length > 0
         ? (grouped.visibleCount < store.items.length ? `${grouped.visibleCount} / ${store.items.length}` : store.items.length)
         : null"
-      :count-title="tab === 'asked' && grouped.visibleCount < store.items.length ? t('prInbox.visibleOfTotal', { visible: grouped.visibleCount, total: store.items.length }) : undefined"
+      :count-title="tab === 'review' && grouped.visibleCount < store.items.length ? t('prInbox.visibleOfTotal', { visible: grouped.visibleCount, total: store.items.length }) : undefined"
     >
       <template #actions>
-        <!-- Tab = asked: existing search + options. Tab = mine: its own search + options. -->
-        <template v-if="tab === 'asked'">
+        <!-- The review tab: its search + options. The "My PRs" tabs share theirs. -->
+        <template v-if="tab === 'review'">
           <PageHeaderSearch
             v-if="store.items.length > 0"
             v-model="search"
@@ -760,9 +756,11 @@ async function reviewAll(group: PrGroup) {
           </Button>
           <InboxOptionsButton :active-count="0">
             <MyPrDisplaySections
+              :group-by="myPrs.groupBy"
               :density="store.density"
               :show-drafts="showDrafts"
               :show-bots="myPrs.showBots"
+              @set-group-by="myPrs.setGroupBy"
               @set-density="store.setDensity"
               @set-show-drafts="setShowDrafts"
               @set-show-bots="myPrs.setShowBots"
@@ -773,24 +771,24 @@ async function reviewAll(group: PrGroup) {
       </template>
     </PageHeader>
 
-    <!-- Active filters (asked tab only) -->
+    <!-- Active filters (review tab only) -->
     <ListFilterSummary
-      v-if="tab === 'asked'"
+      v-if="tab === 'review'"
       :parts="activeFilterChips.map(c => `${c.title}: ${c.label}`)"
       class="!px-0 mx-3 pt-2 @[40rem]/screen:mx-6"
       @clear="store.clearFilters()"
     />
 
-    <!-- MY PRs tab content -->
+    <!-- MY PRs tabs (to fix / waiting / ready to merge) -->
     <!-- The padding is on the inner box: on the scroller it would keep the
          sticky group headers off the top edge, over the rows. -->
-    <div v-if="tab === 'mine'" class="flex-1 overflow-auto">
+    <div v-if="tab !== 'review'" class="flex-1 overflow-auto">
       <div class="flex min-h-full flex-col p-3 @[40rem]/screen:p-6">
         <PrInboxTabs
           :tab="tab"
-          :asked-count="store.loading && store.items.length === 0 ? null : store.items.length"
-          :mine-count="myPrs.loaded || myPrs.items.length > 0 ? myPrs.items.length : null"
-          :new-count="myNewCount"
+          :review-count="store.loading && store.items.length === 0 ? null : store.items.length"
+          :my-counts="myCounts"
+          :my-news="myNews"
           @update:tab="switchTab"
         />
 
@@ -864,6 +862,8 @@ async function reviewAll(group: PrGroup) {
           v-else
           ref="myList"
           :items="myPrs.items"
+          :tab="myTab"
+          :group-by="myPrs.groupBy"
           :seen="myPrs.seen"
           :now="now"
           :query="mySearch"
@@ -883,10 +883,10 @@ async function reviewAll(group: PrGroup) {
       </div>
     </div>
 
-    <!-- ASKED tab content (existing) -->
+    <!-- REVIEW tab content -->
     <!-- Focusable so the list takes j / k / Enter / o / c (useInboxKeyboard) -->
     <div
-      v-if="tab === 'asked'"
+      v-if="tab === 'review'"
       ref="scrollEl"
       class="flex-1 overflow-auto outline-none"
       tabindex="0"
@@ -897,9 +897,9 @@ async function reviewAll(group: PrGroup) {
       <div class="flex min-h-full flex-col p-3 @[40rem]/screen:p-6">
         <PrInboxTabs
           :tab="tab"
-          :asked-count="store.loading && store.items.length === 0 ? null : store.items.length"
-          :mine-count="myPrs.loaded || myPrs.items.length > 0 ? myPrs.items.length : null"
-          :new-count="myNewCount"
+          :review-count="store.loading && store.items.length === 0 ? null : store.items.length"
+          :my-counts="myCounts"
+          :my-news="myNews"
           @update:tab="switchTab"
         />
         <!-- Partial-failure warning: some accounts failed to load (rate limit,

@@ -1,21 +1,24 @@
 <script setup lang="ts">
-// "My PRs" list of the desktop PR Inbox: two collapsible groups ("Needs you" /
-// "Waiting"), each an InboxGroupHeader + InboxList of MyPrCard rows tied to
-// their linked session. Props-only — no Tauri, no Pinia: the view feeds the
+// One "My PRs" tab of the desktop PR Inbox (to fix / waiting / ready to merge):
+// its PRs in collapsible groups (by project, repository, GitHub account, or
+// none), each an InboxGroupHeader + InboxList of MyPrCard rows tied to their
+// linked session. Props-only — no Tauri, no Pinia: the view feeds the
 // sessions' live status and handles the actions.
-// (The Remote Control web client still lists My PRs with MyPrList.)
+// (The Remote Control web client lists My PRs with MyPrList.)
 import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { MyPrItem, MyPrsSeen } from '@/lib/myPrs'
-import { hiddenDraftCount } from '@/lib/myPrs'
-import { groupMyPrSessions, type MyPrSessionGroup } from '@/lib/myPrSessions'
-import InboxGroupHeader from '@/components/inbox/InboxGroupHeader.vue'
+import type { MyPrGroupBy, MyPrItem, MyPrsSeen, MyPrTab } from '@/lib/myPrs'
+import { groupMyPrSections, hiddenDraftCount, myPrSectionSummary, myPrsInTab } from '@/lib/myPrs'
 import InboxList from '@/components/inbox/InboxList.vue'
 import MyPrCard from './MyPrCard.vue'
-import { AlertCircle, Clock, SearchX } from 'lucide-vue-next'
+import MyPrGroupHeader from './MyPrGroupHeader.vue'
+import { SearchX } from 'lucide-vue-next'
 
 const props = defineProps<{
+  /** Every PR of the user's; the list shows those of `tab`. */
   items: MyPrItem[]
+  tab: MyPrTab
+  groupBy: MyPrGroupBy
   seen: MyPrsSeen
   now: number
   query: string
@@ -41,42 +44,44 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-const collapsed = ref<Partial<Record<MyPrSessionGroup, boolean>>>({})
-const isCollapsed = (group: MyPrSessionGroup) => collapsed.value[group] ?? false
-function toggleGroup(group: MyPrSessionGroup) {
-  collapsed.value = { ...collapsed.value, [group]: !isCollapsed(group) }
+const collapsed = ref<Record<string, boolean>>({})
+const isCollapsed = (key: string) => collapsed.value[key] ?? false
+function toggleGroup(key: string) {
+  collapsed.value = { ...collapsed.value, [key]: !isCollapsed(key) }
 }
 
-const groups = computed(() =>
-  groupMyPrSessions(props.items, { query: props.query, showDrafts: props.showDrafts }),
+const sections = computed(() =>
+  groupMyPrSections(myPrsInTab(props.items, props.tab, { query: props.query, showDrafts: props.showDrafts }), props.groupBy),
 )
-const hiddenDrafts = computed(() => hiddenDraftCount(props.items, props.query, props.showDrafts))
+// Drafts only ever sit in the "to fix" tab.
+const hiddenDrafts = computed(() =>
+  props.tab === 'fix' ? hiddenDraftCount(props.items, props.query, props.showDrafts) : 0,
+)
+// The account is the group's name already.
+const rowAccount = computed(() => props.showAccount && props.groupBy !== 'account')
 
 const root = ref<HTMLElement | null>(null)
 
 /** Open the PR's group and scroll its row to the top of the list. */
 async function reveal(key: string) {
-  const group = groups.value.find(g => g.items.some(i => i.key === key))?.group
-  if (group) collapsed.value = { ...collapsed.value, [group]: false }
+  const section = sections.value.find(g => g.items.some(i => i.key === key))
+  if (section) collapsed.value = { ...collapsed.value, [section.key]: false }
   await nextTick()
   root.value?.querySelector(`[data-my-pr-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'start' })
 }
 
 defineExpose({ reveal })
-
-const GROUP_ICON = { attention: AlertCircle, waiting: Clock } as const
-const GROUP_ICON_CLASS = { attention: 'text-destructive', waiting: 'text-warning' } as const
 </script>
 
 <template>
   <div ref="root" class="@container/list flex flex-col gap-4">
     <div
-      v-if="groups.length === 0"
+      v-if="sections.length === 0"
       class="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-dashed border-border/60 px-3 py-3 text-xs text-muted-foreground"
       role="status"
     >
       <SearchX class="h-4 w-4 shrink-0" :stroke-width="1.75" aria-hidden="true" />
-      <span v-if="query.trim()">{{ t('prInbox.mine.emptySearch') }}</span>
+      <span>{{ query.trim() ? t('prInbox.mine.emptySearch') : t(`prInbox.mine.tabEmpty.${tab}`) }}</span>
       <template v-if="hiddenDrafts > 0">
         <span>{{ t('prInbox.mine.draftsHidden', { count: hiddenDrafts }, hiddenDrafts) }}</span>
         <button type="button" class="font-medium text-primary hover:underline cursor-pointer" @click="emit('show-drafts')">
@@ -86,25 +91,23 @@ const GROUP_ICON_CLASS = { attention: 'text-destructive', waiting: 'text-warning
     </div>
 
     <section
-      v-for="{ group, items: groupItems } in groups"
-      :key="group"
+      v-for="section in sections"
+      :key="section.key"
       class="flex flex-col gap-1.5"
-      :data-my-pr-group="group"
+      :data-my-pr-group="section.key"
     >
-      <InboxGroupHeader
-        :label="t(`prInbox.mine.sessionGroups.${group}`)"
-        :count="groupItems.length"
-        :collapsed="isCollapsed(group)"
-        @toggle="toggleGroup(group)"
-      >
-        <template #icon>
-          <component :is="GROUP_ICON[group]" class="h-3.5 w-3.5 shrink-0" :class="GROUP_ICON_CLASS[group]" :stroke-width="1.75" />
-        </template>
-      </InboxGroupHeader>
+      <MyPrGroupHeader
+        v-if="section.kind !== 'all'"
+        :section="section"
+        :group-by="groupBy"
+        :collapsed="isCollapsed(section.key)"
+        :summary="tab === 'fix' ? myPrSectionSummary(section.items, seen) : null"
+        @toggle="toggleGroup(section.key)"
+      />
 
-      <InboxList v-if="!isCollapsed(group)">
+      <InboxList v-if="section.kind === 'all' || !isCollapsed(section.key)">
         <MyPrCard
-          v-for="(item, i) in groupItems"
+          v-for="(item, i) in section.items"
           :key="item.key"
           :data-my-pr-key="item.key"
           class="scroll-mt-9"
@@ -113,7 +116,7 @@ const GROUP_ICON_CLASS = { attention: 'text-destructive', waiting: 'text-warning
           :now="now"
           :density="density"
           :show-bots="showBots"
-          :show-account="showAccount"
+          :show-account="rowAccount"
           :session-status="sessionStatus(item)"
           :starting="startingKeys.has(item.key)"
           :selected="selectedKey === item.key"
