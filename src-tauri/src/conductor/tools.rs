@@ -108,7 +108,15 @@ async fn resolve_project(db: &Db, key: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())?;
     match ids.as_slice() {
         [id] => Ok(id.clone()),
-        [] => Err(format!("unknown project `{key}` — use projects_list for ids/names")),
+        // A repo (`owner/repo` or its GitHub URL) means the project tracking it:
+        // conductors often name the repo they work on rather than its project.
+        [] => match repo_ref(key) {
+            Some((owner, repo)) => tracking_repo(db, &owner, &repo)
+                .await
+                .map(|(_, project_id)| project_id)
+                .map_err(|_| format!("unknown project `{key}`: no project tracks that repo — use projects_list for ids/names")),
+            None => Err(format!("unknown project `{key}` — use projects_list for ids/names")),
+        },
         _ => Err(format!("ambiguous project `{key}`: {} projects share that name — pass the project id", ids.len())),
     }
 }
@@ -171,6 +179,17 @@ pub(crate) fn parse_pr_ref(s: &str) -> Option<(String, String, u64)> {
     let (owner, repo) = repo_part.split_once('/')?;
     let valid = |p: &str| !p.is_empty() && !p.contains(['/', '#']) && !p.contains(char::is_whitespace);
     (valid(owner) && valid(repo)).then(|| (owner.to_string(), repo.to_string(), number))
+}
+
+/// A GitHub repo named as `owner/repo` or `https://github.com/owner/repo`
+/// → (owner, repo).
+fn repo_ref(s: &str) -> Option<(String, String)> {
+    let s = s.trim();
+    let s = s.find("github.com/").map_or(s, |i| &s[i + "github.com/".len()..]);
+    let s = s.trim_end_matches('/').trim_end_matches(".git");
+    let (owner, repo) = s.split_once('/')?;
+    let valid = |p: &str| !p.is_empty() && !p.contains(['/', '#']) && !p.contains(char::is_whitespace);
+    (valid(owner) && valid(repo)).then(|| (owner.to_string(), repo.to_string()))
 }
 
 fn path_pr_ref(path: &str) -> Option<(String, &str)> {
@@ -294,13 +313,20 @@ async fn resolve_mention(db: &Db, raw: &str) -> Result<ItemTarget, String> {
     })
 }
 
-/// The distinct GitHub PRs linked in `text` (`https://github.com/o/r/pull/n`),
-/// as lowercased `o/r#n` keys.
-pub(crate) fn pr_urls_in(text: &str) -> Vec<String> {
+/// The distinct GitHub PR refs in `text` — links (`https://github.com/o/r/pull/n`)
+/// and short refs (`o/r#n`) — as lowercased `o/r#n` keys. A short ref may be an
+/// issue too: callers keep only the keys they know are PRs.
+pub(crate) fn pr_refs_in(text: &str) -> Vec<String> {
     let mut keys: Vec<String> = Vec::new();
-    for (i, _) in text.match_indices("github.com/") {
-        let end = text[i..].find(|c: char| c.is_whitespace() || "()<>[]\"'`,".contains(c)).map_or(text.len(), |e| i + e);
-        if let Some((o, r, n)) = parse_pr_ref(&text[i..end]) {
+    let tokens = text.split(|c: char| c.is_whitespace() || "()<>[]\"'`,;*".contains(c));
+    for token in tokens {
+        let token = token.trim_end_matches(['.', ':', '!', '?']);
+        let parsed = match token.find("github.com/") {
+            Some(i) => parse_pr_ref(&token[i..]),
+            None if token.contains('#') => parse_pr_ref(token),
+            None => None,
+        };
+        if let Some((o, r, n)) = parsed {
             let key = format!("{}/{}#{}", o.to_lowercase(), r.to_lowercase(), n);
             if !keys.contains(&key) {
                 keys.push(key);
@@ -310,14 +336,16 @@ pub(crate) fn pr_urls_in(text: &str) -> Vec<String> {
     keys
 }
 
-/// A plain worker whose prompt links exactly one PR of the PR Inbox is that
-/// PR's review, as if it had been spawned with `pr`: a conductor that never
-/// learnt about `pr` (an older tool schema in its context) still links it.
-/// Anything that doesn't fit cleanly (other project, already under review)
-/// leaves the worker a plain session.
+/// A plain worker whose prompt names exactly one PR of the PR Inbox is that
+/// PR's review, as if it had been spawned with `pr`: a conductor that forgot
+/// `pr` still links it. Refs not in the inbox (the PR's issue, merged PRs) are
+/// ignored; a prompt naming several inbox PRs, or anything else that doesn't
+/// fit cleanly (other project, already under review), leaves the worker a
+/// plain session.
 async fn inferred_pr(db: &Db, prompt: Option<&str>, explicit: Option<&str>) -> Option<ItemTarget> {
-    let [key] = pr_urls_in(prompt?).try_into().ok()?;
-    crate::pr_inbox::cached_item(&key)?;
+    let in_inbox: Vec<String> =
+        pr_refs_in(prompt?).into_iter().filter(|k| crate::pr_inbox::cached_item(k).is_some()).collect();
+    let [key] = in_inbox.try_into().ok()?;
     let item = resolve_pr(db, &key).await.ok()?;
     if explicit.is_some_and(|p| p != item.project_id) {
         return None;
@@ -1608,19 +1636,41 @@ mod pr_ref_tests {
 }
 
 #[cfg(test)]
-mod pr_urls_tests {
-    use super::pr_urls_in;
+mod pr_refs_tests {
+    use super::{pr_refs_in, repo_ref};
 
     #[test]
-    fn finds_distinct_pr_links_only() {
+    fn finds_distinct_pr_links() {
         let text = "Review https://github.com/Acme/web/pull/12 (see https://github.com/acme/web/pull/12/files).\n\
                     Issue https://github.com/acme/web/issues/3, repo https://github.com/acme/web";
-        assert_eq!(pr_urls_in(text), vec!["acme/web#12"]);
+        assert_eq!(pr_refs_in(text), vec!["acme/web#12"]);
         assert_eq!(
-            pr_urls_in("[a](https://github.com/o/a/pull/1) and <https://github.com/o/b/pull/2>"),
+            pr_refs_in("[a](https://github.com/o/a/pull/1) and <https://github.com/o/b/pull/2>"),
             vec!["o/a#1", "o/b#2"]
         );
-        assert!(pr_urls_in("acme/web#12, no link").is_empty());
+    }
+
+    #[test]
+    fn finds_short_refs() {
+        assert_eq!(
+            pr_refs_in("Review PR chemico-platform/pile-app#973 ([Backend][#962] fix(forge): …)"),
+            vec!["chemico-platform/pile-app#973"]
+        );
+        assert_eq!(pr_refs_in("`Acme/Web#12`, then acme/web#12. Also o/r#3:"), vec!["acme/web#12", "o/r#3"]);
+        for none in ["PR #12", "web#12", "#962", "src/a.rs#L3", "acme/web#x", "a/b/c#1"] {
+            assert!(pr_refs_in(none).is_empty(), "{none}");
+        }
+    }
+
+    #[test]
+    fn repo_refs() {
+        let r = |o: &str, n: &str| Some((o.to_string(), n.to_string()));
+        assert_eq!(repo_ref("chemico-platform/pile-app"), r("chemico-platform", "pile-app"));
+        assert_eq!(repo_ref("https://github.com/acme/web/"), r("acme", "web"));
+        assert_eq!(repo_ref("https://github.com/acme/web.git"), r("acme", "web"));
+        for bad in ["chemico", "", "a/b/c", "acme/web#3", "my project/x"] {
+            assert_eq!(repo_ref(bad), None, "{bad}");
+        }
     }
 }
 

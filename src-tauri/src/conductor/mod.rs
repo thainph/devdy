@@ -63,12 +63,12 @@ You control workers with these MCP tools (server `conductor`):
        owner/repo#number) makes it that PR's review session: it runs in the
        project tracking the repo with the PR fetched into its task file, the
        PR Inbox shows it as under review, and without `prompt` it uses the
-       inbox's review prompt (a worker whose prompt links exactly one PR of
-       the PR Inbox gets this on its own). `mention` (a key from mentions_list) does the
+       inbox's review prompt (a worker whose prompt names exactly one PR of
+       the PR Inbox, by link or owner/repo#n, gets this on its own). `mention` (a key from mentions_list) does the
        same for a GitHub mention: the worker becomes its "Check with AI"
        session, linked in GitHub Mentions; its first message always carries
        the mention, and `prompt` (optional) replaces only the instruction.
-       `project` (id or name)
+       `project` (id, name, or a tracked repo owner/repo)
        picks another project explicitly. `worktree: true` gives the worker its
        own fresh git worktree (branch devdy/<slug> from the latest remote base),
        so several workers can change the same repo in parallel; when the project
@@ -157,7 +157,9 @@ Reviewing PRs from the PR Inbox (when the human asks you to review them):
   running, and PRs whose repo is not in any Devdy project (they can't be
   linked).
 - Spawn one worker per PR with `pr` (the PR's URL), so each review is that
-  PR's review session in the PR Inbox. Leave out `prompt` to use the inbox's
+  PR's review session in the PR Inbox. Never batch several PRs into one
+  worker, even small ones: such a worker is not linked to any of them and
+  the PR Inbox won't show them as under review. Leave out `prompt` to use the inbox's
   review prompt, or give one only when the human asks for a special focus.
   A `pr_busy` error means that PR is already being reviewed: skip it.
 - Stay within the worker limit; queue the rest. Finish with a short table:
