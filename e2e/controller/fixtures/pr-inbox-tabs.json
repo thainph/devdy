@@ -1,0 +1,293 @@
+{
+  "otp": "123456",
+  "hostFeatures": [
+    "data",
+    "inbox",
+    "pr",
+    "my_prs",
+    "mentions",
+    "run_actions",
+    "seen",
+    "radar"
+  ],
+  "onAuth": [],
+  "replies": {
+    "list_runs": [
+      {
+        "kind": "run_list",
+        "runs": [],
+        "workers": []
+      }
+    ],
+    "list_projects": [
+      {
+        "kind": "project_list",
+        "projects": []
+      }
+    ],
+    "list_pending": [],
+    "pr_inbox_list": [
+      {
+        "kind": "pr_inbox",
+        "items": [],
+        "fetched_at": "2026-06-01T09:50:00Z",
+        "refreshing": false,
+        "failed_accounts": [],
+        "error": null,
+        "reviewed_elsewhere": [],
+        "accounts": [],
+        "poll_minutes": 5
+      }
+    ],
+    "my_prs_list": [
+      {
+        "kind": "my_prs",
+        "fetched_at": "2026-06-01T09:55:00Z",
+        "refreshing": false,
+        "failed_accounts": [],
+        "error": null,
+        "items": [
+          {
+            "key": "acme/api#130",
+            "owner": "acme",
+            "repo": "api",
+            "number": 130,
+            "title": "[WIP] Rate limiter rewrite",
+            "html_url": "https://github.example.test/acme/api/pull/130",
+            "draft": true,
+            "created_at": "2026-05-27T09:00:00Z",
+            "updated_at": "2026-05-31T10:00:00Z",
+            "account_label": "Personal",
+            "project_name": "API Backend",
+            "group": "draft",
+            "review_decision": null,
+            "ci_state": null,
+            "conflict": false,
+            "reviewers": [],
+            "threads": [],
+            "unresolved_count": 0,
+            "bot_comment_count": 0,
+            "last_activity": null,
+            "project_id": null
+          },
+          {
+            "key": "acme/api#101",
+            "owner": "acme",
+            "repo": "api",
+            "number": 101,
+            "title": "Fix authentication token refresh",
+            "html_url": "https://github.example.test/acme/api/pull/101",
+            "draft": false,
+            "created_at": "2026-05-28T08:00:00Z",
+            "updated_at": "2026-06-01T08:30:00Z",
+            "account_label": "Personal",
+            "project_name": "API Backend",
+            "group": "action",
+            "review_decision": null,
+            "ci_state": "FAILURE",
+            "conflict": false,
+            "reviewers": [
+              {
+                "login": "alice",
+                "kind": "user",
+                "avatar_url": null,
+                "is_bot": false,
+                "state": "changes_requested",
+                "submitted_at": "2026-06-01T07:00:00Z"
+              }
+            ],
+            "threads": [
+              {
+                "author": "alice",
+                "body": "Please fix the error handling in refresh flow.",
+                "path": "src/auth/refresh.ts",
+                "line": 42,
+                "created_at": "2026-06-01T07:00:00Z",
+                "is_bot": false
+              }
+            ],
+            "unresolved_count": 2,
+            "bot_comment_count": 0,
+            "last_activity": {
+              "author": "alice",
+              "kind": "changes_requested",
+              "body": "Please fix the error handling in refresh flow.",
+              "at": "2026-06-01T07:00:00Z"
+            }
+          },
+          {
+            "key": "acme/api#140",
+            "owner": "acme",
+            "repo": "api",
+            "number": 140,
+            "title": "Retry webhooks on timeout",
+            "html_url": "https://github.example.test/acme/api/pull/140",
+            "draft": false,
+            "created_at": "2026-05-28T08:00:00Z",
+            "updated_at": "2026-06-01T08:30:00Z",
+            "account_label": "Work",
+            "project_name": "API Backend",
+            "group": "action",
+            "review_decision": null,
+            "ci_state": "SUCCESS",
+            "conflict": false,
+            "reviewers": [
+              {
+                "login": "alice",
+                "kind": "user",
+                "avatar_url": null,
+                "is_bot": false,
+                "state": "changes_requested",
+                "submitted_at": "2026-06-01T07:00:00Z"
+              }
+            ],
+            "threads": [
+              {
+                "author": "alice",
+                "body": "Please fix the error handling in refresh flow.",
+                "path": "src/auth/refresh.ts",
+                "line": 42,
+                "created_at": "2026-06-01T07:00:00Z",
+                "is_bot": false
+              }
+            ],
+            "unresolved_count": 2,
+            "bot_comment_count": 0,
+            "last_activity": null,
+            "account_id": "acc-work"
+          },
+          {
+            "key": "acme/mobile#8",
+            "owner": "acme",
+            "repo": "mobile",
+            "number": 8,
+            "title": "[WIP] Push notification redesign",
+            "html_url": "https://github.example.test/acme/mobile/pull/8",
+            "draft": true,
+            "created_at": "2026-05-27T09:00:00Z",
+            "updated_at": "2026-05-31T10:00:00Z",
+            "account_label": "Personal",
+            "project_name": "Mobile App",
+            "group": "draft",
+            "review_decision": null,
+            "ci_state": null,
+            "conflict": false,
+            "reviewers": [],
+            "threads": [],
+            "unresolved_count": 0,
+            "bot_comment_count": 0,
+            "last_activity": null
+          },
+          {
+            "key": "other/tool#7",
+            "owner": "other",
+            "repo": "tool",
+            "number": 7,
+            "title": "Bump parser to v3",
+            "html_url": "https://github.example.test/other/tool/pull/7",
+            "draft": false,
+            "created_at": "2026-05-28T08:00:00Z",
+            "updated_at": "2026-06-01T08:30:00Z",
+            "account_label": "Personal",
+            "project_name": null,
+            "group": "action",
+            "review_decision": null,
+            "ci_state": "SUCCESS",
+            "conflict": false,
+            "reviewers": [
+              {
+                "login": "alice",
+                "kind": "user",
+                "avatar_url": null,
+                "is_bot": false,
+                "state": "changes_requested",
+                "submitted_at": "2026-06-01T07:00:00Z"
+              }
+            ],
+            "threads": [
+              {
+                "author": "alice",
+                "body": "Please fix the error handling in refresh flow.",
+                "path": "src/auth/refresh.ts",
+                "line": 42,
+                "created_at": "2026-06-01T07:00:00Z",
+                "is_bot": false
+              }
+            ],
+            "unresolved_count": 2,
+            "bot_comment_count": 0,
+            "last_activity": null,
+            "project_id": null
+          },
+          {
+            "key": "acme/cli#22",
+            "owner": "acme",
+            "repo": "cli",
+            "number": 22,
+            "title": "Improve error messages for missing config",
+            "html_url": "https://github.example.test/acme/cli/pull/22",
+            "draft": false,
+            "created_at": "2026-05-29T14:00:00Z",
+            "updated_at": "2026-05-31T16:00:00Z",
+            "account_label": "Personal",
+            "project_name": null,
+            "group": "waiting",
+            "review_decision": null,
+            "ci_state": "PENDING",
+            "conflict": false,
+            "reviewers": [
+              {
+                "login": "carol",
+                "kind": "user",
+                "avatar_url": null,
+                "is_bot": false,
+                "state": "pending",
+                "submitted_at": null
+              }
+            ],
+            "threads": [],
+            "unresolved_count": 0,
+            "bot_comment_count": 1,
+            "last_activity": null
+          },
+          {
+            "key": "acme/website#55",
+            "owner": "acme",
+            "repo": "website",
+            "number": 55,
+            "title": "Add dark mode support to landing page",
+            "html_url": "https://github.example.test/acme/website/pull/55",
+            "draft": false,
+            "created_at": "2026-05-30T10:00:00Z",
+            "updated_at": "2026-06-01T06:00:00Z",
+            "account_label": "Personal",
+            "project_name": "Website",
+            "group": "ready",
+            "review_decision": "APPROVED",
+            "ci_state": "SUCCESS",
+            "conflict": false,
+            "reviewers": [
+              {
+                "login": "bob",
+                "kind": "user",
+                "avatar_url": null,
+                "is_bot": false,
+                "state": "approved",
+                "submitted_at": "2026-06-01T05:30:00Z"
+              }
+            ],
+            "threads": [],
+            "unresolved_count": 0,
+            "bot_comment_count": 0,
+            "last_activity": {
+              "author": "bob",
+              "kind": "approved",
+              "body": "LGTM!",
+              "at": "2026-06-01T05:30:00Z"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}
