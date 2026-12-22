@@ -328,12 +328,12 @@ fn thread_comments(thread: &Value) -> impl Iterator<Item = &Value> {
     nodes(thread, "/comments/nodes").chain(nodes(thread, &format!("/{LAST_COMMENTS}")))
 }
 
-/// An open thread whose first comments show no person, with more to read.
-pub(super) fn needs_last_comments(thread: &Value, own: &HashSet<String>) -> bool {
+/// An open thread with more comments than its first page: who wrote last (and
+/// whether a person took part at all) is in the part not read yet.
+pub(super) fn needs_last_comments(thread: &Value) -> bool {
     let read = nodes(thread, "/comments/nodes").count() as u64;
     thread.get("isResolved").and_then(Value::as_bool) != Some(true)
         && thread.pointer("/comments/totalCount").and_then(Value::as_u64).unwrap_or(0) > read
-        && !nodes(thread, "/comments/nodes").any(|c| Actor::parse(c.get("author"), own).is_other())
 }
 
 fn threads(node: &Value, own: &HashSet<String>) -> Threads {
@@ -352,6 +352,12 @@ fn threads(node: &Value, own: &HashSet<String>) -> Threads {
         let has_person = actors.iter().any(Actor::is_other) || total > actors.len() as u64;
         // Only the user wrote there: a note to self, nothing to answer.
         if !has_person && !actors.iter().any(|a| a.is_bot) {
+            continue;
+        }
+        // The user answered a person last (bots aside): the reviewer's turn,
+        // not the user's. Only when the end of the thread was read.
+        let end_read = total <= actors.len() as u64;
+        if has_person && end_read && actors.iter().rev().find(|a| !a.is_bot).is_some_and(|a| a.is_me) {
             continue;
         }
         let thread = MyPrThread {
@@ -742,9 +748,9 @@ mod tests {
     fn a_person_after_the_comments_read_counts() {
         let at = "2026-01-03T00:00:00Z";
         let mut t = thread(false, vec![comment(bot("lint"), at, "nit"), comment(user("me"), at, "ok")]);
-        assert!(!needs_last_comments(&t, &own()));
+        assert!(!needs_last_comments(&t));
         t["comments"]["totalCount"] = json!(4);
-        assert!(needs_last_comments(&t, &own()));
+        assert!(needs_last_comments(&t));
         // Unread comments: assume a person is among them.
         let i = parse(json!({ "reviewDecision": "APPROVED", "reviewThreads": list(vec![t.clone()]) }));
         assert_eq!((i.unresolved_count, i.group), (1, MyPrGroup::Action));
@@ -756,7 +762,43 @@ mod tests {
         let i = parse(json!({ "reviewThreads": list(vec![t.clone()]) }));
         assert_eq!((i.unresolved_count, i.threads[0].is_bot), (1, false));
         t["isResolved"] = json!(true);
-        assert!(!needs_last_comments(&t, &own()));
+        assert!(!needs_last_comments(&t));
+    }
+
+    #[test]
+    fn a_thread_the_user_answered_last_waits_for_the_reviewer() {
+        let (t1, t2, t3) = ("2026-01-03T00:00:00Z", "2026-01-04T00:00:00Z", "2026-01-05T00:00:00Z");
+        let asked_again = json!({
+            "reviewDecision": "CHANGES_REQUESTED",
+            "latestOpinionatedReviews": list(vec![review(user("ann"), "CHANGES_REQUESTED", t1)]),
+            "reviewRequests": requests(vec![user("ann")]),
+        });
+        let with = |threads: Vec<Value>| {
+            let mut patch = asked_again.clone();
+            patch["reviewThreads"] = list(threads);
+            parse(patch)
+        };
+        // Answered (a bot after the answer changes nothing): the reviewer's turn.
+        let i = with(vec![
+            thread(false, vec![comment(user("ann"), t1, "fix"), comment(user("me"), t2, "done")]),
+            thread(false, vec![comment(user("ann"), t1, "and"), comment(user("Me-Alt"), t2, "ok"), comment(bot("ci"), t3, "x")]),
+        ]);
+        assert_eq!((i.unresolved_count, i.group), (0, MyPrGroup::Waiting));
+        assert!(i.threads.is_empty());
+        // The reviewer replied again, or one thread is still unanswered.
+        let i = with(vec![thread(false, vec![comment(user("ann"), t1, "fix"), comment(user("me"), t2, "done"), comment(user("ann"), t3, "no")])]);
+        assert_eq!((i.unresolved_count, i.group), (1, MyPrGroup::Action));
+        let i = with(vec![
+            thread(false, vec![comment(user("ann"), t1, "fix"), comment(user("me"), t2, "done")]),
+            thread(false, vec![comment(user("ann"), t1, "and")]),
+        ]);
+        assert_eq!((i.unresolved_count, i.group), (1, MyPrGroup::Action));
+        // The end not read: the user's answer may not be the last word.
+        let mut long = thread(false, vec![comment(user("ann"), t1, "fix"), comment(user("me"), t2, "done")]);
+        long["comments"]["totalCount"] = json!(3);
+        assert_eq!(with(vec![long.clone()]).unresolved_count, 1);
+        long[LAST_COMMENTS] = json!([comment(user("me"), t3, "really done")]);
+        assert_eq!(with(vec![long]).unresolved_count, 0);
     }
 
     #[test]

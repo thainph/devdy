@@ -59,7 +59,7 @@ export interface MyPrItem {
   reviewers: MyPrReviewer[]
   /** Newest first, capped by the backend. */
   threads: MyPrThread[]
-  /** All unresolved threads a person took part in (may exceed `threads`). */
+  /** Unresolved threads a person took part in and the user did not answer last (may exceed `threads`). */
   unresolved_count: number
   bot_comment_count: number
   last_activity: MyPrActivity | null

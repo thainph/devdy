@@ -217,7 +217,7 @@ async fn search(client: &Octocrab, label: &str, own: &HashSet<String>) -> Result
         found.hidden = found.hidden.or(mark_refused(&mut search, &refused));
         for node in search.pointer_mut("/nodes").and_then(Value::as_array_mut).into_iter().flatten() {
             load_older_threads(client, node).await?;
-            load_last_comments(client, node, own).await;
+            load_last_comments(client, node).await;
             found.prs.extend(parse_pr(node, own, label));
         }
         cursor = next_cursor(&search, "/pageInfo/hasNextPage", "/pageInfo/endCursor");
@@ -293,11 +293,11 @@ async fn load_older_threads(client: &Octocrab, node: &mut Value) -> Result<(), S
     Ok(())
 }
 
-/// Read the end of the long threads where no person showed up yet. On failure
+/// Read the end of the long open threads. On failure
 /// they stay unread, which counts as a person (`classify::threads`).
-async fn load_last_comments(client: &Octocrab, node: &mut Value, own: &HashSet<String>) {
+async fn load_last_comments(client: &Octocrab, node: &mut Value) {
     let Some(threads) = node.pointer_mut("/reviewThreads/nodes").and_then(Value::as_array_mut) else { return };
-    let mut long: Vec<&mut Value> = threads.iter_mut().filter(|t| needs_last_comments(t, own)).collect();
+    let mut long: Vec<&mut Value> = threads.iter_mut().filter(|t| needs_last_comments(t)).collect();
     for batch in long.chunks_mut(MAX_IDS) {
         let ids: Vec<&Value> = batch.iter().map(|t| &t["id"]).collect();
         let vars = json!({ "ids": ids });

@@ -96,7 +96,7 @@ pub struct MyPrItem {
     pub reviewers: Vec<MyPrReviewer>,
     /// Unresolved threads, newest first, at most [`MAX_THREADS`].
     pub threads: Vec<MyPrThread>,
-    /// All unresolved threads a person took part in (may exceed `threads`).
+    /// Unresolved threads a person took part in and the user did not answer last (may exceed `threads`).
     pub unresolved_count: u32,
     /// Comments, reviews and threads left by bots.
     pub bot_comment_count: u32,
