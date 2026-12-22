@@ -373,6 +373,96 @@ export interface PlanSummary {
   /** Ticked here but not sent by the other machine (older Devdy): nothing of it changes. */
   notSent: string[]
   conflicts: SyncConflict[]
+  /** The other machine's projects and the local project each applies to (older Devdy: absent). */
+  projects?: ProjectMatch[]
+  /** This machine's projects, to pick from. */
+  localProjects?: LocalProjectRef[]
+}
+
+/**
+ * How a source project matched a local one (`device_sync::project_match`): a remembered
+ * mapping, the only local project sharing a repo, or the same name; or why it didn't.
+ */
+export type ProjectMatchStatus =
+  | 'mapped' | 'repo' | 'name' | 'skipped'
+  | 'ambiguous' | 'nameConflict' | 'duplicate' | 'unmatched'
+
+export interface LocalProjectRef {
+  id: string
+  name: string
+}
+
+export interface ProjectMatch {
+  /** What `device_sync_match_project` takes. */
+  sourceKey: string
+  sourceName: string
+  repoKeys: string[]
+  status: ProjectMatchStatus
+  /** The local project it applies to (`mapped` / `repo` / `name`). */
+  id?: string
+  localName?: string | null
+  /** Local projects to suggest first (ambiguous / name conflict / duplicate). */
+  candidates: LocalProjectRef[]
+  /** Remembered from an earlier sync, or chosen in this dialog. */
+  remembered: boolean
+  /** Notes / todos / Slack threads of the sync in that project. */
+  items: number
+}
+
+/** `device_sync_match_project`'s value for "don't apply to any project". */
+export const PROJECT_SKIP = ''
+
+/** The source project needs the user's pick before its items attach to a project. */
+export function projectNeedsChoice(m: Pick<ProjectMatch, 'status'>): boolean {
+  return m.status === 'ambiguous' || m.status === 'nameConflict' || m.status === 'duplicate' || m.status === 'unmatched'
+}
+
+/**
+ * The projects the review step shows: the ones that need a pick, then the matched / skipped
+ * ones (folded). An unmatched project nothing of this sync belongs to (no item, Projects not
+ * synced) is left out of `ask`: there is nothing to attach.
+ */
+export function projectGroups(plan: Pick<PlanSummary, 'projects' | 'categories'>): { ask: ProjectMatch[], matched: ProjectMatch[] } {
+  const projectsSynced = (plan.categories ?? []).some(c => c.category === 'projects')
+  const ask: ProjectMatch[] = []
+  const matched: ProjectMatch[] = []
+  for (const m of plan.projects ?? []) {
+    if (!projectNeedsChoice(m)) matched.push(m)
+    else if (m.status !== 'unmatched' || m.items > 0 || projectsSynced) ask.push(m)
+  }
+  return { ask, matched }
+}
+
+/** The review step is needed: conflicts, or a project to pick. */
+export function needsReview(plan: Pick<PlanSummary, 'conflicts' | 'projects' | 'categories'>): boolean {
+  return plan.conflicts.length > 0 || projectGroups(plan).ask.some(m => m.status !== 'unmatched')
+}
+
+/** The select's value for a project: the local id it applies to, or skip. */
+export function projectChoiceValue(m: Pick<ProjectMatch, 'status' | 'id'>): string {
+  return m.status === 'mapped' || m.status === 'repo' || m.status === 'name' ? m.id ?? PROJECT_SKIP : PROJECT_SKIP
+}
+
+/**
+ * Options of a project's select: its candidates first, then every other local project (by
+ * name); `skip` is the first option's label.
+ */
+export function projectChoiceOptions(
+  m: Pick<ProjectMatch, 'candidates'>,
+  locals: LocalProjectRef[],
+  skip: string,
+): { value: string, label: string }[] {
+  const first = new Set(m.candidates.map(c => c.id))
+  return [
+    { value: PROJECT_SKIP, label: skip },
+    ...m.candidates.map(c => ({ value: c.id, label: c.name })),
+    ...locals.filter(l => !first.has(l.id)).map(l => ({ value: l.id, label: l.name })),
+  ]
+}
+
+/** Conflict choices kept across a re-analysis: only ids still in conflict, new ones suggested. */
+export function carryChoices(prev: Record<string, SyncSide>, conflicts: SyncConflict[]): Record<string, SyncSide> {
+  return Object.fromEntries(conflicts.map(c => [c.id, prev[c.id] ?? c.suggested]))
 }
 
 /** One applied sync that can be undone (`device_sync_history`). */

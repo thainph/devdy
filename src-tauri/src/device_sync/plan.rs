@@ -19,6 +19,7 @@ use crate::device_sync::bundle::{collect_builtin_disabled, SyncCategories, SyncP
 use crate::device_sync::items::{
     changed_fields, extract_items, kind_info, kind_order, view_fields, Category, Item, KINDS,
 };
+use crate::device_sync::project_match::{self, LocalProjectView, ProjectMatchView, ProjectResolution};
 use crate::device_sync::versioning::{decide, ConflictReason, Decision, Hlc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -210,6 +211,10 @@ pub(crate) struct Plan {
     pub items: Vec<PlannedItem>,
     pub first_sync: bool,
     pub payload: SyncPayload,
+    /// What was ticked here (to analyse again after a project choice).
+    pub ticked: SyncCategories,
+    /// How the source's projects matched local ones (the payload is already rewritten by it).
+    pub projects: ProjectResolution,
 }
 
 /// Build the plan (no I/O): `local` are this machine's items of `cats`, `base` the last sync's.
@@ -298,7 +303,34 @@ pub(crate) fn build_plan(
         not_sent,
         items,
         payload,
+        ticked: ticked.clone(),
+        projects: ProjectResolution::default(),
     }
+}
+
+/// Analyse a pulled payload here: match its projects (`project_match`; `overrides` are the
+/// user's choices of this dialog, on top of the remembered mapping), read this machine's items
+/// and the base, build the plan and mark the deletions that would ripple. Nothing is written.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn prepare_plan(
+    env: &ApplyEnv<'_>,
+    db: &Db,
+    mut payload: SyncPayload,
+    ticked: &SyncCategories,
+    source_device_id: &str,
+    source_alias: &str,
+    hmac: &[u8; 32],
+    overrides: &BTreeMap<String, Option<String>>,
+) -> Result<Plan, String> {
+    let projects = project_match::resolve_against(db, source_device_id, &mut payload, overrides).await?;
+    let cats = effective(ticked, &payload.categories);
+    let local = local_items(env, db, &cats, hmac).await?;
+    let base = load_base(db, source_device_id).await?;
+    let mut plan = build_plan(payload, ticked, source_device_id, source_alias, local, &base, hmac);
+    plan.projects = projects;
+    // A deletion that would also change memberships / project links is asked, never automatic.
+    mark_dependents(db, &mut plan).await?;
+    Ok(plan)
 }
 
 /// A deletion the source asks for that would also change other local data (group memberships,
@@ -376,6 +408,11 @@ pub struct PlanSummary {
     pub categories: Vec<CategoryPlan>,
     pub not_sent: Vec<String>,
     pub conflicts: Vec<ConflictView>,
+    /// The source's projects and the local project each applies to; the ones that need a choice
+    /// first. Empty when the bundle names no project.
+    pub projects: Vec<ProjectMatchView>,
+    /// This machine's projects, to pick from.
+    pub local_projects: Vec<LocalProjectView>,
 }
 
 pub(crate) fn conflict_id(kind: &str, key: &str) -> String {
@@ -468,6 +505,12 @@ impl Plan {
             categories: by_cat.into_values().collect(),
             not_sent: self.not_sent.iter().map(|c| c.key().to_string()).collect(),
             conflicts,
+            projects: self.projects.views(),
+            local_projects: if self.projects.sources.is_empty() {
+                Vec::new()
+            } else {
+                self.projects.local_views()
+            },
         }
     }
 }

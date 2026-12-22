@@ -312,5 +312,24 @@
   "freeze": {
     "title": "Đang đồng bộ từ máy khác…",
     "hint": "Các thay đổi sẽ chờ tới khi xong."
+  },
+  "projects": {
+    "title": "Project",
+    "reviewTitle": "Chọn project tương ứng",
+    "help": "Ghi chú, todo, thread Slack và thiết lập project từ {name} sẽ gắn vào project chọn ở đây. Lựa chọn được ghi nhớ cho {name} khi bạn áp dụng.",
+    "skip": "Bỏ qua (không gắn project)",
+    "target": "Project trên máy này cho {project}",
+    "items": "{n} mục",
+    "matched": "Project đã khớp ({n})",
+    "status": {
+      "mapped": "Đã ghi nhớ: {project}",
+      "repo": "Cùng repo: {project}",
+      "name": "Cùng tên: {project}",
+      "skipped": "Bỏ qua (đã ghi nhớ)",
+      "ambiguous": "Nhiều project trên máy này dùng chung repo của nó",
+      "nameConflict": "“{project}” trên máy này cùng tên nhưng khác repo",
+      "duplicate": "Một project khác từ {name} cũng khớp với “{project}”",
+      "unmatched": "Không có project tương ứng trên máy này"
+    }
   }
 }

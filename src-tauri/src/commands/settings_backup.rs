@@ -181,6 +181,20 @@ pub(crate) struct ProjectEntry {
     pub(crate) mcp_servers: Vec<String>,
     #[serde(default)]
     pub(crate) servers: Vec<ProjectServerEntry>,
+    /// Device sync only: the source's normalized repo keys (`device_sync::project_match`), so the
+    /// puller can match the project by repo. Older bundles lack it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) repo_keys: Vec<String>,
+    /// Device sync only, set by the PULLING side's matcher (never trusted from the source): the
+    /// local project this entry applies to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) local_id: Option<String>,
+    /// The source's name before the matcher put the local one in its place (in memory only).
+    #[serde(skip)]
+    pub(crate) orig_name: Option<String>,
+    /// The matcher found no local project for it (in memory only).
+    #[serde(skip)]
+    pub(crate) unmatched: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -364,10 +378,24 @@ pub(crate) struct CodexEntry {
     pub(crate) label: String,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 pub(crate) struct ProjectRef {
     pub(crate) name: String,
     pub(crate) path: String,
+    /// Device sync only: the source project's id and normalized repo keys, so the puller can
+    /// match it without the Projects category (`device_sync::project_match`). Older bundles
+    /// lack them and match by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) repo_keys: Vec<String>,
+    /// Device sync only, set by the PULLING side's matcher (never trusted from the source): the
+    /// local project it resolved to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) local_id: Option<String>,
+    /// The source's name before the matcher put the local one in its place (in memory only).
+    #[serde(skip)]
+    pub(crate) orig_name: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -817,21 +845,24 @@ pub(crate) async fn id_by(
 pub(crate) enum ProjectMatch {
     /// A backup file: same path first, then same name.
     PathThenName,
-    /// A device sync: paths differ between machines, so by name only.
-    NameOnly,
+    /// A device sync: the project the pulling side's matcher resolved (`local_id`, see
+    /// `device_sync::project_match`); none resolved → no project.
+    Resolved,
 }
 
 /// Find the local project an exported note/todo/thread belonged to.
-async fn resolve_project(
+pub(crate) async fn resolve_project(
     db: &Db,
     project: &Option<ProjectRef>,
     how: ProjectMatch,
 ) -> Option<String> {
     let project = project.as_ref()?;
-    if how == ProjectMatch::PathThenName {
-        if let Ok(Some(id)) = id_by(db, "projects", "path", &project.path).await {
-            return Some(id);
-        }
+    if how == ProjectMatch::Resolved {
+        let id = project.local_id.as_deref()?;
+        return id_by(db, "projects", "id", id).await.ok().flatten();
+    }
+    if let Ok(Some(id)) = id_by(db, "projects", "path", &project.path).await {
+        return Some(id);
     }
     id_by(db, "projects", "name", &project.name)
         .await
@@ -1361,6 +1392,7 @@ fn project_of(row: &sqlx::sqlite::SqliteRow) -> Option<ProjectRef> {
     Some(ProjectRef {
         name: name?,
         path: path?,
+        ..Default::default()
     })
 }
 
@@ -1577,6 +1609,10 @@ pub(crate) async fn collect_projects(db: &Db) -> Result<Vec<ProjectEntry>, Strin
             rule_groups,
             mcp_servers,
             servers,
+            repo_keys: Vec::new(),
+            local_id: None,
+            orig_name: None,
+            unmatched: false,
         });
     }
     Ok(out)
@@ -1688,7 +1724,7 @@ pub(crate) async fn collect_slack(
             search_text: row.get("search_text"),
             legacy: row.get::<i64, _>("legacy") != 0,
             legacy_content: row.get("legacy_content"),
-            project: name.zip(path).map(|(name, path)| ProjectRef { name, path }),
+            project: name.zip(path).map(|(name, path)| ProjectRef { name, path, ..Default::default() }),
             messages,
             files,
         });
@@ -3870,6 +3906,7 @@ mod tests {
             project: Some(ProjectRef {
                 name: "devdy".into(),
                 path: "/other/devdy".into(),
+                ..Default::default()
             }),
         };
         assert_eq!(import_note(&db, &note).await.unwrap(), Upsert::Created);

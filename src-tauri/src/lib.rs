@@ -950,6 +950,7 @@ pub fn run() {
             device_sync::commands::device_sync_analyze,
             device_sync::commands::device_sync_apply,
             device_sync::commands::device_sync_discard,
+            device_sync::commands::device_sync_match_project,
             device_sync::commands::device_sync_history,
             device_sync::commands::device_sync_undo,
             device_sync::commands::device_sync_last,

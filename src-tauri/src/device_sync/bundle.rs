@@ -8,8 +8,9 @@
 //! AWS and Azure accounts carry metadata only.
 //!
 //! The puller compares it item by item with its own data and the last sync's base, then writes
-//! only what changed (`device_sync::plan`). Projects are never created: only a project whose NAME
-//! already exists here gets the source's settings and links, its path and repos stay untouched.
+//! only what changed (`device_sync::plan`). Projects are never created: only a project the
+//! matcher found here (`device_sync::project_match`: remembered mapping, shared repo, then name)
+//! gets the source's settings and links, its path and repos stay untouched.
 
 use crate::commands::settings_backup::{
     self as backup, Bundle, LinkWarning, ProjectEntry, SecretPayload, Upsert,
@@ -105,7 +106,7 @@ pub(crate) struct SyncPayload {
     pub(crate) bundle: Bundle,
     #[serde(default)]
     pub(crate) secrets: SecretPayload,
-    /// Built-in MCP servers switched off per project, keyed by project NAME.
+    /// Built-in MCP servers switched off per project, keyed by the source's project NAME.
     #[serde(default)]
     pub(crate) builtin_mcp_disabled: BTreeMap<String, Vec<String>>,
 }
@@ -123,6 +124,8 @@ pub async fn build_sync_bundle(
     let (mut bundle, secrets) = backup::collect_sections(app, db, true, sections_of(cats)).await?;
     // Project paths are never applied: don't ship this machine's layout.
     bundle.home_dir = None;
+    // Source project ids + repo keys, for the puller's project matcher.
+    crate::device_sync::project_match::enrich_bundle(db, &mut bundle).await?;
     let builtin_mcp_disabled = if cats.projects {
         collect_builtin_disabled(db).await?
     } else {
@@ -274,17 +277,24 @@ pub(crate) async fn missing_folders(db: &Db, ids: &BTreeSet<String>) -> Vec<Sync
         .collect()
 }
 
-/// Apply a source project to the local project of the same NAME: its settings, links (added,
-/// never removed) and built-in MCP switches. `None` when there is no such project — nothing is
-/// created and no path or repo is touched; whether its folder exists here doesn't matter (links
-/// are settings, written to disk only when the folder is there). Returns the local id and the
-/// links that could not be switched on.
+/// Apply a source project to the local project the matcher resolved (`entry.local_id`; an undo
+/// restoring a previous LOCAL copy, `restore`, finds it by its exact name): its settings, links
+/// (added, never removed) and built-in MCP switches. `None` when there is no such project —
+/// nothing is created and no path or repo is touched; whether its folder exists here doesn't
+/// matter (links are settings, written to disk only when the folder is there). Returns the local
+/// id and the links that could not be switched on.
 pub(crate) async fn sync_project(
     db: &Db,
     entry: &ProjectEntry,
     builtin_disabled: &[String],
+    restore: bool,
 ) -> Result<Option<(Upsert, String, Vec<LinkWarning>)>, String> {
-    let Some(id) = backup::id_by(db, "projects", "name", &entry.name).await? else {
+    let found = match (&entry.local_id, restore) {
+        (Some(id), _) => backup::id_by(db, "projects", "id", id).await?,
+        (None, true) => backup::id_by(db, "projects", "name", &entry.name).await?,
+        (None, false) => None,
+    };
+    let Some(id) = found else {
         return Ok(None);
     };
     let mut warnings = Vec::new();

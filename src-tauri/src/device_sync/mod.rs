@@ -7,5 +7,6 @@ pub mod commands;
 pub mod host;
 pub(crate) mod items;
 pub mod plan;
+pub mod project_match;
 pub mod transport;
 pub(crate) mod versioning;
