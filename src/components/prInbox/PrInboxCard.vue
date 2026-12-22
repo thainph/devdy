@@ -207,7 +207,10 @@ function relativeTime(iso: string): string {
         class="inline-flex shrink-0 items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-2xs font-medium"
         :class="STATUS_CHIP[reviewStatus]"
       >
-        <Loader2 v-if="reviewStatus === 'running'" class="h-3 w-3 animate-spin" :stroke-width="2" />
+        <!-- Spin an HTML wrapper, not the <svg> (see InboxActionButton). -->
+        <span v-if="reviewStatus === 'running'" class="inline-flex animate-spin will-change-transform">
+          <Loader2 class="h-3 w-3" :stroke-width="2" />
+        </span>
         <RotateCcw v-else-if="reviewStatus === 'updated'" class="h-3 w-3" :stroke-width="2" />
         <Check v-else-if="reviewStatus === 'reviewed'" class="h-3 w-3" :stroke-width="2" />
         {{ t(`prInbox.status.${reviewStatus}`) }}

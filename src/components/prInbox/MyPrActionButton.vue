@@ -38,7 +38,10 @@ const spinning = computed(() => props.starting || props.action === 'run')
     :aria-label="title"
     @click="emit('click')"
   >
-    <Loader2 v-if="spinning" class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
+    <!-- Spin an HTML wrapper, not the <svg> (see InboxActionButton). -->
+    <span v-if="spinning" class="inline-flex animate-spin will-change-transform">
+      <Loader2 class="h-3.5 w-3.5" :stroke-width="2" />
+    </span>
     <Wrench v-else-if="action === 'fix'" class="h-3.5 w-3.5" :stroke-width="1.75" />
     <Eye v-else-if="action === 'view'" class="h-3.5 w-3.5" :stroke-width="1.75" />
     <Plus v-else class="h-3.5 w-3.5" :stroke-width="1.75" />

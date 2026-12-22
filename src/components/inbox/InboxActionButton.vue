@@ -50,7 +50,12 @@ const label = computed(() =>
     :aria-label="label"
     @click="emit('click')"
   >
-    <Loader2 v-if="state === 'starting' || state === 'running'" class="h-3.5 w-3.5 animate-spin" :stroke-width="2" />
+    <!-- Spin an HTML wrapper, not the <svg>: WebKit runs a transform animation
+         on an SVG element on the main thread, so it stalls whenever the list
+         re-renders; on an HTML element it runs on the compositor. -->
+    <span v-if="state === 'starting' || state === 'running'" class="inline-flex animate-spin will-change-transform">
+      <Loader2 class="h-3.5 w-3.5" :stroke-width="2" />
+    </span>
     <Eye v-else-if="state === 'done'" class="h-3.5 w-3.5" :stroke-width="1.75" />
     <Sparkles v-else class="h-3.5 w-3.5" :stroke-width="1.75" />
     <!-- Unread: amber on the filled (start) button, primary on the outline one -->
